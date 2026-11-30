@@ -21,7 +21,9 @@ import {
   browserSessionCookieNames,
   browserSessionPepperBinding,
   cookieValues,
+  isBrowserSessionBindingCurrent,
   utsBrowserSessionEnvironment,
+  utsBrowserSessionServingEnvironment,
   type BrowserSessionCookieNames,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
@@ -104,9 +106,13 @@ export type BrowserSessionSetup = {
 
 export function browserSessionSetup(
   runtime: Readonly<Record<string, string | undefined>> = process.env,
-  fetchImpl?: typeof fetch
+  fetchImpl?: typeof fetch,
+  mode: 'issue' | 'existing' = 'issue'
 ): BrowserSessionSetup | null {
-  const environment = utsBrowserSessionEnvironment(runtime);
+  const environment =
+    mode === 'issue'
+      ? utsBrowserSessionEnvironment(runtime)
+      : utsBrowserSessionServingEnvironment(runtime);
   if (environment === null) return null;
   const registered = firstPartyClient(KILO_WEB_CLIENT_ID);
   if (registered?.kind !== 'confidential_web') return null;
@@ -125,6 +131,49 @@ export function browserSessionSetup(
       fetch: fetchImpl,
     }),
   };
+}
+
+/** The address `next dev` binds in local development (`scripts/dev.sh`), which its URLs carry. */
+const DEVELOPMENT_BIND_HOSTNAME = '0.0.0.0';
+
+/**
+ * Whether the request addressed `setup.appOrigin`. Its URL must name that origin exactly, and
+ * every `Host`, `X-Forwarded-Host` and `X-Forwarded-Proto` it carries must agree with it: a
+ * conflicting signal is refused, never substituted. One exception, in development only: `next dev`
+ * builds the URL from its bind address, so a URL on `0.0.0.0` with the registered scheme and port
+ * counts when a host signal names the registered loopback host.
+ */
+export function isAppOriginRequest(
+  setup: BrowserSessionSetup,
+  request: Request,
+  url: URL
+): boolean {
+  const app = new URL(setup.appOrigin);
+  const exact = url.origin === setup.appOrigin;
+  const developmentBind =
+    setup.environment === 'development' &&
+    url.protocol === app.protocol &&
+    url.hostname === DEVELOPMENT_BIND_HOSTNAME &&
+    url.port === app.port;
+  if (!exact && !developmentBind) return false;
+  const proto = request.headers.get('x-forwarded-proto');
+  if (proto !== null && `${proto}:` !== app.protocol) return false;
+  const hosts = [request.headers.get('x-forwarded-host'), request.headers.get('host')];
+  if (hosts.some(host => host !== null && host !== app.host)) return false;
+  return exact || hosts.includes(app.host);
+}
+
+/**
+ * Whether a state-changing request is a submission from the app origin to the app origin: the
+ * request addressed `setup.appOrigin` (`isAppOriginRequest`), and its `Origin` is exactly that
+ * origin, scheme and port included. Without `Origin`, `Sec-Fetch-Site: same-origin` stands in for
+ * it. Any other origin, `Origin: null` and a request with neither signal are refused.
+ */
+export function isAppOriginSubmission(setup: BrowserSessionSetup, request: Request): boolean {
+  if (!isAppOriginRequest(setup, request, new URL(request.url))) return false;
+  const origin = request.headers.get('origin');
+  if (origin !== null) return origin === setup.appOrigin;
+  return request.headers.get('sec-fetch-site') === 'same-origin';
 }
 
 /** `Lax` keeps the cookies on the top-level GET back from UTS, and off cross-site posts. */
@@ -152,6 +201,35 @@ export function retiredNextAuthSessionCookies(cookieHeader: string | null): stri
     const secure = name.startsWith('__Secure-') ? '; Secure' : '';
     return `${name}=; Path=/; Max-Age=0; HttpOnly${secure}; SameSite=Lax`;
   });
+}
+
+/**
+ * What a response's `Set-Cookie` value does to the NextAuth session cookie (any chunk): `issue`
+ * writes a session, `expire` clears one; null for any other cookie.
+ */
+export function nextAuthSessionCookieWrite(setCookie: string): 'issue' | 'expire' | null {
+  const [pair = '', ...attributes] = setCookie.split(';');
+  const separator = pair.indexOf('=');
+  if (separator === -1 || !NEXTAUTH_SESSION_COOKIE.test(pair.slice(0, separator).trim())) {
+    return null;
+  }
+  const expired =
+    pair.slice(separator + 1).trim() === '' ||
+    attributes.some(attribute => /^\s*max-age\s*=\s*(?:0+|-\d+)\s*$/i.test(attribute));
+  return expired ? 'expire' : 'issue';
+}
+
+/**
+ * Expires the session cookies that the request carried after UTS confirms sign-out.
+ * An older NextAuth session must not answer after the UTS session ends.
+ */
+function endedSessionCookies(setup: BrowserSessionSetup, cookieHeader: string | null): string[] {
+  return [
+    ...(cookieValues(cookieHeader, setup.cookies.session).length === 0
+      ? []
+      : [clearedCookie(setup, setup.cookies.session)]),
+    ...retiredNextAuthSessionCookies(cookieHeader),
+  ];
 }
 
 const TransactionSchema = z.strictObject({
@@ -227,6 +305,10 @@ function single(params: URLSearchParams, name: string): string | null {
   return values.length === 1 ? values[0] : null;
 }
 
+function transactionCookieName(setup: BrowserSessionSetup, state: string): string {
+  return `${setup.cookies.transaction}-${state}`;
+}
+
 /** Redirect to the UTS authorization endpoint with a new transaction cookie. */
 export function startBrowserSignIn(
   setup: BrowserSessionSetup,
@@ -253,7 +335,7 @@ export function startBrowserSignIn(
     location: `${setup.issuer}${UTS_AUTHORIZE_PATH}?${query}`,
     setCookie: cookie(
       setup,
-      setup.cookies.transaction,
+      transactionCookieName(setup, transaction.state),
       Buffer.from(JSON.stringify(transaction)).toString('base64url'),
       TRANSACTION_LIFETIME_SECONDS
     ),
@@ -310,7 +392,7 @@ type Failure = Exclude<KiloWebOutcome<never>, { kind: 'ok' }>;
  * cookies, so a failed or retried sign-in never signs the browser out of the session it holds.
  */
 export type BrowserCallbackOutcome =
-  | { kind: 'signed_in'; location: string; userId: string; setCookies: string[] }
+  | { kind: 'signed_in'; location: string; userId: string; expiresAt: string; setCookies: string[] }
   | {
       kind: 'retry';
       reason: string;
@@ -320,6 +402,7 @@ export type BrowserCallbackOutcome =
   | {
       kind: 'restart';
       reason:
+        | 'stale_authority'
         | 'no_transaction'
         | 'transaction_expired'
         | 'state_mismatch'
@@ -376,10 +459,17 @@ function failureCode(failure: Failure): string {
 
 export async function completeBrowserSignIn(
   setup: BrowserSessionSetup,
-  input: { requestUrl: string; cookieHeader: string | null },
-  admit: (session: BrowserSession) => Promise<BrowserSessionAdmission> = admitSubject
+  request: Request,
+  admit: (session: BrowserSession) => Promise<BrowserSessionAdmission> = admitSubject,
+  reserve?: (
+    state: string,
+    code: string
+  ) => Promise<
+    | { kind: 'ready'; priorCookieHeader: string | null; scoped?: boolean }
+    | { kind: 'retry' }
+    | { kind: 'stale' }
+  >
 ): Promise<BrowserCallbackOutcome> {
-  const clearTransaction = clearedCookie(setup, setup.cookies.transaction);
   const restart = (
     reason: Extract<BrowserCallbackOutcome, { kind: 'restart' }>['reason'],
     setCookies: string[] = []
@@ -391,7 +481,24 @@ export async function completeBrowserSignIn(
     setCookies: [],
   });
 
-  const stored = cookieValues(input.cookieHeader, setup.cookies.transaction);
+  // Only the registered redirect URI on the app origin completes a sign-in: checked before the
+  // transaction cookie is read or cleared and before UTS sees the code.
+  const url = new URL(request.url);
+  if (
+    !isAppOriginRequest(setup, request, url) ||
+    `${setup.appOrigin}${url.pathname}` !== setup.redirectUri
+  ) {
+    return restart('malformed_callback');
+  }
+  const params = url.searchParams;
+  const cookieHeader = request.headers.get('cookie');
+
+  const state = single(params, 'state');
+  if (!RandomValueSchema.safeParse(state).success || state === null)
+    return restart('state_mismatch');
+  const name = transactionCookieName(setup, state);
+  const clearTransaction = clearedCookie(setup, name);
+  const stored = cookieValues(cookieHeader, name);
   if (stored.length === 0) return restart('no_transaction');
   const transaction = stored.length === 1 ? decodeTransaction(stored[0]) : null;
   if (transaction === null) return restart('no_transaction', [clearTransaction]);
@@ -399,18 +506,7 @@ export async function completeBrowserSignIn(
     return restart('transaction_expired', [clearTransaction]);
   }
 
-  let params: URLSearchParams;
-  try {
-    const url = new URL(input.requestUrl);
-    if (`${setup.appOrigin}${url.pathname}` !== setup.redirectUri) {
-      return restart('malformed_callback');
-    }
-    params = url.searchParams;
-  } catch {
-    return restart('malformed_callback');
-  }
-  const state = single(params, 'state');
-  if (state === null || !sameValue(state, transaction.state)) return restart('state_mismatch');
+  if (!sameValue(state, transaction.state)) return restart('state_mismatch');
   // RFC 9207: the response names its issuer; any other issuer is a mix-up.
   if (single(params, 'iss') !== setup.issuer) return restart('issuer_mismatch');
 
@@ -427,6 +523,10 @@ export async function completeBrowserSignIn(
   if (code === null || params.has('error') || !CODE_PATTERN.test(code)) {
     return restart('malformed_callback');
   }
+
+  const reservation = reserve === undefined ? undefined : await reserve(state, code);
+  if (reservation?.kind === 'retry') return retry('browser_authority_unavailable', null);
+  if (reservation?.kind === 'stale') return restart('stale_authority');
 
   const exchange = await setup.client.exchangeCode({
     code,
@@ -455,8 +555,12 @@ export async function completeBrowserSignIn(
   if (admission.decision !== 'admit') {
     // The refused subject's new session ends at once; a repeat of an end changes nothing more.
     const ended = await setup.client.endSession(handle);
-    if (ended.kind === 'retryable')
-      return retry('session_end_unavailable', ended.retryAfterSeconds);
+    if (ended.kind !== 'ok' && ended.kind !== 'invalid_session') {
+      return retry(
+        'session_end_unavailable',
+        ended.kind === 'retryable' ? ended.retryAfterSeconds : null
+      );
+    }
     return {
       kind: 'failed',
       reason: 'account_refused',
@@ -468,7 +572,11 @@ export async function completeBrowserSignIn(
 
   // One session cookie per browser: every session it held before ends, unless it is this one (a
   // repeated callback). A handle UTS already replaced answers `invalid_session`, which is fine.
-  const prior = requestSessionCookies(setup, input.cookieHeader);
+  const prior = requestSessionCookies(
+    setup,
+    reservation === undefined ? cookieHeader : reservation.priorCookieHeader
+  );
+  if (reservation?.scoped && prior.status !== 'one') return retry('missing_original_handle', null);
   const priorHandles =
     prior.status === 'one'
       ? [prior.cookie.handle]
@@ -478,19 +586,28 @@ export async function completeBrowserSignIn(
   for (const priorHandle of priorHandles) {
     if (sameValue(priorHandle, handle)) continue;
     const ended = await setup.client.endSession(priorHandle);
-    if (ended.kind === 'retryable') {
-      return retry('prior_session_unresolved', ended.retryAfterSeconds);
+    if (ended.kind !== 'ok' && ended.kind !== 'invalid_session') {
+      return retry(
+        'prior_session_unresolved',
+        ended.kind === 'retryable' ? ended.retryAfterSeconds : null
+      );
     }
   }
 
   const maxAge = session.expires_at - Math.floor(Date.now() / 1000);
   if (maxAge <= 0) {
-    return { kind: 'failed', reason: 'exchange_failed', code: 'session_expired', setCookies: [] };
+    return {
+      kind: 'failed',
+      reason: 'exchange_failed',
+      code: 'session_expired',
+      setCookies: [clearTransaction],
+    };
   }
   return {
     kind: 'signed_in',
     location: `${setup.appOrigin}${transaction.return_to}`,
     userId: admission.userId,
+    expiresAt: new Date(session.expires_at * 1000).toISOString(),
     setCookies: [
       cookie(
         setup,
@@ -499,21 +616,25 @@ export async function completeBrowserSignIn(
         maxAge
       ),
       clearTransaction,
-      ...retiredNextAuthSessionCookies(input.cookieHeader),
+      ...retiredNextAuthSessionCookies(cookieHeader),
     ],
   };
 }
 
 /**
- * What the request's session cookie names. `absent`: no cookie of that name. `ended`: UTS says the
- * handle names no live session, or the cookie is malformed or ambiguous. `unavailable`: UTS or the
- * client key cannot answer now; the cookie is kept and the request is never treated as signed
- * out. `active` carries the handle in memory for `touchBrowserSession`; the caller checks
- * `binding` against the current pepper.
+ * What the request's session cookie names. `absent`: no cookie of that name. `ended`: the cookie
+ * names no session this request may use. `wellFormedHandle` when it still holds a handle UTS can
+ * be asked to end: UTS answered `invalid_session` (it may have committed an end whose feed entry
+ * it has not published yet; only another end asks it to publish), or the cookie is ambiguous with
+ * a well-formed handle UTS has not ended. Such a cookie stays until an explicit end that UTS
+ * confirms. False for a cookie with no well-formed handle, which names nothing UTS could end.
+ * `unavailable`: UTS or the client key cannot answer now; the cookie is kept and the request is
+ * never treated as signed out. `active` carries the handle in memory for `touchBrowserSession`;
+ * the caller checks `binding` against the current pepper.
  */
 export type BrowserSessionRead =
   | { status: 'absent' }
-  | { status: 'ended' }
+  | { status: 'ended'; wellFormedHandle: boolean }
   | { status: 'unavailable'; reason: string; retryAfterSeconds: number | null }
   | { status: 'active'; handle: string; binding: string; session: BrowserSession };
 
@@ -523,7 +644,9 @@ export async function readBrowserSession(
 ): Promise<BrowserSessionRead> {
   const stored = requestSessionCookies(setup, cookieHeader);
   if (stored.status === 'none') return { status: 'absent' };
-  if (stored.status === 'invalid') return { status: 'ended' };
+  if (stored.status === 'invalid') {
+    return { status: 'ended', wellFormedHandle: stored.handles.length > 0 };
+  }
   const read = await setup.client.readSession(stored.cookie.handle);
   if (read.kind === 'ok') {
     return {
@@ -533,12 +656,38 @@ export async function readBrowserSession(
       session: read.value,
     };
   }
-  if (read.kind === 'invalid_session') return { status: 'ended' };
+  if (read.kind === 'invalid_session') return { status: 'ended', wellFormedHandle: true };
   return {
     status: 'unavailable',
     reason: failureCode(read),
     retryAfterSeconds: read.kind === 'retryable' ? read.retryAfterSeconds : null,
   };
+}
+
+/**
+ * Checks the current subject without touching the idle clock or retiring any cookie.
+ * A live issuer session with no app account is distinct from an app policy refusal.
+ */
+export async function readBoundBrowserSubject(
+  setup: BrowserSessionSetup,
+  cookieHeader: string | null
+): Promise<
+  | { status: 'admitted'; userId: string }
+  | { status: 'missing_account' }
+  | { status: 'refused' }
+  | Extract<BrowserSessionRead, { status: 'ended' | 'unavailable' }>
+> {
+  const read = await readBrowserSession(setup, cookieHeader);
+  if (read.status === 'ended' || read.status === 'unavailable') return read;
+  if (read.status !== 'active') return { status: 'refused' };
+  const admission = await admitSubject(read.session);
+  if (admission.decision === 'refuse') {
+    return { status: admission.reason === 'no_account' ? 'missing_account' : 'refused' };
+  }
+  if (!isBrowserSessionBindingCurrent(read.binding, admission.pepper)) {
+    return { status: 'ended', wellFormedHandle: true };
+  }
+  return { status: 'admitted', userId: admission.userId };
 }
 
 /**
@@ -571,12 +720,15 @@ export async function touchBrowserSession(
  */
 export async function endBrowserSession(
   setup: BrowserSessionSetup,
-  cookieHeader: string | null
+  cookieHeader: string | null,
+  requireScopedHandle = false
 ): Promise<
   | { kind: 'ended'; setCookies: string[] }
   | { kind: 'retry'; reason: string; retryAfterSeconds: number | null }
 > {
   const stored = requestSessionCookies(setup, cookieHeader);
+  if (requireScopedHandle && stored.status !== 'one')
+    return { kind: 'retry', reason: 'missing_original_handle', retryAfterSeconds: null };
   const handles =
     stored.status === 'one'
       ? [stored.cookie.handle]
@@ -593,13 +745,7 @@ export async function endBrowserSession(
       };
     }
   }
-  return {
-    kind: 'ended',
-    setCookies: [
-      ...(stored.status === 'none' ? [] : [clearedCookie(setup, setup.cookies.session)]),
-      ...retiredNextAuthSessionCookies(cookieHeader),
-    ],
-  };
+  return { kind: 'ended', setCookies: endedSessionCookies(setup, cookieHeader) };
 }
 
 /**

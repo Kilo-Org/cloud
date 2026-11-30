@@ -273,6 +273,16 @@ describe('POST /v1/runs', () => {
       };
       const limited = await post(proxy, head);
       expect(limited.body.retryAfterSeconds).toBeGreaterThan(500);
+      // A direct GitHub 503 ignores Retry-After; only a relayed read honours it.
+      proxy.github.outage = { status: 503, headers: { 'retry-after': '120' } };
+      const busy = await post(proxy, head);
+      expect(busy.status).toBe(503);
+      expect(busy.body).toMatchObject({
+        status: 'unavailable',
+        reason: 'github_unavailable',
+        retryAfterSeconds: 30,
+      });
+      expect(busy.headers.get('Retry-After')).toBe('30');
     });
   });
 
@@ -458,23 +468,27 @@ describe('addressing the object (§1)', () => {
       await post(proxy, head);
       expect(proxy.routes).toEqual(['eu:runs']);
     });
-    // workerd implements no jurisdictions, so `wrangler dev` (development) addresses `runs` directly.
-    await withProxy({ vars: { MIGRATION_PROXY_ENVIRONMENT: 'development' } }, async proxy => {
-      const { head } = await readyRun(proxy);
-      proxy.sts.allow(
-        'local',
-        attested(
-          {
-            sha: head,
-            environment: 'staging',
-            jobWorkflowRef: 'Kilo-Org/cloud/.github/workflows/deploy-staging.yml@refs/heads/main',
-          },
-          'ci-db-migrate-staging'
-        )
-      );
-      expect((await post(proxy, head, 'local')).status).toBe(202);
-      expect(proxy.routes).toEqual(['plain:runs']);
-    });
+    // workerd implements no jurisdictions, so the local stack (staging, marked MIGRATION_PROXY_LOCAL)
+    // addresses `runs` directly.
+    await withProxy(
+      { vars: { MIGRATION_PROXY_ENVIRONMENT: 'staging', MIGRATION_PROXY_LOCAL: '1' } },
+      async proxy => {
+        const { head } = await readyRun(proxy);
+        proxy.sts.allow(
+          'local',
+          attested(
+            {
+              sha: head,
+              environment: 'staging',
+              jobWorkflowRef: 'Kilo-Org/cloud/.github/workflows/deploy-staging.yml@refs/heads/main',
+            },
+            'ci-db-migrate-staging'
+          )
+        );
+        expect((await post(proxy, head, 'local')).status).toBe(202);
+        expect(proxy.routes).toEqual(['plain:runs']);
+      }
+    );
   });
 });
 

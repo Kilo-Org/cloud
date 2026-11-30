@@ -3,22 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
 import { readGitTokenServiceSecret } from '../../../git-token-service/src/secrets';
 import { readKiloChatSecret } from '../../../kilo-chat/src/secrets';
-import { readSecurityAutoAnalysisSecret } from '../../../security-auto-analysis/src/secrets';
 import { readSessionIngestSecret } from '../../../session-ingest/src/secrets';
 import { PolicySchema, type Policy } from '../../src/policy/schema';
-import { repoRoot, shippedPolicyDocuments } from './repo';
+import { repoRoot, SHARED_SECRET_NAMES, shippedPolicyDocuments } from './repo';
 import { parseWorkerConfig } from './worker-configs';
-
-/**
- * The three names STS serves from `/shared`; every other name resolves from the Worker's own
- * `/workloads/<workload>` folder (src/policy/schema.ts `bundleFolder`). A copier row's STS lookup
- * name is therefore the canonical name itself, placed in the folder this list selects.
- */
-const SHARED_NAMES: readonly string[] = [
-  'INTERNAL_API_SECRET',
-  'NEXTAUTH_SECRET',
-  'CALLBACK_TOKEN_SECRET',
-];
 
 /** No policy secret may carry an environment suffix (src/policy/schema.ts): the folder picks it. */
 const ENVIRONMENT_SUFFIX = /_(PROD|PRODUCTION|STAGING|DEV|DEVELOPMENT)$/;
@@ -115,7 +103,7 @@ async function proveWorker<N extends string>(worker: WorkerUnderTest<N>): Promis
       workload: worker.workload,
       oldBinding: binding,
       storeSecretName: entry?.secret_name ?? '—',
-      stsLookup: SHARED_NAMES.includes(name)
+      stsLookup: SHARED_SECRET_NAMES.includes(name)
         ? `/shared/${name}`
         : `/workloads/${worker.workload}/${name}`,
       policyEntry: name,
@@ -147,12 +135,6 @@ async function proveWorker<N extends string>(worker: WorkerUnderTest<N>): Promis
 
 describe('the secrets copier table for batch D', () => {
   it('maps every policy secret to one binding and one store name in its wrangler manifest', async () => {
-    const securityAutoAnalysis = await proveWorker({
-      workload: 'security-auto-analysis',
-      configPath: 'services/security-auto-analysis/wrangler.jsonc',
-      names: ['INTERNAL_API_SECRET', 'CALLBACK_TOKEN_SECRET', 'NEXTAUTH_SECRET'],
-      read: readSecurityAutoAnalysisSecret,
-    });
     const sessionIngest = await proveWorker({
       workload: 'session-ingest',
       configPath: 'services/session-ingest/wrangler.jsonc',
@@ -192,14 +174,14 @@ describe('the secrets copier table for batch D', () => {
       identifierStoreBindings: ['BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID'],
     });
 
-    const rows = [...securityAutoAnalysis, ...sessionIngest, ...kiloChat, ...gitTokenService];
+    const rows = [...sessionIngest, ...kiloChat, ...gitTokenService];
 
     // No two rows name the same Worker binding, and every row is a policy entry the workload's
     // policy grants under the canonical name its STS folder resolves.
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(3 + 3 + 5 + 10);
+    expect(rows).toHaveLength(3 + 5 + 10);
     const policies = shippedPolicies();
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);

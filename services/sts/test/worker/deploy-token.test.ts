@@ -57,12 +57,14 @@ const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
 const DEPLOY_WORKFLOW = 'acme/bouncer/.github/workflows/deploy.yml@refs/heads/main';
 const OTHER_WORKFLOW = 'acme/other/.github/workflows/deploy.yml@refs/heads/main';
 const PLAIN_WORKFLOW = 'acme/bouncer/.github/workflows/lint.yml@refs/heads/main';
+/** A workflow whose parallel jobs each get a token: its policy sets maxPerRun. */
+const RUNS_WORKFLOW = 'acme/runs/.github/workflows/deploy.yml@refs/heads/main';
 const ACCOUNT_ID = '0123456789abcdef0123456789abcdef';
 const SCRIPTS_GROUP = 'a'.repeat(32);
 const CONTAINERS_GROUP = 'b'.repeat(32);
 const ROUTES_GROUP = 'c'.repeat(32);
 const ZONE_ID = 'd'.repeat(32);
-/** Nine further zones of the development environment, for the zone bound of the window check. */
+/** Nine further zones of the staging environment, for the zone bound of the window check. */
 const MORE_ZONES = Array.from({ length: 9 }, (_, index) =>
   (index + 1).toString(16).padStart(32, '0')
 );
@@ -78,7 +80,7 @@ const TEST_PINS: CloudflareDeployPins = {
     { id: CONTAINERS_GROUP, scope: 'account' },
     { id: ROUTES_GROUP, scope: 'zone' },
   ],
-  allowedZones: { development: [ZONE_ID, ...MORE_ZONES], staging: [], production: [ZONE_ID] },
+  allowedZones: { staging: [ZONE_ID, ...MORE_ZONES], production: [ZONE_ID] },
 };
 
 const GROUP_NAMES: Record<string, string> = {
@@ -90,7 +92,7 @@ const GROUP_NAMES: Record<string, string> = {
 function deployPolicy(workload: string, repository: string, workflow: string, ids: string[]) {
   return `
 workload: ${workload}
-environments: [development]
+environments: [staging]
 identity:
   kind: github-oidc
   repository: ${repository}
@@ -127,9 +129,16 @@ const authority: MintAuthority = {
         '322',
         '654',
       ]),
+      // maxPerRun: up to 3 tokens per run attempt, 1 run attempt holding tokens, 2 per hour.
+      'ci-deploy-runs.yaml': deployPolicy('ci-deploy-runs', 'acme/runs', RUNS_WORKFLOW, [
+        '323',
+        '654',
+      ])
+        .replace('maxActive: 2', 'maxActive: 1')
+        .replace('maxPerHour: 4', 'maxPerHour: 2\n    maxPerRun: 3'),
       'ci-bouncer-lint.yaml': `
 workload: ci-bouncer-lint
-environments: [development]
+environments: [staging]
 identity:
   kind: github-oidc
   repository: acme/bouncer
@@ -154,7 +163,7 @@ const CALLER = {
 } as const;
 
 function bouncerGrant(): CloudflareDeployGrant {
-  const grant = authority.policies.get('development', 'ci-deploy-bouncer')?.dynamic[0];
+  const grant = authority.policies.get('staging', 'ci-deploy-bouncer')?.dynamic[0];
   if (grant === undefined || grant.grant !== 'cloudflare-deploy') throw new Error('no grant');
   return grant;
 }
@@ -444,6 +453,19 @@ const OTHER_CLAIMS = {
   run_id: '7001',
 };
 
+/** A job of the maxPerRun workflow, in run `runId` attempt `runAttempt`. */
+function runsClaims(runId: string, runAttempt = '1'): Record<string, string> {
+  return {
+    ...JOB_CLAIMS,
+    sub: 'repo:acme@654/runs@323:environment:production',
+    repository: 'acme/runs',
+    repository_id: '323',
+    job_workflow_ref: RUNS_WORKFLOW,
+    run_id: runId,
+    run_attempt: runAttempt,
+  };
+}
+
 async function post(path: string, body: string, token?: string): Promise<Response> {
   const ctx = {
     waitUntil: (promise: Promise<unknown>) => {
@@ -689,7 +711,7 @@ describe('mint', () => {
       expires_on: string;
       policies: unknown;
     };
-    expect(body.name).toMatch(/^sts-development-ci-deploy-bouncer-9001-\d+$/);
+    expect(body.name).toMatch(/^sts-staging-ci-deploy-bouncer-9001-\d+$/);
     expect(body.policies).toEqual([
       {
         effect: 'allow',
@@ -719,7 +741,7 @@ describe('mint', () => {
     expect(events.map(event => event.type)).toEqual(['ai.kilo.sts.deploy_token.minted']);
     expect(events[0].data.attributes).toEqual({
       workload: 'ci-deploy-bouncer',
-      environment: 'development',
+      environment: 'staging',
       identity: 'github',
       channel: 'http',
       provider: 'cloudflare',
@@ -820,6 +842,61 @@ describe('mint', () => {
     expect(reasons).toEqual(expect.arrayContaining(['too_many_active', 'rate_limited']));
   });
 
+  it('counts maxActive and maxPerHour in run attempts under maxPerRun, and caps each attempt', async () => {
+    const cloudflare = installFakes(github);
+    // Three parallel jobs of one run each get a token, though maxActive is 1.
+    const tokens = [];
+    for (let job = 0; job < 3; job += 1)
+      tokens.push(issued((await mint(runsClaims('500'))).result));
+    const fourth = await mint(runsClaims('500'));
+    expect(fourth.status).toBe(429);
+    expect(fourth.result).toMatchObject({ status: 'limited', reason: 'run_limit' });
+    expect(Number(fourth.response.headers.get('retry-after'))).toBeGreaterThan(3000);
+
+    // Another run waits while the first holds an unexpired token, and gets its own once all are
+    // revoked.
+    const other = await mint(runsClaims('501'));
+    expect(other.result).toMatchObject({ status: 'limited', reason: 'too_many_active' });
+    for (const token of tokens) {
+      expect((await revoke(token.tokenId, runsClaims('500'))).status).toBe(200);
+    }
+    const second = issued((await mint(runsClaims('501'))).result);
+    expect((await revoke(second.tokenId, runsClaims('501'))).status).toBe(200);
+
+    // Two run attempts made tokens this hour: a third waits, a re-run attempt counts as a new one,
+    // and a further job of a counted attempt still gets its token.
+    const third = await mint(runsClaims('502'));
+    expect(third.result).toMatchObject({ status: 'limited', reason: 'rate_limited' });
+    const rerun = await mint(runsClaims('500', '2'));
+    expect(rerun.result).toMatchObject({ status: 'limited', reason: 'rate_limited' });
+    const sameRun = issued((await mint(runsClaims('501'))).result);
+    expect((await revoke(sameRun.tokenId, runsClaims('501'))).status).toBe(200);
+    expect(cloudflare.creates()).toHaveLength(5);
+
+    // An hour later the first two attempts left the hour: the re-run attempt gets its token.
+    advanceClock(3600_000 + 1000);
+    issued((await mint(runsClaims('500', '2'))).result);
+    const reasons = (await flushedDenials()).map(event => event.data.attributes.reason);
+    expect(reasons).toEqual(
+      expect.arrayContaining(['run_limit', 'too_many_active', 'rate_limited'])
+    );
+  });
+
+  it('lets a later job of a run that already minted this hour in while another run holds tokens', async () => {
+    installFakes(github);
+    // An ordered path: the first job's token is revoked before the next job of the run starts.
+    const first = issued((await mint(runsClaims('600'))).result);
+    expect((await revoke(first.tokenId, runsClaims('600'))).status).toBe(200);
+    issued((await mint(runsClaims('601'))).result);
+    // Run 601 holds an unexpired token (maxActive 1), yet run 600 was counted this hour.
+    expect((await mint(runsClaims('600'))).result).toMatchObject({ status: 'ok' });
+    // A run attempt that made no token this hour still waits.
+    expect((await mint(runsClaims('602'))).result).toMatchObject({
+      status: 'limited',
+      reason: 'too_many_active',
+    });
+  });
+
   it('answers unavailable without the minting credential, and makes no Cloudflare call', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -838,7 +915,7 @@ describe('mint', () => {
       getDeployTokenStub(env, config),
       async (_instance, state) =>
         new DeployTokenDO(state, { ...env, CF_DEPLOY_ACCOUNT_ID: '' }).mint({
-          environment: 'development',
+          environment: 'staging',
           caller: {
             workload: 'ci-deploy-bouncer',
             identity: 'github',
@@ -895,11 +972,11 @@ describe('mint', () => {
   it('makes no token for a request that reached the object after its budget', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    const policy = authority.policies.get('development', 'ci-deploy-bouncer');
+    const policy = authority.policies.get('staging', 'ci-deploy-bouncer');
     const grant = policy?.dynamic[0];
     if (grant === undefined || grant.grant !== 'cloudflare-deploy') throw new Error('no grant');
     const result = await getDeployTokenStub(env, config).mint({
-      environment: 'development',
+      environment: 'staging',
       caller: {
         workload: 'ci-deploy-bouncer',
         identity: 'github',
@@ -1008,7 +1085,7 @@ describe('mint', () => {
       'UPDATE deploy_token SET outcome_unknown = 1 WHERE token_id IS NULL AND slot > (SELECT min(slot) FROM deploy_token)'
     );
     await sqlInObject(
-      `INSERT INTO deploy_token_sweep_retry (token_id, token_name, expires_at, retry_at) VALUES ('${'1'.repeat(32)}', 'sts-development-ci-deploy-bouncer-1-9', 0, ${Date.now() + 3600_000})`
+      `INSERT INTO deploy_token_sweep_retry (token_id, token_name, expires_at, retry_at) VALUES ('${'1'.repeat(32)}', 'sts-staging-ci-deploy-bouncer-1-9', 0, ${Date.now() + 3600_000})`
     );
     expect((await mint()).result).toMatchObject({ status: 'limited', reason: 'account_limit' });
     await sqlInObject('DELETE FROM deploy_token_sweep_retry');
@@ -1087,7 +1164,7 @@ describe('mint', () => {
     ],
     [
       'a zone outside its environment',
-      { ...TEST_PINS, allowedZones: { ...TEST_PINS.allowedZones, development: MORE_ZONES } },
+      { ...TEST_PINS, allowedZones: { ...TEST_PINS.allowedZones, staging: MORE_ZONES } },
     ],
   ])('refuses to mint a grant that lists %s, with no Cloudflare call', async (_name, pins) => {
     const cloudflare = installFakes(github);
@@ -1099,7 +1176,7 @@ describe('mint', () => {
       getDeployTokenStub(env, config),
       async (_instance, state) =>
         await new PinnedDeployTokenDO(state, env).mint({
-          environment: 'development',
+          environment: 'staging',
           caller: CALLER,
           grant: bouncerGrant(),
           requestedAt: Date.now(),
@@ -1122,7 +1199,7 @@ describe('mint', () => {
       );
     }
     const result = await getDeployTokenStub(env, config).mint({
-      environment: 'development',
+      environment: 'staging',
       caller: CALLER,
       grant: { ...bouncerGrant(), maxActive: 1, maxPerHour: 2 },
       requestedAt: Date.now(),
@@ -1148,9 +1225,7 @@ describe('mint', () => {
       httpStatus: 401,
       runId: '9001',
     });
-    expect(failed.data.attributes.tokenName).toMatch(
-      /^sts-development-ci-deploy-bouncer-9001-\d+$/
-    );
+    expect(failed.data.attributes.tokenName).toMatch(/^sts-staging-ci-deploy-bouncer-9001-\d+$/);
     expect((await credentialHold())?.hold_ms).toBe(DEPLOY_TOKEN_CREDENTIAL_REFUSED_HOLD_MS);
     cloudflare.setCreateStatus(200);
     issued((await mint()).result);
@@ -1365,7 +1440,7 @@ describe('reaper', () => {
     const past = new Date(Date.now() - 60_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
     const future = new Date(Date.now() + 600_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
     cloudflare.tokens.set('1'.repeat(32), {
-      name: 'sts-development-ci-deploy-bouncer-1-9',
+      name: 'sts-staging-ci-deploy-bouncer-1-9',
       expiresOn: past,
     });
     cloudflare.tokens.set('2'.repeat(32), {
@@ -1373,13 +1448,13 @@ describe('reaper', () => {
       expiresOn: past,
     });
     cloudflare.tokens.set('3'.repeat(32), {
-      name: 'sts-development-ci-deploy-bouncer-2-9',
+      name: 'sts-staging-ci-deploy-bouncer-2-9',
       expiresOn: future,
     });
     cloudflare.tokens.set('4'.repeat(32), { name: 'someone-elses-token', expiresOn: past });
     // A token of this environment's prefix without an expiry is never one STS handed over.
     cloudflare.tokens.set('5'.repeat(32), {
-      name: 'sts-development-ci-deploy-bouncer-3-9',
+      name: 'sts-staging-ci-deploy-bouncer-3-9',
       expiresOn: '',
     });
     await sqlInObject('UPDATE deploy_token_sweep SET next_sweep_at = 0');
@@ -1398,7 +1473,7 @@ describe('reaper', () => {
       expect.objectContaining({
         source: 'sweep',
         tokenId: '1'.repeat(32),
-        tokenName: 'sts-development-ci-deploy-bouncer-1-9',
+        tokenName: 'sts-staging-ci-deploy-bouncer-1-9',
         result: 'deleted',
       }),
       expect.objectContaining({ source: 'sweep', tokenId: '5'.repeat(32), result: 'deleted' }),
@@ -1516,7 +1591,7 @@ describe('reaper', () => {
     const stuck = '1'.repeat(32);
     const later = '2'.repeat(32);
     cloudflare.tokens.set(stuck, {
-      name: 'sts-development-ci-deploy-bouncer-1-9',
+      name: 'sts-staging-ci-deploy-bouncer-1-9',
       expiresOn: past,
     });
     // The rest of the first page: tokens the sweep leaves alone.
@@ -1527,7 +1602,7 @@ describe('reaper', () => {
       });
     }
     cloudflare.tokens.set(later, {
-      name: 'sts-development-ci-deploy-bouncer-2-9',
+      name: 'sts-staging-ci-deploy-bouncer-2-9',
       expiresOn: past,
     });
     // A token an earlier minting token created, which this one may not delete.
@@ -1561,7 +1636,7 @@ describe('reaper', () => {
     issued((await mint()).result);
     const stuck = '1'.repeat(32);
     cloudflare.tokens.set(stuck, {
-      name: 'sts-development-ci-deploy-bouncer-1-9',
+      name: 'sts-staging-ci-deploy-bouncer-1-9',
       expiresOn: cloudflareIso(Date.now() - 60_000),
     });
     // A 5xx that never clears.
@@ -1614,11 +1689,11 @@ describe('reaper', () => {
     const first = '1'.repeat(32);
     const second = '2'.repeat(32);
     cloudflare.tokens.set(first, {
-      name: 'sts-development-ci-deploy-bouncer-1-9',
+      name: 'sts-staging-ci-deploy-bouncer-1-9',
       expiresOn: past,
     });
     cloudflare.tokens.set(second, {
-      name: 'sts-development-ci-deploy-bouncer-2-9',
+      name: 'sts-staging-ci-deploy-bouncer-2-9',
       expiresOn: past,
     });
     // A 429 without Retry-After still asks STS to wait.
@@ -1679,7 +1754,7 @@ describe('reaper', () => {
       expect.objectContaining({
         outcome: 'unknown',
         slot: 41,
-        tokenName: 'sts-development-ci-deploy-bouncer-1-41',
+        tokenName: 'sts-staging-ci-deploy-bouncer-1-41',
         workload: 'ci-deploy-bouncer',
       }),
     ]);
@@ -1714,7 +1789,7 @@ describe('window check', () => {
     const flagged = await deployTokenEvents('unexpected_script');
     expect(flagged.map(event => event.data.attributes)).toEqual([
       {
-        environment: 'development',
+        environment: 'staging',
         provider: 'cloudflare',
         script: 'evil-worker',
         modifiedAt: expect.any(String),
@@ -1826,7 +1901,7 @@ describe('window check', () => {
     );
     expect(flagged).toHaveLength(2);
     expect(flagged[1]).toEqual({
-      environment: 'development',
+      environment: 'staging',
       provider: 'cloudflare',
       zone: ZONE_ID,
       routeId: 'route-own',
@@ -1881,7 +1956,7 @@ describe('window check', () => {
       const ids: string[] = [];
       for (const name of ['alpha', 'beta']) {
         const minted = await instance.mint({
-          environment: 'development',
+          environment: 'staging',
           caller: CALLER,
           grant: {
             ...grant,
@@ -1901,7 +1976,7 @@ describe('window check', () => {
     ]);
     await runInDurableObject(stub, async instance => {
       for (const tokenId of tokenIds) {
-        await instance.revoke({ environment: 'development', caller: CALLER, tokenId });
+        await instance.revoke({ environment: 'staging', caller: CALLER, tokenId });
       }
     });
     advanceClock(3 * 60_000);
@@ -1950,7 +2025,7 @@ describe('window check', () => {
     const tokenIds: string[] = [];
     for (const zones of [zoneIds.slice(0, 4), zoneIds.slice(4, 8), zoneIds.slice(8)]) {
       const minted = await stub.mint({
-        environment: 'development',
+        environment: 'staging',
         caller: CALLER,
         grant: { ...bouncerGrant(), zones, maxActive: 3, maxPerHour: 12 },
         requestedAt: Date.now(),
@@ -1959,7 +2034,7 @@ describe('window check', () => {
       tokenIds.push(minted.tokenId);
     }
     for (const tokenId of tokenIds) {
-      expect(await stub.revoke({ environment: 'development', caller: CALLER, tokenId })).toEqual({
+      expect(await stub.revoke({ environment: 'staging', caller: CALLER, tokenId })).toEqual({
         status: 'revoked',
       });
     }
@@ -2087,6 +2162,23 @@ dynamic:${value.grant}
     ]);
   });
 
+  it('snapshots maxPerRun, and accepts a grant with no intended script', () => {
+    const index = load(
+      policyFile({
+        grant: base.grant
+          .replace('    intendedScripts: [x]\n', '')
+          .replace('maxPerHour: 2', 'maxPerHour: 2\n    maxPerRun: 40'),
+      })
+    );
+    expect(index.get('production', 'ci-deploy-x')?.dynamic[0]).toMatchObject({
+      maxPerRun: 40,
+      intendedScripts: [],
+    });
+    expect(index.snapshot('production')[0].dynamic).toEqual([
+      'cloudflare-deploy:x-deploy:3600:1:2:aaaaaaaa::run40',
+    ]);
+  });
+
   it.each([
     [
       'a worker-binding policy',
@@ -2094,10 +2186,10 @@ dynamic:${value.grant}
       'only for a github-oidc policy',
     ],
     [
-      // A development-only policy, so the production rule cannot be the one that refuses it.
+      // A staging-only policy, so the production rule cannot be the one that refuses it.
       'a GitHub policy without an environment',
       {
-        environments: ['development'],
+        environments: ['staging'],
         identity: base.identity.replace('  environment: production\n', ''),
       },
       'with dynamic cloudflare-deploy must bind identity.environment',
@@ -2115,7 +2207,7 @@ dynamic:${value.grant}
       // Development only, so the production rule cannot be the one that refuses it.
       'a non-production policy that accepts another ref, while the account is shared',
       {
-        environments: ['development'],
+        environments: ['staging'],
         identity: base.identity.replace(
           'events: [push]',
           'events: [push]\n  refs: [refs/heads/main, refs/heads/feature-x]'
@@ -2133,6 +2225,30 @@ dynamic:${value.grant}
       'maxPerHour above 12',
       { grant: base.grant.replace('maxPerHour: 2', 'maxPerHour: 13') },
       'maxPerHour is above 12',
+    ],
+    [
+      'maxPerRun above 64',
+      { grant: base.grant.replace('maxPerHour: 2', 'maxPerHour: 2\n    maxPerRun: 65') },
+      'does not match the policy schema',
+    ],
+    [
+      'maxActive times maxPerRun above the environment share of 100 tokens',
+      {
+        grant: base.grant
+          .replace('maxActive: 1', 'maxActive: 2')
+          .replace('maxPerHour: 2', 'maxPerHour: 2\n    maxPerRun: 51'),
+      },
+      'maxActive times maxPerRun is above 100',
+    ],
+    [
+      'more than 64 intended scripts',
+      {
+        grant: base.grant.replace(
+          'intendedScripts: [x]',
+          `intendedScripts: [${Array.from({ length: 65 }, (_, index) => `w${String(index)}`).join(', ')}]`
+        ),
+      },
+      'does not match the policy schema',
     ],
     [
       'a group that creates API tokens',
@@ -2232,6 +2348,7 @@ secrets: [${CLOUDFLARE_MINTING_TOKEN_SECRET}]
     const pins: CloudflareDeployPins = {
       ...TEST_PINS,
       allowedGroups: [{ id: SCRIPTS_GROUP, scope: 'zone' }],
+      allowedZones: { staging: [], production: [ZONE_ID] },
     };
     expect(() =>
       loadPolicies({ 'ci-deploy-x.yaml': zoned }, { cloudflareDeployPins: pins })

@@ -82,7 +82,7 @@ function boundKinds(effective: Effective): string[] {
 }
 
 describe('session-ingest wrangler.jsonc', () => {
-  it('keeps the production render as it was', () => {
+  it('keeps the production render as it was, plus the admission observation flag', () => {
     const production = unstable_readConfig({ config });
 
     expect(production.name).toBe('session-ingest');
@@ -99,7 +99,12 @@ describe('session-ingest wrangler.jsonc', () => {
       traces: { enabled: false },
     });
     expect(production.placement).toEqual({ mode: 'smart' });
-    expect(production.vars).toEqual({ ...VARS, SECRETS_SOURCE: 'secrets-store' });
+    expect(production.vars).toEqual({
+      ...VARS,
+      SECRETS_SOURCE: 'secrets-store',
+      SECRETS_COMPARE_ENABLED: 'true',
+      KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'true',
+    });
     expect(boundKinds(production)).toEqual([
       'durable_objects',
       'hyperdrive',
@@ -164,7 +169,7 @@ describe('session-ingest wrangler.jsonc', () => {
     ]);
   });
 
-  it('closes staging: its live v2 Durable Objects only, no ingress, schedule, Logpush or logs', () => {
+  it('closes staging: its live v2 Durable Objects only, no ingress, schedule or Workers Logs', () => {
     const staging = unstable_readConfig({ config, env: 'staging' });
 
     expect(staging.name).toBe('session-ingest-staging');
@@ -174,7 +179,7 @@ describe('session-ingest wrangler.jsonc', () => {
     expect(staging.routes ?? []).toEqual([]);
     expect(staging.route).toBeUndefined();
     expect(staging.triggers).toEqual({ crons: [] });
-    expect(staging.logpush).toBe(false);
+    expect(staging.logpush).toBe(true);
     expect(staging.observability).toEqual({ enabled: false, traces: { enabled: false } });
     expect(staging.vars).toEqual(VARS);
 

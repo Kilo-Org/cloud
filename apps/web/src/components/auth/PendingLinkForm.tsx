@@ -2,7 +2,8 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { signIn, signOut } from 'next-auth/react';
+import { signIn } from 'next-auth/react';
+import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import * as z from 'zod';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import { AuthProviderIdSchema, getProviderById } from '@/lib/auth/provider-metadata';
@@ -109,6 +110,7 @@ export function PendingLinkForm({
   initialError?: string;
   confirm?: boolean;
 }) {
+  const signOutBrowser = useBrowserSignOut();
   const [view, setView] = useState<ViewState>({ kind: 'loading' });
   const [code, setCode] = useState('');
   const [codeSent, setCodeSent] = useState(false);
@@ -446,7 +448,7 @@ export function PendingLinkForm({
       </p>
       <button
         type="button"
-        onClick={() => void signOut({ callbackUrl: '/users/pending-link' })}
+        onClick={() => void signOutBrowser({ callbackUrl: '/users/pending-link' })}
         className="underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center"
       >
         Sign out and retry
@@ -469,7 +471,7 @@ export function PendingLinkForm({
       <p className="mb-3">{SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES[bannerError]}</p>
       <button
         type="button"
-        onClick={() => void signOut({ callbackUrl: '/users/pending-link' })}
+        onClick={() => void signOutBrowser({ callbackUrl: '/users/pending-link' })}
         className="underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center"
       >
         Sign out and sign in again

@@ -9,5 +9,7 @@ export type HonoContext = {
     authToken?: string;
     botId?: string;
     validatedSessionAccess?: ValidatedSessionAccess;
+    codeReviewBindingAction?: 'prepareSession' | 'updateSession';
+    codeReviewBindingBypass?: true;
   };
 };

@@ -415,7 +415,7 @@ function servingKey({ provider, model }: DirectByokCatalogModel): DirectByokCata
 }
 
 async function getCatalogModeServing(
-  keys: EnabledByokProvider[],
+  keys: readonly EnabledByokProvider[],
   isServingAllowed: DirectByokCatalogServingCheck
 ): Promise<DirectByokCatalogServing> {
   const modelsByModelId: CatalogModeModels = new Map();
@@ -461,16 +461,14 @@ export async function getDirectByokCatalogModelIds(
 }
 
 /**
- * Resolves a stored model reference, such as a custom router entry, for the owner's
+ * Resolves a stored model reference, such as a custom router entry, for the owner's enabled
  * keys: a bespoke id of a catalog-mode key becomes its catalog id, or null when it has none. Any
  * other id is returned unchanged.
  */
-export async function createDirectByokReferenceResolver(
-  owner: ByokOwner
-): Promise<(modelId: string) => Promise<string | null>> {
-  const catalogModeProviders = providersOfKeys(await getEnabledByokProviders(readDb, owner), {
-    catalogMode: true,
-  });
+export function createDirectByokReferenceResolver(
+  enabledKeys: readonly EnabledByokProvider[]
+): (modelId: string) => Promise<string | null> {
+  const catalogModeProviders = providersOfKeys(enabledKeys, { catalogMode: true });
   return async modelId => {
     if (catalogModeProviders.length === 0) return modelId;
     const directByok = await getDirectByokModel(modelId, catalogModeProviders);

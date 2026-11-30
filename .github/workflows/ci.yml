@@ -177,6 +177,8 @@ jobs:
         if: steps.filter_resources.outputs.resources == 'true' || steps.filter_resources_retry.outputs.resources == 'true' || steps.resources_base.outputs.manifests == 'true'
         run: pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts
 
+      # The browser ACL inventory is checked by plugin-contract, not built or
+      # imported by any workspace. Product path filters exclude that file alone.
       - name: Detect changes
         id: filter
         continue-on-error: true
@@ -198,7 +200,7 @@ jobs:
               - 'apps/web/jest.config.ts'
               - 'apps/web/postcss.config.mjs'
               - 'apps/web/sentry.*'
-              - 'packages/db/**'
+              - 'packages/db/!(src/browser-acl-inventory.tsv)'
               - 'packages/encryption/**'
               - 'packages/trpc/**'
               - 'packages/web-shared/**'
@@ -217,7 +219,7 @@ jobs:
               - 'apps/ai-gateway/**'
               - 'apps/web/.env'
               - 'apps/web/.env.test'
-              - 'packages/**'
+              - 'packages/!(db/src/browser-acl-inventory.tsv)'
               - '.github/workflows/ci.yml'
               - 'package.json'
               - 'pnpm-lock.yaml'
@@ -244,7 +246,7 @@ jobs:
               - 'apps/web/jest.config.ts'
               - 'apps/web/postcss.config.mjs'
               - 'apps/web/sentry.*'
-              - 'packages/db/**'
+              - 'packages/db/!(src/browser-acl-inventory.tsv)'
               - 'packages/encryption/**'
               - 'packages/trpc/**'
               - 'packages/web-shared/**'
@@ -263,7 +265,7 @@ jobs:
               - 'apps/ai-gateway/**'
               - 'apps/web/.env'
               - 'apps/web/.env.test'
-              - 'packages/**'
+              - 'packages/!(db/src/browser-acl-inventory.tsv)'
               - '.github/workflows/ci.yml'
               - 'package.json'
               - 'pnpm-lock.yaml'
@@ -350,7 +352,7 @@ jobs:
           filters: |
             session_sync:
               - 'services/session-sync/**'
-              - 'packages/db/**'
+              - 'packages/db/!(src/browser-acl-inventory.tsv)'
               - 'packages/worker-utils/**'
               - '.github/workflows/ci.yml'
               - 'pnpm-lock.yaml'
@@ -362,7 +364,7 @@ jobs:
           filters: |
             session_sync:
               - 'services/session-sync/**'
-              - 'packages/db/**'
+              - 'packages/db/!(src/browser-acl-inventory.tsv)'
               - 'packages/worker-utils/**'
               - '.github/workflows/ci.yml'
               - 'pnpm-lock.yaml'
@@ -411,6 +413,7 @@ jobs:
               - 'services/*/wrangler.json'
               - 'services/*/wrangler.jsonc'
               - 'services/*/wrangler.toml'
+              - 'services/sts/policy/ci-deploy-cloud*.yaml'
               - 'packages/harness-sdk/tsconfig.json'
               - 'package.json'
               - '**/package.json'
@@ -436,6 +439,7 @@ jobs:
               - 'services/*/wrangler.json'
               - 'services/*/wrangler.jsonc'
               - 'services/*/wrangler.toml'
+              - 'services/sts/policy/ci-deploy-cloud*.yaml'
               - 'packages/harness-sdk/tsconfig.json'
               - 'package.json'
               - '**/package.json'
@@ -482,14 +486,17 @@ jobs:
               - 'apps/mobile/src/app/**'
               - 'services/*/package.json'
               - 'services/*/wrangler.jsonc'
+              - 'services/notifications/src/secrets.ts'
+              - 'services/sts/policy/notifications.yaml'
               - 'services/auto-routing/.dev.vars.example'
               - 'services/container-usage-meter/.dev.vars.example'
               - 'services/cloud-agent-next/test/e2e/**'
               - '.github/workflows/mobile-native-build.yml'
               - '.github/workflows/extension-store-release.yml'
               - '.github/workflows/kilo-mcp-release.yml'
+              - '.github/workflows/runtime-copy.yml'
               - 'apps/extension/wxt.config.ts'
-              - 'packages/db/**'
+              - 'packages/db/!(src/browser-acl-inventory.tsv)'
               - 'packages/worker-utils/**'
               - 'packages/session-ingest-contracts/**'
               - 'package.json'
@@ -515,14 +522,17 @@ jobs:
               - 'apps/mobile/src/app/**'
               - 'services/*/package.json'
               - 'services/*/wrangler.jsonc'
+              - 'services/notifications/src/secrets.ts'
+              - 'services/sts/policy/notifications.yaml'
               - 'services/auto-routing/.dev.vars.example'
               - 'services/container-usage-meter/.dev.vars.example'
               - 'services/cloud-agent-next/test/e2e/**'
               - '.github/workflows/mobile-native-build.yml'
               - '.github/workflows/extension-store-release.yml'
               - '.github/workflows/kilo-mcp-release.yml'
+              - '.github/workflows/runtime-copy.yml'
               - 'apps/extension/wxt.config.ts'
-              - 'packages/db/**'
+              - 'packages/db/!(src/browser-acl-inventory.tsv)'
               - 'packages/worker-utils/**'
               - 'packages/session-ingest-contracts/**'
               - 'package.json'
@@ -545,7 +555,7 @@ jobs:
             test_scripts_db:
               - 'services/session-ingest/**'
               - 'services/container-usage-meter/**'
-              - 'packages/db/**'
+              - 'packages/db/!(src/browser-acl-inventory.tsv)'
               - 'packages/encryption/**'
               - 'packages/app-shared/**'
               - 'packages/notifications/**'
@@ -566,7 +576,7 @@ jobs:
             test_scripts_db:
               - 'services/session-ingest/**'
               - 'services/container-usage-meter/**'
-              - 'packages/db/**'
+              - 'packages/db/!(src/browser-acl-inventory.tsv)'
               - 'packages/encryption/**'
               - 'packages/app-shared/**'
               - 'packages/notifications/**'
@@ -717,13 +727,24 @@ jobs:
           scripts/changed-workspaces.test.mjs
           scripts/changes-filter-retry.test.mjs
           scripts/typecheck-ci.test.mjs
+          scripts/deploy-bundle.test.mjs
           scripts/deployment-workflows.test.mjs
+          scripts/vercel-live-commit.test.mjs
+          scripts/vercel-app-decision.test.mjs
+          scripts/workflow-fingerprint.test.mjs
           scripts/main-workflow-failure.test.mjs
           scripts/production-deploy-failure.test.mjs
+          scripts/copy-secrets-to-infisical.test.mjs
+          scripts/copy-ci-secrets-oidc.test.mjs
           scripts/meta-janitor-approve.test.mjs
           scripts/mobile-sbom-workflow.test.mjs
           scripts/sts-deployment-watch.test.mjs
           scripts/wrangler-nonproduction-fence.test.mjs
+          scripts/sts-deploy-token.test.mjs
+          scripts/inherit-secret-bindings.test.mjs
+          scripts/r2-temp-credentials.test.mjs
+          scripts/sts-bundle-action.test.mjs
+          scripts/cloud-agent-e2e-workflow.test.mjs
 
       # The same split for the release workflow: a PR that changes it alone
       # trips no product filter, and its test runs in no other job, so its
@@ -740,11 +761,9 @@ jobs:
   # carry an exact exception (scripts/verifier-inventory.test.mjs). All of them
   # read product files rather than the workflows, so a path filter that gates
   # them would have to name those product paths. This job therefore runs on
-  # every run, installs nothing (the inventory suite imports only Node
-  # built-ins), and the required `test` job needs it, so a drift still blocks
-  # the merge.
+  # every run alongside path detection. It installs nothing, and the required
+  # `test` job needs it, so a drift still blocks the merge.
   plugin-contract:
-    needs: changes
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     # 10 not 5: the Blacksmith checkout's mirror refresh took ~400 s (3 x 120 s
     # fetch attempts plus waits) in a slowdown, and that post step had no room in
@@ -772,6 +791,9 @@ jobs:
 
       - name: Phase 4 verifier inventory
         run: node --test scripts/verifier-inventory.test.mjs
+
+      - name: Browser ACL inventory
+        run: node --test scripts/browser-acl-inventory.test.mjs
 
   # One producer for the tRPC declarations. Both matrices used to run the
   # trpc-declarations action behind `matrix.group == 'trpc'`, so a cache miss

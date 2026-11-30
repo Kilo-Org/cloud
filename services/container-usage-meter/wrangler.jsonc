@@ -22,16 +22,22 @@
     "traces": { "enabled": false },
   },
   "vars": {
+    // Fixes where every runtime secret read goes (src/secrets.ts): `production` reads the STS
+    // bundle over the `STS` binding and never falls back; its first non-empty read in an isolate
+    // logs `container_usage_meter_secret_source_read`. `development` (local dev sets it in
+    // .dev.vars) reads the Secrets Store binding below. Any other value refuses every read.
+    "WORKER_ENV": "production",
     "KILOCODE_BACKEND_BASE_URL": "https://api.kilo.ai",
+    // `WEB_INTERNAL_AUTH` (decision D59) is unset, so the compute-balance-alert call sends
+    // `INTERNAL_API_SECRET` (read from the source `WORKER_ENV` fixes) as `X-Internal-Secret`.
+    // `"sts"` sends a `web:compute-balance-alert.send` STS service token minted over the `STS`
+    // binding instead; set it only once STS grants the scope and the route accepts STS. Removing
+    // it is the rollback.
     "CONTAINER_BILLING_SERVICES": "cloud-agent-next",
     "CONTAINER_BILLING_USER_IDS": "",
     "CONTAINER_BILLING_ORG_IDS": "",
     "CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     "CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS": "10000000",
-    // Where every runtime secret read goes: `secrets-store` (the Secrets Store binding below) or
-    // `sts` (the bundle over the `STS` binding). An absent value means `secrets-store`; any other
-    // value refuses every read. The `sts` source never falls back to the Secrets Store.
-    "SECRETS_SOURCE": "secrets-store",
   },
   // CONTAINER_BILLING_CLOUD_AGENT_USER_IDS (personal Cloud Agent payers) is a
   // Worker secret, not a checked-in var. Both Cloud Agent payer lists are
@@ -51,8 +57,8 @@
   ],
   // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
   // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-  // container-usage-meter.yaml grants INTERNAL_API_SECRET. Nothing reads it while SECRETS_SOURCE
-  // is `secrets-store`.
+  // container-usage-meter.yaml grants INTERNAL_API_SECRET, resolved from /shared. Production
+  // reads its secret only here.
   "services": [
     {
       "binding": "STS",
@@ -61,6 +67,9 @@
       "props": { "caller": "container-usage-meter" },
     },
   ],
+  // Production never reads this binding (src/secrets.ts); it stays bound so reverting the change
+  // that fixed production on STS needs no binding change. Local dev reads the local Secrets Store
+  // copy `pnpm dev:env` seeds.
   "secrets_store_secrets": [
     {
       "binding": "INTERNAL_API_SECRET_PROD",

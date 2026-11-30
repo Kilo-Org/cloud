@@ -101,7 +101,9 @@ export async function serveMint(
   const allowed = decisions.filter(decision => decision.reason === null);
 
   let signed = new Map<string, IssuedToken>();
+  let signerElapsedMs = 0;
   if (allowed.length > 0) {
+    const started = performance.now();
     const outcome = await callWithDeadline(
       async () =>
         await getTokenSignerStub(env, config, pickTokenSignerShard()).mint({
@@ -113,14 +115,14 @@ export async function serveMint(
         }),
       TOKEN_SIGNER_DEADLINE_MS
     );
+    signerElapsedMs = Math.round(performance.now() - started);
     if (outcome.status !== 'answered' || outcome.value.status === 'unavailable') {
       console.error('sts: token signer call failed; no token is returned', {
+        stage: 'signer',
         workload: caller.workload,
         outcome: outcome.status === 'answered' ? 'unavailable' : outcome.status,
-        reason:
-          outcome.status === 'failed' && outcome.error instanceof Error
-            ? outcome.error.name
-            : 'none',
+        elapsedMs: signerElapsedMs,
+        retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
       });
       recordRefusals(env, config, caller, decisions, waitUntil);
       return { status: 'unavailable', retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS };
@@ -143,7 +145,13 @@ export async function serveMint(
     const issued = signed.get(audience);
     // The signer answers one token per allowed entry; anything else returns no token at all.
     if (issued === undefined) {
-      console.error('sts: token signer answered without a requested token', { audience });
+      console.error('sts: token signer answered without a requested token', {
+        stage: 'signer',
+        workload: caller.workload,
+        outcome: 'incomplete',
+        elapsedMs: signerElapsedMs,
+        retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+      });
       return { status: 'unavailable', retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS };
     }
     tokens.push(issued);

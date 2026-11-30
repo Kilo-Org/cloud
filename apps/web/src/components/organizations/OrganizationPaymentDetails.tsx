@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams, usePathname, useRouter } from 'next/navigation';
-import { useSession } from 'next-auth/react';
+import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import { toast } from 'sonner';
 import type {
   OrganizationRole,
@@ -36,8 +36,7 @@ export function OrganizationPaymentDetails({ organizationId, role, isAutoTopUpEn
   const [timePeriod, setTimePeriod] = useState<TimePeriod>('year');
   const [isSpendingAlertsModalOpen, setIsSpendingAlertsModalOpen] = useState(false);
   const userRole = role;
-  const session = useSession();
-  const isKiloAdmin = session?.data?.isAdmin ?? false;
+  const { isAdmin: isKiloAdmin } = useBrowserViewer();
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
   const expiringCreditGroups = useExpiringCredits(organizationId);
   const searchParams = useSearchParams();

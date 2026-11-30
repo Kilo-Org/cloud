@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
+// Node's URL: `readFileSync` does not accept the Workers runtime's global `URL`.
+import { URL } from 'node:url';
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 import { z } from 'zod';
 import {
@@ -188,6 +190,7 @@ function manualStartEnv(): CloudflareEnv {
       }),
     },
     NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
+    ENVIRONMENT: 'development',
     INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
     CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
   } as unknown as CloudflareEnv;
@@ -276,6 +279,7 @@ describe('processManualAnalysisStart', () => {
             getTokenForRepo: async () => ({ success: true, token: 'github-token' }),
           },
           NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
+          ENVIRONMENT: 'development',
           INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
           CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         } as unknown as CloudflareEnv,
@@ -314,6 +318,7 @@ describe('processManualAnalysisStart', () => {
       env: {
         GIT_TOKEN_SERVICE: { getTokenForRepo: async () => ({ success: true, token: 't' }) },
         NEXTAUTH_SECRET: { get: async () => 's' },
+        ENVIRONMENT: 'development',
         INTERNAL_API_SECRET: { get: async () => 's' },
         CALLBACK_TOKEN_SECRET: { get: async () => 's' },
       } as unknown as CloudflareEnv,
@@ -332,6 +337,7 @@ describe('processManualAnalysisStart', () => {
       env: {
         GIT_TOKEN_SERVICE: { getTokenForRepo: async () => ({ success: true, token: 't' }) },
         NEXTAUTH_SECRET: { get: async () => 's' },
+        ENVIRONMENT: 'development',
         INTERNAL_API_SECRET: { get: async () => 's' },
         CALLBACK_TOKEN_SECRET: { get: async () => 's' },
       } as unknown as CloudflareEnv,
@@ -443,6 +449,7 @@ describe('processManualAnalysisStart', () => {
             }),
           },
           NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
+          ENVIRONMENT: 'development',
           INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
           CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         } as unknown as CloudflareEnv,
@@ -561,10 +568,10 @@ describe('processManualAnalysisStart', () => {
             }),
           },
           NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
+          ENVIRONMENT: 'development',
           INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
           CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
           CLOUD_AGENT_NEXT: { fetch: cloudAgentFetch },
-          ENVIRONMENT: 'development',
         } as unknown as CloudflareEnv,
         command: { ...command, restartActive: true },
       })
@@ -632,6 +639,7 @@ describe('processManualAnalysisStart', () => {
             getTokenForRepo: async () => ({ success: false, reason: 'no_installation_found' }),
           },
           NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
+          ENVIRONMENT: 'development',
           INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
           CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         } as unknown as CloudflareEnv,
@@ -682,9 +690,9 @@ describe('processManualAnalysisStart', () => {
             }),
           },
           NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
+          ENVIRONMENT: 'development',
           INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
           CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
-          ENVIRONMENT: 'development',
         } as unknown as CloudflareEnv,
         command: { ...command, restartActive: true },
       })
@@ -725,6 +733,7 @@ describe('processManualAnalysisStart', () => {
             }),
           },
           NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
+          ENVIRONMENT: 'development',
           INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
           CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         } as unknown as CloudflareEnv,
@@ -782,6 +791,7 @@ describe('processManualAnalysisStart', () => {
             }),
           },
           NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
+          ENVIRONMENT: 'development',
           INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
           CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         } as unknown as CloudflareEnv,
@@ -913,6 +923,7 @@ describe('processManualAnalysisStart', () => {
             }),
           },
           NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
+          ENVIRONMENT: 'development',
           INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
           CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         } as unknown as CloudflareEnv,

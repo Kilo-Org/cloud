@@ -7,6 +7,7 @@
   "compatibility_flags": ["nodejs_compat", "enhanced_error_serialization"],
   "workers_dev": false,
   "preview_urls": false,
+  "logpush": true,
   "routes": [
     {
       "pattern": "git-token-service.kilosessions.ai",
@@ -24,6 +25,11 @@
     // `secrets-store`; any other value refuses every read. The `sts` source never falls back to
     // the legacy source.
     "SECRETS_SOURCE": "secrets-store",
+    // Production-only comparison of each admitted legacy read against the STS bundle. Unset
+    // disables it; only the exact string `true` enables it, and a disabled flag starts no read and
+    // changes no response. `vars` are non-inheritable (Wrangler environments), so `env.dev` and
+    // `env.*` stay off unless a block opts in.
+    "SECRETS_COMPARE_ENABLED": "true",
   },
   "observability": {
     "enabled": true,
@@ -90,6 +96,7 @@
   "env": {
     "dev": {
       "name": "git-token-service-dev",
+      "logpush": true,
       // Local `wrangler dev` only; never deployed. Closed explicitly so a stray
       // `--env dev` deploy gets no route, workers.dev or preview URL.
       "workers_dev": false,

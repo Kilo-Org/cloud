@@ -25,14 +25,12 @@ export type StsEnv = {
 
 /**
  * This Worker's own origin per STS environment, named in the publish routes' 401 and 403
- * challenges: each script's `workers.dev` address (it has no routes), and the `wrangler dev`
- * default for development. Fixed here, never taken from the request, so a client cannot choose
- * the challenge or a verifier instance.
+ * challenges: each script's `workers.dev` address (it has no routes). Fixed here, never taken
+ * from the request, so a client cannot choose the challenge or a verifier instance.
  */
 export const USAGE_INGEST_RESOURCE_ORIGINS: Readonly<Record<StsEnvironment, string>> = {
   production: 'https://usage-ingest.engineering-e11.workers.dev',
   staging: 'https://usage-ingest-staging.engineering-e11.workers.dev',
-  development: 'http://localhost:8787',
 };
 
 export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
@@ -41,19 +39,19 @@ type PublishVerifyConfig = { stsUrl: string; environment: StsEnvironment };
 
 /**
  * The issuer and environment the publish routes accept: `STS_ENVIRONMENT` when `STS_ISSUERS` names
- * `STS_URL` under it. `development` accepts only a loopback issuer (the tests' stand-in). `null`:
- * STS verification is not configured.
+ * `STS_URL` under it, or, outside production, `STS_URL` on a loopback host (the local run and the
+ * tests' stand-in). `null`: STS verification is not configured.
  */
 export function publishVerifyConfig(
   env: Pick<StsEnv, 'STS_URL' | 'STS_ENVIRONMENT'>
 ): PublishVerifyConfig | null {
   const environment = StsEnvironmentSchema.safeParse(env.STS_ENVIRONMENT);
   if (!env.STS_URL || !environment.success) return null;
-  if (environment.data !== 'development') {
-    return STS_ISSUERS[environment.data] === env.STS_URL
-      ? { stsUrl: env.STS_URL, environment: environment.data }
-      : null;
+  if (STS_ISSUERS[environment.data] === env.STS_URL) {
+    return { stsUrl: env.STS_URL, environment: environment.data };
   }
+  // Production names its own issuer: a deployed block never accepts a loopback stand-in.
+  if (environment.data === 'production') return null;
   let hostname: string;
   try {
     hostname = new URL(env.STS_URL).hostname;

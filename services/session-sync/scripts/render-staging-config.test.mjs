@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { parse } from 'jsonc-parser';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -27,6 +28,13 @@ for (const cachingDisabled of [undefined, false, true]) {
       );
       copyFileSync(join(root, 'wrangler.jsonc'), join(directory, 'wrangler.jsonc'));
       symlinkSync(join(root, 'node_modules'), join(directory, 'node_modules'));
+      if (cachingDisabled === true) {
+        // Exercise production with comparison enabled: staging must strip it and keep the store source.
+        const sourcePath = join(directory, 'wrangler.jsonc');
+        const source = parse(readFileSync(sourcePath, 'utf8'));
+        source.vars = { ...source.vars, SECRETS_SOURCE: 'sts', SECRETS_COMPARE_ENABLED: 'true' };
+        writeFileSync(sourcePath, JSON.stringify(source));
+      }
       const manifest = {
         accountID: '0123456789abcdef0123456789abcdef',
         hyperdriveID: '123456789abcdef0123456789abcdef0',
@@ -54,6 +62,9 @@ for (const cachingDisabled of [undefined, false, true]) {
           readFileSync(join(directory, '.wrangler/wrangler.staging.json'), 'utf8')
         );
         assert.deepEqual(config.hyperdrive, [{ binding: 'HYPERDRIVE', id: manifest.hyperdriveID }]);
+        assert.equal(config.vars.ENVIRONMENT, 'staging');
+        assert.equal(config.vars.USER_TENANT_SESSIONS, '10000');
+        assert.equal(Object.hasOwn(config.vars, 'KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED'), false);
         assert.equal(
           config.ratelimits.find(binding => binding.name === 'USER_DATA_BLOCK_LIMITER').simple
             .limit,
@@ -74,6 +85,10 @@ for (const cachingDisabled of [undefined, false, true]) {
           tag: 'v4',
           new_sqlite_classes: ['SessionNotificationsDO'],
         });
+        // The rendered staging Worker reads its own Secrets Store items and binds no STS.
+        assert.equal(config.vars.SECRETS_SOURCE, 'secrets-store');
+        assert.equal(config.vars.SECRETS_COMPARE_ENABLED, undefined);
+        assert.equal(config.services, undefined);
       } else {
         assert.match(result.stderr, /caching disabled/);
       }

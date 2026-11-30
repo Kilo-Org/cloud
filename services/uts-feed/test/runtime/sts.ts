@@ -45,7 +45,7 @@ export async function stsToken(options: TokenOptions = {}): Promise<string> {
     client_id: workload,
     req: workload,
     scope: options.scope ?? UTS_FEED_READ_SCOPE,
-    env: options.environment ?? 'development',
+    env: options.environment ?? 'staging',
   })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: KID })
     .setIssuer(options.issuer ?? TEST_STS_ISSUER)
@@ -58,17 +58,19 @@ export async function stsToken(options: TokenOptions = {}): Promise<string> {
 }
 
 /**
- * Serves the key set at `TEST_STS_ISSUER` through a `fetch` spy and counts each fetch of it;
- * `available: false` makes every key-set fetch fail. Restored by `vi.restoreAllMocks()`.
+ * Serves the key set at `issuer` (`TEST_STS_ISSUER` by default) through a `fetch` spy and counts
+ * each fetch of it; `available: false` makes every key-set fetch fail. Restored by
+ * `vi.restoreAllMocks()`.
  */
-export async function serveStsKeySet(options: { available?: boolean } = {}) {
+export async function serveStsKeySet(options: { available?: boolean; issuer?: string } = {}) {
   const { jwk } = await stsKeys();
+  const keySetUrl = `${options.issuer ?? TEST_STS_ISSUER}/.well-known/jwks.json`;
   const fetched: string[] = [];
   vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
     const url = input instanceof Request ? input.url : String(input);
     fetched.push(url);
     if (options.available === false) throw new Error('connection refused');
-    if (url === `${TEST_STS_ISSUER}/.well-known/jwks.json`) return Response.json({ keys: [jwk] });
+    if (url === keySetUrl) return Response.json({ keys: [jwk] });
     return new Response(null, { status: 404 });
   });
   return { fetched };

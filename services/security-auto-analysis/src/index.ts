@@ -6,7 +6,18 @@ import {
 } from '@kilocode/db';
 import { getWorkerDb } from '@kilocode/db/client';
 import { timingSafeEqual } from '@kilocode/encryption';
+import {
+  INTERNAL_CALLER_HEADER,
+  callerLabel,
+  observeInternalAuth,
+} from '@kilocode/worker-utils/internal-auth-observation';
 import { verifyCallbackToken } from '@kilocode/worker-utils';
+import { STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL } from '@kilocode/sts-contracts';
+import {
+  createInternalServiceReceiver,
+  type InternalReceiverEnv,
+  type InternalRouteContract,
+} from '@kilocode/worker-utils/internal-service-receiver';
 import {
   buildScheduledJobFailureEvent,
   buildScheduledJobSuccessEvent,
@@ -32,6 +43,77 @@ import {
   cancelRemediation,
   startManualRemediation,
 } from './remediation.js';
+import { legacyCallbackRefusal } from './callback-credential.js';
+
+import { SECURITY_CALLBACK_BINDING_PATH } from '@kilocode/worker-utils/security-callback-binding';
+import { receiveSecurityCallback } from './callback-binding.js';
+
+/**
+ * Compares the internal API secret for one route family and reports each acceptance for the
+ * item-9 counter (design section 9.4). Resolves the refusal to send, or null when it admits.
+ */
+async function internalAuthRefusal(
+  request: Request,
+  env: CloudflareEnv,
+  ctx: ExecutionContext | undefined,
+  route: string
+): Promise<Response | null> {
+  const internalSecret = await readSecurityAutoAnalysisSecret(env, 'INTERNAL_API_SECRET', ctx);
+  const authHeader = request.headers.get('x-internal-api-key');
+  if (!authHeader || !internalSecret || !timingSafeEqual(authHeader, internalSecret)) {
+    return Response.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+  observeInternalAuth(
+    'security-auto-analysis',
+    route,
+    'legacy_shared_secret',
+    callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
+  );
+  return null;
+}
+
+/** The web app's routes here: one scope, sent only by the `web` workload. */
+function webRoute(label: string): InternalRouteContract {
+  return {
+    label,
+    scope: STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL.scope,
+    workloads: ['web'],
+    legacyHeader: 'x-internal-api-key',
+  };
+}
+const WEB_ROUTES = {
+  manualAnalysisStart: webRoute('manual_analysis_start'),
+  remediationStart: webRoute('remediation_start'),
+  remediationCancel: webRoute('remediation_cancel'),
+  applyAutoRemediation: webRoute('apply_auto_remediation'),
+} as const;
+
+const receiver = createInternalServiceReceiver({
+  receiver: 'security-auto-analysis',
+  audience: STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL.audience,
+  routes: Object.values(WEB_ROUTES),
+});
+
+/**
+ * The web app's routes: `INTERNAL_CREDENTIAL_ACCEPT` selects the shared secret, an STS token or
+ * either (`@kilocode/worker-utils/internal-service-receiver`). `/internal/dispatch` and the two
+ * callback receivers keep their own checks.
+ */
+function webInternalRefusal(
+  request: Request,
+  env: CloudflareEnv,
+  ctx: ExecutionContext | undefined,
+  route: InternalRouteContract
+): Promise<Response | null> {
+  const receiverEnv: CloudflareEnv & InternalReceiverEnv = env;
+  return receiver.admit(
+    request,
+    receiverEnv,
+    route,
+    () => internalAuthRefusal(request, env, ctx, route.label),
+    { waitUntil: promise => ctx?.waitUntil(promise) }
+  );
+}
 
 async function handleFetch(
   request: Request,
@@ -39,6 +121,10 @@ async function handleFetch(
   ctx?: ExecutionContext
 ): Promise<Response> {
   const url = new URL(request.url);
+
+  if (request.method === 'POST' && url.pathname === SECURITY_CALLBACK_BINDING_PATH) {
+    return receiveSecurityCallback(request, env, ctx);
+  }
 
   if (request.method === 'GET' && url.pathname === '/health') {
     return Response.json({
@@ -48,13 +134,15 @@ async function handleFetch(
     });
   }
 
-  if (request.method === 'POST' && url.pathname === '/internal/dispatch') {
-    const internalSecret = await readSecurityAutoAnalysisSecret(env, 'INTERNAL_API_SECRET', ctx);
-    const authHeader = request.headers.get('x-internal-api-key');
+  if (request.method === 'GET' && url.pathname === '/.well-known/oauth-protected-resource') {
+    const receiverEnv: CloudflareEnv & InternalReceiverEnv = env;
+    const metadata = receiver.protectedResourceMetadata(receiverEnv);
+    if (metadata !== null) return metadata;
+  }
 
-    if (!authHeader || !internalSecret || !timingSafeEqual(authHeader, internalSecret)) {
-      return Response.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+  if (request.method === 'POST' && url.pathname === '/internal/dispatch') {
+    const refusal = await internalAuthRefusal(request, env, ctx, 'dispatch');
+    if (refusal !== null) return refusal;
 
     const result = await dispatchDueOwners(env, undefined, ctx);
     return Response.json({
@@ -70,11 +158,8 @@ async function handleFetch(
         { status: 503 }
       );
     }
-    const internalSecret = await readSecurityAutoAnalysisSecret(env, 'INTERNAL_API_SECRET', ctx);
-    const authHeader = request.headers.get('x-internal-api-key');
-    if (!authHeader || !internalSecret || !timingSafeEqual(authHeader, internalSecret)) {
-      return Response.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.manualAnalysisStart);
+    if (refusal !== null) return refusal;
 
     let payload: unknown;
     try {
@@ -111,11 +196,8 @@ async function handleFetch(
   }
 
   if (request.method === 'POST' && url.pathname === '/internal/remediation/start') {
-    const internalSecret = await readSecurityAutoAnalysisSecret(env, 'INTERNAL_API_SECRET', ctx);
-    const authHeader = request.headers.get('x-internal-api-key');
-    if (!authHeader || !internalSecret || !timingSafeEqual(authHeader, internalSecret)) {
-      return Response.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.remediationStart);
+    if (refusal !== null) return refusal;
 
     let payload: unknown;
     try {
@@ -152,11 +234,8 @@ async function handleFetch(
   }
 
   if (request.method === 'POST' && url.pathname === '/internal/remediation/cancel') {
-    const internalSecret = await readSecurityAutoAnalysisSecret(env, 'INTERNAL_API_SECRET', ctx);
-    const authHeader = request.headers.get('x-internal-api-key');
-    if (!authHeader || !internalSecret || !timingSafeEqual(authHeader, internalSecret)) {
-      return Response.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.remediationCancel);
+    if (refusal !== null) return refusal;
 
     let payload: unknown;
     try {
@@ -177,11 +256,8 @@ async function handleFetch(
   }
 
   if (request.method === 'POST' && url.pathname === '/internal/apply-auto-remediation') {
-    const internalSecret = await readSecurityAutoAnalysisSecret(env, 'INTERNAL_API_SECRET', ctx);
-    const authHeader = request.headers.get('x-internal-api-key');
-    if (!authHeader || !internalSecret || !timingSafeEqual(authHeader, internalSecret)) {
-      return Response.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.applyAutoRemediation);
+    if (refusal !== null) return refusal;
 
     let payload: unknown;
     try {
@@ -234,6 +310,8 @@ async function handleFetch(
     if (!attemptToken) {
       return Response.json({ error: 'Missing callback attempt token' }, { status: 400 });
     }
+    const refusal = legacyCallbackRefusal(env);
+    if (refusal !== null) return refusal;
     const callbackTokenSecret = await readSecurityAutoAnalysisSecret(
       env,
       'CALLBACK_TOKEN_SECRET',
@@ -247,6 +325,10 @@ async function handleFetch(
         secret: callbackTokenSecret,
         scope: 'security-remediation-callback',
         resourceParts: [attemptId, attemptToken],
+        observation: {
+          receiver: 'security-auto-analysis',
+          caller: request.headers.get(INTERNAL_CALLER_HEADER),
+        },
       }));
     if (!validCallbackToken) {
       return Response.json({ error: 'Unauthorized' }, { status: 401 });
@@ -294,6 +376,8 @@ async function handleFetch(
     if (!attemptToken) {
       return Response.json({ error: 'Missing callback attempt token' }, { status: 400 });
     }
+    const refusal = legacyCallbackRefusal(env);
+    if (refusal !== null) return refusal;
     const callbackTokenSecret = await readSecurityAutoAnalysisSecret(
       env,
       'CALLBACK_TOKEN_SECRET',
@@ -307,6 +391,10 @@ async function handleFetch(
         secret: callbackTokenSecret,
         scope: 'security-analysis-callback',
         resourceParts: [findingId, attemptToken],
+        observation: {
+          receiver: 'security-auto-analysis',
+          caller: request.headers.get(INTERNAL_CALLER_HEADER),
+        },
       }));
     if (!validCallbackToken) {
       return Response.json({ error: 'Unauthorized' }, { status: 401 });

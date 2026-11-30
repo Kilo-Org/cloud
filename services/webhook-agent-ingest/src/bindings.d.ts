@@ -6,5 +6,12 @@ import type { BundleBinding } from '@kilocode/secrets-client';
 declare global {
   interface Env {
     STS?: Service & BundleBinding;
+    /**
+     * The credentials `POST /api/callbacks/execution` accepts (src/util/callback-sts.ts). No config
+     * sets it, so it is `legacy-only`.
+     */
+    EXECUTION_CALLBACK_CREDENTIAL_ACCEPT?: string;
+    /** The STS environment of accepted callback tokens; needed only by an STS accept mode. */
+    STS_ENVIRONMENT?: string;
   }
 }

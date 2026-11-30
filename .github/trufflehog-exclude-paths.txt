@@ -113,3 +113,10 @@ services/uts/test/runtime/pat\.test\.ts
 # commit stays in branch history. Exclude the fixture path so the historical
 # commit does not fail the scan.
 services/uts/test/repo/e2e-database-urls\.test\.ts
+
+# Vercel secret-export fixtures. The exporter tests name a database URL without a
+# credential-shaped value, but an earlier commit on this branch carried a literal
+# placeholder URI, and that commit stays in branch history. Exclude the fixture
+# paths so the historical commit does not fail the scan.
+scripts/secrets-migration/batch-copy/vercel-production-export\.test\.mjs
+scripts/secrets-migration/batch-copy/vercel-export-build\.test\.mjs

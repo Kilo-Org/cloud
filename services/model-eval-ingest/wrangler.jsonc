@@ -27,11 +27,10 @@
   },
   "logpush": true,
   "vars": {
+    // Also fixes where every runtime secret read goes (src/secrets.ts): `production` reads the
+    // STS bundle over the `STS` binding and never falls back; `development` (`env.dev`, which
+    // local dev runs) reads the Secrets Store binding. Any other value refuses every read.
     "ENVIRONMENT": "production",
-    // Where every runtime secret read goes: `secrets-store` (the Secrets Store binding below) or
-    // `sts` (the bundle over the `STS` binding). An absent value means `secrets-store`; any other
-    // value refuses every read. The `sts` source never falls back to the Secrets Store.
-    "SECRETS_SOURCE": "secrets-store",
   },
   "triggers": {
     "crons": ["*/15 * * * *"],
@@ -45,8 +44,8 @@
   ],
   // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
   // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-  // model-eval-ingest.yaml grants INTERNAL_API_SECRET. Nothing reads it while SECRETS_SOURCE is
-  // `secrets-store`.
+  // model-eval-ingest.yaml grants INTERNAL_API_SECRET. Production reads its secrets only here.
+  // `env.dev` sets no STS binding, since no local STS runs.
   "services": [
     {
       "binding": "BENCH_DASHBOARD",
@@ -60,6 +59,8 @@
       "props": { "caller": "model-eval-ingest" },
     },
   ],
+  // Production never reads this binding (src/secrets.ts); it stays bound so reverting the change
+  // that fixed production on STS needs no binding change. `env.dev` reads its own copy below.
   "secrets_store_secrets": [
     {
       "binding": "INTERNAL_API_SECRET",
@@ -70,6 +71,7 @@
   "env": {
     "dev": {
       "name": "model-eval-ingest-dev",
+      "logpush": true,
       "routes": [],
       "workers_dev": false,
       "preview_urls": false,

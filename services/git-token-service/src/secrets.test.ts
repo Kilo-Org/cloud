@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import {
+  createSecretsComparison,
+  SECRETS_COMPARE_EVENT,
   readGitTokenServiceSecret,
   secretsSource,
   type GitTokenServiceSecretName,
@@ -155,5 +157,67 @@ describe('readGitTokenServiceSecret', () => {
     expect(await readGitTokenServiceSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nexauth');
     expect(await readGitTokenServiceSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nexauth');
     expect(sts.getBundle).toHaveBeenCalledOnce();
+  });
+});
+
+describe('secrets comparison', () => {
+  it('does not register work or read the broker unless explicitly enabled', () => {
+    const { binding, getBundle } = stsBinding();
+    const { admitted } = createSecretsComparison();
+    const waitUntil = vi.fn();
+    const ctx = { waitUntil };
+    admitted({ STS: binding }, ctx, 'rpc');
+    admitted({ STS: binding, SECRETS_COMPARE_ENABLED: 'false' }, ctx, 'rpc');
+    expect(waitUntil).not.toHaveBeenCalled();
+    expect(getBundle).not.toHaveBeenCalled();
+  });
+
+  it('qualifies each canonical name once, recording only fixed names and outcomes', async () => {
+    const different = 'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY';
+    const missing = 'USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY';
+    const bundle = Object.fromEntries(
+      NAMES.filter(name => name !== missing).map(name => [
+        name,
+        name === different ? 'different' : 'legacy',
+      ])
+    );
+    const { binding, getBundle } = stsBinding(okBundle(bundle, [missing]));
+    const legacy = Object.fromEntries(NAMES.map(name => [BINDING[name], 'legacy']));
+    const env = { ...legacy, STS: binding, SECRETS_COMPARE_ENABLED: 'true' };
+    const { admitted } = createSecretsComparison();
+    const work: Promise<unknown>[] = [];
+    const waitUntil = vi.fn((promise: Promise<unknown>) => {
+      work.push(promise);
+    });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      admitted(env, undefined, 'rpc');
+      const refused = {
+        waitUntil() {
+          throw new Error('no lifetime');
+        },
+      };
+      admitted(env, refused, 'rpc');
+      await Promise.resolve();
+      expect(getBundle).not.toHaveBeenCalled();
+      admitted(env, { waitUntil }, 'rpc');
+      admitted(env, { waitUntil }, 'rpc');
+      expect(waitUntil).toHaveBeenCalledTimes(1);
+      await Promise.all(work);
+      expect(getBundle).toHaveBeenCalledTimes(1);
+      expect(log.mock.calls).toEqual(
+        NAMES.map(secret => [
+          SECRETS_COMPARE_EVENT,
+          {
+            route: 'rpc',
+            secret,
+            source: 'secrets-store',
+            result: secret === different ? 'mismatch' : secret === missing ? 'unproven' : 'match',
+          },
+        ])
+      );
+    } finally {
+      log.mockRestore();
+    }
   });
 });

@@ -1,4 +1,22 @@
-# Registration only: services/code-review-infra/wrangler.jsonc. No environment, identity or grant.
+# The kilo-code-review-worker Worker (services/code-review-infra/wrangler.jsonc). Production only.
+# It writes a review's status to the web app's /api/internal/code-review-status/{reviewId} with a
+# web:code-review.status-callback token over its `STS` SecretsBroker binding. It reads its runtime
+# secrets over the same binding; SECRETS_SOURCE stays `secrets-store` (the plain Worker secrets)
+# until it is set to `sts`. INTERNAL_API_SECRET resolves from /shared; the original callback and
+# backend names resolve from /workloads/kilo-code-review-worker. The canonical shared names are
+# pregranted before changing the reader. Keep the original names through the rollback window.
 workload: kilo-code-review-worker
-registered: true
-secrets: []
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets:
+  - INTERNAL_API_SECRET
+  - CALLBACK_TOKEN_SECRET
+  - BACKEND_AUTH_TOKEN
+  - CODE_REVIEW_CALLBACK_TOKEN_SECRET
+  - CODE_REVIEW_WORKER_AUTH_TOKEN
+audiences:
+  - web
+scopes:
+  - web:code-review.status-callback

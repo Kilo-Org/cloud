@@ -131,6 +131,12 @@ describe('redactSecretValues', () => {
     'sntrys_version_name',
     'statement timeout after 30000ms on relation "kilocode_users"',
     'https://app.kilo.sh/organizations/0f8fad5b-d9cb-469f-a165-70867728950e/usage?tab=models',
+    '/docs/api/organizations/0f8fad5b-d9cb-469f-a165-70867728950e/browser-policy',
+    '/api/projects/0f8fad5b-d9cb-469f-a165-70867728950e',
+    '/api/organizations/list',
+    '/api/organizations/[id]/browser-policy',
+    '/api/organizations/0f8fad5b-d9cb-469f-a165-70867728950e-extension/browser-policy',
+    '/api/organizations/0f8fad5b-d9cb-469f-a165-708677289%FF/browser-policy',
     'fra1::iad1::abcde-1732451234567-0123456789ab',
     'eyJ.not-a-token',
   ])('keeps %s', input => {

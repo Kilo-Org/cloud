@@ -1,4 +1,3 @@
-import type { BundleBinding } from '@kilocode/secrets-client';
 import {
   UTS_ENDPOINTS,
   UtsEnvironmentSchema,
@@ -14,6 +13,7 @@ import type { UtsManagerAuthDO } from './dos/UtsManagerAuthDO';
 import type { UtsSignerDO } from './dos/UtsSignerDO';
 import type { UtsFeedDO } from './feed/UtsFeedDO';
 import type { SignInEnv } from './signin/providers/config';
+import type { SecretsEnv } from './secrets';
 
 const HostSchema = z
   .string()
@@ -142,13 +142,6 @@ export type Env = {
   UTS_LOGIN_ROTATION_DO: DurableObjectNamespace<UtsLoginRotationDO>;
   /** `on` runs the login rotation job from the cron; absent or `off` keeps it off. */
   LOGIN_ROTATION?: string;
-  /**
-   * The STS secrets broker, to be bound as caller `uts` once STS has a `uts` policy. It delivers the
-   * rotation job's Hyperdrive switch token (src/rotation/secrets.ts).
-   */
-  STS?: BundleBinding;
-  /** Development only: JSON with the switch token a local run uses instead of STS. */
-  UTS_LOCAL_SECRETS?: string;
   /** Development only: origin of a stand-in Cloudflare API for the local end-to-end run. */
   CLOUDFLARE_API_BASE_URL?: string;
   /** Development only: the rotation period in seconds. */
@@ -175,11 +168,6 @@ export type Env = {
   /** Development only: origin of a stand-in secrets manager for the local end-to-end run. */
   MANAGER_BASE_URL?: string;
   /**
-   * The HMAC key of RFC 8628 user codes, 32 bytes in base64url, a Worker secret. The device grant
-   * is served only where it is set (src/signin/device/user-code.ts).
-   */
-  DEVICE_USER_CODE_KEY?: string;
-  /**
    * The public keys of the web BFF `kilo-web` (`KiloWebClientJwksSchema`): one or two Ed25519
    * JWKs as JSON. `kilo-web` is served only where it is set (src/bff/client-auth.ts).
    */
@@ -193,12 +181,23 @@ export type Env = {
   /** `true` turns on the `kilo-web` legacy bridge (src/bff/token.ts); anything else keeps it off. */
   LEGACY_BRIDGE_ENABLED?: string;
   /**
+   * `true` offers the home-widget exchange at the token endpoint (src/home-widget/exchange.ts);
+   * absent keeps it off, and any other value keeps it off and is logged.
+   */
+  HOME_WIDGET_GRANT_ENABLED?: string;
+  /**
    * The CI token exchange's trust policies (src/ci/policy.ts): a JSON array per environment. Absent
    * or empty keeps the exchange off; a value that breaks a rule keeps it off and is logged.
    */
   CI_TOKEN_POLICIES?: string;
+  /**
+   * The bot-token mint's policies (src/bot-token/policy.ts): a JSON array per environment. Absent
+   * or empty keeps the mint off; a value that breaks a rule keeps it off and is logged.
+   */
+  BOT_TOKEN_POLICIES?: string;
 } & SignInEnv &
-  AttestEnv;
+  AttestEnv &
+  SecretsEnv;
 
 /**
  * The feed Worker's deployed name in each environment. It is the only caller the `SignerKeys`

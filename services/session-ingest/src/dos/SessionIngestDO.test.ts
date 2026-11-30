@@ -673,8 +673,15 @@ describe('SessionIngestDO emitSessionMetrics cost persist ordering', () => {
         throw o11yError;
       },
     });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    await expect(harness.durableObject.alarm()).rejects.toThrow('o11y unavailable');
+    try {
+      await expect(harness.durableObject.alarm()).rejects.toThrow(
+        'SessionIngestDO alarm failed (Error)'
+      );
+    } finally {
+      error.mockRestore();
+    }
 
     expect(harness.getWorkerDb).toHaveBeenCalledWith('postgres://test');
     expect(harness.pgSet).toHaveBeenCalledTimes(1);
@@ -711,6 +718,45 @@ describe('SessionIngestDO emitSessionMetrics cost persist ordering', () => {
     expect(harness.operations).not.toContain('meta:metricsEmitted:true');
     expect(harness.operations).not.toContain('deleteAlarm');
     expect(harness.meta.get('metricsEmitted')).toBeUndefined();
+  });
+
+  it('keeps stored ids and error text out of the failed alarm log and rethrown error', async () => {
+    const leakyMessage = 'failed for ses_cost user usr_cost token sk-live-SECRETVALUE';
+    const harness = makeAlarmHarness({
+      totalCostDollars: 0.15,
+      o11yImpl: async () => {
+        throw new TypeError(leakyMessage);
+      },
+    });
+    harness.getWorkerDb.mockImplementation(() => {
+      throw new Error(leakyMessage);
+    });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const thrown = await harness.durableObject.alarm().then(
+        () => undefined,
+        (reason: unknown) => reason
+      );
+
+      expect(thrown).toBeInstanceOf(Error);
+      expect((thrown as Error).message).toBe('SessionIngestDO alarm failed (TypeError)');
+      expect((thrown as Error).cause).toBeUndefined();
+      expect((thrown as Error).stack).not.toMatch(/ses_cost|usr_cost|SECRETVALUE/);
+      expect(error).toHaveBeenCalledWith('SessionIngestDO failed to persist session total cost', {
+        errorClass: 'Error',
+      });
+      expect(error).toHaveBeenCalledWith('SessionIngestDO alarm failed', {
+        closeReason: 'completed',
+        ingestVersion: 3,
+        errorClass: 'TypeError',
+      });
+      expect(JSON.stringify(error.mock.calls)).not.toMatch(/ses_cost|usr_cost|SECRETVALUE/);
+      // The alarm still fails, so the runtime retries and metrics stay unmarked.
+      expect(harness.meta.get('metricsEmitted')).toBeUndefined();
+    } finally {
+      error.mockRestore();
+    }
   });
 });
 
@@ -2135,7 +2181,7 @@ describe('SessionIngestDO live activity + cost persist', () => {
         );
         expect(warn).toHaveBeenCalledWith(
           'SessionIngestDO session cost total diverges from its stored rows',
-          expect.objectContaining({ storedUsd: 0.5, recomputedUsd: 0.25 })
+          { storedUsd: 0.5, recomputedUsd: 0.25 }
         );
       } finally {
         warn.mockRestore();

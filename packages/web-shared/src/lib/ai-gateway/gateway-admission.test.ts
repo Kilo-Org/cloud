@@ -6,6 +6,7 @@ import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/llm-prox
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { createAnonymousContext } from '@kilocode/web-shared/lib/anonymous';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   dataCollectionPolicyRejection,
   freeModelRateLimitRejection,
@@ -511,6 +512,37 @@ describe('gatewayAccountRateLimitRejection', () => {
     await expect(gatewayAccountRateLimitRejection(request, '192.0.2.1')).resolves.toBeNull();
     expect(gatewayRateLimitKey).toHaveBeenCalledWith(request.headers, '192.0.2.1');
     expect(isGatewayAccountRateLimited).toHaveBeenCalledWith(request, 'account-key');
+  });
+
+  it('reads the selected signer only for a bearer and fails closed if the read fails', async () => {
+    const signed = new NextRequest(request.url, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fixture-token' },
+    });
+    const read = jest.fn<Promise<string>, [string, string]>().mockResolvedValue('fixture-signer');
+    installServerSecretRead(read);
+    jest.mocked(isGatewayAccountRateLimited).mockResolvedValue(false);
+    try {
+      await expect(gatewayAccountRateLimitRejection(request, '192.0.2.1')).resolves.toBeNull();
+      expect(read).not.toHaveBeenCalled();
+      await expect(gatewayAccountRateLimitRejection(signed, '192.0.2.1')).resolves.toBeNull();
+      expect(gatewayRateLimitKey).toHaveBeenLastCalledWith(
+        signed.headers,
+        '192.0.2.1',
+        'fixture-signer'
+      );
+      expect(read).toHaveBeenCalledTimes(1);
+
+      jest.mocked(gatewayRateLimitKey).mockClear();
+      jest.mocked(isGatewayAccountRateLimited).mockClear();
+      read.mockRejectedValue(new Error('STS unavailable'));
+      const response = await gatewayAccountRateLimitRejection(signed, '192.0.2.1');
+      expect(response?.status).toBe(503);
+      expect(gatewayRateLimitKey).not.toHaveBeenCalled();
+      expect(isGatewayAccountRateLimited).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
   });
 
   it('answers an account over the cap with the rate limit response', async () => {

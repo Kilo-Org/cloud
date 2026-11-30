@@ -83,7 +83,8 @@ export async function handleDeviceAuthorization(
         device_code: deviceCode,
         user_code: formatUserCode(userCode),
         verification_uri: verification,
-        verification_uri_complete: `${verification}?user_code=${formatUserCode(userCode)}`,
+        // The fragment never leaves the browser (src/signin/device/continuation.ts).
+        verification_uri_complete: `${verification}#user_code=${formatUserCode(userCode)}`,
         expires_in: Math.max(1, Math.floor((created.expiresAt.getTime() - Date.now()) / 1000)),
         interval: created.interval,
       };

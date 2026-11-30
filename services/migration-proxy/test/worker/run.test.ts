@@ -39,7 +39,7 @@ describe('a run', () => {
       expect(events[1]?.data.attributes).toMatchObject({
         runId: created.body.run?.id,
         files: expect.arrayContaining([
-          expect.stringMatching(/0001_widgets\.sql@[0-9a-f]{40}#7:eshurakov$/),
+          expect.stringMatching(/0001_widgets\.sql@[0-9a-f]{40}#7:intentionally-left-nil$/),
         ]),
       });
       expect(events[3]?.data.attributes).toMatchObject({
@@ -488,10 +488,12 @@ describe('malformed GitHub answers', () => {
 });
 
 describe('the owner-approval phase (§5 step 5)', () => {
-  it('fails migration_not_approved, listing files, writing review_check_failed, starting nothing', async () => {
+  it('rejects the removed owner with migration_not_approved and starts nothing', async () => {
     await withProxy({}, async proxy => {
-      const { head } = await readyRun(proxy);
-      proxy.github.reviews.set(7, [{ userId: 55_555, state: 'APPROVED', commitId: head }]);
+      const { head, branch } = await readyRun(proxy);
+      proxy.github.reviews.set(7, [
+        { userId: 2350930, login: 'intentionally-left-nil', state: 'APPROVED', commitId: branch },
+      ]);
       await post(proxy, head);
       await proxy.drive();
       expect(failureOf(proxy)).toMatchObject({
@@ -512,10 +514,13 @@ describe('the owner-approval phase (§5 step 5)', () => {
     });
   });
 
-  it('fails owners_unreadable without CODEOWNERS and owners_mismatch for another owner set', async () => {
+  it('fails owners_unreadable without CODEOWNERS and owners_mismatch for the former roster', async () => {
     for (const [codeowners, code] of [
       [null, 'owners_unreadable'],
-      ['/packages/db/src/migrations/ @eshurakov @iscekic @chrarnoldus\n', 'owners_mismatch'],
+      [
+        '/packages/db/src/migrations/ @eshurakov @iscekic @chrarnoldus @johnnyeric\n',
+        'owners_mismatch',
+      ],
     ] as const) {
       await withProxy({}, async proxy => {
         const base = await proxy.github.push(repoFiles(['0000_base']));

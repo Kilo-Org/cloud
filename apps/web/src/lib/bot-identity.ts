@@ -17,7 +17,7 @@ type RedisScanClient = {
 };
 
 type StateAdapterWithRedisClient = StateAdapter & {
-  getClient(): RedisScanClient;
+  getClient(): RedisScanClient | Promise<RedisScanClient | undefined>;
 };
 
 function hasRedisClient(state: StateAdapter): state is StateAdapterWithRedisClient {
@@ -94,19 +94,20 @@ export async function unlinkTeamKiloUsers(
     return 0;
   }
 
-  const client = state.getClient();
+  const client = await state.getClient();
+  if (!client) return 0;
   const pattern = `${CHAT_SDK_CACHE_KEY_PREFIX}${botIdentityRedisKey(platform, teamId, '*')}`;
   let pendingKeys: string[] = [];
   let deletedKeys = 0;
 
-  async function deletePendingKeys(): Promise<void> {
+  const deletePendingKeys = async (): Promise<void> => {
     if (pendingKeys.length === 0) return;
 
     const keysToDelete = pendingKeys;
     pendingKeys = [];
     deletedKeys += keysToDelete.length;
     await client.del(keysToDelete);
-  }
+  };
 
   for await (const scannedKeys of client.scanIterator({
     MATCH: pattern,

@@ -65,9 +65,9 @@ const PUBLISHED_PATHS: Record<string, string> = {
   'user-data-export|R2_ACCESS_KEY_ID': '/workloads/user-data-export/R2_ACCESS_KEY_ID',
   'user-data-export|R2_SECRET_ACCESS_KEY': '/workloads/user-data-export/R2_SECRET_ACCESS_KEY',
   'kilo-code-review-worker|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
-  'kilo-code-review-worker|CALLBACK_TOKEN_SECRET': '/shared/CALLBACK_TOKEN_SECRET',
-  'kilo-code-review-worker|BACKEND_AUTH_TOKEN':
-    '/workloads/kilo-code-review-worker/BACKEND_AUTH_TOKEN',
+  'kilo-code-review-worker|CODE_REVIEW_CALLBACK_TOKEN_SECRET':
+    '/shared/CODE_REVIEW_CALLBACK_TOKEN_SECRET',
+  'kilo-code-review-worker|CODE_REVIEW_WORKER_AUTH_TOKEN': '/shared/CODE_REVIEW_WORKER_AUTH_TOKEN',
   'kilo-ai-attribution|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
   'kilo-ai-attribution|AI_ATTRIBUTION_ADMIN_SECRET': '/shared/AI_ATTRIBUTION_ADMIN_SECRET',
   'auto-routing|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
@@ -99,6 +99,7 @@ async function proveWorker<N extends string>(worker: {
   /** The reader's own name union; a name outside it is a type error here, not a runtime failure. */
   names: readonly N[];
   additionalGrants?: readonly string[];
+  plainBindings?: Partial<Record<N, string>>;
   read: (env: Record<string, string>, name: N) => Promise<string>;
 }): Promise<CopierRow[]> {
   const policy = shippedPolicies().get(worker.workload);
@@ -147,9 +148,7 @@ async function proveWorker<N extends string>(worker: {
         entry.secret_name
       );
     } else {
-      // A plain Worker secret carries the policy name itself: a `_PROD` binding with no store entry
-      // would mean the copier copies a name the deployment does not hold.
-      expect(binding, `${worker.workload}: ${name}`).toBe(name);
+      expect(binding, `${worker.workload}: ${name}`).toBe(worker.plainBindings?.[name] ?? name);
     }
     // Folder: a shared value lives in `/shared`, a Workload's own credential in its own folder.
     const shared = SHARED_SECRET_NAMES.includes(name);
@@ -197,8 +196,16 @@ describe('the secrets copier table for the Workers that read STS', () => {
       ...(await proveWorker({
         workload: 'kilo-code-review-worker',
         configPath: 'services/code-review-infra/wrangler.jsonc',
-        names: ['INTERNAL_API_SECRET', 'CALLBACK_TOKEN_SECRET', 'BACKEND_AUTH_TOKEN'],
-        additionalGrants: ['CODE_REVIEW_CALLBACK_TOKEN_SECRET', 'CODE_REVIEW_WORKER_AUTH_TOKEN'],
+        names: [
+          'INTERNAL_API_SECRET',
+          'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
+          'CODE_REVIEW_WORKER_AUTH_TOKEN',
+        ],
+        additionalGrants: ['CALLBACK_TOKEN_SECRET', 'BACKEND_AUTH_TOKEN'],
+        plainBindings: {
+          CODE_REVIEW_CALLBACK_TOKEN_SECRET: 'CALLBACK_TOKEN_SECRET',
+          CODE_REVIEW_WORKER_AUTH_TOKEN: 'BACKEND_AUTH_TOKEN',
+        },
         read: readCodeReviewInfraSecret,
       })),
       ...(await proveWorker({
@@ -268,8 +275,8 @@ describe('the secrets copier table for the Workers that read STS', () => {
       'R2_ACCESS_KEY_ID',
       'R2_SECRET_ACCESS_KEY',
       'INTERNAL_API_SECRET',
-      'CALLBACK_TOKEN_SECRET',
-      'BACKEND_AUTH_TOKEN',
+      'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
+      'CODE_REVIEW_WORKER_AUTH_TOKEN',
       'INTERNAL_API_SECRET',
       'SNOWFLAKE_PRIVATE_KEY_PEM',
       'SNOWFLAKE_PUBLIC_KEY_FINGERPRINT',

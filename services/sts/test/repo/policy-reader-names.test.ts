@@ -127,7 +127,7 @@ describe('policy secrets match the reader that serves them', () => {
       // The previous Attribution deployment still needs its old bundle name during rollback.
       if (policy.workload === 'kilo-ai-attribution') names.push('ADMIN_SECRET');
       if (policy.workload === 'kilo-code-review-worker') {
-        names.push('CODE_REVIEW_CALLBACK_TOKEN_SECRET', 'CODE_REVIEW_WORKER_AUTH_TOKEN');
+        names.push('CALLBACK_TOKEN_SECRET', 'BACKEND_AUTH_TOKEN');
       }
       expect(names.sort()).toEqual([...policy.secrets].sort());
     });

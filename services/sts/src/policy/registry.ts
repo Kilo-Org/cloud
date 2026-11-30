@@ -6,6 +6,7 @@
 export const POLICY_FILES = [
   'o11y.yaml',
   'audit-relay.yaml',
+  'bouncer.yaml',
   'bouncer-watch.yaml',
   'notifications.yaml',
   'usage-ingest.yaml',
@@ -60,10 +61,14 @@ export const POLICY_FILES = [
   'ci-vercel-stage-staging-app.yaml',
   'ci-vercel-stage-staging-ai-gateway.yaml',
   'ci-vercel-promote.yaml',
+  'ci-vercel-promote-secure-proxy.yaml',
   'ci-cloud-agent-sentry.yaml',
   'ci-cloud-agent-sentry-staging.yaml',
   'ci-cloud-extension-release.yaml',
   'ci-kilo-app-release.yaml',
+  'ci-kilo-app-release-preflight.yaml',
+  'ci-kilo-app-release-notes.yaml',
+  'ci-kilo-app-changelog-history.yaml',
   'ci-auto-docs.yaml',
   'ci-kiloclaw-dev-push.yaml',
 ] as const;

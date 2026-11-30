@@ -9,8 +9,8 @@ import {
 
 const COMPARED_NAMES = [
   'INTERNAL_API_SECRET',
-  'CALLBACK_TOKEN_SECRET',
-  'BACKEND_AUTH_TOKEN',
+  'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
+  'CODE_REVIEW_WORKER_AUTH_TOKEN',
 ] as const;
 type ComparedName = (typeof COMPARED_NAMES)[number];
 
@@ -166,13 +166,13 @@ describe('code review worker secret source comparison', () => {
   ] as const)('reports %s', async (_case, bundled, result) => {
     const log = captureLogs();
     const f = fixture({
-      bundle: async () => okBundle({ ...ALL_VALUE, BACKEND_AUTH_TOKEN: bundled }),
+      bundle: async () => okBundle({ ...ALL_VALUE, CODE_REVIEW_WORKER_AUTH_TOKEN: bundled }),
     });
 
     createSecretsComparison().admitted(f.env, f.lifetime);
     await f.settled();
 
-    expect(log.mock.calls).toEqual(lines({ BACKEND_AUTH_TOKEN: result }));
+    expect(log.mock.calls).toEqual(lines({ CODE_REVIEW_WORKER_AUTH_TOKEN: result }));
   });
 
   it.each([
@@ -180,11 +180,11 @@ describe('code review worker secret source comparison', () => {
       'the bundle does not grant the name',
       {
         bundle: async () =>
-          okBundle({ INTERNAL_API_SECRET: VALUE, BACKEND_AUTH_TOKEN: VALUE }, [
-            'CALLBACK_TOKEN_SECRET',
+          okBundle({ INTERNAL_API_SECRET: VALUE, CODE_REVIEW_WORKER_AUTH_TOKEN: VALUE }, [
+            'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
           ]),
       },
-      { CALLBACK_TOKEN_SECRET: 'unproven' },
+      { CODE_REVIEW_CALLBACK_TOKEN_SECRET: 'unproven' },
     ],
     [
       'the legacy binding is absent',
@@ -279,11 +279,11 @@ describe('code review worker secret source comparison', () => {
     createSecretsComparison().admitted(f.env, f.lifetime);
     await vi.advanceTimersByTimeAsync(SECRETS_COMPARE_DEADLINE_MS);
     await f.settled();
-    expect(log.mock.calls).toEqual(lines({ CALLBACK_TOKEN_SECRET: 'unproven' }));
+    expect(log.mock.calls).toEqual(lines({ CODE_REVIEW_CALLBACK_TOKEN_SECRET: 'unproven' }));
 
     late.resolve(VALUE);
     await vi.advanceTimersByTimeAsync(0);
-    expect(log.mock.calls).toEqual(lines({ CALLBACK_TOKEN_SECRET: 'unproven' }));
+    expect(log.mock.calls).toEqual(lines({ CODE_REVIEW_CALLBACK_TOKEN_SECRET: 'unproven' }));
   });
 
   it('fails closed on an unrecognised source without reading', async () => {

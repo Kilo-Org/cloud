@@ -3,10 +3,13 @@ import type { Logger } from 'chat';
 import { createMemoryState } from '@chat-adapter/state-memory';
 import { createRedisState } from '@chat-adapter/state-redis';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { botIdentityRedisKey } from '@kilocode/web-shared/lib/redis-keys';
+import { unlinkTeamKiloUsers } from '@/lib/bot-identity';
 import { createChatState } from './state';
 
 const mockRedisConnect = jest.fn<Promise<void>, []>(async () => {});
 const mockRedisClient = new EventEmitter();
+const mockRedisKeys = new Set<string>();
 
 jest.mock(
   '@chat-adapter/state-redis',
@@ -19,6 +22,15 @@ jest.mock(
         connect: mockRedisConnect,
         disconnect: jest.fn(async () => {}),
         get: jest.fn(async () => options?.url ?? process.env.REDIS_URL),
+        getClient: () => ({
+          async *scanIterator({ MATCH }: { MATCH: string }) {
+            const prefix = MATCH.slice(0, -1);
+            for (const key of mockRedisKeys) if (key.startsWith(prefix)) yield key;
+          },
+          async del(keys: string[]) {
+            for (const key of keys) mockRedisKeys.delete(key);
+          },
+        }),
       };
     }),
   }),
@@ -40,6 +52,7 @@ const stsUrl = 'redis://selected.example.test:6379';
 afterEach(() => {
   globalThis.__kilocodeServerSecretRead = initialRead;
   mockRedisClient.removeAllListeners('error');
+  mockRedisKeys.clear();
   jest.clearAllMocks();
   jest.restoreAllMocks();
 });
@@ -71,6 +84,19 @@ it('reads only on use and shares a single adapter across operations', async () =
   expect(createRedisState).toHaveBeenCalledWith(expect.objectContaining({ url: stsUrl }));
   expect(createRedisState).toHaveBeenCalledTimes(1);
   expect(read).toHaveBeenCalledTimes(1);
+});
+
+it('deletes only the selected team’s Redis identity links in STS mode', async () => {
+  setSource('sts', envUrl);
+  installServerSecretRead(Object.assign(async () => stsUrl, { fromSts: () => true }));
+  const key = `chat-sdk:cache:${botIdentityRedisKey('slack', 'team', 'member')}`;
+  const other = `chat-sdk:cache:${botIdentityRedisKey('slack', 'another-team', 'member')}`;
+  mockRedisKeys.add(key).add(other);
+
+  await expect(unlinkTeamKiloUsers(createChatState(), 'slack', 'team')).resolves.toBe(1);
+  expect([...mockRedisKeys]).toEqual([other]);
+  expect(mockRedisConnect).toHaveBeenCalledTimes(1);
+  expect(createRedisState).toHaveBeenCalledWith(expect.objectContaining({ url: stsUrl }));
 });
 
 it('does not use the environment or a memory adapter when the selected read rejects', async () => {

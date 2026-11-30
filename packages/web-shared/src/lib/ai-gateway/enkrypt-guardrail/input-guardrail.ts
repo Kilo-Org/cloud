@@ -6,10 +6,7 @@ import {
   recordEnkryptUsage,
   type EnkryptUsageRecord,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage';
-import {
-  ENKRYPT_GUARDRAIL_TIMEOUT_MS,
-  type EnkryptGuardrailVerdict,
-} from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect';
+import type { EnkryptGuardrailVerdict } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect';
 import { splitEnkryptInputGuardrail } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/settings';
 import {
   guardrailSettings,
@@ -24,7 +21,11 @@ import {
   type EnkryptVerdictCacheEntry,
   type EnkryptVerdictCacheStore,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/verdict-cache';
-import { countEnkryptCalls } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/call-counter';
+import {
+  countEnkryptCalls,
+  enkryptCallRateLimiter,
+} from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/call-counter';
+import { getRuntimeEnkryptLimits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/limits';
 import { ENKRYPT_API_KEY } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { getRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
@@ -165,10 +166,11 @@ function verdictCacheStore(signal: AbortSignal, stop: AbortSignal): EnkryptVerdi
  * one call of the shared Enkrypt service: the blocking scan's first, then the log-only scan's, which
  * starts only once the blocking scan finished. This covers the input guardrail only: the output
  * guardrail scans separately, and can overlap with log-only input calls still running. The request waits only for the blocking scan, so
- * running it first means log-only work never delays the verdict. All calls share one deadline of
- * `ENKRYPT_GUARDRAIL_TIMEOUT_MS`, started once the scan is prepared, so the log-only scan gets what
+ * running it first means log-only work never delays the verdict. All calls share one deadline,
+ * started once the scan is prepared, so the log-only scan gets what
  * the blocking scan leaves of it; a call with no time left is not made and fails, like any call that
- * runs out of time. The log-only scan also runs when the blocking scan blocked the request, so the
+ * runs out of time. The deadline and the scan size are the gateway configuration's Enkrypt limits,
+ * and a call the Enkrypt rate limit refuses is not made and fails open. The log-only scan also runs when the blocking scan blocked the request, so the
  * report still shows what its detectors would have flagged.
  *
  * Usage records are written in an `after()` callback registered now, so a request that returns
@@ -185,19 +187,26 @@ export function startEnkryptInputGuardrail(
   const captureResponse = Promise.withResolvers<boolean>();
   const calls = countEnkryptCalls();
   let acquiredApiKey: string | undefined;
-  const scans = scan.then(resolved => {
+  const prepared = scan.then(async resolved => {
     if (!resolved) return null;
-    const deadline = AbortSignal.timeout(ENKRYPT_GUARDRAIL_TIMEOUT_MS);
+    const limits = await getRuntimeEnkryptLimits();
+    const deadline = AbortSignal.timeout(limits.timeout_ms);
     const stop = AbortSignal.any([signal, deadline]);
-    return { ...splitScan(resolved), deadline, stop, store: verdictCacheStore(signal, stop) };
+    return {
+      ...splitScan(resolved),
+      limits,
+      deadline,
+      stop,
+      store: verdictCacheStore(signal, stop),
+    };
   });
   const runScan = async (
     resolved: EnkryptGuardrailRequest | null,
-    context: NonNullable<Awaited<typeof scans>>,
+    context: NonNullable<Awaited<typeof prepared>>,
     writes: CacheWrites
   ): Promise<EnkryptCachedScanResult[]> => {
     if (!resolved) return [];
-    const { deadline, stop, store } = context;
+    const { limits, deadline, stop, store } = context;
     // With a previously acquired key the scan planner can still report calls the deadline
     // prevented, without another key read or an outbound scan.
     const key =
@@ -231,9 +240,11 @@ export function startEnkryptInputGuardrail(
     return scanRequestWithVerdictCache(resolved, {
       apiKey,
       fetch: calls.fetch,
-      timeoutMs: ENKRYPT_GUARDRAIL_TIMEOUT_MS,
+      timeoutMs: limits.timeout_ms,
       deadline,
       signal,
+      maxScanCharacters: limits.max_scan_characters,
+      admitCall: () => enkryptCallRateLimiter.tryAcquire(limits.calls_per_minute),
       store,
       onCacheEntry: entry => writes.set(entry, rememberRequestVerdict(entry, store)),
       requestLog: {
@@ -245,7 +256,7 @@ export function startEnkryptInputGuardrail(
   };
   const blockingWrites: CacheWrites = new Map();
   const logOnlyWrites: CacheWrites = new Map();
-  const blockingResults = scans
+  const blockingResults = prepared
     .then(context => (context ? runScan(context.blocking, context, blockingWrites) : []))
     .catch((error: unknown): EnkryptCachedScanResult[] => {
       console.error('[enkrypt-guardrail] scan failed unexpectedly; request rejected', {
@@ -260,7 +271,7 @@ export function startEnkryptInputGuardrail(
         },
       ];
     });
-  const logOnlyResults = scans
+  const logOnlyResults = prepared
     .then(
       async context => {
         await blockingResults;
@@ -308,7 +319,7 @@ export function startEnkryptInputGuardrail(
    */
   const latencyMs = async (): Promise<number | null> => {
     const [context, finishedAt] = await Promise.all([
-      scans.catch(() => null),
+      prepared.catch(() => null),
       logOnlyFinishedAt,
       blockingResults,
     ]);
@@ -316,12 +327,12 @@ export function startEnkryptInputGuardrail(
       ? Math.max(0, Math.round(finishedAt - waitStartedAt))
       : addedLatencyMs;
   };
+  // Started as soon as the scans finish rather than after the response, so the call counts the
+  // rate limit reads are not held back for as long as the upstream response streams.
+  after(Promise.all([blockingResults, logOnlyResults]).then(() => calls.flush()));
   after(async () => {
     const results = (await Promise.all([blockingResults, logOnlyResults])).flat();
-    await Promise.all([
-      recordEnkryptUsageRecords(results.flatMap(result => result.usageRecords)),
-      calls.flush(),
-    ]);
+    await recordEnkryptUsageRecords(results.flatMap(result => result.usageRecords));
   });
   return {
     async requestLogs(shouldCaptureResponse = true) {
@@ -338,13 +349,17 @@ export function startEnkryptInputGuardrail(
       return verdict;
     },
     async report() {
-      const [request, blocking, logOnly, [blockingWrites, logOnlyWrites], latency] =
+      const [request, blocking, logOnly, [blockingWrites, logOnlyWrites], latency, limits] =
         await Promise.all([
           scan.catch(() => null),
           blockingResults,
           logOnlyResults,
           Promise.all(cacheWrites),
           latencyMs(),
+          prepared.then(
+            context => context?.limits ?? null,
+            () => null
+          ),
         ]);
       const verdict = mostSevereVerdict(blocking.map(result => result.verdict));
       const scanReports = (results: EnkryptCachedScanResult[], writes: VerdictCacheWrite[]) =>
@@ -361,6 +376,7 @@ export function startEnkryptInputGuardrail(
         verdict: verdict.action,
         unavailable_reason: verdict.action === 'unavailable' ? verdict.reason : null,
         added_latency_ms: latency,
+        ...(limits ? { deadline_ms: limits.timeout_ms } : {}),
         scans,
       };
     },

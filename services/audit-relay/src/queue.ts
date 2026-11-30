@@ -4,7 +4,7 @@ import type { Env } from './env';
 import { deadLetterKey, putImmutable, readBackExact } from './relay/archive';
 import { AxiomDeliveryError, deliverBatch } from './relay/direct-archive';
 import { errorName } from './relay/error-name';
-import { streamRefusal } from './relay/stream-producer';
+import { isCredentialIssuanceDelivery, streamRefusal } from './relay/stream-producer';
 
 const DLQ_SUFFIX = '-dlq';
 /**
@@ -69,7 +69,7 @@ async function handleMessage(message: Message<unknown>, queue: string, env: Env)
     return;
   }
 
-  const refusal = streamRefusal(auditBatch, queue);
+  const refusal = streamRefusal(auditBatch, queue, env.AUDIT_ENVIRONMENT);
   if (refusal !== null) {
     await quarantine(message, queue, auditBatch, `refused_${refusal}`, env);
     return;
@@ -146,9 +146,9 @@ function retryDelivery(
 
 /**
  * Quarantines one poison body: an undecodable message, or one that does not belong to its queue.
- * The raw bytes are written create-only under `dead-letter/unknown/<enqueue time>-<id>.gz` and are
- * never sent to a sink. The message is acked only once that immutable copy is proven, and retried
- * otherwise. This is not a fallback for a valid batch whose R2 write failed: those stay unacked.
+ * Writes create-only under `dead-letter/unknown/`, then acks only when retained. For a refused
+ * credential issuance delivery, retain refusal metadata rather than unvalidated input bytes.
+ * Valid batches with sink failures stay unacked and do not take this path.
  */
 async function quarantine(
   message: Message<unknown>,
@@ -157,9 +157,16 @@ async function quarantine(
   reason: string,
   env: Env
 ): Promise<void> {
-  const log = { queue, stream: auditBatch?.stream ?? null, fromSeq: auditBatch?.fromSeq ?? null };
+  const metadataOnly = isCredentialIssuanceDelivery(queue, auditBatch);
+  const log = {
+    queue,
+    stream: metadataOnly ? null : (auditBatch?.stream ?? null),
+    fromSeq: metadataOnly ? null : (auditBatch?.fromSeq ?? null),
+  };
   const key = deadLetterKey(null, message.timestamp, message.id);
-  const bytes = rawBytes(message.body);
+  const bytes = metadataOnly
+    ? new TextEncoder().encode(JSON.stringify({ queue, reason }))
+    : rawBytes(message.body);
   let proven = false;
   let stage: 'put' | 'readback' = 'put';
   let error = '';
@@ -205,7 +212,7 @@ async function quarantine(
       event: 'audit_relay.dead_letter_given_up',
       ...log,
       key,
-      toSeq: auditBatch?.toSeq ?? null,
+      toSeq: metadataOnly ? null : (auditBatch?.toSeq ?? null),
       reason,
       attempts: message.attempts,
       acked: true,

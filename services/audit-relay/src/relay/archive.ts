@@ -206,7 +206,7 @@ export const ARCHIVE_READ_MAX_INFLATED_BYTES = AUDIT_BATCH_MAX_DECOMPRESSED_BYTE
  * `ReadableStream<unknown>` because platform bodies are typed as that at the boundary; a chunk that
  * is not a `Uint8Array` is a contract violation and throws instead of being coerced.
  */
-async function readAtMost(
+export async function readAtMost(
   stream: ReadableStream<unknown>,
   limit: number
 ): Promise<Uint8Array<ArrayBuffer> | null> {
@@ -218,7 +218,7 @@ async function readAtMost(
     if (done) break;
     if (!(value instanceof Uint8Array)) {
       await reader.cancel();
-      throw new TypeError('archive body yielded a non-byte chunk');
+      throw new TypeError('body yielded a non-byte chunk');
     }
     total += value.byteLength;
     if (total > limit) {

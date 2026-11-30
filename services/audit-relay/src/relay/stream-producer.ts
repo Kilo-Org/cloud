@@ -1,4 +1,11 @@
 import type { AuditBatch } from '@kilocode/sts-contracts';
+import type { AuditEnvironment } from '../env';
+import {
+  CREDENTIAL_ISSUANCE_SOURCE,
+  CREDENTIAL_ISSUANCE_STREAM,
+  CREDENTIAL_ISSUANCE_TYPE,
+  isCredentialIssuanceReceipt,
+} from './credential-issuance';
 
 /**
  * A queue message carries no producer identity, so the queue names it: each producer has its own
@@ -11,6 +18,7 @@ import type { AuditBatch } from '@kilocode/sts-contracts';
  * * `kilo-audit[-staging|-local]`: only `sts:<environment>:<rest>` with `kilo:sts:<environment>`;
  * * `kilo-audit-migration-proxy[-staging|-local]` (design Q66): only
  *   `migration-proxy:<environment>:<rest>` with `kilo:migration-proxy:<environment>`.
+ * * Credential issuance has a separate queue, DLQ and exact stream for each enrolled producer.
  *
  * A dead-letter queue (`<queue>-dlq`) names the same producer as its queue.
  */
@@ -21,6 +29,47 @@ type Producer = {
 };
 
 const DLQ_SUFFIX = '-dlq';
+
+export const CREDENTIAL_ISSUANCE_QUEUES = {
+  production: {
+    web: 'kilo-audit-credential-issuance-web',
+    uts: 'kilo-audit-credential-issuance-uts',
+  },
+  staging: {
+    web: 'kilo-audit-credential-issuance-web-staging',
+    uts: 'kilo-audit-credential-issuance-uts-staging',
+  },
+  local: {
+    web: 'kilo-audit-credential-issuance-web-local',
+    uts: 'kilo-audit-credential-issuance-uts-local',
+  },
+} as const;
+
+type ReceiptQueue = { producer: 'web' | 'uts'; deployment: AuditEnvironment };
+const RECEIPT_QUEUES = new Map<string, ReceiptQueue>();
+for (const deployment of ['production', 'staging', 'local'] as const) {
+  for (const producer of ['web', 'uts'] as const) {
+    const queue = CREDENTIAL_ISSUANCE_QUEUES[deployment][producer];
+    const identity = { producer, deployment };
+    RECEIPT_QUEUES.set(queue, identity);
+    RECEIPT_QUEUES.set(`${queue}${DLQ_SUFFIX}`, identity);
+  }
+}
+
+function hasReceiptMarker(batch: AuditBatch): boolean {
+  return (
+    batch.stream.startsWith(CREDENTIAL_ISSUANCE_STREAM) ||
+    batch.events.some(
+      event =>
+        event.type === CREDENTIAL_ISSUANCE_TYPE ||
+        event.source.startsWith(CREDENTIAL_ISSUANCE_SOURCE)
+    )
+  );
+}
+
+export function isCredentialIssuanceDelivery(queue: string, batch: AuditBatch | null): boolean {
+  return RECEIPT_QUEUES.has(queue) || (batch !== null && hasReceiptMarker(batch));
+}
 
 const QUEUE_PRODUCERS: ReadonlyMap<string, Producer> = new Map([
   ['kilo-audit', { kind: 'sts', environment: 'production' }],
@@ -43,9 +92,31 @@ const UTS_SHARD = /^[0-7]$/;
  * queue's producer writes in its environment. `source_mismatch`: an event's `source` names another
  * producer or environment.
  */
-export type StreamRefusal = 'queue_not_allowed' | 'stream_not_allowed' | 'source_mismatch';
+export type StreamRefusal =
+  | 'queue_not_allowed'
+  | 'stream_not_allowed'
+  | 'source_mismatch'
+  | 'environment_mismatch'
+  | 'invalid_credential_issuance_receipt';
 
-export function streamRefusal(batch: AuditBatch, queue: string): StreamRefusal | null {
+export function streamRefusal(
+  batch: AuditBatch,
+  queue: string,
+  deployment: AuditEnvironment
+): StreamRefusal | null {
+  const receiptQueue = RECEIPT_QUEUES.get(queue);
+  if (receiptQueue !== undefined) {
+    if (deployment !== receiptQueue.deployment) return 'environment_mismatch';
+    const environment = deployment === 'local' ? 'development' : deployment;
+    if (batch.stream !== `${CREDENTIAL_ISSUANCE_STREAM}${environment}:${receiptQueue.producer}`) {
+      return 'stream_not_allowed';
+    }
+    const source = `${CREDENTIAL_ISSUANCE_SOURCE}${environment}`;
+    if (!batch.events.every(event => event.source === source)) return 'source_mismatch';
+    return batch.events.every(event => isCredentialIssuanceReceipt(event, receiptQueue.producer))
+      ? null
+      : 'invalid_credential_issuance_receipt';
+  }
   const producer = QUEUE_PRODUCERS.get(
     queue.endsWith(DLQ_SUFFIX) ? queue.slice(0, -DLQ_SUFFIX.length) : queue
   );
@@ -57,5 +128,9 @@ export function streamRefusal(batch: AuditBatch, queue: string): StreamRefusal |
     return 'stream_not_allowed';
   }
   const source = `kilo:${producer.kind}:${producer.environment}`;
-  return batch.events.every(event => event.source === source) ? null : 'source_mismatch';
+  return batch.events.every(
+    event => event.source === source && event.type !== CREDENTIAL_ISSUANCE_TYPE
+  )
+    ? null
+    : 'source_mismatch';
 }

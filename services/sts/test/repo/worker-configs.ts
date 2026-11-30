@@ -88,6 +88,23 @@ export const AUDIT_QUEUE_DEAD_LETTERS: readonly Grant[] = [
   ['audit-relay-local', 'kilo-audit-migration-proxy-local-dlq'],
 ];
 
+// No UTS sender is enrolled yet. The only producer binding is the authenticated relay's Web ingress.
+const C4_PREFIX = 'kilo-audit-credential-issuance-';
+const C4_WEB_BINDING = 'CREDENTIAL_ISSUANCE_WEB_QUEUE';
+const C4_WEB_PRODUCERS: readonly Grant[] = AUDIT_RELAY_DEPLOYMENTS.map(worker => [
+  worker,
+  `${C4_PREFIX}web${worker.slice('audit-relay'.length)}`,
+]);
+const C4_PRIMARY_CONSUMERS: readonly Grant[] = C4_WEB_PRODUCERS.flatMap(([worker, web]) => [
+  [worker, web],
+  [worker, `${C4_PREFIX}uts${worker.slice('audit-relay'.length)}`],
+]);
+const C4_DEAD_LETTERS: readonly Grant[] = C4_PRIMARY_CONSUMERS.map(([worker, queue]) => [
+  worker,
+  `${queue}-dlq`,
+]);
+const C4_CONSUMERS = [...C4_PRIMARY_CONSUMERS, ...C4_DEAD_LETTERS];
+
 /**
  * Each relay deployment binds only its own environment's archive bucket. A foreign writer could
  * pre-write an archive key, which the 400-day object lock then keeps: a permanent stream stall or
@@ -934,6 +951,12 @@ function auditQueueProblems(block: Block): string[] {
   const { producers = [], consumers = [] } = block.bindings.queues ?? {};
   const problems: string[] = [];
   for (const { binding, queue } of producers) {
+    if (binding === C4_WEB_BINDING || queue.startsWith(C4_PREFIX)) {
+      const what = `${block.where}: ${binding} produces to ${queue}`;
+      if (binding !== C4_WEB_BINDING) problems.push(`${what}; must bind as ${C4_WEB_BINDING}`);
+      problems.push(...grantProblem(C4_WEB_PRODUCERS, worker, queue, what));
+      continue;
+    }
     if (!isAuditQueue(queue)) continue;
     problems.push(
       ...grantProblem(
@@ -945,6 +968,16 @@ function auditQueueProblems(block: Block): string[] {
     );
   }
   for (const { queue, dead_letter_queue: deadLetter } of consumers) {
+    if (queue.startsWith(C4_PREFIX) || deadLetter?.startsWith(C4_PREFIX)) {
+      problems.push(
+        ...grantProblem(C4_CONSUMERS, worker, queue, `${block.where} consumes ${queue}`)
+      );
+      const expected = queue.endsWith('-dlq') ? undefined : `${queue}-dlq`;
+      if (deadLetter !== expected || !queue.startsWith(C4_PREFIX)) {
+        problems.push(`${block.where}: ${queue} must use only its own C4 dead-letter queue`);
+      }
+      continue;
+    }
     if (isAuditQueue(queue)) {
       problems.push(
         ...grantProblem(AUDIT_QUEUE_CONSUMERS, worker, queue, `${block.where} consumes ${queue}`)

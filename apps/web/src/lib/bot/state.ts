@@ -1,16 +1,51 @@
 import { createRedisState } from '@chat-adapter/state-redis';
 import { createMemoryState } from '@chat-adapter/state-memory';
-import type { StateAdapter } from 'chat';
+import type { Logger, StateAdapter } from 'chat';
 import {
   readServerSecret,
   serverSecretFromSts,
   serverSecretReadInstalled,
 } from '@kilocode/web-shared/lib/server-secret';
 
+// The adapter can log a Redis protocol error before its connect promise settles.
+// Never pass on SDK messages or error fields, which can contain an echoed credential.
+const redisLogger: Logger = {
+  child: () => redisLogger,
+  debug: () => console.debug('Bot Redis adapter diagnostic'),
+  error(_message, detail) {
+    const error = detail && typeof detail === 'object' && 'error' in detail ? detail.error : null;
+    console.error('Bot Redis adapter error', {
+      errorClass:
+        error instanceof TypeError ? 'TypeError' : error instanceof Error ? 'Error' : 'Unknown',
+    });
+  },
+  info: () => console.info('Bot Redis adapter event'),
+  warn: () => console.warn('Bot Redis adapter warning'),
+};
+
+function createSafeRedisState(url?: string): StateAdapter {
+  const unavailable = 'Bot Redis state is unavailable';
+  try {
+    const adapter = createRedisState({ url, logger: redisLogger });
+    const connect = adapter.connect.bind(adapter);
+    adapter.connect = async () => {
+      try {
+        await connect();
+      } catch {
+        throw new Error(unavailable);
+      }
+    };
+    return adapter;
+  } catch {
+    // Redis and URL errors may include the authentication URL in their properties.
+    throw new Error(unavailable);
+  }
+}
+
 export function createChatState(): StateAdapter {
   const source = process.env.SECRETS_SOURCE;
   if (source === undefined || source === 'env') {
-    return process.env.REDIS_URL ? createRedisState() : createMemoryState();
+    return process.env.REDIS_URL ? createSafeRedisState() : createMemoryState();
   }
 
   // Chat holds one state for its lifetime. Do not swap Redis connections between operations
@@ -19,7 +54,7 @@ export function createChatState(): StateAdapter {
   async function createState(): Promise<StateAdapter> {
     if (!serverSecretReadInstalled()) throw new Error('The server secret read is not installed');
     const url = await readServerSecret('REDIS_URL');
-    if (url) return createRedisState({ url });
+    if (url) return createSafeRedisState(url);
     if (serverSecretFromSts('REDIS_URL')) throw new Error('REDIS_URL is not configured');
     return createMemoryState();
   }

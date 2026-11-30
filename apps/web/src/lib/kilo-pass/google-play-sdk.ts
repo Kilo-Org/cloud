@@ -44,7 +44,7 @@ export async function createGooglePlayAndroidPublisherClient(): Promise<androidp
   const serviceAccountJson = requireEnv(
     'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON',
     await readServerSecret(
-      'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON',
+      'WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON',
       getEnvVariable('GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON')
     )
   );

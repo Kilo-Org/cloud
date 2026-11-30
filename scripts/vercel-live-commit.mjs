@@ -29,10 +29,9 @@
 // The current project settings must match the snapshot of the exact serving
 // deployment. The list API exposes its build root, which the detail API does
 // not. The detail API exposes the environment keys captured for the build and
-// runtime. Compare those keys with the project variables for this environment
-// and use variable creation/update timestamps to detect same-key changes.
-// Unexplained deployment keys (including shared variables not reported by the
-// project API) prevent skipping. Never request decrypted values or use them.
+// runtime. Compare those keys with the complete project and linked team variable
+// inventories for this environment. Record creation/update times detect edits
+// that keep the same key. Never request decrypted values or use them.
 //
 // The commit is the deployment's `meta.kiloCommitSha`, which this pipeline sets
 // at upload. A deployment without it (created by hand, or by a workflow that
@@ -209,6 +208,49 @@ async function buildSettingsDifference(project, deployment, read) {
   return '';
 }
 
+const cursor = value =>
+  timestamp(value) ||
+  (typeof value === 'string' && /^\d+$/.test(value) && timestamp(Number(value)));
+
+const envPage = (page, count) =>
+  page?.count === count &&
+  (page.next === null || cursor(page.next)) &&
+  (page.prev === null || cursor(page.prev));
+
+async function readSharedEnv(project, read) {
+  const rows = [];
+  const query = new URLSearchParams({ projectId: project, decrypt: 'false' });
+  let until;
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const body = await read(`/v1/env?${query}`);
+    if (body.error) return { error: `read-failed:${body.error}` };
+    const list = body.value;
+    if (
+      !Array.isArray(list?.data) ||
+      !envPage(list.pagination, list.data.length) ||
+      (until === undefined && list.pagination.prev !== null)
+    ) {
+      break;
+    }
+    for (const row of list.data) {
+      if (!names(row?.projectId)) return { error: 'environment-unreadable' };
+      if (!row.projectId.includes(project)) continue;
+      if (row.deletedAt != null) {
+        if (!timestamp(row.deletedAt)) return { error: 'environment-unreadable' };
+        continue;
+      }
+      rows.push(row);
+    }
+    const next = list.pagination.next;
+    if (next === null) return { rows };
+    if (until !== undefined && Number(next) >= until) break;
+    // Vercel's shared list pages to older records through `until`.
+    until = Number(next);
+    query.set('until', String(next));
+  }
+  return { error: 'environment-unreadable' };
+}
+
 async function environmentDifference(project, deployment, custom, read) {
   if (!names(deployment.env) || !names(deployment.build?.env)) return 'environment-unreadable';
   const body = await read(`/v10/projects/${encodeURIComponent(project)}/env?decrypt=false`);
@@ -217,43 +259,67 @@ async function environmentDifference(project, deployment, custom, read) {
   if (
     !Array.isArray(list?.envs) ||
     (list.hiddenProductionEnvCount !== undefined && list.hiddenProductionEnvCount !== 0) ||
-    (list.pagination !== undefined && list.pagination?.next !== null)
+    (list.pagination === undefined
+      ? list.hiddenProductionEnvCount !== 0
+      : !envPage(list.pagination, list.envs.length) ||
+        list.pagination.next !== null ||
+        list.pagination.prev !== null)
   ) {
     return 'environment-unreadable';
   }
+  const shared = await readSharedEnv(project, read);
+  if (shared.error) return shared.error;
 
   const built = new Set([...deployment.env, ...deployment.build.env]);
-  const current = new Set();
-  for (const env of list.envs) {
-    const customIds = env?.customEnvironmentIds === undefined ? [] : env.customEnvironmentIds;
-    const target = typeof env?.target === 'string' ? [env.target] : env?.target;
-    const targetNames = target === undefined && customIds?.length ? [] : target;
-    if (
-      !text(env?.key) ||
-      !['encrypted', 'plain', 'secret', 'sensitive', 'system'].includes(env.type) ||
-      !names(customIds) ||
-      !names(targetNames) ||
-      (!customIds.length && !targetNames.length) ||
-      targetNames.some(name => !['development', 'preview', 'production'].includes(name)) ||
-      (env.system !== undefined && typeof env.system !== 'boolean') ||
-      (env.gitBranch != null && typeof env.gitBranch !== 'string')
-    ) {
-      return 'environment-unreadable';
+  const localKeys = new Set();
+  const sharedKeys = new Set();
+  for (const [rows, keys, isShared] of [
+    [list.envs, localKeys, false],
+    [shared.rows, sharedKeys, true],
+  ]) {
+    for (const env of rows) {
+      const customIds = env?.customEnvironmentIds === undefined ? [] : env.customEnvironmentIds;
+      const allCustom = isShared && env?.applyToAllCustomEnvironments === true;
+      const target = typeof env?.target === 'string' ? [env.target] : env?.target;
+      const targetNames = target === undefined && (customIds?.length || allCustom) ? [] : target;
+      if (
+        !text(env?.key) ||
+        !['encrypted', 'plain', 'secret', 'sensitive', 'system'].includes(env.type) ||
+        !names(customIds) ||
+        !names(targetNames) ||
+        (!customIds.length && !targetNames.length && !allCustom) ||
+        targetNames.some(name => !['development', 'preview', 'production'].includes(name)) ||
+        (env.system !== undefined && typeof env.system !== 'boolean') ||
+        (env.gitBranch != null && typeof env.gitBranch !== 'string') ||
+        (env.applyToAllCustomEnvironments !== undefined &&
+          (!isShared || typeof env.applyToAllCustomEnvironments !== 'boolean'))
+      ) {
+        return 'environment-unreadable';
+      }
+      const applies = custom
+        ? allCustom || customIds.includes(custom.id)
+        : targetNames.includes('production');
+      if (!applies) continue;
+      // Vercel resolves a project-level variable before its shared namesake.
+      if (isShared && localKeys.has(env.key)) continue;
+      if (env.gitBranch || keys.has(env.key)) return 'environment-unreadable';
+      keys.add(env.key);
+      if (env.system === true || env.type === 'system') continue;
+      if (
+        !timestamp(env.createdAt) ||
+        (env.updatedAt !== undefined &&
+          (!timestamp(env.updatedAt) || env.updatedAt < env.createdAt))
+      ) {
+        return 'environment-unreadable';
+      }
+      // Even with identical names and targets, a newer record may mean a value edit.
+      if ((env.updatedAt ?? env.createdAt) >= deployment.createdAt) return 'environment-changed';
     }
-    if (custom ? !customIds.includes(custom.id) : !targetNames.includes('production')) continue;
-    if (env.gitBranch || current.has(env.key)) return 'environment-unreadable';
-    current.add(env.key);
-    if (env.system === true || env.type === 'system') continue;
-    if (
-      !timestamp(env.createdAt) ||
-      (env.updatedAt !== undefined && (!timestamp(env.updatedAt) || env.updatedAt < env.createdAt))
-    ) {
-      return 'environment-unreadable';
-    }
-    if ((env.updatedAt ?? env.createdAt) >= deployment.createdAt) return 'environment-changed';
   }
-  if (current.size !== built.size) return 'environment-changed';
-  for (const key of current) if (!built.has(key)) return 'environment-changed';
+  if (localKeys.size + sharedKeys.size !== built.size) return 'environment-changed';
+  for (const keys of [localKeys, sharedKeys]) {
+    for (const key of keys) if (!built.has(key)) return 'environment-changed';
+  }
   return '';
 }
 

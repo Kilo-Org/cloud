@@ -22,6 +22,9 @@
 //   https://vercel.com/docs/rest-api/projects/retrieve-the-environment-variables-of-a-project-by-id-or-name
 //   `{ envs: [{ key, target, customEnvironmentIds, createdAt, updatedAt }] }`,
 //   only those fields are read, without requesting decryption.
+// - GET /v1/env?projectId=...
+//   https://vercel.com/docs/rest-api/environment/lists-all-shared-environment-variables-for-a-team
+//   `{ data: [{ projectId, key, target, createdAt, updatedAt }], pagination }`.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -49,6 +52,8 @@ const SETTINGS = {
 };
 const SNAPSHOTS = '/v7/deployments';
 const ENV = '/v10/projects/prj_app/env';
+const SHARED = '/v1/env';
+const SHARED_READ = `${SHARED}?projectId=prj_app&decrypt=false`;
 
 // Every call supplies the running workflow's fingerprint, as the CLI does; a
 // test that exercises the stamp overrides it.
@@ -145,7 +150,12 @@ const environment = (
   ...rest,
 });
 
-const envs = list => ({ envs: list });
+const envs = list => ({ envs: list, hiddenProductionEnvCount: 0 });
+const sharedEnv = (key, rest) => ({ projectId: ['prj_app'], ...environment(key, rest) });
+const sharedPage = (data, next = null, prev = null) => ({
+  data,
+  pagination: { count: data.length, next, prev },
+});
 
 // A production environment whose target, deployment, domain and env reads all
 // agree on SHA unless a test overrides one of them.
@@ -153,12 +163,14 @@ function productionRoutes({
   serving = deployment({ id: 'dpl_serving' }),
   domains = [domain('kilocode.ai')],
   env = envs([]),
+  shared = sharedPage([]),
   projectBody = project({ targets: { production: target({ id: 'dpl_serving' }) } }),
 } = {}) {
   const routes = {
     '/v9/projects/prj_app': projectBody,
     '/v9/projects/prj_app/domains': domainsPage(domains),
     [ENV]: env,
+    [SHARED]: shared,
   };
   if (serving) {
     routes[`/v13/deployments/${serving.id}`] = serving;
@@ -185,6 +197,7 @@ test('production is proved by a verified domain, not by an alias list', async ()
     '/v13/deployments/kilocode.ai',
     `${SNAPSHOTS}?projectId=prj_app&since=1999&until=2001`,
     `${ENV}?decrypt=false`,
+    SHARED_READ,
   ]);
 });
 
@@ -276,6 +289,7 @@ test('production stages when it cannot read a serving fact', async () => {
     ['/v13/deployments/kilocode.ai', 'read-failed:/v13/deployments/kilocode.ai: http 404'],
     [SNAPSHOTS, `read-failed:${SNAPSHOTS}?projectId=prj_app&since=1999&until=2001: http 404`],
     [ENV, `read-failed:${ENV}?decrypt=false: http 404`],
+    [SHARED, `read-failed:${SHARED_READ}: http 404`],
   ]) {
     const { [missing]: _removed, ...partial } = routes;
     const live = await liveCommit({
@@ -442,6 +456,7 @@ test('a deployment built by another workflow revision stages the app', async () 
     }),
     [SNAPSHOTS]: snapshots(deployment({ id: 'dpl_staging' })),
     '/v10/projects/prj_app/env': envs([]),
+    [SHARED]: sharedPage([]),
   });
   assert.deepEqual(
     await liveCommit({
@@ -463,32 +478,38 @@ test('a deployment built by another workflow revision stages the app', async () 
   );
 });
 
-test('a promotion-only project update allows an unchanged app to skip', async () => {
+test('a promotion-only project update preserves matching project and shared variable revisions', async () => {
   const targetDeployment = target({ id: 'dpl_serving' });
-  const routes = productionRoutes({
-    serving: deployment({
-      id: targetDeployment.id,
-      aliasAssigned: 5_123,
-      build: { env: ['API_URL'] },
-    }),
-    env: envs([environment('API_URL', { createdAt: 100, updatedAt: 500 })]),
-    projectBody: project({
-      targets: { production: targetDeployment },
-      updatedAt: 5_000,
-      lastAliasRequest: {
-        type: 'promote',
-        toDeploymentId: targetDeployment.id,
-        requestedAt: 5_000,
-      },
-    }),
-  });
-  const live = await liveCommit({
-    project: 'prj_app',
-    environment: 'production',
-    get: api(routes).get,
-  });
-  assert.deepEqual(live, { sha: SHA, reason: 'production-deployment' });
-  assert.equal(decide({ role: 'app', live: live.sha, target: SHA }).deploy, false);
+  const env = envs([environment('API_URL', { createdAt: 100, updatedAt: 500 })]);
+  const shared = sharedPage([sharedEnv('SHARED_URL', { createdAt: 200, updatedAt: 600 })]);
+  const aliasRequest = {
+    type: 'promote',
+    toDeploymentId: targetDeployment.id,
+    requestedAt: 5_000,
+  };
+  for (const promoted of [false, true]) {
+    const routes = productionRoutes({
+      serving: deployment({
+        id: targetDeployment.id,
+        aliasAssigned: promoted ? 5_123 : 3_123,
+        build: { env: ['API_URL', 'SHARED_URL'] },
+      }),
+      env,
+      shared,
+      projectBody: project({
+        targets: { production: targetDeployment },
+        updatedAt: promoted ? 5_000 : 1_000,
+        lastAliasRequest: promoted ? aliasRequest : null,
+      }),
+    });
+    const live = await liveCommit({
+      project: 'prj_app',
+      environment: 'production',
+      get: api(routes).get,
+    });
+    assert.deepEqual(live, { sha: SHA, reason: 'production-deployment' });
+    assert.equal(decide({ role: 'app', live: live.sha, target: SHA }).deploy, false);
+  }
 });
 
 test('a deploy-relevant project setting change stages even without a timestamp bump', async () => {
@@ -564,26 +585,96 @@ test('env add, remove, retarget and version change each stage the affected app',
   }
 });
 
+test('linked shared variable addition, removal, retarget and revision each require staging', async () => {
+  const shared = sharedEnv('SHARED_URL');
+  for (const [name, built, rows] of [
+    ['new link to an old team variable', [], [shared]],
+    ['unlink', ['SHARED_URL'], [{ ...shared, projectId: ['prj_other'] }]],
+    ['remove', ['SHARED_URL'], [{ ...shared, deletedAt: 5_000 }]],
+    ['retarget', ['SHARED_URL'], [{ ...shared, target: ['preview'] }]],
+    ['new revision with equal key and target', ['SHARED_URL'], [{ ...shared, updatedAt: 5_000 }]],
+  ]) {
+    const routes = productionRoutes({
+      serving: deployment({ id: 'dpl_serving', env: built, aliasAssigned: 5_123 }),
+      shared: sharedPage(rows),
+    });
+    const live = await liveCommit({
+      project: 'prj_app',
+      environment: 'production',
+      get: api(routes).get,
+    });
+    assert.deepEqual(live, { sha: '', reason: 'environment-changed' }, name);
+    assert.equal(decide({ role: 'app', live: live.sha, target: SHA }).deploy, true, name);
+  }
+});
+
+test('shared metadata follows the cursor, checks the project link and respects local overrides', async () => {
+  const routes = productionRoutes({
+    serving: deployment({ id: 'dpl_serving', env: ['SHARED_URL', 'LOCAL_URL'] }),
+    env: envs([environment('LOCAL_URL')]),
+    shared: [
+      sharedPage(
+        [
+          sharedEnv('LOCAL_URL', { updatedAt: 5_000 }),
+          sharedEnv('UNLINKED', { projectId: ['prj_other'] }),
+        ],
+        '500'
+      ),
+      sharedPage([sharedEnv('SHARED_URL')], null, 500),
+    ],
+  });
+  const { get, calls } = api(routes);
+  assert.equal((await liveCommit({ project: 'prj_app', environment: 'production', get })).sha, SHA);
+  assert.deepEqual(
+    calls.filter(call => call.startsWith('/v1/env?')),
+    [SHARED_READ, `${SHARED_READ}&until=500`]
+  );
+});
+
+test('complete project pagination is valid without a hidden-production count', async () => {
+  const routes = productionRoutes({
+    env: { envs: [], pagination: { count: 0, next: null, prev: null } },
+  });
+  assert.equal(
+    (await liveCommit({ project: 'prj_app', environment: 'production', get: api(routes).get })).sha,
+    SHA
+  );
+});
+
 test('project variable values, unrelated targets and system timestamps are not build revisions', async () => {
   const routes = productionRoutes({
-    serving: deployment({ id: 'dpl_serving', env: ['VERCEL_URL'], build: { env: ['API_URL'] } }),
+    serving: deployment({
+      id: 'dpl_serving',
+      env: ['VERCEL_URL', 'SHARED_URL'],
+      build: { env: ['API_URL'] },
+    }),
   });
   const current = environment('API_URL', { target: 'production' });
   Object.defineProperty(current, 'value', { get: () => assert.fail('variable value accessed') });
-  const get = path =>
-    path.startsWith(`${ENV}?`)
-      ? envs([
-          current,
-          environment('PREVIEW_ONLY', { target: ['preview'], updatedAt: 9_000 }),
-          environment('VERCEL_URL', { type: 'system', system: true, updatedAt: 9_000 }),
-        ])
-      : api(routes).get(path);
+  const linked = sharedEnv('SHARED_URL');
+  Object.defineProperty(linked, 'value', {
+    get: () => assert.fail('shared variable value accessed'),
+  });
+  const get = path => {
+    if (path === SHARED_READ) return sharedPage([linked]);
+    if (path.startsWith(`${ENV}?`)) {
+      return envs([
+        current,
+        environment('PREVIEW_ONLY', { target: ['preview'], updatedAt: 9_000 }),
+        environment('VERCEL_URL', { type: 'system', system: true, updatedAt: 9_000 }),
+      ]);
+    }
+    return api(routes).get(path);
+  };
   assert.equal((await liveCommit({ project: 'prj_app', environment: 'production', get })).sha, SHA);
 });
 
 test('unreadable environment metadata never allows a skip', async () => {
   for (const env of [
-    { envs: [], pagination: { next: 1_000 } },
+    { envs: [] },
+    { envs: [], pagination: { count: 0, next: 1_000, prev: null } },
+    { envs: [], pagination: { count: 0, next: null, prev: 1_000 } },
+    { envs: [], pagination: { count: 1, next: null, prev: null } },
     { envs: [], hiddenProductionEnvCount: 1 },
     envs([environment('API_URL', { target: ['unknown-target'] })]),
     envs([environment('API_URL', { createdAt: null })]),
@@ -605,11 +696,27 @@ test('unreadable environment metadata never allows a skip', async () => {
   );
 });
 
+test('an unverified shared inventory cannot authorize skipping', async () => {
+  for (const shared of [
+    { data: [] },
+    { data: [], pagination: { count: 0, next: null } },
+    sharedPage([environment('MISSING_PROJECT_LINK')]),
+    [sharedPage([], 500), sharedPage([], 500, 1_000)],
+  ]) {
+    const routes = productionRoutes({ shared });
+    assert.deepEqual(
+      await liveCommit({ project: 'prj_app', environment: 'production', get: api(routes).get }),
+      { sha: '', reason: 'environment-unreadable' }
+    );
+  }
+});
+
 test('staging is proved by its custom environment domains and project', async () => {
   const staging = deployment({
     id: 'dpl_staging',
     target: null,
     customEnvironment: { id: 'env_stg', slug: 'staging' },
+    env: ['STAGING_ONLY', 'ALL_CUSTOM'],
   });
   const routes = {
     '/v9/projects/prj_app': project(),
@@ -633,6 +740,11 @@ test('staging is proved by its custom environment domains and project', async ()
     '/v13/deployments/staging.kilocode.ai': staging,
     [SNAPSHOTS]: snapshots(staging),
     '/v10/projects/prj_app/env': envs([]),
+    [SHARED]: sharedPage([
+      sharedEnv('STAGING_ONLY', { target: [], customEnvironmentIds: ['env_stg'] }),
+      sharedEnv('ALL_CUSTOM', { target: [], applyToAllCustomEnvironments: true }),
+      sharedEnv('PRODUCTION_ONLY'),
+    ]),
   };
   const { get, calls } = api(routes);
 
@@ -734,6 +846,7 @@ test('staging stages an environment without a domain or with a newer change', as
     '/v13/deployments/staging.kilocode.ai': staging(),
     [SNAPSHOTS]: snapshots(staging()),
     '/v10/projects/prj_app/env': env,
+    [SHARED]: sharedPage([]),
   });
   const withDomain = (domains, ...rest) =>
     base({ id: 'env_stg', slug: 'staging', type: 'preview', domains }, ...rest);
@@ -821,6 +934,9 @@ globalThis.fetch = async url => {
   if (pathname.endsWith('/env') && searchParams.get('decrypt') !== 'false') {
     throw new Error('unexpected env decryption setting');
   }
+  if (pathname === '/v1/env' && searchParams.get('projectId') !== 'prj_app') {
+    throw new Error('unexpected shared env project');
+  }
   appendFileSync(process.env.FAKE_VERCEL_LOG, pathname + '\\n');
   const body = fixture[pathname];
   if (body === undefined) return new Response('{"error":"not found"}', { status: 404 });
@@ -868,7 +984,7 @@ test('the script prints the commit, and nothing but the reason when it cannot', 
     assert.equal(served.stdout, `${SHA}\n`);
     assert.match(served.stderr, /live production: production-deployment/);
     // The team travels with every request, including one that already has a query.
-    assert.equal(readFileSync(log, 'utf8').trim().split('\n').at(-1), '/v10/projects/prj_app/env');
+    assert.equal(readFileSync(log, 'utf8').trim().split('\n').at(-1), SHARED);
 
     const unreadable = run({});
     assert.equal(unreadable.status, 0, unreadable.stderr);

@@ -12,11 +12,8 @@ const workflowPath = '.github/workflows/kilo-mcp-catalog.yml';
 const testPath = 'scripts/kilo-mcp-catalog.test.mjs';
 const prJobName = 'catalog-pr';
 const mergeJobName = 'catalog-merge';
-// The Vectorize upsert's two twins, picked by the production switch: the repository variable
-// DEPLOY_TOKEN_SOURCE_PRODUCTION (falling back to the repo-wide DEPLOY_TOKEN_SOURCE while it is
-// unset) selects the stored CLOUDFLARE_API_TOKEN or a token STS mints for the job
-// (services/sts/README.md, "Cloudflare deploy tokens"). A staging trial cannot move this
-// production-only index.
+// DEPLOY_TOKEN_SOURCE_CATALOG selects the index's stored token or its STS-minted token,
+// independently of the Worker deployment switches.
 const indexJobName = 'catalog-index';
 const stsIndexJobName = 'catalog-index-sts';
 const dumpCommand = 'pnpm --filter web script src/scripts/mcp-catalog/dump.ts';
@@ -722,7 +719,7 @@ function validate(workflow) {
     assert.equal(job.needs, mergeJobName, `${jobName} runs only after the merge job passed`);
     assert.equal(
       job.if,
-      `needs.catalog-merge.outputs.catalog == 'true' && (vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE) ${operator} 'sts'`,
+      `needs.catalog-merge.outputs.catalog == 'true' && (vars.DEPLOY_TOKEN_SOURCE_CATALOG) ${operator} 'sts'`,
       `${jobName} runs on catalog-relevant main pushes for its token source`
     );
     const upsert = findStep(job, step => step.run === embedCommand, `${jobName} upserts Vectorize`);

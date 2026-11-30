@@ -58,7 +58,7 @@ type Measures = {
   generation_time_count: number;
 };
 
-type UsageHourlyRow = UsageHourlyKey & { user_numeric_id: number } & Measures;
+type UsageHourlyRow = UsageHourlyKey & Measures;
 
 type SliceAggregateRow = UsageHourlyKey & { unmapped: boolean } & {
   [K in keyof Measures]: string;
@@ -106,9 +106,11 @@ async function aggregateSlice(
   // `real`; they are rounded per row so the sums are whole milliseconds.
   // Grouping by the text user and organization ids before mapping them to
   // numeric ids probes `kilocode_users` and `organizations` once per group
-  // instead of once per usage row. Usage whose user, or organization, has no
-  // numeric id comes back with `unmapped` set and is only counted, not stored;
-  // an unmapped organization must not turn into personal usage.
+  // instead of once per usage row. Usage without a user numeric id, such as
+  // anonymous `anon:` usage, is kept with a NULL user so global totals stay
+  // complete. Usage whose organization has no numeric id comes back with
+  // `unmapped` set and is only counted, not stored, so it never turns into
+  // personal usage.
   return await db.transaction(async tx => {
     await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${SLICE_STATEMENT_TIMEOUT_MS}'`));
     await tx.execute(sql.raw(`SET LOCAL work_mem = '${SLICE_WORK_MEM}'`));
@@ -152,8 +154,7 @@ async function aggregateSlice(
       SELECT
         u.user_numeric_id,
         o.organization_numeric_id,
-        (u.user_numeric_id IS NULL
-          OR (slice.organization_id IS NOT NULL AND o.organization_numeric_id IS NULL)) AS unmapped,
+        (slice.organization_id IS NOT NULL AND o.organization_numeric_id IS NULL) AS unmapped,
         slice.model,
         slice.requested_model,
         slice.auto_model_id,
@@ -202,14 +203,22 @@ function keyOf(row: UsageHourlyKey): string {
   ]);
 }
 
-/** Merges a slice into `rows` and returns the number of usage rows it skipped. */
-function mergeSlice(rows: Map<string, UsageHourlyRow>, aggregates: SliceAggregateRow[]): number {
+/**
+ * Merges a slice into `rows` and returns the number of usage rows it skipped
+ * and the number it kept without a user.
+ */
+function mergeSlice(
+  rows: Map<string, UsageHourlyRow>,
+  aggregates: SliceAggregateRow[]
+): { skipped: number; userless: number } {
   let skipped = 0;
+  let userless = 0;
   for (const aggregate of aggregates) {
-    if (aggregate.unmapped || aggregate.user_numeric_id === null) {
+    if (aggregate.unmapped) {
       skipped += Number(aggregate.request_count);
       continue;
     }
+    if (aggregate.user_numeric_id === null) userless += Number(aggregate.request_count);
     const measures = Object.fromEntries(
       MEASURE_NAMES.map(name => [name, Number(aggregate[name])])
     ) as Measures;
@@ -235,7 +244,7 @@ function mergeSlice(rows: Map<string, UsageHourlyRow>, aggregates: SliceAggregat
       });
     }
   }
-  return skipped;
+  return { skipped, userless };
 }
 
 type Tx = Parameters<Parameters<DrizzleDatabase['transaction']>[0]>[0];
@@ -288,8 +297,10 @@ async function resolveLookupIds(
 
 export type UsageHourlyHourBuild = {
   rows: number;
-  /** Usage rows left out because their user or organization has no numeric id. */
+  /** Usage rows left out because their organization has no numeric id. */
   skippedRows: number;
+  /** Usage rows kept with a NULL user, such as anonymous usage. */
+  userlessRows: number;
   durationMs: number;
   slices: number;
   slowestSliceMs: number;
@@ -322,6 +333,7 @@ export async function rebuildUsageHourlyHour(
   const hourStartMs = Date.parse(hourStart);
   const rows = new Map<string, UsageHourlyRow>();
   let skippedRows = 0;
+  let userlessRows = 0;
   let slices = 0;
   let slowestSliceMs = 0;
   let stage: { name: 'read'; sliceStart: string } | { name: 'write' } | null = null;
@@ -349,7 +361,9 @@ export async function rebuildUsageHourlyHour(
       const aggregates = await aggregateSlice(db, start, end);
       slowestSliceMs = Math.max(slowestSliceMs, Date.now() - readStartedAt);
       slices++;
-      skippedRows += mergeSlice(rows, aggregates);
+      const merged = mergeSlice(rows, aggregates);
+      skippedRows += merged.skipped;
+      userlessRows += merged.userless;
     }
 
     const merged = [...rows.values()];
@@ -425,6 +439,7 @@ export async function rebuildUsageHourlyHour(
     const build = {
       rows: merged.length,
       skippedRows,
+      userlessRows,
       durationMs: Date.now() - startedAt,
       slices,
       slowestSliceMs,

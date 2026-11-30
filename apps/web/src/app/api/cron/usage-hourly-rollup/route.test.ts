@@ -34,6 +34,7 @@ function summary(overrides: Partial<UsageHourlyBuildSummary> = {}) {
         hourStart: '2026-11-10T08:00:00.000Z',
         rows: 42,
         skippedRows: 0,
+        userlessRows: 0,
         durationMs: 2_500,
         slices: 12,
         slowestSliceMs: 300,

@@ -103,7 +103,7 @@ async function insertUsage(input: UsageInput): Promise<void> {
 
 type RollupRow = {
   hour: string;
-  user_numeric_id: number;
+  user_numeric_id: number | null;
   organization_numeric_id: number | null;
   model: string | null;
   requested_model: string | null;
@@ -281,6 +281,7 @@ describe('usage hourly rollup', () => {
     expect(written).toEqual({
       rows: 7,
       skippedRows: 0,
+      userlessRows: 0,
       slices: 12,
       durationMs: expect.any(Number),
       slowestSliceMs: expect.any(Number),
@@ -396,7 +397,7 @@ describe('usage hourly rollup', () => {
     expect(rows.map(row => [row.model, row.request_count])).toEqual([['x'.repeat(256), 2]]);
   });
 
-  test('counts usage of users without a numeric id as skipped and stores none of it', async () => {
+  test('keeps anonymous usage and usage of users without a numeric id under a NULL user', async () => {
     const withoutNumericId = await insertTestUser({ user_numeric_id: null });
     await insertUsage({ created_at: '2026-11-10T08:00:00.000Z' });
     await insertUsage({
@@ -409,14 +410,24 @@ describe('usage hourly rollup', () => {
       requested_model: 'other/model',
     });
     await insertUsage({ created_at: '2026-11-10T08:50:00.000Z', kilo_user_id: 'deleted-user' });
+    await insertUsage({ created_at: '2026-11-10T08:55:00.000Z', kilo_user_id: 'anon:192.0.2.1' });
+    await insertUsage({ created_at: '2026-11-10T08:56:00.000Z', kilo_user_id: 'anon:192.0.2.2' });
     // Only users known to `kilocode_users` could have a numeric id.
     expect(await db.select().from(kilocode_users)).toHaveLength(2);
 
     const written = await rebuildUsageHourlyHour('2026-11-10T08:00:00.000Z', { db });
 
-    expect(written).toMatchObject({ rows: 1, skippedRows: 3 });
-    expect((await rollupRows()).map(row => row.user_numeric_id)).toEqual([userNumericId]);
-    expect(await recordedHours()).toEqual([{ hour: '2026-11-10T08:00:00.000Z', rows: 1 }]);
+    expect(written).toMatchObject({ rows: 3, skippedRows: 0, userlessRows: 5 });
+    expect(
+      (await rollupRows()).map(row => [row.user_numeric_id, row.requested_model, row.request_count])
+    ).toEqual(
+      expect.arrayContaining([
+        [userNumericId, 'acme/model', 1],
+        [null, 'acme/model', 4],
+        [null, 'other/model', 1],
+      ])
+    );
+    expect(await recordedHours()).toEqual([{ hour: '2026-11-10T08:00:00.000Z', rows: 3 }]);
   });
 
   test('counts usage of organizations without a numeric id as skipped, not as personal usage', async () => {

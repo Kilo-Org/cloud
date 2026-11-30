@@ -2993,7 +2993,9 @@ export const usage_hourly = pgTable(
     market_cost_microdollars: bigint({ mode: 'number' }).notNull(),
     latency_ms_sum: bigint({ mode: 'number' }).notNull(),
     generation_time_ms_sum: bigint({ mode: 'number' }).notNull(),
-    user_numeric_id: integer().notNull(),
+    // NULL is usage without an account: anonymous `anon:` usage, or a user missing from
+    // `kilocode_users`. User- and organization-scoped reads never match it; global reads count it.
+    user_numeric_id: integer(),
     // NULL is personal usage.
     organization_numeric_id: integer(),
     model_id: integer(),

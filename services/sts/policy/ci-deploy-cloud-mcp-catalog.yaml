@@ -18,6 +18,7 @@ dynamic:
     permissionSet: kilo-mcp-catalog-index
     permissionGroups:
       - { id: 64156ba5be47441096c83c7fc17c488b, name: Vectorize Write, scope: account }
+      - { id: 1799edaae5db489294430e20d9b519e0, name: Vectorize Read, scope: account }
       - { id: a92d2450e05d4e7bb7d0a64968f83d11, name: Workers AI Read, scope: account }
       - { id: bacc64e0f6c34fc0883a1223f938a104, name: Workers AI Write, scope: account }
     intendedScripts: []

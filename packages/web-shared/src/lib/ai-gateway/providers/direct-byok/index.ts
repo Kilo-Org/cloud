@@ -213,7 +213,11 @@ export function createDirectByokGatewayProvider(
     async transformRequest(context) {
       context.request.body.model = getDirectByokUpstreamModelId(directByok, model);
       delete context.request.body.provider;
-      directByok.transformRequest({ ...context, directByokModel });
+      directByok.transformRequest({
+        ...context,
+        provider: { ...context.provider, apiKey: upstream.apiKey },
+        directByokModel,
+      });
     },
   };
 }

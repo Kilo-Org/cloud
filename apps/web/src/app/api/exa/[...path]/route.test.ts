@@ -47,12 +47,10 @@ const PUBLISH_SECRET = 'synthetic-publish-secret';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   USAGE_INGEST_URL: undefined,
-  USAGE_INGEST_PUBLISH_SECRET: undefined,
 }));
 
 const config = jest.requireMock<{
   USAGE_INGEST_URL: string | undefined;
-  USAGE_INGEST_PUBLISH_SECRET: string | undefined;
 }>('@kilocode/web-shared/lib/config.server');
 
 jest.mock('@kilocode/web-shared/lib/user/server');
@@ -68,7 +66,6 @@ const mockedGetBalanceAndOrgSettings = jest.mocked(getBalanceAndOrgSettings);
 const mockedCaptureException = jest.mocked(captureException);
 const mockedFetch = jest.fn() as jest.MockedFunction<typeof globalThis.fetch>;
 const originalFetch = globalThis.fetch;
-const originalExaApiKey = process.env.EXA_API_KEY;
 const UPSTREAM_MARKER = 'synthetic-exa-provider-detail';
 
 function makeRequest(
@@ -103,9 +100,13 @@ describe('POST /api/exa/[...path]', () => {
     jest.resetAllMocks();
     afterCallbacks = [];
     globalThis.fetch = mockedFetch;
-    process.env.EXA_API_KEY = 'test-exa-key';
     config.USAGE_INGEST_URL = undefined;
-    config.USAGE_INGEST_PUBLISH_SECRET = undefined;
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      EXA_API_KEY: 'test-exa-key',
+      USAGE_INGEST_PUBLISH_SECRET: undefined,
+      USAGE_PUBLISHER_AUTH: 'legacy',
+    });
     // Default: user is within free tier, no existing row
     mockedGetExaMonthlyUsage.mockResolvedValue({ usage: 0, freeAllowance: null });
     mockedGetExaFreeAllowanceMicrodollars.mockReturnValue(EXA_MONTHLY_ALLOWANCE_MICRODOLLARS);
@@ -113,8 +114,7 @@ describe('POST /api/exa/[...path]', () => {
   });
 
   afterEach(() => {
-    if (originalExaApiKey === undefined) delete process.env.EXA_API_KEY;
-    else process.env.EXA_API_KEY = originalExaApiKey;
+    jest.restoreAllMocks();
   });
 
   afterAll(() => {
@@ -977,7 +977,7 @@ describe('POST /api/exa/[...path]', () => {
 
     beforeEach(() => {
       config.USAGE_INGEST_URL = INGEST_USAGE_URL;
-      config.USAGE_INGEST_PUBLISH_SECRET = PUBLISH_SECRET;
+      process.env.USAGE_INGEST_PUBLISH_SECRET = PUBLISH_SECRET;
       ingestStatus = 202;
       consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
       consoleWarn = jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -1136,13 +1136,14 @@ describe('POST /api/exa/[...path]', () => {
     });
 
     it.each([
-      ['a missing secret', { USAGE_INGEST_PUBLISH_SECRET: undefined }],
-      ['a missing ingest URL', { USAGE_INGEST_URL: undefined }],
-      ['an ingest URL that is not the /usage path', { USAGE_INGEST_URL: INGEST_EXA_USAGE_URL }],
-      ['an ingest URL with a query', { USAGE_INGEST_URL: `${INGEST_USAGE_URL}?x=1` }],
-      ['a plain-HTTP ingest URL', { USAGE_INGEST_URL: 'http://ingest.synthetic.invalid/usage' }],
-    ])('skips without a network call for %s', async (_label, overrides) => {
-      Object.assign(config, overrides);
+      ['a missing secret', INGEST_USAGE_URL, undefined],
+      ['a missing ingest URL', undefined, PUBLISH_SECRET],
+      ['an ingest URL that is not the /usage path', INGEST_EXA_USAGE_URL, PUBLISH_SECRET],
+      ['an ingest URL with a query', `${INGEST_USAGE_URL}?x=1`, PUBLISH_SECRET],
+      ['a plain-HTTP ingest URL', 'http://ingest.synthetic.invalid/usage', PUBLISH_SECRET],
+    ])('skips without a network call for %s', async (_label, url, secret) => {
+      config.USAGE_INGEST_URL = url;
+      process.env.USAGE_INGEST_PUBLISH_SECRET = secret;
       mockedRecordExaUsage.mockRejectedValue(new Error('write failed'));
 
       await proxySearch();
@@ -1193,7 +1194,7 @@ describe('POST /api/exa/[...path]', () => {
       consoleWarn.mockImplementation(() => {
         throw new TypeError('warn sink failed with secret-detail');
       });
-      config.USAGE_INGEST_PUBLISH_SECRET = undefined;
+      delete process.env.USAGE_INGEST_PUBLISH_SECRET;
       mockedRecordExaUsage.mockRejectedValue(new Error('write failed'));
 
       await proxySearch();

@@ -1,4 +1,6 @@
 import type { CreditTransactionForBlocks } from '@kilocode/web-shared/lib/creditExpiration';
+import type { PromoCreditCategoryConfig } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
+import { getPromoCreditCategoriesByKey } from '@kilocode/web-shared/lib/promoCreditCategories';
 import {
   getCreditBlocks,
   creditGrantReasonOf,
@@ -35,12 +37,17 @@ const makeEntity = (microdollars_used: number, total_microdollars_acquired: numb
   total_microdollars_acquired,
 });
 
+let promos: ReadonlyMap<string, PromoCreditCategoryConfig>;
+beforeAll(async () => {
+  promos = await getPromoCreditCategoriesByKey();
+});
+
 describe('getCreditBlocks', () => {
   const now = new Date('2024-01-15');
 
   it('returns empty blocks when no transactions', () => {
     const entity = makeEntity(0, 0);
-    const result = getCreditBlocks([], now, entity, ENTITY_ID);
+    const result = getCreditBlocks([], now, entity, ENTITY_ID, promos);
 
     expect(result.creditBlocks).toHaveLength(0);
     expect(result.totalBalance_mUsd).toBe(0);
@@ -51,7 +58,7 @@ describe('getCreditBlocks', () => {
     const transactions = [makeTransaction('t1', 0, 1000, { is_free: false })];
     const entity = makeEntity(0, 1000);
 
-    const result = getCreditBlocks(transactions, now, entity, ENTITY_ID);
+    const result = getCreditBlocks(transactions, now, entity, ENTITY_ID, promos);
 
     expect(result.creditBlocks).toHaveLength(1);
     expect(result.creditBlocks[0].balance_mUsd).toBe(1000);
@@ -68,7 +75,7 @@ describe('getCreditBlocks', () => {
     ];
     const entity = makeEntity(0, 0);
 
-    const result = getCreditBlocks(transactions, now, entity, ENTITY_ID);
+    const result = getCreditBlocks(transactions, now, entity, ENTITY_ID, promos);
 
     // t1 should be excluded since it has a matching expiration record
     expect(result.creditBlocks).toHaveLength(0);
@@ -84,7 +91,7 @@ describe('getCreditBlocks', () => {
     ];
     const entity = makeEntity(0, 0);
 
-    const result = getCreditBlocks(transactions, now, entity, ENTITY_ID);
+    const result = getCreditBlocks(transactions, now, entity, ENTITY_ID, promos);
 
     expect(result.creditBlocks).toHaveLength(0);
   });
@@ -93,7 +100,7 @@ describe('getCreditBlocks', () => {
     const transactions = [makeTransaction('t1', 0, 1000, { expiry_date: '2024-01-10' })];
     const entity = makeEntity(400, 1000);
 
-    const result = getCreditBlocks(transactions, now, entity, ENTITY_ID);
+    const result = getCreditBlocks(transactions, now, entity, ENTITY_ID, promos);
 
     expect(result.creditBlocks).toHaveLength(1);
     // User got 1000, used 400, so 600 remaining
@@ -108,7 +115,7 @@ describe('getCreditBlocks', () => {
     // User used 600 total, t1 claims 600 usage, t2 claims 0 usage
     const entity = makeEntity(600, 1500);
 
-    const result = getCreditBlocks(transactions, now, entity, ENTITY_ID);
+    const result = getCreditBlocks(transactions, now, entity, ENTITY_ID, promos);
 
     expect(result.creditBlocks).toHaveLength(2);
     // Blocks ordered by expiry date (earliest first)
@@ -130,7 +137,7 @@ describe('getCreditBlocks', () => {
     // User used 600 total, acquired 4100
     // t4: baseline=100, claims usage [100,200] = 100 used, 0 remaining
     const entity = makeEntity(600, 4100);
-    const result = getCreditBlocks(transactions, now, entity, ENTITY_ID);
+    const result = getCreditBlocks(transactions, now, entity, ENTITY_ID, promos);
 
     expect(result.creditBlocks).toHaveLength(3);
     expect(result.totalBalance_mUsd).toBe(3500); // 4100 - 600
@@ -160,7 +167,7 @@ describe('getCreditBlocks', () => {
     ];
     const entity = makeEntity(200, 1800);
 
-    const result = getCreditBlocks(transactions, now, entity, ENTITY_ID);
+    const result = getCreditBlocks(transactions, now, entity, ENTITY_ID, promos);
 
     expect(result.creditBlocks).toHaveLength(3);
     expect(result.totalBalance_mUsd).toBe(1600); // 1800 - 200
@@ -188,7 +195,7 @@ describe('getCreditBlocks', () => {
     const transactions = [makeTransaction('t1', 0, 1000, { is_free: true })];
     const entity = makeEntity(0, 1000);
 
-    const result = getCreditBlocks(transactions, now, entity, ENTITY_ID);
+    const result = getCreditBlocks(transactions, now, entity, ENTITY_ID, promos);
 
     expect(result.isFirstPurchase).toBe(true);
   });
@@ -205,7 +212,7 @@ describe('getCreditBlocks', () => {
       }),
       makeTransaction('refund', 30, -20, { expiry_date: '2027-01-01' }),
     ];
-    const result = getCreditBlocks(transactions, now, makeEntity(40, 80), ENTITY_ID);
+    const result = getCreditBlocks(transactions, now, makeEntity(40, 80), ENTITY_ID, promos);
     expect(result.creditBlocks).toHaveLength(1);
     expect(result.creditBlocks[0]).toMatchObject({ id: 'principal', balance_mUsd: 40 });
   });
@@ -218,7 +225,7 @@ describe('getCreditBlocks', () => {
         retired_microdollars: 100,
       }),
     ];
-    const result = getCreditBlocks(transactions, now, makeEntity(0, 0), ENTITY_ID);
+    const result = getCreditBlocks(transactions, now, makeEntity(0, 0), ENTITY_ID, promos);
     expect(result.creditBlocks).toHaveLength(0);
     expect(result.isFirstPurchase).toBe(true);
   });
@@ -238,7 +245,7 @@ describe('getCreditBlocks', () => {
       }),
     ];
 
-    const result = getCreditBlocks(transactions, now, makeEntity(0, 0), ENTITY_ID);
+    const result = getCreditBlocks(transactions, now, makeEntity(0, 0), ENTITY_ID, promos);
 
     expect(result.deductions).toHaveLength(1);
     expect(result.deductions[0]).toMatchObject({
@@ -264,7 +271,7 @@ describe('getCreditBlocks', () => {
       }),
     ];
 
-    const result = getCreditBlocks(transactions, now, makeEntity(0, 0), ENTITY_ID);
+    const result = getCreditBlocks(transactions, now, makeEntity(0, 0), ENTITY_ID, promos);
 
     expect(result.deductions).toHaveLength(1);
     expect(result.deductions[0].purchase).toBeNull();
@@ -286,7 +293,7 @@ describe('getCreditBlocks', () => {
       }),
     ];
 
-    const result = getCreditBlocks(transactions, now, makeEntity(0, 0), ENTITY_ID);
+    const result = getCreditBlocks(transactions, now, makeEntity(0, 0), ENTITY_ID, promos);
 
     expect(result.deductions).toHaveLength(1);
     expect(result.deductions[0]).toMatchObject({
@@ -312,7 +319,13 @@ describe('getCreditBlocks', () => {
       }),
     ];
 
-    const result = getCreditBlocks(transactions, now, makeEntity(1_000_000, 5_000_000), ENTITY_ID);
+    const result = getCreditBlocks(
+      transactions,
+      now,
+      makeEntity(1_000_000, 5_000_000),
+      ENTITY_ID,
+      promos
+    );
 
     expect(result.deductions).toHaveLength(1);
     expect(result.deductions[0]).toMatchObject({
@@ -335,7 +348,7 @@ describe('getCreditBlocks', () => {
       }),
     ];
 
-    const result = getCreditBlocks(transactions, now, makeEntity(1_000_000, 0), ENTITY_ID);
+    const result = getCreditBlocks(transactions, now, makeEntity(1_000_000, 0), ENTITY_ID, promos);
 
     expect(result.deductions[0].reason).toBe('usage');
     expect(result.deductions[0].planName).toBeNull();
@@ -350,7 +363,7 @@ describe('getCreditBlocks', () => {
       }),
     ];
 
-    const result = getCreditBlocks(transactions, now, makeEntity(20_000_000, 0), ENTITY_ID);
+    const result = getCreditBlocks(transactions, now, makeEntity(20_000_000, 0), ENTITY_ID, promos);
 
     expect(result.deductions[0].reason).toBe('coding_plan');
     expect(result.deductions[0].planName).toBe('MiniMax Token Plan Plus');
@@ -370,6 +383,7 @@ describe('getCreditBlocks', () => {
       now,
       makeEntity(20_000_000, 0),
       ENTITY_ID,
+      promos,
       new Map([['sub-1', 'MiniMax Token Plan Plus']])
     );
 
@@ -386,7 +400,7 @@ describe('getCreditBlocks', () => {
       }),
     ];
 
-    const result = getCreditBlocks(transactions, now, makeEntity(20_000_000, 0), ENTITY_ID);
+    const result = getCreditBlocks(transactions, now, makeEntity(20_000_000, 0), ENTITY_ID, promos);
 
     expect(result.deductions[0].reason).toBeNull();
     expect(result.deductions[0].planName).toBeNull();
@@ -411,7 +425,13 @@ describe('getCreditBlocks', () => {
         makeTransaction('row', 0, -1_000_000, { credit_category: creditCategory }),
       ];
 
-      const result = getCreditBlocks(transactions, now, makeEntity(1_000_000, 0), ENTITY_ID);
+      const result = getCreditBlocks(
+        transactions,
+        now,
+        makeEntity(1_000_000, 0),
+        ENTITY_ID,
+        promos
+      );
 
       expect(result.deductions[0].reason).toBe(reason);
       expect(result.deductions[0].planName).toBeNull();
@@ -422,79 +442,81 @@ describe('getCreditBlocks', () => {
 describe('creditGrantReasonOf', () => {
   it('maps the referral grant categories to referral', () => {
     // `referral` is the admin Referral/Review grant, which carries no prefix.
-    expect(creditGrantReasonOf('referral')).toBe('referral');
-    expect(creditGrantReasonOf('referral-referring-bonus')).toBe('referral');
-    expect(creditGrantReasonOf('referral-redeeming-bonus')).toBe('referral');
+    expect(creditGrantReasonOf('referral', promos)).toBe('referral');
+    expect(creditGrantReasonOf('referral-referring-bonus', promos)).toBe('referral');
+    expect(creditGrantReasonOf('referral-redeeming-bonus', promos)).toBe('referral');
   });
 
   it('maps the welcome grants, including the validation grants they replaced, to welcome', () => {
-    expect(creditGrantReasonOf('automatic-welcome-credits')).toBe('welcome');
-    expect(creditGrantReasonOf('welcome15')).toBe('welcome');
-    expect(creditGrantReasonOf('welcome20')).toBe('welcome');
-    expect(creditGrantReasonOf('stytch-validation')).toBe('welcome');
-    expect(creditGrantReasonOf('card-validation-no-stytch')).toBe('welcome');
-    expect(creditGrantReasonOf('card-validation-upgrade')).toBe('welcome');
+    expect(creditGrantReasonOf('automatic-welcome-credits', promos)).toBe('welcome');
+    expect(creditGrantReasonOf('welcome15', promos)).toBe('welcome');
+    expect(creditGrantReasonOf('welcome20', promos)).toBe('welcome');
+    expect(creditGrantReasonOf('stytch-validation', promos)).toBe('welcome');
+    expect(creditGrantReasonOf('card-validation-no-stytch', promos)).toBe('welcome');
+    expect(creditGrantReasonOf('card-validation-upgrade', promos)).toBe('welcome');
   });
 
   it('maps the Pass bonus to kilo_pass', () => {
-    expect(creditGrantReasonOf('kilo-pass-bonus')).toBe('kilo_pass');
+    expect(creditGrantReasonOf('kilo-pass-bonus', promos)).toBe('kilo_pass');
   });
 
   it('maps a registered member-visible promo category to promotional', () => {
     // Retail categories whose plaintext is in source; the self-service promo
     // codes are encrypted, so no test may name one of those.
-    expect(creditGrantReasonOf('github-promo-2025-07-03')).toBe('promotional');
+    expect(creditGrantReasonOf('github-promo-2025-07-03', promos)).toBe('promotional');
     // `obsolete` marks a grant that predates the current catalogue, not a
     // balance correction, so it still prints as credit.
-    expect(creditGrantReasonOf('multiplier-promo')).toBe('promotional');
+    expect(creditGrantReasonOf('multiplier-promo', promos)).toBe('promotional');
   });
 
   it('maps a standing program category to the reason it was earned by', () => {
-    expect(creditGrantReasonOf('influencer')).toBe('influencer');
-    expect(creditGrantReasonOf('usage_issue')).toBe('usage_issue');
-    expect(creditGrantReasonOf('pull_request')).toBe('pull_request');
-    expect(creditGrantReasonOf('vibeday')).toBe('vibe_day');
-    expect(creditGrantReasonOf('feedback')).toBe('feedback');
-    expect(creditGrantReasonOf('admin-bulk-grant')).toBe('admin_bulk_grant');
-    expect(creditGrantReasonOf('oss-sponsorship')).toBe('oss_sponsorship');
-    expect(creditGrantReasonOf('oss-monthly-reset')).toBe('oss_monthly_reset');
-    expect(creditGrantReasonOf('contributor-champion-credits')).toBe('contributor_champion');
-  });
-
-  it('maps ledger accounting rows to adjustment', () => {
-    expect(creditGrantReasonOf('accounting_adjustment')).toBe('adjustment');
-    expect(creditGrantReasonOf('orb_migration_accounting_adjustment')).toBe('adjustment');
-  });
-
-  it('maps refund debt restorations to adjustment', () => {
-    expect(creditGrantReasonOf('refund_debt_restored:2f6f7c1e-5b0a-4b8e-9c4d-1a2b3c4d5e6f')).toBe(
-      'adjustment'
+    expect(creditGrantReasonOf('influencer', promos)).toBe('influencer');
+    expect(creditGrantReasonOf('usage_issue', promos)).toBe('usage_issue');
+    expect(creditGrantReasonOf('pull_request', promos)).toBe('pull_request');
+    expect(creditGrantReasonOf('vibeday', promos)).toBe('vibe_day');
+    expect(creditGrantReasonOf('feedback', promos)).toBe('feedback');
+    expect(creditGrantReasonOf('admin-bulk-grant', promos)).toBe('admin_bulk_grant');
+    expect(creditGrantReasonOf('oss-sponsorship', promos)).toBe('oss_sponsorship');
+    expect(creditGrantReasonOf('oss-monthly-reset', promos)).toBe('oss_monthly_reset');
+    expect(creditGrantReasonOf('contributor-champion-credits', promos)).toBe(
+      'contributor_champion'
     );
   });
 
+  it('maps ledger accounting rows to adjustment', () => {
+    expect(creditGrantReasonOf('accounting_adjustment', promos)).toBe('adjustment');
+    expect(creditGrantReasonOf('orb_migration_accounting_adjustment', promos)).toBe('adjustment');
+  });
+
+  it('maps refund debt restorations to adjustment', () => {
+    expect(
+      creditGrantReasonOf('refund_debt_restored:2f6f7c1e-5b0a-4b8e-9c4d-1a2b3c4d5e6f', promos)
+    ).toBe('adjustment');
+  });
+
   it('maps registered balance corrections to adjustment', () => {
-    expect(creditGrantReasonOf('manual_decrement')).toBe('adjustment');
-    expect(creditGrantReasonOf('orb_manual_decrement')).toBe('adjustment');
-    expect(creditGrantReasonOf('orb_credit_expired')).toBe('adjustment');
-    expect(creditGrantReasonOf('orb_credit_voided')).toBe('adjustment');
-    expect(creditGrantReasonOf('credits_expired')).toBe('adjustment');
-    expect(creditGrantReasonOf('admin-cancel-refund-kilo-pass')).toBe('adjustment');
-    expect(creditGrantReasonOf('admin-cancel-kilo-pass-no-refund')).toBe('adjustment');
-    expect(creditGrantReasonOf('organization_custom')).toBe('adjustment');
+    expect(creditGrantReasonOf('manual_decrement', promos)).toBe('adjustment');
+    expect(creditGrantReasonOf('orb_manual_decrement', promos)).toBe('adjustment');
+    expect(creditGrantReasonOf('orb_credit_expired', promos)).toBe('adjustment');
+    expect(creditGrantReasonOf('orb_credit_voided', promos)).toBe('adjustment');
+    expect(creditGrantReasonOf('credits_expired', promos)).toBe('adjustment');
+    expect(creditGrantReasonOf('admin-cancel-refund-kilo-pass', promos)).toBe('adjustment');
+    expect(creditGrantReasonOf('admin-cancel-kilo-pass-no-refund', promos)).toBe('adjustment');
+    expect(creditGrantReasonOf('organization_custom', promos)).toBe('adjustment');
   });
 
   it('maps an admin-created campaign category to promotional', () => {
     // A campaign writes `c-<slug>` built at grant time, so it is never in the
     // promo registry; it is still a member-visible signup bonus.
-    expect(creditGrantReasonOf('c-summer-bonus')).toBe('promotional');
+    expect(creditGrantReasonOf('c-summer-bonus', promos)).toBe('promotional');
   });
 
   it('fails closed on an unclassified category', () => {
     // The fail-closed case: a new writer must not inflate apparent free credit.
-    expect(creditGrantReasonOf('some-future-credit')).toBe('adjustment');
+    expect(creditGrantReasonOf('some-future-credit', promos)).toBe('adjustment');
   });
 
   it('maps a missing category to adjustment', () => {
-    expect(creditGrantReasonOf(null)).toBe('adjustment');
+    expect(creditGrantReasonOf(null, promos)).toBe('adjustment');
   });
 });

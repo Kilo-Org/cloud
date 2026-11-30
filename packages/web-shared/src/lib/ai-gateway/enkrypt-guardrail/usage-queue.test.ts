@@ -19,9 +19,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   get USAGE_INGEST_URL() {
     return mockConfig.USAGE_INGEST_URL;
   },
-  get USAGE_INGEST_PUBLISH_SECRET() {
-    return mockConfig.USAGE_INGEST_PUBLISH_SECRET;
-  },
 }));
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/constants'),
@@ -63,6 +60,7 @@ function enableQueue(overrides: Partial<typeof mockConfig> = {}) {
     USAGE_INGEST_PUBLISH_SECRET: PUBLISH_SECRET,
     ...overrides,
   });
+  process.env.USAGE_INGEST_PUBLISH_SECRET = mockConfig.USAGE_INGEST_PUBLISH_SECRET;
 }
 
 function callsTo(url: string) {
@@ -83,10 +81,8 @@ const regions = [
 ] as const;
 
 beforeEach(() => {
-  Object.assign(mockConfig, {
-    USAGE_INGEST_URL: 'https://ingest.example.test/usage',
-    USAGE_INGEST_PUBLISH_SECRET: PUBLISH_SECRET,
-  });
+  jest.replaceProperty(process, 'env', { ...process.env });
+  enableQueue();
   mockFetch.mockReset();
   mockedAfter.mockReset();
   globalThis.fetch = mockFetch;

@@ -113,7 +113,12 @@ export function createSelectedSecretRead(options: {
  * which Next.js awaits before route handlers. Installing loads nothing; additional
  * names are production-only.
  */
-export function installSelectedSecretRead(productionNames: readonly string[] = []): void {
+export function installSelectedSecretRead(
+  productionNames: readonly string[] = [],
+  { requireCompleteBundle = false }: { requireCompleteBundle?: boolean } = {}
+): void {
+  // The build can collect route modules, but it has no function request identity.
+  if (process.env.NEXT_PHASE === 'phase-production-build') return;
   const names = new Set(['INTERNAL_API_SECRET']);
   if (process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production') {
     for (const name of productionNames) names.add(name);
@@ -126,7 +131,7 @@ export function installSelectedSecretRead(productionNames: readonly string[] = [
         // Loaded on the first STS read only, so a deployment on `env` never loads the transport.
         const { createVercelStsSecretReader } =
           await import('@kilocode/web-shared/lib/sts-secret-transport');
-        return createVercelStsSecretReader();
+        return createVercelStsSecretReader(requireCompleteBundle ? names : undefined);
       }, STS_TRANSPORT_LOAD_TIMEOUT_MS),
     })
   );

@@ -21,6 +21,7 @@ import {
   type DirectByokProvider,
   type DirectByokUpstream,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
+import { dropThinkingBlocksOnPrefixMismatch } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/thinking-block-binding';
 import {
   getGcpVertexRawPredictUrl,
   toGcpVertexAnthropicRequest,
@@ -159,7 +160,7 @@ function createProvider(
             : null,
       };
     },
-    transformRequest({ request, extraHeaders, directByokModel }) {
+    transformRequest({ model, request, extraHeaders, directByokModel }) {
       const served = privateModel(directByokModel);
       const body = request.body as Record<string, unknown>;
       // An organization's upstream has no use for the user and session ids Kilo adds.
@@ -173,14 +174,16 @@ function createProvider(
       }
       switch (requestFormat) {
         case 'standard':
+          if (request.kind !== 'messages') return;
           // Anthropic's own API rejects Messages requests without it; compatible upstreams ignore it.
-          if (request.kind === 'messages') extraHeaders['anthropic-version'] ??= ANTHROPIC_VERSION;
+          extraHeaders['anthropic-version'] ??= ANTHROPIC_VERSION;
+          // `model` names the served model (`modelFamilyId`), so newer Claude models keep working
+          // after Kilo clients change the system prompt, tools or history.
+          dropThinkingBlocksOnPrefixMismatch({ model, request, extraHeaders });
           return;
         case 'vertex-anthropic':
-          // The upstream id names the Claude version, whatever public id the model has.
-          if (request.kind === 'messages') {
-            toGcpVertexAnthropicRequest({ model: served.internal_id, request, extraHeaders });
-          }
+          if (request.kind === 'messages')
+            toGcpVertexAnthropicRequest({ model, request, extraHeaders });
           return;
         case 'vertex-mistral':
           // rawPredict takes the model from the URL but still requires it in the body.

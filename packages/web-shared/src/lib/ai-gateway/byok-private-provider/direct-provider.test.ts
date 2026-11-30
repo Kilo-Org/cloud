@@ -8,6 +8,7 @@ import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/provide
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { applyTrackingIds } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import {
+  createDirectByokGatewayProvider,
   getDirectByokKeyLabel,
   getDirectByokModels,
   getDirectByokModelChatApis,
@@ -438,7 +439,8 @@ describe('createByokPrivateProviderDirectProvider', () => {
       request.body.model = getDirectByokUpstreamModelId(provider, model);
       provider.transformRequest({
         provider: { ...gatewayProvider, apiKey: 'synthetic-private-provider-key' },
-        model: `${PROVIDER_ID}/${id}`,
+        // The gateway provider passes the upstream id as the model family id.
+        model: getDirectByokUpstreamModelId(provider, model),
         request,
         originalHeaders: EmptyFraudDetectionHeaders,
         extraHeaders,
@@ -486,6 +488,68 @@ describe('createByokPrivateProviderDirectProvider', () => {
     );
 
     expect(model.reasoning_options?.length).toBeGreaterThan(0);
+  });
+});
+
+describe('Claude models of a private provider', () => {
+  // The organization names the model freely; only the upstream id says it is Claude Sonnet 5.5.
+  const claudeDefinition = (): ByokPrivateProviderDefinition =>
+    definition({
+      api_kinds: ['messages'],
+      client_provider: 'anthropic',
+      models: [
+        {
+          id: 'prod-sonnet',
+          internal_id: 'claude-sonnet-5-5',
+          context_length: 1000,
+          max_completion_tokens: 100,
+        },
+      ],
+    });
+
+  async function gatewayProvider(servesCatalogId: boolean) {
+    const privateProvider = claudeDefinition();
+    const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+    const model = await firstModel(privateProvider);
+    const upstream = await provider.resolveUpstream({
+      credential: JSON.stringify(API_KEY),
+      model,
+      stream: false,
+    });
+    return createDirectByokGatewayProvider(provider, model, upstream, { servesCatalogId });
+  }
+
+  it('names the upstream id as the model family under a private id, and the catalog id otherwise', async () => {
+    expect((await gatewayProvider(false)).modelFamilyId).toBe('claude-sonnet-5-5');
+    expect(await gatewayProvider(true)).not.toHaveProperty('modelFamilyId');
+  });
+
+  it('drops thinking blocks that no longer match on standard Messages upstreams', async () => {
+    const provider = await gatewayProvider(false);
+    const request = messagesRequest();
+    const extraHeaders: Record<string, string> = {};
+
+    await provider.transformRequest({
+      provider,
+      model: `${PROVIDER_ID}/prod-sonnet`,
+      request,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      extraHeaders,
+      userByok: null,
+      kilo_user_id: 'user-1',
+      organization_id: 'org-1',
+      session_id: null,
+    });
+
+    expect(request.body.model).toBe('claude-sonnet-5-5');
+    expect(extraHeaders['anthropic-version']).toBe('2023-06-01');
+    expect(extraHeaders['anthropic-beta']).toContain('thinking-binding-controls');
+  });
+
+  it('leaves non-Claude Messages upstreams without the thinking binding', async () => {
+    const { extraHeaders } = await transform(definition(), messagesRequest());
+
+    expect(extraHeaders).not.toHaveProperty('anthropic-beta');
   });
 });
 

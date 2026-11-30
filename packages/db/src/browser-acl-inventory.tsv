@@ -410,7 +410,7 @@ apps/web/src/app/api/integrations/google/callback/route.test.ts	253c3cdea9e5dc41
 apps/web/src/app/api/integrations/google/callback/route.ts	8661227bdd243896bbd0c0d78a91b93ac5a5981342204d40010b7f7d7350c954	none
 apps/web/src/app/api/integrations/oauth-install-conflict.test.ts	a2d2ec56a471c56968d73b4dd2baeca6ce9b734eb9604ae9dfb4204f8962431c	none
 apps/web/src/app/api/internal/claude-billing/payer-state/route.ts	3262d81de1d62a7193493877fa3efc63083ffb8ec90088e9076a23dd44b18873	none
-apps/web/src/app/api/internal/usage/record/route.admission.test.ts	5ea396823af6692e62049065cdabe7350025779ca48e2288f4c17726d5e3df75	none
+apps/web/src/app/api/internal/usage/record/route.admission.test.ts	2a74980e2eea30ead4b228d52ce5d920b3b73f0638de3705a881dce72dd02b2a	none
 apps/web/src/app/api/organizations/[id]/browser-policy/route.ts	a180b66b568bbd435e1f6bbeb6d71b58c6a2435bfc82c8100a95878b812c937f	none
 apps/web/src/app/api/organizations/[id]/defaults/route.ts	bf8b4034a4a7c79c23398f433f6d0c5a3a9eaeb9e7cc1c2167ba65b06683f66e	none
 apps/web/src/app/api/organizations/[id]/guardrails/mcp-connections/route.test.ts	a6757bc287cf45758cc684f6f112810639bc60dd21e7b2326c07fb214c0e5143	none
@@ -829,8 +829,8 @@ packages/web-shared/src/lib/ai-gateway/providers/get-provider.public-custom-llm.
 packages/web-shared/src/lib/ai-gateway/providers/secure-proxy-sender.ts	b04bc798b53ecbbe7aa83772d75d7eb247c5add88593278905c9a8679c0237a6	none
 packages/web-shared/src/lib/ai-gateway/providers/upstream-request.ts	57e8205bb2af5e59a98c1a3330a8a8de831d7495fd5c8e9ded80676e30093512	none
 packages/web-shared/src/lib/ai-gateway/typesafe/handler.test.ts	f4e76d4b8348d72d24541b8c0a998ff20a35c9f891d9b1f1edc1ae6264b49289	none
-packages/web-shared/src/lib/ai-gateway/usage-writer-admission.test.ts	a5d285b73556f2892a6f80c0a50299e0c8a8372e8a21dff6c9754e3e7b75e620	none
-packages/web-shared/src/lib/ai-gateway/usage-writer-admission.ts	b6d13061b91d470e6937497e512a2827d3af2464829d3722e42ef10df987436e	none
+packages/web-shared/src/lib/ai-gateway/usage-writer-admission.test.ts	49ecbd4df15ab88d1122aa7c7f56ef1190dd0a2b0548efd4c4535a62a87e06b9	none
+packages/web-shared/src/lib/ai-gateway/usage-writer-admission.ts	c831772a85ecae3ffbf1d835e8a8179e6d880f0bd1a64430082667e65c821176	none
 packages/web-shared/src/lib/auth/openai/config.test.ts	11b017d7e7abe7e4c186415ce640f3c9a9a4b941ccb6239e00509506ace41e0c	none
 packages/web-shared/src/lib/auth/openai/config.ts	067bc66520a5cf2943de3f18bac09761acdfb03951cc8ae58786eebe90859a50	none
 packages/web-shared/src/lib/auth/openai/scopes.ts	d2ae0202ab634de887ea5e6c03853e5942b1a70282d92aaba0da899aaaf78e59	none
@@ -1416,7 +1416,7 @@ services/sts/test/worker/refresher.test.ts	d17efeb9edf989f6e38f78edc5affd919a823
 services/sts/test/worker/replica-sweep.test.ts	29ba852ef1b4061559b22c3420db5b80ecb5e41f1008d18dd0eb72718399906d	none
 services/sts/test/worker/uts-policy.test.ts	f9292123e8415219803aaf84cf881510d7486f03f375c83349d2738515b0c70b	none
 services/sts/wrangler.jsonc	9dbc35a909494dda67c8430abddd7f0fe17b9d9888e372e0ca88b5182fb98b5e	none
-services/usage-ingest/README.md	e407b2b326f40cb9d3db9bbdd2268ee947cab2d2f3a0a6c4cb24e1313ff8e60b	none
+services/usage-ingest/README.md	d5d495cefa3060894990f979ea4bd5633744804786e9ae6ca1935396d847af2b	none
 services/user-data-export/src/secrets.ts	c74f9e780358aa1ea966a7ea5df7c8cb410e2db0d07c1f4c97739104f9d7c313	none
 services/user-data-export/src/source-adapters.test.ts	676fcc35dd8c1ae26c130a6f08112ce059b278246245f3d326caeae5991fc423	none
 services/user-data-export/src/source-adapters.ts	243a2989e80b9d7fe4a47f533e8ecca4df71d17ab844f554c539f29f66ad05f0	none

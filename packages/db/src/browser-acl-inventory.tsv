@@ -597,7 +597,7 @@ apps/web/src/lib/user/recompute-balances.test.ts	4f1dc5fca14de1b2d5cff92d7db67df
 apps/web/src/lib/user/recompute-balances.ts	17cd0558d3be8535740600ebffc0c2df7742388280cc75e987e131b1e0b9b2d8	none
 apps/web/src/lib/user/server-signin-callback.test.ts	c1fbe6e3488405f473bb58b30747fa1ea2ccba248387449bbffdb6e484a28faa	none
 apps/web/src/lib/user/server.integration.test.ts	035de64fc14f5394bdfdbb67a1ffd02f9927145389d725ab893ea89478b7e89e	none
-apps/web/src/routers/__snapshots__/privileged-inventory.test.ts.snap	ea07a144c692277f7585a2885b20414034e71db30f43b0d57e8d652d2946f1f0	none
+apps/web/src/routers/__snapshots__/privileged-inventory.test.ts.snap	c662c728b2dc8c8cd52cc00a9f66edd3022f073c749f2a0032b1cb63cc086307	none
 apps/web/src/routers/active-sessions-router.ts	47c5259773924e59dca7e1afe069345665e7c5472c7d0dbab141c534bcd8ad82	none
 apps/web/src/routers/admin-kiloclaw-instances-router.test.ts	26fc7fac3084492665ce93538e037047436abb911d27f52a4ea8bdba6f4f8a8d	none
 apps/web/src/routers/admin-kiloclaw-instances-router.ts	9252bb3e1a56bc0ac754baae68862fe5c02c9b0e7a204bca33b6645cf719c805	none
@@ -745,7 +745,7 @@ packages/db/src/migrations/0291_moaning_wrecker.sql	06534721f9895ef6e9ad44ddb422
 packages/db/src/migrations/0301_contributor_credit_window.sql	4780f5bef9e7ce80a5146469fb7de2befcdcd9659ff1bdca08d659723a9b7a09	none
 packages/db/src/migrations/0338_support_access_%67rants.sql	25affea5b172627689e2c6e4b65bbb138326238859ed80569a629f231246dbed	none
 packages/db/src/migrations/0353_claude_billing_connection_%67rants.sql	a9623d8a1a7503cc43420f51bcab4df4a40561473e00cf1b187790c8921ebbba	none
-packages/db/src/schema-types.ts	301efdb2dbbe7a46efb740e71bcb8f210a4f5fa3212b6a031df3b4c5fce7dd1b	none
+packages/db/src/schema-types.ts	225649ad3628dc7da77ad6f4a0e59449ebcc0499f6e6f21e08b34ec42a0fd6fc	none
 packages/db/src/schema.test.ts	9d0467205de9fd79e221528e7deb15c9375f6176a810fe99b78fff82d3355fb9	none
 packages/db/src/schema.ts	648bb23a2f0e026268b1e90ca99c8b5c466e81f4e6323777e9bbb5a4e58e1ab4	none
 packages/harness-sdk/src/plugins/remote-mcp/remote-mcp-oauth-fixture.ts	d7c2df2c2c6e6ee76724fe58a4e1404a22cfbb4f2fb383cfc5e38a241128e99f	none
@@ -818,7 +818,7 @@ packages/web-shared/src/lib/ai-gateway/enkrypt-guardrail/settings.ts	469daa63de5
 packages/web-shared/src/lib/ai-gateway/handlers/embedding-models.test.ts	935ee9ca532937c82bce15dcba0a14523d3e193ef549a3a3750517047e7da91d	none
 packages/web-shared/src/lib/ai-gateway/handlers/embeddings.test.ts	55616cc4101dfa325daff4ff67a6240dbd565db2878783c5984926650de30d2f	none
 packages/web-shared/src/lib/ai-gateway/handlers/fim-completions.ts	0ba315c48364ee0f99e863bedb031e61a1022a54e382c0741c7225bceff4e723	none
-packages/web-shared/src/lib/ai-gateway/handlers/llm-proxy.test.ts	10f77f413707d2270ca2c10a159c147f92fa988f7e2f4b66c9447fefc4e13dbb	none
+packages/web-shared/src/lib/ai-gateway/handlers/llm-proxy.test.ts	2b2bcc6c0a6bd073fd07d253b662c542e159023052b705b65e707de0804205e8	none
 packages/web-shared/src/lib/ai-gateway/handlers/models-by-provider-catalog-cache.test.ts	c3c70aae5527526f80209b35f44733b50dcb35ae6edab9cc23d3e377f0bb6145	none
 packages/web-shared/src/lib/ai-gateway/handlers/models-by-provider.test.ts	c599af413a123b31b3bc4c7aca206e575784d660633a0098a1ef71a551c0965d	none
 packages/web-shared/src/lib/ai-gateway/llm-proxy-helpers.ts	389bd98ebf0a4bcefdee8afce0d979f60be37cbc943314c8aec90b020471b83d	none

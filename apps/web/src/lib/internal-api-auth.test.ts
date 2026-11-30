@@ -1,5 +1,5 @@
-import { installInternalApiSecretRead } from '@kilocode/web-shared/lib/internal-api-secret';
-import { createSelectedInternalApiSecretRead } from '@kilocode/web-shared/lib/sts-secret-reader';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { createSelectedSecretRead } from '@kilocode/web-shared/lib/sts-secret-reader';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { authorizeInternalApiRequest } from './internal-api-auth';
 
@@ -37,10 +37,10 @@ beforeEach(() => {
   readSts.mockResolvedValue(DELIVERED);
   // The web app's own selection with a stand-in STS read; the shipped wiring is covered in
   // sts-secret-reader.test.ts and installed by instrumentation in the HTTP fixture.
-  installInternalApiSecretRead(
-    createSelectedInternalApiSecretRead({
+  installServerSecretRead(
+    createSelectedSecretRead({
       source: () => process.env.SECRETS_SOURCE,
-      env: () => mockEnvSecret,
+      names: new Set(['INTERNAL_API_SECRET']),
       readSts,
     })
   );
@@ -50,7 +50,7 @@ afterEach(() => {
   delete process.env.SECRETS_SOURCE;
   delete process.env.INTERNAL_AUTH_OBSERVATION_ENABLED;
   observed.mockRestore();
-  globalThis.__kilocodeInternalApiSecretRead = undefined;
+  globalThis.__kilocodeServerSecretRead = undefined;
 });
 
 describe('authorizeInternalApiRequest', () => {

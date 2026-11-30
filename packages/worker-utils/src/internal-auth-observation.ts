@@ -152,7 +152,7 @@ export const INTERNAL_AUTH_OBSERVATION_SEAM = '__KILO_INTERNAL_AUTH_OBSERVATION_
  *
  * `globalThis.__KILO_INTERNAL_AUTH_OBSERVATION__ = false` also disables it. That seam exists because
  * a Workers test pool keeps `process.env` as the deployment's own environment, which a test cannot
- * write; it follows the existing `__kilocodeInternalApiSecretRead` seam. Nothing in production sets
+ * write; it follows the existing `__kilocodeServerSecretRead` seam. Nothing in production sets
  * it.
  */
 export function isInternalAuthObservationEnabled(): boolean {

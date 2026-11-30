@@ -98,13 +98,13 @@ async function proveWorker<N extends string>(worker: {
   configPath: string;
   /** The reader's own name union; a name outside it is a type error here, not a runtime failure. */
   names: readonly N[];
-  retainedForRollback?: readonly string[];
+  additionalGrants?: readonly string[];
   read: (env: Record<string, string>, name: N) => Promise<string>;
 }): Promise<CopierRow[]> {
   const policy = shippedPolicies().get(worker.workload);
   if (policy === undefined) throw new Error(`no shipped policy for ${worker.workload}`);
   expect([...policy.secrets].sort(), worker.workload).toEqual(
-    [...worker.names, ...(worker.retainedForRollback ?? [])].sort()
+    [...worker.names, ...(worker.additionalGrants ?? [])].sort()
   );
   for (const name of worker.names) {
     expect(name, `${worker.workload}: ${name}`).toMatch(/^[A-Z][A-Z0-9_]*$/);
@@ -198,13 +198,14 @@ describe('the secrets copier table for the Workers that read STS', () => {
         workload: 'kilo-code-review-worker',
         configPath: 'services/code-review-infra/wrangler.jsonc',
         names: ['INTERNAL_API_SECRET', 'CALLBACK_TOKEN_SECRET', 'BACKEND_AUTH_TOKEN'],
+        additionalGrants: ['CODE_REVIEW_CALLBACK_TOKEN_SECRET', 'CODE_REVIEW_WORKER_AUTH_TOKEN'],
         read: readCodeReviewInfraSecret,
       })),
       ...(await proveWorker({
         workload: 'kilo-ai-attribution',
         configPath: 'services/ai-attribution/wrangler.jsonc',
         names: ['NEXTAUTH_SECRET', 'AI_ATTRIBUTION_ADMIN_SECRET'],
-        retainedForRollback: ['ADMIN_SECRET'],
+        additionalGrants: ['ADMIN_SECRET'],
         read: readAiAttributionSecret,
       })),
       ...(await proveWorker({

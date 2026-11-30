@@ -101,9 +101,15 @@ export function getByokPrivateModelDisablesUrlSuffix(
 export function getByokPrivateModelRequestOptions(
   definition: ByokPrivateProviderDefinition,
   model: ByokPrivateModel
-): Pick<ByokPrivateModel, 'extra_headers'> {
+): Pick<
+  ByokPrivateModel,
+  'extra_headers' | 'extra_body' | 'remove_from_body' | 'reasoning_effort_map'
+> {
   return {
     extra_headers: model.extra_headers ?? definition.extra_headers,
+    extra_body: model.extra_body ?? definition.extra_body,
+    remove_from_body: model.remove_from_body ?? definition.remove_from_body,
+    reasoning_effort_map: model.reasoning_effort_map ?? definition.reasoning_effort_map,
   };
 }
 

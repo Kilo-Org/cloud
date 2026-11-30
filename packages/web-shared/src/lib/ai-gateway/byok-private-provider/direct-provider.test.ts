@@ -388,6 +388,94 @@ describe('private provider request options', () => {
 
     expect(extraHeaders).toEqual({ 'x-title': 'model' });
   });
+
+  it('removes paths, then merges extra body fields', async () => {
+    const request = chatRequest();
+    if (request.kind !== 'chat_completions') throw new Error('expected Chat Completions');
+    request.body.tools = [
+      { type: 'function', function: { name: 'a', strict: true, parameters: {} } },
+      { type: 'function', function: { name: 'b', strict: false, parameters: {} } },
+    ];
+    request.body.temperature = 1;
+    const { body } = await transform(
+      definition({
+        remove_from_body: ['tools.*.function.strict', 'temperature'],
+        extra_body: { temperature: 0.2, provider: { order: ['acme'] } },
+      }),
+      request
+    );
+
+    expect(body.tools).toEqual([
+      { type: 'function', function: { name: 'a', parameters: {} } },
+      { type: 'function', function: { name: 'b', parameters: {} } },
+    ]);
+    expect(body.temperature).toBe(0.2);
+    expect(body.provider).toEqual({ order: ['acme'] });
+  });
+
+  it('removes the tracking ids after merging, so extra body fields cannot add them back', async () => {
+    const { body } = await transform(
+      definition({
+        // Bypasses the schema, which rejects these fields.
+        extra_body: {
+          user: 'x',
+          safety_identifier: 'x',
+          session_id: 'x',
+          prompt_cache_key: 'x',
+          metadata: { user_id: 'x', team: 'core' },
+        },
+      }),
+      chatRequest()
+    );
+
+    expect(body).not.toHaveProperty('user');
+    expect(body).not.toHaveProperty('safety_identifier');
+    expect(body).not.toHaveProperty('session_id');
+    expect(body).not.toHaveProperty('prompt_cache_key');
+    expect(body.metadata).toEqual({ team: 'core' });
+  });
+
+  it('merges a copy, so later transforms never change the definition', async () => {
+    const privateProvider = definition({ extra_body: { provider: { order: ['acme'] } } });
+    const { body } = await transform(privateProvider, chatRequest());
+    (body.provider as { order: string[] }).order.push('mutated');
+
+    expect(privateProvider.extra_body).toEqual({ provider: { order: ['acme'] } });
+  });
+
+  it("uses a model's body options instead of the private provider's", async () => {
+    const { body } = await transform(
+      definition({
+        extra_body: { temperature: 0.2 },
+        models: [{ ...base.models[0], extra_body: { top_p: 0.5 } }],
+      }),
+      chatRequest()
+    );
+
+    expect(body).not.toHaveProperty('temperature');
+    expect(body.top_p).toBe(0.5);
+  });
+
+  it('maps reasoning efforts for each API', async () => {
+    const map = definition({ reasoning_effort_map: { xhigh: 'high' } });
+    const chat = chatRequest();
+    if (chat.kind !== 'chat_completions') throw new Error('expected Chat Completions');
+    chat.body.reasoning = { effort: 'xhigh' };
+    expect((await transform(map, chat)).body.reasoning).toEqual({ effort: 'high' });
+
+    const messages = messagesRequest();
+    (messages.body as Record<string, unknown>).output_config = { effort: 'xhigh' };
+    expect((await transform(map, messages)).body.output_config).toEqual({ effort: 'high' });
+
+    const modelMap = definition({
+      reasoning_effort_map: { xhigh: 'high' },
+      models: [{ ...base.models[0], reasoning_effort_map: { xhigh: 'medium' } }],
+    });
+    const chat2 = chatRequest();
+    if (chat2.kind !== 'chat_completions') throw new Error('expected Chat Completions');
+    chat2.body.reasoning = { effort: 'xhigh' };
+    expect((await transform(modelMap, chat2)).body.reasoning).toEqual({ effort: 'medium' });
+  });
 });
 
 describe('private provider model lists', () => {

@@ -16,8 +16,10 @@ import {
   getByokPrivateModelSendsPromptCacheKey,
   parseByokPrivateProviderCredentials,
 } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
+import { applyReasoningEffortMap } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-effort-map';
 import { appendAnthropicBetaHeader } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/beta-header';
 import { CHAT_API_PATHS } from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
+import { deleteAtPath } from '@kilocode/web-shared/lib/ai-gateway/providers/delete-at-path';
 import { getGoogleServiceAccountAccessToken } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/google-service-account';
 import {
   credentialHeaders,
@@ -176,7 +178,12 @@ function createProvider(
       const served = privateModel(directByokModel);
       const options = getByokPrivateModelRequestOptions(definition, served);
       const body = request.body as Record<string, unknown>;
-      // An organization's upstream has no use for the user and session ids Kilo adds.
+      applyReasoningEffortMap(request, options.reasoning_effort_map);
+      for (const path of options.remove_from_body ?? []) deleteAtPath(body, path);
+      // A copy, so later request transforms never change the loaded definition.
+      if (options.extra_body) Object.assign(body, structuredClone(options.extra_body));
+      // An organization's upstream has no use for the user and session ids Kilo adds. This runs
+      // after `extra_body`, so the fields it removes always stay removed.
       removeTrackingIds(body);
       if (!getByokPrivateModelSendsPromptCacheKey(definition, served)) {
         delete body.prompt_cache_key;

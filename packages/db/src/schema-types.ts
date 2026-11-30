@@ -3510,6 +3510,61 @@ export const ByokPrivateProviderExtraHeadersSchema = z
     }
   });
 
+export const BYOK_PRIVATE_PROVIDER_EXTRA_BODY_MAX_BYTES = 4096;
+/** The `extra_body` of the private provider and all its models together. */
+export const BYOK_PRIVATE_PROVIDER_TOTAL_EXTRA_BODY_MAX_BYTES = 64 * 1024;
+
+/**
+ * Top-level request fields `extra_body` may not set: the model and streaming mode the gateway
+ * decides, the user and session ids it removes before a request reaches a private provider, and
+ * fields that would reach object prototypes.
+ */
+export const BYOK_PRIVATE_PROVIDER_EXTRA_BODY_RESERVED_FIELDS: ReadonlySet<string> = new Set([
+  'model',
+  'stream',
+  'user',
+  'safety_identifier',
+  'session_id',
+  'prompt_cache_key',
+  ...REMOVE_FROM_BODY_BLOCKED_SEGMENTS,
+]);
+
+function jsonByteLength(value: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(value)).byteLength;
+}
+
+/** Fields merged into the top level of every request body; see the reserved fields above. */
+export const ByokPrivateProviderExtraBodySchema = CustomLlmExtraBodySchema.superRefine(
+  (body, ctx) => {
+    for (const field of Object.keys(body)) {
+      if (BYOK_PRIVATE_PROVIDER_EXTRA_BODY_RESERVED_FIELDS.has(field)) {
+        ctx.addIssue({ code: 'custom', path: [field], message: `Field ${field} is not allowed` });
+      }
+    }
+    const metadata: unknown = body['metadata'];
+    if (typeof metadata === 'object' && metadata !== null && 'user_id' in metadata) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['metadata', 'user_id'],
+        message: 'Field metadata.user_id is not allowed',
+      });
+    }
+    if (jsonByteLength(body) > BYOK_PRIVATE_PROVIDER_EXTRA_BODY_MAX_BYTES) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Extra body fields must be at most ${BYOK_PRIVATE_PROVIDER_EXTRA_BODY_MAX_BYTES} bytes of JSON`,
+      });
+    }
+  }
+);
+
+export const BYOK_PRIVATE_PROVIDER_REMOVE_FROM_BODY_MAX_PATHS = 20;
+
+/** Request body paths to delete, in the custom LLM `remove_from_body` format. */
+export const ByokPrivateProviderRemoveFromBodySchema = z
+  .array(z.string().max(200).pipe(CustomLlmRemoveFromBodyPathSchema))
+  .max(BYOK_PRIVATE_PROVIDER_REMOVE_FROM_BODY_MAX_PATHS);
+
 /** Lowercase like every gateway model id, without the `:` variant and `~` alias markers. */
 export const ByokPrivateModelIdSchema = z
   .string()
@@ -3569,6 +3624,12 @@ const ByokPrivateModelOverridesSchema = z.object({
   disable_url_suffix: z.boolean().optional(),
   /** Request headers; see `BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES`. A model's replace these. */
   extra_headers: ByokPrivateProviderExtraHeadersSchema.optional(),
+  /** Fields merged into the request body. A model's replace these. */
+  extra_body: ByokPrivateProviderExtraBodySchema.optional(),
+  /** Request body paths deleted before `extra_body` is merged. A model's replace these. */
+  remove_from_body: ByokPrivateProviderRemoveFromBodySchema.optional(),
+  /** The custom LLM `reasoning_effort_map`, for upstreams that reject some efforts. */
+  reasoning_effort_map: ReasoningEffortMapSchema.optional(),
 });
 
 export const ByokPrivateModelSchema = DirectByokModelSchema.pick({ flags: true })
@@ -3605,6 +3666,9 @@ export const ByokPrivateProviderDefinitionSchema = z
     send_prompt_cache_key: ByokPrivateModelOverridesSchema.shape.send_prompt_cache_key,
     disable_url_suffix: ByokPrivateModelOverridesSchema.shape.disable_url_suffix,
     extra_headers: ByokPrivateModelOverridesSchema.shape.extra_headers,
+    extra_body: ByokPrivateModelOverridesSchema.shape.extra_body,
+    remove_from_body: ByokPrivateModelOverridesSchema.shape.remove_from_body,
+    reasoning_effort_map: ByokPrivateModelOverridesSchema.shape.reasoning_effort_map,
     models: z.array(ByokPrivateModelSchema).min(1).max(BYOK_PRIVATE_PROVIDER_MAX_MODELS),
   })
   .superRefine((definition, ctx) => {
@@ -3632,7 +3696,9 @@ export const ByokPrivateProviderDefinitionSchema = z
     }
   })
   .superRefine((definition, ctx) => {
+    let extraBodyBytes = definition.extra_body ? jsonByteLength(definition.extra_body) : 0;
     for (const [index, model] of definition.models.entries()) {
+      if (model.extra_body) extraBodyBytes += jsonByteLength(model.extra_body);
       // The base URL is the request URL of one API only.
       const disablesUrlSuffix = model.disable_url_suffix ?? definition.disable_url_suffix ?? false;
       if (disablesUrlSuffix && (model.api_kinds ?? definition.api_kinds).length !== 1) {
@@ -3646,6 +3712,13 @@ export const ByokPrivateProviderDefinitionSchema = z
             'A base URL used as the full request URL supports one API only; select one supported API',
         });
       }
+    }
+    if (extraBodyBytes > BYOK_PRIVATE_PROVIDER_TOTAL_EXTRA_BODY_MAX_BYTES) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['extra_body'],
+        message: `Extra body fields of the private provider and its models must be at most ${BYOK_PRIVATE_PROVIDER_TOTAL_EXTRA_BODY_MAX_BYTES} bytes of JSON together`,
+      });
     }
   });
 

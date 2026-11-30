@@ -498,6 +498,102 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
       }
     );
   });
+
+  describe('extra_body and remove_from_body', () => {
+    it('accepts body fields and paths', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse({
+        ...withModel({ extra_body: { temperature: 0.2 }, remove_from_body: ['stream_options'] }),
+        extra_body: { provider: { order: ['acme'] }, metadata: { team: 'core' } },
+        remove_from_body: ['tools.*.function.strict', 'usage'],
+      });
+
+      expect(result.success).toBe(true);
+    });
+
+    it.each([
+      'model',
+      'stream',
+      'user',
+      'safety_identifier',
+      'session_id',
+      'prompt_cache_key',
+      'constructor',
+    ])('rejects the extra body field %s', field => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        definition({ extra_body: JSON.parse(`{"${field}": "x"}`) })
+      );
+
+      expect(result.error?.issues[0]).toMatchObject({ path: ['extra_body', field] });
+    });
+
+    it('drops a __proto__ extra body field', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        definition({ extra_body: JSON.parse('{"__proto__": {"polluted": true}, "a": 1}') })
+      );
+
+      expect(JSON.stringify(result.data?.extra_body)).toBe('{"a":1}');
+      expect(result.data?.extra_body).not.toHaveProperty('polluted');
+    });
+
+    it('rejects metadata.user_id in the extra body', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        withModel({ extra_body: { metadata: { user_id: 'x' } } })
+      );
+
+      expect(result.error?.issues[0]).toMatchObject({
+        path: ['models', 0, 'extra_body', 'metadata', 'user_id'],
+      });
+    });
+
+    it('bounds the size of one extra body and of all of them', () => {
+      const big = { note: 'x'.repeat(4100) };
+      expect(
+        ByokPrivateProviderDefinitionSchema.safeParse(definition({ extra_body: big })).success
+      ).toBe(false);
+
+      const models = Array.from({ length: 20 }, (_, index) => ({
+        id: `m${index}`,
+        internal_id: `m${index}`,
+        context_length: 1000,
+        max_completion_tokens: 10,
+        extra_body: { note: 'x'.repeat(4000) },
+      }));
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(definition({ models }));
+      expect(result.error?.issues[0]).toMatchObject({ path: ['extra_body'] });
+    });
+
+    it.each([['a..b'], ['tools.*'], ['__proto__.x'], ['x'.repeat(201)]])(
+      'rejects the remove_from_body path %s',
+      path => {
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(
+          definition({ remove_from_body: [path] })
+        );
+
+        expect(result.success).toBe(false);
+      }
+    );
+
+    it('bounds the number of remove_from_body paths', () => {
+      const remove_from_body = Array.from({ length: 21 }, (_, index) => `f${index}`);
+      expect(
+        ByokPrivateProviderDefinitionSchema.safeParse(definition({ remove_from_body })).success
+      ).toBe(false);
+    });
+  });
+
+  it('accepts a reasoning effort map per provider and per model', () => {
+    const result = ByokPrivateProviderDefinitionSchema.safeParse({
+      ...withModel({ reasoning_effort_map: { minimal: 'low' } }),
+      reasoning_effort_map: { xhigh: 'high', max: 'high' },
+    });
+
+    expect(result.success).toBe(true);
+    expect(
+      ByokPrivateProviderDefinitionSchema.safeParse(
+        definition({ reasoning_effort_map: { xhigh: 'extreme' } })
+      ).success
+    ).toBe(false);
+  });
 });
 
 describe('OrganizationBrowserAllowedOriginSchema', () => {

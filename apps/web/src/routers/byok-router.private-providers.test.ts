@@ -1156,6 +1156,52 @@ describe('BYOK private providers', () => {
       expect(body).toMatchObject({ model: 'claude/sonnet', max_tokens: 256 });
     });
 
+    test('applies the request URL, headers and body options as the gateway does', async () => {
+      const created = await createPrivateProvider({
+        ...DEFINITION,
+        base_url: 'https://acme.openai.azure.com/openai/v1?api-version=preview',
+        extra_headers: { 'OpenAI-Project': 'proj-1' },
+        extra_body: { temperature: 0.2 },
+        remove_from_body: ['max_tokens'],
+        models: [
+          DEFINITION.models[0],
+          {
+            id: 'deployment',
+            internal_id: 'gpt',
+            context_length: 1000,
+            max_completion_tokens: 100,
+            base_url:
+              'https://acme.openai.azure.com/openai/deployments/gpt/chat/completions?api-version=2025-04-01',
+            disable_url_suffix: true,
+            extra_headers: { 'x-title': 'Acme' },
+          },
+        ],
+      });
+      const upstream = mockUpstream(() => Response.json({ choices: [] }));
+      restoreFetch = upstream.restore;
+      const caller = await createCallerForUser(owner.id);
+
+      await caller.byok.testApiKey({ organizationId: organization.id, id: created.id });
+      await caller.byok.testApiKey({
+        organizationId: organization.id,
+        id: created.id,
+        modelId: 'deployment',
+      });
+
+      expect(upstream.calls.map(call => call.url)).toEqual([
+        'https://acme.openai.azure.com/openai/v1/chat/completions?api-version=preview',
+        'https://acme.openai.azure.com/openai/deployments/gpt/chat/completions?api-version=2025-04-01',
+      ]);
+      const first = headersOf(upstream.calls[0]);
+      expect(first.get('openai-project')).toBe('proj-1');
+      expect(first.get('authorization')).toBe('Bearer private-provider-secret');
+      expect(bodyOf(upstream.calls[0])).toMatchObject({ temperature: 0.2 });
+      expect(bodyOf(upstream.calls[0])).not.toHaveProperty('max_tokens');
+      const second = headersOf(upstream.calls[1]);
+      expect(second.get('x-title')).toBe('Acme');
+      expect(second.get('openai-project')).toBeNull();
+    });
+
     test('reports the upstream error', async () => {
       const created = await createPrivateProvider();
       const upstream = mockUpstream(() =>

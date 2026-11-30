@@ -12,6 +12,7 @@ import {
   BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID,
   BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY,
 } from '@kilocode/web-shared/lib/config.server';
+import { serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { codingPlanUsageRedisKey, type RedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
@@ -90,7 +91,10 @@ function getEligibleUsageAdapter(subscription: UsageSubscription) {
     plan.providerId === 'byteplus-coding' &&
     (!subscription.hasUpstreamUsageId ||
       !BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID ||
-      !BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY)
+      !(
+        BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY ||
+        serverSecretFromSts('BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY')
+      ))
   ) {
     return null;
   }

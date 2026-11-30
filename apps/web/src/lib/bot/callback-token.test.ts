@@ -1,5 +1,6 @@
 import { createHmac } from 'crypto';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 jest.mock('@/lib/web-config.server', () => ({ CALLBACK_TOKEN_SECRET: 'callback-secret' }));
 
@@ -90,6 +91,28 @@ describe('bot callback token', () => {
         token: legacyToken('00000000-0000-4000-8000-000000000002'),
       })
     ).resolves.toBeNull();
+  });
+
+  it('rejects scoped and legacy env proofs when the selected secret is unavailable', async () => {
+    const scoped = await deriveBotCallbackToken(BOT_REQUEST_ID);
+    const originalReader = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(
+      Object.assign(
+        async () => {
+          throw new Error('fixture denied');
+        },
+        { fromSts: () => true }
+      )
+    );
+    try {
+      for (const token of [scoped, legacyToken(BOT_REQUEST_ID)]) {
+        await expect(
+          matchBotCallbackToken({ botRequestId: BOT_REQUEST_ID, token })
+        ).rejects.toThrow('Bot callback credentials unavailable');
+      }
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalReader;
+    }
   });
 
   it('rejects missing and malformed tokens', async () => {

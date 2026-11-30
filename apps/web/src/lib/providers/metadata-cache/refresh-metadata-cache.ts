@@ -15,7 +15,8 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { openRouterEmbeddingModelsMetadataSource } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
 import { openAiServedModelsMetadataSource } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/served-models';
-import { readOpenAiChatGptPartnerKey } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/upstream';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import {
@@ -51,7 +52,7 @@ type ModelEndpointsGroup = {
   sources: MetadataSource<unknown>[];
 };
 
-async function catalogSources(): Promise<MetadataSource<unknown>[]> {
+function catalogSources(): MetadataSource<unknown>[] {
   const sources: MetadataSource<unknown>[] = [
     openRouterModelsMetadataSource,
     openRouterTranscriptionModelsMetadataSource,
@@ -62,7 +63,10 @@ async function catalogSources(): Promise<MetadataSource<unknown>[]> {
     modelsDevCatalogSource,
     ...directByokMetadataSources,
   ];
-  if ((await readOpenAiChatGptPartnerKey()) !== null) {
+  if (
+    serverSecretFromSts('OPENAI_CHATGPT_API_KEY') ||
+    getEnvVariable('OPENAI_CHATGPT_API_KEY').trim()
+  ) {
     sources.push(openAiServedModelsMetadataSource);
   }
   return [...new Map(sources.map(source => [source.url, source])).values()];
@@ -185,7 +189,7 @@ function warnAboutStaleEntries(staleEntries: StaleMetadataEntry[]) {
 
 export async function refreshMetadataCache() {
   const budget = AbortSignal.timeout(REFRESH_BUDGET_MS);
-  const sources = await catalogSources();
+  const sources = catalogSources();
   const failedUrls = await refreshSources(sources, SOURCE_CONCURRENCY, budget);
 
   const providers = (await readStoredMetadata(openRouterProvidersSource, db)) ?? [];

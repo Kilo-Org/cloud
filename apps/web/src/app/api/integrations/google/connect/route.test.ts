@@ -76,7 +76,7 @@ describe('GET /api/integrations/google/connect', () => {
     mockedGetActiveInstance.mockResolvedValue({ id: INSTANCE_ID } as never);
     mockedGetActiveOrgInstance.mockResolvedValue({ id: INSTANCE_ID } as never);
     mockedCreateGoogleOAuthState.mockResolvedValue('state-123');
-    mockedBuildGoogleOAuthUrl.mockReturnValue('https://accounts.google.com/o/oauth2/v2/auth?x=1');
+    mockedBuildGoogleOAuthUrl.mockResolvedValue('https://accounts.google.com/o/oauth2/v2/auth?x=1');
   });
 
   test('redirects to sign-in when auth fails', async () => {

@@ -1,10 +1,9 @@
 import 'server-only';
 
 import type { CodeReviewPayload } from '../triggers/prepare-review-payload';
-import {
-  CODE_REVIEW_WORKER_AUTH_TOKEN,
-  CODE_REVIEW_WORKER_SENDER_AUTH,
-} from '@kilocode/web-shared/lib/config.server';
+import { CODE_REVIEW_WORKER_SENDER_AUTH } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
@@ -59,6 +58,11 @@ const DispatchReviewResponseSchema = z.object({
   status: z.enum(['queued', 'running', 'completed', 'failed', 'cancelled']),
 });
 
+const ReviewActionResponseSchema = z.looseObject({
+  success: z.boolean(),
+  reviewId: z.string(),
+});
+
 const ReviewStatusResponseSchema = z.object({
   reviewId: z.string(),
   attemptId: z.string().optional(),
@@ -76,6 +80,14 @@ const ReviewStatusResponseSchema = z.object({
 });
 
 export type ReviewStatusResponse = z.infer<typeof ReviewStatusResponseSchema>;
+
+async function parseWorkerResponse<T>(response: Response, schema: z.ZodType<T>): Promise<T> {
+  try {
+    return schema.parse(await response.json());
+  } catch {
+    throw new Error('Code review worker returned an invalid response');
+  }
+}
 
 /**
  * Code Review Worker API Client
@@ -98,10 +110,6 @@ class CodeReviewWorkerClient {
       url: CODE_REVIEW_WORKER_URL,
       runtime: process.env,
     });
-    if (this.sender.kind === 'legacy' && !CODE_REVIEW_WORKER_AUTH_TOKEN) {
-      throw new Error('CODE_REVIEW_WORKER_AUTH_TOKEN not configured');
-    }
-
     this.baseUrl = CODE_REVIEW_WORKER_URL;
   }
 
@@ -118,7 +126,11 @@ class CodeReviewWorkerClient {
       variable: 'CODE_REVIEW_WORKER_SENDER_AUTH',
       label: 'code review worker client',
       request: CODE_REVIEW_WORKER_SCOPES[action],
-      legacyHeaders: async () => ({ Authorization: `Bearer ${CODE_REVIEW_WORKER_AUTH_TOKEN}` }),
+      legacyHeaders: async () => {
+        const token = await readServerSecret('CODE_REVIEW_WORKER_AUTH_TOKEN');
+        if (!token) throw new Error('CODE_REVIEW_WORKER_AUTH_TOKEN not configured');
+        return { Authorization: providerApiKeyHeaderValue(token, 'bearer') };
+      },
     });
     return { ...credential, ...additionalHeaders };
   }
@@ -149,15 +161,31 @@ class CodeReviewWorkerClient {
         ),
         deadline.promise,
       ]);
-      return await Promise.race([
-        fetch(url, {
-          ...init,
-          headers,
-          signal: controller.signal,
-          ...(this.sender.kind === 'sts' ? STS_REQUEST : {}),
-        }),
-        deadline.promise,
-      ]);
+      try {
+        return await Promise.race([
+          fetch(url, {
+            ...init,
+            headers,
+            signal: controller.signal,
+            ...(this.sender.kind === 'sts' ? STS_REQUEST : {}),
+          }),
+          deadline.promise,
+        ]);
+      } catch (error) {
+        if (controller.signal.aborted) {
+          throw new Error(`Request timeout after ${FETCH_TIMEOUT_MS}ms`);
+        }
+        const failure = new Error('Code review worker request failed');
+        const cause: unknown = error instanceof Error ? error.cause : undefined;
+        // Manual review recovery needs to distinguish connection refusal from an ambiguous failure.
+        if (
+          (error instanceof Error && 'code' in error && error.code === 'ECONNREFUSED') ||
+          (cause instanceof Error && 'code' in cause && cause.code === 'ECONNREFUSED')
+        ) {
+          throw Object.assign(failure, { code: 'ECONNREFUSED' });
+        }
+        throw failure;
+      }
     } finally {
       clearTimeout(timer);
     }
@@ -182,15 +210,13 @@ class CodeReviewWorkerClient {
     });
 
     if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`Worker returned ${response.status}: ${errorText}`);
+      void response.body?.cancel().catch(() => {});
+      throw new Error(`Worker returned ${response.status}`);
     }
 
-    const data = DispatchReviewResponseSchema.parse(await response.json());
+    const data = await parseWorkerResponse(response, DispatchReviewResponseSchema);
     if (data.status !== 'queued' && data.status !== 'running') {
-      throw new Error(
-        `Dispatch returned terminal status '${data.status}' for review ${data.reviewId}`
-      );
+      throw new Error('Dispatch returned a terminal status');
     }
     return data;
   }
@@ -211,11 +237,11 @@ class CodeReviewWorkerClient {
     );
 
     if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`Worker returned ${response.status}: ${errorText}`);
+      void response.body?.cancel().catch(() => {});
+      throw new Error(`Worker returned ${response.status}`);
     }
 
-    return response.json() as Promise<CancelReviewResponse>;
+    return parseWorkerResponse(response, ReviewActionResponseSchema);
   }
 
   async retryReviewFresh(
@@ -234,11 +260,11 @@ class CodeReviewWorkerClient {
     );
 
     if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`Worker returned ${response.status}: ${errorText}`);
+      void response.body?.cancel().catch(() => {});
+      throw new Error(`Worker returned ${response.status}`);
     }
 
-    return response.json() as Promise<RetryReviewFreshResponse>;
+    return parseWorkerResponse(response, ReviewActionResponseSchema);
   }
 
   async getReviewStatus(
@@ -251,15 +277,16 @@ class CodeReviewWorkerClient {
     );
 
     if (response.status === 404) {
+      void response.body?.cancel().catch(() => {});
       return null;
     }
 
     if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`Failed to fetch review status: ${response.status} ${errorText}`);
+      void response.body?.cancel().catch(() => {});
+      throw new Error(`Failed to fetch review status: ${response.status}`);
     }
 
-    return ReviewStatusResponseSchema.parse(await response.json());
+    return parseWorkerResponse(response, ReviewStatusResponseSchema);
   }
 }
 

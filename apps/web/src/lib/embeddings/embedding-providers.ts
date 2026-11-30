@@ -1,18 +1,26 @@
-import { MISTRAL_API_KEY } from '@kilocode/web-shared/lib/config.server';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { Mistral } from '@mistralai/mistralai';
 
 export type EmbeddingProvider = 'mistral';
 export const DEFAULT_EMBEDDING_PROVIDER: EmbeddingProvider = 'mistral';
 
-const mistral = new Mistral({
-  apiKey: MISTRAL_API_KEY,
-});
+let cached: { apiKey: string; client: Mistral } | undefined;
+
+async function getMistral() {
+  const apiKey = await readServerSecret('MISTRAL_API_KEY');
+  if (cached?.apiKey === apiKey) return cached.client;
+  const client = new Mistral({ apiKey: providerApiKeyHeaderValue(apiKey, 'raw') });
+  cached = { apiKey, client };
+  return client;
+}
 
 async function callMistralEmbeddings(
   model: string,
   outputDimension: number | undefined,
   inputs: string | string[]
 ) {
+  const mistral = await getMistral();
   const maxRetries = 3;
   const delays = [1000, 2000]; // 1s, 2s delays for retries
 
@@ -24,22 +32,9 @@ async function callMistralEmbeddings(
         inputs,
       });
       return response;
-    } catch (error: unknown) {
-      const isLastAttempt = attempt === maxRetries - 1;
-
-      if (isLastAttempt) {
-        throw error;
-      }
-
-      const errorObj = error as {
-        status?: number;
-        statusCode?: number;
-        message?: string;
-        body?: string;
-      };
-      const statusCode = errorObj.status || errorObj.statusCode || 'unknown';
-      const body = errorObj.message || errorObj.body || 'unknown error';
-      console.warn(`mistral embedding failed: ${statusCode} ${body}`);
+    } catch {
+      if (attempt === maxRetries - 1) break;
+      console.warn('Mistral embedding request failed; retrying');
 
       await new Promise(resolve => setTimeout(resolve, delays[attempt]));
     }
@@ -52,7 +47,6 @@ type EmbeddingConfig = {
   provider: EmbeddingProvider;
   model: string;
   dimensions: number | undefined;
-  apiKey: string;
 };
 
 export const EMBEDDING_CONFIGS: Record<EmbeddingProvider, EmbeddingConfig> = {
@@ -60,7 +54,6 @@ export const EMBEDDING_CONFIGS: Record<EmbeddingProvider, EmbeddingConfig> = {
     provider: 'mistral',
     model: 'codestral-embed-2505',
     dimensions: 256,
-    apiKey: MISTRAL_API_KEY,
   },
 };
 

@@ -2,10 +2,9 @@ import 'server-only';
 
 import * as z from 'zod';
 
-import {
-  CLOUDFLARE_ACCOUNT_ID,
-  CLOUDFLARE_ANALYTICS_API_TOKEN,
-} from '@kilocode/web-shared/lib/config.server';
+import { CLOUDFLARE_ACCOUNT_ID } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 
 const GRAPHQL_URL = 'https://api.cloudflare.com/client/v4/graphql';
 const DATASET = 'containersUsageAdaptiveGroups' as const;
@@ -221,10 +220,6 @@ const REQUIRED_FIELDS = [
   'sum_txBytes',
 ];
 
-function graphqlErrors(errors: z.infer<typeof GraphqlErrorsSchema>): string[] {
-  return (errors ?? []).map(error => error.message ?? 'Unknown GraphQL error');
-}
-
 function parseTime(value: string, name: string): number {
   const parsed = Date.parse(value);
   if (!Number.isFinite(parsed)) {
@@ -266,7 +261,10 @@ async function postGraphql(args: {
   try {
     response = await args.fetchImpl(GRAPHQL_URL, {
       method: 'POST',
-      headers: { authorization: `Bearer ${args.token}`, 'content-type': 'application/json' },
+      headers: {
+        authorization: providerApiKeyHeaderValue(args.token, 'bearer'),
+        'content-type': 'application/json',
+      },
       body: JSON.stringify({ query: args.query, variables: args.variables }),
       signal: AbortSignal.timeout(args.timeoutMs),
     });
@@ -281,7 +279,22 @@ async function postGraphql(args: {
     );
   }
 
-  const text = await response.text();
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
+    throw new ContainerUsageAnalyticsError(
+      'http_error',
+      `Cloudflare Analytics returned HTTP ${response.status}. Verify the token scope and retry.`
+    );
+  }
+  let text: string;
+  try {
+    text = await response.text();
+  } catch {
+    throw new ContainerUsageAnalyticsError(
+      'network_error',
+      'Cloudflare Analytics response could not be read.'
+    );
+  }
   const bytes = new TextEncoder().encode(text).byteLength;
   if (bytes > MAX_RAW_RESPONSE_BYTES) {
     throw new ContainerUsageAnalyticsError(
@@ -294,12 +307,6 @@ async function postGraphql(args: {
     throw new ContainerUsageAnalyticsError(
       'raw_response_too_large',
       `Cloudflare Analytics responses exceeded the ${MAX_RETAINED_RAW_BYTES}-byte retained-data limit.`
-    );
-  }
-  if (!response.ok) {
-    throw new ContainerUsageAnalyticsError(
-      'http_error',
-      `Cloudflare Analytics returned HTTP ${response.status}. Verify the token scope and retry.`
     );
   }
 
@@ -353,7 +360,7 @@ export async function queryContainerUsageAnalytics(
   options: ContainerUsageAnalyticsOptions = {}
 ): Promise<ContainerUsageAnalyticsResult> {
   const accountId = options.accountId ?? CLOUDFLARE_ACCOUNT_ID;
-  const token = options.apiToken ?? CLOUDFLARE_ANALYTICS_API_TOKEN;
+  const token = options.apiToken ?? (await readServerSecret('CLOUDFLARE_ANALYTICS_API_TOKEN'));
   if (!accountId) {
     throw new ContainerUsageAnalyticsError(
       'missing_config',
@@ -418,19 +425,19 @@ export async function queryContainerUsageAnalytics(
     queries: [],
     body: settingsBody,
   });
-  const settingsErrors = graphqlErrors(settingsResponse.data.errors);
+  const hasSettingsErrors = !!settingsResponse.data.errors?.length;
   const account = settingsResponse.data.data?.viewer?.accounts?.[0];
   if (!account) {
     throw new ContainerUsageAnalyticsError(
-      settingsErrors.length > 0 ? 'graphql_error' : 'account_not_found',
-      settingsErrors.length > 0
-        ? `Cloudflare Analytics settings query failed: ${settingsErrors.join('; ')}`
+      hasSettingsErrors ? 'graphql_error' : 'account_not_found',
+      hasSettingsErrors
+        ? 'Cloudflare Analytics settings query failed.'
         : 'Cloudflare Analytics returned no account for CLOUDFLARE_ACCOUNT_ID.'
     );
   }
   const settings = validateSettings(account.settings?.containersUsageAdaptiveGroups);
-  if (settingsErrors.length > 0) {
-    issues.push(`Settings query reported GraphQL errors: ${settingsErrors.join('; ')}`);
+  if (hasSettingsErrors) {
+    issues.push('Settings query reported GraphQL errors.');
     for (const run of runs) partialIds.add(run.key);
   }
 
@@ -516,7 +523,6 @@ export async function queryContainerUsageAnalytics(
       );
     }
     const errorDetails = response.data.errors ?? [];
-    const errors = graphqlErrors(errorDetails);
     const account = response.data.data?.viewer?.accounts?.[0];
     const unscopedErrors = errorDetails.filter(
       error => !error.path?.some(part => typeof part === 'string' && /^u\d+$/.test(part))
@@ -524,14 +530,14 @@ export async function queryContainerUsageAnalytics(
     if (unscopedErrors.length > 0 && batch.length > 1) {
       throw new ContainerUsageAnalyticsError(
         'graphql_error',
-        `Cloudflare Analytics returned an unscoped batch error: ${graphqlErrors(unscopedErrors).join('; ')}`
+        'Cloudflare Analytics returned an unscoped batch error.'
       );
     }
     if (!account) {
       throw new ContainerUsageAnalyticsError(
         'graphql_error',
-        errors.length > 0
-          ? `Cloudflare Analytics usage query failed: ${errors.join('; ')}`
+        errorDetails.length > 0
+          ? 'Cloudflare Analytics usage query failed.'
           : 'Cloudflare Analytics usage query returned no account data.'
       );
     }
@@ -546,7 +552,6 @@ export async function queryContainerUsageAnalytics(
         );
         return errorAlias === alias || errorAlias === undefined;
       });
-      const aliasErrorMessages = graphqlErrors(aliasErrors);
       const aliasPartial = aliasErrors.length > 0;
       if (groups === null || groups === undefined) {
         if (!aliasPartial) {
@@ -557,7 +562,7 @@ export async function queryContainerUsageAnalytics(
         }
         partialIds.add(plan.run.key);
         issues.push(
-          `${DATASET} run ${plan.run.key} window ${plan.windowIndex} returned no usable data: ${aliasErrorMessages.join('; ')}`
+          `${DATASET} run ${plan.run.key} window ${plan.windowIndex} returned no usable data.`
         );
         continue;
       }
@@ -565,7 +570,7 @@ export async function queryContainerUsageAnalytics(
         partialIds.add(plan.run.key);
         issues.push(
           aliasPartial
-            ? `${DATASET} run ${plan.run.key} window ${plan.windowIndex} returned partial data: ${aliasErrorMessages.join('; ')}`
+            ? `${DATASET} run ${plan.run.key} window ${plan.windowIndex} returned partial data.`
             : `${DATASET} run ${plan.run.key} window ${plan.windowIndex} reached the page limit.`
         );
       }

@@ -2,7 +2,6 @@ import { describe, expect, it, jest } from '@jest/globals';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   CLOUDFLARE_ACCOUNT_ID: '',
-  CLOUDFLARE_ANALYTICS_API_TOKEN: '',
 }));
 
 import { queryContainerMetricsAnalytics } from './container-metrics-analytics';
@@ -72,6 +71,35 @@ function settingsBody(availableFields = REQUIRED_FIELDS) {
 }
 
 describe('queryContainerMetricsAnalytics', () => {
+  it('reads the environment fallback at request time and rejects a malformed header before dispatch', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      CLOUDFLARE_ANALYTICS_API_TOKEN: 'fixture\r\ninvalid',
+    });
+    const fetch = jest
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValue(new Response(null, { status: 403 }));
+    const options = { accountId: 'account-id', fetch };
+    try {
+      await expect(queryContainerMetricsAnalytics(input, options)).rejects.toMatchObject({
+        code: 'network_error',
+        message: 'Cloudflare Analytics request failed before receiving a response.',
+      });
+      expect(fetch).not.toHaveBeenCalled();
+
+      process.env.CLOUDFLARE_ANALYTICS_API_TOKEN = 'fixture-env-token';
+      await expect(queryContainerMetricsAnalytics(input, options)).rejects.toMatchObject({
+        code: 'http_error',
+        message: expect.stringContaining('HTTP 403'),
+      });
+      expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).get('authorization')).toBe(
+        'Bearer fixture-env-token'
+      );
+    } finally {
+      env.restore();
+    }
+  });
+
   it('queries workload metrics by Durable Object ID and normalizes minute samples', async () => {
     const requests: Array<{ query: string; variables: Record<string, unknown> }> = [];
     const fetch = jest.fn(async (_url: string | URL | Request, init?: RequestInit) => {
@@ -147,7 +175,7 @@ describe('queryContainerMetricsAnalytics', () => {
     expect(JSON.stringify(result)).not.toContain('analytics-token');
   });
 
-  it('reports single-window unscoped GraphQL errors as partial results', async () => {
+  it('reports single-window unscoped GraphQL errors as partial without provider text', async () => {
     let requestCount = 0;
     const fetch = jest.fn(async () => {
       requestCount += 1;
@@ -168,9 +196,56 @@ describe('queryContainerMetricsAnalytics', () => {
     ).resolves.toEqual({
       rows: [],
       partial: true,
-      issues: ['Account data is incomplete'],
+      issues: ['Cloudflare Analytics metrics query reported a GraphQL error.'],
     });
   });
+
+  it.each([
+    [
+      'HTTP failure',
+      () => new Response('synthetic-metrics-provider-detail', { status: 502 }),
+      'http_error',
+      'Cloudflare Analytics returned HTTP 502. Verify the token scope and retry.',
+    ],
+    [
+      'unreadable body',
+      () => {
+        const body = new ReadableStream({
+          start(controller) {
+            controller.error(new Error('synthetic-metrics-provider-detail'));
+          },
+        });
+        return new Response(body);
+      },
+      'network_error',
+      'Cloudflare Analytics response could not be read.',
+    ],
+    [
+      'invalid JSON',
+      () => new Response('synthetic-metrics-provider-detail'),
+      'invalid_json',
+      'Cloudflare Analytics returned a non-JSON response.',
+    ],
+    [
+      'unavailable settings with a GraphQL error',
+      () => response({ data: null, errors: [{ message: 'synthetic-metrics-provider-detail' }] }),
+      'dataset_unavailable',
+      'Cloudflare Analytics dataset containersMetricsAdaptiveGroups is unavailable.',
+    ],
+  ] as const)(
+    'rejects %s with a fixed diagnostic',
+    async (_name, providerResponse, code, message) => {
+      const fetch = jest.fn<typeof globalThis.fetch>().mockResolvedValue(providerResponse());
+      const error = await queryContainerMetricsAnalytics(input, {
+        fetch,
+        accountId: 'account-id',
+        apiToken: 'analytics-token',
+      }).catch((e: unknown) => e);
+
+      expect(error).toMatchObject({ code, message });
+      expect(error).not.toHaveProperty('cause');
+    }
+  );
 
   it('fails before the workload query when required fields are unavailable', async () => {
     const fetch = jest.fn(async () =>
@@ -234,6 +309,9 @@ describe('queryContainerMetricsAnalytics', () => {
         apiToken: 'analytics-token',
         now: () => new Date('2026-08-01T00:00:00.000Z'),
       })
-    ).rejects.toMatchObject({ code: 'invalid_response_shape' });
+    ).rejects.toMatchObject({
+      code: 'invalid_response_shape',
+      message: 'Cloudflare Analytics metrics response had an unexpected shape.',
+    });
   });
 });

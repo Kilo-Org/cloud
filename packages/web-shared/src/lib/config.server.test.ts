@@ -205,7 +205,6 @@ describe('Gateway credentials at configuration import', () => {
   const legacyExports = [
     'NEXTAUTH_SECRET',
     'INTERNAL_API_SECRET',
-    'MISTRAL_API_KEY',
     'AUTO_ROUTING_DECISION_SECRET',
     'O11Y_KILO_GATEWAY_CLIENT_SECRET',
   ] as const;

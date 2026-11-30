@@ -30,6 +30,7 @@ import {
 import type { CloudAgentAttachments } from '@/lib/cloud-agent/constants';
 import { linkUploadedAttachments, releaseRefusedAttachments } from '@/lib/bot/attachments';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { CALLBACK_TOKEN_SECRET } from '@/lib/web-config.server';
 import { deriveBotCallbackToken } from '@/lib/bot/callback-token';
 import { parseBotCallbackStep } from '@/lib/bot/step-budget';
@@ -117,7 +118,7 @@ export default async function spawnCloudAgentSession(
 ): Promise<SpawnCloudAgentResult> {
   console.log('[KiloBot] spawnCloudAgentSession called with args:', JSON.stringify(args, null, 2));
 
-  if (!CALLBACK_TOKEN_SECRET) {
+  if (!CALLBACK_TOKEN_SECRET && !serverSecretFromSts('CALLBACK_TOKEN_SECRET')) {
     const error = new Error(
       'CALLBACK_TOKEN_SECRET missing - bot callbacks would be silently dropped'
     );

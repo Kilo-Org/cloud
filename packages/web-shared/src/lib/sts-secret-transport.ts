@@ -1,5 +1,5 @@
 import 'server-only';
-import { createHttpSecrets, type Secrets } from '@kilocode/secrets-client';
+import { createHttpSecrets, SecretUnavailableError, type Secrets } from '@kilocode/secrets-client';
 import { vercelIdentity } from '@kilocode/service-token-client/vercel';
 import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
@@ -76,7 +76,14 @@ export function createStsSecretReader(options: {
       }
       secrets = options.createSecrets(issuer);
     }
-    return secrets.get(name, { waitUntil: options.waitUntil });
+    try {
+      return await secrets.get(name, { waitUntil: options.waitUntil });
+    } catch (error) {
+      if (error instanceof SecretUnavailableError && error.cause !== undefined) {
+        throw new SecretUnavailableError(error.reason, { secretName: name });
+      }
+      throw error;
+    }
   };
 }
 

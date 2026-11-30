@@ -998,7 +998,10 @@ describe('coding plans', () => {
       .where(eq(coding_plan_key_inventory.id, subscription.key_inventory_id!));
     const unchangedApiKey =
       selectedCredential.fingerprint ===
-      codingPlanCredentialFingerprint('replace-unchanged-original-key')
+      codingPlanCredentialFingerprint(
+        process.env.BYOK_ENCRYPTION_KEY ?? '',
+        'replace-unchanged-original-key'
+      )
         ? 'replace-unchanged-original-key'
         : 'replace-duplicate-existing-key';
     const duplicateApiKey =

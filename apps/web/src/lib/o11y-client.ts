@@ -1,7 +1,8 @@
 import { z } from 'zod';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import {
   O11Y_ALERTING_SENDER_AUTH,
-  O11Y_KILO_GATEWAY_CLIENT_SECRET,
   O11Y_SERVICE_URL,
   STS_URL,
 } from '@kilocode/web-shared/lib/config.server';
@@ -44,19 +45,18 @@ const O11yAlertingSenderAuthSchema = z.preprocess(
 type O11yAlertingRefusal = 'invalid_auth' | 'sts_production_only' | 'origin_mismatch';
 
 export type O11yAlertingSender =
-  | { kind: 'legacy'; secret: string }
+  | { kind: 'legacy' }
   | { kind: 'sts'; environment: O11yStsEnvironment }
   | { kind: 'refused'; reason: O11yAlertingRefusal };
 
 export function resolveO11yAlertingSender(config: {
   auth: string | undefined;
   serviceUrl: string;
-  secret: string | undefined;
   runtime: VercelRuntime;
 }): O11yAlertingSender {
   const auth = O11yAlertingSenderAuthSchema.safeParse(config.auth);
   if (!auth.success) return { kind: 'refused', reason: 'invalid_auth' };
-  if (auth.data === 'legacy') return { kind: 'legacy', secret: config.secret || '' };
+  if (auth.data === 'legacy') return { kind: 'legacy' };
   const environment = o11yStsEnvironmentOf(config.runtime);
   if (environment === null) return { kind: 'refused', reason: 'sts_production_only' };
   const origin = URL.canParse(config.serviceUrl) ? new URL(config.serviceUrl).origin : null;
@@ -75,7 +75,6 @@ const REFUSAL_MESSAGES: Readonly<Record<O11yAlertingRefusal, string>> = {
 const sender = resolveO11yAlertingSender({
   auth: O11Y_ALERTING_SENDER_AUTH,
   serviceUrl: O11Y_SERVICE_URL,
-  secret: O11Y_KILO_GATEWAY_CLIENT_SECRET,
   runtime: process.env,
 });
 
@@ -83,7 +82,12 @@ const sender = resolveO11yAlertingSender({
 async function credentialHeaders(method: O11yAlertingMethod): Promise<Record<string, string>> {
   switch (sender.kind) {
     case 'legacy':
-      return { 'X-O11Y-ADMIN-TOKEN': sender.secret };
+      return {
+        'X-O11Y-ADMIN-TOKEN': providerApiKeyHeaderValue(
+          await readServerSecret('O11Y_KILO_GATEWAY_CLIENT_SECRET'),
+          'raw'
+        ),
+      };
     case 'refused':
       console.error('o11y alerting: invalid sender configuration; request refused', {
         reason: sender.reason,
@@ -114,7 +118,7 @@ async function credentialHeaders(method: O11yAlertingMethod): Promise<Record<str
         console.error('o11y alerting: no STS token; request refused', read.failure);
         throw new O11yRequestError('No STS service token for o11y alerting; try again', 503);
       }
-      return { Authorization: `Bearer ${read.token}` };
+      return { Authorization: providerApiKeyHeaderValue(read.token, 'bearer') };
     }
   }
 }
@@ -159,22 +163,19 @@ export async function fetchO11yJson<T>({
     body: body ? JSON.stringify(body) : undefined,
     // The credential is for this origin only; a redirect never carries it elsewhere.
     redirect: 'error',
+  }).catch(() => {
+    throw new O11yRequestError('o11y alerting request failed', 502);
   });
 
   if (!response.ok) {
-    let message = errorMessage;
-    try {
-      const data: unknown = JSON.parse(await response.text());
-      if (typeof data === 'object' && data !== null && 'error' in data) {
-        message = String((data as { error?: string }).error || errorMessage);
-      }
-    } catch {
-      // non-JSON error body (e.g. HTML 5xx) — fall through with default message
-    }
-    throw new O11yRequestError(message, response.status);
+    void response.body?.cancel().catch(() => undefined);
+    throw new O11yRequestError(errorMessage, response.status);
   }
 
-  const parsed = schema.safeParse(await response.json());
+  const data: unknown = await response.json().catch(() => {
+    throw new O11yRequestError(parseErrorMessage, 502);
+  });
+  const parsed = schema.safeParse(data);
   if (!parsed.success) {
     throw new O11yRequestError(parseErrorMessage, 502);
   }

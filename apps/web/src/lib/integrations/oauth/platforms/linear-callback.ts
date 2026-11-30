@@ -21,7 +21,7 @@ import {
   resolveOAuthCallbackActor,
 } from '@/lib/integrations/oauth/common';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { bot } from '@/lib/bot';
+import { getBot } from '@/lib/bot';
 import { linkKiloUser, unlinkTeamKiloUsers } from '@/lib/bot-identity';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import {
@@ -32,7 +32,7 @@ import {
   canKiloUserAccessPlatformIntegration,
   getPlatformIntegrationById,
 } from '@/lib/bot/platform-helpers';
-import { botPlatforms } from '@/lib/bot/platforms';
+import { getBotPlatform } from '@/lib/bot/platforms';
 import {
   appendIntegrationOAuthRedirectQuery,
   buildIntegrationOAuthRedirectPath,
@@ -46,19 +46,6 @@ import { withWorkspaceInstallationLock } from '@/lib/integrations/oauth/workspac
 import { restoreProviderInstallation } from '@/lib/integrations/oauth/provider-installation-restore';
 import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
 import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
-
-async function getChatSdkLinearAccessToken(organizationId: string): Promise<string | null> {
-  const installation = await bot.getAdapter('linear').getInstallation(organizationId);
-  return installation?.accessToken ?? null;
-}
-
-async function deleteChatSdkLinearInstallation(organizationId: string): Promise<void> {
-  await bot.getAdapter('linear').deleteInstallation(organizationId);
-}
-
-async function deleteChatSdkLinearIdentityCache(organizationId: string): Promise<void> {
-  await unlinkTeamKiloUsers(bot.getState(), PLATFORM.LINEAR, organizationId);
-}
 
 function htmlPage(title: string, message: string, status = 200): Response {
   return new Response(
@@ -139,7 +126,7 @@ async function handleLinearBotLinkCallback(
     return htmlPage('Link Failed', 'No matching Linear integration was found.', 404);
   }
 
-  if (!botPlatforms.require(PLATFORM.LINEAR).isEnabledForBot(integration)) {
+  if (!(await getBotPlatform(PLATFORM.LINEAR)).isEnabledForBot(integration)) {
     return htmlPage('Link Unavailable', 'Linear linking is not enabled for this integration.', 404);
   }
 
@@ -164,6 +151,7 @@ async function handleLinearBotLinkCallback(
       );
     }
 
+    const bot = await getBot(PLATFORM.LINEAR);
     await bot.initialize();
     await linkKiloUser(
       bot.getState(),
@@ -341,6 +329,7 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
       throw new Error('Linear OAuth attempt is invalid, expired, or already used');
     }
 
+    const bot = await getBot(PLATFORM.LINEAR);
     await bot.initialize();
     const linearAdapter = bot.getAdapter('linear');
 
@@ -398,7 +387,8 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
               botUserId: identity.viewerId,
             },
             {
-              getChatSdkAccessToken: getChatSdkLinearAccessToken,
+              getChatSdkAccessToken: async id =>
+                (await linearAdapter.getInstallation(id))?.accessToken ?? null,
               defaultModel,
             },
             tx
@@ -435,8 +425,10 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
     // write has committed, giving the two writes one outcome.
     if (install.previousWorkspace) {
       await retirePreviousLinearWorkspace(install.previousWorkspace, {
-        deleteChatSdkInstallation: deleteChatSdkLinearInstallation,
-        deleteChatSdkIdentityCache: deleteChatSdkLinearIdentityCache,
+        deleteChatSdkInstallation: id => linearAdapter.deleteInstallation(id),
+        deleteChatSdkIdentityCache: async id => {
+          await unlinkTeamKiloUsers(bot.getState(), PLATFORM.LINEAR, id);
+        },
       });
     }
 

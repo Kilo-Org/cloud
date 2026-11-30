@@ -74,7 +74,7 @@ export async function GET(request: NextRequest) {
   }
 
   const appType = integration.github_app_type ?? 'standard';
-  const credentials = getGitHubAppCredentials(appType);
+  const credentials = await getGitHubAppCredentials(appType);
   const authorizeUrl = new URL(GITHUB_AUTHORIZE_URL);
   authorizeUrl.searchParams.set('client_id', credentials.clientId);
   authorizeUrl.searchParams.set(

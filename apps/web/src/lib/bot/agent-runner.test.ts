@@ -67,13 +67,11 @@ jest.mock('@ai-sdk/openai-compatible', () => ({
   createOpenAICompatible: () => ({ chatModel: jest.fn() }),
 }));
 jest.mock('@/lib/bot/platforms', () => ({
-  botPlatforms: {
-    requireByAdapter: () => ({
-      documentationUrl: 'https://kilo.ai/docs',
-      getConversationContext: () => mockGetConversationContext(),
-      getRequesterInfo: async () => ({ displayName: 'Requester', platform: 'github' }),
-    }),
-  },
+  getBotPlatform: async () => ({
+    documentationUrl: 'https://kilo.ai/docs',
+    getConversationContext: () => mockGetConversationContext(),
+    getRequesterInfo: async () => ({ displayName: 'Requester', platform: 'github' }),
+  }),
 }));
 jest.mock('@/lib/bot/organization-model', () => ({
   resolveOrganizationBotModel: jest.fn(

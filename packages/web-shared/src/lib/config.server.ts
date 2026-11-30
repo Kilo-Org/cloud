@@ -1,5 +1,5 @@
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { getEnvVariable, requireEnv } from '@kilocode/web-shared/lib/dotenvx';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import 'server-only';
 import type { GATEWAY_PRODUCTION_SECRET_NAMES } from '@kilocode/web-shared/lib/ai-gateway/production-secret-names';
 
@@ -40,9 +40,6 @@ export const ANACONDA_CLIENT_ID = getEnvVariable('ANACONDA_CLIENT_ID');
 export const ANACONDA_CLIENT_SECRET = getEnvVariable('ANACONDA_CLIENT_SECRET');
 export const OPENAI_CLIENT_ID = getEnvVariable('OPENAI_CLIENT_ID');
 export const GOOGLE_WORKSPACE_OAUTH_CLIENT_ID = getEnvVariable('GOOGLE_WORKSPACE_OAUTH_CLIENT_ID');
-export const GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET = getEnvVariable(
-  'GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET'
-);
 export const GOOGLE_WORKSPACE_OAUTH_REDIRECT_URI = getEnvVariable(
   'GOOGLE_WORKSPACE_OAUTH_REDIRECT_URI'
 );
@@ -58,14 +55,11 @@ export const USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY = getEnvVariable(
   'USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY'
 );
 export const GIT_TOKEN_SERVICE_API_URL = getEnvVariable('GIT_TOKEN_SERVICE_API_URL') || '';
-// Admin-only GitHub access (used for admin dashboards)
-export const GITHUB_ADMIN_STATS_TOKEN = getEnvVariable('GITHUB_ADMIN_STATS_TOKEN');
 export const CONTRIBUTOR_CHAMPION_TEAM_EMAILS =
   getEnvVariable('CONTRIBUTOR_CHAMPION_TEAM_EMAILS') || '';
 export const GITLAB_CLIENT_ID = getEnvVariable('GITLAB_CLIENT_ID');
 export const GITLAB_CLIENT_SECRET = getEnvVariable('GITLAB_CLIENT_SECRET');
 export const BITBUCKET_CLIENT_ID = getEnvVariable('BITBUCKET_CLIENT_ID');
-export const BITBUCKET_CLIENT_SECRET = getEnvVariable('BITBUCKET_CLIENT_SECRET');
 export const BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID = getEnvVariable(
   'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID'
 );
@@ -82,8 +76,6 @@ export const LINKEDIN_CLIENT_SECRET = getEnvVariable('LINKEDIN_CLIENT_SECRET');
 export const NEXTAUTH_SECRET = gatewaySecretEnvFallback('NEXTAUTH_SECRET');
 export const PAGES_AUTH_SECRET = getEnvVariable('PAGES_AUTH_SECRET');
 export const PAGES_DEV_AUTH_SECRET = getEnvVariable('PAGES_DEV_AUTH_SECRET');
-export const MISTRAL_API_KEY = gatewaySecretEnvFallback('MISTRAL_API_KEY');
-export const EXA_API_KEY = getEnvVariable('EXA_API_KEY');
 export const INTERNAL_API_SECRET = gatewaySecretEnvFallback('INTERNAL_API_SECRET');
 export const CODE_REVIEW_HEALTH_SECRET = getEnvVariable('CODE_REVIEW_HEALTH_SECRET');
 export const UPTIME_PROBE_SECRET = getEnvVariable('UPTIME_PROBE_SECRET');
@@ -140,7 +132,6 @@ export function isResourceTokenIssuanceEnabled(family: ResourceTokenFamily): boo
 export const USER_DATA_EXPORT_WORKER_URL =
   getEnvVariable('USER_DATA_EXPORT_WORKER_URL') ||
   (process.env.NODE_ENV === 'development' ? 'http://127.0.0.1:8818' : '');
-export const CODE_REVIEW_WORKER_AUTH_TOKEN = getEnvVariable('CODE_REVIEW_WORKER_AUTH_TOKEN');
 export const CODE_REVIEW_WORKER_SENDER_AUTH = getEnvVariable('CODE_REVIEW_WORKER_SENDER_AUTH');
 export const IMPACT_ACCOUNT_SID = getEnvVariable('IMPACT_ACCOUNT_SID') || '';
 export const IMPACT_AUTH_TOKEN = getEnvVariable('IMPACT_AUTH_TOKEN') || '';
@@ -197,18 +188,6 @@ export const STRIPE_ENTERPRISE_ANNUAL_PRICE_ID = getEnvVariable(
   'STRIPE_ENTERPRISE_ANNUAL_PRICE_ID'
 );
 
-/**
- * AES-256 encryption key for BYOK API keys.
- * Must be a base64-encoded 32-byte (256-bit) key.
- * Generate with: node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
- */
-export const BYOK_ENCRYPTION_KEY = requireEnv(
-  'BYOK_ENCRYPTION_KEY',
-  getEnvVariable('BYOK_ENCRYPTION_KEY')
-);
-
-// Artificial Analysis API
-export const ARTIFICIAL_ANALYSIS_API_KEY = getEnvVariable('ARTIFICIAL_ANALYSIS_API_KEY');
 export const ENKRYPT_SYNC_ENABLED = getEnvVariable('ENKRYPT_SYNC_ENABLED') === 'true';
 export const ENKRYPT_PUBLICATION_ENABLED = getEnvVariable('ENKRYPT_PUBLICATION_ENABLED') === 'true';
 
@@ -217,14 +196,12 @@ export const CRON_SECRET = getEnvVariable('CRON_SECRET');
 
 // Qdrant configuration
 export const QDRANT_HOST = getEnvVariable('QDRANT_HOST');
-export const QDRANT_API_KEY = getEnvVariable('QDRANT_API_KEY');
 // Qdrant cluster RAM size in GB (hard-coded based on cluster tier)
 // Development: 1 GB, Production: 16 GB
 export const QDRANT_CLUSTER_RAM_GB = Number(getEnvVariable('QDRANT_CLUSTER_RAM_GB') || '1');
 
 // Milvus/Zilliz Cloud configuration
 export const MILVUS_ADDRESS = getEnvVariable('MILVUS_ADDRESS');
-export const MILVUS_TOKEN = getEnvVariable('MILVUS_TOKEN');
 
 // Cloud managed code indexing. Disabled unless explicitly enabled.
 export const CODE_INDEXING_ENABLED = getEnvVariable('CODE_INDEXING_ENABLED') === 'true';
@@ -233,19 +210,6 @@ export const CODE_INDEXING_ENABLED_USER_IDS = getEnvVariable('CODE_INDEXING_ENAB
 
 // Slack
 export const SLACK_CLIENT_ID = getEnvVariable('SLACK_CLIENT_ID');
-export const SLACK_CLIENT_SECRET = getEnvVariable('SLACK_CLIENT_SECRET');
-export const SLACK_SIGNING_SECRET = getEnvVariable('SLACK_SIGNING_SECRET');
-export const SLACK_ENCRYPTION_KEY = getEnvVariable('SLACK_ENCRYPTION_KEY');
-/**
- * RSA keyset for encrypting Slack bot credentials at rest, as JSON or base64-encoded
- * JSON: `{ "active": { "keyId": "...", "publicKeyPem": "..." },
- * "decrypt": [{ "keyId": "...", "privateKeyPem": "..." }] }`.
- *
- * Unlike the GitLab/Bitbucket platform-credential keys, web holds the private half
- * because the Slack webhook path decrypts in-process. See
- * `apps/web/src/lib/integrations/platforms/slack/credential-keyset.ts`.
- */
-export const SLACK_CREDENTIAL_KEYSET_JSON = getEnvVariable('SLACK_CREDENTIAL_KEYSET_JSON');
 
 // Linear (bot integration)
 // The adapter stores installations (including OAuth tokens) via the configured
@@ -255,23 +219,17 @@ export const SLACK_CREDENTIAL_KEYSET_JSON = getEnvVariable('SLACK_CREDENTIAL_KEY
 // Neither adapter is configured with a key yet, so both store their tokens in
 // plaintext in the state adapter.
 export const LINEAR_CLIENT_ID = getEnvVariable('LINEAR_CLIENT_ID');
-export const LINEAR_CLIENT_SECRET = getEnvVariable('LINEAR_CLIENT_SECRET');
-export const LINEAR_WEBHOOK_SECRET = getEnvVariable('LINEAR_WEBHOOK_SECRET');
 
 // DoltHub OAuth integration
 export const DOLTHUB_APP_CLIENT_ID = getEnvVariable('DOLTHUB_APP_CLIENT_ID');
-export const DOLTHUB_APP_CLIENT_SECRET = getEnvVariable('DOLTHUB_APP_CLIENT_SECRET');
 
 // Discord (bot integration — existing)
 export const DISCORD_CLIENT_ID = getEnvVariable('DISCORD_CLIENT_ID');
-export const DISCORD_CLIENT_SECRET = getEnvVariable('DISCORD_CLIENT_SECRET');
-export const DISCORD_BOT_TOKEN = getEnvVariable('DISCORD_BOT_TOKEN');
 export const DISCORD_PUBLIC_KEY = getEnvVariable('DISCORD_PUBLIC_KEY');
 
 // Discord (OAuth user-linking app — separate application for auth + guild membership)
 export const DISCORD_OAUTH_CLIENT_ID = getEnvVariable('DISCORD_OAUTH_CLIENT_ID');
 export const DISCORD_OAUTH_CLIENT_SECRET = getEnvVariable('DISCORD_OAUTH_CLIENT_SECRET');
-export const DISCORD_OAUTH_BOT_TOKEN = getEnvVariable('DISCORD_OAUTH_BOT_TOKEN');
 export const DISCORD_SERVER_ID = getEnvVariable('DISCORD_SERVER_ID');
 
 // Apple Sign In
@@ -322,8 +280,6 @@ export const BOUNCER_URL =
 export const AGENT_ENV_VARS_PUBLIC_KEY = getEnvVariable('AGENT_ENV_VARS_PUBLIC_KEY') || '';
 
 export const CLOUDFLARE_ACCOUNT_ID = getEnvVariable('CLOUDFLARE_ACCOUNT_ID');
-// Cloudflare Containers GraphQL Analytics (admin reconciliation). Point-of-use only; do not throw at module load.
-export const CLOUDFLARE_ANALYTICS_API_TOKEN = getEnvVariable('CLOUDFLARE_ANALYTICS_API_TOKEN');
 
 // KiloClaw Worker
 export const KILOCLAW_API_URL = getEnvVariable('KILOCLAW_API_URL') || '';
@@ -564,11 +520,6 @@ export const SECURE_PROXY_EXPECTED_ORIGIN = getEnvVariable('SECURE_PROXY_EXPECTE
 // routes (web-internal-sts.ts): absent, empty or `legacy` sends the internal secret; `sts` an STS
 // service token.
 export const WEB_INTERNAL_SENDER_AUTH = getEnvVariable('WEB_INTERNAL_SENDER_AUTH');
-
-// Pylon chat widget (support chat on Code Reviewer pages).
-// PYLON_IDENTITY_SECRET is the shared secret from the Pylon dashboard used to HMAC-sign
-// the user's email so the widget can verify the end user's identity.
-export const PYLON_IDENTITY_SECRET = getEnvVariable('PYLON_IDENTITY_SECRET') || '';
 
 /**
  * Binary session-bound MFA step-up switch.

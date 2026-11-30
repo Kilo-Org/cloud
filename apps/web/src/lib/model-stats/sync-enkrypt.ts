@@ -3,7 +3,8 @@ import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 import { ENKRYPT_SYNC_ENABLED } from '@kilocode/web-shared/lib/config.server';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { invalidateModelStatsCache } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
 import { enkrypt_sync_state, modelStats } from '@kilocode/db/schema';
@@ -79,7 +80,12 @@ async function fetchScores(apiKey: string): Promise<unknown> {
 
 export async function syncEnkryptBenchmarks(): Promise<SyncEnkryptResult> {
   if (!ENKRYPT_SYNC_ENABLED) return { status: 'disabled' };
-  const apiKey = getEnvVariable('ENKRYPT_API_KEY');
+  let apiKey: string;
+  try {
+    apiKey = providerApiKeyHeaderValue(await readServerSecret('ENKRYPT_API_KEY'), 'raw');
+  } catch {
+    throw new EnkryptSyncError('configuration');
+  }
   if (!apiKey.trim()) throw new EnkryptSyncError('configuration');
 
   const attemptAt = new Date().toISOString();

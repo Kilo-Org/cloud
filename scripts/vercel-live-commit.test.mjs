@@ -4,12 +4,13 @@
 // - GET /v9/projects/{idOrName}
 //   https://vercel.com/docs/rest-api/projects/find-a-project-by-id-or-name
 //   `targets` maps a target name to the deployment currently assigned to it;
-//   `updatedAt` is the project's last update.
+//   top-level build settings describe the project's current configuration.
 // - GET /v13/deployments/{idOrUrl}
 //   https://vercel.com/docs/rest-api/deployments/get-a-deployment-by-id-or-url
-//   Ready state, target, project, custom environment and `meta`. The deployment
-//   list endpoint (GET /v7/deployments) returns no alias at all, which is why
-//   the selector never reads it.
+//   Deployment identity, state, commit metadata, and build/runtime env keys.
+// - GET /v7/deployments
+//   https://vercel.com/docs/rest-api/deployments/list-deployments
+//   `deployments[].projectSettings` includes the build root of the exact `uid`.
 // - GET /v9/projects/{idOrName}/domains
 //   https://vercel.com/docs/rest-api/projects/retrieve-project-domains-by-project-by-id-or-name
 //   `{ domains: [{ name, verified, redirect, gitBranch, customEnvironmentId }],
@@ -20,7 +21,7 @@
 // - GET /v10/projects/{idOrName}/env
 //   https://vercel.com/docs/rest-api/projects/retrieve-the-environment-variables-of-a-project-by-id-or-name
 //   `{ envs: [{ key, target, customEnvironmentIds, createdAt, updatedAt }] }`,
-//   metadata only: the selector never asks for `decrypt=true`.
+//   only those fields are read, without requesting decryption.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -29,6 +30,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { decide } from './vercel-app-decision.mjs';
 import { liveCommit as selectorCommit } from './vercel-live-commit.mjs';
 
 const SHA = 'c0ffee'.repeat(6) + 'c0ff';
@@ -37,6 +39,16 @@ const NEWER = 'b0b'.repeat(13) + 'b';
 // The fingerprint of the stage workflow a test run assumes is running.
 const WORKFLOW = 'f00dface'.repeat(8);
 const OTHER_WORKFLOW = 'deadbeef'.repeat(8);
+const SETTINGS = {
+  buildCommand: 'pnpm build',
+  framework: 'nextjs',
+  installCommand: null,
+  nodeVersion: '24.x',
+  outputDirectory: null,
+  rootDirectory: 'apps/web',
+};
+const SNAPSHOTS = '/v7/deployments';
+const ENV = '/v10/projects/prj_app/env';
 
 // Every call supplies the running workflow's fingerprint, as the CLI does; a
 // test that exercises the stamp overrides it.
@@ -64,8 +76,9 @@ function project({
   targets = {},
   updatedAt = 1_000,
   lastAliasRequest = null,
+  settings = SETTINGS,
 } = {}) {
-  return { id, name: 'kilocode-app', updatedAt, lastAliasRequest, targets };
+  return { id, name: 'kilocode-app', updatedAt, lastAliasRequest, targets, ...settings };
 }
 
 // The deployment object in `targets.production` and in GET /v13/deployments.
@@ -83,6 +96,8 @@ function deployment({ id, sha = SHA, githubCommitSha, workflowSha = WORKFLOW, ..
     createdAt: 2_000,
     alias: [],
     customEnvironment: null,
+    env: [],
+    build: { env: [] },
     meta: {
       ...(sha ? { kiloCommitSha: sha } : {}),
       ...(githubCommitSha ? { githubCommitSha } : {}),
@@ -93,6 +108,10 @@ function deployment({ id, sha = SHA, githubCommitSha, workflowSha = WORKFLOW, ..
 }
 
 const target = ({ id, readyState = 'READY' }) => ({ id, readyState });
+
+const snapshots = ({ id, projectId, createdAt }, projectSettings = SETTINGS) => ({
+  deployments: [{ uid: id, projectId, createdAt, projectSettings }],
+});
 
 function domain(name, rest = {}) {
   return {
@@ -139,9 +158,12 @@ function productionRoutes({
   const routes = {
     '/v9/projects/prj_app': projectBody,
     '/v9/projects/prj_app/domains': domainsPage(domains),
-    '/v10/projects/prj_app/env': env,
+    [ENV]: env,
   };
-  if (serving) routes[`/v13/deployments/${serving.id}`] = serving;
+  if (serving) {
+    routes[`/v13/deployments/${serving.id}`] = serving;
+    routes[SNAPSHOTS] = snapshots(serving);
+  }
   for (const entry of domains) routes[`/v13/deployments/${entry.name}`] = serving;
   return routes;
 }
@@ -161,9 +183,9 @@ test('production is proved by a verified domain, not by an alias list', async ()
     '/v13/deployments/dpl_serving',
     '/v9/projects/prj_app/domains?production=true&redirects=false&verified=true&limit=100',
     '/v13/deployments/kilocode.ai',
-    '/v10/projects/prj_app/env',
+    `${SNAPSHOTS}?projectId=prj_app&since=1999&until=2001`,
+    `${ENV}?decrypt=false`,
   ]);
-  assert.ok(!calls.some(call => call.includes('/v7/deployments')));
 });
 
 test('a target with no verified production domain proves nothing', async () => {
@@ -252,7 +274,8 @@ test('production stages when it cannot read a serving fact', async () => {
       'read-failed:/v9/projects/prj_app/domains?production=true&redirects=false&verified=true&limit=100: http 404',
     ],
     ['/v13/deployments/kilocode.ai', 'read-failed:/v13/deployments/kilocode.ai: http 404'],
-    ['/v10/projects/prj_app/env', 'read-failed:/v10/projects/prj_app/env: http 404'],
+    [SNAPSHOTS, `read-failed:${SNAPSHOTS}?projectId=prj_app&since=1999&until=2001: http 404`],
+    [ENV, `read-failed:${ENV}?decrypt=false: http 404`],
   ]) {
     const { [missing]: _removed, ...partial } = routes;
     const live = await liveCommit({
@@ -261,6 +284,7 @@ test('production stages when it cannot read a serving fact', async () => {
       get: api(partial).get,
     });
     assert.deepEqual(live, { sha: '', reason }, missing);
+    assert.equal(decide({ role: 'app', live: live.sha, target: SHA }).deploy, true, missing);
   }
 
   const none = api({
@@ -416,6 +440,7 @@ test('a deployment built by another workflow revision stages the app', async () 
       workflowSha,
       customEnvironment: { id: 'env_stg', slug: 'staging' },
     }),
+    [SNAPSHOTS]: snapshots(deployment({ id: 'dpl_staging' })),
     '/v10/projects/prj_app/env': envs([]),
   });
   assert.deepEqual(
@@ -438,71 +463,145 @@ test('a deployment built by another workflow revision stages the app', async () 
   );
 });
 
-test('a Vercel-side change after the live build stages the app', async () => {
-  // An environment variable for production changed after the deployment was
-  // created: the live build does not include the new configuration.
-  const changed = productionRoutes({
-    env: envs([environment('API_URL', { updatedAt: 2_500 })]),
-  });
-  assert.deepEqual(
-    await liveCommit({ project: 'prj_app', environment: 'production', get: api(changed).get }),
-    {
-      sha: '',
-      reason: 'environment-changed-after-live',
-    }
-  );
-
-  // Another environment's variable does not matter.
-  const other = productionRoutes({
-    env: envs([
-      environment('PREVIEW_ONLY', { target: ['preview'], updatedAt: 9_000 }),
-      environment('OLD', { updatedAt: 1_000 }),
-    ]),
-  });
-  assert.equal(
-    (await liveCommit({ project: 'prj_app', environment: 'production', get: api(other).get })).sha,
-    SHA
-  );
-
-  // A Vercel-managed system variable is not project configuration.
-  const system = productionRoutes({
-    env: envs([environment('VERCEL_URL', { type: 'system', system: true, updatedAt: 9_000 })]),
-  });
-  assert.equal(
-    (await liveCommit({ project: 'prj_app', environment: 'production', get: api(system).get })).sha,
-    SHA
-  );
-
-  // A project setting changed after the deployment was created.
-  const settings = productionRoutes({
-    projectBody: project({
-      targets: { production: target({ id: 'dpl_serving' }) },
-      updatedAt: 4_000,
+test('a promotion-only project update allows an unchanged app to skip', async () => {
+  const targetDeployment = target({ id: 'dpl_serving' });
+  const routes = productionRoutes({
+    serving: deployment({
+      id: targetDeployment.id,
+      aliasAssigned: 5_123,
+      build: { env: ['API_URL'] },
     }),
-  });
-  assert.deepEqual(
-    await liveCommit({ project: 'prj_app', environment: 'production', get: api(settings).get }),
-    {
-      sha: '',
-      reason: 'project-changed-after-live',
-    }
-  );
-
-  // A promotion that moves the project's `updatedAt` is not discounted: the
-  // next release stages again, and the summary names the reason.
-  const promoted = productionRoutes({
+    env: envs([environment('API_URL', { createdAt: 100, updatedAt: 500 })]),
     projectBody: project({
-      targets: { production: target({ id: 'dpl_serving' }) },
+      targets: { production: targetDeployment },
       updatedAt: 5_000,
-      lastAliasRequest: { type: 'promote', toDeploymentId: 'dpl_serving', requestedAt: 5_000 },
+      lastAliasRequest: {
+        type: 'promote',
+        toDeploymentId: targetDeployment.id,
+        requestedAt: 5_000,
+      },
     }),
   });
+  const live = await liveCommit({
+    project: 'prj_app',
+    environment: 'production',
+    get: api(routes).get,
+  });
+  assert.deepEqual(live, { sha: SHA, reason: 'production-deployment' });
+  assert.equal(decide({ role: 'app', live: live.sha, target: SHA }).deploy, false);
+});
+
+test('a deploy-relevant project setting change stages even without a timestamp bump', async () => {
+  for (const [field, value] of [
+    ['buildCommand', 'pnpm special-build'],
+    ['framework', null],
+    ['installCommand', ''],
+    ['nodeVersion', '22.x'],
+    ['outputDirectory', 'out'],
+    ['rootDirectory', 'apps/other'],
+  ]) {
+    const routes = productionRoutes({
+      projectBody: project({
+        targets: { production: target({ id: 'dpl_serving' }) },
+        settings: { ...SETTINGS, [field]: value },
+      }),
+    });
+    const live = await liveCommit({
+      project: 'prj_app',
+      environment: 'production',
+      get: api(routes).get,
+    });
+    assert.deepEqual(live, { sha: '', reason: 'build-settings-changed' }, field);
+    assert.equal(decide({ role: 'app', live: live.sha, target: SHA }).deploy, true);
+  }
+});
+
+test('only a complete snapshot of the exact serving deployment proves its settings', async () => {
+  const serving = deployment({ id: 'dpl_serving' });
+  const { rootDirectory: _removed, ...missingRoot } = SETTINGS;
+  for (const snapshot of [
+    snapshots(serving, missingRoot),
+    snapshots(serving, { ...SETTINGS, buildCommand: false }),
+    snapshots({ ...serving, id: 'dpl_newer' }),
+    snapshots({ ...serving, projectId: 'prj_other' }),
+    snapshots({ ...serving, createdAt: serving.createdAt + 1 }),
+  ]) {
+    const routes = productionRoutes({ serving });
+    routes[SNAPSHOTS] = snapshot;
+    assert.deepEqual(
+      await liveCommit({ project: 'prj_app', environment: 'production', get: api(routes).get }),
+      { sha: '', reason: 'build-settings-unreadable' }
+    );
+  }
+});
+
+test('env add, remove, retarget and version change each stage the affected app', async () => {
+  const existing = environment('API_URL');
+  for (const [name, built, current] of [
+    ['add', [], [existing]],
+    ['remove', ['API_URL'], []],
+    ['move out', ['API_URL'], [environment('API_URL', { target: 'preview' })]],
+    ['move in', [], [environment('API_URL', { target: 'production' })]],
+    ['rename', ['OLD_URL'], [existing]],
+    ['new version', ['API_URL'], [environment('API_URL', { updatedAt: 2_500 })]],
+    [
+      'delete and recreate',
+      ['API_URL'],
+      [environment('API_URL', { createdAt: 2_500, updatedAt: 2_500 })],
+    ],
+  ]) {
+    const routes = productionRoutes({
+      serving: deployment({ id: 'dpl_serving', build: { env: built } }),
+      env: envs(current),
+    });
+    const live = await liveCommit({
+      project: 'prj_app',
+      environment: 'production',
+      get: api(routes).get,
+    });
+    assert.deepEqual(live, { sha: '', reason: 'environment-changed' }, name);
+    assert.equal(decide({ role: 'app', live: live.sha, target: SHA }).deploy, true, name);
+  }
+});
+
+test('project variable values, unrelated targets and system timestamps are not build revisions', async () => {
+  const routes = productionRoutes({
+    serving: deployment({ id: 'dpl_serving', env: ['VERCEL_URL'], build: { env: ['API_URL'] } }),
+  });
+  const current = environment('API_URL', { target: 'production' });
+  Object.defineProperty(current, 'value', { get: () => assert.fail('variable value accessed') });
+  const get = path =>
+    path.startsWith(`${ENV}?`)
+      ? envs([
+          current,
+          environment('PREVIEW_ONLY', { target: ['preview'], updatedAt: 9_000 }),
+          environment('VERCEL_URL', { type: 'system', system: true, updatedAt: 9_000 }),
+        ])
+      : api(routes).get(path);
+  assert.equal((await liveCommit({ project: 'prj_app', environment: 'production', get })).sha, SHA);
+});
+
+test('unreadable environment metadata never allows a skip', async () => {
+  for (const env of [
+    { envs: [], pagination: { next: 1_000 } },
+    { envs: [], hiddenProductionEnvCount: 1 },
+    envs([environment('API_URL', { target: ['unknown-target'] })]),
+    envs([environment('API_URL', { createdAt: null })]),
+    envs([environment('API_URL', { updatedAt: '2500' })]),
+    envs([environment('API_URL', { gitBranch: 'main' })]),
+    envs([environment('API_URL'), environment('API_URL')]),
+  ]) {
+    const routes = productionRoutes({ env });
+    assert.deepEqual(
+      await liveCommit({ project: 'prj_app', environment: 'production', get: api(routes).get }),
+      { sha: '', reason: 'environment-unreadable' }
+    );
+  }
+
+  const routes = productionRoutes({ serving: deployment({ id: 'dpl_serving', env: null }) });
   assert.deepEqual(
-    await liveCommit({ project: 'prj_app', environment: 'production', get: api(promoted).get }),
-    {
-      sha: '',
-      reason: 'project-changed-after-live',
-    }
+    await liveCommit({ project: 'prj_app', environment: 'production', get: api(routes).get }),
+    { sha: '', reason: 'environment-unreadable' }
   );
 });
 
@@ -532,6 +631,7 @@ test('staging is proved by its custom environment domains and project', async ()
       ],
     },
     '/v13/deployments/staging.kilocode.ai': staging,
+    [SNAPSHOTS]: snapshots(staging),
     '/v10/projects/prj_app/env': envs([]),
   };
   const { get, calls } = api(routes);
@@ -632,6 +732,7 @@ test('staging stages an environment without a domain or with a newer change', as
       environments: [environmentBody],
     },
     '/v13/deployments/staging.kilocode.ai': staging(),
+    [SNAPSHOTS]: snapshots(staging()),
     '/v10/projects/prj_app/env': env,
   });
   const withDomain = (domains, ...rest) =>
@@ -683,7 +784,7 @@ test('staging stages an environment without a domain or with a newer change', as
     await liveCommit({ project: 'prj_app', environment: 'staging', get: api(changed).get }),
     {
       sha: '',
-      reason: 'environment-changed-after-live',
+      reason: 'environment-changed',
     }
   );
 
@@ -691,14 +792,11 @@ test('staging stages an environment without a domain or with a newer change', as
   const settings = withDomain(
     [domain('staging.kilocode.ai')],
     envs([]),
-    project({ updatedAt: 4_000 })
+    project({ settings: { ...SETTINGS, rootDirectory: 'apps/other' } })
   );
   assert.deepEqual(
     await liveCommit({ project: 'prj_app', environment: 'staging', get: api(settings).get }),
-    {
-      sha: '',
-      reason: 'project-changed-after-live',
-    }
+    { sha: '', reason: 'build-settings-changed' }
   );
 });
 
@@ -716,11 +814,18 @@ const PRELOAD = `// Answers every Vercel API read from FAKE_VERCEL, recording ea
 import { appendFileSync, readFileSync } from 'node:fs';
 const fixture = JSON.parse(readFileSync(process.env.FAKE_VERCEL, 'utf8'));
 globalThis.fetch = async url => {
-  const { pathname } = new URL(url);
+  const { origin, pathname, searchParams } = new URL(url);
+  if (origin !== 'https://api.vercel.com' || searchParams.get('teamId') !== 'team_test') {
+    throw new Error('unexpected fixture request');
+  }
+  if (pathname.endsWith('/env') && searchParams.get('decrypt') !== 'false') {
+    throw new Error('unexpected env decryption setting');
+  }
   appendFileSync(process.env.FAKE_VERCEL_LOG, pathname + '\\n');
   const body = fixture[pathname];
   if (body === undefined) return new Response('{"error":"not found"}', { status: 404 });
   if (body === 'throw') throw new Error('socket hang up');
+  if (body === 'invalid') return new Response('not-json-with-a-fixture-secret');
   return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
 };
 `;
@@ -774,6 +879,12 @@ test('the script prints the commit, and nothing but the reason when it cannot', 
     assert.equal(thrown.status, 0, thrown.stderr);
     assert.equal(thrown.stdout, '');
     assert.match(thrown.stderr, /socket hang up/);
+
+    const invalid = run({ ...productionRoutes(), [ENV]: 'invalid' });
+    assert.equal(invalid.status, 0, invalid.stderr);
+    assert.equal(invalid.stdout, '');
+    assert.match(invalid.stderr, /invalid JSON/);
+    assert.doesNotMatch(invalid.stderr, /fixture-secret/);
 
     const usage = spawnSync(
       process.execPath,

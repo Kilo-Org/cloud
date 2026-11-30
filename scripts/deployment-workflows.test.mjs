@@ -1774,22 +1774,22 @@ test('a Vercel app stages only when its own build inputs changed', () => {
   // reason for each app to the run summary.
   assert.match(decide.run, /node scripts\/vercel-app-decision\.mjs/);
   assert.match(decide.run, /--role "\$name" --live "\$live" --target "\$SOURCE_SHA"/);
+  assert.match(
+    decide.run,
+    /if \[ -z "\$live" \]; then\n\s+stage "\$name" "serving commit unreadable:/
+  );
   assert.match(decide.run, /GITHUB_STEP_SUMMARY/);
   assert.match(decide.run, /\.deploy/);
   assert.match(decide.run, /\.reason/);
   // Only an exact `false` skips.
   assert.match(decide.run, /if \[ "\$deploy" = "false" \]; then/);
 
-  // The workflow states the token trust boundary, the environment that bounds
-  // the reusable workflow's token, the two configuration changes the selector
-  // cannot see, and the remedy for them.
+  // The workflow documents the token trust boundary and source isolation.
   const decideSource = readFileSync(
     new URL('../.github/workflows/decide-vercel-apps.yml', import.meta.url),
     'utf8'
   );
   assert.match(decideSource, /trust boundary is Vercel deploy rights/);
-  assert.match(decideSource, /deleted environment variable/);
-  assert.match(decideSource, /Redeploy from the Vercel dashboard/);
   assert.match(decideSource, /A selected source has no fallback/);
   assert.doesNotMatch(decideSource, /force/i);
 

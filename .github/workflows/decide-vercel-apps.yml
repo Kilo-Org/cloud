@@ -130,11 +130,9 @@ jobs:
       # deployment's own `githubCommitSha`, when Vercel recorded one, to name the
       # same commit, and its `kiloWorkflowSha` to equal the fingerprint below.
       #
-      # Two configuration changes leave no timestamp the selector can see — a
-      # deleted environment variable, and a variable shared from the team rather
-      # than stored on the project — so a live build can predate them unnoticed.
-      # Redeploy from the Vercel dashboard, or push any commit touching the app,
-      # to rebuild with the current configuration.
+      # Only publish a serving SHA when the build settings and environment
+      # metadata agree with the serving deployment. Unavailable metadata stages
+      # the app; variable values are never used.
       - name: Read the commit each app serves
         id: live
         continue-on-error: true

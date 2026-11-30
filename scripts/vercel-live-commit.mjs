@@ -26,21 +26,13 @@
 //   environment has to resolve to one `READY` deployment of the same project and
 //   the same custom environment id.
 //
-// Two further checks say whether the build still matches the project:
-// - a project environment variable for that target changed after the serving
-//   deployment was created (`GET /v10/projects/{idOrName}/env`, metadata only:
-//   timestamps and targets; the value is never requested or read);
-// - the project itself changed after the serving deployment was created (the
-//   project `updatedAt`), with no discount for the pipeline's own promotion: if
-//   Vercel moves `updatedAt` on promote, the next release stages again and the
-//   reason shows it.
-// Either one stages the app.
-//
-// Two configuration changes leave no timestamp this selector can see: a deleted
-// environment variable, and a variable shared from the team rather than stored
-// on the project. A build can therefore predate them without being noticed;
-// redeploy from the Vercel dashboard, or push any commit touching the app, to
-// rebuild with the current configuration.
+// The current project settings must match the snapshot of the exact serving
+// deployment. The list API exposes its build root, which the detail API does
+// not. The detail API exposes the environment keys captured for the build and
+// runtime. Compare those keys with the project variables for this environment
+// and use variable creation/update timestamps to detect same-key changes.
+// Unexplained deployment keys (including shared variables not reported by the
+// project API) prevent skipping. Never request decrypted values or use them.
 //
 // The commit is the deployment's `meta.kiloCommitSha`, which this pipeline sets
 // at upload. A deployment without it (created by hand, or by a workflow that
@@ -76,11 +68,6 @@ const PAGE = 100;
 const MAX_PAGES = 5;
 
 const text = value => (typeof value === 'string' ? value : '');
-const targets = env => {
-  const target = env?.target;
-  if (Array.isArray(target)) return target.map(text).filter(Boolean);
-  return text(target) ? [text(target)] : [];
-};
 const isNumber = value => typeof value === 'number' && Number.isFinite(value);
 
 /** Whether a deployment is the serving deployment and which commit it built. */
@@ -157,45 +144,125 @@ async function readDomainPages({ project, query, read }) {
   return { error: 'domains-pagination-exceeded' };
 }
 
-async function readEnvironmentVariables({ project, read }) {
-  const body = await read(`/v10/projects/${encodeURIComponent(project)}/env`);
-  if (body.error) return { error: body.error };
-  const envs = Array.isArray(body.value) ? body.value : body.value?.envs;
-  if (!Array.isArray(envs)) return { error: 'env-unreadable' };
-  return { envs };
-}
+const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const timestamp = value => Number.isSafeInteger(value) && value > 0;
+const names = value => Array.isArray(value) && value.every(name => text(name) !== '');
 
-// Whether an environment variable row is project configuration. Vercel-managed
-// system variables are not: their timestamps can move without any build input
-// changing, and their values come from the platform either way.
-const isConfigurationVariable = env => env?.system !== true && text(env?.type) !== 'system';
+// Require the documented build settings on both sides. In particular, a
+// missing root directory is not evidence that Vercel built from the root.
+const BUILD_SETTINGS = [
+  'buildCommand',
+  'framework',
+  'installCommand',
+  'outputDirectory',
+  'rootDirectory',
+];
 
-// The newest change to an environment variable that applies to `matches`.
-function newestEnvironmentChange(envs, matches) {
-  let newest = 0;
-  for (const env of envs) {
-    if (!isConfigurationVariable(env) || !matches(env)) continue;
-    for (const stamp of [env?.updatedAt, env?.createdAt]) {
-      if (isNumber(stamp) && stamp > newest) newest = stamp;
-    }
+async function buildSettingsDifference(project, deployment, read) {
+  if (!text(project.id) || !text(deployment.id) || !timestamp(deployment.createdAt)) {
+    return 'build-settings-unreadable';
   }
-  return newest;
+  const query = new URLSearchParams({
+    projectId: project.id,
+    since: String(deployment.createdAt - 1),
+    until: String(deployment.createdAt + 1),
+  });
+  const body = await read(`/v7/deployments?${query}`);
+  if (body.error) return `read-failed:${body.error}`;
+  // Never use the newest deployment, even if the exact deployment is absent.
+  const matches = Array.isArray(body.value?.deployments)
+    ? body.value.deployments.filter(row => row?.uid === deployment.id)
+    : [];
+  const [snapshot] = matches;
+  if (
+    matches.length !== 1 ||
+    snapshot.projectId !== project.id ||
+    snapshot.createdAt !== deployment.createdAt ||
+    !isRecord(snapshot.projectSettings)
+  ) {
+    return 'build-settings-unreadable';
+  }
+
+  const settings = snapshot.projectSettings;
+  for (const key of BUILD_SETTINGS) {
+    if (project[key] !== null && typeof project[key] !== 'string')
+      return 'build-settings-unreadable';
+    if (settings[key] !== null && typeof settings[key] !== 'string')
+      return 'build-settings-unreadable';
+    if (project[key] !== settings[key]) return 'build-settings-changed';
+  }
+  if (!text(project.nodeVersion) || !text(settings.nodeVersion)) return 'build-settings-unreadable';
+  if (project.nodeVersion !== settings.nodeVersion) return 'build-settings-changed';
+  for (const [key, type] of [
+    ['sourceFilesOutsideRootDirectory', 'boolean'],
+    ['commandForIgnoringBuildStep', 'string'],
+  ]) {
+    if (project[key] === undefined && settings[key] === undefined) continue;
+    if (typeof project[key] !== type && !(type === 'string' && project[key] === null)) {
+      return 'build-settings-unreadable';
+    }
+    if (typeof settings[key] !== type && !(type === 'string' && settings[key] === null)) {
+      return 'build-settings-unreadable';
+    }
+    if (project[key] !== settings[key]) return 'build-settings-changed';
+  }
+  return '';
 }
 
-// A project setting changed after the live build. The promotion of the live
-// deployment is not discounted: if Vercel moves `updatedAt` on promote, every
-// release after a promotion stages again, which the summary shows as
-// `project-changed-after-live`. That cost is accepted over attributing a real
-// settings change to the promotion.
-function projectChangedAfterLive(project, deployment) {
-  if (!isNumber(project?.updatedAt) || !isNumber(deployment?.createdAt)) return false;
-  return project.updatedAt > deployment.createdAt;
+async function environmentDifference(project, deployment, custom, read) {
+  if (!names(deployment.env) || !names(deployment.build?.env)) return 'environment-unreadable';
+  const body = await read(`/v10/projects/${encodeURIComponent(project)}/env?decrypt=false`);
+  if (body.error) return `read-failed:${body.error}`;
+  const list = body.value;
+  if (
+    !Array.isArray(list?.envs) ||
+    (list.hiddenProductionEnvCount !== undefined && list.hiddenProductionEnvCount !== 0) ||
+    (list.pagination !== undefined && list.pagination?.next !== null)
+  ) {
+    return 'environment-unreadable';
+  }
+
+  const built = new Set([...deployment.env, ...deployment.build.env]);
+  const current = new Set();
+  for (const env of list.envs) {
+    const customIds = env?.customEnvironmentIds === undefined ? [] : env.customEnvironmentIds;
+    const target = typeof env?.target === 'string' ? [env.target] : env?.target;
+    const targetNames = target === undefined && customIds?.length ? [] : target;
+    if (
+      !text(env?.key) ||
+      !['encrypted', 'plain', 'secret', 'sensitive', 'system'].includes(env.type) ||
+      !names(customIds) ||
+      !names(targetNames) ||
+      (!customIds.length && !targetNames.length) ||
+      targetNames.some(name => !['development', 'preview', 'production'].includes(name)) ||
+      (env.system !== undefined && typeof env.system !== 'boolean') ||
+      (env.gitBranch != null && typeof env.gitBranch !== 'string')
+    ) {
+      return 'environment-unreadable';
+    }
+    if (custom ? !customIds.includes(custom.id) : !targetNames.includes('production')) continue;
+    if (env.gitBranch || current.has(env.key)) return 'environment-unreadable';
+    current.add(env.key);
+    if (env.system === true || env.type === 'system') continue;
+    if (
+      !timestamp(env.createdAt) ||
+      (env.updatedAt !== undefined && (!timestamp(env.updatedAt) || env.updatedAt < env.createdAt))
+    ) {
+      return 'environment-unreadable';
+    }
+    if ((env.updatedAt ?? env.createdAt) >= deployment.createdAt) return 'environment-changed';
+  }
+  if (current.size !== built.size) return 'environment-changed';
+  for (const key of current) if (!built.has(key)) return 'environment-changed';
+  return '';
 }
 
-const environmentChangedAfterLive = (envs, deployment, matches) => {
-  if (!isNumber(deployment?.createdAt)) return true;
-  return newestEnvironmentChange(envs, matches) > deployment.createdAt;
-};
+async function buildDifference(project, deployment, custom, read) {
+  return (
+    (await buildSettingsDifference(project, deployment, read)) ||
+    environmentDifference(project.id, deployment, custom, read)
+  );
+}
 
 // The project's production target, proved by the production domains it serves.
 async function productionCommit({ project, read, workflowSha }) {
@@ -238,18 +305,8 @@ async function productionCommit({ project, read, workflowSha }) {
     }
   }
 
-  const environment = await readEnvironmentVariables({ project, read });
-  if (environment.error) return { sha: '', reason: `read-failed:${environment.error}` };
-  if (
-    environmentChangedAfterLive(environment.envs, deployment, env =>
-      targets(env).includes('production')
-    )
-  ) {
-    return { sha: '', reason: 'environment-changed-after-live' };
-  }
-  if (projectChangedAfterLive(projectBody, deployment)) {
-    return { sha: '', reason: 'project-changed-after-live' };
-  }
+  const difference = await buildDifference(projectBody, deployment, null, read);
+  if (difference) return { sha: '', reason: difference };
   return { sha: committed.sha, reason: 'production-deployment' };
 }
 
@@ -301,26 +358,8 @@ async function customEnvironmentCommit({ project, environment, read, workflowSha
     return { sha: '', reason: 'custom-environment-deployment-promoted' };
   }
 
-  const environmentVariables = await readEnvironmentVariables({ project, read });
-  if (environmentVariables.error) {
-    return { sha: '', reason: `read-failed:${environmentVariables.error}` };
-  }
-  if (
-    environmentChangedAfterLive(
-      environmentVariables.envs,
-      serving,
-      env =>
-        (Array.isArray(env?.customEnvironmentIds) &&
-          env.customEnvironmentIds.map(text).includes(text(custom.id))) ||
-        targets(env).includes(text(custom.id)) ||
-        targets(env).includes(text(custom.slug))
-    )
-  ) {
-    return { sha: '', reason: 'environment-changed-after-live' };
-  }
-  if (projectChangedAfterLive(projectBody, serving)) {
-    return { sha: '', reason: 'project-changed-after-live' };
-  }
+  const difference = await buildDifference(projectBody, serving, custom, read);
+  if (difference) return { sha: '', reason: difference };
   return deploymentCommit(serving, { workflowSha });
 }
 
@@ -384,7 +423,9 @@ async function main(argv) {
       signal: AbortSignal.timeout(15000),
     });
     if (!response.ok) throw new Error(`http ${response.status} for ${path}`);
-    return response.json();
+    return response.json().catch(() => {
+      throw new Error('invalid JSON');
+    });
   };
 
   let live;

@@ -57,7 +57,6 @@ import {
   PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS,
   buildPrivateProviderCredentials,
   applyModelsDevProposal,
-  changeModelRequestFormat,
   buildPrivateProviderDefinition,
   getCatalogModeModelIds,
   getImportCapacity,
@@ -462,14 +461,30 @@ function CatalogModeSelect({
   );
 }
 
+/** What a Vertex AI request format decides in place of the API settings it hides. */
+function RequestFormatSettingsNote({
+  format,
+}: {
+  format: Exclude<ByokPrivateProviderRequestFormat, 'standard'>;
+}) {
+  return (
+    <>
+      Uses {API_KIND_LABELS[BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS[format]]} only. The
+      reasoning format and prompt cache key do not apply.
+    </>
+  );
+}
+
 function ModelOverrides({
   row,
+  privateProviderRequestFormat,
   privateProviderApiKinds,
   keyCatalogMode,
   canChangeCatalogMode,
   onChange,
 }: {
   row: PrivateModelRow;
+  privateProviderRequestFormat: ByokPrivateProviderRequestFormat;
   privateProviderApiKinds: CustomLlmApiKind[];
   /** Whether the key serves Kilo catalog model IDs; a model without a setting follows it. */
   keyCatalogMode: boolean;
@@ -477,6 +492,7 @@ function ModelOverrides({
   onChange: (update: Partial<PrivateModelRow>) => void;
 }) {
   const idPrefix = `private-model-${row.rowKey}`;
+  const requestFormat = row.request_format ?? privateProviderRequestFormat;
   return (
     <div className="grid gap-4 sm:grid-cols-3">
       <div className="space-y-2">
@@ -484,62 +500,64 @@ function ModelOverrides({
         <RequestFormatSelect
           id={`${idPrefix}-request-format`}
           value={row.request_format}
-          onChange={request_format => onChange(changeModelRequestFormat(row, request_format))}
+          onChange={request_format => onChange({ request_format })}
           inheritLabel="Private provider setting"
         />
-        {row.request_format && row.request_format !== 'standard' ? (
+        {requestFormat === 'standard' ? null : (
           <p className="text-muted-foreground text-xs">
-            Supports{' '}
-            {API_KIND_LABELS[BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS[row.request_format]]}{' '}
-            only.
+            <RequestFormatSettingsNote format={requestFormat} />
           </p>
-        ) : null}
+        )}
       </div>
-      <div className="space-y-2">
-        <label className="flex items-center gap-2 text-sm">
-          <Checkbox
-            checked={row.api_kinds !== null}
-            onCheckedChange={checked =>
-              onChange({ api_kinds: checked ? privateProviderApiKinds : null })
-            }
-          />
-          Override supported APIs
-        </label>
-        {row.api_kinds ? (
-          <ApiKindCheckboxes
-            idPrefix={`${idPrefix}-api`}
-            value={row.api_kinds}
-            onChange={api_kinds => onChange({ api_kinds })}
-          />
-        ) : null}
-      </div>
-      <div className="space-y-2">
-        <Label htmlFor={`${idPrefix}-client`}>Preferred client API</Label>
-        <ClientProviderSelect
-          id={`${idPrefix}-client`}
-          value={row.client_provider}
-          onChange={client_provider => onChange({ client_provider })}
-          inheritLabel="Private provider setting"
-        />
-      </div>
-      <div className="space-y-2">
-        <Label htmlFor={`${idPrefix}-reasoning`}>Reasoning format</Label>
-        <ReasoningFormatSelect
-          id={`${idPrefix}-reasoning`}
-          value={row.reasoning_format}
-          onChange={reasoning_format => onChange({ reasoning_format })}
-          inheritLabel="Private provider setting"
-        />
-      </div>
-      {sendsPromptCacheKeyOver(row.api_kinds ?? privateProviderApiKinds) ? (
-        <div className="space-y-2">
-          <Label htmlFor={`${idPrefix}-prompt-cache-key`}>Prompt cache key</Label>
-          <PromptCacheKeySelect
-            id={`${idPrefix}-prompt-cache-key`}
-            value={row.send_prompt_cache_key}
-            onChange={send_prompt_cache_key => onChange({ send_prompt_cache_key })}
-          />
-        </div>
+      {requestFormat === 'standard' ? (
+        <>
+          <div className="space-y-2">
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox
+                checked={row.api_kinds !== null}
+                onCheckedChange={checked =>
+                  onChange({ api_kinds: checked ? privateProviderApiKinds : null })
+                }
+              />
+              Override supported APIs
+            </label>
+            {row.api_kinds ? (
+              <ApiKindCheckboxes
+                idPrefix={`${idPrefix}-api`}
+                value={row.api_kinds}
+                onChange={api_kinds => onChange({ api_kinds })}
+              />
+            ) : null}
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor={`${idPrefix}-client`}>Preferred client API</Label>
+            <ClientProviderSelect
+              id={`${idPrefix}-client`}
+              value={row.client_provider}
+              onChange={client_provider => onChange({ client_provider })}
+              inheritLabel="Private provider setting"
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor={`${idPrefix}-reasoning`}>Reasoning format</Label>
+            <ReasoningFormatSelect
+              id={`${idPrefix}-reasoning`}
+              value={row.reasoning_format}
+              onChange={reasoning_format => onChange({ reasoning_format })}
+              inheritLabel="Private provider setting"
+            />
+          </div>
+          {sendsPromptCacheKeyOver(row.api_kinds ?? privateProviderApiKinds) ? (
+            <div className="space-y-2">
+              <Label htmlFor={`${idPrefix}-prompt-cache-key`}>Prompt cache key</Label>
+              <PromptCacheKeySelect
+                id={`${idPrefix}-prompt-cache-key`}
+                value={row.send_prompt_cache_key}
+                onChange={send_prompt_cache_key => onChange({ send_prompt_cache_key })}
+              />
+            </div>
+          ) : null}
+        </>
       ) : null}
       <div className="space-y-2 sm:col-span-2">
         <Label htmlFor={`${idPrefix}-base-url`}>Base URL</Label>
@@ -589,6 +607,7 @@ function hasOverrides(row: PrivateModelRow) {
 
 function ModelsTable({
   rows,
+  privateProviderRequestFormat,
   privateProviderApiKinds,
   keyCatalogMode,
   canChangeCatalogMode,
@@ -596,6 +615,7 @@ function ModelsTable({
   onChange,
 }: {
   rows: PrivateModelRow[];
+  privateProviderRequestFormat: ByokPrivateProviderRequestFormat;
   privateProviderApiKinds: CustomLlmApiKind[];
   /** Whether the key serves Kilo catalog model IDs; a model without a setting follows it. */
   keyCatalogMode: boolean;
@@ -747,6 +767,7 @@ function ModelsTable({
                     <td colSpan={8} className="p-3">
                       <ModelOverrides
                         row={row}
+                        privateProviderRequestFormat={privateProviderRequestFormat}
                         privateProviderApiKinds={privateProviderApiKinds}
                         keyCatalogMode={keyCatalogMode}
                         canChangeCatalogMode={canChangeCatalogMode}
@@ -1007,63 +1028,73 @@ function ByokPrivateProviderForm({
 
         <fieldset className="space-y-4">
           <legend className="type-label mb-2">APIs</legend>
-          <div className="space-y-2">
-            <span className="text-sm">Supported APIs</span>
-            <ApiKindCheckboxes
-              idPrefix="private-provider-api-kind"
-              value={form.api_kinds}
-              onChange={api_kinds => updateForm({ api_kinds })}
-            />
-            <p className="text-muted-foreground text-xs">
-              The APIs the private provider serves. Requests over other APIs are not sent to it.
-            </p>
-          </div>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div className="space-y-2">
-              <Label htmlFor="private-provider-client-provider">Preferred client API</Label>
-              <ClientProviderSelect
-                id="private-provider-client-provider"
-                value={form.client_provider}
-                onChange={client_provider => client_provider && updateForm({ client_provider })}
-              />
-              <p className="text-muted-foreground text-xs">
-                The API Kilo clients use for these models. It must be a supported API.
-              </p>
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="private-provider-reasoning-format">Reasoning format</Label>
-              <ReasoningFormatSelect
-                id="private-provider-reasoning-format"
-                value={form.reasoning_format}
-                onChange={reasoning_format => reasoning_format && updateForm({ reasoning_format })}
-              />
-              <p className="text-muted-foreground text-xs">
-                How the private provider returns reasoning in Chat Completions responses.
-              </p>
-            </div>
-          </div>
-          {sendsPromptCacheKeyOver(form.api_kinds) ? (
-            <div className="space-y-1">
-              <label
-                htmlFor="private-provider-prompt-cache-key"
-                className="flex items-center gap-2 text-sm"
-              >
-                <Checkbox
-                  id="private-provider-prompt-cache-key"
-                  checked={form.send_prompt_cache_key}
-                  onCheckedChange={checked =>
-                    updateForm({ send_prompt_cache_key: checked === true })
-                  }
+          {form.request_format === 'standard' ? (
+            <>
+              <div className="space-y-2">
+                <span className="text-sm">Supported APIs</span>
+                <ApiKindCheckboxes
+                  idPrefix="private-provider-api-kind"
+                  value={form.api_kinds}
+                  onChange={api_kinds => updateForm({ api_kinds })}
                 />
-                Send prompt cache key
-              </label>
-              <p className="text-muted-foreground text-xs">
-                Sends <code>prompt_cache_key</code> with Chat Completions and Responses requests,
-                which helps the private provider reuse cached prompts. Leave it off if the private
-                provider rejects unknown fields.
-              </p>
-            </div>
-          ) : null}
+                <p className="text-muted-foreground text-xs">
+                  The APIs the private provider serves. Requests over other APIs are not sent to it.
+                </p>
+              </div>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <Label htmlFor="private-provider-client-provider">Preferred client API</Label>
+                  <ClientProviderSelect
+                    id="private-provider-client-provider"
+                    value={form.client_provider}
+                    onChange={client_provider => client_provider && updateForm({ client_provider })}
+                  />
+                  <p className="text-muted-foreground text-xs">
+                    The API Kilo clients use for these models. It must be a supported API.
+                  </p>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="private-provider-reasoning-format">Reasoning format</Label>
+                  <ReasoningFormatSelect
+                    id="private-provider-reasoning-format"
+                    value={form.reasoning_format}
+                    onChange={reasoning_format =>
+                      reasoning_format && updateForm({ reasoning_format })
+                    }
+                  />
+                  <p className="text-muted-foreground text-xs">
+                    How the private provider returns reasoning in Chat Completions responses.
+                  </p>
+                </div>
+              </div>
+              {sendsPromptCacheKeyOver(form.api_kinds) ? (
+                <div className="space-y-1">
+                  <label
+                    htmlFor="private-provider-prompt-cache-key"
+                    className="flex items-center gap-2 text-sm"
+                  >
+                    <Checkbox
+                      id="private-provider-prompt-cache-key"
+                      checked={form.send_prompt_cache_key}
+                      onCheckedChange={checked =>
+                        updateForm({ send_prompt_cache_key: checked === true })
+                      }
+                    />
+                    Send prompt cache key
+                  </label>
+                  <p className="text-muted-foreground text-xs">
+                    Sends <code>prompt_cache_key</code> with Chat Completions and Responses
+                    requests, which helps the private provider reuse cached prompts. Leave it off if
+                    the private provider rejects unknown fields.
+                  </p>
+                </div>
+              ) : null}
+            </>
+          ) : (
+            <p className="text-muted-foreground text-sm">
+              <RequestFormatSettingsNote format={form.request_format} />
+            </p>
+          )}
         </fieldset>
 
         <section className="space-y-3" aria-labelledby="private-models-heading">
@@ -1135,6 +1166,7 @@ function ByokPrivateProviderForm({
           </Alert>
           <ModelsTable
             rows={form.models}
+            privateProviderRequestFormat={form.request_format}
             privateProviderApiKinds={form.api_kinds}
             keyCatalogMode={keyCatalogMode}
             canChangeCatalogMode={canChangeCatalogMode}

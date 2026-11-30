@@ -48,8 +48,8 @@ export const PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS = {
 } as const satisfies Record<ByokPrivateProviderRequestFormat, string>;
 
 /**
- * The supported APIs and preferred client API a request format needs, so choosing it keeps the
- * form valid. `standard` needs none in particular.
+ * The supported APIs and preferred client API a request format decides. `standard` leaves them to
+ * the user.
  */
 export function settingsForRequestFormat(
   format: ByokPrivateProviderRequestFormat
@@ -68,26 +68,6 @@ export function settingsForRequestFormat(
         client_provider: 'openrouter',
       };
   }
-}
-
-/**
- * The row update for choosing a model's request format. Settings a Vertex AI format set on the row
- * are cleared again when the row leaves that format, unless the user changed them since.
- */
-export function changeModelRequestFormat(
-  row: Pick<PrivateModelRow, 'request_format' | 'api_kinds' | 'client_provider'>,
-  request_format: ByokPrivateProviderRequestFormat | null
-): Partial<PrivateModelRow> {
-  const next = request_format && settingsForRequestFormat(request_format);
-  if (next) return { request_format, ...next };
-  const previous = row.request_format && settingsForRequestFormat(row.request_format);
-  return {
-    request_format,
-    ...(previous &&
-      row.api_kinds !== null &&
-      sameApiKinds(row.api_kinds, previous.api_kinds) && { api_kinds: null }),
-    ...(previous && row.client_provider === previous.client_provider && { client_provider: null }),
-  };
 }
 
 export const PRIVATE_PROVIDER_CREDENTIALS_TYPE_LABELS = {
@@ -217,7 +197,34 @@ function toNumber(value: string): number {
   return value.trim() === '' ? Number.NaN : Number(value);
 }
 
-function toPrivateModel(row: PrivateModelRow): Record<string, unknown> {
+type ProviderSettings = Pick<
+  PrivateProviderForm,
+  'request_format' | 'api_kinds' | 'client_provider'
+>;
+
+/**
+ * A model as saved. A model on a Vertex AI request format saves only the API settings that differ
+ * from what it inherits, and no reasoning format or prompt cache key, which the format does not use.
+ */
+function toPrivateModel(row: PrivateModelRow, provider: ProviderSettings): Record<string, unknown> {
+  const decided = settingsForRequestFormat(row.request_format ?? provider.request_format);
+  const apiSettings = decided
+    ? {
+        ...(!sameApiKinds(decided.api_kinds, provider.api_kinds) && {
+          api_kinds: decided.api_kinds,
+        }),
+        ...(decided.client_provider !== provider.client_provider && {
+          client_provider: decided.client_provider,
+        }),
+      }
+    : {
+        ...(row.api_kinds && { api_kinds: row.api_kinds }),
+        ...(row.client_provider && { client_provider: row.client_provider }),
+        ...(row.reasoning_format && { reasoning_format: row.reasoning_format }),
+        ...(row.send_prompt_cache_key !== null && {
+          send_prompt_cache_key: row.send_prompt_cache_key,
+        }),
+      };
   return {
     id: row.id.trim(),
     internal_id: row.internal_id.trim(),
@@ -228,10 +235,7 @@ function toPrivateModel(row: PrivateModelRow): Record<string, unknown> {
     ...(row.serve_catalog_models !== null && { serve_catalog_models: row.serve_catalog_models }),
     ...(row.base_url.trim() && { base_url: row.base_url.trim() }),
     ...(row.request_format && { request_format: row.request_format }),
-    ...(row.api_kinds && { api_kinds: row.api_kinds }),
-    ...(row.client_provider && { client_provider: row.client_provider }),
-    ...(row.reasoning_format && { reasoning_format: row.reasoning_format }),
-    ...(row.send_prompt_cache_key !== null && { send_prompt_cache_key: row.send_prompt_cache_key }),
+    ...apiSettings,
   };
 }
 
@@ -270,15 +274,23 @@ export type BuildResult<T> = { success: true; data: T } | { success: false; erro
 export function buildPrivateProviderDefinition(
   form: PrivateProviderForm
 ): BuildResult<ByokPrivateProviderDefinition> {
+  // A Vertex AI request format decides the APIs and does not use the reasoning format or prompt
+  // cache key, which the form hides for it.
+  const decided = settingsForRequestFormat(form.request_format);
+  const provider: ProviderSettings = {
+    request_format: form.request_format,
+    api_kinds: decided?.api_kinds ?? form.api_kinds,
+    client_provider: decided?.client_provider ?? form.client_provider,
+  };
   const result = ByokPrivateProviderDefinitionSchema.safeParse({
     name: form.name,
     base_url: form.base_url.trim(),
     ...(form.request_format !== 'standard' && { request_format: form.request_format }),
-    api_kinds: form.api_kinds,
-    client_provider: form.client_provider,
-    reasoning_format: form.reasoning_format,
-    ...(form.send_prompt_cache_key && { send_prompt_cache_key: true }),
-    models: form.models.map(toPrivateModel),
+    api_kinds: provider.api_kinds,
+    client_provider: provider.client_provider,
+    reasoning_format: decided ? 'reasoning-details' : form.reasoning_format,
+    ...(!decided && form.send_prompt_cache_key && { send_prompt_cache_key: true }),
+    models: form.models.map(row => toPrivateModel(row, provider)),
   });
   if (result.success) return result;
   return {

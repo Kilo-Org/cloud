@@ -456,16 +456,16 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
         request_format: 'vertex-anthropic',
         api_kinds: ['messages'],
         client_provider: 'anthropic',
-        reasoning_format: 'reasoning-details',
       });
+      expect(modelById(definition.models, id)).not.toHaveProperty('reasoning_format');
     }
     const mistral = modelById(definition.models, 'mistral-large');
     expect(mistral).toMatchObject({
       base_url:
         'https://${GOOGLE_VERTEX_MISTRAL_LOCATION}-aiplatform.googleapis.com/v1/projects/${GOOGLE_VERTEX_PROJECT}/locations/${GOOGLE_VERTEX_MISTRAL_LOCATION}',
       request_format: 'vertex-mistral',
-      reasoning_format: 'reasoning-details',
     });
+    expect(mistral).not.toHaveProperty('reasoning_format');
     expect(mistral).not.toHaveProperty('api_kinds');
     expect(mistral).not.toHaveProperty('client_provider');
 

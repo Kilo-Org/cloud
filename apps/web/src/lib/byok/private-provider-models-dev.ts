@@ -426,9 +426,11 @@ function toRouteOverrides(
     ...(route.client_provider !== providerRoute.client_provider && {
       client_provider: route.client_provider,
     }),
-    ...(route.reasoning_format !== providerRoute.reasoning_format && {
-      reasoning_format: route.reasoning_format,
-    }),
+    // A Vertex AI request format does not use the reasoning format.
+    ...(route.request_format === 'standard' &&
+      route.reasoning_format !== providerRoute.reasoning_format && {
+        reasoning_format: route.reasoning_format,
+      }),
   };
 }
 

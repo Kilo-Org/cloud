@@ -5,7 +5,6 @@ import {
   addToImportSelection,
   applyModelsDevProposal,
   buildPrivateProviderCredentials,
-  changeModelRequestFormat,
   buildPrivateProviderDefinition,
   getCatalogModeModelIds,
   getImportCapacity,
@@ -138,45 +137,71 @@ describe('buildPrivateProviderDefinition', () => {
     expect(buildPrivateProviderDefinition(form)).toEqual({ success: true, data: definition });
   });
 
-  test('describes a model whose APIs do not fit its request format', () => {
+  test('saves the APIs a Vertex AI format decides and none of the settings it does not use', () => {
     const form = {
       ...toPrivateProviderForm(null),
       name: 'Vertex',
       base_url: 'https://aiplatform.googleapis.com/v1/projects/p/locations/global',
+      send_prompt_cache_key: true,
       models: [
         {
           ...toPrivateModelRow({ ...MODEL, internal_id: 'claude-sonnet-4-5@20250929' }),
           request_format: 'vertex-anthropic' as const,
+          // Hidden for a Vertex AI format, kept for when the model leaves it.
+          api_kinds: ['responses' as const],
+          reasoning_format: 'reasoning-content' as const,
+          send_prompt_cache_key: true,
         },
       ],
     };
 
     const result = buildPrivateProviderDefinition(form);
 
-    expect(result.success).toBe(false);
-    if (result.success) return;
-    expect(result.errors).toEqual([
-      'Model 1 (my-model): The vertex-anthropic request format supports messages only',
-    ]);
+    expect(result.success && result.data.models[0]).toEqual({
+      ...MODEL,
+      internal_id: 'claude-sonnet-4-5@20250929',
+      request_format: 'vertex-anthropic',
+      api_kinds: ['messages'],
+      client_provider: 'anthropic',
+    });
+    expect(form.models[0].api_kinds).toEqual(['responses']);
+    expect(
+      buildPrivateProviderDefinition({
+        ...form,
+        models: [{ ...form.models[0], request_format: null }],
+      })
+    ).toMatchObject({
+      success: true,
+      data: { models: [{ api_kinds: ['responses'], reasoning_format: 'reasoning-content' }] },
+    });
   });
 
-  test('describes a provider whose APIs do not fit its request format', () => {
+  test('saves the APIs of a provider-level Vertex AI format, without a prompt cache key', () => {
     const form = {
       ...toPrivateProviderForm(null),
       name: 'Vertex',
-      base_url: 'https://aiplatform.googleapis.com/v1/projects/p/locations/global',
+      base_url: 'https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1',
       request_format: 'vertex-mistral' as const,
       api_kinds: ['chat_completions' as const, 'messages' as const],
+      reasoning_format: 'gemini-thought' as const,
+      send_prompt_cache_key: true,
       models: [toPrivateModelRow({ ...MODEL, internal_id: 'mistral-medium-3' })],
     };
 
     const result = buildPrivateProviderDefinition(form);
 
-    expect(result.success).toBe(false);
-    if (result.success) return;
-    expect(result.errors).toEqual([
-      'Supported APIs: The vertex-mistral request format supports chat_completions only',
-    ]);
+    expect(result).toEqual({
+      success: true,
+      data: {
+        name: 'Vertex',
+        base_url: form.base_url,
+        request_format: 'vertex-mistral',
+        api_kinds: ['chat_completions'],
+        client_provider: 'openrouter',
+        reasoning_format: 'reasoning-details',
+        models: [{ ...MODEL, internal_id: 'mistral-medium-3' }],
+      },
+    });
   });
 
   test('names the model and field of each problem', () => {
@@ -247,38 +272,6 @@ describe('settingsForRequestFormat', () => {
       const form = { ...base, request_format: format, ...settingsForRequestFormat(format) };
       expect(buildPrivateProviderDefinition(form).success).toBe(true);
     }
-  });
-});
-
-describe('changeModelRequestFormat', () => {
-  test('sets the APIs of a Vertex AI format and clears them again when the model leaves it', () => {
-    const row = toPrivateModelRow(MODEL);
-    const vertex = { ...row, ...changeModelRequestFormat(row, 'vertex-anthropic') };
-
-    expect(vertex).toMatchObject({
-      request_format: 'vertex-anthropic',
-      api_kinds: ['messages'],
-      client_provider: 'anthropic',
-    });
-    expect(changeModelRequestFormat(vertex, null)).toEqual({
-      request_format: null,
-      api_kinds: null,
-      client_provider: null,
-    });
-  });
-
-  test('keeps settings the user changed after choosing the format', () => {
-    const row = {
-      ...toPrivateModelRow(MODEL),
-      request_format: 'vertex-mistral' as const,
-      api_kinds: ['chat_completions' as const],
-      client_provider: 'openai' as const,
-    };
-
-    expect(changeModelRequestFormat(row, 'standard')).toEqual({
-      request_format: 'standard',
-      api_kinds: null,
-    });
   });
 });
 

@@ -1,7 +1,6 @@
 # Kilo-Org/cloud's kilo-mcp catalog index: the catalog-index-sts job of kilo-mcp-catalog.yml on a
-# main push, in GitHub environment production, when the repository variable DEPLOY_TOKEN_SOURCE is
-# `sts` (README "Cloudflare deploy tokens"). It deploys no Worker: it embeds the catalog with
-# Workers AI and upserts the kilo-mcp-catalog Vectorize index.
+# main push in GitHub environment production, when DEPLOY_TOKEN_SOURCE_CATALOG is `sts`.
+# It deploys no Worker: it embeds the catalog with Workers AI and upserts the Vectorize index.
 workload: ci-deploy-cloud-mcp-catalog
 environments: [production]
 identity:

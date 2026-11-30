@@ -7,7 +7,7 @@ import {
   web_browser_continuations,
 } from '@kilocode/db/schema';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isWebSessionCurrent } from '@kilocode/web-shared/lib/web-session-revocation';
 import {
@@ -146,12 +146,13 @@ async function getOrCreateLegacyBrowserBinding(
   session: VerifiedBrowserBindingSession
 ) {
   const { userId, webSessionId, webSessionPepper } = session;
-  const key = createHmac('sha256', NEXTAUTH_SECRET)
+  const signingSecret = await readNextAuthSecret();
+  const key = createHmac('sha256', signingSecret)
     .update(`kilo-web:legacy-bootstrap:v1:${JSON.stringify([userId, webSessionId])}`)
     .digest('hex');
   const proofHash = hash(key);
   const secretFor = (generation: string) =>
-    createHmac('sha256', NEXTAUTH_SECRET)
+    createHmac('sha256', signingSecret)
       .update(`kilo-web:legacy-binding:v1:${key}:${generation}`)
       .digest('base64url');
 

@@ -34,9 +34,15 @@ const jwtSigningAlgorithm = 'HS256';
  */
 const ANONYMOUS_BEARER_SENTINEL = 'anonymous';
 
+export async function readNextAuthSecret(): Promise<string> {
+  const secret = await readServerSecret('NEXTAUTH_SECRET');
+  if (!/\S/.test(secret)) throw new Error('The Web token signer is not configured');
+  return secret;
+}
+
 export async function readKiloBearerSecret(bearer: string | null): Promise<string> {
-  if (bearer === null || bearer === ANONYMOUS_BEARER_SENTINEL) return NEXTAUTH_SECRET;
-  return readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET);
+  if (bearer === null || bearer === ANONYMOUS_BEARER_SENTINEL) return '';
+  return readNextAuthSecret();
 }
 
 /**

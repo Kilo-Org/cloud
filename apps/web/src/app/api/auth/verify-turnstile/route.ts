@@ -1,5 +1,6 @@
 import { NEXTAUTH_SECRET, NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { requireEnv } from '@kilocode/web-shared/lib/dotenvx';
 import { TURNSTILE_SECRET_KEY } from '@/lib/web-config.server';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
@@ -31,13 +32,17 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Client address unavailable' }, { status: 500 });
   }
 
+  const turnstileSecret = requireEnv(
+    'TURNSTILE_SECRET_KEY',
+    await readServerSecret('TURNSTILE_SECRET_KEY', TURNSTILE_SECRET_KEY)
+  );
   const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
-      secret: await readServerSecret('TURNSTILE_SECRET_KEY', TURNSTILE_SECRET_KEY),
+      secret: turnstileSecret,
       response: token,
       remoteip: clientIP,
     }),

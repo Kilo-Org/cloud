@@ -115,27 +115,20 @@ import {
 } from '@kilocode/web-shared/lib/auth/claude/config';
 import {
   GITHUB_CLIENT_ID,
-  GITHUB_CLIENT_SECRET,
   GOOGLE_CLIENT_ID,
-  GOOGLE_CLIENT_SECRET,
   ANACONDA_CLIENT_ID,
-  ANACONDA_CLIENT_SECRET,
   OPENAI_CLIENT_ID,
   LINKEDIN_CLIENT_ID,
-  LINKEDIN_CLIENT_SECRET,
-  WORKOS_API_KEY,
   WORKOS_CLIENT_ID,
   GITLAB_CLIENT_ID,
-  GITLAB_CLIENT_SECRET,
   DISCORD_OAUTH_CLIENT_ID,
-  DISCORD_OAUTH_CLIENT_SECRET,
   APPLE_CLIENT_ID,
   APPLE_TEAM_ID,
   APPLE_KEY_ID,
-  APPLE_PRIVATE_KEY,
 } from '@kilocode/web-shared/lib/config.server';
-import { NEXTAUTH_SECRET } from '@/lib/web-config.server';
+import { requireEnv } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import jwt from 'jsonwebtoken';
 import type { UUID } from 'node:crypto';
 import { logExceptInTest, sentryLogger } from '@kilocode/web-shared/lib/utils.server';
@@ -1097,204 +1090,232 @@ function recordOAuthCallbackRefusal(code: string, metadata: unknown): void {
 
 let appleAssertion: { privateKey: string; clientSecret: string } | undefined;
 
-async function readAuthProviders(): Promise<NextAuthOptions['providers']> {
-  const [google, openai, anaconda, apple, github, gitlab, discord, linkedin, workos] =
-    await Promise.all([
-      readServerSecret('GOOGLE_CLIENT_SECRET', GOOGLE_CLIENT_SECRET),
-      readServerSecret('OPENAI_CLIENT_SECRET'),
-      readServerSecret('ANACONDA_CLIENT_SECRET', ANACONDA_CLIENT_SECRET),
-      readServerSecret('APPLE_PRIVATE_KEY', APPLE_PRIVATE_KEY ?? ''),
-      readServerSecret('GITHUB_CLIENT_SECRET', GITHUB_CLIENT_SECRET),
-      readServerSecret('GITLAB_CLIENT_SECRET', GITLAB_CLIENT_SECRET),
-      readServerSecret('DISCORD_OAUTH_CLIENT_SECRET', DISCORD_OAUTH_CLIENT_SECRET ?? ''),
-      readServerSecret('LINKEDIN_CLIENT_SECRET', LINKEDIN_CLIENT_SECRET),
-      readServerSecret('WORKOS_API_KEY', WORKOS_API_KEY),
-    ]);
+async function readAppleClientSecret(): Promise<string> {
+  const apple = await readServerSecret('APPLE_PRIVATE_KEY');
   if (appleAssertion?.privateKey !== apple) {
     appleAssertion = { privateKey: apple, clientSecret: generateAppleClientSecret(apple) };
   }
-  return [
-    GoogleProvider({
-      clientId: GOOGLE_CLIENT_ID,
-      clientSecret: google,
-    }),
-    { ...openAiProvider, clientSecret: openai },
-    // Registered only where the Claude sign-in app is configured.
-    ...(CLAUDE_SIGN_IN_CLIENT_ID ? [claudeSignInProvider] : []),
-    {
-      id: 'anaconda',
-      name: 'Anaconda',
-      type: 'oauth',
-      issuer: 'https://auth.anaconda.com/api/auth',
-      wellKnown: 'https://anaconda.com/.well-known/openid-configuration',
-      authorization: {
-        params: { scope: 'openid profile email' },
-      },
-      idToken: true,
-      checks: ['pkce', 'state', 'nonce'],
-      client: {
-        token_endpoint_auth_method: 'client_secret_post',
-      },
-      clientId: ANACONDA_CLIENT_ID,
-      clientSecret: anaconda,
-      profile: parseAnacondaProfile,
-    },
-    AppleProvider({
-      clientId: APPLE_CLIENT_ID ?? '',
-      clientSecret: appleAssertion.clientSecret,
-    }),
-    GithubProvider({
-      clientId: GITHUB_CLIENT_ID,
-      clientSecret: github,
-    }),
-    GitlabProvider({
-      clientId: GITLAB_CLIENT_ID,
-      clientSecret: gitlab,
-    }),
-    DiscordProvider({
-      clientId: DISCORD_OAUTH_CLIENT_ID ?? '',
-      clientSecret: discord,
-      issuer: 'https://discord.com',
-    }),
-    LinkedInProvider({
-      clientId: LINKEDIN_CLIENT_ID,
-      clientSecret: linkedin,
-      issuer: 'https://www.linkedin.com/oauth',
-      wellKnown: 'https://www.linkedin.com/oauth/.well-known/openid-configuration',
-      client: {
-        token_endpoint_auth_method: 'client_secret_post',
-      },
-      authorization: {
-        params: {
-          scope: 'openid profile email',
-        },
-      },
-      userinfo: {
-        // Use OpenID Connect userinfo endpoint instead of legacy REST API
-        url: 'https://api.linkedin.com/v2/userinfo',
-      },
-      profile(profile) {
-        // LinkedIn OpenID Connect returns profile in this format
-        const email = profile.email || profile.email_address;
-        const name = parseLinkedInProfileName(profile);
-        const picture = profile.picture || profile.profile_picture;
-
-        return {
-          id: profile.sub,
-          email: email,
-          name: name,
-          image: picture,
-        };
-      },
-    }),
-    WorkOSProvider({
-      clientId: WORKOS_CLIENT_ID,
-      clientSecret: workos,
-      client: {
-        token_endpoint_auth_method: 'client_secret_post',
-      },
-    }),
-    // Email provider for magic link authentication using CredentialsProvider
-    // We use CredentialsProvider because EmailProvider requires a database adapter,
-    // but we're using JWT sessions without an adapter
-    CredentialsProvider({
-      id: 'email',
-      name: 'Email',
-      credentials: {
-        token: { label: 'Token', type: 'text' },
-      },
-      authorize: credentials =>
-        authorizeWithAudit('email', async () => {
-          if (utsBrowserSessionEnvironment() !== null && !legacyBrowserAttempt()?.original) {
-            return null;
-          }
-          if (!credentials?.token) {
-            await recordCredentialsSignInFailure('email', 'missing_token');
-            return null;
-          }
-
-          const tokenData = await verifyAndConsumeMagicLinkToken(credentials.token);
-
-          if (!tokenData) {
-            // Unknown, expired, or already used.
-            await recordCredentialsSignInFailure('email', 'invalid_token');
-            return null;
-          }
-
-          return {
-            id: `email-${tokenData.email}`,
-            email: tokenData.email,
-            name: tokenData.email.split('@')[0],
-            image: '',
-          };
-        }),
-    }),
-    // Passkey sign-in. The authenticate route verifies the WebAuthn assertion
-    // against a server-stored challenge and mints a one-time ticket; redeeming
-    // that ticket here is the identity proof, so `authorize` only exchanges it.
-    CredentialsProvider({
-      id: 'passkey',
-      name: 'Passkey',
-      credentials: {
-        ticket: { label: 'Ticket', type: 'text' },
-      },
-      authorize: credentials =>
-        authorizeWithAudit('passkey', async subject => {
-          if (utsBrowserSessionEnvironment() !== null) return null;
-          if (!credentials?.ticket) {
-            await recordCredentialsSignInFailure('passkey', 'missing_ticket');
-            return null;
-          }
-
-          const ticket = await consumeSignInTicket(credentials.ticket);
-          if (!ticket) {
-            // Unknown, expired, or already redeemed: a replayed ticket yields no
-            // user, so NextAuth mints no session for it.
-            await recordCredentialsSignInFailure('passkey', 'invalid_ticket');
-            return null;
-          }
-          subject.userId = ticket.kilo_user_id;
-
-          const user = await findUserById(ticket.kilo_user_id);
-          if (!user) {
-            await recordCredentialsSignInFailure('passkey', 'user_not_found', ticket.kilo_user_id);
-            return null;
-          }
-
-          return {
-            id: user.id,
-            email: user.google_user_email,
-            name: user.google_user_name || user.google_user_email.split('@')[0],
-            image: user.google_user_image_url,
-          };
-        }),
-    }),
-    // Fake login provider for development and testing
-    ...(allow_fake_login
-      ? [
-          CredentialsProvider({
-            id: 'fake-login',
-            name: 'Fake Login',
-            credentials: {
-              email: { label: 'Email', type: 'email' },
-            },
-            async authorize(credentials) {
-              console.log('Fake login attempt', credentials?.email);
-              return !credentials?.email
-                ? null
-                : {
-                    id: `fake-${credentials.email}`,
-                    email: credentials.email,
-                    name: credentials.email.split('@')[0],
-                    image:
-                      'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="16" fill="beige"/><circle cx="16" cy="12" r="5" fill="red"/><path d="M6 26c0-5.5 4.5-10 10-10s10 4.5 10 10" fill="blue"/></svg>',
-                  };
-            },
-          }),
-        ]
-      : []),
-  ];
+  return appleAssertion.clientSecret;
 }
+
+type AuthProviderDefinition = {
+  create: (clientSecret?: string) => NextAuthOptions['providers'][number];
+  readClientSecret?: () => Promise<string>;
+};
+
+const authProviders = new Map<string, AuthProviderDefinition>(
+  Object.entries({
+    google: {
+      create: clientSecret =>
+        GoogleProvider({ clientId: GOOGLE_CLIENT_ID, clientSecret: clientSecret ?? '' }),
+      readClientSecret: () => readServerSecret('GOOGLE_CLIENT_SECRET'),
+    },
+    openai: {
+      create: clientSecret => ({ ...openAiProvider, clientSecret }),
+      readClientSecret: () => readServerSecret('OPENAI_CLIENT_SECRET'),
+    },
+    // Registered only where the Claude sign-in app is configured.
+    ...(CLAUDE_SIGN_IN_CLIENT_ID ? { claude: { create: () => claudeSignInProvider } } : {}),
+    anaconda: {
+      create: clientSecret => ({
+        id: 'anaconda',
+        name: 'Anaconda',
+        type: 'oauth',
+        issuer: 'https://auth.anaconda.com/api/auth',
+        wellKnown: 'https://anaconda.com/.well-known/openid-configuration',
+        authorization: {
+          params: { scope: 'openid profile email' },
+        },
+        idToken: true,
+        checks: ['pkce', 'state', 'nonce'],
+        client: {
+          token_endpoint_auth_method: 'client_secret_post',
+        },
+        clientId: ANACONDA_CLIENT_ID,
+        clientSecret,
+        profile: parseAnacondaProfile,
+      }),
+      readClientSecret: () => readServerSecret('ANACONDA_CLIENT_SECRET'),
+    },
+    apple: {
+      create: clientSecret =>
+        AppleProvider({ clientId: APPLE_CLIENT_ID ?? '', clientSecret: clientSecret ?? '' }),
+      readClientSecret: readAppleClientSecret,
+    },
+    github: {
+      create: clientSecret =>
+        GithubProvider({ clientId: GITHUB_CLIENT_ID, clientSecret: clientSecret ?? '' }),
+      readClientSecret: () => readServerSecret('GITHUB_CLIENT_SECRET'),
+    },
+    gitlab: {
+      create: clientSecret =>
+        GitlabProvider({ clientId: GITLAB_CLIENT_ID, clientSecret: clientSecret ?? '' }),
+      readClientSecret: () => readServerSecret('GITLAB_CLIENT_SECRET'),
+    },
+    discord: {
+      create: clientSecret =>
+        DiscordProvider({
+          clientId: DISCORD_OAUTH_CLIENT_ID ?? '',
+          clientSecret: clientSecret ?? '',
+          issuer: 'https://discord.com',
+        }),
+      readClientSecret: () => readServerSecret('DISCORD_OAUTH_CLIENT_SECRET'),
+    },
+    linkedin: {
+      create: clientSecret =>
+        LinkedInProvider({
+          clientSecret: clientSecret ?? '',
+          clientId: LINKEDIN_CLIENT_ID,
+          issuer: 'https://www.linkedin.com/oauth',
+          wellKnown: 'https://www.linkedin.com/oauth/.well-known/openid-configuration',
+          client: {
+            token_endpoint_auth_method: 'client_secret_post',
+          },
+          authorization: {
+            params: {
+              scope: 'openid profile email',
+            },
+          },
+          userinfo: {
+            // Use OpenID Connect userinfo endpoint instead of legacy REST API
+            url: 'https://api.linkedin.com/v2/userinfo',
+          },
+          profile(profile) {
+            // LinkedIn OpenID Connect returns profile in this format
+            const email = profile.email || profile.email_address;
+            const name = parseLinkedInProfileName(profile);
+            const picture = profile.picture || profile.profile_picture;
+
+            return {
+              id: profile.sub,
+              email: email,
+              name: name,
+              image: picture,
+            };
+          },
+        }),
+      readClientSecret: () => readServerSecret('LINKEDIN_CLIENT_SECRET'),
+    },
+    workos: {
+      create: clientSecret =>
+        WorkOSProvider({
+          clientSecret: clientSecret ?? '',
+          clientId: WORKOS_CLIENT_ID,
+          client: {
+            token_endpoint_auth_method: 'client_secret_post',
+          },
+        }),
+      readClientSecret: () => readServerSecret('WORKOS_API_KEY'),
+    },
+    // The magic-link flow uses CredentialsProvider because EmailProvider requires an adapter.
+    email: {
+      create: () =>
+        CredentialsProvider({
+          id: 'email',
+          name: 'Email',
+          credentials: {
+            token: { label: 'Token', type: 'text' },
+          },
+          authorize: credentials =>
+            authorizeWithAudit('email', async () => {
+              if (utsBrowserSessionEnvironment() !== null && !legacyBrowserAttempt()?.original) {
+                return null;
+              }
+              if (!credentials?.token) {
+                await recordCredentialsSignInFailure('email', 'missing_token');
+                return null;
+              }
+
+              const tokenData = await verifyAndConsumeMagicLinkToken(credentials.token);
+
+              if (!tokenData) {
+                // Unknown, expired, or already used.
+                await recordCredentialsSignInFailure('email', 'invalid_token');
+                return null;
+              }
+
+              return {
+                id: `email-${tokenData.email}`,
+                email: tokenData.email,
+                name: tokenData.email.split('@')[0],
+                image: '',
+              };
+            }),
+        }),
+    },
+    // The authenticate route verifies the WebAuthn assertion and mints a one-time ticket.
+    passkey: {
+      create: () =>
+        CredentialsProvider({
+          id: 'passkey',
+          name: 'Passkey',
+          credentials: {
+            ticket: { label: 'Ticket', type: 'text' },
+          },
+          authorize: credentials =>
+            authorizeWithAudit('passkey', async subject => {
+              if (utsBrowserSessionEnvironment() !== null) return null;
+              if (!credentials?.ticket) {
+                await recordCredentialsSignInFailure('passkey', 'missing_ticket');
+                return null;
+              }
+
+              const ticket = await consumeSignInTicket(credentials.ticket);
+              if (!ticket) {
+                // Unknown, expired, or already redeemed: a replayed ticket yields no session.
+                await recordCredentialsSignInFailure('passkey', 'invalid_ticket');
+                return null;
+              }
+              subject.userId = ticket.kilo_user_id;
+
+              const user = await findUserById(ticket.kilo_user_id);
+              if (!user) {
+                await recordCredentialsSignInFailure(
+                  'passkey',
+                  'user_not_found',
+                  ticket.kilo_user_id
+                );
+                return null;
+              }
+
+              return {
+                id: user.id,
+                email: user.google_user_email,
+                name: user.google_user_name || user.google_user_email.split('@')[0],
+                image: user.google_user_image_url,
+              };
+            }),
+        }),
+    },
+    // Fake login provider for development and testing.
+    ...(allow_fake_login
+      ? {
+          'fake-login': {
+            create: () =>
+              CredentialsProvider({
+                id: 'fake-login',
+                name: 'Fake Login',
+                credentials: {
+                  email: { label: 'Email', type: 'email' },
+                },
+                async authorize(credentials) {
+                  console.log('Fake login attempt', credentials?.email);
+                  return !credentials?.email
+                    ? null
+                    : {
+                        id: `fake-${credentials.email}`,
+                        email: credentials.email,
+                        name: credentials.email.split('@')[0],
+                        image:
+                          'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="16" fill="beige"/><circle cx="16" cy="12" r="5" fill="red"/><path d="M6 26c0-5.5 4.5-10 10-10s10 4.5 10 10" fill="blue"/></svg>',
+                      };
+                },
+              }),
+          },
+        }
+      : {}),
+  } satisfies Record<string, AuthProviderDefinition>)
+);
 
 const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
   ...sessionAuthOptions,
@@ -1597,13 +1618,9 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
             if (!captcha) return redirectUrlForCode('TURNSTILE_REQUIRED');
             let claim: unknown;
             try {
-              claim = jwt.verify(
-                captcha,
-                await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET),
-                {
-                  algorithms: ['HS256'],
-                }
-              );
+              claim = jwt.verify(captcha, await readNextAuthSecret(), {
+                algorithms: ['HS256'],
+              });
             } catch {
               return redirectUrlForCode('INVALID_VERIFICATION');
             }
@@ -1831,11 +1848,9 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
           }
 
           try {
-            verifiedToken = jwt.verify(
-              turnstileJwtCookie.value,
-              await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET),
-              { algorithms: ['HS256'] }
-            ) as unknown as TurnstileJwtPayload;
+            verifiedToken = jwt.verify(turnstileJwtCookie.value, await readNextAuthSecret(), {
+              algorithms: ['HS256'],
+            }) as unknown as TurnstileJwtPayload;
           } catch {
             sentryLogger('turnstile-auth')('SECURITY: Invalid Turnstile JWT', {
               provider: accountInfo.provider,
@@ -2184,17 +2199,40 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
   },
 };
 
-export async function readAuthOptions(): Promise<NextAuthOptions> {
-  const [secret, providers] = await Promise.all([
-    readServerSecret('NEXTAUTH_SECRET', sessionAuthOptions.secret),
-    readAuthProviders(),
+function buildAuthOptions(
+  secret: string,
+  providers: NextAuthOptions['providers']
+): NextAuthOptions {
+  return { ...baseAuthOptions, secret: requireEnv('NEXTAUTH_SECRET', secret), providers };
+}
+
+export async function readAuthOptions(providerId?: string): Promise<NextAuthOptions> {
+  const provider = providerId === undefined ? undefined : authProviders.get(providerId);
+  const [secret, clientSecret] = await Promise.all([
+    readNextAuthSecret(),
+    provider?.readClientSecret?.(),
   ]);
-  return { ...baseAuthOptions, secret, providers };
+  return buildAuthOptions(secret, provider ? [provider.create(clientSecret)] : []);
 }
 
 export async function nextAuthHttpHandler(
   request: NextRequest,
-  context: { params: Promise<{ nextauth: string[] }> }
+  context: { params: Promise<{ nextauth: string[] }> },
+  configure?: (options: NextAuthOptions) => NextAuthOptions
 ): Promise<Response> {
-  return NextAuth(await readAuthOptions())(request, context);
+  const { nextauth } = await context.params;
+  const [action, provider] = nextauth;
+  // GET sign-in and discovery only expose provider metadata. NextAuth executes
+  // a provider on POST sign-in or a callback, never on the other controls.
+  const listing = request.method === 'GET' && (action === 'providers' || action === 'signin');
+  const usesProvider =
+    (request.method === 'POST' && (action === 'signin' || action === 'callback')) ||
+    (request.method === 'GET' && action === 'callback');
+  const options = listing
+    ? buildAuthOptions(
+        await readNextAuthSecret(),
+        Array.from(authProviders.values(), entry => entry.create())
+      )
+    : await readAuthOptions(usesProvider ? provider : undefined);
+  return NextAuth(configure ? configure(options) : options)(request, context);
 }

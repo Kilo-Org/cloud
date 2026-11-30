@@ -3,8 +3,7 @@ import { setTag, startInactiveSpan, type Span } from '@sentry/nextjs';
 import type { User } from '@kilocode/db/schema';
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
 import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
@@ -166,8 +165,13 @@ export async function handleUsageEndpointRequest<Body>(
   const requestStartedAtMs = Date.now();
 
   const ipAddress = rawClientIp(request);
-  // Like chat, cap the account before reading the body or authenticating.
-  const accountRateLimited = await gatewayAccountRateLimitRejection(request, ipAddress);
+  // Like chat, cap the account before reading the body or resolving the account.
+  const gatewayBearer = await resolveGatewayBearer(request.headers);
+  const accountRateLimited = await gatewayAccountRateLimitRejection(
+    request,
+    ipAddress,
+    gatewayBearer
+  );
   if (accountRateLimited) return accountRateLimited;
 
   const parsed = await endpoint.parse(request);
@@ -186,7 +190,7 @@ export async function handleUsageEndpointRequest<Body>(
   }
 
   const authSpan = startInactiveSpan({ name: 'auth-check' });
-  const auth = await getUserFromAuth({ adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE });
+  const auth = await getGatewayUserFromAuth(request.headers, gatewayBearer);
   const caller = endpoint.allowAnonymousFreeModels
     ? resolveGatewayCaller(auth, {
         allowAnonymous: isFreeModel(requestedModelLowerCased),

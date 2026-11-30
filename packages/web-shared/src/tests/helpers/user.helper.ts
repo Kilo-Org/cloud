@@ -54,12 +54,18 @@ export function defineTestUser(userData: Partial<User> = {}): User {
     external_id: null,
     personal_account_disabled: false,
     anthropic_user_profile_id: null,
+    user_numeric_id: null,
     ...userData,
   } satisfies User;
 }
 
 export async function insertTestUser(userData: Partial<User> = {}): Promise<User> {
-  const result = await db.insert(kilocode_users).values(defineTestUser(userData)).returning();
+  // Leave user_numeric_id to its column default unless the caller sets it.
+  const { user_numeric_id, ...values } = defineTestUser(userData);
+  const result = await db
+    .insert(kilocode_users)
+    .values({ ...values, ...('user_numeric_id' in userData ? { user_numeric_id } : {}) })
+    .returning();
   return result[0];
 }
 

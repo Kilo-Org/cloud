@@ -13,12 +13,7 @@ import { eq, inArray } from 'drizzle-orm';
 import { SignJWT } from 'jose';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { createUtsUserGate } from '@kilocode/worker-uts-auth';
-import {
-  FIXTURE_CLIENT,
-  createUtsFixture,
-  fixtureScopeRegistry,
-} from '@kilocode/worker-uts-auth/testing';
+import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 
 import { authorize, exchange, type AuthEnv } from '../../src/auth';
 import { exchangeResponseSchema } from '../../src/protocol';
@@ -261,15 +256,6 @@ describe('credential exchange against the account database', () => {
 
 describe('UTS token exchange against the account database', () => {
   const SCOPE = 'session-sync:grants.exchange';
-  const gate = createUtsUserGate({
-    audience: 'session-sync',
-    resourceOriginOf: () => 'https://session-sync.kiloapps.io',
-    routes: {
-      exchange: { scope: SCOPE, requiresSession: true, org: 'forbidden' },
-      organizationExchange: { scope: SCOPE, requiresSession: true, org: 'required' },
-    },
-    scopeRegistry: fixtureScopeRegistry({ [SCOPE]: { allowedClients: [FIXTURE_CLIENT] } }),
-  });
   const fixture = createUtsFixture();
 
   /** `tokenOrg` is the token's `org` claim: the organization the body names unless null. */
@@ -289,12 +275,11 @@ describe('UTS token exchange against the account database', () => {
       iat: now,
       exp: now + lifetime,
     });
-    return exchange(
-      request(token, organizationID),
-      { ...env, USER_BEARER_ACCEPT: 'legacy-and-uts', UTS_FEED: feed },
-      undefined,
-      gate
-    );
+    return exchange(request(token, organizationID), {
+      ...env,
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      UTS_FEED: feed,
+    });
   }
 
   it('issues a personal grant that never outlives the token or 300 seconds', async () => {
@@ -344,6 +329,13 @@ describe('UTS token exchange against the account database', () => {
     const unnamed = await utsExchange(member.id, undefined, 600, org);
     expect(unnamed.status).toBe(403);
     await expect(unnamed.json()).resolves.toEqual({ error: 'org_mismatch' });
+    await client.db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.organization_id, org));
+    expect(await code(await utsExchange(member.id, org))).toEqual({
+      status: 403,
+      code: 'organization_access_denied',
+    });
   });
 
   it('refuses a blocked or missing account', async () => {

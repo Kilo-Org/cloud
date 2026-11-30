@@ -13,6 +13,7 @@ export {
 import {
   pgTable,
   pgView,
+  pgSequence,
   bigint,
   index,
   uuid,
@@ -492,6 +493,10 @@ export type NewCreditCampaign = typeof credit_campaigns.$inferInsert;
  * list of `toClientUser()` in apps/web/src/lib/user/client-user.ts so it never
  * reaches a browser.
  */
+export const kilocode_users_user_numeric_id_seq = pgSequence('kilocode_users_user_numeric_id_seq', {
+  maxValue: 2147483647,
+});
+
 export const kilocode_users = pgTable(
   'kilocode_users',
   {
@@ -583,9 +588,17 @@ export const kilocode_users = pgTable(
 
     /** Anthropic `uprof_…` user profile that attributes this user's personal Claude traffic. */
     anthropic_user_profile_id: text(),
+
+    /**
+     * Compact integer surrogate for `id`, intended to eventually replace the text
+     * `kilo_user_id` column in `microdollar_usage`. Null only for users created before
+     * the column existed until the scheduled backfill reaches them.
+     */
+    user_numeric_id: integer().default(sql`nextval('kilocode_users_user_numeric_id_seq')`),
   },
   table => [
     unique('UQ_b1afacbcf43f2c7c4cb9f7e7faa').on(table.google_user_email),
+    uniqueIndex('UQ_kilocode_users_user_numeric_id').on(table.user_numeric_id).concurrently(),
     index('IDX_kilocode_users_anthropic_user_profile_id')
       .on(table.anthropic_user_profile_id)
       .where(sql`${table.anthropic_user_profile_id} IS NOT NULL`)
@@ -3471,6 +3484,11 @@ const idPrimaryKeyColumn = uuid()
   .primaryKey()
   .notNull();
 
+export const organizations_organization_numeric_id_seq = pgSequence(
+  'organizations_organization_numeric_id_seq',
+  { maxValue: 2147483647 }
+);
+
 export const organizations = pgTable(
   'organizations',
   {
@@ -3523,8 +3541,19 @@ export const organizations = pgTable(
      * traffic. A sub-organization shares its parent's profile.
      */
     anthropic_user_profile_id: text(),
+    /**
+     * Compact integer surrogate for `id`, intended to eventually replace the uuid
+     * `organization_id` column in `microdollar_usage`. Null only for organizations
+     * created before the column existed until the scheduled backfill reaches them.
+     */
+    organization_numeric_id: integer().default(
+      sql`nextval('organizations_organization_numeric_id_seq')`
+    ),
   },
   table => [
+    uniqueIndex('UQ_organizations_organization_numeric_id')
+      .on(table.organization_numeric_id)
+      .concurrently(),
     index('IDX_organizations_anthropic_user_profile_id')
       .on(table.anthropic_user_profile_id)
       .where(sql`${table.anthropic_user_profile_id} IS NOT NULL`)

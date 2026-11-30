@@ -9,8 +9,7 @@ import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { applyUpstreamErrorPolicy } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-policy';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { getGatewayUserFromAuth } from './gateway-bearer';
 import {
   countAndStoreFimUsage,
   extractFimPromptInfo,
@@ -93,10 +92,10 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
   const requesBodyTextPromise = request.text();
 
   const authSpan = startInactiveSpan({ name: 'auth-check' });
-  const caller = resolveGatewayCaller(
-    await getUserFromAuth({ adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE }),
-    { allowAnonymous: false, passThroughAuthFailure: true }
-  );
+  const caller = resolveGatewayCaller(await getGatewayUserFromAuth(request.headers), {
+    allowAnonymous: false,
+    passThroughAuthFailure: true,
+  });
   authSpan.end();
   if (caller.kind === 'rejected') return caller.response;
   const { user, organizationId } = caller;

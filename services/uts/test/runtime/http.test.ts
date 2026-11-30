@@ -68,6 +68,28 @@ describe('authorization-server metadata', () => {
   });
 });
 
+describe.each(['/internal/accounts/import', '/internal/authority/email'])(
+  '%s authority sync mode',
+  path => {
+    it.each([undefined, '', 'off', 'ON', 'onn'])('pauses with mode %j', async mode => {
+      const target = { ...unprovisionedEnv };
+      if (mode !== undefined) target.UTS_AUTHORITY_SYNC_MODE = mode;
+      const response = await fetchMint(request(path, { method: 'POST' }), target);
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('60');
+    });
+
+    it('reaches normal admission only with mode on', async () => {
+      const response = await fetchMint(request(path, { method: 'POST' }), {
+        ...unprovisionedEnv,
+        UTS_AUTHORITY_SYNC_MODE: 'on',
+      });
+      expect(response.status).toBe(401);
+      expect(response.headers.get('Retry-After')).toBeNull();
+    });
+  }
+);
+
 describe('development signing route', () => {
   const signRequest = (body: unknown) =>
     request('/__dev/sign', {

@@ -2759,6 +2759,9 @@ importers:
       '@kilocode/worker-utils':
         specifier: workspace:*
         version: link:../../packages/worker-utils
+      '@kilocode/worker-uts-auth':
+        specifier: workspace:*
+        version: link:../../packages/worker-uts-auth
       '@sentry/cloudflare':
         specifier: 10.69.0
         version: 10.69.0(patch_hash=8b0dd1b1c534b6ac3e13b1a85cbf1d5ab5b7ad5dda6c74a65d3b7b3f6a975802)(@cloudflare/workers-types@4.20260605.1)(wrangler@4.158.0(@cloudflare/workers-types@4.20260605.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6))

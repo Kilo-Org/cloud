@@ -61,6 +61,7 @@
     "@kilocode/sts-contracts": "workspace:*",
     "@kilocode/verify": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
+    "@kilocode/worker-uts-auth": "workspace:*",
     "@trpc/server": "catalog:",
     "drizzle-orm": "catalog:",
     "hono": "catalog:",

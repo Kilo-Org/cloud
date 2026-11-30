@@ -18,6 +18,7 @@ import { createNotFoundHandler } from '@kilocode/worker-utils';
 import { internalCallerMiddleware } from './internal-caller-auth.js';
 import { internalResourceMetadata, requireInternalApi } from './internal-route-auth.js';
 import { INTERNAL_RESOURCE_METADATA_PATH } from './internal-service-auth.js';
+import { RESOURCE_METADATA_PATH } from '@kilocode/worker-uts-auth';
 import { createWorkerErrorHandler } from './error-handler.js';
 import { createCallbackQueueConsumer } from './callbacks/index.js';
 import type { CallbackQueueJob } from './callbacks/types.js';
@@ -28,7 +29,7 @@ import {
 } from './telemetry/report-consumer.js';
 import { runCloudAgentOutcomeCollection } from './telemetry/outcome-aggregate.js';
 import { runCloudAgentOpenStockCollection } from './telemetry/open-stock.js';
-import { authMiddleware } from './middleware/auth.js';
+import { authMiddleware, sessionReaderResourceMetadata } from './middleware/auth.js';
 import { balanceMiddleware } from './middleware/balance.js';
 import { requestMethodAllowsBody } from './shared/http-proxy.js';
 import { projectSessionAccessHttpError, requireCurrentSessionAccess } from './session-access.js';
@@ -314,6 +315,8 @@ app.get(
   INTERNAL_RESOURCE_METADATA_PATH,
   (c: Context<HonoContext>) => internalResourceMetadata(c.env) ?? c.notFound()
 );
+
+app.get(RESOURCE_METADATA_PATH, sessionReaderResourceMetadata);
 
 app.get('/health', (c: Context<HonoContext>) => {
   return c.json({
@@ -1038,6 +1041,7 @@ app.use(
       userId: c.get('userId'),
       authToken: c.get('authToken'),
       cloudAgentAuthority: c.get('cloudAgentAuthority'),
+      utsSessionReaderUserId: c.get('utsSessionReaderUserId'),
       botId: c.get('botId'),
       validatedSessionAccess: c.get('validatedSessionAccess'),
       request: c.req.raw,

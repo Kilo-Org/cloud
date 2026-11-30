@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (በChatGPT ይግቡ)",
         "xiaomi": "Xiaomi (በአጠቃቀም መጠን ይክፈሉ)",
-        "zai": "Z.ai (በአጠቃቀም መጠን ይክፈሉ)",
-        "bedrockByok": "Amazon Bedrock (በቀጥታ)",
-        "vertexByok": "Google Vertex AI (በቀጥታ)"
+        "zai": "Z.ai (በአጠቃቀም መጠን ይክፈሉ)"
       },
       "modelMappings": "የሞዴል ማዛመጃዎች",
       "modelMappingsDescription": "የGateway ሞዴልን ወደ ብጁ የDeployment ስም ይላኩ።",

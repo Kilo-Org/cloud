@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Bejelentkezés ChatGPT-fiókkal)",
         "xiaomi": "Xiaomi (használat alapú fizetés)",
-        "zai": "Z.ai (használat alapú fizetés)",
-        "bedrockByok": "Amazon Bedrock (közvetlen)",
-        "vertexByok": "Google Vertex AI (közvetlen)"
+        "zai": "Z.ai (használat alapú fizetés)"
       },
       "modelMappings": "Modell-megfeleltetések",
       "modelMappingsDescription": "Gateway-modell átirányítása egyéni deployment névre.",

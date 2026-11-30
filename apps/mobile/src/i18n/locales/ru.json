@@ -462,9 +462,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Войти через ChatGPT)",
         "xiaomi": "Xiaomi (оплата по мере использования)",
-        "zai": "Z.ai (оплата по мере использования)",
-        "bedrockByok": "Amazon Bedrock (напрямую)",
-        "vertexByok": "Google Vertex AI (напрямую)"
+        "zai": "Z.ai (оплата по мере использования)"
       },
       "modelMappings": "Сопоставления моделей",
       "modelMappingsDescription": "Сопоставьте модель шлюза с собственным именем развёртывания.",

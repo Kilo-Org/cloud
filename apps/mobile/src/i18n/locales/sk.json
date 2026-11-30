@@ -462,9 +462,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Prihlásiť sa cez ChatGPT)",
         "xiaomi": "Xiaomi (platba podľa spotreby)",
-        "zai": "Z.ai (platba podľa spotreby)",
-        "bedrockByok": "Amazon Bedrock (priame účtovanie)",
-        "vertexByok": "Google Vertex AI (priame účtovanie)"
+        "zai": "Z.ai (platba podľa spotreby)"
       },
       "modelMappings": "Mapovania modelov",
       "modelMappingsDescription": "Presmeruj model brány na vlastný názov nasadenia.",

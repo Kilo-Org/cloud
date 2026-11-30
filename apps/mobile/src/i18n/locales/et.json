@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Logi sisse ChatGPT-ga)",
         "xiaomi": "Xiaomi (kasutuspõhine tasu)",
-        "zai": "Z.ai (kasutuspõhine tasu)",
-        "bedrockByok": "Amazon Bedrock (otse)",
-        "vertexByok": "Google Vertex AI (otse)"
+        "zai": "Z.ai (kasutuspõhine tasu)"
       },
       "modelMappings": "Mudelite vastendused",
       "modelMappingsDescription": "Suuna lüüsi mudel kohandatud juurutuse nimele.",

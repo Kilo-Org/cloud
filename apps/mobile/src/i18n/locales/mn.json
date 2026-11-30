@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT-ээр нэвтрэх)",
         "xiaomi": "Xiaomi (ашигласны дагуу төлөх)",
-        "zai": "Z.ai (ашигласны дагуу төлөх)",
-        "bedrockByok": "Amazon Bedrock (шууд)",
-        "vertexByok": "Google Vertex AI (шууд)"
+        "zai": "Z.ai (ашигласны дагуу төлөх)"
       },
       "modelMappings": "Загварын харгалзуулалт",
       "modelMappingsDescription": "Gateway загварыг өөрийн deployment нэр рүү илгээх.",

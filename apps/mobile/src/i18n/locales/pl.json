@@ -462,9 +462,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Zaloguj się przez ChatGPT)",
         "xiaomi": "Xiaomi (płatność za użycie)",
-        "zai": "Z.ai (płatność za użycie)",
-        "bedrockByok": "Amazon Bedrock (bezpośrednio)",
-        "vertexByok": "Google Vertex AI (bezpośrednio)"
+        "zai": "Z.ai (płatność za użycie)"
       },
       "modelMappings": "Mapowania modeli",
       "modelMappingsDescription": "Kieruj model z bramy do niestandardowej nazwy wdrożenia.",

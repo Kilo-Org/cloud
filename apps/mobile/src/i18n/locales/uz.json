@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT bilan kirish)",
         "xiaomi": "Xiaomi (foydalanishga qarab to'lov)",
-        "zai": "Z.ai (foydalanishga qarab to'lov)",
-        "bedrockByok": "Amazon Bedrock (to'g'ridan-to'g'ri)",
-        "vertexByok": "Google Vertex AI (to'g'ridan-to'g'ri)"
+        "zai": "Z.ai (foydalanishga qarab to'lov)"
       },
       "modelMappings": "Model moslashuvlari",
       "modelMappingsDescription": "Gateway modelini maxsus deployment nomiga yo'naltiring.",

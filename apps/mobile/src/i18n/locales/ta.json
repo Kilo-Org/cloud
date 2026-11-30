@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT மூலம் உள்நுழையவும்)",
         "xiaomi": "Xiaomi (பயன்பாட்டின் அடிப்படையில் கட்டணம்)",
-        "zai": "Z.ai (பயன்பாட்டின் அடிப்படையில் கட்டணம்)",
-        "bedrockByok": "Amazon Bedrock (நேரடி)",
-        "vertexByok": "Google Vertex AI (நேரடி)"
+        "zai": "Z.ai (பயன்பாட்டின் அடிப்படையில் கட்டணம்)"
       },
       "modelMappings": "மாடல் மேப்பிங்குகள்",
       "modelMappingsDescription": "gateway மாடலை ஒரு தனிப்பயன் deployment பெயருக்கு அனுப்பவும்.",

@@ -459,9 +459,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ลงชื่อเข้าใช้ด้วย ChatGPT)",
         "xiaomi": "Xiaomi (จ่ายตามการใช้งาน)",
-        "zai": "Z.ai (จ่ายตามการใช้งาน)",
-        "bedrockByok": "Amazon Bedrock (โดยตรง)",
-        "vertexByok": "Google Vertex AI (โดยตรง)"
+        "zai": "Z.ai (จ่ายตามการใช้งาน)"
       },
       "modelMappings": "การแมปโมเดล",
       "modelMappingsDescription": "ส่งโมเดลของเกตเวย์ไปยังชื่อการปรับใช้ที่กำหนดเอง.",

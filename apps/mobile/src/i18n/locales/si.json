@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT හරහා පිවිසෙන්න)",
         "xiaomi": "Xiaomi (භාවිතය අනුව ගෙවන්න)",
-        "zai": "Z.ai (භාවිතය අනුව ගෙවන්න)",
-        "bedrockByok": "Amazon Bedrock (සෘජු)",
-        "vertexByok": "Google Vertex AI (සෘජු)"
+        "zai": "Z.ai (භාවිතය අනුව ගෙවන්න)"
       },
       "modelMappings": "මාදිලි සිතියම්ගත කිරීම්",
       "modelMappingsDescription": "Gateway මාදිලියක් අභිරුචි deployment නාමයකට යවන්න.",

@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT ഉപയോഗിച്ച് സൈൻ ഇൻ ചെയ്യുക)",
         "xiaomi": "Xiaomi (ഉപയോഗത്തിനനുസരിച്ച് പേയ്മെന്റ്)",
-        "zai": "Z.ai (ഉപയോഗത്തിനനുസരിച്ച് പേയ്മെന്റ്)",
-        "bedrockByok": "Amazon Bedrock (നേരിട്ട്)",
-        "vertexByok": "Google Vertex AI (നേരിട്ട്)"
+        "zai": "Z.ai (ഉപയോഗത്തിനനുസരിച്ച് പേയ്മെന്റ്)"
       },
       "modelMappings": "മോഡൽ മാപ്പിംഗുകൾ",
       "modelMappingsDescription": "ഒരു ഗേറ്റ്‌വേ മോഡലിനെ ഇഷ്ടാനുസൃത ഡിപ്ലോയ്‌മെന്റ് നാമത്തിലേക്ക് അയയ്ക്കുക.",

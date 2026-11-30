@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Shiga da ChatGPT)",
         "xiaomi": "Xiaomi (biya gwargwadon amfani)",
-        "zai": "Z.ai (biya gwargwadon amfani)",
-        "bedrockByok": "Amazon Bedrock (kai tsaye)",
-        "vertexByok": "Google Vertex AI (kai tsaye)"
+        "zai": "Z.ai (biya gwargwadon amfani)"
       },
       "modelMappings": "Taswirorin samfura",
       "modelMappingsDescription": "Tura samfurin gateway zuwa sunan deployment na musamman.",

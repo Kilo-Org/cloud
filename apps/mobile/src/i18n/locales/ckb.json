@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (بە ChatGPT بچۆ ژوورەوە)",
         "xiaomi": "Xiaomi (بەپێی بەکارهێنان)",
-        "zai": "Z.ai (بەپێی بەکارهێنان)",
-        "bedrockByok": "Amazon Bedrock (ڕاستەوخۆ)",
-        "vertexByok": "Google Vertex AI (ڕاستەوخۆ)"
+        "zai": "Z.ai (بەپێی بەکارهێنان)"
       },
       "modelMappings": "بەستنەوەکانی مۆدێل",
       "modelMappingsDescription": "مۆدێلێکی gateway بنێرە بۆ deployment nameێکی تایبەت.",

@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT سے سائن ان کریں)",
         "xiaomi": "Xiaomi (استعمال کے مطابق ادائیگی)",
-        "zai": "Z.ai (استعمال کے مطابق ادائیگی)",
-        "bedrockByok": "Amazon Bedrock (براہ راست)",
-        "vertexByok": "Google Vertex AI (براہ راست)"
+        "zai": "Z.ai (استعمال کے مطابق ادائیگی)"
       },
       "modelMappings": "ماڈل میپنگز",
       "modelMappingsDescription": "گیٹ وے ماڈل کو حسب ضرورت ڈیپلائمنٹ نام پر بھیجیں۔",

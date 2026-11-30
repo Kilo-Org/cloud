@@ -461,9 +461,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Prijavi se putem ChatGPT računa)",
         "xiaomi": "Xiaomi (plaćanje po utrošku)",
-        "zai": "Z.ai (plaćanje po utrošku)",
-        "bedrockByok": "Amazon Bedrock (direktno)",
-        "vertexByok": "Google Vertex AI (direktno)"
+        "zai": "Z.ai (plaćanje po utrošku)"
       },
       "modelMappings": "Mapiranja modela",
       "modelMappingsDescription": "Preusmjeri gateway model na prilagođeni naziv deploymenta.",

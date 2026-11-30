@@ -459,9 +459,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Masuk dengan ChatGPT)",
         "xiaomi": "Xiaomi (bayar sesuai pemakaian)",
-        "zai": "Z.ai (bayar sesuai pemakaian)",
-        "bedrockByok": "Amazon Bedrock (langsung)",
-        "vertexByok": "Google Vertex AI (langsung)"
+        "zai": "Z.ai (bayar sesuai pemakaian)"
       },
       "modelMappings": "Pemetaan model",
       "modelMappingsDescription": "Arahkan model gateway ke nama deployment kustom.",

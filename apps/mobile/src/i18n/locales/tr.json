@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT ile oturum aç)",
         "xiaomi": "Xiaomi (kullandıkça öde)",
-        "zai": "Z.ai (kullandıkça öde)",
-        "bedrockByok": "Amazon Bedrock (doğrudan)",
-        "vertexByok": "Google Vertex AI (doğrudan)"
+        "zai": "Z.ai (kullandıkça öde)"
       },
       "modelMappings": "Model eşlemeleri",
       "modelMappingsDescription": "Bir gateway modelini özel bir dağıtım adına yönlendir.",

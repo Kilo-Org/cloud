@@ -459,9 +459,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI(ChatGPT로 로그인)",
         "xiaomi": "Xiaomi(종량제)",
-        "zai": "Z.ai(종량제)",
-        "bedrockByok": "Amazon Bedrock(직접)",
-        "vertexByok": "Google Vertex AI(직접)"
+        "zai": "Z.ai(종량제)"
       },
       "modelMappings": "모델 매핑",
       "modelMappingsDescription": "게이트웨이 모델을 사용자 지정 배포 이름으로 보냅니다.",

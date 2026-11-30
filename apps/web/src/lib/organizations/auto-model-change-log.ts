@@ -1,6 +1,7 @@
 import { captureException } from '@sentry/nextjs';
-import { and, eq, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { Organization } from '@kilocode/db/schema';
+import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import { organization_seats_purchases, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { mutateOrganizationSettings } from '@kilocode/web-shared/lib/organizations/organizations';
@@ -18,6 +19,10 @@ import {
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 import { computeSnapshotDiff, type SnapshotDiff } from '@/lib/providers/openrouter/snapshot-diff';
+import {
+  modelAllowListsEqual,
+  updateModelAllowListForCatalogChange,
+} from '@/lib/organizations/model-allow-list';
 
 export type RelevantChanges = {
   /** providerSlug -> sorted list of normalized model ids newly accessible via that provider */
@@ -202,8 +207,11 @@ export function buildAutoChangeMessage(
 }
 
 export type LogResult = {
+  /** Organizations whose changes are audited. */
   orgCount: number;
   logCount: number;
+  /** Organizations whose `model_allow_list` was written. */
+  allowListUpdateCount: number;
 };
 
 const orgHasModelRestrictions = sql<boolean>`(
@@ -242,48 +250,103 @@ function auditDetails(changes: RelevantChanges, addedModelsDisabled: boolean) {
   };
 }
 
+type CatalogChange = {
+  previousCatalog: ReadonlySet<string>;
+  currentCatalog: ReadonlySet<string>;
+};
+
 /**
- * Add the models `changes` newly admits to the organization's deny list and record the
- * change, in one transaction. The policy is read again under the row lock, so an
- * organization that turned it off since the sync read it only gets the audit row.
+ * The organization's settings after one sync: when `modelsToDisable` is non-empty they are added
+ * to the deny list, and the allow list follows the catalog change and the resulting deny list.
+ * Returns `settings` itself when nothing changes, which `mutateOrganizationSettings` treats as a
+ * no-op.
  */
-async function disableAddedModelsAndLog(organizationId: string, changes: RelevantChanges) {
-  const addedModels = [...changes.addedByReasonProvider.values()].flat();
+function settingsAfterCatalogChange(
+  settings: OrganizationSettings,
+  modelsToDisable: readonly string[],
+  catalogChange: CatalogChange
+): OrganizationSettings {
+  let next = settings;
+  if (modelsToDisable.length > 0) {
+    const defaultModel = settings.default_model;
+    const defaultModelDisabled =
+      defaultModel !== undefined && modelsToDisable.includes(normalizeModelId(defaultModel));
+    next = {
+      ...next,
+      model_deny_list: [...new Set([...(settings.model_deny_list ?? []), ...modelsToDisable])],
+      ...(defaultModelDisabled ? { default_model: undefined } : {}),
+    };
+  }
+  const modelAllowList = updateModelAllowListForCatalogChange({
+    modelAllowList: settings.model_allow_list,
+    modelDenyList: next.model_deny_list,
+    ...catalogChange,
+  });
+  if (!modelAllowListsEqual(settings.model_allow_list, modelAllowList)) {
+    next = { ...next, model_allow_list: modelAllowList };
+  }
+  return next;
+}
+
+function modelsToDisableFor(
+  organization: Organization,
+  changes: RelevantChanges | null,
+  mayDisable: boolean
+): string[] {
+  if (
+    !mayDisable ||
+    !changes ||
+    organization.plan !== 'enterprise' ||
+    !organization.settings.disable_new_models
+  ) {
+    return [];
+  }
+  return [...changes.addedByReasonProvider.values()].flat();
+}
+
+/**
+ * Apply one sync to an organization in one transaction: add the models `changes` newly admits to
+ * the deny list when `mayDisable`, update the allow list, and record `changes` in the audit log.
+ * The settings are read again under the row lock, so an organization that turned the policy off
+ * since the sync read it only gets the audit row and its allow list update.
+ */
+async function applyCatalogChangeAndLog(
+  organizationId: string,
+  changes: RelevantChanges | null,
+  mayDisable: boolean,
+  catalogChange: CatalogChange
+) {
   await db.transaction(async tx => {
-    // Same lock order as `updateAllowLists`: the group policy revision, then the organization row.
-    await bumpOrganizationGroupPolicyRevision(tx, organizationId, null);
+    if (mayDisable) {
+      // Same lock order as `updateAllowLists`: the group policy revision, then the organization
+      // row. Only a deny list change needs the bump; the allow list is not read for access yet.
+      await bumpOrganizationGroupPolicyRevision(tx, organizationId, null);
+    }
     let addedModelsDisabled = false;
     await mutateOrganizationSettings(
       organizationId,
       organization => {
-        if (organization.plan !== 'enterprise' || !organization.settings.disable_new_models) {
+        if (organization.plan !== 'enterprise') {
           return organization.settings;
         }
-        addedModelsDisabled = true;
-        const modelDenyList = [
-          ...new Set([...(organization.settings.model_deny_list ?? []), ...addedModels]),
-        ];
-        const defaultModel = organization.settings.default_model;
-        const defaultModelDisabled =
-          defaultModel !== undefined && addedModels.includes(normalizeModelId(defaultModel));
-        return {
-          ...organization.settings,
-          model_deny_list: modelDenyList,
-          ...(defaultModelDisabled ? { default_model: undefined } : {}),
-        };
+        const modelsToDisable = modelsToDisableFor(organization, changes, mayDisable);
+        addedModelsDisabled = modelsToDisable.length > 0;
+        return settingsAfterCatalogChange(organization.settings, modelsToDisable, catalogChange);
       },
       tx
     );
-    await createAuditLog({
-      action: 'organization.settings.auto_change',
-      actor_id: null,
-      actor_email: null,
-      actor_name: null,
-      details: auditDetails(changes, addedModelsDisabled),
-      message: buildAutoChangeMessage(changes, { addedModelsDisabled }),
-      organization_id: organizationId,
-      tx,
-    });
+    if (changes) {
+      await createAuditLog({
+        action: 'organization.settings.auto_change',
+        actor_id: null,
+        actor_email: null,
+        actor_name: null,
+        details: auditDetails(changes, addedModelsDisabled),
+        message: buildAutoChangeMessage(changes, { addedModelsDisabled }),
+        organization_id: organizationId,
+        tx,
+      });
+    }
   });
 }
 
@@ -297,6 +360,10 @@ async function disableAddedModelsAndLog(organizationId: string, changes: Relevan
  * always included, whatever its restrictions or entitlement, and the models that
  * become available to it are also added to its deny list.
  *
+ * Every enterprise organization that is not deleted also gets its `model_allow_list`
+ * updated for the catalog change (see `model-allow-list.ts`); only organizations whose
+ * settings change are written.
+ *
  * Safe to call from inside a background job; individual per-org failures are
  * reported to Sentry and do not break the rest of the loop.
  */
@@ -307,52 +374,61 @@ export async function logAutoModelChangesForAllOrgs(
   const diff = computeSnapshotDiff(oldSnapshot, newSnapshot);
 
   if (diff.addedByProvider.size === 0 && diff.removedByProvider.size === 0) {
-    return { orgCount: 0, logCount: 0 };
+    return { orgCount: 0, logCount: 0, allowListUpdateCount: 0 };
   }
 
+  const catalogChange: CatalogChange = {
+    previousCatalog: new Set(diff.oldModelProvidersIndex.keys()),
+    currentCatalog: new Set(diff.newModelProvidersIndex.keys()),
+  };
+
   const enterpriseOrgs = await db
-    .select()
+    .select({
+      organization: organizations,
+      logsChanges: sql<boolean>`((${orgHasModelRestrictions} AND ${orgHasCurrentEntitlement}) OR ${orgDisablesNewModels})`,
+    })
     .from(organizations)
-    .where(
-      and(
-        eq(organizations.plan, 'enterprise'),
-        isNull(organizations.deleted_at),
-        or(and(orgHasModelRestrictions, orgHasCurrentEntitlement), orgDisablesNewModels)
-      )
-    );
+    .where(and(eq(organizations.plan, 'enterprise'), isNull(organizations.deleted_at)));
 
+  let orgCount = 0;
   let logCount = 0;
-  for (const organization of enterpriseOrgs) {
-    const changes = computeRelevantChangesForOrg(organization, diff);
-    if (relevantChangesIsEmpty(changes)) continue;
+  let allowListUpdateCount = 0;
+  for (const { organization, logsChanges } of enterpriseOrgs) {
+    if (logsChanges) orgCount++;
+    const relevantChanges = logsChanges ? computeRelevantChangesForOrg(organization, diff) : null;
+    const changes =
+      relevantChanges && !relevantChangesIsEmpty(relevantChanges) ? relevantChanges : null;
+    const mayDisable =
+      changes !== null &&
+      organization.settings.disable_new_models === true &&
+      changes.addedByReasonProvider.size > 0;
+    const nextSettings = settingsAfterCatalogChange(
+      organization.settings,
+      modelsToDisableFor(organization, changes, mayDisable),
+      catalogChange
+    );
+    const allowListChanges =
+      nextSettings.model_allow_list !== organization.settings.model_allow_list;
+    if (!changes && !allowListChanges) continue;
 
-    const message = buildAutoChangeMessage(changes, { addedModelsDisabled: false });
     try {
-      if (organization.settings.disable_new_models && changes.addedByReasonProvider.size > 0) {
-        await disableAddedModelsAndLog(organization.id, changes);
-      } else {
-        await createAuditLog({
-          action: 'organization.settings.auto_change',
-          actor_id: null,
-          actor_email: null,
-          actor_name: null,
-          details: auditDetails(changes, false),
-          message,
-          organization_id: organization.id,
-        });
-      }
-      logCount++;
+      await applyCatalogChangeAndLog(organization.id, changes, mayDisable, catalogChange);
+      if (changes) logCount++;
+      if (allowListChanges) allowListUpdateCount++;
     } catch (err) {
       console.error(
-        `[auto-model-change-log] failed to write audit log for org ${organization.id}`,
+        `[auto-model-change-log] failed to apply catalog change for org ${organization.id}`,
         err
       );
       captureException(err, {
         tags: { component: 'auto-model-change-log' },
-        extra: { organization_id: organization.id, message },
+        extra: {
+          organization_id: organization.id,
+          message: changes ? buildAutoChangeMessage(changes, { addedModelsDisabled: false }) : null,
+        },
       });
     }
   }
 
-  return { orgCount: enterpriseOrgs.length, logCount };
+  return { orgCount, logCount, allowListUpdateCount };
 }

@@ -8,7 +8,9 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | Workflow | Job | Workload | Keys |
 |---|---|---|---|
 | `.github/workflows/cloud-agent-e2e.yml` | `tests` | `ci-cloud-agent-e2e` | `E2E_ACCESS_CLIENT_ID`, `E2E_ACCESS_CLIENT_SECRET` |
+| `.github/workflows/kilo-mcp-catalog.yml` | `catalog-merge` | `ci-cloud-catalog-merge` | `MCP_CATALOG_TOKEN_SECRET` |
 | `.github/workflows/cloud-agent-sentry-sourcemaps.yml` | `upload` | `ci-cloud-agent-sentry` or `ci-cloud-agent-sentry-staging` | `SENTRY_AUTH_TOKEN` |
+| `.github/workflows/extension-store-release.yml` | `release` | `ci-cloud-extension-release` | `KILOCODE_MAINTAINER_APP_KEY` |
 
 The `ci-cloud-agent-e2e` policy (`services/sts/policy/`) pins `cloud-agent-e2e.yml` at
 `refs/heads/main`, the environment `cloud-agent-e2e` and the event `workflow_dispatch`. Its values
@@ -81,6 +83,10 @@ job therefore installs nothing: the `build` job installs with `--frozen-lockfile
 has no `id-token`, and hands the installed workspace over as an artifact. The `tests` job reads the
 bundle, downloads that workspace and runs the driver with the package's own `tsx`, without a
 package manager. The exposure left is the runtime code of packages pinned by the lockfile.
+
+`catalog-merge` exchanges its bundle key for a short-lived catalog token before unpacking a
+verified same-run workspace. `catalog-prepare` installs the CLI and package tree without OIDC.
+The scripts run with the OIDC request variables removed and never receive the bundle key.
 
 ## Tests
 

@@ -101,7 +101,7 @@ describe('Cloud Agent Sentry build artifacts', () => {
         'sourcemaps',
         'upload',
         '--org',
-        'kilo-code',
+        'anaconda-nq',
         '--project',
         'kilo-cloud-agent',
         '--strict',

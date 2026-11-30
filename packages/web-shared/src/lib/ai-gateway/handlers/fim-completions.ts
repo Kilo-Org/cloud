@@ -1,4 +1,5 @@
 import { MISTRAL_API_KEY } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import z from 'zod';
@@ -211,7 +212,14 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
   // (https://openrouter.ai/docs/guides/privacy/provider-logging). A new supported model must
   // carry the same classification.
 
-  const apiKey = userByokEntry?.decryptedAPIKey ?? (MISTRAL_API_KEY || null);
+  let apiKey: string;
+  try {
+    apiKey =
+      userByokEntry?.decryptedAPIKey ??
+      (await readServerSecret('MISTRAL_API_KEY', MISTRAL_API_KEY));
+  } catch {
+    return temporarilyUnavailableResponse();
+  }
   const upstreamUrl = resolveFimUpstreamUrl(userByokEntry?.providerId === 'codestral');
 
   if (!apiKey) {

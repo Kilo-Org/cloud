@@ -751,7 +751,7 @@ jobs:
 
   # DEPLOY_TOKEN_SOURCE_CATALOG controls the two index jobs independently of Worker deploys:
   # unset or `secret` uses CLOUDFLARE_API_TOKEN; `sts` mints a scoped token over GitHub OIDC
-  # (policy ci-deploy-cloud-mcp-catalog: Vectorize Write and Workers AI Read / Write).
+  # (policy ci-deploy-cloud-mcp-catalog: Vectorize and Workers AI Read / Write).
   # Both run after catalog-merge passed on the same commit, so the index never takes a stale catalog.
   catalog-index:
     name: catalog Vectorize index (main)
@@ -856,6 +856,12 @@ jobs:
           STS_ENVIRONMENT: production
         run: bash scripts/ci/sts-deploy-token.sh mint
 
+      - name: Wait for Workers AI authentication
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          CLOUDFLARE_ACCOUNT_ID: e115e769bcdd4c3d66af59d3332cb394
+        run: bash scripts/ci/check-catalog-workers-ai.sh
+
       - name: Upsert Vectorize index and prune removed procedures
         run: node services/kilo-mcp/scripts/embed-catalog.ts upsert
         env:
@@ -864,7 +870,7 @@ jobs:
           VECTORIZE_INDEX_NAME: kilo-mcp-catalog
           MCP_CATALOG_PRUNE_IDS: ${{ steps.prune_ids.outputs.file }}
 
-      # Also after a failed or cancelled upsert, with a fresh OIDC token. A token that is not
+      # Also after a failed or cancelled step, with a fresh OIDC token. A token that is not
       # revoked stays valid until STS deletes it at its expiry.
       - name: Revoke the deploy token
         if: always() && steps.sts.outputs.token_id != ''

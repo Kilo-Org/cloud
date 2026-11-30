@@ -1749,9 +1749,10 @@ Decided by Igor 2026-11-27 (W5): this reads the design's §3 limits per run for 
 **Kilo-Org/cloud's own deploys** (repository id `1145038391`, owner id `201822503`, each workflow
 pinned to `@refs/heads/main`; the repository variable `DEPLOY_TOKEN_SOURCE_STAGING` decides the
 `deploy-workers.yml` jobs whose target environment is `staging`, and
-`DEPLOY_TOKEN_SOURCE_PRODUCTION` the production ones, including `cloud-agent-runtime-publish.yml`.
-Each falls back to the repo-wide `DEPLOY_TOKEN_SOURCE` while unset. The catalog index is selected
-independently by `DEPLOY_TOKEN_SOURCE_CATALOG`, with no repo-wide fallback.
+`DEPLOY_TOKEN_SOURCE_PRODUCTION` the production ones. Each falls back to the repo-wide
+`DEPLOY_TOKEN_SOURCE` while unset. The Cloud Agent runtime publisher and the catalog index select
+independently through `DEPLOY_TOKEN_SOURCE_RUNTIME` and `DEPLOY_TOKEN_SOURCE_CATALOG`, with no
+repo-wide fallback.
 `sts` runs each deploy job's `-sts` twin, which reads no stored Cloudflare or R2 secret; unset or
 `secret` keeps the stored-secret jobs as the rollback.
 
@@ -1760,7 +1761,7 @@ independently by `DEPLOY_TOKEN_SOURCE_CATALOG`, with no repo-wide fallback.
 | `ci-deploy-cloud` | production | `production` | `deploy-workers.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Workers Scripts, Containers, Queues, D1, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.io`, `kiloapps.ai`, `kilosessions.ai`, `kilousercontent.com` | 1 h, 2 runs, 12 runs/h, 40 per run |
 | `ci-deploy-cloud-staging` | staging | `staging` | `deploy-workers.yml` | same | Workers Scripts, Queues Write | 1 h, 2 runs, 12 runs/h, 16 per run |
 | `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 1 h, 1 active, 12/h |
-| `ci-deploy-cloud-mcp-catalog` | production | `production` | `kilo-mcp-catalog.yml` | `push` | Vectorize Write, Workers AI Read and Write | 15 min, 1 active, 12/h |
+| `ci-deploy-cloud-mcp-catalog` | production | `production` | `kilo-mcp-catalog.yml` | `push` | Vectorize Read and Write, Workers AI Read and Write | 15 min, 1 active, 12/h |
 
 - **`workflow_run` (Q71 carve-out, Q71b, decided by Igor 2026-11-27).** Q71 keeps `workflow_run`
   out of production and alone in its list, because STS cannot see the upstream run.
@@ -1809,12 +1810,16 @@ independently by `DEPLOY_TOKEN_SOURCE_CATALOG`, with no repo-wide fallback.
   deployment there.
   The [Workers AI REST setup guide](https://developers.cloudflare.com/workers-ai/get-started/rest-api/#1-get-api-token-and-account-id)
   calls for Workers AI Read and Edit for the embedding requests. Vectorize Write covers upsert
-  and pruning. Neither group is added to the general Worker deploy token.
+  and pruning. The catalog grant matches the dedicated legacy catalog policy, including Vectorize
+  Read. The general Worker deploy token has none of these permissions.
 - **Recorded for Igor, not taken:** separate grants for the Workers that need R2 Storage or D1
   Write. The matrix deploys every Worker under one workload, so `ci-deploy-cloud` holds both for
   every job.
 
-**Calling it.** The job asks with no body and revokes in an `always()` step:
+**Calling it.** Cloud CI uses `scripts/ci/sts-deploy-token.sh mint` to wait up to 30 seconds for
+Cloudflare to verify the new account token as active before exposing it to deploy steps.
+Verification never retries minting. If it times out, the token ID remains available to the revoke
+step. The job asks with no body and revokes in an `always()` step:
 
 ```sh
 oidc() { curl -sS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \

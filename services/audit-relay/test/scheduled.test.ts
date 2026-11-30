@@ -1,121 +1,285 @@
-import { createScheduledController } from 'cloudflare:test';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createScheduledController, runInDurableObject, SELF } from 'cloudflare:test';
+import { afterEach, expect, it, vi } from 'vitest';
 import worker from '../src';
-import type { Env } from '../src/env';
-import { PAGE_RETRY_MS } from '../src/page';
-import { CRONS } from '../src/schedule';
-import { axiomOk, env, freezeClock, pageTexts, recordingFetch } from './helpers';
+import { getSignerDOStub } from '../src/dos/SignerDO';
+import { archiveObjectKey } from '../src/relay/archive';
+import { directBatchPrefix, writeDirectBatch } from '../src/relay/direct-archive';
+import { scanHoles, type HoleScanState } from '../src/relay/holes';
+import {
+  auditBatch,
+  axiomOk,
+  captureLogs,
+  env,
+  freezeClock,
+  pageTexts,
+  recordingFetch,
+  uniqueStream,
+} from './helpers';
 
-const HOUR = (h: number) => Date.UTC(2026, 10, 25, h, 0, 0);
-const KEY = (h: number) => `checkpoints/2026-11-25T${String(h).padStart(2, '0')}:00:00.000Z.json`;
+const HOUR = 60 * 60_000;
 
-/** An archive whose immutable checkpoint write throws, so every hourly run fails. */
-function failingEnv(): Env {
-  return {
-    ...env,
-    AUDIT_ARCHIVE: {
-      ...env.AUDIT_ARCHIVE,
-      put: async () => {
-        throw new Error('r2 unavailable');
-      },
-      head: async () => null,
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+it('finds direct streams hourly and treats legacy archive keys as covered', async () => {
+  freezeClock();
+  const stream = uniqueStream('hourly-discovery');
+  const oldKey = archiveObjectKey(stream, 3);
+  // This body is deliberately opaque: the hourly check reads only the legacy key.
+  await env.AUDIT_ARCHIVE.put(oldKey, 'opaque archive fixture');
+  await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(5, 7, stream));
+  const http = recordingFetch(axiomOk);
+  vi.stubGlobal('fetch', http.impl);
+  await worker.scheduled(createScheduledController({ cron: '0 * * * *' }), env);
+  const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+  const state = await runInDurableObject(stub, (_instance, storage) =>
+    storage.storage.get<HoleScanState>('sequence_holes')
+  );
+  expect(state).toMatchObject({ legacyFloor: 3, highSeq: 7, holes: [{ fromSeq: 4, toSeq: 4 }] });
+  expect(await (await env.AUDIT_ARCHIVE.get(oldKey))?.text()).toBe('opaque archive fixture');
+  expect(http.requests).toEqual([]);
+});
+
+it('logs after an hour, retries a failed page next hour, then observes cooldown and late fill', async () => {
+  freezeClock();
+  const stream = uniqueStream('hourly-persistent');
+  await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(2, 2, stream));
+  const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+  const logs = captureLogs();
+  let slackDown = true;
+  const http = recordingFetch(request =>
+    slackDown ? new Response(null, { status: 503 }) : axiomOk(request)
+  );
+  vi.stubGlobal('fetch', http.impl);
+  const start = Date.now();
+  await stub.check(stream);
+  expect(logs.events()).not.toContain('audit_relay.sequence_hole');
+  vi.setSystemTime(start + HOUR);
+  await stub.check(stream);
+  expect(logs.events()).toContain('audit_relay.sequence_hole');
+  vi.setSystemTime(start + 24 * HOUR - 1);
+  await stub.check(stream);
+  expect(http.requests).toEqual([]);
+  vi.setSystemTime(start + 24 * HOUR);
+  await stub.check(stream);
+  expect(pageTexts(http.requests)).toEqual([
+    expect.stringContaining(`audit stream ${stream}: seq 1..1`),
+  ]);
+  slackDown = false;
+  vi.setSystemTime(start + 25 * HOUR);
+  await stub.check(stream);
+  expect(pageTexts(http.requests)).toHaveLength(2);
+  vi.setSystemTime(start + 26 * HOUR);
+  await stub.check(stream);
+  expect(pageTexts(http.requests)).toHaveLength(2);
+
+  await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(1, 1, stream));
+  vi.setSystemTime(start + 48 * HOUR);
+  await stub.check(stream);
+  expect(pageTexts(http.requests)).toHaveLength(2);
+  const state = await runInDurableObject(stub, (_instance, storage) =>
+    storage.storage.get<HoleScanState>('sequence_holes')
+  );
+  expect(state?.holes).toEqual([]);
+});
+
+it('pages the first deferred hole after the 256 tracked holes fill', async () => {
+  freezeClock();
+  const stream = uniqueStream('hourly-resumed-overflow');
+  const archive = env.AUDIT_ARCHIVE;
+  for (let seq = 2; seq <= 514; seq += 2) {
+    await writeDirectBatch(archive, auditBatch(seq, seq, stream));
+  }
+  const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+  const readState = () =>
+    runInDurableObject(stub, (_instance, state) =>
+      state.storage.get<HoleScanState>('sequence_holes')
+    );
+  const http = recordingFetch(axiomOk);
+  vi.stubGlobal('fetch', http.impl);
+  const start = Date.now();
+  await stub.check(stream);
+  expect(await readState()).toMatchObject({
+    highSeq: 512,
+    holes: Array.from({ length: 256 }, (_, i) => ({
+      fromSeq: 2 * i + 1,
+      toSeq: 2 * i + 1,
+      firstSeenAtMs: start,
+    })),
+  });
+
+  await writeDirectBatch(archive, auditBatch(1, 500, stream));
+  await writeDirectBatch(archive, auditBatch(501, 512, stream));
+  vi.setSystemTime(start + HOUR);
+  await stub.check(stream);
+  expect(await readState()).toMatchObject({
+    highSeq: 514,
+    holes: [{ fromSeq: 513, toSeq: 513, firstSeenAtMs: start + HOUR }],
+  });
+
+  vi.setSystemTime(start + 25 * HOUR - 1);
+  await stub.check(stream);
+  expect(pageTexts(http.requests)).toEqual([]);
+  vi.setSystemTime(start + 25 * HOUR);
+  await stub.check(stream);
+  expect(pageTexts(http.requests)).toEqual([
+    expect.stringContaining(`audit stream ${stream}: seq 513..513 missing from the archive`),
+  ]);
+});
+
+it('pages an already tracked hole at its original age after a split at capacity', async () => {
+  freezeClock();
+  const stream = uniqueStream('hourly-split-at-capacity');
+  const archive = env.AUDIT_ARCHIVE;
+  for (let seq = 4; seq <= 514; seq += 2) {
+    await writeDirectBatch(archive, auditBatch(seq, seq, stream));
+  }
+  const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+  const http = recordingFetch(axiomOk);
+  vi.stubGlobal('fetch', http.impl);
+  const start = Date.now();
+  await stub.check(stream);
+
+  vi.setSystemTime(start + 23 * HOUR);
+  await writeDirectBatch(archive, auditBatch(2, 2, stream));
+  await stub.check(stream);
+  const split = await runInDurableObject(stub, (_instance, state) =>
+    state.storage.get<HoleScanState>('sequence_holes')
+  );
+  expect(split?.holes).toEqual([
+    { fromSeq: 1, toSeq: 1, firstSeenAtMs: start },
+    { fromSeq: 3, toSeq: 3, firstSeenAtMs: start },
+    ...Array.from({ length: 255 }, (_, i) => ({
+      fromSeq: 5 + 2 * i,
+      toSeq: 5 + 2 * i,
+      firstSeenAtMs: start,
+    })),
+  ]);
+  expect(pageTexts(http.requests)).toEqual([]);
+
+  await writeDirectBatch(archive, auditBatch(1, 500, stream));
+  await writeDirectBatch(archive, auditBatch(501, 512, stream));
+  vi.setSystemTime(start + 24 * HOUR);
+  await stub.check(stream);
+  expect(pageTexts(http.requests)).toEqual([
+    expect.stringContaining(`audit stream ${stream}: seq 513..513 missing from the archive`),
+  ]);
+});
+
+it('does not page for an old hole filled behind a paused recheck cursor', async () => {
+  freezeClock();
+  const stream = uniqueStream('hourly-late-fill');
+  const archive = env.AUDIT_ARCHIVE;
+  for (const [fromSeq, toSeq] of [
+    [3, 500],
+    [501, 799],
+    [801, 1300],
+  ]) {
+    await writeDirectBatch(archive, auditBatch(fromSeq, toSeq, stream));
+  }
+
+  const nowMs = Date.now();
+  const firstSeenAtMs = nowMs - 25 * HOUR;
+  const first = { fromSeq: 1, toSeq: 2, firstSeenAtMs };
+  const second = { fromSeq: 800, toSeq: 800, firstSeenAtMs };
+  const paused = await scanHoles(
+    { list: options => archive.list({ ...options, limit: 2 }) },
+    {
+      stream,
+      legacyFloor: 0,
+      nowMs,
+      state: { legacyFloor: 0, highSeq: 1300, holes: [first, second], next: 'recheck' },
+      maxPages: 1,
+    }
+  );
+  expect(paused.pageCandidate).toBeNull();
+  expect(paused.state.recheck).toMatchObject({ nextSeq: 501 });
+  await writeDirectBatch(archive, auditBatch(1, 1, stream));
+  await writeDirectBatch(archive, auditBatch(2, 2, stream));
+  vi.setSystemTime(nowMs + HOUR);
+
+  const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+  await runInDurableObject(stub, (_instance, state) =>
+    state.storage.put({ legacy_floor: 0, sequence_holes: paused.state })
+  );
+  const http = recordingFetch(axiomOk);
+  vi.stubGlobal('fetch', http.impl);
+  await stub.check(stream);
+  expect(pageTexts(http.requests)).toEqual([]);
+  const state = await runInDurableObject(stub, (_instance, state) =>
+    state.storage.get<HoleScanState>('sequence_holes')
+  );
+  expect(state?.holes).toEqual([second]);
+});
+
+it('pages an old hole as unconfirmed when the final LIST budget is exhausted', async () => {
+  freezeClock();
+  const stream = uniqueStream('hourly-incomplete-recheck');
+  const archive = env.AUDIT_ARCHIVE;
+  for (let seq = 1; seq <= 5; seq++) {
+    await writeDirectBatch(archive, auditBatch(seq, seq, stream));
+  }
+  await writeDirectBatch(archive, auditBatch(6, 499, stream));
+  await writeDirectBatch(archive, auditBatch(501, 501, stream));
+
+  const prefix = directBatchPrefix(stream);
+  let finalLists = 0;
+  const smallFinalPages: Pick<R2Bucket, 'list'> = {
+    list(options) {
+      if (
+        options?.prefix === prefix &&
+        (options.startAfter === `${prefix}0000000000000001` || finalLists > 0)
+      ) {
+        finalLists++;
+        return archive.list({ ...options, limit: 1 });
+      }
+      return archive.list(options);
     },
-  } as unknown as Env;
-}
-
-describe('scheduled handler', () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.unstubAllGlobals();
-  });
-
-  it('lets a newer success win over a page in flight, then a stale retry stays quiet', async () => {
-    const held: Array<{ resolve: (response: Response) => void }> = [];
-    const posts: string[] = [];
-    const http = recordingFetch(request => {
-      if (request.url !== 'https://hooks.slack.test/audit-relay') return axiomOk();
-      // The raw body is the JSON page; the assertions match on its text.
-      posts.push(request.body ?? '');
-      const { promise, resolve } = Promise.withResolvers<Response>();
-      held.push({ resolve });
-      return promise;
+  };
+  const nowMs = Date.now();
+  const hole = { fromSeq: 500, toSeq: 500, firstSeenAtMs: nowMs - 25 * HOUR };
+  const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+  await runInDurableObject(stub, async (instance, state) => {
+    Object.defineProperty(instance, 'env', { value: { ...env, AUDIT_ARCHIVE: smallFinalPages } });
+    await state.storage.put({
+      legacy_floor: 0,
+      sequence_holes: {
+        legacyFloor: 0,
+        highSeq: 501,
+        holes: [hole],
+        next: 'recheck',
+        recheck: { startedAtMs: nowMs - HOUR, highSeq: 501, nextSeq: 501 },
+      } satisfies HoleScanState,
     });
-    vi.stubGlobal('fetch', http.impl);
-    const run = (hour: number, target: Env = failingEnv()) =>
-      worker.scheduled?.(
-        createScheduledController({
-          scheduledTime: HOUR(hour),
-          cron: CRONS.hourlyCheckpoint,
-        }),
-        target
-      );
-
-    // The first failure of the run claims and posts; the post is held open.
-    const failing = run(8);
-    await vi.waitFor(() => expect(held).toHaveLength(1));
-    expect(posts[0]).toContain(KEY(8));
-    expect(posts[0]).toContain('the next routine hourly run signs its own hour, not this one');
-    expect(posts[0]).not.toContain('not backfilled');
-
-    // A newer checkpoint succeeds while the post is still in flight: it owns the state now.
-    await expect(run(9, env)).resolves.toBeUndefined();
-
-    // The old post returns; its token no longer owns the state, so it cannot overwrite the success.
-    held[0].resolve(axiomOk());
-    await expect(failing).rejects.toThrow('r2 unavailable');
-    expect(posts).toHaveLength(1);
-
-    // A stale failure (older hour) is ignored: no reopen, no page.
-    await expect(run(8)).rejects.toThrow('r2 unavailable');
-    expect(posts).toHaveLength(1);
-
-    // The next new failure is its own episode and pages with its own hour.
-    const next = run(10);
-    await vi.waitFor(() => expect(held).toHaveLength(2));
-    expect(posts[1]).toContain(KEY(10));
-    held[1].resolve(axiomOk());
-    await expect(next).rejects.toThrow('r2 unavailable');
-    expect(posts).toHaveLength(2);
   });
 
-  it('keeps a rejected checkpoint page quiet for five minutes, even on the same hour', async () => {
-    freezeClock();
-    let slackDown = true;
-    const http = recordingFetch(request => {
-      if (request.url !== 'https://hooks.slack.test/audit-relay') return axiomOk();
-      return slackDown ? new Response('unavailable', { status: 503 }) : axiomOk();
-    });
-    vi.stubGlobal('fetch', http.impl);
-    const run = (hour: number, target: Env = failingEnv()) =>
-      worker.scheduled?.(
-        createScheduledController({
-          scheduledTime: HOUR(hour),
-          cron: CRONS.hourlyCheckpoint,
-        }),
-        target
-      );
+  const http = recordingFetch(axiomOk);
+  vi.stubGlobal('fetch', http.impl);
+  await stub.check(stream);
+  expect(finalLists).toBe(4);
+  expect(pageTexts(http.requests)).toEqual([
+    expect.stringContaining(
+      `audit stream ${stream}: seq 500..500 observed missing for at least 24 hours — unconfirmed (recheck incomplete)`
+    ),
+  ]);
+});
 
-    // A successful checkpoint closes the previous test's failure run: this is a fresh episode.
-    await expect(run(19, env)).resolves.toBeUndefined();
-
-    // The run's page is rejected: the failure is logged and the run still rejects.
-    await expect(run(20)).rejects.toThrow('r2 unavailable');
-    expect(pageTexts(http.requests)).toHaveLength(1);
-
-    // A rejection releases the token, not the five-minute cooldown for the same scheduled hour.
-    slackDown = false;
-    await expect(run(20)).rejects.toThrow('r2 unavailable');
-    expect(pageTexts(http.requests)).toHaveLength(1);
-    vi.setSystemTime(Date.now() + PAGE_RETRY_MS);
-
-    // Retry the same first-miss text once the cooldown expires.
-    await expect(run(20)).rejects.toThrow('r2 unavailable');
-    const pages = pageTexts(http.requests);
-    expect(pages).toHaveLength(2);
-    expect(pages[1]).toBe(pages[0]);
-
-    // Delivered once: the next failure of the run is quiet.
-    await expect(run(21)).rejects.toThrow('r2 unavailable');
-    expect(pageTexts(http.requests)).toHaveLength(2);
-  });
+it('still serves an existing historical public key without its private bytes', async () => {
+  const stub = getSignerDOStub(env);
+  const publicKey = {
+    kty: 'OKP',
+    crv: 'Ed25519',
+    x: 'test-public',
+    kid: 'test-kid',
+    use: 'sig',
+    alg: 'EdDSA',
+  };
+  await runInDurableObject(stub, (_instance, state) =>
+    state.storage.put('checkpoint_signing_key', { publicKey, pkcs8: 'test-private-placeholder' })
+  );
+  const response = await SELF.fetch('https://relay.test/.well-known/audit-checkpoint-keys.json');
+  expect(await response.json()).toEqual({ keys: [publicKey] });
 });

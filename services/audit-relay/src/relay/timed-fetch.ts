@@ -1,16 +1,15 @@
 /**
- * `http(url, init)` that aborts with a `TimeoutError` after `timeoutMs`, and with the caller's own
- * reason when `init.signal` aborts first. The timer is cleared as soon as the call settles:
- * `AbortSignal.timeout` keeps its timer pending for the full period, which holds a Durable Object
- * awake (and billed) after every fast answer.
+ * Bounds the request and its response reader, forwarding caller cancellation when present.
+ * Clear the timer on completion so successful requests don't hold the isolate awake.
  */
-export async function timedFetch(
+export async function timedFetch<T>(
   http: typeof fetch,
   url: string,
   init: RequestInit,
   timeoutMs: number,
-  what: string
-): Promise<Response> {
+  what: string,
+  consume: (response: Response) => Promise<T>
+): Promise<T> {
   const controller = new AbortController();
   const outer = init.signal;
   const forward = () => controller.abort(outer?.reason);
@@ -21,7 +20,7 @@ export async function timedFetch(
     timeoutMs
   );
   try {
-    return await http(url, { ...init, signal: controller.signal });
+    return await consume(await http(url, { ...init, signal: controller.signal }));
   } finally {
     clearTimeout(timer);
     outer?.removeEventListener('abort', forward);

@@ -27,10 +27,6 @@ import {
 } from './lifecycle.js';
 import { logger, withLogTags, type BillingLogFields } from './logger.js';
 import { bootstrapProvisionSubscription, resolveProvisionEntitlement } from './bootstrap.js';
-import {
-  isWorkerExportSchedule,
-  runWorkerExporter,
-} from '../../../scripts/secrets-migration/batch-copy/worker-exporter.mjs';
 
 const BootstrapProvisionSubscriptionSchema = z.object({
   userId: z.string().min(1),
@@ -364,11 +360,6 @@ export const handler: ExportedHandler<BillingWorkerEnv, BillingQueueMessage> = {
   },
 
   async scheduled(controller, env) {
-    if (isWorkerExportSchedule(controller)) {
-      await runWorkerExporter(controller, env, 'kiloclaw-billing');
-      return;
-    }
-
     const runId = crypto.randomUUID();
 
     if (controller.cron === TRIAL_INACTIVITY_DAILY_CRON) {

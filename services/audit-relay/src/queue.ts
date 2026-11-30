@@ -1,10 +1,9 @@
-import { decodeAuditBatch } from '@kilocode/sts-contracts';
-import type { AuditBatch } from '@kilocode/sts-contracts';
+import { AuditBatchSchema, decodeAuditBatchJson, type AuditBatch } from '@kilocode/sts-contracts';
 import type { Env } from './env';
 import { deadLetterKey, putImmutable, readBackExact } from './relay/archive';
 import { AxiomDeliveryError, deliverBatch } from './relay/direct-archive';
 import { errorName } from './relay/error-name';
-import { streamRefusal } from './relay/stream-producer';
+import { isCredentialIssuanceDelivery, streamRefusal } from './relay/stream-producer';
 
 const DLQ_SUFFIX = '-dlq';
 /**
@@ -63,15 +62,31 @@ export async function handleQueue(batch: MessageBatch<unknown>, env: Env): Promi
 
 async function handleMessage(message: Message<unknown>, queue: string, env: Env): Promise<void> {
   const bytes = toBytes(message.body);
-  const auditBatch = bytes === null ? null : await decodeMessage(bytes);
-  if (auditBatch === null || bytes === null) {
-    await quarantine(message, queue, null, 'undecodable', env);
+  const decoded = bytes === null ? message.body : await decodeMessage(bytes);
+  const parsed = bytes === null ? null : AuditBatchSchema.safeParse(decoded);
+  if (bytes === null || !parsed?.success) {
+    await quarantine(
+      message,
+      queue,
+      null,
+      'undecodable',
+      env,
+      isCredentialIssuanceDelivery(queue, decoded)
+    );
     return;
   }
+  const auditBatch = parsed.data;
 
-  const refusal = streamRefusal(auditBatch, queue);
+  const refusal = streamRefusal(auditBatch, queue, env.AUDIT_ENVIRONMENT);
   if (refusal !== null) {
-    await quarantine(message, queue, auditBatch, `refused_${refusal}`, env);
+    await quarantine(
+      message,
+      queue,
+      auditBatch,
+      `refused_${refusal}`,
+      env,
+      isCredentialIssuanceDelivery(queue, auditBatch)
+    );
     return;
   }
 
@@ -146,20 +161,27 @@ function retryDelivery(
 
 /**
  * Quarantines one poison body: an undecodable message, or one that does not belong to its queue.
- * The raw bytes are written create-only under `dead-letter/unknown/<enqueue time>-<id>.gz` and are
- * never sent to a sink. The message is acked only once that immutable copy is proven, and retried
- * otherwise. This is not a fallback for a valid batch whose R2 write failed: those stay unacked.
+ * Writes create-only under `dead-letter/unknown/`, then acks only when retained. For a refused
+ * credential issuance delivery, retain refusal metadata rather than unvalidated input bytes.
+ * Valid batches with sink failures stay unacked and do not take this path.
  */
 async function quarantine(
   message: Message<unknown>,
   queue: string,
   auditBatch: AuditBatch | null,
   reason: string,
-  env: Env
+  env: Env,
+  metadataOnly: boolean
 ): Promise<void> {
-  const log = { queue, stream: auditBatch?.stream ?? null, fromSeq: auditBatch?.fromSeq ?? null };
+  const log = {
+    queue,
+    stream: metadataOnly ? null : (auditBatch?.stream ?? null),
+    fromSeq: metadataOnly ? null : (auditBatch?.fromSeq ?? null),
+  };
   const key = deadLetterKey(null, message.timestamp, message.id);
-  const bytes = rawBytes(message.body);
+  const bytes = metadataOnly
+    ? new TextEncoder().encode(JSON.stringify({ queue, reason }))
+    : rawBytes(message.body);
   let proven = false;
   let stage: 'put' | 'readback' = 'put';
   let error = '';
@@ -205,7 +227,7 @@ async function quarantine(
       event: 'audit_relay.dead_letter_given_up',
       ...log,
       key,
-      toSeq: auditBatch?.toSeq ?? null,
+      toSeq: metadataOnly ? null : (auditBatch?.toSeq ?? null),
       reason,
       attempts: message.attempts,
       acked: true,
@@ -225,9 +247,9 @@ function rawBytes(body: unknown): Uint8Array {
   }
 }
 
-async function decodeMessage(bytes: Uint8Array): Promise<AuditBatch | null> {
+async function decodeMessage(bytes: Uint8Array): Promise<unknown> {
   try {
-    return await decodeAuditBatch(bytes);
+    return await decodeAuditBatchJson(bytes);
   } catch {
     return null;
   }

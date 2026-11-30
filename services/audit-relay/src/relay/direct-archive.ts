@@ -2,9 +2,16 @@ import type { AuditBatch, AuditEvent } from '@kilocode/sts-contracts';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { Env } from '../env';
 import { secretsFor } from '../secrets';
-import { archiveStreamPrefix, gzipJson, putImmutable, type ArchiveBucket } from './archive';
+import {
+  archiveStreamPrefix,
+  gzipJson,
+  gzipText,
+  putImmutable,
+  type ArchiveBucket,
+} from './archive';
 import { ingestAuditEvents, type AxiomIngestResult } from './axiom';
 import { canonicalJson } from './canonical';
+import { CREDENTIAL_ISSUANCE_STREAM } from './credential-issuance';
 import { errorName } from './error-name';
 
 /**
@@ -63,8 +70,16 @@ function rangeOf(batch: Pick<AuditBatch, 'fromSeq' | 'toSeq'>): {
  * digest covers content only, so two encodings of the same batch name the same object.
  */
 export async function directBatchKey(stream: string, batch: AuditBatch): Promise<string> {
+  return keyForCanonicalBatch(stream, batch, canonicalJson(batch));
+}
+
+async function keyForCanonicalBatch(
+  stream: string,
+  batch: AuditBatch,
+  canonical: string
+): Promise<string> {
   const { fromSeq, toSeq } = rangeOf(batch);
-  const digest = await sha256Hex(canonicalJson(batch));
+  const digest = await sha256Hex(canonical);
   return `${directBatchPrefix(stream)}${padded(fromSeq)}-${padded(toSeq)}-${digest}.gz`;
 }
 
@@ -94,17 +109,19 @@ export function describeDirectBatchKey(stream: string, key: string): DirectBatch
 }
 
 /**
- * Writes one batch create-only. `envelope` is the queue's already-decoded gzip body, so the hot
- * path does not compress twice. The key identifies validated content and the prefix is locked,
- * so the ordinary matching conditional-write result needs no readback.
+ * Writes one batch create-only. Preserve the producer's gzip bytes for existing audit streams.
+ * A C4 archive object stores only the canonical JSON its key authenticates, not the wire bytes.
  */
 export async function writeDirectBatch(
   bucket: ArchiveBucket,
   batch: AuditBatch,
   envelope?: Uint8Array
 ): Promise<'written' | 'existing'> {
-  const key = await directBatchKey(batch.stream, batch);
-  const body = envelope === undefined ? await gzipJson(batch) : envelope;
+  const canonical = canonicalJson(batch);
+  const key = await keyForCanonicalBatch(batch.stream, batch, canonical);
+  const body = batch.stream.startsWith(CREDENTIAL_ISSUANCE_STREAM)
+    ? await gzipText(canonical)
+    : (envelope ?? (await gzipJson(batch)));
   return putImmutable(bucket, key, body, 'application/gzip');
 }
 

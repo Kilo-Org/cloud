@@ -251,6 +251,7 @@ describe('STS scope registry', () => {
         ],
       },
       'usage-ingest': { scopes: ['usage-ingest:sts.canary', 'usage-ingest:usage.publish'] },
+      'audit-relay': { scopes: ['audit-relay:credential-issuance.publish'] },
       canary: { scopes: ['canary:denied-probe'] },
       'uts-feed': { scopes: ['uts-feed:revocation.read'] },
       uts: {

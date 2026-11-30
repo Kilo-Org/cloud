@@ -404,6 +404,16 @@ const EXCEPTIONS = {
     signals: { 'verify-library': 1 },
     pins: ["'@kilocode/verify'", 'issuer: UTS_ENDPOINTS[configured.environment].issuer'],
   },
+  'services/audit-relay/src/credential-issuance-ingress.ts': {
+    reason: 'C4 receipt ingress: STS service tokens only, for the Web workload; no user verifier',
+    signals: { 'verify-library': 1 },
+    pins: [
+      "'@kilocode/verify'",
+      'const { audience, scope } = STS_CREDENTIAL_ISSUANCE_PUBLISH;',
+      "{ issuer: 'sts', scope }",
+      "result.caller.kind !== 'service' || result.caller.workload !== 'web'",
+    ],
+  },
   'services/code-review-infra/src/backend-auth.ts': {
     reason:
       'Outside decision Q1: the review routes take the BACKEND_AUTH_TOKEN bearer, a Kilo shared secret, through backendAuthMiddleware (moved here from src/index.ts), or an STS service token for the code-review audience under BACKEND_CREDENTIAL_ACCEPT; recorded for a decision',

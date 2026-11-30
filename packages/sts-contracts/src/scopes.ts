@@ -35,6 +35,12 @@ export const STS_USAGE_PUBLISH = {
   scope: 'usage-ingest:usage.publish',
 } as const;
 
+/** Web publishes completion receipts through the audit relay's dedicated HTTPS ingress. */
+export const STS_CREDENTIAL_ISSUANCE_PUBLISH = {
+  audience: 'audit-relay',
+  scope: 'audit-relay:credential-issuance.publish',
+} as const;
+
 /** Usage Ingest's queue consumer records usage at the web app's private record routes. */
 export const STS_USAGE_RECORD = { audience: 'web', scope: 'web:usage.record' } as const;
 
@@ -710,6 +716,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
     ],
   },
   'usage-ingest': { scopes: ['usage-ingest:sts.canary', STS_USAGE_PUBLISH.scope] },
+  [STS_CREDENTIAL_ISSUANCE_PUBLISH.audience]: { scopes: [STS_CREDENTIAL_ISSUANCE_PUBLISH.scope] },
   [STS_DENIED_PROBE.audience]: { scopes: [STS_DENIED_PROBE.scope] },
   'uts-feed': { scopes: ['uts-feed:revocation.read'] },
   uts: {

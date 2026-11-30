@@ -5,8 +5,8 @@
 # Percent-escape the first character of each marker within a path so it is not embedded in this file.
 .github/actions/sts-bundle/README.md	92fac646665f1ab43b1f12150617741701cc7b3572092d0e42891bf9bf0333d4	none
 .github/actions/sts-bundle/action.yml	d03b52f70cb457c98e5aa2925b7ac3c732da9de03d9951f33586f83c75ac9442	none
-.github/workflows/deploy-production.yml	f9ea1d81109f3b4adc169841b50a214d693f4f7b099f05c161ce1219bd21f468	none
-.github/workflows/deploy-staging.yml	6edfbce4bb86f5337f25d1e3ebd91ded40699398938321f6d41dc922f3beb353	none
+.github/workflows/deploy-production.yml	48cebd44da7cab771e14c5cafd085b4afbc92f583f3e72fb37e8cee38cec0078	none
+.github/workflows/deploy-staging.yml	6bcc333b531746f6745443dddcd62d90204caf1458734abeeb85ed6e7b66f2f0	none
 .github/workflows/kilo-app-changelog-history.yml	a5b0eb8167b3a505b502cd6709ea4ce89517226db36d9904ad46bd9c56ba1b13	none
 .plans/contributor-champion-credits.md	755e95413d89df1ce7c56cc44f2736534f19ddad1cd74422ac0e5503752c58e1	none
 .plans/kilo-pass-welcome-promo-card-fingerprint-guard.md	6f3360e4967af6a8eb35259e5c99db05317d24b4b41dac88ea95f155457c286a	none

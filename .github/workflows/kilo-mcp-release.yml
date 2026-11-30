@@ -93,7 +93,7 @@ jobs:
 
       - name: Mount pnpm store
         if: steps.check.outputs.candidate == 'true'
-        uses: ./.github/actions/pnpm-store
+        uses: $/.github/actions/pnpm-store
 
       - name: Setup Node
         if: steps.check.outputs.candidate == 'true'

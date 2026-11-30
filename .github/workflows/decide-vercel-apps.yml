@@ -152,7 +152,7 @@ jobs:
         continue-on-error: true
 
       - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
+        uses: $/.github/actions/pnpm-store
         continue-on-error: true
 
       - name: Setup Node.js

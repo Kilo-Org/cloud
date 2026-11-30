@@ -28,15 +28,15 @@ for (const cachingDisabled of [undefined, false, true]) {
       copyFileSync(join(root, 'wrangler.jsonc'), join(directory, 'wrangler.jsonc'));
       symlinkSync(join(root, 'node_modules'), join(directory, 'node_modules'));
       if (cachingDisabled === true) {
-        // Production may flip `SECRETS_SOURCE` to `sts`; staging binds no STS, so the renderer must
-        // pin the store source instead of copying the flip into a Worker that would refuse reads.
+        // Exercise production with comparison enabled: staging must strip it and keep the store source.
         const sourcePath = join(directory, 'wrangler.jsonc');
-        const flipped = readFileSync(sourcePath, 'utf8').replaceAll(
-          '"SECRETS_SOURCE": "secrets-store"',
+        const source = readFileSync(sourcePath, 'utf8');
+        const withComparison = source.replace(
+          '"SECRETS_SOURCE": "sts"',
           '"SECRETS_SOURCE": "sts", "SECRETS_COMPARE_ENABLED": "true"'
         );
-        assert.notEqual(flipped, readFileSync(sourcePath, 'utf8'), 'the flip must reach the copy');
-        writeFileSync(sourcePath, flipped);
+        assert.notEqual(withComparison, source, 'expected production STS');
+        writeFileSync(sourcePath, withComparison);
       }
       const manifest = {
         accountID: '0123456789abcdef0123456789abcdef',

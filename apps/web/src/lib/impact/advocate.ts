@@ -6,11 +6,11 @@ import type { User } from '@kilocode/db/schema';
 import {
   IMPACT_ADVOCATE_ACCOUNT_SID,
   IMPACT_ADVOCATE_API_BASE_URL,
-  IMPACT_ADVOCATE_AUTH_TOKEN,
   IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID,
   IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID,
   IMPACT_ADVOCATE_TENANT_ALIAS,
 } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { logImpactReferralDebug, truncateForLog } from '@/lib/impact/debug';
 import { ImpactAdvocateProgramKey, ImpactReferralProduct } from '@kilocode/db/schema-types';
@@ -256,7 +256,8 @@ function getImpactAdvocatePublicConfig(
 
   const accountSid = configuredValue(IMPACT_ADVOCATE_ACCOUNT_SID);
   const authTokenConfigured = Boolean(
-    configuredValue(IMPACT_ADVOCATE_AUTH_TOKEN) || serverSecretFromSts('IMPACT_ADVOCATE_AUTH_TOKEN')
+    serverSecretFromSts('IMPACT_ADVOCATE_AUTH_TOKEN') ||
+    configuredValue(getEnvVariable('IMPACT_ADVOCATE_AUTH_TOKEN'))
   );
   const tenantAlias = configuredValue(IMPACT_ADVOCATE_TENANT_ALIAS);
   const programId = scopedValues.programId;
@@ -293,9 +294,11 @@ async function getImpactAdvocateConfig(
     return null;
   }
 
-  const authToken = configuredValue(
-    await readServerSecret('IMPACT_ADVOCATE_AUTH_TOKEN', IMPACT_ADVOCATE_AUTH_TOKEN)
-  );
+  const selected = serverSecretFromSts('IMPACT_ADVOCATE_AUTH_TOKEN');
+  const token = await readServerSecret('IMPACT_ADVOCATE_AUTH_TOKEN').catch(() => {
+    throw new Error('Impact Advocate API auth token is unavailable');
+  });
+  const authToken = selected ? token : configuredValue(token);
   if (!authToken) {
     return null;
   }

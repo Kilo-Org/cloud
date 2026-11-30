@@ -7,7 +7,6 @@ import { validateCodingPlanCredential } from '@/lib/coding-plans/inventory-valid
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID: 'test-byteplus-access',
-  BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY: 'test-byteplus-secret',
 }));
 
 const mockDirectModel = jest.fn((modelId: string) => ({ directModelId: modelId }));
@@ -41,11 +40,13 @@ const mockLogWarning = mockedSentryLogger.mock.results[0]?.value as jest.Mock;
 
 const gatewayEnvName = 'VERCEL_AI_GATEWAY_API_KEY';
 const gatewayKey = 'synthetic-legacy-gateway-key';
-let previousGatewayEnv: string | undefined;
 
 beforeEach(() => {
-  previousGatewayEnv = process.env[gatewayEnvName];
-  process.env[gatewayEnvName] = gatewayKey;
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    [gatewayEnvName]: gatewayKey,
+    BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY: 'test-byteplus-secret',
+  });
   mockedListBytePlusSeatsByUsername.mockResolvedValue([
     {
       seatId: 'seat-lite',
@@ -59,8 +60,7 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.__kilocodeServerSecretRead = undefined;
-  if (previousGatewayEnv === undefined) delete process.env[gatewayEnvName];
-  else process.env[gatewayEnvName] = previousGatewayEnv;
+  jest.restoreAllMocks();
   jest.clearAllMocks();
 });
 

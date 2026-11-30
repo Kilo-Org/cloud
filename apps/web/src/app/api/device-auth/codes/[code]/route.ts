@@ -11,8 +11,7 @@ import { verifyDeviceAuthViewerToken } from '@/lib/device-auth/device-auth-viewe
 import { checkRateLimit } from '@vercel/firewall';
 import crypto from 'node:crypto';
 import * as Sentry from '@sentry/nextjs';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import {
   auditAuthRoute,
@@ -90,7 +89,7 @@ const DEVICE_AUTH_DENY_RATE_LIMIT_ID = 'device-auth-deny';
 
 async function getDenyRateLimitKey(userId: string): Promise<string> {
   return crypto
-    .createHmac('sha256', await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET))
+    .createHmac('sha256', await readNextAuthSecret())
     .update(userId)
     .digest('base64url');
 }
@@ -98,7 +97,7 @@ async function getDenyRateLimitKey(userId: string): Promise<string> {
 /** The device presents the poll secret as the code, so the secret never becomes a rate-limit key in the clear. */
 async function getDeviceCancelRateLimitKey(code: string): Promise<string> {
   return crypto
-    .createHmac('sha256', await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET))
+    .createHmac('sha256', await readNextAuthSecret())
     .update(code)
     .digest('base64url');
 }

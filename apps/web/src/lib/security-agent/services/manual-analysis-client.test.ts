@@ -3,12 +3,22 @@ import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
 import { submitManualAnalysisStart } from './manual-analysis-client';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'test-internal-secret',
   SECURITY_AUTO_ANALYSIS_WORKER_URL: 'https://security-auto-analysis.test',
 }));
 
 const mockFetch = jest.fn();
 global.fetch = mockFetch;
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'test-internal-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 describe('submitManualAnalysisStart', () => {
   beforeEach(() => {
@@ -253,7 +263,6 @@ describe('submitManualAnalysisStart env configuration', () => {
   it('throws a stable PRECONDITION_FAILED TRPCError when SECURITY_AUTO_ANALYSIS_WORKER_URL is empty (not a raw Error)', async () => {
     jest.resetModules();
     jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
-      INTERNAL_API_SECRET: 'test-internal-secret',
       SECURITY_AUTO_ANALYSIS_WORKER_URL: '',
     }));
     const mod = await import('./manual-analysis-client');
@@ -272,8 +281,8 @@ describe('submitManualAnalysisStart env configuration', () => {
 
   it('throws a stable PRECONDITION_FAILED TRPCError when INTERNAL_API_SECRET is empty (not a raw Error)', async () => {
     jest.resetModules();
+    process.env.INTERNAL_API_SECRET = '';
     jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
-      INTERNAL_API_SECRET: '',
       SECURITY_AUTO_ANALYSIS_WORKER_URL: 'https://security-auto-analysis.test',
     }));
     const mod = await import('./manual-analysis-client');

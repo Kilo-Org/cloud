@@ -1,6 +1,7 @@
 import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
 import { NextRequest } from 'next/server';
 import jwt from 'jsonwebtoken';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { validateAuthorizationHeader } from '@kilocode/web-shared/lib/tokens';
 import {
   KILO_API_AUDIENCE,
@@ -9,15 +10,9 @@ import {
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
 
-const mockConfig: { secret: string | undefined; modern: boolean } = {
-  secret: 'mint-secret',
-  modern: true,
-};
+const mockConfig = { modern: true };
+const originalEnv = process.env;
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get BOT_TOKEN_MINT_SECRET() {
-    return mockConfig.secret;
-  },
-  NEXTAUTH_SECRET: 'bot-token-signing-secret',
   isResourceTokenIssuanceEnabled: jest.fn(() => mockConfig.modern),
 }));
 
@@ -91,11 +86,19 @@ const validBody = { userId: BOT_ID, organizationId: ORG_ID };
 describe('POST /api/internal/bot-token', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockConfig.secret = 'mint-secret';
+    process.env = {
+      ...originalEnv,
+      BOT_TOKEN_MINT_SECRET: 'mint-secret',
+      NEXTAUTH_SECRET: 'bot-token-signing-secret',
+    };
     mockConfig.modern = true;
     mockUserRows.length = 0;
     mockMembershipRows.length = 0;
     mockSelectCallCount = 0;
+  });
+
+  afterEach(() => {
+    process.env = originalEnv;
   });
 
   describe('auth', () => {
@@ -112,7 +115,8 @@ describe('POST /api/internal/bot-token', () => {
     });
 
     it.each([undefined, ''])('fails closed when the mint secret is %p', async secret => {
-      mockConfig.secret = secret;
+      if (secret === undefined) delete process.env.BOT_TOKEN_MINT_SECRET;
+      else process.env.BOT_TOKEN_MINT_SECRET = secret;
       mockUserRows.push(eligibleBot());
       mockMembershipRows.push(membership('member'));
       const res = await POST(createRequest(validBody, { authorization: 'Bearer ' }));
@@ -120,6 +124,29 @@ describe('POST /api/internal/bot-token', () => {
       const resWithAnyToken = await POST(createRequest(validBody, { authorization: 'Bearer x' }));
       expect(resWithAnyToken.status).toBe(401);
     });
+
+    it.each(['blank', 'denied'])(
+      'refuses the environment bearer when the selected read is %s',
+      async failure => {
+        const previous = globalThis.__kilocodeServerSecretRead;
+        const read = jest.fn(async () => {
+          if (failure === 'denied') throw new Error('Selected mint credential denied');
+          return '  ';
+        });
+        installServerSecretRead(
+          Object.assign(read, { fromSts: (name: string) => name === 'BOT_TOKEN_MINT_SECRET' })
+        );
+        try {
+          const response = await POST(createRequest(validBody));
+          expect(response.status).toBe(401);
+          expect(await response.json()).toEqual({ error: 'Unauthorized' });
+          expect(read).toHaveBeenCalledWith('BOT_TOKEN_MINT_SECRET', '');
+          expect(mockSelectCallCount).toBe(0);
+        } finally {
+          globalThis.__kilocodeServerSecretRead = previous;
+        }
+      }
+    );
   });
 
   it.each([
@@ -243,14 +270,17 @@ describe('POST /api/internal/bot-token', () => {
       expect(isResourceTokenIssuanceEnabled).toHaveBeenCalledWith('internal-bot');
 
       const headers = new Headers({ authorization: `Bearer ${token}` });
+      const api = await validateAuthorizationHeader(headers, {
+        expectedAudience: KILO_API_AUDIENCE,
+      });
+      const gateway = await validateAuthorizationHeader(headers, {
+        expectedAudience: KILO_GATEWAY_AUDIENCE,
+      });
+      expect(api.error).toBeUndefined();
+      expect(gateway.error).toBeUndefined();
       expect(
-        validateAuthorizationHeader(headers, { expectedAudience: KILO_API_AUDIENCE }).error
-      ).toBeUndefined();
-      expect(
-        validateAuthorizationHeader(headers, { expectedAudience: KILO_GATEWAY_AUDIENCE }).error
-      ).toBeUndefined();
-      expect(
-        validateAuthorizationHeader(headers, { expectedAudience: 'unrelated-audience' }).error
+        (await validateAuthorizationHeader(headers, { expectedAudience: 'unrelated-audience' }))
+          .error
       ).toMatch(/^Invalid token/);
     }
   );
@@ -286,12 +316,12 @@ describe('POST /api/internal/bot-token', () => {
       expect(new Date(expiresAt).getTime()).toBe(claims.exp! * 1000);
 
       const headers = new Headers({ authorization: `Bearer ${token}` });
-      expect(
-        validateAuthorizationHeader(headers, { expectedAudience: audience }).error
-      ).toBeUndefined();
-      expect(
-        validateAuthorizationHeader(headers, { expectedAudience: otherAudience }).error
-      ).toMatch(/^Invalid token/);
+      const accepted = await validateAuthorizationHeader(headers, { expectedAudience: audience });
+      const refused = await validateAuthorizationHeader(headers, {
+        expectedAudience: otherAudience,
+      });
+      expect(accepted.error).toBeUndefined();
+      expect(refused.error).toMatch(/^Invalid token/);
 
       const secret = 'bot-token-signing-secret';
       await expect(

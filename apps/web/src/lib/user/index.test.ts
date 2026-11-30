@@ -221,7 +221,6 @@ import type * as EmailModule from '@kilocode/web-shared/lib/email';
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
   BOUNCER_URL: 'https://bouncer.example.com',
-  INTERNAL_API_SECRET: 'test-internal-secret',
 }));
 
 jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
@@ -324,6 +323,17 @@ function chatGptConnectionColumns(accessToken: string) {
     status: 'connected',
   });
 }
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'test-internal-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 describe('User', () => {
   // Shared cleanup for all tests in this suite to prevent data pollution

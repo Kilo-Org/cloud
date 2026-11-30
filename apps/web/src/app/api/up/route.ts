@@ -1,6 +1,5 @@
 import { timingSafeEqual } from '@kilocode/encryption';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-import { UPTIME_PROBE_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import { microdollar_usage } from '@kilocode/db/schema';
@@ -43,9 +42,7 @@ async function evaluateUptime(): Promise<ProbeResult> {
 
 export async function GET(request: Request): Promise<NextResponse<StatusDetails>> {
   const token = extractBearerToken(request.headers.get('authorization'));
-  const secret = token
-    ? await readServerSecret('UPTIME_PROBE_SECRET', UPTIME_PROBE_SECRET).catch(() => '')
-    : '';
+  const secret = token ? await readServerSecret('UPTIME_PROBE_SECRET').catch(() => '') : '';
   if (!token || !secret || !timingSafeEqual(token, secret)) {
     return NextResponse.json(
       { database: false, recentAIActivity: false },

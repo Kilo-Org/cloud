@@ -9,12 +9,6 @@ import { createPagesAuthCode } from '@/lib/pages-auth/pages-auth-code';
 import { getUserAuthProviders } from '@/lib/user';
 import { POST } from './route';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'synthetic-pages-auth-exchange-secret',
-  PAGES_AUTH_SECRET: 'p'.repeat(40),
-  PAGES_DEV_AUTH_SECRET: 'd'.repeat(40),
-}));
-
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: jest.fn(),
 }));
@@ -98,6 +92,12 @@ function tokenFor(
 
 describe('POST /api/pages-auth/exchange', () => {
   beforeEach(() => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      NEXTAUTH_SECRET: NEXTAUTH_TEST_SECRET,
+      PAGES_AUTH_SECRET: SECRET,
+      PAGES_DEV_AUTH_SECRET: DEV_SECRET,
+    });
     jest.clearAllMocks();
     jest.useFakeTimers();
     jest.setSystemTime(NOW);
@@ -113,6 +113,7 @@ describe('POST /api/pages-auth/exchange', () => {
   });
 
   afterEach(() => {
+    jest.restoreAllMocks();
     jest.useRealTimers();
   });
 

@@ -1,4 +1,3 @@
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import 'server-only';
 import { readFileSync } from 'node:fs';
 import Stripe from 'stripe';
@@ -35,10 +34,7 @@ function stripeClientFor(secretKey: string): Stripe {
  * module loads; under `SECRETS_SOURCE=sts` a failed read rejects.
  */
 export async function getStripeClient(): Promise<Stripe> {
-  const secretKey = await readServerSecret(
-    'STRIPE_SECRET_KEY',
-    getEnvVariable('STRIPE_SECRET_KEY')
-  );
+  const secretKey = await readServerSecret('STRIPE_SECRET_KEY');
   if (!secretKey) {
     throw new Error('STRIPE_SECRET_KEY environment variable is not set');
   }

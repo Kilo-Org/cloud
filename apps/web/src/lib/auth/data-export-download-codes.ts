@@ -3,8 +3,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { magic_link_tokens } from '@kilocode/db/schema';
 import { randomInt, randomUUID, createHmac } from 'crypto';
 import { DOWNLOAD_CODE_LENGTH } from '@/app/(app)/data-exports/data-export-contract';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 
@@ -31,7 +30,7 @@ const RESEND_COOLDOWN_SECONDS = 60;
  * database leak does not permit offline enumeration of the code space.
  */
 async function hashDownloadCode(email: string, exportId: string, code: string): Promise<string> {
-  return createHmac('sha256', await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET))
+  return createHmac('sha256', await readNextAuthSecret())
     .update(`${DOWNLOAD_CODE_PURPOSE}:${email}:${exportId}:${code}`)
     .digest('hex');
 }

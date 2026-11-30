@@ -1,17 +1,12 @@
 import { captureException } from '@sentry/nextjs';
 import { NextResponse } from 'next/server';
 
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
 import { sendCodingPlanInventorySlackSummary } from '@/lib/coding-plans/inventory-slack-summary';
 
-if (!CRON_SECRET) {
-  throw new Error('CRON_SECRET is not configured in environment variables');
-}
-
 export async function GET(request: Request) {
-  const cronSecret = await readServerSecret('CRON_SECRET', CRON_SECRET).catch(() => '');
+  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
   if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }

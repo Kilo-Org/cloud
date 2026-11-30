@@ -4,7 +4,6 @@ const mockedWarnExceptInTest = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   AUTO_ROUTING_WORKER_URL: '',
-  INTERNAL_API_SECRET: '',
 }));
 
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({

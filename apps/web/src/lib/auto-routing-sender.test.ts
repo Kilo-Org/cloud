@@ -7,7 +7,6 @@ const mockSwitches: Record<string, string | undefined> = {};
 const mockWorkerUrl = { value: 'https://auto-routing.kiloapps.io' };
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
-  INTERNAL_API_SECRET: 'legacy-internal-secret',
   get AUTO_ROUTING_WORKER_URL() {
     return mockWorkerUrl.value;
   },
@@ -164,6 +163,17 @@ function workerCalls() {
 function sentAuthorization(index = 0): string | null {
   return new Headers(workerCalls()[index]?.[1]?.headers).get('authorization');
 }
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'legacy-internal-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 beforeEach(() => {
   for (const key of Object.keys(mockSwitches)) delete mockSwitches[key];

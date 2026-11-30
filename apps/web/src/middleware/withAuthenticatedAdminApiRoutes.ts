@@ -66,7 +66,7 @@ export const withAuthenticatedAdminApiRoutes: MiddlewareFactory = nextMiddleware
       installWebRuntimeSecrets();
       const secret = await readServerSecret(
         'NEXTAUTH_SECRET',
-        process.env.NEXTAUTH_SECRET ?? process.env.AUTH_SECRET ?? ''
+        () => process.env.NEXTAUTH_SECRET ?? process.env.AUTH_SECRET ?? ''
       );
       return withAuth(nextMiddleware, {
         secret,

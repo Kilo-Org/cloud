@@ -15,7 +15,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import jwt from 'jsonwebtoken';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   validateAuthorizationHeader,
   isRejectedCredentialReason,
@@ -459,8 +459,7 @@ const mockedResolveOpenRouterModelAlias = jest.mocked(resolveOpenRouterModelAlia
 /** Like the OpenRouter catalog stub, Vercel's list accepts every model unless a test narrows it. */
 const everyVercelModel = { has: () => true } as unknown as ReadonlySet<string>;
 
-const originalEnkryptKey = process.env.ENKRYPT_API_KEY;
-
+const originalEnkryptApiKey = process.env.ENKRYPT_API_KEY;
 beforeEach(() => {
   process.env.ENKRYPT_API_KEY = 'test-enkrypt-key';
   mockedGetVercelLanguageModelIds.mockResolvedValue(everyVercelModel);
@@ -468,10 +467,9 @@ beforeEach(() => {
   mockedResolveOpenRouterModelAlias.mockImplementation(async modelId => modelId);
 });
 afterEach(() => {
-  if (originalEnkryptKey === undefined) delete process.env.ENKRYPT_API_KEY;
-  else process.env.ENKRYPT_API_KEY = originalEnkryptKey;
+  if (originalEnkryptApiKey === undefined) delete process.env.ENKRYPT_API_KEY;
+  else process.env.ENKRYPT_API_KEY = originalEnkryptApiKey;
 });
-
 const mockedEmitApiMetricsForResponse = jest.mocked(emitApiMetricsForResponse);
 const mockedAccountForMicrodollarUsage = jest.mocked(accountForMicrodollarUsage);
 function usageAccountingResult(
@@ -620,7 +618,7 @@ function signedToken(audience: string) {
       apiTokenPepper: 'test-pepper',
       aud: audience,
     },
-    NEXTAUTH_SECRET,
+    getEnvVariable('NEXTAUTH_SECRET'),
     { algorithm: 'HS256' }
   );
 }
@@ -633,14 +631,14 @@ function signedTokenWithVersion(audience: string, version: number) {
       apiTokenPepper: 'test-pepper',
       aud: audience,
     },
-    NEXTAUTH_SECRET,
+    getEnvVariable('NEXTAUTH_SECRET'),
     { algorithm: 'HS256' }
   );
 }
 
 function setSignedTokenAuth(token: string, authenticatedResult: AuthResult) {
   mockedGetUserFromAuth.mockImplementation(async options => {
-    const validation = validateAuthorizationHeader(
+    const validation = await validateAuthorizationHeader(
       new Headers({ authorization: `Bearer ${token}` }),
       { expectedAudience: options.expectedAudience }
     );
@@ -1007,7 +1005,7 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
           resourceId: 'workspace_123',
         },
       },
-      NEXTAUTH_SECRET,
+      getEnvVariable('NEXTAUTH_SECRET'),
       { algorithm: 'HS256' }
     );
     const user = { id: 'user-123', google_user_email: 'test@example.com' } as User;
@@ -1015,7 +1013,7 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
     /** Mirrors `getUserFromAuth`, which passes its attestation check to the token validation. */
     function setRuntimeTokenAuth(runtimeProxyAttestationVerified: boolean) {
       mockedGetUserFromAuth.mockImplementation(async options => {
-        const validation = validateAuthorizationHeader(
+        const validation = await validateAuthorizationHeader(
           new Headers({ authorization: `Bearer ${runtimeToken}` }),
           { expectedAudience: options.expectedAudience, runtimeProxyAttestationVerified }
         );

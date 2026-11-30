@@ -107,10 +107,9 @@ export async function gatewayAccountRateLimitRejection(
     else if (gatewayBearer?.kind === 'refused') accountKey = getAnonymousUserId(ipAddress ?? '');
     else {
       const bearer = extractBearerToken(request.headers.get('authorization'));
-      accountKey =
-        bearer === null
-          ? gatewayRateLimitKey(request.headers, ipAddress)
-          : gatewayRateLimitKey(request.headers, ipAddress, await readKiloBearerSecret(bearer));
+      accountKey = await (bearer === null
+        ? gatewayRateLimitKey(request.headers, ipAddress)
+        : gatewayRateLimitKey(request.headers, ipAddress, await readKiloBearerSecret(bearer)));
     }
   } catch {
     return temporarilyUnavailableResponse();

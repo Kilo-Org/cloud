@@ -5,7 +5,6 @@
 const mockSwitches: Record<string, string | undefined> = {};
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
-  INTERNAL_API_SECRET: 'legacy-internal-secret',
   AUTO_ROUTING_WORKER_URL: 'https://auto-routing.kiloapps.io',
   AUTO_ROUTING_BENCHMARK_WORKER_URL: 'https://auto-routing-benchmark.kiloapps.io',
   get AUTO_ROUTING_DECIDE_SENDER_AUTH() {
@@ -119,6 +118,10 @@ const fetchMock = jest.fn<Promise<Response>, [string, RequestInit?]>();
 const nativeFetch = globalThis.fetch;
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    INTERNAL_API_SECRET: 'legacy-internal-secret',
+  });
   for (const key of Object.keys(mockSwitches)) delete mockSwitches[key];
   fetchMock.mockReset();
   fetchMock.mockImplementation(async () => Response.json({ error: 'x' }, { status: 404 }));

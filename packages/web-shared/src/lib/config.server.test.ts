@@ -202,12 +202,7 @@ describe('resolveLegacyWorkerUrl', () => {
 
 describe('Gateway credentials at configuration import', () => {
   const gatewaySts = { KILO_STS_WORKLOAD: 'ai-gateway', SECRETS_SOURCE: 'sts' };
-  const legacyExports = [
-    'NEXTAUTH_SECRET',
-    'INTERNAL_API_SECRET',
-    'AUTO_ROUTING_DECISION_SECRET',
-    'O11Y_KILO_GATEWAY_CLIENT_SECRET',
-  ] as const;
+  const legacyExports = ['AUTO_ROUTING_DECISION_SECRET'] as const;
 
   function configEnv(overrides: Partial<NodeJS.ProcessEnv>): NodeJS.ProcessEnv {
     return {

@@ -52,7 +52,7 @@ import jwt from 'jsonwebtoken';
 import { NextRequest } from 'next/server';
 import { GET as models } from './models/route';
 import { GET as organizationModels } from './organizations/[id]/models/route';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { getGatewayUserFromAuth } from '@kilocode/web-shared/lib/ai-gateway/handlers/gateway-bearer';
 import type { UtsEnvironmentTransportConfig } from '@kilocode/web-shared/lib/user/uts-environment-transport';
@@ -81,6 +81,7 @@ const { getAvailableModelsForOrganization } = jest.requireMock(
 );
 
 const publicCatalog = { data: [{ id: 'public/model' }] };
+const NEXTAUTH_SECRET = getEnvVariable('NEXTAUTH_SECRET');
 const originalGatewayMode = process.env.KILO_GATEWAY_BEARER_ACCEPT;
 const INFERENCE_SCOPE = 'kilo-gateway:inference';
 let fixture: UtsFixture;

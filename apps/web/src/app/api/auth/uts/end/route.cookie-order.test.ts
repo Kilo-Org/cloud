@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import type { SQL } from 'drizzle-orm';
 import { decode } from 'next-auth/jwt';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   auth_audit_logs,
@@ -308,7 +308,7 @@ test('the actual bridge writer seals no user identity, profile, roles or raw pep
   const user = { ...oldUser, web_session_pepper: 'fixture-pepper', is_admin: true };
   const session = await publish(jar, user, 'issue-private-claims');
   const minted = session.headers.getSetCookie()[0].split(';')[0].split('=')[1];
-  const claims = await decode({ token: minted, secret: NEXTAUTH_SECRET });
+  const claims = await decode({ token: minted, secret: getEnvVariable('NEXTAUTH_SECRET') });
   expect(claims).toEqual({
     webBridgeGeneration: authority.generation,
     webSessionId: expect.any(String),

@@ -394,6 +394,7 @@ async function tokenRequest(
     channel: 'http',
     workload: outcome.workload,
     identity: outcome.provider,
+    vercelTarget: outcome.vercelTarget,
     attestationExp: outcome.attestationExp,
     claims: { provider: outcome.provider },
   };
@@ -465,7 +466,10 @@ async function bundleRequest(
   if (body.status === 'too_large') return jsonResponse({ error: 'too_large' }, 413, 'no-store');
   if (body.status === 'invalid') return jsonResponse({ error: 'invalid_request' }, 400, 'no-store');
   return bundleResponse(
-    await serveBundle(env, config, outcome.workload, body.value, { run: outcome.run })
+    await serveBundle(env, config, outcome.workload, body.value, {
+      run: outcome.run,
+      vercelTarget: outcome.vercelTarget,
+    })
   );
 }
 

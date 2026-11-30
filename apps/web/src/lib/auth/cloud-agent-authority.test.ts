@@ -39,7 +39,6 @@ jest.mock('next-auth', () => ({
   getServerSession: (...args: unknown[]) => mockGetServerSession(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'fixture-only-web-cloud-agent-secret',
   NEXTAUTH_URL: 'http://localhost:3000',
   isResourceTokenIssuanceEnabled: () => resourceMigrationEnabled,
 }));
@@ -298,7 +297,10 @@ describe('verified scoped web authentication', () => {
     ).toBeNull();
     const headers = bearer();
     headers.set('x-pathname', '/api/user');
-    expect(validateAuthorizationHeader(headers).reason).toBe('cloud_agent_authority_denied');
+    await expect(validateAuthorizationHeader(headers)).resolves.toHaveProperty(
+      'reason',
+      'cloud_agent_authority_denied'
+    );
   });
 });
 

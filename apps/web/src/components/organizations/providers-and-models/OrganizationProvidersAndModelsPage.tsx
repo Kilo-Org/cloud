@@ -225,9 +225,9 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
       await updateOrganizationSettings.mutateAsync({
         organizationId,
         model_deny_list: state.draftModelDenyList,
-        // With `disable_new_models` the server enables only models the organization has already
-        // classified, so a model new since this page loaded stays disabled. Models this draft
-        // stopped denying are listed even when the catalog no longer shows them.
+        // The server enables only models the organization has already seen; one new since this
+        // page loaded follows the new-models policy. Models this draft stopped denying are listed
+        // even when the catalog no longer shows them.
         model_allow_list: [
           ...new Set([
             ...allowedModelIds,

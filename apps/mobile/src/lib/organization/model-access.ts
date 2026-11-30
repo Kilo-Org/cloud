@@ -315,9 +315,8 @@ export type ModelAccessSave =
       /**
        * The form's models the draft does not deny, plus the ones it stopped
        * denying, which the form may not list while the catalog is unavailable.
-       * With `disable_new_models` the server enables only models the
-       * organization has already classified, so one new since the form loaded
-       * stays disabled.
+       * The server enables only models the organization has already seen; one
+       * new since the form loaded follows the new-models policy.
        */
       modelAllowList: readonly string[];
     }

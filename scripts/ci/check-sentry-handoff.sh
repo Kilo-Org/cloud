@@ -61,7 +61,7 @@ case ${1-} in
           k=$((k + 1))
           case $arg in
             --org)
-              [[ -z $org && $value == kilo-code ]] || fail "upload $index: --org must be kilo-code, once"
+              [[ -z $org && $value == anaconda-nq ]] || fail "upload $index: --org must be anaconda-nq, once"
               org=1
               ;;
             --project)
@@ -91,7 +91,7 @@ case ${1-} in
           ;;
       esac
     done
-    [[ -n $org && -n $project ]] || fail "upload $index must name --org kilo-code and --project kilo-cloud-agent"
+    [[ -n $org && -n $project ]] || fail "upload $index must name --org anaconda-nq and --project kilo-cloud-agent"
     ((maps > 0)) || fail "upload $index names no map path"
     printf '%s\0' "${args[@]}"
     exit 0

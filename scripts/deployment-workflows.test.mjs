@@ -3519,7 +3519,7 @@ test('the STS twins check the switch their environment reads, and only exactly `
   assert.equal(effectiveText({ DEPLOY_TOKEN_SOURCE_PRODUCTION: 'sts' }, 'production'), 'sts');
 });
 
-test('only the STS twins and isolated Sentry upload hold OIDC and none reads stored deploy secrets', () => {
+test('only deploy-token twins and isolated bundle readers hold OIDC, with no stored deploy secrets', () => {
   const twins = [
     ...STS_TWINS.map(([file, id]) => [file, `${id}-sts`]),
     [mcpCatalog, 'catalog-index-sts'],
@@ -3528,13 +3528,15 @@ test('only the STS twins and isolated Sentry upload hold OIDC and none reads sto
     assert.equal(file.permissions['id-token'], undefined, 'no workflow-level id-token');
     for (const [id, job] of Object.entries(file.jobs)) {
       const sts = twins.some(([twinFile, twinId]) => twinFile === file && twinId === id);
-      const sentry = file === workers && id === 'upload-cloud-agent-sentry';
+      const bundleReader =
+        (file === workers && id === 'upload-cloud-agent-sentry') ||
+        (file === mcpCatalog && id === 'catalog-merge');
       assert.equal(
         job.permissions?.['id-token'],
-        sts || sentry ? 'write' : undefined,
+        sts || bundleReader ? 'write' : undefined,
         `${id} id-token`
       );
-      if (sentry) assert.doesNotMatch(JSON.stringify(job), STORED_DEPLOY_SECRET);
+      if (bundleReader) assert.doesNotMatch(JSON.stringify(job), STORED_DEPLOY_SECRET);
       const text = JSON.stringify(job);
       if (sts) {
         assert.doesNotMatch(text, STORED_DEPLOY_SECRET, `${id} reads no stored deploy secret`);

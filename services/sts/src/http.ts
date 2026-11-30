@@ -37,6 +37,7 @@ import { getRefresherStub, getSignerStub, getTokenKeySetStub } from './dos/stubs
 import type { ManagerJwks } from './dos/SignerDO';
 import type { TokenKeySetRead } from './dos/TokenKeySetDO';
 import { MANAGER_JWKS_PATH, readConfig, type Env, type StsConfig } from './env';
+import { JWKS_SNAPSHOT_PATH, signJwksSnapshot } from './jwks-snapshot';
 import {
   IdentityVerifier,
   type DeniedReason,
@@ -236,7 +237,7 @@ async function keySet(env: Env, config: StsConfig): Promise<Response> {
  * make the call (no promise is shared across requests). A kid listed in
  * `TOKEN_SIGNING_KIDS_REVOKED` is left out here as well as in the signer, so an emergency removal
  * never waits on an object, and a change of that list rebuilds the copy and the object's
- * document. The answer is `no-store`: a key-set removal is the only recall of an STS token
+ * document. The route answers `no-store`: a key-set removal is the only recall of an STS token
  * (design Q50), so no HTTP cache may hold the set, nor serve it stale while STS answers 503; only
  * the verifier's own 5-minute copy counts. A scheduled removal (a
  * retired key leaving the ring) can therefore reach verifiers up to 10 minutes later: up to 5
@@ -244,7 +245,7 @@ async function keySet(env: Env, config: StsConfig): Promise<Response> {
  * verifier's. An emergency removal is filtered from every answer, so it reaches them within the
  * verifier's 5 minutes.
  */
-async function tokenKeySet(env: Env, config: StsConfig): Promise<Response> {
+async function tokenKeySetKeys(env: Env, config: StsConfig): Promise<TokenJwk[] | null> {
   const cached = tokenJwksCache;
   const revokedKids = config.revokedTokenKids.join(',');
   let keys: TokenJwk[];
@@ -273,7 +274,7 @@ async function tokenKeySet(env: Env, config: StsConfig): Promise<Response> {
             ? outcome.error.name
             : 'none',
       });
-      return unavailableResponse();
+      return null;
     }
     const { builtAt, stale } = outcome.value;
     // A set past its period on arrival (it aged in transit) is no set: answer as if none came.
@@ -282,7 +283,7 @@ async function tokenKeySet(env: Env, config: StsConfig): Promise<Response> {
         outcome: 'expired_on_arrival',
         reason: 'none',
       });
-      return unavailableResponse();
+      return null;
     }
     keys = outcome.value.keys.map(key => ({ ...key }));
     // A stale set answers this request only; whatever copy the isolate holds stays as it is.
@@ -296,11 +297,50 @@ async function tokenKeySet(env: Env, config: StsConfig): Promise<Response> {
       };
     }
   }
-  return jsonResponse(
-    { keys: keys.filter(key => !config.revokedTokenKids.includes(key.kid)) },
-    200,
-    'no-store'
-  );
+  return keys.filter(key => !config.revokedTokenKids.includes(key.kid));
+}
+
+/**
+ * The ordinary key-set route: the same filtered keys the snapshot signs, or 503 when the key-set
+ * object could not load a fresh set.
+ */
+async function tokenKeySet(env: Env, config: StsConfig): Promise<Response> {
+  const keys = await tokenKeySetKeys(env, config);
+  return keys === null ? unavailableResponse() : jsonResponse({ keys }, 200, 'no-store');
+}
+
+/**
+ * `GET /.well-known/jwks-snapshot`: the same filtered key set the ordinary route serves, signed
+ * with the dedicated Ed25519 key as a compact JWS (`application/jose`). `issued_at` is fixed
+ * before any key read, and `expires_at` is exactly the contract's maximum lifetime later. An
+ * environment without a key version serves the route off (404); an enabled route whose secret is
+ * absent or cannot be imported answers 503, never a partial or unsigned body. Neither the secret
+ * nor a parser error is logged.
+ */
+async function jwksSnapshot(env: Env, config: StsConfig): Promise<Response> {
+  const keyVersion = config.jwksSnapshotKeyVersion;
+  if (keyVersion === null) {
+    return new Response('not found', { status: 404, headers: { 'cache-control': 'no-store' } });
+  }
+
+  const issuedAt = Date.now();
+  const keys = await tokenKeySetKeys(env, config);
+  if (keys === null) return unavailableResponse();
+  const jws = await signJwksSnapshot({
+    issuer: config.issuer,
+    keyVersion,
+    issuedAt,
+    keys,
+    signingKeyPkcs8: env.JWKS_SNAPSHOT_SIGNING_KEY_PKCS8,
+  });
+  if (jws === null) {
+    console.warn('sts: jwks snapshot signing key is unavailable');
+    return unavailableResponse();
+  }
+  return new Response(jws, {
+    status: 200,
+    headers: { 'content-type': 'application/jose', 'cache-control': 'no-store' },
+  });
 }
 
 /**
@@ -626,6 +666,9 @@ export async function handleRequest(
   }
   if (request.method === 'GET' && pathname === JWKS_PATH) {
     return await tokenKeySet(env, config);
+  }
+  if (request.method === 'GET' && pathname === JWKS_SNAPSHOT_PATH) {
+    return await jwksSnapshot(env, config);
   }
   if (request.method === 'POST' && pathname === TOKEN_HTTP_PATH) {
     return await tokenRequest(request, env, ctx, config, authority);

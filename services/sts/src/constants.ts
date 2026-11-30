@@ -441,9 +441,3 @@ export const DEPLOY_TOKEN_CREDENTIAL_REFUSED_HOLD_CAP_MS = 60 * 60 * 1000;
 
 /** A deploy-token row stays this long after its token was deleted, for revoke answers and limits. */
 export const DEPLOY_TOKEN_ROW_RETENTION_MS = 24 * 60 * 60 * 1000;
-
-/**
- * A signed key-set snapshot lives at most this long: `expires_at` is its `issued_at` plus this
- * (the wire contract's maximum lifetime, in Unix milliseconds).
- */
-export const JWKS_SNAPSHOT_LIFETIME_MS = 280_000;

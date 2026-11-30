@@ -3,12 +3,16 @@ import { JWKS_PATH } from '@kilocode/sts-contracts';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { compactVerify, exportPKCS8, generateKeyPair } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { JWKS_SNAPSHOT_LIFETIME_MS, TOKEN_SIGNER_SHARDS } from '../../src/constants';
+import { TOKEN_SIGNER_SHARDS } from '../../src/constants';
 import { getTokenKeySetStub, getTokenSignerStub } from '../../src/dos/stubs';
 import { TokenKeySetDO } from '../../src/dos/TokenKeySetDO';
 import type { Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
-import { JWKS_SNAPSHOT_PATH, type JwksSnapshotPayload } from '../../src/jwks-snapshot';
+import {
+  JWKS_SNAPSHOT_LIFETIME_MS,
+  JWKS_SNAPSHOT_PATH,
+  type JwksSnapshotPayload,
+} from '../../src/jwks-snapshot';
 import type { TokenJwk } from '../../src/tokens/key-ring';
 import { stubOfflineNetwork } from './manager';
 import { resetTokenKeySetObject, resetTokenSignerObject } from './reset';

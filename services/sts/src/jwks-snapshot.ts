@@ -1,6 +1,5 @@
 import { ACCESS_TOKEN_ALGORITHM } from '@kilocode/sts-contracts';
 import { CompactSign, importPKCS8 } from 'jose';
-import { JWKS_SNAPSHOT_LIFETIME_MS } from './constants';
 import type { TokenJwk } from './tokens/key-ring';
 
 /** The public, signed copy of the service-token key set. */
@@ -8,6 +7,9 @@ export const JWKS_SNAPSHOT_PATH = '/.well-known/jwks-snapshot';
 
 /** The JWS `typ` every snapshot carries. */
 export const JWKS_SNAPSHOT_TYPE = 'sts-jwks-snapshot+jws';
+
+/** Maximum age of every signed snapshot, counted from the start of the issuer's JWKS read. */
+export const JWKS_SNAPSHOT_LIFETIME_MS = 280_000;
 
 const utf8 = new TextEncoder();
 

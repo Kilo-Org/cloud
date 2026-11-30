@@ -165,7 +165,7 @@ describe('reconcileModelAllowLists', () => {
     });
   });
 
-  test('never adds catalog models to a marked disable_new_models list and mirrors them as denied', async () => {
+  test('never adds catalog models to a marked disable_new_models list and denies them', async () => {
     const snapshotId = await storeSnapshot();
     const marked = await createOrg('Reconcile Policy Marked', {
       disable_new_models: true,
@@ -184,12 +184,40 @@ describe('reconcileModelAllowLists', () => {
     expect(await reconcile(snapshotId)).toEqual({ updatedCount: 1, status: 'complete' });
     expect(await settingsOf(marked.id)).toEqual({
       disable_new_models: true,
-      // Removed and denied models leave the list; the new model is appended to the mirror.
+      // Removed and denied models leave the list; the unseen model is appended to the deny list.
       model_deny_list: ['openai/gpt-4.1:free', 'z-ai/glm-5'],
       model_allow_list: ['openai/gpt-4o'],
       model_allow_list_version: 1,
     });
     expect(await updatedAtOf(complete.id)).toBe(completeUpdatedAt);
+  });
+
+  test('classifies an unseen model by the policy at the time of the pass', async () => {
+    const snapshotId = await storeSnapshot();
+    // z-ai/glm-5 joined the catalog after the lists were last written.
+    const lists = {
+      model_deny_list: ['openai/gpt-4.1'],
+      model_allow_list: ['openai/gpt-4o'],
+      model_allow_list_version: 1 as const,
+    };
+    const turnedOff = await createOrg('Reconcile Unseen Policy Off', {
+      ...lists,
+      disable_new_models: false,
+    });
+    const turnedOn = await createOrg('Reconcile Unseen Policy On', {
+      ...lists,
+      disable_new_models: true,
+    });
+
+    expect(await reconcile(snapshotId)).toEqual({ updatedCount: 2, status: 'complete' });
+    expect(await settingsOf(turnedOff.id)).toMatchObject({
+      model_allow_list: ['openai/gpt-4o', 'z-ai/glm-5'],
+      model_deny_list: ['openai/gpt-4.1'],
+    });
+    expect(await settingsOf(turnedOn.id)).toMatchObject({
+      model_allow_list: ['openai/gpt-4o'],
+      model_deny_list: ['openai/gpt-4.1', 'z-ai/glm-5'],
+    });
   });
 
   test('matches classifyModelAccessLists for a disable_new_models org', async () => {

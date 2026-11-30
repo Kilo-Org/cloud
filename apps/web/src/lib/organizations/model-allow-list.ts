@@ -178,8 +178,8 @@ export function modelAccessListsAfterSync(params: {
  * The client's lists are applied as changes to the stored lists, so a client can disable any model
  * but only enable one the organization has seen, on the stored allow or deny list, and a model it
  * lists in neither keeps its current state:
- * - Both lists: the models it denies are disabled, and the stored-denied models it allows are
- *   enabled.
+ * - Both lists: the models it denies are disabled, the stored-denied models it allows are
+ *   enabled, and a stored-denied model it lists in neither stays disabled.
  * - A deny list alone: the models it denies are disabled, and the stored-denied models it no
  *   longer denies are enabled. A model the policy disabled after such a client loaded its form is
  *   therefore enabled by its save, as it was before the allow list was enforced.
@@ -223,7 +223,10 @@ export function modelAccessListsForUpdate(params: {
     ]);
   } else {
     allowed = [...current, ...[...requestedAllowed].filter(modelId => storedDenied.has(modelId))];
-    modelDenyList = requestedDenyList;
+    modelDenyList = dedupeModelIds([
+      ...requestedDenyList,
+      ...storedDenyList.filter(modelId => !requestedAllowed.has(normalizeModelId(modelId))),
+    ]);
   }
   return classifyModelAccessLists({
     modelAllowList: allowed,
@@ -406,19 +409,18 @@ export type ReconcileModelAllowListsResult = {
  * left the catalog are dropped, and the catalog models the organization has not seen are added to
  * the allow list, or with `disable_new_models` appended to the deny list. An organization with the
  * policy whose list is unmarked starts from the catalog without `newModelIds`, the models new to
- * it this cycle. The provider sync runs it every cycle
- * after it applied its catalog change, so the deny list already holds the models the cycle
- * disabled with an audit row.
+ * it this cycle. The provider sync runs it every cycle after it applied its catalog change, so the
+ * deny list already holds the models the cycle disabled with an audit row.
  *
  * It works in batches of `batchSize` organizations ordered by id, each one `UPDATE` that computes
  * the lists in SQL and only writes rows that still differ. Under READ COMMITTED, a row that changed
  * after the batch was selected is re-checked and recomputed from its committed settings, so a
  * concurrent `updateAllowLists` change is kept. A batch writes nothing once a newer snapshot than
  * `snapshotId` is visible, and the pass then stops. A newer sync that publishes while a batch runs
- * can still have a few of its rows written with this catalog. For organizations without the policy
- * that leaves the newer catalog's new models off their list, which fails closed until the newer
- * pass or the next one repairs it; with the policy it can only deny models the newer catalog
- * dropped. It starts no new batch after `deadline` (epoch milliseconds), but always runs the first
+ * can still have a few of its rows written with this catalog. That can only disable models: the
+ * newer catalog's new models, which the newer pass or the next one classifies, and a model an
+ * admin enabled from the newer catalog in that window, which becomes unseen again and is then
+ * classified by the policy. It starts no new batch after `deadline` (epoch milliseconds), but always runs the first
  * one, so every cycle makes progress; a batch waits at most `RECONCILE_LOCK_TIMEOUT` for row locks
  * and runs at most `RECONCILE_STATEMENT_TIMEOUT`, so that one batch stays well inside the time the
  * sync leaves after its cutoff. Whatever it does not reach is picked up by the next cycle.

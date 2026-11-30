@@ -842,7 +842,7 @@ describe('logAutoModelChangesForAllOrgs model_allow_list maintenance', () => {
       'z-ai/glm-5.1',
     ]);
     const policySettings = (await getOrganizationById(policy.id))?.settings;
-    // glm-5.1 is disabled with an audit row; glm-5, which an earlier sync missed, is mirrored.
+    // glm-5.1 is disabled with an audit row; glm-5, which an earlier sync missed, is denied too.
     expect(policySettings?.model_deny_list).toEqual(['z-ai/glm-5.1', 'z-ai/glm-5']);
     expect(policySettings?.model_allow_list).toEqual([]);
   });
@@ -856,7 +856,7 @@ describe('logAutoModelChangesForAllOrgs model_allow_list maintenance', () => {
     });
 
     // glm-5.1 is unreachable through the allowed providers, so the catalog-change step neither
-    // audits nor writes it; the reconcile pass keeps it off and mirrors it, and drops glm-4.0.
+    // audits nor writes it; the reconcile pass keeps it off and denies it, and drops glm-4.0.
     expect(await syncCatalogChange()).toBeDefined();
 
     const settings = (await getOrganizationById(org.id))?.settings;
@@ -967,7 +967,7 @@ describe('logAutoModelChangesForAllOrgs model_allow_list maintenance', () => {
 
     await syncCatalogChange();
 
-    // The reconcile pass initializes the list without the new model and mirrors it as denied.
+    // The reconcile pass initializes the list without the new model and denies it.
     const settings = (await getOrganizationById(org.id))?.settings;
     expect(settings?.model_deny_list).toEqual(['z-ai/glm-5.1']);
     expect(settings?.model_allow_list).toEqual(['z-ai/glm-5']);

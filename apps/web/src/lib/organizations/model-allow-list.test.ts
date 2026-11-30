@@ -134,7 +134,7 @@ describe('modelAccessListsAfterSync', () => {
     ).toEqual({ modelAllowList: ['a/model', 'b/model'], modelDenyList: ['d/model'] });
   });
 
-  test('never adds new models for an org with the policy, and mirrors them as denied', () => {
+  test('never adds new models for an org with the policy, and puts them on the deny list', () => {
     expect(
       modelAccessListsAfterSync({
         modelAllowList: ['a/model', 'c/model'],
@@ -196,6 +196,27 @@ describe('modelAccessListsAfterSync', () => {
 describe('modelAccessListsForUpdate', () => {
   const catalog = new Set(['a/model', 'b/model', 'c/model', 'new/model']);
 
+  test('keeps a stored-denied model the client lists in neither list disabled in both policy states', () => {
+    for (const disable_new_models of [false, true]) {
+      expect(
+        modelAccessListsForUpdate({
+          settings: {
+            disable_new_models,
+            model_allow_list: ['a/model', 'b/model', 'new/model'],
+            model_allow_list_version: 1,
+            model_deny_list: ['c/model'],
+          },
+          catalog,
+          modelDenyList: [],
+          modelAllowList: ['a/model', 'b/model'],
+        })
+      ).toEqual({
+        modelAllowList: ['a/model', 'b/model', 'new/model'],
+        modelDenyList: ['c/model'],
+      });
+    }
+  });
+
   describe('without disable_new_models', () => {
     test('applies the changes the client made, starting from the fallback for an unmarked list', () => {
       expect(
@@ -241,6 +262,24 @@ describe('modelAccessListsForUpdate', () => {
       ).toEqual({
         modelAllowList: ['a/model', 'b/model', 'new/model'],
         modelDenyList: ['c/model'],
+      });
+    });
+
+    test('enables an unseen model on a deny-only save from an older client', () => {
+      expect(
+        modelAccessListsForUpdate({
+          settings: {
+            model_allow_list: ['a/model', 'b/model'],
+            model_allow_list_version: 1,
+            model_deny_list: ['c/model'],
+          },
+          catalog,
+          modelDenyList: ['b/model'],
+          modelAllowList: undefined,
+        })
+      ).toEqual({
+        modelAllowList: ['a/model', 'c/model', 'new/model'],
+        modelDenyList: ['b/model'],
       });
     });
 

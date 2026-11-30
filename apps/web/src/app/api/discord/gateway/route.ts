@@ -4,6 +4,7 @@ import type { NextRequest } from 'next/server';
 import { Client, Events, GatewayIntentBits } from 'discord.js';
 import { DISCORD_BOT_TOKEN } from '@kilocode/web-shared/lib/config.server';
 import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import { discord_gateway_listener } from '@kilocode/db';
@@ -50,14 +51,15 @@ const FORWARD_TIMEOUT_MS = 10_000;
  * - Forwarding has a fixed in-flight limit and a per-request deadline
  */
 export async function GET(request: NextRequest) {
+  const cronSecret = await readServerSecret('CRON_SECRET', CRON_SECRET).catch(() => '');
   // Verify cron secret to prevent unauthorized invocations
   const authHeader = request.headers.get('authorization');
 
-  if (!CRON_SECRET) {
+  if (!cronSecret) {
     return new NextResponse('CRON_SECRET not configured', { status: 500 });
   }
 
-  if (authHeader !== `Bearer ${CRON_SECRET}`) {
+  if (authHeader !== `Bearer ${cronSecret}`) {
     return new NextResponse('Unauthorized', { status: 401 });
   }
 

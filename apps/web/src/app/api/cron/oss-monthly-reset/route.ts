@@ -4,6 +4,7 @@ import { and, eq, isNull, lt, or, sql } from 'drizzle-orm';
 
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { organizations, organization_memberships, kilocode_users } from '@kilocode/db/schema';
 import type { User } from '@kilocode/db/schema';
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-base-types';
@@ -93,8 +94,9 @@ async function markResetTimestamp(
  * Uses the standard credit granting function for proper audit trail and invariants.
  */
 export async function GET(request: Request) {
+  const cronSecret = await readServerSecret('CRON_SECRET', CRON_SECRET).catch(() => '');
   const authHeader = request.headers.get('authorization');
-  const expectedAuth = `Bearer ${CRON_SECRET}`;
+  const expectedAuth = `Bearer ${cronSecret}`;
   if (authHeader !== expectedAuth) {
     console.warn(
       '[oss-monthly-reset] SECURITY: Invalid CRON job authorization attempt:',

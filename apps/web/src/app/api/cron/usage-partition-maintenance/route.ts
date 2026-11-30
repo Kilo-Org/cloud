@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   provisionComputeUsageChargePartitions,
   provisionEnkryptUsagePartitions,
@@ -20,8 +21,9 @@ if (!CRON_SECRET) {
  * depends on the full history of each usage ledger.
  */
 export async function GET(request: Request) {
+  const cronSecret = await readServerSecret('CRON_SECRET', CRON_SECRET).catch(() => '');
   const authHeader = request.headers.get('authorization');
-  if (authHeader !== `Bearer ${CRON_SECRET}`) {
+  if (authHeader !== `Bearer ${cronSecret}`) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 

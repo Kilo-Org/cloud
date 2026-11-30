@@ -4,6 +4,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { kilocode_users, organizations } from '@kilocode/db/schema';
 import { restoreSalesDemoOrganization } from '@/lib/organizations/sales-demo';
 
@@ -12,8 +13,9 @@ if (!CRON_SECRET) {
 }
 
 export async function GET(request: Request) {
+  const cronSecret = await readServerSecret('CRON_SECRET', CRON_SECRET).catch(() => '');
   const authHeader = request.headers.get('authorization');
-  const expectedAuth = `Bearer ${CRON_SECRET}`;
+  const expectedAuth = `Bearer ${cronSecret}`;
   if (authHeader !== expectedAuth) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }

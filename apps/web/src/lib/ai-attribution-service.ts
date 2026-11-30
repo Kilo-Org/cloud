@@ -3,13 +3,19 @@
  */
 
 import crypto from 'crypto';
-import { AI_ATTRIBUTION_ADMIN_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import 'server-only';
 import { z } from 'zod';
 
 const AI_ATTRIBUTION_SERVICE_URL = 'https://ai-attribution.kiloapps.io';
 // If you want to target the local attribution service, you can use this:
 // const AI_ATTRIBUTION_SERVICE_URL = 'http://localhost:8787';
+
+async function readAttributionAdminSecret(): Promise<string> {
+  const secret = await readServerSecret('AI_ATTRIBUTION_ADMIN_SECRET');
+  if (!secret) throw new Error('AI_ATTRIBUTION_ADMIN_SECRET is not configured');
+  return secret;
+}
 
 // Schema for debug data response from the worker
 const LineRecord = z.object({
@@ -139,9 +145,7 @@ type AIAttributionTrackerParams = {
 export async function getFileAttributionEvents(
   params: GetFileAIAttributionsParams
 ): Promise<AttributionEvent[]> {
-  if (!AI_ATTRIBUTION_ADMIN_SECRET) {
-    throw new Error('AI_ATTRIBUTION_ADMIN_SECRET is not configured');
-  }
+  const secret = await readAttributionAdminSecret();
 
   const url = new URL('/admin/attribution-events', AI_ATTRIBUTION_SERVICE_URL);
   url.searchParams.set('organization_id', params.organization_id);
@@ -154,7 +158,7 @@ export async function getFileAttributionEvents(
   const response = await fetch(url.toString(), {
     method: 'GET',
     headers: {
-      'X-Admin-Secret': AI_ATTRIBUTION_ADMIN_SECRET,
+      'X-Admin-Secret': secret,
     },
   });
 
@@ -355,9 +359,7 @@ export async function createFlexibleAIAttributionTracker(params: AIAttributionTr
 export async function getAIAttributionDebugData(
   params: GetFileAIAttributionsParams
 ): Promise<AIAttributionDebugData> {
-  if (!AI_ATTRIBUTION_ADMIN_SECRET) {
-    throw new Error('AI_ATTRIBUTION_ADMIN_SECRET is not configured');
-  }
+  const secret = await readAttributionAdminSecret();
 
   const url = new URL('/admin/debug-data', AI_ATTRIBUTION_SERVICE_URL);
   url.searchParams.set('organization_id', params.organization_id);
@@ -370,7 +372,7 @@ export async function getAIAttributionDebugData(
   const response = await fetch(url.toString(), {
     method: 'GET',
     headers: {
-      'X-Admin-Secret': AI_ATTRIBUTION_ADMIN_SECRET,
+      'X-Admin-Secret': secret,
     },
   });
 
@@ -400,9 +402,7 @@ type DeleteAttributionParams = {
 export async function deleteAIAttribution(
   params: DeleteAttributionParams
 ): Promise<DeleteAttributionResult> {
-  if (!AI_ATTRIBUTION_ADMIN_SECRET) {
-    throw new Error('AI_ATTRIBUTION_ADMIN_SECRET is not configured');
-  }
+  const secret = await readAttributionAdminSecret();
 
   const url = new URL(`/admin/attribution/${params.attribution_id}`, AI_ATTRIBUTION_SERVICE_URL);
   url.searchParams.set('organization_id', params.organization_id);
@@ -412,7 +412,7 @@ export async function deleteAIAttribution(
   const response = await fetch(url.toString(), {
     method: 'DELETE',
     headers: {
-      'X-Admin-Secret': AI_ATTRIBUTION_ADMIN_SECRET,
+      'X-Admin-Secret': secret,
     },
   });
 

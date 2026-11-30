@@ -14,13 +14,10 @@ export type ActiveDeletionFenceHit = {
 
 type FenceExecutor = Pick<typeof db, 'select'> | DrizzleTransaction;
 
-export async function findActiveDeletionByEmail(params: {
-  email: string;
-  executor?: FenceExecutor;
-}): Promise<ActiveDeletionFenceHit | null> {
-  const executor = params.executor ?? db;
-  const hmac = hmacDeletionEmail(normalizeDeletionEmail(params.email));
-
+async function findActiveDeletionByEmailHmac(
+  hmac: string,
+  executor: FenceExecutor
+): Promise<ActiveDeletionFenceHit | null> {
   const [row] = await executor
     .select({
       id: user_deletion_requests.id,
@@ -66,11 +63,16 @@ export async function assertNoActiveDeletionFence(params: {
   userId?: string;
   executor?: FenceExecutor;
 }): Promise<void> {
+  const hmac = await hmacDeletionEmail(normalizeDeletionEmail(params.email));
+  await assertNoActiveDeletionFenceForHmac(hmac, params);
+}
+
+async function assertNoActiveDeletionFenceForHmac(
+  hmac: string,
+  params: { userId?: string; executor?: FenceExecutor }
+): Promise<void> {
   const executor = params.executor ?? db;
-  const byEmail = await findActiveDeletionByEmail({
-    email: params.email,
-    executor,
-  });
+  const byEmail = await findActiveDeletionByEmailHmac(hmac, executor);
   if (byEmail) {
     throw new ActiveDeletionFenceError(byEmail.requestId);
   }
@@ -90,8 +92,18 @@ export async function authPassesDeletionFence(params: {
   userId?: string;
   executor?: FenceExecutor;
 }): Promise<boolean> {
+  let hmac: string;
   try {
-    await assertNoActiveDeletionFence(params);
+    hmac = await hmacDeletionEmail(normalizeDeletionEmail(params.email));
+  } catch {
+    captureException(new Error('Deletion fence credential unavailable'), {
+      tags: { source: 'deletion-identity-fence' },
+    });
+    return false;
+  }
+
+  try {
+    await assertNoActiveDeletionFenceForHmac(hmac, params);
     return true;
   } catch (error) {
     if (error instanceof ActiveDeletionFenceError) {

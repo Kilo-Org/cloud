@@ -136,7 +136,7 @@ async function deleteLeafSession(
       outcome: {
         kind: 'needs_attention',
         errorCode: 'session_identity_mismatch',
-        resourceHmac: resourceHmac(sessionId),
+        resourceHmac: await resourceHmac(sessionId),
       },
     };
   }
@@ -148,7 +148,7 @@ async function deleteLeafSession(
         outcome: {
           kind: 'needs_attention',
           errorCode: 'session_cleanup_unconfirmed',
-          resourceHmac: resourceHmac(sessionId),
+          resourceHmac: await resourceHmac(sessionId),
         },
       };
     }

@@ -731,7 +731,7 @@ describe('adminUserDeletionQueueRouter', () => {
     it('records a stored-credential test that resolves with an error as a failure, by code', async () => {
       await db.insert(user_deletion_provider_credentials).values({
         provider_scope: UserDeletionProviderScope.Substack,
-        encrypted_material: encryptDeletionCredential('{"cookie":5}'),
+        encrypted_material: await encryptDeletionCredential('{"cookie":5}'),
       });
       const caller = await createSessionCallerForUser(admin.id);
 

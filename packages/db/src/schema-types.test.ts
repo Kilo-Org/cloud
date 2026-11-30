@@ -388,6 +388,129 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
 
     expect(result.error?.issues[0]).toMatchObject({ path: ['models', 0, 'base_url'], message });
   });
+
+  describe('request formats', () => {
+    const vertexClaude = {
+      internal_id: 'claude-sonnet-4-5@20250929',
+      request_format: 'vertex-anthropic',
+      api_kinds: ['messages'],
+      client_provider: 'anthropic',
+    };
+
+    it('keeps existing definitions without a request format unchanged', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(definition());
+
+      expect(result.data).not.toHaveProperty('request_format');
+      expect(result.data?.models[0]).not.toHaveProperty('request_format');
+    });
+
+    it('accepts per-model Vertex AI request formats', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        definition({
+          models: [
+            { id: 'claude', context_length: 1000, max_completion_tokens: 10, ...vertexClaude },
+            {
+              id: 'mistral',
+              internal_id: 'mistral-medium-3',
+              context_length: 1000,
+              max_completion_tokens: 10,
+              request_format: 'vertex-mistral',
+            },
+          ],
+        })
+      );
+
+      expect(result.success).toBe(true);
+      expect(result.data?.models.map(model => model.request_format)).toEqual([
+        'vertex-anthropic',
+        'vertex-mistral',
+      ]);
+    });
+
+    it('accepts a provider-level request format that a model overrides with standard', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        definition({
+          request_format: 'vertex-mistral',
+          models: [
+            {
+              id: 'mistral',
+              internal_id: 'mistral-small-2503',
+              context_length: 1000,
+              max_completion_tokens: 10,
+            },
+            {
+              id: 'coder',
+              internal_id: 'Acme/Coder V2',
+              context_length: 1000,
+              max_completion_tokens: 10,
+              request_format: 'standard',
+              api_kinds: ['chat_completions', 'responses'],
+            },
+          ],
+        })
+      );
+
+      expect(result.success).toBe(true);
+    });
+
+    it.each([
+      [{ ...vertexClaude, api_kinds: ['messages', 'chat_completions'] }, 'messages'],
+      [
+        { ...vertexClaude, request_format: 'vertex-mistral', api_kinds: ['messages'] },
+        'chat_completions',
+      ],
+    ])('requires the one API of the request format (%j)', (model, apiKind) => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(withModel(model));
+
+      expect(result.error?.issues).toContainEqual(
+        expect.objectContaining({
+          path: ['models', 0],
+          message: expect.stringContaining(`supports ${apiKind} only`),
+        })
+      );
+    });
+
+    it('reports a provider-level request format mismatch on the supported APIs', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        definition({ request_format: 'vertex-anthropic' })
+      );
+
+      expect(result.error?.issues).toContainEqual(
+        expect.objectContaining({
+          path: ['api_kinds'],
+          message: 'The vertex-anthropic request format supports messages only',
+        })
+      );
+    });
+
+    it.each([
+      'claude/../../other',
+      'claude?alt=x',
+      'claude#x',
+      '..',
+      '.hidden',
+      'Claude-Sonnet',
+      'claude sonnet',
+      'claude:rawPredict',
+      'claude%2f',
+    ])('rejects the Vertex AI upstream model id %j', internal_id => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        withModel({ ...vertexClaude, internal_id })
+      );
+
+      expect(result.error?.issues).toContainEqual(
+        expect.objectContaining({ path: ['models', 0, 'internal_id'] })
+      );
+    });
+
+    it('does not restrict upstream model ids of the standard format', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        withModel({ internal_id: 'Acme/Coder V2?x', request_format: 'standard' })
+      );
+
+      expect(result.success).toBe(true);
+    });
+  });
 });
 
 describe('OrganizationBrowserAllowedOriginSchema', () => {

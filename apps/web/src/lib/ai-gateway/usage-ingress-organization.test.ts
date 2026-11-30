@@ -30,7 +30,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_SECRET: 'synthetic-auth-secret',
   NEXTAUTH_URL: 'http://localhost:3000',
   USAGE_INGEST_URL: 'https://synthetic.invalid/usage',
-  USAGE_INGEST_PUBLISH_SECRET: 'synthetic-secret',
 }));
 
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -53,6 +52,7 @@ const user = {
   api_token_pepper: null,
   is_admin: false,
 } as User;
+const publishSecret = 'synthetic-secret';
 const send = jest
   .fn<Promise<void>, [LlmUsageQueueMessage, { contentType: 'json' }]>()
   .mockResolvedValue(undefined);
@@ -102,6 +102,11 @@ const context: MicrodollarUsageContext = {
 };
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    USAGE_PUBLISHER_AUTH: 'legacy',
+    USAGE_INGEST_PUBLISH_SECRET: publishSecret,
+  });
   jest.clearAllMocks();
   jest.mocked(findUserById).mockResolvedValue(user);
   jest.mocked(hasEffectiveOrganizationAccess).mockResolvedValue(true);
@@ -111,7 +116,7 @@ beforeEach(() => {
   jest.spyOn(console, 'warn').mockImplementation(() => {});
   jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) =>
     handleFetch(new Request(String(url), init), {
-      USAGE_INGEST_PUBLISH_SECRET: 'synthetic-secret',
+      USAGE_INGEST_PUBLISH_SECRET: publishSecret,
       USAGE_INGEST_QUEUE: { send },
     })
   );
@@ -268,16 +273,18 @@ test('a signed organization is retained when the mutable header is absent', asyn
 });
 
 test('ingress still rejects a malformed organization identity without enqueueing', async () => {
-  await authenticateThenPublish(organizationId);
+  const { publication } = await authenticateThenPublish(organizationId);
+  expect(publication).toEqual({ kind: 'accepted' });
+  expect(send).toHaveBeenCalledTimes(1);
   const [payload] = send.mock.calls[0];
   send.mockClear();
   const response = await handleFetch(
     new Request('https://synthetic.invalid/usage', {
       method: 'POST',
-      headers: { Authorization: 'Bearer synthetic-secret', 'Content-Type': 'application/json' },
+      headers: { Authorization: `Bearer ${publishSecret}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...payload, core: { ...payload.core, organization_id: '' } }),
     }),
-    { USAGE_INGEST_PUBLISH_SECRET: 'synthetic-secret', USAGE_INGEST_QUEUE: { send } }
+    { USAGE_INGEST_PUBLISH_SECRET: publishSecret, USAGE_INGEST_QUEUE: { send } }
   );
   expect(response.status).toBe(400);
   expect(send).not.toHaveBeenCalled();

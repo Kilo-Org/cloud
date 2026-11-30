@@ -64,8 +64,8 @@ function exchange(body: unknown, secret: string | null = SECRET, authorization?:
     })
   );
 }
-const codeFor = (audience = PAGES, state = STATE) =>
-  createPagesAuthCode({ userId: 'user-1', audience, state });
+const codeFor = async (audience = PAGES, state = STATE) =>
+  await createPagesAuthCode({ userId: 'user-1', audience, state });
 
 function tokenFor(
   options: {
@@ -118,7 +118,7 @@ describe('POST /api/pages-auth/exchange', () => {
 
   test('answers with who signed in and their verified address, and nothing else', async () => {
     const response = await exchange({
-      code: codeFor(),
+      code: await codeFor(),
       audience: PAGES,
       state: STATE,
     });
@@ -138,7 +138,7 @@ describe('POST /api/pages-auth/exchange', () => {
 
   describe('verified_email', () => {
     const exchanges = [
-      ['a code', () => exchange({ code: codeFor(), audience: PAGES, state: STATE })],
+      ['a code', async () => exchange({ code: await codeFor(), audience: PAGES, state: STATE })],
       ['a token', () => exchange({ token: tokenFor(), audience: PAGES })],
     ] as const;
 
@@ -195,7 +195,10 @@ describe('POST /api/pages-auth/exchange', () => {
     ['a wrong secret', 'q'.repeat(40)],
     ["another deployment's secret", DEV_SECRET],
   ])('refuses a caller with %s before looking anyone up', async (_name, secret) => {
-    const response = await exchange({ code: codeFor(), audience: PAGES, state: STATE }, secret);
+    const response = await exchange(
+      { code: await codeFor(), audience: PAGES, state: STATE },
+      secret
+    );
 
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ error: 'invalid_client' });
@@ -207,7 +210,7 @@ describe('POST /api/pages-auth/exchange', () => {
     ['an uppercase scheme', `BEARER ${SECRET}`],
     ['space around the credential', `  Bearer   ${SECRET}  `],
   ])('reads a bearer credential sent with %s', async (_name, authorization) => {
-    const body = { code: codeFor(), audience: PAGES, state: STATE };
+    const body = { code: await codeFor(), audience: PAGES, state: STATE };
     const response = await exchange(body, null, authorization);
 
     expect(response.status).toBe(200);
@@ -218,7 +221,7 @@ describe('POST /api/pages-auth/exchange', () => {
     ['no scheme', SECRET],
     ['a scheme and nothing else', 'Bearer '],
   ])('refuses a credential sent with %s', async (_name, authorization) => {
-    const body = { code: codeFor(), audience: PAGES, state: STATE };
+    const body = { code: await codeFor(), audience: PAGES, state: STATE };
     const response = await exchange(body, null, authorization);
 
     expect(response.status).toBe(401);
@@ -229,7 +232,7 @@ describe('POST /api/pages-auth/exchange', () => {
   test('refuses an audience that is not a deployment, whatever it presents', async () => {
     const audience = 'kilo-api';
     const response = await exchange({
-      code: codeFor(audience),
+      code: await codeFor(audience),
       audience,
       state: STATE,
     });
@@ -240,7 +243,7 @@ describe('POST /api/pages-auth/exchange', () => {
 
   test('refuses a code minted for another deployment', async () => {
     const response = await exchange({
-      code: codeFor(PAGES_DEV),
+      code: await codeFor(PAGES_DEV),
       audience: PAGES,
       state: STATE,
     });
@@ -252,7 +255,7 @@ describe('POST /api/pages-auth/exchange', () => {
 
   test('refuses a code presented with another state', async () => {
     const response = await exchange({
-      code: codeFor(),
+      code: await codeFor(),
       audience: PAGES,
       state: 'T'.repeat(43),
     });
@@ -263,7 +266,7 @@ describe('POST /api/pages-auth/exchange', () => {
   });
 
   test('refuses a stale code', async () => {
-    const code = codeFor();
+    const code = await codeFor();
     jest.setSystemTime(new Date(NOW.getTime() + 61_000));
 
     const response = await exchange({ code, audience: PAGES, state: STATE });
@@ -273,10 +276,10 @@ describe('POST /api/pages-auth/exchange', () => {
   });
 
   test('refuses a tampered code and a token minted for another purpose', async () => {
-    const code = codeFor();
+    const code = await codeFor();
     const tampered = code.slice(0, -1) + (code.at(-1) === 'a' ? 'b' : 'a');
 
-    for (const candidate of [tampered, createDeviceAuthViewerToken('ABCD-EFGH', 'user-1')]) {
+    for (const candidate of [tampered, await createDeviceAuthViewerToken('ABCD-EFGH', 'user-1')]) {
       const response = await exchange({
         code: candidate,
         audience: PAGES,
@@ -291,7 +294,7 @@ describe('POST /api/pages-auth/exchange', () => {
   test('refuses an account that is gone, blocked, or on a blacklisted domain', async () => {
     mockedFindUserById.mockResolvedValueOnce(undefined);
     const gone = await exchange({
-      code: codeFor(),
+      code: await codeFor(),
       audience: PAGES,
       state: STATE,
     });
@@ -302,14 +305,14 @@ describe('POST /api/pages-auth/exchange', () => {
       blocked_reason: 'abuse',
     } as never);
     const blocked = await exchange({
-      code: codeFor(),
+      code: await codeFor(),
       audience: PAGES,
       state: STATE,
     });
 
     mockedIsUserBlacklistedByDomain.mockResolvedValueOnce(true);
     const blacklisted = await exchange({
-      code: codeFor(),
+      code: await codeFor(),
       audience: PAGES,
       state: STATE,
     });
@@ -334,7 +337,7 @@ describe('POST /api/pages-auth/exchange', () => {
       blocked_reason: null,
     } as never);
 
-    const response = await exchange({ code: codeFor(), audience: PAGES, state: STATE });
+    const response = await exchange({ code: await codeFor(), audience: PAGES, state: STATE });
 
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'account_unavailable' });
@@ -456,7 +459,10 @@ describe('POST /api/pages-auth/exchange', () => {
     );
 
     test('refuses a device-auth viewer token and a sign-in code', async () => {
-      for (const candidate of [createDeviceAuthViewerToken('ABCD-EFGH', 'user-1'), codeFor()]) {
+      for (const candidate of [
+        await createDeviceAuthViewerToken('ABCD-EFGH', 'user-1'),
+        await codeFor(),
+      ]) {
         const response = await exchange({ token: candidate, audience: PAGES });
         expect(response.status).toBe(400);
         expect(await response.json()).toEqual({ error: 'invalid_token' });
@@ -510,8 +516,8 @@ describe('POST /api/pages-auth/exchange', () => {
     test.each([
       [
         'both a code and a token',
-        () => ({
-          code: codeFor(),
+        async () => ({
+          code: await codeFor(),
           token: tokenFor(),
           audience: PAGES,
           state: STATE,
@@ -525,7 +531,7 @@ describe('POST /api/pages-auth/exchange', () => {
       ['an empty token', () => ({ token: '', audience: PAGES })],
       ['a token that is not a string', () => ({ token: 1, audience: PAGES })],
     ])('refuses a body with %s', async (_name, body) => {
-      const response = await exchange(body());
+      const response = await exchange(await body());
 
       expect(response.status).toBe(400);
       expect(await response.json()).toEqual({ error: 'invalid_request' });

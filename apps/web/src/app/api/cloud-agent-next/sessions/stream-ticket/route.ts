@@ -101,7 +101,7 @@ async function postStreamTicketHandler(request: Request) {
     }
 
     return NextResponse.json(
-      signStreamTicket({
+      await signStreamTicket({
         userId: user.id,
         kiloSessionId: sessionOwnership.kiloSessionId,
         cloudAgentSessionId,

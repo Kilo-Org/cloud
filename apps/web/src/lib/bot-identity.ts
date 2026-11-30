@@ -17,7 +17,7 @@ type RedisScanClient = {
 };
 
 type StateAdapterWithRedisClient = StateAdapter & {
-  getClient(): RedisScanClient;
+  getClient(): RedisScanClient | Promise<RedisScanClient | undefined>;
 };
 
 function hasRedisClient(state: StateAdapter): state is StateAdapterWithRedisClient {
@@ -94,19 +94,20 @@ export async function unlinkTeamKiloUsers(
     return 0;
   }
 
-  const client = state.getClient();
+  const client = await state.getClient();
+  if (!client) return 0;
   const pattern = `${CHAT_SDK_CACHE_KEY_PREFIX}${botIdentityRedisKey(platform, teamId, '*')}`;
   let pendingKeys: string[] = [];
   let deletedKeys = 0;
 
-  async function deletePendingKeys(): Promise<void> {
+  const deletePendingKeys = async (): Promise<void> => {
     if (pendingKeys.length === 0) return;
 
     const keysToDelete = pendingKeys;
     pendingKeys = [];
     deletedKeys += keysToDelete.length;
     await client.del(keysToDelete);
-  }
+  };
 
   for await (const scannedKeys of client.scanIterator({
     MATCH: pattern,
@@ -206,7 +207,7 @@ export async function createLinkAccountToken({
 }): Promise<string> {
   const contextKey = `${LINK_ACCOUNT_CONTEXT_KEY_PREFIX}${crypto.randomBytes(NONCE_BYTES).toString('base64url')}`;
   await state.set<LinkAccountContext>(contextKey, { thread, message }, LINK_ACCOUNT_CONTEXT_TTL_MS);
-  return createSignedToken({ identity, contextKey });
+  return await createSignedToken({ identity, contextKey });
 }
 
 export async function consumeLinkAccountContext(
@@ -222,7 +223,7 @@ export async function verifyLinkToken(
   state: StateAdapter,
   token: string
 ): Promise<VerifiedLinkToken | null> {
-  const payload = verifySignedToken(token, {
+  const payload = await verifySignedToken(token, {
     ttlSeconds: TOKEN_TTL_SECONDS,
     parse: raw => {
       const parsed = linkTokenPayloadSchema.safeParse(raw);

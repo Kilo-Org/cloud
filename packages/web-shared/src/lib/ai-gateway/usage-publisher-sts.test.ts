@@ -50,11 +50,10 @@ import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { STS_ISSUERS, STS_USAGE_PUBLISH } from '@kilocode/sts-contracts';
 import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import type * as ServiceTokenClient from '@kilocode/service-token-client';
-import {
-  toUsageRecordWireBody,
-  type EnkryptUsageWriteInput,
-  type ExaUsageRecord,
-  type LlmUsageQueueMessage,
+import type {
+  EnkryptUsageWriteInput,
+  ExaUsageRecord,
+  LlmUsageQueueMessage,
 } from '@kilocode/usage-contracts';
 import type * as PublisherModule from './usage-publisher';
 import type * as CredentialModule from './usage-publish-credential';
@@ -283,7 +282,7 @@ describe('USAGE_PUBLISHER_AUTH legacy', () => {
         {
           method: 'POST',
           headers: { 'content-type': 'application/json', Authorization: `Bearer ${lateEnvValue}` },
-          body: JSON.stringify(toUsageRecordWireBody(payload)),
+          body: JSON.stringify(payload),
           signal: expect.any(AbortSignal),
           cache: 'no-store',
           redirect: 'manual',
@@ -332,6 +331,34 @@ describe('USAGE_PUBLISHER_AUTH legacy', () => {
     expect(readEnv).not.toHaveBeenCalled();
     expect(sentAuthorizations()).toEqual([`Bearer ${SECRET}`]);
   });
+
+  test.each(['blank', 'denied'])(
+    'does not fall back or send when the selected legacy secret is %s',
+    async outcome => {
+      const readEnv = observeLegacySecretReads();
+      const denialDetails = 'synthetic-denial-details';
+      const read = Object.assign(
+        jest.fn(async (_name: string, _envValue: string) => {
+          if (outcome === 'denied') throw new Error(denialDetails);
+          return ' \t ';
+        }),
+        { fromSts: (name: string) => name === 'USAGE_INGEST_PUBLISH_SECRET' }
+      );
+      globalThis.__kilocodeServerSecretRead = read;
+      const { publisher } = load();
+
+      expect(await publisher.enqueueUsage(payload, { retryTransientFailures: true })).toEqual({
+        kind: 'unavailable',
+        reason: 'publisher_not_configured',
+      });
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(read).toHaveBeenCalledWith('USAGE_INGEST_PUBLISH_SECRET', '');
+      expect(readEnv).not.toHaveBeenCalled();
+      expect(mockFetch).not.toHaveBeenCalled();
+      expectNoStsWork();
+      expectNoSecretOrTokenLogged(denialDetails);
+    }
+  );
 });
 
 describe('USAGE_PUBLISHER_AUTH sts', () => {
@@ -374,7 +401,7 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
           'content-type': 'application/json',
           Authorization: 'Bearer synthetic-sts-token-1',
         },
-        body: JSON.stringify(toUsageRecordWireBody(payload)),
+        body: JSON.stringify(payload),
         signal: expect.any(AbortSignal),
         cache: 'no-store',
         redirect: 'manual',

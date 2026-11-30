@@ -37,7 +37,7 @@ export const metadata = { itunes: smartAppBannerItunes('/profile') };
 
 export default async function ProfilePage({ searchParams }: AppPageProps) {
   const user = await getUserFromSessionForCredentialIssuanceOrRedirect('/users/sign_in');
-  const kiloToken = generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+  const kiloToken = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
   const params = await searchParams;
   const customerInfo = await getCustomerInfo(user, params);
 

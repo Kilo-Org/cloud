@@ -10,6 +10,7 @@ import {
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import { TRPCError } from '@trpc/server';
@@ -128,7 +129,9 @@ export async function issueHomeWidgetCredential(
   const validated = claimsSchema.parse(claims);
   await assertCurrentPrincipal(validated);
   return {
-    token: jwt.sign(validated, NEXTAUTH_SECRET, { algorithm: 'HS256' }),
+    token: jwt.sign(validated, await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET), {
+      algorithm: 'HS256',
+    }),
     expiresAt: validated.exp * 1000,
   };
 }
@@ -142,7 +145,7 @@ export async function authenticateHomeWidget(
   let claims: WidgetClaims;
   try {
     claims = claimsSchema.parse(
-      jwt.verify(bearer, NEXTAUTH_SECRET, {
+      jwt.verify(bearer, await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET), {
         algorithms: ['HS256'],
         audience: HOME_WIDGET_AUDIENCE,
       })

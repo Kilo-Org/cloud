@@ -16,7 +16,7 @@ export async function disconnectStoredGitHubUserAuthorization(
     throw new Error('Git token service disconnect is not configured');
   }
 
-  const token = generateBoundedInternalServiceToken(kiloUserId, {
+  const token = await generateBoundedInternalServiceToken(kiloUserId, {
     audience: GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE,
     expiresIn: TOKEN_EXPIRY.fiveMinutes,
   });

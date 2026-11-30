@@ -31,12 +31,12 @@ afterEach(async () => {
 });
 
 describe('authAuditEmailHash', () => {
-  test('is a keyed, domain-separated hash of the normalized address', () => {
+  test('is a keyed, domain-separated hash of the normalized address', async () => {
     const expected = createHmac('sha256', 'test-only-non-secret')
       .update('auth-audit-email:v1:someone@example.com')
       .digest('base64url');
 
-    expect(authAuditEmailHash('  Someone+tag@Example.com ')).toBe(expected);
+    expect(await authAuditEmailHash('  Someone+tag@Example.com ')).toBe(expected);
   });
 
   test('makes no hash, and stores none, when the key is empty, reporting that once', async () => {
@@ -55,7 +55,7 @@ describe('authAuditEmailHash', () => {
       // Loaded again inside the isolated registry so it reads the empty key.
       const unkeyed = await import('@/lib/auth/auth-audit');
 
-      expect(unkeyed.authAuditEmailHash('someone@example.com')).toBeNull();
+      expect(await unkeyed.authAuditEmailHash('someone@example.com')).toBeNull();
       await unkeyed.recordAuthEvent(request, {
         action: 'auth.sign_in',
         outcome: 'failure',
@@ -94,7 +94,7 @@ describe('recordAuthEvent', () => {
         user_id: null,
         method: 'google',
         failure_reason: 'account_blocked',
-        subject_email_hash: authAuditEmailHash('someone@example.com'),
+        subject_email_hash: await authAuditEmailHash('someone@example.com'),
         metadata: null,
       }),
     ]);

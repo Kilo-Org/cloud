@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { getProfileOrganizations } from '@kilocode/web-shared/lib/organizations/organizations';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
@@ -67,10 +68,14 @@ function parseExchange(body: unknown): Exchange | null {
 /** The user a Pages token names, or null when it is not a valid, unexpired token for `audience`. */
 async function userIdFromPagesToken(token: string, audience: string): Promise<string | null> {
   try {
-    const verified = await verifyKiloTokenForPolicy(token, NEXTAUTH_SECRET, {
-      audience,
-      mode: 'required',
-    });
+    const verified = await verifyKiloTokenForPolicy(
+      token,
+      await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET),
+      {
+        audience,
+        mode: 'required',
+      }
+    );
     const { claims } = verified;
     if (
       claims.aud !== audience ||
@@ -129,11 +134,11 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
   const { audience } = exchange;
 
   const secret = extractBearerToken(request.headers.get('authorization'));
-  if (!isPagesAuthClient(audience, secret)) return refuse(401, 'invalid_client');
+  if (!(await isPagesAuthClient(audience, secret))) return refuse(401, 'invalid_client');
 
   let userId: string;
   if (exchange.kind === 'code') {
-    const grant = verifyPagesAuthCode(exchange.code);
+    const grant = await verifyPagesAuthCode(exchange.code);
     if (!grant || grant.audience !== audience || grant.state !== exchange.state) {
       return refuse(400, 'invalid_code');
     }

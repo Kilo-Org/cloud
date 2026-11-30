@@ -2,6 +2,7 @@ import Stripe from 'stripe';
 import { headers } from 'next/headers';
 import { captureException } from '@sentry/nextjs';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { processStripePaymentEventHook } from '@/lib/stripe';
 import { POST } from './route';
 
@@ -62,6 +63,7 @@ describe('Stripe webhook responses', () => {
   });
 
   afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = undefined;
     jest.restoreAllMocks();
   });
 
@@ -132,6 +134,27 @@ describe('Stripe webhook responses', () => {
     expect(processStripePaymentEventHook).not.toHaveBeenCalled();
     expect(captureException).toHaveBeenCalledTimes(1);
     expect(captureException).toHaveBeenCalledWith(new Error('STRIPE_WEBHOOK_SECRET is not set'));
+    expect(consoleError).toHaveBeenCalledWith('STRIPE_WEBHOOK_SECRET is not set');
+  });
+
+  test('refuses delivery when the enrolled signing-secret read fails', async () => {
+    installServerSecretRead(
+      Object.assign(
+        async () => {
+          throw new Error('sts unavailable');
+        },
+        { fromSts: (name: string) => name === 'STRIPE_WEBHOOK_SECRET' }
+      )
+    );
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await deliver();
+
+    // The environment fixture still holds a secret; a failed enrolled read
+    // must refuse delivery rather than verify against it.
+    expect(response.status).toBe(500);
+    expect(await response.text()).toBe('Missing STRIPE_WEBHOOK_SECRET');
+    expect(processStripePaymentEventHook).not.toHaveBeenCalled();
     expect(consoleError).toHaveBeenCalledWith('STRIPE_WEBHOOK_SECRET is not set');
   });
 

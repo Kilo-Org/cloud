@@ -73,11 +73,15 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   readOpenAiConnectIntent: jest.fn(),
   registerOpenAiConnectIntent: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/user/server'),
-  getUserFromSession: jest.fn(),
-  getUserFromSessionForCredentialIssuance: jest.fn(),
-}));
+jest.mock('@kilocode/web-shared/lib/user/server', () => {
+  const actual = jest.requireActual<typeof Sessions>('@kilocode/web-shared/lib/user/server');
+  return {
+    ...actual,
+    sessionAuthOptions: { ...actual.sessionAuthOptions, debug: true },
+    getUserFromSession: jest.fn(),
+    getUserFromSessionForCredentialIssuance: jest.fn(),
+  };
+});
 jest.mock('@/lib/user', () => ({
   createOrUpdateUser: jest.fn(),
   findAndSyncExistingUser: jest.fn(),
@@ -167,7 +171,8 @@ beforeAll(async () => {
     await import('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/eligibility')
   ));
   ({ createAccountLinkingSession } = await import('@/lib/account-linking-session'));
-  ({ authOptions } = await import('@/lib/user/next-auth-options'));
+  const { readAuthOptions } = await import('@/lib/user/next-auth-options');
+  authOptions = await readAuthOptions();
   ({ POST: startRoute, GET: directCallback } = await import('@/app/api/auth/[...nextauth]/route'));
   ({ GET: callbackRoute } = await import('@/app/auth/openai/callback/route'));
   ({ recordAuthEvent } = jest.mocked(await import('@/lib/auth/auth-audit')));
@@ -579,7 +584,6 @@ test('scoped OpenAI framework logging drops payloads across overlapping logger r
   const log = jest.spyOn(console, 'log').mockImplementation(() => {});
   const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
   const error = jest.spyOn(console, 'error').mockImplementation(() => {});
-  const debug = jest.replaceProperty(authOptions, 'debug', true);
   const { promise: entered, resolve: enter } = Promise.withResolvers<void>();
   const { promise: sharedEmitted, resolve: markSharedEmitted } = Promise.withResolvers<void>();
   const { promise: resumed, resolve: resume } = Promise.withResolvers<void>();
@@ -692,7 +696,6 @@ test('scoped OpenAI framework logging drops payloads across overlapping logger r
     resumeWithWeb();
     await finishing?.catch(() => undefined);
     setLogger(original, true);
-    debug.restore();
     log.mockRestore();
     warn.mockRestore();
     error.mockRestore();
@@ -939,7 +942,17 @@ test('flag-off keeps raw NextAuth options and the combined delegated sign-in', a
     { method: 'POST', body: new URLSearchParams({ callbackUrl: '/profile' }) }
   );
   await startRoute(request, signInContext);
-  expect(mockFramework.mock.calls[0]).toEqual([authOptions, request]);
+  const [[options, forwardedRequest]] = mockFramework.mock.calls;
+  expect(forwardedRequest).toBe(request);
+  expect(options).toMatchObject({
+    secret: authOptions.secret,
+    debug: authOptions.debug,
+    callbacks: authOptions.callbacks,
+    logger: authOptions.logger,
+  });
+  expect(options.providers.map(provider => provider.id)).toEqual(
+    authOptions.providers.map(provider => provider.id)
+  );
   expect(browser.storeBrowserContinuation).not.toHaveBeenCalled();
   connections.saveOpenAiChatGptConnection.mockResolvedValue({ credentialKeyId: 'fixture-key' });
   await expect(

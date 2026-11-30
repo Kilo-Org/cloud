@@ -33,7 +33,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 
 test('preparing modern workflows preserves authentication for an existing null-pepper CLI token', async () => {
   const user = await insertTestUser({ api_token_pepper: null });
-  const token = generateApiToken(
+  const token = await generateApiToken(
     user,
     { createdOnPlatform: 'cli' },
     { expiresIn: TOKEN_EXPIRY.thirtyDays }
@@ -56,15 +56,15 @@ test('preparing modern workflows preserves authentication for an existing null-p
 
 test('null-pepper modern credentials enforce audiences and genuine rotation revokes every old credential', async () => {
   const user = await insertTestUser({ api_token_pepper: null });
-  const cliToken = generateApiToken(
+  const cliToken = await generateApiToken(
     user,
     { createdOnPlatform: 'cli' },
     { expiresIn: TOKEN_EXPIRY.thirtyDays }
   );
   const prepared = await prepareCloudAgentWorkflowUser(user);
   expect(prepared.api_token_pepper).toBeNull();
-  const gatewayToken = generateWorkflowGatewayToken(prepared, { tokenSource: 'reviewer' });
-  const controlToken = generateCloudAgentWorkflowToken(prepared, {
+  const gatewayToken = await generateWorkflowGatewayToken(prepared, { tokenSource: 'reviewer' });
+  const controlToken = await generateCloudAgentWorkflowToken(prepared, {
     tokenSource: 'reviewer',
     expiresIn: 3600,
   });

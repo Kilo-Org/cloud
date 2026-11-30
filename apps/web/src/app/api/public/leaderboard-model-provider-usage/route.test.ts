@@ -223,13 +223,14 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
     ]);
   });
 
-  test('excludes BYOK, private custom models, mercury-edit and rows without output', async () => {
+  test('excludes BYOK, private models, mercury-edit and rows without output', async () => {
     await insertLeaderboardUsage([
       { requested_model: 'acme/kept' },
       { requested_model: 'acme/user-byok', is_user_byok: true },
       { provider: 'custom', requested_model: 'private/model' },
       { provider: 'custom', requested_model: 'reflection/beam-free' },
       { provider: 'custom', requested_model: null, model: 'reflection/beam-free' },
+      { provider: 'direct-byok', requested_model: 'private-a1b2c3d4e5/acme/private-coder' },
       { requested_model: 'inception/mercury-edit' },
       { requested_model: 'acme/no-output', output_tokens: 0 },
     ]);
@@ -238,6 +239,6 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
 
     expect(
       ((await response.json()) as { model: string }[]).map(usage => usage.model).sort()
-    ).toEqual(['beam-free', 'kept']);
+    ).toEqual(['kept']);
   });
 });

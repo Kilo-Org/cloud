@@ -303,7 +303,7 @@ export async function fetchBitbucketWorkspaceAccessToken(input: {
 
   let serviceToken: string;
   try {
-    serviceToken = generateInternalServiceToken(input.userId, {
+    serviceToken = await generateInternalServiceToken(input.userId, {
       expiresIn: TOKEN_EXPIRY.fiveMinutes,
       audience: BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE,
       organizationId: input.organizationId,

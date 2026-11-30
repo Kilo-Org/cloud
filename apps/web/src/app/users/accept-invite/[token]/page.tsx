@@ -1,5 +1,5 @@
 import type { User } from '@kilocode/db/schema';
-import { authOptions } from '@/lib/user/next-auth-options';
+import { readAuthOptions } from '@/lib/user/next-auth-options';
 import {
   getBrowserSignInOrRedirect,
   getUserFromAuthOrRedirect,
@@ -39,7 +39,7 @@ async function invitationSignIn(
     return { user, authentication: { provider: authProvider, ssoSourceOrganizationId } };
   }
   const user = await getUserFromAuthOrRedirect(signInUrl);
-  const session = await getServerSession(authOptions);
+  const session = await getServerSession(await readAuthOptions());
   return {
     user,
     authentication: {

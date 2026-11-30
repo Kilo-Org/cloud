@@ -85,7 +85,7 @@ describe('GET /app-shell/github-app/start', () => {
     const callback = new NextRequest('http://localhost:3000/api/integrations/github/callback', {
       headers: { cookie: `${APP_SHELL_FLOW_COOKIE}=${flowCookie}` },
     });
-    expect(verifyAppShellFlowToken(callback, 'install-state')).toEqual(
+    expect(await verifyAppShellFlowToken(callback, 'install-state')).toEqual(
       bindAppShellSession('user-1', 'pepper-1')
     );
   });

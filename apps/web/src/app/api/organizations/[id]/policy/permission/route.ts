@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { getOrganizationPermissionPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.server';
 import { getUserFromAccountBearer, uuidSchema } from '@kilocode/web-shared/lib/user/server';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -34,7 +35,7 @@ export async function GET(
 
     const { response } = await getOrganizationPermissionPolicy(organizationId, auth.user.id);
     const body = JSON.stringify(response);
-    const digest = createHmac('sha256', NEXTAUTH_SECRET)
+    const digest = createHmac('sha256', await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET))
       .update(JSON.stringify(['organization-permission-policy', auth.user.id, organizationId]))
       .update(body)
       .digest('base64url');

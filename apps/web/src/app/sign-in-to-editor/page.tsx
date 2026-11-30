@@ -27,7 +27,7 @@ export default async function RedirectPage({
     redirect('/account-verification');
   }
 
-  const kiloToken = generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+  const kiloToken = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
   const url = `${extensionUrl}?token=${kiloToken}`;
 
   if (urlScheme === 'web') {

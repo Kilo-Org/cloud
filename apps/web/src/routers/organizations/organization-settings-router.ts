@@ -24,6 +24,11 @@ import { createAllowPredicateFromRestrictions } from '@kilocode/web-shared/lib/m
 import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { getEffectiveModelRestrictions } from '@/lib/organizations/model-restrictions';
+import {
+  computeModelAllowList,
+  readCurrentModelCatalog,
+  readModelCatalogUnderLock,
+} from '@/lib/organizations/model-allow-list';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { normalizeInferenceProviderIds } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -594,6 +599,8 @@ export const organizationsSettingsRouter = createTRPCRouter({
         });
       }
 
+      const prefetchedCatalog =
+        model_deny_list !== undefined ? await readCurrentModelCatalog(db) : null;
       let previousSettings: OrganizationSettings | undefined;
       const updatedSettings = await db.transaction(async tx => {
         await bumpOrganizationGroupPolicyRevision(tx, organizationId, ctx.user.id);
@@ -615,6 +622,10 @@ export const organizationsSettingsRouter = createTRPCRouter({
             }
             if (model_deny_list !== undefined) {
               settingsUpdate.model_deny_list = dedupeModels(model_deny_list);
+              const catalog = await readModelCatalogUnderLock(tx, prefetchedCatalog);
+              settingsUpdate.model_allow_list = catalog
+                ? computeModelAllowList(catalog.modelIds, settingsUpdate.model_deny_list)
+                : undefined;
             }
             if (
               (provider_allow_list !== undefined || model_deny_list !== undefined) &&

@@ -12,8 +12,6 @@ import {
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 
-export type GatewaySecretName = 'OPENROUTER_API_KEY' | 'AI_GATEWAY_PROVIDER_API_KEY';
-
 /**
  * Resolve the key at send time and validate it before any transport can report its contents.
  * SDKs that construct their own Authorization header get the original key in the default raw
@@ -27,7 +25,7 @@ export async function resolveProviderApiKey(
     typeof apiKey === 'string'
       ? apiKey
       : apiKey.serverSecret === 'AI_GATEWAY_PROVIDER_API_KEY'
-        ? await readServerSecret(apiKey.serverSecret, getEnvVariable('VERCEL_AI_GATEWAY_API_KEY'))
+        ? await readServerSecret(apiKey.serverSecret, () => getEnvVariable('VERCEL_AI_GATEWAY_API_KEY'))
         : await readServerSecret(apiKey.serverSecret);
   return providerApiKeyHeaderValue(key, format);
 }

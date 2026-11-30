@@ -47,12 +47,12 @@ describe('GET /github/link', () => {
       user: { id: USER_ID },
       authFailedResponse: null,
     } as never);
-    mockedVerifyGitHubLinkToken.mockReturnValue({
+    mockedVerifyGitHubLinkToken.mockResolvedValue({
       platformIntegrationId: PLATFORM_INTEGRATION_ID,
       installationId: INSTALLATION_ID,
     });
-    mockedVerifyGitHubBotLinkState.mockReturnValue(null);
-    mockedCreateGitHubBotLinkState.mockReturnValue('signed-state');
+    mockedVerifyGitHubBotLinkState.mockResolvedValue(null);
+    mockedCreateGitHubBotLinkState.mockResolvedValue('signed-state');
     mockedGetGitHubAppCredentials.mockReturnValue({
       appId: 'app-id',
       privateKey: 'private-key',
@@ -72,7 +72,7 @@ describe('GET /github/link', () => {
   });
 
   test('rejects requests without a token', async () => {
-    mockedVerifyGitHubLinkToken.mockReturnValue(null);
+    mockedVerifyGitHubLinkToken.mockResolvedValue(null);
 
     const { GET } = await import('./route');
     const response = await GET(makeRequest('/github/link') as never);
@@ -83,7 +83,7 @@ describe('GET /github/link', () => {
   });
 
   test('rejects tampered or expired tokens', async () => {
-    mockedVerifyGitHubLinkToken.mockReturnValue(null);
+    mockedVerifyGitHubLinkToken.mockResolvedValue(null);
 
     const { GET } = await import('./route');
     const response = await GET(makeRequest('/github/link?token=bogus') as never);

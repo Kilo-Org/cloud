@@ -1,13 +1,7 @@
 import { describe, expect, test } from '@jest/globals';
 
-// The WorkOS client is constructed at module scope from `WORKOS_API_KEY`, and
-// the key in `.env.test` is deliberately invalid, so the SDK call is stubbed.
-// What is under test is the filter applied to its answer, which is a security
-// boundary: it decides which domains may authorize binding — and therefore
-// taking over — an existing Kilo account.
-// `jest.mock` is hoisted above the module under test, which constructs its
-// client at module scope, so the stub has to be created inside the factory
-// and retrieved afterwards rather than captured from an outer `const`.
+// Stub the SDK response so this suite exercises only the domain filter: a
+// listed domain can authorize binding an existing Kilo account.
 jest.mock('@workos-inc/node', () => {
   const getOrganization = jest.fn();
   return {

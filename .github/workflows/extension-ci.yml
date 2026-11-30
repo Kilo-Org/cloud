@@ -17,11 +17,8 @@ permissions: {}
 
 jobs:
   changes:
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
-    # 10 not 5: the Blacksmith checkout's mirror refresh took ~400 s (3 x 120 s
-    # fetch attempts plus waits) in a slowdown, and that post step had no room in
-    # a 5 minute budget, which cancelled this required gate.
-    # The actions/checkout below drops the mirror refresh.
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    # Allow for a cold partial clone and change detection.
     timeout-minutes: 10
     # dorny/paths-filter lists a pull request's changed files through the API.
     permissions:
@@ -42,8 +39,10 @@ jobs:
       # `github.event.before`, and no blobs up front: the diff is tree-only,
       # while the objects `scripts/affected-workspaces.mjs` reads come from the
       # public repository on demand.
-      # actions/checkout has no Blacksmith mirror to refresh.
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      # Direct checkout leaves out the Blacksmith mirror's post step.
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           fetch-depth: 0
           filter: blob:none
@@ -183,7 +182,7 @@ jobs:
   verify:
     needs: changes
     if: needs.changes.outputs.extension == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -257,10 +256,9 @@ jobs:
         shard: [1, 2]
     # The suite drives one browser and one Node process, so it does not use the
     # large runner the single job used: measured end to end, the heavier shard
-    # takes the same time on 4 vCPU. Repo variables are not exposed to fork pull
-    # requests, so the job falls back to ubuntu-24.04 there: ubuntu-latest is now
-    # 26.04, where the pinned Playwright has no Chromium build.
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-24.04' }}
+    # takes the same time on 4 vCPU. The pinned Playwright has a Chromium
+    # build for Ubuntu 24.04.
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -343,7 +341,7 @@ jobs:
   e2e-chrome:
     needs: [changes, e2e-chrome-shard]
     if: ${{ !cancelled() }}
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
     permissions: {}
     steps:

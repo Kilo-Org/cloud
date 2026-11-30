@@ -24,12 +24,19 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-m
   getKiloEmbeddingModelCatalogFromDatabase: jest.fn(async () => null),
 }));
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/byok/data-key-cache', () => ({
+  ...jest.requireActual<typeof ByokDataKeyCache>(
+    '@kilocode/web-shared/lib/ai-gateway/byok/data-key-cache'
+  ),
+}));
+
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/providers/openrouter'),
   getOpenRouterTranscriptionModels: jest.fn(async () => ({ data: [] })),
 }));
 
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import type * as ByokDataKeyCache from '@kilocode/web-shared/lib/ai-gateway/byok/data-key-cache';
 import type * as GatewayModelsCache from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import {
   getOpenRouterModelsMetadataFromDatabase,
@@ -1446,6 +1453,8 @@ describe('BYOK Router', () => {
           created_by: ownerUser.id,
           created_at: expect.any(String),
           updated_at: expect.any(String),
+          is_private_provider: false,
+          private_provider: null,
         });
         await expect(caller.byok.list(scope)).resolves.toEqual([created]);
 
@@ -1948,6 +1957,12 @@ describe('BYOK Router', () => {
           if (failure === 'malformed') return 'prefix\nsynthetic-byok-header-marker';
           return '';
         });
+        // Keep cache traffic off the fetch spy without bypassing KMS decryption.
+        const dataKeyCache = jest.requireMock<typeof ByokDataKeyCache>(
+          '@kilocode/web-shared/lib/ai-gateway/byok/data-key-cache'
+        );
+        const cacheRead = jest.spyOn(dataKeyCache, 'getCachedByokDataKey').mockResolvedValue(null);
+        const cacheWrite = jest.spyOn(dataKeyCache, 'cacheByokDataKey').mockResolvedValue(undefined);
         const fakeKms = globalThis.fetch;
         const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
           if (isFakeByokKmsRequest(input)) return fakeKms(input, init);
@@ -1968,6 +1983,8 @@ describe('BYOK Router', () => {
         } finally {
           globalThis.__kilocodeServerSecretRead = previousReader;
           fetchSpy.mockRestore();
+          cacheWrite.mockRestore();
+          cacheRead.mockRestore();
         }
       }
     );

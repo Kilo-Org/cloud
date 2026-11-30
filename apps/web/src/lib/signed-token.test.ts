@@ -97,9 +97,10 @@ describe('createSignedToken', () => {
     const raw = encode({ ...payload, iat: NOW_SECONDS, nonce: 'synthetic-nonce' });
     installServerSecretRead(Object.assign(async () => '', { fromSts: () => true }));
     try {
-      await expect(createSignedToken(payload)).rejects.toThrow(
-        'The Web token signer is not configured'
-      );
+      await expect(createSignedToken(payload)).rejects.toMatchObject({
+        name: 'SecretUnavailableError',
+        reason: 'missing',
+      });
       await expect(verifySignedTokenDetailed(sign(raw, ''), options)).resolves.toEqual({
         status: 'invalid',
         reason: 'signature_invalid',

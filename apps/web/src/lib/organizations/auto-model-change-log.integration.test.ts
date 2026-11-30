@@ -637,6 +637,276 @@ describe('logAutoModelChangesForAllOrgs with disable_new_models', () => {
   });
 });
 
+describe('logAutoModelChangesForAllOrgs model_allow_list maintenance', () => {
+  const oldSnapshot = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-4.0', 'z-ai/glm-5'] }]);
+  const newSnapshot = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-5', 'z-ai/glm-5.1'] }]);
+
+  beforeEach(async () => {
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organization_audit_logs);
+    await clearSnapshots();
+  });
+
+  afterEach(async () => {
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organization_audit_logs);
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organizations);
+    await clearSnapshots();
+  });
+
+  test('adds a new model to the allow list of a restricted org and still logs it', async () => {
+    const owner = await insertTestUser();
+    const org = await createTestOrganization('Allow List Restricted Org', owner.id, 0, {
+      provider_allow_list: ['z-ai'],
+      model_allow_list: ['z-ai/glm-4.0', 'z-ai/glm-5'],
+    });
+
+    const result = await logAutoModelChangesForAllOrgs(oldSnapshot, newSnapshot);
+
+    expect(result).toEqual({ orgCount: 1, logCount: 1, allowListUpdateCount: 1 });
+    const updated = await getOrganizationById(org.id);
+    expect(updated?.settings.model_allow_list).toEqual(['z-ai/glm-5', 'z-ai/glm-5.1']);
+    expect(updated?.settings.model_deny_list).toBeUndefined();
+    const logs = await fetchAutoChangeLogs(org.id);
+    expect(logs.map(log => log.message)).toEqual([
+      'Added models from provider z-ai: z-ai/glm-5.1; Removed models (no longer available): z-ai/glm-4.0',
+    ]);
+  });
+
+  test('denies a new model for a disable_new_models org and keeps it off the allow list', async () => {
+    const owner = await insertTestUser();
+    const org = await createTestOrganization('Allow List Policy Org', owner.id, 0, {
+      disable_new_models: true,
+      model_allow_list: ['z-ai/glm-4.0', 'z-ai/glm-5'],
+    });
+
+    await logAutoModelChangesForAllOrgs(oldSnapshot, newSnapshot);
+
+    const updated = await getOrganizationById(org.id);
+    expect(updated?.settings.model_deny_list).toEqual(['z-ai/glm-5.1']);
+    expect(updated?.settings.model_allow_list).toEqual(['z-ai/glm-5']);
+    const logs = await fetchAutoChangeLogs(org.id);
+    expect(logs).toHaveLength(1);
+    expect(logs[0].message).toBe(
+      'Disabled new models from provider z-ai: z-ai/glm-5.1; Removed models (no longer available): z-ai/glm-4.0'
+    );
+  });
+
+  test('keeps a model that is new to the catalog but already denied off the allow list', async () => {
+    const owner = await insertTestUser();
+    const org = await createTestOrganization('Allow List Pre-denied Org', owner.id, 0, {
+      model_deny_list: ['z-ai/glm-5.1'],
+      model_allow_list: ['z-ai/glm-4.0', 'z-ai/glm-5'],
+    });
+
+    await logAutoModelChangesForAllOrgs(oldSnapshot, newSnapshot);
+
+    const updated = await getOrganizationById(org.id);
+    expect(updated?.settings.model_allow_list).toEqual(['z-ai/glm-5']);
+    expect(updated?.settings.model_deny_list).toEqual(['z-ai/glm-5.1']);
+  });
+
+  test('maintains an unrestricted enterprise org without writing an audit log', async () => {
+    const owner = await insertTestUser();
+    const org = await createTestOrganization('Allow List Unrestricted Org', owner.id, 0, {
+      model_allow_list: ['z-ai/glm-4.0', 'z-ai/glm-5'],
+    });
+
+    const result = await logAutoModelChangesForAllOrgs(oldSnapshot, newSnapshot);
+
+    expect(result).toEqual({ orgCount: 0, logCount: 0, allowListUpdateCount: 1 });
+    const updated = await getOrganizationById(org.id);
+    expect(updated?.settings.model_allow_list).toEqual(['z-ai/glm-5', 'z-ai/glm-5.1']);
+    expect(await fetchAutoChangeLogs(org.id)).toHaveLength(0);
+  });
+
+  test('initializes an absent allow list from the new catalog and the deny list', async () => {
+    const owner = await insertTestUser();
+    const org = await createTestOrganization('Allow List Uninitialized Org', owner.id, 0, {
+      model_deny_list: ['z-ai/glm-5'],
+    });
+
+    await logAutoModelChangesForAllOrgs(oldSnapshot, newSnapshot);
+
+    const updated = await getOrganizationById(org.id);
+    expect(updated?.settings.model_allow_list).toEqual(['z-ai/glm-5.1']);
+  });
+
+  test('maintains an enterprise org whose entitlement has expired', async () => {
+    const owner = await insertTestUser();
+    const org = await createTestOrganization('Allow List Expired Org', owner.id, 0, {
+      provider_allow_list: ['z-ai'],
+      model_allow_list: ['z-ai/glm-4.0', 'z-ai/glm-5'],
+    });
+    await db
+      .update(organizations)
+      .set({ free_trial_end_at: '2020-01-01T00:00:00.000Z', require_seats: true })
+      .where(eq(organizations.id, org.id));
+
+    const result = await logAutoModelChangesForAllOrgs(oldSnapshot, newSnapshot);
+
+    expect(result).toEqual({ orgCount: 0, logCount: 0, allowListUpdateCount: 1 });
+    const updated = await getOrganizationById(org.id);
+    expect(updated?.settings.model_allow_list).toEqual(['z-ai/glm-5', 'z-ai/glm-5.1']);
+  });
+
+  test('does not write an org whose allow list already matches', async () => {
+    const owner = await insertTestUser();
+    await createTestOrganization('Allow List Current Org', owner.id, 0, {
+      model_allow_list: ['z-ai/glm-5', 'z-ai/glm-5.1'],
+    });
+
+    const result = await logAutoModelChangesForAllOrgs(oldSnapshot, newSnapshot);
+
+    expect(result.allowListUpdateCount).toBe(0);
+  });
+
+  test('leaves teams-plan and soft-deleted orgs alone', async () => {
+    const owner = await insertTestUser();
+    const teamsOrg = await createTestOrganization(
+      'Allow List Teams Org',
+      owner.id,
+      0,
+      { model_allow_list: ['z-ai/glm-5'] },
+      true
+    );
+    const deletedOrg = await createTestOrganization('Allow List Deleted Org', owner.id, 0, {
+      model_allow_list: ['z-ai/glm-5'],
+    });
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, deletedOrg.id));
+
+    const result = await logAutoModelChangesForAllOrgs(oldSnapshot, newSnapshot);
+
+    expect(result.allowListUpdateCount).toBe(0);
+    for (const org of [teamsOrg, deletedOrg]) {
+      const [row] = await db.select().from(organizations).where(eq(organizations.id, org.id));
+      expect(row.settings.model_allow_list).toEqual(['z-ai/glm-5']);
+    }
+  });
+
+  test('repairs a missed model for an org without the policy but not for one with it', async () => {
+    const owner = await insertTestUser();
+    const plain = await createTestOrganization('Allow List Repair Org', owner.id, 0, {
+      model_allow_list: ['z-ai/glm-4.0'],
+    });
+    const policy = await createTestOrganization('Allow List No Repair Org', owner.id, 0, {
+      disable_new_models: true,
+      model_allow_list: ['z-ai/glm-4.0'],
+    });
+
+    await logAutoModelChangesForAllOrgs(oldSnapshot, newSnapshot);
+
+    expect((await getOrganizationById(plain.id))?.settings.model_allow_list).toEqual([
+      'z-ai/glm-5',
+      'z-ai/glm-5.1',
+    ]);
+    const policySettings = (await getOrganizationById(policy.id))?.settings;
+    expect(policySettings?.model_deny_list).toEqual(['z-ai/glm-5.1']);
+    expect(policySettings?.model_allow_list).toEqual([]);
+  });
+
+  test('does not undo the allow lists of a newer sync when it finishes late', async () => {
+    const [olderRow] = await db
+      .insert(modelsByProvider)
+      .values({ data: newSnapshot })
+      .returning({ id: modelsByProvider.id });
+    await db.insert(modelsByProvider).values({
+      data: buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-5', 'z-ai/glm-5.1', 'z-ai/glm-6'] }]),
+    });
+    const owner = await insertTestUser();
+    const plain = await createTestOrganization('Allow List Superseded Org', owner.id, 0, {
+      model_allow_list: ['z-ai/glm-5', 'z-ai/glm-5.1', 'z-ai/glm-6'],
+    });
+    const policy = await createTestOrganization('Allow List Superseded Policy Org', owner.id, 0, {
+      disable_new_models: true,
+      provider_allow_list: ['z-ai'],
+      model_allow_list: ['z-ai/glm-5', 'z-ai/glm-5.1'],
+    });
+
+    // The older sync newly offers glm-5.1 through z-ai, while the newer one already published glm-6.
+    const olderPrevious = buildSnapshot([
+      { slug: 'z-ai', models: ['z-ai/glm-5'] },
+      { slug: 'other', models: ['z-ai/glm-5.1'] },
+    ]);
+    await logAutoModelChangesForAllOrgs(olderPrevious, newSnapshot, olderRow.id);
+
+    expect((await getOrganizationById(plain.id))?.settings.model_allow_list).toEqual([
+      'z-ai/glm-5',
+      'z-ai/glm-5.1',
+      'z-ai/glm-6',
+    ]);
+    const policySettings = (await getOrganizationById(policy.id))?.settings;
+    expect(policySettings?.model_deny_list).toEqual(['z-ai/glm-5.1']);
+    expect(policySettings?.model_allow_list).toEqual(['z-ai/glm-5']);
+  });
+
+  test('does nothing when the catalog did not change', async () => {
+    const owner = await insertTestUser();
+    const org = await createTestOrganization('Allow List No Diff Org', owner.id, 0);
+
+    const result = await logAutoModelChangesForAllOrgs(newSnapshot, newSnapshot);
+
+    expect(result.allowListUpdateCount).toBe(0);
+    const updated = await getOrganizationById(org.id);
+    expect(updated?.settings.model_allow_list).toBeUndefined();
+  });
+
+  test('is initialized by a sync without catalog changes', async () => {
+    const owner = await insertTestUser();
+    const org = await createTestOrganization('Allow List No Change Sync Org', owner.id, 0, {
+      model_deny_list: ['z-ai/glm-5'],
+    });
+    await db.insert(modelsByProvider).values({ data: newSnapshot });
+
+    await applySnapshotChangesAndAudit({ providers: newSnapshot });
+
+    const updated = await getOrganizationById(org.id);
+    expect(updated?.settings.model_allow_list).toEqual(['z-ai/glm-5.1']);
+    expect(await fetchAutoChangeLogs(org.id)).toHaveLength(0);
+  });
+
+  test('is initialized by the first sync', async () => {
+    const owner = await insertTestUser();
+    const org = await createTestOrganization('Allow List First Sync Org', owner.id, 0);
+
+    await applySnapshotChangesAndAudit({ providers: newSnapshot });
+
+    const updated = await getOrganizationById(org.id);
+    expect(updated?.settings.model_allow_list).toEqual(['z-ai/glm-5', 'z-ai/glm-5.1']);
+  });
+
+  test('initializes a policy org and keeps the models the same sync disables off the list', async () => {
+    const owner = await insertTestUser();
+    const org = await createTestOrganization('Allow List Init Policy Org', owner.id, 0, {
+      disable_new_models: true,
+    });
+    await db.insert(modelsByProvider).values({ data: oldSnapshot });
+
+    await applySnapshotChangesAndAudit({ providers: newSnapshot });
+
+    const updated = await getOrganizationById(org.id);
+    expect(updated?.settings.model_deny_list).toEqual(['z-ai/glm-5.1']);
+    expect(updated?.settings.model_allow_list).toEqual(['z-ai/glm-5']);
+  });
+
+  test('is maintained through applySnapshotChangesAndAudit', async () => {
+    const owner = await insertTestUser();
+    const org = await createTestOrganization('Allow List Wiring Org', owner.id, 0, {
+      model_allow_list: ['z-ai/glm-4.0', 'z-ai/glm-5'],
+    });
+    await db.insert(modelsByProvider).values({ data: oldSnapshot });
+
+    await applySnapshotChangesAndAudit({ providers: newSnapshot });
+
+    const updated = await getOrganizationById(org.id);
+    expect(updated?.settings.model_allow_list).toEqual(['z-ai/glm-5', 'z-ai/glm-5.1']);
+  });
+});
+
 describe('applySnapshotChangesAndAudit (wiring)', () => {
   beforeEach(async () => {
     // eslint-disable-next-line drizzle/enforce-delete-with-where

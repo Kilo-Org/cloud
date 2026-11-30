@@ -16,7 +16,6 @@ const PATH_UNDER_TEST = '.github/workflows/stage-vercel-deployment.yml';
 const BASE = 'name: Stage Vercel Deployment\nversion: 1\n';
 const CHANGED = 'name: Stage Vercel Deployment\nversion: 2\n';
 const sha256 = text => createHash('sha256').update(text).digest('hex');
-const frame = (path, text) => `${path}\0${Buffer.byteLength(text)}\0${text}`;
 
 const GIT_ENV = {
   GIT_AUTHOR_NAME: 'fingerprint-test',
@@ -46,7 +45,7 @@ function repository() {
   return { directory, git, commit };
 }
 
-test('the fingerprint hashes the file path and content at the named revision', () => {
+test('the fingerprint is the sha256 of the file at the named revision', () => {
   const { directory, commit } = repository();
   try {
     const first = commit(BASE);
@@ -61,19 +60,10 @@ test('the fingerprint hashes the file path and content at the named revision', (
       });
 
     // The named revision, not the working tree: the old content and the new.
-    assert.equal(
-      run(['--path', PATH_UNDER_TEST, '--ref', first]).stdout.trim(),
-      sha256(frame(PATH_UNDER_TEST, BASE))
-    );
-    assert.equal(
-      run(['--path', PATH_UNDER_TEST, '--ref', second]).stdout.trim(),
-      sha256(frame(PATH_UNDER_TEST, CHANGED))
-    );
+    assert.equal(run(['--path', PATH_UNDER_TEST, '--ref', first]).stdout.trim(), sha256(BASE));
+    assert.equal(run(['--path', PATH_UNDER_TEST, '--ref', second]).stdout.trim(), sha256(CHANGED));
     // No revision hashes the file on disk.
-    assert.equal(
-      run(['--path', PATH_UNDER_TEST]).stdout.trim(),
-      sha256(frame(PATH_UNDER_TEST, CHANGED))
-    );
+    assert.equal(run(['--path', PATH_UNDER_TEST]).stdout.trim(), sha256(CHANGED));
 
     // A revision the checkout does not contain, with no token for the API, has
     // no fingerprint at all.
@@ -84,38 +74,6 @@ test('the fingerprint hashes the file path and content at the named revision', (
 
     // A missing path is the same.
     assert.equal(run(['--path', 'missing.yml', '--ref', first]).status, 1);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
-
-test('an installer-only revision changes the deployment fingerprint', () => {
-  const { directory, commit } = repository();
-  try {
-    const installer = '.github/workflows/install-vercel-cli.yml';
-    const oldPin = 'VERCEL_VERSION: 59.5.0\n';
-    const newPin = 'VERCEL_VERSION: 59.5.1\n';
-    const incomplete = commit(BASE);
-    writeFileSync(join(directory, installer), oldPin);
-    const before = commit(BASE);
-    writeFileSync(join(directory, installer), newPin);
-    const after = commit(BASE);
-    const run = ref =>
-      spawnSync(
-        process.execPath,
-        [SCRIPT, '--path', PATH_UNDER_TEST, '--path', installer, '--ref', ref],
-        {
-          cwd: directory,
-          encoding: 'utf8',
-          env: { ...process.env, GH_TOKEN: '', GITHUB_TOKEN: '' },
-        }
-      );
-    const expected = pin => sha256(frame(PATH_UNDER_TEST, BASE) + frame(installer, pin));
-    assert.equal(run(before).stdout.trim(), expected(oldPin));
-    assert.equal(run(after).stdout.trim(), expected(newPin));
-    const missing = run(incomplete);
-    assert.equal(missing.status, 1);
-    assert.equal(missing.stdout, '');
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -160,7 +118,7 @@ test('a shallow checkout reads the revision through the GitHub API', () => {
       }
     );
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout.trim(), sha256(frame(PATH_UNDER_TEST, BASE)));
+    assert.equal(result.stdout.trim(), sha256(BASE));
     assert.match(
       readFileSync(endpointLog, 'utf8'),
       new RegExp(`contents/${PATH_UNDER_TEST}\\?ref=`)

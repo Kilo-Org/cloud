@@ -243,7 +243,7 @@ describe('GET /api/public/leaderboard-model-usage', () => {
     ]);
   });
 
-  test('excludes private custom models and usage without input tokens', async () => {
+  test('excludes private models and usage without input tokens', async () => {
     await insertLeaderboardUsage([
       { provider: 'custom', requested_model: 'reflection/beam-free', input_tokens: 600 },
       { provider: 'custom', requested_model: 'stealth/glyph-cluster', input_tokens: 500 },
@@ -255,6 +255,21 @@ describe('GET /api/public/leaderboard-model-usage', () => {
       },
       { provider: 'custom', requested_model: 'private/model', input_tokens: 10_000 },
       { provider: 'custom-public', requested_model: 'acme/public-model', input_tokens: 300 },
+      {
+        provider: 'direct-byok',
+        requested_model: 'private-a1b2c3d4e5/acme/private-coder',
+        model: 'acme-internal-coder',
+        is_user_byok: true,
+        input_tokens: 10_000,
+      },
+      {
+        provider: 'direct-byok',
+        requested_model: 'acme/catalog-coder',
+        model: 'acme-internal-coder',
+        inference_provider: 'private-a1b2c3d4e5',
+        is_user_byok: true,
+        input_tokens: 200,
+      },
       { requested_model: 'acme/no-input', input_tokens: 0 },
     ]);
 
@@ -262,6 +277,6 @@ describe('GET /api/public/leaderboard-model-usage', () => {
 
     expect(
       ((await response.json()) as { model: string }[]).map(usage => usage.model).sort()
-    ).toEqual(['beam-free', 'glyph-cluster', 'public-model']);
+    ).toEqual(['catalog-coder', 'public-model']);
   });
 });

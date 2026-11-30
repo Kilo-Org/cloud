@@ -76,7 +76,7 @@ test('denies the request when the enrolled CRON_SECRET read is denied, without e
   installServerSecretRead(read);
   try {
     expect((await GET(request('Bearer cron-secret'))).status).toBe(401);
-    expect(read).toHaveBeenCalledWith('CRON_SECRET', 'cron-secret');
+    expect(read).toHaveBeenCalledWith('CRON_SECRET', '');
     expect(runScheduledBackfills).not.toHaveBeenCalled();
   } finally {
     globalThis.__kilocodeServerSecretRead = undefined;

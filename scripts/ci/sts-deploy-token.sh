@@ -74,9 +74,9 @@ fetch_oidc() {
     fail "No GitHub OIDC token: the job needs permissions: id-token: write"
   fi
   local answer
-  # Every bearer goes to curl on stdin, so no token appears in a process's arguments.
+  # Pass the bearer via stdin and ignore any runner curl config.
   answer=$(printf 'Authorization: Bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" |
-    curl -sS --fail --proto "$PROTOCOLS" --connect-timeout 10 --max-time 30 -H @- -G \
+    curl -q -sS --fail --proto "$PROTOCOLS" --connect-timeout 10 --max-time 30 -H @- -G \
       --data-urlencode "audience=$AUDIENCE" "$ACTIONS_ID_TOKEN_REQUEST_URL") ||
     fail "GitHub did not issue an OIDC token"
   answer=$(printf '%s' "$answer" | single_json)
@@ -91,7 +91,7 @@ sts_post() {
   fetch_oidc
   local response
   response=$(printf 'Authorization: Bearer %s\n' "$OIDC" |
-    curl -sS --proto "$PROTOCOLS" --connect-timeout 10 --max-time 60 -H @- \
+    curl -q -sS --proto "$PROTOCOLS" --connect-timeout 10 --max-time 60 -H @- \
       -H 'content-type: application/json' --data "$2" -w '\n%{http_code}' "$STS_URL$1") ||
     fail "STS is unreachable (curl exit $?)"
   HTTP_STATUS=${response##*$'\n'}
@@ -117,7 +117,7 @@ wait_for_active_token() {
   while (( (remaining = deadline - SECONDS) > 0 )); do
     request_timeout=$(( remaining < 5 ? remaining : 5 ))
     if response=$(printf 'Authorization: Bearer %s\n' "$token" |
-      curl -s --proto "$PROTOCOLS" --max-time "$request_timeout" -H @- \
+      curl -q -s --proto "$PROTOCOLS" --max-time "$request_timeout" -H @- \
         -w '\n%{http_code}' "$CLOUDFLARE_API_URL$VERIFY_PATH"); then
       status=${response##*$'\n'}
       if [[ $status == 200 ]] && printf '%s' "${response%$'\n'*}" | single_json |
@@ -147,15 +147,14 @@ mint() {
   elif [[ -n $token ]]; then
     printf '::add-mask::%s\n' "$token"
   fi
-  if [[ $HTTP_STATUS != 200 || -z $token ]] || ! printf '%s' "$BODY" | jq -e \
-    --arg id "$TOKEN_ID_JQ" '.status == "ok" and (.tokenId | type == "string" and test($id))' \
-    >/dev/null 2>&1; then
+  token_id=$(printf '%s' "$BODY" | jq -r --arg id "$TOKEN_ID_JQ" \
+    'select(.status == "ok").tokenId | select(type == "string" and test($id))' 2>/dev/null) || token_id=""
+  if [[ $HTTP_STATUS != 200 || ! $token_id =~ $TOKEN_ID_PATTERN ]]; then
     refuse "STS issued no deploy token"
   fi
-  token_id=$(printf '%s' "$BODY" | jq -r .tokenId)
-  [[ $token_id =~ $TOKEN_ID_PATTERN ]] || refuse "STS issued no deploy token"
-  # Keep the id available to the caller's revoke step even if verification fails.
+  # Keep the id available to revoke even if the bearer is unusable or cannot be verified.
   printf 'token_id=%s\n' "$token_id" >>"$GITHUB_OUTPUT"
+  [[ -n $token ]] || refuse "STS issued no deploy token"
   wait_for_active_token "$token" "$token_id"
   printf 'token=%s\n' "$token" >>"$GITHUB_OUTPUT"
   printf 'STS issued deploy token %s\n' "$token_id"

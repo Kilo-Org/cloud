@@ -852,6 +852,21 @@ function validate(workflow) {
   const mint = findStep(stsIndex, step => step.id === 'sts', 'the STS twin mints a deploy token');
   assert.equal(mint.run, 'bash scripts/ci/sts-deploy-token.sh mint');
   assert.equal(mint.env?.STS_ENVIRONMENT, 'production');
+  const aiCheck = findStep(
+    stsIndex,
+    step => step.run === 'bash scripts/ci/check-catalog-workers-ai.sh',
+    'the STS twin verifies Workers AI authorization before using it'
+  );
+  const upsert = findStep(
+    stsIndex,
+    step => step.run === 'node services/kilo-mcp/scripts/embed-catalog.ts upsert',
+    'the STS twin upserts the index'
+  );
+  assert.equal(aiCheck.env?.CLOUDFLARE_API_TOKEN, '${{ steps.sts.outputs.token }}');
+  assert.equal(aiCheck.env?.CLOUDFLARE_ACCOUNT_ID, upsert.env?.CLOUDFLARE_ACCOUNT_ID);
+  assert.ok(stsIndex.steps.indexOf(mint) < stsIndex.steps.indexOf(aiCheck));
+  assert.ok(stsIndex.steps.indexOf(aiCheck) < stsIndex.steps.indexOf(upsert));
+  assert.ok(!legacyIndex.steps.some(step => step.run === aiCheck.run));
   const revoke = findStep(
     stsIndex,
     step => step.run === 'bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"',

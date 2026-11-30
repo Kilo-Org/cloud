@@ -14,14 +14,22 @@ const execFileAsync = promisify(execFile);
 // Ported from Kilo-Org/bouncer scripts/sts-deploy-token.test.mjs; the cloud script also takes
 // STS_ENVIRONMENT, which picks the STS (audience and host).
 const SCRIPT = path.join(import.meta.dirname, 'ci', 'sts-deploy-token.sh');
+const CATALOG_AI_SCRIPT = path.join(import.meta.dirname, 'ci', 'check-catalog-workers-ai.sh');
 const AUDIENCE = 'https://sts.kiloapps.io';
 const STAGING_AUDIENCE = 'https://sts-staging.kiloapps.io';
 const MINT_PATH = '/v1/ci/cloudflare-deploy-token';
 const REVOKE_PATH = '/v1/ci/cloudflare-deploy-token/revoke';
-const VERIFY_PATH = '/accounts/e115e769bcdd4c3d66af59d3332cb394/tokens/verify';
+const ACCOUNT_ID = 'e115e769bcdd4c3d66af59d3332cb394';
+const VERIFY_PATH = `/accounts/${ACCOUNT_ID}/tokens/verify`;
+const CATALOG_AI_PATH = `/accounts/${ACCOUNT_ID}/ai/models/search`;
 const REQUEST_TOKEN = 'request-bearer-7f3a';
 const OIDC_TOKEN = 'oidc.jwt-91c2';
 const TOKEN = 'cfat_SECRETdeploy0123';
+const CATALOG_AI_ENV = {
+  CATALOG_WORKERS_AI_TEST: '1',
+  CLOUDFLARE_ACCOUNT_ID: ACCOUNT_ID,
+  CLOUDFLARE_API_TOKEN: TOKEN,
+};
 const TOKEN_ID = '0123456789abcdef0123456789abcdef';
 const ACTIVE = { result: { id: TOKEN_ID, status: 'active' }, success: true };
 const ISSUED = {
@@ -93,7 +101,7 @@ async function run(args, env) {
     Object.entries(env).filter(([, value]) => value !== undefined)
   );
   try {
-    const { stderr, stdout } = await execFileAsync('bash', [SCRIPT, ...args], { env: defined });
+    const { stderr, stdout } = await execFileAsync('bash', args, { env: defined });
     return { code: 0, stderr, stdout };
   } catch (error) {
     return { code: error.code, stderr: error.stderr, stdout: error.stdout };
@@ -106,7 +114,11 @@ async function run(args, env) {
  * directory, so every write to it fails. `shim` puts the logging curl first on PATH: "real" runs
  * the real curl, "fake" sends nothing. `curlArgs` lists each curl call's arguments.
  */
-async function runAgainst(answers, args, { env = {}, output = 'file', shim } = {}) {
+async function runAgainst(
+  answers,
+  args,
+  { env = {}, output = 'file', script = SCRIPT, shim } = {}
+) {
   const { requests, server, url } = await stub(answers);
   const dir = mkdtempSync(path.join(tmpdir(), 'sts-deploy-token-'));
   const outputPath = path.join(dir, 'output');
@@ -120,9 +132,10 @@ async function runAgainst(answers, args, { env = {}, output = 'file', shim } = {
     writeFileSync(curlLog, '');
   }
   try {
-    const result = await run(args, {
+    const result = await run([script, ...args], {
       ACTIONS_ID_TOKEN_REQUEST_TOKEN: REQUEST_TOKEN,
       ACTIONS_ID_TOKEN_REQUEST_URL: `${url}/oidc?api-version=2.0`,
+      CLOUDFLARE_API_URL: url,
       CURL_SHIM_FAKE: shim === 'fake' ? '1' : undefined,
       CURL_SHIM_LOG: curlLog,
       CURL_SHIM_OIDC: OIDC_TOKEN,
@@ -242,6 +255,52 @@ test('mint refuses an unverified token but still exposes its ID for revocation',
   assertNoLeak(result);
 });
 
+test('the catalog waits for the Workers AI endpoint to recognize its token', async () => {
+  let polls = 0;
+  const result = await runAgainst(
+    {
+      [CATALOG_AI_PATH]: () =>
+        ++polls === 1
+          ? { body: { errors: [{ code: 10000, message: TOKEN }] }, status: 401 }
+          : { body: { success: true }, status: 200 },
+    },
+    [],
+    { env: CATALOG_AI_ENV, script: CATALOG_AI_SCRIPT, shim: 'real' }
+  );
+  assert.equal(result.code, 0, result.stdout);
+  assert.match(result.stdout, /Workers AI authentication succeeded \(HTTP 200, \d+s elapsed\)/);
+  assert.equal(polls, 2);
+  for (const request of result.requests) {
+    assert.deepEqual(request, {
+      authorization: `Bearer ${TOKEN}`,
+      body: '',
+      contentType: undefined,
+      method: 'GET',
+      path: CATALOG_AI_PATH,
+      query: { per_page: '1' },
+    });
+  }
+  for (const call of result.curlArgs) {
+    assert.equal(call[0], '-q');
+    assert.ok(!call.some(arg => arg.includes(TOKEN)));
+  }
+  assertNoLeak(result);
+});
+
+test('the catalog reports only the status, elapsed time and code if Workers AI never accepts', async () => {
+  const result = await runAgainst(
+    { [CATALOG_AI_PATH]: { body: { errors: [{ code: 10000, message: TOKEN }] }, status: 401 } },
+    [],
+    {
+      env: { ...CATALOG_AI_ENV, CATALOG_WORKERS_AI_TEST_TIMEOUT: '2' },
+      script: CATALOG_AI_SCRIPT,
+    }
+  );
+  assert.equal(result.code, 1);
+  assert.match(errorLine(result.stdout), /HTTP 401, Cloudflare error codes: 10000, \d+s elapsed/);
+  assertNoLeak(result);
+});
+
 test('mint masks the token before it writes any step output', async () => {
   const result = await runAgainst(stsAnswers(MINT_PATH, 200, ISSUED), ['mint'], {
     output: 'unwritable',
@@ -260,6 +319,7 @@ test("no bearer or token ever appears in curl's arguments", async () => {
   const calls = [...mint.curlArgs, ...revoke.curlArgs];
   assert.equal(calls.length, 5);
   for (const call of calls) {
+    assert.equal(call[0], '-q', 'runner curl config is disabled');
     for (const secret of [TOKEN, OIDC_TOKEN, REQUEST_TOKEN]) {
       assert.ok(!call.some(arg => arg.includes(secret)), `${secret} in ${call.join(' ')}`);
     }
@@ -364,11 +424,19 @@ const MALFORMED = [
     name: 'an upper-case token id',
   },
   { body: { ...ISSUED, tokenId: undefined }, masked: true, name: 'no token id' },
-  { body: { ...ISSUED, token: '' }, name: 'an empty token' },
-  { body: { ...ISSUED, token: `${TOKEN}\ntoken_id=${TOKEN_ID}` }, name: 'a two-line token' },
-  { body: { ...ISSUED, token: `${TOKEN}\n` }, name: 'a token with a final newline' },
-  { body: { ...ISSUED, token: `${TOKEN} x` }, name: 'a token with a space' },
-  { body: { ...ISSUED, token: 42 }, name: 'a token that is not a string' },
+  { body: { ...ISSUED, token: '' }, name: 'an empty token', revocable: true },
+  {
+    body: { ...ISSUED, token: `${TOKEN}\ntoken_id=${TOKEN_ID}` },
+    name: 'a two-line token',
+    revocable: true,
+  },
+  {
+    body: { ...ISSUED, token: `${TOKEN}\n` },
+    name: 'a token with a final newline',
+    revocable: true,
+  },
+  { body: { ...ISSUED, token: `${TOKEN} x` }, name: 'a token with a space', revocable: true },
+  { body: { ...ISSUED, token: 42 }, name: 'a token that is not a string', revocable: true },
   {
     body: { ...ISSUED, status: 'issued' },
     detail: 'issued',
@@ -386,7 +454,14 @@ const MALFORMED = [
   },
 ];
 
-for (const { body, detail = 'malformed answer', masked = false, name, status = 200 } of MALFORMED) {
+for (const {
+  body,
+  detail = 'malformed answer',
+  masked = false,
+  name,
+  revocable = false,
+  status = 200,
+} of MALFORMED) {
   test(`mint refuses ${name} and never prints the token`, async () => {
     const result = await runAgainst(stsAnswers(MINT_PATH, status, body), ['mint']);
     assert.equal(result.code, 1);
@@ -401,7 +476,7 @@ for (const { body, detail = 'malformed answer', masked = false, name, status = 2
     } else {
       assert.ok(!result.stdout.includes(TOKEN), result.stdout);
     }
-    assert.equal(result.written, '');
+    assert.equal(result.written, revocable ? `token_id=${TOKEN_ID}\n` : '');
     assertNoLeak(result);
   });
 }

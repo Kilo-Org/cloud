@@ -159,6 +159,12 @@
           "service": "cloud-agent-next-dev",
           "entrypoint": "SessionSyncAuthorization",
         },
+        {
+          "binding": "UTS_FEED",
+          "service": "uts-feed-local",
+          "entrypoint": "FeedReader",
+          "props": { "caller": "session-sync-local" },
+        },
       ],
       "vars": {
         "ENVIRONMENT": "development",

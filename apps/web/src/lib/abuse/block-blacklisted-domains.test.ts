@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from '@jest/globals';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
-import { kilocode_users } from '@kilocode/db';
+import { device_sessions, kilocode_users } from '@kilocode/db';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -175,7 +175,7 @@ describe('findBlacklistedEmailDomains', () => {
 });
 
 describe('backfillBlockBlacklistedDomainsBatch', () => {
-  it('blocks matching users and rotates their api_token_pepper', async () => {
+  it('blocks matching users, rotates their api_token_pepper, and revokes their device sessions', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const target = await insertTestUser({
       google_user_email: 'a@mailinator.com',
@@ -187,6 +187,10 @@ describe('backfillBlockBlacklistedDomainsBatch', () => {
       email_domain: 'legit.com',
       api_token_pepper: 'safe-pepper',
     });
+    await db.insert(device_sessions).values([
+      { kilo_user_id: target.id, user_agent: 'DomainBlockTest/1.0' },
+      { kilo_user_id: safe.id, user_agent: 'DomainBlockTest/1.0' },
+    ]);
 
     const result = await backfillBlockBlacklistedDomainsBatch({
       actorId: admin.id,
@@ -215,6 +219,22 @@ describe('backfillBlockBlacklistedDomainsBatch', () => {
     const untouched = byId.get(safe.id);
     expect(untouched?.blocked_reason).toBeNull();
     expect(untouched?.api_token_pepper).toBe('safe-pepper');
+
+    const sessions = await db.query.device_sessions.findMany({
+      where: inArray(device_sessions.kilo_user_id, [target.id, safe.id]),
+      columns: { kilo_user_id: true, revoked_at: true, revoked_reason: true },
+    });
+    expect(sessions).toHaveLength(2);
+    expect(sessions).toContainEqual({
+      kilo_user_id: target.id,
+      revoked_at: expect.any(String),
+      revoked_reason: 'user_blocked',
+    });
+    expect(sessions).toContainEqual({
+      kilo_user_id: safe.id,
+      revoked_at: null,
+      revoked_reason: null,
+    });
   });
 
   it('does not block admin accounts', async () => {

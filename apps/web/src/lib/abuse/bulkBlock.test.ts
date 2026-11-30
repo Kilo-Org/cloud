@@ -2,8 +2,8 @@ import { describe, test, expect } from '@jest/globals';
 import { bulkBlockUsers, unblockBulkBlockedUsers } from '@/lib/abuse/bulkBlock';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { kilocode_users } from '@kilocode/db/schema';
-import { inArray } from 'drizzle-orm';
+import { device_sessions, kilocode_users } from '@kilocode/db/schema';
+import { eq, inArray } from 'drizzle-orm';
 
 describe('bulkBlockUsers (integration)', () => {
   test('blocks 2 via id and 2 via email only when there is no nonsense; with nonsense none are blocked', async () => {
@@ -22,6 +22,10 @@ describe('bulkBlockUsers (integration)', () => {
       google_user_email: `${unique2}@example.com`,
       api_token_pepper: 'pepper-4',
     });
+    const [session] = await db
+      .insert(device_sessions)
+      .values({ kilo_user_id: uByEmail1.id, user_agent: 'BulkBlockTest/1.0' })
+      .returning({ id: device_sessions.id });
 
     const ids = [uById1.id, uById2.id];
     const emails = [uByEmail1.google_user_email, uByEmail2.google_user_email];
@@ -99,6 +103,9 @@ describe('bulkBlockUsers (integration)', () => {
     expect(rotatedPeppers).not.toContain('pepper-2');
     expect(rotatedPeppers).not.toContain('pepper-3');
     expect(rotatedPeppers).not.toContain('pepper-4');
+    expect(
+      await db.query.device_sessions.findFirst({ where: eq(device_sessions.id, session.id) })
+    ).toMatchObject({ revoked_at: expect.any(String), revoked_reason: 'user_blocked' });
   });
 
   test('unblocks a grouped bulk block by reason, date, and admin only', async () => {

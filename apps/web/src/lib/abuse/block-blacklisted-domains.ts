@@ -1,6 +1,7 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db';
-import { and, eq, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import { blockUsers } from '@/lib/user/block';
 
 /** A distinct email domain whose users match the blacklist, with its count. */
 export type BlacklistedEmailDomain = {
@@ -121,32 +122,14 @@ export async function backfillBlockBlacklistedDomainsBatch(params: {
       break;
     }
 
-    // Re-check `blocked_reason IS NULL` in the update to cover a race where
-    // another writer set it between the select and the update.
-    const updated = await db
-      .update(kilocode_users)
-      .set({
-        blocked_reason: BLOCKED_REASON,
-        blocked_at: new Date().toISOString(),
-        blocked_by_kilo_user_id: params.actorId,
-        // Rotate per-row so each blocked user's existing API tokens are revoked
-        // on every pepper-checking service.
-        api_token_pepper: sql`gen_random_uuid()::text`,
-      })
-      .where(
-        and(
-          inArray(
-            kilocode_users.id,
-            rows.map(r => r.id)
-          ),
-          isNull(kilocode_users.blocked_reason),
-          blockableUserCondition()
-        )
-      )
-      .returning({ id: kilocode_users.id });
+    const updatedIds = await blockUsers({
+      where: sql`${kilocode_users.id} = ANY(${sql.param(rows.map(row => row.id))}::text[]) AND ${blockableUserCondition()}`,
+      reason: BLOCKED_REASON,
+      blockedByKiloUserId: params.actorId,
+    });
 
-    totalProcessed += updated.length;
-    await params.onBlocked?.(updated.map(r => r.id));
+    totalProcessed += updatedIds.length;
+    await params.onBlocked?.(updatedIds);
 
     if (rows.length < BATCH_SIZE) {
       reachedEnd = true;

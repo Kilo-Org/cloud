@@ -2,6 +2,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db/schema';
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { successResult, type CustomResult } from '@kilocode/web-shared/lib/maybe-result';
+import { blockUsers } from '@/lib/user/block';
 
 export type BulkBlockResponse = CustomResult<
   { updatedCount: number },
@@ -53,31 +54,18 @@ export async function bulkBlockUsers(
     return { success: false, error, foundIds: valid };
   }
 
-  const blockedAt = new Date().toISOString();
-  const updated = await db
-    .update(kilocode_users)
-    .set({
-      blocked_reason: reason,
-      blocked_at: blockedAt,
-      blocked_by_kilo_user_id: blockedByKiloUserId,
-      // Rotate per-row in SQL so each blocked user gets a distinct new pepper,
-      // invalidating their existing API tokens across every pepper-checking service.
-      api_token_pepper: sql`gen_random_uuid()::text`,
-    })
-    // Re-check `blocked_reason IS NULL` in the update itself: the "already
-    // blocked" filter above runs in a separate read, so without this guard a
-    // concurrent block landing between the read and the update would let us
-    // overwrite the original reason/actor/time (and re-rotate the pepper),
-    // which `unblockBulkBlockedUsers` could later clear as the wrong group.
-    .where(and(inArray(kilocode_users.id, valid), isNull(kilocode_users.blocked_reason)))
-    .returning({ id: kilocode_users.id });
-  await onBlocked?.(updated.map(u => u.id));
+  const updatedIds = await blockUsers({
+    where: inArray(kilocode_users.id, valid),
+    reason,
+    blockedByKiloUserId,
+  });
+  await onBlocked?.(updatedIds);
 
   // A short update count means some of the selected users were concurrently
   // blocked between the read and the guarded update. Surface that as a
   // retryable conflict so the caller can re-run and confirm their final state.
-  const updatedIds = new Set(updated.map(u => u.id));
-  const skipped = valid.filter(id => !updatedIds.has(id));
+  const updated = new Set(updatedIds);
+  const skipped = valid.filter(id => !updated.has(id));
   if (skipped.length > 0) {
     return {
       success: false,
@@ -86,7 +74,7 @@ export async function bulkBlockUsers(
     };
   }
 
-  return successResult({ updatedCount: updated.length });
+  return successResult({ updatedCount: updatedIds.length });
 }
 
 export async function unblockBulkBlockedUsers(

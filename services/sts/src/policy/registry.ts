@@ -67,6 +67,7 @@ export const POLICY_FILES = [
   'ci-cloud-agent-sentry-staging.yaml',
   'ci-cloud-extension-release.yaml',
   'ci-kilo-app-release.yaml',
+  'ci-kilo-mcp-release.yaml',
   'ci-kilo-app-release-preflight.yaml',
   'ci-kilo-app-release-notes.yaml',
   'ci-kilo-app-changelog-history.yaml',

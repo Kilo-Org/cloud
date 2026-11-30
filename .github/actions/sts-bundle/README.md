@@ -8,6 +8,7 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | Workflow | Job | Workload | Keys |
 |---|---|---|---|
 | `.github/workflows/cloud-agent-e2e.yml` | `tests` | `ci-cloud-agent-e2e` | `E2E_ACCESS_CLIENT_ID`, `E2E_ACCESS_CLIENT_SECRET` |
+| `.github/workflows/kilo-mcp-release.yml` | `tag` | `ci-kilo-mcp-release` | `KILOCODE_MAINTAINER_APP_KEY` |
 | `.github/workflows/kilo-mcp-catalog.yml` | `catalog-merge` | `ci-cloud-catalog-merge` | `MCP_CATALOG_TOKEN_SECRET` |
 | `.github/workflows/cloud-agent-sentry-sourcemaps.yml` | `upload` | `ci-cloud-agent-sentry` or `ci-cloud-agent-sentry-staging` | `SENTRY_AUTH_TOKEN` |
 | `.github/workflows/extension-store-release.yml` | `release` | `ci-cloud-extension-release` | `KILOCODE_MAINTAINER_APP_KEY` |
@@ -26,6 +27,13 @@ policies split the token readers by GitHub environment: `ci-kilo-app-release-pre
 `build-and-submit` job, so the App key in the `release` bundle never reaches preflight.
 Both accept `push`, `schedule` and `workflow_dispatch`. `EXPO_CI_SECRET_SOURCE=sts` selects STS for
 both jobs; unset or `secret` selects their original GitHub secrets.
+
+The `ci-kilo-mcp-release` policy pins `kilo-mcp-release.yml` at `refs/heads/main`, the environment
+`release-kilo-mcp` and the events `workflow_run`, `schedule` and `workflow_dispatch`. Its key lives
+in Infisical production `/shared/KILOCODE_MAINTAINER_APP_KEY`. The workflow reads it only in the
+`tag` job, which installs nothing and runs no candidate code; the repository variable
+`CLOUD_MCP_RELEASE_KEY_SOURCE` selects it. Unset or `secret` keeps the legacy
+`KILO_MAINTAINER_APP_SECRET` in environment `release`, so the workflow moves one arm at a time.
 
 `RELEASE_CATALOG_SECRET_SOURCE=sts` selects STS separately for release notes and the manual
 changelog history rewrite. These two jobs use `release-catalog-notes` and receive neither the

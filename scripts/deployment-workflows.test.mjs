@@ -786,7 +786,6 @@ test('deploy jobs keep the required checkout and checkout options', () => {
     workers,
     workflow('stage-vercel-deployment'),
     workflow('cloud-agent-runtime-publish'),
-    workflow('kilo-mcp-release'),
     mobile,
     workflow('sts-deployment-watch'),
   ]) {
@@ -3211,7 +3210,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
 // environment's switch (DEPLOY_TOKEN_SOURCE_STAGING for `staging`, DEPLOY_TOKEN_SOURCE_PRODUCTION
 // for every other target, each falling back to the repo-wide DEPLOY_TOKEN_SOURCE while it is
 // unset) picks the deploy job (unset or `secret`) or its `-sts` twin (exactly `sts`).
-test('only the Worker deploy calls may hold an OIDC token in a deploy workflow', () => {
+test('only Worker deploy and MCP release calls may hold OIDC in a deploy workflow', () => {
   // Each deploy-workers call carries id-token as the ceiling of its called jobs, of which only the
   // `-sts` twins request it (see the STS twin tests below); their tokens name deploy-workers.yml.
   // Detection calls the same workflow, and GitHub checks every job in it, so the ceiling is needed
@@ -3229,6 +3228,7 @@ test('only the Worker deploy calls may hold an OIDC token in a deploy workflow',
       [
         ['deploy-workers', 'write'],
         ['detect-workers', 'write'],
+        ...(name === 'production' ? [['kilo-mcp-release', 'write']] : []),
       ].sort(),
       `${name} jobs with id-token`
     );

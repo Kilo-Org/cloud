@@ -12,9 +12,17 @@ import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { captureException } from '@sentry/nextjs';
+import type * as WebConfig from '@/lib/web-config.server';
 
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
+}));
+
+jest.mock('@/lib/web-config.server', () => ({
+  ...jest.requireActual<typeof WebConfig>('@/lib/web-config.server'),
+  get USER_DELETION_AUDIT_HMAC_KEY() {
+    return process.env.USER_DELETION_AUDIT_HMAC_KEY ?? '';
+  },
 }));
 
 describe('deletion identity fence', () => {
@@ -73,6 +81,18 @@ describe('deletion identity fence', () => {
       expect(select).not.toHaveBeenCalled();
     }
   );
+
+  it('refuses sign-in when the legacy key is unset', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, USER_DELETION_AUDIT_HMAC_KEY: '' });
+    const select = jest.fn(() => {
+      throw new Error('the database must not be queried');
+    });
+
+    await expect(
+      authPassesDeletionFence({ email: 'anyone@example.com', executor: { select } })
+    ).resolves.toBe(false);
+    expect(select).not.toHaveBeenCalled();
+  });
 
   it.each(['missing', 'not_granted', 'denied', 'unavailable'])(
     'blocks auth when the selected reader reports %s',

@@ -1,8 +1,8 @@
 import type { User } from '@kilocode/db/schema';
-import { readAuthOptions } from '@/lib/user/next-auth-options';
 import {
   getBrowserSignInOrRedirect,
   getUserFromAuthOrRedirect,
+  readSessionAuthOptions,
 } from '@kilocode/web-shared/lib/user/server';
 import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { hasScopedBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
@@ -39,7 +39,7 @@ async function invitationSignIn(
     return { user, authentication: { provider: authProvider, ssoSourceOrganizationId } };
   }
   const user = await getUserFromAuthOrRedirect(signInUrl);
-  const session = await getServerSession(await readAuthOptions());
+  const session = await getServerSession(await readSessionAuthOptions());
   return {
     user,
     authentication: {

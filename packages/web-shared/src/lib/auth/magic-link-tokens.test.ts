@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from '@jest/globals';
+import { describe, it, expect, beforeEach, jest } from '@jest/globals';
 import {
   createMagicLinkToken,
   createSignInCode,
@@ -11,6 +11,7 @@ import {
   verifyAndConsumeMagicLinkToken,
 } from './magic-link-tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { sql, eq, and, isNull } from 'drizzle-orm';
 import { magic_link_tokens } from '@kilocode/db/schema';
 import { createHash } from 'crypto';
@@ -44,7 +45,57 @@ describe('Magic Link Tokens', () => {
     await db.execute(sql`DELETE FROM magic_link_tokens WHERE email = ${testEmail}`);
   });
 
+  it.each([undefined, 'env'])(
+    'refuses both mint paths without an env signer (%s)',
+    async source => {
+      const env = jest.replaceProperty(process, 'env', { ...process.env });
+      const priorRead = globalThis.__kilocodeServerSecretRead;
+      delete process.env.NEXTAUTH_SECRET;
+      if (source === undefined) delete process.env.SECRETS_SOURCE;
+      else process.env.SECRETS_SOURCE = source;
+      globalThis.__kilocodeServerSecretRead = undefined;
+      try {
+        await expect(createMagicLinkToken(testEmail)).rejects.toThrow(
+          'The Web token signer is not configured'
+        );
+        await expect(createSignInCode(testEmail)).rejects.toThrow(
+          'The Web token signer is not configured'
+        );
+        expect(
+          await db.select().from(magic_link_tokens).where(eq(magic_link_tokens.email, testEmail))
+        ).toEqual([]);
+      } finally {
+        globalThis.__kilocodeServerSecretRead = priorRead;
+        env.restore();
+      }
+    }
+  );
+
   describe('createMagicLinkToken', () => {
+    it.each(['', ' \t '])(
+      'does not mint or store a token for a blank selected signer (%j)',
+      async value => {
+        const priorRead = globalThis.__kilocodeServerSecretRead;
+        try {
+          installServerSecretRead(
+            Object.assign(
+              async (name: string, env: string) => (name === 'NEXTAUTH_SECRET' ? value : env),
+              { fromSts: (name: string) => name === 'NEXTAUTH_SECRET' }
+            )
+          );
+          await expect(createMagicLinkToken(testEmail)).rejects.toMatchObject({
+            name: 'SecretUnavailableError',
+            reason: 'missing',
+          });
+          expect(
+            await db.select().from(magic_link_tokens).where(eq(magic_link_tokens.email, testEmail))
+          ).toEqual([]);
+        } finally {
+          globalThis.__kilocodeServerSecretRead = priorRead;
+        }
+      }
+    );
+
     it('should create a magic link token with plaintext and hash', async () => {
       const result = await createMagicLinkToken(testEmail);
 

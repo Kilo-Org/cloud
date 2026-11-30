@@ -27,7 +27,6 @@ jest.mock('@sentry/nextjs', () => ({
   captureMessage: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'synthetic-auth-secret',
   NEXTAUTH_URL: 'http://localhost:3000',
   USAGE_INGEST_URL: 'https://synthetic.invalid/usage',
 }));
@@ -104,6 +103,7 @@ const context: MicrodollarUsageContext = {
 beforeEach(() => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
+    NEXTAUTH_SECRET: 'synthetic-auth-secret',
     USAGE_PUBLISHER_AUTH: 'legacy',
     USAGE_INGEST_PUBLISH_SECRET: publishSecret,
   });

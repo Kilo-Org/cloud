@@ -85,6 +85,7 @@ import {
   browserSessionCookieNames,
   cookieValues,
   isBrowserSessionBindingCurrent,
+  SessionCheckUnavailableError,
   throwIfSessionCheckUnavailable,
   utsBrowserSessionEnvironment,
   utsBrowserSessionServingEnvironment,
@@ -170,8 +171,14 @@ export const sessionAuthOptions = {
   debug: !!getEnvVariable('DEBUG_AUTH'),
 } satisfies NextAuthOptions;
 
+async function readBrowserSessionSigner(): Promise<string> {
+  const secret = await readNextAuthSecret().catch(() => '');
+  if (!secret.trim()) throw new SessionCheckUnavailableError(UTS_RETRY_AFTER_SECONDS);
+  return secret;
+}
+
 export async function readSessionAuthOptions(): Promise<typeof sessionAuthOptions> {
-  const secret = await readNextAuthSecret();
+  const secret = await readBrowserSessionSigner();
   return secret === sessionAuthOptions.secret
     ? sessionAuthOptions
     : { ...sessionAuthOptions, secret };
@@ -301,11 +308,7 @@ async function resolveUtsBrowserSession(
       retirement
     );
   const unavailable = (retryAfterSeconds: number | null) =>
-    refused(
-      authError(503, 'Session check unavailable', '?', {
-        sessionCheckUnavailable: { retryAfterSeconds },
-      })
-    );
+    refused(browserSessionCheckUnavailable(retryAfterSeconds));
   if (opts.adminOnly) {
     return refused(
       authError(403, 'Access denied (UTS browser session)', '?', { authorizationRefused: true })
@@ -487,11 +490,7 @@ async function resolveScopedBrowserSession(
     expires: null,
   });
   if (authority.kind === 'unavailable') {
-    return refuse(
-      authError(503, 'Session check unavailable', '?', {
-        sessionCheckUnavailable: { retryAfterSeconds: null },
-      })
-    );
+    return refuse(browserSessionCheckUnavailable(null));
   }
   const ended = () =>
     refuse(authError(401, 'Reauthentication required', '?', { credentialsRejected: true }));
@@ -510,7 +509,7 @@ async function resolveScopedBrowserSession(
     };
   }
   if (current.family !== 'nextauth' || current.user_id === null) return ended();
-  const secret = await readNextAuthSecret();
+  const secret = await readBrowserSessionSigner();
   const token = ScopedLegacyClaims.safeParse(
     await decodeNextAuthToken({ token: credential, secret }).catch(() => null)
   );
@@ -566,29 +565,40 @@ export type BrowserSessionState =
 export async function getBrowserSessionState(): Promise<BrowserSessionState> {
   const opts = { adminOnly: false };
   const cookieHeader = (await headers()).get('cookie');
-  const scoped = await resolveScopedBrowserSession(opts, db, cookieHeader);
-  if (scoped !== null) {
-    if (scoped.auth.user && scoped.family !== null && scoped.expires !== null) {
-      return { status: 'signed_in', family: scoped.family, expires: scoped.expires };
+  try {
+    const scoped = await resolveScopedBrowserSession(opts, db, cookieHeader);
+    if (scoped !== null) {
+      if (scoped.auth.user && scoped.family !== null && scoped.expires !== null) {
+        return { status: 'signed_in', family: scoped.family, expires: scoped.expires };
+      }
+      if (scoped.ended) return { status: 'ended', retirement: scoped.ended };
+      if (scoped.auth.authFailedResponse?.status === 401) return { status: 'signed_out' };
+      return refusedOrUnavailable(scoped.auth);
     }
-    if (scoped.ended) return { status: 'ended', retirement: scoped.ended };
-    if (scoped.auth.authFailedResponse?.status === 401) return { status: 'signed_out' };
-    return refusedOrUnavailable(scoped.auth);
+    const uts = await resolveUtsBrowserSession(opts, db, cookieHeader);
+    if (uts !== null) {
+      if (uts.expires !== null) return { status: 'signed_in', family: 'uts', expires: uts.expires };
+      if (uts.ended !== null) return { status: 'ended', retirement: uts.ended };
+      return refusedOrUnavailable(uts.auth);
+    }
+    const legacy = await readSessionWithVerifiedExpiry();
+    const auth = await resolveNextAuthSession(legacy?.session ?? null, opts, db);
+    if (auth.user && legacy !== null) {
+      return { status: 'signed_in', family: 'nextauth', expires: legacy.expires };
+    }
+    // Every NextAuth 401 means no session: none, an unreadable one, no account, a rotated pepper.
+    if (auth.authFailedResponse?.status === 401) return { status: 'signed_out' };
+    return refusedOrUnavailable(auth);
+  } catch (error) {
+    if (!(error instanceof SessionCheckUnavailableError)) throw error;
+    return { status: 'unavailable', retryAfterSeconds: error.retryAfterSeconds };
   }
-  const uts = await resolveUtsBrowserSession(opts, db, cookieHeader);
-  if (uts !== null) {
-    if (uts.expires !== null) return { status: 'signed_in', family: 'uts', expires: uts.expires };
-    if (uts.ended !== null) return { status: 'ended', retirement: uts.ended };
-    return refusedOrUnavailable(uts.auth);
-  }
-  const legacy = await readSessionWithVerifiedExpiry();
-  const auth = await resolveNextAuthSession(legacy?.session ?? null, opts, db);
-  if (auth.user && legacy !== null) {
-    return { status: 'signed_in', family: 'nextauth', expires: legacy.expires };
-  }
-  // Every NextAuth 401 means no session: none, an unreadable one, no account, a rotated pepper.
-  if (auth.authFailedResponse?.status === 401) return { status: 'signed_out' };
-  return refusedOrUnavailable(auth);
+}
+
+function browserSessionCheckUnavailable(retryAfterSeconds: number | null) {
+  return authError(503, 'Session check unavailable', '?', {
+    sessionCheckUnavailable: { retryAfterSeconds },
+  });
 }
 
 function refusedOrUnavailable(auth: GetAuthResponse): BrowserSessionState {
@@ -713,7 +723,7 @@ type GetAuthResponse =
       authenticatedAt?: undefined;
       ssoSourceOrganizationId?: undefined;
       /**
-       * Set when the request's UTS browser session could not be checked: the request is neither
+       * Set when the request's browser session could not be checked: the request is neither
        * signed in nor signed out, and the answer is a retryable 503.
        */
       sessionCheckUnavailable?: { retryAfterSeconds: number | null };
@@ -1111,7 +1121,7 @@ export type BrowserSignIn = {
  * The request's browser session and its sign-in provenance, both from one read, so the account a
  * page acts for and the provenance it presents never come from different credentials. A request
  * that presents a bearer credential is sent to sign-in, never admitted by its bearer or downgraded
- * to a cookie; an unchecked UTS session throws `SessionCheckUnavailableError`. A UTS session names
+ * to a cookie; an unchecked browser session throws `SessionCheckUnavailableError`. A UTS session names
  * only the SSO organization its admission verified, and no NextAuth cookie of the browser speaks
  * for it; a NextAuth session names its own provider and organization.
  */
@@ -1263,8 +1273,8 @@ export async function getUserFromAccountBearer(requestHeaders: Headers): Promise
 const KILO_API_UTS_ACCOUNT_PERMISSIONS: RequiredPermissions = { adminOnly: false };
 
 /**
- * Seconds a client waits before it retries while this instance cannot check a UTS credential: its
- * verifier or browser-session setup is missing, or the account read failed.
+ * Seconds a client waits before retrying while this instance cannot check a credential because
+ * its verifier, browser signer or browser-session setup is unavailable, or the account read failed.
  */
 const UTS_RETRY_AFTER_SECONDS = 60;
 
@@ -1737,24 +1747,29 @@ async function resolveUserFromSession(
   includeVerifiedExpiry = false,
   discoveryCookieHeader?: string | null
 ): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
-  const scoped = await resolveScopedBrowserSession(opts, fromDb, cookieHeader);
-  if (scoped !== null) return scoped.auth;
-  // A request with a UTS session cookie belongs to the UTS family; no NextAuth session answers it.
-  const utsBrowserSession = await resolveUtsBrowserSession(opts, fromDb, cookieHeader);
-  if (utsBrowserSession !== null) {
-    const { auth, expires } = utsBrowserSession;
-    return includeVerifiedExpiry && auth.user && expires !== null
-      ? { ...auth, verifiedExpiresAt: expires }
-      : auth;
-  }
+  try {
+    const scoped = await resolveScopedBrowserSession(opts, fromDb, cookieHeader);
+    if (scoped !== null) return scoped.auth;
+    // A request with a UTS session cookie belongs to the UTS family; no NextAuth session answers it.
+    const utsBrowserSession = await resolveUtsBrowserSession(opts, fromDb, cookieHeader);
+    if (utsBrowserSession !== null) {
+      const { auth, expires } = utsBrowserSession;
+      return includeVerifiedExpiry && auth.user && expires !== null
+        ? { ...auth, verifiedExpiresAt: expires }
+        : auth;
+    }
 
-  if (includeVerifiedExpiry) {
-    const legacy = await readSessionWithVerifiedExpiry();
-    const auth = await resolveNextAuthSession(legacy?.session ?? null, opts, fromDb);
-    return auth.user && legacy !== null ? { ...auth, verifiedExpiresAt: legacy.expires } : auth;
-  }
+    if (includeVerifiedExpiry) {
+      const legacy = await readSessionWithVerifiedExpiry();
+      const auth = await resolveNextAuthSession(legacy?.session ?? null, opts, fromDb);
+      return auth.user && legacy !== null ? { ...auth, verifiedExpiresAt: legacy.expires } : auth;
+    }
 
-  return resolveNextAuthSession(await readSession(), opts, fromDb, discoveryCookieHeader);
+    return resolveNextAuthSession(await readSession(), opts, fromDb, discoveryCookieHeader);
+  } catch (error) {
+    if (!(error instanceof SessionCheckUnavailableError)) throw error;
+    return browserSessionCheckUnavailable(error.retryAfterSeconds);
+  }
 }
 
 async function resolveNextAuthSession(
@@ -1808,7 +1823,7 @@ async function resolveNextAuthSession(
  * page. This is the one place that answers both redirect cases.
  */
 async function userOrRedirect(auth: GetAuthResponse, loggedOutRedirectUrl: string): Promise<User> {
-  // An unchecked UTS session is not a signed-out request: no sign-in redirect.
+  // An unchecked browser session is not a signed-out request: no sign-in redirect.
   throwIfSessionCheckUnavailable(auth);
   if (!auth.user) {
     redirect(await appendCallbackPath(loggedOutRedirectUrl));

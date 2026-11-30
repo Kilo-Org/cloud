@@ -4,6 +4,7 @@ import { user_deletion_requests } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
+import { USER_DELETION_AUDIT_HMAC_KEY } from '@/lib/web-config.server';
 import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
 import { normalizeDeletionEmail } from '@/lib/user/deletion-queue/deletion-intake';
 import { ACTIVE_REQUEST_STATUSES } from '@/lib/user/deletion-queue/deletion-types';
@@ -97,12 +98,13 @@ export async function authPassesDeletionFence(params: {
   try {
     hmac = await hmacDeletionEmail(normalizeDeletionEmail(params.email));
   } catch (error) {
-    const selected = serverSecretFromSts('USER_DELETION_AUDIT_HMAC_KEY');
-    captureException(selected ? new Error('Deletion fence credential unavailable') : error, {
+    const unavailable =
+      serverSecretFromSts('USER_DELETION_AUDIT_HMAC_KEY') || !USER_DELETION_AUDIT_HMAC_KEY;
+    captureException(unavailable ? new Error('Deletion fence credential unavailable') : error, {
       tags: { source: 'deletion-identity-fence' },
     });
-    // Preserve the legacy fail-open path; a failed selected STS key must refuse the sign-in.
-    return !selected;
+    // Env parse failures retain the legacy result; a missing credential never opens the fence.
+    return !unavailable;
   }
 
   try {

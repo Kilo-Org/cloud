@@ -1,12 +1,8 @@
 import crypto from 'node:crypto';
-import { beforeEach, describe, expect, test } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import type { Chat } from 'chat';
 import type { LinearAdapter } from '@chat-adapter/linear';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  LINEAR_WEBHOOK_SECRET: 'test-webhook-secret',
-}));
 
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
@@ -27,6 +23,14 @@ import { createLinearWebhookHandler } from './linear-webhook';
 import { MAX_WEBHOOK_BODY_BYTES } from '@/lib/webhook-body';
 
 const WEBHOOK_SECRET = 'test-webhook-secret';
+
+beforeEach(() => {
+  jest.replaceProperty(process, 'env', { ...process.env, LINEAR_WEBHOOK_SECRET: WEBHOOK_SECRET });
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
 
 function signLinearBody(body: string): string {
   return crypto.createHmac('sha256', WEBHOOK_SECRET).update(body).digest('hex');

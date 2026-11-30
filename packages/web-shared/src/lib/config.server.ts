@@ -61,8 +61,6 @@ export const NEXTAUTH_SECRET = getEnvVariable('NEXTAUTH_SECRET');
 export const PAGES_AUTH_SECRET = getEnvVariable('PAGES_AUTH_SECRET');
 export const PAGES_DEV_AUTH_SECRET = getEnvVariable('PAGES_DEV_AUTH_SECRET');
 export const OPENROUTER_API_KEY = getEnvVariable('OPENROUTER_API_KEY');
-export const MISTRAL_API_KEY = getEnvVariable('MISTRAL_API_KEY');
-export const EXA_API_KEY = getEnvVariable('EXA_API_KEY');
 export const INTERNAL_API_SECRET = getEnvVariable('INTERNAL_API_SECRET');
 export const CODE_REVIEW_HEALTH_SECRET = getEnvVariable('CODE_REVIEW_HEALTH_SECRET');
 export const UPTIME_PROBE_SECRET = getEnvVariable('UPTIME_PROBE_SECRET');
@@ -188,14 +186,12 @@ export const CRON_SECRET = getEnvVariable('CRON_SECRET');
 
 // Qdrant configuration
 export const QDRANT_HOST = getEnvVariable('QDRANT_HOST');
-export const QDRANT_API_KEY = getEnvVariable('QDRANT_API_KEY');
 // Qdrant cluster RAM size in GB (hard-coded based on cluster tier)
 // Development: 1 GB, Production: 16 GB
 export const QDRANT_CLUSTER_RAM_GB = Number(getEnvVariable('QDRANT_CLUSTER_RAM_GB') || '1');
 
 // Milvus/Zilliz Cloud configuration
 export const MILVUS_ADDRESS = getEnvVariable('MILVUS_ADDRESS');
-export const MILVUS_TOKEN = getEnvVariable('MILVUS_TOKEN');
 
 // Cloud managed code indexing. Disabled unless explicitly enabled.
 export const CODE_INDEXING_ENABLED = getEnvVariable('CODE_INDEXING_ENABLED') === 'true';
@@ -204,8 +200,6 @@ export const CODE_INDEXING_ENABLED_USER_IDS = getEnvVariable('CODE_INDEXING_ENAB
 
 // Slack
 export const SLACK_CLIENT_ID = getEnvVariable('SLACK_CLIENT_ID');
-export const SLACK_CLIENT_SECRET = getEnvVariable('SLACK_CLIENT_SECRET');
-export const SLACK_SIGNING_SECRET = getEnvVariable('SLACK_SIGNING_SECRET');
 export const SLACK_ENCRYPTION_KEY = getEnvVariable('SLACK_ENCRYPTION_KEY');
 /**
  * RSA keyset for encrypting Slack bot credentials at rest, as JSON or base64-encoded
@@ -231,12 +225,9 @@ export const SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL = getEnvVariable(
 // Neither adapter is configured with a key yet, so both store their tokens in
 // plaintext in the state adapter.
 export const LINEAR_CLIENT_ID = getEnvVariable('LINEAR_CLIENT_ID');
-export const LINEAR_CLIENT_SECRET = getEnvVariable('LINEAR_CLIENT_SECRET');
-export const LINEAR_WEBHOOK_SECRET = getEnvVariable('LINEAR_WEBHOOK_SECRET');
 
 // DoltHub OAuth integration
 export const DOLTHUB_APP_CLIENT_ID = getEnvVariable('DOLTHUB_APP_CLIENT_ID');
-export const DOLTHUB_APP_CLIENT_SECRET = getEnvVariable('DOLTHUB_APP_CLIENT_SECRET');
 
 // Discord (bot integration — existing)
 export const DISCORD_CLIENT_ID = getEnvVariable('DISCORD_CLIENT_ID');

@@ -6,7 +6,7 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { verifyGitHubBotLinkState } from '@/lib/bot/github-link-state';
 import { exchangeGitHubOAuthCode } from '@/lib/integrations/platforms/github/adapter';
 import { linkKiloUser } from '@/lib/bot-identity';
-import type { getBot } from '@/lib/bot';
+import type { PlatformBot } from '@/lib/bot';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import {
   checkInstallState,
@@ -139,7 +139,7 @@ const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedVerifyGitHubBotLinkState = jest.mocked(verifyGitHubBotLinkState);
 const mockedExchangeGitHubOAuthCode = jest.mocked(exchangeGitHubOAuthCode);
 const mockedLinkKiloUser = jest.mocked(linkKiloUser);
-const bot = jest.requireMock<{ bot: Awaited<ReturnType<typeof getBot>> }>('@/lib/bot').bot;
+const bot = jest.requireMock<{ bot: PlatformBot<'github'> }>('@/lib/bot').bot;
 const mockedBot = jest.mocked(bot);
 const mockedFindIntegrationByInstallationId = jest.mocked(findIntegrationByInstallationId);
 const mockedFindGitHubBotLinkIntegrations = jest.mocked(findGitHubBotLinkIntegrations);

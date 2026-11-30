@@ -8,10 +8,7 @@ import { eq, and, isNull, sql } from 'drizzle-orm';
 import type { Owner } from '@/lib/integrations/core/types';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { getPlatformOAuthCallbackUrl } from '@/lib/integrations/oauth/urls';
-import {
-  DOLTHUB_APP_CLIENT_ID,
-  DOLTHUB_APP_CLIENT_SECRET,
-} from '@kilocode/web-shared/lib/config.server';
+import { DOLTHUB_APP_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 const DOLTHUB_TOKEN_URL = 'https://www.dolthub.com/api/oauth/access_token';
@@ -93,10 +90,7 @@ export async function exchangeDoltHubOAuthCode(code: string): Promise<DoltHubTok
     redirect_uri: DOLTHUB_REDIRECT_URI,
   });
 
-  const clientSecret = await readServerSecret(
-    'DOLTHUB_APP_CLIENT_SECRET',
-    DOLTHUB_APP_CLIENT_SECRET
-  );
+  const clientSecret = await readServerSecret('DOLTHUB_APP_CLIENT_SECRET');
   const response = await fetch(DOLTHUB_TOKEN_URL, {
     method: 'POST',
     headers: {
@@ -122,10 +116,7 @@ export async function refreshDoltHubAccessToken(
     redirect_uri: DOLTHUB_REDIRECT_URI,
   });
 
-  const clientSecret = await readServerSecret(
-    'DOLTHUB_APP_CLIENT_SECRET',
-    DOLTHUB_APP_CLIENT_SECRET
-  );
+  const clientSecret = await readServerSecret('DOLTHUB_APP_CLIENT_SECRET');
   const response = await fetch(DOLTHUB_TOKEN_URL, {
     method: 'POST',
     headers: {

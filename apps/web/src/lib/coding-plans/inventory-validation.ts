@@ -74,11 +74,8 @@ async function validateMiniMaxCodingPlanCredential(
 
   const output = await generateText({
     model: createGateway({
-      apiKey: await readServerSecret(
-        'AI_GATEWAY_PROVIDER_API_KEY',
-        serverSecretFromSts('AI_GATEWAY_PROVIDER_API_KEY')
-          ? ''
-          : getEnvVariable('VERCEL_AI_GATEWAY_API_KEY')
+      apiKey: await readServerSecret('AI_GATEWAY_PROVIDER_API_KEY', () =>
+        getEnvVariable('VERCEL_AI_GATEWAY_API_KEY')
       ),
     })(UserByokTestModels[MINIMAX_PROVIDER_ID]),
     prompt: 'Say hi',

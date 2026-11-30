@@ -20,6 +20,7 @@ import {
   ExaUsageRecordSchema,
 } from '@kilocode/usage-contracts';
 import { ExaCostAbovePerCallMaximumError } from '@/lib/exa-usage-record';
+import { POST as postExaRequest } from './route';
 
 // Capture promises scheduled via next/server `after` so tests can await them.
 let afterCallbacks: (() => Promise<void>)[] = [];
@@ -45,7 +46,6 @@ const INGEST_EXA_USAGE_URL = 'https://ingest.synthetic.invalid/exa-usage';
 const PUBLISH_SECRET = 'synthetic-publish-secret';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  EXA_API_KEY: 'test-exa-key',
   USAGE_INGEST_URL: undefined,
   USAGE_INGEST_PUBLISH_SECRET: undefined,
 }));
@@ -68,6 +68,8 @@ const mockedGetBalanceAndOrgSettings = jest.mocked(getBalanceAndOrgSettings);
 const mockedCaptureException = jest.mocked(captureException);
 const mockedFetch = jest.fn() as jest.MockedFunction<typeof globalThis.fetch>;
 const originalFetch = globalThis.fetch;
+const originalExaApiKey = process.env.EXA_API_KEY;
+const UPSTREAM_MARKER = 'synthetic-exa-provider-detail';
 
 function makeRequest(
   path: string,
@@ -101,12 +103,18 @@ describe('POST /api/exa/[...path]', () => {
     jest.resetAllMocks();
     afterCallbacks = [];
     globalThis.fetch = mockedFetch;
+    process.env.EXA_API_KEY = 'test-exa-key';
     config.USAGE_INGEST_URL = undefined;
     config.USAGE_INGEST_PUBLISH_SECRET = undefined;
     // Default: user is within free tier, no existing row
     mockedGetExaMonthlyUsage.mockResolvedValue({ usage: 0, freeAllowance: null });
     mockedGetExaFreeAllowanceMicrodollars.mockReturnValue(EXA_MONTHLY_ALLOWANCE_MICRODOLLARS);
     mockedRecordExaUsage.mockResolvedValue('recorded');
+  });
+
+  afterEach(() => {
+    if (originalExaApiKey === undefined) delete process.env.EXA_API_KEY;
+    else process.env.EXA_API_KEY = originalExaApiKey;
   });
 
   afterAll(() => {
@@ -278,12 +286,11 @@ describe('POST /api/exa/[...path]', () => {
   });
 
   describe('upstream request', () => {
-    it('sends correct headers including API key', async () => {
+    it('reads the current legacy API key for each request', async () => {
       setUserAuth();
       mockedFetch.mockResolvedValue(makeUpstreamResponse({ results: [] }));
 
-      const { POST } = await import('./route');
-      await POST(makeRequest('/search') as never);
+      await postExaRequest(makeRequest('/search') as never);
 
       expect(mockedFetch).toHaveBeenCalledWith(
         'https://api.exa.ai/search',
@@ -295,13 +302,35 @@ describe('POST /api/exa/[...path]', () => {
           }),
         })
       );
+
+      process.env.EXA_API_KEY = 'rotated-exa-key';
+      await postExaRequest(makeRequest('/search') as never);
+      expect(mockedFetch.mock.calls[1][1]?.headers).toEqual(
+        new Headers({ 'Content-Type': 'application/json', 'x-api-key': 'rotated-exa-key' })
+      );
+    });
+
+    it('retains the configuration error when the legacy API key is absent', async () => {
+      setUserAuth();
+      delete process.env.EXA_API_KEY;
+
+      const response = await postExaRequest(makeRequest('/search') as never);
+
+      expect(response.status).toBe(500);
+      await expect(response.json()).resolves.toEqual({ error: 'Internal Server Error' });
+      expect(mockedFetch).not.toHaveBeenCalled();
+      expect(mockedCaptureException).toHaveBeenCalledWith(
+        new Error('EXA_API_KEY is not configured')
+      );
     });
 
     it('rejects a malformed selected key without exposing provider credentials', async () => {
       setUserAuth();
       const previous = globalThis.__kilocodeServerSecretRead;
-      installServerSecretRead(async (name, env) =>
-        name === 'EXA_API_KEY' ? 'malformed\r\nfixture-key' : env
+      installServerSecretRead(
+        Object.assign(async () => 'malformed\r\nfixture-key', {
+          fromSts: (name: string) => name === 'EXA_API_KEY',
+        })
       );
       try {
         const { POST } = await import('./route');
@@ -316,35 +345,72 @@ describe('POST /api/exa/[...path]', () => {
       }
     });
 
-    it('preserves upstream status code in response', async () => {
+    it.each(['', ' \t'])('rejects a blank selected key (%j) without falling back', async key => {
       setUserAuth();
-      mockedFetch.mockResolvedValue(
-        new Response(JSON.stringify({ error: 'rate limited' }), {
-          status: 429,
-          headers: { 'content-type': 'application/json' },
-        })
+      const previous = globalThis.__kilocodeServerSecretRead;
+      installServerSecretRead(
+        Object.assign(async () => key, { fromSts: (name: string) => name === 'EXA_API_KEY' })
       );
+      try {
+        const response = await postExaRequest(makeRequest('/search') as never);
 
-      const { POST } = await import('./route');
-      const response = await POST(makeRequest('/search') as never);
-
-      expect(response.status).toBe(429);
+        expect(response.status).toBe(500);
+        await expect(response.json()).resolves.toEqual({ error: 'Internal Server Error' });
+        expect(mockedFetch).not.toHaveBeenCalled();
+        expect(mockedCaptureException).toHaveBeenCalledWith(new Error('Exa API key read failed'));
+      } finally {
+        globalThis.__kilocodeServerSecretRead = previous;
+      }
     });
 
-    it.each([401, 402, 403])('passes through upstream status %s', async status => {
+    it.each([401, 402, 403, 429, 503])(
+      'keeps upstream status %s without provider details',
+      async status => {
+        setUserAuth();
+        const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+        const upstream = new Response(
+          JSON.stringify({ error: UPSTREAM_MARKER, costDollars: { total: 1 } }),
+          {
+            status,
+            statusText: UPSTREAM_MARKER,
+            headers: { 'content-type': 'application/json', 'request-id': UPSTREAM_MARKER },
+          }
+        );
+        mockedFetch.mockResolvedValue(upstream);
+
+        try {
+          const response = await postExaRequest(makeRequest('/search') as never);
+
+          expect(response.status).toBe(status);
+          expect(response.statusText).not.toContain(UPSTREAM_MARKER);
+          expect(response.headers.get('request-id')).toBeNull();
+          await expect(response.json()).resolves.toEqual({ error: 'Exa upstream request failed' });
+          expect(consoleError.mock.calls).toEqual([
+            [`[exa] upstream error: status=${status} user=user-123 path=/search`],
+          ]);
+          expect(afterCallbacks).toHaveLength(0);
+          expect(mockedCaptureException).not.toHaveBeenCalled();
+        } finally {
+          consoleError.mockRestore();
+        }
+      }
+    );
+
+    it('replaces provider transport errors with a fixed 502 and fixed Sentry diagnostic', async () => {
       setUserAuth();
-      mockedFetch.mockResolvedValue(
-        new Response(JSON.stringify({ error: 'upstream failure' }), {
-          status,
-          headers: { 'content-type': 'application/json' },
-        })
+      mockedFetch.mockRejectedValue(
+        new TypeError(UPSTREAM_MARKER, { cause: new Error(UPSTREAM_MARKER) })
       );
 
-      const { POST } = await import('./route');
-      const response = await POST(makeRequest('/search') as never);
+      const response = await postExaRequest(makeRequest('/search') as never);
 
-      expect(response.status).toBe(status);
-      expect(await response.json()).toEqual({ error: 'upstream failure' });
+      expect(response.status).toBe(502);
+      await expect(response.json()).resolves.toEqual({ error: 'Exa upstream unavailable' });
+      expect(afterCallbacks).toHaveLength(0);
+      expect(mockedCaptureException.mock.calls).toEqual([
+        [new Error('Exa upstream request could not be completed')],
+      ]);
+      expect(mockedCaptureException.mock.calls[0][0]).not.toHaveProperty('cause');
     });
   });
 

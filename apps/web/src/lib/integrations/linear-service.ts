@@ -9,7 +9,7 @@ import { TRPCError } from '@trpc/server';
 import type { Owner } from '@/lib/integrations/core/types';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { getPlatformOAuthCallbackUrl } from '@/lib/integrations/oauth/urls';
-import { LINEAR_CLIENT_ID, LINEAR_CLIENT_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { LINEAR_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
 import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
@@ -172,11 +172,9 @@ export type LinearOAuthTokenResponse = {
  *    by a different owner never has its installation replaced.
  */
 export async function exchangeLinearOAuthCode(code: string): Promise<LinearOAuthTokenResponse> {
-  const clientSecret = await readServerSecret('LINEAR_CLIENT_SECRET', LINEAR_CLIENT_SECRET).catch(
-    () => {
-      throw new Error('Linear OAuth credentials unavailable');
-    }
-  );
+  const clientSecret = await readServerSecret('LINEAR_CLIENT_SECRET').catch(() => {
+    throw new Error('Linear OAuth credentials unavailable');
+  });
   if (!LINEAR_CLIENT_ID || !clientSecret) {
     throw new Error('LINEAR_CLIENT_ID / LINEAR_CLIENT_SECRET are not configured');
   }

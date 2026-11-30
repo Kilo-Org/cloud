@@ -32,7 +32,7 @@ import {
   canKiloUserAccessPlatformIntegration,
   getPlatformIntegrationById,
 } from '@/lib/bot/platform-helpers';
-import { getBotPlatforms } from '@/lib/bot/platforms';
+import { getBotPlatform } from '@/lib/bot/platforms';
 import {
   appendIntegrationOAuthRedirectQuery,
   buildIntegrationOAuthRedirectPath,
@@ -126,7 +126,7 @@ async function handleLinearBotLinkCallback(
     return htmlPage('Link Failed', 'No matching Linear integration was found.', 404);
   }
 
-  if (!(await getBotPlatforms()).require(PLATFORM.LINEAR).isEnabledForBot(integration)) {
+  if (!(await getBotPlatform(PLATFORM.LINEAR)).isEnabledForBot(integration)) {
     return htmlPage('Link Unavailable', 'Linear linking is not enabled for this integration.', 404);
   }
 
@@ -151,7 +151,7 @@ async function handleLinearBotLinkCallback(
       );
     }
 
-    const bot = await getBot();
+    const bot = await getBot(PLATFORM.LINEAR);
     await bot.initialize();
     await linkKiloUser(
       bot.getState(),
@@ -329,7 +329,7 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
       throw new Error('Linear OAuth attempt is invalid, expired, or already used');
     }
 
-    const bot = await getBot();
+    const bot = await getBot(PLATFORM.LINEAR);
     await bot.initialize();
     const linearAdapter = bot.getAdapter('linear');
 

@@ -7,7 +7,7 @@ import { TRPCError } from '@trpc/server';
 import type { Owner } from '@/lib/integrations/core/types';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { getPlatformOAuthCallbackUrl } from '@/lib/integrations/oauth/urls';
-import { SLACK_CLIENT_ID, SLACK_CLIENT_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { SLACK_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { WebClient } from '@slack/web-api';
 import { createSlackApiLogger } from '@/lib/integrations/platforms/slack/api-logger';
@@ -126,11 +126,9 @@ export type SlackOAuthExchangeResult = {
  * installs are keyed on the enterprise ID, matching the adapter.
  */
 export async function exchangeSlackOAuthCode(code: string): Promise<SlackOAuthExchangeResult> {
-  const clientSecret = await readServerSecret('SLACK_CLIENT_SECRET', SLACK_CLIENT_SECRET).catch(
-    () => {
-      throw new Error('Slack OAuth credentials unavailable');
-    }
-  );
+  const clientSecret = await readServerSecret('SLACK_CLIENT_SECRET').catch(() => {
+    throw new Error('Slack OAuth credentials unavailable');
+  });
   if (!SLACK_CLIENT_ID || !clientSecret) {
     throw new Error('SLACK_CLIENT_ID / SLACK_CLIENT_SECRET are not configured');
   }
@@ -502,7 +500,7 @@ export async function readSlackBotToken(
  * Returns null when no credential row exists, the row is revoked, or the row cannot
  * be read. Failures are reported to the error tracker with the integration id only;
  * callers treat null as "no access token" and surface their own user-facing error.
- * A failed secret-source read rejects instead of appearing to be a missing token.
+ * A transient keyset read failure rejects instead of appearing to be a missing token.
  */
 export async function getSlackBotToken(integration: PlatformIntegration): Promise<string | null> {
   const read = await readSlackBotToken(integration);
@@ -690,7 +688,13 @@ export async function uninstallApp(owner: Owner, options: SlackUninstallOptions 
     integration.integration_status === INTEGRATION_STATUS.ACTIVE;
 
   if (shouldDeleteSlackInstallation) {
-    const tokenRead = await readSlackBotToken(integration);
+    const tokenRead = await readSlackBotToken(integration).catch((error: unknown) => {
+      if (!(error instanceof SlackCredentialKeysetReadError)) throw error;
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: SLACK_DISCONNECT_UNCONFIRMED_MESSAGE,
+      });
+    });
     if (tokenRead.status === 'unavailable') {
       // Only a transient read failure can end differently on a retry, so only
       // `read_failed` offers one. A credential the keyset cannot decrypt, and a

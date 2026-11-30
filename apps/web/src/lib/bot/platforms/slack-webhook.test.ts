@@ -1,12 +1,8 @@
 import crypto from 'node:crypto';
-import { beforeEach, describe, expect, test } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import type { Chat, WebhookOptions } from 'chat';
 import type { SlackAdapter } from '@chat-adapter/slack';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  SLACK_SIGNING_SECRET: 'test-signing-secret',
-}));
 
 jest.mock('@/lib/bot-identity', () => ({
   unlinkTeamKiloUsers: jest.fn(async () => 0),
@@ -27,6 +23,14 @@ import { createSlackWebhookHandler } from './slack-webhook';
 import { MAX_WEBHOOK_BODY_BYTES } from '@/lib/webhook-body';
 
 const SIGNING_SECRET = 'test-signing-secret';
+
+beforeEach(() => {
+  jest.replaceProperty(process, 'env', { ...process.env, SLACK_SIGNING_SECRET: SIGNING_SECRET });
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
 
 function signSlackBody(timestamp: string, body: string): string {
   const baseString = `v0:${timestamp}:${body}`;

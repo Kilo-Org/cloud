@@ -4,7 +4,6 @@ import type { SlackAdapter } from '@chat-adapter/slack';
 import { captureException } from '@sentry/nextjs';
 import { unlinkTeamKiloUsers } from '@/lib/bot-identity';
 import { deleteInstallationByTeamId } from '@/lib/integrations/slack-service';
-import { SLACK_SIGNING_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { WebhookBodyTooLargeError, readBoundedRawBody } from '@/lib/webhook-body';
@@ -34,7 +33,7 @@ async function verifySlackSignature(body: string, request: Request): Promise<boo
     return false;
   }
 
-  const signingSecret = await readServerSecret('SLACK_SIGNING_SECRET', SLACK_SIGNING_SECRET);
+  const signingSecret = await readServerSecret('SLACK_SIGNING_SECRET');
   if (!signingSecret) return false;
 
   const signatureBaseString = `${SLACK_SIGNATURE_VERSION}:${timestamp}:${body}`;

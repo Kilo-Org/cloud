@@ -1,17 +1,23 @@
-import { createGitHubAdapter } from '@chat-adapter/github';
-import { getGitHubAppCredentials } from '@/lib/integrations/platforms/github/app-selector';
+import { createGitHubAdapter, type GitHubAdapter } from '@chat-adapter/github';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 let cached:
   | {
       appId: string;
       privateKey: string;
       webhookSecret: string;
-      adapter: ReturnType<typeof createGitHubAdapter>;
+      adapter: GitHubAdapter;
     }
   | undefined;
 
 export async function getGitHubAdapter() {
-  const { appId, privateKey, webhookSecret } = await getGitHubAppCredentials('standard');
+  const [privateKey, webhookSecret] = await Promise.all([
+    readServerSecret('GITHUB_APP_PRIVATE_KEY'),
+    readServerSecret('GITHUB_APP_WEBHOOK_SECRET'),
+  ]).catch(() => {
+    throw new Error('GitHub adapter credentials unavailable');
+  });
+  const appId = process.env.GITHUB_APP_ID || '';
   if (
     cached?.appId === appId &&
     cached.privateKey === privateKey &&

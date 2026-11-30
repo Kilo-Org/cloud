@@ -4,12 +4,8 @@ import { code_indexing_manifest, organizations, kilocode_users } from '@kilocode
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getTableName, sql } from 'drizzle-orm';
 import * as z from 'zod';
-import {
-  QDRANT_HOST,
-  QDRANT_API_KEY,
-  QDRANT_CLUSTER_RAM_GB,
-} from '@kilocode/web-shared/lib/config.server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { QDRANT_HOST, QDRANT_CLUSTER_RAM_GB } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { chunkCountToSizeKbSql } from '@/lib/code-indexing/util';
 import {
   CODE_INDEXING_GONE_MESSAGE,
@@ -298,15 +294,20 @@ export const codeIndexingAdminRouter = createTRPCRouter({
 
   getClusterStatus: codeIndexingAdminProcedure.output(ClusterStatusSchema).query(async () => {
     const telemetryUrl = `https://${QDRANT_HOST}/telemetry?details_level=1`;
+    const secretName = 'QDRANT_API_KEY';
+    const apiKey = await readServerSecret(secretName).catch((error: unknown) => {
+      if (!serverSecretFromSts(secretName)) throw error;
+      throw new Error('Qdrant platform credential is unavailable');
+    });
     const telemetryResponse = await fetch(telemetryUrl, {
       method: 'GET',
       headers: {
-        'api-key': await readServerSecret('QDRANT_API_KEY', QDRANT_API_KEY),
+        'api-key': apiKey,
       },
     });
 
     if (!telemetryResponse.ok) {
-      throw new Error(`Failed to fetch telemetry: ${telemetryResponse.statusText}`);
+      throw new Error(`Failed to fetch telemetry: ${telemetryResponse.status}`);
     }
 
     const telemetryData = await telemetryResponse.json();

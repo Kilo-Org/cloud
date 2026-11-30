@@ -8,7 +8,7 @@ import {
   canKiloUserAccessPlatformIntegration,
   getPlatformIntegrationById,
 } from '@/lib/bot/platform-helpers';
-import { getBotPlatforms } from '@/lib/bot/platforms';
+import { getBotPlatform } from '@/lib/bot/platforms';
 import { getLinearUserOAuthUrl } from '@/lib/integrations/linear-service';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 
@@ -79,7 +79,7 @@ export async function GET(request: NextRequest) {
     return errorPage('Link Failed', 'No matching Linear integration was found.', 404);
   }
 
-  if (!(await getBotPlatforms()).require(PLATFORM.LINEAR).isEnabledForBot(integration)) {
+  if (!(await getBotPlatform(PLATFORM.LINEAR)).isEnabledForBot(integration)) {
     return errorPage(
       'Link Unavailable',
       'Linear linking is not enabled for this integration.',

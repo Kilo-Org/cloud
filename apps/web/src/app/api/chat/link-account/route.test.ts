@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import { NextRequest } from 'next/server';
-import type { getBot } from '@/lib/bot';
+import { getBot, getBotState, restoreBotThread, type PlatformBot } from '@/lib/bot';
 import { consumeLinkAccountContext, verifyLinkToken, linkKiloUser } from '@/lib/bot-identity';
 import type { PlatformIdentity } from '@/lib/bot-identity';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -8,12 +8,12 @@ import {
   canKiloUserAccessPlatformIntegration,
   getPlatformIntegration,
 } from '@/lib/bot/platform-helpers';
-import type { getBotPlatforms } from '@/lib/bot/platforms';
+import { getBotPlatform } from '@/lib/bot/platforms';
 import { processLinkedMessage } from '@/lib/bot/run';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { GET, POST } from './route';
-import type { SerializedMessage } from 'chat';
+import type { SerializedMessage, SerializedThread } from 'chat';
 
 const APP_ORIGIN = new URL(APP_URL).origin;
 const LINK_PATH = '/api/chat/link-account';
@@ -28,11 +28,17 @@ jest.mock('next/server', () => {
   };
 });
 jest.mock('@/lib/bot', () => {
-  const bot = {
-    initialize: jest.fn(async () => undefined),
-    getState: jest.fn(() => ({ kind: 'state' })),
+  const state = { kind: 'state', connect: jest.fn(async () => undefined) };
+  const bot = { initialize: jest.fn(async () => undefined) };
+  return {
+    getBot: jest.fn(async () => bot),
+    getBotState: jest.fn(() => state),
+    restoreBotThread: jest.fn((_bot, thread: SerializedThread) => ({
+      ...thread,
+      adapter: { name: thread.adapterName },
+    })),
+    bot,
   };
-  return { getBot: async () => bot, bot };
 });
 jest.mock('@/lib/bot-identity', () => ({
   verifyLinkToken: jest.fn(),
@@ -41,15 +47,7 @@ jest.mock('@/lib/bot-identity', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@/lib/bot/platform-helpers');
-jest.mock('@/lib/bot/platforms', () => {
-  const botPlatforms = {
-    require: jest.fn(() => ({
-      usesGenericLinkAccountRoute: true,
-      withAuthContext: async ({ fn }: { fn: () => Promise<unknown> }) => await fn(),
-    })),
-  };
-  return { getBotPlatforms: async () => botPlatforms, botPlatforms };
-});
+jest.mock('@/lib/bot/platforms', () => ({ getBotPlatform: jest.fn() }));
 jest.mock('@kilocode/worker-utils/account-access', () => ({
   ...jest.requireActual('@kilocode/worker-utils/account-access'),
   isOrganizationMember: jest.fn(async () => true),
@@ -63,9 +61,6 @@ jest.mock(
     Message: {
       fromJSON: jest.fn(value => value),
     },
-    ThreadImpl: {
-      fromJSON: jest.fn(value => value),
-    },
   }),
   { virtual: true }
 );
@@ -73,7 +68,7 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
 }));
 
-const bot = jest.requireMock<{ bot: Awaited<ReturnType<typeof getBot>> }>('@/lib/bot').bot;
+const bot = jest.requireMock<{ bot: PlatformBot<'slack'> }>('@/lib/bot').bot;
 const mockedBot = jest.mocked(bot);
 const mockedVerifyLinkToken = jest.mocked(verifyLinkToken);
 const mockedLinkKiloUser = jest.mocked(linkKiloUser);
@@ -83,10 +78,7 @@ const mockedGetPlatformIntegration = jest.mocked(getPlatformIntegration);
 const mockedCanKiloUserAccessPlatformIntegration = jest.mocked(
   canKiloUserAccessPlatformIntegration
 );
-const botPlatforms = jest.requireMock<{
-  botPlatforms: Awaited<ReturnType<typeof getBotPlatforms>>;
-}>('@/lib/bot/platforms').botPlatforms;
-const mockedBotPlatforms = jest.mocked(botPlatforms);
+const mockedGetBotPlatform = jest.mocked(getBotPlatform);
 const mockedProcessLinkedMessage = jest.mocked(processLinkedMessage);
 
 const slackIdentity: PlatformIdentity = {
@@ -155,7 +147,7 @@ function postRequest({
 beforeEach(() => {
   jest.clearAllMocks();
 
-  mockedBotPlatforms.require.mockReturnValue({
+  mockedGetBotPlatform.mockResolvedValue({
     usesGenericLinkAccountRoute: true,
     withAuthContext: async ({ fn }: { fn: () => Promise<unknown> }) => await fn(),
   } as never);
@@ -195,7 +187,7 @@ describe('GET /api/chat/link-account', () => {
   });
 
   test('rejects GitHub link token payloads before linking', async () => {
-    mockedBotPlatforms.require.mockReturnValue({
+    mockedGetBotPlatform.mockResolvedValue({
       usesGenericLinkAccountRoute: false,
       withAuthContext: async ({ fn }: { fn: () => Promise<unknown> }) => await fn(),
     } as never);
@@ -209,7 +201,8 @@ describe('GET /api/chat/link-account', () => {
     await expect(response.text()).resolves.toContain(
       'github account links must be created from the platform-specific link page'
     );
-    expect(mockedBot.initialize).toHaveBeenCalled();
+    expect(getBotState).toHaveBeenCalled();
+    expect(getBot).not.toHaveBeenCalled();
     expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
     expect(mockedGetPlatformIntegration).not.toHaveBeenCalled();
     expect(mockedLinkKiloUser).not.toHaveBeenCalled();
@@ -256,12 +249,17 @@ describe('GET /api/chat/link-account', () => {
 
 describe('POST /api/chat/link-account', () => {
   test('writes the link for a confirmation from the app origin', async () => {
-    mockedVerifyLinkToken.mockResolvedValue(verifiedToken());
+    const tokenPayload = verifiedToken();
+    mockedVerifyLinkToken.mockResolvedValue(tokenPayload);
 
     const response = await POST(postRequest({ secFetchSite: 'same-origin' }) as never);
 
     expect(response.status).toBe(200);
     await expect(response.text()).resolves.toContain('Account linked');
+
+    expect(getBot).toHaveBeenCalledWith(PLATFORM.SLACK);
+    expect(mockedBot.initialize).toHaveBeenCalled();
+    expect(restoreBotThread).toHaveBeenCalledWith(bot, tokenPayload.thread);
 
     expect(mockedConsumeLinkAccountContext).toHaveBeenCalledWith(expect.anything(), 'context-key');
     expect(mockedLinkKiloUser).toHaveBeenCalledWith(
@@ -275,6 +273,7 @@ describe('POST /api/chat/link-account', () => {
 
     expect(mockedAfter).toHaveBeenCalledTimes(1);
     await mockedAfter.mock.calls[0]![0]();
+    expect(mockedGetBotPlatform.mock.lastCall?.[0]).toMatchObject({ name: 'slack' });
     expect(mockedProcessLinkedMessage).toHaveBeenCalledWith(
       expect.objectContaining({
         platformIntegration: expect.objectContaining({ owned_by_user_id: 'kilo-user-id' }),

@@ -103,7 +103,6 @@ type MilvusRestClientConfig = {
 
 type MilvusApiResponse<T = unknown> = {
   code: number;
-  message?: string;
   data?: T;
 };
 
@@ -130,8 +129,10 @@ export class MilvusRestClient {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), this.timeout);
 
+    let response: Response;
+
     try {
-      const response = await fetch(url, {
+      response = await fetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -141,33 +142,38 @@ export class MilvusRestClient {
         body: JSON.stringify(body),
         signal: controller.signal,
       });
-
-      clearTimeout(timeoutId);
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(
-          `Milvus API error: ${response.status} ${response.statusText} - ${errorText}`
-        );
-      }
-
-      const result = (await response.json()) as MilvusApiResponse<T>;
-
-      // Milvus REST API returns code 0 for success, non-zero for errors
-      if (result.code !== 0) {
-        throw new Error(
-          `Milvus API error: code ${result.code} - ${result.message || 'Unknown error'}`
-        );
-      }
-
-      return result.data as T;
     } catch (error) {
-      clearTimeout(timeoutId);
-      if (error instanceof Error && error.name === 'AbortError') {
-        throw new Error(`Milvus API request timed out after ${this.timeout}ms`);
+      if (
+        controller.signal.aborted ||
+        ((error instanceof DOMException || error instanceof Error) && error.name === 'AbortError')
+      ) {
+        throw new Error('Milvus API request timed out');
       }
-      throw error;
+      throw new Error('Milvus API request failed');
+    } finally {
+      clearTimeout(timeoutId);
     }
+
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      throw new Error(`Milvus API HTTP error (${response.status})`);
+    }
+
+    let result: MilvusApiResponse<T>;
+    try {
+      result = (await response.json()) as MilvusApiResponse<T>;
+    } catch {
+      throw new Error('Milvus API returned an invalid response');
+    }
+
+    if (typeof result?.code !== 'number') {
+      throw new Error('Milvus API returned an invalid response');
+    }
+    if (result.code !== 0) {
+      throw new Error('Milvus API rejected the request');
+    }
+
+    return result.data as T;
   }
 
   async hasCollection(params: HasCollectionParams): Promise<HasCollectionResponse> {

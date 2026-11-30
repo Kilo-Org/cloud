@@ -1,4 +1,5 @@
 import { describe, test, expect, beforeAll, beforeEach, afterAll, afterEach } from '@jest/globals';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { sealedInventoryColumns } from '@/tests/helpers/coding-plan-inventory.helper';
 import { randomBytes } from 'crypto';
 // Catalog-mode code reads the catalog snapshot through a process-wide cache. Stubbing those reads
@@ -1925,6 +1926,47 @@ describe('BYOK Router', () => {
         { status: 200, headers: { 'content-type': 'application/json' } }
       );
     }
+
+    test.each(['empty', 'rejected'] as const)(
+      'does not fetch from Gateway when the selected platform key read is %s',
+      async failure => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const [key] = await db
+          .insert(byok_api_keys)
+          .values({
+            kilo_user_id: ownerUser.id,
+            provider_id: 'minimax',
+            encrypted_api_key_envelope: testByokEnvelope('synthetic-minimax-key'),
+            created_by: ownerUser.id,
+          })
+          .returning({ id: byok_api_keys.id });
+        const name = 'AI_GATEWAY_PROVIDER_API_KEY';
+        const previousReader = globalThis.__kilocodeServerSecretRead;
+        const read = jest.fn(async (keyName: string, fallback: string) => {
+          if (keyName !== name) return fallback;
+          if (failure === 'rejected') throw new Error('synthetic-private-reader-error');
+          return '';
+        });
+        const fakeKms = globalThis.fetch;
+        const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+          if (isFakeByokKmsRequest(input)) return fakeKms(input, init);
+          throw new Error('unexpected upstream fetch');
+        });
+        installServerSecretRead(Object.assign(read, { fromSts: (key: string) => key === name }));
+        try {
+          await expect(caller.byok.testApiKey({ id: key.id })).resolves.toMatchObject({
+            outcome: 'failed',
+            success: false,
+            detail: 'Gateway platform credential is unavailable',
+          });
+          expect(read).toHaveBeenCalledWith(name, '');
+          expect(fetchSpy.mock.calls.filter(([input]) => !isFakeByokKmsRequest(input))).toEqual([]);
+        } finally {
+          globalThis.__kilocodeServerSecretRead = previousReader;
+          fetchSpy.mockRestore();
+        }
+      }
+    );
 
     test.each([
       { owner: 'user', providerId: 'openrouter' },

@@ -2,6 +2,7 @@ import { createGateway, generateText } from 'ai';
 
 import { listBytePlusSeatsByUsername } from '@/lib/coding-plans/byteplus-control-plane';
 import { validateCodingPlanCredential } from '@/lib/coding-plans/inventory-validation';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID: 'test-byteplus-access',
@@ -37,7 +38,13 @@ const mockedSentryLogger = jest.mocked(
 );
 const mockLogWarning = mockedSentryLogger.mock.results[0]?.value as jest.Mock;
 
+const gatewayEnvName = 'VERCEL_AI_GATEWAY_API_KEY';
+const gatewayKey = 'synthetic-legacy-gateway-key';
+let previousGatewayEnv: string | undefined;
+
 beforeEach(() => {
+  previousGatewayEnv = process.env[gatewayEnvName];
+  process.env[gatewayEnvName] = gatewayKey;
   mockedListBytePlusSeatsByUsername.mockResolvedValue([
     {
       seatId: 'seat-lite',
@@ -50,10 +57,37 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  if (previousGatewayEnv === undefined) delete process.env[gatewayEnvName];
+  else process.env[gatewayEnvName] = previousGatewayEnv;
   jest.clearAllMocks();
 });
 
 describe('validateCodingPlanCredential', () => {
+  it.each(['', ' \t '])(
+    'rejects a blank selected Gateway key before calling the SDK (%j)',
+    async value => {
+      const name = 'AI_GATEWAY_PROVIDER_API_KEY';
+      const previousReader = globalThis.__kilocodeServerSecretRead;
+      const read = jest.fn(async () => value);
+      installServerSecretRead(Object.assign(read, { fromSts: (key: string) => key === name }));
+      try {
+        await expect(
+          validateCodingPlanCredential({
+            apiKey: 'synthetic-minimax-key',
+            planId: 'minimax-token-plan-plus',
+            providerId: 'minimax',
+            upstreamPlanId: 'minimax-plan-fixture',
+          })
+        ).resolves.toEqual({ valid: false });
+        expect(read).toHaveBeenCalledWith(name, '');
+        expect(createGateway).not.toHaveBeenCalled();
+        expect(generateText).not.toHaveBeenCalled();
+      } finally {
+        globalThis.__kilocodeServerSecretRead = previousReader;
+      }
+    }
+  );
+
   it('tests MiniMax inventory credentials through ordinary BYOK routing with a minimal request', async () => {
     mockedGenerateText.mockResolvedValueOnce({ finishReason: 'stop' } as never);
 
@@ -66,7 +100,7 @@ describe('validateCodingPlanCredential', () => {
       })
     ).resolves.toEqual({ valid: true });
 
-    expect(createGateway).toHaveBeenCalled();
+    expect(createGateway).toHaveBeenCalledWith({ apiKey: gatewayKey });
     expect(mockedGenerateText).toHaveBeenCalledWith({
       model: { modelId: 'minimax/minimax-m2.5' },
       prompt: 'Say hi',

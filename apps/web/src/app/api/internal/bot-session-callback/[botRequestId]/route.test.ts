@@ -96,15 +96,12 @@ jest.mock('@/lib/bot', () => {
   };
   return { getBot: async () => bot, bot };
 });
-jest.mock('@/lib/bot/platforms', () => {
-  const botPlatforms = {
-    require: () => ({
-      withAuthContext: async ({ fn }: { fn: () => Promise<unknown> }) => fn(),
-      startProcessingIndicator: (...args: unknown[]) => mockStartProcessingIndicator(...args),
-    }),
-  };
-  return { getBotPlatforms: async () => botPlatforms };
-});
+jest.mock('@/lib/bot/platforms', () => ({
+  getBotPlatform: async () => ({
+    withAuthContext: async ({ fn }: { fn: () => Promise<unknown> }) => fn(),
+    startProcessingIndicator: (...args: unknown[]) => mockStartProcessingIndicator(...args),
+  }),
+}));
 jest.mock('@/lib/bot/agent-runner', () => ({ runBotAgent: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({ findUserById: jest.fn() }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
@@ -121,7 +118,7 @@ import type * as RequestLogging from '@/lib/bot/request-logging';
 import { runBotAgent } from '@/lib/bot/agent-runner';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { captureException } from '@sentry/nextjs';
-import type { getBot } from '@/lib/bot';
+import type { PlatformBot } from '@/lib/bot';
 import { MAX_ITERATIONS } from '@/lib/bot/constants';
 
 beforeEach(() => {
@@ -189,7 +186,7 @@ describe('completed callback continuation', () => {
     consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
     jest.mocked(captureException).mockClear();
     mockGetPlatformIntegration.mockResolvedValue({ id: platformIntegrationId, platform: 'github' });
-    const bot = jest.requireMock<{ bot: Awaited<ReturnType<typeof getBot>> }>('@/lib/bot').bot;
+    const bot = jest.requireMock<{ bot: PlatformBot<'github'> }>('@/lib/bot').bot;
     jest.mocked(bot.thread).mockReturnValue({
       id: 'thread',
       post: mockPost,

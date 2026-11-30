@@ -61,7 +61,7 @@ jest.mock('@/lib/bot/platform-helpers', () => ({
   canKiloUserAccessPlatformIntegration: jest.fn(),
   getPlatformIntegrationById: jest.fn(),
 }));
-jest.mock('@/lib/bot/platforms', () => ({ getBotPlatforms: async () => ({}) }));
+jest.mock('@/lib/bot/platforms', () => ({ getBotPlatform: jest.fn() }));
 jest.mock('@/lib/bot/linear-link-state', () => ({
   verifyLinearBotLinkState: jest.fn(async () => null),
 }));

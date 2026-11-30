@@ -12,13 +12,15 @@ jobs:
     # Guard: this workflow_dispatch builds and pushes a container image to
     # Fly and GHCR using repo secrets. Only the canonical repo may run it.
     if: github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 30
     name: Build & Push Dev Image
 
     steps:
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           dissociate: true
 

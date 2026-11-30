@@ -29,7 +29,7 @@ jobs:
     if: >-
       github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' &&
       (inputs.target_environment == 'production' || inputs.target_environment == 'staging')
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     # Best-effort, like the upload step it replaces: a failed upload never fails
     # the deploy that called it.
@@ -66,7 +66,9 @@ jobs:
 
       - name: Checkout the STS action, hand-off check and lockfile
         if: steps.handoff.outputs.artifact_id != ''
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           persist-credentials: false
           filter: blob:none

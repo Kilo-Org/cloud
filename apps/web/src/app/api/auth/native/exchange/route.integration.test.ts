@@ -90,7 +90,7 @@ describe('POST /api/auth/native/exchange integration', () => {
 
   test('answers 429 to a limited address and writes no device session', async () => {
     const user = await insertTestUser({ api_token_pepper: null });
-    const token = generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+    const token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
     mockAddressRateLimited.mockResolvedValue(true);
 
     const response = await POST(createRequest({ Authorization: `Bearer ${token}` }));
@@ -106,7 +106,7 @@ describe('POST /api/auth/native/exchange integration', () => {
 
   test('exchanges a legacy generated API token with a null pepper and device authorization code', async () => {
     const user = await insertTestUser({ api_token_pepper: null });
-    const token = generateApiToken(
+    const token = await generateApiToken(
       user,
       { deviceAuthRequestCode: 'ABCD-EFGH' },
       { expiresIn: TOKEN_EXPIRY.thirtyDays }
@@ -243,12 +243,9 @@ describe('POST /api/auth/native/exchange integration', () => {
       ...credentials,
       sessionId: 'device-session-id',
     });
+    const token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
 
-    const response = await POST(
-      createRequest({
-        Authorization: `Bearer ${generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
-      })
-    );
+    const response = await POST(createRequest({ Authorization: `Bearer ${token}` }));
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual(credentials);
@@ -268,12 +265,9 @@ describe('POST /api/auth/native/exchange integration', () => {
       keyId: 'ios-key',
       existingKeyUserId: 'another-account',
     });
+    const token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
 
-    const response = await POST(
-      createRequest({
-        Authorization: `Bearer ${generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
-      })
-    );
+    const response = await POST(createRequest({ Authorization: `Bearer ${token}` }));
 
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'ADMISSION_REQUIRED' });

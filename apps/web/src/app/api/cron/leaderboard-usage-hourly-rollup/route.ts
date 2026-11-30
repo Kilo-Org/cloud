@@ -23,8 +23,8 @@ const BUILD_BUDGET_MS = 200_000;
 
 /**
  * Builds `leaderboard_usage_hourly` for the public leaderboard routes. Each run
- * fills the recent settled hours that are not built yet, reading the primary
- * while that usage is still warm, so a failed run is retried by the next one.
+ * fills the settled hours of the last week that are not built yet, so a failed
+ * run is retried by the next one.
  */
 export async function GET(request: Request) {
   const cronSecret = await readServerSecret('CRON_SECRET', CRON_SECRET).catch(() => '');

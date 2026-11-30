@@ -469,20 +469,18 @@ audiences: [web]
 scopes: ['web:sts.canary']
 ```
 
-`environmentGrants` adds `audiences`, `scopes` and `secrets` where STS runs in one environment
-only, on top of the policy's own lists. Each key must be one of the policy's `environments` and
-must grant something. The policy as that environment applies it (its lists plus the key's)
-passes every rule above, so a grant there cannot repeat a base grant, name an unregistered scope,
-or name a minting credential. Activating a grant in staging or production later is a data
-change: add the key. Every read STS makes in an environment (the mint decision, the bundle, the
-refresher's push and its policy snapshot and hash) sees only that environment's grants; the
-other environments keep the bundle, snapshot and hash they had. The stored snapshot shows the
-grants merged into its lists, never as a field of its own, so a rollback's strict reader parses
-it.
+`environmentGrants` lists `audiences`, `scopes` and `secrets` for one environment only. For
+Worker, Fly and GitHub identities, `staging` and `production` add to the top-level lists, and
+each key must be in the policy's `environments`. For a Vercel identity, the top-level lists and
+`environmentGrants.production` apply to production. On staging STS, each Vercel target gets
+only its own entry: `preview` or `custom:<customEnvironmentId>`. The target must be listed in
+`identity.environments`. Each entry must grant something and passes the same rules as the
+top-level lists. The staging refresher loads the union of the secret names for each workload;
+each response contains only the verified target's secrets.
 
 ```yaml
 environmentGrants:
-  staging:
+  custom:env_ExampleStaging:
     audiences: [uts-feed]
     scopes: ['uts-feed:revocation.read']
     secrets: [UTS_KILO_WEB_CLIENT_KEY]
@@ -520,23 +518,23 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | Workload | Audience: scopes | Secrets | STS environments |
 |---|---|---|---|
 | `usage-ingest` | `web`: `web:sts.canary`, `web:usage.record` | none | staging, production |
-| `web` | `usage-ingest`: `usage-ingest:sts.canary`, `usage-ingest:usage.publish` | none | staging, production |
-| `web` | `o11y`: `o11y:api-metrics.write`, `o11y:alerting.read`, `o11y:alerting.write` | none | staging, production |
-| `web` | `uts-feed`: `uts-feed:revocation.read` | | staging only (`environmentGrants`) |
-| `web` | | `UTS_KILO_WEB_CLIENT_KEY` | staging only (`environmentGrants`) |
-| `web` | | `INTERNAL_API_SECRET` | staging and production only (`environmentGrants`) |
-| `web` | | `POSTGRES_URL`, `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2` | staging and production only (`environmentGrants`) |
+| `web` | `usage-ingest`: `usage-ingest:sts.canary`, `usage-ingest:usage.publish` | none | custom staging, production |
+| `web` | `o11y`: `o11y:api-metrics.write`, `o11y:alerting.read`, `o11y:alerting.write` | none | custom staging, production |
+| `web` | `uts-feed`: `uts-feed:revocation.read` | | custom staging only |
+| `web` | | `UTS_KILO_WEB_CLIENT_KEY` | custom staging only |
+| `web` | | `INTERNAL_API_SECRET` | custom staging and production only |
+| `web` | | `POSTGRES_URL`, `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2` | custom staging and production only |
 | `web` | `bouncer`: `bouncer:decide`, `bouncer:usage.write`, `bouncer:signup.decide` | | production only (`environmentGrants`) |
 | `web` | `code-review`: `code-review:review.dispatch`, `code-review:review.status-read`, `code-review:review.cancel`, `code-review:review.retry-fresh`; `session-ingest`: `session-ingest:session-access.invalidate` | | production only (`environmentGrants`) |
 | `web` | `security-sync`: `security-sync:manual-sync.enqueue`, `security-sync:dismiss-finding.enqueue`; `security-auto-analysis`: `security-auto-analysis:internal.call`; `model-eval-ingest`: `model-eval-ingest:internal.call`; `webhook-agent-ingest`: `webhook-agent-ingest:internal.call`; `session-sync`: `session-sync:internal.call`; `notifications`: `notifications:internal.call` | | production only (`environmentGrants`) |
 | `web` | `auto-routing`: `auto-routing:admin.read`, `auto-routing:admin.write`; `auto-routing-benchmark`: `auto-routing-benchmark:admin.read`, `auto-routing-benchmark:admin.write`, `auto-routing-benchmark:routing-tables.read` | | production only (`environmentGrants`) |
 | `web` | `kilo-chat`: `kilo-chat:messages.post-as-user` | | production only (`environmentGrants`) |
 | `kilo-mcp` | `uts`: `uts:token-exchange` (registered, reserved) | none | only those its own policy lists, once its Worker config binds STS (below); until then STS refuses it |
-| `ai-gateway` | `usage-ingest`: `usage-ingest:usage.publish`; `o11y`: `o11y:api-metrics.write`; `ai-gateway-secure-proxy`: `ai-gateway-secure-proxy:request.forward` | none | staging, production |
-| `ai-gateway` | | `INTERNAL_API_SECRET` | staging and production only (`environmentGrants`) |
-| `ai-gateway` | | `POSTGRES_URL`, `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2` | staging and production only (`environmentGrants`) |
+| `ai-gateway` | `usage-ingest`: `usage-ingest:usage.publish`; `o11y`: `o11y:api-metrics.write`; `ai-gateway-secure-proxy`: `ai-gateway-secure-proxy:request.forward` | none | custom staging, production |
+| `ai-gateway` | | `INTERNAL_API_SECRET` | custom staging and production only |
+| `ai-gateway` | | `POSTGRES_URL`, `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2` | custom staging and production only |
 | `ai-gateway` | `bouncer`: `bouncer:decide`, `bouncer:usage.write` | none | production only (`environmentGrants`) |
-| `ai-gateway` | `web`: `web:usage.region-handoff.record`, `web:claude-billing.payer-state.read` | none | staging and production only (`environmentGrants`) |
+| `ai-gateway` | `web`: `web:usage.region-handoff.record`, `web:claude-billing.payer-state.read` | none | custom staging and production only |
 | `ai-gateway` | `auto-routing`: `auto-routing:decide`; `auto-routing-benchmark`: `auto-routing-benchmark:routing-tables.read`, `auto-routing-benchmark:case-inference` | none | production only (`environmentGrants`) |
 | `ai-gateway` | `notifications`: `notifications:low-balance.dispatch` | none | production only (`environmentGrants`) |
 | `notifications` | `web`: `web:glanceable-snapshot.read` | in its file | production |
@@ -600,31 +598,24 @@ workloads, behind its own switch: `web:usage.record` from `usage-ingest` (the we
 Secure Proxy's `KILO_AI_GATEWAY_SECURE_PROXY_CREDENTIAL_ACCEPT`). Each receiver repeats the
 workload check, so a grant alone opens no route to another caller.
 
-The `ai-gateway` policy (Vercel project `kilocode-ai-gateway`, see [Vercel callers](#vercel-callers))
-lists the project's `production`, its custom environment `staging` and its previews, mapped to
-production and staging STS as for `web`. It holds no UTS feed read in any environment. Phase 4
-activated it for Bouncer: `bouncer:decide` and `bouncer:usage.write` are a production grant in
-`environmentGrants`, and it holds neither signup scope, since the gateway sends no signup call.
-
-Any preview build of `kilocode-ai-gateway`, from any branch, can obtain every scope `ai-gateway`
-holds on staging STS, the same as `web`'s staging grants. If fork or outside pull-request
-previews are ever enabled on that project, these grants need a review first.
+`ai-gateway` (Vercel project `kilocode-ai-gateway`, see [Vercel callers](#vercel-callers)) has grants
+for production and its custom staging target. It holds no UTS feed read in either environment.
+Bouncer's `bouncer:decide` and `bouncer:usage.write` are production grants; the gateway sends no
+signup call.
 
 `web` and `ai-gateway` read `INTERNAL_API_SECRET` from their bundle only when the deployment's
 `SECRETS_SOURCE` is `sts` (`packages/web-shared/src/lib/sts-secret-reader.ts`), from
-`/workloads/web` or `/workloads/ai-gateway` if the name is there, else from `/shared`. The grant is
-in staging and production, so a preview build on staging STS reads the same key.
+`/workloads/web` or `/workloads/ai-gateway` if the name is there, else from `/shared`. The grant
+applies to each project's production and custom staging targets.
 
 `web` and `ai-gateway` also hold the four database URLs (decision D67): `POSTGRES_URL`, the
 primary (`packages/db/src/database-url.ts`), and `POSTGRES_REPLICA_US_URL`,
 `POSTGRES_REPLICA_EU_URL` and `POSTGRES_REPLICA_EU_URL_2`, the read replicas of
 `packages/web-shared/src/lib/read-replicas.ts` that `packages/web-shared/src/lib/drizzle.ts`
-connects with. They are regular secrets of each workload's own bundle, granted in staging and
-production for the read under `SECRETS_SOURCE=sts`, so a preview build on staging STS reads them
-too; that reader change is in the secrets-cutover PR. A granted name that comes back `missing` is a
-configuration error for the reader to report: a missing EU replica keeps today's behaviour and
-never routes EU reads to the primary. No other workload holds them: Workers reach the database
-through their Hyperdrive bindings.
+connects with. Production and each project's custom staging target grant them for reads under
+`SECRETS_SOURCE=sts`. A granted name that comes back `missing` is a configuration error for the
+reader to report: a missing EU replica never routes EU reads to the primary. No other workload
+holds them: Workers reach the database through their Hyperdrive bindings.
 
 Workloads with a policy, all over `worker-binding`:
 
@@ -910,23 +901,22 @@ must equal a listed `customEnvironmentId` (a custom environment's slug never mat
 
 Environment mapping (design 6.2), checked when the policy loads and again on every token:
 
-| Vercel environment | STS environment it may read |
-|---|---|
-| `production` | `production` only |
-| `preview` | `staging` only (a preview runs code from any branch) |
-| custom environment, by id | `staging` only |
+| Verified Vercel target | STS instance | Grants |
+|---|---|---|
+| `production` | `production` | Top-level lists and `environmentGrants.production` |
+| `preview` | `staging` | `environmentGrants.preview`, if declared |
+| Custom environment, by id | `staging` | `environmentGrants` key `custom:<customEnvironmentId>` |
 
-The web app's staging is the custom environment `staging` (id `env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b`,
-deployed with `--target=staging`), so its policy lists
-`{ customEnvironmentId: env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b }` and STS staging serves exactly that
-environment. Anyone with deploy rights on the project can deploy to that custom environment, so
-staging values must not be production-grade. Team `kilocode` is `team_ItxRShuUkJaEd9GmXMEEgunb`.
+Vercel's [OIDC claim reference](https://vercel.com/docs/oidc/reference#additional-claims) defines
+`environment` for standard targets and `custom_environment_id` as the stable ID of a custom target.
+The Web custom `staging` target (`--target=staging`) uses the grant keyed by its
+`customEnvironmentId`. A listed target without a grant is not admitted on staging STS.
+Use staging values only in the custom staging target.
 
 The AI gateway (`apps/ai-gateway`, workload `ai-gateway`) is the project `kilocode-ai-gateway`
-(`prj_cFtsRYRBCm4qa8D35LC2j183FohC`). Its policy lists `production`, `preview` and its own custom
-environment `staging` (`env_t9p3Xr8paMqpucgHbz0gg1Xrd4PV`), the same mapping as the web app. Both
-projects share the team issuer `https://oidc.vercel.com/kilocode`; the project id alone tells them
-apart.
+(`prj_cFtsRYRBCm4qa8D35LC2j183FohC`). Production and its custom `staging` target have separate
+grants, as for Web. Both projects share the team issuer `https://oidc.vercel.com/kilocode`;
+their project ids distinguish them.
 
 A policy fails to load when a listed Vercel environment can read none of the policy's STS
 environments, or when one of its STS environments has no listed Vercel environment that may read it.

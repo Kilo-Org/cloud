@@ -3492,31 +3492,35 @@ test('the STS deploy policies intend exactly the Workers deploy-workers.yml can 
   }
 });
 
-/** Zone ids of the zones deploy-workers.yml routes to (CLOUDFLARE_DEPLOY_PINS, production). */
+/** Zone ids of the committed production routes and custom domains. */
 const ROUTE_ZONE_IDS = {
   'kiloapps.io': '9f7103cbcadbe93a052c120f231e8507',
   'kiloapps.ai': '1417bcc629d528e478b1da6615ea3799',
+  'kilosessions.ai': '947a49e543b03ac79e48ac4d37159165',
+  'kilousercontent.com': 'c37507f74abf24160449831e998a03cc',
 };
 
-test('every zone route a production Worker deploys is in ci-deploy-cloud zones and intended routes', () => {
+test('ci-deploy-cloud covers exactly the zones of production routes and custom domains', () => {
   const policy = load(
     readFileSync(new URL('../services/sts/policy/ci-deploy-cloud.yaml', import.meta.url), 'utf8')
   );
   const [grant] = policy.dynamic;
-  const routes = deployableWorkers().flatMap(({ config }) =>
-    [...(config.routes ?? []), ...(config.route === undefined ? [] : [config.route])].filter(
-      route => typeof route === 'string' || route.custom_domain !== true
-    )
-  );
-  assert.ok(routes.length > 0, 'zone routes were read');
+  const routes = deployableWorkers().flatMap(({ config }) => [
+    ...(config.routes ?? []),
+    ...(config.route === undefined ? [] : [config.route]),
+  ]);
+  const zones = new Set();
+  const intendedRoutes = new Set();
+  assert.ok(routes.length > 0, 'production routes and custom domains were read');
   for (const route of routes) {
     const pattern = typeof route === 'string' ? route : route.pattern;
     const zone = typeof route === 'string' ? undefined : route.zone_name;
-    assert.ok(zone, `${pattern} names its zone`);
-    assert.ok(grant.intendedRoutes.includes(pattern), `${pattern} is an intended route`);
-    assert.ok(ROUTE_ZONE_IDS[zone], `${zone} (${pattern}) has a known zone id`);
-    assert.ok(grant.zones.includes(ROUTE_ZONE_IDS[zone]), `${zone} (${pattern}) is a policy zone`);
+    assert.ok(zone && Object.hasOwn(ROUTE_ZONE_IDS, zone), `${pattern} names a pinned zone`);
+    zones.add(ROUTE_ZONE_IDS[zone]);
+    if (route.custom_domain !== true) intendedRoutes.add(pattern);
   }
+  assert.deepEqual([...grant.zones].sort(), [...zones].sort());
+  assert.deepEqual([...grant.intendedRoutes].sort(), [...intendedRoutes].sort());
 });
 
 const WORKER_DEPLOY_JOBS = [

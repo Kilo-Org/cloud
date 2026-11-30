@@ -1,53 +1,63 @@
+import { findCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
+import { getKiloEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
 import {
-  getOpenRouterModelsMetadataFromDatabase,
-  getVercelModelsMetadataFromDatabase,
+  getOpenRouterChatModelIdsFromDatabase,
+  getOpenRouterSystemOneModelIdsFromDatabase,
+  getVercelLanguageModelIdsFromDatabase,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
-import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
+import { isVercelNonChatModel } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
+import { getOpenRouterTranscriptionModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 
-export type ModelGateway = 'vercel' | 'openrouter';
+/** `direct` is a custom LLM, which Kilo calls at its own upstream rather than through a gateway. */
+export type ModelGateway = 'vercel' | 'openrouter' | 'direct';
 
-/** The Vercel model types the gateway routes to Vercel: chat, embeddings and System One. */
-const VERCEL_SERVED_MODEL_TYPES: ReadonlySet<string> = new Set([
-  'language',
-  'embedding',
-  'evaluation',
-]);
-
-/**
- * The OpenRouter output modalities the gateway serves: chat (text or images), embeddings, System
- * One decisions and transcriptions.
- */
-const OPENROUTER_SERVED_OUTPUT_MODALITIES: ReadonlySet<string> = new Set([
-  'text',
-  'image',
-  'embeddings',
-  'decisions',
-  'transcription',
-]);
-
-function servedOnVercel(model: GatewayModelWithEndpoints | undefined): boolean {
-  return model?.type !== undefined && VERCEL_SERVED_MODEL_TYPES.has(model.type);
+async function isOpenRouterTranscriptionModel(modelId: string): Promise<boolean> {
+  const { data } = await getOpenRouterTranscriptionModels();
+  return data.some(model => model.id === modelId);
 }
 
-function servedOnOpenRouter(model: GatewayModelWithEndpoints | undefined): boolean {
+async function isOpenRouterEmbeddingModel(modelId: string): Promise<boolean> {
+  const catalog = await getKiloEmbeddingModelCatalogFromDatabase();
+  return catalog?.models.some(model => model.id === modelId) ?? false;
+}
+
+async function servedOnVercel(modelId: string): Promise<boolean> {
+  const [vercelModelId, languageModelIds, isEmbedding, isSystemOne] = await Promise.all([
+    mapModelIdToVercel(modelId),
+    getVercelLanguageModelIdsFromDatabase(),
+    isVercelNonChatModel(modelId, 'embedding'),
+    isVercelNonChatModel(modelId, 'evaluation'),
+  ]);
+  return languageModelIds.has(vercelModelId) || isEmbedding || isSystemOne;
+}
+
+async function servedOnOpenRouter(modelId: string): Promise<boolean> {
+  const [chatModelIds, systemOneModelIds, isEmbedding, isTranscription] = await Promise.all([
+    getOpenRouterChatModelIdsFromDatabase(),
+    getOpenRouterSystemOneModelIdsFromDatabase(),
+    isOpenRouterEmbeddingModel(modelId),
+    isOpenRouterTranscriptionModel(modelId),
+  ]);
   return (
-    model?.architecture?.output_modalities.some(modality =>
-      OPENROUTER_SERVED_OUTPUT_MODALITIES.has(modality)
-    ) ?? false
+    chatModelIds.has(modelId) || systemOneModelIds.has(modelId) || isEmbedding || isTranscription
   );
 }
 
-/** The gateways that serve the model on any of the gateway's endpoints. */
+/**
+ * The gateways that serve the model on any of the gateway's endpoints: chat, embeddings, System One
+ * and transcriptions. A custom LLM owns its id, so it is never served through a gateway even when
+ * one lists the same id.
+ */
 export async function getModelGateways(modelId: string): Promise<ModelGateway[]> {
-  const [vercelModelId, vercelModels, openRouterModels] = await Promise.all([
-    mapModelIdToVercel(modelId),
-    getVercelModelsMetadataFromDatabase(),
-    getOpenRouterModelsMetadataFromDatabase(),
+  const [customLlm, vercel, openRouter] = await Promise.all([
+    findCustomLlm(modelId),
+    servedOnVercel(modelId),
+    servedOnOpenRouter(modelId),
   ]);
-
+  if (customLlm) return ['direct'];
   return [
-    ...(servedOnVercel(vercelModels[vercelModelId]) ? (['vercel'] as const) : []),
-    ...(servedOnOpenRouter(openRouterModels[modelId]) ? (['openrouter'] as const) : []),
+    ...(vercel ? (['vercel'] as const) : []),
+    ...(openRouter ? (['openrouter'] as const) : []),
   ];
 }

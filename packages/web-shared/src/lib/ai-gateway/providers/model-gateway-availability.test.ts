@@ -1,19 +1,42 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import {
-  getOpenRouterModelsMetadataFromDatabase,
+  findCustomLlm,
+  type CustomLlm,
+} from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
+import { getKiloEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
+import {
+  getOpenRouterChatModelIdsFromDatabase,
+  getOpenRouterSystemOneModelIdsFromDatabase,
+  getVercelLanguageModelIdsFromDatabase,
   getVercelModelsMetadataFromDatabase,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
+import { getOpenRouterTranscriptionModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
+import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { getVercelModelIdOverrides } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { getModelGateways } from '@kilocode/web-shared/lib/ai-gateway/providers/model-gateway-availability';
 import type * as GatewayModelsCacheModule from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type * as MapModelIdToVercelModule from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', () => ({
+  findCustomLlm: jest.fn(),
+}));
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models', () => ({
+  getKiloEmbeddingModelCatalogFromDatabase: jest.fn(),
+}));
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
+  getOpenRouterTranscriptionModels: jest.fn(),
+}));
+
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
   ...jest.requireActual<typeof GatewayModelsCacheModule>(
     '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
   ),
-  getOpenRouterModelsMetadataFromDatabase: jest.fn(),
+  getOpenRouterChatModelIdsFromDatabase: jest.fn(),
+  getOpenRouterSystemOneModelIdsFromDatabase: jest.fn(),
+  getVercelLanguageModelIdsFromDatabase: jest.fn(),
   getVercelModelsMetadataFromDatabase: jest.fn(),
 }));
 
@@ -24,20 +47,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVerc
   getVercelModelIdOverrides: jest.fn(),
 }));
 
-function openRouterModels(models: Record<string, string[]>): GatewayModelMap {
-  return Object.fromEntries(
-    Object.entries(models).map(([id, outputModalities]) => [
-      id,
-      {
-        id,
-        name: id,
-        architecture: { input_modalities: ['text'], output_modalities: outputModalities },
-        endpoints: [],
-      },
-    ])
-  ) as GatewayModelMap;
-}
-
 function vercelModels(models: Record<string, string>): GatewayModelMap {
   return Object.fromEntries(
     Object.entries(models).map(([id, type]) => [id, { id, name: id, type, endpoints: [] }])
@@ -46,27 +55,34 @@ function vercelModels(models: Record<string, string>): GatewayModelMap {
 
 describe('getModelGateways', () => {
   beforeEach(() => {
+    jest.mocked(findCustomLlm).mockResolvedValue(null);
     jest.mocked(getVercelModelIdOverrides).mockResolvedValue(new Map());
-    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue(
-      openRouterModels({
-        'anthropic/claude-opus-5': ['text'],
-        'qwen/qwen3-max': ['text'],
-        'acme/or-only': ['text'],
-        'acme/image': ['image'],
-        'openai/text-embedding-3-small': ['embeddings'],
-        'acme/system-one': ['decisions'],
-        'openai/whisper-1': ['transcription'],
-        'acme/speech': ['speech'],
-        'acme/rerank': ['rerank'],
-      })
-    );
+    jest
+      .mocked(getOpenRouterChatModelIdsFromDatabase)
+      .mockResolvedValue(new Set(['anthropic/claude-opus-5', 'qwen/qwen3-max', 'acme/or-only']));
+    jest
+      .mocked(getOpenRouterSystemOneModelIdsFromDatabase)
+      .mockResolvedValue(new Set(['acme/system-one']));
+    jest.mocked(getKiloEmbeddingModelCatalogFromDatabase).mockResolvedValue({
+      defaultModel: 'openai/text-embedding-3-small',
+      models: [
+        { id: 'openai/text-embedding-3-small', name: 'Embedding', scoreThreshold: 0.35 },
+        { id: 'acme/or-embedding', name: 'OpenRouter-only embedding', scoreThreshold: 0.35 },
+      ],
+      aliases: {},
+    });
+    jest.mocked(getOpenRouterTranscriptionModels).mockResolvedValue({
+      data: [{ id: 'openai/whisper-1' }],
+    } as OpenRouterModelsResponse);
+    jest
+      .mocked(getVercelLanguageModelIdsFromDatabase)
+      .mockResolvedValue(new Set(['anthropic/claude-opus-5', 'alibaba/qwen3-max']));
     jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValue(
       vercelModels({
         'anthropic/claude-opus-5': 'language',
         'alibaba/qwen3-max': 'language',
         'openai/text-embedding-3-small': 'embedding',
         'acme/system-one': 'evaluation',
-        'acme/image': 'image',
       })
     );
   });
@@ -84,7 +100,7 @@ describe('getModelGateways', () => {
 
   it('lists only the gateways that serve the model', async () => {
     await expect(getModelGateways('acme/or-only')).resolves.toEqual(['openrouter']);
-    await expect(getModelGateways('acme/image')).resolves.toEqual(['openrouter']);
+    await expect(getModelGateways('acme/or-embedding')).resolves.toEqual(['openrouter']);
     await expect(getModelGateways('acme/unknown')).resolves.toEqual([]);
   });
 
@@ -100,8 +116,9 @@ describe('getModelGateways', () => {
     await expect(getModelGateways('openai/whisper-1')).resolves.toEqual(['openrouter']);
   });
 
-  it('lists no gateway for model kinds the gateway does not serve', async () => {
-    await expect(getModelGateways('acme/speech')).resolves.toEqual([]);
-    await expect(getModelGateways('acme/rerank')).resolves.toEqual([]);
+  it('lists only a direct connection for a custom LLM, even when a gateway lists its id', async () => {
+    jest.mocked(findCustomLlm).mockResolvedValue({ public_id: 'acme/or-only' } as CustomLlm);
+
+    await expect(getModelGateways('acme/or-only')).resolves.toEqual(['direct']);
   });
 });

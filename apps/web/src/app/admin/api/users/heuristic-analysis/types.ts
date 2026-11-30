@@ -1,7 +1,17 @@
 import type { MicrodollarUsageView } from '@kilocode/db/schema';
 
+/** View columns a later migration drops, which the heuristic analysis therefore never selects. */
+export type RetiredUsageViewColumn =
+  | 'http_x_vercel_ip_latitude'
+  | 'http_x_vercel_ip_longitude'
+  | 'cache_discount'
+  | 'has_middle_out_transform'
+  | 'abuse_classification'
+  | 'upstream_id'
+  | 'moderation_latency';
+
 export type ApiResponse = GroupedDataResponse | PaginatedRawDataResponse;
-export type UsageForTableDisplay = MicrodollarUsageView & {
+export type UsageForTableDisplay = Omit<MicrodollarUsageView, RetiredUsageViewColumn> & {
   is_ja4_whitelisted: boolean;
 };
 
@@ -17,7 +27,6 @@ export type GroupedData = {
   costDollars: number;
   inputTokens: number;
   outputTokens: number;
-  likelyAbuse: boolean | null;
 };
 
 export type RawPaginationMetadata = {

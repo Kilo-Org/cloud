@@ -560,7 +560,7 @@ apps/web/src/lib/organizations/organization-member-removal.ts	9b9963261960c57485
 apps/web/src/lib/organizations/organization-promotions.test.ts	52276442068386c70edb349e95ad44b84720385d6c2b8eff6252920308d4eae2	none
 apps/web/src/lib/organizations/organization-seats.ts	da6a725d05dc8f91c824df2bfcb84c1f8075ad441e3cafc5130c0f0f6e662ca5	none
 apps/web/src/lib/organizations/organization-subscription-event.test.ts	6844398e3d1ba3b2c4ed7443eab387de20b19474e494c9c54c17489170e09a35	none
-apps/web/src/lib/organizations/sales-demo-usage.ts	18fd09f43d9486c2798297193e2504a5a50e9aeb5d7938209729e1ec8808bbbc	none
+apps/web/src/lib/organizations/sales-demo-usage.ts	4eaa97786aba5842d13a91fae2eca351dadb658c355e99b54adcfaaa06d7fb10	none
 apps/web/src/lib/organizations/sub-organizations/model-policy.test.ts	bb7dfbe43cb94b65e568b249376c3aab7daa93b1345bbf3ce54299abdc830309	none
 apps/web/src/lib/organizations/sub-organizations/model-policy.ts	3c6cbc47f6b2211e2426c12b469669d22d3f17441c723de8f39a122995978f2d	none
 apps/web/src/lib/organizations/support-access-needed-content.ts	3b1ac1f85eec6532ba1bbb66424819d98cf9a9a489ab989fc058f3870a1f732c	none
@@ -799,15 +799,16 @@ packages/web-shared/src/lib/admin/step-up-binding.ts	61baade273b5fcabed618609f42
 packages/web-shared/src/lib/admin/support-access-resolver.ts	5b08d1fc5cce6c276cc925e18781dc7ece0e67dc105aa87137ad5d8ae29b8aae	none
 packages/web-shared/src/lib/admin/support-access.ts	6d9da11ba002fd6dfa2d8554eea3d0b8a58769212c59da75a06e2b580e5e02d4	none
 packages/web-shared/src/lib/admin/support-step-up.ts	0a7f16aab8a973f4b5e84dd92ff9d3abe42b40514d1da3f38b6f1a031339b4f5	none
-packages/web-shared/src/lib/ai-gateway/auto-routing-denied-models.test.ts	2d8972eb65910d17f7969bbe1e5338d65ed4e3615edf445c268e3e3b571e2314	none
-packages/web-shared/src/lib/ai-gateway/auto-routing-denied-models.ts	bbade5d5d2d4d32bf590aa0c65eba65a21e10bab5c942818495bf0bd6a15ac27	none
+packages/web-shared/src/lib/ai-gateway/auto-routing-denied-models.test.ts	aadbefbb7df35d1cdcf95c69b1ba32b322f73a09c89ab8f6bfaa55e23452a68d	none
+packages/web-shared/src/lib/ai-gateway/auto-routing-denied-models.ts	b0d9f3da21a568251616479f126f260dd4d734ba2817430c42af06127b74b85d	none
 packages/web-shared/src/lib/ai-gateway/auto-routing-gateway-sender.ts	74682913058a307bdde71c3a5a5fa40db24819c36394bba004d1b9dd2d73d084	none
 packages/web-shared/src/lib/ai-gateway/claude-billing/byok-models.test.ts	70acf81c28912a4ac6f18659a85055815a2705c71938064624090fb61f86e996	none
 packages/web-shared/src/lib/ai-gateway/claude-billing/byok-models.ts	29fb98e34c63d44a93f680b4b5a711d14c4378de8d00a42fcfe8ad516b08def4	none
 packages/web-shared/src/lib/ai-gateway/claude-billing/%67rants.test.ts	6a9ddd5d67dd5971e43d9bb6f5f2e4067cb8743f36913487fb899b0b4289dabe	none
 packages/web-shared/src/lib/ai-gateway/claude-billing/payer-state.test.ts	a2c730f1eb9a1dbcb79bf388c66a80018680ecb935a10ef1b98324e2c0587253	none
 packages/web-shared/src/lib/ai-gateway/claude-billing/payer-state.ts	7468867017da400929674268f694ebd83ab411395df4523dae721c120efb203f	none
-packages/web-shared/src/lib/ai-gateway/claude-billing/routing.test.ts	851ead7d0087204e1ad24fd55ba0bde5f399a396b92f687047e169ae8dd09c2e	none
+packages/web-shared/src/lib/ai-gateway/claude-billing/routing.test.ts	66c06cdf4da87e9ec7b419941fa148e076fef8ddf085738f7db7d3248041a56d	none
+packages/web-shared/src/lib/ai-gateway/claude-billing/routing.ts	f5b84d036c58e70cad4259c77d9e3331c7836c0d44f2f933e514b7014aad5c91	none
 packages/web-shared/src/lib/ai-gateway/claude-billing/store.ts	5ea50378d55a8226a842a5e59a95e5703e8de9ac47dec0d18ee238ede9485d5a	none
 packages/web-shared/src/lib/ai-gateway/custom-llm/country-deny-list.test.ts	e9f2d9136211b055710e00ed60b7fbb37b7067a67e6248e77d2ba99ebb6a6be7	none
 packages/web-shared/src/lib/ai-gateway/custom-llm/listAvailableCustomLlms.ts	d498b97fe263aa728794f36624b8ab2f9b5af8346e334de89f85f5c6192acab7	none
@@ -817,7 +818,7 @@ packages/web-shared/src/lib/ai-gateway/enkrypt-guardrail/settings.ts	469daa63de5
 packages/web-shared/src/lib/ai-gateway/handlers/embedding-models.test.ts	935ee9ca532937c82bce15dcba0a14523d3e193ef549a3a3750517047e7da91d	none
 packages/web-shared/src/lib/ai-gateway/handlers/embeddings.test.ts	55616cc4101dfa325daff4ff67a6240dbd565db2878783c5984926650de30d2f	none
 packages/web-shared/src/lib/ai-gateway/handlers/fim-completions.ts	0ba315c48364ee0f99e863bedb031e61a1022a54e382c0741c7225bceff4e723	none
-packages/web-shared/src/lib/ai-gateway/handlers/llm-proxy.test.ts	70877e60bb4eb470cd5216e9de13c9d77612fbb7938a38ef88294e83105b6e63	none
+packages/web-shared/src/lib/ai-gateway/handlers/llm-proxy.test.ts	2b2bcc6c0a6bd073fd07d253b662c542e159023052b705b65e707de0804205e8	none
 packages/web-shared/src/lib/ai-gateway/handlers/models-by-provider-catalog-cache.test.ts	c3c70aae5527526f80209b35f44733b50dcb35ae6edab9cc23d3e377f0bb6145	none
 packages/web-shared/src/lib/ai-gateway/handlers/models-by-provider.test.ts	c599af413a123b31b3bc4c7aca206e575784d660633a0098a1ef71a551c0965d	none
 packages/web-shared/src/lib/ai-gateway/llm-proxy-helpers.ts	389bd98ebf0a4bcefdee8afce0d979f60be37cbc943314c8aec90b020471b83d	none

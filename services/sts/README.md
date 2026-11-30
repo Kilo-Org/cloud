@@ -744,12 +744,13 @@ triggers; the environments `production`, `staging` and `release` admit deploymen
 only (read back 2026-11-27), and the five `*-vercel-*` environments must be created with the same
 `main`-only branch policy before the first run.
 
-Exceptions that stay outside STS on purpose (criterion 2): `sts-deployment-watch.yml` and
-`sts-deployment-watch-health.yml` (the watcher of STS's own deployments, with its own Cloudflare
-read token) post with the `DEPLOY_NOTIFY_SLACK_WEBHOOK_URL` GitHub secret to `#kilo-on-call`,
-while `notify-main-failure.yml` and `notify-production-deploy-failure.yml` (manager ruling M112b)
-post with `DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL` to `#kilo-ci`. The webhooks cannot depend on STS,
-because each alert must still reach Slack when STS is down.
+Out-of-band alerting stays outside STS, like its bootstrap credentials:
+
+| Workflow | GitHub credentials retained | Why |
+|---|---|---|
+| `sts-deployment-watch.yml` | `STS_WATCH_CLOUDFLARE_TOKEN`, `DEPLOY_NOTIFY_SLACK_WEBHOOK_URL` | A replacement STS deployment must not control its own monitoring. |
+| `sts-deployment-watch-health.yml` | `DEPLOY_NOTIFY_SLACK_WEBHOOK_URL` | Pages if the watch cannot run, including failure before checkout. |
+| `notify-main-failure.yml`, `notify-production-deploy-failure.yml` | `DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL` | Workflow and deployment failures must reach Slack even if STS is unavailable. |
 
 A Worker whose config lives in another repository is listed in `EXTERNAL_WORKLOADS` in
 `test/repo/worker-configs.ts`. The config check below cannot read that config, so that repository's

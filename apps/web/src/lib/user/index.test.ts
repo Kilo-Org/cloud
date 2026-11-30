@@ -287,7 +287,9 @@ const mockR2Send = jest.fn(async (_command: { input: { Key?: string } }) => ({})
 jest.mock('@kilocode/web-shared/lib/r2/client', () => ({
   // Read through a wrapper: the factory runs while the module graph loads,
   // before the const below is initialized.
-  r2Client: { send: (command: { input: { Key?: string } }) => mockR2Send(command) },
+  getR2Client: async () => ({
+    send: (command: { input: { Key?: string } }) => mockR2Send(command),
+  }),
   r2CliSessionsBucketName: 'cli-sessions-bucket',
   r2CloudAgentAttachmentsBucketName: 'attachment-bucket',
 }));

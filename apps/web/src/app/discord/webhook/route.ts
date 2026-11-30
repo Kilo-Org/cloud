@@ -4,7 +4,7 @@ import { after, NextResponse } from 'next/server';
 import { InteractionType, InteractionResponseType } from 'discord-interactions';
 import { verifyDiscordRequest } from '@/lib/discord/verify-request';
 import { DISCORD_BOT_TOKEN, DISCORD_PUBLIC_KEY } from '@kilocode/web-shared/lib/config.server';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { discordGatewayMessageRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { processDiscordBotMessage } from '@/lib/discord-bot';
 import { isPlatformIntegrationActive } from '@/lib/integrations/core/health';
@@ -68,7 +68,8 @@ export async function POST(request: NextRequest) {
     }
 
     try {
-      const accepted = await redisClient.set(
+      const redis = await getRedisClient();
+      const accepted = await redis.set(
         discordGatewayMessageRedisKey(event.botUserId, event.data.id),
         '1',
         { nx: true, ex: MESSAGE_ACCEPTANCE_TTL_SECONDS }

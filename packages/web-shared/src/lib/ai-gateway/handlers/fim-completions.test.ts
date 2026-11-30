@@ -64,14 +64,19 @@ jest.mock(
     }),
   })
 );
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: {
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = {
     get: jest.fn().mockResolvedValue(null),
     set: jest.fn().mockResolvedValue('OK'),
     del: jest.fn().mockResolvedValue(0),
     getdel: jest.fn().mockResolvedValue(null),
-  },
-}));
+  };
+  return {
+    redisClient,
+    getRedisClient: async () => redisClient,
+    getDeferredRedisClient: async () => redisClient,
+  };
+});
 jest.mock('@kilocode/web-shared/lib/debugUtils', () => ({
   debugSaveProxyRequest: jest.fn(),
   debugSaveProxyResponseStream: jest.fn(),

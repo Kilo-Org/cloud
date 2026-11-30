@@ -82,15 +82,20 @@ jest.mock('@kilocode/web-shared/lib/email-neverbounce', () => ({
   verifyEmail: (email: string) => verifyEmailMock(email),
 }));
 
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  client: {
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const client = {
     charges: { retrieve: jest.fn(async () => ({ receipt_url: null })) },
     invoices: { retrieve: jest.fn(async () => ({ hosted_invoice_url: null })) },
     paymentIntents: { retrieve: jest.fn(async () => ({ latest_charge: null })) },
-  },
-}));
+  };
+  return { client, getStripeClient: async () => client };
+});
 
-import { client as stripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import type Stripe from 'stripe';
+
+const { client: stripeClient } = jest.requireMock<{ client: Stripe }>(
+  '@kilocode/web-shared/lib/stripe-client'
+);
 
 const stripeChargeRetrieveMock = jest.mocked(stripeClient.charges.retrieve);
 const stripeInvoiceRetrieveMock = jest.mocked(stripeClient.invoices.retrieve);

@@ -9,7 +9,6 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { client } from '@kilocode/web-shared/lib/stripe-client';
 import { retrieveSubscription } from '@/lib/stripe';
 import { organizationsSubscriptionRouter } from './organization-subscription-router';
 
@@ -20,8 +19,8 @@ jest.mock('@/lib/stripe', () => ({
   getPriceIdForPlanAndCycle: jest.fn(() => 'price_teams_annual'),
 }));
 
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  client: {
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const client = {
     checkout: {
       sessions: {
         retrieve: jest.fn(),
@@ -33,8 +32,11 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
       update: jest.fn(),
       release: jest.fn(),
     },
-  },
-}));
+  };
+  return { client, getStripeClient: async () => client };
+});
+
+const { client } = jest.requireMock<{ client: Stripe }>('@kilocode/web-shared/lib/stripe-client');
 
 const organizationId = randomUUID();
 const subscriptionId = `sub_cycle_race_${randomUUID()}`;

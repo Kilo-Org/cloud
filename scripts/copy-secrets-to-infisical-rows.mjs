@@ -82,6 +82,7 @@ export const SHARED_ONLY_POLICIES = {
     environments: ['production'],
     secrets: ['VERCEL_TOKEN_APP', 'VERCEL_TOKEN_AI_GATEWAY'],
   },
+  'ci-vercel-promote-secure-proxy': { environments: ['production'], secrets: ['VERCEL_TOKEN'] },
 };
 // The rows of ALL_ROWS in a copy step's script, each with the GitHub secret its variable is bound to.
 export function workflowRows(step) {

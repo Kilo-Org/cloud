@@ -4,6 +4,7 @@ import {
   computeDatabaseUrl,
   getDatabaseClientConfig,
   postgresConnectionTarget,
+  selectedPostgresUrlVariable,
 } from './database-url';
 
 const originalCa = process.env.DATABASE_CA;
@@ -84,6 +85,32 @@ describe('computeDatabaseUrl', () => {
     withEnv('POSTGRES_URL_PRODUCTION', undefined);
 
     expect(() => computeDatabaseUrl()).toThrow('POSTGRES_URL_PRODUCTION not configured');
+  });
+
+  it('uses a resolved URL instead of the environment and still applies the worker suffix', () => {
+    withEnv('NODE_ENV', 'test');
+    withEnv('JEST_WORKER_ID', '2');
+    withEnv('POSTGRES_URL', 'postgres://env:secret@env.example.com:5432/envdb');
+
+    expect(computeDatabaseUrl('postgres://sts:secret@sts.example.com:5432/stsdb')).toBe(
+      'postgres://sts:secret@sts.example.com:5432/stsdb-2'
+    );
+  });
+
+  it('names the selected variable when a resolved URL is empty', () => {
+    withEnv('USE_PRODUCTION_DB', 'true');
+
+    expect(() => computeDatabaseUrl('')).toThrow('POSTGRES_URL_PRODUCTION not configured');
+  });
+});
+
+describe('selectedPostgresUrlVariable', () => {
+  it('selects POSTGRES_URL by default and POSTGRES_URL_PRODUCTION in production mode', () => {
+    withEnv('USE_PRODUCTION_DB', undefined);
+    expect(selectedPostgresUrlVariable()).toBe('POSTGRES_URL');
+
+    withEnv('USE_PRODUCTION_DB', 'true');
+    expect(selectedPostgresUrlVariable()).toBe('POSTGRES_URL_PRODUCTION');
   });
 });
 

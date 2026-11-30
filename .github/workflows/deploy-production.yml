@@ -108,45 +108,70 @@ jobs:
       - name: Run Drizzle migrations
         run: NODE_ENV=production pnpm run drizzle migrate
 
+  # One Vercel CLI per run, installed without id-token as soon as the gate
+  # opens, for both stage and both promote calls below.
+  vercel-cli:
+    needs: check-changes
+    # Guard: privileged workflow — only the canonical repo may run it.
+    if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
+    permissions: {}
+    uses: ./.github/workflows/install-vercel-cli.yml
+
   # Each app stages only when its own build inputs changed (the `app` /
   # `ai_gateway` outputs of decide-vercel-apps.yml): a Worker-only or other-app
   # merge leaves the live deployment in place instead of rebuilding an identical
   # one. The condition names `!cancelled()` so a failed decision job (empty
   # output, never `false`) still stages the app.
   stage-app:
-    needs: [check-changes, decide-apps]
+    needs: [check-changes, decide-apps, vercel-cli]
     # Guard: privileged workflow — only the canonical repo may run it.
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
       !cancelled() &&
       needs.check-changes.outputs.should_deploy == 'true' &&
       needs.decide-apps.outputs.app != 'false'
+    # Ceiling for the called workflow: its stage job reads the STS bundle when
+    # the family variable selects it, and keeps the legacy secret otherwise.
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
       target_environment: production
+      vercel_project: app
       vercel_project_id_var: VERCEL_PROJECT_ID_APP
+      vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
+      vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
     secrets:
       VERCEL_PROJECT_TOKEN: ${{ secrets.VERCEL_TOKEN_APP }}
 
   stage-ai-gateway:
-    needs: [check-changes, decide-apps]
+    needs: [check-changes, decide-apps, vercel-cli]
     # Guard: privileged workflow — only the canonical repo may run it.
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
       !cancelled() &&
       needs.check-changes.outputs.should_deploy == 'true' &&
       needs.decide-apps.outputs.ai_gateway != 'false'
+    # Ceiling for the called workflow: its stage job reads the STS bundle when
+    # the family variable selects it, and keeps the legacy secret otherwise.
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
       target_environment: production
+      vercel_project: ai-gateway
       vercel_project_id_var: VERCEL_PROJECT_ID_AI_GATEWAY
+      vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
+      vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
     secrets:
       VERCEL_PROJECT_TOKEN: ${{ secrets.VERCEL_TOKEN_AI_GATEWAY }}
 
   promote-app:
-    needs: [stage-app, db-gate, stage-ai-gateway, promote-ai-gateway]
+    needs: [stage-app, db-gate, stage-ai-gateway, promote-ai-gateway, vercel-cli]
     # Guard: privileged workflow — only the canonical repo may run it.
     if: >-
       ${{
@@ -159,19 +184,31 @@ jobs:
           (needs.stage-ai-gateway.result == 'skipped' && needs.promote-ai-gateway.result == 'skipped')
         )
       }}
+    # Ceiling for the called workflow: its promote job reads the STS bundle when
+    # the family variable selects it, and keeps the legacy secrets otherwise.
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/promote-vercel-deployment.yml
     with:
       deployment_url: ${{ needs.stage-app.outputs.deployment_url }}
       axiom_annotation_dataset: kilocode-app
+      vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
+      vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
     secrets:
       AXIOM_ANNOTATION_TOKEN: ${{ secrets.AXIOM_ANNOTATION_TOKEN }}
       VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
 
   promote-ai-gateway:
-    needs: [stage-ai-gateway, db-gate]
+    needs: [stage-ai-gateway, db-gate, vercel-cli]
     # stage-ai-gateway skips when there is nothing to deploy, which skips this job too.
     # Guard: privileged workflow — only the canonical repo may run it.
     if: github.repository == 'Kilo-Org/cloud'
+    # Ceiling for the called workflow: its promote job reads the STS bundle when
+    # the family variable selects it, and keeps the legacy secrets otherwise.
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/promote-vercel-deployment.yml
     with:
       deployment_url: ${{ needs.stage-ai-gateway.outputs.deployment_url }}
@@ -180,6 +217,8 @@ jobs:
       # dataset, so annotate promotes there.
       axiom_annotation_dataset: vercel
       axiom_expected_project: kilocode-ai-gateway
+      vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
+      vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
     secrets:
       AXIOM_ANNOTATION_TOKEN: ${{ secrets.AXIOM_ANNOTATION_TOKEN }}
       VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}

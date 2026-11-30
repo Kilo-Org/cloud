@@ -1,5 +1,5 @@
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import {
   BlacklistDomainsInputSchema,
   DEFAULT_BLACKLIST_DOMAINS_SETTINGS,
@@ -73,7 +73,8 @@ return 0
 
 async function cleanupLegacySettings() {
   try {
-    await redisClient.eval(deletePersistentSettings, [BLACKLIST_DOMAINS_SETTINGS_REDIS_KEY], []);
+    const redis = await getRedisClient();
+    await redis.eval(deletePersistentSettings, [BLACKLIST_DOMAINS_SETTINGS_REDIS_KEY], []);
   } catch (error) {
     captureException(error, { tags: { source: 'blacklist_domains_legacy_cleanup' } });
   }

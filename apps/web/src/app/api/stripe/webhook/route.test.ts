@@ -1,7 +1,6 @@
 import Stripe from 'stripe';
 import { headers } from 'next/headers';
 import { captureException } from '@sentry/nextjs';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { processStripePaymentEventHook } from '@/lib/stripe';
 import { POST } from './route';
@@ -9,11 +8,6 @@ import { POST } from './route';
 jest.mock('next/headers', () => ({ headers: jest.fn() }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@/lib/stripe', () => ({ processStripePaymentEventHook: jest.fn() }));
-jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
-  getEnvVariable: jest.fn((key: string) =>
-    key === 'STRIPE_WEBHOOK_SECRET' ? 'whsec_local_fixture' : 'local_fixture'
-  ),
-}));
 
 const secret = 'whsec_local_fixture';
 const body = JSON.stringify({
@@ -55,11 +49,7 @@ describe('Stripe webhook responses', () => {
     now += 60_000;
     jest.spyOn(Date, 'now').mockImplementation(() => now);
     jest.mocked(processStripePaymentEventHook).mockResolvedValue(undefined);
-    jest
-      .mocked(getEnvVariable)
-      .mockImplementation((key: string) =>
-        key === 'STRIPE_WEBHOOK_SECRET' ? secret : 'local_fixture'
-      );
+    jest.replaceProperty(process, 'env', { ...process.env, STRIPE_WEBHOOK_SECRET: secret });
   });
 
   afterEach(() => {
@@ -120,11 +110,7 @@ describe('Stripe webhook responses', () => {
   });
 
   test('refuses delivery when the signing secret is not configured', async () => {
-    jest
-      .mocked(getEnvVariable)
-      .mockImplementation((key: string) =>
-        key === 'STRIPE_WEBHOOK_SECRET' ? '' : 'local_fixture'
-      );
+    delete process.env.STRIPE_WEBHOOK_SECRET;
     const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
 
     const response = await deliver();

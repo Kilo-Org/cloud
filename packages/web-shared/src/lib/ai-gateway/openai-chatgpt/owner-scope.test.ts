@@ -8,7 +8,6 @@ jest.mock('./served-models', () => ({
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   BYOK_ENCRYPTION_KEY: process.env.BYOK_ENCRYPTION_KEY,
   OPENAI_CLIENT_ID: 'test-client-id',
-  OPENAI_CLIENT_SECRET: 'test-client-secret',
 }));
 
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
@@ -27,6 +26,7 @@ import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/provide
 
 const REQUESTED_MODEL = 'openai/gpt-5-nano';
 const originalPartnerKey = process.env.OPENAI_CHATGPT_API_KEY;
+const originalClientSecret = process.env.OPENAI_CLIENT_SECRET;
 
 function connection(email: string): OpenAiChatGptConnection {
   return {
@@ -61,6 +61,7 @@ describe('openai-chatgpt owner scope (real database)', () => {
 
   beforeAll(async () => {
     process.env.OPENAI_CHATGPT_API_KEY = 'partner-project-key';
+    process.env.OPENAI_CLIENT_SECRET = 'synthetic-client-secret';
     user = await insertTestUser({
       google_user_email: `chatgpt-owner-${randomUUID()}@example.com`,
     });
@@ -94,6 +95,11 @@ describe('openai-chatgpt owner scope (real database)', () => {
       delete process.env.OPENAI_CHATGPT_API_KEY;
     } else {
       process.env.OPENAI_CHATGPT_API_KEY = originalPartnerKey;
+    }
+    if (originalClientSecret === undefined) {
+      delete process.env.OPENAI_CLIENT_SECRET;
+    } else {
+      process.env.OPENAI_CLIENT_SECRET = originalClientSecret;
     }
     await db
       .delete(openai_chatgpt_connections)

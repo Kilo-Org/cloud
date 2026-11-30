@@ -1,10 +1,9 @@
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   BYOK_ENCRYPTION_KEY: process.env.BYOK_ENCRYPTION_KEY,
   OPENAI_CLIENT_ID: 'test-client-id',
-  OPENAI_CLIENT_SECRET: 'test-client-secret',
 }));
 
-import { beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'crypto';
 import {
   fetchWithFakeByokKms,
@@ -22,6 +21,15 @@ import {
   type OpenAiChatGptOwner,
 } from './store';
 import type { OpenAiChatGptConnection } from './types';
+
+const originalClientSecret = process.env.OPENAI_CLIENT_SECRET;
+beforeEach(() => {
+  process.env.OPENAI_CLIENT_SECRET = 'synthetic-client-secret';
+});
+afterEach(() => {
+  if (originalClientSecret === undefined) delete process.env.OPENAI_CLIENT_SECRET;
+  else process.env.OPENAI_CLIENT_SECRET = originalClientSecret;
+});
 
 function nowSeconds(): number {
   return Math.floor(Date.now() / 1000);

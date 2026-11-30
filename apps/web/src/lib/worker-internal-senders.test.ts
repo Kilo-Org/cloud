@@ -437,7 +437,7 @@ let consoleError: jest.SpyInstance;
 beforeEach(() => {
   mockMint.mockReset();
   mockMint.mockImplementation(async request => issued(request));
-  globalThis.__kilocodeInternalApiSecretRead = undefined;
+  globalThis.__kilocodeServerSecretRead = undefined;
   setRuntime(PRODUCTION);
   mockFetch = jest.spyOn(globalThis, 'fetch');
   consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});

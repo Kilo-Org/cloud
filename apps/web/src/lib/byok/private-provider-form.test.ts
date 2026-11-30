@@ -149,6 +149,7 @@ describe('buildPrivateProviderDefinition', () => {
           request_format: 'vertex-anthropic' as const,
           // Hidden for a Vertex AI format, kept for when the model leaves it.
           api_kinds: ['responses' as const],
+          client_provider: 'openai' as const,
           reasoning_format: 'reasoning-content' as const,
           send_prompt_cache_key: true,
         },
@@ -172,7 +173,16 @@ describe('buildPrivateProviderDefinition', () => {
       })
     ).toMatchObject({
       success: true,
-      data: { models: [{ api_kinds: ['responses'], reasoning_format: 'reasoning-content' }] },
+      data: {
+        models: [
+          {
+            api_kinds: ['responses'],
+            client_provider: 'openai',
+            reasoning_format: 'reasoning-content',
+            send_prompt_cache_key: true,
+          },
+        ],
+      },
     });
   });
 

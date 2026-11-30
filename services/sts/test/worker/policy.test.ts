@@ -1348,15 +1348,19 @@ describe('phase 2 C1 grants of the shipped policies', () => {
 });
 
 describe('Bouncer Watch credentials', () => {
-  it('grants only the Watch Worker its production bot mint scope and two bounded replica leases', () => {
+  it('grants only the Watch Worker its production bot mint scope and replica URL, with no lease', () => {
     const mintScope = 'uts:bot-token.mint';
     expect(policyFor('production', 'bouncer-watch')).toMatchObject({
       audiences: ['uts'],
       scopes: [mintScope],
       identity: { kind: 'worker-binding' },
-      dynamic: [
-        { grant: 'replica-read', maxTtlSeconds: 9000, defaultTtlSeconds: 3600, maxActive: 2 },
+      secrets: [
+        'BOUNCER_WATCH_AXIOM_QUERY_TOKEN',
+        'BOUNCER_WATCH_REPLICA_URL',
+        'BOUNCER_WATCH_SLACK_BOT_TOKEN',
+        'BOUNCER_WATCH_SLACK_FISHY_WEBHOOK_URL',
       ],
+      dynamic: [],
     });
     for (const environment of STS_ENVIRONMENTS) {
       const holders = policyIndex

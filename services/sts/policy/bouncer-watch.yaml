@@ -5,14 +5,10 @@ identity:
   kind: worker-binding
 secrets:
   - BOUNCER_WATCH_AXIOM_QUERY_TOKEN
+  - BOUNCER_WATCH_REPLICA_URL
   - BOUNCER_WATCH_SLACK_BOT_TOKEN
   - BOUNCER_WATCH_SLACK_FISHY_WEBHOOK_URL
 audiences:
   - uts
 scopes:
   - uts:bot-token.mint
-dynamic:
-  - grant: replica-read
-    maxTtlSeconds: 9000
-    defaultTtlSeconds: 3600
-    maxActive: 2

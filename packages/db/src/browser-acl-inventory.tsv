@@ -1349,7 +1349,6 @@ services/sts/drizzle.lease/meta/0002_snapshot.json	aed34dbc3d5ab163987e8c116c0b8
 services/sts/policy/ai-gateway-secure-proxy.yaml	ddb7db94596cf59a6c4d867cf7c842c39dd758b8c7a69380649b35dd939b4c97	none
 services/sts/policy/ai-gateway.yaml	3513993bfecfe5887231ec157537c1f7b8ac23629bc36465d10d88a7ae32b228	none
 services/sts/policy/audit-relay.yaml	936be6b346ee71fdc09da1d47a6ffe5f7d80aaa93ac85f34e9c8deb53b134ed2	none
-services/sts/policy/bouncer-watch.yaml	30ce470329a1bcd61a608989b27c42810ab512be66837f6de8f24a284230fa0a	none
 services/sts/policy/ci-db-migrate-staging.yaml	eef948dbade8a32bd2484d846db2ef62da69789d1a9ac4926f098de490d3998c	none
 services/sts/policy/ci-db-migrate.yaml	71d238e073d471295b80aca9c9fcf449164199ed7071b9e85c039b54569bcd68	none
 services/sts/policy/ci-deploy-bouncer.yaml	3f7d42da762eadcf7c04474d4951f8ff4e02f4c8523ddd9604ed66e93eb6913e	none
@@ -1411,7 +1410,7 @@ services/sts/test/worker/identity.test.ts	331cb33f91b4615489a2341951fca751f6da54
 services/sts/test/worker/lease.test.ts	5e42ecddff35be7aa17706a53b3bbfd91d9cf5cb84c1c2fd9b9888020c56755a	none
 services/sts/test/worker/migration-policy.test.ts	b8a784a207eb84b15a241486cfbbb030a6ef65a825156625518a3f69e9cb4231	none
 services/sts/test/worker/mint.test.ts	addd3da5c3a3622662401e55a197fd6e6701e899545154f7916c6e7c26b2341f	none
-services/sts/test/worker/policy.test.ts	e254fd2919b4fab1e13418b070444b059d97cead3a934ce9f3e4549fe8c1f359	none
+services/sts/test/worker/policy.test.ts	09a3cd9a4bb68c5d1b80e2f61a67b30406fae77e126778ad53343c72e9c9f355	none
 services/sts/test/worker/refresher.test.ts	d17efeb9edf989f6e38f78edc5affd919a8232e9cca29753736bada7eaaa9b60	none
 services/sts/test/worker/replica-sweep.test.ts	29ba852ef1b4061559b22c3420db5b80ecb5e41f1008d18dd0eb72718399906d	none
 services/sts/test/worker/uts-policy.test.ts	f9292123e8415219803aaf84cf881510d7486f03f375c83349d2738515b0c70b	none

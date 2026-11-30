@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   playwright:
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-24.04-8core' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 30
 
     services:
@@ -104,7 +104,7 @@ jobs:
 
   chromatic:
     needs: playwright
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 30
     if: always() # Run even if playwright job fails
     continue-on-error: true # Make this check optional - don't block PR merges

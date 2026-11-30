@@ -35,7 +35,7 @@ jobs:
     # A called workflow cannot receive an environment secret from its caller;
     # the job must name the environment itself.
     environment: release
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     permissions:
       contents: write # push the changelog branch, publish the release
@@ -43,7 +43,9 @@ jobs:
       issues: write # PR assignees are an Issues API operation
     steps:
       # Full history and tags: the release range starts at the previous tag.
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           fetch-depth: 0
           filter: blob:none
@@ -89,12 +91,15 @@ jobs:
         if: steps.check.outputs.candidate == 'true'
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: Mount pnpm store
+        if: steps.check.outputs.candidate == 'true'
+        uses: ./.github/actions/pnpm-store
+
       - name: Setup Node
         if: steps.check.outputs.candidate == 'true'
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
-          cache: 'pnpm'
 
       # The root package carries js-yaml for the SBOM script.
       - name: Install dependencies

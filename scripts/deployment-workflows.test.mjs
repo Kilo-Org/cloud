@@ -33,6 +33,32 @@ const WORKFLOW_FINGERPRINT = 'f00dface'.repeat(8);
 const workers = workflow('deploy-workers');
 const ci = workflow('ci');
 const extensionCi = workflow('extension-ci');
+const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';
+const blacksmithRunner =
+  /^(?:blacksmith-[a-z0-9-]+|\$\{\{ vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\})$/;
+
+test('every workflow job runs on Blacksmith and avoids actions/checkout', () => {
+  const directory = new URL('../.github/workflows/', import.meta.url);
+  const violations = [];
+  for (const file of readdirSync(directory).sort()) {
+    if (!/\.ya?ml$/.test(file)) continue;
+    const { jobs } = load(readFileSync(new URL(file, directory), 'utf8'));
+    for (const [name, job] of Object.entries(jobs)) {
+      const location = `${file}:${name}`;
+      const runner = job['runs-on'];
+      const reuse = job.uses && runner === undefined;
+      if (!reuse && (typeof runner !== 'string' || !blacksmithRunner.test(runner))) {
+        violations.push(`${location} runs-on: ${JSON.stringify(runner)}`);
+      }
+      for (const step of job.steps ?? []) {
+        if (/^actions\/checkout@/i.test(step.uses ?? '')) {
+          violations.push(`${location} uses ${step.uses}`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(violations, []);
+});
 
 // The upload's predeploy, skipped when the bundle gate already built the entry
 // (a Pages Worker's `predeploy` is its `build`, so a repeat would double it).
@@ -748,7 +774,7 @@ test('both deploys admit only canonical main push CI completions and keep the ho
   assert.notEqual(production.concurrency.group, staging.concurrency.group);
 });
 
-test('deploy jobs check out without a mirror refresh on their critical path', () => {
+test('deploy jobs use pinned Blacksmith checkout without a mirror refresh', () => {
   for (const document of [
     production,
     staging,
@@ -762,25 +788,26 @@ test('deploy jobs check out without a mirror refresh on their critical path', ()
     for (const [name, job] of Object.entries(document.jobs)) {
       for (const step of job.steps ?? []) {
         if (!step.uses?.includes('/checkout@')) continue;
-        assert.match(step.uses, /^actions\/checkout@/, `${document.name} / ${name}`);
+        assert.equal(step.uses, blacksmithCheckout, `${document.name} / ${name}`);
+        assert.equal(step.env?.BLACKSMITH_VM_ID, '', `${document.name} / ${name} skips the mirror`);
       }
     }
   }
   const stage = workflow('stage-vercel-deployment').jobs.stage.steps;
-  const checkout = stage.find(step => step.uses?.startsWith('actions/checkout@'));
+  const checkout = stage.find(step => step.uses === blacksmithCheckout);
   assert.equal(checkout.with.ref, '${{ inputs.source_sha || github.sha }}');
   assert.equal(checkout.with.lfs, true, 'the Vercel upload still needs Git LFS objects');
+  const preflight = workflow('kilo-app-release').jobs.preflight.steps;
+  assert.equal(preflight.find(step => step.uses === blacksmithCheckout)?.with?.lfs, true);
 });
 
 test('change-detection gates keep full history on a checkout without a mirror refresh', () => {
   // These jobs diff the candidate against a base the run does not own, so they
   // need every commit: a shallow clone makes `git merge-base --is-ancestor`
   // unresolvable there, which for the deploy gate leaves target_sha empty and
-  // silently stops every deployment. They also run on a short budget, and
-  // useblacksmith/checkout's post-step mirror refresh (~400 s: 3 x 120 s fetch
-  // attempts plus waits) cancelled them in a slowdown, taking the deployment
-  // behind the gate with it. actions/checkout has no mirror to refresh; blobs
-  // stay lazy because the diffs compare trees only.
+  // silently stops every deployment. The direct checkout leaves blobs lazy
+  // because the diffs compare trees only. The mirror's background refresh
+  // can hold the job open long enough to exceed the gate's budget.
   for (const [workflow, job] of [
     [gate, 'check'],
     [workers, 'detect-changes'],
@@ -792,11 +819,8 @@ test('change-detection gates keep full history on a checkout without a mirror re
     const checkouts = steps.filter(step => step.uses?.includes('checkout@'));
     assert.equal(checkouts.length, 1, `${name} must check out once`);
     const [checkout] = checkouts;
-    assert.equal(
-      checkout.uses,
-      'actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd',
-      `${name} must not use a checkout that refreshes a runner mirror`
-    );
+    assert.equal(checkout.uses, blacksmithCheckout, `${name} must use the pinned checkout`);
+    assert.equal(checkout.env?.BLACKSMITH_VM_ID, '', `${name} must not refresh the mirror`);
     assert.equal(checkout.with['fetch-depth'], 0, `${name} must keep full history`);
     assert.equal(checkout.with.filter, 'blob:none', `${name} must not download blobs up front`);
     assert.equal(checkout.with['persist-credentials'], false, `${name} never pushes`);
@@ -1944,9 +1968,9 @@ test('one database gate per deployment checks out, installs and migrates once', 
     assert.equal(job.env.DATABASE_CA, '${{ secrets.DATABASE_CA }}');
 
     const steps = job.steps;
-    assert.equal(steps.filter(step => step.uses?.startsWith('actions/checkout@')).length, 1);
+    assert.equal(steps.filter(step => step.uses === blacksmithCheckout).length, 1);
     assert.equal(steps.filter(step => step.run === dbGateInstall).length, 1);
-    const checkout = steps.find(step => step.uses?.startsWith('actions/checkout@'));
+    const checkout = steps.find(step => step.uses === blacksmithCheckout);
     assert.equal(checkout.with.ref, '${{ needs.check-changes.outputs.target_sha }}');
     // The job installs two workspaces and migrates; it never builds apps/web, so
     // it must not pay for the LFS objects only the web build reads.

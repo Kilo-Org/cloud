@@ -27,7 +27,7 @@ permissions:
 jobs:
   build-artifacts:
     if: github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 30
     # What the release job publishes: the version names the tag, the artifact
     # and the SBOM files; the hashes and component counts are what each SBOM
@@ -52,11 +52,13 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: Mount pnpm store
+        uses: ./.github/actions/pnpm-store
+
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
-          cache: 'pnpm'
 
       - name: Read version, guard against a pending bump
         id: version
@@ -201,7 +203,7 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
     # Release is main-only and keeps the environment App key for rollback.
     environment: release
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     permissions:
       contents: write # push the release tag, publish the release
@@ -362,7 +364,7 @@ jobs:
     # unrelated commits. Also guarded to the canonical repo: a fork dispatch
     # would otherwise push a bump branch and open a PR against the fork.
     if: github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     permissions:
       contents: write # push the bump branch

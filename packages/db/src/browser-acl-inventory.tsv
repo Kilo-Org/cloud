@@ -5,9 +5,9 @@
 # Percent-escape the first character of each marker within a path so it is not embedded in this file.
 .github/actions/sts-bundle/README.md	92fac646665f1ab43b1f12150617741701cc7b3572092d0e42891bf9bf0333d4	none
 .github/actions/sts-bundle/action.yml	d03b52f70cb457c98e5aa2925b7ac3c732da9de03d9951f33586f83c75ac9442	none
-.github/workflows/deploy-production.yml	483f7a3c7952d35116cd616d6a80ea17339ddb54cf11a784e2a3ab30be74f82e	none
-.github/workflows/deploy-staging.yml	a48bffbf22e8d90cfe8b871dc83e96dabaf29ff0159b60a64740dfab49de40d5	none
-.github/workflows/kilo-app-changelog-history.yml	3036a034040f33f37028e633cd025c623301b8cafece408511375f2c1063f196	none
+.github/workflows/deploy-production.yml	f9ea1d81109f3b4adc169841b50a214d693f4f7b099f05c161ce1219bd21f468	none
+.github/workflows/deploy-staging.yml	6edfbce4bb86f5337f25d1e3ebd91ded40699398938321f6d41dc922f3beb353	none
+.github/workflows/kilo-app-changelog-history.yml	a5b0eb8167b3a505b502cd6709ea4ce89517226db36d9904ad46bd9c56ba1b13	none
 .plans/contributor-champion-credits.md	755e95413d89df1ce7c56cc44f2736534f19ddad1cd74422ac0e5503752c58e1	none
 .plans/kilo-pass-welcome-promo-card-fingerprint-guard.md	6f3360e4967af6a8eb35259e5c99db05317d24b4b41dac88ea95f155457c286a	none
 .plans/kiloclaw-billing-credits.md	fa0de605a4bc0a7fb39f203102b78906df5b0bf6f8163a19344587b6dac92cce	none
@@ -900,7 +900,7 @@ patches/expo-share-intent@9.0.0.patch	f538865672438dd17f5213a728ec53af4158fdf93d
 patches/expo-speech-recognition@58.0.1.patch	02130142acc13fd4dbef9c1936578f8aca97fa76e36d2a0cab7a0efb86f5b620	none
 pnpm-workspace.yaml	0c0b774260e4e32c9723b555ae78d58fd6a94ba50507dd2d8c3f9336235462e0	none
 scripts/ci/r2-temp-credentials.sh	c9af6966f7711c087dce4d84d97ec20786705301145d4d258c9c70c13c177924	none
-scripts/deployment-workflows.test.mjs	23cb206c632c956269931cdc7597d6fa458afeb82dc0cac4506af78dbacc32cc	none
+scripts/deployment-workflows.test.mjs	bfc0b9480bb510fcfb41153eab7fbca4f81da10ebeabf8a7947c23985d886511	none
 scripts/kilo-app-release-notes.mjs	2852170aa8e363dc4fe7bb813504911451c0bae4b8c438a5a838aa55a842a1ef	none
 scripts/main-workflow-failure.test.mjs	6146d7b74797069695d56c8e9e2cd1c4f1f778887b71b3b93ef7b1e74ffd93a7	none
 scripts/secrets-migration/batch-copy/ci-copy-admission.mjs	226f385ba516679f72d6b02dcde38ab5297f01ae4bef5a920cb2d09f81610bfb	none

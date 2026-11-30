@@ -35,7 +35,7 @@ jobs:
     # jobs, because a job-level `if:` turns an unguarded call on a fork into a
     # silently skipped promotion rather than an obvious failure.
     if: github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     environment: production
 

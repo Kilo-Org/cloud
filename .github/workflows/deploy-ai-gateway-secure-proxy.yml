@@ -15,7 +15,7 @@ jobs:
     # This job holds no secrets, so it can report the reason a dispatch is
     # rejected instead of being silently skipped. The jobs that use repo
     # secrets carry the canonical-repo guard.
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
 
     steps:

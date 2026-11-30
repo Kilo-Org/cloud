@@ -29,7 +29,7 @@ jobs:
     # and only makes sense for the canonical repo. A fork with Actions enabled
     # would otherwise attempt the same job and fail on missing repo secrets.
     if: github.repository == 'Kilo-Org/cloud'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
 
     steps:

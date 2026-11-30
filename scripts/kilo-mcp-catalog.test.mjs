@@ -812,7 +812,9 @@ function validate(workflow) {
     assert.match(ids.run ?? '', /keys\[\]/, 'each version contributes its procedure paths');
     assert.match(ids.run ?? '', /sort -u/, 'the union is deduped');
     // `git log` and `git show` need both the history and every catalog blob.
-    const checkout = job.steps.find(step => step.uses?.startsWith('actions/checkout@'));
+    const checkout = job.steps.find(
+      step => step.uses === 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b'
+    );
     assert.equal(checkout?.with?.['fetch-depth'], 0, 'the history walk needs the full clone');
     assert.equal(checkout.with.filter, undefined, 'load historical catalogs before pruning');
     assert.match(

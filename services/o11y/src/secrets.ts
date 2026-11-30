@@ -6,11 +6,12 @@ import {
 } from '@kilocode/secrets-client';
 
 /**
- * Every secret o11y reads. Each name matches its STS bundle key and its Secrets Store secret name,
- * so a revert needs no rename (design 4.7: canonical names, no environment suffix).
+ * The canonical names o11y reads from its STS bundle. Legacy Store bindings are kept separately
+ * for deployment rollback.
  */
 export type O11ySecretName =
   | 'O11Y_KILO_GATEWAY_CLIENT_SECRET'
+  | 'CF_ANALYTICS_ENGINE_TOKEN'
   | 'O11Y_CF_AE_API_TOKEN'
   | 'O11Y_SLACK_WEBHOOK_PAGE'
   | 'O11Y_SLACK_WEBHOOK_TICKET'
@@ -24,6 +25,7 @@ export type O11ySecretName =
  */
 export type O11ySecretsEnv = {
   STS: BundleBinding;
+  SECRETS_SOURCE?: 'legacy' | 'sts';
 };
 
 /** One client per binding keeps one bundle per isolate across requests. */
@@ -51,4 +53,15 @@ export async function readO11ySecret(
   const value = await client.get(name, ctx);
   if (!value) throw new SecretNotConfiguredError(name);
   return value;
+}
+
+export function readO11yAnalyticsToken(
+  env: O11ySecretsEnv,
+  ctx?: SecretsExecutionContext
+): Promise<string> {
+  return readO11ySecret(
+    env,
+    env.SECRETS_SOURCE === 'sts' ? 'CF_ANALYTICS_ENGINE_TOKEN' : 'O11Y_CF_AE_API_TOKEN',
+    ctx
+  );
 }

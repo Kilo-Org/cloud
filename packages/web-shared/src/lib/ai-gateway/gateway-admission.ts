@@ -97,12 +97,13 @@ export async function gatewayAccountRateLimitRejection(
   request: NextRequest,
   ipAddress: string | undefined
 ): Promise<NextResponse | null> {
+  const bearer = extractBearerToken(request.headers.get('authorization'));
   let accountKey: string;
   try {
-    const secret = await readKiloBearerSecret(
-      extractBearerToken(request.headers.get('authorization'))
-    );
-    accountKey = gatewayRateLimitKey(request.headers, ipAddress, secret);
+    accountKey =
+      bearer === null
+        ? gatewayRateLimitKey(request.headers, ipAddress)
+        : gatewayRateLimitKey(request.headers, ipAddress, await readKiloBearerSecret(bearer));
   } catch {
     return temporarilyUnavailableResponse();
   }

@@ -6090,8 +6090,8 @@ describe('User', () => {
     it('should anonymize auth audit logs naming the user or the hash of their email', async () => {
       const user = await insertTestUser();
       const otherUser = await insertTestUser();
-      const userEmailHash = authAuditEmailHash(user.google_user_email);
-      const otherEmailHash = authAuditEmailHash(otherUser.google_user_email);
+      const userEmailHash = await authAuditEmailHash(user.google_user_email);
+      const otherEmailHash = await authAuditEmailHash(otherUser.google_user_email);
 
       await db.insert(auth_audit_logs).values([
         {
@@ -6162,7 +6162,7 @@ describe('User', () => {
           outcome: 'failure',
           method: 'github',
           failure_reason: 'account_blocked',
-          subject_email_hash: authAuditEmailHash(providerEmail),
+          subject_email_hash: await authAuditEmailHash(providerEmail),
           metadata: { marker: 'provider-attempt' },
         })
         .returning({ id: auth_audit_logs.id });
@@ -6185,7 +6185,7 @@ describe('User', () => {
       const otherUser = await insertTestUser();
       // The other account signed in with an address the deleted user also holds,
       // e.g. after it changed hands.
-      const sharedHash = authAuditEmailHash(user.google_user_email);
+      const sharedHash = await authAuditEmailHash(user.google_user_email);
       const [inserted] = await db
         .insert(auth_audit_logs)
         .values({

@@ -1199,7 +1199,7 @@ async function provisionInstance(
   const encryptedSecrets = encryptProvisionSecretsForWorker(input.secrets);
 
   const expiresInSeconds = TOKEN_EXPIRY.thirtyDays;
-  const kilocodeApiKey = generateApiToken(user, undefined, {
+  const kilocodeApiKey = await generateApiToken(user, undefined, {
     expiresIn: expiresInSeconds,
   });
   const kilocodeApiKeyExpiresAt = new Date(Date.now() + expiresInSeconds * 1000).toISOString();
@@ -1248,7 +1248,7 @@ async function patchConfig(
   const instance = await getActiveInstance(user.id);
   const client = new KiloClawInternalClient();
   const expiresInSeconds = TOKEN_EXPIRY.thirtyDays;
-  const kilocodeApiKey = generateApiToken(user, undefined, {
+  const kilocodeApiKey = await generateApiToken(user, undefined, {
     expiresIn: expiresInSeconds,
   });
   const kilocodeApiKeyExpiresAt = new Date(Date.now() + expiresInSeconds * 1000).toISOString();
@@ -3744,7 +3744,7 @@ export const kiloclawRouter = createTRPCRouter({
   getConfig: baseProcedure.query(async ({ ctx }) => {
     const instance = await getActiveInstance(ctx.user.id);
     const client = new KiloClawUserClient(
-      generateApiToken(ctx.user, undefined, {
+      await generateApiToken(ctx.user, undefined, {
         expiresIn: TOKEN_EXPIRY.fiveMinutes,
       })
     );
@@ -3757,7 +3757,7 @@ export const kiloclawRouter = createTRPCRouter({
   getChannelCatalog: baseProcedure.query(async ({ ctx }) => {
     const instance = await getActiveInstance(ctx.user.id);
     const client = new KiloClawUserClient(
-      generateApiToken(ctx.user, undefined, {
+      await generateApiToken(ctx.user, undefined, {
         expiresIn: TOKEN_EXPIRY.fiveMinutes,
       })
     );
@@ -3790,7 +3790,7 @@ export const kiloclawRouter = createTRPCRouter({
   getSecretCatalog: baseProcedure.query(async ({ ctx }) => {
     const instance = await getActiveInstance(ctx.user.id);
     const client = new KiloClawUserClient(
-      generateApiToken(ctx.user, undefined, {
+      await generateApiToken(ctx.user, undefined, {
         expiresIn: TOKEN_EXPIRY.fiveMinutes,
       })
     );
@@ -3928,7 +3928,7 @@ export const kiloclawRouter = createTRPCRouter({
       }
 
       const client = new KiloClawUserClient(
-        generateApiToken(ctx.user, undefined, {
+        await generateApiToken(ctx.user, undefined, {
           expiresIn: TOKEN_EXPIRY.fiveMinutes,
         })
       );
@@ -4159,7 +4159,7 @@ export const kiloclawRouter = createTRPCRouter({
   getGoogleSetupCommand: clawAccessProcedure.query(async ({ ctx }) => {
     // Short-lived token — the user should run the setup command promptly.
     // Regenerated on each page load, so 1 hour is sufficient.
-    const token = generateApiToken(ctx.user, undefined, {
+    const token = await generateApiToken(ctx.user, undefined, {
       expiresIn: TOKEN_EXPIRY.oneHour,
     });
     const isDev = process.env.NODE_ENV === 'development';

@@ -170,7 +170,9 @@ describe('POST /api/auth/native/exchange integration', () => {
     ],
   ])('rejects a %s without issuing credentials', async (_name, createToken) => {
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
-    const response = await POST(createRequest({ Authorization: `Bearer ${createToken(user)}` }));
+    const response = await POST(
+      createRequest({ Authorization: `Bearer ${await createToken(user)}` })
+    );
 
     expect(response.status).toBe(401);
     expectNoCredentialsIssued();

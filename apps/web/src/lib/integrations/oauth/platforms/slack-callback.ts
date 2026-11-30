@@ -45,7 +45,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
 
     // 2. Identify the caller: a web session, or the app shell's signed state
     // plus the flow cookie its connect route set for this exact attempt.
-    const verified = verifyOAuthState(state);
+    const verified = await verifyOAuthState(state);
     const actor = await resolveOAuthCallbackActor({ request, rawState: state, verified });
     if (actor.status === 'unauthenticated') {
       return NextResponse.redirect(
@@ -65,7 +65,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
 
       return NextResponse.redirect(
         new URL(
-          buildIntegrationOAuthRedirectPathFromState(
+          await buildIntegrationOAuthRedirectPathFromState(
             PLATFORM.SLACK,
             state,
             `error=${encodeURIComponent(error)}`
@@ -86,7 +86,11 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
 
       return NextResponse.redirect(
         new URL(
-          buildIntegrationOAuthRedirectPathFromState(PLATFORM.SLACK, state, 'error=missing_code'),
+          await buildIntegrationOAuthRedirectPathFromState(
+            PLATFORM.SLACK,
+            state,
+            'error=missing_code'
+          ),
           APP_URL
         )
       );
@@ -172,7 +176,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
 
     const conflictRedirect = NextResponse.redirect(
       new URL(
-        buildIntegrationOAuthRedirectPathFromState(
+        await buildIntegrationOAuthRedirectPathFromState(
           PLATFORM.SLACK,
           state,
           'error=workspace_already_connected'
@@ -235,7 +239,11 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
     if (denialCode) {
       return NextResponse.redirect(
         new URL(
-          buildIntegrationOAuthRedirectPathFromState(PLATFORM.SLACK, state, `error=${denialCode}`),
+          await buildIntegrationOAuthRedirectPathFromState(
+            PLATFORM.SLACK,
+            state,
+            `error=${denialCode}`
+          ),
           APP_URL
         )
       );
@@ -251,7 +259,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
 
     return NextResponse.redirect(
       new URL(
-        buildIntegrationOAuthRedirectPathFromState(
+        await buildIntegrationOAuthRedirectPathFromState(
           PLATFORM.SLACK,
           state,
           'error=installation_failed'

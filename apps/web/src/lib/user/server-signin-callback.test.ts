@@ -47,8 +47,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/eligibility', () =
 }));
 import jwt from 'jsonwebtoken';
 import { encode, type JWT } from 'next-auth/jwt';
+import type { NextAuthOptions } from 'next-auth';
 import { NextRequest } from 'next/server';
-import { authOptions, nextAuthHttpHandler } from '@/lib/user/next-auth-options';
+import { nextAuthHttpHandler, readAuthOptions } from '@/lib/user/next-auth-options';
 import { createOrUpdateUser, getUserAuthProviders, linkAccountToExistingUser } from '@/lib/user';
 import type * as UserModule from '@/lib/user';
 import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
@@ -80,7 +81,12 @@ const mockResolveSsoAuthorityForDomain = jest.mocked(resolveSsoAuthorityForDomai
 const mockGetUserOrgMemberships = jest.mocked(getUserOrgMemberships);
 const mockGetOrganizationById = jest.mocked(getOrganizationById);
 
-const signIn = authOptions.callbacks!.signIn!;
+let authOptions: NextAuthOptions;
+beforeAll(async () => {
+  authOptions = await readAuthOptions();
+});
+const signIn: NonNullable<NonNullable<NextAuthOptions['callbacks']>['signIn']> = params =>
+  authOptions.callbacks!.signIn!(params);
 
 /** The organization a shared-services linking session targets. */
 const SHARED_SERVICES_ORGANIZATION_ID = '00000000-0000-4000-8000-000000000002';
@@ -1197,7 +1203,7 @@ describe('sign-in audit rows', () => {
   });
 
   async function rowsForEmail(email: string) {
-    const hash = authAuditEmailHash(email);
+    const hash = await authAuditEmailHash(email);
     if (hash === null) throw new Error('the test environment has no email hash key');
     return db.select().from(auth_audit_logs).where(eq(auth_audit_logs.subject_email_hash, hash));
   }

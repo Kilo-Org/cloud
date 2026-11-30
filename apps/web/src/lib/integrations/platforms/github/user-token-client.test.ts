@@ -83,7 +83,7 @@ jest.mock('@/lib/auth/kilo-token-signing', () => {
     ...actual,
     TOKEN_EXPIRY: { fiveMinutes: 5 * 60 },
     generateBoundedInternalServiceToken: jest.fn(
-      (userId: string, options?: { audience?: string; expiresIn?: number }) =>
+      async (userId: string, options?: { audience?: string; expiresIn?: number }) =>
         `internal-jwt(user=${userId},aud=${options?.audience ?? 'none'})`
     ),
   };

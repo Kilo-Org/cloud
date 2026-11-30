@@ -44,7 +44,7 @@ export async function GET(request: NextRequest) {
   const response = appShellRedirect(handoff.targetPath);
   response.cookies.set(
     APP_SHELL_SESSION_COOKIE,
-    createAppShellSessionToken(session),
+    await createAppShellSessionToken(session),
     appShellSessionCookieOptions()
   );
   return noStore(response);

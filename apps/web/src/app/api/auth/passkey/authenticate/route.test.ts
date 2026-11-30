@@ -699,7 +699,7 @@ describe('POST /api/auth/passkey/authenticate audit', () => {
         outcome: 'failure',
         method: 'passkey',
         failure_reason: 'verification_failed',
-        subject_email_hash: authAuditEmailHash(owner.google_user_email),
+        subject_email_hash: await authAuditEmailHash(owner.google_user_email),
         metadata: { step: 'verify' },
       }),
     ]);

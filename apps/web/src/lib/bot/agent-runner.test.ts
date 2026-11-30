@@ -149,8 +149,8 @@ jest.mock('@kilocode/web-shared/lib/constants', () => ({
   APP_URL: 'https://app.example.test',
 }));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
-  generateApiToken: () => 'auth-token',
-  generateCloudAgentWorkflowToken: () => 'workflow-token',
+  generateApiToken: async () => 'auth-token',
+  generateCloudAgentWorkflowToken: async () => 'workflow-token',
   TOKEN_EXPIRY: { oneHour: 3600 },
 }));
 jest.mock('@/lib/auth/cloud-agent-workflow-user', () => ({

@@ -100,7 +100,7 @@ export async function cancelMissingCodeProviderOAuthAttempt(input: {
   user: AuthenticatedOAuthUser;
   provider: ReservedOAuthProvider;
 }): Promise<boolean> {
-  const verified = verifyOAuthState(input.state);
+  const verified = await verifyOAuthState(input.state);
   if (!input.state || !verified || verified.purpose !== 'provider_install') return false;
   if (verified.userId !== input.user.id) return false;
   const owner = parseOAuthStateOwner(verified.owner);
@@ -151,12 +151,12 @@ export function buildIntegrationOAuthRedirectPathFromOwner(
   );
 }
 
-export function buildIntegrationOAuthRedirectPathFromState(
+export async function buildIntegrationOAuthRedirectPathFromState(
   platform: StandardOAuthPlatform,
   state: string | null,
   queryParam: string
-): string {
-  const verified = state ? verifyOAuthState(state) : null;
+): Promise<string> {
+  const verified = state ? await verifyOAuthState(state) : null;
 
   return buildIntegrationOAuthRedirectPathFromOwner(
     platform,
@@ -258,13 +258,18 @@ export async function startStatefulOAuthConnect(
     : returnToParam
       ? validateReturnPath(returnToParam)
       : null;
-  const state = createOAuthState(ownerToOAuthStateOwner(owner), user.id, returnTo ?? undefined, {
-    provider: platform,
-    appShell,
-    ...(platform === 'slack' || platform === 'linear' || platform === 'discord'
-      ? { purpose: 'provider_install' as const }
-      : {}),
-  });
+  const state = await createOAuthState(
+    ownerToOAuthStateOwner(owner),
+    user.id,
+    returnTo ?? undefined,
+    {
+      provider: platform,
+      appShell,
+      ...(platform === 'slack' || platform === 'linear' || platform === 'discord'
+        ? { purpose: 'provider_install' as const }
+        : {}),
+    }
+  );
   if (platform === 'slack' || platform === 'linear' || platform === 'discord') {
     await beginProviderOAuthAttempt({
       actorUserId: user.id,
@@ -279,7 +284,7 @@ export async function startStatefulOAuthConnect(
   if (appShell) {
     response.cookies.set(
       APP_SHELL_FLOW_COOKIE,
-      createAppShellFlowToken({
+      await createAppShellFlowToken({
         session: bindAppShellSession(user.id, user.web_session_pepper),
         state,
       }),
@@ -392,7 +397,7 @@ export async function resolveOAuthCallbackActor(input: {
 
   if (!input.verified?.appShell || !input.rawState) return { status: 'unauthenticated' };
 
-  const flow = verifyAppShellFlowToken(input.request, input.rawState);
+  const flow = await verifyAppShellFlowToken(input.request, input.rawState);
   if (!flow || flow.userId !== input.verified.userId) return { status: 'unauthenticated' };
 
   const lookup = await loadAppShellUser(flow);

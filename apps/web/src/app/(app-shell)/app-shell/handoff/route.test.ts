@@ -65,7 +65,7 @@ describe('GET /app-shell/handoff', () => {
     expect(cookie?.path).toBe('/app-shell');
     expect(cookie?.httpOnly).toBe(true);
     expect(cookie?.sameSite).toBe('lax');
-    expect(verifyAppShellSessionToken(cookie?.value)).toEqual(session);
+    expect(await verifyAppShellSessionToken(cookie?.value)).toEqual(session);
   });
 
   test('redirects on the origin the browser requested, not the bind host', async () => {

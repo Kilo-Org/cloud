@@ -93,7 +93,7 @@ describe('ProfilePage', () => {
     async source => {
       const user = { id: 'profile-user' };
       mockGetUserForCredentialIssuance.mockResolvedValue(user);
-      mockGenerateApiToken.mockReturnValue('profile-test-token');
+      mockGenerateApiToken.mockResolvedValue('profile-test-token');
       mockGetCustomerInfo.mockResolvedValue({ hasOrganizations: false, hasPaid: false, user });
       const { default: ProfilePage } = await import('./page');
 

@@ -47,7 +47,7 @@ export async function fetchBitbucketRepositoriesFromTokenService(
   organizationId?: string
 ): Promise<BitbucketRepositoryListResult> {
   if (!GIT_TOKEN_SERVICE_API_URL) return { status: 'temporarily_unavailable' };
-  const serviceToken = generateBoundedInternalServiceToken(kiloUserId, {
+  const serviceToken = await generateBoundedInternalServiceToken(kiloUserId, {
     expiresIn: TOKEN_EXPIRY.fiveMinutes,
     audience: BITBUCKET_REPOSITORY_LIST_AUDIENCE,
     organizationId,
@@ -264,7 +264,7 @@ async function callBitbucketCodeReviewTokenService<Result>(
   }
   let serviceToken: string;
   try {
-    serviceToken = generateBoundedInternalServiceToken(options.actorUserId, {
+    serviceToken = await generateBoundedInternalServiceToken(options.actorUserId, {
       expiresIn: TOKEN_EXPIRY.fiveMinutes,
       audience: options.audience,
       organizationId: options.organizationId,

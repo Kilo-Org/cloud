@@ -311,7 +311,7 @@ describe('/api/auth/pending-link/complete', () => {
           action: 'auth.sign_in_method.link',
           outcome: 'failure',
           failure_reason: 'sign_in_method_code_locked',
-          subject_email_hash: authAuditEmailHash(owner.google_user_email),
+          subject_email_hash: await authAuditEmailHash(owner.google_user_email),
         }),
       ]);
     });
@@ -331,7 +331,7 @@ describe('/api/auth/pending-link/complete', () => {
       expect(await rowsFor(owner.id)).toEqual([
         expect.objectContaining({
           failure_reason: 'wrong_account',
-          subject_email_hash: authAuditEmailHash(owner.google_user_email),
+          subject_email_hash: await authAuditEmailHash(owner.google_user_email),
         }),
       ]);
     });

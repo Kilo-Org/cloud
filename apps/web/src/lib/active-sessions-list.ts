@@ -483,7 +483,7 @@ export async function listActiveSessions({
     // An unconfigured source cannot have live CLI rows at all, so the empty
     // heartbeat part is complete; the cloud merge below still runs.
   } else {
-    const token = generateBoundedInternalServiceToken(userId, {
+    const token = await generateBoundedInternalServiceToken(userId, {
       audience: SESSION_INGEST_AUDIENCE,
       expiresIn: 60 * 60,
     });

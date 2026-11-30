@@ -1,7 +1,5 @@
-import { WORKOS_API_KEY } from '@kilocode/web-shared/lib/config.server';
+import { getWorkOsClient } from '@/lib/workos';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
-import { WorkOS } from '@workos-inc/node';
-const workos = new WorkOS(WORKOS_API_KEY);
 
 export async function run(organizationId: string, workosOrgId: string) {
   if (!organizationId || !workosOrgId) {
@@ -21,6 +19,7 @@ export async function run(organizationId: string, workosOrgId: string) {
     console.error('Organization not found:', organizationId);
     process.exit(1);
   }
+  const workos = await getWorkOsClient();
   await workos.organizations.updateOrganization({
     organization: workosOrgId,
     externalId: organizationId,

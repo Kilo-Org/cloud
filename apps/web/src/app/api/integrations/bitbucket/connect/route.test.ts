@@ -59,7 +59,7 @@ describe('GET /api/integrations/bitbucket/connect', () => {
         scope: 'account repository:write pullrequest webhook',
       })
     );
-    expect(verifyOAuthState(url.searchParams.get('state'))).toEqual({
+    expect(await verifyOAuthState(url.searchParams.get('state'))).toEqual({
       provider: 'bitbucket',
       owner: `org_${ORGANIZATION_ID}`,
       userId: USER_ID,

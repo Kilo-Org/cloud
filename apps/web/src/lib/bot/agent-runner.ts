@@ -201,7 +201,7 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
     headers['X-KiloCode-OrganizationId'] = params.platformIntegration.owned_by_organization_id;
   }
 
-  const authToken = generateApiToken(
+  const authToken = await generateApiToken(
     params.user,
     { internalApiUse: true },
     { expiresIn: TOKEN_EXPIRY.oneHour }
@@ -303,7 +303,7 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
             completedStepsInCurrentRun: collectedSteps.length,
           });
 
-          const cloudAgentToken = generateCloudAgentWorkflowToken(
+          const cloudAgentToken = await generateCloudAgentWorkflowToken(
             await prepareCloudAgentWorkflowUser(params.user),
             {
               organizationId: owner.type === 'org' ? owner.id : undefined,

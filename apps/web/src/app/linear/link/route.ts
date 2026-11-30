@@ -45,7 +45,7 @@ function errorPage(title: string, message: string, status: number): Response {
  */
 export async function GET(request: NextRequest) {
   const token = request.nextUrl.searchParams.get('token');
-  const verifiedToken = verifyLinearLinkToken(token);
+  const verifiedToken = await verifyLinearLinkToken(token);
 
   if (!verifiedToken) {
     return errorPage(
@@ -91,7 +91,7 @@ export async function GET(request: NextRequest) {
     return errorPage('Access Denied', 'You do not have access to this Linear integration.', 403);
   }
 
-  const state = createLinearBotLinkState({
+  const state = await createLinearBotLinkState({
     userId: user.id,
     platformIntegrationId: integration.id,
     organizationId: verifiedToken.organizationId,

@@ -8,7 +8,7 @@ import type * as SessionIngestClient from './session-ingest-client';
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
-  generateBoundedInternalServiceToken: jest.fn().mockReturnValue('mock-jwt-token'),
+  generateBoundedInternalServiceToken: jest.fn().mockResolvedValue('mock-jwt-token'),
 }));
 jest.mock('@vercel/functions', () => ({
   getCache: jest.fn(() => ({})),

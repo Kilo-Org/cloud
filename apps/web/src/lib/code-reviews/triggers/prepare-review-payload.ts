@@ -334,7 +334,7 @@ export async function prepareReviewPayload(
             expectedHeadSha: expectedHeadSha.data,
           }
         );
-        const authToken = generateCloudAgentWorkflowToken(
+        const authToken = await generateCloudAgentWorkflowToken(
           await prepareCloudAgentWorkflowUser(user),
           {
             organizationId: owner.type === 'org' ? owner.id : undefined,
@@ -797,12 +797,15 @@ export async function prepareReviewPayload(
     ]);
 
     // 5. Generate auth token for cloud agent with bot identifier
-    const authToken = generateCloudAgentWorkflowToken(await prepareCloudAgentWorkflowUser(user), {
-      organizationId: owner.type === 'org' ? owner.id : undefined,
-      tokenSource: 'code-review',
-      botId: 'reviewer',
-      expiresIn: TOKEN_EXPIRY.oneHour,
-    });
+    const authToken = await generateCloudAgentWorkflowToken(
+      await prepareCloudAgentWorkflowUser(user),
+      {
+        organizationId: owner.type === 'org' ? owner.id : undefined,
+        tokenSource: 'code-review',
+        botId: 'reviewer',
+        expiresIn: TOKEN_EXPIRY.oneHour,
+      }
+    );
 
     // A council run replaces the standard sub-agent sharding policy with a coordinator
     // contract (one sub-agent per specialist, no self-review), so the base prompt must OMIT

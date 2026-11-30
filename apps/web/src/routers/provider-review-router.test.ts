@@ -285,9 +285,9 @@ describe('providerReviewRouter inputs', () => {
       served: [],
       pages: [],
     };
-    let cursor = createSignedToken({ ...base, padding: '' });
+    let cursor = await createSignedToken({ ...base, padding: '' });
     for (let length = 0; length < 2048; length += 1) {
-      const candidate = createSignedToken({ ...base, padding: 'x'.repeat(length) });
+      const candidate = await createSignedToken({ ...base, padding: 'x'.repeat(length) });
       if (candidate.length > 2048) break;
       cursor = candidate;
     }

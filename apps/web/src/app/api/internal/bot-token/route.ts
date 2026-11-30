@@ -40,6 +40,7 @@ import {
   isResourceTokenIssuanceEnabled,
   NEXTAUTH_SECRET,
 } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 import {
   KILO_API_AUDIENCE,
@@ -123,7 +124,7 @@ export async function POST(req: NextRequest) {
   const extraPayload = { tokenSource: 'internal-bot', organizationId, organizationRole };
 
   if (!isResourceTokenIssuanceEnabled('internal-bot')) {
-    const legacyToken = generateApiToken(user, extraPayload, {
+    const legacyToken = await generateApiToken(user, extraPayload, {
       expiresIn: ONE_HOUR_IN_SECONDS,
     });
     return NextResponse.json({
@@ -146,7 +147,7 @@ export async function POST(req: NextRequest) {
       credentialExchange: false,
       extra: extraPayload,
     }),
-    NEXTAUTH_SECRET,
+    await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET),
     { algorithm: 'HS256' }
   );
   return NextResponse.json({

@@ -71,7 +71,7 @@ export async function GET(request: NextRequest) {
   const response = NextResponse.redirect(buildGitHubAppInstallUrl(token, appType));
   response.cookies.set(
     APP_SHELL_FLOW_COOKIE,
-    createAppShellFlowToken({
+    await createAppShellFlowToken({
       session: bindAppShellSession(user.id, user.web_session_pepper),
       state: token,
     }),

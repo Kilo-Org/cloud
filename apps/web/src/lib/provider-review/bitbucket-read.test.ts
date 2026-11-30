@@ -32,7 +32,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 }));
 
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
-  generateInternalServiceToken: jest.fn(() => 'svc-mock-token'),
+  generateInternalServiceToken: jest.fn(async () => 'svc-mock-token'),
   TOKEN_EXPIRY: { fiveMinutes: 300 },
 }));
 
@@ -1152,8 +1152,13 @@ describe('listInbox', () => {
       .digest('base64url')}`;
 
   /** A continuation token in the shape the read layer issues. */
-  const inboxCursor = (identity: string, ceiling: string, pages = Buffer.alloc(2), window = 0) =>
-    createSignedToken({
+  const inboxCursor = async (
+    identity: string,
+    ceiling: string,
+    pages = Buffer.alloc(2),
+    window = 0
+  ) =>
+    await createSignedToken({
       kind: 'bitbucket-inbox-cursor',
       identity,
       ceiling,
@@ -1927,7 +1932,7 @@ describe('listInbox', () => {
 
     const pages = Buffer.alloc(slugs.length * 2);
     for (let index = 0; index < slugs.length; index += 1) pages.writeUInt16BE(2, index * 2);
-    const cursor = inboxCursor(inboxIdentity(slugs), tiedAt, pages);
+    const cursor = await inboxCursor(inboxIdentity(slugs), tiedAt, pages);
     expect(cursor.length).toBeLessThanOrEqual(INBOX_CURSOR_MAX_CHARS);
 
     const page = await listInbox(ORG_OWNER, cursor);
@@ -1955,7 +1960,7 @@ describe('listInbox', () => {
     const requests: InboxRequest[] = [];
     serveInbox({ repo: minutesFixture(100, 60) }, requests);
 
-    const foreign = createSignedToken({
+    const foreign = await createSignedToken({
       kind: 'bitbucket-inbox-cursor',
       identity: 'bitbucket-inbox:evil',
       ceiling: '2026-09-02T00:10:00.000+00:00',

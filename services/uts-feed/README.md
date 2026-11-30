@@ -124,6 +124,11 @@ public.
   badly signed token: 401; an unreachable STS key set: 503 with `Retry-After`. A refusal logs
   `uts_feed.https.refused` with the reason and workload, never the token. Nothing is read from a
   feed object before the check passes.
+- **Production HTTPS limit.** One approximate Cloudflare rate limit per location and verified
+  workload covers head, list, and bootstrap together: 3,600 requests per 10 seconds. Excess
+  returns 429, and a missing or failing limiter returns 503; both ask the caller to retry after
+  10 seconds without reading the feed. The public key set and Worker RPC access are not limited
+  by this binding.
 - **Caching.** Every answer is `private`, so no shared cache keeps one:
   - head: `no-cache`, a weak `ETag` `W/"<iat>-<list hash>"` and `Kilo-Feed-Head-Age` (seconds
     since the head's `iat`); an `If-None-Match` that matches answers 304 with no body.

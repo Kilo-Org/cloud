@@ -15,6 +15,13 @@
   "vars": {
     "UTS_ENVIRONMENT": "development",
   },
+  "ratelimits": [
+    {
+      "name": "HTTPS_FEED_LIMITER",
+      "namespace_id": "1",
+      "simple": { "limit": 1, "period": 10 },
+    },
+  ],
   "services": [
     {
       "binding": "READER",

@@ -685,6 +685,19 @@ describe('the UTS configs themselves', () => {
     });
   });
 
+  it('binds the HTTPS rate limiter only to the deployed production feed', () => {
+    const feed = configAt(FEED_CONFIG).config;
+    expect(feed.ratelimits).toEqual([
+      {
+        name: 'HTTPS_FEED_LIMITER',
+        namespace_id: '1035',
+        simple: { limit: 3600, period: 10 },
+      },
+    ]);
+    expect(feed.env?.staging?.ratelimits).toBeUndefined();
+    expect(feed.env?.local?.ratelimits).toBeUndefined();
+  });
+
   it('keeps one distinct kilo-web public key per deployed environment', async () => {
     const mint = configAt(MINT_CONFIG).config;
     const kids = new Set<string>();

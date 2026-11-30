@@ -39,6 +39,13 @@
     "FEED_HTTPS_ENABLED": "true",
     "STS_URL": "https://sts.kiloapps.io",
   },
+  "ratelimits": [
+    {
+      "name": "HTTPS_FEED_LIMITER",
+      "namespace_id": "1035",
+      "simple": { "limit": 3600, "period": 10 },
+    },
+  ],
   // The mint Worker's SignerKeys and FeedReads entrypoints. Each answers only the caller named
   // here, which must be this block's deployed name (services/uts/test/repo checks both). Placement
   // does not apply to a named entrypoint, so the reads run where this Worker runs. FeedReads reads

@@ -37,6 +37,7 @@ export type Env = {
    * Absent or another value: 503.
    */
   STS_URL?: string;
+  HTTPS_FEED_LIMITER?: RateLimit;
 };
 
 /**

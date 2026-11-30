@@ -544,6 +544,30 @@ test('both deploys start from a successful main CI run and keep an hourly catch-
   assert.notEqual(production.concurrency.group, staging.concurrency.group);
 });
 
+test('deploy jobs check out without a mirror refresh on their critical path', () => {
+  for (const document of [
+    production,
+    staging,
+    workers,
+    workflow('stage-vercel-deployment'),
+    workflow('cloud-agent-runtime-publish'),
+    workflow('kilo-mcp-release'),
+    workflow('kilo-app-release'),
+    workflow('sts-deployment-watch'),
+  ]) {
+    for (const [name, job] of Object.entries(document.jobs)) {
+      for (const step of job.steps ?? []) {
+        if (!step.uses?.includes('/checkout@')) continue;
+        assert.match(step.uses, /^actions\/checkout@/, `${document.name} / ${name}`);
+      }
+    }
+  }
+  const stage = workflow('stage-vercel-deployment').jobs.stage.steps;
+  const checkout = stage.find(step => step.uses?.startsWith('actions/checkout@'));
+  assert.equal(checkout.with.ref, '${{ inputs.source_sha || github.sha }}');
+  assert.equal(checkout.with.lfs, true, 'the Vercel upload still needs Git LFS objects');
+});
+
 test('change-detection gates keep full history on a checkout without a mirror refresh', () => {
   // These jobs diff the candidate against a base the run does not own, so they
   // need every commit: a shallow clone makes `git merge-base --is-ancestor`
@@ -1716,9 +1740,9 @@ test('one database gate per deployment checks out, installs and migrates once', 
     assert.equal(job.env.DATABASE_CA, '${{ secrets.DATABASE_CA }}');
 
     const steps = job.steps;
-    assert.equal(steps.filter(step => step.uses?.startsWith('useblacksmith/checkout@')).length, 1);
+    assert.equal(steps.filter(step => step.uses?.startsWith('actions/checkout@')).length, 1);
     assert.equal(steps.filter(step => step.run === dbGateInstall).length, 1);
-    const checkout = steps.find(step => step.uses?.startsWith('useblacksmith/checkout@'));
+    const checkout = steps.find(step => step.uses?.startsWith('actions/checkout@'));
     assert.equal(checkout.with.ref, '${{ needs.check-changes.outputs.target_sha }}');
     // The job installs two workspaces and migrates; it never builds apps/web, so
     // it must not pay for the LFS objects only the web build reads.

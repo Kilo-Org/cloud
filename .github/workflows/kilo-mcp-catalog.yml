@@ -454,9 +454,10 @@ jobs:
     steps:
       # Full history so the change-detection step can diff the pushed commit
       # against `github.event.before`.
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           fetch-depth: 0
+          filter: blob:none
 
       # Only catalog-relevant pushes pay for the dump and Vectorize upsert. The pattern is the
       # PR job's, byte for byte — scripts/kilo-mcp-catalog.test.mjs asserts the
@@ -766,7 +767,7 @@ jobs:
       contents: read
     steps:
       # Full history: the id collection walks every version of the catalog.
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           fetch-depth: 0
 
@@ -824,7 +825,7 @@ jobs:
           fi
 
       # Full history: the id collection walks every version of the catalog.
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           fetch-depth: 0
 

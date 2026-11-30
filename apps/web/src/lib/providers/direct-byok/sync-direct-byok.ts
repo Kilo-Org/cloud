@@ -153,21 +153,31 @@ export function indexCatalogModelIdsByCanonicalId(
   return index;
 }
 
-async function getCatalogModelIds(
-  providerId: DirectUserByokInferenceProviderId,
-  ctx: SyncContext
-): Promise<ReadonlyMap<string, string>> {
+/** Maps each model of a models.dev provider entry to the Kilo catalog model id it serves, if any. */
+export function mapModelsDevModelsToCatalogIds(
+  provider: ModelsDevProvider,
+  byCanonicalId: ReadonlyMap<string, string>
+): Map<string, string> {
   const catalogModelIds = new Map<string, string>();
-  const modelsDevId = getModelsDevId(providerId);
-  if (!modelsDevId) return catalogModelIds;
-  const entry = (await ctx.getModelsDevCatalog())[modelsDevId];
-  if (!entry) return catalogModelIds;
-  const byCanonicalId = await ctx.getCatalogModelIdsByCanonicalId();
-  for (const model of Object.values(ModelsDevProviderSchema.parse(entry).models)) {
+  for (const model of Object.values(provider.models)) {
     const catalogModelId = model.canonical_model_id && byCanonicalId.get(model.canonical_model_id);
     if (catalogModelId) catalogModelIds.set(model.id, catalogModelId);
   }
   return catalogModelIds;
+}
+
+async function getCatalogModelIds(
+  providerId: DirectUserByokInferenceProviderId,
+  ctx: SyncContext
+): Promise<ReadonlyMap<string, string>> {
+  const modelsDevId = getModelsDevId(providerId);
+  if (!modelsDevId) return new Map();
+  const entry = (await ctx.getModelsDevCatalog())[modelsDevId];
+  if (!entry) return new Map();
+  return mapModelsDevModelsToCatalogIds(
+    ModelsDevProviderSchema.parse(entry),
+    await ctx.getCatalogModelIdsByCanonicalId()
+  );
 }
 
 function getModelsDevEntry(

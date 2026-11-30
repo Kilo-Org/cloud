@@ -1,8 +1,12 @@
 import { UserByokProviderIdSchema } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import {
   ByokPrivateProviderCredentialsSchema,
+  type ByokPrivateProviderCredentials,
   ByokPrivateProviderDefinitionSchema,
+  ByokPrivateProviderReasoningFormatSchema,
   ByokPrivateModelSchema,
+  CustomLlmApiKindSchema,
+  CustomLlmProviderSchema,
 } from '@kilocode/db/schema-types';
 import * as z from 'zod';
 
@@ -111,6 +115,64 @@ export const ListByokPrivateProviderModelsResponseSchema = z.object({
   /** The list may hold more models than were read: a page limit or a failed later page cut it short. */
   truncated: z.boolean(),
 });
+
+export const ListModelsDevProvidersForPrivateProviderInputSchema = OrganizationIdSchema;
+
+/** A models.dev provider that a private provider can be proposed from. */
+export const ModelsDevProviderSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  /** The models the proposal would hold. */
+  model_count: z.number().int().nonnegative(),
+});
+
+export type ModelsDevProviderSummary = z.infer<typeof ModelsDevProviderSummarySchema>;
+
+export const ListModelsDevProvidersForPrivateProviderResponseSchema = z.array(
+  ModelsDevProviderSummarySchema
+);
+
+export const ProposeByokPrivateProviderFromModelsDevInputSchema = OrganizationIdSchema.extend({
+  modelsDevProviderId: z.string().min(1).max(100),
+});
+
+/**
+ * A proposed private provider definition. The base URLs are plain strings, not URLs, because they
+ * may hold `${NAME}` templates, or be empty when models.dev does not know the API root, until the
+ * user has filled them in.
+ */
+export const ProposedByokPrivateProviderDefinitionSchema = z.object({
+  name: z.string(),
+  base_url: z.string(),
+  api_kinds: z.array(CustomLlmApiKindSchema).min(1),
+  client_provider: CustomLlmProviderSchema,
+  reasoning_format: ByokPrivateProviderReasoningFormatSchema,
+  models: z.array(ByokPrivateModelSchema.extend({ base_url: z.string().optional() })),
+});
+
+export type ProposedByokPrivateProviderDefinition = z.infer<
+  typeof ProposedByokPrivateProviderDefinitionSchema
+>;
+
+/** The credentials a proposed private provider is most likely to need. */
+export const ProposedByokPrivateProviderCredentialsTypeSchema = z.enum([
+  'api_key',
+  'x-api-key',
+  'aws_bedrock',
+  'service_account',
+] as const satisfies readonly ByokPrivateProviderCredentials['type'][]);
+
+export const ByokPrivateProviderModelsDevProposalSchema = z.object({
+  definition: ProposedByokPrivateProviderDefinitionSchema,
+  /** The suggested type of the credentials, which the user still has to enter. */
+  credentials_type: ProposedByokPrivateProviderCredentialsTypeSchema,
+  /** The `${NAME}` variables of the base URLs, to ask the user for. */
+  placeholders: z.array(z.object({ name: z.string(), default_value: z.string().optional() })),
+});
+
+export type ByokPrivateProviderModelsDevProposal = z.infer<
+  typeof ByokPrivateProviderModelsDevProposalSchema
+>;
 
 /**
  * The outcome of testing a stored key. `outcome` is what both current clients

@@ -445,7 +445,7 @@ apps/web/src/components/referrals/KiloPassReferralPageContent.tsx	a2095f56a38a97
 apps/web/src/components/security-agent/SecurityAgentLayout.tsx	48dee01549e32b120d81f6e6fd9cb037c3bba201d446e1891223082c36990311	none
 apps/web/src/components/subscriptions/org-kilo-pass/types.ts	e8419625abcc15b2f17b1c1e08809b75fc7ffec36c3c4e03d25a7a619526dd43	none
 apps/web/src/components/subscriptions/org-kilo-pass/view-shared.tsx	a235f73595a7472d6a2f3857eb2b38f67c4914c6c0b2cb251590be7813c84617	none
-apps/web/src/instrumentation.ts	e82618e57af2a35877dcae5bcc41e220099a89a6fb05b611a0415301cc146143	none
+apps/web/src/instrumentation.ts	4df8a5b8be309d2476c37e01ff691f83f07c7b93773d1a853fff2081a7b32126	none
 apps/web/src/lib/admin/admin-permissions-migration.test.ts	9535f2c4af1445d4275b0fd7425cd1df9ecb355985554aa70665be7e6084aca1	none
 apps/web/src/lib/admin/admin-permissions.ts	d82bcf4a510de0040d6653d2f93851bdd7eda51db543feb3b35bac4cccf1457b	none
 apps/web/src/lib/admin/platform-admin.ts	207c7d35ee019dc293bf1944b225033ceeda93d53ffb9afe8b29153b2b9da9f9	none

@@ -210,10 +210,10 @@ describe('google-play-sdk', () => {
     installServerSecretRead(
       Object.assign(
         async (name: string, envValue: string) =>
-          name === 'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON'
+          name === 'WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON'
             ? JSON.stringify({ client_email: 'sts@example.com', private_key: 'sts-key' })
             : envValue,
-        { fromSts: (name: string) => name === 'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON' }
+        { fromSts: (name: string) => name === 'WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON' }
       )
     );
 
@@ -232,7 +232,7 @@ describe('google-play-sdk', () => {
         async () => {
           throw new Error('sts unavailable');
         },
-        { fromSts: (name: string) => name === 'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON' }
+        { fromSts: (name: string) => name === 'WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON' }
       )
     );
 

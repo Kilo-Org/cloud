@@ -261,7 +261,7 @@ async function getPlayIntegrityConfig(): Promise<PlayIntegrityConfig | null> {
   }
 
   const serviceAccountKey = await readServerSecret(
-    'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY',
+    'WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY',
     GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY
   );
   if (!serviceAccountKey) {
@@ -279,7 +279,7 @@ async function getPlayIntegrityConfig(): Promise<PlayIntegrityConfig | null> {
 function isCredentialConfigMissing(): boolean {
   return (
     (!GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY &&
-      !serverSecretFromSts('GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY')) ||
+      !serverSecretFromSts('WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY')) ||
     !GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME
   );
 }

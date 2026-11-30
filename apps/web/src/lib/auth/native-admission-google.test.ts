@@ -108,7 +108,7 @@ describe('verifyPlayIntegrity without credentials', () => {
       async () => {
         throw new Error('sts unavailable');
       },
-      { fromSts: (name: string) => name === 'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY' }
+      { fromSts: (name: string) => name === 'WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY' }
     );
 
     // The environment fixture still holds a key; a failed enrolled read must

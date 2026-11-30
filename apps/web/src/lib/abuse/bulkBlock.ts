@@ -49,7 +49,7 @@ export async function bulkBlockUsers(
     existingSet.add(row.id);
     existingSet.add(row.google_user_email);
     if (isBlockedAccount(row)) alreadyBlockedCount++;
-    else if (valid.length < 10_000) valid.push(row.id);
+    else valid.push(row.id);
   }
   const missing = idsOrEmails.filter(id => !existingSet.has(id));
 

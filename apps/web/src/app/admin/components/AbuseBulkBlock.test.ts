@@ -99,16 +99,44 @@ async function clickAndFlush(button: HTMLButtonElement) {
   });
 }
 
+it('refuses 3,000 IDs without submitting or changing the input', async () => {
+  mockAdminFetch
+    .mockReset()
+    .mockResolvedValueOnce(
+      Response.json({ success: true, updatedCount: 0, alreadyBlockedCount: 0, skippedCount: 0 })
+    );
+  const pastedIds = Array.from({ length: 3000 }, (_, index) => `user-${index}`).join('\n');
+
+  await withForm(async container => {
+    const ids = container.querySelector<HTMLTextAreaElement>('textarea#ids');
+    const reason = container.querySelector<HTMLInputElement>('input#reason');
+    const button = container.querySelector<HTMLButtonElement>('button');
+    if (!ids || !reason || !button) throw new Error('Missing bulk block form controls');
+    await act(async () => {
+      setInput(ids, pastedIds);
+      setInput(reason, 'test reason');
+    });
+    await clickAndFlush(button);
+
+    expect(button.disabled).toBe(true);
+    expect(mockAdminFetch).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Split the list into requests of at most 2,000');
+    expect(ids.value).toBe(pastedIds);
+  });
+});
+
 it('resubmits only unconfirmed IDs and shows the already-blocked count', async () => {
   mockAdminFetch.mockReset();
+  const submitted = Array.from({ length: 2000 }, (_, index) => `user-${index}`);
+  const unconfirmed = submitted.slice(1000);
   const failure = {
     success: false,
     error: 'Batch outcome unknown; re-check and resubmit the IDs shown.',
-    foundIds: ['unconfirmed', 'unattempted'],
+    foundIds: unconfirmed,
     batchFailure: {
       code: 'batch_outcome_unknown',
-      committedCount: 1,
-      batchSize: 1,
+      committedCount: 1000,
+      batchSize: 1000,
     },
   } satisfies BulkBlockResponse;
   mockAdminFetch
@@ -123,18 +151,22 @@ it('resubmits only unconfirmed IDs and shows the already-blocked count', async (
     const button = container.querySelector<HTMLButtonElement>('button');
     if (!ids || !reason || !button) throw new Error('Missing bulk block form controls');
     await act(async () => {
-      setInput(ids, 'committed\nunconfirmed\nunattempted');
+      setInput(ids, submitted.join('\n'));
       setInput(reason, 'test reason');
     });
     expect(button.disabled).toBe(false);
     await clickAndFlush(button);
+    expect(JSON.parse(String(mockAdminFetch.mock.calls[0]?.[1].body))).toEqual({
+      kilo_user_emails_or_ids: submitted,
+      block_reason: 'test reason',
+    });
     expect(container.textContent).toContain(failure.error);
-    expect(ids.value).toBe('unconfirmed\nunattempted');
+    expect(ids.value).toBe(unconfirmed.join('\n'));
     expect(button.disabled).toBe(false);
     await clickAndFlush(button);
     expect(mockAdminFetch).toHaveBeenCalledTimes(2);
     expect(JSON.parse(String(mockAdminFetch.mock.calls[1]?.[1].body))).toEqual({
-      kilo_user_emails_or_ids: ['unconfirmed', 'unattempted'],
+      kilo_user_emails_or_ids: unconfirmed,
       block_reason: 'test reason',
     });
     expect(container.textContent).toContain('Already blocked: 1.');

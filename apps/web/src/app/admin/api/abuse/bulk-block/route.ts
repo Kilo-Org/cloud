@@ -14,9 +14,13 @@ import {
   userActionTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { bulkBlockUsers, type BulkBlockResponse } from '@/lib/abuse/bulkBlock';
+import { BULK_BLOCK_MAX_IDENTIFIERS } from '@/lib/abuse/bulk-block-limit';
 
 const schema = z.object({
-  kilo_user_emails_or_ids: z.array(z.string().min(1)).min(1),
+  kilo_user_emails_or_ids: z
+    .array(z.string().min(1))
+    .min(1)
+    .max(BULK_BLOCK_MAX_IDENTIFIERS, `Submit at most ${BULK_BLOCK_MAX_IDENTIFIERS} IDs or emails`),
   block_reason: z.string().trim().min(1),
 });
 

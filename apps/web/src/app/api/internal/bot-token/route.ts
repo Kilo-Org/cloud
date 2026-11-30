@@ -63,7 +63,10 @@ const ONE_HOUR_IN_SECONDS = 60 * 60;
 
 export async function POST(req: NextRequest) {
   const secret = extractBearerToken(req.headers.get('authorization'));
-  if (!BOT_TOKEN_MINT_SECRET || !secret || !timingSafeEqual(secret, BOT_TOKEN_MINT_SECRET)) {
+  const mintSecret = await readServerSecret('BOT_TOKEN_MINT_SECRET', BOT_TOKEN_MINT_SECRET).catch(
+    () => ''
+  );
+  if (!mintSecret || !secret || !timingSafeEqual(secret, mintSecret)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
   observeInternalAuth(

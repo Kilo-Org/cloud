@@ -2,10 +2,13 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import {
   isInstanceKeyedSandboxId,
   instanceIdFromSandboxId,
 } from '@kilocode/worker-utils/instance-id';
+import * as z from 'zod';
 
 type QueryType = 'instance-events' | 'all-events';
 
@@ -106,11 +109,13 @@ FORMAT JSON`;
   }
 }
 
-type AnalyticsEngineResponse = {
-  data: Record<string, unknown>[];
-  meta: { name: string; type: string }[];
-  rows: number;
-};
+const AnalyticsEngineResponseSchema = z.looseObject({
+  data: z.array(z.record(z.string(), z.unknown())),
+  meta: z.array(z.looseObject({ name: z.string(), type: z.string() })),
+  rows: z.number(),
+});
+
+type AnalyticsEngineResponse = z.infer<typeof AnalyticsEngineResponseSchema>;
 
 export async function GET(
   request: NextRequest
@@ -136,7 +141,7 @@ export async function GET(
   }
 
   const accountId = getEnvVariable('R2_ACCOUNT_ID');
-  const token = getEnvVariable('CF_ANALYTICS_ENGINE_TOKEN');
+  const token = await readServerSecret('CF_ANALYTICS_ENGINE_TOKEN');
 
   if (!accountId || !token) {
     return NextResponse.json(
@@ -178,24 +183,35 @@ export async function GET(
     sqlQuery = buildQuery(queryType as QueryType, sandboxId);
   }
 
-  const response = await fetch(
-    `https://api.cloudflare.com/client/v4/accounts/${accountId}/analytics_engine/sql`,
-    {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-      body: sqlQuery,
-    }
-  );
+  let response: Response;
+  try {
+    response = await fetch(
+      `https://api.cloudflare.com/client/v4/accounts/${accountId}/analytics_engine/sql`,
+      {
+        method: 'POST',
+        headers: { Authorization: providerApiKeyHeaderValue(token, 'bearer') },
+        body: sqlQuery,
+      }
+    );
+  } catch {
+    return NextResponse.json({ error: 'Analytics Engine request failed' }, { status: 500 });
+  }
 
   if (!response.ok) {
-    const errorText = await response.text();
-    console.error('Analytics Engine API error:', response.status, errorText);
+    console.error('Analytics Engine API error:', response.status);
     return NextResponse.json(
       { error: `Analytics Engine API error: ${response.status}` },
       { status: 500 }
     );
   }
 
-  const result: AnalyticsEngineResponse = await response.json();
-  return NextResponse.json(result);
+  try {
+    const result = AnalyticsEngineResponseSchema.parse(await response.json());
+    return NextResponse.json(result);
+  } catch {
+    return NextResponse.json(
+      { error: 'Analytics Engine returned an invalid response' },
+      { status: 500 }
+    );
+  }
 }

@@ -6,7 +6,11 @@ import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/util
 import crypto from 'crypto';
 import type { InstallationToken } from '@/lib/integrations/core/types';
 import { MAX_INLINE_COMMENT_BODY_CHARS } from '@/lib/code-reviews/core/constants';
-import { type GitHubAppType, getGitHubAppCredentials } from './app-selector';
+import {
+  type GitHubAppType,
+  getGitHubAppCredentials,
+  getGitHubAppWebhookSecret,
+} from './app-selector';
 import { isGitHubOwnerName, isGitHubRepositoryName } from './repository-coordinates';
 import { lastLinkedPage } from './link-header';
 import {
@@ -33,7 +37,7 @@ export type GitHubInstallationRequest = {
 export async function fetchGitHubInstallationRequests(
   appType: GitHubAppType = 'standard'
 ): Promise<GitHubInstallationRequest[]> {
-  const credentials = getGitHubAppCredentials(appType);
+  const credentials = await getGitHubAppCredentials(appType);
   const auth = createAppAuth({ appId: credentials.appId, privateKey: credentials.privateKey });
   const { token } = await auth({ type: 'app' });
   const octokit = new Octokit({ auth: token });
@@ -87,17 +91,17 @@ export async function fetchGitHubInstallationRequests(
  */
 export type GitHubWebhookSignatureStatus = 'valid' | 'invalid' | 'unconfigured';
 
-export function verifyGitHubWebhookSignature(
+export async function verifyGitHubWebhookSignature(
   payload: string,
   signature: string,
   appType: GitHubAppType = 'standard'
-): GitHubWebhookSignatureStatus {
-  const credentials = getGitHubAppCredentials(appType);
-  if (!credentials.webhookSecret) {
+): Promise<GitHubWebhookSignatureStatus> {
+  const webhookSecret = await getGitHubAppWebhookSecret(appType);
+  if (!webhookSecret) {
     return 'unconfigured';
   }
 
-  const hmac = crypto.createHmac('sha256', credentials.webhookSecret);
+  const hmac = crypto.createHmac('sha256', webhookSecret);
   const digest = 'sha256=' + hmac.update(payload).digest('hex');
 
   try {
@@ -133,7 +137,7 @@ export async function generateGitHubInstallationTokenForMaintenance(
   signal?: AbortSignal
 ): Promise<InstallationToken> {
   signal?.throwIfAborted();
-  const credentials = getGitHubAppCredentials(appType);
+  const credentials = await getGitHubAppCredentials(appType);
 
   if (!credentials.appId || !credentials.privateKey) {
     throw new Error(`GitHub ${appType} App credentials not configured`);
@@ -161,7 +165,7 @@ export async function deleteGitHubInstallation(
   // A local stack runs on the fixture app, and deleting its installation takes every forge fixture
   // offline. The guard runs before the credentials are read, so no request leaves Kilo.
   assertGitHubInstallationDeletable(installationId);
-  const credentials = getGitHubAppCredentials(appType);
+  const credentials = await getGitHubAppCredentials(appType);
 
   if (!credentials.appId || !credentials.privateKey) {
     throw new Error(`GitHub ${appType} App credentials not configured`);
@@ -186,7 +190,7 @@ export async function verifyAndDeleteGitHubOrganizationInstallation(params: {
   appType: GitHubAppType;
 }): Promise<void> {
   assertGitHubInstallationDeletable(params.installationId);
-  const credentials = getGitHubAppCredentials(params.appType);
+  const credentials = await getGitHubAppCredentials(params.appType);
   if (!credentials.appId || !credentials.privateKey)
     throw new Error('GitHub App credentials unavailable');
   const installationId = Number(params.installationId);
@@ -393,7 +397,7 @@ export async function fetchGitHubInstallationDetails(
   events: string[];
   created_at: string;
 }> {
-  const credentials = getGitHubAppCredentials(appType);
+  const credentials = await getGitHubAppCredentials(appType);
 
   if (!credentials.appId || !credentials.privateKey) {
     throw new Error(`GitHub ${appType} App credentials not configured`);
@@ -486,7 +490,7 @@ export async function hasPRCommentWithMarker(
 ): Promise<boolean> {
   const tokenData = await generateGitHubInstallationToken(installationId, appType);
   const octokit = new Octokit({ auth: tokenData.token });
-  const appId = String(getGitHubAppCredentials(appType).appId);
+  const appId = String((await getGitHubAppCredentials(appType)).appId);
 
   const { comments, reachedScanLimit } = await scanPRIssueComments(octokit, owner, repo, prNumber);
 
@@ -645,7 +649,6 @@ export async function replyToReviewComment(
 
 const GitHubOAuthErrorResponseSchema = z.object({
   error: z.string().min(1),
-  error_description: z.string().optional(),
 });
 const GitHubOAuthTokenResponseSchema = z.object({
   access_token: z.string().min(1),
@@ -677,7 +680,7 @@ export async function exchangeGitHubOAuthCode(
   login: string;
   accessToken: string;
 }> {
-  const credentials = getGitHubAppCredentials(appType);
+  const credentials = await getGitHubAppCredentials(appType);
 
   if (!credentials.clientId || !credentials.clientSecret) {
     throw new Error(`Missing GitHub ${appType} App credentials`);
@@ -698,8 +701,11 @@ export async function exchangeGitHubOAuthCode(
       }),
     });
   } catch (error) {
-    logExceptInTest('[exchangeGitHubOAuthCode] Token exchange request failed', { error });
-    throw error;
+    logExceptInTest('[exchangeGitHubOAuthCode] Token exchange request failed');
+    if (error instanceof DOMException && error.name === 'TimeoutError') {
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    }
+    throw new Error('GitHub OAuth token exchange request failed');
   }
   if (!response.ok) {
     throw new Error(`GitHub OAuth code exchange failed (${response.status})`);
@@ -716,11 +722,7 @@ export async function exchangeGitHubOAuthCode(
   // already-used code), not a non-2xx status.
   const errorBody = GitHubOAuthErrorResponseSchema.safeParse(responseBody);
   if (errorBody.success) {
-    throw new Error(
-      `GitHub OAuth code exchange failed: ${errorBody.data.error}${
-        errorBody.data.error_description ? ` (${errorBody.data.error_description})` : ''
-      }`
-    );
+    throw new Error('GitHub OAuth code exchange failed');
   }
   const parsedToken = GitHubOAuthTokenResponseSchema.safeParse(responseBody);
   if (!parsedToken.success) {
@@ -733,9 +735,15 @@ export async function exchangeGitHubOAuthCode(
     auth: accessToken,
   });
 
-  const { data: githubUser } = await octokit.rest.users.getAuthenticated({
-    request: { signal: AbortSignal.timeout(10_000) },
-  });
+  const { data: githubUser } = await octokit.rest.users
+    .getAuthenticated({ request: { signal: AbortSignal.timeout(10_000) } })
+    .catch((error: unknown) => {
+      const message = 'GitHub OAuth authenticated user lookup failed';
+      if (isHttpError(error)) {
+        throw Object.assign(new Error(`${message} (${error.status})`), { status: error.status });
+      }
+      throw new Error(message);
+    });
 
   return {
     id: githubUser.id.toString(),
@@ -848,7 +856,7 @@ export async function findKiloReviewComment(
 ): Promise<{ commentId: number; body: string } | null> {
   const tokenData = await generateGitHubInstallationToken(installationId, appType);
   const octokit = new Octokit({ auth: tokenData.token });
-  const appId = String(getGitHubAppCredentials(appType).appId);
+  const appId = String((await getGitHubAppCredentials(appType)).appId);
 
   const { comments, reachedScanLimit } = await scanPRIssueComments(octokit, owner, repo, prNumber);
 
@@ -951,7 +959,7 @@ export async function fetchPRInlineComments(
 > {
   const tokenData = await generateGitHubInstallationToken(installationId, appType);
   const octokit = new Octokit({ auth: tokenData.token });
-  const appId = String(getGitHubAppCredentials(appType).appId);
+  const appId = String((await getGitHubAppCredentials(appType)).appId);
 
   const comments: Array<{
     id: number;
@@ -1965,7 +1973,14 @@ export async function fetchBatchedReviewDecisions(args: {
   } catch (error) {
     const rateLimitError = toGitHubRateLimitError(error);
     if (rateLimitError) throw rateLimitError;
-    throw error;
+    if (error instanceof GitHubGraphQlError) throw error;
+    const message = 'GitHub GraphQL request failed while reading review decisions';
+    if (isHttpError(error)) {
+      throw Object.assign(new GitHubGraphQlError(`${message} (${error.status})`), {
+        status: error.status,
+      });
+    }
+    throw new GitHubGraphQlError(message);
   }
 }
 
@@ -2066,7 +2081,7 @@ export async function getInstallationSettingsUrl(
   installationId: string,
   appType: GitHubAppType = 'standard'
 ): Promise<string> {
-  const credentials = getGitHubAppCredentials(appType);
+  const credentials = await getGitHubAppCredentials(appType);
 
   if (!credentials.appId || !credentials.privateKey) {
     throw new Error(`GitHub ${appType} App credentials not configured`);

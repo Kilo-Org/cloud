@@ -8,14 +8,10 @@ import { eq, sql } from 'drizzle-orm';
 import { getEnkryptSyncHealth } from './enkrypt-status';
 
 let mockEnabled = true;
-let mockApiKey: string | undefined = 'test-key';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   get ENKRYPT_SYNC_ENABLED() {
     return mockEnabled;
-  },
-  get ENKRYPT_API_KEY() {
-    return mockApiKey;
   },
 }));
 
@@ -59,7 +55,7 @@ describe('Enkrypt singleton health with PostgreSQL', () => {
 
   beforeEach(async () => {
     mockEnabled = true;
-    mockApiKey = 'test-key';
+    jest.replaceProperty(process, 'env', { ...process.env, ENKRYPT_API_KEY: 'test-key' });
     jest.spyOn(Date, 'now').mockReturnValue(now);
     await db.delete(enkrypt_sync_state).where(eq(enkrypt_sync_state.job_name, 'enkrypt'));
   });
@@ -242,7 +238,7 @@ describe('Enkrypt singleton health with PostgreSQL', () => {
   it.each([undefined, '', '  '])(
     'reports missing key %# without disguising it as healthy or never-run',
     async key => {
-      mockApiKey = key;
+      process.env.ENKRYPT_API_KEY = key;
       expect(await getEnkryptSyncHealth()).toEqual({
         status: 'degraded',
         reason: 'configuration',

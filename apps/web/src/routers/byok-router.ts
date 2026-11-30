@@ -1,3 +1,4 @@
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   ORGANIZATION_BILLING_ROLES,
@@ -66,7 +67,8 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { createGateway, generateText } from 'ai';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
-import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
+import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { ATTRIBUTION_HEADERS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/attribution-headers';
 import { getVercelInferenceProviderConfigForUserByok } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
@@ -1216,6 +1218,8 @@ export const byokRouter = createTRPCRouter({
         return testResultWithLegacyCopy({ outcome: 'deprecated-provider' });
       }
 
+      const platformCredentialUnavailable = new Error('Gateway platform credential is unavailable');
+
       async function setup() {
         const provider = UserByokProviderIdSchema.parse(decryptedKey.providerId);
         if (isByokPrivateProviderId(provider))
@@ -1227,13 +1231,19 @@ export const byokRouter = createTRPCRouter({
           return {
             finalProvider: provider,
             model: (
-              await createAiSdkProvider(directByokProvider, decryptedKey.decryptedAPIKey, model)
+              await createAiSdkProvider(
+                directByokProvider,
+                providerApiKeyHeaderValue(decryptedKey.decryptedAPIKey, 'raw'),
+                model
+              )
             )(model),
           };
         }
 
         if (provider === GatewayUserByokProviderIdSchema.enum['vercel-ai-gateway']) {
-          const userGateway = createGateway({ apiKey: decryptedKey.decryptedAPIKey });
+          const userGateway = createGateway({
+            apiKey: providerApiKeyHeaderValue(decryptedKey.decryptedAPIKey, 'raw'),
+          });
           return {
             finalProvider: provider,
             model: userGateway(model),
@@ -1250,18 +1260,23 @@ export const byokRouter = createTRPCRouter({
             model: createOpenAICompatible({
               name: 'openrouter',
               baseURL: OPENROUTER.apiUrl,
-              apiKey: decryptedKey.decryptedAPIKey,
+              apiKey: providerApiKeyHeaderValue(decryptedKey.decryptedAPIKey, 'raw'),
               headers: ATTRIBUTION_HEADERS,
             })(model),
           };
         }
 
         const [finalProvider, byokList] = getVercelInferenceProviderConfigForUserByok(decryptedKey);
+        const secretName = 'AI_GATEWAY_PROVIDER_API_KEY';
+        const apiKey = await readServerSecret(secretName, () =>
+          getEnvVariable('VERCEL_AI_GATEWAY_API_KEY')
+        ).catch((error: unknown) => {
+          if (!serverSecretFromSts(secretName)) throw error;
+          throw platformCredentialUnavailable;
+        });
         return {
           finalProvider,
-          model: createGateway({
-            apiKey: VERCEL_AI_GATEWAY.apiKey,
-          })(model),
+          model: createGateway({ apiKey: providerApiKeyHeaderValue(apiKey, 'raw') })(model),
           providerOptions: {
             gateway: {
               only: [finalProvider],
@@ -1304,7 +1319,10 @@ export const byokRouter = createTRPCRouter({
           model: testedModel,
         });
       } catch (e) {
-        const message = e instanceof Error ? e.message : undefined;
+        const message =
+          e === platformCredentialUnavailable
+            ? platformCredentialUnavailable.message
+            : 'BYOK key test request failed';
         logByokWarning('BYOK key test request failed', {
           providerId: decryptedKey.providerId,
           message,
@@ -1315,9 +1333,7 @@ export const byokRouter = createTRPCRouter({
         ) {
           return testResultWithLegacyCopy({ outcome: 'rejected' });
         }
-        return testResultWithLegacyCopy(
-          message ? { outcome: 'failed', detail: message } : { outcome: 'failed' }
-        );
+        return testResultWithLegacyCopy({ outcome: 'failed', detail: message });
       }
     }),
 

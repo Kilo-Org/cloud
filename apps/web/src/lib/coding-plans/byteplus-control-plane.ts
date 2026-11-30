@@ -3,10 +3,8 @@ import 'server-only';
 import { createHash, createHmac } from 'node:crypto';
 import * as z from 'zod';
 
-import {
-  BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID,
-  BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY,
-} from '@kilocode/web-shared/lib/config.server';
+import { BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 const BYTEPLUS_CONTROL_PLANE_URL = 'https://ark.ap-southeast-1.byteplusapi.com/';
 const BYTEPLUS_CONTROL_PLANE_HOST = 'ark.ap-southeast-1.byteplusapi.com';
@@ -297,7 +295,7 @@ async function callBytePlusControlPlane(
   body: BytePlusRequestBody
 ): Promise<unknown> {
   const accessKeyId = BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID;
-  const secretAccessKey = BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY;
+  const secretAccessKey = await readServerSecret('BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY');
   if (!accessKeyId || !secretAccessKey) {
     throw new BytePlusControlPlaneError('configuration');
   }

@@ -3,6 +3,7 @@ import { and, eq, inArray, isNotNull } from 'drizzle-orm';
 import { user_deletion_requests } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
 import { normalizeDeletionEmail } from '@/lib/user/deletion-queue/deletion-intake';
 import { ACTIVE_REQUEST_STATUSES } from '@/lib/user/deletion-queue/deletion-types';
@@ -14,13 +15,10 @@ export type ActiveDeletionFenceHit = {
 
 type FenceExecutor = Pick<typeof db, 'select'> | DrizzleTransaction;
 
-export async function findActiveDeletionByEmail(params: {
-  email: string;
-  executor?: FenceExecutor;
-}): Promise<ActiveDeletionFenceHit | null> {
-  const executor = params.executor ?? db;
-  const hmac = hmacDeletionEmail(normalizeDeletionEmail(params.email));
-
+async function findActiveDeletionByEmailHmac(
+  hmac: string,
+  executor: FenceExecutor
+): Promise<ActiveDeletionFenceHit | null> {
   const [row] = await executor
     .select({
       id: user_deletion_requests.id,
@@ -66,11 +64,16 @@ export async function assertNoActiveDeletionFence(params: {
   userId?: string;
   executor?: FenceExecutor;
 }): Promise<void> {
+  const hmac = await hmacDeletionEmail(normalizeDeletionEmail(params.email));
+  await assertNoActiveDeletionFenceForHmac(hmac, params);
+}
+
+async function assertNoActiveDeletionFenceForHmac(
+  hmac: string,
+  params: { userId?: string; executor?: FenceExecutor }
+): Promise<void> {
   const executor = params.executor ?? db;
-  const byEmail = await findActiveDeletionByEmail({
-    email: params.email,
-    executor,
-  });
+  const byEmail = await findActiveDeletionByEmailHmac(hmac, executor);
   if (byEmail) {
     throw new ActiveDeletionFenceError(byEmail.requestId);
   }
@@ -90,8 +93,20 @@ export async function authPassesDeletionFence(params: {
   userId?: string;
   executor?: FenceExecutor;
 }): Promise<boolean> {
+  let hmac: string;
   try {
-    await assertNoActiveDeletionFence(params);
+    hmac = await hmacDeletionEmail(normalizeDeletionEmail(params.email));
+  } catch (error) {
+    const selected = serverSecretFromSts('USER_DELETION_AUDIT_HMAC_KEY');
+    captureException(selected ? new Error('Deletion fence credential unavailable') : error, {
+      tags: { source: 'deletion-identity-fence' },
+    });
+    // Preserve the legacy fail-open path; a failed selected STS key must refuse the sign-in.
+    return !selected;
+  }
+
+  try {
+    await assertNoActiveDeletionFenceForHmac(hmac, params);
     return true;
   } catch (error) {
     if (error instanceof ActiveDeletionFenceError) {

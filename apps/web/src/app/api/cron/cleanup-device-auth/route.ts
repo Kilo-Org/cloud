@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   buildScheduledJobFailureEvent,
   buildScheduledJobSuccessEvent,
@@ -26,13 +27,14 @@ if (!CRON_SECRET) {
  * Cron job endpoint to cleanup expired device authorization requests
  */
 export async function GET(request: Request) {
+  const cronSecret = await readServerSecret('CRON_SECRET', CRON_SECRET).catch(() => '');
   // Verify authorization
   const authHeader = request.headers.get('authorization');
 
   // Check if authorization header matches the secret
   // Vercel sends: Authorization: Bearer <CRON_SECRET>
-  const expectedAuth = `Bearer ${CRON_SECRET}`;
-  if (authHeader !== expectedAuth) {
+  const expectedAuth = `Bearer ${cronSecret}`;
+  if (!cronSecret || authHeader !== expectedAuth) {
     sentryLogger(
       'cron',
       'warning'

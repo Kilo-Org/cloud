@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterAll } from '@jest/globals';
+import { describe, it, expect, beforeEach, afterEach, afterAll } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   exa_monthly_usage,
@@ -24,11 +24,6 @@ jest.mock('next/server', () => ({
   },
 }));
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...(jest.requireActual('@kilocode/web-shared/lib/config.server') as Record<string, unknown>),
-  EXA_API_KEY: 'test-exa-key',
-}));
-
 jest.mock('@kilocode/web-shared/lib/user/server');
 
 jest.mock('@/lib/exa-usage', () => {
@@ -48,6 +43,7 @@ const mockedRecordExaUsage = jest.mocked(recordExaUsage);
 const mockedCaptureException = jest.mocked(captureException);
 const mockedFetch = jest.fn() as jest.MockedFunction<typeof globalThis.fetch>;
 const originalFetch = globalThis.fetch;
+const originalExaApiKey = process.env.EXA_API_KEY;
 
 async function flushAfterCallbacks() {
   const callbacks = afterCallbacks.splice(0);
@@ -126,6 +122,12 @@ describe('Exa usage record across route, contract and writer', () => {
     jest.clearAllMocks();
     afterCallbacks = [];
     globalThis.fetch = mockedFetch;
+    process.env.EXA_API_KEY = 'test-exa-key';
+  });
+
+  afterEach(() => {
+    if (originalExaApiKey === undefined) delete process.env.EXA_API_KEY;
+    else process.env.EXA_API_KEY = originalExaApiKey;
   });
 
   afterAll(() => {

@@ -45,13 +45,14 @@ jest.mock('@/lib/integrations/oauth/workspace-installation-lock', () => ({
     ) => operation({})
   ),
 }));
-jest.mock('@/lib/bot', () => ({
-  bot: {
+jest.mock('@/lib/bot', () => {
+  const bot = {
     initialize: jest.fn(async () => undefined),
     getAdapter: jest.fn(() => ({ getInstallation: jest.fn(async () => null) })),
     getState: jest.fn(() => ({})),
-  },
-}));
+  };
+  return { getBot: async () => bot };
+});
 jest.mock('@/lib/bot-identity', () => ({
   linkKiloUser: jest.fn(),
   unlinkTeamKiloUsers: jest.fn(),
@@ -60,7 +61,7 @@ jest.mock('@/lib/bot/platform-helpers', () => ({
   canKiloUserAccessPlatformIntegration: jest.fn(),
   getPlatformIntegrationById: jest.fn(),
 }));
-jest.mock('@/lib/bot/platforms', () => ({ botPlatforms: {} }));
+jest.mock('@/lib/bot/platforms', () => ({ getBotPlatform: jest.fn() }));
 jest.mock('@/lib/bot/linear-link-state', () => ({
   verifyLinearBotLinkState: jest.fn(async () => null),
 }));

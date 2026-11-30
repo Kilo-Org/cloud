@@ -199,6 +199,7 @@ jobs:
             ':(exclude,glob)*.md' \
             && git diff --no-renames --quiet "$base_sha" "$target_sha" -- \
             .github/workflows/stage-vercel-deployment.yml \
+            .github/workflows/install-vercel-cli.yml \
             .github/workflows/decide-vercel-apps.yml \
             scripts/vercel-live-commit.mjs \
             scripts/vercel-app-decision.mjs \

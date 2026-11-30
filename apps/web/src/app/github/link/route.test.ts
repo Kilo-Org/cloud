@@ -53,7 +53,7 @@ describe('GET /github/link', () => {
     });
     mockedVerifyGitHubBotLinkState.mockResolvedValue(null);
     mockedCreateGitHubBotLinkState.mockResolvedValue('signed-state');
-    mockedGetGitHubAppCredentials.mockReturnValue({
+    mockedGetGitHubAppCredentials.mockResolvedValue({
       appId: 'app-id',
       privateKey: 'private-key',
       clientId: 'github-client-id',

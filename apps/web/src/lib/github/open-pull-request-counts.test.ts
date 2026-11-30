@@ -1,17 +1,21 @@
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  GITHUB_ADMIN_STATS_TOKEN: 'test-token',
-}));
-
 jest.mock('@kilocode/web-shared/lib/fetchWithBackoff', () => ({
   fetchWithBackoff: (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
     fetch(input, init),
 }));
 
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { parseGithubListPullRequestsSummaryResponse } from '@/lib/github/open-pull-request-counts';
+
+const originalEnv = process.env;
 
 beforeEach(() => {
   // Reset the module registry so each test gets a fresh import with clean caches.
   jest.resetModules();
+  process.env = { ...originalEnv, GITHUB_ADMIN_STATS_TOKEN: 'test-token' };
+});
+
+afterEach(() => {
+  process.env = originalEnv;
 });
 
 async function importModule() {
@@ -34,6 +38,78 @@ function emptyOrgMembersResponse(): Response {
 function orgMembersResponse(logins: string[]): Response {
   return mockGithubJsonResponse(logins.map(login => ({ login })));
 }
+
+it('rejects a malformed selected admin token before the GitHub request', async () => {
+  const originalReader = globalThis.__kilocodeServerSecretRead;
+  const fetchSpy = jest.spyOn(globalThis, 'fetch');
+  installServerSecretRead(
+    Object.assign(async () => 'fixture-token\r\ninvalid', {
+      fromSts: (name: string) => name === 'GITHUB_ADMIN_STATS_TOKEN',
+    })
+  );
+  try {
+    const { getKilocodeRepoOpenPullRequestCounts } = await importModule();
+    await expect(getKilocodeRepoOpenPullRequestCounts()).rejects.toHaveProperty(
+      'message',
+      'Invalid provider credential header'
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+  } finally {
+    globalThis.__kilocodeServerSecretRead = originalReader;
+    fetchSpy.mockRestore();
+  }
+});
+
+it('uses the current legacy admin token for each uncached request', async () => {
+  const { getKilocodeRepoOpenPullRequestCounts } = await importModule();
+  const fetchMock = jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async () => Response.json([]));
+  try {
+    await getKilocodeRepoOpenPullRequestCounts({ ttlMs: 0 });
+    const nextToken = 'rotated-fixture-token';
+    process.env.GITHUB_ADMIN_STATS_TOKEN = nextToken;
+    await getKilocodeRepoOpenPullRequestCounts({ ttlMs: 0 });
+    expect(
+      fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers).get('Authorization'))
+    ).toEqual(['Bearer test-token', `Bearer ${nextToken}`]);
+  } finally {
+    fetchMock.mockRestore();
+  }
+});
+
+it.each([
+  [
+    'HTTP failure',
+    () =>
+      new Response('synthetic-admin-provider-body', {
+        status: 503,
+        statusText: 'synthetic-admin-provider-status',
+      }),
+    'GitHub list pulls failed: 503',
+  ],
+  [
+    'invalid JSON',
+    () => new Response('synthetic-admin-provider-body'),
+    'GitHub list pulls returned an invalid response',
+  ],
+  [
+    'invalid schema',
+    () => Response.json('synthetic-admin-provider-body'),
+    'GitHub list pulls returned an invalid response',
+  ],
+] as const)('sanitizes %s from a pull request count read', async (_case, makeResponse, message) => {
+  const { getKilocodeRepoOpenPullRequestCounts } = await importModule();
+  const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(makeResponse());
+  try {
+    const request = getKilocodeRepoOpenPullRequestCounts();
+    await expect(request).rejects.toHaveProperty('message', message);
+    await expect(request).rejects.not.toHaveProperty('cause');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  } finally {
+    fetchMock.mockRestore();
+  }
+});
 
 describe('getKilocodeRepoOpenPullRequestsSummary bot author classification', () => {
   it('treats PRs authored by user.type === Bot as team PRs and excludes them from external list', async () => {

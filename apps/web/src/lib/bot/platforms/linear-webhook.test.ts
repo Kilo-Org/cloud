@@ -1,11 +1,8 @@
 import crypto from 'node:crypto';
-import { beforeEach, describe, expect, test } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import type { Chat } from 'chat';
 import type { LinearAdapter } from '@chat-adapter/linear';
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  LINEAR_WEBHOOK_SECRET: 'test-webhook-secret',
-}));
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
@@ -26,6 +23,14 @@ import { createLinearWebhookHandler } from './linear-webhook';
 import { MAX_WEBHOOK_BODY_BYTES } from '@/lib/webhook-body';
 
 const WEBHOOK_SECRET = 'test-webhook-secret';
+
+beforeEach(() => {
+  jest.replaceProperty(process, 'env', { ...process.env, LINEAR_WEBHOOK_SECRET: WEBHOOK_SECRET });
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
 
 function signLinearBody(body: string): string {
   return crypto.createHmac('sha256', WEBHOOK_SECRET).update(body).digest('hex');
@@ -71,6 +76,28 @@ describe('createLinearWebhookHandler signature verification', () => {
     handler = createLinearWebhookHandler(chat, linearAdapter);
   });
 
+  test('rejects an env-signed delivery when the selected signing secret is unavailable', async () => {
+    const originalReader = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(
+      Object.assign(
+        async () => {
+          throw new Error('fixture denied');
+        },
+        { fromSts: () => true }
+      )
+    );
+    try {
+      const body = signedBody({ type: 'Issue', action: 'create' }, Date.now());
+      const response = await handler(
+        makeRequest(body, { 'linear-signature': signLinearBody(body) })
+      );
+      expect(response.status).toBe(503);
+      expect(chat.initialize).not.toHaveBeenCalled();
+      expect(linearAdapter.handleWebhook).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalReader;
+    }
+  });
   test('rejects a signed body whose webhookTimestamp is outside the tolerance', async () => {
     const body = signedBody(
       { type: 'OAuthApp', action: 'revoked', organizationId: 'org-1' },

@@ -62,7 +62,7 @@ import {
   getDirectByokKeyLabel,
   getDirectByokModelChatApis,
   getDirectByokPolicyTarget,
-  supportsCatalogMode,
+  servesModelInCatalogMode,
   type DirectByokPolicyTarget,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import type {
@@ -279,7 +279,7 @@ async function resolveDirectByokModel(
     });
     return null;
   }
-  if (key.serveCatalogModels && supportsCatalogMode(directByok)) {
+  if (servesModelInCatalogMode(key, directByok, directByokModel)) {
     const catalogModelId = await getDirectByokCatalogModelId(directByokModel);
     decision.step({
       step: 'direct-byok-model',

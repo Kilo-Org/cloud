@@ -353,6 +353,41 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
       expect(result.error?.issues.every(issue => issue.path[0] === 'base_url')).toBe(true);
     }
   );
+
+  const withModel = (overrides: Record<string, unknown>) =>
+    definition({
+      models: [
+        {
+          id: 'coder',
+          internal_id: 'coder-v2',
+          context_length: 1000,
+          max_completion_tokens: 10,
+          ...overrides,
+        },
+      ],
+    });
+
+  it('accepts per-model base URL and catalog mode overrides', () => {
+    const result = ByokPrivateProviderDefinitionSchema.safeParse(
+      withModel({ base_url: 'https://other.acme.example/v2', serve_catalog_models: true })
+    );
+
+    expect(result.data?.models[0]).toMatchObject({
+      base_url: 'https://other.acme.example/v2',
+      serve_catalog_models: true,
+    });
+  });
+
+  it.each([
+    ['https://user:pass@other.acme.example/v1', 'must not contain a username or password'],
+    ['https://other.acme.example/models/{model}', 'must not contain { or }'],
+    ['https://other.acme.example/v1/', 'must not end with a slash'],
+    ['https://other.acme.example/v1?x=1', 'must not have a query or fragment'],
+  ])('validates a model base URL like the provider base URL (%s)', (base_url, message) => {
+    const result = ByokPrivateProviderDefinitionSchema.safeParse(withModel({ base_url }));
+
+    expect(result.error?.issues[0]).toMatchObject({ path: ['models', 0, 'base_url'], message });
+  });
 });
 
 describe('OrganizationBrowserAllowedOriginSchema', () => {

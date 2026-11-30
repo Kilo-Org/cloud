@@ -18,6 +18,7 @@ import {
   getByokPrivateProviders,
   getDirectByokCatalogModelIds,
   getDirectByokModel,
+  servesModelInCatalogMode,
   supportsCatalogMode,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { getOpenAiChatGptCandidateModel } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
@@ -196,7 +197,7 @@ async function hasDirectByokForModel(params: {
       enabled => enabled.providerId === directByok.provider.id
     );
     return (
-      key !== undefined && !(key.serveCatalogModels && supportsCatalogMode(directByok.provider))
+      key !== undefined && !servesModelInCatalogMode(key, directByok.provider, directByok.model)
     );
   }
 

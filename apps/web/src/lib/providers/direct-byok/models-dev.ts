@@ -49,6 +49,11 @@ export const ModelsDevModelSchema = z.object({
 export type ModelsDevModel = z.infer<typeof ModelsDevModelSchema>;
 
 export const ModelsDevProviderSchema = z.object({
+  name: z.string().optional().catch(undefined),
+  /** The AI SDK package that talks to the provider. */
+  npm: z.string().optional().catch(undefined),
+  /** The API root, when the SDK package has no default for it; may hold `${VAR}` templates. */
+  api: z.string().optional().catch(undefined),
   models: z.record(z.string(), ModelsDevModelSchema),
 });
 

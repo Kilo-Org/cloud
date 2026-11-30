@@ -231,7 +231,7 @@ describe('queryContainerUsageAnalytics', () => {
     ]);
     expect(result.usagePartialRunKeys).toEqual(['run-2']);
     expect(result.issues).toEqual([
-      expect.stringContaining('run run-2 window 0 returned partial data: run 2 partial'),
+      'containersUsageAdaptiveGroups run run-2 window 0 returned partial data.',
     ]);
     expect(result.issues.join(' ')).not.toContain('run run-1');
   });
@@ -266,19 +266,62 @@ describe('queryContainerUsageAnalytics', () => {
 
     await expect(
       queryContainerUsageAnalytics({ runs }, { ...options, fetch })
-    ).rejects.toMatchObject({ code: 'graphql_error' });
+    ).rejects.toMatchObject({
+      code: 'graphql_error',
+      message: 'Cloudflare Analytics returned an unscoped batch error.',
+    });
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it.each([
-    ['HTTP failure', () => response({ error: 'denied' }, { status: 403 }), 'http_error'],
-    ['invalid JSON', () => response('<html>bad gateway</html>'), 'invalid_json'],
-  ])('rejects %s safely', async (_name, failingResponse, code) => {
-    const fetch = jest.fn(async () => failingResponse()) as typeof globalThis.fetch;
-    await expect(queryContainerUsageAnalytics(input, { ...options, fetch })).rejects.toMatchObject({
-      code,
-    });
-  });
+    [
+      'HTTP failure',
+      () => response({ error: 'synthetic-usage-provider-detail' }, { status: 403 }),
+      'http_error',
+      'Cloudflare Analytics returned HTTP 403. Verify the token scope and retry.',
+    ],
+    [
+      'unreadable body',
+      () => {
+        const body = new ReadableStream({
+          start(controller) {
+            controller.error(new Error('synthetic-usage-provider-detail'));
+          },
+        });
+        return new Response(body);
+      },
+      'network_error',
+      'Cloudflare Analytics response could not be read.',
+    ],
+    [
+      'invalid JSON',
+      () => response('synthetic-usage-provider-detail'),
+      'invalid_json',
+      'Cloudflare Analytics returned a non-JSON response.',
+    ],
+    [
+      'invalid settings schema',
+      () => response({ data: 'synthetic-usage-provider-detail' }),
+      'invalid_response_shape',
+      'Cloudflare Analytics settings response had an unexpected shape.',
+    ],
+    [
+      'a settings GraphQL error',
+      () => response({ data: null, errors: [{ message: 'synthetic-usage-provider-detail' }] }),
+      'graphql_error',
+      'Cloudflare Analytics settings query failed.',
+    ],
+  ] as const)(
+    'rejects %s with a fixed diagnostic',
+    async (_name, failingResponse, code, message) => {
+      const fetch = jest.fn<typeof globalThis.fetch>().mockResolvedValue(failingResponse());
+      const error = await queryContainerUsageAnalytics(input, { ...options, fetch }).catch(
+        (e: unknown) => e
+      );
+      expect(error).toMatchObject({ code, message });
+      expect(error).not.toHaveProperty('cause');
+    }
+  );
 
   it('distinguishes GraphQL failure from usable partial data', async () => {
     const hardFailure = requestCapture((_request, index) =>
@@ -286,7 +329,10 @@ describe('queryContainerUsageAnalytics', () => {
     );
     await expect(
       queryContainerUsageAnalytics(input, { ...options, fetch: hardFailure.fetch })
-    ).rejects.toMatchObject({ code: 'graphql_error' });
+    ).rejects.toMatchObject({
+      code: 'graphql_error',
+      message: 'Cloudflare Analytics usage query failed.',
+    });
 
     const partial = requestCapture((_request, index) =>
       response(

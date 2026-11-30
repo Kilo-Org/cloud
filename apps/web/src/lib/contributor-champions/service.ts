@@ -2,12 +2,10 @@ import 'server-only';
 
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { fetchWithBackoff } from '@kilocode/web-shared/lib/fetchWithBackoff';
-import {
-  CONTRIBUTOR_CHAMPION_TEAM_EMAILS,
-  GITHUB_ADMIN_STATS_TOKEN,
-} from '@kilocode/web-shared/lib/config.server';
+import { CONTRIBUTOR_CHAMPION_TEAM_EMAILS } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
+import { readGitHubAdminJson } from '@/lib/integrations/platforms/github/admin-response';
 import teamLoginsJson from '@/data/contributor-champion-kilo-team.json';
 import {
   contributor_champion_contributors,
@@ -327,7 +325,7 @@ function parseContributorTier(value: string | null): ContributorTier | null {
 }
 
 async function getGithubTokenOrThrow(): Promise<string> {
-  const token = await readServerSecret('GITHUB_ADMIN_STATS_TOKEN', GITHUB_ADMIN_STATS_TOKEN);
+  const token = await readServerSecret('GITHUB_ADMIN_STATS_TOKEN');
   if (!token) {
     throw new Error(
       'Missing env var GITHUB_ADMIN_STATS_TOKEN; required for contributor champions sync.'
@@ -414,15 +412,11 @@ async function listMergedPullRequestsSince(options: {
     url.searchParams.set('per_page', String(perPage));
     url.searchParams.set('page', String(page));
 
-    const response = await githubRequest(url.toString());
-    if (!response.ok) {
-      const body = await response.text().catch(() => '');
-      throw new Error(
-        `GitHub search PRs failed: ${response.status} ${response.statusText}${body ? ` - ${body}` : ''}`
-      );
-    }
-
-    const searchResult = SEARCH_PULL_REQUEST_LIST_SCHEMA.parse(await response.json());
+    const searchResult = await readGitHubAdminJson(
+      await githubRequest(url.toString()),
+      SEARCH_PULL_REQUEST_LIST_SCHEMA,
+      'search PRs'
+    );
 
     for (const pullRequest of searchResult.items) {
       const mergedAt = pullRequest.pull_request?.merged_at ?? null;
@@ -467,7 +461,11 @@ async function getPullRequestAuthorEmail(options: {
     return null;
   }
 
-  const commits = PULL_REQUEST_COMMITS_SCHEMA.parse(await response.json());
+  const commits = await readGitHubAdminJson(
+    response,
+    PULL_REQUEST_COMMITS_SCHEMA,
+    'list PR commits'
+  );
   const authorLoginLower = options.authorLogin.toLowerCase();
 
   // Only an email from a commit GitHub attributes to the PR author identifies the contributor.

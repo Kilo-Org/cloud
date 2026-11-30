@@ -1,6 +1,7 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
+import * as z from 'zod';
 
 export type ControllerTelemetryRow = {
   timestamp: string;
@@ -15,6 +16,20 @@ export type AnalyticsEngineResponse<T> = {
   meta: { name: string; type: string }[];
   rows: number;
 };
+
+const DiskUsageResponseSchema = z.looseObject({
+  data: z.array(
+    z.looseObject({
+      timestamp: z.string(),
+      sandbox_id: z.string(),
+      machine_id: z.string(),
+      disk_used_bytes: z.number(),
+      disk_total_bytes: z.number(),
+    })
+  ),
+  meta: z.array(z.looseObject({ name: z.string(), type: z.string() })),
+  rows: z.number(),
+});
 
 function isSafeIdentifier(value: string): boolean {
   return /^[A-Za-z0-9_-]+$/.test(value);
@@ -64,5 +79,9 @@ export async function queryDiskUsage(
     throw new Error(`Analytics Engine API error: ${response.status}`);
   }
 
-  return response.json() as Promise<AnalyticsEngineResponse<ControllerTelemetryRow>>;
+  try {
+    return DiskUsageResponseSchema.parse(await response.json());
+  } catch {
+    throw new Error('Analytics Engine returned an invalid response');
+  }
 }

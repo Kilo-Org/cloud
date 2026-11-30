@@ -175,7 +175,7 @@ describe('queryContainerMetricsAnalytics', () => {
     expect(JSON.stringify(result)).not.toContain('analytics-token');
   });
 
-  it('reports single-window unscoped GraphQL errors as partial results', async () => {
+  it('reports single-window unscoped GraphQL errors as partial without provider text', async () => {
     let requestCount = 0;
     const fetch = jest.fn(async () => {
       requestCount += 1;
@@ -196,9 +196,56 @@ describe('queryContainerMetricsAnalytics', () => {
     ).resolves.toEqual({
       rows: [],
       partial: true,
-      issues: ['Account data is incomplete'],
+      issues: ['Cloudflare Analytics metrics query reported a GraphQL error.'],
     });
   });
+
+  it.each([
+    [
+      'HTTP failure',
+      () => new Response('synthetic-metrics-provider-detail', { status: 502 }),
+      'http_error',
+      'Cloudflare Analytics returned HTTP 502. Verify the token scope and retry.',
+    ],
+    [
+      'unreadable body',
+      () => {
+        const body = new ReadableStream({
+          start(controller) {
+            controller.error(new Error('synthetic-metrics-provider-detail'));
+          },
+        });
+        return new Response(body);
+      },
+      'network_error',
+      'Cloudflare Analytics response could not be read.',
+    ],
+    [
+      'invalid JSON',
+      () => new Response('synthetic-metrics-provider-detail'),
+      'invalid_json',
+      'Cloudflare Analytics returned a non-JSON response.',
+    ],
+    [
+      'unavailable settings with a GraphQL error',
+      () => response({ data: null, errors: [{ message: 'synthetic-metrics-provider-detail' }] }),
+      'dataset_unavailable',
+      'Cloudflare Analytics dataset containersMetricsAdaptiveGroups is unavailable.',
+    ],
+  ] as const)(
+    'rejects %s with a fixed diagnostic',
+    async (_name, providerResponse, code, message) => {
+      const fetch = jest.fn<typeof globalThis.fetch>().mockResolvedValue(providerResponse());
+      const error = await queryContainerMetricsAnalytics(input, {
+        fetch,
+        accountId: 'account-id',
+        apiToken: 'analytics-token',
+      }).catch((e: unknown) => e);
+
+      expect(error).toMatchObject({ code, message });
+      expect(error).not.toHaveProperty('cause');
+    }
+  );
 
   it('fails before the workload query when required fields are unavailable', async () => {
     const fetch = jest.fn(async () =>
@@ -262,6 +309,9 @@ describe('queryContainerMetricsAnalytics', () => {
         apiToken: 'analytics-token',
         now: () => new Date('2026-08-01T00:00:00.000Z'),
       })
-    ).rejects.toMatchObject({ code: 'invalid_response_shape' });
+    ).rejects.toMatchObject({
+      code: 'invalid_response_shape',
+      message: 'Cloudflare Analytics metrics response had an unexpected shape.',
+    });
   });
 });

@@ -1,4 +1,4 @@
-import { DISCORD_OAUTH_BOT_TOKEN, DISCORD_SERVER_ID } from '@kilocode/web-shared/lib/config.server';
+import { DISCORD_SERVER_ID } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { buildDiscordApiUrl, parseDiscordSnowflake } from '@/lib/discord-bot/discord-id';
@@ -12,11 +12,9 @@ import { buildDiscordApiUrl, parseDiscordSnowflake } from '@/lib/discord-bot/dis
  * throws on unexpected API errors.
  */
 export async function checkDiscordGuildMembership(discordUserId: string): Promise<boolean> {
-  const botToken = await readServerSecret('DISCORD_OAUTH_BOT_TOKEN', DISCORD_OAUTH_BOT_TOKEN).catch(
-    () => {
-      throw new Error('Discord guild membership credentials unavailable');
-    }
-  );
+  const botToken = await readServerSecret('DISCORD_OAUTH_BOT_TOKEN').catch(() => {
+    throw new Error('Discord guild membership credentials unavailable');
+  });
   if (!botToken || !DISCORD_SERVER_ID) {
     throw new Error('DISCORD_OAUTH_BOT_TOKEN or DISCORD_SERVER_ID not configured');
   }

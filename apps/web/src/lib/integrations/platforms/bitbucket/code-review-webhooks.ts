@@ -1,10 +1,7 @@
 import 'server-only';
 
 import { z } from 'zod';
-import {
-  BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL,
-  BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS,
-} from '@kilocode/web-shared/lib/config.server';
+import { BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { ensureBotUserForOrg } from '@/lib/bot-users/bot-user-service';
@@ -72,10 +69,7 @@ export function buildBitbucketCodeReviewWebhookUrl(integrationId: string): strin
 async function activeSigningKey(): Promise<Uint8Array> {
   try {
     return parseBitbucketWebhookSigningKeyring(
-      await readServerSecret(
-        'BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS',
-        BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS
-      )
+      await readServerSecret('BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS')
     ).active;
   } catch {
     throw new BitbucketCodeReviewWebhookConfigurationError('signing_configuration_invalid');

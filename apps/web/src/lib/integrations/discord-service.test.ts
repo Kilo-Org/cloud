@@ -1,7 +1,5 @@
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  DISCORD_BOT_TOKEN: 'bot-token',
   DISCORD_CLIENT_ID: 'client-id',
-  DISCORD_CLIENT_SECRET: 'client-secret',
 }));
 
 const mockLimit = jest.fn();
@@ -115,6 +113,21 @@ import {
 
 const owner = { type: 'user', id: 'user-1' } satisfies Owner;
 
+let previousEnv: NodeJS.ProcessEnv;
+beforeEach(() => {
+  previousEnv = process.env;
+  process.env = {
+    ...previousEnv,
+    DISCORD_BOT_TOKEN: 'bot-token',
+    DISCORD_CLIENT_SECRET: 'client-secret',
+  };
+});
+
+afterEach(() => {
+  process.env = previousEnv;
+  jest.restoreAllMocks();
+});
+
 describe('Discord OAuth credentials', () => {
   it('forwards the selected secret unchanged without surfacing a provider error body', async () => {
     const secret = '  fixture+secret\r\n';
@@ -139,6 +152,21 @@ describe('Discord OAuth credentials', () => {
       globalThis.__kilocodeServerSecretRead = originalReader;
       fetchSpy.mockRestore();
     }
+  });
+
+  it.each([
+    ['synthetic-oauth-marker', 'Discord OAuth returned invalid JSON'],
+    ['null', 'Discord OAuth error: No access token received'],
+    [
+      '{"access_token":"fixture","guild":{"name":["synthetic-oauth-marker"]}}',
+      'Discord OAuth returned invalid payload',
+    ],
+  ])('reports only fixed errors for invalid token responses', async (body, message) => {
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body));
+
+    const result = exchangeDiscordCode('fixture-code');
+    await expect(result).rejects.toHaveProperty('message', message);
+    await expect(result).rejects.not.toHaveProperty('cause');
   });
 });
 
@@ -174,10 +202,6 @@ function buildDiscordIntegration(overrides: Record<string, unknown> = {}) {
 }
 
 describe('discord-service API URL validation', () => {
-  beforeEach(() => {
-    jest.restoreAllMocks();
-  });
-
   it('does not post a message when the channel ID is malformed', async () => {
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
 
@@ -236,6 +260,18 @@ describe('discord-service API URL validation', () => {
       expect.objectContaining({ method: 'POST' })
     );
   });
+
+  it.each(['synthetic-discord-message-marker', '{"id":"synthetic-discord-message-marker"}'])(
+    'returns a fixed failure for a malformed successful message response',
+    async body => {
+      jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body));
+
+      await expect(postDiscordMessage('123456789012345678', 'hello')).resolves.toEqual({
+        ok: false,
+        error: 'Discord message returned invalid payload',
+      });
+    }
+  );
 
   it('does not dispatch REST requests with a malformed selected Discord bot token', async () => {
     const originalReader = globalThis.__kilocodeServerSecretRead;
@@ -1162,26 +1198,13 @@ describe('discord-service guild membership probe without a token', () => {
   const guildId = '123456789012345678';
 
   it('reports an unconfigured bot token as unreachable without a request', async () => {
-    jest.resetModules();
-    jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
-      DISCORD_BOT_TOKEN: '',
-      DISCORD_CLIENT_ID: 'client-id',
-      DISCORD_CLIENT_SECRET: 'client-secret',
-    }));
+    delete process.env.DISCORD_BOT_TOKEN;
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
 
-    try {
-      const { probeBotInGuild: probeWithoutToken } = await import('./discord-service');
-
-      await expect(probeWithoutToken(guildId)).resolves.toEqual({
-        status: 'unreachable',
-        reason: 'not_configured',
-      });
-      expect(fetchSpy).not.toHaveBeenCalled();
-    } finally {
-      jest.dontMock('@kilocode/web-shared/lib/config.server');
-      jest.resetModules();
-      fetchSpy.mockRestore();
-    }
+    await expect(probeBotInGuild(guildId)).resolves.toEqual({
+      status: 'unreachable',
+      reason: 'not_configured',
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

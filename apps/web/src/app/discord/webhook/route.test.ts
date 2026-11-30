@@ -21,7 +21,6 @@ jest.mock('next/server', () => ({
   after: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  DISCORD_BOT_TOKEN: 'test-bot-token',
   DISCORD_PUBLIC_KEY: 'test-public-key',
 }));
 jest.mock('@kilocode/web-shared/lib/redis', () => {
@@ -130,6 +129,7 @@ describe('Discord forwarded message admission', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.replaceProperty(process, 'env', { ...process.env, DISCORD_BOT_TOKEN: 'test-bot-token' });
     acceptedUntil.clear();
     afterCallbacks.length = 0;
     nowMs = 0;

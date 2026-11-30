@@ -8,6 +8,7 @@ import {
   isInstanceKeyedSandboxId,
   instanceIdFromSandboxId,
 } from '@kilocode/worker-utils/instance-id';
+import * as z from 'zod';
 
 type QueryType = 'instance-events' | 'all-events';
 
@@ -108,11 +109,13 @@ FORMAT JSON`;
   }
 }
 
-type AnalyticsEngineResponse = {
-  data: Record<string, unknown>[];
-  meta: { name: string; type: string }[];
-  rows: number;
-};
+const AnalyticsEngineResponseSchema = z.looseObject({
+  data: z.array(z.record(z.string(), z.unknown())),
+  meta: z.array(z.looseObject({ name: z.string(), type: z.string() })),
+  rows: z.number(),
+});
+
+type AnalyticsEngineResponse = z.infer<typeof AnalyticsEngineResponseSchema>;
 
 export async function GET(
   request: NextRequest
@@ -202,6 +205,13 @@ export async function GET(
     );
   }
 
-  const result: AnalyticsEngineResponse = await response.json();
-  return NextResponse.json(result);
+  try {
+    const result = AnalyticsEngineResponseSchema.parse(await response.json());
+    return NextResponse.json(result);
+  } catch {
+    return NextResponse.json(
+      { error: 'Analytics Engine returned an invalid response' },
+      { status: 500 }
+    );
+  }
 }

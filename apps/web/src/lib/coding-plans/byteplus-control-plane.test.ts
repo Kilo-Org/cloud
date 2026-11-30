@@ -1,6 +1,5 @@
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID: 'test-access',
-  BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY: 'test-secret',
 }));
 
 import {
@@ -50,6 +49,10 @@ afterEach(() => {
 
 describe('BytePlus control-plane client', () => {
   beforeEach(() => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY: 'test-secret',
+    });
     jest.useFakeTimers().setSystemTime(FIXED_NOW);
   });
 

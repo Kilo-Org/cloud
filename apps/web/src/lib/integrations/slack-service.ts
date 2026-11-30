@@ -905,6 +905,20 @@ export type SlackPostMessageResponse = {
   error?: string;
 };
 
+function slackActionFailure(message: string, error: unknown): string {
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === 'slack_webapi_http_error' &&
+    'statusCode' in error &&
+    typeof error.statusCode === 'number'
+  ) {
+    return `${message}: HTTP ${error.statusCode}`;
+  }
+  return message;
+}
+
 /**
  * Post a message to Slack using an access token directly
  */
@@ -913,7 +927,7 @@ export async function postSlackMessageByAccessToken(
   params: PostSlackMessageParams
 ): Promise<SlackPostMessageResponse> {
   try {
-    const client = new WebClient(accessToken);
+    const client = new WebClient(accessToken, { logger: createSlackApiLogger() });
     const result = await client.chat.postMessage({
       channel: params.channel,
       text: params.text,
@@ -922,14 +936,12 @@ export async function postSlackMessageByAccessToken(
     });
 
     if (!result.ok) {
-      return { ok: false, error: result.error || 'Unknown error' };
+      return { ok: false, error: 'Slack message post failed' };
     }
 
     return { ok: true, ts: result.ts };
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    console.error('[SlackService] Error posting message:', errorMessage);
-    return { ok: false, error: errorMessage };
+    return { ok: false, error: slackActionFailure('Slack message post failed', error) };
   }
 }
 
@@ -949,7 +961,7 @@ export async function addSlackReactionByAccessToken(
   params: { channel: string; timestamp: string; name: string }
 ): Promise<SlackReactionResponse> {
   try {
-    const client = new WebClient(accessToken);
+    const client = new WebClient(accessToken, { logger: createSlackApiLogger() });
     const result = await client.reactions.add({
       channel: params.channel,
       timestamp: params.timestamp,
@@ -957,14 +969,12 @@ export async function addSlackReactionByAccessToken(
     });
 
     if (!result.ok) {
-      return { ok: false, error: result.error || 'Unknown error' };
+      return { ok: false, error: 'Slack add reaction failed' };
     }
 
     return { ok: true };
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    console.error('[SlackService] Error adding reaction:', errorMessage);
-    return { ok: false, error: errorMessage };
+    return { ok: false, error: slackActionFailure('Slack add reaction failed', error) };
   }
 }
 
@@ -976,7 +986,7 @@ export async function removeSlackReactionByAccessToken(
   params: { channel: string; timestamp: string; name: string }
 ): Promise<SlackReactionResponse> {
   try {
-    const client = new WebClient(accessToken);
+    const client = new WebClient(accessToken, { logger: createSlackApiLogger() });
     const result = await client.reactions.remove({
       channel: params.channel,
       timestamp: params.timestamp,
@@ -984,13 +994,11 @@ export async function removeSlackReactionByAccessToken(
     });
 
     if (!result.ok) {
-      return { ok: false, error: result.error || 'Unknown error' };
+      return { ok: false, error: 'Slack remove reaction failed' };
     }
 
     return { ok: true };
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    console.error('[SlackService] Error removing reaction:', errorMessage);
-    return { ok: false, error: errorMessage };
+    return { ok: false, error: slackActionFailure('Slack remove reaction failed', error) };
   }
 }

@@ -256,6 +256,71 @@ describe('codeIndexing.deleteBeforeDate authorization', () => {
     });
   });
 
+  test.each([
+    ['invalid JSON', () => new Response('synthetic-qdrant-provider-detail')],
+    [
+      'invalid telemetry fields',
+      () =>
+        Response.json({ result: { memory: { active_bytes: 'synthetic-qdrant-provider-detail' } } }),
+    ],
+  ] as const)(
+    'redacts an HTTP 200 telemetry response with %s in tRPC and Sentry',
+    async (_name, response) => {
+      await withEnforcedAdminNetwork(async () => {
+        const caller = await createSessionCallerForUser(admin.id, {
+          headers: ALLOWED_ADMIN_ADDRESS,
+        });
+        const fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValue(response());
+        const capture = jest.mocked(captureException);
+        capture.mockClear();
+        try {
+          const error = await caller.codeIndexing.admin.getClusterStatus().catch((e: unknown) => e);
+          const diagnostic = {
+            code: 'INTERNAL_SERVER_ERROR',
+            message: 'Qdrant telemetry returned an invalid response',
+          };
+          expect(error).toMatchObject(diagnostic);
+          expect(capture).toHaveBeenCalledWith(expect.objectContaining(diagnostic));
+          expect(inspect([error, capture.mock.calls], { depth: null })).not.toContain(
+            'synthetic-qdrant-provider-detail'
+          );
+          expect(fetchSpy).toHaveBeenCalledTimes(1);
+        } finally {
+          fetchSpy.mockRestore();
+        }
+      });
+    }
+  );
+
+  test('preserves normalized Qdrant telemetry and missing-field defaults', async () => {
+    await withEnforcedAdminNetwork(async () => {
+      const caller = await createSessionCallerForUser(admin.id, { headers: ALLOWED_ADMIN_ADDRESS });
+      const fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+        Response.json({
+          status: 'ok',
+          result: {
+            memory: { active_bytes: 100 },
+            app: { version: '1.10.0', system: { cores: 4 } },
+            collections: { collections: [{ vectors: 2, optimizers_status: 'ok' }] },
+          },
+        })
+      );
+      try {
+        await expect(caller.codeIndexing.admin.getClusterStatus()).resolves.toMatchObject({
+          memoryActiveBytes: 100,
+          memoryAllocatedBytes: 0,
+          cpuCores: 4,
+          distribution: 'unknown',
+          qdrantVersion: '1.10.0',
+          mainCollectionPoints: 2,
+          mainCollectionOptimizersStatus: 'ok',
+        });
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+  });
+
   test('refuses an ordinary organization member and leaves the index intact', async () => {
     await insertManifestRow({
       organizationId: organization.id,

@@ -39,12 +39,22 @@ describe('queryAnalyticsEngine', () => {
     });
   });
 
-  it('rejects rows that do not match the schema', async () => {
-    jest.spyOn(global, 'fetch').mockResolvedValue(Response.json({ data: [{ model: 1 }] }));
-
-    await expect(
-      queryAnalyticsEngine('SELECT 1 FORMAT JSON', RowSchema, { timeoutMs: 1000 })
-    ).rejects.toThrow();
+  it.each([
+    ['invalid JSON', () => new Response('synthetic-analytics-provider-detail')],
+    ['invalid envelope', () => Response.json({ data: 'synthetic-analytics-provider-detail' })],
+    [
+      'invalid rows',
+      () => Response.json({ data: [{ model: 'synthetic-analytics-provider-detail' }] }),
+    ],
+  ] as const)('discards provider details for %s', async (_name, response) => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(response());
+    const error = await queryAnalyticsEngine(
+      'SELECT 1 FORMAT JSON',
+      z.object({ model: z.literal('expected-model') }),
+      { timeoutMs: 1000 }
+    ).catch((e: unknown) => e);
+    expect(error).toHaveProperty('message', 'Analytics Engine returned an invalid response');
+    expect(error).not.toHaveProperty('cause');
   });
 
   it('reports the failed status without echoing the upstream body', async () => {

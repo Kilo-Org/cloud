@@ -2,7 +2,7 @@ import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { posthogQueryRedisKey } from '@kilocode/web-shared/lib/redis-keys';
-import * as z from 'zod';
+import type * as z from 'zod';
 
 /**
  * NOTE: This is a copy from the landing page project.
@@ -15,6 +15,15 @@ export type PostHogQueryResponse =
       body: { results?: unknown[][] };
     }
   | { status: 'error'; statusCode: number; error: { error: string } };
+
+function isPostHogQueryBody(body: unknown): body is { results?: unknown[][] } {
+  return (
+    typeof body === 'object' &&
+    body !== null &&
+    !Array.isArray(body) &&
+    (!('results' in body) || (Array.isArray(body.results) && body.results.every(Array.isArray)))
+  );
+}
 
 /**
  * Execute a HogQL query against PostHog's query API
@@ -55,10 +64,9 @@ export async function posthogQuery(name: string, query: string): Promise<PostHog
     };
   }
 
-  return {
-    status: 'ok',
-    body: await response.json(),
-  };
+  const body: unknown = await response.json().catch(() => null);
+  if (!isPostHogQueryBody(body)) throw new Error('PostHog query returned invalid payload');
+  return { status: 'ok', body };
 }
 
 const CACHE_TTL_SECONDS = 60 * 60 * 24; // 24 hours
@@ -68,7 +76,7 @@ export function cachedPosthogQuery<Output>(schema: z.ZodType<Output[]>) {
   const parse = (name: string, raw: unknown): Output[] => {
     const result = schema.safeParse(raw);
     if (!result.success) {
-      throw new Error(`${name} parse failed: ${z.prettifyError(result.error)}`);
+      throw new Error(`${name} parse failed`);
     }
     return result.data;
   };
@@ -86,7 +94,13 @@ export function cachedPosthogQuery<Output>(schema: z.ZodType<Output[]>) {
     const redis = await getRedisClient();
     const cached = await redis.get<string>(key);
     if (cached !== null) {
-      const data = parse(name, JSON.parse(cached));
+      let raw: unknown;
+      try {
+        raw = JSON.parse(cached);
+      } catch {
+        throw new Error(`${name} parse failed`);
+      }
+      const data = parse(name, raw);
       memoryCache.set(name, { value: data, at: Date.now() });
       return data;
     }
@@ -94,7 +108,7 @@ export function cachedPosthogQuery<Output>(schema: z.ZodType<Output[]>) {
     const startTime = performance.now();
     const response = await posthogQuery(name, query);
     if (response.status !== 'ok') {
-      throw new Error(`${name} query failed: ${JSON.stringify(response.error, undefined, 2)}`);
+      throw new Error(`${name} query failed: HTTP ${response.statusCode}`);
     }
     const data = parse(name, response.body.results);
     console.debug(

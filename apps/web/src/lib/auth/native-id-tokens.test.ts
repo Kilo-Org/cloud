@@ -17,14 +17,10 @@ jest.mock('google-auth-library');
 // GOOGLE_IOS_CLIENT_ID is mutable (via the getter) so a test can simulate it being unset.
 const mockConfig = {
   GOOGLE_IOS_CLIENT_ID: 'ios-client-id',
-  GOOGLE_CLIENT_SECRET: 'web-client-secret',
   APPLE_APP_BUNDLE_ID: 'com.kilocode.kiloapp',
 };
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   GOOGLE_CLIENT_ID: 'web-client-id',
-  get GOOGLE_CLIENT_SECRET() {
-    return mockConfig.GOOGLE_CLIENT_SECRET;
-  },
   get GOOGLE_IOS_CLIENT_ID() {
     return mockConfig.GOOGLE_IOS_CLIENT_ID;
   },
@@ -809,13 +805,18 @@ describe('verifyNativeGoogleIdToken', () => {
 describe('exchangeNativeGoogleAuthCode', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockConfig.GOOGLE_CLIENT_SECRET = 'web-client-secret';
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      GOOGLE_CLIENT_SECRET: 'web-client-secret',
+    });
     jest.mocked(redisClient.set).mockResolvedValue('OK');
     // Every exchange fetches the certificates before it redeems the code, so
     // each case starts with a served set. A case that exercises the fault
     // overrides this with its own rejection.
     mockGetFederatedSignonCertsAsync.mockResolvedValue({ certs: { key: 'certificate' } });
   });
+
+  afterEach(() => jest.restoreAllMocks());
 
   it('exchanges a serverAuthCode and returns verified Google user data', async () => {
     mockGetToken.mockResolvedValue({
@@ -971,7 +972,7 @@ describe('exchangeNativeGoogleAuthCode', () => {
   });
 
   it('throws a plain Error when credentials are not configured', async () => {
-    mockConfig.GOOGLE_CLIENT_SECRET = '';
+    delete process.env.GOOGLE_CLIENT_SECRET;
     await expect(exchangeNativeGoogleAuthCode('auth-code')).rejects.toThrow(
       'GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET is not configured'
     );

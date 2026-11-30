@@ -1,4 +1,3 @@
-import { debugSaveProxyResponseStream } from '../../debugUtils';
 import { fetchWithBackoff } from '../../fetchWithBackoff';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -37,6 +36,7 @@ import type { Dispatcher } from 'undici';
 import { fetchClaudeWithRetry } from '@kilocode/web-shared/lib/auth/claude/http';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
+import { providerApiKeyHeaderValue } from './provider-api-key-header';
 
 type UpstreamFetchFailureFamily =
   | 'request_timeout'
@@ -813,7 +813,7 @@ export async function fetchGeneration(messageId: string, provider: Provider) {
       {
         method: 'GET',
         headers: {
-          Authorization: `Bearer ${provider.apiKey}`,
+          Authorization: providerApiKeyHeaderValue(provider.apiKey, 'bearer'),
           ...ATTRIBUTION_HEADERS,
         },
       },
@@ -823,8 +823,8 @@ export async function fetchGeneration(messageId: string, provider: Provider) {
         retryResponse: r => r.status >= 400,
       }
     );
-  } catch (error) {
-    captureException(error, {
+  } catch {
+    captureException(new Error('Generation lookup request failed'), {
       level: 'info',
       tags: { source: `${provider.type}_generation_fetch` },
       extra: { messageId },
@@ -833,21 +833,21 @@ export async function fetchGeneration(messageId: string, provider: Provider) {
   }
 
   if (!response.ok) {
-    const responseText = await response.text();
+    void response.body?.cancel().catch(() => {});
     captureMessage(`Timed out fetching openrouter generation`, {
       level: 'info',
       tags: { source: `${provider.type}_generation_fetch` },
       extra: {
         messageId,
         status: response.status,
-        statusText: response.statusText,
-        responseText,
       },
     });
     return;
   }
 
-  debugSaveProxyResponseStream(response, `-${messageId}.log.generation.json`);
-
-  return (await response.json()) as OpenRouterGeneration;
+  try {
+    return (await response.json()) as OpenRouterGeneration;
+  } catch {
+    throw new Error('Generation lookup returned invalid JSON');
+  }
 }

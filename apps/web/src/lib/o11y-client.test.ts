@@ -68,10 +68,13 @@ async function loadClient(config: {
   stsUrl?: string;
 }) {
   setRuntime(config.runtime ?? PRODUCTION);
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    O11Y_KILO_GATEWAY_CLIENT_SECRET: config.secret ?? SECRET,
+  });
   jest.resetModules();
   jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
     O11Y_SERVICE_URL: config.url ?? PRODUCTION_URL,
-    O11Y_KILO_GATEWAY_CLIENT_SECRET: config.secret ?? SECRET,
     O11Y_ALERTING_SENDER_AUTH: config.auth ?? '',
     STS_URL: config.stsUrl ?? '',
   }));
@@ -119,8 +122,8 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
-  setRuntime(savedRuntime);
   jest.restoreAllMocks();
+  setRuntime(savedRuntime);
 });
 
 describe('O11Y_ALERTING_SENDER_AUTH', () => {
@@ -129,10 +132,9 @@ describe('O11Y_ALERTING_SENDER_AUTH', () => {
       resolveO11yAlertingSender({
         auth,
         serviceUrl: PRODUCTION_URL,
-        secret: SECRET,
         runtime: PRODUCTION,
       })
-    ).toEqual({ kind: 'legacy', secret: SECRET });
+    ).toEqual({ kind: 'legacy' });
   });
 
   test.each(['dual', 'STS', 'Legacy', ' sts', 'sts ', 'true', 'legacy-and-sts', 'off'])(
@@ -142,7 +144,6 @@ describe('O11Y_ALERTING_SENDER_AUTH', () => {
         resolveO11yAlertingSender({
           auth,
           serviceUrl: PRODUCTION_URL,
-          secret: SECRET,
           runtime: PRODUCTION,
         })
       ).toEqual({ kind: 'refused', reason: 'invalid_auth' });
@@ -154,7 +155,6 @@ describe('O11Y_ALERTING_SENDER_AUTH', () => {
       resolveO11yAlertingSender({
         auth: 'sts',
         serviceUrl: PRODUCTION_URL,
-        secret: SECRET,
         runtime: PRODUCTION,
       })
     ).toEqual({ kind: 'sts', environment: 'production' });
@@ -164,9 +164,10 @@ describe('O11Y_ALERTING_SENDER_AUTH', () => {
       LOCAL_URL,
       '',
     ]) {
-      expect(
-        resolveO11yAlertingSender({ auth: 'sts', serviceUrl, secret: '', runtime: PRODUCTION })
-      ).toEqual({ kind: 'refused', reason: 'origin_mismatch' });
+      expect(resolveO11yAlertingSender({ auth: 'sts', serviceUrl, runtime: PRODUCTION })).toEqual({
+        kind: 'refused',
+        reason: 'origin_mismatch',
+      });
     }
   });
 
@@ -179,7 +180,6 @@ describe('O11Y_ALERTING_SENDER_AUTH', () => {
       resolveO11yAlertingSender({
         auth: 'sts',
         serviceUrl: PRODUCTION_URL,
-        secret: SECRET,
         runtime,
       })
     ).toEqual({ kind: 'refused', reason: 'sts_production_only' });
@@ -187,7 +187,7 @@ describe('O11Y_ALERTING_SENDER_AUTH', () => {
 
   test('a process outside Vercel maps to staging STS and the local o11y origin', () => {
     expect(
-      resolveO11yAlertingSender({ auth: 'sts', serviceUrl: LOCAL_URL, secret: '', runtime: LOCAL })
+      resolveO11yAlertingSender({ auth: 'sts', serviceUrl: LOCAL_URL, runtime: LOCAL })
     ).toEqual({ kind: 'sts', environment: 'staging' });
   });
 });
@@ -253,9 +253,33 @@ describe('o11y alerting client, legacy', () => {
       message: 'o11y alerting request failed',
     });
 
-    mockFetch.mockResolvedValueOnce(new Response(null, { status: 403 }));
+    mockFetch.mockResolvedValueOnce(
+      Response.json({ error: 'synthetic-o11y-response-marker' }, { status: 403 })
+    );
     await expect(send(client, 'GET')).rejects.toMatchObject({ status: 403, message: 'Failed' });
   });
+
+  test('loads the legacy secret for each request rather than when the client is imported', async () => {
+    const { client } = await loadClient({});
+    process.env.O11Y_KILO_GATEWAY_CLIENT_SECRET = 'rotated-fixture';
+
+    await send(client, 'GET');
+    expect(mockFetch.mock.calls[0]?.[1]?.headers).toEqual({
+      'X-O11Y-ADMIN-TOKEN': 'rotated-fixture',
+    });
+  });
+
+  test.each(['synthetic-o11y-json-marker', '{"success":"synthetic-o11y-schema-marker"}'])(
+    'reports a fixed 502 on malformed successful responses',
+    async body => {
+      const { client } = await loadClient({});
+      mockFetch.mockResolvedValueOnce(new Response(body));
+
+      const result = send(client, 'GET');
+      await expect(result).rejects.toMatchObject({ status: 502, message: 'Invalid' });
+      await expect(result).rejects.not.toHaveProperty('cause');
+    }
+  );
 });
 
 describe('o11y alerting client, sts', () => {

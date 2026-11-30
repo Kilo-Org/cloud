@@ -1,7 +1,13 @@
 import 'server-only';
+import { z } from 'zod';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { readDiscordBotToken } from './credentials';
 import { buildDiscordApiUrl, isDiscordSnowflake, parseDiscordSnowflake } from './discord-id';
+
+const DiscordMemberSchema = z.object({
+  nick: z.string().nullish(),
+  user: z.object({ username: z.string().optional() }).nullish(),
+});
 
 /**
  * Strip the bot's own mention from a Discord message.
@@ -52,9 +58,11 @@ export async function replaceDiscordUserMentionsWithNames(
           }
         );
         if (response.ok) {
-          const member = (await response.json()) as { nick?: string; user?: { username?: string } };
-          const name = member.nick || member.user?.username || userId;
-          nameMap.set(userId, name);
+          const member = DiscordMemberSchema.safeParse(await response.json());
+          if (member.success) {
+            const name = member.data.nick || member.data.user?.username || userId;
+            nameMap.set(userId, name);
+          }
         }
       } catch {
         // Silently skip failures -- the mention ID stays in the text

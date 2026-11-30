@@ -2,7 +2,6 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { modelStats } from '@kilocode/db/schema';
 import { eq, sql, isNotNull } from 'drizzle-orm';
 import { fetchWithBackoff } from '@kilocode/web-shared/lib/fetchWithBackoff';
-import { ARTIFICIAL_ANALYSIS_API_KEY } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import * as z from 'zod';
@@ -19,7 +18,7 @@ import * as z from 'zod';
  * 3. Update benchmarks for all matched models (not just preferred ones)
  */
 export async function syncArtificialAnalysisBenchmarks() {
-  const apiKey = await readServerSecret('ARTIFICIAL_ANALYSIS_API_KEY', ARTIFICIAL_ANALYSIS_API_KEY);
+  const apiKey = await readServerSecret('ARTIFICIAL_ANALYSIS_API_KEY');
   if (!apiKey) {
     console.log('[artificial-analysis] Skipping sync - API key not configured');
     return;
@@ -166,9 +165,14 @@ async function fetchModelPages(
       throw new Error(`Artificial Analysis API error: ${response.status}`);
     }
 
-    const parsedData = ArtificialAnalysisResponseSchema.parse(await response.json());
-    models.push(...(parsedData.data ?? []));
-    if (!parsedData.pagination?.has_more) return models;
+    const parsed = ArtificialAnalysisResponseSchema.safeParse(
+      await response.json().catch(() => null)
+    );
+    if (!parsed.success) {
+      throw new Error('Artificial Analysis API returned invalid payload');
+    }
+    models.push(...(parsed.data.data ?? []));
+    if (!parsed.data.pagination?.has_more) return models;
   }
 
   console.warn(

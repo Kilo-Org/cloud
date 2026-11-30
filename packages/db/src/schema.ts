@@ -2934,8 +2934,8 @@ export const leaderboard_usage_daily = pgTable(
 export type LeaderboardUsageDaily = typeof leaderboard_usage_daily.$inferSelect;
 
 // Global per-hour usage rollup behind the public leaderboard routes, with no
-// user or organization dimension. Each UTC hour is built whole from recent
-// usage by the `leaderboard-usage-hourly-rollup` cron. Leaderboard filters are
+// user or organization dimension. Each settled UTC hour of the last week is
+// built whole from usage by the `leaderboard-usage-hourly-rollup` cron. Leaderboard filters are
 // applied when reading, so the stored dimensions stay unfiltered.
 export const leaderboard_usage_hourly = pgTable(
   'leaderboard_usage_hourly',

@@ -15,12 +15,13 @@ import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/uti
 export const HOUR_SETTLE_MS = 3 * 60 * 60 * 1000;
 
 /**
- * Only hours that ended this recently are built. Recent usage is still in
- * memory on the primary, while older rows are scattered over cold pages and
- * cost a random read each. An hour missed for this long is left unbuilt, and
- * its day stays off the leaderboard.
+ * Only hours that ended this recently are built, so hours missed by failed or
+ * skipped runs are backfilled for up to a week. On production a week-old hour
+ * reads in about 5s on the primary, much like a recent one, so a full week of
+ * missed hours takes about seven runs. An hour missed for longer is left
+ * unbuilt, and its day stays off the leaderboard.
  */
-export const HOUR_LOOKBACK_MS = 6 * 60 * 60 * 1000;
+export const HOUR_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
 
 const HOUR_MS = 60 * 60 * 1000;
 const INSERT_BATCH_SIZE = 1_000;
@@ -28,9 +29,9 @@ const INSERT_BATCH_SIZE = 1_000;
 // A busy hour is ~800k usage rows, so a 5-minute slice reads ~70k and takes
 // about 0.2s warm. Slicing keeps each statement short on the primary.
 const SLICE_MS = 5 * 60 * 1000;
-// A warm hour takes a few seconds. Capping each hour at half the run's budget
+// An hour takes a few seconds. Capping each hour at half the run's budget
 // keeps one slow hour, which a later run would restart from scratch, from
-// using the whole run and starving the newer, warmer hours after it.
+// using the whole run and starving the hours after it.
 export const HOUR_BUDGET_MS = 100_000;
 const SLICE_STATEMENT_TIMEOUT_MS = 60_000;
 // The default 32MB spills the usage-side hash join to disk at a busy hour.
@@ -104,7 +105,7 @@ type SliceAggregateRow = LeaderboardUsageKey & {
 };
 
 /**
- * The hours that may be built at `now`, oldest first, as ISO strings: each has
+ * The hours that may be built at `now`, newest first, as ISO strings: each has
  * settled for `HOUR_SETTLE_MS` and ended within `HOUR_LOOKBACK_MS`.
  */
 export function eligibleLeaderboardUsageHours(now: Date): string[] {
@@ -112,7 +113,7 @@ export function eligibleLeaderboardUsageHours(now: Date): string[] {
   const earliestEndMs = now.getTime() - HOUR_LOOKBACK_MS;
   const hours: string[] = [];
   for (let endMs = latestEndMs; endMs >= earliestEndMs; endMs -= HOUR_MS) {
-    hours.unshift(new Date(endMs - HOUR_MS).toISOString());
+    hours.push(new Date(endMs - HOUR_MS).toISOString());
   }
   return hours;
 }
@@ -329,12 +330,13 @@ export type LeaderboardUsageBuildSummary = {
 
 /**
  * Builds the eligible hours that are not recorded in `leaderboard_usage_hours`
- * yet, oldest first, stopping at `deadline`, even partway through an hour.
+ * yet, newest first, stopping at `deadline`, even partway through an hour.
+ * Newest first means a backlog of missed hours never delays the latest hour,
+ * and the backfill completes the most recent days first.
  * Each hour is built once and written whole, so readers never see a partly
  * built hour. Neither a failed hour nor one that runs out of `HOUR_BUDGET_MS`
- * stops the run, so one bad hour cannot keep newer hours from being built
- * while they are warm.
- * Reads and writes go to `db`, the primary, where recent usage is warm.
+ * stops the run, so one bad hour cannot keep the other hours from being built.
+ * Reads and writes go to `db`, the primary.
  */
 export async function buildLeaderboardUsageHours({
   db,
@@ -355,8 +357,8 @@ export async function buildLeaderboardUsageHours({
           .from(leaderboard_usage_hours)
           .where(
             and(
-              gte(leaderboard_usage_hours.hour_start, eligible[0]),
-              lte(leaderboard_usage_hours.hour_start, eligible[eligible.length - 1])
+              gte(leaderboard_usage_hours.hour_start, eligible[eligible.length - 1]),
+              lte(leaderboard_usage_hours.hour_start, eligible[0])
             )
           );
   const recordedMs = new Set(recorded.map(row => Date.parse(row.hour_start)));

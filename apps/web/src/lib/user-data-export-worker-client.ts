@@ -51,7 +51,7 @@ async function postExportWorker(
   if (!internalApiSecret) return null;
 
   const url = new URL(path, baseUrl);
-  const userAssertion = generateBoundedInternalServiceToken(kiloUserId, {
+  const userAssertion = await generateBoundedInternalServiceToken(kiloUserId, {
     expiresIn: USER_DATA_EXPORT_ASSERTION_TTL_SECONDS,
     audience: USER_DATA_EXPORT_AUDIENCE,
   });

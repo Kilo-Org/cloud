@@ -540,7 +540,7 @@ export const organizationKiloclawRouter = createTRPCRouter({
 
       const encryptedSecrets = encryptProvisionSecretsForWorker(input.secrets);
       const expiresInSeconds = TOKEN_EXPIRY.thirtyDays;
-      const kilocodeApiKey = generateApiToken(ctx.user, undefined, {
+      const kilocodeApiKey = await generateApiToken(ctx.user, undefined, {
         expiresIn: expiresInSeconds,
       });
       const kilocodeApiKeyExpiresAt = new Date(Date.now() + expiresInSeconds * 1000).toISOString();
@@ -589,7 +589,7 @@ export const organizationKiloclawRouter = createTRPCRouter({
       const encryptedSecrets = encryptProvisionSecretsForWorker(input.secrets);
 
       const expiresInSeconds = TOKEN_EXPIRY.thirtyDays;
-      const kilocodeApiKey = generateApiToken(ctx.user, undefined, {
+      const kilocodeApiKey = await generateApiToken(ctx.user, undefined, {
         expiresIn: expiresInSeconds,
       });
       const kilocodeApiKeyExpiresAt = new Date(Date.now() + expiresInSeconds * 1000).toISOString();
@@ -683,7 +683,7 @@ export const organizationKiloclawRouter = createTRPCRouter({
       const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
       const client = new KiloClawInternalClient();
       const expiresInSeconds = TOKEN_EXPIRY.thirtyDays;
-      const kilocodeApiKey = generateApiToken(ctx.user, undefined, {
+      const kilocodeApiKey = await generateApiToken(ctx.user, undefined, {
         expiresIn: expiresInSeconds,
       });
       const kilocodeApiKeyExpiresAt = new Date(Date.now() + expiresInSeconds * 1000).toISOString();
@@ -702,7 +702,7 @@ export const organizationKiloclawRouter = createTRPCRouter({
       const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
       const client = new KiloClawInternalClient();
       const expiresInSeconds = TOKEN_EXPIRY.thirtyDays;
-      const kilocodeApiKey = generateApiToken(ctx.user, undefined, {
+      const kilocodeApiKey = await generateApiToken(ctx.user, undefined, {
         expiresIn: expiresInSeconds,
       });
       const kilocodeApiKeyExpiresAt = new Date(Date.now() + expiresInSeconds * 1000).toISOString();
@@ -846,14 +846,18 @@ export const organizationKiloclawRouter = createTRPCRouter({
 
   getConfig: organizationMemberProcedure.query(async ({ ctx, input }) => {
     const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
-    const token = generateApiToken(ctx.user, undefined, { expiresIn: TOKEN_EXPIRY.fiveMinutes });
+    const token = await generateApiToken(ctx.user, undefined, {
+      expiresIn: TOKEN_EXPIRY.fiveMinutes,
+    });
     const client = new KiloClawUserClient(token);
     return client.getConfig({ userId: ctx.user.id, instanceId: workerInstanceId(instance) });
   }),
 
   getChannelCatalog: organizationMemberProcedure.query(async ({ ctx, input }) => {
     const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
-    const token = generateApiToken(ctx.user, undefined, { expiresIn: TOKEN_EXPIRY.fiveMinutes });
+    const token = await generateApiToken(ctx.user, undefined, {
+      expiresIn: TOKEN_EXPIRY.fiveMinutes,
+    });
     const client = new KiloClawUserClient(token);
     const config = await client.getConfig({
       userId: ctx.user.id,
@@ -882,7 +886,9 @@ export const organizationKiloclawRouter = createTRPCRouter({
 
   getSecretCatalog: organizationMemberProcedure.query(async ({ ctx, input }) => {
     const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
-    const token = generateApiToken(ctx.user, undefined, { expiresIn: TOKEN_EXPIRY.fiveMinutes });
+    const token = await generateApiToken(ctx.user, undefined, {
+      expiresIn: TOKEN_EXPIRY.fiveMinutes,
+    });
     const client = new KiloClawUserClient(token);
     const config = await client.getConfig({
       userId: ctx.user.id,
@@ -984,7 +990,9 @@ export const organizationKiloclawRouter = createTRPCRouter({
         }
       }
 
-      const token = generateApiToken(ctx.user, undefined, { expiresIn: TOKEN_EXPIRY.fiveMinutes });
+      const token = await generateApiToken(ctx.user, undefined, {
+        expiresIn: TOKEN_EXPIRY.fiveMinutes,
+      });
       const client = new KiloClawUserClient(token);
       return client.restartMachine(input.imageTag ? { imageTag: input.imageTag } : undefined, {
         userId: ctx.user.id,
@@ -1374,7 +1382,7 @@ export const organizationKiloclawRouter = createTRPCRouter({
 
   getGoogleSetupCommand: organizationMemberProcedure.query(async ({ ctx, input }) => {
     const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
-    const token = generateApiToken(ctx.user, undefined, {
+    const token = await generateApiToken(ctx.user, undefined, {
       expiresIn: TOKEN_EXPIRY.oneHour,
     });
     const isDev = process.env.NODE_ENV === 'development';

@@ -101,7 +101,7 @@ export async function fetchGitLabCredential(
 
   let serviceToken: string;
   try {
-    serviceToken = generateBoundedInternalServiceToken(actor.userId, {
+    serviceToken = await generateBoundedInternalServiceToken(actor.userId, {
       expiresIn: TOKEN_EXPIRY.fiveMinutes,
       audience: GITLAB_CREDENTIAL_BROKER_AUDIENCE,
       organizationId: actor.organizationId,

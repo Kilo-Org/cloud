@@ -169,7 +169,7 @@ export async function POST(req: NextRequest) {
   }
 
   const organizationRole = membership.role;
-  const apiToken = generateApiToken(
+  const apiToken = await generateApiToken(
     user,
     {
       tokenSource: 'mcp-catalog',

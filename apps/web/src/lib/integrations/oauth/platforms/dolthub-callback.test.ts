@@ -72,7 +72,7 @@ describe('handleDoltHubOAuthCallback', () => {
   });
 
   test('rejects a state minted for another integration flow', async () => {
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'github',
     });
 
@@ -90,7 +90,7 @@ describe('handleDoltHubOAuthCallback', () => {
   });
 
   test('reports the cross-flow rejection with the shared callback context', async () => {
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'github',
     });
 
@@ -110,7 +110,7 @@ describe('handleDoltHubOAuthCallback', () => {
   });
 
   test('reports a rejected state signature with the shared callback context', async () => {
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'dolthub',
     });
     const tampered = `${state.slice(0, -1)}${state.endsWith('A') ? 'B' : 'A'}`;
@@ -147,7 +147,7 @@ describe('handleDoltHubOAuthCallback owner authorization', () => {
   }
 
   test('an organization connect requires the billing role that governs integrations', async () => {
-    const state = createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
       provider: 'dolthub',
     });
 
@@ -174,7 +174,7 @@ describe('handleDoltHubOAuthCallback owner authorization', () => {
         message: 'You do not have the required organizational role to access this feature',
       })
     );
-    const state = createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
       provider: 'dolthub',
     });
 
@@ -189,7 +189,7 @@ describe('handleDoltHubOAuthCallback owner authorization', () => {
   });
 
   test('a personal connect stays at owner level', async () => {
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'dolthub',
     });
 

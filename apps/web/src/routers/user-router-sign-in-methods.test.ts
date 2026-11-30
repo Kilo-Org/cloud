@@ -938,7 +938,7 @@ describe('sign-in method audit rows', () => {
         user_id: user.id,
         method: 'openai',
         failure_reason: SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.browserSessionRequired,
-        subject_email_hash: authAuditEmailHash(user.google_user_email),
+        subject_email_hash: await authAuditEmailHash(user.google_user_email),
       }),
     ]);
   });
@@ -961,7 +961,7 @@ describe('sign-in method audit rows', () => {
         user_id: user.id,
         method: 'google',
         failure_reason: SIGN_IN_METHOD_REFUSAL_CODES.lastMethod,
-        subject_email_hash: authAuditEmailHash(user.google_user_email),
+        subject_email_hash: await authAuditEmailHash(user.google_user_email),
       }),
     ]);
   });
@@ -983,7 +983,7 @@ describe('sign-in method audit rows', () => {
         user_id: user.id,
         method: 'github',
         failure_reason: null,
-        subject_email_hash: authAuditEmailHash(user.google_user_email),
+        subject_email_hash: await authAuditEmailHash(user.google_user_email),
       }),
     ]);
   });
@@ -1040,7 +1040,7 @@ describe('sign-in method audit rows', () => {
           action: 'auth.sign_in_method.link',
           outcome: 'success',
           method: 'github',
-          subject_email_hash: authAuditEmailHash(user.google_user_email),
+          subject_email_hash: await authAuditEmailHash(user.google_user_email),
           metadata: { noop: true },
         }),
       ])

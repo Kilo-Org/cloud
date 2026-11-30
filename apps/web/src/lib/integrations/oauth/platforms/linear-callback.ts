@@ -205,7 +205,7 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
     // Verify the state signature once up-front so subsequent redirects can
     // reuse the resulting owner string without re-running HMAC verification
     // on every error branch.
-    const verified = state ? verifyOAuthState(state) : null;
+    const verified = state ? await verifyOAuthState(state) : null;
 
     // The caller is the web session, or — only for a state the app shell
     // minted — the shell's signed state plus its flow cookie.
@@ -222,7 +222,7 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
     // payload shapes, so verifyOAuthState returns null for bot-link states
     // and verifyLinearBotLinkState returns null for install states. A bot link
     // is always a web flow, so it needs a real web session.
-    const botLinkState = verifyLinearBotLinkState(state);
+    const botLinkState = await verifyLinearBotLinkState(state);
     if (botLinkState) {
       if (actor.status !== 'web_session') {
         return NextResponse.redirect(
@@ -444,7 +444,7 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
   } catch (error) {
     const searchParams = request.nextUrl.searchParams;
     const state = searchParams.get('state');
-    const verified = state ? verifyOAuthState(state) : null;
+    const verified = state ? await verifyOAuthState(state) : null;
 
     const denialCode = organizationAccessDenialErrorCode(error);
     if (denialCode) {

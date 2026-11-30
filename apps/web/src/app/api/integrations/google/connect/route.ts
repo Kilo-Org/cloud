@@ -86,7 +86,7 @@ export async function GET(request: NextRequest) {
     const returnTo =
       returnToParam && isSafeGoogleOAuthReturnTo(returnToParam) ? returnToParam : undefined;
 
-    const state = createGoogleOAuthState(
+    const state = await createGoogleOAuthState(
       {
         owner,
         instanceId: instance.id,

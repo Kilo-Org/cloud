@@ -68,8 +68,8 @@ const mockedUpsertSlackInstallation = jest.mocked(upsertSlackInstallation);
 
 const USER_ID = '034489e8-19e0-4479-9d69-2edad719e847';
 const TEAM_ID = 'T024BE7LD';
-const createProviderState = (returnTo?: string) =>
-  createOAuthState(`user_${USER_ID}`, USER_ID, returnTo, {
+const createProviderState = async (returnTo?: string) =>
+  await createOAuthState(`user_${USER_ID}`, USER_ID, returnTo, {
     provider: 'slack',
     purpose: 'provider_install',
   });
@@ -148,7 +148,7 @@ describe('GET /api/integrations/slack/callback', () => {
       ).upsertSlackInstallation
     );
     try {
-      const state = createProviderState();
+      const state = await createProviderState();
       const response = await callSlackCallback(
         makeRequest(`/api/integrations/slack/callback?code=abc&state=${state}`)
       );
@@ -179,7 +179,7 @@ describe('GET /api/integrations/slack/callback', () => {
 
   test('redirects successful installs to returnTo when signed state carries one', async () => {
     mockedUpsertSlackInstallation.mockResolvedValue({} as never);
-    const state = createProviderState('/claw/new?step=slack');
+    const state = await createProviderState('/claw/new?step=slack');
 
     const response = await callSlackCallback(
       makeRequest(`/api/integrations/slack/callback?code=abc&state=${state}`)
@@ -190,7 +190,7 @@ describe('GET /api/integrations/slack/callback', () => {
 
   test('leaves the stored installation untouched when another owner holds the workspace', async () => {
     mockedGetConflictingSlackInstallation.mockResolvedValue({ id: 'pi_other' } as never);
-    const state = createProviderState();
+    const state = await createProviderState();
 
     const response = await callSlackCallback(
       makeRequest(`/api/integrations/slack/callback?code=abc&state=${state}`)
@@ -212,7 +212,7 @@ describe('GET /api/integrations/slack/callback', () => {
     mockedUpsertSlackInstallation.mockRejectedValue(
       new SlackWorkspaceAlreadyConnectedError('Prior Workspace')
     );
-    const state = createProviderState();
+    const state = await createProviderState();
 
     const response = await callSlackCallback(
       makeRequest(`/api/integrations/slack/callback?code=abc&state=${state}`)
@@ -228,7 +228,7 @@ describe('GET /api/integrations/slack/callback', () => {
     mockedUpsertSlackInstallation.mockRejectedValue(
       new SlackWorkspaceAlreadyConnectedError('Acme Workspace')
     );
-    const state = createProviderState();
+    const state = await createProviderState();
 
     const response = await callSlackCallback(
       makeRequest(`/api/integrations/slack/callback?code=abc&state=${state}`)
@@ -259,7 +259,7 @@ describe('GET /api/integrations/slack/callback', () => {
         storedInstallations.delete(teamId);
       });
       mockedUpsertSlackInstallation.mockRejectedValue(new Error('integration write failed'));
-      const state = createProviderState();
+      const state = await createProviderState();
 
       const response = await callSlackCallback(
         makeRequest(`/api/integrations/slack/callback?code=abc&state=${state}`)

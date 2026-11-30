@@ -121,7 +121,7 @@ export async function startGitLabOAuthConnect(
   if (appShell) {
     response.cookies.set(
       APP_SHELL_FLOW_COOKIE,
-      createAppShellFlowToken({
+      await createAppShellFlowToken({
         session: bindAppShellSession(user.id, user.web_session_pepper),
         state,
       }),
@@ -218,7 +218,7 @@ export async function startGitLabOAuthConnectPost(
     if (appShell) {
       response.cookies.set(
         APP_SHELL_FLOW_COOKIE,
-        createAppShellFlowToken({
+        await createAppShellFlowToken({
           session: bindAppShellSession(user.id, user.web_session_pepper),
           state,
         }),
@@ -308,8 +308,8 @@ async function buildGitLabConnectOAuthUrl(
   // The web entry point has no shell to pin; passing the option only for a shell
   // start keeps the signed payload of a plain web connect identical.
   const state = appShell
-    ? createGitLabOAuthState(statePayload, user.id, { appShell: true })
-    : createGitLabOAuthState(statePayload, user.id);
+    ? await createGitLabOAuthState(statePayload, user.id, { appShell: true })
+    : await createGitLabOAuthState(statePayload, user.id);
 
   return {
     url: buildGitLabOAuthUrl(state, normalizedInstanceUrl, customCredentials),

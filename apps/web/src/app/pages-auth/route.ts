@@ -41,8 +41,8 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   if (
     !audience ||
     !state ||
-    !isPagesAuthAudience(audience) ||
-    !PAGES_AUTH_STATE_PATTERN.test(state)
+    !PAGES_AUTH_STATE_PATTERN.test(state) ||
+    !(await isPagesAuthAudience(audience))
   ) {
     return invalidLink();
   }
@@ -52,8 +52,8 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     `/users/sign_in?callbackPath=${encodeURIComponent(returnPath)}`
   );
 
-  const code = createPagesAuthCode({ userId: user.id, audience, state });
-  const callbackUrl = pagesAuthCallbackUrl(audience, { code, state });
+  const code = await createPagesAuthCode({ userId: user.id, audience, state });
+  const callbackUrl = await pagesAuthCallbackUrl(audience, { code, state });
   if (!callbackUrl) return invalidLink();
   const response = NextResponse.redirect(callbackUrl, 303);
   response.headers.set('Cache-Control', 'no-store');

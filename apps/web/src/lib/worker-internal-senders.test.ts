@@ -33,7 +33,7 @@ jest.mock('@kilocode/service-token-client', () => {
   };
 });
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
-  generateBoundedInternalServiceToken: jest.fn(() => 'bounded-token'),
+  generateBoundedInternalServiceToken: jest.fn(async () => 'bounded-token'),
 }));
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 

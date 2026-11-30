@@ -207,7 +207,7 @@ export async function createLinkAccountToken({
 }): Promise<string> {
   const contextKey = `${LINK_ACCOUNT_CONTEXT_KEY_PREFIX}${crypto.randomBytes(NONCE_BYTES).toString('base64url')}`;
   await state.set<LinkAccountContext>(contextKey, { thread, message }, LINK_ACCOUNT_CONTEXT_TTL_MS);
-  return createSignedToken({ identity, contextKey });
+  return await createSignedToken({ identity, contextKey });
 }
 
 export async function consumeLinkAccountContext(
@@ -223,7 +223,7 @@ export async function verifyLinkToken(
   state: StateAdapter,
   token: string
 ): Promise<VerifiedLinkToken | null> {
-  const payload = verifySignedToken(token, {
+  const payload = await verifySignedToken(token, {
     ttlSeconds: TOKEN_TTL_SECONDS,
     parse: raw => {
       const parsed = linkTokenPayloadSchema.safeParse(raw);

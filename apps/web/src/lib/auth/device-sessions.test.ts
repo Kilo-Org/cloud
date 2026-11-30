@@ -1368,7 +1368,7 @@ describe('device-sessions', () => {
       // The mint generates the access token before it writes the refresh token,
       // so a failure here happens inside the transaction, after the session
       // insert.
-      mockGenerateApiToken.mockImplementationOnce(() => {
+      mockGenerateApiToken.mockImplementationOnce(async () => {
         throw new Error('synthetic mint failure');
       });
 

@@ -305,14 +305,14 @@ describe('/api/trpc without any credential', () => {
 });
 
 describe('/api/trpc with a legacy token', () => {
-  function legacyToken(user: Parameters<typeof generateApiToken>[0]): string {
-    return generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+  async function legacyToken(user: Parameters<typeof generateApiToken>[0]): Promise<string> {
+    return await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
   }
 
   test('a batch under two scopes runs as before while the mode admits legacy', async () => {
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
 
-    const response = await trpcBatch(['user.getMe', 'organizations.list'], legacyToken(user));
+    const response = await trpcBatch(['user.getMe', 'organizations.list'], await legacyToken(user));
 
     expect(response.status).toBe(200);
     expect(mockVerifierState).not.toHaveBeenCalled();
@@ -321,7 +321,7 @@ describe('/api/trpc with a legacy token', () => {
   test('a JSONL batch runs as before without bearer refusal headers', async () => {
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
 
-    const response = await trpcBatch(['user.getMe'], legacyToken(user), JSONL);
+    const response = await trpcBatch(['user.getMe'], await legacyToken(user), JSONL);
 
     expect(response.status).toBe(200);
     expect(response.headers.get('www-authenticate')).toBeNull();
@@ -334,7 +334,7 @@ describe('/api/trpc with a legacy token', () => {
     process.env[KILO_API_BEARER_ACCEPT_ENV] = 'uts-only';
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
 
-    const response = await trpcBatch(['user.getMe', 'organizations.list'], legacyToken(user));
+    const response = await trpcBatch(['user.getMe', 'organizations.list'], await legacyToken(user));
 
     expect(response.status).toBe(401);
     expect(response.headers.get('cache-control')).toBe('no-store');
@@ -349,7 +349,7 @@ describe('/api/trpc with a legacy token', () => {
     process.env[KILO_API_BEARER_ACCEPT_ENV] = 'uts-only';
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
 
-    const response = await trpcBatch(['models.preferred'], legacyToken(user));
+    const response = await trpcBatch(['models.preferred'], await legacyToken(user));
 
     expect(response.status).toBe(200);
   });
@@ -462,7 +462,7 @@ describe('GET /api/organizations/[id] through handleTRPCRequest', () => {
   test('a legacy token keeps its membership check on the org-scoped route', async () => {
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
     const organization = await createTestOrganization(`uts-${crypto.randomUUID()}`, user.id, 0);
-    const token = generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+    const token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
 
     const response = await organizationRequest(organization.id, token);
 
@@ -787,7 +787,7 @@ describe('request telemetry', () => {
 
   test('a legacy token keeps its userId tag', async () => {
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
-    const token = generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+    const token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
 
     const response = await trpcBatch(['user.getMe'], token);
 

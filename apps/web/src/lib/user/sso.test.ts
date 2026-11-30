@@ -52,6 +52,9 @@ import {
   skipCustomerSourceSurveyForOrgJoin,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { processSSOUserLogin } from './sso';
+import { WorkOS } from '@workos-inc/node';
+import { getWorkOsClient } from '@/lib/workos';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 const mockCreateOrUpdateUser = jest.mocked(createOrUpdateUser);
 const mockAddSsoUserToOrganization = jest.mocked(addSsoUserToOrganization);
@@ -63,6 +66,32 @@ const { mockWorkOSInstance } = jest.requireMock('@workos-inc/node') as {
 function getMockListOrganizations() {
   return mockWorkOSInstance.organizations.listOrganizations;
 }
+
+test('uses the selected WorkOS key and rejects a missing selected key before calling the SDK', async () => {
+  const previousRead = globalThis.__kilocodeServerSecretRead;
+  const missing = new Error('Selected WorkOS key is missing');
+  const constructor = jest.mocked(WorkOS);
+  try {
+    await getWorkOsClient();
+    expect(constructor).toHaveBeenLastCalledWith('workos-test-key');
+
+    installServerSecretRead(async name => {
+      expect(name).toBe('WORKOS_API_KEY');
+      return 'selected-workos-test-key';
+    });
+    await getWorkOsClient();
+    expect(constructor).toHaveBeenLastCalledWith('selected-workos-test-key');
+    const calls = constructor.mock.calls.length;
+
+    installServerSecretRead(async () => {
+      throw missing;
+    });
+    await expect(getWorkOsClient()).rejects.toBe(missing);
+    expect(constructor).toHaveBeenCalledTimes(calls);
+  } finally {
+    globalThis.__kilocodeServerSecretRead = previousRead;
+  }
+});
 
 describe('processSSOUserLogin', () => {
   beforeEach(() => {

@@ -247,7 +247,7 @@ describe('GET /api/integrations/github/callback bot link flow', () => {
       user: { id: USER_ID },
       authFailedResponse: null,
     } as never);
-    mockedVerifyGitHubBotLinkState.mockReturnValue({
+    mockedVerifyGitHubBotLinkState.mockResolvedValue({
       userId: USER_ID,
       installationId: INSTALLATION_ID,
       callbackPath: '/github/link',
@@ -293,7 +293,7 @@ describe('GET /api/integrations/github/callback bot link flow', () => {
   });
 
   test('rejects invalid bot-link state without running installation callback logic', async () => {
-    mockedVerifyGitHubBotLinkState.mockReturnValue(null);
+    mockedVerifyGitHubBotLinkState.mockResolvedValue(null);
 
     const { GET } = await import('./route');
     const response = await GET(
@@ -307,7 +307,7 @@ describe('GET /api/integrations/github/callback bot link flow', () => {
   });
 
   test('rejects bot-link state user mismatches', async () => {
-    mockedVerifyGitHubBotLinkState.mockReturnValue({
+    mockedVerifyGitHubBotLinkState.mockResolvedValue({
       userId: OTHER_USER_ID,
       installationId: INSTALLATION_ID,
       callbackPath: '/github/link',
@@ -374,7 +374,7 @@ describe('GET /api/integrations/github/callback bot link flow', () => {
   });
 
   test('allows one healthy legacy no-ID state while management and sharing are disabled', async () => {
-    mockedVerifyGitHubBotLinkState.mockReturnValue({
+    mockedVerifyGitHubBotLinkState.mockResolvedValue({
       userId: USER_ID,
       installationId: INSTALLATION_ID,
       callbackPath: '/github/link',
@@ -393,7 +393,7 @@ describe('GET /api/integrations/github/callback bot link flow', () => {
 
   test('rejects a no-ID state after connection management is enabled', async () => {
     process.env.GITHUB_CONNECTION_MANAGEMENT_ENABLED = 'true';
-    mockedVerifyGitHubBotLinkState.mockReturnValue({
+    mockedVerifyGitHubBotLinkState.mockResolvedValue({
       userId: USER_ID,
       installationId: INSTALLATION_ID,
       callbackPath: '/github/link',
@@ -409,7 +409,7 @@ describe('GET /api/integrations/github/callback bot link flow', () => {
   test('rejects a no-ID state after shared-installation admission is enabled', async () => {
     process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS =
       '00000000-0000-4000-8000-000000000001';
-    mockedVerifyGitHubBotLinkState.mockReturnValue({
+    mockedVerifyGitHubBotLinkState.mockResolvedValue({
       userId: USER_ID,
       installationId: INSTALLATION_ID,
       callbackPath: '/github/link',
@@ -423,7 +423,7 @@ describe('GET /api/integrations/github/callback bot link flow', () => {
   });
 
   test('routes a Lite bot-link callback through the Lite app identity', async () => {
-    mockedVerifyGitHubBotLinkState.mockReturnValue({
+    mockedVerifyGitHubBotLinkState.mockResolvedValue({
       userId: USER_ID,
       installationId: INSTALLATION_ID,
       callbackPath: '/github/link',
@@ -550,7 +550,7 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
       },
       authFailedResponse: null,
     } as never);
-    mockedVerifyGitHubBotLinkState.mockReturnValue(null);
+    mockedVerifyGitHubBotLinkState.mockResolvedValue(null);
     mockedCreateAppAuth.mockReturnValue(
       jest.fn(async () => ({ token: 'github-app-token' })) as never
     );
@@ -1441,7 +1441,7 @@ describe('GET /api/integrations/github/callback plaintext state rejection', () =
       },
       authFailedResponse: null,
     } as never);
-    mockedVerifyGitHubBotLinkState.mockReturnValue(null);
+    mockedVerifyGitHubBotLinkState.mockResolvedValue(null);
     mockedConsumeInstallState.mockResolvedValue({ status: 'unusable', reason: 'not_found' });
   });
 
@@ -1480,7 +1480,7 @@ describe('GET /api/integrations/github/callback admin proof', () => {
       },
       authFailedResponse: null,
     } as never);
-    mockedVerifyGitHubBotLinkState.mockReturnValue(null);
+    mockedVerifyGitHubBotLinkState.mockResolvedValue(null);
     mockConsumedInstallState({
       token: INSTALL_STATE_TOKEN,
       kilo_user_id: USER_ID,
@@ -1952,7 +1952,7 @@ describe('GET /api/integrations/github/callback Sentry redaction', () => {
       },
       authFailedResponse: null,
     } as never);
-    mockedVerifyGitHubBotLinkState.mockReturnValue(null);
+    mockedVerifyGitHubBotLinkState.mockResolvedValue(null);
     mockedConsumeInstallState.mockResolvedValue({ status: 'unusable', reason: 'not_found' });
     mockedCreateAppAuth.mockReturnValue(
       jest.fn(async () => ({ token: 'github-app-token' })) as never
@@ -2156,7 +2156,7 @@ describe('GET /api/integrations/github/callback app shell flow', () => {
       returnTo: '/app-shell/github-app',
     });
     try {
-      const cookie = `kilo_app_shell_flow=${createAppShellFlowToken({
+      const cookie = `kilo_app_shell_flow=${await createAppShellFlowToken({
         session: bindAppShellSession(userId, null),
         state: 'a-different-attempt-token',
       })}`;
@@ -2181,7 +2181,7 @@ describe('GET /api/integrations/github/callback app shell flow', () => {
       githubAppType: 'standard',
       returnTo: '/app-shell/github-app',
     });
-    const cookie = `kilo_app_shell_flow=${createAppShellFlowToken({
+    const cookie = `kilo_app_shell_flow=${await createAppShellFlowToken({
       session: bindAppShellSession(userId, null),
       state: token,
     })}`;
@@ -2211,7 +2211,7 @@ describe('GET /api/integrations/github/callback app shell flow', () => {
       .set({ blocked_at: new Date().toISOString(), blocked_reason: 'abuse' })
       .where(eq(kilocode_users.id, userId));
     try {
-      const cookie = `kilo_app_shell_flow=${createAppShellFlowToken({
+      const cookie = `kilo_app_shell_flow=${await createAppShellFlowToken({
         session: bindAppShellSession(userId, null),
         state: token,
       })}`;
@@ -2235,7 +2235,7 @@ describe('GET /api/integrations/github/callback app shell flow', () => {
       returnTo: '/app-shell/github-app',
     });
     try {
-      const cookie = `kilo_app_shell_flow=${createAppShellFlowToken({
+      const cookie = `kilo_app_shell_flow=${await createAppShellFlowToken({
         session: bindAppShellSession(userId, null),
         state: token,
       })}`;
@@ -2263,7 +2263,7 @@ describe('GET /api/integrations/github/callback app shell flow', () => {
       githubAppType: 'standard',
       returnTo: '/app-shell/github-app',
     });
-    const cookie = `kilo_app_shell_flow=${createAppShellFlowToken({
+    const cookie = `kilo_app_shell_flow=${await createAppShellFlowToken({
       session: bindAppShellSession(userId, null),
       state: token,
     })}`;

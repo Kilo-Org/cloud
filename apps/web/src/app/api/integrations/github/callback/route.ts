@@ -97,7 +97,7 @@ function htmlPage(title: string, message: string, status = 200): Response {
 async function handleGitHubBotLinkCallback(request: NextRequest, user: { id: string }) {
   const searchParams = request.nextUrl.searchParams;
   const code = searchParams.get('code');
-  const state = verifyGitHubBotLinkState(searchParams.get('state'));
+  const state = await verifyGitHubBotLinkState(searchParams.get('state'));
 
   if (!code || !state) {
     return htmlPage(
@@ -192,7 +192,7 @@ export async function GET(request: NextRequest) {
     let user = sessionUser;
     let consumedByShell: GitHubInstallState | null = null;
     if (!user) {
-      const flow = rawState ? verifyAppShellFlowToken(request, rawState) : null;
+      const flow = rawState ? await verifyAppShellFlowToken(request, rawState) : null;
       if (!rawState || !flow) {
         // A browser that still carries the shell's flow cookie is in the app, so
         // it gets the shell's terminal page instead of the full web app.
@@ -257,7 +257,7 @@ export async function GET(request: NextRequest) {
       // 4. Bot-link callback hand-off. Bot-link state tokens use a signed
       // dot-separated format and never collide with database tokens, which are
       // base64url (no dots).
-      const botLinkState = verifyGitHubBotLinkState(rawState);
+      const botLinkState = await verifyGitHubBotLinkState(rawState);
       if (botLinkState) {
         return await handleGitHubBotLinkCallback(request, user);
       }

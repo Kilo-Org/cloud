@@ -37,7 +37,7 @@ beforeAll(async () => {
     api_token_pepper: `trpc-provenance-pepper-${crypto.randomUUID()}`,
     web_session_pepper: 'current-web-session-pepper',
   });
-  token = generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+  token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
 });
 
 function callProvenance(request: Request) {

@@ -152,7 +152,7 @@ function sessionIngestWorkerUrl(): string {
  */
 async function mintWebTicket(userId: string): Promise<{ token: string; expiresAt: number }> {
   const workerUrl = sessionIngestWorkerUrl();
-  const token = generateBoundedInternalServiceToken(userId, {
+  const token = await generateBoundedInternalServiceToken(userId, {
     audience: SESSION_INGEST_AUDIENCE,
     expiresIn: 60 * 60,
   });
@@ -289,7 +289,7 @@ export const activeSessionsRouter = createTRPCRouter({
    */
   listInstances: baseProcedure.query(async ({ ctx }) => {
     const workerUrl = sessionIngestWorkerUrl();
-    const token = generateBoundedInternalServiceToken(ctx.user.id, {
+    const token = await generateBoundedInternalServiceToken(ctx.user.id, {
       audience: SESSION_INGEST_AUDIENCE,
       expiresIn: 60 * 60,
     });

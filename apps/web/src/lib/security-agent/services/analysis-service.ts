@@ -307,12 +307,12 @@ export async function startSecurityAnalysis(params: {
       'cloud-agent-next',
       'workflow-gateway',
     ]);
-    const cloudAgentToken = generateCloudAgentWorkflowToken(workflowUser, {
+    const cloudAgentToken = await generateCloudAgentWorkflowToken(workflowUser, {
       organizationId: findingOrganizationId,
       tokenSource: 'security-agent',
       expiresIn: TOKEN_EXPIRY.oneHour,
     });
-    const gatewayToken = generateWorkflowGatewayToken(workflowUser, {
+    const gatewayToken = await generateWorkflowGatewayToken(workflowUser, {
       organizationId: findingOrganizationId,
       tokenSource: 'security-agent',
     });

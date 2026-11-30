@@ -47,7 +47,7 @@ jest.mock('@/lib/security-notices', () => ({
   scheduleSecurityNotice: jest.fn(),
 }));
 
-import { beforeEach, describe, test, expect } from '@jest/globals';
+import { beforeAll, beforeEach, describe, test, expect } from '@jest/globals';
 import { NextRequest } from 'next/server';
 import { recordSignInContext } from '@/lib/auth/sign-in-context';
 import { withWebSignInDevice } from '@/lib/auth/web-sign-in-device';
@@ -65,7 +65,7 @@ import {
   parseOpenAiProfile,
   profileProvesEmailOwnership,
   githubEmailsProveOwnership,
-  authOptions,
+  readAuthOptions,
   parseSignInRedirectContext,
   getInvitationTokenFromCallbackPath,
   preserveSignInRedirectContext,
@@ -89,7 +89,7 @@ import {
   insertTestUserAndGoogleAuth,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { and, eq, isNull } from 'drizzle-orm';
-import type { Account, Profile } from 'next-auth';
+import type { Account, NextAuthOptions, Profile } from 'next-auth';
 import type { JWT } from 'next-auth/jwt';
 import jwt from 'jsonwebtoken';
 import { NEXTAUTH_SECRET, OPENAI_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
@@ -104,6 +104,12 @@ import { useFakeByokKms } from '@kilocode/web-shared/tests/helpers/byok-kms.help
 import { getOpenAiChatGptConnection } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { authAuditEmailHash } from '@/lib/auth/auth-audit';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+
+let authOptions: NextAuthOptions;
+beforeAll(async () => {
+  authOptions = await readAuthOptions();
+});
 
 /**
  * This test verifies the LinkedIn profile name parsing logic
@@ -344,10 +350,51 @@ describe('sessionAuthOptions', () => {
     expect(browserSession).not.toHaveProperty('webSessionId');
     expect(browserSession).not.toHaveProperty('webSessionPepper');
   });
+
+  test('reads the OpenAI environment fallback without changing its bytes', async () => {
+    const previous = process.env.OPENAI_CLIENT_SECRET;
+    const legacy = '  legacy+openai=fixture  ';
+    process.env.OPENAI_CLIENT_SECRET = legacy;
+    try {
+      const options = await readAuthOptions();
+      expect(options.providers.find(provider => provider.id === 'openai')).toMatchObject({
+        clientSecret: legacy,
+      });
+    } finally {
+      if (previous === undefined) delete process.env.OPENAI_CLIENT_SECRET;
+      else process.env.OPENAI_CLIENT_SECRET = previous;
+    }
+  });
+
+  test('uses selected session and provider credentials without falling back on a failed read', async () => {
+    const priorRead = globalThis.__kilocodeServerSecretRead;
+    const missing = new Error('Selected provider credential is missing');
+    try {
+      installServerSecretRead(async (name, env) => {
+        if (name === 'NEXTAUTH_SECRET') return 'selected-session-secret';
+        if (name === 'OPENAI_CLIENT_SECRET') return 'selected-openai-secret';
+        return env;
+      });
+      const options = await readAuthOptions();
+      expect(options.secret).toBe('selected-session-secret');
+      expect(options.providers.find(provider => provider.id === 'openai')).toMatchObject({
+        clientSecret: 'selected-openai-secret',
+      });
+
+      installServerSecretRead(async (name, env) => {
+        if (name === 'DISCORD_OAUTH_CLIENT_SECRET') throw missing;
+        return env;
+      });
+      await expect(readAuthOptions()).rejects.toBe(missing);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = priorRead;
+    }
+  });
 });
 
 describe('OpenAI (ChatGPT) sign-in connection persistence', () => {
-  const jwtCallback = authOptions.callbacks?.jwt;
+  const jwtCallback: NonNullable<NonNullable<NextAuthOptions['callbacks']>['jwt']> = params =>
+    authOptions.callbacks!.jwt!(params);
   const kms = useFakeByokKms();
 
   async function seedOpenAiUser(sub: string) {
@@ -1215,7 +1262,7 @@ describe('passkey provider', () => {
         outcome: 'success',
         method: 'passkey',
         failure_reason: null,
-        subject_email_hash: authAuditEmailHash(user.google_user_email),
+        subject_email_hash: await authAuditEmailHash(user.google_user_email),
       }),
     ]);
   });
@@ -1269,7 +1316,8 @@ describe('passkey provider', () => {
 });
 
 describe('new sign-in check on browser sign-in', () => {
-  const jwtCallback = authOptions.callbacks!.jwt!;
+  const jwtCallback: NonNullable<NonNullable<NextAuthOptions['callbacks']>['jwt']> = params =>
+    authOptions.callbacks!.jwt!(params);
   const mockRecordSignInContext = jest.mocked(recordSignInContext);
 
   beforeEach(() => {

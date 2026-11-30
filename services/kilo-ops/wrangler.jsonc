@@ -60,8 +60,8 @@
     // Where every runtime secret read goes: `secrets-store` (the Secrets Store bindings below) or
     // `sts` (the bundle over the `STS` binding). An absent value means `secrets-store`; any other
     // value refuses every read. The `sts` source never falls back to the Secrets Store.
-    "SECRETS_SOURCE": "secrets-store",
-    // Production-only comparison of each admitted legacy read against the STS bundle. Unset
+    "SECRETS_SOURCE": "sts",
+    // Production-only comparison of the selected source against the alternate source. Unset
     // disables it; only the exact string `true` enables it, and a disabled flag starts no read and
     // changes no response. `vars` are non-inheritable (Wrangler environments), so `env.dev` and
     // `env.*` stay off unless a block opts in.

@@ -81,7 +81,7 @@ jobs:
       group: cloud-agent-runtime-publisher-${{ needs.admit.outputs.source_sha }}
       cancel-in-progress: false
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           ref: ${{ needs.admit.outputs.source_sha }}
           persist-credentials: false
@@ -136,7 +136,7 @@ jobs:
             echo "::error::DEPLOY_TOKEN_SOURCE_RUNTIME must be unset, secret or sts"
             exit 1
           fi
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           ref: ${{ needs.admit.outputs.source_sha }}
           persist-credentials: false

@@ -316,7 +316,7 @@ export const WORKER_SOURCES = Object.freeze({
     policy: 'services/sts/policy/auto-routing-benchmark.yaml',
     workload: 'auto-routing-benchmark',
     folder: '/workloads/auto-routing-benchmark',
-    productionVars: Object.freeze({ SECRETS_SOURCE: 'sts' }),
+    productionVars: Object.freeze({ SECRETS_SOURCE: Object.freeze(['sts', 'secrets-store']) }),
     stagingStoreBindings: NONE,
     aliases: Object.freeze({ INTERNAL_API_SECRET: 'INTERNAL_API_SECRET_PROD' }),
     names: names([
@@ -591,7 +591,9 @@ export function checkSource(
   if (
     cfg.name !== worker ||
     cfg.account_id !== ACCOUNT_ID ||
-    Object.entries(src.productionVars).some(([k, v]) => cfg.vars?.[k] !== v)
+    Object.entries(src.productionVars).some(([k, expected]) =>
+      Array.isArray(expected) ? !expected.includes(cfg.vars?.[k]) : cfg.vars?.[k] !== expected
+    )
   ) {
     f.push('source_script_identity');
   }

@@ -235,7 +235,12 @@ function textsOf(worker, src) {
     wranglerText: JSON.stringify({
       name: worker,
       account_id: ACCOUNT_ID,
-      vars: src.productionVars,
+      vars: Object.fromEntries(
+        Object.entries(src.productionVars).map(([key, value]) => [
+          key,
+          Array.isArray(value) ? value[0] : value,
+        ])
+      ),
       secrets_store_secrets: [...src.names, ...src.legacyStoreBindings].map(store),
       env: { staging: { secrets_store_secrets: src.stagingStoreBindings } },
     }),

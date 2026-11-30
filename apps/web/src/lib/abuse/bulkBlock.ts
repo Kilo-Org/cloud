@@ -10,7 +10,10 @@ export type BulkBlockResponse = CustomResult<
   {
     error: string;
     foundIds: string[];
-    batchFailure?: { code: 'batch_write_failed'; committedCount: number };
+    batchFailure?: {
+      code: 'batch_write_failed' | 'batch_outcome_unknown';
+      committedCount: number;
+    };
   }
 >;
 
@@ -79,10 +82,47 @@ export async function bulkBlockUsers(
         blockedAt,
       });
     } catch {
-      const remainingIds = valid.slice(i);
+      let states;
+      try {
+        // A locking read waits for any still-running write to resolve before checking its outcome.
+        states = await db
+          .select({
+            id: kilocode_users.id,
+            blocked_at: kilocode_users.blocked_at,
+            blocked_reason: kilocode_users.blocked_reason,
+            matchesAttempt: sql<boolean | null>`(
+              ${eq(kilocode_users.blocked_at, blockedAt)} AND
+              ${eq(kilocode_users.blocked_reason, reason)} AND
+              ${eq(kilocode_users.blocked_by_kilo_user_id, blockedByKiloUserId)}
+            )`,
+          })
+          .from(kilocode_users)
+          .where(inArray(kilocode_users.id, batch))
+          .for('update');
+      } catch {
+        return {
+          success: false,
+          error: `Confirmed ${updatedCount} of ${valid.length} blocks. The last batch's outcome is unknown. Re-check these accounts before retrying.`,
+          foundIds: [],
+          batchFailure: { code: 'batch_outcome_unknown', committedCount: updatedCount },
+        };
+      }
+
+      const committedIds: string[] = [];
+      const remainingIds: string[] = [];
+      for (const row of states) {
+        if (row.matchesAttempt) committedIds.push(row.id);
+        else if (!isBlockedAccount(row)) remainingIds.push(row.id);
+      }
+      updatedCount += committedIds.length;
+      if (committedIds.length > 0) await onBlocked?.(committedIds);
+      if (updatedCount === valid.length) return successResult({ updatedCount });
+
+      remainingIds.push(...valid.slice(i + batch.length));
+      const retry = remainingIds.length ? ' Retry with the remaining IDs.' : '';
       return {
         success: false,
-        error: `Blocked ${updatedCount} of ${valid.length} users. A batch failed; retry with the remaining IDs.`,
+        error: `Blocked ${updatedCount} of ${valid.length} users. Bulk block was interrupted.${retry}`,
         foundIds: remainingIds,
         batchFailure: { code: 'batch_write_failed', committedCount: updatedCount },
       };

@@ -52,7 +52,10 @@ function BulkBlockTab() {
       });
       return res.json() as Promise<BulkBlockResponse>;
     },
-    onSuccess: setResult,
+    onSuccess: response => {
+      setResult(response);
+      if (!response.success && response.batchFailure) setRawIds(response.foundIds.join('\n'));
+    },
     onError: err => setResult({ success: false, error: err.message, foundIds: [] }),
   });
 
@@ -95,7 +98,7 @@ function BulkBlockTab() {
               {mutation.isPending ? 'Blocking…' : 'Bulk Block'}
             </Button>
 
-            {result && !result.success && result.foundIds.length > 0 && (
+            {result && !result.success && !result.batchFailure && result.foundIds.length > 0 && (
               <Button
                 variant="outline"
                 onClick={() => {
@@ -103,7 +106,7 @@ function BulkBlockTab() {
                   setResult(null);
                 }}
               >
-                {result.batchFailure ? 'Use remaining IDs' : 'Keep only valid ids'}
+                Keep only valid ids
               </Button>
             )}
           </div>

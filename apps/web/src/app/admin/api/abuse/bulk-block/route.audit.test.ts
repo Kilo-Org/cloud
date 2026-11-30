@@ -141,7 +141,8 @@ describe('POST /admin/api/abuse/bulk-block audit rows', () => {
     expect(foundIds).toEqual(remainingIds);
     expect(result).toEqual({
       success: false,
-      error: 'Blocked 1000 of 1001 users. A batch failed; retry with the remaining IDs.',
+      error:
+        'Blocked 1000 of 1001 users. Bulk block was interrupted. Retry with the remaining IDs.',
       batchFailure: { code: 'batch_write_failed', committedCount: 1000 },
     });
     const successAudits = (await rowsOf(admin.id)).filter(row => row.outcome === 'success');
@@ -157,5 +158,54 @@ describe('POST /admin/api/abuse/bulk-block audit rows', () => {
       .from(kilocode_users)
       .where(inArray(kilocode_users.id, remainingIds));
     expect(retried).toEqual({ id: remainingIds[0], reason });
+  });
+
+  it.each([false, true])('handles a lost commit result (read fails: %s)', async readFails => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser();
+    const reason = 'commit acknowledgement test';
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+
+    const commitTransaction = db.transaction.bind(db);
+    const select = jest.spyOn(db, 'select');
+    const transaction = jest.spyOn(db, 'transaction').mockImplementationOnce(async run => {
+      await commitTransaction(run);
+      if (readFails) {
+        select.mockImplementationOnce(() => {
+          throw new Error('synthetic reconciliation read failure');
+        });
+      }
+      throw new Error('synthetic lost commit acknowledgement');
+    });
+    let response: Response;
+    try {
+      response = await POST(
+        bulkBlockRequest({ kilo_user_emails_or_ids: [user.id], block_reason: reason })
+      );
+      expect(transaction).toHaveBeenCalledTimes(1);
+    } finally {
+      transaction.mockRestore();
+      select.mockRestore();
+    }
+
+    expect(
+      await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, user.id) })
+    ).toMatchObject({ blocked_reason: reason, blocked_by_kilo_user_id: admin.id });
+    const successAudits = (await rowsOf(admin.id)).filter(row => row.outcome === 'success');
+    if (readFails) {
+      expect(response.status).toBe(500);
+      await expect(response.json()).resolves.toEqual({
+        success: false,
+        error:
+          "Confirmed 0 of 1 blocks. The last batch's outcome is unknown. Re-check these accounts before retrying.",
+        foundIds: [],
+        batchFailure: { code: 'batch_outcome_unknown', committedCount: 0 },
+      });
+      expect(successAudits).toEqual([]);
+    } else {
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({ success: true, updatedCount: 1 });
+      expect(successAudits).toMatchObject([{ action: 'user.bulk_block', target_id: user.id }]);
+    }
   });
 });

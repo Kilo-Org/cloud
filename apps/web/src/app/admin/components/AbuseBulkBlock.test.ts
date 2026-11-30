@@ -1,0 +1,142 @@
+import { createRequire } from 'node:module';
+import React, { act, createElement, type ComponentProps, type ReactNode } from 'react';
+import type { BulkBlockResponse } from '@/lib/abuse/bulkBlock';
+
+const mockAdminFetch = jest.fn<Promise<Response>, [string, RequestInit]>();
+jest.mock('@/lib/admin/admin-fetch', () => ({
+  adminFetch: (url: string, init: RequestInit) => mockAdminFetch(url, init),
+}));
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ push: jest.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}));
+jest.mock('@/lib/trpc/utils', () => ({ useTRPC: jest.fn() }));
+jest.mock('@/components/ui/tabs', () => ({
+  Tabs: ({ children }: { children: ReactNode }) => children,
+  TabsContent: ({ children }: { children: ReactNode }) => children,
+  TabsList: () => null,
+  TabsTrigger: () => null,
+}));
+// Linkedom dispatches input events but does not emulate the browser change-event plugin.
+jest.mock('@/components/ui/input', () => ({
+  Input: ({ onChange, ...props }: ComponentProps<'input'>) =>
+    createElement('input', { ...props, onInput: onChange }),
+}));
+jest.mock('@/components/ui/textarea', () => ({
+  Textarea: ({ onChange, ...props }: ComponentProps<'textarea'>) =>
+    createElement('textarea', { ...props, onInput: onChange }),
+}));
+
+async function withForm(run: (container: HTMLElement) => Promise<void>) {
+  const requireHere = createRequire(__filename);
+  const requireNext = createRequire(requireHere.resolve('next/package.json'));
+  const { parseHTML } = requireNext('linkedom') as {
+    parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+  };
+  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+  document.oninput = null;
+  Object.defineProperty(window.HTMLTextAreaElement.prototype, 'defaultValue', {
+    configurable: true,
+    get(this: HTMLTextAreaElement) {
+      return this.textContent;
+    },
+    set(this: HTMLTextAreaElement, value: string) {
+      this.textContent = value;
+    },
+  });
+  const globals = {
+    window,
+    React,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Event: window.Event,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const previous = new Map<string, PropertyDescriptor | undefined>();
+  for (const [name, value] of Object.entries(globals)) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  }
+  jest.useFakeTimers();
+  try {
+    // React DOM probes for input events when loaded, so install the test DOM first.
+    const { createRoot } = await import('react-dom/client');
+    const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
+    const { AbuseBulkBlock } = await import('./AbuseBulkBlock');
+    const container = document.getElementById('root');
+    if (!container) throw new Error('Missing form root');
+    const client = new QueryClient({ defaultOptions: { mutations: { gcTime: Infinity } } });
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(createElement(QueryClientProvider, { client }, createElement(AbuseBulkBlock)));
+      });
+      await run(container);
+    } finally {
+      await act(async () => root.unmount());
+      client.clear();
+    }
+  } finally {
+    jest.useRealTimers();
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else Reflect.deleteProperty(globalThis, name);
+    }
+  }
+}
+
+function setInput(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  field.value = value;
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+async function clickAndFlush(button: HTMLButtonElement) {
+  await act(async () => {
+    button.click();
+    await jest.runAllTimersAsync();
+  });
+}
+
+it.each([false, true])('protects retry after a batch stops (unknown: %s)', async unknown => {
+  mockAdminFetch.mockReset();
+  const failure = {
+    success: false,
+    error: unknown ? 'Outcome unknown. Re-check the accounts.' : 'Retry the remaining IDs.',
+    foundIds: unknown ? [] : ['remaining'],
+    batchFailure: {
+      code: unknown ? 'batch_outcome_unknown' : 'batch_write_failed',
+      committedCount: 1,
+    },
+  } satisfies BulkBlockResponse;
+  mockAdminFetch
+    .mockResolvedValueOnce(Response.json(failure, { status: 500 }))
+    .mockResolvedValueOnce(Response.json({ success: true, updatedCount: 1 }));
+
+  await withForm(async container => {
+    const ids = container.querySelector<HTMLTextAreaElement>('textarea#ids');
+    const reason = container.querySelector<HTMLInputElement>('input#reason');
+    const button = container.querySelector<HTMLButtonElement>('button');
+    if (!ids || !reason || !button) throw new Error('Missing bulk block form controls');
+    await act(async () => {
+      setInput(ids, 'committed\nremaining');
+      setInput(reason, 'test reason');
+    });
+    expect(button.disabled).toBe(false);
+    await clickAndFlush(button);
+    expect(container.textContent).toContain(failure.error);
+    expect(ids.value).toBe(unknown ? '' : 'remaining');
+    expect(button.disabled).toBe(unknown);
+    if (unknown) {
+      expect(mockAdminFetch).toHaveBeenCalledTimes(1);
+    } else {
+      await clickAndFlush(button);
+      expect(mockAdminFetch).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(String(mockAdminFetch.mock.calls[1]?.[1].body))).toEqual({
+        kilo_user_emails_or_ids: ['remaining'],
+        block_reason: 'test reason',
+      });
+    }
+  });
+});

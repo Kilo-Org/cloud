@@ -26,15 +26,16 @@ export function enkryptCallMinute(at: number): number {
 }
 
 /**
- * Adds the calls to their minute buckets in one round trip. Never rejects: a failed write only
- * loses the counts. A timed-out write may still have been applied, since the abort does not stop
- * a request Redis already received; it is not retried, so the counts are never added twice.
+ * Adds the calls to their minute buckets in one round trip, and resolves whether the write is
+ * known to have been applied. Never rejects: a failed write only loses the counts. A timed-out
+ * write may still have been applied, since the abort does not stop a request Redis already
+ * received; it is not retried, so the counts are never added twice.
  */
 export async function recordEnkryptCalls(
   callsByMinute: ReadonlyMap<number, number>,
   store: EnkryptCallCountStore = deferredRedisClient
-): Promise<void> {
-  if (callsByMinute.size === 0) return;
+): Promise<boolean> {
+  if (callsByMinute.size === 0) return false;
   try {
     const pipeline = store.pipeline();
     for (const [minute, calls] of callsByMinute) {
@@ -43,6 +44,7 @@ export async function recordEnkryptCalls(
       pipeline.expire(key, ENKRYPT_CALL_COUNT_TTL_SECONDS);
     }
     await pipeline.exec();
+    return true;
   } catch (error) {
     const timedOut = error instanceof Error && error.name === 'TimeoutError';
     warnExceptInTest(
@@ -54,6 +56,7 @@ export async function recordEnkryptCalls(
         error: error instanceof Error ? error.message : String(error),
       }
     );
+    return false;
   }
 }
 
@@ -70,7 +73,8 @@ export type EnkryptCallCounter = {
 
 export function countEnkryptCalls(
   baseFetch: typeof fetch = fetch,
-  store: EnkryptCallCountStore = deferredRedisClient
+  store: EnkryptCallCountStore = deferredRedisClient,
+  limiter: Pick<EnkryptCallRateLimiter, 'recorded'> = enkryptCallRateLimiter
 ): EnkryptCallCounter {
   let pending = new Map<number, number>();
   return {
@@ -82,10 +86,117 @@ export function countEnkryptCalls(
     flush: async () => {
       const calls = pending;
       pending = new Map();
-      await recordEnkryptCalls(calls, store);
+      if (await recordEnkryptCalls(calls, store)) limiter.recorded(calls);
     },
   };
 }
+
+/** How old the shared count a rate limit decision is based on may get. */
+export const ENKRYPT_CALL_RATE_REFRESH_MS = 5_000;
+
+export type EnkryptCallRateStore = {
+  get(key: string): Promise<unknown>;
+};
+
+export type EnkryptCallRateLimiter = {
+  /**
+   * Whether one more Enkrypt call may start now under `callsPerMinute`, counting it when it may.
+   * Never waits for Redis.
+   */
+  tryAcquire(callsPerMinute: number): boolean;
+  /** Tells the limiter that calls of this instance were written to the shared counts. */
+  recorded(callsByMinute: ReadonlyMap<number, number>): void;
+};
+
+/**
+ * A coarse limit on the Enkrypt calls of all gateway instances together, per minute bucket.
+ *
+ * The estimate of the current minute's calls is the shared count of that minute, which the call
+ * counter writes, plus the calls this instance admitted that the count does not include yet: those
+ * whose counts were not known to be written when the read started. The shared count
+ * is read from the closest Redis replica, in the background at most every
+ * `ENKRYPT_CALL_RATE_REFRESH_MS`, so a decision never waits for Redis and never crosses the
+ * Atlantic. The estimate trails: other instances' calls appear once their requests flushed their
+ * counts and the read after that refreshed it, and a new minute starts from this instance's calls
+ * alone. A write of this instance that the replica does not show yet is missed until the next
+ * read, and one in flight during the read may be counted twice. A failed read keeps the last
+ * count, so a Redis outage never stops calls.
+ */
+export function createEnkryptCallRateLimiter(
+  store: EnkryptCallRateStore = redisClient,
+  now: () => number = Date.now
+): EnkryptCallRateLimiter {
+  let minute = enkryptCallMinute(now());
+  /** Calls this instance admitted in `minute`. */
+  let admitted = 0;
+  /** Calls of this instance in `minute` whose counts are known to be written to Redis. */
+  let written = 0;
+  let shared: { minute: number; count: number; writtenAtRead: number } | null = null;
+  let lastReadAt = Number.NEGATIVE_INFINITY;
+  let reading = false;
+  let warnedMinute: number | null = null;
+
+  const refresh = (at: number) => {
+    if (reading || at - lastReadAt < ENKRYPT_CALL_RATE_REFRESH_MS) return;
+    reading = true;
+    lastReadAt = at;
+    const readMinute = minute;
+    const writtenAtRead = written;
+    void Promise.resolve()
+      .then(() => store.get(enkryptCallsMinuteRedisKey(readMinute)))
+      .then(value => {
+        if (readMinute === minute) {
+          shared = {
+            minute: readMinute,
+            count: parseCount(value),
+            writtenAtRead,
+          };
+        }
+      })
+      .catch((error: unknown) => {
+        warnExceptInTest('[enkrypt-guardrail] call rate count read failed; using the last count', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      })
+      .finally(() => {
+        reading = false;
+      });
+  };
+
+  return {
+    tryAcquire(callsPerMinute) {
+      const at = now();
+      const current = enkryptCallMinute(at);
+      if (current !== minute) {
+        minute = current;
+        admitted = 0;
+        written = 0;
+        lastReadAt = Number.NEGATIVE_INFINITY;
+      }
+      refresh(at);
+      const counted =
+        shared?.minute === minute ? shared.count + admitted - shared.writtenAtRead : admitted;
+      if (counted >= callsPerMinute) {
+        if (warnedMinute !== minute) {
+          warnedMinute = minute;
+          warnExceptInTest('[enkrypt-guardrail] call rate limit reached; calls fail open', {
+            calls_per_minute: callsPerMinute,
+            counted_calls: counted,
+          });
+        }
+        return false;
+      }
+      admitted += 1;
+      return true;
+    },
+    recorded(callsByMinute) {
+      written += callsByMinute.get(minute) ?? 0;
+    },
+  };
+}
+
+/** The rate limiter shared by the guardrails of this instance. */
+export const enkryptCallRateLimiter = createEnkryptCallRateLimiter();
 
 export type EnkryptCallCounts = {
   /** Start of each minute bucket, oldest first, as epoch milliseconds. */

@@ -120,7 +120,7 @@ it('never fetches model metadata with a malformed selected Gateway credential', 
     '/models'
   );
   const previousReader = globalThis.__kilocodeServerSecretRead;
-  const read = jest.fn<Promise<string>, [string, string]>(
+  const read = jest.fn<(name: string, envValue: string) => Promise<string>>(
     async () => 'metadata-fixture-first\r\nmetadata-fixture-second'
   );
   installServerSecretRead(read);

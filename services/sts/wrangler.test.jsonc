@@ -31,6 +31,7 @@
     "CF_DEPLOY_ACCOUNT_ID": "0123456789abcdef0123456789abcdef",
     // The sweep tests build the lease object with their own replica bindings.
     "LEASE_REPLICA_SWEEP_BINDINGS": "",
+    "JWKS_SNAPSHOT_KEY_VERSION": "",
   },
   "queues": {
     "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit-local" }],

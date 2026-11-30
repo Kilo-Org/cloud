@@ -37,6 +37,7 @@
     // Empty: only replica-sweep-check.ts sweeps, passing `--var` and the binding's local
     // connection string (CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_LEASE_SWEEP_REPLICA_E2E).
     "LEASE_REPLICA_SWEEP_BINDINGS": "",
+    "JWKS_SNAPSHOT_KEY_VERSION": "",
   },
   "hyperdrive": [
     {

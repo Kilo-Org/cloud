@@ -39,6 +39,7 @@
     "MIGRATION_PROXY_AUDIENCE": "",
     "CF_DEPLOY_ACCOUNT_ID": "",
     "LEASE_REPLICA_SWEEP_BINDINGS": "",
+    "JWKS_SNAPSHOT_KEY_VERSION": "",
   },
   "services": [
     {

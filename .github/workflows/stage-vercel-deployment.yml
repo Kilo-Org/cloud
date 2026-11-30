@@ -117,13 +117,9 @@ jobs:
           workload: ${{ format('ci-vercel-stage-{0}-{1}', inputs.target_environment, inputs.vercel_project) }}
           secrets: ${{ steps.project.outputs.token_key }}
 
-      # The deployment is built by this reusable workflow from the caller's
-      # revision, which the candidate checkout does not contain (the checkout is
-      # the candidate, and this job may be shallow). Fingerprint the workflow
-      # content at the revision that is actually running, so the app gate can
-      # refuse to trust a deployment built by a different one — a reverted CLI
-      # pin, for example, would otherwise leave an old-workflow build in service
-      # while the candidate's copy looks identical.
+      # Fingerprint the stage workflow and CLI installer at the running
+      # workflow revision, not at the candidate checkout. The app gate rejects
+      # a deployment built with different flags or a different CLI pin.
       - name: Fingerprint the running stage workflow
         id: fingerprint
         continue-on-error: true
@@ -134,6 +130,7 @@ jobs:
         run: |
           sha=$(node scripts/workflow-fingerprint.mjs \
             --path .github/workflows/stage-vercel-deployment.yml \
+            --path .github/workflows/install-vercel-cli.yml \
             --ref "$WORKFLOW_SHA" 2>/dev/null || true)
           if [ -z "$sha" ]; then
             echo "::warning::could not fingerprint the running stage workflow; the deployment will not be attributable" >&2

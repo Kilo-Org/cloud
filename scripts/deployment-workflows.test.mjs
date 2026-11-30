@@ -1551,6 +1551,7 @@ test('a Vercel app stages only when its own build inputs changed', () => {
   assert.ok(fingerprint, 'the decision fingerprints the stage workflow it compares against');
   assert.match(fingerprint.run, /scripts\/workflow-fingerprint\.mjs/);
   assert.match(fingerprint.run, /--path \.github\/workflows\/stage-vercel-deployment\.yml/);
+  assert.match(fingerprint.run, /--path \.github\/workflows\/install-vercel-cli\.yml/);
   assert.match(fingerprint.run, /--ref "\$WORKFLOW_SHA"/);
   assert.equal(fingerprint.env.WORKFLOW_SHA, '${{ github.workflow_sha || github.sha }}');
 
@@ -2462,6 +2463,9 @@ test('deployment gate only deploys changes since the last complete run', () => {
       mkdirSync(join(directory, path), { recursive: true });
       writeFileSync(join(directory, path, 'file'), 'initial');
     }
+    mkdirSync(join(directory, '.github', 'workflows'), { recursive: true });
+    const installer = join(directory, '.github', 'workflows', 'install-vercel-cli.yml');
+    writeFileSync(installer, 'VERCEL_VERSION: 59.5.0\n');
     commit('initial');
     const deployedSha = git('rev-parse', 'HEAD');
     assert.equal(runGate(deployedSha).should_deploy, 'false');
@@ -2489,7 +2493,6 @@ test('deployment gate only deploys changes since the last complete run', () => {
     assert.equal(runGate(deployedSha).should_deploy, 'false');
 
     // Another workflow and a wiring script stay outside the deploy inputs.
-    mkdirSync(join(directory, '.github', 'workflows'), { recursive: true });
     writeFileSync(join(directory, '.github', 'workflows', 'build.yml'), 'name: Build\n');
     commit('other workflow');
     assert.equal(runGate(deployedSha).should_deploy, 'false');
@@ -2498,9 +2501,18 @@ test('deployment gate only deploys changes since the last complete run', () => {
     commit('wiring suite');
     assert.equal(runGate(deployedSha).should_deploy, 'false');
 
+    const originalPin = git('rev-parse', 'HEAD');
+    writeFileSync(installer, 'VERCEL_VERSION: 59.5.1\n');
+    commit('update only the CLI pin');
+    assert.equal(runGate(originalPin).should_deploy, 'true');
+    const updatedPin = git('rev-parse', 'HEAD');
+    writeFileSync(installer, 'VERCEL_VERSION: 59.5.0\n');
+    commit('revert only the CLI pin');
+    assert.equal(runGate(updatedPin).should_deploy, 'true');
+
     // The files that build and stage the Vercel artifacts are deploy inputs:
-    // the decision workflow, the selector scripts and the stage workflow (the
-    // CLI pin and build flags) reach the admission on their own.
+    // the decision workflow, the selector scripts and the stage workflow reach
+    // admission on their own.
     writeFileSync(
       join(directory, '.github', 'workflows', 'decide-vercel-apps.yml'),
       'name: Decide Vercel Apps\n'
@@ -3230,6 +3242,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     assert.ok(stageFingerprint, 'the stage job fingerprints the running workflow');
     assert.match(stageFingerprint.run, /scripts\/workflow-fingerprint\.mjs/);
     assert.match(stageFingerprint.run, /--path \.github\/workflows\/stage-vercel-deployment\.yml/);
+    assert.match(stageFingerprint.run, /--path \.github\/workflows\/install-vercel-cli\.yml/);
     assert.match(stageFingerprint.run, /--ref "\$WORKFLOW_SHA"/);
     assert.equal(stageFingerprint['continue-on-error'], true);
     assert.equal(stageFingerprint.env.WORKFLOW_SHA, '${{ github.workflow_sha || github.sha }}');

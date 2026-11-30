@@ -1,5 +1,6 @@
-# Kilo-Org/cloud's kilo-app store release: the `preflight` and `build-and-submit` jobs
-# of kilo-app-release.yml in GitHub environment release.
+# Kilo-Org/cloud's kilo-app store release: the `build-and-submit` job of
+# kilo-app-release.yml in GitHub environment release. The `preflight` job reads
+# ci-kilo-app-release-preflight in release-expo-preflight and receives no App key.
 workload: ci-kilo-app-release
 environments: [production]
 identity:
@@ -11,4 +12,4 @@ identity:
   refs: [refs/heads/main]
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/kilo-app-release.yml@refs/heads/main]
   events: [push, schedule, workflow_dispatch]
-secrets: [EXPO_TOKEN]
+secrets: [EXPO_TOKEN, KILOCODE_MAINTAINER_APP_KEY]

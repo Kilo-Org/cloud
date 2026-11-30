@@ -1554,7 +1554,7 @@ services/uts/test/runtime/ci-token.test.ts	63f9df14cce191a76bf58e5338622f7b33cb1
 services/uts/test/runtime/exchange.test.ts	4c71dd0fb583da8f20167b2339c69a3494c0a7af79f9cbcf65f556738c5429b2	none
 services/uts/test/runtime/feed.test.ts	d250c2b714bfabf16f4c3f4400f11f3e8ab7cb915fbb8bf935f80100cbcaa458	none
 services/uts/test/runtime/home-widget.test.ts	29bd3879d0f063def108fec21bdc5a298e607370d60b63b82b7fda4916ddf853	none
-services/uts/test/runtime/http.test.ts	c92e6a3d41e0ab298d5ddcd7d0747fcb3c223d6ed53750003011099bab4d8de0	none
+services/uts/test/runtime/http.test.ts	fa2fea5f7983d2361d388d9a505c53b92c1a3b00c9ffbe8b13c68897398dd2c6	none
 services/uts/test/runtime/oauth-support.ts	4e116d98860b6f4fdba1892e03e4b2334b187d3fbdbcf33f827b8543275a54d2	none
 services/uts/test/runtime/oauth.test.ts	bc59b794b39a197fcba6e1649fdf3326524cc8d65bf35825c60adf3ee367fb0e	none
 services/uts/test/runtime/provider-signin.test.ts	889444c892bfe25220205fc6327bca6fd79056200b3134787633706d22970605	none

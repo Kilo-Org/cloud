@@ -503,6 +503,30 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
       );
     });
 
+    it.each([
+      ['reasoning_format', 'reasoning-content'],
+      ['send_prompt_cache_key', true],
+    ])('rejects a %s override on a Vertex AI model, which would do nothing', (field, value) => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        withModel({ ...vertexClaude, [field]: value })
+      );
+
+      expect(result.error?.issues).toContainEqual(
+        expect.objectContaining({
+          path: ['models', 0, field],
+          message: 'The vertex-anthropic request format does not use this setting',
+        })
+      );
+    });
+
+    it('accepts the provider settings a Vertex AI model inherits without using them', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        definition({ send_prompt_cache_key: true, models: [withModel(vertexClaude).models[0]] })
+      );
+
+      expect(result.success).toBe(true);
+    });
+
     it('does not restrict upstream model ids of the standard format', () => {
       const result = ByokPrivateProviderDefinitionSchema.safeParse(
         withModel({ internal_id: 'Acme/Coder V2?x', request_format: 'standard' })

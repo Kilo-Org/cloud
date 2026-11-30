@@ -276,7 +276,6 @@ describe('createByokPrivateProviderDirectProvider', () => {
             request_format: 'vertex-anthropic',
             api_kinds: ['messages'],
             client_provider: 'anthropic',
-            reasoning_format: 'reasoning-details',
           },
           {
             id: 'mistral-medium',
@@ -331,6 +330,49 @@ describe('createByokPrivateProviderDirectProvider', () => {
       await expect(
         provider.resolveUpstream({ credential: JSON.stringify(API_KEY), model, stream })
       ).resolves.toMatchObject({ apiUrl, disableUrlSuffix: true });
+    });
+
+    it('ignores the reasoning format and prompt cache key a Vertex AI model inherits', async () => {
+      const privateProvider = {
+        ...vertexDefinition(),
+        reasoning_format: 'gemini-thought' as const,
+        send_prompt_cache_key: true,
+      };
+      const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+      const models = await provider.models();
+      const resolve = (id: string) => {
+        const model = models.find(candidate => candidate.id === id);
+        if (!model) throw new Error(`expected model ${id}`);
+        return provider.resolveUpstream({
+          credential: JSON.stringify(API_KEY),
+          model,
+          stream: false,
+        });
+      };
+
+      await expect(resolve('claude-sonnet')).resolves.toMatchObject({ responseTransforms: null });
+      await expect(resolve('mistral-medium')).resolves.toMatchObject({ responseTransforms: null });
+      await expect(resolve('gemini')).resolves.toMatchObject({
+        responseTransforms: 'gemini-thought',
+      });
+
+      const request = chatRequest();
+      applyTrackingIds(request, { type: 'direct-byok' } as Provider, 'user-1', 'task-1');
+      const mistral = models.find(model => model.id === 'mistral-medium');
+      if (!mistral) throw new Error('expected model mistral-medium');
+      provider.transformRequest({
+        provider: { type: 'direct-byok' } as Provider,
+        model: `${PROVIDER_ID}/mistral-medium`,
+        request,
+        originalHeaders: EmptyFraudDetectionHeaders,
+        extraHeaders: {},
+        userByok: null,
+        kilo_user_id: 'user-1',
+        organization_id: 'org-1',
+        session_id: null,
+        directByokModel: mistral,
+      });
+      expect(request.body).not.toHaveProperty('prompt_cache_key');
     });
 
     it('keeps the standard URL for models without a Vertex AI request format', async () => {

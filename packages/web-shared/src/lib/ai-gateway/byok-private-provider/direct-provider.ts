@@ -152,7 +152,11 @@ function createProvider(
         apiUrlOverrides: {},
         ...(await resolveByokPrivateProviderUpstreamAuth(parseCredentials(providerId, credential))),
         supportedChatApis: getByokPrivateModelApiKinds(definition, served),
-        responseTransforms: getByokPrivateModelResponseTransform(definition, served),
+        // The Vertex AI formats return Anthropic Messages or Mistral's reasoning as is, like `vertex-byok`.
+        responseTransforms:
+          getByokPrivateModelRequestFormat(definition, served) === 'standard'
+            ? getByokPrivateModelResponseTransform(definition, served)
+            : null,
       };
     },
     transformRequest({ request, extraHeaders, directByokModel }) {
@@ -160,10 +164,14 @@ function createProvider(
       const body = request.body as Record<string, unknown>;
       // An organization's upstream has no use for the user and session ids Kilo adds.
       removeTrackingIds(body);
-      if (!getByokPrivateModelSendsPromptCacheKey(definition, served)) {
+      const requestFormat = getByokPrivateModelRequestFormat(definition, served);
+      if (
+        requestFormat !== 'standard' ||
+        !getByokPrivateModelSendsPromptCacheKey(definition, served)
+      ) {
         delete body.prompt_cache_key;
       }
-      switch (getByokPrivateModelRequestFormat(definition, served)) {
+      switch (requestFormat) {
         case 'standard':
           // Anthropic's own API rejects Messages requests without it; compatible upstreams ignore it.
           if (request.kind === 'messages') extraHeaders['anthropic-version'] ??= ANTHROPIC_VERSION;

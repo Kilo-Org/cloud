@@ -3481,6 +3481,7 @@ export const ByokPrivateProviderBaseUrlSchema = z
  *   base URL is the `…/v1/projects/<project>/locations/<location>` root, and requests go to
  *   `<base URL>/publishers/<anthropic|mistralai>/models/<upstream model id>:rawPredict`, or
  *   `:streamRawPredict` when streaming, in Anthropic Messages or Mistral Chat Completions format.
+ *   The format decides the API, and the reasoning format and prompt cache key do not apply.
  */
 export const ByokPrivateProviderRequestFormatSchema = z.enum([
   'standard',
@@ -3599,6 +3600,15 @@ export const ByokPrivateProviderDefinitionSchema = z
           path: ['models', index, 'internal_id'],
           message:
             'Vertex AI model IDs may only contain lowercase letters, digits, and . _ @ -, starting with a letter or digit',
+        });
+      }
+      // The request format fixes the body and the response handling, so these would do nothing.
+      for (const field of ['reasoning_format', 'send_prompt_cache_key'] as const) {
+        if (model[field] === undefined) continue;
+        ctx.addIssue({
+          code: 'custom',
+          path: ['models', index, field],
+          message: `The ${requestFormat} request format does not use this setting`,
         });
       }
     }

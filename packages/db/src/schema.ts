@@ -2968,6 +2968,68 @@ export const leaderboard_usage_hours = pgTable('leaderboard_usage_hours', {
   built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 });
 
+// One row per UTC hour of `microdollar_usage` joined with its metadata, grouped by user,
+// organization and the dimensions below. Replaces Snowflake MICRODOLLAR_USAGE_HOURLY. A busy
+// hour holds roughly 80k rows, about 40-45M rows a month.
+//
+// Monthly range partitions on `hour`, named `usage_hourly_YYYY_MM`, are created by the migration
+// and kept ahead by the `usage-partition-maintenance` cron; Drizzle cannot express partitioning.
+//
+// Dimension ids are logical references to `usage_model`, `usage_provider`, `usage_project`,
+// `auto_model`, `feature` and `mode`. There are no foreign keys: they would add a lookup to every
+// inserted row of a table that is rebuilt hourly, and the lookup rows are never deleted.
+//
+// No primary key or unique index over the dimensions. The rollup replaces each hour (delete, then
+// insert) under an advisory lock instead, as `leaderboard_usage_hourly` does.
+export const usage_hourly = pgTable(
+  'usage_hourly',
+  {
+    hour: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    input_tokens: bigint({ mode: 'number' }).notNull(),
+    output_tokens: bigint({ mode: 'number' }).notNull(),
+    cache_write_tokens: bigint({ mode: 'number' }).notNull(),
+    cache_hit_tokens: bigint({ mode: 'number' }).notNull(),
+    cost_microdollars: bigint({ mode: 'number' }).notNull(),
+    market_cost_microdollars: bigint({ mode: 'number' }).notNull(),
+    latency_ms_sum: bigint({ mode: 'number' }).notNull(),
+    generation_time_ms_sum: bigint({ mode: 'number' }).notNull(),
+    user_numeric_id: integer().notNull(),
+    // NULL is personal usage.
+    organization_numeric_id: integer(),
+    model_id: integer(),
+    requested_model_id: integer(),
+    auto_model_id: integer(),
+    provider_id: integer(),
+    inference_provider_id: integer(),
+    feature_id: integer(),
+    mode_id: integer(),
+    project_id: integer(),
+    request_count: integer().notNull(),
+    error_count: integer().notNull(),
+    cancelled_count: integer().notNull(),
+    latency_count: integer().notNull(),
+    generation_time_count: integer().notNull(),
+    is_user_byok: boolean().notNull(),
+    is_free: boolean().notNull(),
+  },
+  table => [
+    index('IDX_usage_hourly_user_numeric_id_hour').on(table.user_numeric_id, table.hour),
+    index('IDX_usage_hourly_organization_numeric_id_hour')
+      .on(table.organization_numeric_id, table.hour)
+      .where(sql`${table.organization_numeric_id} IS NOT NULL`),
+  ]
+);
+
+export type UsageHourly = typeof usage_hourly.$inferSelect;
+
+// One row per UTC hour built into `usage_hourly`, including hours with no usage, so readers can
+// tell a complete hour from one that was never built.
+export const usage_hourly_hours = pgTable('usage_hourly_hours', {
+  hour: timestamp({ withTimezone: true, mode: 'string' }).primaryKey(),
+  rows: integer().notNull(),
+  built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+});
+
 export const microdollar_usage_metadata = pgTable(
   'microdollar_usage_metadata',
   {
@@ -3178,6 +3240,35 @@ export const auto_model = pgTable(
     auto_model: text().notNull(),
   },
   table => [uniqueIndex('UQ_auto_model').on(table.auto_model)]
+);
+
+// Dictionaries for `usage_hourly`. The rollup truncates values to 256 characters before inserting
+// them, so the unique index entry cannot outgrow a B-tree page.
+export const usage_model = pgTable(
+  'usage_model',
+  {
+    usage_model_id: serial().notNull().primaryKey(),
+    usage_model: text().notNull(),
+  },
+  table => [uniqueIndex('UQ_usage_model').on(table.usage_model)]
+);
+
+export const usage_provider = pgTable(
+  'usage_provider',
+  {
+    usage_provider_id: serial().notNull().primaryKey(),
+    usage_provider: text().notNull(),
+  },
+  table => [uniqueIndex('UQ_usage_provider').on(table.usage_provider)]
+);
+
+export const usage_project = pgTable(
+  'usage_project',
+  {
+    usage_project_id: serial().notNull().primaryKey(),
+    usage_project: text().notNull(),
+  },
+  table => [uniqueIndex('UQ_usage_project').on(table.usage_project)]
 );
 
 export const reasoning_setting = pgTable(

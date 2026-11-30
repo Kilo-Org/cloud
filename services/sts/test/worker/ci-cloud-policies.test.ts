@@ -88,6 +88,15 @@ const EXPECTED: Expected[] = [
     carveOut: true,
   },
   {
+    workload: 'ci-cloud-extension-release',
+    stsEnvironment: 'production',
+    environment: 'release',
+    workflow: 'extension-store-release.yml',
+    events: ['workflow_dispatch'],
+    secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    carveOut: false,
+  },
+  {
     workload: 'ci-kilo-app-release',
     stsEnvironment: 'production',
     environment: 'release',

@@ -3,8 +3,8 @@
 # Each row applies only to these exact source bytes. Review the complete source before changing a row.
 # For a symlink, the digest covers the link payload, a NUL separator, and the target bytes.
 # Percent-escape the first character of each marker within a path so it is not embedded in this file.
-.github/actions/sts-bundle/README.md	ad51704c9dcbad656f320299fee9f19485785e8b9913c5f66bc84e619cffdc9e	none
-.github/actions/sts-bundle/action.yml	577ec7d377cf4766c8055e982b2ffe5bf8a990c48a387e0f7c33e5a9cf7e06b2	none
+.github/actions/sts-bundle/README.md	18f249815ea3dc8515dea8e79d003e82e497c4b7bdcfb056bb4476f72b3416b3	none
+.github/actions/sts-bundle/action.yml	26919f3e23cc62a444abf3f07daa093cbab8a111575127a917ec93c81de789d0	none
 .github/workflows/deploy-production.yml	37eed519cbe3b0b21d863592b137e1b68cfaf3ce70a4625f1f4287062ef4cbcd	none
 .github/workflows/deploy-staging.yml	8d533ace4856468c55d82612e9f40d16d9390514c0dfd94b845b3144bd8e4e59	none
 .github/workflows/kilo-app-changelog-history.yml	3036a034040f33f37028e633cd025c623301b8cafece408511375f2c1063f196	none
@@ -1400,7 +1400,7 @@ services/sts/test/repo/secrets-copier.test.ts	80b11be4fbbcb8ecda97924729c917531d
 services/sts/test/repo/worker-configs.ts	741c6ac1c9ca6e5516913fa8f0a286d94faeebb66d44d013b4e79bb4ea51f49a	none
 services/sts/test/worker/attest.test.ts	10c6d640fdb3a24280982167a7ae1ada86fe6ef86ef6996703c9ef21f400068e	none
 services/sts/test/worker/bundle-do.test.ts	7fb654147fffaeb8a0a494e21dd3e33f444857f4ddfc499bd042cdfcfdeb7ae8	none
-services/sts/test/worker/ci-cloud-policies.test.ts	8cc2eec7f9a1668cbfc8cb8811b7a389a5c0b9479a0c178b7527c5777630b0d1	none
+services/sts/test/worker/ci-cloud-policies.test.ts	d50e98235a5dfd3b17750f24778e8d39476fa6a9dd10c8fe76488a36e77c812b	none
 services/sts/test/worker/ci-kilocode-policies.test.ts	dd269450838e4aba0493e8618dbdf38ad5a7b491f3d85790c3f0c3ff3b80925e	none
 services/sts/test/worker/cloud-deploy-policy.test.ts	43e13c7bfd0b06a17156d2e01d848f962b6f84c7033061aa674f8e4f80aff9db	none
 services/sts/test/worker/deploy-token.test.ts	17b890e78875027e40509d348ff4df7fa211658f0a4a015817cd7c0adf4f4f05	none

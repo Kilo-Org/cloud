@@ -61,6 +61,7 @@ export const POLICY_FILES = [
   'ci-vercel-promote.yaml',
   'ci-cloud-agent-sentry.yaml',
   'ci-cloud-agent-sentry-staging.yaml',
+  'ci-cloud-extension-release.yaml',
   'ci-kilo-app-release.yaml',
   'ci-auto-docs.yaml',
   'ci-kiloclaw-dev-push.yaml',

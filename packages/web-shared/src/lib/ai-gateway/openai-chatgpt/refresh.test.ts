@@ -10,7 +10,6 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   BYOK_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
   OPENAI_CLIENT_ID: 'test-client-id',
-  OPENAI_CLIENT_SECRET: 'super-secret-value',
 }));
 
 jest.mock('@kilocode/web-shared/lib/auth/openai/config', () => ({
@@ -21,7 +20,8 @@ jest.mock('@kilocode/web-shared/lib/auth/openai/config', () => ({
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { OpenAiChatGptConnectionEnvelope } from '@kilocode/db/schema-types';
 import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
-import { OPENAI_CLIENT_ID, OPENAI_CLIENT_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { OPENAI_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   fetchWithFakeByokKms,
   TEST_BYOK_DATA_KEY,
@@ -58,6 +58,7 @@ type StoredRow = {
 };
 
 const TEST_USER_ID = 'user-1';
+const OPENAI_CLIENT_SECRET = 'synthetic-openai-client-secret';
 const USER_OWNER: OpenAiChatGptOwner = { kiloUserId: TEST_USER_ID, organizationId: null };
 
 function nowSeconds(): number {
@@ -166,6 +167,7 @@ describe('resolveOpenAiChatGptAccessToken', () => {
   });
 
   beforeEach(() => {
+    jest.replaceProperty(process, 'env', { ...process.env, OPENAI_CLIENT_SECRET });
     storedRow = null;
     replicaOverride = undefined;
     txUpdateSetCalls.length = 0;
@@ -199,6 +201,28 @@ describe('resolveOpenAiChatGptAccessToken', () => {
         })),
       })
     );
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('does not refresh or take the lock when the selected client secret is denied', async () => {
+    storedRow = encryptedRow(buildConnection());
+    const previousReader = globalThis.__kilocodeServerSecretRead;
+    const name = 'OPENAI_CLIENT_SECRET';
+    const read = jest.fn(async (_name: string, _fallback: string): Promise<string> => {
+      throw new Error('synthetic-denied-marker');
+    });
+    installServerSecretRead(Object.assign(read, { fromSts: (key: string) => key === name }));
+    try {
+      await expect(resolveOpenAiChatGptAccessToken(USER_OWNER)).resolves.toEqual({
+        kind: 'failed',
+      });
+      expect(read).toHaveBeenCalledWith(name, '');
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(mockDb.transaction).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = previousReader;
+    }
   });
 
   it('returns a fresh access token without any network call', async () => {

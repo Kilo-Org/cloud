@@ -17,7 +17,10 @@ import {
   type MetadataSource,
 } from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
 import { ATTRIBUTION_HEADERS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/attribution-headers';
-import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
+import {
+  OPENROUTER,
+  readOpenRouterApiKey,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 
@@ -58,6 +61,12 @@ const MINIMUM_SERVABLE_MODEL_COUNT = 100;
 const LOGGED_MODEL_ID_LIMIT = 20;
 
 function gatewayHeaders(gateway: Provider) {
+  if (gateway === OPENROUTER) {
+    return readOpenRouterApiKey().then(apiKey => ({
+      ...ATTRIBUTION_HEADERS,
+      authorization: `Bearer ${apiKey}`,
+    }));
+  }
   return {
     ...ATTRIBUTION_HEADERS,
     authorization: `Bearer ${gateway.apiKey}`,

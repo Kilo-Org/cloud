@@ -13,7 +13,7 @@ import type {
   CreditTransactionWithUser,
 } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
 import { toGuiCreditCategory } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
-import { promoCreditCategoriesByKey } from '@kilocode/web-shared/lib/promoCreditCategories';
+import { getPromoCreditCategory } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import * as z from 'zod';
@@ -67,7 +67,8 @@ export async function GET(
   const sortBy = searchParams.get('sortBy') || 'created_at';
   const sortOrder = searchParams.get('sortOrder') || 'desc';
 
-  const creditCategoryConfig = promoCreditCategoriesByKey.get(key);
+  const creditCategoryConfig =
+    key === '<null:paid>' ? undefined : await getPromoCreditCategory(key);
   if (!creditCategoryConfig && key !== '<null:paid>') {
     return NextResponse.json({ error: 'Credit category not found' }, { status: 404 });
   }

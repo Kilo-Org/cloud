@@ -35,12 +35,9 @@ import { z } from 'zod';
 import { and, eq } from 'drizzle-orm';
 import { kilocode_users, organization_memberships } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import {
-  BOT_TOKEN_MINT_SECRET,
-  isResourceTokenIssuanceEnabled,
-  NEXTAUTH_SECRET,
-} from '@kilocode/web-shared/lib/config.server';
+import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 import {
   KILO_API_AUDIENCE,
@@ -63,9 +60,7 @@ const ONE_HOUR_IN_SECONDS = 60 * 60;
 
 export async function POST(req: NextRequest) {
   const secret = extractBearerToken(req.headers.get('authorization'));
-  const mintSecret = await readServerSecret('BOT_TOKEN_MINT_SECRET', BOT_TOKEN_MINT_SECRET).catch(
-    () => ''
-  );
+  const mintSecret = await readServerSecret('BOT_TOKEN_MINT_SECRET').catch(() => '');
   if (!mintSecret || !secret || !timingSafeEqual(secret, mintSecret)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
@@ -150,7 +145,7 @@ export async function POST(req: NextRequest) {
       credentialExchange: false,
       extra: extraPayload,
     }),
-    await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET),
+    await readNextAuthSecret(),
     { algorithm: 'HS256' }
   );
   return NextResponse.json({

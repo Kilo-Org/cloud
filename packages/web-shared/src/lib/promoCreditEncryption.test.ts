@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
+import { encryptWithSymmetricKey } from '@kilocode/web-shared/lib/encryption';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { installSelectedSecretRead } from '@kilocode/web-shared/lib/sts-secret-reader';
+import { getPromoCodeDecryptor } from './promoCreditEncryption';
 
 // A valid 32-byte AES key that is not the one the promo codes in source were
 // encrypted with — the state a development worktree gets when its generated or
 // pulled key does not match the committed ciphertexts.
 const MISMATCHED_KEY = Buffer.alloc(32, 7).toString('base64');
-const UNREADABLE_CIPHERTEXT = 'aXY=:dGFn:Y2lwaGVy';
 // Not the iv:authTag:encrypted shape at all — a data-entry mistake in the
 // stored code, not the expected key/ciphertext mismatch.
 const MALFORMED_CIPHERTEXT = 'not-an-encrypted-value';
@@ -12,53 +15,124 @@ const MALFORMED_CIPHERTEXT = 'not-an-encrypted-value';
 // can even attempt decryption.
 const WRONG_LENGTH_KEY = Buffer.alloc(16, 3).toString('base64');
 
-type PromoEncryptionModule = { decryptPromoCode: (encrypted: string) => string };
+const ACTIVE_KEY_NAME = 'CREDIT_CATEGORIES_ENCRYPTION_KEY_V2';
+const LEGACY_KEY_NAME = 'CREDIT_CATEGORIES_ENCRYPTION_KEY';
+const FIXTURE_KEY = Buffer.alloc(32, 9).toString('base64');
+const FIXTURE_PROMO = 'fixture-promo';
+const FIXTURE_CIPHERTEXT = encryptWithSymmetricKey(FIXTURE_PROMO, FIXTURE_KEY);
 
-function loadModule(
-  nodeEnv: 'development' | 'production' | 'test',
-  key = MISMATCHED_KEY
-): PromoEncryptionModule {
-  jest.resetModules();
-  jest.replaceProperty(process, 'env', { ...process.env, NODE_ENV: nodeEnv });
-  jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
-    CREDIT_CATEGORIES_ENCRYPTION_KEY_V2: '',
-    CREDIT_CATEGORIES_ENCRYPTION_KEY: key,
-  }));
-  // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
-  return require('./promoCreditEncryption') as PromoEncryptionModule;
+function setEnvironment(
+  nodeEnv: 'development' | 'production',
+  legacyKey = MISMATCHED_KEY,
+  activeKey = ''
+): void {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    NODE_ENV: nodeEnv,
+    [ACTIVE_KEY_NAME]: activeKey,
+    [LEGACY_KEY_NAME]: legacyKey,
+  });
 }
 
-describe('decryptPromoCode', () => {
+describe('getPromoCodeDecryptor', () => {
   afterEach(() => {
-    jest.dontMock('@kilocode/web-shared/lib/config.server');
+    globalThis.__kilocodeServerSecretRead = undefined;
     jest.restoreAllMocks();
-    jest.resetModules();
   });
 
-  test('falls back to a placeholder when the configured key cannot decrypt the stored code', () => {
+  test('falls back to a stable placeholder when the dev key does not match', async () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
-    const { decryptPromoCode } = loadModule('development');
-
-    expect(() => decryptPromoCode(UNREADABLE_CIPHERTEXT)).not.toThrow();
-    expect(decryptPromoCode(UNREADABLE_CIPHERTEXT)).toMatch(/^TEST-PROMO-/);
+    setEnvironment('development');
+    const decrypt = await getPromoCodeDecryptor();
+    const promo = decrypt(FIXTURE_CIPHERTEXT);
+    expect(promo).toMatch(/^TEST-PROMO-/);
+    expect((await getPromoCodeDecryptor())(FIXTURE_CIPHERTEXT)).toBe(promo);
     expect(warn).toHaveBeenCalled();
   });
 
-  test('still fails loudly on a key mismatch in production', () => {
-    const { decryptPromoCode } = loadModule('production');
+  test('still fails loudly on a key mismatch in production', async () => {
+    setEnvironment('production');
+    const decrypt = await getPromoCodeDecryptor();
 
-    expect(() => decryptPromoCode(UNREADABLE_CIPHERTEXT)).toThrow();
+    expect(() => decrypt(FIXTURE_CIPHERTEXT)).toThrow();
   });
 
-  test('surfaces a malformed stored ciphertext outside production', () => {
-    const { decryptPromoCode } = loadModule('development');
+  test('surfaces a malformed stored ciphertext outside production', async () => {
+    setEnvironment('development');
+    const decrypt = await getPromoCodeDecryptor();
 
-    expect(() => decryptPromoCode(MALFORMED_CIPHERTEXT)).toThrow();
+    expect(() => decrypt(MALFORMED_CIPHERTEXT)).toThrow();
   });
 
-  test('surfaces an invalid key length outside production', () => {
-    const { decryptPromoCode } = loadModule('development', WRONG_LENGTH_KEY);
+  test('surfaces an invalid key length outside production', async () => {
+    setEnvironment('development', WRONG_LENGTH_KEY);
+    const decrypt = await getPromoCodeDecryptor();
 
-    expect(() => decryptPromoCode(UNREADABLE_CIPHERTEXT)).toThrow();
+    expect(() => decrypt(FIXTURE_CIPHERTEXT)).toThrow();
   });
+
+  test('uses the legacy environment key only when the active environment key is unset', async () => {
+    setEnvironment('production', FIXTURE_KEY);
+    expect((await getPromoCodeDecryptor())(FIXTURE_CIPHERTEXT)).toBe(FIXTURE_PROMO);
+
+    process.env[ACTIVE_KEY_NAME] = MISMATCHED_KEY;
+    const decrypt = await getPromoCodeDecryptor();
+    expect(() => decrypt(FIXTURE_CIPHERTEXT)).toThrow();
+  });
+
+  test('keeps a staging preview on its environment key even when production selects STS', async () => {
+    setEnvironment('production', MISMATCHED_KEY, FIXTURE_KEY);
+    process.env.VERCEL_ENV = 'preview';
+    process.env.VERCEL_TARGET_ENV = 'staging';
+    process.env.SECRETS_SOURCE = 'sts';
+    installSelectedSecretRead([ACTIVE_KEY_NAME, LEGACY_KEY_NAME]);
+
+    expect((await getPromoCodeDecryptor())(FIXTURE_CIPHERTEXT)).toBe(FIXTURE_PROMO);
+  });
+
+  test('reads the selected active key once without reading either environment value or the legacy key', async () => {
+    setEnvironment('production', MISMATCHED_KEY, MISMATCHED_KEY);
+    const read = jest.fn(async () => FIXTURE_KEY);
+    installServerSecretRead(Object.assign(read, { fromSts: () => true }));
+
+    const decrypt = await getPromoCodeDecryptor();
+    expect(decrypt(FIXTURE_CIPHERTEXT)).toBe(FIXTURE_PROMO);
+    expect(decrypt(FIXTURE_CIPHERTEXT)).toBe(FIXTURE_PROMO);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith(ACTIVE_KEY_NAME, '');
+  });
+
+  test('reads the selected legacy key when the unselected active key is unset', async () => {
+    setEnvironment('production', MISMATCHED_KEY);
+    const read = jest.fn(async (name: string, envValue: string) =>
+      name === LEGACY_KEY_NAME ? FIXTURE_KEY : envValue
+    );
+    installServerSecretRead(
+      Object.assign(read, { fromSts: (name: string) => name === LEGACY_KEY_NAME })
+    );
+
+    expect((await getPromoCodeDecryptor())(FIXTURE_CIPHERTEXT)).toBe(FIXTURE_PROMO);
+    expect(read.mock.calls).toEqual([
+      [ACTIVE_KEY_NAME, ''],
+      [LEGACY_KEY_NAME, ''],
+    ]);
+  });
+
+  test.each(['denied', 'blank'])(
+    'does not fall back when the selected active key is %s',
+    async failure => {
+      setEnvironment('development', FIXTURE_KEY, FIXTURE_KEY);
+      const read = jest.fn(async () => {
+        if (failure === 'denied') throw new Error('provider diagnostics must not escape');
+        return ' \t';
+      });
+      installServerSecretRead(Object.assign(read, { fromSts: () => true }));
+
+      await expect(getPromoCodeDecryptor()).rejects.toThrow(
+        /^Promo credit category encryption key is unavailable$/
+      );
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(read).toHaveBeenCalledWith(ACTIVE_KEY_NAME, '');
+    }
+  );
 });

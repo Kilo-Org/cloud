@@ -10,6 +10,7 @@ import {
   grantCreditForCategoryConfig,
 } from '@kilocode/web-shared/lib/promotionalCredits';
 import type { NonSelfServicePromoCreditCategoryConfig } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
+import { getPromoCreditCategory } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { CREDIT_CAMPAIGN_SLUG_FORMAT, isCampaignEligible } from '@/lib/credit-campaigns-shared';
 
 /**
@@ -139,14 +140,10 @@ export async function grantCreditCampaignBonus(
 /**
  * Admin-UI guard: a new campaign's derived `credit_category` must not
  * collide with any TS-defined category. Keeps the two systems
- * addressable without cross-contamination. Imported lazily inside the
- * guard so the module graph on public request paths doesn't pay for the
- * TS category map load.
+ * addressable without cross-contamination.
  */
 export async function isCreditCategoryCollision(credit_category: string): Promise<boolean> {
-  const { promoCreditCategoriesByKey } =
-    await import('@kilocode/web-shared/lib/promoCreditCategories');
-  return promoCreditCategoriesByKey.has(credit_category);
+  return (await getPromoCreditCategory(credit_category)) !== undefined;
 }
 
 /**

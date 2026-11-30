@@ -3,13 +3,14 @@ import { eq } from 'drizzle-orm';
 import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { untilAborted } from '@kilocode/web-shared/lib/until-aborted';
 
 const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
 
 export type MetadataSource<T> = {
   url: string;
   parse: (raw: unknown) => T;
-  headers?: () => Record<string, string>;
+  headers?: () => Record<string, string> | Promise<Record<string, string>>;
   timeoutMs?: number;
   /**
    * When set, a 404 means the resource does not exist rather than that the fetch failed: this value
@@ -25,12 +26,16 @@ export async function fetchMetadata<T>(
   source: MetadataSource<T>,
   options: { signal?: AbortSignal } = {}
 ): Promise<{ raw: unknown; data: T }> {
+  const headers = source.headers?.();
   const timeout = AbortSignal.timeout(source.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS);
+  const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
+  const authorizationHeaders =
+    headers instanceof Promise ? await untilAborted(headers, signal) : headers;
   const response = await fetch(source.url, {
     method: 'GET',
-    headers: { accept: 'application/json', ...source.headers?.() },
+    headers: { accept: 'application/json', ...authorizationHeaders },
     cache: 'no-store',
-    signal: options.signal ? AbortSignal.any([timeout, options.signal]) : timeout,
+    signal,
   });
   if (response.status === 404 && source.rawWhenNotFound !== undefined) {
     return { raw: source.rawWhenNotFound, data: source.parse(source.rawWhenNotFound) };

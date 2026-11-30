@@ -1,18 +1,13 @@
 import { NextResponse } from 'next/server';
 
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { reapAbandonedUploads } from '@/lib/r2/cloud-agent-pending-uploads';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
-if (!CRON_SECRET) {
-  throw new Error('CRON_SECRET is not configured in environment variables');
-}
-
 export const maxDuration = 300;
 
 export async function GET(request: Request) {
-  const cronSecret = await readServerSecret('CRON_SECRET', CRON_SECRET).catch(() => '');
+  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
   const authHeader = request.headers.get('authorization');
   const expectedAuth = `Bearer ${cronSecret}`;
   if (!cronSecret || authHeader !== expectedAuth) {

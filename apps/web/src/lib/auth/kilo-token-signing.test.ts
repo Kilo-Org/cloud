@@ -15,7 +15,6 @@ import {
   verifyKiloTokenForPolicy,
   verifyKiloTokenForResource,
 } from '@kilocode/worker-utils/kilo-token-policy';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { validateAuthorizationHeader, type JWTTokenPayload } from '@kilocode/web-shared/lib/tokens';
 import {
@@ -148,12 +147,12 @@ describe('Token Functions', () => {
       expect(claims.apiTokenPepper).toBeUndefined();
       expect(claims.env).toBeUndefined();
       await expect(
-        verifyKiloTokenForResource(token, NEXTAUTH_SECRET, {
+        verifyKiloTokenForResource(token, getEnvVariable('NEXTAUTH_SECRET'), {
           audience: BITBUCKET_REPOSITORY_LIST_AUDIENCE,
           mode: 'required',
         })
       ).resolves.toMatchObject({ kiloUserId: mockUser.id });
-      const auth = await verifyKiloTokenForPolicy(token, NEXTAUTH_SECRET, {
+      const auth = await verifyKiloTokenForPolicy(token, getEnvVariable('NEXTAUTH_SECRET'), {
         audience: BITBUCKET_REPOSITORY_LIST_AUDIENCE,
         mode: 'required',
       });
@@ -417,7 +416,7 @@ describe('Token Functions', () => {
       const headers = new Headers();
       headers.set('authorization', `Bearer ${token}`);
 
-      const result = validateAuthorizationHeader(headers);
+      const result = await validateAuthorizationHeader(headers);
 
       expect(result.error).toBeUndefined();
       expect(result.kiloUserId).toBe(mockUser.id);
@@ -425,7 +424,7 @@ describe('Token Functions', () => {
       // validateAuthorizationHeader should NOT return organizationId - that's handled at a higher level
     });
 
-    it('fails closed when a cloud-agent-next runtime bearer is used directly', () => {
+    it('fails closed when a cloud-agent-next runtime bearer is used directly', async () => {
       const token = signedToken({
         aud: KILO_API_AUDIENCE,
         runtimeAuthorization: {
@@ -435,9 +434,10 @@ describe('Token Functions', () => {
         },
       });
 
-      expect(
-        validateAuthorizationHeader(new Headers({ authorization: `Bearer ${token}` })).error
-      ).toMatch(/^Invalid token \([a-f0-9-]+\)$/);
+      const result = await validateAuthorizationHeader(
+        new Headers({ authorization: `Bearer ${token}` })
+      );
+      expect(result.error).toMatch(/^Invalid token \([a-f0-9-]+\)$/);
     });
 
     it('marks only an attested cloud-agent-next runtime bearer as runtime-proxied', async () => {
@@ -449,11 +449,11 @@ describe('Token Functions', () => {
           resourceId: 'agent_123',
         },
       });
-      const attested = validateAuthorizationHeader(
+      const attested = await validateAuthorizationHeader(
         new Headers({ authorization: `Bearer ${runtimeToken}` }),
         { runtimeProxyAttestationVerified: true }
       );
-      const personal = validateAuthorizationHeader(
+      const personal = await validateAuthorizationHeader(
         new Headers({
           authorization: `Bearer ${await generateApiToken(mockUser, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
         }),
@@ -466,56 +466,56 @@ describe('Token Functions', () => {
       expect(personal.cloudAgentRuntimeProxied).toBe(false);
     });
 
-    it('should return error when authorization header is missing', () => {
+    it('should return error when authorization header is missing', async () => {
       const headers = new Headers();
 
-      const result = validateAuthorizationHeader(headers);
+      const result = await validateAuthorizationHeader(headers);
 
       expect(result.error).toBe('Unauthorized - authentication required');
       expect(result.kiloUserId).toBeUndefined();
     });
 
-    it('should return error when authorization header does not start with Bearer', () => {
+    it('should return error when authorization header does not start with Bearer', async () => {
       const headers = new Headers();
       headers.set('authorization', 'Basic sometoken');
 
-      const result = validateAuthorizationHeader(headers);
+      const result = await validateAuthorizationHeader(headers);
 
       expect(result.error).toBe('Unauthorized - authentication required');
       expect(result.kiloUserId).toBeUndefined();
     });
 
-    it('should return error when authorization header is just "Bearer"', () => {
+    it('should return error when authorization header is just "Bearer"', async () => {
       const headers = new Headers();
       headers.set('authorization', 'Bearer');
 
-      const result = validateAuthorizationHeader(headers);
+      const result = await validateAuthorizationHeader(headers);
 
       expect(result.error).toBe('Unauthorized - authentication required');
       expect(result.kiloUserId).toBeUndefined();
     });
 
-    it('should return error when authorization header has Bearer with empty token', () => {
+    it('should return error when authorization header has Bearer with empty token', async () => {
       const headers = new Headers();
       headers.set('authorization', 'Bearer ');
 
-      const result = validateAuthorizationHeader(headers);
+      const result = await validateAuthorizationHeader(headers);
 
       expect(result.error).toBe('Unauthorized - authentication required');
       expect(result.kiloUserId).toBeUndefined();
     });
 
-    it('should return error for invalid JWT token', () => {
+    it('should return error for invalid JWT token', async () => {
       const headers = new Headers();
       headers.set('authorization', 'Bearer invalid.jwt.token');
 
-      const result = validateAuthorizationHeader(headers);
+      const result = await validateAuthorizationHeader(headers);
 
       expect(result.error).toMatch(/^Invalid token( \([a-f0-9-]+\))?$/);
       expect(result.kiloUserId).toBeUndefined();
     });
 
-    it('should return error for JWT token with wrong signature', () => {
+    it('should return error for JWT token with wrong signature', async () => {
       // Create a token with a different secret
       const wrongToken = jwt.sign(
         {
@@ -531,13 +531,13 @@ describe('Token Functions', () => {
       const headers = new Headers();
       headers.set('authorization', `Bearer ${wrongToken}`);
 
-      const result = validateAuthorizationHeader(headers);
+      const result = await validateAuthorizationHeader(headers);
 
       expect(result.error).toMatch(/^Invalid token( \([a-f0-9-]+\))?$/);
       expect(result.kiloUserId).toBeUndefined();
     });
 
-    it('should return error for token with outdated version', () => {
+    it('should return error for token with outdated version', async () => {
       const outdatedToken = jwt.sign(
         {
           env: process.env.NODE_ENV,
@@ -552,7 +552,7 @@ describe('Token Functions', () => {
       const headers = new Headers();
       headers.set('authorization', `Bearer ${outdatedToken}`);
 
-      const result = validateAuthorizationHeader(headers);
+      const result = await validateAuthorizationHeader(headers);
 
       expect(result.error).toMatch(
         /^Token version outdated, please re-authenticate( \([a-f0-9-]+\))?$/
@@ -560,7 +560,7 @@ describe('Token Functions', () => {
       expect(result.kiloUserId).toBeUndefined();
     });
 
-    it('should return error for expired token', () => {
+    it('should return error for expired token', async () => {
       const expiredToken = jwt.sign(
         {
           env: process.env.NODE_ENV,
@@ -575,7 +575,7 @@ describe('Token Functions', () => {
       const headers = new Headers();
       headers.set('authorization', `Bearer ${expiredToken}`);
 
-      const result = validateAuthorizationHeader(headers);
+      const result = await validateAuthorizationHeader(headers);
 
       expect(result.error).toMatch(/^Invalid token( \([a-f0-9-]+\))?$/);
       expect(result.kiloUserId).toBeUndefined();
@@ -588,7 +588,7 @@ describe('Token Functions', () => {
       const headers = new Headers();
       headers.set('authorization', `bearer ${token}`); // lowercase
 
-      const result = validateAuthorizationHeader(headers);
+      const result = await validateAuthorizationHeader(headers);
 
       expect(result.error).toBeUndefined();
       expect(result.kiloUserId).toBe(mockUser.id);
@@ -601,7 +601,7 @@ describe('Token Functions', () => {
       const headers = new Headers();
       headers.set('authorization', `BeArEr ${token}`); // mixed case
 
-      const result = validateAuthorizationHeader(headers);
+      const result = await validateAuthorizationHeader(headers);
 
       expect(result.error).toBeUndefined();
       expect(result.kiloUserId).toBe(mockUser.id);
@@ -616,24 +616,24 @@ describe('Token Functions', () => {
       ['blank audience', '', false],
       ['duplicate audience array', [KILO_API_AUDIENCE, KILO_API_AUDIENCE], false],
       ['invalid audience array', [KILO_API_AUDIENCE, 1], false],
-    ])('applies the API audience policy to a %s', (_name, aud, allowed) => {
-      const result = validationResult({ aud });
+    ])('applies the API audience policy to a %s', async (_name, aud, allowed) => {
+      const result = await validationResult({ aud });
 
       expect(result.error === undefined).toBe(allowed);
     });
 
-    it('allows explicit gateway and legacy audiences but rejects API-only tokens', () => {
-      expect(
-        validationResult({ aud: KILO_GATEWAY_AUDIENCE }, KILO_GATEWAY_AUDIENCE).error
-      ).toBeUndefined();
-      expect(
-        validationResult({ aud: [KILO_API_AUDIENCE, KILO_GATEWAY_AUDIENCE] }, KILO_GATEWAY_AUDIENCE)
-          .error
-      ).toBeUndefined();
-      expect(validationResult({}, KILO_GATEWAY_AUDIENCE).error).toBeUndefined();
-      expect(validationResult({ aud: KILO_API_AUDIENCE }, KILO_GATEWAY_AUDIENCE).error).toMatch(
-        /^Invalid token \([a-f0-9-]+\)$/
+    it('allows explicit gateway and legacy audiences but rejects API-only tokens', async () => {
+      const gateway = await validationResult({ aud: KILO_GATEWAY_AUDIENCE }, KILO_GATEWAY_AUDIENCE);
+      const shared = await validationResult(
+        { aud: [KILO_API_AUDIENCE, KILO_GATEWAY_AUDIENCE] },
+        KILO_GATEWAY_AUDIENCE
       );
+      const legacy = await validationResult({}, KILO_GATEWAY_AUDIENCE);
+      const apiOnly = await validationResult({ aud: KILO_API_AUDIENCE }, KILO_GATEWAY_AUDIENCE);
+      expect(gateway.error).toBeUndefined();
+      expect(shared.error).toBeUndefined();
+      expect(legacy.error).toBeUndefined();
+      expect(apiOnly.error).toMatch(/^Invalid token \([a-f0-9-]+\)$/);
     });
 
     it.each<[string, Record<string, unknown>, boolean]>([
@@ -641,7 +641,7 @@ describe('Token Functions', () => {
       ['future issuance', { iat: Math.floor(Date.now() / 1000) + 3600 }, false],
       ['no dates', {}, true],
       ['partial modern claim', { tokenPurpose: 'human-api' }, false],
-    ])('preserves historical JWT behavior for %s', (_name, payloadClaims, noTimestamp) => {
+    ])('preserves historical JWT behavior for %s', async (_name, payloadClaims, noTimestamp) => {
       const token = jwt.sign(
         {
           env: process.env.NODE_ENV,
@@ -654,7 +654,9 @@ describe('Token Functions', () => {
         { algorithm: 'HS256', noTimestamp }
       );
 
-      const result = validateAuthorizationHeader(new Headers({ authorization: `Bearer ${token}` }));
+      const result = await validateAuthorizationHeader(
+        new Headers({ authorization: `Bearer ${token}` })
+      );
 
       expect(result.error).toBeUndefined();
       expect(result.kiloUserId).toBe(mockUser.id);
@@ -737,7 +739,7 @@ describe('Token Functions', () => {
         const headers = new Headers();
         headers.set('authorization', `Bearer ${token}`);
 
-        const result = validateAuthorizationHeader(headers);
+        const result = await validateAuthorizationHeader(headers);
 
         expect(result.error).toBeUndefined();
         expect(result.kiloUserId).toBe(mockUser.id);
@@ -746,7 +748,7 @@ describe('Token Functions', () => {
         expect(result.organizationRole).toBe(organizationRole);
       });
 
-      it('should expire after 15 minutes', () => {
+      it('should expire after 15 minutes', async () => {
         // Create a token that expired 1 minute ago
         const expiredToken = jwt.sign(
           {
@@ -763,7 +765,7 @@ describe('Token Functions', () => {
         const headers = new Headers();
         headers.set('authorization', `Bearer ${expiredToken}`);
 
-        const result = validateAuthorizationHeader(headers);
+        const result = await validateAuthorizationHeader(headers);
 
         expect(result.error).toMatch(/^Invalid token( \([a-f0-9-]+\))?$/);
         expect(result.kiloUserId).toBeUndefined();

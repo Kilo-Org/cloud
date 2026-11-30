@@ -11,8 +11,7 @@ import {
   clientIpFromHeaders,
   routeFromHeaders,
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
@@ -140,12 +139,12 @@ let reportedMissingHashKey = false;
  * base64url). The key defeats dictionary reversal of the stored hash; the
  * domain prefix keeps it distinct from other hashes under the same key.
  *
- * Null when NEXTAUTH_SECRET is empty: an unkeyed hash of an address can be
+ * Null when the signer is unavailable: an unkeyed hash of an address can be
  * reversed by hashing candidate addresses, so none is made. The
  * misconfiguration is reported once per process.
  */
 export async function authAuditEmailHash(email: string): Promise<string | null> {
-  const secret = await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET).catch(() => '');
+  const secret = await readNextAuthSecret().catch(() => '');
   if (!secret) {
     if (!reportedMissingHashKey) {
       reportedMissingHashKey = true;

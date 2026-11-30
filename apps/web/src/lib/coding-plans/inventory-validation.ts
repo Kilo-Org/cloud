@@ -10,10 +10,7 @@ import { createAiSdkProvider } from '@kilocode/web-shared/lib/ai-gateway/provide
 import byteplusCoding from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/byteplus-coding';
 import { getVercelInferenceProviderConfigForUserByok } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
-import {
-  BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID,
-  BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY,
-} from '@kilocode/web-shared/lib/config.server';
+import { BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID } from '@kilocode/web-shared/lib/config.server';
 import {
   BytePlusControlPlaneError,
   listBytePlusSeatsByUsername,
@@ -103,8 +100,8 @@ async function validateBytePlusCodingPlanCredential(
   if (
     !BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID ||
     !(
-      BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY ||
-      serverSecretFromSts('BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY')
+      serverSecretFromSts('BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY') ||
+      getEnvVariable('BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY')
     )
   ) {
     logBytePlusValidationFailure('configuration', 'missing_management_credentials', {

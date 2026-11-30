@@ -92,7 +92,8 @@ import { and, eq, isNull } from 'drizzle-orm';
 import type { Account, NextAuthOptions, Profile } from 'next-auth';
 import { encode as encodeNextAuthToken, type JWT } from 'next-auth/jwt';
 import jwt from 'jsonwebtoken';
-import { NEXTAUTH_SECRET, OPENAI_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
+import { OPENAI_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   OPENAI_IDENTITY_SCOPE,
   OPENAI_ISSUER,
@@ -322,7 +323,7 @@ describe('OpenAI (ChatGPT) OAuth provider', () => {
 
 describe('sessionAuthOptions', () => {
   test('reads a session with the same configuration as authOptions', async () => {
-    expect(authOptions.secret).toBe(sessionAuthOptions.secret);
+    expect(authOptions.secret).toBe((await userServer.readSessionAuthOptions()).secret);
     expect(authOptions.providers).toEqual([]);
     // Sign-in adds one step to `error`: it records an OAuth callback refusal.
     expect(authOptions.logger).toEqual({
@@ -1002,7 +1003,7 @@ describe('Sign-in verification address', () => {
       token ??
       jwt.sign(
         { guid: turnstileGuid, ip: turnstileIp, iat: now, exp: now + 3600 },
-        NEXTAUTH_SECRET,
+        getEnvVariable('NEXTAUTH_SECRET'),
         { algorithm: 'HS256' }
       );
 

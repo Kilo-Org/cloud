@@ -1,5 +1,4 @@
 import { NextResponse } from 'next/server';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   buildScheduledJobFailureEvent,
@@ -17,7 +16,7 @@ export const maxDuration = 300;
  * the next hourly run.
  */
 export async function GET(request: Request) {
-  const cronSecret = await readServerSecret('CRON_SECRET', CRON_SECRET).catch(() => '');
+  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
   if (!cronSecret || request.headers.get('authorization') !== `Bearer ${cronSecret}`) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }

@@ -49,7 +49,7 @@ import {
 } from '@kilocode/db/schema';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   sendNewSignInMethodEmail,
   sendSignInMethodChangeCodeEmail,
@@ -101,7 +101,7 @@ async function setSessionCookie(user: User, claims: Partial<JWT> = {}) {
   cookieStore.set('next-auth.session-token', {
     name: 'next-auth.session-token',
     value: await encode({
-      secret: NEXTAUTH_SECRET,
+      secret: getEnvVariable('NEXTAUTH_SECRET'),
       token: {
         kiloUserId: user.id,
         sub: randomUUID(),

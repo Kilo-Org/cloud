@@ -21,7 +21,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   get STS_URL() {
     return mockStsUrl;
   },
-  INTERNAL_API_SECRET: 'env-only-secret',
 }));
 
 jest.mock('@vercel/functions', () => ({
@@ -39,7 +38,7 @@ const DELIVERED = 'sts-delivered-secret';
 const mockFetch = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
 const realFetch = global.fetch;
 const runtimeNames = ['VERCEL_ENV', 'VERCEL_TARGET_ENV', 'SECRETS_SOURCE'] as const;
-const savedRuntime = Object.fromEntries(runtimeNames.map(name => [name, process.env[name]]));
+const originalEnv = process.env;
 
 function setRuntime(values: Partial<Record<(typeof runtimeNames)[number], string>>): void {
   for (const name of runtimeNames) {
@@ -74,16 +73,13 @@ beforeEach(() => {
   jest.mocked(getCache).mockClear();
   jest.mocked(vercelIdentity).mockClear();
   global.fetch = mockFetch as unknown as typeof fetch;
+  process.env = { ...originalEnv, INTERNAL_API_SECRET: 'env-only-secret' };
   setRuntime({});
 });
 
 afterEach(() => {
   global.fetch = realFetch;
-  for (const name of runtimeNames) {
-    const value = savedRuntime[name];
-    if (value === undefined) delete process.env[name];
-    else process.env[name] = value;
-  }
+  process.env = originalEnv;
   globalThis.__kilocodeServerSecretRead = undefined;
 });
 

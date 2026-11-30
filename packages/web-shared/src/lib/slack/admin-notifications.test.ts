@@ -1,20 +1,18 @@
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 
-import { AdminSlackNotificationError } from './admin-notifications';
+import { AdminSlackNotificationError, sendAdminSlackNotification } from './admin-notifications';
+import { installServerSecretRead } from '../server-secret';
 
 const WEBHOOK_URL = 'https://hooks.slack.com/services/test/webhook/url';
 
-async function loadModule(webhookUrl: string | undefined) {
-  jest.resetModules();
-  jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
-    SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL: webhookUrl,
-  }));
-  return import('./admin-notifications');
+function setWebhookUrl(webhookUrl: string | undefined): void {
+  jest.replaceProperty(process, 'env', { ...process.env });
+  if (webhookUrl === undefined) delete process.env.SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL;
+  else process.env.SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL = webhookUrl;
 }
 
 afterEach(() => {
   jest.restoreAllMocks();
-  jest.dontMock('@kilocode/web-shared/lib/config.server');
 });
 
 describe('sendAdminSlackNotification', () => {
@@ -22,7 +20,7 @@ describe('sendAdminSlackNotification', () => {
     const fetchSpy = jest
       .spyOn(global, 'fetch')
       .mockResolvedValue(new Response('ok', { status: 200 }));
-    const { sendAdminSlackNotification } = await loadModule(WEBHOOK_URL);
+    setWebhookUrl(WEBHOOK_URL);
     const notification = {
       text: 'Daily admin summary',
       blocks: [
@@ -50,7 +48,7 @@ describe('sendAdminSlackNotification', () => {
   it('logs a warning and skips delivery when the webhook is not configured', async () => {
     const fetchSpy = jest.spyOn(global, 'fetch');
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const { sendAdminSlackNotification } = await loadModule(undefined);
+    setWebhookUrl(undefined);
 
     await expect(sendAdminSlackNotification({ text: 'Test' })).resolves.toBeUndefined();
     expect(fetchSpy).not.toHaveBeenCalled();
@@ -61,7 +59,7 @@ describe('sendAdminSlackNotification', () => {
 
   it('fails when a caller requires a configured webhook', async () => {
     const fetchSpy = jest.spyOn(global, 'fetch');
-    const { sendAdminSlackNotification } = await loadModule(undefined);
+    setWebhookUrl(undefined);
 
     await expect(
       sendAdminSlackNotification({ text: 'Test' }, { requireConfigured: true })
@@ -71,7 +69,7 @@ describe('sendAdminSlackNotification', () => {
 
   it('throws an upstream error when Slack rejects the request', async () => {
     jest.spyOn(global, 'fetch').mockResolvedValue(new Response('invalid_payload', { status: 400 }));
-    const { sendAdminSlackNotification } = await loadModule(WEBHOOK_URL);
+    setWebhookUrl(WEBHOOK_URL);
 
     await expect(sendAdminSlackNotification({ text: 'Test' })).rejects.toMatchObject({
       kind: 'upstream',
@@ -81,7 +79,7 @@ describe('sendAdminSlackNotification', () => {
 
   it('maps fetch failures to an error that does not expose the webhook URL', async () => {
     jest.spyOn(global, 'fetch').mockRejectedValue(new Error(`Could not reach ${WEBHOOK_URL}`));
-    const { sendAdminSlackNotification } = await loadModule(WEBHOOK_URL);
+    setWebhookUrl(WEBHOOK_URL);
 
     let error: unknown;
     try {
@@ -100,7 +98,7 @@ describe('sendAdminSlackNotification', () => {
       .spyOn(bodyFailure, 'text')
       .mockRejectedValue(new Error(`Connection lost for ${WEBHOOK_URL}`));
     jest.spyOn(global, 'fetch').mockResolvedValue(bodyFailure);
-    const { sendAdminSlackNotification } = await loadModule(WEBHOOK_URL);
+    setWebhookUrl(WEBHOOK_URL);
 
     let error: unknown;
     try {
@@ -111,6 +109,32 @@ describe('sendAdminSlackNotification', () => {
 
     expect(error).toMatchObject({ kind: 'network' });
     expect(String(error)).not.toContain(WEBHOOK_URL);
+  });
+
+  it('does not dispatch or expose the original error when an enrolled read fails', async () => {
+    setWebhookUrl(WEBHOOK_URL);
+    const priorReader = globalThis.__kilocodeServerSecretRead;
+    const fetchSpy = jest.spyOn(global, 'fetch');
+    const failure = new Error(`Cannot read ${WEBHOOK_URL}`);
+    installServerSecretRead(
+      Object.assign(
+        async () => {
+          throw failure;
+        },
+        { fromSts: () => true }
+      )
+    );
+    try {
+      const error = await sendAdminSlackNotification({ text: 'Test' }).catch(
+        (error: unknown) => error
+      );
+      expect(error).toMatchObject({ kind: 'configuration' });
+      expect(error).not.toHaveProperty('cause');
+      expect(String(error)).not.toContain(WEBHOOK_URL);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = priorReader;
+    }
   });
 });
 

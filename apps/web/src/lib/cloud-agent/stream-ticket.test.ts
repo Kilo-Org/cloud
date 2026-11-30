@@ -1,5 +1,5 @@
 import jwt from 'jsonwebtoken';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { signPreviewTicket, signStreamTicket } from './stream-ticket';
 
 type DecodedTicket = jwt.JwtPayload & {
@@ -42,13 +42,13 @@ describe('signPreviewTicket', () => {
     expect(expiresAt).toBe(decoded.exp);
 
     expect(() =>
-      jwt.verify(ticket, NEXTAUTH_SECRET, {
+      jwt.verify(ticket, getEnvVariable('NEXTAUTH_SECRET'), {
         algorithms: ['HS256'],
         audience: 'cloud-agent-preview',
       })
     ).not.toThrow();
     expect(() =>
-      jwt.verify(ticket, NEXTAUTH_SECRET, {
+      jwt.verify(ticket, getEnvVariable('NEXTAUTH_SECRET'), {
         algorithms: ['HS256'],
         audience: 'cloud-agent-stream',
       })

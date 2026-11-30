@@ -2358,22 +2358,25 @@ describe('logMicrodollarUsage', () => {
         case: 'the serving provider with a user gateway key',
         userSuffix: 'user-key',
         servingProvider: createUserOpenRouterProvider('user-openrouter-key'),
-        expectedApiKey: 'user-openrouter-key',
+        expectedProvider: expect.objectContaining({
+          type: 'openrouter',
+          apiKey: 'user-openrouter-key',
+        }),
       },
       {
         case: 'Kilo OpenRouter without a serving provider',
         userSuffix: 'kilo-key',
-        expectedApiKey: OPENROUTER.apiKey,
+        expectedProvider: OPENROUTER,
       },
       {
         case: 'Kilo OpenRouter when the serving provider is another gateway',
         userSuffix: 'other-gateway',
         servingProvider: createUserVercelAiGatewayProvider('user-vercel-key'),
-        expectedApiKey: OPENROUTER.apiKey,
+        expectedProvider: OPENROUTER,
       },
     ])(
       'looks up the generation with $case',
-      async ({ userSuffix, servingProvider, expectedApiKey }) => {
+      async ({ userSuffix, servingProvider, expectedProvider }) => {
         const user = await insertTestUser({
           id: `test-generation-lookup-${userSuffix}`,
           microdollars_used: 0,
@@ -2387,10 +2390,10 @@ describe('logMicrodollarUsage', () => {
           servingProvider
         );
 
-        expect(fetchGeneration).toHaveBeenCalledWith(
-          'gen-stt-123',
-          expect.objectContaining({ type: 'openrouter', apiKey: expectedApiKey })
-        );
+        expect(fetchGeneration).toHaveBeenCalledWith('gen-stt-123', expectedProvider);
+        if (expectedProvider === OPENROUTER) {
+          expect(jest.mocked(fetchGeneration).mock.calls[0]?.[1]).toBe(OPENROUTER);
+        }
       }
     );
 

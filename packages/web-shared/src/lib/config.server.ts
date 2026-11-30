@@ -6,26 +6,17 @@ export const IS_IN_AUTOMATED_TEST = !!getEnvVariable('IS_IN_AUTOMATED_TEST');
 export const PAID_CREDIT_EXPIRATION_EFFECTIVE_AT =
   getEnvVariable('PAID_CREDIT_EXPIRATION_EFFECTIVE_AT') || null;
 export const NEXTAUTH_URL = APP_URL;
-export const MAILGUN_API_KEY = getEnvVariable('MAILGUN_API_KEY');
 export const MAILGUN_DOMAIN = getEnvVariable('MAILGUN_DOMAIN');
 export const NEVERBOUNCE_API_KEY = getEnvVariable('NEVERBOUNCE_API_KEY');
-export const WORKOS_API_KEY = getEnvVariable('WORKOS_API_KEY');
 export const WORKOS_CLIENT_ID = getEnvVariable('WORKOS_CLIENT_ID');
 export const GOOGLE_CLIENT_ID = getEnvVariable('GOOGLE_CLIENT_ID');
-export const GOOGLE_CLIENT_SECRET = getEnvVariable('GOOGLE_CLIENT_SECRET');
 export const ANACONDA_CLIENT_ID = getEnvVariable('ANACONDA_CLIENT_ID');
-export const ANACONDA_CLIENT_SECRET = getEnvVariable('ANACONDA_CLIENT_SECRET');
 export const OPENAI_CLIENT_ID = getEnvVariable('OPENAI_CLIENT_ID');
-export const OPENAI_CLIENT_SECRET = getEnvVariable('OPENAI_CLIENT_SECRET');
 export const GOOGLE_WORKSPACE_OAUTH_CLIENT_ID = getEnvVariable('GOOGLE_WORKSPACE_OAUTH_CLIENT_ID');
 export const GOOGLE_WORKSPACE_OAUTH_REDIRECT_URI = getEnvVariable(
   'GOOGLE_WORKSPACE_OAUTH_REDIRECT_URI'
 );
-export const GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY = getEnvVariable(
-  'GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY'
-);
 export const GITHUB_CLIENT_ID = getEnvVariable('GITHUB_CLIENT_ID');
-export const GITHUB_CLIENT_SECRET = getEnvVariable('GITHUB_CLIENT_SECRET');
 export const USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID = getEnvVariable(
   'USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID'
 );
@@ -36,7 +27,6 @@ export const GIT_TOKEN_SERVICE_API_URL = getEnvVariable('GIT_TOKEN_SERVICE_API_U
 export const CONTRIBUTOR_CHAMPION_TEAM_EMAILS =
   getEnvVariable('CONTRIBUTOR_CHAMPION_TEAM_EMAILS') || '';
 export const GITLAB_CLIENT_ID = getEnvVariable('GITLAB_CLIENT_ID');
-export const GITLAB_CLIENT_SECRET = getEnvVariable('GITLAB_CLIENT_SECRET');
 export const BITBUCKET_CLIENT_ID = getEnvVariable('BITBUCKET_CLIENT_ID');
 export const BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID = getEnvVariable(
   'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID'
@@ -44,24 +34,10 @@ export const BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID = getEnvVariable(
 export const BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY = getEnvVariable(
   'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY'
 );
-export const BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS = getEnvVariable(
-  'BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS'
-);
 export const BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL =
   getEnvVariable('BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL') || '';
 export const LINKEDIN_CLIENT_ID = getEnvVariable('LINKEDIN_CLIENT_ID');
-export const LINKEDIN_CLIENT_SECRET = getEnvVariable('LINKEDIN_CLIENT_SECRET');
-export const NEXTAUTH_SECRET = getEnvVariable('NEXTAUTH_SECRET');
 export const PAGES_AUTH_SECRET = getEnvVariable('PAGES_AUTH_SECRET');
-export const PAGES_DEV_AUTH_SECRET = getEnvVariable('PAGES_DEV_AUTH_SECRET');
-export const OPENROUTER_API_KEY = getEnvVariable('OPENROUTER_API_KEY');
-export const INTERNAL_API_SECRET = getEnvVariable('INTERNAL_API_SECRET');
-export const CODE_REVIEW_HEALTH_SECRET = getEnvVariable('CODE_REVIEW_HEALTH_SECRET');
-export const UPTIME_PROBE_SECRET = getEnvVariable('UPTIME_PROBE_SECRET');
-export const MODELS_HEALTH_SECRET = getEnvVariable('MODELS_HEALTH_SECRET');
-export const CLOUD_AGENT_DISPATCH_HEALTH_SECRET = getEnvVariable(
-  'CLOUD_AGENT_DISPATCH_HEALTH_SECRET'
-);
 export const USAGE_INGEST_URL = getEnvVariable('USAGE_INGEST_URL');
 export const USAGE_INGEST_PUBLISH_SECRET = getEnvVariable('USAGE_INGEST_PUBLISH_SECRET');
 // The STS issuer of this deployment's environment (https://sts.kiloapps.io, staging
@@ -70,16 +46,6 @@ export const USAGE_INGEST_PUBLISH_SECRET = getEnvVariable('USAGE_INGEST_PUBLISH_
 // Empty or not one of `STS_ISSUERS`: the route answers 503.
 export const STS_URL = getEnvVariable('STS_URL') || '';
 
-// Shared secret with the internal token-mint callers: the MCP catalog CI job
-// (.github/workflows/kilo-mcp-catalog.yml) and the kilo-app changelog workflows
-// (.github/workflows/kilo-app-release.yml and
-// kilo-app-changelog-history.yml). It authenticates only the mint in
-// app/api/internal/mcp-catalog/token; it is never accepted as a Kilo credential.
-export const MCP_CATALOG_TOKEN_SECRET = getEnvVariable('MCP_CATALOG_TOKEN_SECRET');
-// Shared secret with internal-bot workloads (bouncer watch, auto-routing
-// benchmark). It authenticates only the mint in app/api/internal/bot-token;
-// it is never accepted as a Kilo credential.
-export const BOT_TOKEN_MINT_SECRET = getEnvVariable('BOT_TOKEN_MINT_SECRET');
 export function isBoundedInternalServiceTokenIssuanceEnabled(): boolean {
   return getEnvVariable('BOUNDED_INTERNAL_SERVICE_TOKENS_ENABLED') === 'true';
 }
@@ -114,11 +80,9 @@ export const USER_DATA_EXPORT_WORKER_URL =
   (process.env.NODE_ENV === 'development' ? 'http://127.0.0.1:8818' : '');
 export const CODE_REVIEW_WORKER_SENDER_AUTH = getEnvVariable('CODE_REVIEW_WORKER_SENDER_AUTH');
 export const IMPACT_ACCOUNT_SID = getEnvVariable('IMPACT_ACCOUNT_SID') || '';
-export const IMPACT_AUTH_TOKEN = getEnvVariable('IMPACT_AUTH_TOKEN') || '';
 export const IMPACT_CAMPAIGN_ID = getEnvVariable('IMPACT_CAMPAIGN_ID') || '';
 export const IMPACT_ADVOCATE_TENANT_ALIAS = getEnvVariable('IMPACT_ADVOCATE_TENANT_ALIAS') || '';
 export const IMPACT_ADVOCATE_ACCOUNT_SID = getEnvVariable('IMPACT_ADVOCATE_ACCOUNT_SID') || '';
-export const IMPACT_ADVOCATE_AUTH_TOKEN = getEnvVariable('IMPACT_ADVOCATE_AUTH_TOKEN') || '';
 export const IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID =
   getEnvVariable('IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID') || '';
 export const IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID =
@@ -138,9 +102,6 @@ export const CODING_PLANS_PURCHASE_ENABLED =
 // when either value is absent.
 export const BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID = getEnvVariable(
   'BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID'
-);
-export const BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY = getEnvVariable(
-  'BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY'
 );
 
 export function isLocalCodeReviewDevelopmentEnabled(): boolean {
@@ -168,12 +129,8 @@ export const STRIPE_ENTERPRISE_ANNUAL_PRICE_ID = getEnvVariable(
   'STRIPE_ENTERPRISE_ANNUAL_PRICE_ID'
 );
 
-export const ENKRYPT_API_KEY = getEnvVariable('ENKRYPT_API_KEY');
 export const ENKRYPT_SYNC_ENABLED = getEnvVariable('ENKRYPT_SYNC_ENABLED') === 'true';
 export const ENKRYPT_PUBLICATION_ENABLED = getEnvVariable('ENKRYPT_PUBLICATION_ENABLED') === 'true';
-
-// Cron jobs
-export const CRON_SECRET = getEnvVariable('CRON_SECRET');
 
 // Qdrant configuration
 export const QDRANT_HOST = getEnvVariable('QDRANT_HOST');
@@ -191,12 +148,6 @@ export const CODE_INDEXING_ENABLED_USER_IDS = getEnvVariable('CODE_INDEXING_ENAB
 
 // Slack
 export const SLACK_CLIENT_ID = getEnvVariable('SLACK_CLIENT_ID');
-// Posts notifications from server-side Admin UI code to a fixed Slack channel.
-// Expected to be a Slack Incoming Webhook URL. Keep this server-only.
-export const SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL = getEnvVariable(
-  'SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL'
-);
-
 // Linear (bot integration)
 // The adapter stores installations (including OAuth tokens) via the configured
 // Chat SDK state adapter. Since @chat-adapter/linear 4.28 it supports
@@ -215,14 +166,12 @@ export const DISCORD_PUBLIC_KEY = getEnvVariable('DISCORD_PUBLIC_KEY');
 
 // Discord (OAuth user-linking app — separate application for auth + guild membership)
 export const DISCORD_OAUTH_CLIENT_ID = getEnvVariable('DISCORD_OAUTH_CLIENT_ID');
-export const DISCORD_OAUTH_CLIENT_SECRET = getEnvVariable('DISCORD_OAUTH_CLIENT_SECRET');
 export const DISCORD_SERVER_ID = getEnvVariable('DISCORD_SERVER_ID');
 
 // Apple Sign In
 export const APPLE_CLIENT_ID = getEnvVariable('APPLE_CLIENT_ID');
 export const APPLE_TEAM_ID = getEnvVariable('APPLE_TEAM_ID');
 export const APPLE_KEY_ID = getEnvVariable('APPLE_KEY_ID');
-export const APPLE_PRIVATE_KEY = getEnvVariable('APPLE_PRIVATE_KEY');
 export const APPLE_APP_BUNDLE_ID = getEnvVariable('APPLE_APP_BUNDLE_ID');
 
 // Native Google client is a separate OAuth client from the web GOOGLE_CLIENT_ID.
@@ -238,13 +187,6 @@ export const GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS = getEnvVariable(
 export const GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY = getEnvVariable(
   'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY'
 );
-
-// Posts user feedback into a fixed Slack channel in the Kilo workspace.
-// Expected to be a Slack Incoming Webhook URL.
-export const SLACK_USER_FEEDBACK_WEBHOOK_URL = getEnvVariable('SLACK_USER_FEEDBACK_WEBHOOK_URL');
-
-// AI Attribution Service
-export const AI_ATTRIBUTION_ADMIN_SECRET = getEnvVariable('AI_ATTRIBUTION_ADMIN_SECRET');
 
 // Bouncer: configurable signup and inference admission, plus payment and usage evidence. Bouncer
 // runs in production only, so a Vercel production deployment defaults to it and a Vercel preview
@@ -495,17 +437,8 @@ export const SECURITY_SYNC_WORKER_URL = getEnvVariable('SECURITY_SYNC_WORKER_URL
 export const SECURITY_AUTO_ANALYSIS_WORKER_URL =
   getEnvVariable('SECURITY_AUTO_ANALYSIS_WORKER_URL') || '';
 
-// Google Web Risk API
-export const GOOGLE_WEB_RISK_API_KEY = getEnvVariable('GOOGLE_WEB_RISK_API_KEY');
-
-export const CREDIT_CATEGORIES_ENCRYPTION_KEY = getEnvVariable('CREDIT_CATEGORIES_ENCRYPTION_KEY');
-export const CREDIT_CATEGORIES_ENCRYPTION_KEY_V2 = getEnvVariable(
-  'CREDIT_CATEGORIES_ENCRYPTION_KEY_V2'
-);
-
 // Agent observability ingest service
 export const O11Y_SERVICE_URL = getEnvVariable('O11Y_SERVICE_URL') || '';
-export const O11Y_KILO_GATEWAY_CLIENT_SECRET = getEnvVariable('O11Y_KILO_GATEWAY_CLIENT_SECRET');
 export const O11Y_API_METRICS_SENDER_AUTH = getEnvVariable('O11Y_API_METRICS_SENDER_AUTH');
 export const O11Y_ALERTING_SENDER_AUTH = getEnvVariable('O11Y_ALERTING_SENDER_AUTH');
 // The credential the AI Gateway presents to the Secure Proxy (providers/secure-proxy-sender.ts):

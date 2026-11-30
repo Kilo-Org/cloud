@@ -1,12 +1,8 @@
 let mockEnabled = false;
-let mockCronSecret: string | undefined = 'cron-secret';
 let mockMonitoredModels = ['fixture/monitored'];
 let mockMonitoredModelsError: Error | null = null;
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get CRON_SECRET() {
-    return mockCronSecret;
-  },
   get ENKRYPT_SYNC_ENABLED() {
     return mockEnabled;
   },

@@ -34,12 +34,9 @@ jest.mock('next/server', () => ({
   ...jest.requireActual('next/server'),
   after: (callback: () => Promise<void> | void) => afterCallbacks.push(callback),
 }));
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: '',
-}));
-jest.mock('@/lib/web-config.server', () => ({
-  CALLBACK_TOKEN_SECRET: 'callback-secret',
-}));
+beforeEach(() => {
+  process.env.CALLBACK_TOKEN_SECRET = BOT_CALLBACK_SECRET;
+});
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
     select: () => ({

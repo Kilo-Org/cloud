@@ -4,9 +4,6 @@ import { UsageRecordRequestSchema } from '@kilocode/usage-contracts';
 import { saveUsageRelatedDataLocally } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import { POST } from './route';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'synthetic-route-secret',
-}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/processUsage', () => ({
   saveUsageRelatedDataLocally: jest.fn(),
 }));
@@ -71,6 +68,17 @@ function request(source?: string, secret = 'synthetic-route-secret', body: unkno
     body: JSON.stringify(body),
   });
 }
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'synthetic-route-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 beforeEach(() => {
   persist.mockReset().mockResolvedValue(recorded);

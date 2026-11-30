@@ -48,9 +48,11 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 jest.mock('@/lib/web-config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@/lib/web-config.server'),
   SESSION_SYNC_WORKER_URL: 'https://sync.test',
-  USER_DELETION_AUDIT_HMAC_KEY: Buffer.alloc(32, 1).toString('base64'),
-  USER_DELETION_ENCRYPTION_KEY: Buffer.alloc(32, 2).toString('base64'),
 }));
+beforeEach(() => {
+  process.env.USER_DELETION_AUDIT_HMAC_KEY = Buffer.alloc(32, 1).toString('base64');
+  process.env.USER_DELETION_ENCRYPTION_KEY = Buffer.alloc(32, 2).toString('base64');
+});
 jest.mock('@/lib/r2/cli-sessions', () => ({ deleteBlobs: jest.fn(async () => undefined) }));
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   sendAccountDeletionCompletedEmail: jest.fn(),

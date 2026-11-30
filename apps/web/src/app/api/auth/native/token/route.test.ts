@@ -62,7 +62,6 @@ jest.mock('@/lib/auth/native-token-rate-limit', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   GOOGLE_CLIENT_ID: 'web-client-id',
-  NEXTAUTH_SECRET: 'native-token-test-secret',
   // The audit write runs inline, as it does under the real test config.
   IS_IN_AUTOMATED_TEST: true,
 }));

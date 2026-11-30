@@ -2,11 +2,6 @@
 // global `jest` that the SWC transform needs in order to hoist these
 // `jest.mock` calls, and the mocks then silently fail to apply. The rest of the
 // repository follows the same convention: import the assertion helpers only.
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
-  INTERNAL_API_SECRET: 'test-internal-secret',
-}));
-
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/constants'),
   APP_URL: 'https://app.example.com',
@@ -41,7 +36,7 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
 }));
 
-import { beforeEach, describe, expect, test } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import type * as SentryNextjs from '@sentry/nextjs';
 
 import {
@@ -84,8 +79,16 @@ const recorded = {
 };
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    INTERNAL_API_SECRET: 'test-internal-secret',
+  });
   mockFetch.mockReset();
   mockedCaptureException.mockClear();
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
 });
 
 describe('recordUsageInPrimaryRegion', () => {

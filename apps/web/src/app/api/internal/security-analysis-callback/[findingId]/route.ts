@@ -2,7 +2,6 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { SECURITY_AUTO_ANALYSIS_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { CALLBACK_TOKEN_SECRET } from '@/lib/web-config.server';
 import { ServiceFetchTimeoutError, fetchWithinBudget } from '@/lib/bounded-service-fetch';
 import { verifyCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { z } from 'zod';
@@ -29,10 +28,9 @@ export async function POST(
     }
 
     const callbackToken = req.headers.get('X-Callback-Token');
-    const callbackSecret = await readServerSecret(
-      'CALLBACK_TOKEN_SECRET',
-      CALLBACK_TOKEN_SECRET
-    ).catch(() => '');
+    const callbackSecret = callbackToken
+      ? await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => '')
+      : '';
     const validCallbackToken =
       !!callbackSecret &&
       (await verifyCallbackToken({

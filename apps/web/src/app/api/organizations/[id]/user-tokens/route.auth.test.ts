@@ -22,7 +22,7 @@ import {
 import { eq, inArray } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   canIssueLegacyOrganizationToken,
   createControlTokenForRequest,
@@ -110,7 +110,7 @@ function bearer(token: string) {
   return new Headers({ authorization: `Bearer ${token}` });
 }
 
-function signedClaims(extra: Record<string, unknown>, secret = NEXTAUTH_SECRET) {
+function signedClaims(extra: Record<string, unknown>, secret = getEnvVariable('NEXTAUTH_SECRET')) {
   const now = Math.floor(Date.now() / 1000);
   return jwt.sign(
     {
@@ -154,7 +154,10 @@ for (const enabled of [false, true]) {
           const response = await request(headers, body);
           expect(response.status).toBe(200);
           const result = await response.json();
-          const claims = jwt.verify(result.token, NEXTAUTH_SECRET) as jwt.JwtPayload;
+          const claims = jwt.verify(
+            result.token,
+            getEnvVariable('NEXTAUTH_SECRET')
+          ) as jwt.JwtPayload;
           expect(claims).toMatchObject({
             kiloUserId: user.id,
             organizationId: orgId,
@@ -200,7 +203,9 @@ for (const enabled of [false, true]) {
           )
         );
         expect(response.status).toBe(200);
-        expect(jwt.verify((await response.json()).token, NEXTAUTH_SECRET)).toMatchObject({
+        expect(
+          jwt.verify((await response.json()).token, getEnvVariable('NEXTAUTH_SECRET'))
+        ).toMatchObject({
           organizationId: orgId,
         });
       }
@@ -262,7 +267,7 @@ for (const enabled of [false, true]) {
           bearer(await generateApiToken(user, undefined, { expiresIn: 3600 }))
         );
         expect(response.status).toBe(200);
-        const claims = jwt.verify((await response.json()).token, NEXTAUTH_SECRET);
+        const claims = jwt.verify((await response.json()).token, getEnvVariable('NEXTAUTH_SECRET'));
         expect(claims).toMatchObject({ organizationRole: role });
       }
     );
@@ -306,7 +311,7 @@ for (const enabled of [false, true]) {
       const token = signedClaims(extras[kind]);
       if (kind !== 'exchange-only') {
         await expect(
-          verifyKiloTokenForPolicy(token, NEXTAUTH_SECRET, {
+          verifyKiloTokenForPolicy(token, getEnvVariable('NEXTAUTH_SECRET'), {
             audience: 'kilo-api',
             mode: 'allow-legacy',
           })
@@ -381,7 +386,7 @@ for (const enabled of [false, true]) {
       expect(response.status).toBe(enabled ? 200 : 503);
       const result = await response.json();
       if (enabled) {
-        expect(jwt.verify(result.token, NEXTAUTH_SECRET)).toMatchObject({
+        expect(jwt.verify(result.token, getEnvVariable('NEXTAUTH_SECRET'))).toMatchObject({
           aud: 'kilo-api',
           tokenPurpose: 'delegated-workload',
           credentialExchange: false,
@@ -426,7 +431,10 @@ describe('explicit organization access', () => {
       ]) {
         const response = await request(headers, '{"resource":"api"}');
         expect(response.status).toBe(200);
-        const claims = jwt.verify((await response.json()).token, NEXTAUTH_SECRET) as jwt.JwtPayload;
+        const claims = jwt.verify(
+          (await response.json()).token,
+          getEnvVariable('NEXTAUTH_SECRET')
+        ) as jwt.JwtPayload;
         expect(claims).toMatchObject({
           organizationId: orgId,
           organizationRole: role,
@@ -511,7 +519,9 @@ describe('explicit organization access', () => {
     await db.update(kilocode_users).set({ is_admin: true }).where(eq(kilocode_users.id, user.id));
     const response = await request(new Headers(), '{"resource":"api"}');
     expect(response.status).toBe(200);
-    expect(jwt.verify((await response.json()).token, NEXTAUTH_SECRET)).toMatchObject({
+    expect(
+      jwt.verify((await response.json()).token, getEnvVariable('NEXTAUTH_SECRET'))
+    ).toMatchObject({
       organizationRole: 'owner',
     });
     expect(await auditLogs()).toHaveLength(1);
@@ -525,11 +535,13 @@ describe('explicit organization access', () => {
       expect(response.status).toBe(role === 'owner' ? 200 : 403);
       if (role === 'owner') {
         const { token } = await response.json();
-        expect(jwt.verify(token, NEXTAUTH_SECRET)).toMatchObject({
+        expect(jwt.verify(token, getEnvVariable('NEXTAUTH_SECRET'))).toMatchObject({
           organizationRole: 'owner',
           aud: 'ai-attribution',
         });
-        expect(await validateKiloToken(`Bearer ${token}`, NEXTAUTH_SECRET)).toMatchObject({
+        expect(
+          await validateKiloToken(`Bearer ${token}`, getEnvVariable('NEXTAUTH_SECRET'))
+        ).toMatchObject({
           success: true,
           organizationId: orgId,
           organizationRole: 'owner',

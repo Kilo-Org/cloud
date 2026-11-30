@@ -11,12 +11,7 @@ import {
   cleanupStaleStartReservations,
 } from '@/lib/security-agent/db/security-analysis';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-
-if (!CRON_SECRET) {
-  throw new Error('CRON_SECRET is not configured in environment variables');
-}
 
 const log = sentryLogger('security-agent:cron-cleanup', 'info');
 const warn = sentryLogger('security-agent:cron-cleanup', 'warning');
@@ -37,7 +32,7 @@ const STALE_ANOMALY_THRESHOLD = 10;
  * Recommended schedule: Every 15 minutes
  */
 export async function GET(request: Request) {
-  const cronSecret = await readServerSecret('CRON_SECRET', CRON_SECRET).catch(() => '');
+  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
   // Verify authorization
   const authHeader = request.headers.get('authorization');
 

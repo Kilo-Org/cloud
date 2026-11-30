@@ -16,6 +16,7 @@ import { recordEnkryptUsage } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-
 import { getRuntimeEnkryptLimits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/limits';
 import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { readJsonBody, requestUrlOf } from '@kilocode/web-shared/tests/helpers/request-body.helper';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   guardEnkryptOutput,
   MAX_HELD_OUTPUT_BYTES,
@@ -43,9 +44,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/limits', () => 
     timeout_ms: 100,
     max_scan_characters: 100_000,
   })),
-}));
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ENKRYPT_API_KEY: 'test-enkrypt-key',
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/call-counter', () => ({
   countEnkryptCalls: () => ({
@@ -392,6 +390,7 @@ const ONE_MIB = new Uint8Array(1024 * 1024);
 const OVER_LIMIT_CHUNKS = MAX_HELD_OUTPUT_BYTES / ONE_MIB.byteLength + 1;
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', { ...process.env, ENKRYPT_API_KEY: 'test-enkrypt-key' });
   mockedAfter.mockReset();
   mockedRecordUsage.mockReset().mockResolvedValue(undefined);
   mockedFlush.mockClear();
@@ -400,6 +399,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
   jest.restoreAllMocks();
 });
 
@@ -437,6 +437,31 @@ describe('resolveEnkryptOutputScan', () => {
 });
 
 describe('guardEnkryptOutput', () => {
+  it.each(['blank', 'denied'])(
+    'withholds blocking output when the selected key is %s',
+    async failure => {
+      const fetchSpy = mockEnkrypt(allowAll);
+      const read = jest.fn(async (_name: string, _fallback: string) => {
+        if (failure === 'denied') throw new Error('private reader detail');
+        return '  ';
+      });
+      installServerSecretRead(Object.assign(read, { fromSts: () => true }));
+
+      const { client, onReject } = await guard(
+        upstreamResponse(UPSTREAM_BODIES.chat_completions.json, 'json'),
+        outputScan(blockingPii),
+        'chat_completions',
+        false
+      );
+
+      expect(read).toHaveBeenCalledWith('ENKRYPT_API_KEY', '');
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(rejection(onReject).verdict).toEqual({ action: 'unavailable', reason: 'failed' });
+      expect(client.status).toBe(503);
+      expect(await client.text()).not.toContain('private reader detail');
+    }
+  );
+
   it('releases the upstream response untouched without an output guardrail', async () => {
     const fetchSpy = mockEnkrypt(allowAll);
     const response = upstreamResponse(UPSTREAM_BODIES.chat_completions.sse, 'sse');

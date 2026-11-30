@@ -122,6 +122,7 @@ import {
   CreditGrantReasonSchema,
   CreditDeductionReasonSchema,
 } from '@/lib/getCreditBlocks';
+import { createPromoCreditCategoryLookup } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
 import { resolveStripeReceiptUrl } from '@kilocode/web-shared/lib/credits';
 import { getBalanceForUser } from '@kilocode/web-shared/lib/user/balance';
@@ -1417,7 +1418,7 @@ export const userRouter = createTRPCRouter({
         transactions
       );
 
-      const result = getCreditBlocks(
+      const result = await getCreditBlocks(
         transactions,
         now,
         ctx.user,
@@ -1468,13 +1469,16 @@ export const userRouter = createTRPCRouter({
         .limit(CREDIT_GRANT_HISTORY_LIMIT + 1);
 
       const hasMore = rows.length > CREDIT_GRANT_HISTORY_LIMIT;
-      const grants = rows.slice(0, CREDIT_GRANT_HISTORY_LIMIT).map(row => ({
-        id: row.id,
-        date: new Date(row.date).toISOString(),
-        amount_mUsd: row.amount_mUsd,
-        kind: creditGrantReasonOf(row.creditCategory),
-        expiryDate: row.expiryDate ? new Date(row.expiryDate).toISOString() : null,
-      }));
+      const lookupPromoCategory = createPromoCreditCategoryLookup();
+      const grants = await Promise.all(
+        rows.slice(0, CREDIT_GRANT_HISTORY_LIMIT).map(async row => ({
+          id: row.id,
+          date: new Date(row.date).toISOString(),
+          amount_mUsd: row.amount_mUsd,
+          kind: await creditGrantReasonOf(row.creditCategory, lookupPromoCategory),
+          expiryDate: row.expiryDate ? new Date(row.expiryDate).toISOString() : null,
+        }))
+      );
       return { grants, hasMore };
     }),
 

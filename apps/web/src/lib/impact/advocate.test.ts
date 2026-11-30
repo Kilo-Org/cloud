@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import jwt from 'jsonwebtoken';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 describe('impact advocate', () => {
   const originalEnv = {
@@ -16,6 +17,7 @@ describe('impact advocate', () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
+    globalThis.__kilocodeServerSecretRead = undefined;
     process.env.IMPACT_ADVOCATE_ACCOUNT_SID = originalEnv.IMPACT_ADVOCATE_ACCOUNT_SID;
     process.env.IMPACT_ADVOCATE_AUTH_TOKEN = originalEnv.IMPACT_ADVOCATE_AUTH_TOKEN;
     process.env.IMPACT_ADVOCATE_DEBUG_LOGGING = originalEnv.IMPACT_ADVOCATE_DEBUG_LOGGING;
@@ -146,6 +148,62 @@ describe('impact advocate', () => {
       'shared-account'
     );
   });
+
+  it('signs with the exact selected token and never sends the environment value to the reader', async () => {
+    process.env.IMPACT_ADVOCATE_ACCOUNT_SID = 'shared-account';
+    process.env.IMPACT_ADVOCATE_AUTH_TOKEN = 'legacy-secret';
+    process.env.IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID = '52766';
+    process.env.IMPACT_ADVOCATE_TENANT_ALIAS = 'shared-tenant';
+    process.env.IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID = 'p/52766/w/referrerWidget';
+    const read = jest.fn(async () => ' sts-advocate-token ');
+    installServerSecretRead(
+      Object.assign(read, { fromSts: (name: string) => name === 'IMPACT_ADVOCATE_AUTH_TOKEN' })
+    );
+
+    const { getImpactAdvocateWidgetId, issueImpactAdvocateVerifiedAccessToken } =
+      await import('@/lib/impact/advocate');
+    expect(getImpactAdvocateWidgetId()).toBe('p/52766/w/referrerWidget');
+    expect(read).not.toHaveBeenCalled();
+    const now = new Date('2026-04-23T12:00:00.000Z');
+    const token = await issueImpactAdvocateVerifiedAccessToken(
+      { id: 'user_123', google_user_email: 'referrer@example.com' },
+      now
+    );
+
+    expect(read).toHaveBeenCalledWith('IMPACT_ADVOCATE_AUTH_TOKEN', '');
+    expect(
+      jwt.verify(token ?? '', ' sts-advocate-token ', {
+        clockTimestamp: now.getTime() / 1000,
+      })
+    ).toMatchObject({ user: { id: 'referrer@example.com' } });
+  });
+
+  it.each(['denied', 'blank'])(
+    'does not sign with the legacy token when the selected token is %s',
+    async failure => {
+      process.env.IMPACT_ADVOCATE_ACCOUNT_SID = 'shared-account';
+      process.env.IMPACT_ADVOCATE_AUTH_TOKEN = 'legacy-secret';
+      process.env.IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID = '52766';
+      process.env.IMPACT_ADVOCATE_TENANT_ALIAS = 'shared-tenant';
+      process.env.IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID = 'p/52766/w/referrerWidget';
+      const read = jest.fn(async () => {
+        if (failure === 'denied') throw new Error('provider diagnostics must not escape');
+        return ' \t';
+      });
+      installServerSecretRead(
+        Object.assign(read, { fromSts: (name: string) => name === 'IMPACT_ADVOCATE_AUTH_TOKEN' })
+      );
+
+      const { issueImpactAdvocateVerifiedAccessToken } = await import('@/lib/impact/advocate');
+      await expect(
+        issueImpactAdvocateVerifiedAccessToken({
+          id: 'user_123',
+          google_user_email: 'referrer@example.com',
+        })
+      ).rejects.toThrow(/^Impact Advocate API auth token is unavailable$/);
+      expect(read).toHaveBeenCalledWith('IMPACT_ADVOCATE_AUTH_TOKEN', '');
+    }
+  );
 
   it('rejects Kilo Pass Advocate config that reuses the retired KiloClaw program or widget IDs', async () => {
     process.env.IMPACT_ADVOCATE_ACCOUNT_SID = 'shared-account';

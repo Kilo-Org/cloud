@@ -1,5 +1,4 @@
 import { NextResponse } from 'next/server';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { captureException } from '@sentry/nextjs';
@@ -65,16 +64,13 @@ async function scrapeDatabase(
 }
 
 export async function GET(request: Request) {
-  const cronSecret = await readServerSecret('CRON_SECRET', CRON_SECRET).catch(() => '');
+  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
   const authHeader = request.headers.get('authorization');
   if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  const serviceRoleKey = await readServerSecret(
-    'SUPABASE_SERVICE_ROLE_KEY',
-    getEnvVariable('SUPABASE_SERVICE_ROLE_KEY')
-  ).catch(() => '');
+  const serviceRoleKey = await readServerSecret('SUPABASE_SERVICE_ROLE_KEY').catch(() => '');
   if (!serviceRoleKey) {
     return NextResponse.json(
       { error: 'SUPABASE_SERVICE_ROLE_KEY not configured' },

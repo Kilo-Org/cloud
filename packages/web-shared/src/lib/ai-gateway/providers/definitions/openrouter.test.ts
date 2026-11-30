@@ -1,13 +1,11 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
-import { createUserOpenRouterProvider, OPENROUTER } from './openrouter';
-
-const originalApiKey = process.env.OPENROUTER_API_KEY;
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { createUserOpenRouterProvider, OPENROUTER, readOpenRouterApiKey } from './openrouter';
 
 afterEach(() => {
-  if (originalApiKey === undefined) delete process.env.OPENROUTER_API_KEY;
-  else process.env.OPENROUTER_API_KEY = originalApiKey;
-  jest.resetModules();
+  globalThis.__kilocodeServerSecretRead = undefined;
+  jest.restoreAllMocks();
 });
 
 describe('createUserOpenRouterProvider', () => {
@@ -27,23 +25,22 @@ describe('createUserOpenRouterProvider', () => {
     );
   });
 
-  test('leaves the shared singleton on its own key', () => {
-    const singletonKey = OPENROUTER.apiKey;
+  test('does not resolve the platform key for an explicit user key', () => {
+    const read = jest.fn(async () => 'selected-key');
+    installServerSecretRead(Object.assign(read, { fromSts: () => true }));
 
-    createUserOpenRouterProvider('factory-user-key');
-
-    expect(OPENROUTER.apiKey).toBe(singletonKey);
+    expect(createUserOpenRouterProvider('factory-user-key').apiKey).toBe('factory-user-key');
+    expect(read).not.toHaveBeenCalled();
+    expect(OPENROUTER.apiKey).toBe('');
   });
 });
 
 describe('OPENROUTER', () => {
-  test('binds the key that is present before the module is imported', async () => {
-    process.env.OPENROUTER_API_KEY = 'stubbed-openrouter-key';
-    jest.resetModules();
-
-    // The import-time environment read is the subject, so the module must load here.
-    const imported = await import('./openrouter');
-
-    expect(imported.OPENROUTER.apiKey).toBe('stubbed-openrouter-key');
+  test('reads the current environment bytes without putting them on the routing definition', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, OPENROUTER_API_KEY: ' first-key ' });
+    await expect(readOpenRouterApiKey()).resolves.toBe(' first-key ');
+    process.env.OPENROUTER_API_KEY = 'rotated-key';
+    await expect(readOpenRouterApiKey()).resolves.toBe('rotated-key');
+    expect(OPENROUTER.apiKey).toBe('');
   });
 });

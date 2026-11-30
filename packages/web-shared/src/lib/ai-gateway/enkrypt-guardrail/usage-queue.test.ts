@@ -15,7 +15,6 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
-  INTERNAL_API_SECRET: 'test-internal-secret',
   get USAGE_INGEST_URL() {
     return mockConfig.USAGE_INGEST_URL;
   },
@@ -83,6 +82,10 @@ const regions = [
 ] as const;
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    INTERNAL_API_SECRET: 'test-internal-secret',
+  });
   Object.assign(mockConfig, {
     USAGE_INGEST_URL: 'https://ingest.example.test/usage',
     USAGE_INGEST_PUBLISH_SECRET: PUBLISH_SECRET,

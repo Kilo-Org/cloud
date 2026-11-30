@@ -34,7 +34,11 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-connection';
 import type { Dispatcher } from 'undici';
 import { fetchClaudeWithRetry } from '@kilocode/web-shared/lib/auth/claude/http';
-import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
+import {
+  OPENROUTER,
+  readOpenRouterApiKey,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
+import { untilAborted } from '@kilocode/web-shared/lib/until-aborted';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import { providerApiKeyHeaderValue } from './provider-api-key-header';
 
@@ -385,7 +389,7 @@ export type UpstreamFetchResult =
       fetchFailure?: { timedOut: boolean };
       /**
        * Affirmative proof that nothing was dialled: the gateway refused the target before it
-       * opened a connection. The URL-policy refusal and a missing secure-proxy credential set it.
+       * opened a connection. A URL-policy refusal or a missing platform credential sets it.
        * A redirect refusal and every fetch failure leave it unset because the request reached the
        * network, so "no `fetchFailure`" alone never means "the provider was not called".
        */
@@ -448,16 +452,12 @@ async function sendUpstreamFetch({
     }
   } else if (provider.apiKeyHeader === 'x-api-key') {
     headers.set('x-api-key', provider.apiKey);
-  } else if (!provider.awsBedrock) {
+  } else if (!provider.awsBedrock && provider !== OPENROUTER) {
     headers.set('Authorization', `Bearer ${provider.apiKey}`);
   }
   if (!isMultipartBody) {
     headers.set('Content-Type', 'application/json');
   }
-
-  Object.entries(extraHeaders).forEach(([key, value]) => {
-    headers.set(key, value);
-  });
 
   const fetchStartedAt = performance.now();
   let headersReceivedAfterMs: number | null = null;
@@ -483,6 +483,25 @@ async function sendUpstreamFetch({
 
   try {
     const targetUrl = resolveUrl();
+    if (provider === OPENROUTER) {
+      combinedSignal.throwIfAborted();
+      const key = await untilAborted(readOpenRouterApiKey(), combinedSignal).catch(error => {
+        if (combinedSignal.aborted) throw error;
+        return null;
+      });
+      if (key === null) {
+        budgetSignal.removeEventListener('abort', onBudgetExceeded);
+        return {
+          type: 'error',
+          response: upstreamFetchFailureResponse('unknown', vercelRequestId, reasoningEffort),
+          notInvoked: true,
+        };
+      }
+      headers.set('Authorization', `Bearer ${key}`);
+    }
+    Object.entries(extraHeaders).forEach(([key, value]) => {
+      headers.set(key, value);
+    });
 
     let outgoing: { url: string; headers: Headers; body: string | FormData };
     let credentialMode: 'legacy' | 'sts' | null = null;
@@ -813,7 +832,10 @@ export async function fetchGeneration(messageId: string, provider: Provider) {
       {
         method: 'GET',
         headers: {
-          Authorization: providerApiKeyHeaderValue(provider.apiKey, 'bearer'),
+          Authorization: providerApiKeyHeaderValue(
+            provider === OPENROUTER ? await readOpenRouterApiKey() : provider.apiKey,
+            'bearer'
+          ),
           ...ATTRIBUTION_HEADERS,
         },
       },

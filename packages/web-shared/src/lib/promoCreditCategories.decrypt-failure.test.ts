@@ -1,12 +1,7 @@
-import { describe, expect, jest, test } from '@jest/globals';
+import { afterEach, describe, expect, jest, test } from '@jest/globals';
 
-/**
- * Decrypts every encrypted self-service entry except one chosen ciphertext,
- * which throws. Failing exactly one value is what lets the test distinguish
- * "skip only the undecryptable entry" from "drop every encrypted entry on the
- * first failure"; a mock that throws for every ciphertext leaves
- * `selfServicePromos` empty and cannot tell the two apart.
- */
+import type { PromoCreditCategoryConfig } from './PromoCreditCategoryConfig';
+
 const decryptCalls: string[] = [];
 let failingCiphertext: string | undefined;
 
@@ -19,30 +14,48 @@ const mockDecryptPromoCode = jest.fn((encrypted: string): string => {
   return `decrypted:${encrypted}`;
 });
 
+const mockGetPromoCodeDecryptor = jest.fn(async () => mockDecryptPromoCode);
 jest.mock('@kilocode/web-shared/lib/promoCreditEncryption', () => ({
-  decryptPromoCode: (encrypted: string) => mockDecryptPromoCode(encrypted),
+  getPromoCodeDecryptor: () => mockGetPromoCodeDecryptor(),
 }));
 
 const FAILURE_LOG =
   'Failed to decrypt a self-service promo credit category; skipping it. Check CREDIT_CATEGORIES_ENCRYPTION_KEY_V2 / CREDIT_CATEGORIES_ENCRYPTION_KEY.';
 
-/**
- * Decrypting the whole self-service promo catalogue runs at module scope, so a
- * single undecryptable value used to throw while the module was being imported.
- * Because sign-in imports this module transitively, that made every native auth
- * route return 500. An undecryptable entry must instead be skipped and reported,
- * while the entries that did decrypt stay in the catalogue.
- */
+afterEach(() => {
+  decryptCalls.length = 0;
+  failingCiphertext = undefined;
+  mockGetPromoCodeDecryptor.mockClear();
+});
+
 describe('promoCreditCategories decryption failures', () => {
-  test('keeps the entries that did decrypt and skips only the undecryptable one', () => {
+  test('does not resolve the key on import or when looking up a fixed category', async () => {
+    await jest.isolateModulesAsync(async () => {
+      const { getPromoCreditCategory } = await import('./promoCreditCategories');
+      expect(mockGetPromoCodeDecryptor).not.toHaveBeenCalled();
+      await expect(getPromoCreditCategory('custom')).resolves.toMatchObject({
+        credit_category: 'custom',
+      });
+      expect(mockGetPromoCodeDecryptor).not.toHaveBeenCalled();
+    });
+  });
+
+  test('does not treat a secret read failure as a bad ciphertext', async () => {
+    mockGetPromoCodeDecryptor.mockRejectedValueOnce(new Error('Promo key is unavailable'));
+    await jest.isolateModulesAsync(async () => {
+      const { getPromoCreditCategories } = await import('./promoCreditCategories');
+      await expect(getPromoCreditCategories()).rejects.toThrow('Promo key is unavailable');
+      expect(decryptCalls).toHaveLength(0);
+    });
+  });
+
+  test('keeps the entries that did decrypt and skips only the undecryptable one', async () => {
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     try {
-      decryptCalls.length = 0;
-      failingCiphertext = undefined;
-      let categories: readonly { credit_category: string }[] = [];
-      jest.isolateModules(() => {
-        // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
-        categories = require('./promoCreditCategories').promoCreditCategories;
+      let categories: readonly PromoCreditCategoryConfig[] = [];
+      await jest.isolateModulesAsync(async () => {
+        const { getPromoCreditCategories } = await import('./promoCreditCategories');
+        categories = await getPromoCreditCategories();
       });
 
       // More than one entry exists, so the positive assertions below can only
@@ -55,7 +68,7 @@ describe('promoCreditCategories decryption failures', () => {
         call => typeof call[0] === 'string' && call[0].includes(FAILURE_LOG)
       );
       expect(failureLogs).toHaveLength(1);
-      expect(failureLogs[0]?.[1]).toBeInstanceOf(Error);
+      expect(failureLogs[0]).toEqual([FAILURE_LOG]);
 
       const creditCategories = categories.map(category => category.credit_category);
       // The offending ciphertext is the only one missing; every other encrypted

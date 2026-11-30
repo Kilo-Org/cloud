@@ -52,7 +52,7 @@ import { NextRequest } from 'next/server';
 import { nextAuthHttpHandler, readAuthOptions } from '@/lib/user/next-auth-options';
 import { createOrUpdateUser, getUserAuthProviders, linkAccountToExistingUser } from '@/lib/user';
 import type * as UserModule from '@/lib/user';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { getAccountLinkingSession } from '@/lib/account-linking-session';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
@@ -94,7 +94,7 @@ const SHARED_SERVICES_ORGANIZATION_ID = '00000000-0000-4000-8000-000000000002';
 function setValidTurnstileCookie() {
   cookieStore.set('turnstile_jwt', {
     name: 'turnstile_jwt',
-    value: jwt.sign({ guid: randomUUID(), ip: '203.0.113.7' }, NEXTAUTH_SECRET, {
+    value: jwt.sign({ guid: randomUUID(), ip: '203.0.113.7' }, getEnvVariable('NEXTAUTH_SECRET'), {
       algorithm: 'HS256',
       expiresIn: '5m',
     }),
@@ -106,7 +106,7 @@ async function setSessionCookie(userId: string, claims: Partial<JWT> = {}) {
   cookieStore.set('next-auth.session-token', {
     name: 'next-auth.session-token',
     value: await encode({
-      secret: NEXTAUTH_SECRET,
+      secret: getEnvVariable('NEXTAUTH_SECRET'),
       token: { kiloUserId: userId, sub: randomUUID(), ...claims },
     }),
   });
@@ -1116,7 +1116,9 @@ describe('the NextAuth callback for an account link', () => {
   /** Posts the fake-login credentials callback with a valid CSRF pair. */
   async function postFakeLoginCallback(email: string): Promise<Response> {
     const csrfToken = randomUUID();
-    const csrfHash = createHash('sha256').update(`${csrfToken}${NEXTAUTH_SECRET}`).digest('hex');
+    const csrfHash = createHash('sha256')
+      .update(`${csrfToken}${getEnvVariable('NEXTAUTH_SECRET')}`)
+      .digest('hex');
     cookieStore.set('next-auth.csrf-token', {
       name: 'next-auth.csrf-token',
       value: `${csrfToken}|${csrfHash}`,

@@ -2,7 +2,9 @@ import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret'
 import { runScheduledBackfills, type ScheduledBackfillOutcome } from '@/lib/backfills/scheduled';
 import { GET, maxDuration } from './route';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({ CRON_SECRET: 'cron-secret' }));
+beforeEach(() => {
+  process.env.CRON_SECRET = 'cron-secret';
+});
 jest.mock('@/lib/backfills/scheduled', () => ({ runScheduledBackfills: jest.fn() }));
 
 function request(authorization?: string) {
@@ -42,15 +44,12 @@ test.each([undefined, 'Bearer wrong', 'cron-secret', 'Bearer cron-secret-extra']
 );
 
 test('fails closed when the cron secret is not configured', async () => {
-  const config = jest.requireMock<{ CRON_SECRET: string }>(
-    '@kilocode/web-shared/lib/config.server'
-  );
-  config.CRON_SECRET = '';
+  delete process.env.CRON_SECRET;
   try {
     expect((await GET(request('Bearer '))).status).toBe(401);
     expect(runScheduledBackfills).not.toHaveBeenCalled();
   } finally {
-    config.CRON_SECRET = 'cron-secret';
+    process.env.CRON_SECRET = 'cron-secret';
   }
 });
 
@@ -66,6 +65,26 @@ test('passes the exact environment bytes to the secret reader and accepts them',
   }
 });
 
+test('accepts the selected secret when the environment secret is absent', async () => {
+  delete process.env.CRON_SECRET;
+  const originalRead = globalThis.__kilocodeServerSecretRead;
+  const read = Object.assign(
+    jest.fn(async () => 'selected-secret'),
+    {
+      fromSts: (name: string) => name === 'CRON_SECRET',
+    }
+  );
+  installServerSecretRead(read);
+  try {
+    expect((await GET(request('Bearer selected-secret'))).status).toBe(200);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith('CRON_SECRET', '');
+    expect(runScheduledBackfills).toHaveBeenCalled();
+  } finally {
+    globalThis.__kilocodeServerSecretRead = originalRead;
+  }
+});
+
 test('denies the request when the enrolled CRON_SECRET read is denied, without env fallback', async () => {
   const read = Object.assign(
     jest.fn(async (_name: string, _envValue: string): Promise<string> => {
@@ -76,7 +95,7 @@ test('denies the request when the enrolled CRON_SECRET read is denied, without e
   installServerSecretRead(read);
   try {
     expect((await GET(request('Bearer cron-secret'))).status).toBe(401);
-    expect(read).toHaveBeenCalledWith('CRON_SECRET', 'cron-secret');
+    expect(read).toHaveBeenCalledWith('CRON_SECRET', '');
     expect(runScheduledBackfills).not.toHaveBeenCalled();
   } finally {
     globalThis.__kilocodeServerSecretRead = undefined;

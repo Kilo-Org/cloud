@@ -3,12 +3,9 @@ import { createSelectedSecretRead } from '@kilocode/web-shared/lib/sts-secret-re
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { authorizeInternalApiRequest } from './internal-api-auth';
 
-let mockEnvSecret = 'env-only-secret';
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get INTERNAL_API_SECRET() {
-    return mockEnvSecret;
-  },
   STS_URL: '',
 }));
 
@@ -28,7 +25,7 @@ async function statusOf(headers: Record<string, string>): Promise<number | null>
 }
 
 beforeEach(() => {
-  mockEnvSecret = 'env-only-secret';
+  process.env.INTERNAL_API_SECRET = 'env-only-secret';
   delete process.env.SECRETS_SOURCE;
   delete process.env.INTERNAL_AUTH_OBSERVATION_ENABLED;
   resetInternalAuthObservation();
@@ -47,6 +44,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
   delete process.env.SECRETS_SOURCE;
   delete process.env.INTERNAL_AUTH_OBSERVATION_ENABLED;
   observed.mockRestore();
@@ -71,7 +70,7 @@ describe('authorizeInternalApiRequest', () => {
   });
 
   it('answers 401 for every request while the environment value is empty', async () => {
-    mockEnvSecret = '';
+    process.env.INTERNAL_API_SECRET = '';
     expect(await statusOf({ 'x-internal-api-key': '' })).toBe(401);
     expect(await statusOf({ 'x-internal-api-key': 'anything' })).toBe(401);
   });

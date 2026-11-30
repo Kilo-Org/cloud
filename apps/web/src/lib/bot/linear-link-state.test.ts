@@ -1,6 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
 import crypto from 'node:crypto';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { createLinearBotLinkState, verifyLinearBotLinkState } from './linear-link-state';
 
 const USER_ID = 'kilo-user-1';
@@ -9,7 +9,10 @@ const ORGANIZATION_ID = 'org-linear-123';
 
 function signPayload(payload: object): string {
   const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const sig = crypto.createHmac('sha256', NEXTAUTH_SECRET).update(encoded).digest('base64url');
+  const sig = crypto
+    .createHmac('sha256', getEnvVariable('NEXTAUTH_SECRET'))
+    .update(encoded)
+    .digest('base64url');
   return `${encoded}.${sig}`;
 }
 

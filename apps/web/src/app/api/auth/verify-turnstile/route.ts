@@ -1,7 +1,7 @@
-import { NEXTAUTH_SECRET, NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
+import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { requireEnv } from '@kilocode/web-shared/lib/dotenvx';
-import { TURNSTILE_SECRET_KEY } from '@/lib/web-config.server';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import jwt from 'jsonwebtoken';
@@ -34,7 +34,7 @@ export async function POST(request: NextRequest) {
 
   const turnstileSecret = requireEnv(
     'TURNSTILE_SECRET_KEY',
-    await readServerSecret('TURNSTILE_SECRET_KEY', TURNSTILE_SECRET_KEY)
+    await readServerSecret('TURNSTILE_SECRET_KEY')
   );
   const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
     method: 'POST',
@@ -63,11 +63,7 @@ export async function POST(request: NextRequest) {
     exp: Math.floor(Date.now() / 1000) + 60 * 60,
   };
 
-  const verificationJWT = jwt.sign(
-    jwtPayload,
-    await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET),
-    { algorithm: 'HS256' }
-  );
+  const verificationJWT = jwt.sign(jwtPayload, await readNextAuthSecret(), { algorithm: 'HS256' });
 
   const res = NextResponse.json({ success: true });
   const useSecureCookies = NEXTAUTH_URL?.startsWith('https://') ?? false;

@@ -14,7 +14,10 @@ import {
   guardrailSettings,
   type EnkryptOutputGuardrailReport,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
-import { recordEnkryptUsageRecords } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/input-guardrail';
+import {
+  readEnkryptApiKey,
+  recordEnkryptUsageRecords,
+} from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/input-guardrail';
 import {
   extractResponseText,
   type ResponseBodyFormat,
@@ -36,7 +39,6 @@ import {
   enkryptCallRateLimiter,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/call-counter';
 import { getRuntimeEnkryptLimits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/limits';
-import { ENKRYPT_API_KEY } from '@kilocode/web-shared/lib/config.server';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { EnkryptRequestLog } from '@kilocode/web-shared/lib/r2/api-request-log';
 
@@ -301,7 +303,6 @@ export async function guardEnkryptOutput({
   const isTooLargeToScan = (text: string, maxScanCharacters: number) =>
     text.length > maxScanCharacters;
   const deps = {
-    apiKey: ENKRYPT_API_KEY,
     fetch: calls.fetch,
     signal,
     requestLog: captureRequestLogs && {
@@ -326,15 +327,22 @@ export async function guardEnkryptOutput({
     added_latency_ms: null,
     scans: [],
   };
+  let keyRead: Promise<string | undefined> | undefined;
   const scanOutput = async (
     config: EnkryptOutputScan['config'],
     text: string
   ): Promise<OutputScanResult> => {
-    const { timeout_ms, max_scan_characters, calls_per_minute } = await limits;
+    const [{ timeout_ms, max_scan_characters, calls_per_minute }, key] = await Promise.all([
+      limits,
+      (keyRead ??= readEnkryptApiKey(signal).then(key =>
+        key.kind === 'ready' ? key.value : undefined
+      )),
+    ]);
     const result = await scanRequest(
       { ...scan, config, text, coverage: wholeResponseCoverage(text) },
       {
         ...deps,
+        apiKey: key,
         timeoutMs: timeout_ms,
         maxScanCharacters: max_scan_characters,
         admitCall: () => enkryptCallRateLimiter.tryAcquire(calls_per_minute),

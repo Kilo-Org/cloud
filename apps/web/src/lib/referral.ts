@@ -11,7 +11,7 @@ import { eq, and, count, sql, isNull, isNotNull, inArray } from 'drizzle-orm';
 import { captureMessage } from '@sentry/nextjs';
 import { grantCreditForCategory } from '@kilocode/web-shared/lib/promotionalCredits';
 import {
-  promoCreditCategoriesByKey,
+  getPromoCreditCategory,
   referralRedeemingBonus,
   referralReferringBonus,
 } from '@kilocode/web-shared/lib/promoCreditCategories';
@@ -100,7 +100,7 @@ export async function processReferralTopUp(redeemingKiloUserId: string) {
     return;
   }
 
-  const redeemingPromo = promoCreditCategoriesByKey.get(redeemingReferralPromoCode);
+  const redeemingPromo = await getPromoCreditCategory(redeemingReferralPromoCode);
   if (!redeemingPromo || !redeemingPromo.amount_usd) {
     warnInSentry(
       `No promo found for redeeming referral promo found with key ${redeemingReferralPromoCode}`
@@ -108,7 +108,7 @@ export async function processReferralTopUp(redeemingKiloUserId: string) {
     return;
   }
 
-  const referringPromo = promoCreditCategoriesByKey.get(referringReferralPromoCode);
+  const referringPromo = await getPromoCreditCategory(referringReferralPromoCode);
   if (!referringPromo || !referringPromo.amount_usd) {
     warnInSentry(
       `No promo found for referring referral promo found with key ${referringReferralPromoCode}`

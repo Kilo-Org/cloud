@@ -1,5 +1,4 @@
 import { NextResponse } from 'next/server';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type { NextRequest } from 'next/server';
 import {
@@ -14,7 +13,7 @@ import { syncAndStoreDirectByokProviders } from '@/lib/providers/direct-byok/syn
 export const maxDuration = 120;
 
 export async function GET(request: NextRequest) {
-  const cronSecret = await readServerSecret('CRON_SECRET', CRON_SECRET).catch(() => '');
+  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
   const authHeader = request.headers.get('authorization');
   if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });

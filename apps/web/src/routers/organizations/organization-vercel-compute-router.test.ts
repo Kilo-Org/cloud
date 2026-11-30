@@ -6,7 +6,7 @@ import {
   vercelSetupStepSchema,
 } from '@/lib/byoc/vercel-connection';
 import { NextRequest } from 'next/server';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   GET as getInternalCredential,
   PATCH as updateInternalCredential,
@@ -57,6 +57,8 @@ import {
   organizationVercelComputeRouter,
   personalVercelComputeRouter,
 } from './organization-vercel-compute-router';
+
+const internalApiSecret = getEnvVariable('INTERNAL_API_SECRET');
 
 const TOKEN = 'vercel-router-test-token-do-not-expose';
 const PROVIDER_DETAIL = 'private-provider-response-detail';
@@ -771,7 +773,7 @@ describe('Internal Vercel credential ownership', () => {
       `http://localhost/api/internal/byoc/vercel-credentials/${credentialId}?${query}`,
       {
         method: body === undefined ? 'GET' : 'PATCH',
-        headers: { 'x-internal-api-key': INTERNAL_API_SECRET, 'content-type': 'application/json' },
+        headers: { 'x-internal-api-key': internalApiSecret, 'content-type': 'application/json' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       }
     );
@@ -865,7 +867,7 @@ describe('Vercel connection JSON updates', () => {
           {
             method: 'PATCH',
             headers: {
-              'x-internal-api-key': INTERNAL_API_SECRET,
+              'x-internal-api-key': internalApiSecret,
               'content-type': 'application/json',
             },
             body: JSON.stringify({
@@ -895,7 +897,7 @@ describe('Vercel connection JSON updates', () => {
     const enrollmentDigest = async () => {
       const response = await getPersonalEnrollment(
         new NextRequest('http://localhost/internal', {
-          headers: { 'x-internal-api-key': INTERNAL_API_SECRET },
+          headers: { 'x-internal-api-key': internalApiSecret },
         }),
         { params: Promise.resolve({ userId: personalUser.id }) }
       );
@@ -959,7 +961,7 @@ describe('Vercel connection JSON updates', () => {
         {
           method: 'PATCH',
           headers: {
-            'x-internal-api-key': INTERNAL_API_SECRET,
+            'x-internal-api-key': internalApiSecret,
             'content-type': 'application/json',
           },
           body: JSON.stringify({
@@ -1033,7 +1035,7 @@ describe('Shared BYOC connections', () => {
         ? new URLSearchParams({ userId: personalUser.id })
         : new URLSearchParams({ organizationId });
       const headers = {
-        'x-internal-api-key': INTERNAL_API_SECRET,
+        'x-internal-api-key': internalApiSecret,
         'content-type': 'application/json',
       };
       const enrollmentResponse = personal

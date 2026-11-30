@@ -58,9 +58,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect', () => 
   ),
   scanRequest: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ENKRYPT_API_KEY: 'test-enkrypt-key',
-}));
 jest.mock('@kilocode/web-shared/lib/redis', () => {
   return {
     redisClient: { mget: jest.fn(), set: jest.fn() },
@@ -292,6 +289,7 @@ async function runAfterTasks() {
 }
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', { ...process.env, ENKRYPT_API_KEY: 'test-enkrypt-key' });
   mockedAfter.mockReset();
   mockedRecordUsage.mockReset().mockResolvedValue(undefined);
   mockedScanRequest.mockReset();

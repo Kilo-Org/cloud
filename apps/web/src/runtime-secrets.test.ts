@@ -1,5 +1,9 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import ts from 'typescript';
 import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { installWebRuntimeSecrets } from './runtime-secrets';
+import { WEB_PRODUCTION_SECRET_NAMES } from './production-secret-names';
 
 const mockReadSts = jest.fn<Promise<string>, [string]>();
 jest.mock('@kilocode/web-shared/lib/sts-secret-transport', () => ({
@@ -95,3 +99,22 @@ it('keeps production-only runtime names on the environment in staging', async ()
     'staging-fixture'
   );
 });
+
+it.each(['lib/web-config.server.ts', '../../../packages/web-shared/src/lib/config.server.ts'])(
+  'keeps enrolled names out of the eager server config module %s',
+  relativePath => {
+    const path = resolve(__dirname, relativePath);
+    const text = readFileSync(path, 'utf8');
+    const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest);
+    const names = new Set<string>(WEB_PRODUCTION_SECRET_NAMES);
+    const referenced = new Set<string>();
+    function visit(node: ts.Node): void {
+      if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && names.has(node.text)) {
+        referenced.add(node.text);
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(file);
+    expect([...referenced].sort()).toEqual([]);
+  }
+);

@@ -83,7 +83,7 @@ describe('web session revocation read from the primary', () => {
   test('admits a session the primary still carries', async () => {
     const user = await insertSessionUser('primary-pepper');
     mockReplicaUser = { ...user, web_session_pepper: 'primary-pepper' };
-    mockHeaders.mockResolvedValue(new Headers());
+    mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=test-session' }));
     mockGetServerSession.mockResolvedValue({
       kiloUserId: user.id,
       webSessionPepper: 'primary-pepper',
@@ -98,7 +98,7 @@ describe('web session revocation read from the primary', () => {
   test('refuses a session the primary revoked but a lagging replica still carries', async () => {
     const user = await insertSessionUser('primary-pepper');
     mockReplicaUser = { ...user, web_session_pepper: 'replica-pepper' };
-    mockHeaders.mockResolvedValue(new Headers());
+    mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=test-session' }));
     mockGetServerSession.mockResolvedValue({
       kiloUserId: user.id,
       webSessionPepper: 'replica-pepper',
@@ -113,7 +113,7 @@ describe('web session revocation read from the primary', () => {
   test('admits a session minted after a revocation while the replica still holds the earlier pepper', async () => {
     const user = await insertSessionUser('primary-pepper');
     mockReplicaUser = { ...user, web_session_pepper: 'replica-pepper' };
-    mockHeaders.mockResolvedValue(new Headers());
+    mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=test-session' }));
     mockGetServerSession.mockResolvedValue({
       kiloUserId: user.id,
       webSessionPepper: 'primary-pepper',

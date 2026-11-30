@@ -1,6 +1,6 @@
 // Must run before any billing module loads its Stripe configuration.
 import '../benchmark-billing-test-env';
-import { describe, it, expect, beforeAll, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { microdollar_usage } from '@kilocode/db/schema';
@@ -17,7 +17,6 @@ import type { MicrodollarUsageContext } from '@kilocode/web-shared/lib/ai-gatewa
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<typeof ServerConfig>('@kilocode/web-shared/lib/config.server'),
   AUTO_ROUTING_BENCHMARK_WORKER_URL: 'http://127.0.0.1:9',
-  INTERNAL_API_SECRET: 'benchmark-terminal-receipt-secret',
 }));
 
 // `upstreamRequest` schedules a listener cleanup with `after`, which needs a Next request
@@ -60,6 +59,14 @@ beforeAll(async () => {
   ({ insertUsageRecord } = await import('@kilocode/web-shared/lib/ai-gateway/processUsage'));
   ({ fetchUpstream } =
     await import('@kilocode/web-shared/lib/ai-gateway/providers/upstream-request'));
+});
+
+beforeEach(() => {
+  jest.replaceProperty(process, 'env', { ...process.env, INTERNAL_API_SECRET: SECRET });
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
 });
 
 const benchmark = {

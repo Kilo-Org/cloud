@@ -7,9 +7,6 @@ import type * as SignedToken from '@/lib/signed-token';
 import type * as AppShellFlow from '@/lib/integrations/oauth/app-shell-flow';
 import { shellUser } from '@/tests/helpers/shell-user.helper';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: '[REDACTED by s1-secret-redact]',
-}));
 jest.mock('next/headers', () => ({ cookies: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({ findUserById: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({

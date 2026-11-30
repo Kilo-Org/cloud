@@ -5,7 +5,7 @@ import type { User, Organization } from '@kilocode/db/schema';
 import { credit_transactions, kilocode_users, organizations } from '@kilocode/db/schema';
 import { and, count, eq, sql } from 'drizzle-orm';
 import { createAuditLog } from './organizations/organization-audit-logs';
-import { promoCreditCategoriesByKey } from './promoCreditCategories';
+import { getPromoCreditCategory } from './promoCreditCategories';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 import type { PromoCreditCategoryConfig } from './PromoCreditCategoryConfig';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
@@ -75,10 +75,10 @@ async function getTotalRedemptions(dbOrTx: DbOrTx, promoCreditCategory: string):
   return result[0]?.count || 0;
 }
 
-type EmailProcessResult = {
-  success: boolean;
-  message: string;
-};
+type SelfServiceRedemptionResult = CustomResult<
+  { message: string; creditAmount: number; expiryDate?: string },
+  { message: string }
+>;
 
 /**
  * Kill switch for every user-typed promo code. While false, a redeem attempt
@@ -93,17 +93,29 @@ export const SELF_SERVICE_PROMO_REDEMPTION_DISABLED_MESSAGE =
 export async function redeemSelfServicePromoCode(
   user: User,
   credit_category: string
-): Promise<EmailProcessResult> {
+): Promise<SelfServiceRedemptionResult> {
   if (!selfServicePromoRedemptionEnabled) {
     return {
       success: false,
       message: SELF_SERVICE_PROMO_REDEMPTION_DISABLED_MESSAGE,
     };
   }
-  return await grantCreditForCategory(user, {
-    credit_category,
-    counts_as_selfservice: true,
-  });
+  const promotion = await getPromoCreditCategory(credit_category);
+  if (!promotion) {
+    return { success: false, message: `Category ${credit_category} not found` };
+  }
+  const result = await grantCreditForCategoryConfig(
+    { user, organization: null },
+    { credit_category, counts_as_selfservice: true },
+    promotion
+  );
+  if (!result.success) return result;
+  return {
+    success: true,
+    message: result.message,
+    creditAmount: result.amount_usd,
+    expiryDate: promotion.credit_expiry_date?.toISOString(),
+  };
 }
 
 export function grantCreditForCategory(
@@ -117,7 +129,7 @@ export async function grantEntityCreditForCategory(
   entity: CreditEntity,
   options: GrantCreditOptions
 ): Promise<GrantCreditResult> {
-  const promotion = promoCreditCategoriesByKey.get(options.credit_category);
+  const promotion = await getPromoCreditCategory(options.credit_category);
 
   if (!promotion) {
     return {

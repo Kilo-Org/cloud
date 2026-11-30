@@ -81,15 +81,16 @@ describe('deletion HMAC key read', () => {
   });
 
   it('rejects every keyed HMAC when the key read fails', async () => {
-    const readFailure = new Error('STS unavailable');
+    const readFailure = new Error('synthetic read error with private details');
     installServerSecretRead(async () => {
       throw readFailure;
     });
 
-    await expect(hmacDeletionEmail('user@example.com')).rejects.toBe(readFailure);
-    await expect(hmacResourceRef('resource-1')).rejects.toBe(readFailure);
-    await expect(deletionRequestAuditHmac({ pylonTicketRef: '#123' })).rejects.toBe(readFailure);
-    await expect(deletionRequestAuditHmac({})).rejects.toBe(readFailure);
+    const expected = 'USER_DELETION_AUDIT_HMAC_KEY is not configured';
+    await expect(hmacDeletionEmail('user@example.com')).rejects.toThrow(expected);
+    await expect(hmacResourceRef('resource-1')).rejects.toThrow(expected);
+    await expect(deletionRequestAuditHmac({ pylonTicketRef: '#123' })).rejects.toThrow(expected);
+    await expect(deletionRequestAuditHmac({})).rejects.toThrow(expected);
   });
 
   it('rejects with the missing-variable message when the key is empty', async () => {

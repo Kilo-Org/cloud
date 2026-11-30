@@ -27,14 +27,14 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   },
 }));
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  SLACK_USER_FEEDBACK_WEBHOOK_URL: 'https://hooks.slack.invalid/feedback',
-}));
-
 describe('feedback Slack notification', () => {
   let fetchMock: jest.SpiedFunction<typeof fetch>;
 
   beforeEach(() => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      SLACK_USER_FEEDBACK_WEBHOOK_URL: 'https://hooks.slack.invalid/feedback',
+    });
     mockTasks.length = 0;
     mockValues.mockReturnValue({ returning: async () => [{ id: 'feedback-id' }] });
     fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response());

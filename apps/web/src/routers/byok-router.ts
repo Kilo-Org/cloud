@@ -137,6 +137,7 @@ import { loadModelsDevCatalog } from '@/lib/providers/direct-byok/models-dev';
 import {
   findPrivateProviderOriginChanges,
   getPrivateProviderBaseUrls,
+  getPrivateProviderOrigin,
   isOutsidePrivateProviderOrigins,
 } from '@/lib/byok/private-provider-origin';
 
@@ -372,15 +373,44 @@ async function rejectUnavailablePrivateProviders(organizationId: string) {
   }
 }
 
-async function rejectDisallowedPrivateProviderUrl(baseUrl: string) {
-  const violation = await findByokPrivateProviderBaseUrlViolation(baseUrl);
+/**
+ * Applies the upstream URL policy to every base URL of `definition`. The policy depends only on the
+ * scheme and host, so each origin is checked once.
+ */
+async function rejectDisallowedPrivateProviderUrls(definition: ByokPrivateProviderDefinition) {
+  const byOrigin = new Map<string, string>();
+  for (const baseUrl of getPrivateProviderBaseUrls(definition)) {
+    const origin = getPrivateProviderOrigin(baseUrl) ?? baseUrl;
+    if (!byOrigin.has(origin)) byOrigin.set(origin, baseUrl);
+  }
+  const violations = await Promise.all(
+    [...byOrigin.values()].map(findByokPrivateProviderBaseUrlViolation)
+  );
+  const violation = violations.find(found => found !== null);
   if (violation) throw new TRPCError({ code: 'BAD_REQUEST', message: violation });
 }
 
-/** Applies the upstream URL policy to every base URL of `definition`. */
-async function rejectDisallowedPrivateProviderUrls(definition: ByokPrivateProviderDefinition) {
-  for (const baseUrl of getPrivateProviderBaseUrls(definition)) {
-    await rejectDisallowedPrivateProviderUrl(baseUrl);
+/**
+ * A model's own catalog mode decides, like the key's, whether organization model and provider
+ * policies apply to it, so only the roles that may change catalog mode may set or change it.
+ */
+function rejectModelCatalogModeChanges(
+  organizationRole: OrganizationRole | null,
+  stored: ByokPrivateProviderDefinition | null,
+  definition: ByokPrivateProviderDefinition
+) {
+  if (canChangeCatalogMode(organizationRole)) return;
+  const storedModes = new Map(
+    (stored?.models ?? []).map(model => [model.id, model.serve_catalog_models])
+  );
+  const changed = definition.models.some(
+    model => model.serve_catalog_models !== storedModes.get(model.id)
+  );
+  if (changed) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Only organization owners and admins can change the Kilo catalog model ID setting.',
+    });
   }
 }
 
@@ -1364,6 +1394,7 @@ export const byokRouter = createTRPCRouter({
         ORGANIZATION_BILLING_ROLES
       );
       await rejectUnavailablePrivateProviders(organizationId);
+      rejectModelCatalogModeChanges(organizationRole, null, definition);
       await rejectDisallowedPrivateProviderUrls(definition);
 
       const keyId = crypto.randomUUID();
@@ -1417,15 +1448,18 @@ export const byokRouter = createTRPCRouter({
       await rejectUnavailablePrivateProviders(organizationId);
       const existingKey = await findOrganizationPrivateProviderKey(organizationId, id);
       rejectManagedKeyMutation(existingKey.management_source);
+      rejectModelCatalogModeChanges(
+        organizationRole,
+        readByokPrivateProviderDefinition(existingKey),
+        definition
+      );
+      const keepsCredentials = !credentials;
       // Without new credentials, the write is valid only while the definition the host check read,
       // and with it every host the saved credentials may be sent to, is still in place.
-      let checkedDefinition: unknown;
-      if (!credentials) {
-        rejectPrivateProviderHostChange(existingKey, definition);
-        checkedDefinition = StoredPrivateProviderSchema.parse(
-          existingKey.settings
-        ).private_provider;
-      }
+      if (keepsCredentials) rejectPrivateProviderHostChange(existingKey, definition);
+      const checkedDefinition = StoredPrivateProviderSchema.parse(
+        existingKey.settings
+      ).private_provider;
       await rejectDisallowedPrivateProviderUrls(definition);
 
       const envelope = credentials
@@ -1446,17 +1480,17 @@ export const byokRouter = createTRPCRouter({
           and(
             eq(byok_api_keys.id, id),
             eq(byok_api_keys.organization_id, organizationId),
-            checkedDefinition === undefined
-              ? undefined
-              : sql`${byok_api_keys.settings}->'private_provider' = ${JSON.stringify(checkedDefinition)}::jsonb`
+            keepsCredentials
+              ? sql`${byok_api_keys.settings}->'private_provider' = ${JSON.stringify(checkedDefinition)}::jsonb`
+              : undefined
           )
         )
         .returning(BYOK_KEY_COLUMNS);
       if (!updatedKey) {
         throw new TRPCError(
-          checkedDefinition === undefined
-            ? { code: 'NOT_FOUND', message: PRIVATE_PROVIDER_NOT_FOUND_MESSAGE }
-            : { code: 'CONFLICT', message: PRIVATE_PROVIDER_CHANGED_MESSAGE }
+          keepsCredentials
+            ? { code: 'CONFLICT', message: PRIVATE_PROVIDER_CHANGED_MESSAGE }
+            : { code: 'NOT_FOUND', message: PRIVATE_PROVIDER_NOT_FOUND_MESSAGE }
         );
       }
 

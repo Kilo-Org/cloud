@@ -485,6 +485,57 @@ describe('BYOK private providers', () => {
       expect(JSON.parse(decryptStoredKey(row))).toEqual(API_KEY_CREDENTIALS);
     });
 
+    test('lets only owners and admins set or change a model catalog mode', async () => {
+      const billingManager = await insertTestUser({
+        google_user_email: `byok-private-provider-billing-${crypto.randomUUID()}@example.com`,
+      });
+      await addUserToOrganization(organization.id, billingManager.id, 'billing_manager');
+      const caller = await createCallerForUser(billingManager.id);
+      const withCatalogMode = (serve_catalog_models: boolean) => ({
+        ...DEFINITION,
+        models: [{ ...DEFINITION.models[0], serve_catalog_models }],
+      });
+
+      await expect(
+        caller.byok.createPrivateProvider({
+          organizationId: organization.id,
+          definition: withCatalogMode(true),
+          credentials: API_KEY_CREDENTIALS,
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+      const created = await createPrivateProvider(withCatalogMode(true));
+      await expect(
+        caller.byok.updatePrivateProvider({
+          organizationId: organization.id,
+          id: created.id,
+          definition: withCatalogMode(false),
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect((await storedRow(created.id)).settings.private_provider).toEqual(
+        withCatalogMode(true)
+      );
+
+      // Edits that keep every model's catalog mode stay open to billing managers.
+      const renamed = { ...withCatalogMode(true), name: 'Renamed' };
+      await caller.byok.updatePrivateProvider({
+        organizationId: organization.id,
+        id: created.id,
+        definition: renamed,
+      });
+      expect((await storedRow(created.id)).settings.private_provider).toEqual(renamed);
+
+      const ownerCaller = await createCallerForUser(owner.id);
+      await ownerCaller.byok.updatePrivateProvider({
+        organizationId: organization.id,
+        id: created.id,
+        definition: withCatalogMode(false),
+      });
+      expect((await storedRow(created.id)).settings.private_provider).toEqual(
+        withCatalogMode(false)
+      );
+    });
+
     describe('with model base URLs', () => {
       const RUNTIME_URL = 'https://runtime.example.com/anthropic/v1';
       const withModelUrl = (base_url: string, providerUrl = DEFINITION.base_url) => ({

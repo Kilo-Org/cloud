@@ -416,16 +416,16 @@ async function assignPublicIds(
   });
 }
 
+function positiveLimit(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
 /**
  * An initial private provider configuration from a models.dev provider, for a form to start from.
  * Base URLs may hold `${NAME}` templates (see `placeholders`) or be empty when models.dev does
  * not know the API root. Returns null for a provider that is unknown or has no importable model.
  * Nothing is stored and no credentials are used.
  */
-function positiveLimit(value: number | undefined): number | undefined {
-  return value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : undefined;
-}
-
 export async function proposeByokPrivateProviderFromModelsDev(
   catalog: ModelsDevCatalog,
   providerId: string,

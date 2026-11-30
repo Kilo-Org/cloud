@@ -45,15 +45,6 @@ export function getByokPrivateModelBaseUrl(
   return model.base_url ?? definition.base_url;
 }
 
-/** Every API root of the private provider, which its saved credentials are sent to. */
-export function getByokPrivateProviderBaseUrls(
-  definition: ByokPrivateProviderDefinition
-): string[] {
-  return [
-    ...new Set([definition.base_url, ...definition.models.flatMap(model => model.base_url ?? [])]),
-  ];
-}
-
 /** The gateway APIs the private provider serves `model` over. */
 export function getByokPrivateModelApiKinds(
   definition: ByokPrivateProviderDefinition,

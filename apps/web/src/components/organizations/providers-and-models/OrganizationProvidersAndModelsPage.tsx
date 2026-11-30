@@ -225,6 +225,9 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
       await updateOrganizationSettings.mutateAsync({
         organizationId,
         model_deny_list: state.draftModelDenyList,
+        // With `disable_new_models` the server keeps catalog models listed in neither list, such
+        // as ones new since this page loaded, in their current state instead of enabling them.
+        model_allow_list: [...allowedModelIds].sort(),
         provider_allow_list: state.draftProviderAllowList,
       });
 
@@ -233,7 +236,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
     } catch {
       toast.error('Failed to save settings. Please try again.');
     }
-  }, [actions, canEdit, organizationId, state, updateOrganizationSettings]);
+  }, [actions, allowedModelIds, canEdit, organizationId, state, updateOrganizationSettings]);
 
   const filteredModelRows = useMemo((): ModelRow[] => {
     const normalizedSearch = state.modelSearch.trim().toLowerCase();

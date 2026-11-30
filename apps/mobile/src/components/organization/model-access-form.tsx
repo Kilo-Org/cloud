@@ -270,6 +270,7 @@ export function ModelAccessForm({
           ? {}
           : { provider_allow_list: [...savePayload.providerAllowList] }),
         model_deny_list: [...savePayload.modelDenyList],
+        model_allow_list: [...savePayload.modelAllowList],
       });
       if (!attempt.owns()) {
         return;

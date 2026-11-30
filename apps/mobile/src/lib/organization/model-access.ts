@@ -312,6 +312,12 @@ export type ModelAccessSave =
       kind: 'ready';
       providerAllowList: readonly string[] | undefined;
       modelDenyList: readonly string[];
+      /**
+       * The form's models the draft does not deny. With `disable_new_models` the
+       * server keeps a model listed in neither list, such as one new since the
+       * form loaded, in its current state instead of enabling it.
+       */
+      modelAllowList: readonly string[];
     }
   /** The provider list moved, but the catalog's provider data has not loaded. */
   | { kind: 'provider-catalog-unavailable' }
@@ -388,10 +394,14 @@ export function modelAccessSave(params: {
   ) {
     return { kind: 'empty-model-list' };
   }
+  const denied = new Set(params.draft.modelDenyList.map(modelId => normalizeModelId(modelId)));
   return {
     kind: 'ready',
     providerAllowList,
     modelDenyList: [...params.draft.modelDenyList],
+    modelAllowList: sortedUnique(
+      params.models.map(model => normalizeModelId(model.id)).filter(id => !denied.has(id))
+    ),
   };
 }
 

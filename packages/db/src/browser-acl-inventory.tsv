@@ -762,8 +762,8 @@ packages/sts-contracts/src/lease.test.ts	9652a9fb6333998690d340a260bddc13c730f03
 packages/sts-contracts/src/lease.ts	61f35f4fb3430eb37e75e255294a59c666ae5a198b1e10e79242dd1137c3a0d5	none
 packages/sts-contracts/src/migration.test.ts	b257e704f1f71933cc875d3b2080145c7391c4c4cd686feb1e0047ac8a77b4aa	none
 packages/sts-contracts/src/migration.ts	4f1e89981f0330d2227c06ef44e53dcf8aa4418d78bffb4b133850aba873bf77	none
-packages/sts-contracts/src/scopes.ts	3f52f7ad1ab209d0532d35934a21b6f8b1ab2dabb27e2034bc759844cdbebd30	none
-packages/sts-contracts/src/token.test.ts	ec6cdad8f0f70c6ff3221ff18c240c18dbf1b6d86872900056579ce5663b5483	none
+packages/sts-contracts/src/scopes.ts	2e60e0aa9f111ff281b5b511016e7fe2811603c000620e528fb1da17cb939a5a	none
+packages/sts-contracts/src/token.test.ts	3764f14497915dea8bdee85c1ba4b19bc0e0b963544b267e54079f61461246d9	none
 packages/uts-contracts/src/account.ts	cde391e0f728fcdf0017cb0d75c1d0ff101d8e546bf1237df50a118a06cbff3a	none
 packages/uts-contracts/src/attestation.ts	14874a3022eff8a0900f5b494d3391c54e4bb2b74dd366c9e9b1a26c652a6f6e	none
 packages/uts-contracts/src/bot-token.ts	112fd3f3884616d62a074d5dc7dc10761a8d96696a9208610b5479c70fe4bda6	none
@@ -1401,7 +1401,7 @@ services/sts/test/repo/secrets-copier-batch-d.test.ts	1dc56a15f762d515b8844ddb70
 services/sts/test/repo/secrets-copier-cloud-agent-next.test.ts	61aed92c20d19cac586d0a4febcb487fa6e21e57906baa3da549ac761c9e70b4	none
 services/sts/test/repo/secrets-copier-kilo-ops.test.ts	f121511d38941d3edcadd3bb85f453f3db72b817efc16d3804fcf0c985b6d051	none
 services/sts/test/repo/secrets-copier.test.ts	a20625fa3b63f4d0fdd671dc12814184847d3554ae54681fd35493b0dc8580a9	none
-services/sts/test/repo/worker-configs.ts	741c6ac1c9ca6e5516913fa8f0a286d94faeebb66d44d013b4e79bb4ea51f49a	none
+services/sts/test/repo/worker-configs.ts	74078ec552876b3671f9902984dd3fb33141c2145bde757b44c5e311a831750a	none
 services/sts/test/worker/attest.test.ts	10c6d640fdb3a24280982167a7ae1ada86fe6ef86ef6996703c9ef21f400068e	none
 services/sts/test/worker/bundle-do.test.ts	7fb654147fffaeb8a0a494e21dd3e33f444857f4ddfc499bd042cdfcfdeb7ae8	none
 services/sts/test/worker/ci-cloud-policies.test.ts	9c72e38fdd4dee6e1d54f5d50be69ed0e4c5930191879ee4f2faf0c8f2132842	none
@@ -1412,7 +1412,7 @@ services/sts/test/worker/identity.test.ts	331cb33f91b4615489a2341951fca751f6da54
 services/sts/test/worker/lease.test.ts	5e42ecddff35be7aa17706a53b3bbfd91d9cf5cb84c1c2fd9b9888020c56755a	none
 services/sts/test/worker/migration-policy.test.ts	b8a784a207eb84b15a241486cfbbb030a6ef65a825156625518a3f69e9cb4231	none
 services/sts/test/worker/mint.test.ts	addd3da5c3a3622662401e55a197fd6e6701e899545154f7916c6e7c26b2341f	none
-services/sts/test/worker/policy.test.ts	d95ea3e2667b0b85e27408ef5084489061e464a7cd7862b41917b24c288e5aba	none
+services/sts/test/worker/policy.test.ts	c1298b0cc6d7ff901af3a93929e8a1f378cc99244e63900df28f7bdfd05ecdfb	none
 services/sts/test/worker/refresher.test.ts	d17efeb9edf989f6e38f78edc5affd919a8232e9cca29753736bada7eaaa9b60	none
 services/sts/test/worker/replica-sweep.test.ts	29ba852ef1b4061559b22c3420db5b80ecb5e41f1008d18dd0eb72718399906d	none
 services/sts/test/worker/uts-policy.test.ts	f9292123e8415219803aaf84cf881510d7486f03f375c83349d2738515b0c70b	none

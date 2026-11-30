@@ -53,7 +53,7 @@ permissions: {}
 jobs:
   deploy:
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
-    # The called job keeps deploy-workers.yml's existing STS identity and production approval.
+    # The called job keeps deploy-workers.yml's existing STS identity and environment.
     uses: ./.github/workflows/deploy-workers.yml
     permissions:
       contents: read

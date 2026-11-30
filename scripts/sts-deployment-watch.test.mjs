@@ -190,6 +190,7 @@ test('the runbook links name headings that services/sts/README.md has', () => {
     DEPLOY_OWNER,
     /ci-deploy-cloud`\) or `deploy-staging\.yml` \(policy `ci-deploy-cloud-staging/
   );
+  assert.match(DEPLOY_OWNER, /production pin from `worker-version-deploy\.yml`/);
 });
 
 test('opens the window at the previous automatic success, and names a clamp', () => {
@@ -283,6 +284,59 @@ test('a wrangler deployment inside an STS deploy job of its environment is expec
     ),
     []
   );
+});
+
+const pinWorkflow = '.github/workflows/worker-version-deploy.yml';
+const pinRun = {
+  id: 731,
+  path: pinWorkflow,
+  event: 'workflow_dispatch',
+  head_branch: 'main',
+  head_repository: { full_name: 'Kilo-Org/cloud' },
+  updated_at: '2026-11-27T11:52:00Z',
+  html_url: 'https://github.com/Kilo-Org/cloud/actions/runs/731',
+};
+const pinDeploymentId = '01234567-89ab-4def-89ab-0123456789ab';
+const pinnedJob = readWorkflow('deploy-workers').jobs['deploy-pinned-version'];
+const pinStep = pinnedJob.steps.find(step => step.name.startsWith('Record STS deployment '));
+const pinJob = {
+  ...job(`deploy / ${pinnedJob.name}`, '2026-11-27T11:50:00Z', '2026-11-27T11:52:00Z', 'failure'),
+  run_id: pinRun.id,
+  steps: [
+    {
+      name: pinStep.name.replace('${{ steps.pin.outputs.deployment_id }}', pinDeploymentId),
+      conclusion: 'success',
+    },
+  ],
+};
+const pinDeployment = (environment = 'production', id = pinDeploymentId) =>
+  deployment(environment, '2026-11-27T11:51:00Z', id, {
+    annotations: { 'workers/message': `${pinRun.html_url}: Restore the previous version` },
+  });
+
+test('a pin accounts only for the recorded production deployment of its exact workflow job and run', () => {
+  assert.equal(pinStep.if, "always() && steps.pin.outputs.deployment_id != ''");
+  const spansOf = (run, job) => deployJobSpans([{ run, jobs: [job] }], NOW);
+  const spans = spansOf(pinRun, pinJob);
+  assert.deepEqual(unexpectedDeployments([pinDeployment()], spans, SINCE), []);
+  for (const item of [pinDeployment('staging'), pinDeployment('production', 'unknown-id')]) {
+    assert.deepEqual(unexpectedDeployments([item], spans, SINCE), [item]);
+  }
+  const otherRun = pinDeployment();
+  otherRun.deployment.annotations['workers/message'] = `${pinRun.html_url}0: Different run`;
+  assert.deepEqual(unexpectedDeployments([otherRun], spans, SINCE), [otherRun]);
+  for (const [run, job] of [
+    [{ ...pinRun, path: '.github/workflows/deploy-workers.yml' }, pinJob],
+    [{ ...pinRun, event: 'schedule' }, pinJob],
+    [pinRun, { ...pinJob, name: 'unrelated / Deploy the pinned Worker version' }],
+    [pinRun, { ...pinJob, run_id: 732 }],
+    [pinRun, { ...pinJob, steps: [] }],
+    [pinRun, { ...pinJob, steps: [{ ...pinJob.steps[0], conclusion: 'skipped' }] }],
+  ]) {
+    assert.deepEqual(unexpectedDeployments([pinDeployment()], spansOf(run, job), SINCE), [
+      pinDeployment(),
+    ]);
+  }
 });
 
 test('a deployment no STS deploy job covers, or not made by wrangler deploy, is reported', () => {
@@ -529,6 +583,7 @@ function stubFetch({
   cloudflare = () => ({ success: true, result: { deployments: [] } }),
   cloudflareStatus = 200,
   deployRuns = [],
+  deployJobs = {},
   workflowCreatedAt = '2026-11-20T00:00:00Z',
 } = {}) {
   const calls = [];
@@ -600,6 +655,7 @@ function stubFetch({
     if (url.includes('/jobs?')) {
       const attempt = Number(url.match(/\/attempts\/(\d+)\/jobs\?/)?.[1] ?? 1);
       const runId = Number(url.match(/\/actions\/runs\/(\d+)\//)?.[1] ?? 0);
+      if (runId in deployJobs) return respond(200, { jobs: deployJobs[runId] });
       state.healthRun = runId;
       const override = healthRunSteps[runId] ?? healthAttemptSteps[attempt] ?? {};
       const healthJob = {
@@ -649,6 +705,22 @@ const deploymentsOf =
     success: true,
     result: { deployments: url.endsWith('/sts/deployments') ? production : staging },
   });
+
+test('watch correlates the pinned workflow job and still reports unrelated deployments', async () => {
+  const expected = pinDeployment().deployment;
+  const other = pinDeployment('production', 'different-id-same-run-url').deployment;
+  const stub = stubFetch({
+    scheduleRows: [scheduleRow({ run_started_at: '2026-11-27T11:50:00Z' })],
+    deployRuns: [pinRun],
+    deployJobs: { [pinRun.id]: [pinJob] },
+    cloudflare: deploymentsOf([expected, other]),
+  });
+  const result = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(result.found, '1');
+  assert.match(result.payload, /different-id-same-run-url/);
+  assert.doesNotMatch(result.payload, new RegExp(pinDeploymentId));
+  assert.equal(stub.calls.filter(url => url.includes(`/runs/${pinRun.id}/jobs?`)).length, 1);
+});
 
 test('the watch opens from the automatic attempt, even on a rerun row', async () => {
   const stub = stubFetch({

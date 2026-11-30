@@ -20,23 +20,28 @@ export const CLOUDFLARE_ACCOUNT_ID = 'e115e769bcdd4c3d66af59d3332cb394';
 /** The STS Worker script of each environment, as named in services/sts/wrangler.jsonc. */
 export const STS_SCRIPTS = { production: 'sts', staging: 'sts-staging' };
 
+const PIN_WORKFLOW = '.github/workflows/worker-version-deploy.yml';
+const PIN_JOB = 'deploy / Deploy the pinned Worker version';
+const PIN_RECEIPT = /^Record STS deployment ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
+
 /** The workflows that deploy Workers, and the environment each deploys to (null: either). */
 export const DEPLOY_WORKFLOWS = {
   '.github/workflows/deploy-production.yml': 'production',
   '.github/workflows/deploy-staging.yml': 'staging',
   '.github/workflows/deploy-workers.yml': null,
+  [PIN_WORKFLOW]: 'production',
 };
 
 /** A job deploying STS: `Deploy services/sts`, or the same under a calling job's name. */
 const STS_DEPLOY_JOB = /(^|\/ )Deploy services\/sts$/;
 
 /**
- * The only legitimate deploy of each environment, as services/sts/policy names it: the policy
- * that admits the job, and the workflow that runs it.
+ * The normal STS deploy and the authorized production pin path.
  */
 export const DEPLOY_OWNER =
   'the `Deploy services/sts` job of `deploy-production.yml` (policy `ci-deploy-cloud`) or ' +
-  '`deploy-staging.yml` (policy `ci-deploy-cloud-staging`), or a `deploy-workers.yml` dispatch';
+  '`deploy-staging.yml` (policy `ci-deploy-cloud-staging`), a `deploy-workers.yml` dispatch, ' +
+  'or a production pin from `worker-version-deploy.yml` (policy `ci-deploy-cloud`)';
 
 /** The public runbook for each page, and the first action it opens with. */
 export const UNEXPECTED_DEPLOY_RUNBOOK =
@@ -182,23 +187,40 @@ const NOT_RUNNING_JOB_STATUSES = ['queued', 'waiting', 'pending', 'requested'];
 const RAN_JOB_CONCLUSIONS = ['success', 'failure'];
 
 /**
- * The STS deploy jobs of the given runs: `{ environment, from, to, url }`, each a time span (ms)
- * a deployment made by that job falls in. `environment` is null for a run of the manual workflow,
- * whose target the API does not show.
+ * The STS deploy jobs of the given runs: their environment and a time span (ms). A normal manual
+ * workflow can target either environment. A pin can only account for the exact deployment it
+ * recorded; its job name and elapsed time alone do not establish that it changed STS.
  */
 export function deployJobSpans(runs, now) {
   const spans = [];
   for (const { run, jobs } of runs) {
     if (!(run.path in DEPLOY_WORKFLOWS)) continue;
     for (const job of jobs) {
-      if (!STS_DEPLOY_JOB.test(job.name) || !job.started_at) continue;
-      if (NOT_RUNNING_JOB_STATUSES.includes(job.status)) continue;
-      if (job.status === 'completed' && !RAN_JOB_CONCLUSIONS.includes(job.conclusion)) continue;
+      const pinned = run.path === PIN_WORKFLOW;
+      if (!job.started_at || NOT_RUNNING_JOB_STATUSES.includes(job.status)) continue;
+      let receipt;
+      if (pinned) {
+        if (
+          run.event !== 'workflow_dispatch' ||
+          !run.html_url ||
+          job.name !== PIN_JOB ||
+          job.run_id !== run.id
+        )
+          continue;
+        receipt = job.steps?.find(
+          step => step.conclusion === 'success' && PIN_RECEIPT.test(step.name)
+        );
+        if (!receipt) continue;
+      } else {
+        if (!STS_DEPLOY_JOB.test(job.name)) continue;
+        if (job.status === 'completed' && !RAN_JOB_CONCLUSIONS.includes(job.conclusion)) continue;
+      }
       spans.push({
         environment: DEPLOY_WORKFLOWS[run.path],
         from: Date.parse(job.started_at) - JOB_MARGIN_BEFORE_MS,
         to: (job.completed_at ? Date.parse(job.completed_at) : now) + JOB_MARGIN_AFTER_MS,
         url: job.html_url,
+        ...(receipt && { deploymentId: PIN_RECEIPT.exec(receipt.name)[1], runUrl: run.html_url }),
       });
     }
   }
@@ -213,9 +235,8 @@ function deploymentKey({ environment, deployment }) {
 }
 
 /**
- * Each deployment created at or after `since` that is not a `wrangler deploy` inside an STS
- * deploy job span of its environment. `deployments` is `{ environment, script, deployment }`.
- * A deployment listed twice (it can appear in two reads of one window) is reported once.
+ * Each deployment at or after `since` that is neither a normal `wrangler deploy` in an STS deploy
+ * span nor the exact deployment recorded by a pin job. Report each seen deployment only once.
  */
 export function unexpectedDeployments(deployments, spans, since) {
   const reported = new Set();
@@ -231,13 +252,17 @@ export function unexpectedDeployments(deployments, spans, since) {
     const byWrangler =
       deployment.source === CI_DEPLOYMENT.source &&
       deployment.annotations?.['workers/triggered_by'] === CI_DEPLOYMENT.triggeredBy;
-    if (!byWrangler) return true;
-    return !spans.some(
-      span =>
-        (span.environment === null || span.environment === environment) &&
-        created >= span.from &&
-        created <= span.to
-    );
+    return !spans.some(span => {
+      if (span.environment !== null && span.environment !== environment) return false;
+      if (!(created >= span.from && created <= span.to)) return false;
+      if (span.deploymentId === undefined) return byWrangler;
+      const message = deployment.annotations?.['workers/message'];
+      return (
+        deployment.id === span.deploymentId &&
+        typeof message === 'string' &&
+        message.startsWith(`${span.runUrl}: `)
+      );
+    });
   });
 }
 
@@ -740,6 +765,7 @@ export async function watch({ env, fetch: fetchImpl, now }) {
       gh.headers
     );
     for (const run of runsToCheck(list.workflow_runs ?? [], since, env.GITHUB_REPOSITORY)) {
+      if (run.path !== path) continue;
       const jobs = await getJson(fetchImpl, runJobsUrl(gh, run.id), gh.headers);
       runs.push({ run, jobs: jobs.jobs ?? [] });
     }

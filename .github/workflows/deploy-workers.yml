@@ -85,6 +85,7 @@ permissions:
 concurrency:
   group: deploy-workers-${{ inputs.target_environment }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   deploy-pinned-version:
@@ -102,6 +103,16 @@ jobs:
       REASON: ${{ inputs.pinned_reason }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
+      - name: Authorize pinned deployment operator
+        shell: bash
+        run: |
+          for actor in "$GITHUB_ACTOR" "$GITHUB_TRIGGERING_ACTOR"; do
+            case "${actor,,}" in
+              iscekic|eshurakov|intentionally-left-nil|chrarnoldus) ;;
+              *) echo '::error::Only an authorized Worker deploy operator can run or rerun a pinned deployment' >&2; exit 1 ;;
+            esac
+          done
+
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
@@ -142,8 +153,8 @@ jobs:
           import { readFileSync } from 'node:fs';
           import { load } from 'js-yaml';
           const policy = load(readFileSync('services/sts/policy/ci-deploy-cloud.yaml', 'utf8'));
-          const grant = policy.dynamic.find(entry => entry.grant === 'cloudflare-deploy');
-          if (!grant.intendedScripts.includes(process.env.WORKER)) {
+          const deployPolicy = policy.dynamic.find(entry => entry.grant === 'cloudflare-deploy');
+          if (!deployPolicy.intendedScripts.includes(process.env.WORKER)) {
             console.error('::error::worker is not in the production Worker list');
             process.exitCode = 1;
           }
@@ -156,6 +167,7 @@ jobs:
         run: bash scripts/ci/sts-deploy-token.sh mint
 
       - name: Deploy and verify the pinned version
+        id: pin
         shell: bash
         env:
           CLOUDFLARE_ACCOUNT_ID: e115e769bcdd4c3d66af59d3332cb394
@@ -180,13 +192,27 @@ jobs:
             echo 'Could not verify that the requested version exists for this Worker' >&2
             exit 1
           fi
-          "$wrangler" versions deploy "$version_id@100%" --name "$WORKER" -y --message "$RUN_URL: $REASON"
+          WRANGLER_OUTPUT_FILE_PATH="$scratch/deploy.jsonl" \
+            "$wrangler" versions deploy "$version_id@100%" --name "$WORKER" -y --message "$RUN_URL: $REASON"
+          if [[ $WORKER == sts ]]; then
+            deployment_id=$(jq -ers '
+              map(select(.type == "version-deploy" and .version == 1 and .worker_name == "sts")) |
+              if length == 1 then .[0].deployment_id else empty end |
+              select(type == "string" and test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\z"))
+            ' "$scratch/deploy.jsonl")
+            printf 'deployment_id=%s\n' "$deployment_id" >> "$GITHUB_OUTPUT"
+          fi
           if ! "$wrangler" deployments status --name "$WORKER" --json | \
             jq -es --arg id "$version_id" 'length == 1 and (.[0].versions | length == 1 and .[0].version_id == $id and .[0].percentage == 100)' >/dev/null; then
             echo 'Cloudflare did not confirm that the requested version is serving 100% of traffic' >&2
             exit 1
           fi
           printf 'Verified %s version %s at 100%%\n' "$WORKER" "$version_id"
+
+      # The watch reads this receipt from GitHub job metadata, not untrusted deploy logs.
+      - name: Record STS deployment ${{ steps.pin.outputs.deployment_id }}
+        if: always() && steps.pin.outputs.deployment_id != ''
+        run: echo 'Recorded the Cloudflare deployment ID for the STS deployment watch'
 
       - name: Revoke the deploy token
         if: always() && steps.sts.outputs.token_id != ''
@@ -605,12 +631,11 @@ jobs:
             echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
           fi
 
-  # A call must select its work: one Worker, a baseline to detect changes from,
-  # or a detected matrix to deploy. A call that names none of them would deploy
-  # nothing and still report success, so it fails here. The job reserves no
-  # runner on a healthy call.
+  # A call must select a single Worker, a baseline, a detected matrix, or the
+  # dedicated pin path. Fail otherwise rather than reporting an empty deploy as a success.
   missing-selection:
-    if: inputs.worker == '' && inputs.worker_matrix == '' && inputs.base_sha == ''
+    needs: deploy-pinned-version
+    if: always() && needs.deploy-pinned-version.result == 'skipped' && inputs.worker == '' && inputs.worker_matrix == '' && inputs.base_sha == ''
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
     steps:

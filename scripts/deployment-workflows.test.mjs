@@ -2549,10 +2549,7 @@ test('Worker detection and deploy run beside the Vercel chain in both pipelines'
   assert.match(changed.if, /inputs\.worker_matrix != '\[\]'/);
   assert.match(changed.if, /inputs\.worker_matrix != ''/);
   const missing = workers.jobs['missing-selection'];
-  assert.equal(
-    missing.if,
-    "inputs.worker == '' && inputs.worker_matrix == '' && inputs.base_sha == ''"
-  );
+  assert.equal(missing.needs, 'deploy-pinned-version');
   assert.match(missing.steps[0].run, /exit 1/);
   assert.equal(
     workers.on.workflow_call.inputs.worker_matrix.default,
@@ -3771,7 +3768,7 @@ test('each STS twin is its deploy job plus only the token steps', () => {
 
 /**
  * Evaluates the GitHub expression subset these `if` conditions use: property paths, `vars[...]`
- * indexing, string literals, `!`, `==`, `!=`, `&&`, `||`, `cancelled()`, `contains()` and parentheses.
+ * indexing, string literals, `!`, `==`, `!=`, `&&`, `||`, `always()`, `cancelled()`, `contains()` and parentheses.
  * Anything else throws, so a new condition fails the test instead of passing unread. `==` and
  * `!=` compare without case, as GitHub does.
  */
@@ -3820,6 +3817,10 @@ function evaluateExpression(expression, context) {
       index += 1;
       if (peek() === '(') {
         take('(');
+        if (token === 'always') {
+          take(')');
+          return true;
+        }
         if (token === 'cancelled') {
           take(')');
           return property('cancelled');
@@ -4233,6 +4234,12 @@ test('pinned Worker dispatch uses the existing protected production STS job', ()
   assert.deepEqual(job.permissions, { contents: 'read', 'id-token': 'write' });
   assert.equal(job.environment, workers.on.workflow_call.inputs.target_environment.default);
   assert.equal(job.environment, 'production');
+  assert.deepEqual(workers.concurrency, {
+    group: 'deploy-workers-${{ inputs.target_environment }}',
+    'cancel-in-progress': false,
+    queue: 'max',
+  });
+  assert.equal(pinnedWorker.concurrency, undefined, 'the call queues on the shared Worker lock');
   const github = {
     repository: 'Kilo-Org/cloud',
     ref: 'refs/heads/main',
@@ -4276,6 +4283,70 @@ test('pinned Worker dispatch uses the existing protected production STS job', ()
     STS_ENVIRONMENT: 'production',
     TOKEN_ID: '${{ steps.sts.outputs.token_id }}',
   });
+});
+
+test('Worker job selection runs only the pin path for a pin and still rejects empty ordinary calls', () => {
+  const defaults = Object.fromEntries(
+    Object.entries(workers.on.workflow_call.inputs).map(([name, input]) => [
+      name,
+      input.default ?? '',
+    ])
+  );
+  const pinned = 'deploy-pinned-version';
+  const jobs = (workflow, inputs, tokenSource, pinResult) => {
+    const context = {
+      github: {
+        ...satisfiedConditions.github,
+        workflow_ref: `Kilo-Org/cloud/.github/workflows/${workflow}.yml@refs/heads/main`,
+      },
+      inputs: { ...defaults, ...inputs },
+      needs: { [pinned]: { result: pinResult } },
+      vars: { DEPLOY_TOKEN_SOURCE_PRODUCTION: tokenSource, SENTRY_CI_SECRET_SOURCE: 'sts' },
+      cancelled: false,
+    };
+    return Object.entries(workers.jobs)
+      .filter(([, job]) => evaluateExpression(job.if, context))
+      .map(([name]) => name);
+  };
+  const selection = {
+    pinned_worker: 'sts',
+    pinned_version_id: 'unused',
+    pinned_reason: 'incident',
+  };
+  for (const source of ['secret', 'sts']) {
+    assert.deepEqual(jobs('worker-version-deploy', selection, source, 'success'), [pinned]);
+    assert.deepEqual(jobs('worker-version-deploy', selection, source, 'failure'), [pinned]);
+    assert.deepEqual(jobs('deploy-workers', selection, source, 'skipped'), ['missing-selection']);
+    assert.deepEqual(jobs('deploy-workers', { worker: 'services/sts' }, source, 'skipped'), [
+      source === 'sts' ? 'deploy-manual-sts' : 'deploy-manual',
+    ]);
+  }
+});
+
+test('pinned Worker requires an allowlisted operator to start or rerun before any deploy work', () => {
+  const { steps } = workers.jobs['deploy-pinned-version'];
+  const [authorize] = steps;
+  assert.equal(authorize.name, 'Authorize pinned deployment operator');
+  assert.equal(authorize.if, undefined);
+  assert.equal(authorize['continue-on-error'], undefined);
+  const run = (actor, triggering) =>
+    spawnSync('bash', ['-eo', 'pipefail', '-c', authorize.run], {
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, GITHUB_ACTOR: actor, GITHUB_TRIGGERING_ACTOR: triggering },
+    });
+  for (const operator of ['iscekic', 'eshurakov', 'intentionally-left-nil', 'chrarnoldus']) {
+    assert.equal(run(operator, operator).status, 0);
+  }
+  assert.equal(run('iscekic', 'eshurakov').status, 0);
+  for (const [actor, triggering] of [
+    ['not-iscekic', 'iscekic'],
+    ['iscekic', 'untrusted-user'],
+    ['iscekic', ''],
+  ]) {
+    const result = run(actor, triggering);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Only an authorized Worker deploy operator/);
+  }
 });
 
 test('pinned Worker validation runs before mint and rejects invalid dispatch inputs', () => {

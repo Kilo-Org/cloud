@@ -17,6 +17,8 @@ import ciDeployCloudMcpCatalogPolicy from '../../policy/ci-deploy-cloud-mcp-cata
 import ciDeployCloudRuntimePolicy from '../../policy/ci-deploy-cloud-runtime.yaml';
 import ciDeployCloudStagingPolicy from '../../policy/ci-deploy-cloud-staging.yaml';
 import ciDeployCloudPolicy from '../../policy/ci-deploy-cloud.yaml';
+import ciKiloAppChangelogHistoryPolicy from '../../policy/ci-kilo-app-changelog-history.yaml';
+import ciKiloAppReleaseNotesPolicy from '../../policy/ci-kilo-app-release-notes.yaml';
 import ciKiloAppReleasePolicy from '../../policy/ci-kilo-app-release.yaml';
 import ciKiloAppReleasePreflightPolicy from '../../policy/ci-kilo-app-release-preflight.yaml';
 import ciKiloclawDevPushPolicy from '../../policy/ci-kiloclaw-dev-push.yaml';
@@ -29,6 +31,7 @@ import ciKilocodeOpencodeWatchPolicy from '../../policy/ci-kilocode-opencode-wat
 import ciKilocodeReleaseJetbrainsPolicy from '../../policy/ci-kilocode-release-jetbrains.yaml';
 import ciKilocodeReleasePolicy from '../../policy/ci-kilocode-release.yaml';
 import ciKilocodeScanNotifyPolicy from '../../policy/ci-kilocode-scan-notify.yaml';
+import ciVercelPromoteSecureProxyPolicy from '../../policy/ci-vercel-promote-secure-proxy.yaml';
 import ciVercelPromotePolicy from '../../policy/ci-vercel-promote.yaml';
 import ciVercelStageProductionAiGatewaySecureProxyPolicy from '../../policy/ci-vercel-stage-production-ai-gateway-secure-proxy.yaml';
 import ciVercelStageProductionAiGatewayPolicy from '../../policy/ci-vercel-stage-production-ai-gateway.yaml';
@@ -84,12 +87,15 @@ const sources: Record<PolicyFile, string> = {
   'ci-vercel-stage-staging-app.yaml': ciVercelStageStagingAppPolicy,
   'ci-vercel-stage-staging-ai-gateway.yaml': ciVercelStageStagingAiGatewayPolicy,
   'ci-vercel-promote.yaml': ciVercelPromotePolicy,
+  'ci-vercel-promote-secure-proxy.yaml': ciVercelPromoteSecureProxyPolicy,
   'ci-cloud-agent-sentry.yaml': ciCloudAgentSentryPolicy,
   'ci-cloud-agent-sentry-staging.yaml': ciCloudAgentSentryStagingPolicy,
   'ci-cloud-catalog-merge.yaml': ciCloudCatalogMergePolicy,
   'ci-cloud-extension-release.yaml': ciCloudExtensionReleasePolicy,
   'ci-kilo-app-release.yaml': ciKiloAppReleasePolicy,
   'ci-kilo-app-release-preflight.yaml': ciKiloAppReleasePreflightPolicy,
+  'ci-kilo-app-release-notes.yaml': ciKiloAppReleaseNotesPolicy,
+  'ci-kilo-app-changelog-history.yaml': ciKiloAppChangelogHistoryPolicy,
   'ci-auto-docs.yaml': ciAutoDocsPolicy,
   'ci-kiloclaw-dev-push.yaml': ciKiloclawDevPushPolicy,
   'ci-db-migrate.yaml': ciDbMigratePolicy,

@@ -2,7 +2,7 @@ import 'server-only';
 
 import type Stripe from 'stripe';
 import { captureMessage } from '@sentry/nextjs';
-import { client as stripe } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 export const ORGANIZATION_KILO_PASS_CANCELLATION_ORIGIN = 'kilo-pass-org-cancellation';
@@ -103,7 +103,7 @@ export async function retrieveAttachedSchedule(
   if (!reference) return null;
   const schedule =
     typeof reference === 'string'
-      ? await stripe.subscriptionSchedules.retrieve(reference)
+      ? await (await getStripeClient()).subscriptionSchedules.retrieve(reference)
       : reference;
   return isTerminalScheduleStatus(schedule.status) ? null : schedule;
 }
@@ -422,6 +422,7 @@ export type ScheduleReleaseResult = {
 export async function releaseCancellationSchedule(
   scheduleId: string
 ): Promise<ScheduleReleaseResult> {
+  const stripe = await getStripeClient();
   try {
     const released = await stripe.subscriptionSchedules.release(scheduleId);
     return { scheduleId, status: released.status, alreadyTerminal: false };

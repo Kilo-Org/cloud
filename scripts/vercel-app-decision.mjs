@@ -16,8 +16,8 @@
 //   pages into routes, while the detector treats Markdown as documentation;
 // - the root `.gitattributes`: the web checkout materializes LFS objects with
 //   it, so a change can change the build;
-// - `.github/workflows/stage-vercel-deployment.yml`: it produces the staged
-//   deployment for both apps, so a change there can change either artifact.
+// - the stage workflow and its CLI installer: they produce the staged
+//   deployment for both apps, so a change to either can change the artifacts.
 // A workspace whose own changes are all test files is not an input (its built
 // output cannot change), unless something else selects it.
 //
@@ -32,6 +32,10 @@ import { fileURLToPath } from 'node:url';
 
 const COMMIT = /^[0-9a-f]{40}$/;
 const DETECTOR = fileURLToPath(new URL('./affected-workspaces.mjs', import.meta.url));
+const STAGE_WORKFLOWS = [
+  '.github/workflows/stage-vercel-deployment.yml',
+  '.github/workflows/install-vercel-cli.yml',
+];
 
 const ROLES = {
   app: {
@@ -39,14 +43,12 @@ const ROLES = {
     extra: [
       ['Markdown page under apps/web', [':(glob)apps/web/**/*.md', ':(glob)apps/web/**/*.mdx']],
       ['root .gitattributes', ['.gitattributes']],
-      ['staged Vercel deployment workflow', ['.github/workflows/stage-vercel-deployment.yml']],
+      ['staged Vercel deployment workflow', STAGE_WORKFLOWS],
     ],
   },
   ai_gateway: {
     workspace: 'apps/ai-gateway',
-    extra: [
-      ['staged Vercel deployment workflow', ['.github/workflows/stage-vercel-deployment.yml']],
-    ],
+    extra: [['staged Vercel deployment workflow', STAGE_WORKFLOWS]],
   },
 };
 

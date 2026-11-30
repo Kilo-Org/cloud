@@ -1,7 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
-import { client as stripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { captureException } from '@sentry/nextjs';
 
 export async function POST(request: NextRequest) {
@@ -17,6 +17,7 @@ export async function POST(request: NextRequest) {
   }
 
   try {
+    const stripeClient = await getStripeClient();
     await stripeClient.customers.update(user.stripe_customer_id, {
       email,
       metadata: {

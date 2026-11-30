@@ -7,7 +7,7 @@ import {
   getCodingPlanUsageResponse,
 } from '@/lib/coding-plans/usage';
 import { CodingPlanUsageError, type CodingPlanUsageSnapshot } from './usage-contract';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID: 'test-byteplus-access',
@@ -23,13 +23,17 @@ jest.mock('@/lib/coding-plans/byteplus-usage', () => ({
 jest.mock('@/lib/coding-plans/minimax-usage', () => ({
   getMiniMaxUsage: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: {
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = {
     get: jest.fn(),
     set: jest.fn(),
     del: jest.fn(),
-  },
-}));
+  };
+  return { redisClient, getRedisClient: async () => redisClient };
+});
+const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
+  '@kilocode/web-shared/lib/redis'
+);
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   sentryLogger: jest.fn(() => jest.fn()),
 }));

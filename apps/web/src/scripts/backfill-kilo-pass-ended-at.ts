@@ -20,7 +20,7 @@ import { kilo_pass_subscriptions } from '@kilocode/db/schema';
 import { closeAllDrizzleConnections, db } from '@kilocode/web-shared/lib/drizzle';
 import { KiloPassPaymentProvider } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { getStripeReportedEndedAtIso } from '@kilocode/web-shared/lib/kilo-pass/stripe-handlers-utils';
-import { client as stripe } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { and, asc, eq, gt, inArray, isNotNull, isNull } from 'drizzle-orm';
 
 const BATCH_SIZE = 100;
@@ -48,6 +48,7 @@ type Summary = {
  * Stripe has neither `ended_at` nor `canceled_at`.
  */
 async function providerEndedAtIso(stripeSubscriptionId: string): Promise<string | null> {
+  const stripe = await getStripeClient();
   const subscription = await stripe.subscriptions.retrieve(stripeSubscriptionId);
   return getStripeReportedEndedAtIso(subscription);
 }

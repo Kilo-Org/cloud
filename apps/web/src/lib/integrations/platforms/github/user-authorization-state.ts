@@ -12,7 +12,7 @@ import {
   verifyOAuthStateDetailed,
   type OAuthStateVerificationFailureReason,
 } from '@/lib/integrations/oauth-state';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { githubUserAuthorizationPkceRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 
 const STATE_PREFIX = 'github-user-authorization:';
@@ -33,11 +33,10 @@ export async function createGitHubUserAuthorizationState(
 ): Promise<GitHubUserAuthorizationState> {
   const codeVerifier = randomBytes(32).toString('base64url');
   const verifierRef = randomBytes(16).toString('base64url');
-  const stored = await redisClient.set(
-    githubUserAuthorizationPkceRedisKey(verifierRef),
-    codeVerifier,
-    { ex: PKCE_TTL_SECONDS }
-  );
+  const redis = await getRedisClient();
+  const stored = await redis.set(githubUserAuthorizationPkceRedisKey(verifierRef), codeVerifier, {
+    ex: PKCE_TTL_SECONDS,
+  });
   if (!stored) {
     throw new Error('GitHub user authorization requires configured transient state storage');
   }
@@ -96,7 +95,8 @@ export async function consumeGitHubUserAuthorizationState(
 
   // The signed state carries the precondition. Redis holds only the PKCE verifier.
   try {
-    const codeVerifier = await redisClient.getdel<string>(
+    const redis = await getRedisClient();
+    const codeVerifier = await redis.getdel<string>(
       githubUserAuthorizationPkceRedisKey(payload.verifierRef)
     );
     if (!codeVerifier) return { status: 'invalid', reason: 'verifier_missing' };

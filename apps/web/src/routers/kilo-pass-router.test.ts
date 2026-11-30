@@ -431,7 +431,7 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
   };
 
   return {
-    client: stripeMock,
+    getStripeClient: async () => stripeMock,
     __stripeMock: stripeMock,
   };
 });

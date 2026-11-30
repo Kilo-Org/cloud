@@ -5,17 +5,11 @@ import {
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
-/**
- * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix) mapped to the binding it reads today. `INTERNAL_API_SECRET` and
- * `CALLBACK_TOKEN_SECRET` resolve from `/shared`; `BACKEND_AUTH_TOKEN` resolves from
- * `/workloads/kilo-code-review-worker`. services/sts/policy/kilo-code-review-worker.yaml grants
- * all three.
- */
+/** Canonical shared bundle names mapped to the original Worker bindings for rollback. */
 const BINDINGS = {
   INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
-  CALLBACK_TOKEN_SECRET: 'CALLBACK_TOKEN_SECRET',
-  BACKEND_AUTH_TOKEN: 'BACKEND_AUTH_TOKEN',
+  CODE_REVIEW_CALLBACK_TOKEN_SECRET: 'CALLBACK_TOKEN_SECRET',
+  CODE_REVIEW_WORKER_AUTH_TOKEN: 'BACKEND_AUTH_TOKEN',
 } as const;
 
 export type CodeReviewInfraSecretName = keyof typeof BINDINGS;

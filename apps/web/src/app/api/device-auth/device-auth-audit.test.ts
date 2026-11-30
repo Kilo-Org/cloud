@@ -119,7 +119,10 @@ describe('device authorization audit rows', () => {
       new Request(`${APP_URL}/api/device-auth/codes/${pairing.userCode}`, {
         method: 'DELETE',
         headers: {
-          'x-device-auth-viewer-token': createDeviceAuthViewerToken(pairing.userCode, user.id),
+          'x-device-auth-viewer-token': await createDeviceAuthViewerToken(
+            pairing.userCode,
+            user.id
+          ),
         },
       }),
       { params: Promise.resolve({ code: pairing.userCode }) }
@@ -145,7 +148,7 @@ describe('device authorization audit rows', () => {
       new Request(`${APP_URL}/api/device-auth/codes/${pairing.userCode}`, {
         method: 'DELETE',
         headers: {
-          'x-device-auth-viewer-token': createDeviceAuthViewerToken(
+          'x-device-auth-viewer-token': await createDeviceAuthViewerToken(
             pairing.userCode,
             'another-user'
           ),
@@ -209,7 +212,10 @@ describe('device authorization audit rows', () => {
       new Request(`${APP_URL}/api/device-auth/codes/${pairing.userCode}`, {
         method: 'DELETE',
         headers: {
-          'x-device-auth-viewer-token': createDeviceAuthViewerToken(pairing.userCode, user.id),
+          'x-device-auth-viewer-token': await createDeviceAuthViewerToken(
+            pairing.userCode,
+            user.id
+          ),
         },
       }),
       { params: Promise.resolve({ code: pairing.userCode }) }

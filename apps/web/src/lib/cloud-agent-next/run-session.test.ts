@@ -19,7 +19,7 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 jest.mock('@/lib/cloud-agent/stream-ticket', () => ({
-  signStreamTicket: jest.fn(() => ({ ticket: 'stream-ticket' })),
+  signStreamTicket: jest.fn(async () => ({ ticket: 'stream-ticket' })),
 }));
 
 jest.mock('./websocket-manager', () => ({

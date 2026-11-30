@@ -223,7 +223,7 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
     };
   }
 
-  const token = generateBoundedInternalServiceToken(userId, {
+  const token = await generateBoundedInternalServiceToken(userId, {
     expiresIn: 5 * 60,
     audience: SESSION_INGEST_USER_DELETION_AUDIENCE,
   });

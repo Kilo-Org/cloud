@@ -296,6 +296,33 @@ function usesCiBundleCarveOut(policy: Policy, identity: GithubIdentity): boolean
   );
 }
 
+/** M64: only the protected Cloud MCP release tag job may use this App-key bundle. */
+function usesKiloMcpReleaseBundleException(policy: Policy, identity: GithubIdentity): boolean {
+  const cloud = D53_M112_CI_BUNDLE_CARVE_OUT;
+  return (
+    policy.workload === 'ci-kilo-mcp-release' &&
+    identity.repository === cloud.repository &&
+    identity.repositoryId === cloud.repositoryId &&
+    identity.repositoryOwnerId === cloud.repositoryOwnerId &&
+    identity.environment === 'release-kilo-mcp' &&
+    identity.refs.length === 1 &&
+    identity.refs[0] === GITHUB_PRODUCTION_REF &&
+    identity.jobWorkflowRefs.length === 1 &&
+    identity.jobWorkflowRefs[0] ===
+      'Kilo-Org/cloud/.github/workflows/kilo-mcp-release.yml@refs/heads/main' &&
+    sameList(identity.events, CARVE_OUT_EVENTS) &&
+    identity.jobWorkflowEvents === undefined &&
+    policy.environments.length === 1 &&
+    policy.environments[0] === 'production' &&
+    policy.secrets.length === 1 &&
+    policy.secrets[0] === 'KILOCODE_MAINTAINER_APP_KEY' &&
+    policy.audiences.length === 0 &&
+    policy.scopes.length === 0 &&
+    policy.dynamic.length === 0 &&
+    Object.keys(policy.environmentGrants).length === 0
+  );
+}
+
 /**
  * M64 (Igor, 2026-11-28): the Vercel decision job reads both projects' tokens to compare each
  * serving deployment against the candidate, so it accepts `workflow_run` with `schedule` and
@@ -892,6 +919,7 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
     holdsMigrationRun(policy) ||
     usesCloudflareDeployCarveOut(policy, identity) ||
     usesCiBundleCarveOut(policy, identity) ||
+    usesKiloMcpReleaseBundleException(policy, identity) ||
     usesVercelDecisionException(policy, identity);
   if (!carvedOut && identity.events.includes('workflow_run') && identity.events.length > 1) {
     problems.push('a github-oidc policy that accepts workflow_run accepts no other event');

@@ -75,7 +75,7 @@ async function createBearerCallerForUser(userId: string) {
     credential: 'human_bearer',
     tokenSource: null,
     headersList: new Headers({
-      Authorization: `Bearer ${generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
+      Authorization: `Bearer ${await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
     }),
   });
 }

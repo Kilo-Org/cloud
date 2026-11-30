@@ -23,7 +23,7 @@ test('preserves a null pepper and issues modern review admission with the persis
   expect(prepared.api_token_pepper).toBeNull();
   expect(prepared.api_token_pepper).toBe(persisted.api_token_pepper);
   const claims = jwt.decode(
-    generateCloudAgentWorkflowToken(prepared, { tokenSource: 'code-review', expiresIn: 3600 })
+    await generateCloudAgentWorkflowToken(prepared, { tokenSource: 'code-review', expiresIn: 3600 })
   );
   expect(claims).toMatchObject({
     aud: 'cloud-agent-next',

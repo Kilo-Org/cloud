@@ -95,7 +95,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     );
   }
 
-  const { token, expiresAt } = generateOrganizationApiToken(user, organizationId, user.role);
+  const { token, expiresAt } = await generateOrganizationApiToken(user, organizationId, user.role);
 
   // Log the token generation for audit purposes
   await createAuditLog({

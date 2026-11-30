@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { PROJECT_ID } from '../runtime-copy/src/core.mjs';
 import {
   EXPORT_OUTCOMES,
   INFISICAL_ENVIRONMENT,
+  PROJECT_ID,
   createFolders,
   exportSecret,
   summarizeOutcomes,

@@ -2,6 +2,7 @@ import 'server-only';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
 import { cookies, headers } from 'next/headers';
 
+import type { NextRequest } from 'next/server';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import type { CreateOrUpdateUserArgs, CreateOrUpdateUserTrackingContext } from '@/lib/user';
@@ -120,7 +121,6 @@ import {
   ANACONDA_CLIENT_ID,
   ANACONDA_CLIENT_SECRET,
   OPENAI_CLIENT_ID,
-  OPENAI_CLIENT_SECRET,
   LINKEDIN_CLIENT_ID,
   LINKEDIN_CLIENT_SECRET,
   WORKOS_API_KEY,
@@ -135,6 +135,7 @@ import {
   APPLE_PRIVATE_KEY,
 } from '@kilocode/web-shared/lib/config.server';
 import { NEXTAUTH_SECRET } from '@/lib/web-config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import jwt from 'jsonwebtoken';
 import type { UUID } from 'node:crypto';
 import { logExceptInTest, sentryLogger } from '@kilocode/web-shared/lib/utils.server';
@@ -163,8 +164,8 @@ export type TurnstileJwtPayload = {
 
 const warnInSentry = sentryLogger('user.server', 'warning');
 
-function generateAppleClientSecret(): string {
-  if (!APPLE_PRIVATE_KEY || !APPLE_KEY_ID || !APPLE_TEAM_ID || !APPLE_CLIENT_ID) {
+function generateAppleClientSecret(privateKey: string): string {
+  if (!privateKey || !APPLE_KEY_ID || !APPLE_TEAM_ID || !APPLE_CLIENT_ID) {
     return '';
   }
 
@@ -179,7 +180,7 @@ function generateAppleClientSecret(): string {
       aud: 'https://appleid.apple.com',
       sub: APPLE_CLIENT_ID,
     },
-    APPLE_PRIVATE_KEY.replace(/\\n/g, '\n'),
+    privateKey.replace(/\\n/g, '\n'),
     {
       algorithm: 'ES256',
       keyid: APPLE_KEY_ID,
@@ -1029,7 +1030,7 @@ const posthogClient = PostHogClient();
  * authorization request and repeated explicitly when the code is exchanged.
  * `callbackUrl` is kept because it names the registered path the route serves.
  */
-const openAiProvider: OAuthConfig<Profile> & { callbackUrl: string } = {
+const openAiProvider: Omit<OAuthConfig<Profile>, 'clientSecret'> & { callbackUrl: string } = {
   id: 'openai',
   name: 'ChatGPT',
   type: 'oauth',
@@ -1042,7 +1043,6 @@ const openAiProvider: OAuthConfig<Profile> & { callbackUrl: string } = {
     redirect_uris: [OPENAI_REDIRECT_URI],
   },
   clientId: OPENAI_CLIENT_ID,
-  clientSecret: OPENAI_CLIENT_SECRET,
   callbackUrl: OPENAI_REDIRECT_URI,
   authorization: { params: { scope: OPENAI_IDENTITY_SCOPE, resource: OPENAI_RESOURCE } },
   token: {
@@ -1095,36 +1095,30 @@ function recordOAuthCallbackRefusal(code: string, metadata: unknown): void {
   });
 }
 
-export const authOptions: NextAuthOptions = {
-  ...sessionAuthOptions,
-  logger: {
-    ...sessionAuthOptions.logger,
-    error(code, metadata) {
-      if (logScopedOpenAiNextAuth('error', code)) return;
-      sessionAuthOptions.logger.error(code, metadata);
-      recordOAuthCallbackRefusal(code, metadata);
-    },
-  },
-  cookies: {
-    // Apple Sign In uses response_mode=form_post, which is a cross-site POST
-    // from appleid.apple.com. SameSite=Lax (the default) cookies are not sent
-    // on cross-site POSTs, so the PKCE code_verifier cookie gets dropped.
-    pkceCodeVerifier: {
-      name: LEGACY_OAUTH_PKCE_COOKIE,
-      options: {
-        httpOnly: true,
-        sameSite: 'none',
-        path: '/',
-        secure: true,
-      },
-    },
-  },
-  providers: [
+let appleAssertion: { privateKey: string; clientSecret: string } | undefined;
+
+async function readAuthProviders(): Promise<NextAuthOptions['providers']> {
+  const [google, openai, anaconda, apple, github, gitlab, discord, linkedin, workos] =
+    await Promise.all([
+      readServerSecret('GOOGLE_CLIENT_SECRET', GOOGLE_CLIENT_SECRET),
+      readServerSecret('OPENAI_CLIENT_SECRET'),
+      readServerSecret('ANACONDA_CLIENT_SECRET', ANACONDA_CLIENT_SECRET),
+      readServerSecret('APPLE_PRIVATE_KEY', APPLE_PRIVATE_KEY ?? ''),
+      readServerSecret('GITHUB_CLIENT_SECRET', GITHUB_CLIENT_SECRET),
+      readServerSecret('GITLAB_CLIENT_SECRET', GITLAB_CLIENT_SECRET),
+      readServerSecret('DISCORD_OAUTH_CLIENT_SECRET', DISCORD_OAUTH_CLIENT_SECRET ?? ''),
+      readServerSecret('LINKEDIN_CLIENT_SECRET', LINKEDIN_CLIENT_SECRET),
+      readServerSecret('WORKOS_API_KEY', WORKOS_API_KEY),
+    ]);
+  if (appleAssertion?.privateKey !== apple) {
+    appleAssertion = { privateKey: apple, clientSecret: generateAppleClientSecret(apple) };
+  }
+  return [
     GoogleProvider({
       clientId: GOOGLE_CLIENT_ID,
-      clientSecret: GOOGLE_CLIENT_SECRET,
+      clientSecret: google,
     }),
-    openAiProvider,
+    { ...openAiProvider, clientSecret: openai },
     // Registered only where the Claude sign-in app is configured.
     ...(CLAUDE_SIGN_IN_CLIENT_ID ? [claudeSignInProvider] : []),
     {
@@ -1142,29 +1136,29 @@ export const authOptions: NextAuthOptions = {
         token_endpoint_auth_method: 'client_secret_post',
       },
       clientId: ANACONDA_CLIENT_ID,
-      clientSecret: ANACONDA_CLIENT_SECRET,
+      clientSecret: anaconda,
       profile: parseAnacondaProfile,
     },
     AppleProvider({
       clientId: APPLE_CLIENT_ID ?? '',
-      clientSecret: generateAppleClientSecret(),
+      clientSecret: appleAssertion.clientSecret,
     }),
     GithubProvider({
       clientId: GITHUB_CLIENT_ID,
-      clientSecret: GITHUB_CLIENT_SECRET,
+      clientSecret: github,
     }),
     GitlabProvider({
       clientId: GITLAB_CLIENT_ID,
-      clientSecret: GITLAB_CLIENT_SECRET,
+      clientSecret: gitlab,
     }),
     DiscordProvider({
       clientId: DISCORD_OAUTH_CLIENT_ID ?? '',
-      clientSecret: DISCORD_OAUTH_CLIENT_SECRET ?? '',
+      clientSecret: discord,
       issuer: 'https://discord.com',
     }),
     LinkedInProvider({
       clientId: LINKEDIN_CLIENT_ID,
-      clientSecret: LINKEDIN_CLIENT_SECRET,
+      clientSecret: linkedin,
       issuer: 'https://www.linkedin.com/oauth',
       wellKnown: 'https://www.linkedin.com/oauth/.well-known/openid-configuration',
       client: {
@@ -1195,7 +1189,7 @@ export const authOptions: NextAuthOptions = {
     }),
     WorkOSProvider({
       clientId: WORKOS_CLIENT_ID,
-      clientSecret: WORKOS_API_KEY,
+      clientSecret: workos,
       client: {
         token_endpoint_auth_method: 'client_secret_post',
       },
@@ -1299,7 +1293,33 @@ export const authOptions: NextAuthOptions = {
           }),
         ]
       : []),
-  ],
+  ];
+}
+
+const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
+  ...sessionAuthOptions,
+  logger: {
+    ...sessionAuthOptions.logger,
+    error(code, metadata) {
+      if (logScopedOpenAiNextAuth('error', code)) return;
+      sessionAuthOptions.logger.error(code, metadata);
+      recordOAuthCallbackRefusal(code, metadata);
+    },
+  },
+  cookies: {
+    // Apple Sign In uses response_mode=form_post, which is a cross-site POST
+    // from appleid.apple.com. SameSite=Lax (the default) cookies are not sent
+    // on cross-site POSTs, so the PKCE code_verifier cookie gets dropped.
+    pkceCodeVerifier: {
+      name: LEGACY_OAUTH_PKCE_COOKIE,
+      options: {
+        httpOnly: true,
+        sameSite: 'none',
+        path: '/',
+        secure: true,
+      },
+    },
+  },
   callbacks: {
     ...sessionAuthOptions.callbacks,
     // `webSessionId` and `webSessionPepper` are server-side bindings for MFA
@@ -1577,7 +1597,13 @@ export const authOptions: NextAuthOptions = {
             if (!captcha) return redirectUrlForCode('TURNSTILE_REQUIRED');
             let claim: unknown;
             try {
-              claim = jwt.verify(captcha, NEXTAUTH_SECRET, { algorithms: ['HS256'] });
+              claim = jwt.verify(
+                captcha,
+                await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET),
+                {
+                  algorithms: ['HS256'],
+                }
+              );
             } catch {
               return redirectUrlForCode('INVALID_VERIFICATION');
             }
@@ -1805,9 +1831,11 @@ export const authOptions: NextAuthOptions = {
           }
 
           try {
-            verifiedToken = jwt.verify(turnstileJwtCookie.value, NEXTAUTH_SECRET, {
-              algorithms: ['HS256'],
-            }) as unknown as TurnstileJwtPayload;
+            verifiedToken = jwt.verify(
+              turnstileJwtCookie.value,
+              await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET),
+              { algorithms: ['HS256'] }
+            ) as unknown as TurnstileJwtPayload;
           } catch {
             sentryLogger('turnstile-auth')('SECURITY: Invalid Turnstile JWT', {
               provider: accountInfo.provider,
@@ -2156,4 +2184,17 @@ export const authOptions: NextAuthOptions = {
   },
 };
 
-export const nextAuthHttpHandler = NextAuth(authOptions);
+export async function readAuthOptions(): Promise<NextAuthOptions> {
+  const [secret, providers] = await Promise.all([
+    readServerSecret('NEXTAUTH_SECRET', sessionAuthOptions.secret),
+    readAuthProviders(),
+  ]);
+  return { ...baseAuthOptions, secret, providers };
+}
+
+export async function nextAuthHttpHandler(
+  request: NextRequest,
+  context: { params: Promise<{ nextauth: string[] }> }
+): Promise<Response> {
+  return NextAuth(await readAuthOptions())(request, context);
+}

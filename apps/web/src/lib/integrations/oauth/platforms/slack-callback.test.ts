@@ -74,7 +74,7 @@ async function callCallback(
   owner: string,
   statePurpose: 'provider_install' | null = 'provider_install'
 ) {
-  const state = createOAuthState(owner, USER_ID, undefined, {
+  const state = await createOAuthState(owner, USER_ID, undefined, {
     provider: 'slack',
     ...(statePurpose ? { purpose: statePurpose } : {}),
   });
@@ -189,7 +189,7 @@ describe('handleSlackOAuthCallback diagnostics', () => {
   });
 
   it('reports a provider error with the shared callback context', async () => {
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'slack',
       purpose: 'provider_install',
     });
@@ -208,7 +208,7 @@ describe('handleSlackOAuthCallback diagnostics', () => {
   });
 
   it('reports a missing code with the shared callback context', async () => {
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'slack',
       purpose: 'provider_install',
     });
@@ -224,7 +224,7 @@ describe('handleSlackOAuthCallback diagnostics', () => {
   });
 
   it('reports a rejected state signature with the shared callback context', async () => {
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'slack',
       purpose: 'provider_install',
     });

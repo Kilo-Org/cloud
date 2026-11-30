@@ -34,7 +34,7 @@ function errorPage(title: string, message: string, status: number): Response {
 
 export async function GET(request: NextRequest) {
   const token = request.nextUrl.searchParams.get('token');
-  const verifiedToken = verifyGitHubLinkToken(token);
+  const verifiedToken = await verifyGitHubLinkToken(token);
 
   if (!verifiedToken) {
     return errorPage(
@@ -83,7 +83,7 @@ export async function GET(request: NextRequest) {
   );
   authorizeUrl.searchParams.set(
     'state',
-    createGitHubBotLinkState(
+    await createGitHubBotLinkState(
       user.id,
       verifiedToken.installationId,
       '/github/link',

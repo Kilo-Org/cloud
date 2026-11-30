@@ -48,7 +48,7 @@ jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
 }));
 
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
-  generateCloudAgentWorkflowToken: jest.fn(() => 'test-cloud-agent-token'),
+  generateCloudAgentWorkflowToken: jest.fn(async () => 'test-cloud-agent-token'),
   TOKEN_EXPIRY: { oneHour: 3600 },
 }));
 jest.mock('@/lib/auth/cloud-agent-workflow-user', () => ({
@@ -1112,7 +1112,7 @@ describe('webhook trigger variant inputs', () => {
     process.env.CLOUD_AGENT_RESOURCE_TOKENS_ENABLED = 'true';
     try {
       const pepperedUser = { ...user, api_token_pepper: 'webhook-trigger-pepper' } as User;
-      const token = tokens.generateCloudAgentWorkflowToken(pepperedUser, {
+      const token = await tokens.generateCloudAgentWorkflowToken(pepperedUser, {
         tokenSource: 'webhook-trigger',
         expiresIn: tokens.TOKEN_EXPIRY.oneHour,
       });

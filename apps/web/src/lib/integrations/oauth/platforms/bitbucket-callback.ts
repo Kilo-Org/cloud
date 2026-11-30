@@ -62,7 +62,7 @@ async function authorizeOwner(owner: Owner, user: User): Promise<void> {
 
 export async function handleBitbucketOAuthCallback(request: NextRequest): Promise<Response> {
   const searchParams = request.nextUrl.searchParams;
-  const verifiedState = verifyOAuthState(searchParams.get('state'));
+  const verifiedState = await verifyOAuthState(searchParams.get('state'));
   let callbackPhase: CallbackPhase = 'authenticate';
 
   try {

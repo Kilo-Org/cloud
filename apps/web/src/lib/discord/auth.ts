@@ -18,7 +18,7 @@ export async function getDiscordBotAuthTokenForOwner(
   if (owner.type === 'org') {
     // For organizations, use a dedicated bot user
     const user = await ensureBotUserForOrg(owner.id, 'discord-bot');
-    authToken = generateApiToken(
+    authToken = await generateApiToken(
       user,
       { botId: 'discord-bot', internalApiUse: true },
       { expiresIn: TOKEN_EXPIRY.oneHour }
@@ -27,7 +27,7 @@ export async function getDiscordBotAuthTokenForOwner(
   } else {
     const user = await findUserById(owner.id);
     if (user) {
-      authToken = generateApiToken(
+      authToken = await generateApiToken(
         user,
         { internalApiUse: true },
         { expiresIn: TOKEN_EXPIRY.oneHour }

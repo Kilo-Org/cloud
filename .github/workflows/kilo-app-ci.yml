@@ -63,10 +63,8 @@ jobs:
   # must validate) and the catalog audit runs under `i18n-catalogs` unless this
   # job marks the change mobile, where `i18n-leftover` already carries it.
   mobile-changes:
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
-    # 10 not 5: the old checkout's Blacksmith mirror refresh took ~400 s (3 x 120 s
-    # fetch attempts plus waits) in a slowdown and cancelled this required gate;
-    # the actions/checkout below drops that mirror.
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    # Allow for a cold partial clone and change detection.
     timeout-minutes: 10
     outputs:
       mobile: ${{ steps.detect.outputs.mobile }}
@@ -78,8 +76,10 @@ jobs:
       # tree-only (`git diff --name-only --no-renames`), while the objects
       # `scripts/affected-workspaces.mjs` reads (rename-detected paths, the base
       # lockfile) come from the public repository on demand.
-      # actions/checkout has no Blacksmith mirror to refresh.
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      # Direct checkout leaves out the Blacksmith mirror's post step.
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           fetch-depth: 0
           filter: blob:none
@@ -205,7 +205,7 @@ jobs:
   prepare-harness-sdk:
     needs: mobile-changes
     if: needs.mobile-changes.outputs.mobile == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -249,7 +249,7 @@ jobs:
   prepare-trpc:
     needs: mobile-changes
     if: needs.mobile-changes.outputs.mobile == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -295,7 +295,7 @@ jobs:
   mobile-typecheck:
     needs: [mobile-changes, prepare-harness-sdk, prepare-trpc]
     if: needs.mobile-changes.outputs.mobile == 'true' && needs.mobile-changes.outputs.lint_only != 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -356,7 +356,7 @@ jobs:
   mobile-lint:
     needs: [mobile-changes, prepare-harness-sdk, prepare-trpc]
     if: needs.mobile-changes.outputs.mobile == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -401,7 +401,7 @@ jobs:
   i18n-leftover:
     needs: mobile-changes
     if: needs.mobile-changes.outputs.mobile == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -452,7 +452,7 @@ jobs:
   i18n-catalogs:
     needs: mobile-changes
     if: needs.mobile-changes.outputs.catalogs == 'true' && needs.mobile-changes.outputs.mobile != 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -487,7 +487,7 @@ jobs:
   check-unused:
     needs: [mobile-changes, prepare-harness-sdk]
     if: needs.mobile-changes.outputs.mobile == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -535,9 +535,7 @@ jobs:
   # change what the suite imports. `mobile-test-result` still runs and reports
   # the required context.
   #
-  # The label is `vars.RUNNER_MEDIUM_LABEL` (blacksmith-4vcpu-ubuntu-2404, 4 vCPU
-  # and 16 GB; a shard peaks at 0.6 GB). Repo variables are not exposed to fork
-  # pull requests, so the job falls back to `ubuntu-latest` there.
+  # The default 4 vCPU runner has 16 GB; a shard peaks at 0.6 GB.
   mobile-test:
     needs: [mobile-changes, prepare-harness-sdk]
     if: needs.mobile-changes.outputs.mobile == 'true' && needs.mobile-changes.outputs.lint_only != 'true'
@@ -546,7 +544,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4]
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -592,7 +590,7 @@ jobs:
   mobile-test-result:
     needs: [mobile-changes, prepare-harness-sdk, prepare-trpc, mobile-test, i18n-catalogs]
     if: ${{ !cancelled() }}
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
     steps:
       - name: Check test results

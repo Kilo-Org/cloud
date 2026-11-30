@@ -6,8 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-import { PROJECT_ID } from './runtime-copy/src/core.mjs';
-import { INFISICAL_ENVIRONMENT } from './batch-copy/infisical-writer.mjs';
+import { INFISICAL_ENVIRONMENT, PROJECT_ID } from './batch-copy/infisical-writer.mjs';
 import {
   ORG_FOLDER,
   PREFIX_INCLUDE,

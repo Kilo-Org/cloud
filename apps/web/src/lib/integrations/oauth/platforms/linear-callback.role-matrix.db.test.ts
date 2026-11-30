@@ -44,7 +44,7 @@ jest.mock('@/lib/bot-identity', () => ({
   unlinkTeamKiloUsers: jest.fn(async () => 0),
 }));
 jest.mock('@/lib/bot/linear-link-state', () => ({
-  verifyLinearBotLinkState: jest.fn(() => null),
+  verifyLinearBotLinkState: jest.fn(async () => null),
 }));
 jest.mock('@/lib/bot/platforms', () => ({
   botPlatforms: { require: jest.fn(() => ({ isEnabledForBot: jest.fn() })) },
@@ -82,7 +82,7 @@ let users: Record<RoleKey, User>;
 const stateHash = (state: string) => createHash('sha256').update(state).digest('hex');
 
 async function completeOrgInstall(actor: User) {
-  const state = createOAuthState(`org_${organization.id}`, actor.id, undefined, {
+  const state = await createOAuthState(`org_${organization.id}`, actor.id, undefined, {
     provider: 'linear',
     purpose: 'provider_install',
   });
@@ -213,7 +213,7 @@ describe('Linear organization install completion roles', () => {
 
   it('keeps a personal install available to a plain organization member', async () => {
     const actor = users.member;
-    const state = createOAuthState(`user_${actor.id}`, actor.id, undefined, {
+    const state = await createOAuthState(`user_${actor.id}`, actor.id, undefined, {
       provider: 'linear',
       purpose: 'provider_install',
     });

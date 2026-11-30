@@ -46,7 +46,7 @@ export async function createGitHubConnectionOAuthState(
     })
   ).toString('base64url');
   return {
-    state: createOAuthState(`${PREFIX}${payload}`, input.userId, undefined, {
+    state: await createOAuthState(`${PREFIX}${payload}`, input.userId, undefined, {
       provider: 'github',
     }),
     codeChallenge: createHash('sha256').update(verifier).digest('base64url'),
@@ -54,7 +54,7 @@ export async function createGitHubConnectionOAuthState(
 }
 
 export async function consumeGitHubConnectionOAuthState(state: string | null, userId: string) {
-  const verified = verifyOAuthStateDetailed(state);
+  const verified = await verifyOAuthStateDetailed(state);
   if (
     verified.status === 'invalid' ||
     verified.state.provider !== 'github' ||

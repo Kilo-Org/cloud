@@ -34,6 +34,7 @@ import { captureException } from '@sentry/nextjs';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import { logAutoModelChangesForAllOrgs } from '@/lib/organizations/auto-model-change-log';
+import { initializeMissingModelAllowLists } from '@/lib/organizations/model-allow-list';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import {
   LatestAliasTargetsConfigSchema,
@@ -498,7 +499,16 @@ export async function applySnapshotChangesAndAudit(params: {
   });
 
   try {
-    await logAutoModelChangesForAllOrgs(previousSnapshot, providers);
+    // From the catalog before this cycle, so the cycle's change below then applies to these
+    // organizations like to any other, and a failure leaves new models off the list.
+    await initializeMissingModelAllowLists(previousSnapshot ?? providers, row.id);
+  } catch (err) {
+    console.error('[sync-providers] model allow list initialization failed', err);
+    captureException(err, { tags: { component: 'sync-providers-model-allow-list' } });
+  }
+
+  try {
+    await logAutoModelChangesForAllOrgs(previousSnapshot, providers, row.id);
   } catch (err) {
     console.error('[sync-providers] auto-change audit logging failed', err);
     captureException(err, { tags: { component: 'sync-providers-auto-audit' } });

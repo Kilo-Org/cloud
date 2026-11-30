@@ -60,7 +60,10 @@ const EXPECTED: Expected[] = [
     stsEnvironment: 'production' as const,
     environment: stage.environment,
     workflow: 'stage-vercel-deployment.yml',
-    events: CARVE_OUT_EVENTS,
+    events:
+      stage.token === 'VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY'
+        ? ['workflow_dispatch']
+        : CARVE_OUT_EVENTS,
     secrets: [stage.token],
     carveOut: true,
   })),
@@ -83,6 +86,15 @@ const EXPECTED: Expected[] = [
     carveOut: false,
   },
   {
+    workload: 'ci-vercel-promote-secure-proxy',
+    stsEnvironment: 'production',
+    environment: 'production-vercel-promote-secure-proxy',
+    workflow: 'promote-vercel-deployment.yml',
+    events: ['workflow_dispatch'],
+    secrets: ['VERCEL_TOKEN'],
+    carveOut: true,
+  },
+  {
     workload: 'ci-cloud-agent-sentry',
     stsEnvironment: 'production',
     environment: 'production',
@@ -99,6 +111,15 @@ const EXPECTED: Expected[] = [
     events: CARVE_OUT_EVENTS,
     secrets: ['SENTRY_AUTH_TOKEN'],
     carveOut: true,
+  },
+  {
+    workload: 'ci-kilo-mcp-release',
+    stsEnvironment: 'production',
+    environment: 'release-kilo-mcp',
+    workflow: 'kilo-mcp-release.yml',
+    events: ['workflow_run', 'schedule', 'workflow_dispatch'],
+    secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    carveOut: false,
   },
   {
     workload: 'ci-cloud-catalog-merge',
@@ -178,9 +199,11 @@ const GITHUB_ENVIRONMENTS = [
   'production',
   'staging',
   'production-vercel-decision',
+  'production-vercel-promote-secure-proxy',
   'production-catalog-merge',
   ...VERCEL_STAGE.map(stage => stage.environment),
   'release',
+  'release-kilo-mcp',
   'release-expo-preflight',
   'release-catalog-notes',
   'kilo-mcp-release',
@@ -402,7 +425,11 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
   describe('Vercel project tokens', () => {
     it.each(VERCEL_STAGE)('a stage job in $environment opens $token only', async stage => {
       const { verify } = await fixture('production');
-      for (const event of CARVE_OUT_EVENTS) {
+      const events =
+        stage.token === 'VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY'
+          ? ['workflow_dispatch']
+          : CARVE_OUT_EVENTS;
+      for (const event of events) {
         const outcome = await verify(
           claims(stage.environment, 'stage-vercel-deployment.yml', event)
         );
@@ -429,7 +456,9 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
               if (
                 file === 'stage-vercel-deployment.yml' &&
                 own &&
-                stsEnvironment === 'production'
+                stsEnvironment === 'production' &&
+                (own.token !== 'VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY' ||
+                  event === 'workflow_dispatch')
               ) {
                 expect(opened, label).toEqual([own.token]);
               } else {
@@ -446,6 +475,9 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
       expect(policyIndex.get('production', 'ci-vercel-promote')?.secrets).toEqual([
         'VERCEL_TOKEN',
         'AXIOM_ANNOTATION_TOKEN',
+      ]);
+      expect(policyIndex.get('production', 'ci-vercel-promote-secure-proxy')?.secrets).toEqual([
+        'VERCEL_TOKEN',
       ]);
     });
   });

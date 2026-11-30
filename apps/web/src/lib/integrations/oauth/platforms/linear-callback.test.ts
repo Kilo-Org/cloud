@@ -62,7 +62,7 @@ jest.mock('@/lib/bot/platform-helpers', () => ({
 }));
 jest.mock('@/lib/bot/platforms', () => ({ botPlatforms: {} }));
 jest.mock('@/lib/bot/linear-link-state', () => ({
-  verifyLinearBotLinkState: jest.fn(() => null),
+  verifyLinearBotLinkState: jest.fn(async () => null),
 }));
 jest.mock('@/lib/slack-bot/model-allow-list', () => ({
   getDefaultAllowedModel: jest.fn(async () => 'test/default-model'),
@@ -81,8 +81,8 @@ function makeCallbackRequest(query: string) {
   return new NextRequest(`http://localhost:3000/api/integrations/linear/callback?${query}`);
 }
 
-function providerInstallState() {
-  return createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+async function providerInstallState() {
+  return await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
     provider: 'linear',
     purpose: 'provider_install',
   });
@@ -123,7 +123,7 @@ describe('handleLinearOAuthCallback diagnostics', () => {
   });
 
   test('reports a provider error with the shared callback context', async () => {
-    const state = providerInstallState();
+    const state = await providerInstallState();
 
     const response = await handleLinearOAuthCallback(
       makeCallbackRequest(`error=access_denied&state=${encodeURIComponent(state)}`)
@@ -141,7 +141,7 @@ describe('handleLinearOAuthCallback diagnostics', () => {
   });
 
   test('reports a missing code with the shared callback context', async () => {
-    const state = providerInstallState();
+    const state = await providerInstallState();
 
     const response = await handleLinearOAuthCallback(
       makeCallbackRequest(`state=${encodeURIComponent(state)}`)
@@ -152,7 +152,7 @@ describe('handleLinearOAuthCallback diagnostics', () => {
   });
 
   test('reports a rejected state signature with the shared callback context', async () => {
-    const state = providerInstallState();
+    const state = await providerInstallState();
     const tampered = `${state.slice(0, -1)}${state.endsWith('A') ? 'B' : 'A'}`;
 
     const response = await handleLinearOAuthCallback(
@@ -164,7 +164,7 @@ describe('handleLinearOAuthCallback diagnostics', () => {
   });
 
   test('reports an installation failure with the shared callback context', async () => {
-    const state = providerInstallState();
+    const state = await providerInstallState();
     mockedExchangeLinearOAuthCode.mockRejectedValue(new Error('linear exchange failed'));
 
     const response = await handleLinearOAuthCallback(

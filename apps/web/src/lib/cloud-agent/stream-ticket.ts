@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type { PreviewTarget } from '@cloud-agent-shared/preview-target';
 
 type StreamTicketCommon = {
@@ -37,10 +38,10 @@ function audienceForPurpose(purpose: StreamTicketPayload['purpose']): string {
   }
 }
 
-export function signStreamTicket(
+export async function signStreamTicket(
   payload: StreamTicketPayload,
   expiresInSeconds = 60
-): { ticket: string; expiresAt: number } {
+): Promise<{ ticket: string; expiresAt: number }> {
   // `jsonwebtoken` derives `exp` from a payload `iat`; one clock reading keeps
   // the returned `expiresAt` equal to the token `exp` across a second boundary.
   const issuedAt = Math.floor(Date.now() / 1000);
@@ -53,7 +54,7 @@ export function signStreamTicket(
       iat: issuedAt,
       nonce: crypto.randomUUID(),
     },
-    NEXTAUTH_SECRET,
+    await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET),
     {
       algorithm: 'HS256',
       expiresIn: expiresInSeconds,
@@ -72,18 +73,18 @@ const PREVIEW_TICKET_TTL_SECONDS = 60;
  * the entry URL from the returned ticket. The Worker consumes its nonce at the
  * preview host entry, so each ticket opens one preview session.
  */
-export function signPreviewTicket(
+export async function signPreviewTicket(
   params: {
     userId: string;
     port: number;
     organizationId?: string;
   } & PreviewTarget
-): { ticket: string; expiresAt: number } {
+): Promise<{ ticket: string; expiresAt: number }> {
   const target = isWorktreePreviewTarget(params)
     ? { worktreeId: params.worktreeId }
     : { cloudAgentSessionId: params.cloudAgentSessionId };
 
-  return signStreamTicket(
+  return await signStreamTicket(
     {
       purpose: 'preview',
       userId: params.userId,

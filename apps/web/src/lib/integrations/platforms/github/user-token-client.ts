@@ -138,7 +138,7 @@ async function callTokenService(
   if (!GIT_TOKEN_SERVICE_API_URL) {
     return { status: 'temporarily_unavailable' };
   }
-  const serviceToken = generateBoundedInternalServiceToken(userId, {
+  const serviceToken = await generateBoundedInternalServiceToken(userId, {
     expiresIn: TOKEN_EXPIRY.fiveMinutes,
     audience: GITHUB_USER_ACCESS_TOKEN_AUDIENCE,
   });

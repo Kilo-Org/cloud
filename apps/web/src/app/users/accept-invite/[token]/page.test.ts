@@ -22,7 +22,7 @@ jest.mock('next/navigation', () => ({
   redirect: (url: string) => mockRedirect(url),
 }));
 
-jest.mock('@/lib/user/next-auth-options', () => ({ authOptions: {} }));
+jest.mock('@/lib/user/next-auth-options', () => ({ readAuthOptions: async () => ({}) }));
 jest.mock('@/lib/user', () => ({ ensureHasValidStytch: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/organizations/organizations'),

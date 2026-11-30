@@ -1,5 +1,5 @@
 import NextAuth from 'next-auth';
-import { authOptions, nextAuthHttpHandler } from '@/lib/user/next-auth-options';
+import { nextAuthHttpHandler, readAuthOptions } from '@/lib/user/next-auth-options';
 import { withWebSignInDevice } from '@/lib/auth/web-sign-in-device';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
@@ -208,7 +208,7 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
               ? browserSessionResponse({ status: 503 })
               : nextAuthHttpHandler(authRequest, context);
           }
-          return NextAuth(legacyOAuthAttemptOptions(authOptions, attempt, secure))(
+          return NextAuth(legacyOAuthAttemptOptions(await readAuthOptions(), attempt, secure))(
             authRequest,
             context
           );

@@ -210,7 +210,7 @@ export async function fetchSessionSnapshot(
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
-  const token = generateBoundedInternalServiceToken(userId, {
+  const token = await generateBoundedInternalServiceToken(userId, {
     audience: SESSION_INGEST_AUDIENCE,
     expiresIn: 60 * 60,
   });
@@ -306,7 +306,7 @@ export async function fetchSessionMessagesPage(
     query ? `?${query}` : ''
   }`;
 
-  const token = generateBoundedInternalServiceToken(userId, {
+  const token = await generateBoundedInternalServiceToken(userId, {
     audience: SESSION_INGEST_AUDIENCE,
     expiresIn: 60 * 60,
   });
@@ -370,7 +370,7 @@ export async function fetchSessionDiff(
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
-  const token = generateBoundedInternalServiceToken(userId, {
+  const token = await generateBoundedInternalServiceToken(userId, {
     audience: SESSION_INGEST_AUDIENCE,
     expiresIn: 60 * 60,
   });
@@ -460,7 +460,7 @@ export async function shareSession(
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
-  const token = generateBoundedInternalServiceToken(userId, {
+  const token = await generateBoundedInternalServiceToken(userId, {
     audience: SESSION_INGEST_AUDIENCE,
     expiresIn: 60 * 60,
   });
@@ -507,7 +507,7 @@ export async function unshareSession(sessionId: string, userId: string): Promise
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
-  const token = generateBoundedInternalServiceToken(userId, {
+  const token = await generateBoundedInternalServiceToken(userId, {
     audience: SESSION_INGEST_AUDIENCE,
     expiresIn: 60 * 60,
   });
@@ -763,7 +763,7 @@ export async function deleteSession(sessionId: string, userId: string): Promise<
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
-  const token = generateBoundedInternalServiceToken(userId, {
+  const token = await generateBoundedInternalServiceToken(userId, {
     audience: SESSION_INGEST_AUDIENCE,
     expiresIn: 60 * 60,
   });

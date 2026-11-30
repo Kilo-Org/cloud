@@ -183,7 +183,7 @@ export function createLinearBotPlatform(linearAdapter: LinearAdapter): BotPlatfo
       const url = new URL(LINEAR_LINK_PATH, APP_URL);
       url.searchParams.set(
         'token',
-        createLinearLinkToken({
+        await createLinearLinkToken({
           platformIntegrationId: platformIntegration.id,
           organizationId: identity.teamId,
         })

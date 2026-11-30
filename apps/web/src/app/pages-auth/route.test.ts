@@ -44,7 +44,7 @@ describe('GET /pages-auth', () => {
     expect(location.pathname).toBe('/api/auth/kilo/callback');
     expect([...location.searchParams.keys()].sort()).toEqual(['code', 'state']);
     expect(location.searchParams.get('state')).toBe(STATE);
-    expect(verifyPagesAuthCode(location.searchParams.get('code'))).toEqual({
+    expect(await verifyPagesAuthCode(location.searchParams.get('code'))).toEqual({
       userId: 'user-1',
       audience: PAGES,
       state: STATE,

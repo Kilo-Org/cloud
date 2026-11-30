@@ -44,7 +44,7 @@ jest.mock('@/lib/auth/kilo-token-signing', () => {
   const actual: Record<string, unknown> = jest.requireActual('@/lib/auth/kilo-token-signing');
   return {
     ...actual,
-    generateApiToken: jest.fn(() => 'api-token'),
+    generateApiToken: jest.fn(async () => 'api-token'),
   };
 });
 

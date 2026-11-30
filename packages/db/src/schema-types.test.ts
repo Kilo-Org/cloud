@@ -229,7 +229,7 @@ describe('ModelsSchema', () => {
     expect(result.data[0].alias_target).toBeUndefined();
   });
 
-  it('preserves only OpenRouter output modalities from the architecture', () => {
+  it('preserves only OpenRouter input and output modalities from the architecture', () => {
     const result = ModelsSchema.parse({
       data: [
         {
@@ -243,12 +243,18 @@ describe('ModelsSchema', () => {
           },
         },
         { id: 'vendor/model', name: 'Vendor Model', architecture: { output_modalities: 'text' } },
+        {
+          id: 'vendor/other',
+          name: 'Vendor Other',
+          architecture: { input_modalities: 'text', output_modalities: ['text'] },
+        },
       ],
     });
 
     expect(result.data.map(model => model.architecture)).toEqual([
-      { output_modalities: ['decisions'] },
+      { input_modalities: ['text'], output_modalities: ['decisions'] },
       undefined,
+      { input_modalities: undefined, output_modalities: ['text'] },
     ]);
   });
 

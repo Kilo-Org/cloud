@@ -3560,9 +3560,24 @@ export const ByokPrivateProviderExtraBodySchema = CustomLlmExtraBodySchema.super
 
 export const BYOK_PRIVATE_PROVIDER_REMOVE_FROM_BODY_MAX_PATHS = 20;
 
+/** Top-level request fields `remove_from_body` may not delete: the gateway decides them. */
+const BYOK_PRIVATE_PROVIDER_REMOVE_FROM_BODY_RESERVED_FIELDS: ReadonlySet<string> = new Set([
+  'model',
+  'stream',
+]);
+
 /** Request body paths to delete, in the custom LLM `remove_from_body` format. */
 export const ByokPrivateProviderRemoveFromBodySchema = z
-  .array(z.string().max(200).pipe(CustomLlmRemoveFromBodyPathSchema))
+  .array(
+    z
+      .string()
+      .max(200)
+      .pipe(CustomLlmRemoveFromBodyPathSchema)
+      .refine(
+        path => !BYOK_PRIVATE_PROVIDER_REMOVE_FROM_BODY_RESERVED_FIELDS.has(path),
+        'The model and stream fields cannot be removed'
+      )
+  )
   .max(BYOK_PRIVATE_PROVIDER_REMOVE_FROM_BODY_MAX_PATHS);
 
 /** Lowercase like every gateway model id, without the `:` variant and `~` alias markers. */
@@ -3594,7 +3609,6 @@ function hasNoUserInfo(url: string): boolean {
 // for every configurable upstream.
 export const ByokPrivateProviderBaseUrlSchema = z
   .url({ protocol: /^https?$/ })
-  .max(2000)
   .refine(url => !url.replace(/\?.*$/, '').endsWith('/'), 'must not end with a slash')
   .refine(url => !url.includes('#'), 'must not have a fragment')
   .refine(url => !url.endsWith('?'), 'must not end with ?')

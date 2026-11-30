@@ -206,10 +206,10 @@ function nextModelsPageUrl({
   if (!isRecord(page) || page.has_more !== true) return null;
   const lastId = stringField(page, 'last_id');
   if (!lastId) return undefined;
-  const url = new URL(appendByokPrivateProviderApiPath(baseUrl, '/models'));
-  url.searchParams.set('after_id', lastId);
-  url.searchParams.set('limit', String(MODEL_PAGE_SIZE));
-  return url.href;
+  // Appended as text, so the base URL's own query is sent as it was entered.
+  const url = appendByokPrivateProviderApiPath(baseUrl, '/models');
+  const pageQuery = new URLSearchParams({ after_id: lastId, limit: String(MODEL_PAGE_SIZE) });
+  return `${url}${url.includes('?') ? '&' : '?'}${pageQuery}`;
 }
 
 /**

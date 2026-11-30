@@ -384,6 +384,8 @@ describe('private provider request options', () => {
     });
 
     expect(extraHeaders['anthropic-beta']).toBe('gateway-flag,context-1m');
+    // Only the configured header name is sent.
+    expect(extraHeaders).not.toHaveProperty('x-anthropic-beta');
   });
 
   it('never sets a header outside the allow-list, even from an unvalidated definition', async () => {

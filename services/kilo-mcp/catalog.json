@@ -4051,7 +4051,6 @@
             },
             "base_url": {
               "type": "string",
-              "maxLength": 2000,
               "format": "uri"
             },
             "api_kinds": {
@@ -4253,7 +4252,6 @@
                   },
                   "base_url": {
                     "type": "string",
-                    "maxLength": 2000,
                     "format": "uri"
                   },
                   "api_kinds": {
@@ -4633,7 +4631,6 @@
         },
         "base_url": {
           "type": "string",
-          "maxLength": 2000,
           "format": "uri"
         },
         "credentials": {
@@ -5155,7 +5152,6 @@
             },
             "base_url": {
               "type": "string",
-              "maxLength": 2000,
               "format": "uri"
             },
             "api_kinds": {
@@ -5357,7 +5353,6 @@
                   },
                   "base_url": {
                     "type": "string",
-                    "maxLength": 2000,
                     "format": "uri"
                   },
                   "api_kinds": {

@@ -17,7 +17,6 @@ import {
   parseByokPrivateProviderCredentials,
 } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
 import { applyReasoningEffortMap } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-effort-map';
-import { appendAnthropicBetaHeader } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/beta-header';
 import { CHAT_API_PATHS } from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
 import { deleteAtPath } from '@kilocode/web-shared/lib/ai-gateway/providers/delete-at-path';
 import { getGoogleServiceAccountAccessToken } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/google-service-account';
@@ -118,7 +117,9 @@ function applyExtraHeaders(
     if (!isAllowedByokPrivateProviderHeaderName(name)) continue;
     const lower = name.toLowerCase();
     if (lower === 'anthropic-beta') {
-      appendAnthropicBetaHeader(extraHeaders, value);
+      extraHeaders['anthropic-beta'] = [extraHeaders['anthropic-beta'], value]
+        .filter(Boolean)
+        .join(',');
       continue;
     }
     for (const existing of Object.keys(extraHeaders)) {

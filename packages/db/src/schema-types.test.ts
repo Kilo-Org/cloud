@@ -562,7 +562,7 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
       expect(result.error?.issues[0]).toMatchObject({ path: ['extra_body'] });
     });
 
-    it.each([['a..b'], ['tools.*'], ['__proto__.x'], ['x'.repeat(201)]])(
+    it.each([['a..b'], ['tools.*'], ['__proto__.x'], ['x'.repeat(201)], ['model'], ['stream']])(
       'rejects the remove_from_body path %s',
       path => {
         const result = ByokPrivateProviderDefinitionSchema.safeParse(

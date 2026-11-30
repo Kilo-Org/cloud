@@ -219,6 +219,7 @@ export async function handleRequest(
     return webClientUnavailable();
   }
   const internal = await handleInternalRequest(request, pathname, {
+    authoritySyncEnabled: env.UTS_AUTHORITY_SYNC_MODE === 'on',
     serviceTokens: mint.serviceTokens,
     subjects: subjectDeps(env, ctx, config),
   });

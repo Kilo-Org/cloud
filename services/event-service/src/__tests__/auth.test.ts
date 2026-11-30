@@ -12,6 +12,7 @@ import {
   FIXTURE_REVOKED_SUBJECT,
   createUtsFixture,
   fixtureScopeRegistry,
+  type FixtureClaims,
 } from '@kilocode/worker-uts-auth/testing';
 import { type AuthEnv, authenticateBearer, authenticateToken } from '../auth';
 import {
@@ -314,7 +315,7 @@ describe('authenticateBearer', () => {
     return result;
   }
 
-  const mint = async (claims: { aud?: string; scope?: string; sub?: string; org?: string } = {}) =>
+  const mint = async (claims: Partial<FixtureClaims> = {}) =>
     (await fixture).mint({
       aud: EVENT_SERVICE_AUDIENCE,
       scope: SUBSCRIBE,
@@ -355,13 +356,39 @@ describe('authenticateBearer', () => {
     expect(lookup).not.toHaveBeenCalled();
   });
 
-  it.each([
+  it.each<[string, Partial<FixtureClaims>, number]>([
     ['an organization-bound token', { org: 'org-1' }, 403],
     ['another scope', { scope: 'event-service:events.publish' }, 403],
     ['a revoked subject', { sub: FIXTURE_REVOKED_SUBJECT }, 401],
+    ['an expired token', { iat: 1_000, exp: 1_600 }, 401],
+    ['a token for another environment', { env: 'development' }, 401],
+    ['an STS issuer', { iss: 'https://sts.kiloapps.io' }, 401],
+    ['a delegated actor', { act: { sub: 'fixture-actor' } }, 403],
+    ['a token without a session', { sid: undefined }, 401],
   ])('refuses %s with the verifier response', async (_name, claims, status) => {
-    const result = await authenticate(await mint(claims));
+    const lookup = vi.fn(getUserPepper);
+    const result = await authenticate(await mint(claims), 'legacy-and-uts', lookup);
     expect(result.outcome === 'refused' && result.response.status).toBe(status);
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('refuses a bad signature from a known key without reading the account', async () => {
+    const lookup = vi.fn(getUserPepper);
+    const valid = await mint();
+    await expect(authenticate(valid)).resolves.toEqual({ outcome: 'user', userId: 'user-uts-1' });
+    const signatureStart = valid.lastIndexOf('.') + 1;
+    const replacement = valid[signatureStart] === 'A' ? 'B' : 'A';
+    const token = valid.slice(0, signatureStart) + replacement + valid.slice(signatureStart + 1);
+    const result = await authenticate(token, 'legacy-and-uts', lookup);
+    expect(result.outcome === 'refused' && result.response.status).toBe(401);
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('refuses a PAT without reading the account', async () => {
+    const lookup = vi.fn(getUserPepper);
+    const result = await authenticate(`kilo_pat_${'A'.repeat(49)}`, 'legacy-and-uts', lookup);
+    expect(result.outcome === 'refused' && result.response.status).toBe(401);
+    expect(lookup).not.toHaveBeenCalled();
   });
 
   it('refuses an account the database no longer has or marks blocked', async () => {

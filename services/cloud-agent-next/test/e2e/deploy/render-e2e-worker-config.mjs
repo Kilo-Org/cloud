@@ -375,6 +375,8 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
   }
   // Q9 admission observation is production-only; the e2e Worker never inherits it.
   delete vars.KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED;
+  // Production service bindings are not copied, so the E2E Worker has no UTS feed.
+  delete vars.USER_BEARER_ACCEPT;
   config.vars = vars;
 
   config.secrets_store_secrets = [structuredClone(E2E_SIGNING_SECRET)];

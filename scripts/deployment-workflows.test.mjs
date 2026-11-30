@@ -864,6 +864,21 @@ test('the Vercel secret export builds one non-promotable deployment per project'
   assert.equal(deploy.env.STEP1_WRITER_TOKEN, '${{ secrets.STEP1_WRITER_TOKEN }}');
   assert.equal(deploy.env.STEP1_EXPORT_RUN, '${{ github.run_id }}-${{ github.run_attempt }}');
   assert.equal(deploy.env.VERCEL_PROJECT_ID, '${{ vars[matrix.project_id_var] }}');
+  assert.equal(deploy.env.VERCEL_ORG_ID, '${{ vars.VERCEL_ORG_ID }}');
+  assert.equal(exportWorkflow.env.EXPECTED_VERCEL_TEAM_ID, 'team_ItxRShuUkJaEd9GmXMEEgunb');
+  // The CLI reads the team and project from the environment; --scope would resolve the team slug
+  // through the user API, which the project deploy tokens cannot read.
+  assert.doesNotMatch(deploy.run, /--scope/);
+  for (const line of [
+    'if [ -z "${VERCEL_ORG_ID:-}" ] || [ -z "${VERCEL_PROJECT_ID:-}" ]; then',
+    'if [ "$VERCEL_ORG_ID" != "$EXPECTED_VERCEL_TEAM_ID" ]; then',
+  ]) {
+    assert.ok(deploy.run.includes(line), line);
+  }
+  assert.ok(
+    deploy.run.indexOf('EXPECTED_VERCEL_TEAM_ID') < deploy.run.indexOf('vercel deploy'),
+    'the ids are checked before the deploy'
+  );
   for (const flag of [
     '--prod --skip-domain --no-wait',
     '--meta "step1_export_run=$STEP1_EXPORT_RUN"',
@@ -910,6 +925,7 @@ test('the Vercel secret export builds one non-promotable deployment per project'
   assert.equal(publish.env.DEPLOYMENT_ID, '${{ steps.resolve.outputs.deployment_id }}');
   assert.equal(publish.env.PROJECT, '${{ matrix.project }}');
   assert.equal(publish.env.STEP1_EXPORT_RUN, '${{ github.run_id }}-${{ github.run_attempt }}');
+  assert.equal(publish.env.VERCEL_PROJECT_ID, '${{ vars[matrix.project_id_var] }}');
   for (const line of [
     '/v3/deployments/$DEPLOYMENT_ID/events?',
     'format=lines',
@@ -955,7 +971,13 @@ test('the export job keeps the receipts of an ERROR build and deletes the deploy
     return lines.map(line => JSON.stringify({ created: 1, type: 'stdout', text: line })).join('\n');
   }
 
-  function runStep({ state, events, deleteStatus = 200 }) {
+  function runStep({
+    state,
+    events,
+    deleteStatus = 200,
+    team = 'team_ItxRShuUkJaEd9GmXMEEgunb',
+    projectId = 'prj_fixture',
+  }) {
     const root = mkdtempSync(join(tmpdir(), 'export-step-'));
     const dir = join(root, 'fixtures');
     const work = join(root, 'run');
@@ -970,6 +992,8 @@ test('the export job keeps the receipts of an ERROR build and deletes the deploy
           target: 'production',
           alias: [],
           aliasAssigned: false,
+          ownerId: team,
+          projectId,
           meta: { step1_export_run: '1234567890-1' },
         })
       );
@@ -1017,7 +1041,9 @@ test('the export job keeps the receipts of an ERROR build and deletes the deploy
         RUNNER_TEMP: work,
         GITHUB_STEP_SUMMARY: join(work, 'summary.md'),
         VERCEL_TOKEN: 'fixture-token',
-        VERCEL_ORG_ID: 'team_fixture',
+        VERCEL_ORG_ID: 'team_ItxRShuUkJaEd9GmXMEEgunb',
+        EXPECTED_VERCEL_TEAM_ID: 'team_ItxRShuUkJaEd9GmXMEEgunb',
+        VERCEL_PROJECT_ID: 'prj_fixture',
         PROJECT: 'kilocode-app',
         DEPLOYMENT_ID: 'dpl_1',
         STEP1_EXPORT_RUN: '1234567890-1',
@@ -1039,6 +1065,7 @@ test('the export job keeps the receipts of an ERROR build and deletes the deploy
   assert.equal(clean.status, 0, clean.output);
   assert.match(clean.output, /receipt DATABASE_URL created_equal/);
   assert.match(clean.output, /summary complete=true/);
+  assert.match(clean.output, /team=team_ItxRShuUkJaEd9GmXMEEgunb project=prj_fixture/);
   assert.equal(clean.deleted, true);
   assert.equal(clean.remaining, false);
 
@@ -1076,6 +1103,15 @@ test('the export job keeps the receipts of an ERROR build and deletes the deploy
   assert.doesNotMatch(incomplete.output, /summary complete=true/);
   assert.equal(incomplete.deleted, true);
   assert.equal(incomplete.remaining, false);
+
+  // A deployment owned by another team or project fails the run and is still deleted.
+  for (const wrong of [{ team: 'team_other' }, { projectId: 'prj_other' }, { team: '' }]) {
+    const result = runStep({ state: 'ERROR', events: eventsFile(...receipts), ...wrong });
+    assert.equal(result.status, 1, JSON.stringify(wrong));
+    assert.match(result.output, /the export deployment belongs to team=/);
+    assert.equal(result.deleted, true);
+    assert.equal(result.remaining, false);
+  }
 
   // A deployment that did not end in ERROR is deleted at once and fails.
   const ready = runStep({ state: 'READY', events: eventsFile(...receipts) });

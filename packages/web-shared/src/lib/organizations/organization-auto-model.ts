@@ -19,7 +19,7 @@ import {
   getDirectByokKeyLabel,
   getDirectByokModel,
   getDirectByokModelChatApis,
-  supportsCatalogMode,
+  servesModelInCatalogMode,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import {
   getEnabledByokProviders,
@@ -254,7 +254,7 @@ export async function validateOrganizationAutoTarget(
     }
     // A catalog-mode key serves the model only under its catalog id, which organization model and
     // provider policies cover, so a stored bespoke target resolves to that id.
-    if (key.serveCatalogModels && supportsCatalogMode(directByokTarget.provider)) {
+    if (servesModelInCatalogMode(key, directByokTarget.provider, directByokTarget.model)) {
       const catalogModelId = await getDirectByokCatalogModelId(directByokTarget.model);
       if (!catalogModelId) {
         return {

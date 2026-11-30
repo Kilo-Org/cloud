@@ -87,7 +87,7 @@ export function getAwsBedrockEndpoint(model: Pick<DirectByokModel, 'id' | 'endpo
  * returns a `reasoning` string, and so does runtime except for Moonshot's Kimi,
  * which returns `reasoning_content`.
  */
-function getAwsBedrockResponseTransforms(
+export function getAwsBedrockResponseTransforms(
   endpoint: AwsBedrockEndpoint,
   modelId: string
 ): ProviderResponseTransforms | null {

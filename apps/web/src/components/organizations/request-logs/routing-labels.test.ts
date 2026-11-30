@@ -207,7 +207,7 @@ describe('private provider steps', () => {
   test('says a private provider candidate is disabled rather than its key', () => {
     expect(byokSkipReasonLabel('disabled', privateProvider)).toBe('Private provider disabled');
     expect(byokSkipReasonLabel('not-catalog-mode', privateProvider)).toBe(
-      'Private provider uses its own model IDs'
+      'Private provider serves this model under its own model ID'
     );
     expect(byokSkipReasonLabel('disabled', 'synthetic')).toBe('Key disabled');
     expect(byokSkipReasonLabel('unsupported-api-kind', privateProvider)).toBe(

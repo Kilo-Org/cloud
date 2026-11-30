@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 import {
   LEADERBOARD_MODEL_SQL,
+  LEADERBOARD_PUBLIC_MODEL_SQL,
   LEADERBOARD_SERVED_MODEL_SQL,
   resolveLeaderboardModel,
 } from '@/lib/leaderboard-model';
@@ -39,11 +40,7 @@ select
     , ${sql.raw(LEADERBOARD_SERVED_MODEL_SQL)} as "served_model"
 from ${LEADERBOARD_WINDOW_USAGE_SQL} as mu
 where
-    (
-        mu.provider != 'custom'
-        or mu.requested_model = 'reflection/beam-free'
-        or mu.requested_model = 'stealth/glyph-cluster'
-    )
+    ${sql.raw(LEADERBOARD_PUBLIC_MODEL_SQL)}
     and mu.output_tokens > 0
     and mu.is_user_byok = false
     and mu.requested_model not ilike '%mercury-edit%'

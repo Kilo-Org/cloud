@@ -300,37 +300,15 @@ const EXCEPTIONS = {
     reason: sharedWeb,
     signals: { primitive: 1 },
   },
-  'packages/web-shared/src/lib/ai-gateway/handlers/embedding-models.ts': {
-    reason: sharedWeb,
-    signals: { 'helper-call': 1, 'helper-import': 1 },
+  'packages/web-shared/src/lib/ai-gateway/handlers/gateway-bearer.ts': {
+    reason: `${sharedWeb}: selects the Gateway bearer family and calls the legacy verifier`,
+    signals: { 'helper-call': 3, 'helper-import': 1 },
+    pins: ["'@kilocode/web-shared/lib/user/server'"],
   },
-  'packages/web-shared/src/lib/ai-gateway/handlers/fim-completions.ts': {
-    reason: sharedWeb,
-    signals: { 'helper-call': 1, 'helper-import': 1 },
-  },
-  'packages/web-shared/src/lib/ai-gateway/handlers/llm-proxy.ts': {
-    reason: sharedWeb,
-    signals: { 'helper-call': 1, 'helper-import': 1 },
-  },
-  'packages/web-shared/src/lib/ai-gateway/handlers/model-validation.ts': {
-    reason: sharedWeb,
-    signals: { 'helper-call': 1, 'helper-import': 1 },
-  },
-  'packages/web-shared/src/lib/ai-gateway/handlers/models-by-provider.ts': {
-    reason: sharedWeb,
-    signals: { 'helper-call': 1, 'helper-import': 1 },
-  },
-  'packages/web-shared/src/lib/ai-gateway/handlers/models.ts': {
-    reason: sharedWeb,
-    signals: { 'helper-call': 1, 'helper-import': 1 },
-  },
-  'packages/web-shared/src/lib/ai-gateway/handlers/transcription-models.ts': {
-    reason: sharedWeb,
-    signals: { 'helper-call': 1, 'helper-import': 1 },
-  },
-  'packages/web-shared/src/lib/ai-gateway/handlers/usage-endpoint-pipeline.ts': {
-    reason: sharedWeb,
-    signals: { 'helper-call': 1, 'helper-import': 1 },
+  'packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-verifier.ts': {
+    reason: `${sharedWeb}: constructs the scoped kilo-gateway UTS bearer verifier`,
+    signals: { 'verify-library': 1 },
+    pins: ["'@kilocode/verify'"],
   },
   'packages/web-shared/src/lib/ai-gateway/typesafe/handler.ts': {
     reason: sharedWeb,

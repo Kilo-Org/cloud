@@ -12,7 +12,6 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { apiKindLabel } from '@/lib/api-kind-labels';
 import { useTRPC } from '@/lib/trpc/utils';
 import { ABSENT_CELL, DetailGrid, DetailSection, LabelHint, ToneBadge } from './detail-primitives';
 import {
@@ -63,7 +62,6 @@ function RequestSection({
             label: 'Inference cost',
             value: inference ? formatMicrodollarsAsUsd(inference.cost_microdollars) : ABSENT,
           },
-          { label: 'API', value: call.api_kind ? apiKindLabel(call.api_kind) : ABSENT },
           copyableItem('Session', call.session_id),
           copyableItem('Request ID', call.request_id),
         ]}

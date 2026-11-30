@@ -361,7 +361,9 @@ describe('createByokPrivateProviderDirectProvider', () => {
       const mistral = models.find(model => model.id === 'mistral-medium');
       if (!mistral) throw new Error('expected model mistral-medium');
       provider.transformRequest({
-        provider: { type: 'direct-byok' } as Provider,
+        provider: { type: 'direct-byok', apiKey: 'synthetic-private-provider-key' } as Provider & {
+          apiKey: string;
+        },
         model: `${PROVIDER_ID}/mistral-medium`,
         request,
         originalHeaders: EmptyFraudDetectionHeaders,
@@ -435,7 +437,7 @@ describe('createByokPrivateProviderDirectProvider', () => {
       // The gateway sets the upstream id before the provider transform.
       request.body.model = getDirectByokUpstreamModelId(provider, model);
       provider.transformRequest({
-        provider: gatewayProvider,
+        provider: { ...gatewayProvider, apiKey: 'synthetic-private-provider-key' },
         model: `${PROVIDER_ID}/${id}`,
         request,
         originalHeaders: EmptyFraudDetectionHeaders,

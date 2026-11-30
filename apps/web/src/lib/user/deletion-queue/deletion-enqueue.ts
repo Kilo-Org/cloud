@@ -110,7 +110,7 @@ async function enqueueOneTarget(params: {
         sql`SELECT pg_advisory_xact_lock(${deletionAdvisoryLockKey(email).toString()}::int8)`
       );
 
-      const writeHmac = hmacDeletionEmail(email);
+      const writeHmac = await hmacDeletionEmail(email);
       const active = await findActiveRequest(tx, email);
       if (active) {
         return { status: 'already_active' as const, requestId: active.id };
@@ -255,7 +255,7 @@ async function enqueueTicketOnlyTarget(params: {
         requestId: request.id,
         eventType: UserDeletionAuditEventType.RequestCreated,
         actorKiloUserId: params.actor.kiloUserId,
-        targetEmailHmac: deletionRequestAuditHmac({ pylonTicketRef: params.ticket }),
+        targetEmailHmac: await deletionRequestAuditHmac({ pylonTicketRef: params.ticket }),
         subjectKey: 'request',
         details: { catalog_version: params.catalogVersion },
       });
@@ -326,7 +326,7 @@ export async function cancelPendingDeletionRequest(params: {
       requestId: request.id,
       eventType: UserDeletionAuditEventType.Cancelled,
       actorKiloUserId: params.actorKiloUserId,
-      targetEmailHmac: deletionRequestAuditHmac({
+      targetEmailHmac: await deletionRequestAuditHmac({
         targetEmailHmac: request.target_email_hmac,
         pylonTicketRef: request.pylon_ticket_ref,
       }),
@@ -399,7 +399,7 @@ async function writeRefusalAudit(
 }
 
 async function findActiveRequest(tx: DrizzleTransaction, email: string) {
-  const hmac = hmacDeletionEmail(email);
+  const hmac = await hmacDeletionEmail(email);
   const [row] = await tx
     .select({ id: user_deletion_requests.id })
     .from(user_deletion_requests)
@@ -475,7 +475,7 @@ export async function classifyCloudSubject(
     .where(inArray(deleted_user_email_tombstones.normalized_email_hash, tombstoneHashes))
     .limit(1);
 
-  const hmac = hmacDeletionEmail(params.email);
+  const hmac = await hmacDeletionEmail(params.email);
   const [completed] = await tx
     .select({ id: user_deletion_requests.id })
     .from(user_deletion_requests)

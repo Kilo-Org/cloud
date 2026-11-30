@@ -402,8 +402,9 @@ apps/web/src/app/api/auth/uts/callback/route.authority.test.ts	03ef5084812b61555
 apps/web/src/app/api/claw/openclaw-export/route.ts	84e487f8713575b5dde9cc20da83d17610d12f166bbd8f1d377d4e7f87a67782	none
 apps/web/src/app/api/cloud-agent/sessions/stream-ticket/route.ts	2e4cc0f7b2ca7483c239a0d20d132e57fba4366976e455912d54e0a764b0c451	none
 apps/web/src/app/api/code-indexing/delete/route.ts	074d521f21f4d09033c10f3df95ae67dc93517f0abb2a9247c0383205b33fa82	none
+apps/web/src/app/api/cron/backfill-users/route.test.ts	5172fa8b74a9c717b9872a3903b84f7fd3811796e7833eb4d09f962e13a75d98	none
 apps/web/src/app/api/cron/oss-monthly-reset/route.test.ts	7267ccf891451489308ad3ef3c225add0ddb1863e08e701d1e9e6c7344fec90b	none
-apps/web/src/app/api/cron/oss-monthly-reset/route.ts	4c80b2457f6c0314b45e57fe25a1a519173115f2d6616df0f97e1153c1c0dacb	none
+apps/web/src/app/api/cron/oss-monthly-reset/route.ts	9e5db4cad547098d119cfd9dae529fd3a81b571ee2d7e639fbab95c018058ce8	none
 apps/web/src/app/api/integrations/github/callback/route.ts	462f5514bc425ade6404ddbc690ae85458d2af39686873892b7289217ac05767	none
 apps/web/src/app/api/integrations/github/connection/callback/route.ts	e49849405a6a47d3d14b10f1ecc05c21fa65e990fea72920e8db72d397d6cbea	none
 apps/web/src/app/api/integrations/google/callback/route.test.ts	29f52ef41c5ef650f9903f38cae3955cfa6d530020f149b6e175308b08c4dea3	none
@@ -589,6 +590,7 @@ apps/web/src/lib/stytch.test.ts	e5185e2129c2be15cc233b31146d53a2ea6f334236cf6034
 apps/web/src/lib/stytch.ts	bb4e5f08ddd948a66880c12e6cdc1d89a0dbac278c9df73d395cae7d0668ef98	none
 apps/web/src/lib/usage-record-auth.test.ts	00b6f01a3ea552af5a9d8f226b3382ca0840bf932848a3d087b88a78adc39f7b	none
 apps/web/src/lib/usage-record-auth.ts	871a651c205852e57cb09875116a3681389979b8b6a9f4c216095c4026dae8cf	none
+apps/web/src/lib/user/deletion-queue/deletion-identity-fence.test.ts	1c027517ba48ed81aa9e2e9bc00f40e857ce1f57a55d8fa2ff25914fb2ae7d5c	none
 apps/web/src/lib/user/index.test.ts	b090ae7baeffb592dcf0111db5c7ed119452e1566a7473af7d61b34db73a084d	none
 apps/web/src/lib/user/index.ts	c19fb33a9a49c3157f526898eb1b53e576c93c88e86cf63d4cbf08e6039a2c42	none
 apps/web/src/lib/user/next-auth-options.test.ts	a36908f501e42686f2730955615f0999be15b999ef51e191e752ff7e593e0e1d	none
@@ -604,7 +606,7 @@ apps/web/src/routers/admin-kiloclaw-instances-router.ts	2fbbfabf162db5f9d7e99a92
 apps/web/src/routers/admin-kiloclaw-user-router.test.ts	f9e3ea5935cd8d5f5dbfb17050d0eaa74def057d6b1330ef880acef69dafde8a	none
 apps/web/src/routers/admin-platform-admins.test.ts	9ca8dfadb8987e9d2fda7aa674c2e9e004b80ebefc6d51e6e5a06cfcb21f3155	none
 apps/web/src/routers/admin-reset-to-magic-link.test.ts	6a6d2b8a09244c940c86f1d47562972e5e7ae067639e991c89fa60d0cde62fd9	none
-apps/web/src/routers/admin-router.ts	796bdd8ab925ecc64b8a0b9d7f620b66510dbe7e4a57ac262b4ccdbaf53797c6	none
+apps/web/src/routers/admin-router.ts	0d4269e24160912e474eadb459b9a275999b03a574bda2322441b09607262f5a	none
 apps/web/src/routers/admin/admin-support-access-router.ts	a1dee8deb9cf2695b946ee0aca86ee4a923c2cf0d0b8fdda8a36c526a6c51bf7	none
 apps/web/src/routers/admin/blacklist-domains-router.test.ts	d9bd981818fb0df70b5f9e84a326b93f76894c77d35d909b145b645f01574759	none
 apps/web/src/routers/admin/bulk-user-credits-router.test.ts	69b124623a70988fa1273788102d814ce143d4f9cb67938d82a0076ab8049d32	none
@@ -620,7 +622,7 @@ apps/web/src/routers/admin/impact-referrals-router.ts	040bc07c90ccc310b71d733700
 apps/web/src/routers/admin/oss-sponsorship-router.ts	687b3a5236f5c9fac53426b8a747e0ab36115b5be77f641faeb27e5cdcc8a7f1	none
 apps/web/src/routers/admin/sales-demo-router.test.ts	945eabb4ec7b9c0d8b8d1248d42b90635e61fd56de858151c795e158c53d6fa6	none
 apps/web/src/routers/admin/support-access-router.test.ts	896c3a59e171e48614d75a8c091a45cc5892f5e3d9a84a8aa6141033036827b1	none
-apps/web/src/routers/admin/user-deletion-queue-router.test.ts	a0c0c4ecabb333300bfdeaabd9229eda4796afdefe77570c48c682810a27b34f	none
+apps/web/src/routers/admin/user-deletion-queue-router.test.ts	20f0f3e59be601dcbbc68fa699a50e42b9cf728927f2a25385c48c2edcd1d548	none
 apps/web/src/routers/agent-profiles-router.test.ts	c918b83c9d2eb13dbe0e4414650747a70008411b57353881ed4b403794ef9459	none
 apps/web/src/routers/byok-router.ts	cff6d4d6e8662b4d81f11192675f3a220c61dd396376bd67e45a6fc225d52ea3	none
 apps/web/src/routers/claude-billing-router.test.ts	0922073bf8458b43eabf298366313c9e457426e8a9a0acbe317d1e7fd039e2cd	none

@@ -147,7 +147,7 @@ import {
 } from '@kilocode/db/schema';
 import { KiloPassIssuanceItemKind } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { sum } from 'drizzle-orm';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { revalidatePath } from 'next/cache';
 import { invalidateModelStatsCache } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
@@ -2666,7 +2666,7 @@ export const adminRouter = createTRPCRouter({
         const response = await fetch(cronUrl, {
           method: 'GET',
           headers: {
-            Authorization: `Bearer ${CRON_SECRET}`,
+            Authorization: `Bearer ${await readServerSecret('CRON_SECRET')}`,
           },
         });
 

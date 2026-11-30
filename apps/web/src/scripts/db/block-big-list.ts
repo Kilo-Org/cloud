@@ -3,9 +3,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { inArray } from 'drizzle-orm';
 import { open, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { blockUsers } from '@/lib/user/block';
-
-const BATCH_SIZE = 1000;
+import { ACCOUNT_BLOCK_BATCH_SIZE, blockUsers } from '@/lib/user/block';
 
 export async function run(directory = __dirname) {
   const list = (await readFile(join(directory, 'block-list.txt'), 'utf8'))
@@ -15,8 +13,8 @@ export async function run(directory = __dirname) {
 
   const outputFile = await open(join(directory, 'block-log.txt'), 'w');
   try {
-    for (let i = 0; i < list.length; i += BATCH_SIZE) {
-      const emails = list.slice(i, i + BATCH_SIZE);
+    for (let i = 0; i < list.length; i += ACCOUNT_BLOCK_BATCH_SIZE) {
+      const emails = list.slice(i, i + ACCOUNT_BLOCK_BATCH_SIZE);
       const blockedIds = await blockUsers({
         where: inArray(kilocode_users.google_user_email, emails),
         reason: 'stytch-attacker-list',

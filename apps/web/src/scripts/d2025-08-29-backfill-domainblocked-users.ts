@@ -1,9 +1,9 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db/schema';
-import { sql, eq, inArray, isNull } from 'drizzle-orm';
+import { sql, eq, inArray } from 'drizzle-orm';
 import { isEmailBlacklistedByDomain } from '@kilocode/worker-utils/account-access';
-import { blockUsers } from '@/lib/user/block';
+import { blockUsers, unblockedUserCondition } from '@/lib/user/block';
 
 type UnblockedUser = {
   id: string;
@@ -29,16 +29,15 @@ async function backfillDomainBlockedUsers() {
     process.exit(0);
   }
 
-  // Fetch all users who don't have a blocked_reason yet
   const unblockedUsers: UnblockedUser[] = await db
     .select({
       id: kilocode_users.id,
       google_user_email: kilocode_users.google_user_email,
     })
     .from(kilocode_users)
-    .where(isNull(kilocode_users.blocked_reason));
+    .where(unblockedUserCondition);
 
-  console.log(`Found ${unblockedUsers.length} users without blocked_reason`);
+  console.log(`Found ${unblockedUsers.length} unblocked users`);
 
   // Filter users whose emails match blacklisted domains
   const usersToBlock = unblockedUsers.filter(user =>

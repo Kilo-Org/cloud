@@ -3,6 +3,9 @@ import { kilocode_users } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { revokeUserSessions } from '@/lib/user/session-revocation';
 
+export const ACCOUNT_BLOCK_BATCH_SIZE = 1000;
+export const unblockedUserCondition = sql`${isNull(kilocode_users.blocked_at)} AND ${isNull(kilocode_users.blocked_reason)}`;
+
 export type BlockUserParams = {
   kiloUserId: string;
   reason: string;
@@ -17,9 +20,8 @@ export type BlockUserParams = {
  * Sets `blocked_reason`/`blocked_at`/`blocked_by_kilo_user_id` and rotates
  * `api_token_pepper` so every previously-issued API token is invalidated on
  * every service that validates the pepper against the database. The update is
- * guarded by `isNull(blocked_reason)` so an existing block is never
- * overwritten — the original block reason is preserved and callers can rely on
- * the return value to detect the unblocked->blocked transition.
+ * guarded by both block fields being null so an existing block is never
+ * overwritten and callers can detect the unblocked-to-blocked transition.
  *
  * Also in the same transaction, through `revokeUserSessions`: revokes step-up
  * proofs, denies pending or approved device auth requests, revokes device
@@ -44,6 +46,8 @@ export async function blockUsers(params: {
   where: SQL;
   reason: string;
   blockedByKiloUserId?: string | null;
+  /** Share the original timestamp across batches in a single admin operation. */
+  blockedAt?: string;
   tx?: DrizzleTransaction;
 }): Promise<string[]> {
   async function run(tx: DrizzleTransaction): Promise<string[]> {
@@ -51,11 +55,11 @@ export async function blockUsers(params: {
       .update(kilocode_users)
       .set({
         blocked_reason: params.reason,
-        blocked_at: new Date().toISOString(),
+        blocked_at: params.blockedAt ?? new Date().toISOString(),
         blocked_by_kilo_user_id: params.blockedByKiloUserId ?? null,
         api_token_pepper: sql`gen_random_uuid()::text`,
       })
-      .where(and(params.where, isNull(kilocode_users.blocked_reason)))
+      .where(and(params.where, unblockedUserCondition))
       .returning({ id: kilocode_users.id });
 
     const blockedIds = rows.map(row => row.id);

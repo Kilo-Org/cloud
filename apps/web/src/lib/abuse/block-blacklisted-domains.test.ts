@@ -21,6 +21,7 @@ async function unblockedMatches(domains: string[]): Promise<string[]> {
     .where(
       and(
         isNull(kilocode_users.blocked_reason),
+        isNull(kilocode_users.blocked_at),
         inArray(kilocode_users.email_domain, matchedDomains)
       )
     );
@@ -281,5 +282,26 @@ describe('backfillBlockBlacklistedDomainsBatch', () => {
       .where(eq(kilocode_users.id, already.id));
     expect(row.blocked_reason).toBe('prior reason');
     expect(row.api_token_pepper).toBe('prior-pepper');
+  });
+
+  it('excludes a timestamp-only block from candidate discovery and updates', async () => {
+    const user = await insertTestUser({
+      google_user_email: 'timestamp-only@mailinator.com',
+      email_domain: 'mailinator.com',
+      blocked_at: '2025-01-01T00:00:00.000Z',
+      api_token_pepper: 'prior-pepper',
+    });
+
+    expect(await findBlacklistedEmailDomains(['mailinator.com'])).toEqual([]);
+    expect(
+      await backfillBlockBlacklistedDomainsBatch({ actorId: null, domains: ['mailinator.com'] })
+    ).toEqual({ processed: 0, remaining: false });
+    expect(
+      await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, user.id) })
+    ).toMatchObject({
+      blocked_at: user.blocked_at,
+      blocked_reason: null,
+      api_token_pepper: 'prior-pepper',
+    });
   });
 });

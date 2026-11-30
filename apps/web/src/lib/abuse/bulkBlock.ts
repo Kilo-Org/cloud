@@ -2,7 +2,8 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db/schema';
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { successResult, type CustomResult } from '@kilocode/web-shared/lib/maybe-result';
-import { blockUsers } from '@/lib/user/block';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { ACCOUNT_BLOCK_BATCH_SIZE, blockUsers } from '@/lib/user/block';
 
 export type BulkBlockResponse = CustomResult<
   { updatedCount: number },
@@ -10,8 +11,8 @@ export type BulkBlockResponse = CustomResult<
 >;
 
 /**
- * `onBlocked` receives the ids this call actually blocked, once the update has
- * committed, including when a concurrent block makes the call report failure.
+ * `onBlocked` receives the ids actually blocked after each committed batch,
+ * including when a concurrent block makes the overall call report failure.
  */
 export async function bulkBlockUsers(
   kilo_user_emails_or_ids: string[],
@@ -25,22 +26,28 @@ export async function bulkBlockUsers(
   const existing = await db
     .select({
       id: kilocode_users.id,
+      blocked_at: kilocode_users.blocked_at,
       blocked_reason: kilocode_users.blocked_reason,
       google_user_email: kilocode_users.google_user_email,
     })
     .from(kilocode_users)
     .where(
       or(
-        inArray(kilocode_users.id, idsOrEmails),
-        inArray(kilocode_users.google_user_email, idsOrEmails)
+        sql`${kilocode_users.id} = ANY(${sql.param(idsOrEmails)}::text[])`,
+        sql`${kilocode_users.google_user_email} = ANY(${sql.param(idsOrEmails)}::text[])`
       )
     );
 
-  const existingSet = new Set(existing.flatMap(r => [r.id, r.google_user_email]));
+  const existingSet = new Set<string>();
+  const blocked: string[] = [];
+  const valid: string[] = [];
+  for (const row of existing) {
+    existingSet.add(row.id);
+    existingSet.add(row.google_user_email);
+    if (isBlockedAccount(row)) blocked.push(row.id);
+    else if (valid.length < 10_000) valid.push(row.id);
+  }
   const missing = idsOrEmails.filter(id => !existingSet.has(id));
-  const blocked = existing.filter(r => r.blocked_reason?.toString().trim()).map(r => r.id);
-  const validButUncounted = existing.map(r => r.id).filter(id => !blocked.includes(id));
-  const valid = validButUncounted.slice(0, 10_000);
 
   if (missing.length || blocked.length) {
     const error = [
@@ -54,18 +61,26 @@ export async function bulkBlockUsers(
     return { success: false, error, foundIds: valid };
   }
 
-  const updatedIds = await blockUsers({
-    where: inArray(kilocode_users.id, valid),
-    reason,
-    blockedByKiloUserId,
-  });
-  await onBlocked?.(updatedIds);
+  const blockedAt = new Date().toISOString();
+  const skipped: string[] = [];
+  let updatedCount = 0;
+  for (let i = 0; i < valid.length; i += ACCOUNT_BLOCK_BATCH_SIZE) {
+    const batch = valid.slice(i, i + ACCOUNT_BLOCK_BATCH_SIZE);
+    const updatedIds = await blockUsers({
+      where: inArray(kilocode_users.id, batch),
+      reason,
+      blockedByKiloUserId,
+      blockedAt,
+    });
+    updatedCount += updatedIds.length;
+    if (updatedIds.length > 0) await onBlocked?.(updatedIds);
 
-  // A short update count means some of the selected users were concurrently
-  // blocked between the read and the guarded update. Surface that as a
-  // retryable conflict so the caller can re-run and confirm their final state.
-  const updated = new Set(updatedIds);
-  const skipped = valid.filter(id => !updated.has(id));
+    // The guarded write may skip users who were blocked since the preflight.
+    if (updatedIds.length < batch.length) {
+      const updated = new Set(updatedIds);
+      for (const id of batch) if (!updated.has(id)) skipped.push(id);
+    }
+  }
   if (skipped.length > 0) {
     return {
       success: false,
@@ -74,7 +89,7 @@ export async function bulkBlockUsers(
     };
   }
 
-  return successResult({ updatedCount: updatedIds.length });
+  return successResult({ updatedCount });
 }
 
 export async function unblockBulkBlockedUsers(

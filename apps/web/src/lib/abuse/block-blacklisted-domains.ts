@@ -1,7 +1,7 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db';
-import { and, eq, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
-import { blockUsers } from '@/lib/user/block';
+import { and, eq, isNotNull, sql, type SQL } from 'drizzle-orm';
+import { ACCOUNT_BLOCK_BATCH_SIZE, blockUsers, unblockedUserCondition } from '@/lib/user/block';
 
 /** A distinct email domain whose users match the blacklist, with its count. */
 export type BlacklistedEmailDomain = {
@@ -49,11 +49,7 @@ export async function findBlacklistedEmailDomains(
     })
     .from(kilocode_users)
     .where(
-      and(
-        isNull(kilocode_users.blocked_reason),
-        blockableUserCondition(),
-        isNotNull(kilocode_users.email_domain)
-      )
+      and(unblockedUserCondition, blockableUserCondition(), isNotNull(kilocode_users.email_domain))
     )
     .groupBy(kilocode_users.email_domain);
 
@@ -78,7 +74,6 @@ export type BlockBlacklistedDomainsBackfillResponse = {
   remaining: boolean;
 };
 
-const BATCH_SIZE = 1000;
 const BATCHES_PER_REQUEST = 50;
 const BLOCKED_REASON = 'domainblocked';
 
@@ -106,16 +101,15 @@ export async function backfillBlockBlacklistedDomainsBatch(params: {
   // Track whether we ever hit a short select, which is the only reliable
   // signal that the result set is exhausted. Basing `remaining` on
   // `totalProcessed` alone would falsely report "done" if concurrent writers
-  // set `blocked_reason` on some of our selected rows (shrinking
-  // `updated.length`) across every batch in this request.
+  // block some of our selected rows before the guarded update.
   let reachedEnd = false;
 
   for (let i = 0; i < BATCHES_PER_REQUEST; i++) {
     const rows = await db
       .select({ id: kilocode_users.id })
       .from(kilocode_users)
-      .where(and(isNull(kilocode_users.blocked_reason), blockableUserCondition(), condition))
-      .limit(BATCH_SIZE);
+      .where(and(unblockedUserCondition, blockableUserCondition(), condition))
+      .limit(ACCOUNT_BLOCK_BATCH_SIZE);
 
     if (rows.length === 0) {
       reachedEnd = true;
@@ -131,7 +125,7 @@ export async function backfillBlockBlacklistedDomainsBatch(params: {
     totalProcessed += updatedIds.length;
     await params.onBlocked?.(updatedIds);
 
-    if (rows.length < BATCH_SIZE) {
+    if (rows.length < ACCOUNT_BLOCK_BATCH_SIZE) {
       reachedEnd = true;
       break;
     }

@@ -34,7 +34,7 @@ export async function GET(request: Request) {
   // Check if authorization header matches the secret
   // Vercel sends: Authorization: Bearer <CRON_SECRET>
   const expectedAuth = `Bearer ${cronSecret}`;
-  if (authHeader !== expectedAuth) {
+  if (!cronSecret || authHeader !== expectedAuth) {
     sentryLogger(
       'cron',
       'warning'

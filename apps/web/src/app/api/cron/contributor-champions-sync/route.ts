@@ -16,7 +16,7 @@ if (!CRON_SECRET) {
 export async function GET(request: Request) {
   const cronSecret = await readServerSecret('CRON_SECRET', CRON_SECRET).catch(() => '');
   const authHeader = request.headers.get('authorization');
-  if (authHeader !== `Bearer ${cronSecret}`) {
+  if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 

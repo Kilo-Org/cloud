@@ -62,7 +62,7 @@ describe('deletion identity fence', () => {
   it.each(['', 'malformed-key'])(
     'blocks auth for an empty or malformed selected key',
     async key => {
-      installServerSecretRead(async () => key);
+      installServerSecretRead(Object.assign(async () => key, { fromSts: () => true }));
       const select = jest.fn(() => {
         throw new Error('the database must not be queried');
       });
@@ -80,9 +80,14 @@ describe('deletion identity fence', () => {
       const readError = Object.assign(new Error('synthetic read error with private details'), {
         reason,
       });
-      installServerSecretRead(async () => {
-        throw readError;
-      });
+      installServerSecretRead(
+        Object.assign(
+          async () => {
+            throw readError;
+          },
+          { fromSts: () => true }
+        )
+      );
       const select = jest.fn(() => {
         throw new Error('the database must not be queried');
       });
@@ -103,6 +108,22 @@ describe('deletion identity fence', () => {
       );
     }
   );
+
+  it('reports a malformed legacy key and lets sign-in continue', async () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      USER_DELETION_AUDIT_HMAC_KEY: 'malformed-key',
+    });
+    // A fresh module captures the legacy environment fallback at initialization.
+    await jest.isolateModulesAsync(async () => {
+      const { authPassesDeletionFence: authenticate } = await import('./deletion-identity-fence');
+      await expect(authenticate({ email: 'anyone@example.com' })).resolves.toBe(true);
+    });
+    expect(captureException).toHaveBeenCalledWith(
+      new Error('USER_DELETION_AUDIT_HMAC_KEY must decode to at least 32 bytes'),
+      { tags: { source: 'deletion-identity-fence' } }
+    );
+  });
 
   it('lets auth continue when the fence lookup throws unexpectedly', async () => {
     await expect(

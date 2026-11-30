@@ -97,7 +97,7 @@ export async function GET(request: Request) {
   const cronSecret = await readServerSecret('CRON_SECRET', CRON_SECRET).catch(() => '');
   const authHeader = request.headers.get('authorization');
   const expectedAuth = `Bearer ${cronSecret}`;
-  if (authHeader !== expectedAuth) {
+  if (!cronSecret || authHeader !== expectedAuth) {
     console.warn(
       '[oss-monthly-reset] SECURITY: Invalid CRON job authorization attempt:',
       authHeader ? 'Invalid authorization header' : 'Missing authorization header'

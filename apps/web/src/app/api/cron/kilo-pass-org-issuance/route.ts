@@ -10,7 +10,7 @@ if (!CRON_SECRET) throw new Error('CRON_SECRET is not configured in environment 
 
 export async function GET(request: Request) {
   const cronSecret = await readServerSecret('CRON_SECRET', CRON_SECRET).catch(() => '');
-  if (request.headers.get('authorization') !== `Bearer ${cronSecret}`) {
+  if (!cronSecret || request.headers.get('authorization') !== `Bearer ${cronSecret}`) {
     sentryLogger('cron', 'warning')('SECURITY: Invalid organization Pass issuance authorization');
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }

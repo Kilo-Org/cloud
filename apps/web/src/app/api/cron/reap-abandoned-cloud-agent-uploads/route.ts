@@ -15,7 +15,7 @@ export async function GET(request: Request) {
   const cronSecret = await readServerSecret('CRON_SECRET', CRON_SECRET).catch(() => '');
   const authHeader = request.headers.get('authorization');
   const expectedAuth = `Bearer ${cronSecret}`;
-  if (authHeader !== expectedAuth) {
+  if (!cronSecret || authHeader !== expectedAuth) {
     sentryLogger(
       'cron',
       'warning'

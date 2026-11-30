@@ -42,17 +42,18 @@ Unset the sender switch to roll back.
 
 ### Secret source comparison (`SECRETS_COMPARE_ENABLED`)
 
-While `SECRETS_SOURCE` is `secrets-store`, `SECRETS_COMPARE_ENABLED: "true"` makes the first review
-request admitted with the shared secret in each isolate compare each legacy binding,
-`INTERNAL_API_SECRET`, `CALLBACK_TOKEN_SECRET` and `BACKEND_AUTH_TOKEN`, with its bundle copy
-(`src/secrets-compare.ts`). These bindings are per-script Worker secrets, not the Secrets Store
-objects that other Workers' comparisons proved for the shared names, so each one needs its own
-equality. The three names share one bundle fetch and one 25 s bound. The comparison starts after
-that request's handler runs, under the request's `waitUntil`: it adds no await to the request,
-changes neither the source nor an answer, and reads nothing on a refused request, on `/health`, or
-while the flag is unset or not exactly `true`. It logs one `code_review_infra_secrets_compare` line
-per name with `route`, `secret`, `source` and `result` (`match`, `mismatch` or `unproven`; a name
-still unsettled at the bound is `unproven`), never a value. Rollback is a redeploy with `false`.
+Production `SECRETS_SOURCE=sts` reads `INTERNAL_API_SECRET`, `CODE_REVIEW_CALLBACK_TOKEN_SECRET`
+and `CODE_REVIEW_WORKER_AUTH_TOKEN` from the STS bundle. Setting it back to `secrets-store` reads
+the original Worker bindings `INTERNAL_API_SECRET`, `CALLBACK_TOKEN_SECRET` and
+`BACKEND_AUTH_TOKEN`. The request and callback credentials are unchanged.
+
+`SECRETS_COMPARE_ENABLED: "true"` makes the first review request admitted with the shared secret
+in each isolate compare the three sets of binding and bundle values. They share one bundle fetch
+and one 25 s bound. The comparison starts under `waitUntil` after the request handler runs;
+it changes neither the source nor an answer and reads nothing on refused requests or `/health`.
+When the flag is exactly `true`, it logs one `code_review_infra_secrets_compare` line per name
+with `route`, `secret`, `source` and `result` (`match`, `mismatch` or `unproven`; a name still
+unsettled at the bound is `unproven`), never a value. Set the flag to `false` to disable comparison.
 
 ### One-shot callback secret copy
 

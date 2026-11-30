@@ -39,8 +39,8 @@ export const SECRETS_COMPARE_DEADLINE_MS = 25_000;
  */
 const COMPARED_NAMES = [
   'INTERNAL_API_SECRET',
-  'CALLBACK_TOKEN_SECRET',
-  'BACKEND_AUTH_TOKEN',
+  'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
+  'CODE_REVIEW_WORKER_AUTH_TOKEN',
 ] as const satisfies readonly CodeReviewInfraSecretName[];
 
 type ComparedName = (typeof COMPARED_NAMES)[number];

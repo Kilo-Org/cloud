@@ -310,7 +310,7 @@ export async function runCallbackSecretCopy(
     if (io.now() + CALL_TIMEOUT_MS >= arm.expiresAt) {
       result = 'window_closed';
     } else {
-      const value = await readCodeReviewInfraSecret(env, CALLBACK_COPY_SOURCE);
+      const value = await readCodeReviewInfraSecret(env, 'CODE_REVIEW_CALLBACK_TOKEN_SECRET');
       if (!valueCanBeCopied(value)) {
         result = 'source_not_copyable';
       } else if (io.now() + CALL_TIMEOUT_MS >= arm.expiresAt) {

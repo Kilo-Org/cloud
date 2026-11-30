@@ -156,7 +156,7 @@ test('looks up pinned versions for multiple paths in one Git batch', () => {
   assert.deepEqual(auditInventory(root).missing, []);
 });
 
-test('limits historical blob lookups across all changed paths', () => {
+function assertHistoryBudget(signed) {
   const files = ['a.sql', 'b.sql', 'c.sql'];
   const version = n => `-- Documentation version ${n}.\n${revocation}`;
   const sources = Object.fromEntries(files.map(file => [file, version(101)]));
@@ -164,7 +164,7 @@ test('limits historical blob lookups across all changed paths', () => {
   const rows = files.map(file => `${file}\t${pinned}\tnone\n`).join('');
   const root = createRepo(sources, rows);
   const history = [];
-  for (let n = 1; n <= 100; n++) {
+  for (let n = 1; n <= (signed ? 99 : 100); n++) {
     history.push(
       `commit refs/heads/history\ncommitter Fixture <fixture@example.com> ${n} +0000\ndata 7\nfixture\n`
     );
@@ -176,6 +176,33 @@ test('limits historical blob lookups across all changed paths', () => {
   }
   execFileSync('git', ['fast-import', '--quiet'], { cwd: root, input: history.join('') });
   execFileSync('git', ['symbolic-ref', 'HEAD', 'refs/heads/history'], { cwd: root });
+  if (signed) {
+    for (const file of files) writeFileSync(join(root, file), version(100));
+    execFileSync('git', ['add', '--', ...files], { cwd: root });
+    const key = join(root, '.git', 'fixture-signing-key');
+    const allowed = join(root, '.git', 'allowed-signers');
+    execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', key]);
+    writeFileSync(allowed, `inventory@example.com ${readFileSync(`${key}.pub`, 'utf8')}`);
+    for (const [name, value] of [
+      ['gpg.format', 'ssh'],
+      ['gpg.ssh.allowedSignersFile', allowed],
+      ['user.signingkey', key],
+      ['log.showSignature', 'true'],
+    ]) {
+      execFileSync('git', ['config', '--local', name, value], { cwd: root });
+    }
+    const args = ['-c', 'core.hooksPath=/dev/null', 'commit', '-q', '-S', '-m', 'signed fixture'];
+    execFileSync('git', args, { cwd: root });
+    const rawLog = execFileSync('git', ['log', '-1', '--format=%H'], {
+      cwd: root,
+      encoding: 'utf8',
+    });
+    assert(
+      rawLog.trim().includes('\n'),
+      'Git really emits signature output in addition to the hash'
+    );
+    for (const file of files) writeFileSync(join(root, file), version(101));
+  }
 
   const result = run(root, ['--fix']);
   assert.equal(result.status, 1, result.stdout + result.stderr);
@@ -184,6 +211,14 @@ test('limits historical blob lookups across all changed paths', () => {
   assert.equal(reviews.get('a.sql')?.sha256, sha256(version(101)));
   assert.equal(reviews.get('b.sql')?.sha256, sha256(version(101)));
   assert.equal(reviews.get('c.sql')?.sha256, pinned);
+}
+
+test('limits historical blob lookups across all changed paths', () => {
+  assertHistoryBudget(false);
+});
+
+test('preserves the history budget with log.showSignature enabled', () => {
+  assertHistoryBudget(true);
 });
 
 test('times out a slow history walk and leaves the row unchanged', () => {
@@ -201,7 +236,7 @@ import { syncBuiltinESMExports } from 'node:module';
 for (const method of ['spawnSync', 'execFileSync']) {
   const execute = child[method];
   child[method] = (command, args, options) =>
-    command === 'git' && args[1] === 'log'
+    command === 'git' && args.includes('--format=%H')
       ? execute(process.execPath, ['-e', ${JSON.stringify(delayed)}], options)
       : execute(command, args, options);
 }

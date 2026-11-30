@@ -91,14 +91,24 @@ export function findPinnedSources(root, wanted) {
   const timeLeft = () => Math.floor(deadline - performance.now());
   for (const [file, sha256] of wanted) {
     const timeout = timeLeft();
-    if (remaining === 0 || timeout <= 0) {
+    if (remaining <= 0 || timeout <= 0) {
       proofs.set(file, { reason: budgetExhausted });
       continue;
     }
     const limit = Math.min(100, remaining);
     const log = spawnSync(
       'git',
-      ['--literal-pathspecs', 'log', `--max-count=${limit}`, '--format=%H', '--', file],
+      [
+        '--literal-pathspecs',
+        '-c',
+        'log.showSignature=false',
+        'log',
+        '--no-show-signature',
+        `--max-count=${limit}`,
+        '--format=%H',
+        '--',
+        file,
+      ],
       {
         cwd: root,
         timeout,
@@ -107,7 +117,9 @@ export function findPinnedSources(root, wanted) {
         stdio: ['ignore', 'pipe', 'ignore'],
       }
     );
-    const commits = log.status === 0 && log.stdout.trim() ? log.stdout.trim().split('\n') : [];
+    const commitId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/gm;
+    const commits = log.status === 0 ? (log.stdout.match(commitId) ?? []) : [];
+    if (commits.length > limit) commits.length = limit;
     // Charge an empty walk too, so missing history cannot start unlimited subprocesses.
     remaining -= Math.max(1, commits.length);
     const stopped = log.error?.code === 'ETIMEDOUT' || (limit < 100 && commits.length === limit);
@@ -278,6 +290,7 @@ export function writeManifest(root, original, content) {
     const currentPath = manifestPath(root, tracked, new Set());
     const current = readFileSync(currentPath, { flag: constants.O_RDONLY | constants.O_NOFOLLOW });
     if (!current.equals(original)) throw new Error(`${manifest}: changed during inventory scan`);
+    // Rename is atomic, but the comparison and rename are not a compare-and-swap.
     renameSync(temporary, currentPath);
   } finally {
     rmSync(temporary, { force: true });

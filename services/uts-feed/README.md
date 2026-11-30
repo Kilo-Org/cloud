@@ -112,16 +112,14 @@ public.
   this Worker's STS environment (`STS_ISSUERS`; staging for the local development block, and a
   bare loopback origin is accepted too, for the local end-to-end runs). Otherwise the three paths
   answer `503 temporarily_unavailable` with `Retry-After: 60` before any token check or feed read,
-  never 500. Production sets neither; staging sets both, with `STS_URL` the staging STS issuer;
-  the local block sets both (`services/uts/test/repo` checks every block and refuses any value but
-  `true` or another environment's issuer). While the staging STS policy grants
-  `uts-feed:revocation.read` to no workload, no staging caller holds such a token, so a staging
-  read answers 401 or 403 (503 only while the STS key set is unreachable).
+  never 500. The production, staging and local configs turn the feed on and point it at their
+  respective STS issuers. The repository config tests check those settings.
 - **Caller check.** `@kilocode/verify` checks `Authorization: Bearer <STS token>` against the STS
   key set (`httpJwksSource(STS_URL)`, one verifier per isolate): audience `uts-feed`, scope
   `uts-feed:revocation.read`, environment, expiry, signature. Then the token's workload must be in
   `UTS_FEED_HTTPS_WORKLOADS` for this environment: `web` and `ai-gateway` in development and
-  staging, none in production until activation. No token: 401 with a Bearer challenge; another
+  staging, and only `ai-gateway` in production. In addition to the allowlist, the caller's STS
+  policy must grant the feed scope in that environment. No token: 401 with a Bearer challenge; another
   audience or scope, or a workload not listed: 403; another issuer or environment, an expired or
   badly signed token: 401; an unreachable STS key set: 503 with `Retry-After`. A refusal logs
   `uts_feed.https.refused` with the reason and workload, never the token. Nothing is read from a

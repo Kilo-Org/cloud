@@ -668,13 +668,13 @@ describe('the UTS configs themselves', () => {
     }
   });
 
-  it('leave the HTTPS feed off in production, and on in staging and the local block, each naming its own STS issuer', () => {
+  it('enables the HTTPS feed in each block with its own STS issuer', () => {
     const feed = configAt(FEED_CONFIG).config;
     const varsOf = (vars: Record<string, unknown> | undefined) => ({
       enabled: vars?.FEED_HTTPS_ENABLED,
       sts: vars?.STS_URL,
     });
-    expect(varsOf(feed.vars)).toEqual({ enabled: undefined, sts: undefined });
+    expect(varsOf(feed.vars)).toEqual({ enabled: 'true', sts: STS_ISSUERS.production });
     expect(varsOf(feed.env?.staging?.vars)).toEqual({
       enabled: 'true',
       sts: STS_ISSUERS.staging,

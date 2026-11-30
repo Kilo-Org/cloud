@@ -230,9 +230,9 @@ describe('the caller check', () => {
     expect(reads.calls).toEqual([]);
   });
 
-  it('admits web and ai-gateway in development and staging, and no workload in production', () => {
+  it('admits only ai-gateway in production, and web and ai-gateway elsewhere', () => {
     expect(UTS_FEED_HTTPS_WORKLOADS).toEqual({
-      production: [],
+      production: ['ai-gateway'],
       staging: ['web', 'ai-gateway'],
       development: ['web', 'ai-gateway'],
     });
@@ -244,11 +244,11 @@ describe('the caller check', () => {
     expect(
       readConfig(
         envOf(
-          { UTS_ENVIRONMENT: 'production', STS_URL: 'https://sts.kiloapps.io' },
+          { UTS_ENVIRONMENT: 'production', STS_URL: STS_ISSUERS.production },
           feedReads().binding
         )
       ).https
-    ).toEqual({ status: 'on', stsIssuer: 'https://sts.kiloapps.io', workloads: [] });
+    ).toEqual({ status: 'on', stsIssuer: STS_ISSUERS.production, workloads: ['ai-gateway'] });
   });
 
   it('accepts the STS issuer of its own STS environment, and a loopback stand-in outside production', () => {
@@ -365,6 +365,26 @@ describe('the staging feed as deployed', () => {
     );
     expect(response.status).toBe(status);
     expect(reads.calls).toEqual([]);
+  });
+});
+
+describe('the production feed as deployed', () => {
+  it('serves the signed bootstrap to the gateway, and refuses web before reading the feed', async () => {
+    const issuer = STS_ISSUERS.production;
+    const { fetched } = await serveStsKeySet({ issuer });
+    const reads = feedReads();
+    const env = envOf({ UTS_ENVIRONMENT: 'production', STS_URL: issuer }, reads.binding);
+    const headersFor = (workload: string) =>
+      bearer({ workload, issuer, environment: 'production' });
+
+    const denied = await get('/revocation/bootstrap', env, await headersFor('web'));
+    expect(denied.status).toBe(403);
+    expect(reads.calls).toEqual([]);
+
+    const admitted = await get('/revocation/bootstrap', env, await headersFor('ai-gateway'));
+    expect(admitted.status).toBe(200);
+    expect(await admitted.json()).toMatchObject({ head, jwks: { keys: KEYS } });
+    expect(fetched).toEqual([`${issuer}/.well-known/jwks.json`]);
   });
 });
 

@@ -7,6 +7,8 @@ import {
   type AnonymousUserContext,
 } from '@kilocode/web-shared/lib/anonymous';
 import { canSpendPaidUsage } from '@kilocode/worker-utils/account-access';
+import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { readKiloBearerSecret } from '@kilocode/web-shared/lib/tokens';
 import { gatewayBalanceRead } from '@kilocode/web-shared/lib/ai-gateway/benchmark-balance-policy';
 import type { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -45,6 +47,7 @@ import {
   managedGatewayDisabledResponse,
   modelNotAllowedResponse,
   paidModelAuthRequiredResponse,
+  temporarilyUnavailableResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
 import {
   gatewayRateLimitKey,
@@ -94,7 +97,16 @@ export async function gatewayAccountRateLimitRejection(
   request: NextRequest,
   ipAddress: string | undefined
 ): Promise<NextResponse | null> {
-  const accountKey = gatewayRateLimitKey(request.headers, ipAddress);
+  const bearer = extractBearerToken(request.headers.get('authorization'));
+  let accountKey: string;
+  try {
+    accountKey =
+      bearer === null
+        ? gatewayRateLimitKey(request.headers, ipAddress)
+        : gatewayRateLimitKey(request.headers, ipAddress, await readKiloBearerSecret(bearer));
+  } catch {
+    return temporarilyUnavailableResponse();
+  }
   if (!(await isGatewayAccountRateLimited(request, accountKey))) return null;
   console.warn(`Gateway account rate limit exceeded, user: ${accountKey}`);
   return gatewayAccountRateLimitResponse();

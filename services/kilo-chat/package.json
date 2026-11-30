@@ -4,8 +4,8 @@
   "private": true,
   "scripts": {
     "deploy": "wrangler deploy",
-    "dev": "wrangler dev",
-    "start": "wrangler dev",
+    "dev": "wrangler dev --var SECRETS_SOURCE:secrets-store",
+    "start": "wrangler dev --var SECRETS_SOURCE:secrets-store",
     "test": "vitest",
     "cf-typegen": "wrangler types",
     "typecheck": "tsgo --noEmit",

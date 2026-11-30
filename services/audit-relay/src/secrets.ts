@@ -28,6 +28,7 @@ export type SecretReader = {
 /** The STS service binding and the local-run override. */
 export type SecretsEnv = {
   AUDIT_ENVIRONMENT: string;
+  SECRETS_SOURCE?: 'legacy' | 'sts';
   AUDIT_RELAY_LOCAL_SECRETS?: string;
   STS: BundleBinding;
 };

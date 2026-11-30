@@ -82,7 +82,10 @@ import {
 } from '@kilocode/app-shared/integrations-errors';
 import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
 import { SlackCredentialDecryptionError } from '@/lib/integrations/platforms/slack/credential-encryption';
-import { SlackCredentialKeysetReadError } from '@/lib/integrations/platforms/slack/credential-keyset';
+import {
+  SlackCredentialKeysetError,
+  SlackCredentialKeysetReadError,
+} from '@/lib/integrations/platforms/slack/credential-keyset';
 import {
   deleteInstallationByTeamId,
   getMissingSlackScopes,
@@ -284,6 +287,30 @@ describe('slack-service uninstallApp', () => {
     expect(deleteChatSdkInstallation).not.toHaveBeenCalled();
     expect(deleteChatSdkIdentityCache).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['unavailable', new SlackCredentialKeysetReadError(), SLACK_DISCONNECT_UNCONFIRMED_MESSAGE],
+    ['unusable', new SlackCredentialKeysetError(), SLACK_DISCONNECT_NEEDS_SUPPORT_MESSAGE],
+  ] as const)(
+    'keeps all Slack installation state when the keyset is %s',
+    async (_label, error, message) => {
+      mockLimit.mockResolvedValue([buildSlackIntegration()]);
+      mockDecryptSlackBotToken.mockRejectedValue(error);
+      const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {});
+      const deleteChatSdkIdentityCache = jest.fn(async (_teamId: string): Promise<void> => {});
+      MockWebClient.mockClear();
+
+      await expect(
+        uninstallApp(owner, { deleteChatSdkInstallation, deleteChatSdkIdentityCache })
+      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE', message });
+
+      expect(MockWebClient).not.toHaveBeenCalled();
+      expect(mockAuthRevoke).not.toHaveBeenCalled();
+      expect(mockDeleteWhere).not.toHaveBeenCalled();
+      expect(deleteChatSdkInstallation).not.toHaveBeenCalled();
+      expect(deleteChatSdkIdentityCache).not.toHaveBeenCalled();
+    }
+  );
 
   it('keeps the platform integration row when the stored credential cannot be read', async () => {
     mockLimit.mockResolvedValue([buildSlackIntegration()]);

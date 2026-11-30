@@ -16,7 +16,7 @@ import { unlinkTeamKiloUsers } from '@/lib/bot-identity';
 
 async function getInitializedBot() {
   const { getBot } = await import('@/lib/bot');
-  const bot = await getBot();
+  const bot = await getBot('slack');
   await bot.initialize();
   return bot;
 }

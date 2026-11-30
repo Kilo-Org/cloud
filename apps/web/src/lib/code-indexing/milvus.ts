@@ -1,4 +1,4 @@
-import { MILVUS_ADDRESS, MILVUS_TOKEN } from '@kilocode/web-shared/lib/config.server';
+import { MILVUS_ADDRESS } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { MilvusRestClient } from './milvus-rest-client';
 
@@ -7,7 +7,7 @@ export type { DataType } from './milvus-rest-client';
 export async function getMilvusClient(): Promise<MilvusRestClient> {
   return new MilvusRestClient({
     address: MILVUS_ADDRESS || '',
-    token: await readServerSecret('MILVUS_TOKEN', MILVUS_TOKEN),
+    token: await readServerSecret('MILVUS_TOKEN'),
     timeout: 30000,
   });
 }

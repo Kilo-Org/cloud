@@ -14,7 +14,6 @@ jest.mock('next/server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
-  EXA_API_KEY: 'synthetic-exa-key',
   USAGE_INGEST_URL: 'https://ingest.synthetic.invalid/usage',
   USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publish-secret',
 }));
@@ -51,6 +50,7 @@ const INGEST_URL = 'https://ingest.synthetic.invalid/exa-usage';
 const WRITER_ORIGIN = 'https://app.synthetic.invalid';
 const EXA_WRITER_URL = `${WRITER_ORIGIN}${EXA_USAGE_WRITE_PATH}`;
 const FREE_ALLOWANCE_MICRODOLLARS = 10_000_000;
+const originalExaApiKey = process.env.EXA_API_KEY;
 const COST_MICRODOLLARS = 7_000;
 
 type QueueMessage = {
@@ -127,6 +127,7 @@ async function accountingState(userId: string) {
 }
 
 beforeEach(() => {
+  process.env.EXA_API_KEY = 'synthetic-exa-key';
   afterCallbacks = [];
   queued.length = 0;
   requestedUrls.length = 0;
@@ -143,6 +144,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  if (originalExaApiKey === undefined) delete process.env.EXA_API_KEY;
+  else process.env.EXA_API_KEY = originalExaApiKey;
   jest.restoreAllMocks();
 });
 

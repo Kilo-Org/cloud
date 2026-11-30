@@ -1,4 +1,3 @@
-import { MISTRAL_API_KEY } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
@@ -214,9 +213,7 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
 
   let apiKey: string;
   try {
-    apiKey =
-      userByokEntry?.decryptedAPIKey ??
-      (await readServerSecret('MISTRAL_API_KEY', MISTRAL_API_KEY));
+    apiKey = userByokEntry?.decryptedAPIKey ?? (await readServerSecret('MISTRAL_API_KEY'));
   } catch {
     return temporarilyUnavailableResponse();
   }

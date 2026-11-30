@@ -3,7 +3,6 @@ import { type NextRequest } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
-import { EXA_API_KEY } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { after } from 'next/server';
 import { wrapInSafeNextResponse } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
@@ -121,7 +120,13 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const exaApiKey = await readServerSecret('EXA_API_KEY', EXA_API_KEY);
+  let exaApiKey: string;
+  try {
+    exaApiKey = await readServerSecret('EXA_API_KEY');
+  } catch {
+    captureException(new Error('Exa API key read failed'));
+    return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
+  }
   if (!exaApiKey) {
     captureException(new Error('EXA_API_KEY is not configured'));
 
@@ -180,16 +185,26 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
   }
 
-  const response = await fetch(`${EXA_BASE_URL}${exaPath}`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(requestBody),
-    signal: request.signal,
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${EXA_BASE_URL}${exaPath}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(requestBody),
+      signal: request.signal,
+    });
+  } catch {
+    captureException(new Error('Exa upstream request could not be completed'));
+    return NextResponse.json({ error: 'Exa upstream unavailable' }, { status: 502 });
+  }
 
   if (response.status >= 400) {
     console.error(
       `[exa] upstream error: status=${response.status} user=${user.id} path=${exaPath}`
+    );
+    void response.body?.cancel().catch(() => {});
+    return wrapInSafeNextResponse(
+      Response.json({ error: 'Exa upstream request failed' }, { status: response.status })
     );
   }
 
@@ -198,10 +213,6 @@ export async function POST(request: NextRequest) {
   const usageId = createUsageId();
   const occurredAt = new Date().toISOString();
   after(async () => {
-    if (response.status >= 400) {
-      return;
-    }
-
     let record: ExaUsageRecord | undefined;
     try {
       const body: unknown = await cloned.json();

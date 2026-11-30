@@ -70,29 +70,50 @@ describe('Slack credential keyset', () => {
     await expect(requireSlackCredentialKeyset()).rejects.toThrow(SlackCredentialKeysetError);
   });
 
-  it.each(['missing', 'denied'])(
-    'rejects when the selected keyset is %s, even when cached',
-    async reason => {
+  it.each([
+    ['unavailable', SlackCredentialKeysetReadError],
+    ['missing', SlackCredentialKeysetError],
+    ['not_granted', SlackCredentialKeysetError],
+    ['denied', SlackCredentialKeysetError],
+  ] as const)(
+    'classifies selected keyset failure %s, even when cached',
+    async (reason, ErrorClass) => {
       const envKeyset = await requireSlackCredentialKeyset();
       const originalReader = globalThis.__kilocodeServerSecretRead;
       installServerSecretRead(
         Object.assign(
           async () => {
-            throw new Error(`fixture ${reason}`);
+            throw Object.assign(new Error('synthetic-private-detail'), { reason });
           },
           { fromSts: () => true }
         )
       );
 
       try {
-        await expect(requireSlackCredentialKeyset()).rejects.toBeInstanceOf(
-          SlackCredentialKeysetReadError
-        );
-        await expect(requireSlackCredentialKeyset()).rejects.not.toHaveProperty('cause');
+        const read = requireSlackCredentialKeyset();
+        await expect(read).rejects.toBeInstanceOf(ErrorClass);
+        await expect(read).rejects.not.toHaveProperty('cause');
+        await expect(read).rejects.not.toThrow('synthetic-private-detail');
       } finally {
         globalThis.__kilocodeServerSecretRead = originalReader;
       }
       await expect(requireSlackCredentialKeyset()).resolves.toBe(envKeyset);
+    }
+  );
+
+  it.each(['', ' \t', 'synthetic-invalid-keyset'])(
+    'rejects unusable selected keyset %j',
+    async raw => {
+      const originalReader = globalThis.__kilocodeServerSecretRead;
+      installServerSecretRead(Object.assign(async () => raw, { fromSts: () => true }));
+      try {
+        const read = requireSlackCredentialKeyset();
+        await expect(read).rejects.toBeInstanceOf(SlackCredentialKeysetError);
+        await expect(read).rejects.not.toHaveProperty('cause');
+        await expect(read).rejects.not.toThrow('synthetic-invalid-keyset');
+      } finally {
+        globalThis.__kilocodeServerSecretRead = originalReader;
+      }
     }
   );
 

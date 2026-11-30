@@ -46,9 +46,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
   return {
     ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
     LINEAR_CLIENT_ID: 'test-linear-client-id',
-    LINEAR_CLIENT_SECRET: 'test-linear-client-secret',
     SLACK_CLIENT_ID: 'test-slack-client-id',
-    SLACK_CLIENT_SECRET: 'test-slack-client-secret',
     SLACK_CREDENTIAL_KEYSET_JSON: slackTestKeyset.TEST_SLACK_CREDENTIAL_KEYSET_JSON,
   };
 });
@@ -102,7 +100,7 @@ jest.mock('@/lib/bot/platform-helpers', () => ({
   canKiloUserAccessPlatformIntegration: jest.fn(),
 }));
 jest.mock('@/lib/bot/platforms', () => ({
-  getBotPlatforms: async () => ({ require: jest.fn() }),
+  getBotPlatform: jest.fn(),
 }));
 jest.mock('@/lib/integrations/provider-oauth-attempts', () => ({
   consumeProviderOAuthAttempt: (input: unknown) => mockConsumeProviderOAuthAttempt(input),
@@ -182,6 +180,11 @@ let owner: User;
 let otherOwner: User;
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    LINEAR_CLIENT_SECRET: 'fixture-linear-client-secret',
+    SLACK_CLIENT_SECRET: 'fixture-slack-client-secret',
+  });
   mockInstallations.clear();
   mockIdentityLinks.clear();
   jest.clearAllMocks();
@@ -225,6 +228,7 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
+  jest.restoreAllMocks();
   for (const user of [owner, otherOwner]) {
     await db
       .delete(platform_integrations)

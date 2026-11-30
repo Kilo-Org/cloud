@@ -24,7 +24,7 @@ import {
 import { parseBotCallbackStep } from '@/lib/bot/step-budget';
 import { escapeClosingTag, truncate } from '@/lib/bot/platforms/shared';
 import { runBotAgent, type BotAgentMessageLike } from '@/lib/bot/agent-runner';
-import { getBotPlatforms } from '@/lib/bot/platforms';
+import { getBotPlatform } from '@/lib/bot/platforms';
 import {
   getPlatformIntegrationById,
   PlatformIntegrationNotFoundError,
@@ -166,7 +166,7 @@ async function postBotThreadMessage(params: {
     platformIntegrationId: params.platformIntegration.id,
   });
 
-  const platform = (await getBotPlatforms()).require(params.platformIntegration.platform);
+  const platform = await getBotPlatform(params.thread.adapter);
   const posted = await platform.withAuthContext({
     platformIntegration: params.platformIntegration,
     fn: async () => await params.thread.post({ markdown: params.markdown }),
@@ -182,7 +182,7 @@ async function startBotThreadTyping(params: {
   thread: Thread;
   platformIntegration: PlatformIntegration;
 }): Promise<void> {
-  const platform = (await getBotPlatforms()).require(params.platformIntegration.platform);
+  const platform = await getBotPlatform(params.thread.adapter);
   await platform.withAuthContext({
     platformIntegration: params.platformIntegration,
     fn: async () => await params.thread.startTyping('Processing Cloud Agent result...'),
@@ -203,7 +203,7 @@ async function continueBotAgentAfterCallback(params: {
     throw new Error(`Bot callback could not find user ${params.requestRow.created_by}`);
   }
 
-  const platform = (await getBotPlatforms()).require(params.platformIntegration.platform);
+  const platform = await getBotPlatform(params.thread.adapter);
   return await platform.withAuthContext({
     platformIntegration: params.platformIntegration,
     fn: async () => {
@@ -955,11 +955,11 @@ export async function POST(
           });
           return;
         }
-        const bot = await getBot();
+        const bot = await getBot(platformIntegration.platform);
         await bot.initialize();
         const thread = bot.thread(requestRow.platform_thread_id);
 
-        const botPlatform = (await getBotPlatforms()).require(platformIntegration.platform);
+        const botPlatform = await getBotPlatform(thread.adapter);
         const stopIndicator = await botPlatform.withAuthContext({
           platformIntegration,
           fn: async () =>

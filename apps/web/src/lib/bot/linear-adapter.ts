@@ -1,9 +1,5 @@
 import { createLinearAdapter, type LinearAdapter } from '@chat-adapter/linear';
-import {
-  LINEAR_CLIENT_ID,
-  LINEAR_CLIENT_SECRET,
-  LINEAR_WEBHOOK_SECRET,
-} from '@kilocode/web-shared/lib/config.server';
+import { LINEAR_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { createProviderLogger } from '@/lib/bot/platforms/shared';
 
@@ -30,12 +26,12 @@ let cached:
  */
 export async function getLinearAdapter() {
   const [clientSecret, webhookSecret] = await Promise.all([
-    readServerSecret('LINEAR_CLIENT_SECRET', LINEAR_CLIENT_SECRET),
-    readServerSecret('LINEAR_WEBHOOK_SECRET', LINEAR_WEBHOOK_SECRET),
+    readServerSecret('LINEAR_CLIENT_SECRET'),
+    readServerSecret('LINEAR_WEBHOOK_SECRET'),
   ]).catch(() => {
     throw new Error('Linear adapter credentials unavailable');
   });
-  if (cached?.clientSecret === clientSecret && cached.webhookSecret === webhookSecret) {
+  if (cached && cached.clientSecret === clientSecret && cached.webhookSecret === webhookSecret) {
     return cached.adapter;
   }
   const adapter = createLinearAdapter({

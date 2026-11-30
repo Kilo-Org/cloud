@@ -149,7 +149,7 @@ async function handleGitHubBotLinkCallback(request: NextRequest, user: { id: str
   const appType = (integration.github_app_type ?? stateAppType) as GitHubAppType;
   const githubUser = await exchangeGitHubOAuthCode(code, appType);
 
-  const bot = await getBot();
+  const bot = await getBot(PLATFORM.GITHUB);
   await bot.initialize();
   await linkKiloUser(
     bot.getState(),

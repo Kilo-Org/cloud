@@ -10,7 +10,7 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { createOAuthState } from '@/lib/integrations/oauth-state';
-import type { getBot } from '@/lib/bot';
+import type { PlatformBot } from '@/lib/bot';
 import {
   exchangeSlackOAuthCode,
   getConflictingSlackInstallation,
@@ -62,7 +62,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
 });
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
-const bot = jest.requireMock<{ bot: Awaited<ReturnType<typeof getBot>> }>('@/lib/bot').bot;
+const bot = jest.requireMock<{ bot: PlatformBot<'slack'> }>('@/lib/bot').bot;
 const mockedBotGetAdapter = jest.mocked(bot.getAdapter);
 const mockedExchangeSlackOAuthCode = jest.mocked(exchangeSlackOAuthCode);
 const mockedGetConflictingSlackInstallation = jest.mocked(getConflictingSlackInstallation);

@@ -18,7 +18,7 @@ import { PLATFORM } from '@/lib/integrations/core/constants';
 // the bot-platform registry, which imports this router's service layer).
 async function getInitializedBot() {
   const { getBot } = await import('@/lib/bot');
-  const bot = await getBot();
+  const bot = await getBot(PLATFORM.LINEAR);
   await bot.initialize();
   return bot;
 }

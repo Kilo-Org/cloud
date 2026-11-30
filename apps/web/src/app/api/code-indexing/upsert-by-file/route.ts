@@ -8,7 +8,6 @@ import {
   organizationRestAccessContext,
   StaffRequestRefusal,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { streamChunks, type ChunkMetadata } from '@/lib/managed-index-chunking';
 import { getIndexStorage } from '@/lib/code-indexing/storage';
 import type { ChunkWithMetadata } from '@/lib/code-indexing/types';
@@ -26,7 +25,6 @@ import {
 } from '@/lib/code-indexing/availability.server';
 
 const MAX_CHUNK_LENGTH = 8192;
-const errorLogger = sentryLogger('code-indexing-upsert-by-file', 'error');
 
 const BATCH_SIZE = 4;
 
@@ -289,28 +287,15 @@ export async function PUT(
     if (isCodeIndexingEntitlementDenial(error)) {
       return NextResponse.json({ error: error.message, message: error.message }, { status: 403 });
     }
-    // Outer catch for early failures (auth, form parsing, validation)
-    // These don't need PostHog tracking as they're pre-processing failures
-    console.log('error', error);
-    captureException(error, {
+    const message = 'An error occurred while processing the file';
+    console.error('[code-indexing-upsert-by-file]', message);
+    captureException(new Error(message), {
       extra: {
         url: request.url,
         method: request.method,
       },
     });
 
-    if (error instanceof Error) {
-      errorLogger(error.message);
-      return NextResponse.json(
-        { error: 'Internal Server Error', message: error.message },
-        { status: 500 }
-      );
-    }
-
-    errorLogger('Unknown error during file upload and indexing');
-    return NextResponse.json(
-      { error: 'Internal Server Error', message: 'An error occurred while processing the file' },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: 'Internal Server Error', message }, { status: 500 });
   }
 }

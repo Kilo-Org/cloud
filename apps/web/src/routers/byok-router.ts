@@ -1015,16 +1015,16 @@ export const byokRouter = createTRPCRouter({
         }
 
         const [finalProvider, byokList] = getVercelInferenceProviderConfigForUserByok(decryptedKey);
+        const secretName = 'AI_GATEWAY_PROVIDER_API_KEY';
+        const apiKey = await readServerSecret(secretName, () =>
+          getEnvVariable('VERCEL_AI_GATEWAY_API_KEY')
+        ).catch((error: unknown) => {
+          if (!serverSecretFromSts(secretName)) throw error;
+          throw new Error('Gateway platform credential is unavailable');
+        });
         return {
           finalProvider,
-          model: createGateway({
-            apiKey: await readServerSecret(
-              'AI_GATEWAY_PROVIDER_API_KEY',
-              serverSecretFromSts('AI_GATEWAY_PROVIDER_API_KEY')
-                ? ''
-                : getEnvVariable('VERCEL_AI_GATEWAY_API_KEY')
-            ),
-          })(model),
+          model: createGateway({ apiKey })(model),
           providerOptions: {
             gateway: {
               only: [finalProvider],

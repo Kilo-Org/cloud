@@ -163,7 +163,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
       throw new Error('Slack OAuth attempt is invalid, expired, or already used');
     }
 
-    const bot = await getBot();
+    const bot = await getBot(PLATFORM.SLACK);
     await bot.initialize();
     const slackAdapter = bot.getAdapter('slack');
 

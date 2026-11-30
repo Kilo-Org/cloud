@@ -293,7 +293,7 @@ export async function handleInstallationDeleted(
     // The bot identity store has no app-type dimension and the lite app has no
     // bot-link flow, so only the standard app unlinks team bot identities.
     if (appType !== 'lite') {
-      const bot = await getBot();
+      const bot = await getBot(PLATFORM.GITHUB);
       await bot.initialize();
       await unlinkTeamKiloUsers(bot.getState(), PLATFORM.GITHUB, installationIdStr);
     }

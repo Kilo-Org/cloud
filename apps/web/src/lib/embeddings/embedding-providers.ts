@@ -1,4 +1,3 @@
-import { MISTRAL_API_KEY } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { Mistral } from '@mistralai/mistralai';
 
@@ -8,7 +7,7 @@ export const DEFAULT_EMBEDDING_PROVIDER: EmbeddingProvider = 'mistral';
 let cached: { apiKey: string; client: Mistral } | undefined;
 
 async function getMistral() {
-  const apiKey = await readServerSecret('MISTRAL_API_KEY', MISTRAL_API_KEY);
+  const apiKey = await readServerSecret('MISTRAL_API_KEY');
   if (cached?.apiKey === apiKey) return cached.client;
   const client = new Mistral({ apiKey });
   cached = { apiKey, client };

@@ -72,7 +72,7 @@ export async function POST(request: NextRequest) {
   after(async () => {
     try {
       const response = await (
-        await getBot()
+        await getBot('github')
       ).webhooks.github(botRequest, {
         waitUntil: task => after(() => task),
       });

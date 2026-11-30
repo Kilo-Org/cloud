@@ -1408,7 +1408,7 @@ services/sts/test/worker/identity.test.ts	331cb33f91b4615489a2341951fca751f6da54
 services/sts/test/worker/lease.test.ts	5e42ecddff35be7aa17706a53b3bbfd91d9cf5cb84c1c2fd9b9888020c56755a	none
 services/sts/test/worker/migration-policy.test.ts	b8a784a207eb84b15a241486cfbbb030a6ef65a825156625518a3f69e9cb4231	none
 services/sts/test/worker/mint.test.ts	addd3da5c3a3622662401e55a197fd6e6701e899545154f7916c6e7c26b2341f	none
-services/sts/test/worker/policy.test.ts	df3713084f74e3ae0f56d77d17badb5630bb5f9dc3c9e88b7b1ba61355a4d0e4	none
+services/sts/test/worker/policy.test.ts	4166758b2b4da57afa15b867faf8d3bd3827215d6d0efc097919bfd5677cd25c	none
 services/sts/test/worker/refresher.test.ts	d17efeb9edf989f6e38f78edc5affd919a8232e9cca29753736bada7eaaa9b60	none
 services/sts/test/worker/replica-sweep.test.ts	29ba852ef1b4061559b22c3420db5b80ecb5e41f1008d18dd0eb72718399906d	none
 services/sts/test/worker/uts-policy.test.ts	f9292123e8415219803aaf84cf881510d7486f03f375c83349d2738515b0c70b	none

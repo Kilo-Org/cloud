@@ -9,27 +9,31 @@ import {
 } from '@kilocode/uts-contracts';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
+import { FIXTURE_KEY_HEADER } from './protocol';
 
 const Props = z.strictObject({
   caller: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
   fixtureOrigin: z.string().regex(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/),
+  fixtureKey: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
 });
 const EncodedList = z.looseObject({ list: z.string().regex(/^[A-Za-z0-9_-]+$/) });
+const REFUSED = { status: 'refused' } as const;
 const UNAVAILABLE = { status: 'unavailable', retryAfterSeconds: 5 } as const;
 
-/** Local-only RPC bridge. The driver owns the signed fixture and observes each read. */
+/** RPC bridge to the loopback driver that owns the signed fixture and observes each read. */
 export class FeedReader extends WorkerEntrypoint<unknown> implements FeedReaderBinding {
   async #read<Schema extends z.ZodType>(path: string, schema: Schema) {
     const props = Props.safeParse(this.ctx.props);
-    if (!props.success) return { status: 'refused' } as const;
+    if (!props.success) return REFUSED;
     try {
       const response = await fetch(`${props.data.fixtureOrigin}${path}`, {
+        headers: { [FIXTURE_KEY_HEADER]: props.data.fixtureKey },
         redirect: 'manual',
         signal: AbortSignal.timeout(1000),
       });
       if (!response.ok) {
         await response.body?.cancel();
-        return UNAVAILABLE;
+        return response.status === 403 ? REFUSED : UNAVAILABLE;
       }
       const body: unknown = await response.json();
       const bytes = EncodedList.safeParse(body);

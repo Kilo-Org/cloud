@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { createServer, type ServerResponse } from 'node:http';
 import {
   encodeBase64Url,
@@ -8,6 +9,7 @@ import {
   FeedReaderListSchema,
   type FeedReaderBinding,
 } from '@kilocode/uts-contracts';
+import { FIXTURE_KEY_HEADER } from './protocol';
 
 function writeJson(response: ServerResponse, body: unknown): void {
   response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
@@ -44,9 +46,14 @@ async function serve(feed: FeedReaderBinding, path: string, response: ServerResp
 
 /** Supply a signed test feed, e.g. `createUtsFixture().feed` from worker-uts-auth/testing. */
 export async function startFeedReaderFixture(feed: FeedReaderBinding, port = 0) {
+  const fixtureKey = randomBytes(32).toString('base64url');
   const server = createServer((request, response) => {
     if (request.method !== 'GET' || request.url === undefined) {
       response.writeHead(404).end();
+      return;
+    }
+    if (request.headers[FIXTURE_KEY_HEADER] !== fixtureKey) {
+      response.writeHead(403).end();
       return;
     }
     void serve(feed, request.url, response).catch(() => response.writeHead(503).end());
@@ -59,6 +66,7 @@ export async function startFeedReaderFixture(feed: FeedReaderBinding, port = 0) 
   if (address === null || typeof address === 'string') throw new Error('no fixture port');
   return {
     origin: `http://127.0.0.1:${address.port}`,
+    fixtureKey,
     close: () => {
       const { promise, resolve, reject } = Promise.withResolvers<void>();
       server.close(error => (error ? reject(error) : resolve()));

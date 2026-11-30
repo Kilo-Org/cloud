@@ -49,6 +49,7 @@ import { consumePasskeyManagementAuthorization } from '@/lib/auth/passkey-manage
 import { performGdprRemoval } from '@/lib/user/gdpr-removal';
 import { createAccountLinkingSession } from '@/lib/account-linking-session';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
+import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
 import {
   authorizeSignInMethodChange,
@@ -121,6 +122,7 @@ import {
   CreditGrantReasonSchema,
   CreditDeductionReasonSchema,
 } from '@/lib/getCreditBlocks';
+import { getPromoCreditCategoriesByKey } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
 import { resolveStripeReceiptUrl } from '@kilocode/web-shared/lib/credits';
 import { getBalanceForUser } from '@kilocode/web-shared/lib/user/balance';
@@ -281,6 +283,7 @@ const LinkAuthProviderInputSchema = z.object({
   organizationId: z.uuid().optional(),
   /** Set when the person connects the organization's shared-services account. */
   chatGptScope: z.literal('shared_services').optional(),
+  openAiIntent: z.literal('connect').optional(),
   ...SignInMethodChangeCodeInput,
 });
 
@@ -1124,11 +1127,24 @@ export const userRouter = createTRPCRouter({
           // inherited) membership counts; a platform-admin or support grant never
           // stands in. The access denial must surface as-is, so it stays outside
           // the try.
+          const scopedOpenAi = utsBrowserSessionEnvironment() !== null;
+          if (scopedOpenAi && input.openAiIntent && input.provider !== 'openai') {
+            throw new TRPCError({
+              code: 'BAD_REQUEST',
+              message: 'This is not a ChatGPT connection.',
+            });
+          }
           if (input.organizationId) {
             if (input.provider !== 'openai') {
               throw new TRPCError({
                 code: 'BAD_REQUEST',
                 message: 'Organization connections are only supported for OpenAI.',
+              });
+            }
+            if (scopedOpenAi && input.openAiIntent !== 'connect') {
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message: 'Start from the ChatGPT BYOK settings.',
               });
             }
             const role = await ensureMemberOrganizationAccess(ctx.user, input.organizationId);
@@ -1158,6 +1174,9 @@ export const userRouter = createTRPCRouter({
               targetProvider: input.provider,
               organizationId: input.organizationId,
               chatGptScope: input.chatGptScope,
+              ...(scopedOpenAi && input.provider === 'openai'
+                ? { openAiIntent: input.openAiIntent ?? 'link' }
+                : {}),
             });
 
             return successResult();
@@ -1404,6 +1423,7 @@ export const userRouter = createTRPCRouter({
         now,
         ctx.user,
         ctx.user.id,
+        await getPromoCreditCategoriesByKey(),
         codingPlanNamesBySubscription
       );
 
@@ -1450,11 +1470,12 @@ export const userRouter = createTRPCRouter({
         .limit(CREDIT_GRANT_HISTORY_LIMIT + 1);
 
       const hasMore = rows.length > CREDIT_GRANT_HISTORY_LIMIT;
+      const promoCategoriesByKey = await getPromoCreditCategoriesByKey();
       const grants = rows.slice(0, CREDIT_GRANT_HISTORY_LIMIT).map(row => ({
         id: row.id,
         date: new Date(row.date).toISOString(),
         amount_mUsd: row.amount_mUsd,
-        kind: creditGrantReasonOf(row.creditCategory),
+        kind: creditGrantReasonOf(row.creditCategory, promoCategoriesByKey),
         expiryDate: row.expiryDate ? new Date(row.expiryDate).toISOString() : null,
       }));
       return { grants, hasMore };

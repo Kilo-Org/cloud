@@ -183,9 +183,14 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', (
   };
 });
 
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { get: jest.fn(async () => null) },
-}));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = { get: jest.fn(async () => null) };
+  return {
+    redisClient,
+    getRedisClient: async () => redisClient,
+    getDeferredRedisClient: async () => redisClient,
+  };
+});
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
   ...jest.requireActual<typeof GatewayModelsCache>(

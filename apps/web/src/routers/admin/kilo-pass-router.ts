@@ -4,7 +4,7 @@ import { kilocode_users } from '@kilocode/db/schema';
 import { sql } from 'drizzle-orm';
 import * as z from 'zod';
 import { captureException } from '@sentry/nextjs';
-import { client as stripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import {
   cancelAndRefundKiloPassForUser,
   type CancelAndRefundKiloPassStripeClient,
@@ -278,7 +278,7 @@ export const adminKiloPassRouter = createTRPCRouter({
       const outcome = await runBulkCancelAndRefundKiloPass({
         emails: input.emails,
         adminKiloUserId: ctx.user.id,
-        stripe: stripeClient,
+        stripe: await getStripeClient(),
         reason,
         refundLatestPayment: input.refundLatestPayment,
         onResult: async row => {

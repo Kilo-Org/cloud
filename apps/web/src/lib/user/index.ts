@@ -9,10 +9,9 @@ import { captureException, captureMessage } from '@sentry/nextjs';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { removeUserClaudeBillingGrants } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
-import { WORKOS_API_KEY } from '@kilocode/web-shared/lib/config.server';
 import { clearOpenAiChatGptConnection } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import { deleteUserClaudeProfiles } from '@/lib/claude-billing/delete';
-import { WorkOS } from '@workos-inc/node';
+import { getWorkOsClient } from '@/lib/workos';
 import type { User } from '@kilocode/db/schema';
 import { lockGitHubIdentityWrites } from '@kilocode/db/github-identity';
 import {
@@ -133,8 +132,6 @@ import {
   bouncer_credit_event_outbox,
   bouncer_usage_event_outbox,
   external_side_effect_outbox,
-  microdollar_usage,
-  microdollar_usage_metadata,
   user_data_exports,
   content_moderation_reports,
   user_moderation_blocks,
@@ -188,6 +185,7 @@ import { bareIpLiteral } from '@kilocode/web-shared/lib/bouncer/inference';
 import { getDomain } from 'tldts';
 import { authPassesDeletionFence } from '@/lib/user/deletion-queue/deletion-identity-fence';
 import { deleteUserPasskeys } from '@/lib/user/session-revocation';
+import { deleteUserBrowserAuthorities } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { hasVerifiedPrimaryAddress } from '@/lib/user/verified-address';
 import {
   deleteAllOwnedByUserIdPages,
@@ -209,12 +207,6 @@ import {
   type ParsedImpactReferralTouch,
 } from '@/lib/impact/referral-utils';
 import { redactStoreAccountLinkedJson } from '@/lib/kilo-pass/store-payload-redaction';
-import {
-  USER_DELETION_USAGE_PREFIX_BATCH_SIZE,
-  USER_DELETION_USAGE_PREFIX_STATEMENT_TIMEOUT_MS,
-} from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
-
-const workos = new WorkOS(WORKOS_API_KEY);
 
 export async function findUsersByIds(userIds: string[]): Promise<Map<string, User>> {
   if (userIds.length === 0) return new Map();
@@ -1067,9 +1059,6 @@ export async function linkAccountToExistingUser(
           provider: authProviderData.provider,
         },
         extra: {
-          existing_user_id: existingKiloUserId,
-          provider_email: authProviderData.google_user_email,
-          provider_account_id: authProviderData.provider_account_id,
           error_code: linkResult.error,
         },
       });
@@ -1232,8 +1221,6 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  *
  * What is scrubbed/deleted:
  * - PII on the user row (email, name, avatar, urls)
- * - Usage prompt prefixes are scrubbed by the `usage_prompt_prefixes` queue step
- *   (or by the synchronous page helper on the `softDeleteUser` path)
  * - user_auth_provider (auth links with email/avatar)
  * - enrichment_data (GitHub/LinkedIn/Clay PII)
  * - user_admin_notes
@@ -1533,6 +1520,7 @@ export async function anonymizeCloudUserData(
   // label identify the user's device. Consumed sign-in tickets are removed too:
   // their `kilo_user_id` still names the deleted account.
   await deleteUserPasskeys(tx, userId);
+  await deleteUserBrowserAuthorities(tx, userId);
   // Step-up challenges and proofs are PII and session-bound; a deleted account
   // must not leave either behind.
   await deleteStepUpRowsForUser(tx, userId);
@@ -2170,9 +2158,13 @@ export async function anonymizeCloudUserData(
   // there is no hash to match.
   const emailHashes = [
     ...new Set(
-      [originalEmail, ...providerEmails.map(row => row.email)].flatMap(
-        email => authAuditEmailHash(email) ?? []
-      )
+      (
+        await Promise.all(
+          [originalEmail, ...providerEmails.map(row => row.email)].map(email =>
+            authAuditEmailHash(email)
+          )
+        )
+      ).flatMap(hash => hash ?? [])
     ),
   ];
   if (emailHashes.length > 0) {
@@ -2307,96 +2299,12 @@ export async function anonymizeCloudUserData(
     .where(eq(security_advisor_scans.kilo_user_id, userId));
 }
 
-export type UsagePromptPrefixCursor = {
-  createdAt: string;
-  id: string;
-};
-
-export type UsagePromptPrefixPage = {
-  pageSize: number;
-  updatedCount: number;
-  lastCursor: UsagePromptPrefixCursor | null;
-};
-
-/**
- * Scrub one bounded page of usage metadata for a user.
- *
- * The caller owns the transaction and any queue claim/checkpoint fencing. The
- * cursor advances over usage rows considered, rather than only rows changed,
- * so pages that are already scrubbed cannot stall the scan.
- */
-export async function scrubUsagePromptPrefixesPage(
-  tx: DrizzleTransaction,
-  userId: string,
-  cursor: UsagePromptPrefixCursor | null,
-  limit: number
-): Promise<UsagePromptPrefixPage> {
-  const usageRows = await tx
-    .select({ id: microdollar_usage.id, created_at: microdollar_usage.created_at })
-    .from(microdollar_usage)
-    .where(
-      cursor
-        ? and(
-            eq(microdollar_usage.kilo_user_id, userId),
-            sql`(${microdollar_usage.created_at}, ${microdollar_usage.id}) > (${cursor.createdAt}::timestamptz, ${cursor.id}::uuid)`
-          )
-        : eq(microdollar_usage.kilo_user_id, userId)
-    )
-    .orderBy(microdollar_usage.created_at, microdollar_usage.id)
-    .limit(limit);
-
-  const lastUsageRow = usageRows.at(-1);
-  if (!lastUsageRow) {
-    return { pageSize: 0, updatedCount: 0, lastCursor: null };
-  }
-
-  const updatedRows = await tx
-    .update(microdollar_usage_metadata)
-    .set({ user_prompt_prefix: null, system_prompt_prefix_id: null })
-    .where(
-      and(
-        inArray(
-          microdollar_usage_metadata.id,
-          usageRows.map(row => row.id)
-        ),
-        or(
-          isNotNull(microdollar_usage_metadata.user_prompt_prefix),
-          isNotNull(microdollar_usage_metadata.system_prompt_prefix_id)
-        )
-      )
-    )
-    .returning({ id: microdollar_usage_metadata.id });
-
-  return {
-    pageSize: usageRows.length,
-    updatedCount: updatedRows.length,
-    lastCursor: { createdAt: lastUsageRow.created_at, id: lastUsageRow.id },
-  };
-}
-
 export async function softDeleteUser(userId: string) {
   const user = await findUserById(userId);
   if (!user) return;
 
   await assertUserCanBeSoftDeleted(userId);
   await deleteUserClaudeProfiles(userId);
-
-  let cursor: UsagePromptPrefixCursor | null = null;
-  while (true) {
-    const page = await db.transaction(async tx => {
-      await tx.execute(
-        sql.raw(`SET LOCAL statement_timeout = ${USER_DELETION_USAGE_PREFIX_STATEMENT_TIMEOUT_MS}`)
-      );
-      return scrubUsagePromptPrefixesPage(
-        tx,
-        userId,
-        cursor,
-        USER_DELETION_USAGE_PREFIX_BATCH_SIZE
-      );
-    });
-    if (page.pageSize < USER_DELETION_USAGE_PREFIX_BATCH_SIZE || !page.lastCursor) break;
-    cursor = page.lastCursor;
-  }
 
   await db.transaction(async tx => {
     await anonymizeCloudUserData(tx, userId);
@@ -2667,7 +2575,9 @@ function isUuidUserId(userId: string): boolean {
  * @returns The WorkOS organization, or null if not found
  */
 export async function getWorkOSOrganization(domain: string) {
-  const orgResult = await workos.organizations.listOrganizations({
+  const orgResult = await (
+    await getWorkOsClient()
+  ).organizations.listOrganizations({
     domains: [domain],
   });
 

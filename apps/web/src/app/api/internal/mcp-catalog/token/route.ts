@@ -47,6 +47,7 @@ import { getBenchmarkConfig } from '@kilocode/web-shared/lib/ai-gateway/auto-rou
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 import { MCP_CATALOG_TOKEN_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   internalBotAccountIssue,
   isInternalBotOrganizationRole,
@@ -100,7 +101,11 @@ async function resolveCatalogServiceAccount(): Promise<
 
 export async function POST(req: NextRequest) {
   const secret = extractBearerToken(req.headers.get('authorization'));
-  if (!MCP_CATALOG_TOKEN_SECRET || !secret || !timingSafeEqual(secret, MCP_CATALOG_TOKEN_SECRET)) {
+  const catalogSecret = await readServerSecret(
+    'MCP_CATALOG_TOKEN_SECRET',
+    MCP_CATALOG_TOKEN_SECRET
+  ).catch(() => '');
+  if (!catalogSecret || !secret || !timingSafeEqual(secret, catalogSecret)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
   observeInternalAuth(
@@ -169,7 +174,7 @@ export async function POST(req: NextRequest) {
   }
 
   const organizationRole = membership.role;
-  const apiToken = generateApiToken(
+  const apiToken = await generateApiToken(
     user,
     {
       tokenSource: 'mcp-catalog',

@@ -28,7 +28,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 }));
 
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
-  generateApiToken: jest.fn(() => 'minted-token'),
+  generateApiToken: jest.fn(async () => 'minted-token'),
 }));
 
 const mockGetBenchmarkConfig = jest.fn();

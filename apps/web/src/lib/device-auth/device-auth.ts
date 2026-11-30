@@ -762,7 +762,7 @@ export async function consumeDeviceAuthByDeviceCode(
     mint: async ({ user, request }) => {
       if (!options?.supportsRefresh) {
         return {
-          token: generateApiToken(
+          token: await generateApiToken(
             user,
             { deviceAuthRequestCode: request.code },
             { expiresIn: TOKEN_EXPIRY.thirtyDays }
@@ -835,7 +835,7 @@ export async function pollDeviceAuthRequest(code: string): Promise<{
     identity: eq(device_auth_requests.code, code),
     consumeGuard: isNotNull(device_auth_requests.kilo_user_id),
     mint: async ({ user, request }) => ({
-      token: generateApiToken(
+      token: await generateApiToken(
         user,
         { deviceAuthRequestCode: request.code },
         { expiresIn: TOKEN_EXPIRY.thirtyDays }

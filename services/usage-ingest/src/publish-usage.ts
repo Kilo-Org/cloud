@@ -149,15 +149,18 @@ async function handlePublishUsage(
     return errorResponse('Invalid usage payload', 400);
   }
 
-  // The queued body, with the retired metadata keys, so a rolled-back consumer still accepts it.
-  const usage = toUsageRecordWireBody(result.data);
   try {
-    if (new TextEncoder().encode(JSON.stringify(usage)).byteLength > MAX_USAGE_BYTES) {
+    if (new TextEncoder().encode(JSON.stringify(result.data)).byteLength > MAX_USAGE_BYTES) {
       return errorResponse('Usage payload too large', 413);
     }
   } catch {
     return errorResponse('Usage payload too large', 413);
   }
+
+  // The queued body, with the retired usage keys, so a rolled-back consumer still accepts it.
+  // They are measured outside the limit: their fixed size fits the queue headroom, and counting
+  // them could reject a record that fit before the padding.
+  const usage = toUsageRecordWireBody(result.data);
 
   if (
     hedgeMode(env.USAGE_INGEST_HEDGE_MODE) === 'on' &&

@@ -8,35 +8,41 @@ jest.mock('@sentry/nextjs', () => ({
 
 // Decrypts read through the data key cache, which has its own tests; here every read is a miss so
 // the fetch mock sees each KMS call.
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: {
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = {
     get: jest.fn(async () => null),
     set: jest.fn(async () => 'OK'),
     del: jest.fn(async () => 1),
-  },
-}));
+  };
+  return { getRedisClient: async () => redisClient };
+});
 
 import type * as SentryNextjs from '@sentry/nextjs';
 import { afterEach, describe, expect, test } from '@jest/globals';
 import { randomBytes } from 'crypto';
 import {
   byokOwner,
+  enabledStoredByokKeys,
   getBYOKforOrganization,
   getBYOKforUser,
   getByokCredentials,
+  getByokKeyPriority,
   getByokKeyStates,
   getEnabledByokProviders,
   getOrganizationByokProviderIds,
   getStoredByokKeys,
   getUserByokProviderIds,
+  NO_STORED_BYOK_KEYS,
   parseByokSettings,
+  readByokPrivateProviderDefinition,
   servesCatalogModels,
   type ByokOwner,
+  type StoredByokKeys,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { byok_api_keys, kilocode_users, organizations } from '@kilocode/db/schema';
-import type { ByokApiKeySettings } from '@kilocode/db/schema-types';
+import type { ByokApiKeySettings, ByokPrivateProviderDefinition } from '@kilocode/db/schema-types';
 import {
   testByokEnvelope,
   useFakeByokKms,
@@ -287,6 +293,59 @@ describe('parseByokSettings', () => {
       priority: 2,
     });
   });
+
+  test('ignores a private provider definition that no longer parses', () => {
+    const settings = {
+      serve_catalog_models: true,
+      priority: 2,
+      private_provider: { name: 'Broken' },
+    };
+    const parsed = parseByokSettings(settings);
+    expect(parsed).toEqual({ serve_catalog_models: true, priority: 2 });
+    expect(servesCatalogModels(parsed)).toBe(true);
+    expect(getByokKeyPriority(parsed)).toBe(2);
+  });
+});
+
+describe('readByokPrivateProviderDefinition', () => {
+  const definition: ByokPrivateProviderDefinition = {
+    name: 'Acme',
+    base_url: 'https://llm.acme.example/v1',
+    api_kinds: ['chat_completions'],
+    client_provider: 'openrouter',
+    reasoning_format: 'reasoning-details',
+    models: [
+      { id: 'acme/coder', internal_id: 'coder', context_length: 10, max_completion_tokens: 5 },
+    ],
+  };
+
+  test('reads the definition of an organization private provider key only', () => {
+    const row = {
+      provider_id: 'private-a1b2c3d4e5',
+      organization_id: 'org-id',
+      settings: { priority: 1, private_provider: definition },
+    };
+    expect(readByokPrivateProviderDefinition(row)).toEqual(definition);
+    expect(readByokPrivateProviderDefinition({ ...row, organization_id: null })).toBeNull();
+    expect(readByokPrivateProviderDefinition({ ...row, provider_id: 'anthropic' })).toBeNull();
+  });
+
+  test('drops a definition that no longer parses and logs it', () => {
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    const read = readByokPrivateProviderDefinition({
+      provider_id: 'private-a1b2c3d4e5',
+      organization_id: 'org-id',
+      settings: { private_provider: { name: 'Broken' } },
+    });
+
+    expect(read).toBeNull();
+    expect(error).toHaveBeenCalledWith(
+      '[byok] Ignoring a private provider key with an invalid definition',
+      expect.objectContaining({ providerId: 'private-a1b2c3d4e5' })
+    );
+    error.mockRestore();
+  });
 });
 
 describe('getEnabledByokProviders', () => {
@@ -316,6 +375,93 @@ describe('getEnabledByokProviders', () => {
     await expect(getEnabledByokProviders(db, organizationOwner)).resolves.toEqual([
       { providerId: 'zai', serveCatalogModels: false },
     ]);
+  });
+});
+
+describe('enabledStoredByokKeys', () => {
+  function stored(keys: StoredByokKeys['keys']): StoredByokKeys {
+    return { keys, decrypt: async () => Promise.reject(new Error('not used')) };
+  }
+
+  test('keeps the enabled keys in stored order and drops the disabled ones', () => {
+    expect(
+      enabledStoredByokKeys(
+        stored([
+          { providerId: 'zai', serveCatalogModels: false, isEnabled: true, priority: 2 },
+          { providerId: 'openai', serveCatalogModels: true, isEnabled: false },
+          { providerId: 'anthropic', serveCatalogModels: true, isEnabled: true, priority: 0 },
+          { providerId: 'minimax', serveCatalogModels: false, isEnabled: false },
+          { providerId: 'moonshotai', serveCatalogModels: false, isEnabled: true },
+        ])
+      )
+    ).toEqual([
+      { providerId: 'zai', serveCatalogModels: false },
+      { providerId: 'anthropic', serveCatalogModels: true },
+      { providerId: 'moonshotai', serveCatalogModels: false },
+    ]);
+  });
+
+  test('keeps the definition of a private provider key, which catalog lookups need', () => {
+    const privateProvider = {
+      name: 'Acme',
+      base_url: 'https://llm.acme.example/v1',
+      api_kinds: ['chat_completions' as const],
+      client_provider: 'openrouter' as const,
+      reasoning_format: 'reasoning-details' as const,
+      models: [
+        { id: 'acme/coder', internal_id: 'coder', context_length: 1, max_completion_tokens: 1 },
+      ],
+    };
+
+    expect(
+      enabledStoredByokKeys(
+        stored([
+          {
+            providerId: 'private-a1b2c3d4e5',
+            serveCatalogModels: true,
+            isEnabled: true,
+            privateProvider,
+          },
+        ])
+      )
+    ).toEqual([{ providerId: 'private-a1b2c3d4e5', serveCatalogModels: true, privateProvider }]);
+  });
+
+  test('returns nothing without keys or with only disabled keys', () => {
+    expect(enabledStoredByokKeys(stored([]))).toEqual([]);
+    expect(
+      enabledStoredByokKeys(
+        stored([{ providerId: 'openai', serveCatalogModels: false, isEnabled: false }])
+      )
+    ).toEqual([]);
+  });
+
+  test('lists what getEnabledByokProviders lists, from the one stored read', async () => {
+    const user = await createUser();
+    const owner = byokOwner(user.id, null);
+    await insertByokKey(owner, user.id, 'anthropic', '2026-01-01T00:00:00.000Z', {
+      settings: { serve_catalog_models: true, priority: 1 },
+    });
+    await insertByokKey(owner, user.id, 'minimax', '2026-01-02T00:00:00.000Z', {
+      settings: { priority: 0 },
+    });
+    await insertByokKey(owner, user.id, 'openai', '2026-01-03T00:00:00.000Z', {
+      isEnabled: false,
+    });
+
+    const enabled = enabledStoredByokKeys(await getStoredByokKeys(db, owner));
+
+    expect(enabled).toEqual(await getEnabledByokProviders(db, owner));
+    expect(enabled.map(key => key.providerId)).toEqual(['minimax', 'anthropic']);
+  });
+});
+
+describe('NO_STORED_BYOK_KEYS', () => {
+  test('holds no keys and decrypts none', async () => {
+    expect(enabledStoredByokKeys(NO_STORED_BYOK_KEYS)).toEqual([]);
+    await expect(NO_STORED_BYOK_KEYS.decrypt('openai')).rejects.toThrow(
+      'No enabled BYOK key for openai'
+    );
   });
 });
 

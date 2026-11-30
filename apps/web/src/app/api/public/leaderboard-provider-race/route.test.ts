@@ -4,19 +4,21 @@ import type { GET as RouteGet } from './route';
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: {
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = {
     get: jest.fn<() => Promise<string | null>>().mockResolvedValue(null),
     set: jest.fn<() => Promise<string>>().mockResolvedValue('OK'),
-  },
-}));
+  };
+  return { getRedisClient: async () => redisClient };
+});
 
 jest.mock('@/lib/snowflake', () => ({
   resolveSnowflakeConfig: jest.fn(),
+  getMissingSnowflakeEnvKeys: jest.fn(() => []),
   executeSnowflakeStatement: jest.fn(),
 }));
 
-type SnowflakeConfig = ReturnType<typeof resolveSnowflakeConfig>;
+type SnowflakeConfig = Awaited<ReturnType<typeof resolveSnowflakeConfig>>;
 
 const FAKE_CONFIG = {
   accountHost: 'test.snowflakecomputing.com',
@@ -42,7 +44,8 @@ async function loadGet(opts: {
   await jest.isolateModulesAsync(async () => {
     const snowflake = await import('@/lib/snowflake');
     const config = opts.config === undefined ? FAKE_CONFIG : opts.config;
-    jest.mocked(snowflake.resolveSnowflakeConfig).mockReturnValue(config);
+    jest.mocked(snowflake.resolveSnowflakeConfig).mockResolvedValue(config);
+    jest.mocked(snowflake.getMissingSnowflakeEnvKeys).mockReturnValue(config ? [] : ['SNOWFLAKE_PRIVATE_KEY_PEM']);
     if (opts.statementError) {
       jest.mocked(snowflake.executeSnowflakeStatement).mockRejectedValue(opts.statementError);
     } else {
@@ -110,7 +113,7 @@ describe('leaderboard provider race Snowflake source', () => {
   test('uses the configured database and schema', async () => {
     await jest.isolateModulesAsync(async () => {
       const snowflake = await import('@/lib/snowflake');
-      jest.mocked(snowflake.resolveSnowflakeConfig).mockReturnValue(FAKE_CONFIG);
+      jest.mocked(snowflake.resolveSnowflakeConfig).mockResolvedValue(FAKE_CONFIG);
       const executeStatement = jest.mocked(snowflake.executeSnowflakeStatement);
       executeStatement.mockReset().mockResolvedValue([]);
       const { GET } = await import('./route');

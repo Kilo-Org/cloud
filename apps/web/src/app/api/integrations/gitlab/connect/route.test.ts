@@ -66,7 +66,7 @@ describe('GET /api/integrations/gitlab/connect', () => {
       user: { id: USER_ID },
       authFailedResponse: null,
     } as never);
-    mockedCreateGitLabOAuthState.mockReturnValue('signed-gitlab-state');
+    mockedCreateGitLabOAuthState.mockResolvedValue('signed-gitlab-state');
     mockedStoreGitLabOAuthCredentials.mockResolvedValue('cached-credentials-ref');
     mockedBuildGitLabOAuthUrl.mockReturnValue('https://gitlab.com/oauth/authorize?state=signed');
   });

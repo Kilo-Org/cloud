@@ -59,7 +59,7 @@ function refresherEvents(): Promise<string[]> {
 }
 
 async function o11yBundle() {
-  const result = await getBundleStub(env, config, 'o11y').getBundle('o11y', 'development', {});
+  const result = await getBundleStub(env, config, 'o11y').getBundle('o11y', 'staging', {});
   if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
   return result;
 }
@@ -85,7 +85,7 @@ describe('manager login', () => {
       {
         issuer: `${config.issuer}/manager-auth`,
         audience: 'https://manager.sts-test.invalid/identities/test-identity-id',
-        subject: 'sts:development:refresher',
+        subject: 'sts:staging:refresher',
         algorithms: ['ES256'],
       }
     );
@@ -103,7 +103,7 @@ describe('manager login', () => {
     await refresher.refreshAll();
     await refresher.refreshAll();
     expect(manager.loginBodies).toHaveLength(1);
-    expect(manager.reads).toHaveLength(4);
+    expect(manager.reads).toHaveLength(6);
   });
 
   it('logs in again when the token has less than a minute left', async () => {
@@ -116,14 +116,15 @@ describe('manager login', () => {
 });
 
 describe('manager reads', () => {
-  it('reads /workloads and /shared recursively with references and imports off', async () => {
+  it('reads /workloads, /shared and /ci recursively with references and imports off', async () => {
     const manager = installManager({ secrets: MANAGER });
     await getRefresherStub(env, config).refreshAll();
 
-    expect(manager.reads.map(read => read.folder).sort()).toEqual(['/shared', '/workloads']);
+    // Staging serves GitHub policies, so the refresher reads /ci as well.
+    expect(manager.reads.map(read => read.folder).sort()).toEqual(['/ci', '/shared', '/workloads']);
     for (const read of manager.reads) {
       expect(read.url.searchParams.get('projectId')).toBe('test-project-id');
-      expect(read.url.searchParams.get('environment')).toBe('development');
+      expect(read.url.searchParams.get('environment')).toBe('staging');
       expect(read.url.searchParams.get('recursive')).toBe('true');
       expect(read.url.searchParams.get('expandSecretReferences')).toBe('false');
       expect(read.url.searchParams.get('includeImports')).toBe('false');
@@ -148,7 +149,7 @@ describe('manager reads', () => {
 
     const auditRelay = await getBundleStub(env, config, 'audit-relay').getBundle(
       'audit-relay',
-      'development',
+      'staging',
       {}
     );
     if (auditRelay.status !== 'ok') throw new Error('expected ok');
@@ -164,8 +165,9 @@ describe('manager reads', () => {
     await refresher.refreshAll();
     await refresher.refreshAll();
 
-    const revalidations = manager.reads.slice(2);
+    const revalidations = manager.reads.slice(3);
     expect(revalidations.map(read => read.ifNoneMatch).sort()).toEqual([
+      '"ci-1"',
       '"shared-1"',
       '"workloads-1"',
     ]);
@@ -293,7 +295,7 @@ describe('the /ci folder', () => {
     'o11y.yaml': o11yPolicy,
     'ci-release.yaml': `
 workload: ci-release
-environments: [development]
+environments: [staging]
 identity:
   kind: github-oidc
   repository: acme/repo
@@ -355,7 +357,7 @@ secrets: [CI_RELEASE_KEY]
     expect(await ciBundleRow()).toEqual({ stale: 1, fetched_at: firstCopy.fetched_at });
     expect(warn).toHaveBeenCalledWith(
       'sts: /ci read failed; CI bundles keep their last copy, marked stale',
-      expect.objectContaining({ environment: 'development' })
+      expect.objectContaining({ environment: 'staging' })
     );
   });
 

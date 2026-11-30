@@ -172,13 +172,13 @@ function buildTerminalUrl(params: {
   return `/terminal?${search.toString()}`;
 }
 
-function createTerminalTicket(params: {
+async function createTerminalTicket(params: {
   userId: string;
   organizationId: string;
   cloudAgentSessionId: string;
   ptyId: string;
 }) {
-  const signed = signStreamTicket({
+  const signed = await signStreamTicket({
     purpose: 'terminal',
     userId: params.userId,
     cloudAgentSessionId: params.cloudAgentSessionId,
@@ -1031,7 +1031,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           cols: input.cols,
           rows: input.rows,
         });
-        const terminalTicket = createTerminalTicket({
+        const terminalTicket = await createTerminalTicket({
           userId: ctx.user.id,
           organizationId: input.organizationId,
           cloudAgentSessionId: input.cloudAgentSessionId,
@@ -1078,7 +1078,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         });
       }
 
-      const { ticket, expiresAt } = signPreviewTicket({
+      const { ticket, expiresAt } = await signPreviewTicket({
         userId: ctx.user.id,
         port: input.port,
         organizationId: input.organizationId,
@@ -1136,7 +1136,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         cloudAgentSessionId: input.cloudAgentSessionId,
       });
 
-      return createTerminalTicket({
+      return await createTerminalTicket({
         userId: ctx.user.id,
         organizationId: input.organizationId,
         cloudAgentSessionId: input.cloudAgentSessionId,

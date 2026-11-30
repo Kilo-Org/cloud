@@ -1,10 +1,13 @@
 import { z } from 'zod';
 import type { CreditTransactionForBlocks } from '@kilocode/web-shared/lib/creditExpiration';
-import { promoCreditCategoriesByKey } from '@kilocode/web-shared/lib/promoCreditCategories';
+import type { PromoCreditCategoryConfig } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
 import { CREDIT_CAMPAIGN_CATEGORY_PREFIX } from '@/lib/credit-campaigns-shared';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
 import { computeExpiration, computeCreditLotAllocations } from '@kilocode/db/credit-expiration';
 import { toNonNullish } from '@/lib/utils';
+
+/** `getPromoCreditCategoriesByKey()`, resolved by the caller for this request. */
+type PromoCategoriesByKey = ReadonlyMap<string, PromoCreditCategoryConfig>;
 
 type EntityForCreditBlocks = {
   id: string;
@@ -115,6 +118,7 @@ export function getCreditBlocks(
   now: Date,
   entity: EntityForCreditBlocks,
   kilo_user_id: string,
+  promoCategoriesByKey: PromoCategoriesByKey,
   codingPlanNamesBySubscription: ReadonlyMap<string, string> = new Map()
 ) {
   const paidTransactionsCount = transactions.filter(
@@ -241,7 +245,7 @@ export function getCreditBlocks(
                 amount_mUsd: source.amount_microdollars,
                 is_free: source.is_free,
                 credit_source: source.credit_source ?? null,
-                kind: creditGrantReasonOf(source.credit_category ?? null),
+                kind: creditGrantReasonOf(source.credit_category ?? null, promoCategoriesByKey),
               }
             : null,
       };
@@ -344,7 +348,10 @@ const WELCOME_CREDIT_CATEGORIES: Readonly<Record<string, true>> = {
  * program names how the grant was earned; a category the promo registry
  * defines, or an admin-created campaign, prints as a promotion.
  */
-export function creditGrantReasonOf(creditCategory: string | null): CreditGrantReason {
+export function creditGrantReasonOf(
+  creditCategory: string | null,
+  promoCategoriesByKey: PromoCategoriesByKey
+): CreditGrantReason {
   // `referral` is the admin Referral/Review grant; the two self-service bonuses
   // carry the `referral-` prefix.
   if (creditCategory === 'referral' || creditCategory?.startsWith('referral-')) {
@@ -369,7 +376,7 @@ export function creditGrantReasonOf(creditCategory: string | null): CreditGrantR
     // so the registry is the only place that knows them. `obsolete` still marks
     // member-visible grants that predate the current catalogue, so it does not
     // disqualify one; only a category written as a debit does.
-    const promo = promoCreditCategoriesByKey.get(creditCategory);
+    const promo = promoCategoriesByKey.get(creditCategory);
     if (promo != null && !promo.expect_negative_amount) {
       return 'promotional';
     }

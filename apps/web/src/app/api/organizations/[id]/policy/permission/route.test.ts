@@ -137,14 +137,14 @@ function requireTag(response: Response): string {
   return tag;
 }
 
-function accountToken(account: User, organizationId?: string): string {
+function accountToken(account: User, organizationId?: string): Promise<string> {
   return generateApiToken(account, organizationId ? { organizationId } : undefined, {
     expiresIn: TOKEN_EXPIRY.thirtyDays,
   });
 }
 
 test('returns a disabled envelope and matches only the exact opaque tag', async () => {
-  const token = accountToken(member);
+  const token = await accountToken(member);
   const initial = await request({ token });
   expect(initial.status).toBe(200);
   expect(initial.headers.get('Cache-Control')).toBe('private, no-store');
@@ -170,9 +170,26 @@ test('returns a disabled envelope and matches only the exact opaque tag', async 
 test('rejects missing bearer, wrong organization binding, and non-members', async () => {
   expect((await request()).status).toBe(401);
   const outsider = await createUser();
-  expect((await request({ token: accountToken(outsider) })).status).toBe(403);
-  const bound = accountToken(member, crypto.randomUUID());
+  expect((await request({ token: await accountToken(outsider) })).status).toBe(403);
+  const bound = await accountToken(member, crypto.randomUUID());
   expect((await request({ token: bound })).status).toBe(403);
+});
+
+test('does not match validators across accounts or organizations', async () => {
+  const otherOrganization = await createOrganization();
+  await addMember(member, otherOrganization);
+  const token = await accountToken(member);
+  const original = await request({ token });
+  const tag = requireTag(original);
+
+  const otherAccount = await request({ token: await accountToken(owner), tag });
+  expect(otherAccount.status).toBe(200);
+  expect(await otherAccount.text()).toBe(await original.text());
+  expect(requireTag(otherAccount)).not.toBe(tag);
+
+  const otherOrg = await request({ id: otherOrganization, token, tag });
+  expect(otherOrg.status).toBe(200);
+  expect(requireTag(otherOrg)).not.toBe(tag);
 });
 
 test('selects generic and matching OS layers from named policies', async () => {
@@ -182,7 +199,7 @@ test('selects generic and matching OS layers from named policies', async () => {
     by_os: { windows: { tools: { browser_open: 'deny' } } },
   });
   await link({ type: 'default' }, 'agent_permissions', agent);
-  const token = accountToken(member);
+  const token = await accountToken(member);
 
   const windows = await (await request({ token, query: '?os=windows' })).json();
   expect(windows.policy.agent_permissions.layers).toEqual([
@@ -202,7 +219,7 @@ test('scopes the validator to the execution OS even for identical responses', as
   await enable();
   const config = await seed('client_configuration', 'Privacy', { disable_telemetry: true });
   await link({ type: 'default' }, 'client_configuration', config);
-  const token = accountToken(member);
+  const token = await accountToken(member);
 
   const windows = await request({ token, query: '?os=windows' });
   const linux = await request({ token, query: '?os=linux' });
@@ -214,7 +231,7 @@ test('scopes the validator to the execution OS even for identical responses', as
 });
 
 test('rejects malformed, unknown, duplicate, and unexpected OS selectors with no ETag', async () => {
-  const token = accountToken(member);
+  const token = await accountToken(member);
   for (const query of [
     '?os=',
     '?os=Windows',

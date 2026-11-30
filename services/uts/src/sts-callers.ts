@@ -1,4 +1,4 @@
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import {
   UTS_ACCOUNT_AUDIENCE,
   UTS_ACCOUNT_IMPORT_SCOPE,
@@ -35,6 +35,14 @@ export const STS_CALLER_WORKLOADS: Readonly<
   development: { exchange: [UTS_TOKEN_EXCHANGE_ACTOR], internal: [...UTS_INTERNAL_WORKLOADS] },
 };
 
+/**
+ * The STS environment a UTS environment verifies and admits STS tokens for: a local development
+ * deployment reads staging's STS, so it shares staging's issuer, key set and `env` claims.
+ */
+function stsEnvironmentOf(environment: UtsEnvironment): StsEnvironment {
+  return environment === 'development' ? 'staging' : environment;
+}
+
 /** The STS scopes of audience `uts`: the broker exchange and every `/internal/` route. */
 const UTS_STS_SCOPES = [
   ...new Set([
@@ -57,14 +65,15 @@ const RetryAfterSchema = z.coerce.number().int().positive();
 let held: { key: string; verifier: Verifier<false> } | null = null;
 
 function verifierFor(config: UtsConfig, jwks: (issuer: string) => JwksSource): Verifier<false> {
-  const issuer = STS_ISSUERS[config.environment];
-  const key = `${config.environment}|${issuer}`;
+  const environment = stsEnvironmentOf(config.environment);
+  const issuer = STS_ISSUERS[environment];
+  const key = `${environment}|${issuer}`;
   if (held?.key !== key) {
     held = {
       key,
       verifier: createVerifier({
         audience: UTS_ACCOUNT_AUDIENCE,
-        environment: config.environment,
+        environment,
         resourceMetadataUrl: `${config.endpoints.issuer}/.well-known/oauth-protected-resource`,
         sts: {
           issuer,

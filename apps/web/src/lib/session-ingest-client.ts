@@ -8,11 +8,15 @@ import {
   SESSION_INGEST_WORKER_URL,
 } from '@kilocode/web-shared/lib/config.server';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
-import { resolveServiceSenderAuth, serviceSenderHeaders } from '@/lib/service-sender-auth';
+import {
+  resolveServiceSenderAuth,
+  serviceSenderHeaders,
+} from '@kilocode/web-shared/lib/service-sender-auth';
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
   ServiceFetchTimeoutError,
   fetchWithinBudget,
+  withinBudget,
 } from '@/lib/bounded-service-fetch';
 import {
   toSharedTranscriptMessages,
@@ -206,7 +210,7 @@ export async function fetchSessionSnapshot(
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
-  const token = generateBoundedInternalServiceToken(userId, {
+  const token = await generateBoundedInternalServiceToken(userId, {
     audience: SESSION_INGEST_AUDIENCE,
     expiresIn: 60 * 60,
   });
@@ -302,7 +306,7 @@ export async function fetchSessionMessagesPage(
     query ? `?${query}` : ''
   }`;
 
-  const token = generateBoundedInternalServiceToken(userId, {
+  const token = await generateBoundedInternalServiceToken(userId, {
     audience: SESSION_INGEST_AUDIENCE,
     expiresIn: 60 * 60,
   });
@@ -366,7 +370,7 @@ export async function fetchSessionDiff(
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
-  const token = generateBoundedInternalServiceToken(userId, {
+  const token = await generateBoundedInternalServiceToken(userId, {
     audience: SESSION_INGEST_AUDIENCE,
     expiresIn: 60 * 60,
   });
@@ -456,7 +460,7 @@ export async function shareSession(
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
-  const token = generateBoundedInternalServiceToken(userId, {
+  const token = await generateBoundedInternalServiceToken(userId, {
     audience: SESSION_INGEST_AUDIENCE,
     expiresIn: 60 * 60,
   });
@@ -503,7 +507,7 @@ export async function unshareSession(sessionId: string, userId: string): Promise
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
-  const token = generateBoundedInternalServiceToken(userId, {
+  const token = await generateBoundedInternalServiceToken(userId, {
     audience: SESSION_INGEST_AUDIENCE,
     expiresIn: 60 * 60,
   });
@@ -686,21 +690,6 @@ export async function fetchSharedSession(shareToken: string): Promise<SharedSess
   };
 }
 
-/**
- * `work` if it settles within `budgetMs`, else a `ServiceFetchTimeoutError`
- * naming the whole budget: a cold STS mint counts against the same upstream
- * budget as the fetch it precedes.
- */
-async function withinBudget<T>(work: Promise<T>, budgetMs: number): Promise<T> {
-  const expired = Promise.withResolvers<never>();
-  const timer = setTimeout(() => expired.reject(new ServiceFetchTimeoutError(budgetMs)), budgetMs);
-  try {
-    return await Promise.race([work, expired.promise]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 export async function invalidateOrganizationSessionAccess(
   kiloUserId: string,
   organizationId: string
@@ -774,7 +763,7 @@ export async function deleteSession(sessionId: string, userId: string): Promise<
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
-  const token = generateBoundedInternalServiceToken(userId, {
+  const token = await generateBoundedInternalServiceToken(userId, {
     audience: SESSION_INGEST_AUDIENCE,
     expiresIn: 60 * 60,
   });

@@ -12,9 +12,9 @@ import {
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
  * environment suffix) mapped to the binding it reads today. `INTERNAL_API_SECRET`,
- * `NEXTAUTH_SECRET`, `OPENROUTER_API_KEY` and `O11Y_CF_AE_API_TOKEN` resolve from `/shared`;
- * `AUTO_ROUTING_DECISION_SECRET` from `/workloads/auto-routing`. services/sts/policy/
- * auto-routing.yaml grants all five.
+ * `NEXTAUTH_SECRET`, `OPENROUTER_API_KEY`, `O11Y_CF_AE_API_TOKEN` and
+ * `AUTO_ROUTING_DECISION_SECRET` all resolve from `/shared`; services/sts/policy/auto-routing.yaml
+ * grants all five.
  */
 const BINDINGS = {
   INTERNAL_API_SECRET: 'INTERNAL_API_SECRET_PROD',
@@ -89,17 +89,40 @@ export async function readAutoRoutingSecret(
   ctx?: SecretsExecutionContext
 ): Promise<string> {
   if (secretsSource(env) === 'sts') {
-    const binding = env.STS as BundleBinding | undefined;
+    const binding = env.STS;
     if (binding === undefined) {
       throw new Error('SECRETS_SOURCE is "sts" but the STS service binding is missing');
     }
-    let client = stsClients.get(binding);
-    if (client === undefined) {
-      client = createWorkerSecrets(binding);
-      stsClients.set(binding, client);
-    }
-    return client.get(name, ctx);
+    return readBundleSecret(binding, name, ctx);
   }
+  return readSecretsStoreSecret(env, name);
+}
+
+/**
+ * Reads one secret from the STS bundle over `binding`, whatever `SECRETS_SOURCE` selects, through
+ * the isolate's one client for that binding. The serving read above and the source comparison
+ * (src/secrets-compare.ts) share that client and its bundle.
+ */
+export async function readBundleSecret(
+  binding: NonNullable<AutoRoutingSecretsEnv['STS']>,
+  name: AutoRoutingSecretName,
+  ctx?: SecretsExecutionContext
+): Promise<string> {
+  // Both shapes name the one `SecretsBroker` binding; the bundle surface is the one read here.
+  const bundleBinding = binding as BundleBinding;
+  let client = stsClients.get(bundleBinding);
+  if (client === undefined) {
+    client = createWorkerSecrets(bundleBinding);
+    stsClients.set(bundleBinding, client);
+  }
+  return client.get(name, ctx);
+}
+
+/** Reads one secret from its legacy binding, whatever `SECRETS_SOURCE` selects. */
+export async function readSecretsStoreSecret(
+  env: AutoRoutingSecretsEnv,
+  name: AutoRoutingSecretName
+): Promise<string> {
   const bindingName = BINDINGS[name];
   const value = env[bindingName];
   if (value === undefined) {

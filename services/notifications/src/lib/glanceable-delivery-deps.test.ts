@@ -1,4 +1,5 @@
 import type { SessionLiveActivityContentState } from '@kilocode/notifications';
+import { DrizzleQueryError } from 'drizzle-orm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { sendLiveActivityApns } from './apns-live-activity';
@@ -10,9 +11,21 @@ import type * as ExpoPushModule from './expo-push';
 import { glanceableDeliveryDeps } from './glanceable-delivery-deps';
 import type { AndroidSessionSend, SessionCardSend } from './session-card-delivery';
 
-// Every registration read finds no row; only the provider gate is under test.
+// Registration reads find no row unless a test sets `fakeDb.rows`; only the
+// provider gate and the cleanup failure label are under test.
+const fakeDb = vi.hoisted(() => ({
+  rows: [] as Record<string, unknown>[],
+  deleteError: undefined as Error | undefined,
+}));
 vi.mock('@kilocode/db/client', () => ({
-  getWorkerDb: () => ({ select: () => ({ from: () => ({ where: async () => [] }) }) }),
+  getWorkerDb: () => ({
+    select: () => ({ from: () => ({ where: async () => fakeDb.rows }) }),
+    delete: () => ({
+      where: async () => {
+        if (fakeDb.deleteError) throw fakeDb.deleteError;
+      },
+    }),
+  }),
 }));
 vi.mock('./expo-push', async importOriginal => ({
   ...(await importOriginal<typeof ExpoPushModule>()),
@@ -49,7 +62,7 @@ const ANDROID_SESSION_SEND: AndroidSessionSend = {
 };
 const OPEN_GATES: [string, { WORKER_ENV: string; NOTIFICATIONS_PUSH_ENABLED: string }][] = [
   ['staging, switch true', { WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' }],
-  ['production, switch false', { WORKER_ENV: 'production', NOTIFICATIONS_PUSH_ENABLED: 'false' }],
+  ['development, switch false', { WORKER_ENV: 'development', NOTIFICATIONS_PUSH_ENABLED: 'false' }],
 ];
 
 function fakeEnv(vars: Record<string, unknown>) {
@@ -84,7 +97,6 @@ describe('glanceableDeliveryDeps staging push gate', () => {
   it.each([
     ['absent', {}],
     ['false', { NOTIFICATIONS_PUSH_ENABLED: 'false' }],
-    ['absent under the STS source', { SECRETS_SOURCE: 'sts' }],
   ])('sends nothing in staging when the switch is %s', async (_label, vars) => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -146,5 +158,38 @@ describe('glanceableDeliveryDeps staging push gate', () => {
     }
     expect(sendWidgetApns).toHaveBeenCalledOnce();
     expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].credentials).toEqual(credentials);
+  });
+});
+
+describe('glanceableDeliveryDeps activity token cleanup', () => {
+  it('rejects with only a fixed label when an expired session row delete fails', async () => {
+    const token = 'ios-session-token-secret';
+    fakeDb.rows = [
+      {
+        token,
+        sessionId: 'ses_1',
+        kind: 'ios_session_activity',
+        id: 'row-1',
+        updated_at: '2026-11-28T00:00:00.000Z',
+        expired: true,
+      },
+    ];
+    // A database error's message is the SQL plus its params.
+    fakeDb.deleteError = new DrizzleQueryError(
+      'delete from "user_activity_tokens" where "token" = $1',
+      [token],
+      new Error('connection reset')
+    );
+    const { env } = fakeEnv({ WORKER_ENV: 'production' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      await expect(deps.listIosSessionActivityTokens?.('user-1', null)).rejects.toThrow(
+        /^notifications_activity_token_cleanup_failed \(DrizzleQueryError\)$/
+      );
+    } finally {
+      fakeDb.rows = [];
+      fakeDb.deleteError = undefined;
+    }
   });
 });

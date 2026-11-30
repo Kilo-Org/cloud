@@ -1,25 +1,33 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import type { TRPCError } from '@trpc/server';
+import { SESSION_CHECK_UNAVAILABLE_DIGEST } from '@kilocode/web-shared/lib/uts-bff/session-check';
 
 /**
  * The switch and the cookie names of the `kilo-web` browser sessions (design 5.1, 5.5). This
  * module stays light, so the session read can ask whether the deployment serves UTS browser
  * sessions, and whether the request carries their cookie, without loading the UTS client.
  *
- * `UTS_BROWSER_SESSIONS=on` turns the routes and the session read on, and only in the three
+ * `UTS_BROWSER_SESSIONS=on` enables issuance and the unscoped transition read, and only in the three
  * deployments UTS registers a `kilo-web` callback for: Vercel production, the `staging` custom
  * environment, and a process outside Vercel (local development and tests: `VERCEL` unset, and
  * `VERCEL_ENV` and `VERCEL_TARGET_ENV` each unset or `development`, the value the tracked
  * `apps/web/.env.test` carries; `adminNetworkDecision` reads it the same way). A deployment is
  * `production` or `preview`, so a Vercel build with a missing variable never gets cookies without
  * the `__Host-` prefix. Any other value, and every other deployment (a preview), leaves them off:
- * the routes answer 404 and the NextAuth session is read exactly as before.
+ * untagged NextAuth session is read as before. Scoped read and end still use their registered deployment.
  */
 export function utsBrowserSessionEnvironment(
   runtime: Readonly<Record<string, string | undefined>> = process.env
 ): UtsEnvironment | null {
-  if (runtime.UTS_BROWSER_SESSIONS !== 'on') return null;
+  return runtime.UTS_BROWSER_SESSIONS === 'on'
+    ? utsBrowserSessionServingEnvironment(runtime)
+    : null;
+}
+
+export function utsBrowserSessionServingEnvironment(
+  runtime: Readonly<Record<string, string | undefined>> = process.env
+): UtsEnvironment | null {
   const { VERCEL: vercel, VERCEL_ENV: environment, VERCEL_TARGET_ENV: target } = runtime;
   if (environment === 'production' && target === 'production') return 'production';
   if (environment === 'preview' && target === 'staging') return 'staging';
@@ -30,13 +38,29 @@ export function utsBrowserSessionEnvironment(
 
 /**
  * A UTS browser session that could not be checked (UTS, its client key or its answer unavailable).
- * The request is neither signed in nor signed out: a page shows an error instead of the sign-in
- * redirect, and an API answers 503 with `Retry-After`.
+ * The request is neither signed in nor signed out: a page shows the retry state of the global
+ * error boundary, found by its digest (Next keeps a thrown error's own digest), instead of the
+ * sign-in redirect, and an API answers 503 with `Retry-After`.
  */
 export class SessionCheckUnavailableError extends Error {
+  readonly digest = SESSION_CHECK_UNAVAILABLE_DIGEST;
+
   constructor(readonly retryAfterSeconds: number | null) {
     super('The browser session could not be checked; retry later');
     this.name = 'SessionCheckUnavailableError';
+  }
+}
+
+/**
+ * For a page: throws `SessionCheckUnavailableError` when the auth answer's UTS browser session
+ * could not be checked, so the page never treats that request as signed out. Where UTS browser
+ * sessions are off no answer carries `sessionCheckUnavailable`, and this never throws.
+ */
+export function throwIfSessionCheckUnavailable(auth: {
+  sessionCheckUnavailable?: { retryAfterSeconds: number | null };
+}): void {
+  if (auth.sessionCheckUnavailable) {
+    throw new SessionCheckUnavailableError(auth.sessionCheckUnavailable.retryAfterSeconds);
   }
 }
 

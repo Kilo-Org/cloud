@@ -144,9 +144,9 @@ export async function grantCreditCampaignBonus(
  * TS category map load.
  */
 export async function isCreditCategoryCollision(credit_category: string): Promise<boolean> {
-  const { promoCreditCategoriesByKey } =
+  const { getPromoCreditCategoriesByKey } =
     await import('@kilocode/web-shared/lib/promoCreditCategories');
-  return promoCreditCategoriesByKey.has(credit_category);
+  return (await getPromoCreditCategoriesByKey()).has(credit_category);
 }
 
 /**

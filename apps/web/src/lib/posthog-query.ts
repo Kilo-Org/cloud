@@ -1,7 +1,8 @@
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { posthogQueryRedisKey } from '@kilocode/web-shared/lib/redis-keys';
-import * as z from 'zod';
+import type * as z from 'zod';
 
 /**
  * NOTE: This is a copy from the landing page project.
@@ -13,8 +14,16 @@ export type PostHogQueryResponse =
       status: 'ok';
       body: { results?: unknown[][] };
     }
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  | { status: 'error'; statusCode: number; error: any };
+  | { status: 'error'; statusCode: number; error: { error: string } };
+
+function isPostHogQueryBody(body: unknown): body is { results?: unknown[][] } {
+  return (
+    typeof body === 'object' &&
+    body !== null &&
+    !Array.isArray(body) &&
+    (!('results' in body) || (Array.isArray(body.results) && body.results.every(Array.isArray)))
+  );
+}
 
 /**
  * Execute a HogQL query against PostHog's query API
@@ -24,7 +33,7 @@ export type PostHogQueryResponse =
  * @returns Query response with results or error
  */
 export async function posthogQuery(name: string, query: string): Promise<PostHogQueryResponse> {
-  const apiKey = getEnvVariable('POSTHOG_QUERY_API_KEY');
+  const apiKey = await readServerSecret('POSTHOG_QUERY_API_KEY');
   if (!apiKey) {
     throw new Error('No PostHog Query API Key');
   }
@@ -32,7 +41,7 @@ export async function posthogQuery(name: string, query: string): Promise<PostHog
   const response = await fetch('https://us.posthog.com/api/projects/141915/query/', {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${apiKey}`,
+      Authorization: providerApiKeyHeaderValue(apiKey, 'bearer'),
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
@@ -43,20 +52,21 @@ export async function posthogQuery(name: string, query: string): Promise<PostHog
       name,
     }),
     cache: 'no-store',
+  }).catch(() => {
+    throw new Error('PostHog query request failed');
   });
 
   if (!response.ok) {
     return {
       status: 'error',
       statusCode: response.status,
-      error: await response.json().catch(() => ({ error: 'Unknown error' })),
+      error: { error: 'PostHog query rejected' },
     };
   }
 
-  return {
-    status: 'ok',
-    body: await response.json(),
-  };
+  const body: unknown = await response.json().catch(() => null);
+  if (!isPostHogQueryBody(body)) throw new Error('PostHog query returned invalid payload');
+  return { status: 'ok', body };
 }
 
 const CACHE_TTL_SECONDS = 60 * 60 * 24; // 24 hours
@@ -66,7 +76,7 @@ export function cachedPosthogQuery<Output>(schema: z.ZodType<Output[]>) {
   const parse = (name: string, raw: unknown): Output[] => {
     const result = schema.safeParse(raw);
     if (!result.success) {
-      throw new Error(`${name} parse failed: ${z.prettifyError(result.error)}`);
+      throw new Error(`${name} parse failed`);
     }
     return result.data;
   };
@@ -81,9 +91,16 @@ export function cachedPosthogQuery<Output>(schema: z.ZodType<Output[]>) {
 
     const key = posthogQueryRedisKey(name);
 
-    const cached = await redisClient.get<string>(key);
+    const redis = await getRedisClient();
+    const cached = await redis.get<string>(key);
     if (cached !== null) {
-      const data = parse(name, JSON.parse(cached));
+      let raw: unknown;
+      try {
+        raw = JSON.parse(cached);
+      } catch {
+        throw new Error(`${name} parse failed`);
+      }
+      const data = parse(name, raw);
       memoryCache.set(name, { value: data, at: Date.now() });
       return data;
     }
@@ -91,14 +108,14 @@ export function cachedPosthogQuery<Output>(schema: z.ZodType<Output[]>) {
     const startTime = performance.now();
     const response = await posthogQuery(name, query);
     if (response.status !== 'ok') {
-      throw new Error(`${name} query failed: ${JSON.stringify(response.error, undefined, 2)}`);
+      throw new Error(`${name} query failed: HTTP ${response.statusCode}`);
     }
     const data = parse(name, response.body.results);
     console.debug(
       `[cachedPosthogQuery] ${name} returned ${data.length} rows in ${performance.now() - startTime}ms`
     );
 
-    await redisClient.set(key, JSON.stringify(response.body.results), { ex: CACHE_TTL_SECONDS });
+    await redis.set(key, JSON.stringify(response.body.results), { ex: CACHE_TTL_SECONDS });
     memoryCache.set(name, { value: data, at: Date.now() });
 
     return data;

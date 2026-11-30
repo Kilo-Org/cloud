@@ -2797,9 +2797,17 @@ export const microdollar_usage = pgTable(
     provider: text(),
     model: text(),
     requested_model: text(),
+    /**
+     * OBSOLETE: OpenRouter's cache discount, only ever known from its generation lookup. Nothing
+     * reads or writes it. Drop it in a later migration.
+     */
     cache_discount: bigint({ mode: 'number' }),
     has_error: boolean().default(false).notNull(),
-    // Abuse classification: positive = abuse, negative = not abuse, 0 = not yet classified
+    /**
+     * OBSOLETE: the abuse classification (positive = abuse, negative = not abuse, 0 = not yet
+     * classified). Nothing has set it since early 2026, and nothing reads or writes it; new rows
+     * get the default 0. Drop it in a later migration, together with its indexes.
+     */
     abuse_classification: smallint().default(0).notNull().$type<AbuseClassification>(),
     organization_id: uuid(),
     inference_provider: text(),
@@ -2904,35 +2912,6 @@ export const microdollar_usage_daily_repairs = pgTable(
 
 export type MicrodollarUsageDailyRepair = typeof microdollar_usage_daily_repairs.$inferSelect;
 
-// Obsolete: replaced by `leaderboard_usage_hourly`. Nothing reads or writes this
-// table any more; drop it in a later migration.
-export const leaderboard_usage_daily = pgTable(
-  'leaderboard_usage_daily',
-  {
-    id: uuid()
-      .notNull()
-      .default(sql`pg_catalog.gen_random_uuid()`)
-      .primaryKey(),
-    usage_date: date({ mode: 'string' }).notNull(),
-    provider: text(),
-    requested_model: text(),
-    model: text(),
-    inference_provider: text(),
-    mode: text(),
-    // Usage without a metadata row, or with a NULL flag, counts as not BYOK.
-    is_user_byok: boolean().notNull(),
-    input_tokens: bigint({ mode: 'number' }).notNull(),
-    output_tokens: bigint({ mode: 'number' }).notNull(),
-    cache_hit_tokens: bigint({ mode: 'number' }).notNull(),
-    cost_microdollars: bigint({ mode: 'number' }).notNull(),
-    request_count: bigint({ mode: 'number' }).notNull(),
-    error_count: bigint({ mode: 'number' }).notNull(),
-  },
-  table => [index('IDX_leaderboard_usage_daily_usage_date').on(table.usage_date)]
-);
-
-export type LeaderboardUsageDaily = typeof leaderboard_usage_daily.$inferSelect;
-
 // Global per-hour usage rollup behind the public leaderboard routes, with no
 // user or organization dimension. Each UTC hour is built whole from recent
 // usage by the `leaderboard-usage-hourly-rollup` cron. Leaderboard filters are
@@ -2985,20 +2964,27 @@ export const microdollar_usage_metadata = pgTable(
     http_ip_id: integer().references(() => http_ip.http_ip_id),
     vercel_ip_city_id: integer().references(() => vercel_ip_city.vercel_ip_city_id),
     vercel_ip_country_id: integer().references(() => vercel_ip_country.vercel_ip_country_id),
+    /** OBSOLETE: nothing reads or writes it. Drop it in a later migration. */
     vercel_ip_latitude: real(),
+    /** OBSOLETE: nothing reads or writes it. Drop it in a later migration. */
     vercel_ip_longitude: real(),
     ja4_digest_id: integer().references(() => ja4_digest.ja4_digest_id),
-    user_prompt_prefix: text(),
-    system_prompt_prefix_id: integer().references(
-      () => system_prompt_prefix.system_prompt_prefix_id
-    ),
     system_prompt_length: integer(),
     max_tokens: bigint({ mode: 'number' }),
+    /** OBSOLETE: nothing reads or writes it. Drop it in a later migration. */
     has_middle_out_transform: boolean(),
     status_code: smallint(),
+    /**
+     * OBSOLETE: the serving provider's own request id. Nothing reads or writes it; for Vercel it is
+     * also in the archived AI provider metadata. Drop it in a later migration.
+     */
     upstream_id: text(),
     finish_reason_id: integer(),
     latency: real(),
+    /**
+     * OBSOLETE: OpenRouter's moderation latency, only ever known from its generation lookup.
+     * Nothing reads or writes it. Drop it in a later migration.
+     */
     moderation_latency: real(),
     generation_time: real(),
     is_byok: boolean(),
@@ -3020,8 +3006,6 @@ export const microdollar_usage_metadata = pgTable(
     // and PDF parsing, excluding OpenRouter's BYOK fee. Null when not reported separately.
     non_inference_cost: bigint({ mode: 'number' }),
     is_free: boolean(),
-    abuse_delay: integer(),
-    abuse_downgraded_from: text(),
     system_prompt_kind_id: integer(),
   },
   table => [
@@ -3107,17 +3091,6 @@ export const vercel_ip_city = pgTable(
     uniqueIndex('UQ_vercel_ip_city').on(table.vercel_ip_city), // TODO include columns in migration!
   ]
 );
-export const system_prompt_prefix = pgTable(
-  'system_prompt_prefix',
-  {
-    system_prompt_prefix_id: serial().notNull().primaryKey(),
-    system_prompt_prefix: text().notNull(),
-  },
-  table => [
-    uniqueIndex('UQ_system_prompt_prefix').on(table.system_prompt_prefix), // TODO include columns in migration!
-  ]
-);
-
 export const ja4_digest = pgTable(
   'ja4_digest',
   {
@@ -3224,28 +3197,33 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   http_x_forwarded_for: text(),
   http_x_vercel_ip_city: text(),
   http_x_vercel_ip_country: text(),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   http_x_vercel_ip_latitude: real(),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   http_x_vercel_ip_longitude: real(),
   http_x_vercel_ja4_digest: text(),
   provider: text(),
   model: text(),
   requested_model: text(),
-  user_prompt_prefix: text(),
-  system_prompt_prefix: text(),
   system_prompt_length: integer(),
   http_user_agent: text(),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   cache_discount: bigint({ mode: 'number' }),
   max_tokens: bigint({ mode: 'number' }),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   has_middle_out_transform: boolean(),
   has_error: boolean().notNull(),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   abuse_classification: smallint().notNull().$type<AbuseClassification>(),
   organization_id: uuid(),
   inference_provider: text(),
   project_id: text(),
   status_code: smallint(),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   upstream_id: text(),
   finish_reason: text(),
   latency: real(),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   moderation_latency: real(),
   generation_time: real(),
   is_byok: boolean(),
@@ -3264,8 +3242,6 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   market_cost: bigint({ mode: 'number' }),
   non_inference_cost: bigint({ mode: 'number' }),
   is_free: boolean(),
-  abuse_delay: integer(),
-  abuse_downgraded_from: text(),
   system_prompt_kind: text(),
 }).as(sql`
   SELECT
@@ -3287,8 +3263,6 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
     mu.provider,
     mu.model,
     mu.requested_model,
-    meta.user_prompt_prefix,
-    spp.system_prompt_prefix,
     meta.system_prompt_length,
     ua.http_user_agent,
     mu.cache_discount,
@@ -3321,8 +3295,6 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
     meta.market_cost,
     meta.non_inference_cost,
     meta.is_free,
-    meta.abuse_delay,
-    meta.abuse_downgraded_from,
     spk.system_prompt_kind
   FROM ${microdollar_usage} mu
   LEFT JOIN ${microdollar_usage_metadata} meta ON mu.id = meta.id
@@ -3330,7 +3302,6 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   LEFT JOIN ${vercel_ip_city} city ON meta.vercel_ip_city_id = city.vercel_ip_city_id
   LEFT JOIN ${vercel_ip_country} country ON meta.vercel_ip_country_id = country.vercel_ip_country_id
   LEFT JOIN ${ja4_digest} ja4 ON meta.ja4_digest_id = ja4.ja4_digest_id
-  LEFT JOIN ${system_prompt_prefix} spp ON meta.system_prompt_prefix_id = spp.system_prompt_prefix_id
   LEFT JOIN ${http_user_agent} ua ON meta.http_user_agent_id = ua.http_user_agent_id
   LEFT JOIN ${finish_reason} frfr ON meta.finish_reason_id = frfr.finish_reason_id
   LEFT JOIN ${editor_name} edit ON meta.editor_name_id = edit.editor_name_id
@@ -5894,6 +5865,60 @@ export const passkey_sign_in_tickets = pgTable(
 
 export type PasskeySignInTicket = typeof passkey_sign_in_tickets.$inferSelect;
 export type NewPasskeySignInTicket = typeof passkey_sign_in_tickets.$inferInsert;
+
+export const web_browser_authorities = pgTable(
+  'web_browser_authorities',
+  {
+    binding_hash: text().primaryKey(),
+    generation: uuid().notNull(),
+    state: text({ enum: ['initial', 'live', 'ended'] }).notNull(),
+    family: text({ enum: ['uts', 'nextauth'] }),
+    credential_hash: text(),
+    user_id: text(),
+    expires_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    binding_expires_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    reservation_hash: text(),
+    reservation_action: text({ enum: ['issue', 'end', 'end_all'] }),
+    reservation_rotated: boolean().default(false).notNull(),
+    reservation_expires_at: timestamp({ withTimezone: true, mode: 'string' }),
+    last_end_hash: text(),
+  },
+  table => [
+    index('idx_web_browser_authorities_binding_expiry').on(table.binding_expires_at),
+    index('idx_web_browser_authorities_user_id').on(table.user_id),
+  ]
+);
+
+export const web_browser_continuations = pgTable(
+  'web_browser_continuations',
+  {
+    proof_hash: text().primaryKey(),
+    binding_hash: text()
+      .notNull()
+      .references(() => web_browser_authorities.binding_hash, { onDelete: 'cascade' }),
+    generation: uuid().notNull(),
+    kind: text({
+      enum: [
+        'oauth_start',
+        'uts_start',
+        'legacy_sign_in',
+        'passkey_start',
+        'passkey_current',
+        'sign_out',
+      ],
+    }).notNull(),
+    user_id: text(),
+    captcha_guid: uuid(),
+    facts: jsonb(),
+    expires_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+  },
+  table => [
+    index('idx_web_browser_continuations_binding').on(table.binding_hash),
+    index('idx_web_browser_continuations_expires_at').on(table.expires_at),
+    index('idx_web_browser_continuations_user_id').on(table.user_id),
+    index('idx_web_browser_continuations_captcha_guid').on(table.captcha_guid),
+  ]
+);
 
 /**
  * A one-time WebAuthn challenge for session-bound MFA step-up.

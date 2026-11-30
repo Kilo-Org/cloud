@@ -7,12 +7,11 @@ import {
   BreadcrumbSeparator,
 } from '@/components/ui/breadcrumb';
 import { UserAdminTabbedSections } from '@/app/admin/components/UserAdmin/UserAdminTabbedSections';
-import { promoCreditCategories } from '@kilocode/web-shared/lib/promoCreditCategories';
+import { getPromoCreditCategories } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { toGuiCreditCategory } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
 
-const guiCreditCategories = promoCreditCategories.map(toGuiCreditCategory);
-
-export function UserAdminDashboard({ ...user }: UserDetailProps) {
+export async function UserAdminDashboard({ ...user }: UserDetailProps) {
+  const guiCreditCategories = (await getPromoCreditCategories()).map(toGuiCreditCategory);
   const breadcrumbs = (
     <>
       <BreadcrumbItem>

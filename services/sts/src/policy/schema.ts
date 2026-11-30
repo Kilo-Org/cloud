@@ -56,6 +56,7 @@ export const JobWorkflowRefSchema = z
  * run was, so a policy that accepts it accepts nothing else and grants no production.
  */
 export const GITHUB_EVENTS = ['push', 'schedule', 'workflow_dispatch', 'workflow_run'] as const;
+const GithubEventListSchema = z.array(z.enum(GITHUB_EVENTS)).min(1).max(GITHUB_EVENTS.length);
 
 /** A production GitHub policy accepts only jobs that run on this ref (design 4.2). */
 export const GITHUB_PRODUCTION_REF = 'refs/heads/main';
@@ -128,7 +129,9 @@ export const GithubIdentitySchema = z.strictObject({
   environment: GithubEnvironmentSchema.optional(),
   refs: z.array(RefSchema).min(1).max(32).default([GITHUB_PRODUCTION_REF]),
   jobWorkflowRefs: z.array(JobWorkflowRefSchema).min(1).max(32),
-  events: z.array(z.enum(GITHUB_EVENTS)).min(1).max(GITHUB_EVENTS.length),
+  events: GithubEventListSchema,
+  /** Replaces `events` for the named entries in `jobWorkflowRefs`. */
+  jobWorkflowEvents: z.record(JobWorkflowRefSchema, GithubEventListSchema).optional(),
   /** Accept GitHub's default (name-only) subject too; see `GITHUB_LEGACY_SUBJECT_REPOSITORY`. */
   legacySubject: z.literal(true).optional(),
 });
@@ -222,12 +225,11 @@ export const VercelIdentitySchema = z.strictObject({
 
 /**
  * The STS environments a Vercel environment may read (design 6.2): only `production` reaches
- * production values; a preview runs code from any branch, so it reads development values; a custom
- * environment reads staging values only.
+ * production values; a preview runs code from any branch, so it reads staging values like a custom
+ * environment.
  */
 export function vercelStsEnvironments(environment: VercelEnvironment): readonly StsEnvironment[] {
-  if (typeof environment !== 'string') return ['staging'];
-  return environment === 'production' ? ['production'] : ['development'];
+  return environment === 'production' ? ['production'] : ['staging'];
 }
 
 export function vercelEnvironmentKey(environment: VercelEnvironment): string {
@@ -291,6 +293,87 @@ function usesCiBundleCarveOut(policy: Policy, identity: GithubIdentity): boolean
     policy.scopes.length === 0 &&
     policy.dynamic.length === 0 &&
     Object.keys(policy.environmentGrants).length === 0
+  );
+}
+
+/** M64: only the protected Cloud MCP release tag job may use this App-key bundle. */
+function usesKiloMcpReleaseBundleException(policy: Policy, identity: GithubIdentity): boolean {
+  const cloud = D53_M112_CI_BUNDLE_CARVE_OUT;
+  return (
+    policy.workload === 'ci-kilo-mcp-release' &&
+    identity.repository === cloud.repository &&
+    identity.repositoryId === cloud.repositoryId &&
+    identity.repositoryOwnerId === cloud.repositoryOwnerId &&
+    identity.environment === 'release-kilo-mcp' &&
+    identity.refs.length === 1 &&
+    identity.refs[0] === GITHUB_PRODUCTION_REF &&
+    identity.jobWorkflowRefs.length === 1 &&
+    identity.jobWorkflowRefs[0] ===
+      'Kilo-Org/cloud/.github/workflows/kilo-mcp-release.yml@refs/heads/main' &&
+    sameList(identity.events, CARVE_OUT_EVENTS) &&
+    identity.jobWorkflowEvents === undefined &&
+    policy.environments.length === 1 &&
+    policy.environments[0] === 'production' &&
+    policy.secrets.length === 1 &&
+    policy.secrets[0] === 'KILOCODE_MAINTAINER_APP_KEY' &&
+    policy.audiences.length === 0 &&
+    policy.scopes.length === 0 &&
+    policy.dynamic.length === 0 &&
+    Object.keys(policy.environmentGrants).length === 0
+  );
+}
+
+/**
+ * M64 (Igor, 2026-11-28): the Vercel decision job reads both projects' tokens to compare each
+ * serving deployment against the candidate, so it accepts `workflow_run` with `schedule` and
+ * `workflow_dispatch` and grants production. It is not in `D53_M112_CI_BUNDLE_CARVE_OUT`: that list
+ * is a broad allowance any later policy over the same file would inherit, while this job is the one
+ * exact caller. The exception is policy-local and pinned to the whole policy: one workload, one
+ * repository, one GitHub environment, one ref, one workflow file, its events, its manager
+ * environments and its secret names, with no token, dynamic or environment grant.
+ *
+ * The decision workflow is reusable, so its token carries its own `job_workflow_ref` whatever
+ * caller invoked it; the GitHub environment's `main`-only branch policy is what bounds the caller.
+ * That is why the environment is part of this entry and why the calling jobs pass only their own
+ * guarded inputs.
+ *
+ * A later exception, with its own workload, environment and secrets, is one more entry here; it
+ * must not widen an existing entry.
+ */
+export const CI_VERCEL_DECISION_BUNDLE_EXCEPTION = [
+  {
+    workload: 'ci-vercel-decision',
+    repository: 'Kilo-Org/cloud',
+    repositoryId: '1145038391',
+    repositoryOwnerId: '201822503',
+    environment: 'production-vercel-decision',
+    refs: ['refs/heads/main'],
+    jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/decide-vercel-apps.yml@refs/heads/main'],
+    events: ['workflow_run', 'schedule', 'workflow_dispatch'],
+    environments: ['production'],
+    secrets: ['VERCEL_TOKEN_APP', 'VERCEL_TOKEN_AI_GATEWAY'],
+  },
+] as const;
+
+/** True for the policy inside one `CI_VERCEL_DECISION_BUNDLE_EXCEPTION` entry. */
+function usesVercelDecisionException(policy: Policy, identity: GithubIdentity): boolean {
+  return CI_VERCEL_DECISION_BUNDLE_EXCEPTION.some(
+    exception =>
+      policy.workload === exception.workload &&
+      identity.repository === exception.repository &&
+      identity.repositoryId === exception.repositoryId &&
+      identity.repositoryOwnerId === exception.repositoryOwnerId &&
+      identity.environment === exception.environment &&
+      sameList(identity.refs, exception.refs) &&
+      sameList(identity.jobWorkflowRefs, exception.jobWorkflowRefs) &&
+      sameList(identity.events, exception.events) &&
+      identity.jobWorkflowEvents === undefined &&
+      sameList(policy.environments, exception.environments) &&
+      sameList(policy.secrets, exception.secrets) &&
+      policy.audiences.length === 0 &&
+      policy.scopes.length === 0 &&
+      policy.dynamic.length === 0 &&
+      Object.keys(policy.environmentGrants).length === 0
   );
 }
 
@@ -464,7 +547,7 @@ const EnvironmentGrantsSchema = z.strictObject({
 
 export const PolicySchema = z.strictObject({
   workload: WorkloadNameSchema,
-  environments: z.array(StsEnvironmentSchema).min(1).max(3),
+  environments: z.array(StsEnvironmentSchema).min(1).max(2),
   identity: PolicyIdentitySchema,
   secrets: z.array(SecretNameSchema).max(256),
   /** Services this workload may mint a token for; empty mints nothing (default deny). */
@@ -482,7 +565,6 @@ export const PolicySchema = z.strictObject({
   /** Grants for one STS environment only, each key one of `environments`; absent adds none. */
   environmentGrants: z
     .strictObject({
-      development: EnvironmentGrantsSchema.optional(),
       staging: EnvironmentGrantsSchema.optional(),
       production: EnvironmentGrantsSchema.optional(),
     })
@@ -809,15 +891,36 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
     problems.push('identity.jobWorkflowRefs contains a duplicate');
   }
   if (hasDuplicates(identity.events)) problems.push('identity.events contains a duplicate');
+  if (identity.jobWorkflowEvents !== undefined) {
+    const overrides = Object.entries(identity.jobWorkflowEvents);
+    if (overrides.length === 0) problems.push('identity.jobWorkflowEvents contains no overrides');
+    if (
+      identity.events.includes('workflow_run') ||
+      overrides.some(([, events]) => events.includes('workflow_run'))
+    ) {
+      problems.push('identity.jobWorkflowEvents is not allowed with workflow_run');
+    }
+    for (const [workflow, events] of overrides) {
+      if (!identity.jobWorkflowRefs.includes(workflow)) {
+        problems.push(`identity.jobWorkflowEvents names an unlisted job workflow ${workflow}`);
+      }
+      if (hasDuplicates(events)) {
+        problems.push(`identity.jobWorkflowEvents for ${workflow} contains a duplicate event`);
+      }
+    }
+  }
   // Q71 carve-out (Igor, 2026-11-27): a trigger-only policy holds nothing a token could read; its
   // job only asks the migration proxy to apply what is on `main`, which the proxy checks itself
   // (design Q64a). So it alone may list workflow_run with other events and grant production.
   // Q71b (Igor, 2026-11-27): the deploy-only policies of Q71_CLOUDFLARE_DEPLOY_CARVE_OUT may too.
   // D53/M112: the secret-bundle policies of D53_M112_CI_BUNDLE_CARVE_OUT may too.
+  // M64: the one Vercel decision policy may too (CI_VERCEL_DECISION_BUNDLE_EXCEPTION).
   const carvedOut =
     holdsMigrationRun(policy) ||
     usesCloudflareDeployCarveOut(policy, identity) ||
-    usesCiBundleCarveOut(policy, identity);
+    usesCiBundleCarveOut(policy, identity) ||
+    usesKiloMcpReleaseBundleException(policy, identity) ||
+    usesVercelDecisionException(policy, identity);
   if (!carvedOut && identity.events.includes('workflow_run') && identity.events.length > 1) {
     problems.push('a github-oidc policy that accepts workflow_run accepts no other event');
   }
@@ -859,6 +962,7 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
         sameList(identity.refs, exception.refs) &&
         sameList(identity.jobWorkflowRefs, exception.jobWorkflowRefs) &&
         sameList(identity.events, exception.events) &&
+        identity.jobWorkflowEvents === undefined &&
         sameList(policy.environments, exception.environments) &&
         sameList(policy.secrets, exception.secrets) &&
         policy.audiences.length === 0 &&

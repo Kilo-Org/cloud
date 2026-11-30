@@ -12,6 +12,7 @@ import {
   routeFromHeaders,
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
@@ -143,8 +144,9 @@ let reportedMissingHashKey = false;
  * reversed by hashing candidate addresses, so none is made. The
  * misconfiguration is reported once per process.
  */
-export function authAuditEmailHash(email: string): string | null {
-  if (!NEXTAUTH_SECRET) {
+export async function authAuditEmailHash(email: string): Promise<string | null> {
+  const secret = await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET).catch(() => '');
+  if (!secret) {
     if (!reportedMissingHashKey) {
       reportedMissingHashKey = true;
       captureException(new Error('auth audit email hash key NEXTAUTH_SECRET is empty'), {
@@ -153,7 +155,7 @@ export function authAuditEmailHash(email: string): string | null {
     }
     return null;
   }
-  return createHmac('sha256', NEXTAUTH_SECRET)
+  return createHmac('sha256', secret)
     .update(`${EMAIL_HASH_DOMAIN}${normalizeEmail(email)}`)
     .digest('base64url');
 }
@@ -214,10 +216,10 @@ async function responseFailureCode(response: Response): Promise<string> {
   return `http_${response.status}`;
 }
 
-function subjectEmailHash(email: string | null | undefined): string | null {
+async function subjectEmailHash(email: string | null | undefined): Promise<string | null> {
   if (!email) return null;
   try {
-    return authAuditEmailHash(email);
+    return await authAuditEmailHash(email);
   } catch (error) {
     captureException(error, { tags: { operation: 'auth_audit_email_hash' } });
     return null;
@@ -459,7 +461,7 @@ async function writeAuthEvent(
         user_id: userId,
         method,
         failure_reason: failureReason,
-        subject_email_hash: subjectEmailHash(entry.email),
+        subject_email_hash: await subjectEmailHash(entry.email),
         metadata: entry.metadata ?? null,
       }
     : null;

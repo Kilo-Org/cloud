@@ -34,9 +34,6 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
   captureMessage: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  MISTRAL_API_KEY: 'system-mistral-key',
-}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server', () => ({
   emitApiMetricsForResponse: jest.fn(),
   emitGatewayApiMetrics: jest.fn(),
@@ -64,14 +61,19 @@ jest.mock(
     }),
   })
 );
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: {
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = {
     get: jest.fn().mockResolvedValue(null),
     set: jest.fn().mockResolvedValue('OK'),
     del: jest.fn().mockResolvedValue(0),
     getdel: jest.fn().mockResolvedValue(null),
-  },
-}));
+  };
+  return {
+    redisClient,
+    getRedisClient: async () => redisClient,
+    getDeferredRedisClient: async () => redisClient,
+  };
+});
 jest.mock('@kilocode/web-shared/lib/debugUtils', () => ({
   debugSaveProxyRequest: jest.fn(),
   debugSaveProxyResponseStream: jest.fn(),
@@ -185,6 +187,7 @@ async function flushAfter() {
 describe('POST /api/fim/completions', () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    jest.replaceProperty(process, 'env', { ...process.env, MISTRAL_API_KEY: 'system-mistral-key' });
     globalThis.fetch = mockedFetch;
     mockedLogMicrodollarUsage.mockResolvedValue(null);
     jest.mocked(isFreeModel).mockReturnValue(false);

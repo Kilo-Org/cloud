@@ -1,4 +1,3 @@
-import type { BundleBinding } from '@kilocode/secrets-client';
 import {
   UTS_ENDPOINTS,
   UtsEnvironmentSchema,
@@ -14,7 +13,7 @@ import type { UtsManagerAuthDO } from './dos/UtsManagerAuthDO';
 import type { UtsSignerDO } from './dos/UtsSignerDO';
 import type { UtsFeedDO } from './feed/UtsFeedDO';
 import type { SignInEnv } from './signin/providers/config';
-import type { SecretsEnv, SecretsSource } from './secrets';
+import type { SecretsEnv } from './secrets';
 
 const HostSchema = z
   .string()
@@ -29,9 +28,6 @@ const OriginSchema = z.string().refine(value => {
   }
 }, 'an origin');
 
-/** The values `SECRETS_SOURCE` takes; `test/repo` checks each deployed block against this list. */
-export const SECRETS_SOURCE_VALUES = ['worker', 'secrets-store', 'sts'] as const;
-
 /**
  * Production and staging keep every UTS Durable Object in the `eu` jurisdiction (design 5.7).
  * workerd enforces no residency, so `wrangler dev` and the test pool run unscoped.
@@ -39,12 +35,6 @@ export const SECRETS_SOURCE_VALUES = ['worker', 'secrets-store', 'sts'] as const
  * `PAT_LOOKUP_CONNECTIONS` is the connection limit of the environment's PAT lookup Hyperdrive
  * config, as a decimal string; the per-isolate PAT lookup cap derives from it
  * (`patLookupsInFlight`). Staging and production must set it; development may leave it out.
- *
- * `SECRETS_SOURCE` picks where the runtime secrets come from (src/secrets.ts): `worker` (the legacy
- * Worker secrets) or `sts` (the UTS STS bundle). `secrets-store`, the legacy value other services
- * roll back to, is read as `worker`, so one rollback value fits every service; any other value
- * refuses to start. Staging and production must name one, so a flip or a rollback is one var in one
- * environment; development without it reads `worker`.
  */
 const EnvVarsSchema = z
   .object({
@@ -68,10 +58,6 @@ const EnvVarsSchema = z
       .regex(/^[1-9][0-9]{0,7}$/, 'a period from 1 second')
       .transform(seconds => Number(seconds) * 1000)
       .optional(),
-    SECRETS_SOURCE: z
-      .enum(SECRETS_SOURCE_VALUES)
-      .transform(source => (source === 'sts' ? 'sts' : 'worker'))
-      .optional(),
   })
   .refine(
     vars => (vars.UTS_ENVIRONMENT === 'development') === (vars.DO_JURISDICTION === 'none'),
@@ -80,10 +66,6 @@ const EnvVarsSchema = z
   .refine(
     vars => vars.UTS_ENVIRONMENT === 'development' || vars.PAT_LOOKUP_CONNECTIONS !== undefined,
     'production and staging set PAT_LOOKUP_CONNECTIONS, the PAT lookup config connection limit'
-  )
-  .refine(
-    vars => vars.UTS_ENVIRONMENT === 'development' || vars.SECRETS_SOURCE !== undefined,
-    'production and staging set SECRETS_SOURCE to worker, secrets-store or sts'
   )
   .refine(
     vars =>
@@ -123,8 +105,6 @@ export type UtsConfig = {
   environment: UtsEnvironment;
   endpoints: UtsEndpoints;
   jurisdiction: 'eu' | 'none';
-  /** Where the runtime secrets come from (src/secrets.ts). */
-  secretsSource: SecretsSource;
   relyingParty: RelyingParty;
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
   managerBaseUrl: string | null;
@@ -162,19 +142,6 @@ export type Env = {
   UTS_LOGIN_ROTATION_DO: DurableObjectNamespace<UtsLoginRotationDO>;
   /** `on` runs the login rotation job from the cron; absent or `off` keeps it off. */
   LOGIN_ROTATION?: string;
-  /**
-   * The STS secrets broker, bound as caller `uts`. It delivers the UTS bundle: the runtime secrets
-   * under `SECRETS_SOURCE=sts` (src/secrets.ts) and the rotation job's Hyperdrive switch token
-   * (src/rotation/secrets.ts).
-   */
-  STS?: BundleBinding;
-  /**
-   * `worker`, `secrets-store` (read as `worker`) or `sts`; required in staging and production
-   * (`EnvVarsSchema`).
-   */
-  SECRETS_SOURCE?: string;
-  /** Development only: JSON with the switch token a local run uses instead of STS. */
-  UTS_LOCAL_SECRETS?: string;
   /** Development only: origin of a stand-in Cloudflare API for the local end-to-end run. */
   CLOUDFLARE_API_BASE_URL?: string;
   /** Development only: the rotation period in seconds. */
@@ -249,7 +216,6 @@ export function readConfig(env: Env): UtsConfig {
     environment: vars.UTS_ENVIRONMENT,
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
     jurisdiction: vars.DO_JURISDICTION,
-    secretsSource: vars.SECRETS_SOURCE ?? 'worker',
     relyingParty: { rpId: vars.WEBAUTHN_RP_ID, origins: vars.WEBAUTHN_ORIGINS },
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
     loginRotation:

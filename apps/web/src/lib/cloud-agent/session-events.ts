@@ -31,7 +31,7 @@ export async function notifyCliSessionRenamed({
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
-  const token = generateBoundedInternalServiceToken(userId, {
+  const token = await generateBoundedInternalServiceToken(userId, {
     audience: SESSION_INGEST_AUDIENCE,
     expiresIn: 60 * 60,
   });

@@ -10,11 +10,8 @@ import {
   DEV_ORG_NAME,
   hosted_domain_specials,
 } from '@kilocode/web-shared/lib/auth/constants';
-import { WORKOS_API_KEY } from '@kilocode/web-shared/lib/config.server';
-import { WorkOS } from '@workos-inc/node';
+import { getWorkOsClient } from '@/lib/workos';
 import { captureException } from '@sentry/nextjs';
-
-const workos = new WorkOS(WORKOS_API_KEY);
 
 export async function POST(_request: NextRequest): Promise<NextResponse> {
   if (process.env.NODE_ENV !== 'development') {
@@ -137,6 +134,7 @@ export async function POST(_request: NextRequest): Promise<NextResponse> {
     }
 
     try {
+      const workos = await getWorkOsClient();
       const workosOrgs = await workos.organizations.listOrganizations({
         domains: [hosted_domain_specials.kilocode_admin],
       });

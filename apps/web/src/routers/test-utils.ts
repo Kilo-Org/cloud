@@ -26,7 +26,7 @@ export async function createCallerForUser(
     controlPlaneStartedAt: opts?.controlPlaneStartedAt,
     headersList: new Headers({
       ...opts?.headers,
-      Authorization: `Bearer ${generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
+      Authorization: `Bearer ${await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
     }),
   });
 }
@@ -65,7 +65,7 @@ export async function createBearerCallerForUser(userId: string) {
     credential: 'human_bearer',
     authViaToken: true,
     headersList: new Headers({
-      Authorization: `Bearer ${generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
+      Authorization: `Bearer ${await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
     }),
   });
 }
@@ -82,7 +82,7 @@ export async function createNativeCallerForUser(userId: string, deviceSessionId:
     credential: 'human_bearer',
     authViaToken: true,
     headersList: new Headers({
-      Authorization: `Bearer ${generateApiToken(user, { deviceSessionId }, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
+      Authorization: `Bearer ${await generateApiToken(user, { deviceSessionId }, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
     }),
   });
 }

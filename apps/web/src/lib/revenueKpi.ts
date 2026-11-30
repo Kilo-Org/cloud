@@ -1,5 +1,5 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { promoCreditCategories } from '@kilocode/web-shared/lib/promoCreditCategories';
+import { getPromoCreditCategories } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { has_Payment } from '@kilocode/web-shared/lib/promoCustomerRequirement';
 import { sql } from 'drizzle-orm';
 import {
@@ -19,11 +19,11 @@ const multiplierCategoriesIncludingFirstTopUp = [
   ...coreMultiplierCategories,
 ];
 
-function getMultiplierCategories(includeFirstTopupCategories: boolean): string[] {
+async function getMultiplierCategories(includeFirstTopupCategories: boolean): Promise<string[]> {
   const baseCategories = includeFirstTopupCategories
     ? multiplierCategoriesIncludingFirstTopUp
     : coreMultiplierCategories;
-  return promoCreditCategories
+  return (await getPromoCreditCategories())
     .filter(
       c => baseCategories.includes(c.credit_category) || c.customer_requirement === has_Payment
     )
@@ -63,7 +63,7 @@ export async function getRevenueKpiData(
   startDate: string,
   endDate: string
 ): Promise<RevenueKpiResponse> {
-  const multiplierCategories = getMultiplierCategories(includeFirstTopupCategories);
+  const multiplierCategories = await getMultiplierCategories(includeFirstTopupCategories);
   const query = sql`
     WITH credit_rows AS (
         SELECT *, ${isPaidCreditReportingSql} AS is_paid_reporting,

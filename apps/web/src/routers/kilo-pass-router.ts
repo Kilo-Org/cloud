@@ -18,7 +18,7 @@ import {
   getKiloPassStateForUser,
   type KiloPassSubscriptionState,
 } from '@kilocode/web-shared/lib/kilo-pass/state';
-import { client as stripe } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { getStripePriceIdForKiloPass } from '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server';
 import { getAffiliateAttribution } from '@/lib/affiliate-attribution';
 import {
@@ -1118,7 +1118,9 @@ export type PersonalKiloPassCheckoutDependencies = ServiceFeeCheckoutDependencie
   retrievePriceUnitAmount?: typeof resolveFixedUsdPriceUnitAmount;
 };
 
-function createDefaultPersonalKiloPassCheckoutDependencies(): PersonalKiloPassCheckoutDependencies {
+function createDefaultPersonalKiloPassCheckoutDependencies(
+  stripe: Stripe
+): PersonalKiloPassCheckoutDependencies {
   const stores = createServiceFeeStores();
   return {
     store: stores.assessments,
@@ -1151,8 +1153,9 @@ export async function createPersonalKiloPassCheckoutSession(params: {
   paidCreditTerms?: PaidCreditTerms;
 }): Promise<CheckoutSessionLike & { amountCents: number }> {
   const paidCreditTerms = params.paidCreditTerms ?? getPaidCreditTerms('pass', params.deps?.now);
+  const stripe = await getStripeClient();
   const deps = {
-    ...createDefaultPersonalKiloPassCheckoutDependencies(),
+    ...createDefaultPersonalKiloPassCheckoutDependencies(stripe),
     ...params.deps,
   };
   const retrievePrice = deps.retrievePriceUnitAmount ?? resolveFixedUsdPriceUnitAmount;
@@ -1439,6 +1442,7 @@ export const kiloPassRouter = createTRPCRouter({
       });
     }
 
+    const stripe = await getStripeClient();
     const stripeSubscription = await stripe.subscriptions.retrieve(
       subscriptionBase.stripeSubscriptionId
     );
@@ -1513,6 +1517,7 @@ export const kiloPassRouter = createTRPCRouter({
         };
       }
 
+      const stripe = await getStripeClient();
       const checkoutSession = await stripe.checkout.sessions.retrieve(input.sessionId);
       const checkoutHostingIntent = checkoutSession.metadata?.kiloclawHostingPlan;
       let hostingIntent: 'none' | 'expired_commit' | 'standard' | 'commit' =
@@ -1570,6 +1575,7 @@ export const kiloPassRouter = createTRPCRouter({
         user_id: ctx.user.id,
         checkout_session_id: input.sessionId,
       });
+      const stripe = await getStripeClient();
       const checkoutSession = await stripe.checkout.sessions.retrieve(input.sessionId);
       const metadata = checkoutSession.metadata ?? {};
       if (
@@ -1943,7 +1949,9 @@ export const kiloPassRouter = createTRPCRouter({
         assertStripeManagedSubscription(subscription);
       }
 
-      const session = await stripe.billingPortal.sessions.create({
+      const session = await (
+        await getStripeClient()
+      ).billingPortal.sessions.create({
         customer: stripeCustomerId,
         return_url: input.returnUrl ?? `${APP_URL}/profile`,
       });
@@ -1979,6 +1987,7 @@ export const kiloPassRouter = createTRPCRouter({
         });
       }
 
+      const stripe = await getStripeClient();
       const scheduledChange = await db.query.kilo_pass_scheduled_changes.findFirst({
         columns: {
           stripe_schedule_id: true,
@@ -2061,7 +2070,9 @@ export const kiloPassRouter = createTRPCRouter({
         });
       }
 
-      await stripe.subscriptions.update(subscription.stripeSubscriptionId, {
+      await (
+        await getStripeClient()
+      ).subscriptions.update(subscription.stripeSubscriptionId, {
         cancel_at_period_end: false,
       });
 
@@ -2111,7 +2122,9 @@ export const kiloPassRouter = createTRPCRouter({
       }
 
       // Clear pause_collection on Stripe to resume immediately
-      await stripe.subscriptions.update(subscription.stripeSubscriptionId, {
+      await (
+        await getStripeClient()
+      ).subscriptions.update(subscription.stripeSubscriptionId, {
         pause_collection: '',
       });
 
@@ -2163,6 +2176,7 @@ export const kiloPassRouter = createTRPCRouter({
         scheduledChange.status === KiloPassScheduledChangeStatus.NotStarted ||
         scheduledChange.status === KiloPassScheduledChangeStatus.Active;
       if (isPending && !dayjs(scheduledChange.effective_at).isAfter(dayjs())) {
+        const stripe = await getStripeClient();
         try {
           const stripeSchedule = await stripe.subscriptionSchedules.retrieve(
             scheduledChange.stripe_schedule_id
@@ -2291,6 +2305,7 @@ export const kiloPassRouter = createTRPCRouter({
 
       let effectiveAtIso: string;
       let effectiveAtUnix: number;
+      const stripe = await getStripeClient();
 
       if (shouldUseBillingCycleEnd) {
         const stripeSubscription = await stripe.subscriptions.retrieve(
@@ -2489,7 +2504,7 @@ export const kiloPassRouter = createTRPCRouter({
       const scheduleId = scheduledChange.stripe_schedule_id;
       await releaseScheduledChangeForSubscription({
         dbOrTx: db,
-        stripe,
+        stripe: await getStripeClient(),
         stripeSubscriptionId: subscription.stripeSubscriptionId,
         stripeScheduleIdIfMissingRow: scheduleId,
         kiloUserIdIfMissingRow: ctx.user.id,
@@ -2510,7 +2525,9 @@ export const kiloPassRouter = createTRPCRouter({
       assertStripeManagedSubscription(subscription);
 
       const limit = input.limit ?? 10;
-      const invoices = await stripe.invoices.list({
+      const invoices = await (
+        await getStripeClient()
+      ).invoices.list({
         subscription: subscription.stripeSubscriptionId,
         limit: limit + 1,
         starting_after: input.cursor ?? undefined,
@@ -2661,7 +2678,7 @@ export const kiloPassRouter = createTRPCRouter({
       }
 
       return {
-        hash: computeChurnkeyAuthHash(stripeCustomerId),
+        hash: await computeChurnkeyAuthHash(stripeCustomerId),
         customerId: stripeCustomerId,
       };
     }),

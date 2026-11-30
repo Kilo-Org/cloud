@@ -6,6 +6,8 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { load } from 'js-yaml';
+
 import {
   CHANGELOG,
   INITIAL_MARKER,
@@ -56,6 +58,40 @@ function commitFiles(repo, files, message) {
 function run(repo, args) {
   return spawnSync(process.execPath, [NOTES, ...args], { cwd: repo, encoding: 'utf8' });
 }
+
+test('the main release tag uses its scoped STS App key or the environment rollback key', () => {
+  const workflow = load(
+    readFileSync(
+      new URL('../.github/workflows/extension-store-release.yml', import.meta.url),
+      'utf8'
+    )
+  );
+  const { release } = workflow.jobs;
+  assert.match(release.if, /github\.ref == 'refs\/heads\/main'/);
+  assert.equal(release.environment, 'release');
+  assert.equal(release.permissions['id-token'], 'write');
+  for (const [id, job] of Object.entries(workflow.jobs)) {
+    if (id !== 'release') assert.equal(job.permissions?.['id-token'], undefined);
+  }
+  const read = release.steps.find(step => step.id === 'sts-release-key');
+  const mint = release.steps.find(step => step.id === 'release-token');
+  assert.equal(read.uses, './.github/actions/sts-bundle');
+  assert.deepEqual(read.with, {
+    workload: 'ci-cloud-extension-release',
+    secrets: 'KILOCODE_MAINTAINER_APP_KEY',
+  });
+  assert.equal(
+    read.if,
+    "vars.CLOUD_EXTENSION_RELEASE_KEY_SOURCE == 'sts' && steps.tag.outputs.exists != 'true'"
+  );
+  assert.equal(mint.if, "steps.tag.outputs.exists != 'true'");
+  assert.equal(
+    mint.with['private-key'],
+    "${{ steps.sts-release-key.outputs.KILOCODE_MAINTAINER_APP_KEY || (vars.CLOUD_EXTENSION_RELEASE_KEY_SOURCE != 'sts' && secrets.KILO_MAINTAINER_APP_SECRET) || '' }}"
+  );
+  assert.ok(release.steps.indexOf(read) < release.steps.indexOf(mint));
+  assert.doesNotMatch(JSON.stringify(release.steps), /pnpm (install|run)|npm install/);
+});
 
 test('the notes paths cover every package the store build bundles', () => {
   const config = readFileSync(CONFIG, 'utf8');

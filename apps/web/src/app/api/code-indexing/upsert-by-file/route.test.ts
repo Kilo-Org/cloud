@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import { NextRequest, NextResponse } from 'next/server';
 import { TRPCError } from '@trpc/server';
+import { captureException } from '@sentry/nextjs';
 import { PUT } from './route';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
@@ -8,6 +9,9 @@ import {
   StaffRequestRefusal,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { getIndexStorage } from '@/lib/code-indexing/storage';
+import { createFlexibleAIAttributionTracker } from '@/lib/ai-attribution-service';
+import { MilvusIndexStorage } from '@/lib/code-indexing/milvus-storage';
+import { EmbeddingService } from '@/lib/embeddings/embedding-providers';
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/user/server'),
@@ -27,12 +31,21 @@ jest.mock('@/lib/code-indexing/availability.server', () => ({
 }));
 
 jest.mock('@/lib/code-indexing/storage', () => ({ getIndexStorage: jest.fn() }));
+jest.mock('@/lib/ai-attribution-service', () => ({
+  createFlexibleAIAttributionTracker: jest.fn(),
+}));
+jest.mock('@/lib/code-indexing/posthog-tracking', () => ({ trackCodeIndexingUpsert: jest.fn() }));
+jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@sentry/nextjs'),
+  captureException: jest.fn(),
+}));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedEnsureOrganizationAccessAndFetchOrg = jest.mocked(ensureOrganizationAccessAndFetchOrg);
 const mockedGetIndexStorage = jest.mocked(getIndexStorage);
 
 const ORGANIZATION_ID = '6f1c2b8e-0d3a-4b8e-9a51-1c2d3e4f5a6b';
+const FIXED_FAILURE = 'An error occurred while processing the file';
 
 function upload(organizationId: string | null = ORGANIZATION_ID): NextRequest {
   const form = new FormData();
@@ -156,8 +169,59 @@ describe('PUT /api/code-indexing/upsert-by-file', () => {
     expect(response.status).toBe(500);
     await expect(response.json()).resolves.toEqual({
       error: 'Internal Server Error',
-      message: 'database unavailable',
+      message: FIXED_FAILURE,
     });
     expect(mockedGetIndexStorage).not.toHaveBeenCalled();
+  });
+
+  test('does not expose an embedding SDK error in the response, logs, or Sentry', async () => {
+    const marker = 'synthetic-embedding-provider-detail';
+    const sdkError = Object.assign(new Error(marker, { cause: new Error(marker) }), {
+      body: marker,
+      status: 429,
+    });
+    const embeddings = new EmbeddingService('mistral');
+    const storage = new MilvusIndexStorage(embeddings);
+    const embedMany = jest.spyOn(embeddings, 'embedMany').mockRejectedValue(sdkError);
+    const deleteByFilePath = jest.spyOn(storage, 'deleteByFilePath').mockResolvedValue(undefined);
+    mockedGetUserFromAuth.mockResolvedValue({
+      authFailedResponse: null,
+      user: { id: 'member-1', is_admin: false },
+      credential: 'human_bearer',
+    } as never);
+    mockedEnsureOrganizationAccessAndFetchOrg.mockResolvedValue({
+      id: ORGANIZATION_ID,
+      settings: { code_indexing_enabled: true },
+    } as never);
+    mockedGetIndexStorage.mockReturnValue(storage);
+    jest.mocked(createFlexibleAIAttributionTracker).mockResolvedValue({
+      processChunk: jest.fn(),
+      getStats: () => ({ totalLines: null, totalAiLines: null, retentionScore: null }),
+    });
+
+    const consoleLog = jest.spyOn(console, 'log').mockImplementation(() => {});
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const response = await PUT(upload());
+
+      expect(embedMany).toHaveBeenCalledTimes(1);
+      expect(response.status).toBe(500);
+      await expect(response.json()).resolves.toEqual({
+        error: 'Internal Server Error',
+        message: FIXED_FAILURE,
+      });
+      expect(consoleLog).not.toHaveBeenCalled();
+      expect(consoleError.mock.calls).toEqual([['[code-indexing-upsert-by-file]', FIXED_FAILURE]]);
+      expect(captureException).toHaveBeenCalledTimes(1);
+      expect(captureException).toHaveBeenCalledWith(new Error(FIXED_FAILURE), {
+        extra: { url: 'http://localhost:3000/api/code-indexing/upsert-by-file', method: 'PUT' },
+      });
+      expect(jest.mocked(captureException).mock.calls[0][0]).not.toHaveProperty('cause');
+    } finally {
+      consoleLog.mockRestore();
+      consoleError.mockRestore();
+      embedMany.mockRestore();
+      deleteByFilePath.mockRestore();
+    }
   });
 });

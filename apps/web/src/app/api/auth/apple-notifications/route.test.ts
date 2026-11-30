@@ -211,7 +211,7 @@ describe('POST /api/auth/apple-notifications', () => {
         action: 'auth.sign_in_method.unlink',
         outcome: 'success',
         method: 'apple',
-        subject_email_hash: authAuditEmailHash(user.google_user_email),
+        subject_email_hash: await authAuditEmailHash(user.google_user_email),
         metadata: { reason: 'consent_revoked' },
       }),
     ]);

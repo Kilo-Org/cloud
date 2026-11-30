@@ -957,7 +957,7 @@ describe('Device Auth', () => {
     });
 
     test('failed issuance after consume restores row and removes orphan session (supportsRefresh)', async () => {
-      mockedGenerateApiToken.mockImplementationOnce(() => {
+      mockedGenerateApiToken.mockImplementationOnce(async () => {
         throw new Error('issuance failed');
       });
 
@@ -1141,7 +1141,7 @@ describe('Device Auth', () => {
         },
       });
 
-      mockedGenerateApiToken.mockImplementationOnce(() => {
+      mockedGenerateApiToken.mockImplementationOnce(async () => {
         throw new Error('issuance failed');
       });
       await expect(
@@ -1195,7 +1195,7 @@ describe('Device Auth', () => {
       expect(result2.token).toBeDefined();
 
       // Now make the first request's issuance fail.
-      mockedGenerateApiToken.mockImplementationOnce(() => {
+      mockedGenerateApiToken.mockImplementationOnce(async () => {
         throw new Error('issuance failed');
       });
 
@@ -1399,7 +1399,7 @@ describe('Device Auth', () => {
     });
 
     test('failed token generation after consume restores row for re-redemption', async () => {
-      mockedGenerateApiToken.mockImplementation(() => {
+      mockedGenerateApiToken.mockImplementation(async () => {
         throw new Error('token generation failed');
       });
 

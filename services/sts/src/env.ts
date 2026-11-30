@@ -6,6 +6,7 @@ import type { DeployTokenDO } from './dos/DeployTokenDO';
 import type { LeaseDO } from './dos/LeaseDO';
 import type { RefresherDO } from './dos/RefresherDO';
 import type { SignerDO } from './dos/SignerDO';
+import type { TokenKeySetDO } from './dos/TokenKeySetDO';
 import type { TokenSignerDO } from './dos/TokenSignerDO';
 
 function withoutTrailingSlash(value: string): string {
@@ -13,7 +14,7 @@ function withoutTrailingSlash(value: string): string {
 }
 
 /** An Ed25519 key's RFC 7638 thumbprint: SHA-256, base64url without padding. */
-const KidSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+export const KidSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
 /** A comma list of token-signing key ids pulled out of service; empty by default (README). */
 const RevokedKidsSchema = z
@@ -52,6 +53,15 @@ const ReplicaSweepBindingsSchema = z
   .pipe(z.array(z.string().regex(/^LEASE_SWEEP_[A-Z0-9_]{1,40}$/)))
   .refine(names => new Set(names).size === names.length, { message: 'a binding is listed twice' });
 
+/**
+ * The version (the JWS `kid`) of the key that signs `/.well-known/jwks-snapshot`. Empty or absent:
+ * this environment serves no snapshot (the route answers 404).
+ */
+const JwksSnapshotKeyVersionSchema = z.union([
+  z.literal(''),
+  z.string().regex(/^[A-Za-z0-9._-]{1,64}$/),
+]);
+
 /** Every plain var STS reads; each deployed block of `wrangler.jsonc` sets all of them (repo check). */
 export const EnvVarsSchema = z.object({
   STS_ENVIRONMENT: StsEnvironmentSchema,
@@ -74,6 +84,8 @@ export const EnvVarsSchema = z.object({
   CF_DEPLOY_ACCOUNT_ID: z.union([z.literal(''), z.string().regex(/^[0-9a-f]{32}$/)]),
   LEASE_REPLICA_SWEEP_BINDINGS: ReplicaSweepBindingsSchema,
   MIGRATION_PROXY_AUDIENCE: MigrationProxyAudienceSchema,
+  /** Empty or absent: this environment serves no signed key-set snapshot. */
+  JWKS_SNAPSHOT_KEY_VERSION: JwksSnapshotKeyVersionSchema.optional(),
 });
 
 /** The claims Infisical JWT Auth checks on the login JWT; every value is exact (design 4.2). */
@@ -109,6 +121,11 @@ export type StsConfig = {
   cloudflareDeployAccountId: string | null;
   /** The Hyperdrive binding names of the replicas the lease object sweeps; empty for none. */
   replicaSweepBindings: readonly string[];
+  /**
+   * The JWS `kid` of the dedicated key that signs the key-set snapshot, or null when this
+   * environment serves no snapshot (the route answers 404).
+   */
+  jwksSnapshotKeyVersion: string | null;
 };
 
 export type Env = {
@@ -124,11 +141,18 @@ export type Env = {
   MIGRATION_PROXY_AUDIENCE: string;
   CF_DEPLOY_ACCOUNT_ID: string;
   LEASE_REPLICA_SWEEP_BINDINGS: string;
+  JWKS_SNAPSHOT_KEY_VERSION?: string;
+  /**
+   * The dedicated Ed25519 key that signs the key-set snapshot, as a PKCS#8 PEM (a Worker secret;
+   * never a plain var). Absent: an enabled route answers 503.
+   */
+  JWKS_SNAPSHOT_SIGNING_KEY_PKCS8?: string;
   STS_BUNDLE_DO: DurableObjectNamespace<BundleDO>;
   STS_REFRESHER_DO: DurableObjectNamespace<RefresherDO>;
   STS_SIGNER_DO: DurableObjectNamespace<SignerDO>;
   STS_DENIAL_DO: DurableObjectNamespace<DenialDO>;
   STS_TOKEN_SIGNER_DO: DurableObjectNamespace<TokenSignerDO>;
+  STS_TOKEN_KEY_SET_DO: DurableObjectNamespace<TokenKeySetDO>;
   STS_LEASE_DO: DurableObjectNamespace<LeaseDO>;
   STS_DEPLOY_TOKEN_DO: DurableObjectNamespace<DeployTokenDO>;
   AUDIT_QUEUE: Queue;
@@ -165,5 +189,9 @@ export function readConfig(env: Env): StsConfig {
       vars.MIGRATION_PROXY_AUDIENCE === '' ? null : vars.MIGRATION_PROXY_AUDIENCE,
     cloudflareDeployAccountId: vars.CF_DEPLOY_ACCOUNT_ID === '' ? null : vars.CF_DEPLOY_ACCOUNT_ID,
     replicaSweepBindings: vars.LEASE_REPLICA_SWEEP_BINDINGS,
+    jwksSnapshotKeyVersion:
+      vars.JWKS_SNAPSHOT_KEY_VERSION === undefined || vars.JWKS_SNAPSHOT_KEY_VERSION === ''
+        ? null
+        : vars.JWKS_SNAPSHOT_KEY_VERSION,
   };
 }

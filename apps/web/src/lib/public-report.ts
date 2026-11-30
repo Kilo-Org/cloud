@@ -3,9 +3,13 @@ import { NextResponse } from 'next/server';
 import type { ZodType } from 'zod';
 
 import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import type { RedisKey } from '@kilocode/web-shared/lib/redis-keys';
-import { executeSnowflakeStatement, resolveSnowflakeConfig } from '@/lib/snowflake';
+import {
+  executeSnowflakeStatement,
+  getMissingSnowflakeEnvKeys,
+  resolveSnowflakeConfig,
+} from '@/lib/snowflake';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -54,7 +58,8 @@ async function fetchReport<Usage>(options: PublicReportOptions<Usage>): Promise<
   const { cacheKey } = options;
   if (cacheKey) {
     try {
-      const cached = await redisClient.get<string>(cacheKey);
+      const redis = await getRedisClient();
+      const cached = await redis.get<string>(cacheKey);
       if (cached !== null) {
         return options.schema.parse(JSON.parse(cached));
       }
@@ -70,7 +75,8 @@ async function fetchReport<Usage>(options: PublicReportOptions<Usage>): Promise<
 
     if (cacheKey) {
       try {
-        await redisClient.set(cacheKey, JSON.stringify(usage), {
+        const redis = await getRedisClient();
+        await redis.set(cacheKey, JSON.stringify(usage), {
           ex: REDIS_CACHE_TTL_SECONDS,
         });
       } catch (error) {
@@ -144,9 +150,10 @@ export function createPublicSnowflakeReport<Usage>({
 }) {
   return createPublicReport({
     ...options,
-    unavailable: () => (resolveSnowflakeConfig() ? null : 'Snowflake is not configured'),
+    unavailable: () =>
+      getMissingSnowflakeEnvKeys().length > 0 ? 'Snowflake is not configured' : null,
     load: async () => {
-      const config = resolveSnowflakeConfig();
+      const config = await resolveSnowflakeConfig();
       if (!config) {
         throw new Error('Snowflake is not configured');
       }

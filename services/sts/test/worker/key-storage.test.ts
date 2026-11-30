@@ -31,7 +31,7 @@ async function bundle(): Promise<WorkloadBundle> {
     secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1, id: 'id-ae' } },
     missing: [],
     fetchedAt: new Date().toISOString(),
-    policyHash: await workloadPolicyHash('development', 'o11y'),
+    policyHash: await workloadPolicyHash('staging', 'o11y'),
     stale: false,
   };
 }
@@ -101,10 +101,10 @@ describe('generated keys live in KV storage', () => {
     expect(bound).not.toContain(keys.sealKey);
     expect(bound).not.toContain(keys.etagKey);
 
-    const first = await stub().getBundle('o11y', 'development', {});
+    const first = await stub().getBundle('o11y', 'staging', {});
     if (first.status !== 'ok') throw new Error(`expected ok, got ${first.status}`);
     await restart(stub());
-    const again = await getBundleStub(env, config, 'o11y').getBundle('o11y', 'development', {});
+    const again = await getBundleStub(env, config, 'o11y').getBundle('o11y', 'staging', {});
     if (again.status !== 'ok') throw new Error(`expected ok, got ${again.status}`);
     expect(again.etag).toBe(first.etag);
     expect(again.secrets.O11Y_CF_AE_API_TOKEN?.value).toBe('ae-token');
@@ -131,7 +131,7 @@ describe('generated keys live in KV storage', () => {
     expect(await refresher().webhookSecret()).toBe(before);
     installManager({ secrets: [secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'ae-token')] });
     await refresher().refreshAll();
-    const o11y = await getBundleStub(env, config, 'o11y').getBundle('o11y', 'development', {});
+    const o11y = await getBundleStub(env, config, 'o11y').getBundle('o11y', 'staging', {});
     expect(o11y.status).toBe('ok');
   });
 });

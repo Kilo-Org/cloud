@@ -7,7 +7,7 @@ import {
   OAUTH_STATE_TTL_SECONDS,
   verifyOAuthStateDetailed,
 } from '@/lib/integrations/oauth-state';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { githubConnectionPkceRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 
 const PREFIX = 'github-connection:';
@@ -30,7 +30,8 @@ export async function createGitHubConnectionOAuthState(
 ) {
   const verifier = randomBytes(32).toString('base64url');
   const verifierRef = randomBytes(16).toString('base64url');
-  const stored = await redisClient.set(githubConnectionPkceRedisKey(verifierRef), verifier, {
+  const redis = await getRedisClient();
+  const stored = await redis.set(githubConnectionPkceRedisKey(verifierRef), verifier, {
     ex: OAUTH_STATE_TTL_SECONDS + 5,
   });
   if (!stored) throw new Error('GitHub connection requires configured transient state storage');
@@ -45,7 +46,7 @@ export async function createGitHubConnectionOAuthState(
     })
   ).toString('base64url');
   return {
-    state: createOAuthState(`${PREFIX}${payload}`, input.userId, undefined, {
+    state: await createOAuthState(`${PREFIX}${payload}`, input.userId, undefined, {
       provider: 'github',
     }),
     codeChallenge: createHash('sha256').update(verifier).digest('base64url'),
@@ -53,7 +54,7 @@ export async function createGitHubConnectionOAuthState(
 }
 
 export async function consumeGitHubConnectionOAuthState(state: string | null, userId: string) {
-  const verified = verifyOAuthStateDetailed(state);
+  const verified = await verifyOAuthStateDetailed(state);
   if (
     verified.status === 'invalid' ||
     verified.state.provider !== 'github' ||
@@ -68,7 +69,8 @@ export async function consumeGitHubConnectionOAuthState(state: string | null, us
       )
     );
     if (!parsed.success) return null;
-    const codeVerifier = await redisClient.getdel<string>(
+    const redis = await getRedisClient();
+    const codeVerifier = await redis.getdel<string>(
       githubConnectionPkceRedisKey(parsed.data.verifierRef)
     );
     return codeVerifier ? { ...parsed.data, codeVerifier } : null;

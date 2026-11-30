@@ -95,7 +95,7 @@
     // binding below) or `sts` (the bundle over the `STS` binding). An absent value means
     // `secrets-store`; any other value refuses every read. The `sts` source never falls back to
     // the legacy binding.
-    "SECRETS_SOURCE": "secrets-store",
+    "SECRETS_SOURCE": "sts",
     "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
   },
   "placement": { "mode": "smart" },
@@ -133,9 +133,19 @@
       "props": { "caller": "cloud-agent-next" },
     },
     {
+      "binding": "WEBHOOK_AGENT_INGEST",
+      "service": "cloudflare-webhook-agent-ingest",
+      "props": { "caller": "cloud-agent-next" },
+    },
+    {
       "binding": "GIT_TOKEN_SERVICE",
       "service": "git-token-service",
       "entrypoint": "GitTokenRPCEntrypoint",
+    },
+    {
+      "binding": "SECURITY_AUTO_ANALYSIS",
+      "service": "security-auto-analysis",
+      "props": { "caller": "cloud-agent-next" },
     },
     {
       "binding": "NOTIFICATIONS",
@@ -392,6 +402,7 @@
   "env": {
     "dev": {
       "name": "cloud-agent-next-dev",
+      "logpush": true,
       // Do not inherit the top-level custom-domain route. `wrangler dev` takes its
       // origin host from the first route, which would hide the preview Host.
       "routes": [],
@@ -441,7 +452,7 @@
           "binding": "SESSION_INGEST",
           "service": "session-ingest",
           "entrypoint": "SessionIngestRPC",
-          "props": { "caller": "cloud-agent-next-dev" },
+          "props": { "caller": "cloud-agent-next" },
         },
         {
           "binding": "GIT_TOKEN_SERVICE",

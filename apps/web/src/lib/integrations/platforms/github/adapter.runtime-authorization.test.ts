@@ -24,7 +24,7 @@ import { GitHubRuntimeAuthorizationError } from '../../github/runtime-authorizat
 describe('GitHub installation authorization', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    jest.mocked(getGitHubAppCredentials).mockReturnValue({
+    jest.mocked(getGitHubAppCredentials).mockResolvedValue({
       appId: '123',
       privateKey: 'private-key',
     } as never);

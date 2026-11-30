@@ -37,9 +37,14 @@ for (const [name, env] of targets) {
   });
 }
 
-test('the build script runs only the Next build', () => {
+test('the build script runs the migration hook and then only the Next build', () => {
   const manifest = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
-  assert.equal(manifest.scripts.build, 'next build');
+  // The hook prints one line and exits 0 unless the project's production environment holds the
+  // writer token, so the ordinary build is the Next build alone.
+  assert.equal(
+    manifest.scripts.build,
+    'node ../../scripts/secrets-migration/batch-copy/vercel-export-build.mjs kilocode-ai-gateway && next build'
+  );
 });
 
 test('the build inlines the bearer-only authentication setting', async () => {

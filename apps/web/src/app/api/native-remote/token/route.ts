@@ -4,6 +4,7 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 export async function POST() {
   if (process.env.NODE_ENV !== 'development') {
@@ -19,7 +20,7 @@ export async function POST() {
   const credential = await signModernKiloToken({
     userId: user.id,
     pepper: user.api_token_pepper,
-    secret: NEXTAUTH_SECRET,
+    secret: await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET),
     env: process.env.NODE_ENV,
     audience: KILO_API_AUDIENCE,
     tokenPurpose: 'human-api',

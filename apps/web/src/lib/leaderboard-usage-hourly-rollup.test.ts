@@ -93,12 +93,28 @@ async function rollupRows() {
   }));
 }
 
-async function recordedHours() {
+async function recordedHours(since = '') {
   const rows = await db
     .select()
     .from(leaderboard_usage_hours)
     .orderBy(asc(leaderboard_usage_hours.hour_start));
-  return rows.map(row => ({ hour_start: new Date(row.hour_start).toISOString(), rows: row.rows }));
+  return rows
+    .map(row => ({ hour_start: new Date(row.hour_start).toISOString(), rows: row.rows }))
+    .filter(row => row.hour_start >= since);
+}
+
+const NOW = new Date('2026-11-10T12:15:00.000Z');
+const FIRST_TEST_HOUR = '2026-11-10T06:00:00.000Z';
+
+/**
+ * Records every hour eligible at `NOW` before `FIRST_TEST_HOUR` as built, so a
+ * run at `NOW` only has the hours from `FIRST_TEST_HOUR` on to build.
+ */
+async function recordHoursBeforeTestHours() {
+  const older = eligibleLeaderboardUsageHours(NOW).filter(hour => hour < FIRST_TEST_HOUR);
+  await db
+    .insert(leaderboard_usage_hours)
+    .values(older.map(hour => ({ hour_start: hour, rows: 0 })));
 }
 
 /** Shifts `Date.now()` forward by `ms` from the moment this is called. */
@@ -239,41 +255,55 @@ describe('leaderboard usage hourly rollup', () => {
     ]);
   });
 
-  test('eligible hours settled for an hour and ended within the last four hours, oldest first', () => {
-    expect(eligibleLeaderboardUsageHours(new Date('2026-11-10T10:15:00.000Z'))).toEqual([
-      '2026-11-10T06:00:00.000Z',
-      '2026-11-10T07:00:00.000Z',
+  test('eligible hours settled for three hours and ended within the last week, newest first', () => {
+    const at1215 = eligibleLeaderboardUsageHours(new Date('2026-11-10T12:15:00.000Z'));
+    expect(at1215.slice(0, 3)).toEqual([
       '2026-11-10T08:00:00.000Z',
-    ]);
-    expect(eligibleLeaderboardUsageHours(new Date('2026-11-10T09:59:59.999Z'))).toEqual([
-      '2026-11-10T05:00:00.000Z',
-      '2026-11-10T06:00:00.000Z',
       '2026-11-10T07:00:00.000Z',
-    ]);
-    expect(eligibleLeaderboardUsageHours(new Date('2026-11-10T10:00:00.000Z'))).toEqual([
-      '2026-11-10T05:00:00.000Z',
       '2026-11-10T06:00:00.000Z',
-      '2026-11-10T07:00:00.000Z',
-      '2026-11-10T08:00:00.000Z',
     ]);
+    expect(at1215.at(-1)).toBe('2026-11-03T12:00:00.000Z');
+    expect(at1215).toHaveLength(165);
+
+    const before1200 = eligibleLeaderboardUsageHours(new Date('2026-11-10T11:59:59.999Z'));
+    expect(before1200[0]).toBe('2026-11-10T07:00:00.000Z');
+    expect(before1200.at(-1)).toBe('2026-11-03T11:00:00.000Z');
+    expect(before1200).toHaveLength(165);
+
+    const at1200 = eligibleLeaderboardUsageHours(new Date('2026-11-10T12:00:00.000Z'));
+    expect(at1200[0]).toBe('2026-11-10T08:00:00.000Z');
+    expect(at1200.at(-1)).toBe('2026-11-03T11:00:00.000Z');
+    expect(at1200).toHaveLength(166);
   });
 
-  test('builds unrecorded eligible hours oldest first, recording empty hours and reading nothing older', async () => {
-    const now = new Date('2026-11-10T10:15:00.000Z');
-    await insertUsage({ created_at: '2026-11-10T05:30:00.000Z', requested_model: 'too/old' });
+  test('builds unrecorded eligible hours newest first, recording empty hours and reading nothing older than a week', async () => {
+    await insertUsage({ created_at: '2026-11-03T11:30:00.000Z', requested_model: 'too/old' });
+    await insertUsage({ created_at: '2026-11-03T12:30:00.000Z', requested_model: 'week/old' });
     await insertUsage({ created_at: '2026-11-10T06:30:00.000Z' });
     await insertUsage({ created_at: '2026-11-10T07:30:00.000Z' });
     await rebuildLeaderboardUsageHour('2026-11-10T07:00:00.000Z', { db });
     // Recorded hours are not rebuilt for usage that arrives after their build.
     await insertUsage({ created_at: '2026-11-10T07:40:00.000Z' });
     await insertUsage({ created_at: '2026-11-10T09:30:00.000Z', requested_model: 'unsettled' });
+    // Every other hour of the week except the oldest is already built.
+    const older = eligibleLeaderboardUsageHours(NOW).filter(
+      hour => hour > '2026-11-03T12:00:00.000Z' && hour < FIRST_TEST_HOUR
+    );
+    await db
+      .insert(leaderboard_usage_hours)
+      .values(older.map(hour => ({ hour_start: hour, rows: 0 })));
 
-    const summary = await buildLeaderboardUsageHours({ db, now, deadline: Date.now() + 60_000 });
+    const summary = await buildLeaderboardUsageHours({
+      db,
+      now: NOW,
+      deadline: Date.now() + 60_000,
+    });
 
     expect(summary).toEqual({
       built: [
-        expect.objectContaining({ hourStart: '2026-11-10T06:00:00.000Z', rows: 1, slices: 12 }),
         expect.objectContaining({ hourStart: '2026-11-10T08:00:00.000Z', rows: 0, slices: 12 }),
+        expect.objectContaining({ hourStart: '2026-11-10T06:00:00.000Z', rows: 1, slices: 12 }),
+        expect.objectContaining({ hourStart: '2026-11-03T12:00:00.000Z', rows: 1, slices: 12 }),
       ],
       failed: [],
       overBudget: [],
@@ -281,39 +311,36 @@ describe('leaderboard usage hourly rollup', () => {
       stoppedBy: null,
       durationMs: expect.any(Number),
     });
-    expect(await recordedHours()).toEqual([
+    expect(await recordedHours(FIRST_TEST_HOUR)).toEqual([
       { hour_start: '2026-11-10T06:00:00.000Z', rows: 1 },
       { hour_start: '2026-11-10T07:00:00.000Z', rows: 1 },
       { hour_start: '2026-11-10T08:00:00.000Z', rows: 0 },
     ]);
     expect(
-      (await rollupRows()).map(row => ({ hour: row.hour_start, requests: row.request_count }))
+      (await rollupRows()).map(row => ({
+        hour: row.hour_start,
+        model: row.requested_model,
+        requests: row.request_count,
+      }))
     ).toEqual([
-      { hour: '2026-11-10T06:00:00.000Z', requests: 1 },
-      { hour: '2026-11-10T07:00:00.000Z', requests: 1 },
+      { hour: '2026-11-03T12:00:00.000Z', model: 'week/old', requests: 1 },
+      { hour: '2026-11-10T06:00:00.000Z', model: 'acme/model', requests: 1 },
+      { hour: '2026-11-10T07:00:00.000Z', model: 'acme/model', requests: 1 },
     ]);
 
-    const next = await buildLeaderboardUsageHours({ db, now, deadline: Date.now() + 60_000 });
+    const next = await buildLeaderboardUsageHours({ db, now: NOW, deadline: Date.now() + 60_000 });
     expect(next.built).toEqual([]);
     expect(next.remaining).toEqual([]);
   });
 
   test('stops starting new hours once the deadline has passed', async () => {
-    const summary = await buildLeaderboardUsageHours({
-      db,
-      now: new Date('2026-11-10T10:15:00.000Z'),
-      deadline: Date.now(),
-    });
+    const summary = await buildLeaderboardUsageHours({ db, now: NOW, deadline: Date.now() });
 
     expect(summary).toEqual({
       built: [],
       failed: [],
       overBudget: [],
-      remaining: [
-        '2026-11-10T06:00:00.000Z',
-        '2026-11-10T07:00:00.000Z',
-        '2026-11-10T08:00:00.000Z',
-      ],
+      remaining: eligibleLeaderboardUsageHours(NOW),
       stoppedBy: 'deadline',
       durationMs: expect.any(Number),
     });
@@ -345,6 +372,7 @@ describe('leaderboard usage hourly rollup', () => {
   });
 
   test('a run stopped partway through an hour reports it as remaining', async () => {
+    await recordHoursBeforeTestHours();
     // Each hour is 12 slice transactions and one write transaction, so the
     // 14th is the first slice of the second hour.
     let transactions = 0;
@@ -359,14 +387,16 @@ describe('leaderboard usage hourly rollup', () => {
 
     const summary = await buildLeaderboardUsageHours({
       db: slowDb,
-      now: new Date('2026-11-10T10:15:00.000Z'),
+      now: NOW,
       deadline: Date.now() + 60_000,
     });
 
-    expect(summary.built.map(hour => hour.hourStart)).toEqual(['2026-11-10T06:00:00.000Z']);
-    expect(summary.remaining).toEqual(['2026-11-10T07:00:00.000Z', '2026-11-10T08:00:00.000Z']);
+    expect(summary.built.map(hour => hour.hourStart)).toEqual(['2026-11-10T08:00:00.000Z']);
+    expect(summary.remaining).toEqual(['2026-11-10T07:00:00.000Z', '2026-11-10T06:00:00.000Z']);
     expect(summary.stoppedBy).toBe('deadline');
-    expect(await recordedHours()).toEqual([{ hour_start: '2026-11-10T06:00:00.000Z', rows: 0 }]);
+    expect(await recordedHours(FIRST_TEST_HOUR)).toEqual([
+      { hour_start: '2026-11-10T08:00:00.000Z', rows: 0 },
+    ]);
   });
 
   test('logs a failed hour with its stage, slice and Postgres code, then rethrows', async () => {
@@ -402,7 +432,8 @@ describe('leaderboard usage hourly rollup', () => {
     expect(await recordedHours()).toEqual([]);
   });
 
-  test('an hour that runs out of its own budget does not stop newer hours from being built', async () => {
+  test('an hour that runs out of its own budget does not stop older hours from being built', async () => {
+    await recordHoursBeforeTestHours();
     await insertUsage({ created_at: '2026-11-10T07:30:00.000Z' });
     let transactions = 0;
     const slowDb = {
@@ -416,25 +447,26 @@ describe('leaderboard usage hourly rollup', () => {
 
     const summary = await buildLeaderboardUsageHours({
       db: slowDb,
-      now: new Date('2026-11-10T10:15:00.000Z'),
+      now: NOW,
       deadline: Date.now() + 2 * HOUR_BUDGET_MS + 60_000,
     });
 
-    expect(summary.overBudget).toEqual(['2026-11-10T06:00:00.000Z']);
+    expect(summary.overBudget).toEqual(['2026-11-10T08:00:00.000Z']);
     expect(summary.built.map(hour => hour.hourStart)).toEqual([
       '2026-11-10T07:00:00.000Z',
-      '2026-11-10T08:00:00.000Z',
+      '2026-11-10T06:00:00.000Z',
     ]);
     expect(summary.remaining).toEqual([]);
     expect(summary.stoppedBy).toBeNull();
-    expect(await recordedHours()).toEqual([
+    expect(await recordedHours(FIRST_TEST_HOUR)).toEqual([
+      { hour_start: '2026-11-10T06:00:00.000Z', rows: 0 },
       { hour_start: '2026-11-10T07:00:00.000Z', rows: 1 },
-      { hour_start: '2026-11-10T08:00:00.000Z', rows: 0 },
     ]);
   });
 
-  test('a failed hour is reported and does not stop newer hours from being built', async () => {
-    await insertUsage({ created_at: '2026-11-10T08:30:00.000Z' });
+  test('a failed hour is reported and does not stop older hours from being built', async () => {
+    await recordHoursBeforeTestHours();
+    await insertUsage({ created_at: '2026-11-10T06:30:00.000Z' });
     let transactions = 0;
     const flakyDb = {
       select: db.select.bind(db),
@@ -447,20 +479,20 @@ describe('leaderboard usage hourly rollup', () => {
 
     const summary = await buildLeaderboardUsageHours({
       db: flakyDb,
-      now: new Date('2026-11-10T10:15:00.000Z'),
+      now: NOW,
       deadline: Date.now() + 60_000,
     });
 
-    expect(summary.failed).toEqual(['2026-11-10T06:00:00.000Z']);
+    expect(summary.failed).toEqual(['2026-11-10T08:00:00.000Z']);
     expect(summary.built.map(hour => hour.hourStart)).toEqual([
       '2026-11-10T07:00:00.000Z',
-      '2026-11-10T08:00:00.000Z',
+      '2026-11-10T06:00:00.000Z',
     ]);
     expect(summary.remaining).toEqual([]);
     expect(summary.stoppedBy).toBeNull();
-    expect(await recordedHours()).toEqual([
+    expect(await recordedHours(FIRST_TEST_HOUR)).toEqual([
+      { hour_start: '2026-11-10T06:00:00.000Z', rows: 1 },
       { hour_start: '2026-11-10T07:00:00.000Z', rows: 0 },
-      { hour_start: '2026-11-10T08:00:00.000Z', rows: 1 },
     ]);
   });
 

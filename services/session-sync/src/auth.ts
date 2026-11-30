@@ -34,7 +34,11 @@ import {
 } from './protocol';
 import { rateLimit } from './rate-limit';
 import { jsonResponse, requestMetrics, timed } from './metrics';
-import { readSessionSyncSecret, type SessionSyncSecretsEnv } from './secrets';
+import {
+  compareAdmittedSecret,
+  readSessionSyncSecret,
+  type SessionSyncSecretsEnv,
+} from './secrets';
 import { exchangeCloudAgentUpload, type CloudAgentUploadEnv } from './cloud-agent-upload';
 
 export type { Principal };
@@ -47,7 +51,6 @@ export type { Principal };
 export type AuthEnv = CloudAgentUploadEnv &
   SessionSyncSecretsEnv & {
     HYPERDRIVE: Hyperdrive;
-    ENVIRONMENT?: string;
     EXCHANGE_IP_LIMITER?: RateLimit;
     EXCHANGE_ACCOUNT_LIMITER?: RateLimit;
     /** Bearer families the exchange accepts (`@kilocode/worker-uts-auth`); unset: legacy-only. */
@@ -452,6 +455,7 @@ export async function exchange(
       .setIssuedAt(now)
       .setExpirationTime(exp)
       .sign(new TextEncoder().encode(grantSecret));
+    compareAdmittedSecret(env, ctx, 'SESSION_SYNC_SECRET', grantSecret, MIN_GRANT_SECRET_BYTES);
 
     return jsonResponse(
       {

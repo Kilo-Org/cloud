@@ -15,10 +15,11 @@ import { AlertTriangle, RotateCcw } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useMutation } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { signOut } from 'next-auth/react';
+import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 
 export function ResetAPITokenDialog() {
   const trpc = useTRPC();
+  const signOutBrowser = useBrowserSignOut();
 
   const resetAPIKeyMutation = useMutation(
     trpc.user.resetAPIKey.mutationOptions({
@@ -26,13 +27,13 @@ export function ResetAPITokenDialog() {
         toast.success(
           'API token reset and all sessions signed out. Redirecting to sign-in page...'
         );
-        await signOut({ callbackUrl: '/users/sign_in' });
+        await signOutBrowser({ callbackUrl: '/users/sign_in' });
       },
       onError: async error => {
         // The session is already gone, typically because an earlier reset
         // committed but its response never arrived.
         if (error.data?.code === 'UNAUTHORIZED') {
-          await signOut({ callbackUrl: '/users/sign_in' });
+          await signOutBrowser({ callbackUrl: '/users/sign_in' });
         }
       },
     })

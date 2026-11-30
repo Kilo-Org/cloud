@@ -59,7 +59,7 @@ jest.mock('@/lib/slack-bot/model-allow-list', () => ({
   getDefaultAllowedModel: jest.fn(async () => 'test/default-model'),
 }));
 jest.mock('@/lib/bot', () => ({
-  bot: { initialize: jest.fn(async () => undefined), getAdapter: jest.fn() },
+  getBot: async () => ({ initialize: jest.fn(async () => undefined), getAdapter: jest.fn() }),
 }));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ensureMemberOrganizationAccess: jest.fn(),
@@ -155,7 +155,7 @@ describe('handleDiscordOAuthCallback', () => {
   });
 
   test('installs with a fresh provider-install state', async () => {
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'discord',
       purpose: 'provider_install',
     });
@@ -187,7 +187,7 @@ describe('handleDiscordOAuthCallback', () => {
         message: 'You do not have the required organizational role to access this feature',
       })
     );
-    const state = createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
       provider: 'discord',
       purpose: 'provider_install',
     });
@@ -215,7 +215,7 @@ describe('handleDiscordOAuthCallback', () => {
         message: 'You do not have access to this organization',
       })
     );
-    const state = createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
       provider: 'discord',
       purpose: 'provider_install',
     });
@@ -230,7 +230,7 @@ describe('handleDiscordOAuthCallback', () => {
   });
 
   test('updates an organization installation with the authority that permits a server change', async () => {
-    const state = createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
       provider: 'discord',
       purpose: 'provider_install',
     });
@@ -257,7 +257,7 @@ describe('handleDiscordOAuthCallback', () => {
       } as never,
       previousGuildId: PREVIOUS_GUILD_ID,
     });
-    const state = createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
       provider: 'discord',
       purpose: 'provider_install',
     });
@@ -276,7 +276,7 @@ describe('handleDiscordOAuthCallback', () => {
   });
 
   test('releases no server when the write replaced none', async () => {
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'discord',
       purpose: 'provider_install',
     });
@@ -288,7 +288,7 @@ describe('handleDiscordOAuthCallback', () => {
   });
 
   test('keeps the row and redirects to success when the bot is in the recorded server', async () => {
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'discord',
       purpose: 'provider_install',
     });
@@ -306,7 +306,7 @@ describe('handleDiscordOAuthCallback', () => {
 
   test('refuses a selected server without the bot without writing or releasing', async () => {
     mockedProbeBotInGuild.mockResolvedValue({ status: 'absent' });
-    const state = createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
       provider: 'discord',
       purpose: 'provider_install',
     });
@@ -343,7 +343,7 @@ describe('handleDiscordOAuthCallback', () => {
     mockedProbeBotInGuild
       .mockResolvedValueOnce({ status: 'present' })
       .mockResolvedValueOnce({ status: 'absent' });
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'discord',
       purpose: 'provider_install',
     });
@@ -382,7 +382,7 @@ describe('handleDiscordOAuthCallback', () => {
       .mockResolvedValueOnce({ status: 'absent' });
     const lockTimeout = new Error('canceling statement due to lock timeout');
     mockedDiscardDiscordGuildRows.mockRejectedValueOnce(lockTimeout);
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'discord',
       purpose: 'provider_install',
     });
@@ -412,7 +412,7 @@ describe('handleDiscordOAuthCallback', () => {
       } as never,
       previousGuildId: PREVIOUS_GUILD_ID,
     });
-    const state = createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
       provider: 'discord',
       purpose: 'provider_install',
     });
@@ -435,7 +435,7 @@ describe('handleDiscordOAuthCallback', () => {
     mockedProbeBotInGuild
       .mockResolvedValueOnce({ status: 'unreachable', reason: 'network' })
       .mockResolvedValueOnce({ status: 'present' });
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'discord',
       purpose: 'provider_install',
     });
@@ -461,7 +461,7 @@ describe('handleDiscordOAuthCallback', () => {
     mockedProbeBotInGuild
       .mockResolvedValueOnce({ status: 'present' })
       .mockResolvedValueOnce({ status: 'unreachable', reason: 'response_error' });
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'discord',
       purpose: 'provider_install',
     });
@@ -486,7 +486,7 @@ describe('handleDiscordOAuthCallback', () => {
     mockedUpsertDiscordInstallation.mockRejectedValue(
       new DiscordGuildAlreadyConnectedError('Some Server')
     );
-    const state = createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
       provider: 'discord',
       purpose: 'provider_install',
     });
@@ -501,7 +501,7 @@ describe('handleDiscordOAuthCallback', () => {
   });
 
   test('rejects a state minted for another provider', async () => {
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'bitbucket',
       purpose: 'provider_install',
     });
@@ -515,7 +515,7 @@ describe('handleDiscordOAuthCallback', () => {
   });
 
   test('rejects a state minted without the provider-install purpose', async () => {
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'discord',
     });
 
@@ -528,7 +528,7 @@ describe('handleDiscordOAuthCallback', () => {
   });
 
   test('rejects a signed state payload without a provider claim', async () => {
-    const state = createSignedToken({
+    const state = await createSignedToken({
       owner: `user_${USER_ID}`,
       uid: USER_ID,
       purpose: 'provider_install',
@@ -544,7 +544,7 @@ describe('handleDiscordOAuthCallback', () => {
 
   test('rejects a provider-install state whose attempt was already consumed', async () => {
     mockedConsumeProviderOAuthAttempt.mockResolvedValue(false);
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'discord',
       purpose: 'provider_install',
     });
@@ -558,7 +558,7 @@ describe('handleDiscordOAuthCallback', () => {
   });
 
   test('reports a provider error with the shared callback context', async () => {
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'discord',
       purpose: 'provider_install',
     });
@@ -575,7 +575,7 @@ describe('handleDiscordOAuthCallback', () => {
   });
 
   test('reports a missing code with the shared callback context', async () => {
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'discord',
       purpose: 'provider_install',
     });
@@ -589,7 +589,7 @@ describe('handleDiscordOAuthCallback', () => {
   });
 
   test('reports a rejected state signature with the shared callback context', async () => {
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'discord',
       purpose: 'provider_install',
     });
@@ -604,7 +604,7 @@ describe('handleDiscordOAuthCallback', () => {
   });
 
   test('reports an installation failure with the shared callback context', async () => {
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'discord',
       purpose: 'provider_install',
     });
@@ -625,7 +625,7 @@ describe('handleDiscordOAuthCallback', () => {
         message: 'You do not have access to this organization',
       })
     );
-    const state = createOAuthState(`org_${ORGANIZATION_ID}`, admin.id, undefined, {
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, admin.id, undefined, {
       provider: 'discord',
       purpose: 'provider_install',
     });
@@ -663,7 +663,7 @@ describe('handleDiscordOAuthCallback', () => {
     mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null } as never);
     mockedConsumeProviderOAuthAttempt.mockResolvedValue(true);
     const returnTo = `/organizations/${ORGANIZATION_ID}/integrations/discord?error=access_denied`;
-    const state = createOAuthState(`org_${ORGANIZATION_ID}`, admin.id, returnTo, {
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, admin.id, returnTo, {
       provider: 'discord',
       purpose: 'provider_install',
     });

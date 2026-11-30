@@ -195,7 +195,9 @@ for (const enabled of [false, true]) {
       'preserves legacy human tokens with deviceAuthRequestCode and %s-second lifetime',
       async expiresIn => {
         const response = await request(
-          bearer(generateApiToken(user, { deviceAuthRequestCode: 'legacy-login' }, { expiresIn }))
+          bearer(
+            await generateApiToken(user, { deviceAuthRequestCode: 'legacy-login' }, { expiresIn })
+          )
         );
         expect(response.status).toBe(200);
         expect(jwt.verify((await response.json()).token, NEXTAUTH_SECRET)).toMatchObject({
@@ -222,7 +224,7 @@ for (const enabled of [false, true]) {
           })
           .returning();
         const headers = bearer(
-          generateApiToken(user, { deviceSessionId: session.id }, { expiresIn: 3600 })
+          await generateApiToken(user, { deviceSessionId: session.id }, { expiresIn: 3600 })
         );
         await expect(canIssueLegacyOrganizationToken(headers, user)).resolves.toBe(
           state === 'active'
@@ -240,7 +242,7 @@ for (const enabled of [false, true]) {
         .where(eq(kilocode_users.id, user.id));
       user = { ...user, api_token_pepper: null };
       const response = await request(
-        bearer(generateApiToken(user, undefined, { expiresIn: 3600 }))
+        bearer(await generateApiToken(user, undefined, { expiresIn: 3600 }))
       );
       expect(response.status).toBe(200);
       const stored = await db.query.kilocode_users.findFirst({
@@ -257,7 +259,7 @@ for (const enabled of [false, true]) {
           .set({ role })
           .where(eq(organization_memberships.organization_id, orgId));
         const response = await request(
-          bearer(generateApiToken(user, undefined, { expiresIn: 3600 }))
+          bearer(await generateApiToken(user, undefined, { expiresIn: 3600 }))
         );
         expect(response.status).toBe(200);
         const claims = jwt.verify((await response.json()).token, NEXTAUTH_SECRET);
@@ -333,7 +335,7 @@ for (const enabled of [false, true]) {
       if (kind === 'wrong-user') {
         const other = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
         userIds.push(other.id);
-        token = generateApiToken(other, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+        token = await generateApiToken(other, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
       }
       if (kind === 'revoked-pepper') {
         const pepper = crypto.randomUUID();
@@ -360,7 +362,9 @@ for (const enabled of [false, true]) {
         expect(
           (
             await request(
-              bearer(generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })),
+              bearer(
+                await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })
+              ),
               body
             )
           ).status
@@ -371,7 +375,7 @@ for (const enabled of [false, true]) {
 
     test('keeps explicit delegation gated and separate from legacy issuance', async () => {
       const response = await request(
-        bearer(generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })),
+        bearer(await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })),
         '{"resource":"api"}'
       );
       expect(response.status).toBe(enabled ? 200 : 503);
@@ -418,7 +422,7 @@ describe('explicit organization access', () => {
       await inherited(role);
       for (const headers of [
         new Headers(),
-        bearer(generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })),
+        bearer(await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })),
       ]) {
         const response = await request(headers, '{"resource":"api"}');
         expect(response.status).toBe(200);
@@ -453,7 +457,7 @@ describe('explicit organization access', () => {
     expect(
       (
         await request(
-          bearer(generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })),
+          bearer(await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })),
           '{"resource":"api"}'
         )
       ).status
@@ -483,7 +487,7 @@ describe('explicit organization access', () => {
     for (const body of ['{"resource":"api"}', undefined]) {
       for (const headers of [
         new Headers(),
-        bearer(generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })),
+        bearer(await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })),
       ]) {
         const response = await request(headers, body);
         expect(response.status).toBe(404);
@@ -538,7 +542,9 @@ describe('explicit organization access', () => {
     await inherited('owner');
     await expect(
       createControlTokenForRequest(user, 'cloud-agent-next', {
-        headers: bearer(generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })),
+        headers: bearer(
+          await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })
+        ),
         organizationId: orgId,
       })
     ).rejects.toThrow('Unauthorized resource delegation request');

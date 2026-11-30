@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   buildScheduledJobFailureEvent,
   buildScheduledJobSuccessEvent,
@@ -14,6 +15,7 @@ import { cleanupExpiredAccessCodes } from '@/lib/kiloclaw/access-codes';
 import { cleanupExpiredSessionStepUpRows } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { cleanupExpiredInstallStates } from '@/lib/integrations/github/install-state';
 import { cleanupExpiredAppShellHandoffTokens } from '@/lib/app-shell/handoff-token';
+import { cleanupExpiredBrowserAuthorityRows } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
 const CRON_SECRET = process.env['CRON_SECRET'];
@@ -25,13 +27,14 @@ if (!CRON_SECRET) {
  * Cron job endpoint to cleanup expired device authorization requests
  */
 export async function GET(request: Request) {
+  const cronSecret = await readServerSecret('CRON_SECRET', CRON_SECRET).catch(() => '');
   // Verify authorization
   const authHeader = request.headers.get('authorization');
 
   // Check if authorization header matches the secret
   // Vercel sends: Authorization: Bearer <CRON_SECRET>
-  const expectedAuth = `Bearer ${CRON_SECRET}`;
-  if (authHeader !== expectedAuth) {
+  const expectedAuth = `Bearer ${cronSecret}`;
+  if (!cronSecret || authHeader !== expectedAuth) {
     sentryLogger(
       'cron',
       'warning'
@@ -60,6 +63,7 @@ export async function GET(request: Request) {
       'info'
     )(`Cleaned up ${pendingAuthLinksDeleted} expired pending auth links`);
 
+    await cleanupExpiredBrowserAuthorityRows(new Date());
     const passkeyRowsDeleted = await cleanupExpiredPasskeyRows();
     sentryLogger(
       'cron',

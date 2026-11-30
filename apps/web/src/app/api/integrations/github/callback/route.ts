@@ -48,7 +48,7 @@ import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { verifyGitHubBotLinkState } from '@/lib/bot/github-link-state';
 import { linkKiloUser } from '@/lib/bot-identity';
-import { bot } from '@/lib/bot';
+import { getBot } from '@/lib/bot';
 import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
@@ -97,7 +97,7 @@ function htmlPage(title: string, message: string, status = 200): Response {
 async function handleGitHubBotLinkCallback(request: NextRequest, user: { id: string }) {
   const searchParams = request.nextUrl.searchParams;
   const code = searchParams.get('code');
-  const state = verifyGitHubBotLinkState(searchParams.get('state'));
+  const state = await verifyGitHubBotLinkState(searchParams.get('state'));
 
   if (!code || !state) {
     return htmlPage(
@@ -149,6 +149,7 @@ async function handleGitHubBotLinkCallback(request: NextRequest, user: { id: str
   const appType = (integration.github_app_type ?? stateAppType) as GitHubAppType;
   const githubUser = await exchangeGitHubOAuthCode(code, appType);
 
+  const bot = await getBot(PLATFORM.GITHUB);
   await bot.initialize();
   await linkKiloUser(
     bot.getState(),
@@ -192,7 +193,7 @@ export async function GET(request: NextRequest) {
     let user = sessionUser;
     let consumedByShell: GitHubInstallState | null = null;
     if (!user) {
-      const flow = rawState ? verifyAppShellFlowToken(request, rawState) : null;
+      const flow = rawState ? await verifyAppShellFlowToken(request, rawState) : null;
       if (!rawState || !flow) {
         // A browser that still carries the shell's flow cookie is in the app, so
         // it gets the shell's terminal page instead of the full web app.
@@ -257,7 +258,7 @@ export async function GET(request: NextRequest) {
       // 4. Bot-link callback hand-off. Bot-link state tokens use a signed
       // dot-separated format and never collide with database tokens, which are
       // base64url (no dots).
-      const botLinkState = verifyGitHubBotLinkState(rawState);
+      const botLinkState = await verifyGitHubBotLinkState(rawState);
       if (botLinkState) {
         return await handleGitHubBotLinkCallback(request, user);
       }
@@ -377,7 +378,7 @@ async function handleCoreInstallFlow(params: {
     return `/github-app?fromApp=1&${query}${organizationParam}`;
   };
 
-  const credentials = getGitHubAppCredentials(githubAppType);
+  const credentials = await getGitHubAppCredentials(githubAppType);
 
   // Handle uninstall/suspend actions
   if (setupAction === 'delete' || setupAction === 'suspend') {

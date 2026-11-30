@@ -25,6 +25,8 @@ export type HttpSecretsOptions = {
   stsUrl: string;
   /** Returns the caller's identity token for one request, for example a GitHub OIDC token. */
   getIdentityToken: () => string | Promise<string>;
+  /** Fail a secret read until this deployment's required names are available together. */
+  requiredNames?: ReadonlySet<string>;
   fetch?: typeof fetch;
 };
 
@@ -54,7 +56,7 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     return bundleResultFor(response, request);
-  });
+  }, options.requiredNames);
 }
 
 async function bundleResultFor(response: Response, request: BundleRequest): Promise<BundleResult> {

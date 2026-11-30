@@ -234,10 +234,11 @@ describe('usage writer client', () => {
     });
     const sent = JSON.parse(fetchMock.mock.calls[0][1]?.body as string);
     expect(sent.metadata).toMatchObject({
-      user_prompt_prefix: null,
-      system_prompt_prefix: null,
-      abuse_delay: null,
-      abuse_downgraded_from: null,
+      http_x_vercel_ip_latitude: null,
+      http_x_vercel_ip_longitude: null,
+      has_middle_out_transform: null,
+      upstream_id: null,
+      moderation_latency: null,
     });
     pending.resolve(Response.json({ status: 'recorded', result }));
     expect(await outcome).toEqual({ kind: 'recorded', result });

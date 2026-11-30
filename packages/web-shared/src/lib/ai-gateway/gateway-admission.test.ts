@@ -6,6 +6,7 @@ import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/llm-prox
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { createAnonymousContext } from '@kilocode/web-shared/lib/anonymous';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   dataCollectionPolicyRejection,
   freeModelRateLimitRejection,
@@ -361,6 +362,7 @@ describe('dataCollectionPolicyRejection', () => {
 
   beforeEach(() => {
     jest.mocked(isCustomLlm).mockResolvedValue(false);
+    jest.mocked(isDeniedByProviderPrivacy).mockReset();
   });
 
   it.each<OpenRouterProviderConfig>([
@@ -392,6 +394,18 @@ describe('dataCollectionPolicyRejection', () => {
       error: expect.stringContaining('Zero data retention is not available'),
     });
   });
+
+  it.each<OpenRouterProviderConfig>([{ data_collection: 'deny' }, { zdr: true }])(
+    'does not guess that a private provider id with a free name needs data collection under %j',
+    async provider => {
+      jest.mocked(isDeniedByProviderPrivacy).mockResolvedValue(true);
+
+      await expect(
+        dataCollectionPolicyRejection('private-a1b2c3d4e5/acme/coder-free', provider)
+      ).resolves.toBeNull();
+      expect(isDeniedByProviderPrivacy).not.toHaveBeenCalled();
+    }
+  );
 
   it.each<OpenRouterProviderConfig | undefined>([
     undefined,
@@ -439,7 +453,6 @@ describe('gatewayUsageContextBase', () => {
       requestStartedAt: 42,
       custom_llm_pricing: null,
       max_tokens: null,
-      has_middle_out_transform: null,
       reasoning_setting: null,
       inference_region: null,
       status_code: null,
@@ -498,6 +511,37 @@ describe('gatewayAccountRateLimitRejection', () => {
     await expect(gatewayAccountRateLimitRejection(request, '192.0.2.1')).resolves.toBeNull();
     expect(gatewayRateLimitKey).toHaveBeenCalledWith(request.headers, '192.0.2.1');
     expect(isGatewayAccountRateLimited).toHaveBeenCalledWith(request, 'account-key');
+  });
+
+  it('reads the selected signer only for a bearer and fails closed if the read fails', async () => {
+    const signed = new NextRequest(request.url, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fixture-token' },
+    });
+    const read = jest.fn<Promise<string>, [string, string]>().mockResolvedValue('fixture-signer');
+    installServerSecretRead(read);
+    jest.mocked(isGatewayAccountRateLimited).mockResolvedValue(false);
+    try {
+      await expect(gatewayAccountRateLimitRejection(request, '192.0.2.1')).resolves.toBeNull();
+      expect(read).not.toHaveBeenCalled();
+      await expect(gatewayAccountRateLimitRejection(signed, '192.0.2.1')).resolves.toBeNull();
+      expect(gatewayRateLimitKey).toHaveBeenLastCalledWith(
+        signed.headers,
+        '192.0.2.1',
+        'fixture-signer'
+      );
+      expect(read).toHaveBeenCalledTimes(1);
+
+      jest.mocked(gatewayRateLimitKey).mockClear();
+      jest.mocked(isGatewayAccountRateLimited).mockClear();
+      read.mockRejectedValue(new Error('STS unavailable'));
+      const response = await gatewayAccountRateLimitRejection(signed, '192.0.2.1');
+      expect(response?.status).toBe(503);
+      expect(gatewayRateLimitKey).not.toHaveBeenCalled();
+      expect(isGatewayAccountRateLimited).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
   });
 
   it('answers an account over the cap with the rate limit response', async () => {

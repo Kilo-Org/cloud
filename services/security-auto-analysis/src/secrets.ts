@@ -7,8 +7,8 @@ import {
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix) mapped to the binding it reads today. All three resolve from `/shared`;
- * services/sts/policy/security-auto-analysis.yaml grants them.
+ * environment suffix) mapped to the binding local development reads instead. All three resolve
+ * from `/shared`; services/sts/policy/security-auto-analysis.yaml grants them.
  */
 const BINDINGS = {
   INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
@@ -24,27 +24,30 @@ type BindingName = (typeof BINDINGS)[SecurityAutoAnalysisSecretName];
 type LegacySecretValue = string | { get(): Promise<string> };
 
 /**
- * `SECRETS_SOURCE` selects where every read goes: `secrets-store` reads the binding the deployment
- * holds today, `sts` reads the bundle over the `STS` service binding. An absent value means
- * `secrets-store`, so merging this path changes nothing until secrets-cutover flips the variable.
- * The `sts` source never falls back to the legacy binding: a failed bundle read fails the read.
+ * `ENVIRONMENT` fixes where every read goes. `production` reads the bundle over the `STS` service
+ * binding and never falls back to the Secrets Store: a failed bundle read fails the read.
+ * `development` (local `wrangler dev`) reads the Secrets Store bindings. Any other value, an
+ * absent one included, reads neither and refuses.
  */
 export type SecurityAutoAnalysisSecretsEnv = Partial<Record<BindingName, LegacySecretValue>> & {
-  SECRETS_SOURCE?: string;
+  ENVIRONMENT?: string;
   STS?: BundleBinding;
 };
 
 export type SecretsSource = 'secrets-store' | 'sts';
 
-/** Fails closed: an unrecognised value refuses every read instead of guessing a source. */
+/** The source `ENVIRONMENT` fixes, or `undefined` for an environment this Worker does not run in. */
 export function secretsSource(
-  env: Pick<SecurityAutoAnalysisSecretsEnv, 'SECRETS_SOURCE'>
-): SecretsSource {
-  const source = env.SECRETS_SOURCE ?? 'secrets-store';
-  if (source !== 'secrets-store' && source !== 'sts') {
-    throw new Error('SECRETS_SOURCE must be either "secrets-store" or "sts"');
+  env: Pick<SecurityAutoAnalysisSecretsEnv, 'ENVIRONMENT'>
+): SecretsSource | undefined {
+  switch (env.ENVIRONMENT) {
+    case 'production':
+      return 'sts';
+    case 'development':
+      return 'secrets-store';
+    default:
+      return undefined;
   }
-  return source;
 }
 
 /** One client per binding keeps one bundle per isolate across requests. */
@@ -61,17 +64,16 @@ export async function readSecurityAutoAnalysisSecret(
   name: SecurityAutoAnalysisSecretName,
   ctx?: SecretsExecutionContext
 ): Promise<string> {
-  if (secretsSource(env) === 'sts') {
+  const source = secretsSource(env);
+  if (source === undefined) {
+    throw new Error('ENVIRONMENT must be "production" or "development"');
+  }
+  if (source === 'sts') {
     const binding = env.STS;
     if (binding === undefined) {
-      throw new Error('SECRETS_SOURCE is "sts" but the STS service binding is missing');
+      throw new Error('production requires the STS service binding');
     }
-    let client = stsClients.get(binding);
-    if (client === undefined) {
-      client = createWorkerSecrets(binding);
-      stsClients.set(binding, client);
-    }
-    return client.get(name, ctx);
+    return readBundleSecret(binding, name, ctx);
   }
   const bindingName = BINDINGS[name];
   const value = env[bindingName];
@@ -79,4 +81,17 @@ export async function readSecurityAutoAnalysisSecret(
     throw new Error(`${bindingName} is not configured`);
   }
   return typeof value === 'string' ? value : value.get();
+}
+
+function readBundleSecret(
+  binding: BundleBinding,
+  name: SecurityAutoAnalysisSecretName,
+  ctx?: SecretsExecutionContext
+): Promise<string> {
+  let client = stsClients.get(binding);
+  if (client === undefined) {
+    client = createWorkerSecrets(binding);
+    stsClients.set(binding, client);
+  }
+  return client.get(name, ctx);
 }

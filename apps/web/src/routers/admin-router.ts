@@ -147,13 +147,13 @@ import {
 } from '@kilocode/db/schema';
 import { KiloPassIssuanceItemKind } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { sum } from 'drizzle-orm';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { revalidatePath } from 'next/cache';
 import { invalidateModelStatsCache } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
 import { recomputeUserBalances } from '@/lib/user/recompute-balances';
 import { getStripeInvoices } from '@/lib/stripe';
-import { client as stripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { cancelAndRefundKiloPassForUser } from '@/lib/kilo-pass/cancel-and-refund';
 import { KILOCLAW_EARLYBIRD_EXPIRY_DATE } from '@/lib/kiloclaw/constants';
@@ -1717,6 +1717,7 @@ export const adminRouter = createTRPCRouter({
           }
 
           if (subscription.stripe_subscription_id) {
+            const stripeClient = await getStripeClient();
             const liveSub = await stripeClient.subscriptions.retrieve(
               subscription.stripe_subscription_id
             );
@@ -1768,6 +1769,7 @@ export const adminRouter = createTRPCRouter({
             });
           }
 
+          const stripeClient = await getStripeClient();
           scheduleIdToRelease = subscription.stripe_schedule_id;
           if (scheduleIdToRelease) {
             try {
@@ -2045,7 +2047,7 @@ export const adminRouter = createTRPCRouter({
 
         const result = await cancelAndRefundKiloPassForUser({
           db,
-          stripe: stripeClient,
+          stripe: await getStripeClient(),
           userId: input.userId,
           reason,
           adminKiloUserId: ctx.user.id,
@@ -2664,7 +2666,7 @@ export const adminRouter = createTRPCRouter({
         const response = await fetch(cronUrl, {
           method: 'GET',
           headers: {
-            Authorization: `Bearer ${CRON_SECRET}`,
+            Authorization: `Bearer ${await readServerSecret('CRON_SECRET')}`,
           },
         });
 

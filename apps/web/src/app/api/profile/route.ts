@@ -1,5 +1,6 @@
 import type { ProfileOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { getProfileOrganizations } from '@kilocode/web-shared/lib/organizations/organizations';
 import { NextResponse } from 'next/server';
 
@@ -14,7 +15,10 @@ export async function GET(): Promise<
       }
   >
 > {
-  const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
+  const { user, authFailedResponse } = await getUserFromAuth({
+    adminOnly: false,
+    uts: { scope: KILO_API_UTS_SCOPES.profileRead },
+  });
   if (authFailedResponse) return authFailedResponse;
 
   const profileOrganizations = await getProfileOrganizations(user.id, {

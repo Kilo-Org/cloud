@@ -20,12 +20,15 @@ jest.mock('@/lib/slack-bot/model-allow-list', () => ({
   getDefaultAllowedModel: jest.fn(async () => 'test-model'),
 }));
 
-// The removal path returns `unavailable` before it fetches when no bot token is
-// configured, so the authenticated-test environment supplies one.
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
-  DISCORD_BOT_TOKEN: 'bot-token',
-}));
+let previousEnv: NodeJS.ProcessEnv;
+beforeEach(() => {
+  previousEnv = process.env;
+  process.env = { ...previousEnv, DISCORD_BOT_TOKEN: 'bot-token' };
+});
+
+afterEach(() => {
+  process.env = previousEnv;
+});
 
 const mockCaptureException = jest.fn();
 jest.mock('@sentry/nextjs', () => ({

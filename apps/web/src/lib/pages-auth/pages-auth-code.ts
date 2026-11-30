@@ -58,16 +58,16 @@ function parsePagesAuthGrant(payload: Record<string, unknown>): PagesAuthGrant |
  * reaches another browser ends that sign-in, so the code it carried can't be
  * taken back to the browser that started.
  */
-export function createPagesAuthCode(grant: PagesAuthGrant): string {
-  return createSignedToken({ purpose: CODE_PURPOSE, ...grant });
+export async function createPagesAuthCode(grant: PagesAuthGrant): Promise<string> {
+  return await createSignedToken({ purpose: CODE_PURPOSE, ...grant });
 }
 
 /**
  * The grant a code stands for, or null when it is missing, forged, stale or not
  * a Pages code.
  */
-export function verifyPagesAuthCode(code: string | null): PagesAuthGrant | null {
-  return verifySignedToken(code, {
+export async function verifyPagesAuthCode(code: string | null): Promise<PagesAuthGrant | null> {
+  return await verifySignedToken(code, {
     ttlSeconds: CODE_TTL_SECONDS,
     parse: parsePagesAuthGrant,
   });

@@ -6,7 +6,8 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cloud_agent_feedback } from '@kilocode/db/schema';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { containedKiloSessionIdSchema } from '@kilocode/session-ingest-contracts';
-import { SLACK_USER_FEEDBACK_WEBHOOK_URL } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { waitUntil } from '@vercel/functions';
 import { desc, eq } from 'drizzle-orm';
 import * as z from 'zod';
 import { enforceFeedbackRateLimit, isFeedbackRateLimitError } from '@/lib/feedback/rate-limit';
@@ -117,9 +118,22 @@ async function insertFeedback(userId: string, input: CloudAgentFeedbackInput) {
   });
 }
 
-/** Best-effort Slack notification; never blocks or fails the submission. */
+/**
+ * Best-effort Slack notification; never blocks or fails the submission: a failed webhook read or
+ * post is logged and skipped.
+ */
 function notifySlack(input: CloudAgentFeedbackInput): void {
-  if (!SLACK_USER_FEEDBACK_WEBHOOK_URL) return;
+  waitUntil(
+    postToSlack(input).catch(() => {
+      console.error('[CloudAgentFeedback] Failed to post to Slack webhook');
+    })
+  );
+}
+
+async function postToSlack(input: CloudAgentFeedbackInput): Promise<void> {
+  // Unset means the notification is not configured.
+  const webhookUrl = await readServerSecret('SLACK_USER_FEEDBACK_WEBHOOK_URL');
+  if (!webhookUrl) return;
 
   const metadataLines = [
     `• session: ${input.kilo_session_id ?? 'unknown'}`,
@@ -131,7 +145,7 @@ function notifySlack(input: CloudAgentFeedbackInput): void {
   const trimmedFeedback = input.feedback_text.trim();
   const feedbackText = trimmedFeedback.slice(0, 500) + (trimmedFeedback.length > 500 ? '...' : '');
 
-  fetch(SLACK_USER_FEEDBACK_WEBHOOK_URL, {
+  await fetch(webhookUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -147,8 +161,6 @@ function notifySlack(input: CloudAgentFeedbackInput): void {
         ].join('\n')
       ),
     }),
-  }).catch(error => {
-    console.error('[CloudAgentFeedback] Failed to post to Slack webhook', error);
   });
 }
 

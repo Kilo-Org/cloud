@@ -36,7 +36,6 @@ const payload = UsageRecordRequestSchema.parse({
     cache_write_tokens: 0,
     cache_hit_tokens: 0,
     has_error: false,
-    abuse_classification: 0,
   },
   metadata: {
     ...Object.fromEntries(
@@ -363,10 +362,8 @@ it('emits redacted bounded admission diagnostics and preserves writes when loggi
   expect(admission.map(line => line.outcome)).toEqual(['admitted', 'rejected']);
   expect(Object.keys(admission[0]).sort()).toEqual([
     'active',
-    'active_non_llm',
     'event',
     'limit',
-    'non_llm_limit',
     'outcome',
     'pool',
     'pool_max',

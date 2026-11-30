@@ -121,7 +121,6 @@ import {
   model_eval_ingestions,
   microdollar_usage,
   microdollar_usage_metadata,
-  system_prompt_prefix,
   stripe_dispute_actions,
   stripe_dispute_cases,
   stripe_early_fraud_warning_cases,
@@ -287,7 +286,9 @@ const mockR2Send = jest.fn(async (_command: { input: { Key?: string } }) => ({})
 jest.mock('@kilocode/web-shared/lib/r2/client', () => ({
   // Read through a wrapper: the factory runs while the module graph loads,
   // before the const below is initialized.
-  r2Client: { send: (command: { input: { Key?: string } }) => mockR2Send(command) },
+  getR2Client: async () => ({
+    send: (command: { input: { Key?: string } }) => mockR2Send(command),
+  }),
   r2CliSessionsBucketName: 'cli-sessions-bucket',
   r2CloudAgentAttachmentsBucketName: 'attachment-bucket',
 }));
@@ -5907,96 +5908,6 @@ describe('User', () => {
       expect(retained?.promoterEmail).toBe(otherPromoter.google_user_email);
     });
 
-    it('should nullify user_prompt_prefix and system_prompt_prefix_id in microdollar_usage_metadata for soft-deleted user', async () => {
-      const user1 = await insertTestUser();
-      const user2 = await insertTestUser();
-
-      const [spp] = await db
-        .insert(system_prompt_prefix)
-        .values({ system_prompt_prefix: `Test system prompt prefix ${randomUUID()}` })
-        .returning({ id: system_prompt_prefix.system_prompt_prefix_id });
-      if (!spp) throw new Error('Failed to insert system prompt prefix');
-
-      const user1UsageId = randomUUID();
-      const user2UsageId = randomUUID();
-
-      await db.insert(microdollar_usage).values([
-        {
-          id: user1UsageId,
-          kilo_user_id: user1.id,
-          cost: 1000,
-          input_tokens: 100,
-          output_tokens: 50,
-          cache_write_tokens: 0,
-          cache_hit_tokens: 0,
-          created_at: new Date().toISOString(),
-          provider: 'anthropic',
-          model: 'claude-3-5-sonnet',
-          has_error: false,
-        },
-        {
-          id: user2UsageId,
-          kilo_user_id: user2.id,
-          cost: 2000,
-          input_tokens: 200,
-          output_tokens: 100,
-          cache_write_tokens: 0,
-          cache_hit_tokens: 0,
-          created_at: new Date().toISOString(),
-          provider: 'anthropic',
-          model: 'claude-3-5-sonnet',
-          has_error: false,
-        },
-      ]);
-
-      await db.insert(microdollar_usage_metadata).values([
-        {
-          id: user1UsageId,
-          message_id: 'msg-1',
-          user_prompt_prefix: 'My private user prompt prefix 1',
-          system_prompt_prefix_id: spp.id,
-          system_prompt_length: 500,
-          max_tokens: 4096,
-          latency: 1.25,
-        },
-        {
-          id: user2UsageId,
-          message_id: 'msg-2',
-          user_prompt_prefix: 'My private user prompt prefix 2',
-          system_prompt_prefix_id: spp.id,
-          system_prompt_length: 500,
-          max_tokens: 4096,
-          latency: 2.5,
-        },
-      ]);
-
-      await softDeleteUser(user1.id);
-
-      const [user1Meta] = await db
-        .select()
-        .from(microdollar_usage_metadata)
-        .where(eq(microdollar_usage_metadata.id, user1UsageId));
-      expect(user1Meta).toBeDefined();
-      expect(user1Meta?.user_prompt_prefix).toBeNull();
-      expect(user1Meta?.system_prompt_prefix_id).toBeNull();
-      expect(user1Meta?.max_tokens).toBe(4096);
-      expect(user1Meta?.latency).toBe(1.25);
-
-      const [user2Meta] = await db
-        .select()
-        .from(microdollar_usage_metadata)
-        .where(eq(microdollar_usage_metadata.id, user2UsageId));
-      expect(user2Meta).toBeDefined();
-      expect(user2Meta?.user_prompt_prefix).toBe('My private user prompt prefix 2');
-      expect(user2Meta?.system_prompt_prefix_id).toBe(spp.id);
-
-      const [retainedSpp] = await db
-        .select()
-        .from(system_prompt_prefix)
-        .where(eq(system_prompt_prefix.system_prompt_prefix_id, spp.id));
-      expect(retainedSpp).toBeDefined();
-    });
-
     it('should anonymize kiloclaw admin audit logs where user is target', async () => {
       const targetUser = await insertTestUser();
       const adminUser = await insertTestUser();
@@ -6088,8 +5999,8 @@ describe('User', () => {
     it('should anonymize auth audit logs naming the user or the hash of their email', async () => {
       const user = await insertTestUser();
       const otherUser = await insertTestUser();
-      const userEmailHash = authAuditEmailHash(user.google_user_email);
-      const otherEmailHash = authAuditEmailHash(otherUser.google_user_email);
+      const userEmailHash = await authAuditEmailHash(user.google_user_email);
+      const otherEmailHash = await authAuditEmailHash(otherUser.google_user_email);
 
       await db.insert(auth_audit_logs).values([
         {
@@ -6160,7 +6071,7 @@ describe('User', () => {
           outcome: 'failure',
           method: 'github',
           failure_reason: 'account_blocked',
-          subject_email_hash: authAuditEmailHash(providerEmail),
+          subject_email_hash: await authAuditEmailHash(providerEmail),
           metadata: { marker: 'provider-attempt' },
         })
         .returning({ id: auth_audit_logs.id });
@@ -6183,7 +6094,7 @@ describe('User', () => {
       const otherUser = await insertTestUser();
       // The other account signed in with an address the deleted user also holds,
       // e.g. after it changed hands.
-      const sharedHash = authAuditEmailHash(user.google_user_email);
+      const sharedHash = await authAuditEmailHash(user.google_user_email);
       const [inserted] = await db
         .insert(auth_audit_logs)
         .values({

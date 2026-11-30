@@ -563,7 +563,7 @@ async function getSandboxSelection(
 ): Promise<SandboxSelectionCapabilities | undefined> {
   if (!organizationId) return undefined;
   const workflowUser = await prepareCloudAgentWorkflowUser(user);
-  const token = generateCloudAgentWorkflowToken(workflowUser, {
+  const token = await generateCloudAgentWorkflowToken(workflowUser, {
     tokenSource: 'webhook-trigger',
     expiresIn: TOKEN_EXPIRY.oneHour,
   });

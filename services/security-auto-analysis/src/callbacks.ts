@@ -11,6 +11,7 @@ import {
   getSecurityFindingById,
 } from './db/queries.js';
 import { transitionAnalysisCallbackLifecycle } from './analysis-start-lifecycle.js';
+import { analysisAttemptState } from './callback-attempt.js';
 import { readSecurityAutoAnalysisSecret } from './secrets';
 import { generateTriageToken } from './token.js';
 import { extractSandboxAnalysis as runSandboxExtraction } from './extraction.js';
@@ -47,6 +48,7 @@ export const SecurityAnalysisCallbackMessageSchema = z.object({
   findingId: z.string().uuid(),
   attemptToken: z.string().min(1).optional(),
   payload: SecurityAnalysisCallbackPayloadSchema,
+  requireRunning: z.literal(true).optional(),
 });
 
 export type SecurityAnalysisCallbackMessage = z.infer<typeof SecurityAnalysisCallbackMessageSchema>;
@@ -588,6 +590,19 @@ export async function consumeAnalysisCallbackBatch(
       continue;
     }
     try {
+      if (parsed.data.requireRunning) {
+        const state = parsed.data.attemptToken
+          ? await analysisAttemptState(env, parsed.data.findingId, parsed.data.attemptToken)
+          : 'inactive';
+        if (state !== 'running') {
+          console.warn('Security analysis binding callback dropped', {
+            findingId: parsed.data.findingId,
+            state,
+          });
+          message.ack();
+          continue;
+        }
+      }
       await finalizeCallback({
         env,
         findingId: parsed.data.findingId,
@@ -599,7 +614,11 @@ export async function consumeAnalysisCallbackBatch(
     } catch (error) {
       console.error('Security analysis callback finalization failed', {
         findingId: parsed.data.findingId,
-        error: error instanceof Error ? error.message : String(error),
+        error: parsed.data.requireRunning
+          ? 'binding_callback_failed'
+          : error instanceof Error
+            ? error.message
+            : String(error),
       });
       message.retry();
     }

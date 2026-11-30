@@ -1,8 +1,38 @@
 import { describe, test, expect } from '@jest/globals';
 import jwt from 'jsonwebtoken';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
-import { validateAuthorizationHeader, isRejectedCredentialReason } from './tokens';
+import {
+  readKiloBearerSecret,
+  validateAuthorizationHeader,
+  isRejectedCredentialReason,
+} from './tokens';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+
+test('uses the selected bearer key only for signed callers', async () => {
+  const secret = 'fixture-selected-bearer-key';
+  const token = jwt.sign(
+    { env: process.env.NODE_ENV, kiloUserId: 'signed-test-user', version: KILO_TOKEN_VERSION },
+    secret,
+    { algorithm: 'HS256' }
+  );
+  const headers = new Headers({ authorization: `Bearer ${token}` });
+  const read = jest.fn<Promise<string>, [string, string]>().mockResolvedValue(secret);
+  installServerSecretRead(read);
+  try {
+    await readKiloBearerSecret(null);
+    await readKiloBearerSecret('anonymous');
+    expect(read).not.toHaveBeenCalled();
+    const selected = await readKiloBearerSecret(token);
+    expect(read).toHaveBeenCalledWith('NEXTAUTH_SECRET', getEnvVariable('NEXTAUTH_SECRET'));
+    expect(validateAuthorizationHeader(headers, { secret: selected }).kiloUserId).toBe(
+      'signed-test-user'
+    );
+    expect(validateAuthorizationHeader(headers).reason).toBe('invalid_token');
+  } finally {
+    globalThis.__kilocodeServerSecretRead = undefined;
+  }
+});
 
 describe('validateAuthorizationHeader (C15 device-session compatibility)', () => {
   test('accepts a signed Bearer JWT carrying deviceSessionId', () => {
@@ -168,5 +198,75 @@ describe('the verified payload schema', () => {
     // The audience policy refuses a null audience on its own; the schema only
     // has to let the claim through so that check stays reachable.
     expect(validate({ ...validClaims, aud: null }).reason).toBe('audience_not_allowed');
+  });
+});
+
+describe('the single-audience rule of a dual-mode opted-in route', () => {
+  const claims = {
+    env: process.env.NODE_ENV,
+    kiloUserId: 'test-user-audience',
+    apiTokenPepper: 'test-pepper',
+    version: KILO_TOKEN_VERSION,
+  };
+
+  const validate = (aud: unknown, singleLegacyAudience?: boolean) => {
+    const token = jwt.sign(
+      aud === undefined ? claims : { ...claims, aud },
+      getEnvVariable('NEXTAUTH_SECRET'),
+      { algorithm: 'HS256', expiresIn: '1h' }
+    );
+    return validateAuthorizationHeader(new Headers({ authorization: `Bearer ${token}` }), {
+      singleLegacyAudience,
+    });
+  };
+
+  test.each([
+    ['no audience', undefined],
+    ['the expected audience', 'kilo-api'],
+    ['a one-element array of it', ['kilo-api']],
+  ])('admits %s', (_label, aud) => {
+    const result = validate(aud, true);
+
+    expect(result.error).toBeUndefined();
+    expect(result.kiloUserId).toBe('test-user-audience');
+  });
+
+  test('refuses a token the audience policy admitted that names more than one audience', () => {
+    const result = validate(['kilo-api', 'kilo-gateway'], true);
+
+    expect(result.reason).toBe('audience_not_allowed');
+    expect(result.multipleAudiencesRefused).toBe(true);
+    expect(result.kiloUserId).toBeUndefined();
+  });
+
+  test.each([
+    ['the expected audience repeated', ['kilo-api', 'kilo-api']],
+    ['another audience', 'kilo-gateway'],
+    ['an array without the expected audience', ['kilo-gateway']],
+  ])('keeps the existing audience refusal for %s, with or without the option', (_label, aud) => {
+    for (const singleLegacyAudience of [true, undefined]) {
+      const result = validate(aud, singleLegacyAudience);
+
+      expect(result.reason).toBe('audience_not_allowed');
+      expect(result.multipleAudiencesRefused).toBeUndefined();
+      expect(result.kiloUserId).toBeUndefined();
+    }
+  });
+
+  test('leaves a multi-audience token to the existing rule when the option is unset', () => {
+    expect(validate(['kilo-api', 'kilo-gateway']).error).toBeUndefined();
+    expect(validate(['kilo-api', 'kilo-gateway'], false).error).toBeUndefined();
+  });
+
+  test('still checks the signature first', () => {
+    const forged = jwt.sign({ ...claims, aud: ['kilo-api', 'kilo-gateway'] }, 'another-secret', {
+      algorithm: 'HS256',
+    });
+
+    const result = validateAuthorizationHeader(new Headers({ authorization: `Bearer ${forged}` }), {
+      singleLegacyAudience: true,
+    });
+
+    expect(result.reason).toBe('invalid_token');
   });
 });

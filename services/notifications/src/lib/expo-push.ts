@@ -26,10 +26,10 @@ export type PushTicketError = {
   retryable: boolean;
 };
 
+// No provider `message`: Expo's receipt text is not needed and must not reach a log.
 export type PushReceiptError = {
   ticketId: string;
   errorCode: string | undefined;
-  message: string;
 };
 
 export type SendResult = {
@@ -168,12 +168,7 @@ export async function checkPushReceipts(
         const token = ticketToToken.get(ticketId);
         if (token) staleTokens.push(token);
       } else if (receipt.status === 'error') {
-        const errorCode = receipt.details?.error;
-        receiptErrors.push({
-          ticketId,
-          errorCode,
-          message: receipt.message,
-        });
+        receiptErrors.push({ ticketId, errorCode: receipt.details?.error });
       }
     }
   }

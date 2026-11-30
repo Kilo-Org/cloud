@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, jest, test } from '@jest/globals';
+import { afterEach, beforeAll, describe, expect, jest, test } from '@jest/globals';
 import type Stripe from 'stripe';
 import { eq } from 'drizzle-orm';
 
@@ -9,7 +9,7 @@ import {
 } from '@kilocode/db/schema';
 import type { AdminActionAuditAction } from '@kilocode/db/schema-types';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
-import { client as stripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createSessionCallerForUser } from '@/routers/test-utils';
 
@@ -48,6 +48,11 @@ async function auditRows(action: AdminActionAuditAction) {
     .from(admin_action_audit_logs)
     .where(eq(admin_action_audit_logs.action, action));
 }
+
+let stripeClient: Stripe;
+beforeAll(async () => {
+  stripeClient = await getStripeClient();
+});
 
 describe('admin.serviceFeeRollback', () => {
   afterEach(async () => {

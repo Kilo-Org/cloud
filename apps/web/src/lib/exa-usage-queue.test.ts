@@ -14,9 +14,7 @@ jest.mock('next/server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
-  EXA_API_KEY: 'synthetic-exa-key',
   USAGE_INGEST_URL: 'https://ingest.synthetic.invalid/usage',
-  USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publish-secret',
 }));
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
@@ -127,6 +125,12 @@ async function accountingState(userId: string) {
 }
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    EXA_API_KEY: 'synthetic-exa-key',
+    USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publish-secret',
+    USAGE_PUBLISHER_AUTH: 'legacy',
+  });
   afterCallbacks = [];
   queued.length = 0;
   requestedUrls.length = 0;
@@ -171,6 +175,9 @@ describe('Exa usage fallback through the usage queue', () => {
       )
     );
     expect(response.status).toBe(200);
+    expect(mockedRecordExaUsage).not.toHaveBeenCalled();
+    expect(requestedUrls).toEqual([EXA_UPSTREAM_URL]);
+    expect(afterCallbacks).toHaveLength(1);
     for (const callback of afterCallbacks) await callback();
 
     expect(requestedUrls).toEqual([EXA_UPSTREAM_URL, INGEST_URL]);

@@ -69,10 +69,6 @@ import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/cust
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import {
-  DIRECT_BYOK_PROVIDERS_META,
-  type DirectByokProviderMetaId,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/direct-byok-meta';
-import {
   AUTO_DECISION_HEADER,
   CUSTOM_ROUTER_ERROR_HTTP_STATUS,
   type CustomRouterErrorCode,
@@ -332,20 +328,13 @@ export function inferenceRegionRefusedResponse(region: OrganizationDataRegion) {
   );
 }
 
-const DIRECT_BYOK_PROVIDER_NAMES = new Map<string, string>(
-  Object.entries(DIRECT_BYOK_PROVIDERS_META)
-);
-
-/** `directByokProviderId` names the caller's direct BYOK key that serves the model. */
+/** `directByokKeyLabel` names the caller's direct BYOK key that serves the model. */
 export function apiKindNotSupportedResponse(
   apiKind: GatewayChatApiKind,
   supportedApiKinds: ReadonlyArray<GatewayChatApiKind>,
-  directByokProviderId?: string
+  directByokKeyLabel?: string
 ) {
-  const providerName =
-    directByokProviderId &&
-    (DIRECT_BYOK_PROVIDER_NAMES.get(directByokProviderId) ?? directByokProviderId);
-  const through = providerName ? ` through your ${providerName} key` : '';
+  const through = directByokKeyLabel ? ` through your ${directByokKeyLabel}` : '';
   const error = `This model does not support the ${apiKind} API${through}, please use any of: ${supportedApiKinds.join()}`;
   warnExceptInTest(`[apiKindNotSupportedResponse] ${error}`);
   return NextResponse.json(
@@ -676,13 +665,13 @@ export function noFreeModelsAvailableResponse() {
 
 export function directByokCatalogOnlyMessage(params: {
   model: string;
-  providerId: DirectByokProviderMetaId;
+  keyLabel: string;
   catalogModelId: string | null;
 }) {
-  const reason = `'${params.model}' is disabled because the ${DIRECT_BYOK_PROVIDERS_META[params.providerId]} key uses Kilo catalog model IDs.`;
+  const reason = `'${params.model}' is disabled because the ${params.keyLabel} uses Kilo catalog model IDs.`;
   return params.catalogModelId
     ? `${reason} Use '${params.catalogModelId}' instead.`
-    : `${reason} This model has no catalog ID; turn off catalog mode for the key to use it.`;
+    : `${reason} This model has no catalog ID; turn off catalog mode for the ${params.keyLabel} to use it.`;
 }
 
 export function directByokCatalogOnlyResponse(message: string) {
@@ -1286,10 +1275,8 @@ function parseMistralFimUsageFromString(
     cacheWriteTokens: 0,
     cost_mUsd: 0,
     is_byok: null,
-    upstream_id: null,
     finish_reason: null,
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: null,
     cancelled: null,
@@ -1376,10 +1363,8 @@ async function parseMistralFimUsageFromStream(
     cacheWriteTokens: 0,
     cost_mUsd: 0,
     is_byok: null,
-    upstream_id: null,
     finish_reason: null,
     latency: timing.latency,
-    moderation_latency: null,
     generation_time: timing.generation_time,
     streamed: null,
     cancelled: null,
@@ -1426,7 +1411,6 @@ export function countAndStoreFimUsage(
 
     if (usageContext.is_free || usageContext.user_byok) {
       usageStats.cost_mUsd = 0;
-      usageStats.cacheDiscount_mUsd = 0;
     }
 
     return logMicrodollarUsageAndReportToBouncer(usageStats, usageContext);
@@ -1513,10 +1497,8 @@ function extractEmbeddingUsage(
     responseContent: '',
     hasError,
     inference_provider: json.provider ?? null,
-    upstream_id: null,
     finish_reason: null,
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: false,
     cancelled: false,
@@ -1585,10 +1567,8 @@ function extractTranscriptionUsage(
     responseContent: json.text ?? '',
     hasError: statusCode >= 400 || json.error != null || typeof json.text !== 'string',
     inference_provider: null,
-    upstream_id: null,
     finish_reason: null,
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: false,
     cancelled: false,

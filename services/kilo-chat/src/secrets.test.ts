@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import {
+  createSecretsComparison,
+  SECRETS_COMPARE_EVENT,
   readKiloChatSecret,
   secretsSource,
   type KiloChatSecretName,
@@ -145,5 +147,67 @@ describe('readKiloChatSecret', () => {
     expect(await readKiloChatSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nexauth');
     expect(await readKiloChatSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nexauth');
     expect(sts.getBundle).toHaveBeenCalledOnce();
+  });
+});
+
+describe('secrets comparison', () => {
+  it('does not register work or read the broker unless explicitly enabled', () => {
+    const { binding, getBundle } = stsBinding();
+    const { admitted } = createSecretsComparison();
+    const waitUntil = vi.fn();
+    const ctx = { waitUntil };
+    admitted({ STS: binding }, ctx, 'attachment-fallback');
+    admitted({ STS: binding, SECRETS_COMPARE_ENABLED: 'false' }, ctx, 'attachment-fallback');
+    expect(waitUntil).not.toHaveBeenCalled();
+    expect(getBundle).not.toHaveBeenCalled();
+  });
+
+  it('qualifies each canonical name once, recording only fixed names and outcomes', async () => {
+    const different = 'R2_ACCESS_KEY_ID';
+    const missing = 'R2_SECRET_ACCESS_KEY';
+    const bundle = Object.fromEntries(
+      NAMES.filter(name => name !== missing).map(name => [
+        name,
+        name === different ? 'different' : 'legacy',
+      ])
+    );
+    const { binding, getBundle } = stsBinding(okBundle(bundle, [missing]));
+    const legacy = Object.fromEntries(NAMES.map(name => [BINDING[name], 'legacy']));
+    const env = { ...legacy, STS: binding, SECRETS_COMPARE_ENABLED: 'true' };
+    const { admitted } = createSecretsComparison();
+    const work: Promise<unknown>[] = [];
+    const waitUntil = vi.fn((promise: Promise<unknown>) => {
+      work.push(promise);
+    });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      admitted(env, undefined, 'attachment-fallback');
+      const refused = {
+        waitUntil() {
+          throw new Error('no lifetime');
+        },
+      };
+      admitted(env, refused, 'attachment-fallback');
+      await Promise.resolve();
+      expect(getBundle).not.toHaveBeenCalled();
+      admitted(env, { waitUntil }, 'attachment-fallback');
+      admitted(env, { waitUntil }, 'attachment-fallback');
+      expect(waitUntil).toHaveBeenCalledTimes(1);
+      await Promise.all(work);
+      expect(getBundle).toHaveBeenCalledTimes(1);
+      expect(log.mock.calls).toEqual(
+        NAMES.map(secret => [
+          SECRETS_COMPARE_EVENT,
+          {
+            route: 'attachment-fallback',
+            secret,
+            source: 'secrets-store',
+            result: secret === different ? 'mismatch' : secret === missing ? 'unproven' : 'match',
+          },
+        ])
+      );
+    } finally {
+      log.mockRestore();
+    }
   });
 });

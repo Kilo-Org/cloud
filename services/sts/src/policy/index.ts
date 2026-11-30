@@ -3,10 +3,13 @@ import aiGatewayPolicy from '../../policy/ai-gateway.yaml';
 import auditRelayPolicy from '../../policy/audit-relay.yaml';
 import autoRoutingBenchmarkPolicy from '../../policy/auto-routing-benchmark.yaml';
 import autoRoutingPolicy from '../../policy/auto-routing.yaml';
+import bouncerPolicy from '../../policy/bouncer.yaml';
 import bouncerWatchPolicy from '../../policy/bouncer-watch.yaml';
 import ciAutoDocsPolicy from '../../policy/ci-auto-docs.yaml';
 import ciCloudAgentSentryStagingPolicy from '../../policy/ci-cloud-agent-sentry-staging.yaml';
 import ciCloudAgentSentryPolicy from '../../policy/ci-cloud-agent-sentry.yaml';
+import ciCloudCatalogMergePolicy from '../../policy/ci-cloud-catalog-merge.yaml';
+import ciCloudExtensionReleasePolicy from '../../policy/ci-cloud-extension-release.yaml';
 import ciDbMigrateStagingPolicy from '../../policy/ci-db-migrate-staging.yaml';
 import ciDbMigratePolicy from '../../policy/ci-db-migrate.yaml';
 import ciDeployBouncerPolicy from '../../policy/ci-deploy-bouncer.yaml';
@@ -14,16 +17,23 @@ import ciDeployCloudMcpCatalogPolicy from '../../policy/ci-deploy-cloud-mcp-cata
 import ciDeployCloudRuntimePolicy from '../../policy/ci-deploy-cloud-runtime.yaml';
 import ciDeployCloudStagingPolicy from '../../policy/ci-deploy-cloud-staging.yaml';
 import ciDeployCloudPolicy from '../../policy/ci-deploy-cloud.yaml';
+import ciKiloAppChangelogHistoryPolicy from '../../policy/ci-kilo-app-changelog-history.yaml';
+import ciKiloAppReleaseNotesPolicy from '../../policy/ci-kilo-app-release-notes.yaml';
 import ciKiloAppReleasePolicy from '../../policy/ci-kilo-app-release.yaml';
+import ciKiloMcpReleasePolicy from '../../policy/ci-kilo-mcp-release.yaml';
+import ciKiloAppReleasePreflightPolicy from '../../policy/ci-kilo-app-release-preflight.yaml';
 import ciKiloclawDevPushPolicy from '../../policy/ci-kiloclaw-dev-push.yaml';
 import ciKilocodeAppKeyPolicy from '../../policy/ci-kilocode-app-key.yaml';
 import ciKilocodeAppKeyV2Policy from '../../policy/ci-kilocode-app-key-v2.yaml';
 import ciKilocodeCommunityPolicy from '../../policy/ci-kilocode-community.yaml';
+import ciKilocodeLandingReviewPolicy from '../../policy/ci-kilocode-landing-review.yaml';
 import ciKilocodeNotifyPolicy from '../../policy/ci-kilocode-notify.yaml';
 import ciKilocodeOpencodeWatchPolicy from '../../policy/ci-kilocode-opencode-watch.yaml';
 import ciKilocodeReleaseJetbrainsPolicy from '../../policy/ci-kilocode-release-jetbrains.yaml';
 import ciKilocodeReleasePolicy from '../../policy/ci-kilocode-release.yaml';
 import ciKilocodeScanNotifyPolicy from '../../policy/ci-kilocode-scan-notify.yaml';
+import ciVercelDecisionPolicy from '../../policy/ci-vercel-decision.yaml';
+import ciVercelPromoteSecureProxyPolicy from '../../policy/ci-vercel-promote-secure-proxy.yaml';
 import ciVercelPromotePolicy from '../../policy/ci-vercel-promote.yaml';
 import ciVercelStageProductionAiGatewaySecureProxyPolicy from '../../policy/ci-vercel-stage-production-ai-gateway-secure-proxy.yaml';
 import ciVercelStageProductionAiGatewayPolicy from '../../policy/ci-vercel-stage-production-ai-gateway.yaml';
@@ -45,6 +55,7 @@ import kiloMcpPolicy from '../../policy/kilo-mcp.yaml';
 import kiloOpsPolicy from '../../policy/kilo-ops.yaml';
 import kiloclawBillingPolicy from '../../policy/kiloclaw-billing.yaml';
 import kiloclawInboundEmailPolicy from '../../policy/kiloclaw-inbound-email.yaml';
+import kilocodeLandingPolicy from '../../policy/kilocode-landing.yaml';
 import kiloclawPolicy from '../../policy/kiloclaw.yaml';
 import migrationProxyPolicy from '../../policy/migration-proxy.yaml';
 import modelEvalIngestPolicy from '../../policy/model-eval-ingest.yaml';
@@ -69,6 +80,7 @@ const sources: Record<PolicyFile, string> = {
   'audit-relay.yaml': auditRelayPolicy,
   'auto-routing.yaml': autoRoutingPolicy,
   'auto-routing-benchmark.yaml': autoRoutingBenchmarkPolicy,
+  'bouncer.yaml': bouncerPolicy,
   'bouncer-watch.yaml': bouncerWatchPolicy,
   'ci-vercel-stage-production-app.yaml': ciVercelStageProductionAppPolicy,
   'ci-vercel-stage-production-ai-gateway.yaml': ciVercelStageProductionAiGatewayPolicy,
@@ -77,9 +89,17 @@ const sources: Record<PolicyFile, string> = {
   'ci-vercel-stage-staging-app.yaml': ciVercelStageStagingAppPolicy,
   'ci-vercel-stage-staging-ai-gateway.yaml': ciVercelStageStagingAiGatewayPolicy,
   'ci-vercel-promote.yaml': ciVercelPromotePolicy,
+  'ci-vercel-decision.yaml': ciVercelDecisionPolicy,
+  'ci-vercel-promote-secure-proxy.yaml': ciVercelPromoteSecureProxyPolicy,
   'ci-cloud-agent-sentry.yaml': ciCloudAgentSentryPolicy,
   'ci-cloud-agent-sentry-staging.yaml': ciCloudAgentSentryStagingPolicy,
+  'ci-cloud-catalog-merge.yaml': ciCloudCatalogMergePolicy,
+  'ci-cloud-extension-release.yaml': ciCloudExtensionReleasePolicy,
   'ci-kilo-app-release.yaml': ciKiloAppReleasePolicy,
+  'ci-kilo-mcp-release.yaml': ciKiloMcpReleasePolicy,
+  'ci-kilo-app-release-preflight.yaml': ciKiloAppReleasePreflightPolicy,
+  'ci-kilo-app-release-notes.yaml': ciKiloAppReleaseNotesPolicy,
+  'ci-kilo-app-changelog-history.yaml': ciKiloAppChangelogHistoryPolicy,
   'ci-auto-docs.yaml': ciAutoDocsPolicy,
   'ci-kiloclaw-dev-push.yaml': ciKiloclawDevPushPolicy,
   'ci-db-migrate.yaml': ciDbMigratePolicy,
@@ -92,6 +112,7 @@ const sources: Record<PolicyFile, string> = {
   'ci-kilocode-app-key.yaml': ciKilocodeAppKeyPolicy,
   'ci-kilocode-app-key-v2.yaml': ciKilocodeAppKeyV2Policy,
   'ci-kilocode-community.yaml': ciKilocodeCommunityPolicy,
+  'ci-kilocode-landing-review.yaml': ciKilocodeLandingReviewPolicy,
   'ci-kilocode-notify.yaml': ciKilocodeNotifyPolicy,
   'ci-kilocode-opencode-watch.yaml': ciKilocodeOpencodeWatchPolicy,
   'ci-kilocode-release-jetbrains.yaml': ciKilocodeReleaseJetbrainsPolicy,
@@ -113,6 +134,7 @@ const sources: Record<PolicyFile, string> = {
   'kiloclaw.yaml': kiloclawPolicy,
   'kiloclaw-billing.yaml': kiloclawBillingPolicy,
   'kiloclaw-inbound-email.yaml': kiloclawInboundEmailPolicy,
+  'kilocode-landing.yaml': kilocodeLandingPolicy,
   'migration-proxy.yaml': migrationProxyPolicy,
   'model-eval-ingest.yaml': modelEvalIngestPolicy,
   'notifications.yaml': notificationsPolicy,
@@ -127,11 +149,29 @@ const sources: Record<PolicyFile, string> = {
   'web.yaml': webPolicy,
 };
 
+let loaded: PolicyIndex | null = null;
+
+function load(): PolicyIndex {
+  loaded ??= loadPolicies(sources);
+  return loaded;
+}
+
 /**
- * Parsed and validated once per isolate; an invalid policy or registration file fails every entry
- * here. A registration adds nothing STS serves (see `PolicyIndex`).
+ * Parsed and validated on first use, once per isolate, so a route that reads no policy (the key
+ * sets) never parses YAML. An invalid policy or registration file fails every call that reads
+ * one; the deploy refuses such a file before upload (`predeploy` in package.json runs
+ * test/repo/policy-files.test.ts). A registration adds nothing STS serves (see `PolicyIndex`).
  */
-export const policyIndex: PolicyIndex = loadPolicies(sources);
+export const policyIndex: PolicyIndex = {
+  all: () => load().all(),
+  forEnvironment: environment => load().forEnvironment(environment),
+  has: workload => load().has(workload),
+  get: (environment, workload) => load().get(environment, workload),
+  snapshot: environment => load().snapshot(environment),
+  hash: environment => load().hash(environment),
+  workloadHash: (environment, workload) => load().workloadHash(environment, workload),
+  registered: () => load().registered(),
+};
 
 export function policyFor(environment: StsEnvironment, workload: string): Policy | null {
   return policyIndex.get(environment, workload);

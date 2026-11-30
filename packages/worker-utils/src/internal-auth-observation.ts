@@ -32,6 +32,18 @@ export const INTERNAL_AUTH_OBSERVATION_FLAG = 'INTERNAL_AUTH_OBSERVATION_ENABLED
  * says it called, never proof, and only a name from `INTERNAL_CALLERS` is kept.
  */
 export const INTERNAL_CALLER_HEADER = 'x-kilo-caller';
+/**
+ * The header that carries an STS service token (`Bearer <jwt>`) on a request whose `Authorization`
+ * already belongs to another credential, such as a user token (design §7, one issuer per header).
+ * It is a credential: `redactSensitiveHeaders` always redacts it.
+ */
+export const INTERNAL_SERVICE_AUTHORIZATION_HEADER = 'x-kilo-service-authorization';
+/**
+ * The header that carries a second STS service token (`Bearer <jwt>`) whose only privilege is to
+ * skip a balance check, so one request never needs one token for two actions. A credential:
+ * `redactSensitiveHeaders` always redacts it.
+ */
+export const BALANCE_BYPASS_AUTHORIZATION_HEADER = 'x-kilo-balance-bypass-authorization';
 
 /** `legacy_shared_secret` compared a shared secret; `sts` verified an STS service token. */
 export type InternalAuthMethod = 'legacy_shared_secret' | 'sts';
@@ -39,7 +51,10 @@ export type InternalAuthMethod = 'legacy_shared_secret' | 'sts';
 /** Receives each line this module would log; see `observeInternalAuth`. */
 export type InternalAuthSink = (line: InternalAuthLine) => void;
 
-/** The AE dataset the two Workers without Logpush write, and `o11y` reads back. */
+/**
+ * The AE dataset `notifications` and `usage-ingest` write and `o11y` relays to Axiom. Their
+ * per-receiver totals come only from that relay (`services/o11y/src/internal-auth-counter.ts`).
+ */
 export const INTERNAL_AUTH_COUNTER_DATASET = 'kilo_internal_auth';
 
 /** The part of a Workers Analytics Engine binding this module uses. */
@@ -48,8 +63,8 @@ export type InternalAuthAnalyticsBinding = {
 };
 
 /**
- * A sink that writes the same line as one Analytics Engine data point, for a Worker with no
- * Logpush. Column order is fixed and shared with `o11y`'s reader:
+ * A sink that writes the same line as one Analytics Engine data point, for a Worker whose totals
+ * come from `o11y`'s relay. Column order is fixed and shared with `o11y`'s reader:
  * `blob1` receiver, `blob2` route, `blob3` auth, `blob4` caller, `double1` count, `index1` minute.
  * Undefined without the binding, so a local or test run writes no data points.
  */
@@ -102,6 +117,8 @@ export const INTERNAL_CALLERS: readonly string[] = [
   'event-service',
   'git-token-service',
   'kilo-chat',
+  // code-review-infra's STS workload name, the verified caller of its service tokens.
+  'kilo-code-review-worker',
   'kilo-mcp',
   'kiloclaw',
   'model-eval-ingest',
@@ -135,7 +152,7 @@ export const INTERNAL_AUTH_OBSERVATION_SEAM = '__KILO_INTERNAL_AUTH_OBSERVATION_
  *
  * `globalThis.__KILO_INTERNAL_AUTH_OBSERVATION__ = false` also disables it. That seam exists because
  * a Workers test pool keeps `process.env` as the deployment's own environment, which a test cannot
- * write; it follows the existing `__kilocodeInternalApiSecretRead` seam. Nothing in production sets
+ * write; it follows the existing `__kilocodeServerSecretRead` seam. Nothing in production sets
  * it.
  */
 export function isInternalAuthObservationEnabled(): boolean {
@@ -162,7 +179,7 @@ type Bucket = {
   route: string;
   auth: InternalAuthMethod;
   caller: string;
-  /** The last sink of this bucket; a Worker without Logpush ships rows through it. */
+  /** The last sink of this bucket; a relayed Worker ships rows to `o11y` through it. */
   sink: InternalAuthSink | undefined;
 };
 

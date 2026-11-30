@@ -41,6 +41,8 @@
     "AXIOM_DATASET": "kilo-audit",
     "AXIOM_URL": "https://api.axiom.co",
     "AUDIT_ENVIRONMENT": "production",
+    // Selects the canonical paging key only. Unset restores the original STS lookup.
+    "SECRETS_SOURCE": "sts",
   },
   // Production prerequisites: README.md (queues, DLQ, EU R2 bucket with 400-day lock rules).
   "queues": {
@@ -49,24 +51,16 @@
         "queue": "kilo-audit",
         "max_batch_size": 10,
         "max_batch_timeout": 5,
-        // 24 retries: an archive failure backs off to 15 minutes and spans about 5.25 hours.
+        // Actual sink failures retry; delivery never waits for sequence order.
         "max_retries": 24,
         "retry_delay": 60,
-        "max_concurrency": 6,
         "dead_letter_queue": "kilo-audit-dlq",
       },
-      // Offers each dead letter to its stream again (streams in parallel, each in sequence
-      // order), and keeps its raw bytes in R2 under dead-letter/. One still behind a gap retries
-      // after 30 s while its stream's head advances, else (and after an R2 failure) every 15
-      // minutes, for up to the Queues maximum of 100 retries;
-      // one that cannot recover is paged and acked. One consumer: several would hold later
-      // chunks of a stream while an earlier chunk still archives, and push them all back behind
-      // its gap; one consumer with 100 messages per batch, streams in parallel, drains in order.
+      // Live dead letters run the same writer as primary messages.
       {
         "queue": "kilo-audit-dlq",
         "max_batch_size": 100,
         "max_batch_timeout": 30,
-        "max_concurrency": 1,
         "max_retries": 100,
         "retry_delay": 900,
       },
@@ -77,14 +71,12 @@
         "max_batch_timeout": 5,
         "max_retries": 24,
         "retry_delay": 60,
-        "max_concurrency": 6,
         "dead_letter_queue": "kilo-audit-uts-dlq",
       },
       {
         "queue": "kilo-audit-uts-dlq",
         "max_batch_size": 100,
         "max_batch_timeout": 30,
-        "max_concurrency": 1,
         "max_retries": 100,
         "retry_delay": 900,
       },
@@ -96,14 +88,12 @@
         "max_batch_timeout": 5,
         "max_retries": 24,
         "retry_delay": 60,
-        "max_concurrency": 6,
         "dead_letter_queue": "kilo-audit-migration-proxy-dlq",
       },
       {
         "queue": "kilo-audit-migration-proxy-dlq",
         "max_batch_size": 100,
         "max_batch_timeout": 30,
-        "max_concurrency": 1,
         "max_retries": 100,
         "retry_delay": 900,
       },
@@ -146,7 +136,7 @@
     },
   ],
   "triggers": {
-    "crons": ["0 * * * *", "30 3 * * *", "0 4 1 * *"],
+    "crons": ["0 * * * *"],
   },
   "env": {
     // Deploy with: wrangler deploy --env staging
@@ -154,6 +144,7 @@
     // not inherited by a named environment, so this block restates each one in full.
     "staging": {
       "name": "audit-relay-staging",
+      "logpush": true,
       "workers_dev": false,
       "routes": [
         {
@@ -175,14 +166,12 @@
             "max_batch_timeout": 5,
             "max_retries": 24,
             "retry_delay": 60,
-            "max_concurrency": 6,
             "dead_letter_queue": "kilo-audit-staging-dlq",
           },
           {
             "queue": "kilo-audit-staging-dlq",
             "max_batch_size": 100,
             "max_batch_timeout": 30,
-            "max_concurrency": 1,
             "max_retries": 100,
             "retry_delay": 900,
           },
@@ -193,14 +182,12 @@
             "max_batch_timeout": 5,
             "max_retries": 24,
             "retry_delay": 60,
-            "max_concurrency": 6,
             "dead_letter_queue": "kilo-audit-uts-staging-dlq",
           },
           {
             "queue": "kilo-audit-uts-staging-dlq",
             "max_batch_size": 100,
             "max_batch_timeout": 30,
-            "max_concurrency": 1,
             "max_retries": 100,
             "retry_delay": 900,
           },
@@ -210,14 +197,12 @@
             "max_batch_timeout": 5,
             "max_retries": 24,
             "retry_delay": 60,
-            "max_concurrency": 6,
             "dead_letter_queue": "kilo-audit-migration-proxy-staging-dlq",
           },
           {
             "queue": "kilo-audit-migration-proxy-staging-dlq",
             "max_batch_size": 100,
             "max_batch_timeout": 30,
-            "max_concurrency": 1,
             "max_retries": 100,
             "retry_delay": 900,
           },
@@ -247,12 +232,13 @@
         },
       ],
       "triggers": {
-        "crons": ["0 * * * *", "30 3 * * *", "0 4 1 * *"],
+        "crons": ["0 * * * *"],
       },
     },
     // Local development only (`wrangler dev --env local`); no deploy workflow targets this name.
     "local": {
       "name": "audit-relay-local",
+      "logpush": true,
       // Fence: this name is local-only, but a stray `wrangler deploy --env local` would publish it.
       // Named environments inherit the top-level routes, so clear them (the production custom
       // domain must never attach here), and keep workers.dev and preview URLs off.
@@ -278,7 +264,6 @@
             "queue": "kilo-audit-local-dlq",
             "max_batch_size": 100,
             "max_batch_timeout": 30,
-            "max_concurrency": 1,
             "max_retries": 100,
             "retry_delay": 900,
           },
@@ -295,7 +280,6 @@
             "queue": "kilo-audit-uts-local-dlq",
             "max_batch_size": 100,
             "max_batch_timeout": 30,
-            "max_concurrency": 1,
             "max_retries": 100,
             "retry_delay": 900,
           },
@@ -311,7 +295,6 @@
             "queue": "kilo-audit-migration-proxy-local-dlq",
             "max_batch_size": 100,
             "max_batch_timeout": 30,
-            "max_concurrency": 1,
             "max_retries": 100,
             "retry_delay": 900,
           },

@@ -76,7 +76,7 @@ export async function handleGitLabOAuthCallback(request: NextRequest) {
     const state = searchParams.get('state');
     const error = searchParams.get('error');
 
-    const verifiedState = verifyGitLabOAuthState(state);
+    const verifiedState = await verifyGitLabOAuthState(state);
 
     // The caller is the web session, or — only for a state the app shell
     // minted — the shell's signed state plus its flow cookie.
@@ -224,7 +224,7 @@ export async function handleGitLabOAuthCallback(request: NextRequest) {
     }
 
     const redirectPath = buildGitLabRedirectPath(
-      verifyGitLabOAuthState(state),
+      await verifyGitLabOAuthState(state),
       denialCode ? `error=${denialCode}` : 'error=connection_failed'
     );
     return NextResponse.redirect(new URL(redirectPath, APP_URL));

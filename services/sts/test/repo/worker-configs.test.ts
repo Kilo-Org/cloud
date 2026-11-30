@@ -10,9 +10,13 @@ import { repoRoot, shippedPolicyDocuments } from './repo';
 import {
   AUDIT_RELAY_DEPLOYMENTS,
   CLASSIFIED_KEYS,
+  LOGPUSH_EXCEPTIONS,
   type WorkerConfig,
   deployConfigEntries,
+  deployedWorkerConfigPaths,
   internalWorkerProblems,
+  isDeployedWorkerConfig,
+  logpushProblems,
   stsVarProblems,
   parseWorkerConfig,
   trackedPaths,
@@ -30,7 +34,7 @@ import {
 const readWorkerConfig = (root: string, path: string) =>
   parseWorkerConfig(path, experimental_readRawConfig({ config: join(root, path) }).rawConfig);
 
-const ALL_ENVIRONMENTS = ['development', 'staging', 'production'];
+const ALL_ENVIRONMENTS = ['staging', 'production'];
 const PATH = 'services/consumer/wrangler.jsonc';
 
 const shippedPolicies = () =>
@@ -61,7 +65,7 @@ const stsFixture = () =>
       },
       local: {
         name: 'sts-local',
-        vars: { STS_ENVIRONMENT: 'development' },
+        vars: { STS_ENVIRONMENT: 'staging' },
         queues: { producers: [{ binding: 'AUDIT_QUEUE', queue: 'kilo-audit-local' }] },
       },
     },
@@ -137,6 +141,81 @@ describe('repository Worker configs', () => {
 
   it('bind STS as every worker-binding policy, unless its Worker is listed as external', () => {
     expect(workerBindingPolicyProblems(repoConfigs(), shippedPolicies())).toEqual([]);
+  });
+
+  it('set logpush: true in every raw block of each deploy config, bar the exceptions', () => {
+    const paths = deployedWorkerConfigPaths(repoRoot);
+    expect(paths).toContain('services/sts/wrangler.jsonc');
+    const configs = paths.map(path => readWorkerConfig(repoRoot, path));
+    expect(configs.flatMap(logpushProblems)).toEqual([]);
+    // An exception names a deploy config whose top level still leaves Logpush off.
+    const stale = [...LOGPUSH_EXCEPTIONS.keys()].filter(path => {
+      const worker = configs.find(candidate => candidate.path === path);
+      return worker === undefined || worker.config.logpush === true;
+    });
+    expect(stale).toEqual([]);
+  });
+});
+
+describe('logpush rule', () => {
+  it('reads only the wrangler.jsonc files the deploy find lists, nested ones included', () => {
+    const entries = [
+      { path: 'services/a/wrangler.jsonc', directory: false },
+      { path: 'services/a/worker/wrangler.jsonc', directory: false },
+      { path: 'services/a/mywrangler.jsonc', directory: false },
+      { path: 'services/a/wrangler.json', directory: false },
+      { path: 'services/a/wrangler.test.jsonc', directory: false },
+      { path: 'services/a/test/fixtures/wrangler.jsonc', directory: false },
+      { path: 'services/a/test/fixtures/e2e/wrangler.jsonc', directory: false },
+      { path: 'services/b/wrangler.jsonc', directory: true },
+    ];
+    expect(entries.filter(isDeployedWorkerConfig).map(entry => entry.path)).toEqual([
+      'services/a/wrangler.jsonc',
+      'services/a/worker/wrangler.jsonc',
+    ]);
+  });
+
+  it('reports a missing or non-true logpush in each raw block', () => {
+    const configs = [
+      parseWorkerConfig('services/a/wrangler.jsonc', {
+        name: 'a',
+        logpush: true,
+        env: { staging: {}, dev: { logpush: true } },
+      }),
+      parseWorkerConfig('services/a/worker/wrangler.jsonc', { name: 'a-worker', logpush: false }),
+      parseWorkerConfig('services/b/wrangler.jsonc', {
+        name: 'b',
+        env: { local: { logpush: 'true' } },
+      }),
+    ];
+    expect(configs.flatMap(logpushProblems)).toEqual([
+      'services/a/wrangler.jsonc env.staging logpush: missing, must be true',
+      'services/a/worker/wrangler.jsonc top level logpush: false, must be true',
+      'services/b/wrangler.jsonc top level logpush: missing, must be true',
+      'services/b/wrangler.jsonc env.local logpush: "true", must be true',
+    ]);
+  });
+
+  it('waives only the top level of the exact Pages path', () => {
+    const off = (path: string) =>
+      logpushProblems(parseWorkerConfig(path, { name: 'probe', env: { staging: {} } }));
+    expect(off('services/pages/wrangler.jsonc')).toEqual([
+      'services/pages/wrangler.jsonc env.staging logpush: missing, must be true',
+    ]);
+    for (const path of [
+      'services/pages-output/wrangler.jsonc',
+      'services/pages-dev/wrangler.jsonc',
+      'services/pages/nested/wrangler.jsonc',
+      'services/other/pages/wrangler.jsonc',
+      'services/Pages/wrangler.jsonc',
+      './services/pages/wrangler.jsonc',
+      'pages/wrangler.jsonc',
+    ]) {
+      expect(off(path), path).toEqual([
+        `${path} top level logpush: missing, must be true`,
+        `${path} env.staging logpush: missing, must be true`,
+      ]);
+    }
   });
 });
 
@@ -225,6 +304,154 @@ describe('reading a Worker config', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Worker-to-Worker caller props', () => {
+  const webhook = {
+    binding: 'WEBHOOK_AGENT_INGEST',
+    service: 'cloudflare-webhook-agent-ingest',
+    props: { caller: 'cloud-agent-next' },
+  };
+  const security = {
+    binding: 'SECURITY_AUTO_ANALYSIS',
+    service: 'security-auto-analysis',
+    props: { caller: 'cloud-agent-next' },
+  };
+  const session = {
+    binding: 'SESSION_INGEST',
+    service: 'session-ingest',
+    entrypoint: 'SessionIngestRPC',
+    props: { caller: 'cloud-agent-next' },
+  };
+  const codeReview = {
+    binding: 'CLOUD_AGENT_NEXT',
+    service: 'cloud-agent-next',
+    props: { caller: 'kilo-code-review-worker' },
+  };
+  const agent = (
+    services: unknown[] = [webhook, security, session],
+    devServices: unknown[] = [session],
+    previews?: unknown
+  ) =>
+    parseWorkerConfig('services/cloud-agent-next/wrangler.jsonc', {
+      name: 'cloud-agent-next',
+      services,
+      env: { dev: { name: 'cloud-agent-next-dev', services: devServices } },
+      ...(previews === undefined ? {} : { previews }),
+    });
+
+  it('accepts the required top-level and dev bindings', () => {
+    expect(
+      problemsOf(agent(), consumer({ name: 'kilo-code-review-worker', services: [codeReview] }))
+    ).toEqual([]);
+  });
+
+  it.each([webhook, security, session, codeReview])(
+    'rejects a forged caller for $binding',
+    binding => {
+      expect(problemsOf(consumer({ services: [binding] }))).toContain(
+        `${PATH} (top level): ${binding.binding}: props.caller must match its top-level name consumer`
+      );
+    }
+  );
+
+  it('requires the exact props shape and logical name, including in dev', () => {
+    expect(
+      problemsOf(
+        agent(
+          [webhook, { ...security, props: { caller: 'cloud-agent-next', extra: true } }, session],
+          [{ ...session, props: { caller: 'cloud-agent-next-dev' } }]
+        )
+      )
+    ).toEqual(
+      expect.arrayContaining([
+        'services/cloud-agent-next/wrangler.jsonc (top level): SECURITY_AUTO_ANALYSIS: props must contain exactly caller',
+        'services/cloud-agent-next/wrangler.jsonc (env.dev): SESSION_INGEST: props.caller must match its top-level name cloud-agent-next',
+      ])
+    );
+  });
+
+  it('rejects a missing edge, wrong entrypoint, or callback binding in dev', () => {
+    expect(
+      problemsOf(agent([{ ...security, entrypoint: 'Unexpected' }, session], [session, webhook]))
+    ).toEqual(
+      expect.arrayContaining([
+        'services/cloud-agent-next/wrangler.jsonc (top level): WEBHOOK_AGENT_INGEST must bind cloudflare-webhook-agent-ingest as cloud-agent-next',
+        'services/cloud-agent-next/wrangler.jsonc (top level): SECURITY_AUTO_ANALYSIS must bind security-auto-analysis as cloud-agent-next',
+        'services/cloud-agent-next/wrangler.jsonc (env.dev): WEBHOOK_AGENT_INGEST is not required or permitted in this block',
+      ])
+    );
+  });
+
+  it('rejects aliases that duplicate a receiver, replace its binding, or appear in dev', () => {
+    const alias = { ...webhook, binding: 'WEBHOOK_ALIAS' };
+    const expected =
+      'services/cloud-agent-next/wrangler.jsonc (top level): WEBHOOK_AGENT_INGEST must bind cloudflare-webhook-agent-ingest as cloud-agent-next';
+    expect(problemsOf(agent([alias, security, session]))).toContain(expected);
+    expect(problemsOf(agent([webhook, security, session, alias]))).toContain(expected);
+    expect(problemsOf(agent(undefined, [session, alias]))).toContain(
+      'services/cloud-agent-next/wrangler.jsonc (env.dev): WEBHOOK_AGENT_INGEST is not required or permitted in this block'
+    );
+  });
+
+  it('resolves deployed receiver suffixes and refuses a staging alias', () => {
+    const ingest = parseWorkerConfig('services/session-ingest/wrangler.jsonc', {
+      name: 'session-ingest',
+      env: { staging: { name: 'session-ingest-staging' } },
+    });
+    const webhookConfig = parseWorkerConfig('services/webhook-agent-ingest/wrangler.jsonc', {
+      name: 'cloudflare-webhook-agent-ingest',
+      env: { dev: {} },
+    });
+    const staging = {
+      ...session,
+      binding: 'SESSION_INGEST_STAGING',
+      service: 'session-ingest-staging',
+    };
+    expect(problemsOf(agent(), ingest, webhookConfig)).toEqual([]);
+    expect(problemsOf(agent([webhook, security, session, staging]), ingest)).toEqual(
+      expect.arrayContaining([
+        'services/cloud-agent-next/wrangler.jsonc (top level): SESSION_INGEST_STAGING: caller props may bind only session-ingest, not session-ingest-staging',
+        'services/cloud-agent-next/wrangler.jsonc (top level): SESSION_INGEST must bind session-ingest as cloud-agent-next',
+      ])
+    );
+    expect(
+      problemsOf(consumer({ services: [{ ...staging, props: { caller: 'consumer' } }] }), ingest)
+    ).toContain(
+      `${PATH} (top level): SESSION_INGEST_STAGING: caller props may bind only session-ingest, not session-ingest-staging`
+    );
+    expect(
+      problemsOf(
+        agent(undefined, [
+          session,
+          { binding: 'WEBHOOK_DEV', service: 'cloudflare-webhook-agent-ingest-dev' },
+        ]),
+        webhookConfig
+      )
+    ).toContain(
+      'services/cloud-agent-next/wrangler.jsonc (env.dev): WEBHOOK_AGENT_INGEST is not required or permitted in this block'
+    );
+  });
+
+  it('refuses a non-allowlisted honest caller, but leaves legacy bindings without props alone', () => {
+    expect(
+      problemsOf(consumer({ services: [{ ...codeReview, props: { caller: 'consumer' } }] }))
+    ).toContain(
+      `${PATH} (top level): CLOUD_AGENT_NEXT: caller consumer is not allowed by cloud-agent-next`
+    );
+    expect(
+      problemsOf(consumer({ services: [{ binding: 'LEGACY', service: 'cloud-agent-next' }] }))
+    ).toEqual([]);
+  });
+
+  it('refuses preview props and does not apply the scoped rule to test harnesses', () => {
+    expect(problemsOf(agent(undefined, undefined, { services: [webhook] }))).toContain(
+      'services/cloud-agent-next/wrangler.jsonc (top level) previews: WEBHOOK_AGENT_INGEST: a preview may not set service binding caller props'
+    );
+    expect(
+      problemsOf(consumer({ services: [webhook] }, 'services/uts/test/fixtures/wrangler.jsonc'))
+    ).toEqual([]);
   });
 });
 
@@ -333,6 +560,10 @@ describe('worker config rules', () => {
     }
     expect(stsVarProblems([sts({ ...vars, STS_ISSUER: 'https://sts.kiloapps.io' })])).toEqual([
       'services/sts/wrangler.jsonc (top level): STS_ISSUER is https://sts.kiloapps.io, expected https://sts-staging.kiloapps.io',
+    ]);
+    // Only the local block names the loopback issuer; a deployed block never does.
+    expect(stsVarProblems([sts({ ...vars, STS_ISSUER: 'http://localhost:8825' })])).toEqual([
+      'services/sts/wrangler.jsonc (top level): STS_ISSUER is http://localhost:8825, expected https://sts-staging.kiloapps.io',
     ]);
   });
 
@@ -548,7 +779,7 @@ describe('worker config rules', () => {
     expect(internalWorkerProblems(configs)).toEqual([]);
   });
 
-  it('accepts the UTS mint Worker binding STS as uts in staging and production, and only there', () => {
+  it('accepts the UTS mint Worker binding STS as uts in staging and production', () => {
     const utsBinding = (service: string) => ({
       binding: 'STS',
       service,
@@ -572,10 +803,12 @@ describe('worker config rules', () => {
         },
       });
     expect(workerConfigProblems([uts()], shippedPolicies())).toEqual([]);
+    // sts-local serves staging, so the uts policy now admits a local block that binds it; the
+    // deployment-name rule still refuses a local block in the deployable uts config.
     const withLocal = uts({ local: { services: [utsBinding('sts-local')] } });
-    expect(workerConfigProblems([withLocal], shippedPolicies())).toContain(
-      'services/uts/wrangler.jsonc (env.local): policy uts does not list development, which sts-local serves'
-    );
+    expect(workerConfigProblems([withLocal], shippedPolicies())).toEqual([
+      'services/uts/wrangler.jsonc (env.local) deploys as uts-local, which only the uts-local config deploys',
+    ]);
   });
 
   it('refuses a producer on an audit queue outside its own producer and environment', () => {
@@ -907,14 +1140,14 @@ describe('deployment lists', () => {
       vars: { STS_ENVIRONMENT: 'production' },
       env: {
         staging: { name: 'sts-staging', vars: { STS_ENVIRONMENT: stagingEnvironment } },
-        local: { name: 'sts-local', vars: { STS_ENVIRONMENT: 'development' } },
+        local: { name: 'sts-local', vars: { STS_ENVIRONMENT: 'staging' } },
       },
     });
 
   it('requires the STS config to deploy exactly the listed names and environments', () => {
     expect(internalWorkerProblems([stsConfig('staging')])).toEqual([]);
     expect(internalWorkerProblems([stsConfig('production')])).toEqual([
-      'services/sts/wrangler.jsonc deploys sts-local=development, sts-staging=production, sts=production; STS_DEPLOYMENTS lists sts-local=development, sts-staging=staging, sts=production',
+      'services/sts/wrangler.jsonc deploys sts-local=staging, sts-staging=production, sts=production; STS_DEPLOYMENTS lists sts-local=staging, sts-staging=staging, sts=production',
     ]);
     expect(internalWorkerProblems([])).toEqual(['expected one config named sts, found 0']);
   });
@@ -942,6 +1175,7 @@ describe('deployment lists', () => {
       workerBindingPolicy('consumer'),
       workerBindingPolicy('other'),
       workerBindingPolicy('absent'),
+      workerBindingPolicy('bouncer', ['production']),
       workerBindingPolicy('bouncer-watch', ['production']),
       fly,
     ];
@@ -951,6 +1185,7 @@ describe('deployment lists', () => {
       `policy absent has no config here that binds STS as absent; ${hint}`,
     ]);
     expect(workerBindingPolicyProblems([bound], [workerBindingPolicy('consumer')])).toEqual([
+      'EXTERNAL_WORKLOADS lists bouncer (Kilo-Org/bouncer), which has no worker-binding policy',
       'EXTERNAL_WORKLOADS lists bouncer-watch (Kilo-Org/bouncer), which has no worker-binding policy',
     ]);
   });

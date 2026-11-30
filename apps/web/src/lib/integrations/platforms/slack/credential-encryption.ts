@@ -1,6 +1,11 @@
 import 'server-only';
 
-import { decryptKeyedEnvelope, encryptKeyedEnvelope } from '@kilocode/encryption';
+import {
+  decryptKeyedEnvelope,
+  encryptKeyedEnvelope,
+  type ActiveEnvelopePublicKey,
+  type EnvelopePrivateKeySlots,
+} from '@kilocode/encryption';
 import {
   SLACK_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
   buildSlackOAuthCredentialAad,
@@ -28,44 +33,42 @@ import { requireSlackCredentialKeyset } from './credential-keyset';
 export type SlackCredentialIdentity = Omit<SlackOAuthCredentialAadInput, 'kind'>;
 
 export class SlackCredentialDecryptionError extends Error {
-  constructor(
-    readonly kind: SlackOAuthSecretKind,
-    options?: { cause?: unknown }
-  ) {
+  constructor(readonly kind: SlackOAuthSecretKind) {
     super(`Failed to decrypt Slack ${kind} token`);
     this.name = 'SlackCredentialDecryptionError';
-    if (options?.cause !== undefined) this.cause = options.cause;
   }
 }
 
 export function encryptSlackCredentialSecret(
   value: string,
   identity: SlackCredentialIdentity,
-  kind: SlackOAuthSecretKind
+  kind: SlackOAuthSecretKind,
+  activeKey: ActiveEnvelopePublicKey
 ): string {
   return encryptKeyedEnvelope(
     value,
     SLACK_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
-    requireSlackCredentialKeyset().active,
+    activeKey,
     buildSlackOAuthCredentialAad({ ...identity, kind })
   );
 }
 
-export function decryptSlackCredentialSecret(
+export async function decryptSlackCredentialSecret(
   ciphertext: string,
   identity: SlackCredentialIdentity,
-  kind: SlackOAuthSecretKind
-): string {
+  kind: SlackOAuthSecretKind,
+  privateKeys?: EnvelopePrivateKeySlots
+): Promise<string> {
+  const keys = privateKeys ?? (await requireSlackCredentialKeyset()).privateKeys;
   try {
     return decryptKeyedEnvelope(
       ciphertext,
       SLACK_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
-      requireSlackCredentialKeyset().privateKeys,
+      keys,
       buildSlackOAuthCredentialAad({ ...identity, kind })
     );
-  } catch (error) {
-    // Never surface the underlying message: it can carry key IDs and envelope
-    // internals. Callers distinguish "cannot read" from "no credential" by type.
-    throw new SlackCredentialDecryptionError(kind, { cause: error });
+  } catch {
+    // Do not retain provider-controlled envelope internals in the cause chain.
+    throw new SlackCredentialDecryptionError(kind);
   }
 }

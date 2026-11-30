@@ -1,0 +1,474 @@
+import { describe, expect, test } from '@jest/globals';
+import { BYOK_PRIVATE_PROVIDER_MAX_MODELS } from '@kilocode/db/schema-types';
+import {
+  EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM,
+  addToImportSelection,
+  applyModelsDevProposal,
+  buildPrivateProviderCredentials,
+  buildPrivateProviderDefinition,
+  getCatalogModeModelIds,
+  getImportCapacity,
+  isPrivateModelInCatalogMode,
+  mergeImportedModels,
+  suggestCredentialsType,
+  sendsPromptCacheKeyOver,
+  setPrivateModelFlag,
+  toPrivateProviderForm,
+  toPrivateModelRow,
+} from './private-provider-form';
+
+const MODEL = {
+  id: 'my-model',
+  internal_id: 'My-Model',
+  context_length: 100000,
+  max_completion_tokens: 8000,
+};
+
+describe('sendsPromptCacheKeyOver', () => {
+  test('applies to Chat Completions and Responses only', () => {
+    expect(sendsPromptCacheKeyOver(['messages', 'responses'])).toBe(true);
+    expect(sendsPromptCacheKeyOver(['chat_completions'])).toBe(true);
+    expect(sendsPromptCacheKeyOver(['messages'])).toBe(false);
+  });
+});
+
+describe('buildPrivateProviderDefinition', () => {
+  test('builds a definition and leaves unset overrides out', () => {
+    const form = {
+      ...toPrivateProviderForm(null),
+      name: ' Gateway ',
+      base_url: ' https://api.example.com/v1 ',
+      models: [toPrivateModelRow(MODEL)],
+    };
+
+    expect(buildPrivateProviderDefinition(form)).toEqual({
+      success: true,
+      data: {
+        name: 'Gateway',
+        base_url: 'https://api.example.com/v1',
+        api_kinds: ['chat_completions'],
+        client_provider: 'openrouter',
+        reasoning_format: 'reasoning-details',
+        models: [MODEL],
+      },
+    });
+  });
+
+  test('round-trips a stored definition with model overrides', () => {
+    const definition = {
+      name: 'Gateway',
+      base_url: 'https://api.example.com/v1',
+      api_kinds: ['chat_completions' as const, 'messages' as const],
+      client_provider: 'anthropic' as const,
+      reasoning_format: 'reasoning-content' as const,
+      send_prompt_cache_key: true,
+      models: [
+        {
+          ...MODEL,
+          name: 'Mine',
+          flags: ['vision' as const, 'recommended' as const],
+          api_kinds: ['chat_completions' as const],
+          client_provider: 'openrouter' as const,
+          send_prompt_cache_key: false,
+        },
+        {
+          ...MODEL,
+          id: 'other-host',
+          base_url: 'https://other.example.com/anthropic/v1',
+          serve_catalog_models: false,
+        },
+        { ...MODEL, id: 'openai/gpt-5-nano', serve_catalog_models: true },
+      ],
+    };
+
+    expect(buildPrivateProviderDefinition(toPrivateProviderForm(definition))).toEqual({
+      success: true,
+      data: definition,
+    });
+  });
+
+  test('names the model and field of each problem', () => {
+    const form = {
+      ...toPrivateProviderForm(null),
+      name: 'Gateway',
+      base_url: 'https://api.example.com/v1/',
+      models: [toPrivateModelRow({ ...MODEL, id: 'Bad ID' }), toPrivateModelRow()],
+    };
+
+    const result = buildPrivateProviderDefinition(form);
+
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.errors).toEqual(
+      expect.arrayContaining([
+        'Base URL: must not end with a slash',
+        'Model 1 (Bad ID), Model ID: Model IDs may only contain lowercase letters, digits, and . / _ -',
+        expect.stringMatching(/^Model 2, Upstream model ID: /),
+        expect.stringMatching(/^Model 2, Context window: /),
+      ])
+    );
+  });
+});
+
+test('treats a row whose only change is a model base URL or catalog mode as touched', () => {
+  const imported = [{ ...MODEL, id: 'imported', internal_id: 'Imported' }];
+
+  expect(
+    mergeImportedModels([{ ...toPrivateModelRow(), base_url: 'https://x.example/v1' }], imported)
+  ).toHaveLength(2);
+  expect(
+    mergeImportedModels([{ ...toPrivateModelRow(), serve_catalog_models: true }], imported)
+  ).toHaveLength(2);
+  expect(mergeImportedModels([toPrivateModelRow()], imported)).toHaveLength(1);
+});
+
+describe('setPrivateModelFlag', () => {
+  test('sets and clears one flag and keeps the others', () => {
+    expect(setPrivateModelFlag(['recommended'], 'reasoning', true)).toEqual([
+      'recommended',
+      'reasoning',
+    ]);
+    expect(setPrivateModelFlag(['reasoning', 'vision'], 'reasoning', true)).toEqual([
+      'vision',
+      'reasoning',
+    ]);
+    expect(setPrivateModelFlag(['reasoning', 'vision'], 'vision', false)).toEqual(['reasoning']);
+  });
+
+  test('builds a definition with the flags of a row', () => {
+    const row = toPrivateModelRow(MODEL);
+    const form = {
+      ...toPrivateProviderForm(null),
+      name: 'Gateway',
+      base_url: 'https://api.example.com/v1',
+      models: [{ ...row, flags: setPrivateModelFlag(row.flags, 'reasoning', true) }],
+    };
+
+    const result = buildPrivateProviderDefinition(form);
+
+    expect(result.success && result.data.models).toEqual([{ ...MODEL, flags: ['reasoning'] }]);
+  });
+});
+
+describe('buildPrivateProviderCredentials', () => {
+  test('keeps the stored credentials only when the user chose to keep them', () => {
+    expect(
+      buildPrivateProviderCredentials(EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM, { keepSaved: true })
+    ).toEqual({ success: true, data: null });
+  });
+
+  test('requires credentials once the user replaces them, whatever the authentication type', () => {
+    for (const type of ['api_key', 'x-api-key', 'aws_bedrock', 'service_account'] as const) {
+      expect(
+        buildPrivateProviderCredentials(
+          { ...EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM, type },
+          { keepSaved: false }
+        )
+      ).toEqual({ success: false, errors: ['Enter the private provider credentials.'] });
+    }
+  });
+
+  test('builds x-api-key and AWS credentials', () => {
+    expect(
+      buildPrivateProviderCredentials(
+        { ...EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM, type: 'x-api-key', api_key: ' secret ' },
+        { keepSaved: false }
+      )
+    ).toEqual({ success: true, data: { type: 'x-api-key', api_key: 'secret' } });
+    expect(
+      buildPrivateProviderCredentials(
+        { ...EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM, type: 'aws_bedrock', region: 'us-east-1' },
+        { keepSaved: false }
+      ).success
+    ).toBe(false);
+  });
+
+  test('reports a service account key that is not JSON', () => {
+    expect(
+      buildPrivateProviderCredentials(
+        {
+          ...EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM,
+          type: 'service_account',
+          service_account_json: '{',
+        },
+        { keepSaved: false }
+      )
+    ).toEqual({ success: false, errors: ['The service account key is not valid JSON.'] });
+  });
+});
+
+describe('mergeImportedModels', () => {
+  test('replaces the empty row, skips listed upstream ids, and renames taken ids', () => {
+    const existing = [toPrivateModelRow(MODEL), toPrivateModelRow()];
+
+    const merged = mergeImportedModels(existing, [
+      { ...MODEL },
+      { ...MODEL, internal_id: 'my-model' },
+      { ...MODEL, id: 'other', internal_id: 'Other' },
+    ]);
+
+    expect(merged.map(row => [row.id, row.internal_id])).toEqual([
+      ['my-model', 'My-Model'],
+      ['my-model-2', 'my-model'],
+      ['other', 'Other'],
+    ]);
+  });
+
+  test.each([
+    ['a name', { name: 'Draft' }],
+    ['a context window', { context_length: '1000' }],
+    ['max output tokens', { max_completion_tokens: '100' }],
+    ['a flag', { flags: ['vision' as const] }],
+    ['an API override', { api_kinds: ['messages' as const] }],
+    ['a client API override', { client_provider: 'anthropic' as const }],
+    ['a reasoning format override', { reasoning_format: 'reasoning' as const }],
+    ['a prompt cache key override', { send_prompt_cache_key: false }],
+  ])('keeps a draft row without an id that has %s', (_label, change) => {
+    const draft = { ...toPrivateModelRow(), ...change };
+
+    const merged = mergeImportedModels([draft, toPrivateModelRow()], [{ ...MODEL }]);
+
+    expect(merged.map(row => row.id)).toEqual(['', 'my-model']);
+    expect(merged[0]).toBe(draft);
+    expect(getImportCapacity([draft])).toBe(BYOK_PRIVATE_PROVIDER_MAX_MODELS - 1);
+  });
+
+  test('keeps renamed ids within the length limit', () => {
+    const longId = 'a'.repeat(200);
+    const existing = [toPrivateModelRow({ ...MODEL, id: longId, internal_id: 'first' })];
+
+    const merged = mergeImportedModels(existing, [
+      { ...MODEL, id: longId, internal_id: 'second' },
+      { ...MODEL, id: longId, internal_id: 'third' },
+    ]);
+
+    expect(merged.map(row => row.id)).toEqual([
+      longId,
+      `${'a'.repeat(198)}-2`,
+      `${'a'.repeat(198)}-3`,
+    ]);
+    expect(merged.every(row => row.id.length <= 200)).toBe(true);
+  });
+});
+
+describe('import capacity', () => {
+  test('counts only the rows with content against the model limit', () => {
+    expect(getImportCapacity([toPrivateModelRow()])).toBe(BYOK_PRIVATE_PROVIDER_MAX_MODELS);
+    expect(getImportCapacity([toPrivateModelRow(MODEL), toPrivateModelRow()])).toBe(
+      BYOK_PRIVATE_PROVIDER_MAX_MODELS - 1
+    );
+  });
+
+  test('is never negative', () => {
+    const rows = Array.from({ length: BYOK_PRIVATE_PROVIDER_MAX_MODELS + 1 }, (_, index) =>
+      toPrivateModelRow({ ...MODEL, id: `model-${index}`, internal_id: `model-${index}` })
+    );
+
+    expect(getImportCapacity(rows)).toBe(0);
+  });
+
+  test('stops adding to a selection at capacity', () => {
+    const next = addToImportSelection(new Set(['a']), ['a', 'b', 'c', 'd'], 3);
+
+    expect([...next]).toEqual(['a', 'b', 'c']);
+  });
+
+  test('leaves a selection at capacity unchanged', () => {
+    expect([...addToImportSelection(new Set(['a', 'b']), ['c'], 2)]).toEqual(['a', 'b']);
+  });
+});
+
+describe('catalog mode of a model', () => {
+  test('follows the key unless the model sets it', () => {
+    expect(isPrivateModelInCatalogMode({}, true)).toBe(true);
+    expect(isPrivateModelInCatalogMode({ serve_catalog_models: null }, false)).toBe(false);
+    expect(isPrivateModelInCatalogMode({ serve_catalog_models: true }, false)).toBe(true);
+    expect(isPrivateModelInCatalogMode({ serve_catalog_models: false }, true)).toBe(false);
+  });
+
+  test('lists the ids of the models in catalog mode', () => {
+    const models = [
+      { id: 'a' },
+      { id: 'b', serve_catalog_models: true },
+      { id: 'c', serve_catalog_models: false },
+    ];
+
+    expect(getCatalogModeModelIds(models, false)).toEqual(['b']);
+    expect(getCatalogModeModelIds(models, true)).toEqual(['a', 'b']);
+    expect(getCatalogModeModelIds([], true)).toEqual([]);
+  });
+});
+
+describe('applyModelsDevProposal', () => {
+  const proposal = {
+    name: 'Amazon Bedrock',
+    base_url: 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1',
+    api_kinds: ['chat_completions' as const, 'messages' as const],
+    client_provider: 'anthropic' as const,
+    reasoning_format: 'reasoning-content' as const,
+  };
+
+  test('sets the settings and adds the models, with their overrides', () => {
+    const form = toPrivateProviderForm(null);
+
+    const applied = applyModelsDevProposal(form, proposal, [
+      {
+        ...MODEL,
+        base_url: 'https://bedrock-mantle.us-east-1.api.aws/v1',
+        api_kinds: ['responses'],
+        client_provider: 'openai',
+      },
+    ]);
+
+    expect(applied).toMatchObject({
+      name: 'Amazon Bedrock',
+      base_url: proposal.base_url,
+      api_kinds: ['chat_completions', 'messages'],
+      client_provider: 'anthropic',
+      reasoning_format: 'reasoning-content',
+    });
+    expect(applied.models).toHaveLength(1);
+    expect(applied.models[0]).toMatchObject({
+      id: 'my-model',
+      base_url: 'https://bedrock-mantle.us-east-1.api.aws/v1',
+      api_kinds: ['responses'],
+      client_provider: 'openai',
+    });
+  });
+
+  test('keeps the name the user entered', () => {
+    const form = { ...toPrivateProviderForm(null), name: 'Our Bedrock' };
+
+    expect(applyModelsDevProposal(form, proposal, []).name).toBe('Our Bedrock');
+  });
+
+  test('keeps the base URL when the proposal has none', () => {
+    const form = { ...toPrivateProviderForm(null), base_url: 'https://gateway.example.com/v1' };
+
+    const applied = applyModelsDevProposal(form, { ...proposal, base_url: '' }, []);
+
+    expect(applied.base_url).toBe('https://gateway.example.com/v1');
+    expect(applied.client_provider).toBe('anthropic');
+  });
+
+  test('keeps the settings of the models already in the form as overrides', () => {
+    const stored = toPrivateProviderForm({
+      name: 'Gateway',
+      base_url: 'https://gateway.example.com/v1',
+      api_kinds: ['responses'],
+      client_provider: 'openai',
+      reasoning_format: 'reasoning',
+      models: [
+        { ...MODEL, id: 'plain', internal_id: 'plain' },
+        {
+          ...MODEL,
+          id: 'own',
+          internal_id: 'own',
+          base_url: 'https://other.example.com/v1',
+          api_kinds: ['messages'],
+          client_provider: 'anthropic',
+          reasoning_format: 'reasoning-details',
+        },
+      ],
+    });
+
+    const applied = applyModelsDevProposal(stored, proposal, [
+      { ...MODEL, id: 'new', internal_id: 'new' },
+    ]);
+
+    expect(applied.base_url).toBe(proposal.base_url);
+    const [plain, own, added] = applied.models;
+    expect(plain).toMatchObject({
+      base_url: 'https://gateway.example.com/v1',
+      api_kinds: ['responses'],
+      client_provider: 'openai',
+      reasoning_format: 'reasoning',
+    });
+    expect(own).toMatchObject({
+      base_url: 'https://other.example.com/v1',
+      api_kinds: ['messages'],
+      client_provider: 'anthropic',
+      reasoning_format: 'reasoning-details',
+    });
+    expect(added).toMatchObject({ id: 'new', base_url: '', api_kinds: null });
+  });
+
+  test('pins only the settings that change', () => {
+    const stored = toPrivateProviderForm({
+      name: 'Gateway',
+      base_url: proposal.base_url,
+      api_kinds: ['messages', 'chat_completions'],
+      client_provider: 'anthropic',
+      reasoning_format: 'reasoning',
+      models: [{ ...MODEL, id: 'plain', internal_id: 'plain' }],
+    });
+
+    const [plain] = applyModelsDevProposal(stored, proposal, []).models;
+
+    expect(plain).toMatchObject({
+      base_url: '',
+      api_kinds: null,
+      client_provider: null,
+      reasoning_format: 'reasoning',
+    });
+  });
+
+  test('keeps the base URL of an existing model when the proposal has none', () => {
+    const stored = {
+      ...toPrivateProviderForm(null),
+      base_url: 'https://gateway.example.com/v1',
+      models: [toPrivateModelRow(MODEL)],
+    };
+
+    const [row] = applyModelsDevProposal(stored, { ...proposal, base_url: '' }, []).models;
+
+    expect(row.base_url).toBe('');
+  });
+
+  test('does not make empty rows count as models', () => {
+    const form = { ...toPrivateProviderForm(null), base_url: 'https://gateway.example.com/v1' };
+
+    const applied = applyModelsDevProposal(form, proposal, []);
+
+    expect(applied.models).toEqual([]);
+  });
+
+  test('merges into existing models without duplicating upstream ids', () => {
+    const form = {
+      ...toPrivateProviderForm(null),
+      models: [toPrivateModelRow(MODEL), toPrivateModelRow()],
+    };
+
+    const applied = applyModelsDevProposal(form, proposal, [
+      { ...MODEL },
+      { ...MODEL, id: 'other', internal_id: 'Other' },
+    ]);
+
+    expect(applied.models.map(row => row.id)).toEqual(['my-model', 'other']);
+  });
+});
+
+describe('suggestCredentialsType', () => {
+  test('switches untouched credentials to the suggested type', () => {
+    expect(suggestCredentialsType(EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM, 'aws_bedrock')).toEqual({
+      ...EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM,
+      type: 'aws_bedrock',
+    });
+  });
+
+  test.each([
+    ['an API key', { api_key: 'sk-test' }],
+    ['an AWS region', { type: 'aws_bedrock' as const, region: 'us-east-1' }],
+    ['a service account key', { type: 'service_account' as const, service_account_json: '{}' }],
+  ])('keeps credentials with %s', (_label, input) => {
+    const credentials = { ...EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM, ...input };
+
+    expect(suggestCredentialsType(credentials, 'x-api-key')).toBe(credentials);
+  });
+
+  test('ignores whitespace as input', () => {
+    const credentials = { ...EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM, api_key: '  ' };
+
+    expect(suggestCredentialsType(credentials, 'service_account').type).toBe('service_account');
+  });
+});

@@ -26,6 +26,8 @@ import {
   type EnkryptGuardrailRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/verdict-cache';
 import { scanUnits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/scan-chunks';
+import { enkryptCallRateLimiter } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/call-counter';
+import { getRuntimeEnkryptLimits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/limits';
 import { getRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
 import {
   installServerSecretRead,
@@ -61,9 +63,21 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect', () => 
   scanRequest: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/redis', () => {
-  const redisClient = { mget: jest.fn(), set: jest.fn() };
-  return { redisClient, getRedisClient: jest.fn() };
+  return {
+    redisClient: { mget: jest.fn(), set: jest.fn() },
+    getRedisClient: jest.fn(),
+    getDeferredRedisClient: async () => ({
+      pipeline: () => ({ incrby: jest.fn(), expire: jest.fn(), exec: jest.fn(async () => []) }),
+    }),
+  };
 });
+jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/limits', () => ({
+  getRuntimeEnkryptLimits: jest.fn(async () => ({
+    calls_per_minute: 1_000,
+    timeout_ms: 60_000,
+    max_scan_characters: 100_000,
+  })),
+}));
 
 const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
   '@kilocode/web-shared/lib/redis'
@@ -283,6 +297,7 @@ beforeEach(() => {
   mockedAfter.mockReset();
   mockedRecordUsage.mockReset().mockResolvedValue(undefined);
   mockedScanRequest.mockReset();
+  jest.spyOn(enkryptCallRateLimiter, 'tryAcquire').mockReturnValue(true);
   mockedRedisClient.mockReset().mockResolvedValue(redisClient);
   mockedRedisMget.mockReset().mockResolvedValue([null]);
   mockedRedisSet.mockReset().mockResolvedValue('OK');
@@ -378,6 +393,7 @@ describe('startEnkryptInputGuardrail', () => {
       expect(await guardrail.report()).toMatchObject({
         verdict: 'unavailable',
         unavailable_reason: 'failed',
+        deadline_ms: 60_000,
         scans: [],
       });
       await runAfterTasks();
@@ -937,6 +953,7 @@ describe('startEnkryptInputGuardrail', () => {
       verdict: 'allow',
       unavailable_reason: null,
       added_latency_ms: 237,
+      deadline_ms: 60_000,
       scans: [
         {
           ...scanReport,
@@ -1027,6 +1044,7 @@ describe('startEnkryptInputGuardrail', () => {
       verdict: 'skip',
       unavailable_reason: null,
       added_latency_ms: null,
+      deadline_ms: 60_000,
       scans: [],
     });
   });
@@ -1448,6 +1466,40 @@ describe('startEnkryptInputGuardrail with many tool definitions', () => {
     expect(await verdict).toEqual({ action: 'allow' });
     expect(startedAtVerdict).toBe(callsPerScanKind);
     expect(calls.maxInFlight).toBe(1);
+  });
+
+  it('uses the configured limits and does not cache or charge a refused call', async () => {
+    jest.mocked(getRuntimeEnkryptLimits).mockResolvedValueOnce({
+      calls_per_minute: 23,
+      timeout_ms: 2_000,
+      max_scan_characters: 30_000,
+    });
+    jest.mocked(enkryptCallRateLimiter.tryAcquire).mockReturnValue(false);
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => detectResponse());
+
+    const guardrail = startEnkryptInputGuardrail(Promise.resolve(scan), signal);
+
+    expect(await guardrail.awaitVerdict()).toEqual({ action: 'fail_open' });
+    expect(mockedScanRequest).toHaveBeenCalledWith(
+      scanOf(scan),
+      expect.objectContaining({ timeoutMs: 2_000, maxScanCharacters: 30_000 })
+    );
+    expect(enkryptCallRateLimiter.tryAcquire).toHaveBeenCalledTimes(1);
+    expect(enkryptCallRateLimiter.tryAcquire).toHaveBeenCalledWith(23);
+    const report = await guardrail.report();
+    expect(report?.deadline_ms).toBe(2_000);
+    expect(report?.scans[0]).toMatchObject({
+      error: 'rate_limited',
+      attempts: 0,
+      failed_calls_cached: 0,
+      verdict_cache_write: 'skipped',
+    });
+    await runAfterTasks();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mockedRedisSet).not.toHaveBeenCalled();
+    expect(mockedRecordUsage).not.toHaveBeenCalled();
   });
 
   it('fails open when cache lookup acquisition uses the remaining deadline, with no late commands', async () => {

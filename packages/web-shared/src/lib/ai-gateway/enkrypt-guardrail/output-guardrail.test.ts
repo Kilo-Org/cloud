@@ -14,6 +14,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
 import { resolveEnkryptOutputGuardrail } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/settings';
 import { recordEnkryptUsage } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage';
+import { getRuntimeEnkryptLimits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/limits';
 import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { readJsonBody, requestUrlOf } from '@kilocode/web-shared/tests/helpers/request-body.helper';
@@ -22,9 +23,11 @@ import {
   MAX_HELD_OUTPUT_BYTES,
   OUTPUT_KEEP_ALIVE_INTERVAL_MS,
   resolveEnkryptOutputScan,
-  RESPONSE_TOO_LARGE_MESSAGE,
+  responseTooLargeMessage,
   type EnkryptOutputScan,
 } from './output-guardrail';
+
+const mockedFlushCalls = jest.fn(async () => {});
 
 jest.mock('next/server', () => ({
   ...jest.requireActual<Record<string, unknown>>('next/server'),
@@ -36,20 +39,23 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage', () => (
   ),
   recordEnkryptUsage: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect', () => ({
-  ...jest.requireActual<Record<string, unknown>>(
-    '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect'
-  ),
-  ENKRYPT_GUARDRAIL_TIMEOUT_MS: 100,
+jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/limits', () => ({
+  getRuntimeEnkryptLimits: jest.fn(async () => ({
+    calls_per_minute: 1_000,
+    timeout_ms: 100,
+    max_scan_characters: 100_000,
+  })),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/call-counter', () => ({
   countEnkryptCalls: () => ({
     fetch: (...args: Parameters<typeof fetch>) => fetch(...args),
-    flush: async () => {},
+    flush: mockedFlushCalls,
   }),
+  enkryptCallRateLimiter: { tryAcquire: jest.fn(() => true) },
 }));
 
 const mockedAfter = jest.mocked(after);
+const mockedFlush = jest.mocked(mockedFlushCalls);
 const mockedRecordUsage = jest.mocked(recordEnkryptUsage);
 
 const KINDS = ['chat_completions', 'messages', 'responses'] as const;
@@ -389,6 +395,7 @@ beforeEach(() => {
   jest.replaceProperty(process, 'env', { ...process.env, ENKRYPT_API_KEY: 'test-enkrypt-key' });
   mockedAfter.mockReset();
   mockedRecordUsage.mockReset().mockResolvedValue(undefined);
+  mockedFlush.mockClear();
   jest.spyOn(console, 'debug').mockImplementation(() => {});
   jest.spyOn(console, 'warn').mockImplementation(() => {});
 });
@@ -398,9 +405,9 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-describe('RESPONSE_TOO_LARGE_MESSAGE', () => {
+describe('responseTooLargeMessage', () => {
   it('says that a response is withheld above 100,000 characters', () => {
-    expect(RESPONSE_TOO_LARGE_MESSAGE).toBe(
+    expect(responseTooLargeMessage(ENKRYPT_MAX_SCAN_CHARACTERS)).toBe(
       "Your organization's Enkrypt AI guardrail cannot scan more than 100,000 characters of model output at once, so this response was withheld. Ask for a shorter response, for example by lowering the maximum output tokens, then retry."
     );
   });
@@ -505,6 +512,24 @@ describe('guardEnkryptOutput', () => {
         // The call's own latency, not the 180 ms from the end of the body to the verdict.
         [usageRecord({ decision: 'allowed', creditsCost: 2, addedLatencyMs: 120 })],
       ]);
+    });
+
+    it('releases the response without waiting for the Enkrypt limits', async () => {
+      const fetchSpy = mockEnkrypt(allowAll);
+      const limits = Promise.withResolvers<Awaited<ReturnType<typeof getRuntimeEnkryptLimits>>>();
+      jest.mocked(getRuntimeEnkryptLimits).mockReturnValueOnce(limits.promise);
+      const body = UPSTREAM_BODIES.chat_completions.sse;
+      const response = upstreamResponse(body, 'sse');
+
+      const { client, release } = await guard(response, outputScan(logOnlyPii));
+
+      expect(releasedResponse(release)).toBe(response);
+      expect(await client.text()).toBe(body);
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      limits.resolve({ calls_per_minute: 1_000, timeout_ms: 100, max_scan_characters: 100_000 });
+      await runAfterTasks();
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
     });
 
     it('never rejects the response when a log-only detector fires', async () => {
@@ -998,7 +1023,7 @@ describe('guardEnkryptOutput', () => {
       expect(client.status).toBe(400);
       expect(await client.json()).toMatchObject({
         error: {
-          message: RESPONSE_TOO_LARGE_MESSAGE,
+          message: responseTooLargeMessage(ENKRYPT_MAX_SCAN_CHARACTERS),
           code: 'guardrail_blocked',
         },
       });
@@ -1159,6 +1184,31 @@ describe('guardEnkryptOutput', () => {
   });
 
   describe('usage', () => {
+    it.each([
+      ['blocking', 'blocking'],
+      ['log-only', 'log_only'],
+    ] as const)(
+      'writes the call counts of a %s scan without waiting for its usage records',
+      async (_label, kind) => {
+        mockEnkrypt(allowAll);
+        mockedRecordUsage.mockReturnValue(new Promise(() => {}));
+        const { client } = await guard(
+          upstreamResponse(UPSTREAM_BODIES.chat_completions.json, 'json'),
+          outputScan(kind === 'blocking' ? blockingPii : logOnlyPii),
+          'chat_completions',
+          false
+        );
+        await client.text();
+        for (const [task] of mockedAfter.mock.calls) {
+          void (typeof task === 'function' ? task() : task);
+        }
+        await new Promise(resolve => setImmediate(resolve));
+
+        expect(mockedRecordUsage).toHaveBeenCalled();
+        expect(mockedFlush).toHaveBeenCalledTimes(1);
+      }
+    );
+
     it('preserves the inference association on a failed blocking call and log-only usage, each with its own latency', async () => {
       const microdollarUsageId = '00000000-0000-4000-8000-000000000003';
       let blockingCalls = 0;
@@ -1173,7 +1223,7 @@ describe('guardEnkryptOutput', () => {
         upstreamResponse(UPSTREAM_BODIES.chat_completions.sse, 'sse'),
         { ...outputScan(blockingPiiWithLogOnlyToxicity), microdollarUsageId }
       );
-      expect(mockedAfter).toHaveBeenCalledTimes(1);
+      expect(mockedAfter).toHaveBeenCalledTimes(2);
       await runAfterTasks();
 
       expect(await client.text()).toBe(`${KEEP_ALIVE}${UPSTREAM_BODIES.chat_completions.sse}`);

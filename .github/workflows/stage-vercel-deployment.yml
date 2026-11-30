@@ -166,7 +166,6 @@ jobs:
             { echo "::error::The Vercel CLI artifact does not match the digest of its install job"; exit 1; }
           mkdir "$RUNNER_TEMP/vercel-cli"
           tar -xzf "$RUNNER_TEMP/vercel-cli.tgz" -C "$RUNNER_TEMP/vercel-cli"
-          "$RUNNER_TEMP/vercel-cli/bin/vercel" --version
 
       # Each Vercel project builds its Root Directory from this repository root,
       # so the CLI uploads the whole tree. That tree passed Vercel's 15,000-file

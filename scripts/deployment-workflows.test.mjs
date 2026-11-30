@@ -2981,6 +2981,12 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     assert.equal(securePromote.secrets.AXIOM_ANNOTATION_TOKEN, undefined);
 
     const stage = workflow('stage-vercel-deployment');
+    for (const document of [stage, promote]) {
+      const unpack = findStep(document, 'Unpack Vercel CLI');
+      assert.match(unpack.run, /sha256sum --check/);
+      assert.doesNotMatch(unpack.run, /\/bin\/vercel\b|--version\b/);
+    }
+
     const stageFingerprint = stage.jobs.stage.steps.find(step => step.id === 'fingerprint');
     assert.ok(stageFingerprint, 'the stage job fingerprints the running workflow');
     assert.match(stageFingerprint.run, /scripts\/workflow-fingerprint\.mjs/);

@@ -264,6 +264,20 @@ function checkoutPath(root, file, checkedDirectories) {
   return path;
 }
 
+function existingSourcePath(root, file, mode, checkedDirectories) {
+  try {
+    const path = checkoutPath(root, file, checkedDirectories);
+    const metadata = lstatSync(path);
+    if (!(mode === '120000' ? metadata.isSymbolicLink() : metadata.isFile())) {
+      throw new Error(`${file}: tracked type does not match checkout`);
+    }
+    return path;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return undefined;
+  }
+}
+
 function manifestPath(root, tracked, checkedDirectories) {
   const mode = tracked.get(manifest);
   if (mode !== '100644' && mode !== '100755') {
@@ -301,10 +315,8 @@ function trackedSymlinks(root, tracked, checkedDirectories) {
   const byTarget = new Map();
   for (const [file, mode] of tracked) {
     if (mode !== '120000') continue;
-    const path = checkoutPath(root, file, checkedDirectories);
-    if (!lstatSync(path).isSymbolicLink()) {
-      throw new Error(`${file}: tracked type does not match checkout`);
-    }
+    const path = existingSourcePath(root, file, mode, checkedDirectories);
+    if (path === undefined) continue;
     const target = relative(root, realpathSync(path)).split(sep).join('/');
     const targetMode = tracked.get(target);
     if (targetMode !== '100644' && targetMode !== '100755') {
@@ -348,9 +360,8 @@ export function auditInventory(root, onUnmatched) {
 
     let source = original;
     if (file !== manifest) {
-      const path = checkoutPath(root, file, checkedDirectories);
-      if (!lstatSync(path).isFile())
-        throw new Error(`${file}: tracked type does not match checkout`);
+      const path = existingSourcePath(root, file, mode, checkedDirectories);
+      if (path === undefined) continue;
       source = readFileSync(path);
     }
     if (file === migration) migrationSql = source.toString('utf8');

@@ -410,6 +410,32 @@ test('reports a row for a deleted file and removes it only with --prune', () => 
   assert.deepEqual(auditInventory(root).stale, []);
 });
 
+test('reports and prunes an unstaged deletion of a tracked source', () => {
+  const removed = 'docs/removed.sql';
+  const root = createRepo({ [removed]: revocation }, `${removed}\t${sha256(revocation)}\tnone\n`);
+  commit(root);
+  unlinkSync(join(root, removed));
+  assert.equal(
+    execFileSync('git', ['ls-files', '--', removed], { cwd: root, encoding: 'utf8' }).trim(),
+    removed
+  );
+
+  const kept = run(root, ['--fix']);
+  assert.equal(kept.status, 1, kept.stdout + kept.stderr);
+  assert.match(kept.stderr, /DELETED: docs\/removed\.sql is not in the checkout/);
+  assert.ok(readReviews(readFileSync(join(root, manifest))).has(removed));
+
+  const pruned = run(root, ['--fix', '--prune']);
+  assert.equal(pruned.status, 0, pruned.stderr);
+  assert.match(pruned.stdout, /removed row: docs\/removed\.sql/);
+  assert.equal(readReviews(readFileSync(join(root, manifest))).has(removed), false);
+
+  mkdirSync(join(root, removed));
+  const replaced = run(root, ['--fix', '--prune']);
+  assert.equal(replaced.status, 1);
+  assert.match(replaced.stderr, /docs\/removed\.sql: tracked type does not match checkout/);
+});
+
 test('--prune requires --fix and does not claim to remove rows', () => {
   const root = createRepo({}, `docs/removed.md\t${'1'.repeat(64)}\tnone\n`);
   const before = readFileSync(join(root, manifest));

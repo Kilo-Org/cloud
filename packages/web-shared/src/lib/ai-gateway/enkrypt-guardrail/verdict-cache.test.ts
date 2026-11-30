@@ -680,6 +680,30 @@ describe('scanRequestWithVerdictCache', () => {
     ]);
   });
 
+  it('caches no verdict for the calls the rate limit refused', async () => {
+    let room = 2;
+    const dependencies = {
+      ...deps(memoryStore()),
+      admitCall: () => room-- > 0,
+    };
+
+    const result = await scanConversation(makeRequest(conversation), dependencies);
+
+    const keys = keysFor(conversation);
+    // Newest first: the two newest segments were scanned, the three older ones were refused.
+    expect(scannedTexts(dependencies)).toEqual(
+      [4, 3].map(index => renderSegment(conversation[index]))
+    );
+    expect(result.verdict).toEqual({ action: 'fail_open' });
+    expect(result.report).toMatchObject({
+      error: 'rate_limited',
+      failed_calls_cached: 0,
+      calls_cached: 2,
+      call_outcomes: { allowed: 2, flagged: 0, blocked: 0, failed: 0, not_sent: 3 },
+    });
+    expect(result.cacheEntries).toEqual(allowed(keys.slice(3)));
+  });
+
   it('caches the block of a lone uncached segment once the others hit', async () => {
     const store = memoryStore(keysFor(conversation));
     const grown = [...conversation, segment('tool result', injection)];

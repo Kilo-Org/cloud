@@ -307,8 +307,13 @@ function newestFirst(scans: EnkryptGuardrailScan[], calls: CallUnit[]): EnkryptG
  * verdict, every later step of the conversation would resend the same content to an Enkrypt that is
  * already failing, and with the usual TTL it would stay unscanned for days. With the short TTL it is
  * rescanned soon anyway.
+ *
+ * A call the Enkrypt rate limit refused is not cached: it sent nothing to Enkrypt, and a later
+ * request asks the in-memory limiter again, which costs no call while the limit holds, and scans
+ * the content as soon as there is room again.
  */
 function isFailedAllow({ verdict, report }: EnkryptGuardrailScanResult): boolean {
+  if (report.error === 'rate_limited') return false;
   if (verdict.action === 'fail_open') return true;
   return (
     verdict.action === 'allow' &&

@@ -8,10 +8,7 @@ import {
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { MicrodollarUsageStats } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
-import {
-  readServerSecret,
-  serverSecretReadInstalled,
-} from '@kilocode/web-shared/lib/server-secret';
+import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { resolveApiMetricsSender } from './api-metrics-sender';
 import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import type { ApiMetricsTokenRead } from './api-metrics-sts';
@@ -161,7 +158,7 @@ function sends(): boolean {
   return (
     apiMetricsSender.kind === 'sts' ||
     (apiMetricsSender.kind === 'legacy' &&
-      (!!O11Y_KILO_GATEWAY_CLIENT_SECRET || serverSecretReadInstalled()))
+      (!!O11Y_KILO_GATEWAY_CLIENT_SECRET || serverSecretFromSts('O11Y_KILO_GATEWAY_CLIENT_SECRET')))
   );
 }
 

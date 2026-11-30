@@ -1025,6 +1025,7 @@ secrets: [APP_TWO_SECRET]
     expect(o11y?.identity.kind).toBe('worker-binding');
     expect([...(o11y?.secrets ?? [])].sort()).toEqual(
       [
+        'CF_ANALYTICS_ENGINE_TOKEN',
         'O11Y_CF_AE_API_TOKEN',
         'O11Y_CF_CONTAINERS_API_TOKEN',
         'O11Y_KILO_GATEWAY_CLIENT_SECRET',
@@ -1034,6 +1035,14 @@ secrets: [APP_TWO_SECRET]
     );
     const auditRelay = policyFor('production', 'audit-relay');
     expect([...(auditRelay?.secrets ?? [])].sort()).toEqual([
+      'AUDIT_RELAY_AXIOM_TOKEN',
+      'AUDIT_RELAY_SLACK_WEBHOOK_PAGE',
+      'O11Y_SLACK_WEBHOOK_PAGE',
+    ]);
+    expect(policyFor('staging', 'o11y')?.secrets).toEqual(
+      o11y?.secrets.filter(name => name !== 'CF_ANALYTICS_ENGINE_TOKEN')
+    );
+    expect(policyFor('staging', 'audit-relay')?.secrets).toEqual([
       'AUDIT_RELAY_AXIOM_TOKEN',
       'AUDIT_RELAY_SLACK_WEBHOOK_PAGE',
     ]);

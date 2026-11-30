@@ -748,7 +748,7 @@ packages/db/src/migrations/0291_moaning_wrecker.sql	06534721f9895ef6e9ad44ddb422
 packages/db/src/migrations/0301_contributor_credit_window.sql	4780f5bef9e7ce80a5146469fb7de2befcdcd9659ff1bdca08d659723a9b7a09	none
 packages/db/src/migrations/0338_support_access_%67rants.sql	25affea5b172627689e2c6e4b65bbb138326238859ed80569a629f231246dbed	none
 packages/db/src/migrations/0353_claude_billing_connection_%67rants.sql	a9623d8a1a7503cc43420f51bcab4df4a40561473e00cf1b187790c8921ebbba	none
-packages/db/src/schema-types.ts	2b559b27d660beb26290a70bf5e9f170ddb5dda037a928e75db5487369c61110	none
+packages/db/src/schema-types.ts	63bf855eae3c1e9f9e44b51ef7cea4f848c4ad596371866a07e14b15a6a24599	none
 packages/db/src/schema.test.ts	9d0467205de9fd79e221528e7deb15c9375f6176a810fe99b78fff82d3355fb9	none
 packages/db/src/schema.ts	1f849b323bc0a02420c4d1129a7ea8397339a3bbc93f021aafe4fab573c599e1	none
 packages/harness-sdk/src/plugins/remote-mcp/remote-mcp-oauth-fixture.ts	d7c2df2c2c6e6ee76724fe58a4e1404a22cfbb4f2fb383cfc5e38a241128e99f	none
@@ -830,7 +830,7 @@ packages/web-shared/src/lib/ai-gateway/openai-chatgpt/refresh.test.ts	b3730412ec
 packages/web-shared/src/lib/ai-gateway/openai-chatgpt/refresh.ts	282cee79da60aa36dbe73175b4ebd25939a09359cfa5fcce679f6a4ffa7e8846	none
 packages/web-shared/src/lib/ai-gateway/providers/get-provider.public-custom-llm.test.ts	d4581bc33f1bcd2ec21889a7ea53469a364a8bb7e6e7223bad82a19c8c5891c7	none
 packages/web-shared/src/lib/ai-gateway/providers/secure-proxy-sender.ts	da7ab0e4a6b4b57e54883a1fa4ca3a0811fc24dee9ba7c679fd3531d4621ee02	none
-packages/web-shared/src/lib/ai-gateway/providers/upstream-request.ts	38efab7af7b24d4a83a430b2c50b6f6473e9e042ecd2bb3c02605275442c1d7c	none
+packages/web-shared/src/lib/ai-gateway/providers/upstream-request.ts	1c9fab97810d83a8376c338949f6bfea167762f701e210d5c43556cedb1aa3f7	none
 packages/web-shared/src/lib/ai-gateway/typesafe/handler.test.ts	7bd6b450f9ec986bc366a1cde7d623fcd42f8c78bbe6ddc7bb4bd59b6c12cdc0	none
 packages/web-shared/src/lib/ai-gateway/usage-writer-admission.test.ts	49ecbd4df15ab88d1122aa7c7f56ef1190dd0a2b0548efd4c4535a62a87e06b9	none
 packages/web-shared/src/lib/ai-gateway/usage-writer-admission.ts	c831772a85ecae3ffbf1d835e8a8179e6d880f0bd1a64430082667e65c821176	none
@@ -1201,7 +1201,7 @@ services/kilo-chat/src/__tests__/sandbox-read-routes.test.ts	e686ffc568db69a2ac0
 services/kilo-chat/src/auth-internal.ts	f30a3ab273860d5b16a7c7adf1b665f205d7f2545df41f698c6cf1ebbaf2a855	none
 services/kilo-chat/src/secrets.ts	a4e4c804b53e05501bfd6052b9207d5c71cce26e134d9f65848728f23cbcf59b	none
 services/kilo-chat/wrangler.jsonc	3cb134b13e042f317e1bd46c0d0ca05c94c238390592d9b5b05a1fe517d95750	none
-services/kilo-mcp/catalog.json	026f1fb323fb43f9bb79ea5bc4a87f652f230985da84b9748f3b64701f498f9d	none
+services/kilo-mcp/catalog.json	1e0cb0cb1ea19d32e2f3048b0ef5cac5fe95f755fa421bb478e9a679bdadd374	none
 services/kilo-mcp/drizzle/0004_refresh_token_history.sql	7cd9740d54cb7041ee93c93b606891617b61ffd2c31d131b882a68afa3015cbc	none
 services/kilo-mcp/drizzle/0013_backfill_previous_refresh_token.sql	ca377ae5c5cbb9c0953bb3ae8c03819a270573f74dad5d5db4649678f9fc829a	none
 services/kilo-mcp/drizzle/meta/0004_snapshot.json	2e138c02fb3bc68186362c0ed60f64b6291d5ed5893858983857bebef70d1e3e	none

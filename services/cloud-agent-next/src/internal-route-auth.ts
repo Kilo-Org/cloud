@@ -7,7 +7,6 @@ import {
   STS_CLOUD_AGENT_NEXT_CONTAINER_BILLING_READ,
   STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE,
   STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ,
-  STS_ISSUERS,
 } from '@kilocode/sts-contracts';
 import {
   INTERNAL_CALLER_HEADER,
@@ -208,12 +207,12 @@ export function internalResourceMetadata(env: Env): Response | null {
     scopes.add(BALANCE_BYPASS.scope);
   }
   if (scopes.size === 0) return null;
-  const config = stsResource(env.STS_ENVIRONMENT);
+  const config = stsResource(env.STS_ENVIRONMENT, env.STS_ISSUER);
   if ('error' in config) return null;
   return Response.json(
     {
       resource: config.resource,
-      authorization_servers: [STS_ISSUERS[config.environment]],
+      authorization_servers: [config.issuer],
       scopes_supported: [...scopes],
     },
     { headers: { 'cache-control': 'public, max-age=300' } }

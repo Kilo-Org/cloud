@@ -14,6 +14,8 @@ On the last DLQ delivery, if the R2 write still fails the relay leaves the messa
 
 **R2 is authoritative.** The EU archive bucket's lock prevents writes from replacing or deleting existing evidence during the retention period. Production retains archive objects for 400 days; staging uses its own bucket and shorter retention. Archive identity is per batch, not per sequence: batches that overlap but contain different ranges or content can each have an object. Hourly signed checkpoints and chain verification are retired. Existing archive objects and checkpoints stay untouched. The historical public-key endpoint only reads an already-published key for old checkpoints; it never signs or generates a key.
 
+Audit stream environments are `production` and `staging`. Queues with the `-local` suffix carry `staging`, the environment used for local development.
+
 **Axiom is at-least-once.** An R2 match does not prove Axiom accepted a previous attempt, and the Axiom ingest API does not enforce event-ID uniqueness. A timeout or partial receipt can lead to another ingest of the same event. Use its `id` to deduplicate before computing counts, sums, or percentiles. For counts of distinct events, `dcount(id)` gives a distinct estimate; for replay-sensitive latencies, select the earliest ingestion of each `id` before aggregating. Use R2 when exact evidence is required.
 
 For example, count unique events per type and time bin, keeping the earliest ingestion of each ID:

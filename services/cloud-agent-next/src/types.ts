@@ -634,6 +634,8 @@ export type Env = {
   INTERNAL_ROUTES_CREDENTIAL_ACCEPT?: string;
   /** The one STS environment (`env` claim and issuer) service tokens must carry. */
   STS_ENVIRONMENT?: string;
+  /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
+  STS_ISSUER?: string;
   /** Worker base URL for building WebSocket ingest endpoint */
   WORKER_URL?: string;
   /** Sandbox control transport; local dev uses RPC for streaming backup restores */

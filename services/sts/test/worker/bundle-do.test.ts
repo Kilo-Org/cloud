@@ -62,13 +62,13 @@ async function workloadBundle(
     secrets: sealed,
     missing: options?.missing ?? [],
     fetchedAt: new Date().toISOString(),
-    policyHash: options?.policyHash ?? (await workloadPolicyHash('development', 'o11y')),
+    policyHash: options?.policyHash ?? (await workloadPolicyHash('staging', 'o11y')),
     stale: options?.stale ?? false,
   };
 }
 
 async function read(stub: DurableObjectStub<BundleDO>, ifNoneMatch?: string) {
-  return await stub.getBundle('o11y', 'development', ifNoneMatch ? { ifNoneMatch } : {});
+  return await stub.getBundle('o11y', 'staging', ifNoneMatch ? { ifNoneMatch } : {});
 }
 
 describe('bundle delivery', () => {
@@ -80,7 +80,7 @@ describe('bundle delivery', () => {
       runId: '9001',
       runAttempt: '2',
     };
-    expect(await stub.getBundle('o11y', 'development', {}, run)).toMatchObject({ status: 'ok' });
+    expect(await stub.getBundle('o11y', 'staging', {}, run)).toMatchObject({ status: 'ok' });
     const attributes = JSON.parse((await auditRows(stub)).latest ?? '{}').data.attributes;
     expect(attributes).toMatchObject(run);
   });
@@ -94,7 +94,7 @@ describe('bundle delivery', () => {
       { jobWorkflowRef: 'x'.repeat(600), runId: '9001' },
       { jobWorkflowRef: workflow, runId: '9001', token: 'eyJ.secret' },
     ]) {
-      expect(await stub.getBundle('o11y', 'development', {}, run)).toMatchObject({
+      expect(await stub.getBundle('o11y', 'staging', {}, run)).toMatchObject({
         status: 'unavailable',
         reason: 'internal',
       });
@@ -270,7 +270,7 @@ describe('bundle delivery', () => {
 
   it('denies a workload without a policy and an environment another object serves', async () => {
     const unknown = getBundleStub(env, config, 'not-a-workload');
-    expect(await unknown.getBundle('not-a-workload', 'development', {})).toEqual({
+    expect(await unknown.getBundle('not-a-workload', 'staging', {})).toEqual({
       status: 'denied',
       reason: 'unknown_workload',
     });
@@ -335,13 +335,17 @@ describe('empty bundle objects', () => {
     const auditRelay = getBundleStub(env, config, 'audit-relay');
     const reads = [
       ...Array.from({ length: 4 }, () => read(o11y)),
-      ...Array.from({ length: 2 }, () => auditRelay.getBundle('audit-relay', 'development', {})),
+      ...Array.from({ length: 2 }, () => auditRelay.getBundle('audit-relay', 'staging', {})),
     ];
     const results = await Promise.all(reads);
 
     expect(results.map(result => result.status)).toEqual(['ok', 'ok', 'ok', 'ok', 'ok', 'ok']);
     expect(manager.loginBodies).toHaveLength(1);
-    expect(manager.reads.map(entry => entry.folder).sort()).toEqual(['/shared', '/workloads']);
+    expect(manager.reads.map(entry => entry.folder).sort()).toEqual([
+      '/ci',
+      '/shared',
+      '/workloads',
+    ]);
   });
 
   it('refuses a read with no copy when the manager is unreachable', async () => {
@@ -382,7 +386,7 @@ describe('bundle audit relay', () => {
     const oldEvent = JSON.stringify({
       specversion: '1.0',
       id: crypto.randomUUID(),
-      source: 'kilo:sts:development',
+      source: 'kilo:sts:staging',
       type: 'ai.kilo.sts.bundle.delivered',
       time: new Date(eightDaysAgo).toISOString(),
       datacontenttype: 'application/json',

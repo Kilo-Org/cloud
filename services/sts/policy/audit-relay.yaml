@@ -1,6 +1,5 @@
 workload: audit-relay
 environments:
-  - development
   - staging
   - production
 identity:

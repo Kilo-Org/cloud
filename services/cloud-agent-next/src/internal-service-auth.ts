@@ -5,7 +5,8 @@ import {
   STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP,
   STS_CLOUD_AGENT_NEXT_SESSION_PREPARE,
   STS_CLOUD_AGENT_NEXT_SESSION_UPDATE,
-  STS_ISSUERS,
+  LOCAL_STS_ISSUER,
+  stsIssuerOf,
   StsEnvironmentSchema,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
@@ -85,13 +86,15 @@ export function credentialAcceptance(mode: string | undefined): CredentialAccept
 
 /**
  * This Worker's canonical origin in each STS environment. Fixed here, never read from the request.
- * `cloud-agent-next-staging` shares production's database and secret, so staging has none and an
- * STS mode there refuses with 500.
+ * Only production deploys one: `cloud-agent-next-staging` shares production's database and secret,
+ * so an STS mode there refuses with 500.
  */
 const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
   production: 'https://cloud-agent-next.kilosessions.ai',
-  development: 'http://localhost:8794',
 };
+
+/** The local run's origin: `wrangler dev` on its fixed port, never a deployment. */
+const LOCAL_ORIGIN = 'http://localhost:8794';
 
 /**
  * The protected resource STS service tokens address: the internal service surface at
@@ -103,20 +106,31 @@ export const INTERNAL_RESOURCE_METADATA_PATH = `/.well-known/oauth-protected-res
 
 export type StsResource = {
   environment: StsEnvironment;
+  /** The `iss` the verifier requires and the base of its key-set URL. */
+  issuer: string;
   /** RFC 9728 `resource`. */
   resource: string;
   /** The metadata URL every STS challenge names. */
   metadataUrl: string;
 };
 
-/** The STS resource of the configured `STS_ENVIRONMENT`, or the configuration error. */
-export function stsResource(environment: string | undefined): StsResource | { error: string } {
+/**
+ * The STS resource of the configured `STS_ENVIRONMENT` and `STS_ISSUER`, or the configuration
+ * error. A local run names the loopback issuer `sts-local` serves and its own origin.
+ */
+export function stsResource(
+  environment: string | undefined,
+  issuer: string | undefined = undefined
+): StsResource | { error: string } {
   const parsed = StsEnvironmentSchema.safeParse(environment);
   if (!parsed.success) return { error: 'sts_environment' };
-  const origin = RESOURCE_ORIGINS[parsed.data];
+  const resolved = stsIssuerOf(parsed.data, issuer);
+  if (resolved === null) return { error: 'sts_issuer' };
+  const origin = resolved === LOCAL_STS_ISSUER ? LOCAL_ORIGIN : RESOURCE_ORIGINS[parsed.data];
   if (origin === undefined) return { error: 'resource_origin' };
   return {
     environment: parsed.data,
+    issuer: resolved,
     resource: `${origin}${INTERNAL_RESOURCE_PATH}`,
     metadataUrl: `${origin}${INTERNAL_RESOURCE_METADATA_PATH}`,
   };
@@ -159,15 +173,15 @@ export type ServiceTokenVerdict =
  * Create at module scope: it holds one verifier per environment, so the key set is shared.
  */
 export function createServiceTokenVerifier() {
-  const verifiers = new Map<StsEnvironment, Verifier<false>>();
+  const verifiers = new Map<string, Verifier<false>>();
 
   return async function verifyServiceToken(
-    env: Pick<Env, 'STS_ENVIRONMENT'>,
+    env: Pick<Env, 'STS_ENVIRONMENT' | 'STS_ISSUER'>,
     credential: string | null,
     contract: ServiceContract,
     executionCtx: SecretsExecutionContext | undefined
   ): Promise<ServiceTokenVerdict> {
-    const config = stsResource(env.STS_ENVIRONMENT);
+    const config = stsResource(env.STS_ENVIRONMENT, env.STS_ISSUER);
     if ('error' in config) {
       logMisconfigured(config.error);
       return {
@@ -180,9 +194,10 @@ export function createServiceTokenVerifier() {
         ),
       };
     }
-    let verifier = verifiers.get(config.environment);
+    const verifierKey = `${config.environment}|${config.issuer}`;
+    let verifier = verifiers.get(verifierKey);
     if (verifier === undefined) {
-      const issuer = STS_ISSUERS[config.environment];
+      const { issuer } = config;
       // The key set comes from the issuer's own origin; the STS binding serves no key set.
       verifier = createVerifier({
         audience: CLOUD_AGENT_NEXT_STS_AUDIENCE,
@@ -190,7 +205,7 @@ export function createServiceTokenVerifier() {
         resourceMetadataUrl: config.metadataUrl,
         sts: { issuer, jwks: httpJwksSource(issuer) },
       });
-      verifiers.set(config.environment, verifier);
+      verifiers.set(verifierKey, verifier);
     }
     const result = await verifier.verify(
       credential,

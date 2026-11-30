@@ -248,7 +248,7 @@ describe('POST /internal/case-admit', () => {
   it.each([
     ['disabled', 'production', 401],
     ['dual', 'production', 500],
-    ['sts-only', 'development', 500],
+    ['sts-only', 'staging', 500],
     ['sts-only', undefined, 500],
   ] as const)(
     'fails closed with mode %s and STS environment %s',
@@ -467,7 +467,7 @@ describe('STS token checks', () => {
     ['a wrong audience', () => token('adminWrite', { aud: 'auto-routing' }), 403],
     ['the scope of another route', () => token('adminRead'), 403],
     ['an expired token', () => token('adminWrite', { iat: now - 900, exp: now - 600 }), 401],
-    ['a wrong issuer', () => token('adminWrite', { iss: STS_ISSUERS.development }), 401],
+    ['a wrong issuer', () => token('adminWrite', { iss: STS_ISSUERS.staging }), 401],
     ['another environment', () => token('adminWrite', { env: 'staging' }), 401],
     ['a workload outside the route', () => token('adminWrite', {}, 'ai-gateway'), 403],
   ];

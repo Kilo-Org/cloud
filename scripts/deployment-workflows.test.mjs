@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -756,6 +757,363 @@ test('ai-gateway deploys with each scheduled release and its promotion waits for
       assert.match(record.if, new RegExp(`needs\\.${job}\\.result == 'success'`));
     }
   }
+});
+
+test('the Vercel secret export builds one non-promotable deployment per project', () => {
+  // Default-off, one-shot copy of the three projects' production variables. The writer token, this
+  // run's id and the inventory travel as build-time variables of one dedicated deployment per
+  // project; the build step copies exactly the inventory and always exits non-zero, so the
+  // deployment ends in ERROR, is never served, and can never be promoted. The same job reads the
+  // receipts from the deployment events API and deletes the deployment.
+  const name = 'deploy-vercel-secret-export';
+  const exportWorkflow = workflow(name);
+  const text = readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8');
+
+  assert.deepEqual(Object.keys(exportWorkflow.on), ['workflow_dispatch']);
+  assert.deepEqual(exportWorkflow.on.workflow_dispatch.inputs.mode, {
+    description:
+      "off does nothing; export copies each project's production variables into Infisical",
+    required: true,
+    default: 'off',
+    type: 'choice',
+    options: ['off', 'export'],
+  });
+  assert.equal(exportWorkflow.permissions.contents, 'read');
+  assert.deepEqual(exportWorkflow.concurrency, {
+    group: 'vercel-secret-export',
+    'cancel-in-progress': false,
+  });
+  assert.doesNotMatch(text, /promote-vercel-deployment|vercel promote/);
+  // No Vercel project setting and no project environment variable is involved: the markers exist
+  // only for the export deployment's build, so there is nothing to add before or remove after it.
+  assert.doesNotMatch(text, /stage-vercel-deployment|vercel env /);
+  // The log is read through the API, not through a CLI whose exit code also reports build failure.
+  for (const step of Object.values(exportWorkflow.jobs).flatMap(job => job.steps ?? [])) {
+    assert.doesNotMatch(JSON.stringify(step), /vercel inspect/, step.name);
+  }
+  // The operator readback that proves production did not move is part of the runbook.
+  assert.match(text, /vercel inspect <production host> --json \| jq -r \.id/);
+  assert.match(text, /production alias's deployment id before the dispatch/);
+  assert.match(text, /deployment id both times/);
+
+  // The guard fails loudly on the wrong repository or branch before any secret-bearing job.
+  const verify = exportWorkflow.jobs['verify-main'];
+  assert.equal(verify.if, "inputs.mode != 'off'");
+  assert.equal(verify.steps.length, 1);
+  for (const line of [
+    'if [ "$GITHUB_REPOSITORY" != "Kilo-Org/cloud" ]',
+    'if [ "$GITHUB_REF" != "refs/heads/main" ]',
+  ]) {
+    assert.ok(verify.steps[0].run.includes(line), line);
+  }
+
+  const projects = [
+    ['kilocode-app', 'VERCEL_PROJECT_ID_APP', 'VERCEL_TOKEN_APP'],
+    ['kilocode-ai-gateway', 'VERCEL_PROJECT_ID_AI_GATEWAY', 'VERCEL_TOKEN_AI_GATEWAY'],
+    [
+      'kilocode-ai-gateway-secure-proxy',
+      'VERCEL_PROJECT_ID_AI_GATEWAY_SECURE_PROXY',
+      'VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY',
+    ],
+  ];
+  const matrix = projects.map(([project, project_id_var, token_secret]) => ({
+    project,
+    token_secret,
+    project_id_var,
+  }));
+  assert.deepEqual(Object.keys(exportWorkflow.jobs).sort(), ['export', 'preflight', 'verify-main']);
+  // One matrix over the three projects, one leg per project, so a leg holds only its own token.
+  for (const job of ['preflight', 'export']) {
+    assert.deepEqual(exportWorkflow.jobs[job].strategy.matrix.include, matrix, job);
+    assert.equal(exportWorkflow.jobs[job].strategy['fail-fast'], false, job);
+  }
+
+  // The preflight reads each project's live configuration before any deployment and refuses any
+  // build command that is not the package script itself.
+  const preflight = exportWorkflow.jobs.preflight;
+  assert.equal(preflight.needs, 'verify-main');
+  assert.equal(preflight.if, "inputs.mode == 'export' && github.repository == 'Kilo-Org/cloud'");
+  const prove = preflight.steps.find(step => step.run?.includes('vercel-build-preflight-step.mjs'));
+  assert.ok(prove, 'the preflight job runs the live-configuration check');
+  assert.match(prove.run, /"\$\{\{ matrix\.project \}\}"/);
+  assert.equal(prove.env.VERCEL_TOKEN, '${{ secrets[matrix.token_secret] }}');
+  assert.equal(prove.env.VERCEL_PROJECT_ID, '${{ vars[matrix.project_id_var] }}');
+  assert.equal(
+    preflight.steps.find(step => step.name === 'Checkout code').with['persist-credentials'],
+    false
+  );
+
+  const exportJob = exportWorkflow.jobs.export;
+  assert.equal(exportJob.needs, 'preflight');
+  assert.equal(exportJob.if, "inputs.mode == 'export' && github.repository == 'Kilo-Org/cloud'");
+  assert.equal(exportJob.environment, 'step1-export');
+  const steps = exportJob.steps;
+
+  // The inventory is the project's production rows plus the shared variables linked to it.
+  const namesStep = steps.find(step => step.run?.includes('vercel-export-names-step.mjs'));
+  assert.ok(namesStep, 'the export job reads the production inventory');
+  assert.equal(namesStep.env.VERCEL_TOKEN, '${{ secrets[matrix.token_secret] }}');
+  assert.equal(namesStep.env.VERCEL_PROJECT_ID, '${{ vars[matrix.project_id_var] }}');
+  assert.equal(namesStep.env.PROJECT, '${{ matrix.project }}');
+  assert.match(namesStep.run, /vercel-export-names-step\.mjs "\$PROJECT"/);
+
+  // The markers travel as build-time variables of the one export deployment. The writer token is
+  // passed by name so its value is read from the step environment, never from the command line.
+  const deploy = steps.find(step => step.id === 'deploy');
+  assert.ok(deploy, 'the export job deploys the export build');
+  assert.equal(deploy.env.STEP1_WRITER_TOKEN, '${{ secrets.STEP1_WRITER_TOKEN }}');
+  assert.equal(deploy.env.STEP1_EXPORT_RUN, '${{ github.run_id }}-${{ github.run_attempt }}');
+  assert.equal(deploy.env.VERCEL_PROJECT_ID, '${{ vars[matrix.project_id_var] }}');
+  for (const flag of [
+    '--prod --skip-domain --no-wait',
+    '--meta "step1_export_run=$STEP1_EXPORT_RUN"',
+    '--build-env STEP1_WRITER_TOKEN',
+    '--build-env STEP1_EXPORT_RUN',
+    '--build-env STEP1_EXPORT_NAMES',
+    '--build-env STEP1_SHARED_NAMES',
+  ]) {
+    assert.ok(deploy.run.includes(flag), flag);
+  }
+  assert.doesNotMatch(deploy.run, /STEP1_WRITER_TOKEN=/);
+  assert.ok(steps.indexOf(namesStep) < steps.indexOf(deploy), 'the inventory precedes the deploy');
+  assert.equal(deploy['continue-on-error'], true);
+  assert.ok(!deploy.run.includes('tail -n 1'), 'the deployment is resolved by its metadata');
+
+  const resolve = steps.find(step => step.id === 'resolve');
+  assert.ok(resolve, 'the export job resolves the deployment it created');
+  assert.equal(resolve.if, 'always()');
+  assert.ok(
+    resolve.run.includes('/v6/deployments?teamId=$VERCEL_ORG_ID&projectId=$VERCEL_PROJECT_ID')
+  );
+  assert.ok(resolve.run.includes('.meta.step1_export_run'));
+  assert.ok(resolve.run.includes('deployments carry this run'));
+  assert.ok(resolve.run.includes('no deployment carries this run'));
+  assert.ok(resolve.run.includes('echo "deployment_id=$id" >> "$GITHUB_OUTPUT"'));
+  assert.equal(resolve.env.STEP1_EXPORT_RUN, '${{ github.run_id }}-${{ github.run_attempt }}');
+  assert.ok(steps.indexOf(deploy) < steps.indexOf(resolve));
+
+  const tokenSteps = steps.filter(step =>
+    JSON.stringify(step).includes('secrets.STEP1_WRITER_TOKEN')
+  );
+  assert.deepEqual(
+    tokenSteps.map(step => step.id),
+    ['deploy']
+  );
+
+  // Receipts and cleanup: the log is read from the events API, verified against the inventory,
+  // published only when it matches, and the deployment is deleted whatever the state was.
+  const publish = steps.find(
+    step => step.name === 'Publish the receipts and delete the deployment'
+  );
+  assert.ok(publish, 'the export job inspects the deployment');
+  assert.equal(publish.if, 'always()');
+  assert.equal(publish.env.DEPLOYMENT_ID, '${{ steps.resolve.outputs.deployment_id }}');
+  assert.equal(publish.env.PROJECT, '${{ matrix.project }}');
+  assert.equal(publish.env.STEP1_EXPORT_RUN, '${{ github.run_id }}-${{ github.run_attempt }}');
+  for (const line of [
+    '/v3/deployments/$DEPLOYMENT_ID/events?',
+    'format=lines',
+    'vercel-export-receipts.mjs',
+    '"$events" "$STEP1_EXPORT_NAMES" "$STEP1_SHARED_NAMES"',
+    'the build log could not be read',
+    'the receipts do not match the inventory',
+    // The build state and the log read are separate facts: an unreadable state still deletes.
+    'deployment lookup failed with HTTP',
+    'the build state is unproven',
+    'delete_and_verify',
+    'deleting the export deployment answered HTTP',
+    '[ "$gone" = 404 ]',
+    'deletion is unproven',
+    // The hook's failure exit is what makes this deployment impossible to promote.
+    '[ "$state" != ERROR ]',
+    'the export hook did not run its failure exit',
+    // Long enough for the build (10 minutes) and its poll window (20 minutes).
+    'SECONDS + 1200',
+  ]) {
+    assert.ok(publish.run.includes(line), line);
+  }
+  assert.doesNotMatch(publish.run, /::warning::/);
+  assert.doesNotMatch(text, /::warning::/);
+});
+
+test('the export job keeps the receipts of an ERROR build and deletes the deployment', () => {
+  // The pinned CLI exits 1 for an ERROR deployment even when it printed the log, so the step reads
+  // the events API instead. These run the shipped shell against a stubbed provider: a clean copy of
+  // an ERROR build must pass, and every failure must still attempt deletion.
+  const exportWorkflow = workflow('deploy-vercel-secret-export');
+  const publish = exportWorkflow.jobs.export.steps.find(
+    step => step.name === 'Publish the receipts and delete the deployment'
+  );
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const receipts = [
+    '[vercel-export] receipt DATABASE_URL created_equal',
+    '[vercel-export] receipt STRIPE_SECRET_KEY created_equal',
+    '[vercel-export] summary complete=true counts=names:2 created_equal:2 exists_equal:0 exists_differs:0 failed:0',
+  ];
+
+  function eventsFile(...lines) {
+    return lines.map(line => JSON.stringify({ created: 1, type: 'stdout', text: line })).join('\n');
+  }
+
+  function runStep({ state, events, deleteStatus = 200 }) {
+    const root = mkdtempSync(join(tmpdir(), 'export-step-'));
+    const dir = join(root, 'fixtures');
+    const work = join(root, 'run');
+    mkdirSync(dir);
+    mkdirSync(work);
+    if (state !== undefined) {
+      writeFileSync(
+        join(dir, 'deployment.json'),
+        JSON.stringify({
+          uid: 'dpl_1',
+          readyState: state,
+          target: 'production',
+          alias: [],
+          aliasAssigned: false,
+          meta: { step1_export_run: '1234567890-1' },
+        })
+      );
+    }
+    if (events !== undefined) writeFileSync(join(dir, 'events.ndjson'), events);
+    writeFileSync(join(dir, 'delete-status'), String(deleteStatus));
+    const script = [
+      'set -uo pipefail',
+      `fx=${JSON.stringify(dir)}`,
+      `curl() {
+        local out="" url="" method="GET"
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            -sS) shift ;;
+            -o) out=$2; shift 2 ;;
+            -w) shift 2 ;;
+            -X) method=$2; shift 2 ;;
+            -H) shift 2 ;;
+            *) url=$1; shift ;;
+          esac
+        done
+        local status=500
+        case "$url" in
+          *"/v3/deployments/"*"/events"*)
+            if [ -f "$fx/events.ndjson" ]; then cp "$fx/events.ndjson" "$out"; status=200; fi ;;
+          *"/v13/deployments/"*)
+            if [ "$method" = DELETE ]; then
+              status=$(cat "$fx/delete-status")
+              : > "$fx/deleted"
+              if [ "$status" = 200 ]; then rm -f "$fx/deployment.json"; fi
+              echo '{}' > "$out"
+            elif [ -f "$fx/deployment.json" ]; then cp "$fx/deployment.json" "$out"; status=200
+            else echo '{}' > "$out"; status=404 ; fi ;;
+        esac
+        printf '%s' "$status"
+      }`,
+      publish.run,
+    ].join('\n');
+    const result = spawnSync('bash', ['-c', script], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH,
+        HOME: process.env.HOME,
+        RUNNER_TEMP: work,
+        GITHUB_STEP_SUMMARY: join(work, 'summary.md'),
+        VERCEL_TOKEN: 'fixture-token',
+        VERCEL_ORG_ID: 'team_fixture',
+        PROJECT: 'kilocode-app',
+        DEPLOYMENT_ID: 'dpl_1',
+        STEP1_EXPORT_RUN: '1234567890-1',
+        STEP1_EXPORT_NAMES: 'DATABASE_URL,STRIPE_SECRET_KEY',
+        STEP1_SHARED_NAMES: '',
+      },
+    });
+    return {
+      status: result.status,
+      output: `${result.stdout}${result.stderr}`,
+      deleted: existsSync(join(dir, 'deleted')),
+      remaining: existsSync(join(dir, 'deployment.json')),
+    };
+  }
+
+  // A clean copy of an ERROR build passes; the exit code that reported the build's failure is not
+  // what decides whether its receipts are read.
+  const clean = runStep({ state: 'ERROR', events: eventsFile(...receipts) });
+  assert.equal(clean.status, 0, clean.output);
+  assert.match(clean.output, /receipt DATABASE_URL created_equal/);
+  assert.match(clean.output, /summary complete=true/);
+  assert.equal(clean.deleted, true);
+  assert.equal(clean.remaining, false);
+
+  // An unreadable log fails the run and still deletes the deployment.
+  const noLog = runStep({ state: 'ERROR' });
+  assert.equal(noLog.status, 1);
+  assert.match(noLog.output, /the build log could not be read/);
+  assert.equal(noLog.deleted, true);
+
+  // A failed state lookup does not skip the deletion: it fails the run and then proves the 404.
+  const noState = runStep({ events: eventsFile(...receipts) });
+  assert.equal(noState.status, 1);
+  assert.match(noState.output, /deployment lookup failed with HTTP/);
+  assert.equal(noState.deleted, true);
+  assert.equal(noState.remaining, false);
+
+  // Receipts that miss the inventory fail and publish nothing.
+  const short = runStep({ state: 'ERROR', events: eventsFile(receipts[0], receipts[2]) });
+  assert.equal(short.status, 1);
+  assert.match(short.output, /the receipts do not match the inventory/);
+  assert.doesNotMatch(short.output, /receipt STRIPE_SECRET_KEY/);
+
+  // A truthful incomplete summary is still not a success: the copy is only published when it is
+  // whole, and the deployment is deleted either way.
+  const incomplete = runStep({
+    state: 'ERROR',
+    events: eventsFile(
+      '[vercel-export] receipt DATABASE_URL created_equal',
+      '[vercel-export] receipt STRIPE_SECRET_KEY failed reason=writer',
+      '[vercel-export] summary complete=false counts=names:2 created_equal:1 exists_equal:0 exists_differs:0 failed:1'
+    ),
+  });
+  assert.equal(incomplete.status, 1);
+  assert.match(incomplete.output, /the copy is not complete/);
+  assert.doesNotMatch(incomplete.output, /summary complete=true/);
+  assert.equal(incomplete.deleted, true);
+  assert.equal(incomplete.remaining, false);
+
+  // A deployment that did not end in ERROR is deleted at once and fails.
+  const ready = runStep({ state: 'READY', events: eventsFile(...receipts) });
+  assert.equal(ready.status, 1);
+  assert.match(ready.output, /ended in READY, not ERROR/);
+  assert.equal(ready.deleted, true);
+  assert.doesNotMatch(ready.output, /receipt DATABASE_URL/);
+});
+
+test('each covered Vercel project runs the exporter from its own build script', () => {
+  // The exporter runs inside the app's committed build script, so an operator changes no Vercel
+  // project setting: without the export deployment's run marker the hook prints one line, makes no
+  // request and exits 0. Each project names itself as the export expects, so a renamed or unwired
+  // project fails here instead of exporting silently nothing.
+  const hook = 'node ../../scripts/secrets-migration/batch-copy/vercel-export-build.mjs';
+  for (const [project, app] of [
+    ['kilocode-app', 'web'],
+    ['kilocode-ai-gateway', 'ai-gateway'],
+    ['kilocode-ai-gateway-secure-proxy', 'ai-gateway-secure-proxy'],
+  ]) {
+    const manifest = JSON.parse(
+      readFileSync(new URL(`../apps/${app}/package.json`, import.meta.url), 'utf8')
+    );
+    const [first, ...rest] = manifest.scripts.build.split(' && ');
+    assert.equal(first, `${hook} ${project}`, app);
+    assert.deepEqual(rest.at(-1), 'next build', app);
+  }
+  // No Vercel config file pins a build command, so the dashboard value stays in force.
+  for (const config of [
+    '../apps/web/vercel.json',
+    '../apps/ai-gateway-secure-proxy/vercel.json',
+    '../apps/ai-gateway/vercel.mjs',
+  ]) {
+    const text = readFileSync(new URL(config, import.meta.url), 'utf8');
+    assert.doesNotMatch(text, /secrets-migration/, config);
+  }
+  const gateway = readFileSync(new URL('../apps/ai-gateway/vercel.mjs', import.meta.url), 'utf8');
+  assert.match(gateway, /buildCommand: 'pnpm run build'/);
 });
 
 test('a Vercel app stages only when its own build inputs changed', () => {

@@ -1,4 +1,7 @@
-jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({ stsServiceToken: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  stsServiceToken: jest.fn(),
+  stsServiceTokenFrom: jest.fn(),
+}));
 
 import { afterEach, describe, expect, test } from '@jest/globals';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
@@ -9,8 +12,11 @@ import {
   UTS_FEED_READ_SCOPE,
   UTS_JWKS_PATH,
   utsScopeEntry,
+  type UtsEnvironment,
 } from '@kilocode/uts-contracts';
-import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { KILO_API_UTS_SCOPES } from './kilo-api-bearer';
 import { kiloApiUtsTransport } from './kilo-api-uts-transport';
 import {
@@ -20,16 +26,22 @@ import {
 } from './uts-environment-transport';
 
 const readToken = jest.mocked(stsServiceToken);
+const readTokenFrom = jest.mocked(stsServiceTokenFrom);
 const FEED_TOKEN = 'synthetic-feed-token';
 
-function environmentTransport(environment: 'development' | 'staging' | 'production') {
-  const config = utsEnvironmentTransportFor(environment, STS_ISSUERS[environment]);
+function environmentTransport(environment: UtsEnvironment) {
+  // Local development reads staging STS, as the transport does.
+  const config = utsEnvironmentTransportFor(
+    environment,
+    STS_ISSUERS[environment === 'production' ? 'production' : 'staging']
+  );
   if (config.status !== 'configured') throw new Error(config.reason);
   return config.transport;
 }
 
 afterEach(() => {
   readToken.mockReset();
+  readTokenFrom.mockReset();
   jest.restoreAllMocks();
 });
 
@@ -51,15 +63,34 @@ describe('UTS deployment selection', () => {
     expect(utsDeploymentEnvironment(env)).toBe(expected);
   });
 
-  test.each(['', STS_ISSUERS.staging, 'http://localhost:9999'])(
+  test.each(['', STS_ISSUERS.production, 'http://sts.localhost.test'])(
     'refuses a development feed transport with noncanonical STS issuer %s',
     stsUrl => {
       expect(utsEnvironmentTransportFor('development', stsUrl).status).toBe('unconfigured');
     }
   );
 
+  test("accepts the local feed config's loopback issuer and mints against it", () => {
+    const wrangler = readFileSync(
+      join(__dirname, '../../../../../services/uts-feed/wrangler.jsonc'),
+      'utf8'
+    );
+    const local = /"local":\s*\{[\s\S]*?"STS_URL":\s*"([^"]+)"/.exec(wrangler);
+    expect(local?.[1]).toBe('http://localhost:8825');
+
+    const config = utsEnvironmentTransportFor('development', local?.[1] ?? '');
+    expect(config.status).toBe('configured');
+    readTokenFrom.mockResolvedValue(FEED_TOKEN);
+    if (config.status === 'configured') config.transport.prewarmFeedToken(() => {});
+    expect(readTokenFrom).toHaveBeenCalledWith('http://localhost:8825', {
+      audience: UTS_FEED_AUDIENCE,
+      scope: UTS_FEED_READ_SCOPE,
+    });
+    expect(readToken).not.toHaveBeenCalled();
+  });
+
   test('binds discovery to the environment resource and treats invalid origins as unavailable', () => {
-    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.development);
+    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.staging);
     expect(kiloApiUtsTransport(config, 'http://localhost:3000')).toMatchObject({
       status: 'configured',
       transport: { resource: 'http://localhost:3000', issuer: UTS_ENDPOINTS.development.issuer },
@@ -89,14 +120,17 @@ describe('UTS deployment selection', () => {
 });
 
 describe('authenticated feed transport', () => {
-  test.each(['development', 'staging'] as const)('%s uses the owner workload token', async env => {
+  test.each([
+    ['development', 'staging'],
+    ['staging', 'staging'],
+  ] as const)('%s uses the owner workload token minted from %s', async (env, stsEnvironment) => {
     readToken.mockResolvedValue(FEED_TOKEN);
     const fetcher = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('signed-head'));
     const transport = environmentTransport(env);
     const signal = new AbortController().signal;
 
     await expect(transport.revocation.head(signal)).resolves.toBe('signed-head');
-    expect(readToken).toHaveBeenCalledWith(env, {
+    expect(readToken).toHaveBeenCalledWith(stsEnvironment, {
       audience: UTS_FEED_AUDIENCE,
       scope: UTS_FEED_READ_SCOPE,
     });

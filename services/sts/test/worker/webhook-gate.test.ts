@@ -14,7 +14,7 @@ function gate(options?: { secret?: () => string; failLoads?: () => boolean }) {
       return options?.secret?.() ?? SECRET;
     },
     projectId: 'test-project-id',
-    environmentSlug: 'development',
+    environmentSlug: 'staging',
     now: () => clock,
   });
   return {
@@ -165,8 +165,10 @@ describe('webhook gate', () => {
       reason: 'stale',
     });
 
-    const staging = webhookBody({ timestamp: Date.now(), environment: 'staging' });
-    expect(await subject.verify(staging, await signWebhook(SECRET, staging))).toEqual({
+    const otherEnvironment = webhookBody({ timestamp: Date.now(), environment: 'production' });
+    expect(
+      await subject.verify(otherEnvironment, await signWebhook(SECRET, otherEnvironment))
+    ).toEqual({
       status: 'ignored',
       reason: 'other_scope',
     });

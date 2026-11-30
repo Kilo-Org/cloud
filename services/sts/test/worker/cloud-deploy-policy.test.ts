@@ -100,7 +100,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
       });
       expect(policy?.dynamic.map(entry => entry.grant)).toEqual(['cloudflare-deploy']);
       // Default deny: no other STS environment serves it.
-      for (const other of ['development', 'staging', 'production'] as const) {
+      for (const other of ['staging', 'production'] as const) {
         if (other !== environment) expect(policyIndex.get(other, workload)).toBeNull();
       }
     }

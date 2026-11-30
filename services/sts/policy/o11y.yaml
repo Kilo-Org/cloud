@@ -1,6 +1,5 @@
 workload: o11y
 environments:
-  - development
   - staging
   - production
 identity:

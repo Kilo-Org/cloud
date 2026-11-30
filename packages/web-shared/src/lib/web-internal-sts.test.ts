@@ -149,11 +149,8 @@ describe('webInternalSenderCredential', () => {
         tokenWait: 1_000,
       })
     ).resolves.toEqual({ kind: 'ready', header: 'authorization', value: 'Bearer sts-token' });
-    // Outside Vercel the deployment's STS environment is development.
-    expect(mintedToken).toHaveBeenCalledWith(
-      'development',
-      STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ
-    );
+    // Outside Vercel the deployment's STS environment is staging.
+    expect(mintedToken).toHaveBeenCalledWith('staging', STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ);
     expect(secretRead).not.toHaveBeenCalled();
   });
 
@@ -187,7 +184,7 @@ describe('webInternalSenderCredential', () => {
         tokenWait: 'held',
       })
     ).resolves.toEqual({ kind: 'ready', header: 'authorization', value: 'Bearer held-token' });
-    expect(heldToken).toHaveBeenCalledWith('development', STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ);
+    expect(heldToken).toHaveBeenCalledWith('staging', STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ);
     expect(mintedToken).not.toHaveBeenCalled();
   });
 
@@ -323,7 +320,7 @@ describe('the US-region senders under WEB_INTERNAL_SENDER_AUTH=sts', () => {
       posthog_distinct_id: null,
     } as unknown as UsageRecordRequest);
     expect(outcome.kind).toBe('ok');
-    expect(mintedToken).toHaveBeenCalledWith('development', STS_WEB_USAGE_RECORD_REGION_HANDOFF);
+    expect(mintedToken).toHaveBeenCalledWith('staging', STS_WEB_USAGE_RECORD_REGION_HANDOFF);
     expect(sentHeaders().get('authorization')).toBe('Bearer sts-handoff-token');
     expect(sentHeaders().has('x-internal-api-key')).toBe(false);
     expect(sentHeaders().get('x-usage-write-source')).toBe('region_handoff');
@@ -381,7 +378,7 @@ describe('the US-region senders under WEB_INTERNAL_SENDER_AUTH=sts', () => {
     expect(fetchMock.mock.calls[0]?.[0]).toEqual(
       new URL('https://app.example.com/api/internal/enkrypt-usage/record')
     );
-    expect(mintedToken).toHaveBeenCalledWith('development', STS_WEB_USAGE_RECORD_REGION_HANDOFF);
+    expect(mintedToken).toHaveBeenCalledWith('staging', STS_WEB_USAGE_RECORD_REGION_HANDOFF);
     expect(sentHeaders().get('authorization')).toBe('Bearer sts-handoff-token');
     expect(sentHeaders().has('x-internal-api-key')).toBe(false);
     expect(secretRead).not.toHaveBeenCalled();
@@ -440,7 +437,7 @@ describe('the US-region senders under WEB_INTERNAL_SENDER_AUTH=sts', () => {
     expect(fetchMock.mock.calls[0]?.[0]).toBe(
       'https://app.example.com/api/internal/claude-billing/payer-state'
     );
-    expect(heldToken).toHaveBeenCalledWith('development', STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ);
+    expect(heldToken).toHaveBeenCalledWith('staging', STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ);
     expect(mintedToken).not.toHaveBeenCalled();
     expect(sentHeaders().get('authorization')).toBe('Bearer sts-payer-state-token');
     expect(sentHeaders().has('x-internal-api-key')).toBe(false);

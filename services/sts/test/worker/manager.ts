@@ -128,7 +128,7 @@ export function installManager(options: {
           id: entry.id,
           _id: entry.id,
           workspace: 'test-project-id',
-          environment: 'development',
+          environment: 'staging',
           version: entry.version,
           type: 'shared',
           secretKey: entry.name,

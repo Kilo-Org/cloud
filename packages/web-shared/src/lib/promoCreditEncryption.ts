@@ -56,7 +56,10 @@ export async function readPromoCodeKey(): Promise<PromoCodeKey> {
   return { key, allowPlaceholder: !selected && process.env.NODE_ENV !== 'production' };
 }
 
-export function decryptPromoCode(encrypted: string, { key, allowPlaceholder }: PromoCodeKey): string {
+export function decryptPromoCode(
+  encrypted: string,
+  { key, allowPlaceholder }: PromoCodeKey
+): string {
   if (!key) return placeholderPromoCode(encrypted);
   try {
     return decryptWithSymmetricKey(encrypted, key);

@@ -31,6 +31,7 @@ export async function fetchMetadata<T>(
   const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
   const authorizationHeaders =
     headers instanceof Promise ? await untilAborted(headers, signal) : headers;
+  signal.throwIfAborted();
   const response = await fetch(source.url, {
     method: 'GET',
     headers: { accept: 'application/json', ...authorizationHeaders },

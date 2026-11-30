@@ -23,7 +23,7 @@ describe('cron authorization', () => {
 
 it('delegates cron route authorization to the shared comparator', () => {
   const cronDirectory = join(__dirname, '../app/api/cron');
-  const routes = readdirSync(cronDirectory, { recursive: true }).filter(file =>
+  const routes = readdirSync(cronDirectory, { encoding: 'utf8', recursive: true }).filter(file =>
     /(?:^|[/\\])route\.ts$/.test(file)
   );
   expect(routes.length).toBeGreaterThan(0);
@@ -33,9 +33,11 @@ it('delegates cron route authorization to the shared comparator', () => {
     if (/['"`]Bearer\s/.test(source)) return true;
     if (!/['"`]CRON_SECRET['"`]/.test(source)) return false;
 
-    const bindings = [...source.matchAll(
-      /\bconst\s+(\w+)\s*=\s*await\s+readServerSecret\(\s*['"`]CRON_SECRET['"`]\s*\)/g
-    )];
+    const bindings = [
+      ...source.matchAll(
+        /\bconst\s+(\w+)\s*=\s*await\s+readServerSecret\(\s*['"`]CRON_SECRET['"`]\s*\)/g
+      ),
+    ];
     if (bindings.length === 0 || !/\bisCronAuthorizationValid\s*\(/.test(source)) return true;
     return bindings.some(([, name]) => {
       // A route can bind the secret, check that it is present, or pass it to the comparator.

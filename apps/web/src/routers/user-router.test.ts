@@ -1073,7 +1073,9 @@ describe('user router - credit grant history', () => {
       return envValue;
     });
     const originalRead = globalThis.__kilocodeServerSecretRead;
-    installServerSecretRead(Object.assign(read, { fromSts: (name: string) => name === activeKeyName }));
+    installServerSecretRead(
+      Object.assign(read, { fromSts: (name: string) => name === activeKeyName })
+    );
     try {
       const result = await caller.user.getCreditGrantHistory({});
       expect(result.grants.map(({ id, kind }) => [id, kind])).toEqual([
@@ -1090,7 +1092,9 @@ describe('user router - credit grant history', () => {
       globalThis.__kilocodeServerSecretRead = originalRead;
       await db
         .delete(credit_transactions)
-        .where(inArray(credit_transactions.id, [staticGrantId, unknownGrantId, otherUnknownGrantId]));
+        .where(
+          inArray(credit_transactions.id, [staticGrantId, unknownGrantId, otherUnknownGrantId])
+        );
     }
   });
 

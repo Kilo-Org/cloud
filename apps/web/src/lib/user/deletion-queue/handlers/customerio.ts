@@ -23,11 +23,7 @@ export const handleCustomerio: DeletionHandler = async ({ request, context }) =>
   if (typeof emailOrOutcome !== 'string') return emailOrOutcome;
 
   const siteId = getEnvVariable('CUSTOMERIO_SITE_ID').trim();
-  const apiKey = (
-    await readServerSecret('CUSTOMERIO_API_KEY').catch(
-      () => ''
-    )
-  ).trim();
+  const apiKey = (await readServerSecret('CUSTOMERIO_API_KEY').catch(() => '')).trim();
   if (!siteId || !apiKey) return configurationMissing();
 
   const url = `${customerioTrackBase()}/api/v1/customers/${encodeURIComponent(emailOrOutcome)}`;

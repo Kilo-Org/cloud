@@ -154,9 +154,9 @@ it('rejects a malformed OpenRouter key before fetching live metadata', async () 
   await expect(fetchMetadata(openRouterGatewayModelsSource)).rejects.toThrow(
     /^Invalid provider credential header$/
   );
-  await expect(fetchMetadata(gatewayModelEndpointsSource(OPENROUTER, 'vendor/full'))).rejects.toThrow(
-    /^Invalid provider credential header$/
-  );
+  await expect(
+    fetchMetadata(gatewayModelEndpointsSource(OPENROUTER, 'vendor/full'))
+  ).rejects.toThrow(/^Invalid provider credential header$/);
   expect(fetch).not.toHaveBeenCalled();
 });
 

@@ -669,7 +669,7 @@ apps/web/src/routers/unified-sessions-router.ts	b9789fa2cc0f87d1aec9d117e8f09014
 apps/web/src/routers/user-exports-router.test.ts	777ea65ab401f20e160fb409e5f3a1ea9e7aa256dceef4447436c797bd4e80b2	none
 apps/web/src/routers/user-exports-router.ts	c59114324b0fba501b146ab8688c629a40129238b5b31d32c4feeeeefe698b37	none
 apps/web/src/routers/user-router-auth-audit.test.ts	7e85b0a3d9fb0426d80ab50b125e59e07855e500404bacd6934e826a4b312c83	none
-apps/web/src/routers/user-router.test.ts	9ac4971eca3e927ac97e6ad79e23642b610f5f524eaf71860df67edd1ecebd37	none
+apps/web/src/routers/user-router.test.ts	b56f5947057afcfd254064846df90ef4cc342de166f0e17f66eacc965423b552	none
 apps/web/src/routers/user-router.ts	41efbe61d4bc6e708401cf5463b0f08c95933eceb748f757c36ff1993ad978c4	none
 apps/web/src/routers/workspace-folders-router.scoped.test.ts	9b1d3296703965cc427aa0519f6fe07b535326a8aafec3cb151d05446d6d9c1e	none
 apps/web/src/routers/workspace-folders-router.test.ts	5b085cbe9fcbd26c35bb0bf2df5412b33cd6d0f50a457ede6fb48fcb0f7787be	none

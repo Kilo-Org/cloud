@@ -1,6 +1,7 @@
 import { captureException } from '@sentry/nextjs';
-import { and, eq, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, isNull, sql } from 'drizzle-orm';
 import type { Organization } from '@kilocode/db/schema';
+import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import { organization_seats_purchases, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { mutateOrganizationSettings } from '@kilocode/web-shared/lib/organizations/organizations';
@@ -18,6 +19,11 @@ import {
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 import { computeSnapshotDiff, type SnapshotDiff } from '@/lib/providers/openrouter/snapshot-diff';
+import {
+  isSnapshotSuperseded,
+  modelAllowListAfterSync,
+  modelAllowListsEqual,
+} from '@/lib/organizations/model-allow-list';
 
 export type RelevantChanges = {
   /** providerSlug -> sorted list of normalized model ids newly accessible via that provider */
@@ -202,8 +208,14 @@ export function buildAutoChangeMessage(
 }
 
 export type LogResult = {
+  /** Organizations whose changes are audited. */
   orgCount: number;
   logCount: number;
+  /**
+   * Organizations whose `model_allow_list` was written on its own. Organizations that had new
+   * models disabled get theirs written with the deny list and are counted in `logCount`.
+   */
+  allowListUpdateCount: number;
 };
 
 const orgHasModelRestrictions = sql<boolean>`(
@@ -242,12 +254,64 @@ function auditDetails(changes: RelevantChanges, addedModelsDisabled: boolean) {
   };
 }
 
+type SyncContext = {
+  previousCatalog: ReadonlySet<string>;
+  currentCatalog: ReadonlySet<string>;
+  /** The `models_by_provider` row this sync published, when known. */
+  snapshotId: number | undefined;
+};
+
 /**
- * Add the models `changes` newly admits to the organization's deny list and record the
- * change, in one transaction. The policy is read again under the row lock, so an
- * organization that turned it off since the sync read it only gets the audit row.
+ * The organization's settings after one sync: when `modelsToDisable` is non-empty they are added
+ * to the deny list, and the allow list follows the catalog change and the resulting deny list
+ * (`modelAllowListAfterSync`). Returns `settings` itself when nothing changes, which
+ * `mutateOrganizationSettings` treats as a no-op.
  */
-async function disableAddedModelsAndLog(organizationId: string, changes: RelevantChanges) {
+function settingsAfterSync(
+  settings: OrganizationSettings,
+  modelsToDisable: readonly string[],
+  sync: SyncContext,
+  superseded: boolean
+): OrganizationSettings {
+  let next = settings;
+  if (modelsToDisable.length > 0) {
+    const defaultModel = settings.default_model;
+    const defaultModelDisabled =
+      defaultModel !== undefined && modelsToDisable.includes(normalizeModelId(defaultModel));
+    next = {
+      ...next,
+      model_deny_list: [...new Set([...(settings.model_deny_list ?? []), ...modelsToDisable])],
+      ...(defaultModelDisabled ? { default_model: undefined } : {}),
+    };
+  }
+  const modelAllowList = modelAllowListAfterSync({
+    modelAllowList: settings.model_allow_list,
+    modelDenyList: next.model_deny_list,
+    disablesNewModels: settings.disable_new_models === true,
+    superseded,
+    previousCatalog: sync.previousCatalog,
+    currentCatalog: sync.currentCatalog,
+  });
+  if (
+    modelAllowList !== undefined &&
+    !modelAllowListsEqual(settings.model_allow_list, modelAllowList)
+  ) {
+    next = { ...next, model_allow_list: modelAllowList };
+  }
+  return next;
+}
+
+/**
+ * Add the models `changes` newly admits to the organization's deny list, update its allow list,
+ * and record the change, in one transaction. The policy is read again under the row lock, so an
+ * organization that turned it off since the sync read it only gets the audit row and the allow
+ * list update.
+ */
+async function disableAddedModelsAndLog(
+  organizationId: string,
+  changes: RelevantChanges,
+  sync: SyncContext
+) {
   const addedModels = [...changes.addedByReasonProvider.values()].flat();
   await db.transaction(async tx => {
     // Same lock order as `updateAllowLists`: the group policy revision, then the organization row.
@@ -255,22 +319,17 @@ async function disableAddedModelsAndLog(organizationId: string, changes: Relevan
     let addedModelsDisabled = false;
     await mutateOrganizationSettings(
       organizationId,
-      organization => {
-        if (organization.plan !== 'enterprise' || !organization.settings.disable_new_models) {
+      async organization => {
+        if (organization.plan !== 'enterprise') {
           return organization.settings;
         }
-        addedModelsDisabled = true;
-        const modelDenyList = [
-          ...new Set([...(organization.settings.model_deny_list ?? []), ...addedModels]),
-        ];
-        const defaultModel = organization.settings.default_model;
-        const defaultModelDisabled =
-          defaultModel !== undefined && addedModels.includes(normalizeModelId(defaultModel));
-        return {
-          ...organization.settings,
-          model_deny_list: modelDenyList,
-          ...(defaultModelDisabled ? { default_model: undefined } : {}),
-        };
+        addedModelsDisabled = organization.settings.disable_new_models === true;
+        return settingsAfterSync(
+          organization.settings,
+          addedModelsDisabled ? addedModels : [],
+          sync,
+          await isSnapshotSuperseded(tx, sync.snapshotId)
+        );
       },
       tx
     );
@@ -288,6 +347,43 @@ async function disableAddedModelsAndLog(organizationId: string, changes: Relevan
 }
 
 /**
+ * Update only the organization's allow list. It is not read for access decisions yet, so the
+ * group policy revision is left alone.
+ */
+async function updateModelAllowListAfterSync(organizationId: string, sync: SyncContext) {
+  await db.transaction(async tx => {
+    await mutateOrganizationSettings(
+      organizationId,
+      async organization => {
+        if (organization.plan !== 'enterprise') {
+          return organization.settings;
+        }
+        return settingsAfterSync(
+          organization.settings,
+          [],
+          sync,
+          await isSnapshotSuperseded(tx, sync.snapshotId)
+        );
+      },
+      tx
+    );
+  });
+}
+
+function reportOrganizationFailure(organizationId: string, err: unknown, message: string | null) {
+  console.error(
+    `[auto-model-change-log] failed to apply catalog change for org ${organizationId}`,
+    err
+  );
+  captureException(err, {
+    tags: { component: 'auto-model-change-log' },
+    extra: { organization_id: organizationId, message },
+  });
+}
+
+const ORGANIZATION_PAGE_SIZE = 500;
+
+/**
  * Compute the diff between the previous and current OpenRouter snapshots and
  * write one audit log row per active enterprise organization with explicit
  * model/provider restrictions whose effective model availability changed.
@@ -297,62 +393,104 @@ async function disableAddedModelsAndLog(organizationId: string, changes: Relevan
  * always included, whatever its restrictions or entitlement, and the models that
  * become available to it are also added to its deny list.
  *
+ * Every enterprise organization that is not deleted also gets its `model_allow_list`
+ * updated for the catalog change (see `model-allow-list.ts`); only organizations whose
+ * list changes are written. `snapshotId` is the `models_by_provider` row holding
+ * `newSnapshot`, so a sync that finishes after a newer one does not undo its allow lists.
+ *
  * Safe to call from inside a background job; individual per-org failures are
  * reported to Sentry and do not break the rest of the loop.
  */
 export async function logAutoModelChangesForAllOrgs(
   oldSnapshot: NormalizedOpenRouterResponse | null,
-  newSnapshot: NormalizedOpenRouterResponse
+  newSnapshot: NormalizedOpenRouterResponse,
+  snapshotId?: number
 ): Promise<LogResult> {
   const diff = computeSnapshotDiff(oldSnapshot, newSnapshot);
 
   if (diff.addedByProvider.size === 0 && diff.removedByProvider.size === 0) {
-    return { orgCount: 0, logCount: 0 };
+    return { orgCount: 0, logCount: 0, allowListUpdateCount: 0 };
   }
 
-  const enterpriseOrgs = await db
-    .select()
-    .from(organizations)
-    .where(
-      and(
-        eq(organizations.plan, 'enterprise'),
-        isNull(organizations.deleted_at),
-        or(and(orgHasModelRestrictions, orgHasCurrentEntitlement), orgDisablesNewModels)
-      )
-    );
+  const sync: SyncContext = {
+    previousCatalog: new Set(diff.oldModelProvidersIndex.keys()),
+    currentCatalog: new Set(diff.newModelProvidersIndex.keys()),
+    snapshotId,
+  };
 
+  let orgCount = 0;
   let logCount = 0;
-  for (const organization of enterpriseOrgs) {
-    const changes = computeRelevantChangesForOrg(organization, diff);
-    if (relevantChangesIsEmpty(changes)) continue;
+  let allowListUpdateCount = 0;
+  let afterId: string | null = null;
+  for (;;) {
+    const page: Array<{ organization: Organization; logsChanges: boolean }> = await db
+      .select({
+        organization: organizations,
+        logsChanges: sql<boolean>`((${orgHasModelRestrictions} AND ${orgHasCurrentEntitlement}) OR ${orgDisablesNewModels})`,
+      })
+      .from(organizations)
+      .where(
+        and(
+          eq(organizations.plan, 'enterprise'),
+          isNull(organizations.deleted_at),
+          afterId === null ? undefined : gt(organizations.id, afterId)
+        )
+      )
+      .orderBy(asc(organizations.id))
+      .limit(ORGANIZATION_PAGE_SIZE);
+    if (page.length === 0) break;
+    afterId = page[page.length - 1].organization.id;
 
-    const message = buildAutoChangeMessage(changes, { addedModelsDisabled: false });
-    try {
-      if (organization.settings.disable_new_models && changes.addedByReasonProvider.size > 0) {
-        await disableAddedModelsAndLog(organization.id, changes);
-      } else {
-        await createAuditLog({
-          action: 'organization.settings.auto_change',
-          actor_id: null,
-          actor_email: null,
-          actor_name: null,
-          details: auditDetails(changes, false),
-          message,
-          organization_id: organization.id,
-        });
+    for (const { organization, logsChanges } of page) {
+      if (logsChanges) orgCount++;
+      const relevantChanges = logsChanges ? computeRelevantChangesForOrg(organization, diff) : null;
+      const changes =
+        relevantChanges && !relevantChangesIsEmpty(relevantChanges) ? relevantChanges : null;
+      const message = changes
+        ? buildAutoChangeMessage(changes, { addedModelsDisabled: false })
+        : null;
+
+      if (
+        changes &&
+        organization.settings.disable_new_models &&
+        changes.addedByReasonProvider.size > 0
+      ) {
+        try {
+          await disableAddedModelsAndLog(organization.id, changes, sync);
+          logCount++;
+        } catch (err) {
+          reportOrganizationFailure(organization.id, err, message);
+        }
+        continue;
       }
-      logCount++;
-    } catch (err) {
-      console.error(
-        `[auto-model-change-log] failed to write audit log for org ${organization.id}`,
-        err
-      );
-      captureException(err, {
-        tags: { component: 'auto-model-change-log' },
-        extra: { organization_id: organization.id, message },
-      });
+
+      if (changes && message) {
+        try {
+          await createAuditLog({
+            action: 'organization.settings.auto_change',
+            actor_id: null,
+            actor_email: null,
+            actor_name: null,
+            details: auditDetails(changes, false),
+            message,
+            organization_id: organization.id,
+          });
+          logCount++;
+        } catch (err) {
+          reportOrganizationFailure(organization.id, err, message);
+        }
+      }
+
+      const nextSettings = settingsAfterSync(organization.settings, [], sync, false);
+      if (nextSettings === organization.settings) continue;
+      try {
+        await updateModelAllowListAfterSync(organization.id, sync);
+        allowListUpdateCount++;
+      } catch (err) {
+        reportOrganizationFailure(organization.id, err, null);
+      }
     }
   }
 
-  return { orgCount: enterpriseOrgs.length, logCount };
+  return { orgCount, logCount, allowListUpdateCount };
 }

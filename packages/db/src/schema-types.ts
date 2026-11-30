@@ -1871,6 +1871,13 @@ const OrganizationSettingsSchema = z.object({
 
   model_deny_list: z.array(z.string()).optional(),
 
+  // Populated ahead of switching enforcement from `model_deny_list` to an allow list, and
+  // not read for access decisions yet. For an enterprise organization it holds the sorted,
+  // normalized ids of the current models catalog minus `model_deny_list`, independent of
+  // `provider_allow_list`. Absent means not initialized yet. See
+  // `apps/web/src/lib/organizations/model-allow-list.ts`.
+  model_allow_list: z.array(z.string()).optional(),
+
   default_model: z.string().optional(),
   org_auto_model: OrganizationAutoModelSettingsSchema.optional(),
   data_collection: z.enum(['allow', 'deny']).nullable().optional(),
@@ -1928,8 +1935,9 @@ const OrganizationSettingsSchema = z.object({
   // means members can not link them.
   allow_non_sso_sign_in_methods: z.boolean().optional(),
   // Enterprise-only advanced policy, independent of `gateway_settings`. When true, the provider
-  // sync adds models that become newly available to the organization to `model_deny_list` and
-  // records them in the audit log. See `apps/web/src/lib/organizations/auto-model-change-log.ts`.
+  // sync adds models that become newly available to the organization to `model_deny_list`, so
+  // they stay out of `model_allow_list`, and records them in the audit log. See
+  // `apps/web/src/lib/organizations/auto-model-change-log.ts`.
   disable_new_models: z.boolean().optional(),
 });
 

@@ -1,5 +1,5 @@
 import { fetchWithBackoff } from '../../fetchWithBackoff';
-import { captureMessage } from '@sentry/nextjs';
+import { captureException, captureMessage } from '@sentry/nextjs';
 import { fetchGeneration } from './upstream-request';
 import type { Provider } from './types';
 import { VERCEL_AI_GATEWAY } from './definitions/vercel';
@@ -7,10 +7,6 @@ import { VERCEL_AI_GATEWAY } from './definitions/vercel';
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
   captureMessage: jest.fn(),
-}));
-
-jest.mock('../../debugUtils', () => ({
-  debugSaveProxyResponseStream: jest.fn(),
 }));
 
 jest.mock('../../fetchWithBackoff', () => ({
@@ -35,6 +31,8 @@ describe('fetchGeneration', () => {
   beforeEach(() => {
     jest.useFakeTimers();
     mockFetchWithBackoff.mockReset();
+    jest.mocked(captureException).mockClear();
+    jest.mocked(captureMessage).mockClear();
   });
 
   afterEach(() => {
@@ -63,6 +61,7 @@ describe('fetchGeneration', () => {
       expect.objectContaining({
         baseDelayMs: 5_000,
         maxDelayMs: 75 * 1_000,
+        requestErrorMessage: 'Generation lookup request failed',
       })
     );
 
@@ -101,6 +100,21 @@ describe('fetchGeneration', () => {
     expect(mockFetchWithBackoff.mock.calls[0]?.[0]).toBe(
       `${VERCEL_AI_GATEWAY.apiUrl}/generation?id=message-id`
     );
+  });
+
+  it('rejects malformed successful JSON without retaining the response body', async () => {
+    const marker = 'synthetic-credential-marker';
+    mockFetchWithBackoff.mockResolvedValue(new Response(`not JSON: ${marker}`));
+
+    const result = fetchGeneration('message-id', provider).catch((error: unknown) => error);
+    await jest.advanceTimersByTimeAsync(200);
+
+    const error = await result;
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toHaveProperty('message', 'Generation lookup returned invalid JSON');
+    expect(error).not.toHaveProperty('cause');
+    expect(captureException).not.toHaveBeenCalled();
+    expect(captureMessage).not.toHaveBeenCalled();
   });
 
   it.each([

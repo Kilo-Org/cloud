@@ -704,8 +704,8 @@ function legacyOAuthProviderKey(provider: AuthProviderId, providerAccountId: str
   return `${provider}:${providerAccountId}`;
 }
 
-function requireSnowflakeConfig() {
-  const config = resolveSnowflakeConfig();
+async function requireSnowflakeConfig() {
+  const config = await resolveSnowflakeConfig();
   if (!config) {
     // Not "the warehouse failed": no usage source is configured at all, so the
     // message names the terminal condition (`USAGE_SOURCE_NOT_CONFIGURED_MESSAGE`)
@@ -729,7 +729,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .query(async ({ input, ctx }): Promise<SummaryOutput> => {
       await ensureScopeAccess(ctx, input);
 
-      const config = requireSnowflakeConfig();
+      const config = await requireSnowflakeConfig();
       const meta = resolveTier(input.granularity, input.startDate, input.endDate);
       const table = getTableName(meta.tier);
       const where = buildWhereClause(meta.tier, input, ctx.user.id, true);
@@ -830,7 +830,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .query(async ({ input, ctx }) => {
       await ensureScopeAccess(ctx, input);
 
-      const config = requireSnowflakeConfig();
+      const config = await requireSnowflakeConfig();
       const meta = resolveTier(input.granularity, input.startDate, input.endDate);
       const table = getTableName(meta.tier);
       const bucketExpr = bucketExprSql(meta.effectiveGranularity, meta.tier);
@@ -897,7 +897,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .query(async ({ input, ctx }) => {
       await ensureScopeAccess(ctx, input);
 
-      const config = requireSnowflakeConfig();
+      const config = await requireSnowflakeConfig();
       const meta = resolveTier(input.granularity, input.startDate, input.endDate);
       const table = getTableName(meta.tier);
       const dimCol = dimensionColumn(input.dimension);
@@ -962,7 +962,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .query(async ({ input, ctx }) => {
       await ensureScopeAccess(ctx, input);
 
-      const config = requireSnowflakeConfig();
+      const config = await requireSnowflakeConfig();
       const meta = resolveTier(input.granularity, input.startDate, input.endDate);
       const table = getTableName(meta.tier);
       const bucketExpr = bucketExprSql(meta.effectiveGranularity, meta.tier);
@@ -1106,7 +1106,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
       const filters: UsageAnalyticsFilters = { ...filtersInput, benchmarkProjects: true };
       await ensureScopeAccess(ctx, filters);
 
-      const config = requireSnowflakeConfig();
+      const config = await requireSnowflakeConfig();
       const meta = resolveTier(filters.granularity, filters.startDate, filters.endDate);
       const table = getTableName(meta.tier);
       const scope = isOrgScope(filters) ? 'org' : 'user';

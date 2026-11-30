@@ -5,7 +5,11 @@ import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { CALLBACK_TOKEN_SECRET } from '@/lib/web-config.server';
 
 async function readCallbackTokenSecret(): Promise<string> {
-  const secret = await readServerSecret('CALLBACK_TOKEN_SECRET', CALLBACK_TOKEN_SECRET);
+  const secret = await readServerSecret('CALLBACK_TOKEN_SECRET', CALLBACK_TOKEN_SECRET).catch(
+    () => {
+      throw new Error('Bot callback credentials unavailable');
+    }
+  );
   if (!secret) {
     throw new Error('CALLBACK_TOKEN_SECRET is not configured');
   }

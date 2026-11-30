@@ -3,7 +3,8 @@ import 'server-only';
 import { Buffer } from 'node:buffer';
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { z } from 'zod';
-import { SLACK_CREDENTIAL_KEYSET_JSON } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { stsSecretReadFailureReason } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import type { ActiveEnvelopePublicKey, EnvelopePrivateKeySlots } from '@kilocode/encryption';
 
 /**
@@ -43,6 +44,13 @@ export class SlackCredentialKeysetError extends Error {
   constructor(message = 'Slack credential encryption is not configured') {
     super(message);
     this.name = 'SlackCredentialKeysetError';
+  }
+}
+
+export class SlackCredentialKeysetReadError extends Error {
+  constructor() {
+    super('Slack credential encryption keyset is unavailable');
+    this.name = 'SlackCredentialKeysetReadError';
   }
 }
 
@@ -140,26 +148,21 @@ function buildKeyset(raw: string): SlackCredentialKeyset {
   };
 }
 
-let cached: SlackCredentialKeyset | undefined;
+let cached: { raw: string; keyset: SlackCredentialKeyset } | undefined;
 
-/**
- * Resolves the keyset, memoized per process. Throws `SlackCredentialKeysetError`
- * when the keyset is unconfigured or invalid.
- */
-export function requireSlackCredentialKeyset(): SlackCredentialKeyset {
-  if (cached) return cached;
-  if (!SLACK_CREDENTIAL_KEYSET_JSON) throw new SlackCredentialKeysetError();
-  cached = buildKeyset(SLACK_CREDENTIAL_KEYSET_JSON);
-  return cached;
-}
-
-export function isSlackCredentialEncryptionConfigured(): boolean {
-  try {
-    requireSlackCredentialKeyset();
-    return true;
-  } catch {
-    return false;
-  }
+export async function requireSlackCredentialKeyset(): Promise<SlackCredentialKeyset> {
+  const raw = await readServerSecret('SLACK_CREDENTIAL_KEYSET_JSON').catch((error: unknown) => {
+    const reason = stsSecretReadFailureReason(error);
+    if (reason === 'unavailable' || reason === 'transport') {
+      throw new SlackCredentialKeysetReadError();
+    }
+    throw new SlackCredentialKeysetError('Slack credential encryption keyset could not be read');
+  });
+  if (!raw) throw new SlackCredentialKeysetError();
+  if (cached?.raw === raw) return cached.keyset;
+  const keyset = buildKeyset(raw);
+  cached = { raw, keyset };
+  return keyset;
 }
 
 /** Test-only: clears the memoized keyset so env changes take effect. */

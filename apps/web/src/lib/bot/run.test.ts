@@ -1,13 +1,9 @@
-const mockRequireByAdapterFn = jest.fn();
+const mockGetBotPlatform = jest.fn();
 const mockRunBotAgentFn = jest.fn();
 const mockCreateBotRequestFn = jest.fn();
 const mockUpdateBotRequestFn = jest.fn();
 const mockExtractAndUploadAttachmentsFn = jest.fn();
 const mockDiscardUploadedAttachmentsFn = jest.fn();
-
-function requireByAdapter(...args: unknown[]) {
-  return mockRequireByAdapterFn(...args);
-}
 
 function runBotAgent(...args: unknown[]) {
   return mockRunBotAgentFn(...args);
@@ -30,7 +26,7 @@ function discardUploadedAttachments(...args: unknown[]) {
 }
 
 jest.mock('@/lib/bot/platforms', () => ({
-  botPlatforms: { requireByAdapter },
+  getBotPlatform: async (...args: unknown[]) => mockGetBotPlatform(...args),
 }));
 
 jest.mock('@/lib/bot/agent-runner', () => ({
@@ -99,7 +95,7 @@ beforeEach(() => {
 });
 
 test('a denied repository authorization replies and never starts the agent', async () => {
-  mockRequireByAdapterFn.mockReturnValue(
+  mockGetBotPlatform.mockReturnValue(
     createBotPlatform({
       authorizeBotActions: jest.fn(async () => ({
         allowed: false,
@@ -119,7 +115,7 @@ test('a denied repository authorization replies and never starts the agent', asy
 
 test('an allowed repository authorization runs the agent with the triggering login', async () => {
   const botPlatform = createBotPlatform();
-  mockRequireByAdapterFn.mockReturnValue(botPlatform);
+  mockGetBotPlatform.mockReturnValue(botPlatform);
 
   await processLinkedMessage({ thread, message, platformIntegration: integration, user });
 
@@ -140,7 +136,7 @@ const uploadedAttachments = {
 };
 
 test('a run that never starts a session discards its uploaded attachments', async () => {
-  mockRequireByAdapterFn.mockReturnValue(createBotPlatform());
+  mockGetBotPlatform.mockReturnValue(createBotPlatform());
   mockExtractAndUploadAttachmentsFn.mockResolvedValue(uploadedAttachments);
 
   await processLinkedMessage({ thread, message, platformIntegration: integration, user });
@@ -155,7 +151,7 @@ test('a run that never starts a session discards its uploaded attachments', asyn
 });
 
 test('a started session keeps its uploaded attachments', async () => {
-  mockRequireByAdapterFn.mockReturnValue(createBotPlatform());
+  mockGetBotPlatform.mockReturnValue(createBotPlatform());
   mockExtractAndUploadAttachmentsFn.mockResolvedValue(uploadedAttachments);
   mockRunBotAgentFn.mockResolvedValue({
     finalText: '',
@@ -170,7 +166,7 @@ test('a started session keeps its uploaded attachments', async () => {
 });
 
 test('a run that throws discards the uploads the session never took', async () => {
-  mockRequireByAdapterFn.mockReturnValue(createBotPlatform());
+  mockGetBotPlatform.mockReturnValue(createBotPlatform());
   mockExtractAndUploadAttachmentsFn.mockResolvedValue(uploadedAttachments);
   mockRunBotAgentFn.mockRejectedValue(new Error('model failure'));
 
@@ -186,7 +182,7 @@ const messageWithAttachment = {
 
 test('the platform attachment fetcher bounds the message uploads', async () => {
   const fetchAttachmentUrl = jest.fn(async () => new Response('body'));
-  mockRequireByAdapterFn.mockReturnValue(
+  mockGetBotPlatform.mockReturnValue(
     createBotPlatform({ createAttachmentUrlFetcher: jest.fn(async () => fetchAttachmentUrl) })
   );
 
@@ -203,7 +199,7 @@ test('the platform attachment fetcher bounds the message uploads', async () => {
 });
 
 test('a failing platform attachment fetcher still forwards the message files', async () => {
-  mockRequireByAdapterFn.mockReturnValue(
+  mockGetBotPlatform.mockReturnValue(
     createBotPlatform({
       createAttachmentUrlFetcher: jest.fn(async () => {
         throw new Error('no installation');

@@ -5,7 +5,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   get ENKRYPT_SYNC_ENABLED() {
     return mockEnabled;
   },
-  ENKRYPT_API_KEY: 'test-key',
 }));
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
@@ -119,7 +118,11 @@ describe('GET /api/cron/check-enkrypt-health', () => {
       );
     mockCronSecret = 'cron-secret';
     mockEnabled = true;
-    jest.replaceProperty(process, 'env', { NODE_ENV: 'test', VERCEL_ENV: 'production' });
+    jest.replaceProperty(process, 'env', {
+      NODE_ENV: 'test',
+      VERCEL_ENV: 'production',
+      ENKRYPT_API_KEY: 'test-key',
+    });
     jest.useFakeTimers().setSystemTime(new Date(now));
   });
 

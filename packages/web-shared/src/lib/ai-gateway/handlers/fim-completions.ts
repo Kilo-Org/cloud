@@ -1,5 +1,5 @@
-import { MISTRAL_API_KEY } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import z from 'zod';
@@ -214,9 +214,10 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
 
   let apiKey: string;
   try {
-    apiKey =
-      userByokEntry?.decryptedAPIKey ??
-      (await readServerSecret('MISTRAL_API_KEY', MISTRAL_API_KEY));
+    apiKey = providerApiKeyHeaderValue(
+      userByokEntry?.decryptedAPIKey ?? (await readServerSecret('MISTRAL_API_KEY')),
+      'raw'
+    );
   } catch {
     return temporarilyUnavailableResponse();
   }
@@ -267,6 +268,7 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
     body: bodyForUpstream,
     signal: request.signal,
     vercelRequestId: extractHeaderAndLimitLength(request, 'x-vercel-id'),
+    requestErrorMessage: 'FIM provider request failed',
     durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
   });
   const ttfbMs = Math.max(0, Math.round(performance.now() - requestStartedAt));

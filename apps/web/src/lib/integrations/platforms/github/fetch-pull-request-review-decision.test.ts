@@ -172,6 +172,24 @@ describe('fetchPullRequestReviewDecision', () => {
     await expect(fetchPullRequestReviewDecision(params)).rejects.toBeInstanceOf(GitHubGraphQlError);
   });
 
+  it('reports only the status from a rejected GraphQL SDK request', async () => {
+    const marker = 'synthetic-github-graphql-detail';
+    mockRequest.mockRejectedValueOnce(
+      Object.assign(new Error(marker, { cause: new Error(marker) }), {
+        status: 503,
+        response: { data: marker },
+      })
+    );
+    const request = fetchPullRequestReviewDecision(params);
+    await expect(request).rejects.toBeInstanceOf(GitHubGraphQlError);
+    await expect(request).rejects.toMatchObject({
+      message: 'GitHub GraphQL request failed while reading review decisions (503)',
+      status: 503,
+    });
+    await expect(request).rejects.not.toHaveProperty('cause');
+    await expect(request).rejects.not.toHaveProperty('response');
+  });
+
   it('rejects with GitHubRateLimitError on a GraphQL rate limit with exhausted headers', async () => {
     const resetSeconds = Math.floor(Date.parse('2026-01-01T00:05:00.000Z') / 1000);
     mockRequest.mockResolvedValueOnce({

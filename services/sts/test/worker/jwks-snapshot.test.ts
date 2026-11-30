@@ -130,6 +130,14 @@ describe('signed key-set snapshot', () => {
     expect(payload.expires_at).toBe(payload.issued_at + JWKS_SNAPSHOT_LIFETIME_MS);
   });
 
+  it('accepts a dotted signing key version', async () => {
+    const response = await snapshot({ JWKS_SNAPSHOT_KEY_VERSION: '2026.11.v1' });
+    expect(response.status).toBe(200);
+    const { header, payload } = await payloadOf(await response.text());
+    expect(header.kid).toBe('2026.11.v1');
+    expect(payload.key_version).toBe('2026.11.v1');
+  });
+
   it('answers 404 while the route is off', async () => {
     for (const version of ['', undefined]) {
       const response = await snapshot({ JWKS_SNAPSHOT_KEY_VERSION: version });

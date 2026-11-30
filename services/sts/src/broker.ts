@@ -243,7 +243,7 @@ export async function serveBundle(
   config: StsConfig,
   workload: string,
   request: BundleRequest,
-  options: { deadlineMs?: number; run?: GithubRun | null } = {}
+  options: { deadlineMs?: number; run?: GithubRun | null; vercelTarget?: string } = {}
 ): Promise<BundleResult> {
   const parsed = BundleRequestSchema.parse(request);
   const outcome = await callWithDeadline(
@@ -252,7 +252,8 @@ export async function serveBundle(
         workload,
         config.environment,
         parsed,
-        options.run ?? null
+        options.run ?? null,
+        options.vercelTarget
       ),
     options.deadlineMs ?? BUNDLE_OBJECT_DEADLINE_MS
   );

@@ -1,6 +1,10 @@
 import type { MirrorPayload } from '@kilocode/auto-routing-contracts';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { UsageRecordRequestSchema, type UsageRecordRequest } from '@kilocode/usage-contracts';
+import {
+  UsageRecordRequestSchema,
+  toUsageRecordWireBody,
+  type UsageRecordRequest,
+} from '@kilocode/usage-contracts';
 import { withDORetry } from '@kilocode/worker-utils';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { deterministicUuidV7 } from '@kilocode/worker-utils/usage-id';
@@ -78,9 +82,7 @@ export async function buildClassifierUsage(
       provider: 'openrouter',
       model: 'auto-routing/classifier',
       requested_model: clean(identity.requestedModel.toLowerCase()),
-      cache_discount: null,
       has_error: false,
-      abuse_classification: 0,
       organization_id: payload.organizationId ?? null,
       inference_provider: null,
       project_id: null,
@@ -92,18 +94,13 @@ export async function buildClassifierUsage(
       http_x_forwarded_for: null,
       http_x_vercel_ip_city: null,
       http_x_vercel_ip_country: null,
-      http_x_vercel_ip_latitude: null,
-      http_x_vercel_ip_longitude: null,
       http_x_vercel_ja4_digest: null,
       system_prompt_length: 0,
       http_user_agent: clean(payload.userAgent),
       max_tokens: null,
-      has_middle_out_transform: null,
       status_code: 200,
-      upstream_id: null,
       finish_reason: null,
       latency: null,
-      moderation_latency: null,
       generation_time: null,
       is_byok: false,
       is_user_byok: false,
@@ -184,7 +181,8 @@ export async function recordClassifierUsage(
       env.AUTO_ROUTING_DECISION_CACHE.get(
         env.AUTO_ROUTING_DECISION_CACHE.idFromName(`${identity.scope}:${identity.conversationKey}`)
       ),
-    stub => stub.recordClassifierUsage(usage),
+    // A new Worker can reach a Durable Object still running the previous version.
+    stub => stub.recordClassifierUsage(toUsageRecordWireBody(usage)),
     'recordClassifierUsage'
   );
 }

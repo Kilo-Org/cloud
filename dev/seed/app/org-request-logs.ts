@@ -112,8 +112,6 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
       output_tokens: request.outputTokens,
       cache_write_tokens: 0,
       cache_hit_tokens: 0,
-      cache_discount: null,
-      abuse_classification: 0,
       has_error: false,
       project_id: null,
     }))

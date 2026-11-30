@@ -727,7 +727,6 @@ describe('countAndStoreFimUsage', () => {
       requested_model: 'mistralai/codestral-2508',
       promptInfo: { system_prompt_length: 0, system_prompt_kind: null },
       max_tokens: 100,
-      has_middle_out_transform: null,
       fraudHeaders: {},
       isStreaming: false,
       organizationId: undefined,
@@ -792,7 +791,6 @@ describe('countAndStoreFimUsage', () => {
 
     const [stats] = mockedLogMicrodollarUsage.mock.calls[0];
     expect(stats.cost_mUsd).toBe(0);
-    expect(stats.cacheDiscount_mUsd).toBe(0);
     expect(stats.market_cost).toBe(390);
   });
 

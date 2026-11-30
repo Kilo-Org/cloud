@@ -32,6 +32,5 @@ export function applyUsagePricing(
 
   if (context.is_free || context.user_byok || isDelegatedBillingProvider(context.provider)) {
     usage.cost_mUsd = 0;
-    usage.cacheDiscount_mUsd = 0;
   }
 }

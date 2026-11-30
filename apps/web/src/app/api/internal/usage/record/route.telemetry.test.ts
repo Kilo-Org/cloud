@@ -34,7 +34,6 @@ const payload = UsageRecordRequestSchema.parse({
     cache_write_tokens: 0,
     cache_hit_tokens: 0,
     has_error: false,
-    abuse_classification: 0,
   },
   metadata: {
     ...Object.fromEntries(

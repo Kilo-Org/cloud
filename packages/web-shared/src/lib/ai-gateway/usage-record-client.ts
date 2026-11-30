@@ -11,7 +11,11 @@ import {
   type WebInternalSenderCredential,
 } from '@kilocode/web-shared/lib/web-internal-sts';
 import type { UsageRecordInsertResult } from './processUsage.types';
-import { UsageRecordResponseSchema, type UsageRecordRequest } from '@kilocode/usage-contracts';
+import {
+  UsageRecordResponseSchema,
+  toUsageRecordWireBody,
+  type UsageRecordRequest,
+} from '@kilocode/usage-contracts';
 
 /**
  * Client for handing the AI-gateway usage write to a Frankfurt-local endpoint.
@@ -110,7 +114,7 @@ export async function recordUsageInPrimaryRegion(
   }
 
   const url = new URL(USAGE_RECORD_PATH, APP_URL).toString();
-  const body = JSON.stringify(payload);
+  const body = JSON.stringify(toUsageRecordWireBody(payload));
   let lastReason = 'unknown';
   const firstAttemptTimeoutMs = Math.max(1, ATTEMPT_TIMEOUT_MS - (Date.now() - startedAt));
 

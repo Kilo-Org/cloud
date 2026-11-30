@@ -78,7 +78,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       custom_llm_pricing: null,
       promptInfo: { system_prompt_length: 0, system_prompt_kind: null },
       max_tokens: null,
-      has_middle_out_transform: null,
       isStreaming: false,
       prior_microdollar_usage: user.microdollars_used,
       posthog_distinct_id: user.google_user_email,

@@ -284,7 +284,8 @@ jobs:
         working-directory: ${{ inputs.worker }}
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-        run: pnpm run sentry:sourcemaps
+        run: |
+          pnpm run sentry:sourcemaps || { echo '::warning::Cloud Agent Sentry source map upload failed'; exit 1; }
 
       - name: Stage Cloud Agent Sentry source maps
         id: sentry-stage
@@ -681,7 +682,8 @@ jobs:
         working-directory: ${{ matrix.worker }}
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-        run: pnpm run sentry:sourcemaps
+        run: |
+          pnpm run sentry:sourcemaps || { echo '::warning::Cloud Agent Sentry source map upload failed'; exit 1; }
 
       - name: Stage Cloud Agent Sentry source maps
         id: sentry-stage
@@ -939,7 +941,8 @@ jobs:
         working-directory: services/cloud-agent-next
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-        run: pnpm run sentry:sourcemaps
+        run: |
+          pnpm run sentry:sourcemaps || { echo '::warning::Cloud Agent Sentry source map upload failed'; exit 1; }
 
       - name: Stage Cloud Agent Sentry source maps
         id: sentry-stage
@@ -1451,7 +1454,8 @@ jobs:
         working-directory: ${{ inputs.worker }}
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-        run: pnpm run sentry:sourcemaps
+        run: |
+          pnpm run sentry:sourcemaps || { echo '::warning::Cloud Agent Sentry source map upload failed'; exit 1; }
 
       - name: Stage Cloud Agent Sentry source maps
         id: sentry-stage
@@ -1729,7 +1733,8 @@ jobs:
         working-directory: ${{ matrix.worker }}
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-        run: pnpm run sentry:sourcemaps
+        run: |
+          pnpm run sentry:sourcemaps || { echo '::warning::Cloud Agent Sentry source map upload failed'; exit 1; }
 
       - name: Stage Cloud Agent Sentry source maps
         id: sentry-stage
@@ -2095,7 +2100,8 @@ jobs:
         working-directory: services/cloud-agent-next
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-        run: pnpm run sentry:sourcemaps
+        run: |
+          pnpm run sentry:sourcemaps || { echo '::warning::Cloud Agent Sentry source map upload failed'; exit 1; }
 
       - name: Stage Cloud Agent Sentry source maps
         id: sentry-stage

@@ -324,6 +324,7 @@ export const CLOUDFLARE_DEPLOY_PINS: CloudflareDeployPins = {
     { id: '09b2857d1c31407795e75e3fed8617a1', scope: 'account' }, // D1 Write
     { id: 'bf7481a1826f439697cb59a20b22293e', scope: 'account' }, // Workers R2 Storage Write
     { id: '64156ba5be47441096c83c7fc17c488b', scope: 'account' }, // Vectorize Write
+    { id: '1799edaae5db489294430e20d9b519e0', scope: 'account' }, // Vectorize Read
     { id: 'a92d2450e05d4e7bb7d0a64968f83d11', scope: 'account' }, // Workers AI Read
     { id: 'bacc64e0f6c34fc0883a1223f938a104', scope: 'account' }, // Workers AI Write
   ],

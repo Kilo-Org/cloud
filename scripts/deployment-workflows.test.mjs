@@ -61,7 +61,7 @@ test('Cloud Agent source-map uploads are best-effort without masking build or de
     );
     assert.doesNotMatch(maps.if ?? '', /always\(|failure\(/);
     assert.ok(steps.indexOf(maps) > steps.indexOf(retry));
-    assert.equal(maps.run, 'pnpm run sentry:sourcemaps');
+    assert.match(maps.run, /^pnpm run sentry:sourcemaps \|\| .*::warning::.*exit 1;/);
     assert.equal(maps.env.SENTRY_AUTH_TOKEN, '${{ secrets.SENTRY_AUTH_TOKEN }}');
     assert.equal(retry.if, `steps.${deploy.id}.outcome == 'failure'`);
     assert.equal(retry['continue-on-error'], undefined);
@@ -127,7 +127,7 @@ test('only the isolated upload job reads the Cloud Agent Sentry bundle', () => {
   });
   assert.equal(upload.permissions['id-token'], 'write');
   assert.equal(upload['continue-on-error'], true);
-  const [lookup, checkout, bundle, consume] = upload.steps;
+  const [lookup, checkout, bundle, consume, warn] = upload.steps;
   assert.equal(lookup.id, 'handoff');
   assert.equal(checkout.with['persist-credentials'], false);
   assert.equal(checkout.with.ref, undefined, 'trust the workflow commit, not the deployed ref');
@@ -138,6 +138,8 @@ test('only the isolated upload job reads the Cloud Agent Sentry bundle', () => {
   assert.match(consume.run, /\[\[ \$actual == "\$integrity" \]\]/);
   assert.match(consume.run, /os\.execve\(cli, \[cli, \*argv\], \{/);
   assert.match(consume.run, /'SENTRY_URL': 'https:\/\/sentry\.io\/'/);
+  assert.equal(warn.if, 'failure()');
+  assert.match(warn.run, /::warning::Cloud Agent Sentry source map upload failed/);
 });
 
 test('Cloud Agent source maps still upload when a sibling matrix deployment fails', () => {
@@ -209,7 +211,7 @@ test('the Sentry hand-off permits maps and a fixed upload command only', () => {
       'sourcemaps',
       'upload',
       '--org',
-      'kilo-code',
+      'anaconda-nq',
       '--project',
       'kilo-cloud-agent',
       '--strict',
@@ -230,6 +232,8 @@ test('the Sentry hand-off permits maps and a fixed upload command only', () => {
     assert.equal(check(archive).status, 0);
     assert.equal(check('--workdir', stage).status, 0);
     assert.equal(check('--upload-args', stage, '0').status, 0);
+    writeFileSync(join(stage, 'uploads.json'), JSON.stringify([upload.with(3, 'kilo-code')]));
+    assert.notEqual(check('--upload-args', stage, '0').status, 0);
     for (const suffix of [
       ['--url', 'https://example.invalid'],
       ['0/../index.js'],
@@ -3210,12 +3214,10 @@ const STS_TWINS = [
   [workers, 'deploy-uts-feed-after-uts'],
   [runtimePublish, 'publish'],
 ];
-// The switch each file compares against 'sts', exactly as the workflow text writes it (a condition
-// wraps it in parentheses). Runtime publication uses the production switch; the catalog index
-// has its own switch. A test below evaluates these to pin behaviour.
+// Workers use their target's switch; runtime publication and the catalog index select independently.
 const WORKERS_TOKEN_SOURCE =
   "vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE";
-const PRODUCTION_TOKEN_SOURCE = 'vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE';
+const RUNTIME_TOKEN_SOURCE = 'vars.DEPLOY_TOKEN_SOURCE_RUNTIME';
 const CATALOG_TOKEN_SOURCE = 'vars.DEPLOY_TOKEN_SOURCE_CATALOG';
 const STS_ONLY_STEPS = new Set([
   'Check DEPLOY_TOKEN_SOURCE',
@@ -3262,8 +3264,9 @@ function asSecretJob(job) {
 /** The switch a file's twins compare against 'sts'. */
 const tokenSource = file => {
   if (file === workers) return WORKERS_TOKEN_SOURCE;
-  if (file === mcpCatalog) return CATALOG_TOKEN_SOURCE;
-  return PRODUCTION_TOKEN_SOURCE;
+  if (file === runtimePublish) return RUNTIME_TOKEN_SOURCE;
+  assert.equal(file, mcpCatalog);
+  return CATALOG_TOKEN_SOURCE;
 };
 
 test('each STS twin is its deploy job plus only the token steps', () => {
@@ -3425,9 +3428,8 @@ function jobRuns(job, { vars, target_environment }) {
   return value !== '' && value !== false && value !== undefined && value !== null;
 }
 
-test('the deploy-token switch isolates targets and the catalog index', () => {
-  // The rule without the workflow text: catalog uses its own switch; Worker deploys and
-  // runtime publication use their target's switch, falling back to the repo-wide variable.
+test('the deploy-token switch isolates Worker targets, runtime publication and the catalog index', () => {
+  // Only Worker deploys fall back to the repository-wide switch.
   const selected = (vars, target_environment) =>
     (target_environment === 'staging'
       ? vars.DEPLOY_TOKEN_SOURCE_STAGING
@@ -3453,6 +3455,8 @@ test('the deploy-token switch isolates targets and the catalog index', () => {
       { DEPLOY_TOKEN_SOURCE: 'sts', DEPLOY_TOKEN_SOURCE_PRODUCTION: 'secret' },
     ],
     ['uppercase', { DEPLOY_TOKEN_SOURCE_STAGING: 'STS' }],
+    ['runtime sts', { DEPLOY_TOKEN_SOURCE_RUNTIME: 'sts' }],
+    ['runtime rollback', { DEPLOY_TOKEN_SOURCE_RUNTIME: 'secret', DEPLOY_TOKEN_SOURCE: 'sts' }],
     ['catalog sts', { DEPLOY_TOKEN_SOURCE_CATALOG: 'sts' }],
     ['catalog rollback', { DEPLOY_TOKEN_SOURCE_CATALOG: 'secret', DEPLOY_TOKEN_SOURCE: 'sts' }],
   ];
@@ -3464,9 +3468,11 @@ test('the deploy-token switch isolates targets and the catalog index', () => {
       for (const [name, vars] of VAR_SETS) {
         const where = `${id} with ${name} for ${target_environment}`;
         const source =
-          file === mcpCatalog
-            ? vars.DEPLOY_TOKEN_SOURCE_CATALOG
-            : selected(vars, target_environment);
+          file === runtimePublish
+            ? vars.DEPLOY_TOKEN_SOURCE_RUNTIME
+            : file === mcpCatalog
+              ? vars.DEPLOY_TOKEN_SOURCE_CATALOG
+              : selected(vars, target_environment);
         const wantSts = source?.toLowerCase() === 'sts';
         assert.equal(
           jobRuns(file.jobs[`${id}-sts`], { vars, target_environment }),
@@ -3519,7 +3525,7 @@ test('the STS twins check the switch their environment reads, and only exactly `
   assert.equal(effectiveText({ DEPLOY_TOKEN_SOURCE_PRODUCTION: 'sts' }, 'production'), 'sts');
 });
 
-test('only the STS twins and isolated Sentry upload hold OIDC and none reads stored deploy secrets', () => {
+test('only deploy-token twins and isolated bundle readers hold OIDC, with no stored deploy secrets', () => {
   const twins = [
     ...STS_TWINS.map(([file, id]) => [file, `${id}-sts`]),
     [mcpCatalog, 'catalog-index-sts'],
@@ -3528,13 +3534,15 @@ test('only the STS twins and isolated Sentry upload hold OIDC and none reads sto
     assert.equal(file.permissions['id-token'], undefined, 'no workflow-level id-token');
     for (const [id, job] of Object.entries(file.jobs)) {
       const sts = twins.some(([twinFile, twinId]) => twinFile === file && twinId === id);
-      const sentry = file === workers && id === 'upload-cloud-agent-sentry';
+      const bundleReader =
+        (file === workers && id === 'upload-cloud-agent-sentry') ||
+        (file === mcpCatalog && id === 'catalog-merge');
       assert.equal(
         job.permissions?.['id-token'],
-        sts || sentry ? 'write' : undefined,
+        sts || bundleReader ? 'write' : undefined,
         `${id} id-token`
       );
-      if (sentry) assert.doesNotMatch(JSON.stringify(job), STORED_DEPLOY_SECRET);
+      if (bundleReader) assert.doesNotMatch(JSON.stringify(job), STORED_DEPLOY_SECRET);
       const text = JSON.stringify(job);
       if (sts) {
         assert.doesNotMatch(text, STORED_DEPLOY_SECRET, `${id} reads no stored deploy secret`);

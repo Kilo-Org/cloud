@@ -29,7 +29,7 @@ if (stage || sentryUploadConfigured({ SENTRY_AUTH_TOKEN: process.env.SENTRY_AUTH
         'sourcemaps',
         'upload',
         '--org',
-        'kilo-code',
+        'anaconda-nq',
         '--project',
         'kilo-cloud-agent',
         ...(artifact.release ? ['--release', artifact.release] : []),

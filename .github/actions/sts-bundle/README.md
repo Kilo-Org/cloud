@@ -8,9 +8,6 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | Workflow | Job | Workload | Keys |
 |---|---|---|---|
 | `.github/workflows/cloud-agent-e2e.yml` | `tests` | `ci-cloud-agent-e2e` | `E2E_ACCESS_CLIENT_ID`, `E2E_ACCESS_CLIENT_SECRET` |
-| `.github/workflows/stage-vercel-deployment.yml` | `stage` | `ci-vercel-stage-<environment>-<project>`, one per caller's `target_environment` and `vercel_project`, in GitHub environment `<environment>-vercel-<project>` | that project's token only: `VERCEL_TOKEN_APP`, `VERCEL_TOKEN_AI_GATEWAY` or `VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY` |
-| `.github/workflows/promote-vercel-deployment.yml` | `promote` | `ci-vercel-promote` | `VERCEL_TOKEN`, `AXIOM_ANNOTATION_TOKEN` (best-effort) |
-| `.github/workflows/promote-vercel-deployment.yml` | `promote` (secure proxy) | `ci-vercel-promote-secure-proxy` | `VERCEL_TOKEN` only |
 | `.github/workflows/kilo-mcp-catalog.yml` | `catalog-merge` | `ci-cloud-catalog-merge` | `MCP_CATALOG_TOKEN_SECRET` |
 | `.github/workflows/cloud-agent-sentry-sourcemaps.yml` | `upload` | `ci-cloud-agent-sentry` or `ci-cloud-agent-sentry-staging` | `SENTRY_AUTH_TOKEN` |
 | `.github/workflows/extension-store-release.yml` | `release` | `ci-cloud-extension-release` | `KILOCODE_MAINTAINER_APP_KEY` |
@@ -29,13 +26,6 @@ policies split the token readers by GitHub environment: `ci-kilo-app-release-pre
 `build-and-submit` job, so the App key in the `release` bundle never reaches preflight.
 Both accept `push`, `schedule` and `workflow_dispatch`. `EXPO_CI_SECRET_SOURCE=sts` selects STS for
 both jobs; unset or `secret` selects their original GitHub secrets.
-
-**Opt-in, per target.** The Vercel stage and promote jobs read their bundle only when the repository
-variable `VERCEL_CI_SECRET_SOURCE` (production; staging uses `VERCEL_CI_SECRET_SOURCE_STAGING`) is
-`sts` and the run is on `refs/heads/main`. Unset or any other value keeps the legacy GitHub secret,
-so production and staging switch on their own variable and either can be rolled back alone. The flag
-selects the source before the action runs; the action itself never falls back, and when the STS arm
-is selected a failed read fails the job even though the legacy secret is still configured.
 
 `RELEASE_CATALOG_SECRET_SOURCE=sts` selects STS separately for release notes and the manual
 changelog history rewrite. These two jobs use `release-catalog-notes` and receive neither the
@@ -92,9 +82,6 @@ requests it. Outputs of keys the job did not request are empty strings.
 - A reusable workflow may read only with an explicit policy exception. GitHub gives any caller
   that workflow's `job_workflow_ref`, so pin the full caller list in CI. `deploy-workers.yml` is
   the only caller of `cloud-agent-sentry-sourcemaps.yml` under the D53/M112 exception.
-  The stage and promotion workflows also have explicit caller lists. A caller passes the legacy
-  secret for rollback and grants `id-token: write` as the ceiling of the called reader job;
-  the reader reads no bundle unless its family variable is `sts`.
 - `secrets:` lists every key the job reads.
 - Each value goes to the step that needs it, with `env:` on that step only, never in the job's
   `env:` or in `GITHUB_ENV`.
@@ -111,20 +98,6 @@ job therefore installs nothing: the `build` job installs with `--frozen-lockfile
 has no `id-token`, and hands the installed workspace over as an artifact. The `tests` job reads the
 bundle, downloads that workspace and runs the driver with the package's own `tsx`, without a
 package manager. The exposure left is the runtime code of packages pinned by the lockfile.
-
-**Exception, a tool that consumes the token.** Where the credential's only consumer is a
-third-party CLI, that CLI runs with the token; no split can avoid it. Each such job installs
-nothing: a helper job that cannot read the bundle installs or builds, packs the result and uploads
-it as an artifact, and the reader job reads the bundle first, then downloads and unpacks it and runs
-the tool by its path, without a package manager and without adding it to `PATH`.
-
-- `stage-vercel-deployment.yml` `stage` and `promote-vercel-deployment.yml` `promote`: the pinned
-  Vercel CLI, installed once per run by the caller's `vercel-cli` job
-  (`install-vercel-cli.yml`, no `id-token`). Exposure: the runtime code of the pinned CLI version
-  and of the dependencies npm resolves for it at install time, as before this change. The `stage`
-  job checks out the deployed commit, so it loads this action from a side checkout of the run's
-  own commit (`sts-action/`) and reads the bundle before the deployed commit reaches the runner.
-  Both credential sources use the same verified CLI artifact; no reader installs packages.
 
 `catalog-merge` exchanges its bundle key for a short-lived catalog token before unpacking a
 verified same-run workspace. `catalog-prepare` installs the CLI and package tree without OIDC.

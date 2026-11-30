@@ -3,11 +3,13 @@ import { createRedisState } from '@chat-adapter/state-redis';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { createChatState } from './state';
 
+const mockRedisConnect = jest.fn<Promise<void>, []>(async () => {});
+
 jest.mock(
   '@chat-adapter/state-redis',
   () => ({
     createRedisState: jest.fn((options?: { url: string }) => ({
-      connect: jest.fn(async () => {}),
+      connect: mockRedisConnect,
       disconnect: jest.fn(async () => {}),
       get: jest.fn(async () => options?.url ?? process.env.REDIS_URL),
     })),
@@ -71,4 +73,26 @@ it('does not use the environment or a memory adapter when the selected read reje
   await expect(createChatState().connect()).rejects.toThrow('STS unavailable');
   expect(createRedisState).not.toHaveBeenCalled();
   expect(createMemoryState).not.toHaveBeenCalled();
+});
+
+it.each(['constructor', 'connection'])('sanitizes a Redis %s error', async failure => {
+  const malformed = 'redis://fixture:fixture-password@example.test:invalid';
+  setSource('sts', envUrl);
+  installServerSecretRead(async () => malformed);
+  const rejectUrl = (): never => {
+    throw new Error(new URL(malformed).hostname);
+  };
+  if (failure === 'constructor') {
+    jest.mocked(createRedisState).mockImplementationOnce(rejectUrl);
+  } else {
+    mockRedisConnect.mockImplementationOnce(async () => rejectUrl());
+  }
+
+  const result = await createChatState()
+    .connect()
+    .catch((error: unknown) => error);
+  expect(result).toEqual(new Error('Bot Redis state is unavailable'));
+  expect(result).not.toHaveProperty('input');
+  expect(result).not.toHaveProperty('cause');
+  expect(String(result)).not.toContain('fixture-password');
 });

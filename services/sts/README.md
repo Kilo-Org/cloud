@@ -1821,6 +1821,19 @@ repo-wide fallback.
   Write. The matrix deploys every Worker under one workload, so `ci-deploy-cloud` holds both for
   every job.
 
+**Deploy an existing production Worker version.** Use **Deploy a pinned Cloudflare Worker
+version** in GitHub Actions to roll back or roll forward to a version already uploaded to
+Cloudflare. Select `main`, choose the production Worker by its Cloudflare name, and supply the
+full version UUID and an incident or change reason (not a secret). The job uses the same
+`production` environment approvals and STS deploy grant as a normal Worker deploy. It records the
+reason and Actions run URL on the Cloudflare deployment and checks the resulting traffic split is
+100% on that version. It does not build or upload a new version.
+
+A later normal deploy of that Worker redeploys the code and configuration from `main` and can
+replace the pin. For a lasting rollback, also revert the responsible code or configuration on
+`main`. This workflow does not roll back external state such as database or Durable Object
+migrations.
+
 **Calling it.** Cloud CI uses `scripts/ci/sts-deploy-token.sh mint` to wait up to 30 seconds for
 Cloudflare to verify the new account token as active before exposing it to deploy steps.
 Verification never retries minting. If it times out, the token ID remains available to the revoke

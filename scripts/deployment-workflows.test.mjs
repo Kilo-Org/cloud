@@ -33,6 +33,7 @@ const appGate = workflow('decide-vercel-apps');
 // A sha256-shaped fingerprint for the stage workflow stamp tests.
 const WORKFLOW_FINGERPRINT = 'f00dface'.repeat(8);
 const workers = workflow('deploy-workers');
+const pinnedWorker = workflow('worker-version-deploy');
 const ci = workflow('ci');
 const extensionCi = workflow('extension-ci');
 const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';
@@ -4005,7 +4006,7 @@ test('the STS twins check the switch their environment reads, and only exactly `
   assert.equal(effectiveText({ DEPLOY_TOKEN_SOURCE_PRODUCTION: 'sts' }, 'production'), 'sts');
 });
 
-test('only deploy-token twins and isolated bundle readers hold OIDC, with no stored deploy secrets', () => {
+test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stored deploy secrets', () => {
   const twins = [
     ...STS_TWINS.map(([file, id]) => [file, `${id}-sts`]),
     [mcpCatalog, 'catalog-index-sts'],
@@ -4014,15 +4015,16 @@ test('only deploy-token twins and isolated bundle readers hold OIDC, with no sto
     assert.equal(file.permissions['id-token'], undefined, 'no workflow-level id-token');
     for (const [id, job] of Object.entries(file.jobs)) {
       const sts = twins.some(([twinFile, twinId]) => twinFile === file && twinId === id);
+      const pinned = file === workers && id === 'deploy-pinned-version';
       const bundleReader =
         (file === workers && id === 'upload-cloud-agent-sentry') ||
         (file === mcpCatalog && id === 'catalog-merge');
       assert.equal(
         job.permissions?.['id-token'],
-        sts || bundleReader ? 'write' : undefined,
+        sts || pinned || bundleReader ? 'write' : undefined,
         `${id} id-token`
       );
-      if (bundleReader) assert.doesNotMatch(JSON.stringify(job), STORED_DEPLOY_SECRET);
+      if (pinned || bundleReader) assert.doesNotMatch(JSON.stringify(job), STORED_DEPLOY_SECRET);
       const text = JSON.stringify(job);
       if (sts) {
         assert.doesNotMatch(text, STORED_DEPLOY_SECRET, `${id} reads no stored deploy secret`);
@@ -4199,6 +4201,117 @@ test('the STS deploy policies intend exactly the Workers deploy-workers.yml can 
       grant.maxPerRun >= names.length + 2,
       `${policy} maxPerRun covers ${names.length} jobs and the follow-on tokens`
     );
+  }
+});
+
+test('pinned Worker dispatch uses the existing protected production STS job', () => {
+  const events = pinnedWorker.on;
+  assert.deepEqual(Object.keys(events), ['workflow_dispatch']);
+  const { worker, version_id, reason } = events.workflow_dispatch.inputs;
+  assert.equal(worker.type, 'choice');
+  assert.deepEqual(
+    [...worker.options].sort(),
+    deployableWorkers()
+      .map(entry => entry.production)
+      .sort()
+  );
+  assert.equal(worker.required, true);
+  for (const input of [version_id, reason]) {
+    assert.equal(input.required, true);
+    assert.equal(input.type, 'string');
+  }
+
+  const caller = pinnedWorker.jobs.deploy;
+  const job = workers.jobs['deploy-pinned-version'];
+  assert.equal(caller.uses, './.github/workflows/deploy-workers.yml');
+  assert.deepEqual(caller.with, {
+    pinned_worker: '${{ inputs.worker }}',
+    pinned_version_id: '${{ inputs.version_id }}',
+    pinned_reason: '${{ inputs.reason }}',
+  });
+  assert.deepEqual(caller.permissions, { contents: 'read', actions: 'read', 'id-token': 'write' });
+  assert.deepEqual(job.permissions, { contents: 'read', 'id-token': 'write' });
+  assert.equal(job.environment, workers.on.workflow_call.inputs.target_environment.default);
+  assert.equal(job.environment, 'production');
+  const github = {
+    repository: 'Kilo-Org/cloud',
+    ref: 'refs/heads/main',
+    event_name: 'workflow_dispatch',
+    workflow_ref: 'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main',
+  };
+  for (const { if: guard } of [caller, job]) {
+    assert.equal(evaluateExpression(guard, { github }), true);
+    assert.equal(
+      evaluateExpression(guard, { github: { ...github, ref: 'refs/tags/main' } }),
+      false
+    );
+    assert.equal(
+      evaluateExpression(guard, { github: { ...github, repository: 'fork/cloud' } }),
+      false
+    );
+  }
+  assert.equal(
+    evaluateExpression(job.if, { github: { ...github, event_name: 'schedule' } }),
+    false
+  );
+  assert.equal(
+    evaluateExpression(job.if, {
+      github: {
+        ...github,
+        workflow_ref: 'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
+      },
+    }),
+    false
+  );
+
+  const mint = job.steps.findIndex(step => step.id === 'sts');
+  assert.equal(job.steps[mint].run, 'bash scripts/ci/sts-deploy-token.sh mint');
+  assert.deepEqual(job.steps[mint].env, { STS_ENVIRONMENT: 'production' });
+  const deploy = job.steps[mint + 1];
+  assert.equal(deploy.env.CLOUDFLARE_API_TOKEN, '${{ steps.sts.outputs.token }}');
+  const revoke = job.steps.at(-1);
+  assert.equal(revoke.if, "always() && steps.sts.outputs.token_id != ''");
+  assert.equal(revoke.run, 'bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"');
+  assert.deepEqual(revoke.env, {
+    STS_ENVIRONMENT: 'production',
+    TOKEN_ID: '${{ steps.sts.outputs.token_id }}',
+  });
+});
+
+test('pinned Worker validation runs before mint and rejects invalid dispatch inputs', () => {
+  const { steps } = workers.jobs['deploy-pinned-version'];
+  const validation = steps[steps.findIndex(step => step.id === 'sts') - 1];
+  assert.equal(validation.name, 'Validate pinned deployment inputs');
+  assert.equal(validation.if, undefined);
+  assert.equal(validation['continue-on-error'], undefined);
+  const version = '01234567-89ab-4def-89ab-0123456789AB';
+  const run = env =>
+    spawnSync('bash', ['-eo', 'pipefail', '-c', validation.run], {
+      cwd: fileURLToPath(new URL('..', import.meta.url)),
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH,
+        GITHUB_REF: 'refs/heads/main',
+        WORKER: 'session-sync',
+        VERSION_ID: version,
+        REASON: 'Restore the last known good version',
+        RUN_URL: 'https://github.com/Kilo-Org/cloud/actions/runs/12345',
+        ...env,
+      },
+    });
+  assert.equal(run({}).status, 0);
+  for (const [env, error] of [
+    [{ VERSION_ID: '01234567' }, /version_id must be a full UUID/],
+    [{ VERSION_ID: `${version}\n` }, /version_id must be a full UUID/],
+    [{ WORKER: 'session-sync-staging' }, /worker is not in the production Worker list/],
+    [{ WORKER: '--help' }, /worker is not in the production Worker list/],
+    [{ GITHUB_REF: 'refs/heads/Main' }, /must run from main/],
+    [{ REASON: ' \n ' }, /Supply a reason/],
+    [{ REASON: 'é'.repeat(500) }, /Supply a reason/],
+  ]) {
+    const result = run(env);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, error);
   }
 });
 

@@ -87,7 +87,7 @@ export function createSelectedSecretRead(options: {
   names: ReadonlySet<string>;
   readSts: StsSecretReader;
 }): ServerSecretRead {
-  return async (name, envValue) => {
+  const read: ServerSecretRead = async (name, envValue) => {
     if (!options.names.has(name)) return envValue;
     let source: InternalApiSecretSource;
     try {
@@ -104,6 +104,8 @@ export function createSelectedSecretRead(options: {
       throw error;
     }
   };
+  read.fromSts = name => options.names.has(name) && options.source() === 'sts';
+  return read;
 }
 
 /**

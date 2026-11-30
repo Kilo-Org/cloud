@@ -2,6 +2,10 @@ import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { LOCAL_STS_ISSUER, STS_ISSUERS, STS_O11Y_API_METRICS_WRITE } from '@kilocode/sts-contracts';
 import { resolveApiMetricsSender } from './api-metrics-sender';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import {
+  createSelectedSecretRead,
+  installSelectedSecretRead,
+} from '@kilocode/web-shared/lib/sts-secret-reader';
 import type { ApiMetricsParams } from './api-metrics.server';
 
 // The sender end to end in one process: the real switch, the real lazy STS module and the shared
@@ -57,8 +61,8 @@ const params: ApiMetricsParams = {
   statusCode: 200,
 };
 
-type Runtime = Partial<Record<'VERCEL_ENV' | 'VERCEL_TARGET_ENV', string>>;
-const runtimeNames = ['VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
+const runtimeNames = ['VERCEL_ENV', 'VERCEL_TARGET_ENV', 'SECRETS_SOURCE'] as const;
+type Runtime = Partial<Record<(typeof runtimeNames)[number], string>>;
 const savedRuntime = Object.fromEntries(runtimeNames.map(name => [name, process.env[name]]));
 const originalFetch = globalThis.fetch;
 const mockFetch = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
@@ -227,20 +231,46 @@ describe('api metrics sender, legacy', () => {
     }
   );
 
-  test('skips the network when the environment key is absent', async () => {
-    const { sender } = await loadSender({ secret: '' });
+  test.each([undefined, 'env'])(
+    'stays off with an empty environment key and source %j',
+    async source => {
+      const { sender } = await loadSender({
+        secret: '',
+        runtime: { ...PRODUCTION, SECRETS_SOURCE: source },
+      });
+      installSelectedSecretRead(['O11Y_KILO_GATEWAY_CLIENT_SECRET']);
+      sender.emitGatewayApiMetrics(params);
+      sender.emitApiMetricsForResponse(params, Promise.resolve(null), performance.now());
+      expect(mockAfter).not.toHaveBeenCalled();
+      expect(mockFetch).not.toHaveBeenCalled();
+    }
+  );
+
+  test('stays off in STS mode when this project has not enrolled the metrics key', async () => {
+    const { sender } = await loadSender({
+      secret: '',
+      runtime: { ...PRODUCTION, SECRETS_SOURCE: 'sts' },
+    });
+    installSelectedSecretRead();
     sender.emitGatewayApiMetrics(params);
-    await runDeferred();
+    sender.emitApiMetricsForResponse(params, Promise.resolve(null), performance.now());
+    expect(mockAfter).not.toHaveBeenCalled();
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
   test('sends the installed runtime key when the environment key is absent', async () => {
     const { sender } = await loadSender({ secret: '' });
-    const read = jest.fn<Promise<string>, [string, string]>().mockResolvedValue(TOKEN);
-    installServerSecretRead(read);
+    const read = jest.fn<Promise<string>, [string]>().mockResolvedValue(TOKEN);
+    installServerSecretRead(
+      createSelectedSecretRead({
+        source: () => 'sts',
+        names: new Set(['O11Y_KILO_GATEWAY_CLIENT_SECRET']),
+        readSts: read,
+      })
+    );
     sender.emitGatewayApiMetrics(params);
     await runDeferred();
-    expect(read).toHaveBeenCalledWith('O11Y_KILO_GATEWAY_CLIENT_SECRET', '');
+    expect(read).toHaveBeenCalledWith('O11Y_KILO_GATEWAY_CLIENT_SECRET');
     expect(sentHeaders().get('x-o11y-admin-token')).toBe(TOKEN);
     expect(mockTokenGet).not.toHaveBeenCalled();
   });

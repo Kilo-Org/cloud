@@ -38,6 +38,7 @@ export type Env = {
    */
   STS_URL?: string;
   HTTPS_FEED_LIMITER?: RateLimit;
+  HTTPS_FEED_UPSTREAM_LIMITER?: RateLimit;
 };
 
 /**

@@ -685,13 +685,18 @@ describe('the UTS configs themselves', () => {
     });
   });
 
-  it('binds the HTTPS rate limiter only to the deployed production feed', () => {
+  it('binds the HTTPS rate limiters only to the deployed production feed', () => {
     const feed = configAt(FEED_CONFIG).config;
     expect(feed.ratelimits).toEqual([
       {
         name: 'HTTPS_FEED_LIMITER',
         namespace_id: '1035',
         simple: { limit: 3600, period: 10 },
+      },
+      {
+        name: 'HTTPS_FEED_UPSTREAM_LIMITER',
+        namespace_id: '1036',
+        simple: { limit: 40, period: 10 },
       },
     ]);
     expect(feed.env?.staging?.ratelimits).toBeUndefined();

@@ -69,6 +69,7 @@ function envOf(vars: Partial<Env>, reads: FeedReadsBinding): Env {
     CF_VERSION_METADATA: VERSION,
     FEED_HTTPS_ENABLED: 'true',
     STS_URL: TEST_STS_ISSUER,
+    HTTPS_FEED_UPSTREAM_LIMITER: { limit: async () => ({ success: true }) },
     ...vars,
   };
 }
@@ -395,6 +396,72 @@ describe('the production feed as deployed', () => {
     expect(fetched).toEqual([`${issuer}/.well-known/jwks.json`]);
   });
 
+  it('coalesces a cold HTTPS bootstrap burst while Session Sync RPC reads independently', async () => {
+    const issuer = STS_ISSUERS.production;
+    await serveStsKeySet({ issuer });
+    const reads = feedReads();
+    const headGate = Promise.withResolvers<void>();
+    const listGate = Promise.withResolvers<void>();
+    const limit = vi.fn(async () => ({ success: true }));
+    const env = envOf(
+      { UTS_ENVIRONMENT: 'production', STS_URL: issuer, HTTPS_FEED_LIMITER: { limit } },
+      {
+        head: async feed => {
+          const answer = reads.binding.head(feed);
+          await headGate.promise;
+          return await answer;
+        },
+        list: async (feed, hash) => {
+          const answer = reads.binding.list(feed, hash);
+          await listGate.promise;
+          return await answer;
+        },
+      }
+    );
+    const headers = await bearer({ issuer, environment: 'production', workload: 'ai-gateway' });
+    const burst = Promise.all(
+      Array.from({ length: 64 }, () => get('/revocation/bootstrap', env, headers))
+    );
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'session-sync' } });
+    const reader = new FeedReader(ctx, { ...env, UTS_FEED_READS: reads.binding });
+    try {
+      await vi.waitFor(() => {
+        expect(limit).toHaveBeenCalledTimes(64);
+        expect(reads.calls).toContain('head 0');
+      });
+      expect(await reader.head()).toEqual({ status: 'ok', head });
+      await waitOnExecutionContext(ctx);
+      headGate.resolve();
+      await vi.waitFor(() => expect(reads.calls).toContain('list 0'));
+    } finally {
+      headGate.resolve();
+      listGate.resolve();
+      await burst;
+    }
+    const responses = await burst;
+    expect(responses.map(response => response.status)).toEqual(Array(64).fill(200));
+    for (const response of responses) {
+      expect(await response.json()).toMatchObject({ head, jwks: { keys: KEYS } });
+    }
+    expect(reads.calls).toEqual(['head 0', 'head 0', 'list 0']);
+  });
+
+  it('briefly caches a confirmed missing list only for HTTPS', async () => {
+    await serveStsKeySet();
+    const reads = feedReads();
+    const env = envOf({}, reads.binding);
+    const headers = await bearer();
+    const hash = 'A'.repeat(43);
+    const path = `/revocation/list/${hash}`;
+    expect((await get(path, env, headers)).status).toBe(404);
+    expect((await get(path, env, headers)).status).toBe(404);
+    expect(reads.calls).toEqual(['list 0', 'list 1']);
+
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'session-sync' } });
+    expect(await new FeedReader(ctx, env).list(hash)).toEqual({ status: 'not_found' });
+    expect(reads.calls).toEqual(['list 0', 'list 1', 'list 0', 'list 1']);
+  });
+
   it('shares one HTTPS allowance across routes without limiting the Session Sync RPC reader', async () => {
     const issuer = STS_ISSUERS.production;
     await serveStsKeySet({ issuer });
@@ -433,6 +500,71 @@ describe('the production feed as deployed', () => {
     await waitOnExecutionContext(ctx);
     expect(reads.calls).toEqual(['list 0', 'list 1', 'head 0']);
     expect(limit).toHaveBeenCalledTimes(4);
+  });
+
+  it('limits production cache fills separately, leaving cache hits and Session Sync RPC available', async () => {
+    const issuer = STS_ISSUERS.production;
+    await serveStsKeySet({ issuer });
+    const reads = feedReads();
+    const { HTTPS_FEED_UPSTREAM_LIMITER } = poolEnv as { HTTPS_FEED_UPSTREAM_LIMITER: RateLimit };
+    const limit = vi.fn((input: { key: string }) => HTTPS_FEED_UPSTREAM_LIMITER.limit(input));
+    const env = envOf(
+      {
+        UTS_ENVIRONMENT: 'production',
+        STS_URL: issuer,
+        HTTPS_FEED_LIMITER: { limit: async () => ({ success: true }) },
+        HTTPS_FEED_UPSTREAM_LIMITER: { limit },
+      },
+      reads.binding
+    );
+    const headers = await bearer({ issuer, environment: 'production', workload: 'ai-gateway' });
+    expect((await get('/revocation/head', env, headers)).status).toBe(200);
+    expect((await get('/revocation/head', env, headers)).status).toBe(200);
+    expect(limit.mock.calls).toEqual([[{ key: 'feed-reads' }]]);
+
+    const refused = await get('/revocation/bootstrap', env, headers);
+    expect(refused.status).toBe(503);
+    expect(refused.headers.get('Retry-After')).toBe('10');
+    expect(limit.mock.calls).toEqual([[{ key: 'feed-reads' }], [{ key: 'feed-reads' }]]);
+    expect(reads.calls).toEqual(['head 0']);
+
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'session-sync' } });
+    expect(await new FeedReader(ctx, env).list(listHash)).toEqual({
+      status: 'ok',
+      list: new TextEncoder().encode(LIST),
+    });
+    await waitOnExecutionContext(ctx);
+    expect(reads.calls).toEqual(['head 0', 'list 0']);
+    expect(limit).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails closed on missing or failed production cache-fill admission', async () => {
+    const issuer = STS_ISSUERS.production;
+    await serveStsKeySet({ issuer });
+    const reads = feedReads();
+    const headers = await bearer({ issuer, environment: 'production', workload: 'ai-gateway' });
+    const unavailable = {
+      limit: vi.fn(async () => {
+        throw new Error('limiter unavailable');
+      }),
+    };
+    for (const HTTPS_FEED_UPSTREAM_LIMITER of [undefined, unavailable]) {
+      resetFeedFailures();
+      const env = envOf(
+        {
+          UTS_ENVIRONMENT: 'production',
+          STS_URL: issuer,
+          HTTPS_FEED_LIMITER: { limit: async () => ({ success: true }) },
+          HTTPS_FEED_UPSTREAM_LIMITER,
+        },
+        reads.binding
+      );
+      const response = await get('/revocation/head', env, headers);
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('10');
+    }
+    expect(unavailable.limit).toHaveBeenCalledTimes(1);
+    expect(reads.calls).toEqual([]);
   });
 
   it('fails closed before the feed on a missing or failed production limiter', async () => {

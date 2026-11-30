@@ -45,6 +45,11 @@
       "namespace_id": "1035",
       "simple": { "limit": 3600, "period": 10 },
     },
+    {
+      "name": "HTTPS_FEED_UPSTREAM_LIMITER",
+      "namespace_id": "1036",
+      "simple": { "limit": 40, "period": 10 },
+    },
   ],
   // The mint Worker's SignerKeys and FeedReads entrypoints. Each answers only the caller named
   // here, which must be this block's deployed name (services/uts/test/repo checks both). Placement

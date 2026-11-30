@@ -340,6 +340,17 @@ export type FeedFetch = (
   init: { signal: AbortSignal; headers: Record<string, string> }
 ) => Promise<Response>;
 
+async function rejectNonOk(response: Response): Promise<never> {
+  const retry =
+    response.status === 429 || response.status === 503 ? response.headers.get('Retry-After') : null;
+  const error = new Error(`feed answered HTTP ${response.status}`);
+  await response.body?.cancel().catch(() => undefined);
+  if (retry !== null && /^\d+$/.test(retry)) {
+    throw Object.assign(error, { retryAfterSeconds: Math.max(1, Math.min(60, Number(retry))) });
+  }
+  throw error;
+}
+
 async function okResponse(
   fetcher: FeedFetch,
   url: string,
@@ -347,10 +358,7 @@ async function okResponse(
   signal: AbortSignal
 ): Promise<Response> {
   const response = await fetcher(url, { signal, headers: { accept } });
-  if (response.status !== 200) {
-    await response.body?.cancel();
-    throw new Error(`feed answered HTTP ${response.status}`);
-  }
+  if (response.status !== 200) return await rejectNonOk(response);
   return response;
 }
 
@@ -382,10 +390,7 @@ export function httpsFeedSources(feedOrigin: string, fetcher: FeedFetch): UtsFee
           await response.body?.cancel();
           return condition.head;
         }
-        if (response.status !== 200) {
-          await response.body?.cancel();
-          throw new Error(`feed answered HTTP ${response.status}`);
-        }
+        if (response.status !== 200) return await rejectNonOk(response);
         const head = z
           .string()
           .min(1)

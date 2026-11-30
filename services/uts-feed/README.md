@@ -129,6 +129,13 @@ public.
   returns 429, and a missing or failing limiter returns 503; both ask the caller to retry after
   10 seconds without reading the feed. The public key set and Worker RPC access are not limited
   by this binding.
+- **Upstream reads.** Concurrent HTTPS misses for the head or the same list hash share one fill
+  per isolate. Briefly holding verified lists and confirmed misses avoids a second fill before
+  the shared cache updates or the feed backfills. An additional approximate production limit
+  targets 40 fills per 10 seconds per location, shared across the head and all hashes. An exhausted or
+  unavailable fill limiter returns 503 with `Retry-After: 10`; it does not affect cache hits,
+  public JWKS, or RPC. The HTTPS verifier uses a valid numeric `Retry-After` on 429 or 503,
+  bounded to 1–60 seconds.
 - **Caching.** Every answer is `private`, so no shared cache keeps one:
   - head: `no-cache`, a weak `ETag` `W/"<iat>-<list hash>"` and `Kilo-Feed-Head-Age` (seconds
     since the head's `iat`); an `If-None-Match` that matches answers 304 with no body.

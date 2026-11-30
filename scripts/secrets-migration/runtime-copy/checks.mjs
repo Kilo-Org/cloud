@@ -316,7 +316,7 @@ export const WORKER_SOURCES = Object.freeze({
     policy: 'services/sts/policy/auto-routing-benchmark.yaml',
     workload: 'auto-routing-benchmark',
     folder: '/workloads/auto-routing-benchmark',
-    productionVars: Object.freeze({ SECRETS_SOURCE: 'secrets-store' }),
+    productionVars: Object.freeze({ SECRETS_SOURCE: 'sts' }),
     stagingStoreBindings: NONE,
     aliases: Object.freeze({ INTERNAL_API_SECRET: 'INTERNAL_API_SECRET_PROD' }),
     names: names([

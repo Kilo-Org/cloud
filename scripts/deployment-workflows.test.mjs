@@ -973,10 +973,12 @@ test('the export job keeps the receipts of an ERROR build and deletes the deploy
 
   function runStep({
     state,
+    rawState,
     events,
     deleteStatus = 200,
     team = 'team_ItxRShuUkJaEd9GmXMEEgunb',
     projectId = 'prj_fixture',
+    fail = [],
   }) {
     const root = mkdtempSync(join(tmpdir(), 'export-step-'));
     const dir = join(root, 'fixtures');
@@ -998,8 +1000,11 @@ test('the export job keeps the receipts of an ERROR build and deletes the deploy
         })
       );
     }
+    if (rawState !== undefined) writeFileSync(join(dir, 'deployment.json'), rawState);
     if (events !== undefined) writeFileSync(join(dir, 'events.ndjson'), events);
     writeFileSync(join(dir, 'delete-status'), String(deleteStatus));
+    // A flag makes the stub fail like curl does at the transport: print 000 and exit non-zero.
+    for (const flag of fail) writeFileSync(join(dir, flag), '');
     const script = [
       'set -uo pipefail',
       `fx=${JSON.stringify(dir)}`,
@@ -1015,6 +1020,14 @@ test('the export job keeps the receipts of an ERROR build and deletes the deploy
             *) url=$1; shift ;;
           esac
         done
+        case "$url" in
+          *"/events"*)
+            if [ -f "$fx/fail-events" ]; then printf '000'; return 7; fi ;;
+          *"/v13/deployments/"*)
+            if [ "$method" = GET ] && [ -f "$fx/fail-state-once" ]; then
+              rm -f "$fx/fail-state-once"; printf '000'; return 7
+            fi ;;
+        esac
         local status=500
         case "$url" in
           *"/v3/deployments/"*"/events"*)
@@ -1032,7 +1045,8 @@ test('the export job keeps the receipts of an ERROR build and deletes the deploy
       }`,
       publish.run,
     ].join('\n');
-    const result = spawnSync('bash', ['-c', script], {
+    // The runner's own shell for a run step: errexit is on, so a failed command ends the script.
+    const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
       cwd: repoRoot,
       encoding: 'utf8',
       env: {
@@ -1119,6 +1133,86 @@ test('the export job keeps the receipts of an ERROR build and deletes the deploy
   assert.match(ready.output, /ended in READY, not ERROR/);
   assert.equal(ready.deleted, true);
   assert.doesNotMatch(ready.output, /receipt DATABASE_URL/);
+
+  // A transport failure (curl exits non-zero, status 000) fails the leg instead of ending the step
+  // under bash -e, and the deployment is still deleted and proven gone.
+  for (const [fail, message] of [
+    [['fail-events'], /the build log could not be read \(HTTP 000\)/],
+    [['fail-state-once'], /deployment lookup failed with HTTP 000/],
+  ]) {
+    const result = runStep({ state: 'ERROR', events: eventsFile(...receipts), fail });
+    assert.equal(result.status, 1, `${fail}: ${result.output}`);
+    assert.match(result.output, message);
+    assert.equal(result.deleted, true, fail.join());
+    assert.equal(result.remaining, false, fail.join());
+  }
+
+  // Any other command that fails under bash -e (here jq on an unreadable state) ends the step
+  // early; the EXIT trap still deletes the deployment and proves the 404.
+  const early = runStep({ rawState: 'not json', events: eventsFile(...receipts) });
+  assert.notEqual(early.status, 0);
+  assert.match(early.output, /the step ended early/);
+  assert.equal(early.deleted, true);
+  assert.equal(early.remaining, false);
+});
+
+test('the export job resolves its deployment through a transient request failure', () => {
+  // Under bash -e a failed request used to end the resolve step, leaving a deployment no later step
+  // could delete. A failure is now retried until the deadline.
+  const exportWorkflow = workflow('deploy-vercel-secret-export');
+  const resolve = exportWorkflow.jobs.export.steps.find(step => step.id === 'resolve');
+  const root = mkdtempSync(join(tmpdir(), 'export-resolve-'));
+  const fx = join(root, 'fixtures');
+  const work = join(root, 'run');
+  mkdirSync(fx);
+  mkdirSync(work);
+  writeFileSync(join(fx, 'fail-list-once'), '');
+  writeFileSync(join(fx, 'list.json'), JSON.stringify({ deployments: [{ uid: 'dpl_1' }] }));
+  writeFileSync(
+    join(fx, 'deployment.json'),
+    JSON.stringify({ uid: 'dpl_1', meta: { step1_export_run: '1234567890-1' } })
+  );
+  const script = [
+    'set -uo pipefail',
+    `fx=${JSON.stringify(fx)}`,
+    'sleep() { :; }',
+    `curl() {
+      local out="" url=""
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          -sS) shift ;;
+          -o) out=$2; shift 2 ;;
+          -w|-H) shift 2 ;;
+          *) url=$1; shift ;;
+        esac
+      done
+      case "$url" in
+        *"/v6/deployments"*)
+          if [ -f "$fx/fail-list-once" ]; then rm -f "$fx/fail-list-once"; printf '000'; return 7; fi
+          cp "$fx/list.json" "$out"; printf 200 ;;
+        *"/v13/deployments/dpl_1"*) cp "$fx/deployment.json" "$out"; printf 200 ;;
+        *) printf 500 ;;
+      esac
+    }`,
+    resolve.run,
+  ].join('\n');
+  const output = join(work, 'output');
+  const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+    encoding: 'utf8',
+    env: {
+      PATH: process.env.PATH,
+      RUNNER_TEMP: work,
+      GITHUB_OUTPUT: output,
+      VERCEL_TOKEN: 'fixture-token',
+      VERCEL_ORG_ID: 'team_ItxRShuUkJaEd9GmXMEEgunb',
+      VERCEL_PROJECT_ID: 'prj_fixture',
+      PROJECT: 'kilocode-app',
+      STEP1_EXPORT_RUN: '1234567890-1',
+    },
+  });
+  assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+  assert.match(result.stdout, /resolved export deployment dpl_1/);
+  assert.equal(readFileSync(output, 'utf8'), 'deployment_id=dpl_1\n');
 });
 
 test('each covered Vercel project runs the exporter from its own build script', () => {

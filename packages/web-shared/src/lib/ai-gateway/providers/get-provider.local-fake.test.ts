@@ -40,6 +40,7 @@ import {
   findDirectByokCatalogModels,
   getDirectByokCatalogModelId,
   getDirectByokModel,
+  type DirectByokPolicyTarget,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import {
   apiKeyUpstream,
@@ -57,11 +58,10 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => {
     '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok'
   );
   return {
+    ...actual,
     getDirectByokModel: jest.fn().mockResolvedValue(null),
     findDirectByokCatalogModels: jest.fn().mockResolvedValue([]),
     getDirectByokCatalogModelId: jest.fn().mockResolvedValue(null),
-    getDirectByokModelChatApis: actual.getDirectByokModelChatApis,
-    getDirectByokPolicyProviderId: actual.getDirectByokPolicyProviderId,
     supportsCatalogMode: jest.fn(() => true),
   };
 });
@@ -774,7 +774,7 @@ describe('getProvider direct BYOK routing', () => {
           max_completion_tokens: 1000,
         },
       });
-      storeKeys({ decryptedAPIKey: 'user-direct-key', providerId });
+      const decrypt = storeKeys({ decryptedAPIKey: 'user-direct-key', providerId });
 
       const result = await getProvider(
         getProviderInput(providerInput(`${providerId}/upstream-model`))
@@ -807,6 +807,7 @@ describe('getProvider direct BYOK routing', () => {
         id: user.id,
       });
       expect(getByokCredentials).not.toHaveBeenCalled();
+      expect(decrypt.mock.calls).toEqual([[providerId]]);
       expect(route.provider.type).toBe('direct-byok');
       expect(route.provider.responseTransforms).toBe(ReasoningDetailsTransform.ReasoningContent);
       expect(route.userByok).toEqual([{ decryptedAPIKey: 'user-direct-key', providerId }]);
@@ -920,7 +921,7 @@ describe('getProvider direct BYOK routing', () => {
 
       expect(result).toEqual({
         kind: 'direct-byok-catalog-only',
-        providerId: 'synthetic',
+        keyLabel: 'Synthetic key',
         catalogModelId,
       });
     }
@@ -985,7 +986,7 @@ describe('getProvider direct BYOK routing', () => {
 
       expect(result).toEqual({
         kind: 'direct-byok-catalog-only',
-        providerId: 'synthetic',
+        keyLabel: 'Synthetic key',
         catalogModelId: 'moonshotai/kimi-k2.6',
       });
       expect(decrypt).not.toHaveBeenCalled();
@@ -1092,7 +1093,8 @@ describe('getProvider direct BYOK routing', () => {
       serveCatalogModels: true,
     });
     const isDirectByokProviderAllowed = jest.fn(
-      async (policyProviderId: string) => policyProviderId === 'z-ai'
+      async (target: DirectByokPolicyTarget) =>
+        target.kind === 'provider' && target.providerSlug === 'z-ai'
     );
 
     const result = await getProvider(
@@ -1103,7 +1105,10 @@ describe('getProvider direct BYOK routing', () => {
       })
     );
 
-    expect(isDirectByokProviderAllowed.mock.calls).toEqual([['synthetic'], ['z-ai']]);
+    expect(isDirectByokProviderAllowed.mock.calls).toEqual([
+      [{ kind: 'provider', providerSlug: 'synthetic' }],
+      [{ kind: 'provider', providerSlug: 'z-ai' }],
+    ]);
     expect(getStoredByokKeys).toHaveBeenLastCalledWith(expect.anything(), {
       type: 'organization',
       id: ORG_ID,
@@ -1112,7 +1117,7 @@ describe('getProvider direct BYOK routing', () => {
     expect(await firstRoute(result)).toMatchObject({
       provider: { type: 'direct-byok', apiKey: 'zai-key' },
       bypassAccessCheck: false,
-      directByokPolicyProviderId: 'z-ai',
+      directByokPolicyTarget: { kind: 'provider', providerSlug: 'z-ai' },
     });
   });
 
@@ -1193,7 +1198,7 @@ describe('getProvider direct BYOK routing', () => {
       .mockResolvedValue([
         { provider: directByokProvider('synthetic'), model: directByokModel('hf:openai/gpt-oss') },
       ]);
-    storeKeys({
+    const decrypt = storeKeys({
       decryptedAPIKey: 'synthetic-key',
       providerId: 'synthetic',
       serveCatalogModels: true,
@@ -1205,13 +1210,13 @@ describe('getProvider direct BYOK routing', () => {
 
     const result = await getProvider(getProviderInput(responsesInput('openai/gpt-oss')));
 
-    const route = await firstRoute(result);
-    expect(route.provider).toMatchObject({
-      type: 'direct-byok',
-      apiKey: 'synthetic-key',
-      supportedChatApis: ['chat_completions'],
+    expect(result).toEqual({
+      kind: 'direct-byok-unsupported-api-kind',
+      providerId: 'synthetic',
+      keyLabel: 'Synthetic key',
+      supportedApiKinds: ['chat_completions'],
     });
-    expect(route.userByok).toEqual([{ decryptedAPIKey: 'synthetic-key', providerId: 'synthetic' }]);
+    expect(decrypt).not.toHaveBeenCalled();
   });
 
   test('lets another BYOK key serve an API kind the catalog-mode keys cannot', async () => {

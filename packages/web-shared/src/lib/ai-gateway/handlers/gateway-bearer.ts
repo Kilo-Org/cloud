@@ -1,0 +1,208 @@
+import 'server-only';
+import jwt from 'jsonwebtoken';
+import { NextResponse } from 'next/server';
+import { z } from 'zod';
+import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
+import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { failureResult, type FailureResult } from '@kilocode/web-shared/lib/maybe-result';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { kiloApiBearerAcceptance } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+
+const LEGACY_AUTH = { adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE };
+
+type RefusedAuth = {
+  user: null;
+  authFailedResponse: NextResponse<FailureResult<string>>;
+  credentialsRejected: true;
+  utsRefusal: { error: string; scope?: string };
+};
+
+export type GatewayBearer =
+  | { kind: 'legacy' }
+  | { kind: 'legacy-in-dual' }
+  | { kind: 'uts'; subject: string }
+  | { kind: 'refused'; auth: RefusedAuth };
+
+const LEGACY = { kind: 'legacy' } as const;
+const LEGACY_IN_DUAL = { kind: 'legacy-in-dual' } as const;
+const MULTIPLE_AUDIENCES = z.object({ aud: z.array(z.string()).min(2) });
+const ORGANIZATION_ID = z.uuid();
+
+function refuse({
+  status,
+  error,
+  reason,
+  scope,
+  retryAfter,
+  message = error,
+}: {
+  status: number;
+  error: string;
+  reason: string;
+  scope?: string;
+  retryAfter?: string;
+  message?: string;
+}): RefusedAuth {
+  console.warn(`AUTH-FAIL ${status} (?): gateway bearer ${reason}`);
+  const headers = new Headers({ 'cache-control': 'no-store' });
+  if (error === 'invalid_token' || error === 'insufficient_scope' || error === 'invalid_request') {
+    headers.set(
+      'www-authenticate',
+      `Bearer error="${error}"${scope === undefined ? '' : `, scope="${scope}"`}`
+    );
+  }
+  if (retryAfter !== undefined) headers.set('retry-after', retryAfter);
+  return {
+    user: null,
+    authFailedResponse: NextResponse.json(
+      { ...failureResult(message), ...(scope !== undefined && { scope }) },
+      { status, headers }
+    ),
+    credentialsRejected: true,
+    utsRefusal: { error, ...(scope !== undefined && { scope }) },
+  };
+}
+
+function invalidToken(reason: string): GatewayBearer {
+  return { kind: 'refused', auth: refuse({ status: 401, error: 'invalid_token', reason }) };
+}
+
+/** The signature/feed decision is request-scoped and can also key the inference account cap. */
+export function resolveGatewayBearer(headers: Headers): GatewayBearer | Promise<GatewayBearer> {
+  const acceptance = kiloApiBearerAcceptance(process.env.KILO_GATEWAY_BEARER_ACCEPT ?? '');
+  if (acceptance?.legacy && !acceptance.uts) return LEGACY;
+  const authorization = headers.get('authorization');
+  if (authorization === null) return LEGACY;
+  const token = extractBearerToken(authorization);
+  if (token === 'anonymous' && authorization.slice(7) === token) return LEGACY;
+  if (acceptance === null) {
+    return {
+      kind: 'refused',
+      auth: refuse({ status: 500, error: 'server_error', reason: 'acceptance_misconfigured' }),
+    };
+  }
+  if (!acceptance.uts) return invalidToken('family_not_accepted');
+  if (token === null) return invalidToken('malformed_bearer');
+  return resolveDualBearer(authorization, token, acceptance.legacy);
+}
+
+async function resolveDualBearer(
+  authorization: string,
+  token: string,
+  acceptLegacy: boolean
+): Promise<GatewayBearer> {
+  // Keep the verifier and STS/feed transport unloaded until an enabled route has a bearer.
+  const { kiloApiBearerFamily } =
+    await import('@kilocode/web-shared/lib/user/kilo-api-uts-transport');
+  if (kiloApiBearerFamily(token) === 'legacy') {
+    if (!acceptLegacy) return invalidToken('family_not_accepted');
+    // This unverified read can only refuse. Legacy authentication still verifies the signature,
+    // audience and pepper, and continues to admit the legacy format with no audience.
+    try {
+      if (MULTIPLE_AUDIENCES.safeParse(jwt.decode(token)).success) {
+        return invalidToken('legacy_multiple_audiences');
+      }
+    } catch {
+      return invalidToken('malformed_bearer');
+    }
+    return LEGACY_IN_DUAL;
+  }
+  const { verifyGatewayUtsBearer } = await import('./gateway-uts-verifier');
+  const result = await verifyGatewayUtsBearer(authorization, token);
+  return result.kind === 'refused' ? { kind: 'refused', auth: refuse(result) } : result;
+}
+
+async function getGatewayUtsAccount(subject: string, headers: Headers) {
+  // This scope carries no organization authority. Like a legacy personal bearer, it can select
+  // an organization only through the app's current effective membership for this account.
+  const organizationId = headers.get(ORGANIZATION_ID_HEADER) ?? undefined;
+  try {
+    const user = await findUserById(subject, readDb);
+    if (!user) return refuse({ status: 401, error: 'invalid_token', reason: 'user_missing' });
+    if (await isUserBlacklistedByDomain(user, readDb)) {
+      return refuse({
+        status: 403,
+        error: 'access_denied',
+        reason: 'domain_blocked',
+        message: 'Access denied (R0)',
+      });
+    }
+    if (isBlockedAccount(user)) {
+      return refuse({
+        status: 403,
+        error: 'access_denied',
+        reason: 'account_blocked',
+        message: 'Access denied (R1)',
+      });
+    }
+    if (organizationId !== undefined) {
+      if (!ORGANIZATION_ID.safeParse(organizationId).success) {
+        return refuse({ status: 400, error: 'invalid_request', reason: 'invalid_organization' });
+      }
+      if (
+        !(await hasEffectiveOrganizationAccess(readDb, { kiloUserId: subject, organizationId }))
+      ) {
+        return refuse({ status: 403, error: 'org_mismatch', reason: 'organization_membership' });
+      }
+    }
+    return {
+      user: {
+        ...user,
+        is_admin: false,
+        is_super_admin: false,
+        can_view_sessions: false,
+        can_manage_credits: false,
+        can_export_api_request_logs: false,
+      },
+      authFailedResponse: null,
+      organizationId,
+      userBearerFamily: 'uts' as const,
+    };
+  } catch {
+    return refuse({
+      status: 503,
+      error: 'temporarily_unavailable',
+      reason: 'account_check_unavailable',
+      retryAfter: '60',
+    });
+  }
+}
+
+async function authorizePresentedBearer(
+  bearer: Exclude<GatewayBearer, typeof LEGACY>,
+  headers: Headers
+) {
+  if (bearer.kind === 'refused') return bearer.auth;
+  if (bearer.kind === 'uts') return getGatewayUtsAccount(bearer.subject, headers);
+  const auth = await getUserFromAuth({ ...LEGACY_AUTH, requestHeaders: headers });
+  if (!auth.user) {
+    auth.authFailedResponse.headers.set('cache-control', 'no-store');
+    return { ...auth, authorizationRefused: true };
+  }
+  return auth;
+}
+
+export async function getGatewayUserFromAuth(headers: Headers, bearer?: GatewayBearer) {
+  const decision = bearer ?? (await resolveGatewayBearer(headers));
+  if (decision.kind === 'legacy') return getUserFromAuth(LEGACY_AUTH);
+  return authorizePresentedBearer(decision, headers);
+}
+
+/** On public catalog routes only the flag-off/no-credential path may fall back to public data. */
+export async function getGatewayCatalogAuth(headers: Headers) {
+  const bearer = await resolveGatewayBearer(headers);
+  if (bearer.kind !== 'legacy') return authorizePresentedBearer(bearer, headers);
+  try {
+    const auth = await getUserFromAuth(LEGACY_AUTH);
+    return auth?.user ? auth : null;
+  } catch {
+    console.error('Gateway catalog legacy account check failed');
+    return null;
+  }
+}

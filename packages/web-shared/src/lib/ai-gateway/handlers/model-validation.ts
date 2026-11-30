@@ -3,8 +3,7 @@ import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { parseModelValidationRequest } from './model-validation-request';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { getGatewayCatalogAuth } from './gateway-bearer';
 import { getDirectByokModelsForUser } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -15,18 +14,6 @@ import { listUsableCustomRouters } from '@kilocode/web-shared/lib/ai-gateway/cus
 import { isUnreadableOrganizationError, organizationMemberCatalog } from './organization-catalog';
 
 type ValidationResult = { valid: true } | { valid: false; reason: 'unavailable' };
-
-async function tryGetUserFromAuth() {
-  try {
-    return await getUserFromAuth({
-      adminOnly: false,
-      expectedAudience: KILO_GATEWAY_AUDIENCE,
-    });
-  } catch (error) {
-    console.error('[validateOpenRouterModel] failed to get user from auth', error);
-    return { user: null, organizationId: null };
-  }
-}
 
 function validationResult(available: boolean) {
   return NextResponse.json<ValidationResult>(
@@ -87,7 +74,8 @@ export async function handleModelValidationRequest(request: NextRequest) {
     );
   }
 
-  const auth = await tryGetUserFromAuth();
+  const auth = await getGatewayCatalogAuth(request.headers);
+  if (auth?.authFailedResponse) return auth.authFailedResponse;
   const countryCode = requestCountryCode(request.headers);
   try {
     if (auth?.organizationId && auth.user) {

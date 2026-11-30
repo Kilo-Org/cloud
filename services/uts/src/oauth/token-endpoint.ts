@@ -81,12 +81,25 @@ export type WebClientGrant = (
 /** The home-widget exchange, which src/home-widget/exchange.ts provides. */
 export type HomeWidgetGrant = (request: Request, params: Params) => Promise<Response>;
 
+type CompletionFlow =
+  | { flow: 'authorization_code'; refreshKey: string; txid: string | null }
+  | { flow: 'refresh_token' | 'device_code' };
+
+export type RecordMintCompletion = (
+  completion: CompletionFlow & {
+    scopes: readonly string[];
+    returnedRefresh: boolean;
+    time: string;
+  }
+) => Promise<void>;
+
 export type TokenDeps = {
   config: UtsConfig;
   grants: GrantsAccess;
   sign: SignerAccess;
   scopes: ScopeRegistry;
   publish: FeedPublish;
+  recordMintCompletion?: RecordMintCompletion;
   /** The device grant, read from the runtime secrets on first use in the request. */
   deviceCodeGrant: () => Promise<DeviceGrantState>;
   /**
@@ -269,17 +282,34 @@ export async function signMinted(
 
 /** Signs the minted tokens and answers the token response. */
 export async function completeMint(
-  deps: Pick<TokenDeps, 'config' | 'sign' | 'scopes'>,
+  deps: Pick<TokenDeps, 'config' | 'sign' | 'scopes' | 'recordMintCompletion'>,
   client: MintClient,
   grantId: string,
   minted: Minted,
-  refresh: { token: string; expiresAt: Date } | null
+  refresh: { token: string; expiresAt: Date } | null,
+  flow: CompletionFlow['flow'],
+  receiptTxid?: string
 ): Promise<Response> {
   const signed = await signMinted(deps, client, grantId, minted);
   if (signed instanceof Response) return signed;
-  return jsonResponse(tokenResponseBody(signed.claims, signed.tokens, refresh, signed.nowMs), 200, {
-    Pragma: 'no-cache',
-  });
+  const body = tokenResponseBody(signed.claims, signed.tokens, refresh, signed.nowMs);
+  const response = jsonResponse(body, 200, { Pragma: 'no-cache' });
+  if (deps.recordMintCompletion !== undefined) {
+    try {
+      await deps.recordMintCompletion({
+        ...(flow === 'authorization_code'
+          ? { flow, refreshKey: grantId, txid: receiptTxid ?? null }
+          : { flow }),
+        scopes: body.issued_tokens.map(token => token.scope),
+        returnedRefresh: body.refresh_token !== undefined,
+        time: new Date().toISOString(),
+      });
+    } catch {
+      // Receipt custody is independent of auth. Log a gap without logging claims or store errors.
+      console.error(JSON.stringify({ event: 'uts.credential_issuance.gap', flow }));
+    }
+  }
+  return response;
 }
 
 async function exchangeCode(request: Request, params: Params, deps: TokenDeps): Promise<Response> {
@@ -361,6 +391,7 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
       binding,
       grantId,
       refreshTokenHash: await sha256(refreshToken),
+      captureReceiptTxid: deps.recordMintCompletion !== undefined,
       ...selection,
     })
   );
@@ -368,10 +399,15 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
     await deps.publish(result.feedEntries);
     return grantError(result.outcome);
   }
-  return await completeMint(deps, client, grantId, result, {
-    token: refreshToken,
-    expiresAt: result.refreshExpiresAt,
-  });
+  return await completeMint(
+    deps,
+    client,
+    grantId,
+    result,
+    { token: refreshToken, expiresAt: result.refreshExpiresAt },
+    'authorization_code',
+    result.receiptTxid
+  );
 }
 
 async function refresh(request: Request, params: Params, deps: TokenDeps): Promise<Response> {
@@ -399,7 +435,7 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
       })
     );
     if (result.outcome !== 'issued') return grantError(result.outcome);
-    return await completeMint(deps, client, grantId, result, null);
+    return await completeMint(deps, client, grantId, result, null, 'refresh_token');
   }
 
   const refused = refuseThirdPartyProof(request);
@@ -419,10 +455,14 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
     await deps.publish(result.feedEntries);
     return grantError(result.outcome);
   }
-  return await completeMint(deps, client, result.familyId, result, {
-    token: rotated,
-    expiresAt: result.refreshExpiresAt,
-  });
+  return await completeMint(
+    deps,
+    client,
+    result.familyId,
+    result,
+    { token: rotated, expiresAt: result.refreshExpiresAt },
+    'refresh_token'
+  );
 }
 
 export async function handleToken(request: Request, deps: TokenDeps): Promise<Response> {

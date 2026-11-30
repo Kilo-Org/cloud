@@ -2,6 +2,12 @@ import { encodeBase64Url, UtsFeedIndexSchema } from '@kilocode/uts-contracts';
 import { withDORetry } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { devMetadataFetcher, devStsCallers } from './dev-clients';
+import {
+  DEV_ISSUANCE_OUTBOX_PATH,
+  type IssuanceFixtureEnv,
+  issuanceFixtureOutbox,
+  recordFixtureMint,
+} from './dev-issuance-receipts';
 import { handleDevNoticeRequest } from './dev-notices';
 import type { DevUtsFeedDO } from './dev-feed';
 import { getFeedStub, getLoginRotationStub, getSignerStub } from './dos/stubs';
@@ -190,14 +196,22 @@ export const developmentHandoff: AuthorizationHandoff = async (request, pending)
   };
 };
 
+export type DevEnv = Env & IssuanceFixtureEnv;
+
 export async function handleDevRequest(
   request: Request,
-  env: Env,
+  env: DevEnv,
   ctx: ExecutionContext
 ): Promise<Response> {
   const config = readConfig(env);
   if (config.environment !== 'development') return await handleRequest(request, env, ctx);
   const { pathname, searchParams } = new URL(request.url);
+  if (pathname === DEV_ISSUANCE_OUTBOX_PATH && request.method === 'GET') {
+    const outbox = issuanceFixtureOutbox(env);
+    return outbox === null
+      ? jsonResponse({ error: 'not_found' }, 404)
+      : jsonResponse(await outbox.read(), 200);
+  }
   const notices = await handleDevNoticeRequest(request, pathname, env, ctx);
   if (notices !== null) return notices;
   if (pathname === DEV_FEED_STOP_PATH && request.method === 'POST') {
@@ -238,6 +252,7 @@ export async function handleDevRequest(
       botTokenCallers: developmentServiceTokens,
       metadataFetcher: devMetadataFetcher(env) ?? ((url, init) => fetch(url, init)),
       stsCallers: devStsCallers(env),
+      recordMintCompletion: recordFixtureMint(env, ctx),
     });
   }
   if (request.method !== 'POST') {

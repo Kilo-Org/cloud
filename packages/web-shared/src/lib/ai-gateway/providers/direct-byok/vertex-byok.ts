@@ -14,6 +14,7 @@ import { credentialHeaders } from '@kilocode/web-shared/lib/ai-gateway/providers
 import {
   ReasoningDetailsTransform,
   type GatewayChatApiKind,
+  type TransformRequestContext,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { getGoogleServiceAccountAccessToken } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/google-service-account';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
@@ -167,6 +168,31 @@ export function getGcpVertexBaseUrl({ project, location }: GcpVertexCredentials)
   return `https://${getGcpVertexHost(location)}/v1/projects/${project}/locations/${location}`;
 }
 
+/**
+ * The `rawPredict` URL of a Claude (`anthropic`) or Mistral (`mistralai`) model under a Vertex AI
+ * `…/locations/<location>` base URL, which puts the model in the path and the streaming mode in
+ * the method.
+ */
+export function getGcpVertexRawPredictUrl(
+  baseUrl: string,
+  publisher: 'anthropic' | 'mistralai',
+  modelId: string,
+  stream: boolean
+) {
+  if (!MODEL_ID_PATTERN.test(modelId)) throw new Error('Invalid Vertex AI model id');
+  return `${baseUrl}/publishers/${publisher}/models/${modelId}:${stream ? 'streamRawPredict' : 'rawPredict'}`;
+}
+
+/** Rewrites an Anthropic Messages request for Vertex AI's `rawPredict`. */
+export function toGcpVertexAnthropicRequest(
+  context: Pick<TransformRequestContext, 'model' | 'request' | 'extraHeaders'>
+) {
+  dropThinkingBlocksOnPrefixMismatch(context);
+  // rawPredict takes the model from the URL and the API version from the body.
+  Reflect.deleteProperty(context.request.body, 'model');
+  Reflect.set(context.request.body, 'anthropic_version', VERTEX_ANTHROPIC_VERSION);
+}
+
 /** Gemini models are listed without a publisher; the OpenAI-compatible endpoint needs one. */
 export function toGcpVertexOpenApiModelId(modelId: string) {
   return modelId.includes('/') ? modelId : `google/${modelId}`;
@@ -187,7 +213,6 @@ export function buildGcpVertexUpstream(
   } as const;
   const baseUrl = getGcpVertexBaseUrl(credentials);
   if (endpoint === 'anthropic' || endpoint === 'mistral') {
-    if (!MODEL_ID_PATTERN.test(model.id)) throw new Error('Invalid Vertex AI model id');
     const publisher = endpoint === 'anthropic' ? 'anthropic' : 'mistralai';
     const location =
       endpoint === 'mistral'
@@ -195,7 +220,12 @@ export function buildGcpVertexUpstream(
         : credentials.location;
     return {
       ...auth,
-      apiUrl: `${getGcpVertexBaseUrl({ ...credentials, location })}/publishers/${publisher}/models/${model.id}:${stream ? 'streamRawPredict' : 'rawPredict'}`,
+      apiUrl: getGcpVertexRawPredictUrl(
+        getGcpVertexBaseUrl({ ...credentials, location }),
+        publisher,
+        model.id,
+        stream
+      ),
       disableUrlSuffix: true,
       responseTransforms: null,
     };
@@ -241,10 +271,7 @@ export default {
     const endpoint = getGcpVertexEndpoint(context.directByokModel);
     switch (endpoint) {
       case 'anthropic':
-        dropThinkingBlocksOnPrefixMismatch(context);
-        // rawPredict takes the model from the URL and the API version from the body.
-        Reflect.deleteProperty(request.body, 'model');
-        Reflect.set(request.body, 'anthropic_version', VERTEX_ANTHROPIC_VERSION);
+        toGcpVertexAnthropicRequest(context);
         return;
       case 'mistral':
         // rawPredict takes the model from the URL but still requires it in the body.

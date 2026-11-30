@@ -8,6 +8,7 @@ import {
   getByokPrivateModelApiKinds,
   getByokPrivateModelBaseUrl,
   getByokPrivateModelClientApiKind,
+  getByokPrivateModelRequestFormat,
   getByokPrivateModelResponseTransform,
   getByokPrivateModelSendsPromptCacheKey,
   parseByokPrivateProviderCredentials,
@@ -19,6 +20,11 @@ import {
   type DirectByokProvider,
   type DirectByokUpstream,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
+import {
+  getGcpVertexRawPredictUrl,
+  toGcpVertexAnthropicRequest,
+  toMistralChatCompletionsBody,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/vertex-byok';
 import { getFallbackReasoningOptions } from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-options';
 
 const ANTHROPIC_VERSION = '2023-06-01';
@@ -68,6 +74,33 @@ function toDirectByokModel(model: ByokPrivateModel): DirectByokModel {
   };
 }
 
+/**
+ * The URL requests for `model` go to, and whether the gateway still appends the chat API path.
+ * Vertex AI's Claude and Mistral models take the upstream model id and the streaming mode in the
+ * path under the base URL, so the origin stays the base URL's.
+ */
+export function getByokPrivateModelRequestUrl(
+  definition: ByokPrivateProviderDefinition,
+  model: ByokPrivateModel,
+  stream: boolean
+): Pick<DirectByokUpstream, 'apiUrl' | 'disableUrlSuffix'> {
+  const baseUrl = getByokPrivateModelBaseUrl(definition, model);
+  switch (getByokPrivateModelRequestFormat(definition, model)) {
+    case 'standard':
+      return { apiUrl: baseUrl, disableUrlSuffix: false };
+    case 'vertex-anthropic':
+      return {
+        apiUrl: getGcpVertexRawPredictUrl(baseUrl, 'anthropic', model.internal_id, stream),
+        disableUrlSuffix: true,
+      };
+    case 'vertex-mistral':
+      return {
+        apiUrl: getGcpVertexRawPredictUrl(baseUrl, 'mistralai', model.internal_id, stream),
+        disableUrlSuffix: true,
+      };
+  }
+}
+
 /** The upstream authentication for private provider credentials. */
 export async function resolveByokPrivateProviderUpstreamAuth(
   credentials: ByokPrivateProviderCredentials
@@ -107,26 +140,40 @@ function createProvider(
     getModelChatApis: model => getByokPrivateModelApiKinds(definition, privateModel(model)),
     catalogModeOverride: model => privateModels.get(model.id)?.serve_catalog_models,
     chatCompletionsHeaders: credentialHeaders,
-    async resolveUpstream({ credential, model }) {
+    async resolveUpstream({ credential, model, stream }) {
       const served = privateModel(model);
       return {
-        apiUrl: getByokPrivateModelBaseUrl(definition, served),
+        ...getByokPrivateModelRequestUrl(definition, served, stream),
         apiUrlOverrides: {},
-        disableUrlSuffix: false,
         ...(await resolveByokPrivateProviderUpstreamAuth(parseCredentials(providerId, credential))),
         supportedChatApis: getByokPrivateModelApiKinds(definition, served),
         responseTransforms: getByokPrivateModelResponseTransform(definition, served),
       };
     },
     transformRequest({ request, extraHeaders, directByokModel }) {
+      const served = privateModel(directByokModel);
       const body = request.body as Record<string, unknown>;
       // An organization's upstream has no use for the user and session ids Kilo adds.
       removeTrackingIds(body);
-      if (!getByokPrivateModelSendsPromptCacheKey(definition, privateModel(directByokModel))) {
+      if (!getByokPrivateModelSendsPromptCacheKey(definition, served)) {
         delete body.prompt_cache_key;
       }
-      // Anthropic's own API rejects Messages requests without it; compatible upstreams ignore it.
-      if (request.kind === 'messages') extraHeaders['anthropic-version'] ??= ANTHROPIC_VERSION;
+      switch (getByokPrivateModelRequestFormat(definition, served)) {
+        case 'standard':
+          // Anthropic's own API rejects Messages requests without it; compatible upstreams ignore it.
+          if (request.kind === 'messages') extraHeaders['anthropic-version'] ??= ANTHROPIC_VERSION;
+          return;
+        case 'vertex-anthropic':
+          // The upstream id names the Claude version, whatever public id the model has.
+          if (request.kind === 'messages') {
+            toGcpVertexAnthropicRequest({ model: served.internal_id, request, extraHeaders });
+          }
+          return;
+        case 'vertex-mistral':
+          // rawPredict takes the model from the URL but still requires it in the body.
+          if (request.kind === 'chat_completions') toMistralChatCompletionsBody(request.body);
+          return;
+      }
     },
   };
 }

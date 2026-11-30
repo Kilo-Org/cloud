@@ -8,6 +8,7 @@ import {
   type ByokPrivateProviderDefinition,
   type ByokPrivateModel,
   type ByokPrivateProviderId,
+  type ByokPrivateProviderRequestFormat,
   type CustomLlmApiKind,
   type ReasoningDetailsTransform,
 } from '@kilocode/db/schema-types';
@@ -43,6 +44,14 @@ export function getByokPrivateModelBaseUrl(
   model: ByokPrivateModel
 ): string {
   return model.base_url ?? definition.base_url;
+}
+
+/** How requests for `model` reach the upstream; `standard` unless set. */
+export function getByokPrivateModelRequestFormat(
+  definition: ByokPrivateProviderDefinition,
+  model: ByokPrivateModel
+): ByokPrivateProviderRequestFormat {
+  return model.request_format ?? definition.request_format ?? 'standard';
 }
 
 /** The gateway APIs the private provider serves `model` over. */

@@ -1,16 +1,32 @@
 import { createRedisState } from '@chat-adapter/state-redis';
 import { createMemoryState } from '@chat-adapter/state-memory';
-import type { StateAdapter } from 'chat';
+import type { Logger, StateAdapter } from 'chat';
 import {
   readServerSecret,
   serverSecretFromSts,
   serverSecretReadInstalled,
 } from '@kilocode/web-shared/lib/server-secret';
 
+// The adapter can log a Redis protocol error before its connect promise settles.
+// Never pass on SDK messages or error fields, which can contain an echoed credential.
+const redisLogger: Logger = {
+  child: () => redisLogger,
+  debug: () => console.debug('Bot Redis adapter diagnostic'),
+  error(_message, detail) {
+    const error = detail && typeof detail === 'object' && 'error' in detail ? detail.error : null;
+    console.error('Bot Redis adapter error', {
+      errorClass:
+        error instanceof TypeError ? 'TypeError' : error instanceof Error ? 'Error' : 'Unknown',
+    });
+  },
+  info: () => console.info('Bot Redis adapter event'),
+  warn: () => console.warn('Bot Redis adapter warning'),
+};
+
 function createSafeRedisState(url?: string): StateAdapter {
   const unavailable = 'Bot Redis state is unavailable';
   try {
-    const adapter = url === undefined ? createRedisState() : createRedisState({ url });
+    const adapter = createRedisState({ url, logger: redisLogger });
     const connect = adapter.connect.bind(adapter);
     adapter.connect = async () => {
       try {

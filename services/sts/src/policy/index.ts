@@ -25,12 +25,12 @@ import ciKiloclawDevPushPolicy from '../../policy/ci-kiloclaw-dev-push.yaml';
 import ciKilocodeAppKeyPolicy from '../../policy/ci-kilocode-app-key.yaml';
 import ciKilocodeAppKeyV2Policy from '../../policy/ci-kilocode-app-key-v2.yaml';
 import ciKilocodeCommunityPolicy from '../../policy/ci-kilocode-community.yaml';
+import ciKilocodeLandingReviewPolicy from '../../policy/ci-kilocode-landing-review.yaml';
 import ciKilocodeNotifyPolicy from '../../policy/ci-kilocode-notify.yaml';
 import ciKilocodeOpencodeWatchPolicy from '../../policy/ci-kilocode-opencode-watch.yaml';
 import ciKilocodeReleaseJetbrainsPolicy from '../../policy/ci-kilocode-release-jetbrains.yaml';
 import ciKilocodeReleasePolicy from '../../policy/ci-kilocode-release.yaml';
 import ciKilocodeScanNotifyPolicy from '../../policy/ci-kilocode-scan-notify.yaml';
-import ciVercelPromoteSecureProxyPolicy from '../../policy/ci-vercel-promote-secure-proxy.yaml';
 import ciVercelPromotePolicy from '../../policy/ci-vercel-promote.yaml';
 import ciVercelStageProductionAiGatewaySecureProxyPolicy from '../../policy/ci-vercel-stage-production-ai-gateway-secure-proxy.yaml';
 import ciVercelStageProductionAiGatewayPolicy from '../../policy/ci-vercel-stage-production-ai-gateway.yaml';
@@ -52,6 +52,7 @@ import kiloMcpPolicy from '../../policy/kilo-mcp.yaml';
 import kiloOpsPolicy from '../../policy/kilo-ops.yaml';
 import kiloclawBillingPolicy from '../../policy/kiloclaw-billing.yaml';
 import kiloclawInboundEmailPolicy from '../../policy/kiloclaw-inbound-email.yaml';
+import kilocodeLandingPolicy from '../../policy/kilocode-landing.yaml';
 import kiloclawPolicy from '../../policy/kiloclaw.yaml';
 import migrationProxyPolicy from '../../policy/migration-proxy.yaml';
 import modelEvalIngestPolicy from '../../policy/model-eval-ingest.yaml';
@@ -85,7 +86,6 @@ const sources: Record<PolicyFile, string> = {
   'ci-vercel-stage-staging-app.yaml': ciVercelStageStagingAppPolicy,
   'ci-vercel-stage-staging-ai-gateway.yaml': ciVercelStageStagingAiGatewayPolicy,
   'ci-vercel-promote.yaml': ciVercelPromotePolicy,
-  'ci-vercel-promote-secure-proxy.yaml': ciVercelPromoteSecureProxyPolicy,
   'ci-cloud-agent-sentry.yaml': ciCloudAgentSentryPolicy,
   'ci-cloud-agent-sentry-staging.yaml': ciCloudAgentSentryStagingPolicy,
   'ci-cloud-catalog-merge.yaml': ciCloudCatalogMergePolicy,
@@ -106,6 +106,7 @@ const sources: Record<PolicyFile, string> = {
   'ci-kilocode-app-key.yaml': ciKilocodeAppKeyPolicy,
   'ci-kilocode-app-key-v2.yaml': ciKilocodeAppKeyV2Policy,
   'ci-kilocode-community.yaml': ciKilocodeCommunityPolicy,
+  'ci-kilocode-landing-review.yaml': ciKilocodeLandingReviewPolicy,
   'ci-kilocode-notify.yaml': ciKilocodeNotifyPolicy,
   'ci-kilocode-opencode-watch.yaml': ciKilocodeOpencodeWatchPolicy,
   'ci-kilocode-release-jetbrains.yaml': ciKilocodeReleaseJetbrainsPolicy,
@@ -127,6 +128,7 @@ const sources: Record<PolicyFile, string> = {
   'kiloclaw.yaml': kiloclawPolicy,
   'kiloclaw-billing.yaml': kiloclawBillingPolicy,
   'kiloclaw-inbound-email.yaml': kiloclawInboundEmailPolicy,
+  'kilocode-landing.yaml': kilocodeLandingPolicy,
   'migration-proxy.yaml': migrationProxyPolicy,
   'model-eval-ingest.yaml': modelEvalIngestPolicy,
   'notifications.yaml': notificationsPolicy,

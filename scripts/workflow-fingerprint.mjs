@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// The sha256 of a sequence of repository files at a revision, for the workflow stamp.
+// The sha256 of a repository file at a revision, for the workflow stamp.
 //
-// Usage: node scripts/workflow-fingerprint.mjs --path <repo path> [--path <repo path> ...] [--ref <sha>]
+// Usage: node scripts/workflow-fingerprint.mjs --path <repo path> [--ref <sha>]
 // Prints the hex digest on stdout; a file it cannot read produces no output and
 // exit 1, which the callers treat as "no fingerprint".
 //
@@ -13,6 +13,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 function fromGit(ref, path) {
   try {
@@ -52,43 +53,40 @@ function fromWorktree(path) {
   }
 }
 
-function fingerprint({ paths, ref }) {
-  const hash = createHash('sha256');
-  for (const path of paths) {
-    const content = ref ? (fromGit(ref, path) ?? fromApi(ref, path)) : fromWorktree(path);
-    if (!content) return '';
-    hash.update(path).update('\0').update(String(content.length)).update('\0').update(content);
-  }
-  return hash.digest('hex');
+/**
+ * The sha256 of `path`, read at `ref` when one is given. Returns '' when the
+ * content cannot be read.
+ */
+export function fingerprint({ path, ref = '' }) {
+  const content = ref ? (fromGit(ref, path) ?? fromApi(ref, path)) : fromWorktree(path);
+  if (!content) return '';
+  return createHash('sha256').update(content).digest('hex');
 }
 
 function main(argv) {
-  const options = { paths: [], ref: '' };
+  const options = {};
   for (let index = 0; index < argv.length; index += 1) {
     if (!argv[index].startsWith('--')) continue;
     const name = argv[index].slice(2);
     const value = argv[index + 1];
     if (value !== undefined && !value.startsWith('--')) {
-      if (name === 'path') options.paths.push(value);
-      if (name === 'ref') options.ref = value;
+      options[name] = value;
       index += 1;
     }
   }
-  if (!options.paths.length) {
-    console.error(
-      'usage: workflow-fingerprint.mjs --path <repo path> [--path <repo path> ...] [--ref <sha>]'
-    );
+  if (!options.path) {
+    console.error('usage: workflow-fingerprint.mjs --path <repo path> [--ref <sha>]');
     return 2;
   }
-  const digest = fingerprint(options);
+  const digest = fingerprint({ path: options.path, ref: options.ref ?? '' });
   if (!digest) {
-    console.error(
-      `no fingerprint for ${options.paths.join(', ')}${options.ref ? ` at ${options.ref}` : ''}`
-    );
+    console.error(`no fingerprint for ${options.path}${options.ref ? ` at ${options.ref}` : ''}`);
     return 1;
   }
   process.stdout.write(`${digest}\n`);
   return 0;
 }
 
-process.exitCode = main(process.argv.slice(2));
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  process.exitCode = main(process.argv.slice(2));
+}

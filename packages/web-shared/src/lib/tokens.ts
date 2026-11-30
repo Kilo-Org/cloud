@@ -12,7 +12,6 @@ import {
 import { z } from 'zod';
 import jwt from 'jsonwebtoken';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 /**
@@ -35,7 +34,14 @@ const jwtSigningAlgorithm = 'HS256';
 const ANONYMOUS_BEARER_SENTINEL = 'anonymous';
 
 export async function readNextAuthSecret(): Promise<string> {
-  const secret = await readServerSecret('NEXTAUTH_SECRET');
+  const secret = await readServerSecret('NEXTAUTH_SECRET').catch(async error => {
+    // Keep the STS client out of the environment-only import graph, as in readServerSecret.
+    const { SecretUnavailableError } = await import('@kilocode/secrets-client');
+    if (error instanceof SecretUnavailableError) {
+      throw new SecretUnavailableError(error.reason, { secretName: 'NEXTAUTH_SECRET' });
+    }
+    throw new Error('The Web token signer is not configured');
+  });
   if (!/\S/.test(secret)) throw new Error('The Web token signer is not configured');
   return secret;
 }
@@ -148,7 +154,7 @@ type AuthorizationHeaderOptions = {
   singleLegacyAudience?: boolean;
 };
 
-export function validateAuthorizationHeader(
+export async function validateAuthorizationHeader(
   headers: Headers,
   options?: AuthorizationHeaderOptions
 ) {
@@ -170,7 +176,8 @@ export function validateAuthorizationHeader(
     };
   }
 
-  const payload = tryJwtVerify(token, options?.secret ?? NEXTAUTH_SECRET);
+  const secret = options?.secret ?? (await readNextAuthSecret().catch(() => undefined));
+  const payload = secret === undefined ? null : tryJwtVerify(token, secret);
 
   if (!payload) {
     const traceability_logging_id = crypto.randomUUID();

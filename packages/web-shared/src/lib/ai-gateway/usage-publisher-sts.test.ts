@@ -277,7 +277,7 @@ describe('USAGE_PUBLISHER_AUTH legacy', () => {
 
       expect(await publisher.enqueueUsage(payload)).toEqual({ kind: 'accepted' });
       expect(await publisher.enqueueEnkryptUsage(enkrypt)).toEqual({ kind: 'accepted' });
-      expect(publisher.isExaUsagePublicationConfigured()).toBe(true);
+      await expect(publisher.isExaUsagePublicationConfigured()).resolves.toBe(true);
       expect(mockFetch.mock.calls[0]).toEqual([
         'https://usage.example.test/usage',
         {
@@ -305,9 +305,9 @@ describe('USAGE_PUBLISHER_AUTH legacy', () => {
     expectNoStsWork();
   });
 
-  test('preflight declines a missing legacy secret with no enrolled replacement', () => {
+  test('preflight declines a missing legacy secret with no enrolled replacement', async () => {
     delete process.env.USAGE_INGEST_PUBLISH_SECRET;
-    expect(load().publisher.isExaUsagePublicationConfigured()).toBe(false);
+    await expect(load().publisher.isExaUsagePublicationConfigured()).resolves.toBe(false);
     expect(mockFetch).not.toHaveBeenCalled();
     expectNoStsWork();
   });
@@ -324,7 +324,7 @@ describe('USAGE_PUBLISHER_AUTH legacy', () => {
     globalThis.__kilocodeServerSecretRead = read;
     const { publisher } = load();
 
-    expect(publisher.isExaUsagePublicationConfigured()).toBe(true);
+    await expect(publisher.isExaUsagePublicationConfigured()).resolves.toBe(true);
     expect(read).not.toHaveBeenCalled();
     expect(await publisher.enqueueExaUsage(exa)).toEqual({ kind: 'accepted' });
     expect(read).toHaveBeenCalledTimes(1);
@@ -371,7 +371,7 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
     mockMint.mockImplementation(async () => issued(TOKEN_1));
     mockFetch.mockImplementation(accepted);
     const { publisher } = load();
-    expect(publisher.isExaUsagePublicationConfigured()).toBe(true);
+    await expect(publisher.isExaUsagePublicationConfigured()).resolves.toBe(true);
     expect(mockModuleLoads).toEqual([]);
 
     expect(await publisher.enqueueUsage(payload)).toEqual({ kind: 'accepted' });
@@ -387,7 +387,7 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
     mockFetch.mockImplementation(accepted);
     const { publisher } = load();
 
-    expect(publisher.isExaUsagePublicationConfigured()).toBe(true);
+    await expect(publisher.isExaUsagePublicationConfigured()).resolves.toBe(true);
     expect(await publisher.enqueueUsage(payload, { retryTransientFailures: true })).toEqual({
       kind: 'accepted',
     });
@@ -439,7 +439,7 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
     mockFetch.mockImplementation(accepted);
     const { publisher } = load();
 
-    expect(publisher.isExaUsagePublicationConfigured()).toBe(true);
+    await expect(publisher.isExaUsagePublicationConfigured()).resolves.toBe(true);
     expect(await publisher.enqueueExaUsage(exa)).toEqual({ kind: 'accepted' });
     expect(sentUrls()).toEqual([`${STAGING_ORIGIN}/exa-usage`]);
     expect(sentAuthorizations()).toEqual(['Bearer synthetic-sts-token-staging']);
@@ -463,7 +463,7 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
     mockConfig.USAGE_INGEST_URL = url;
     const { publisher } = load();
 
-    expect(publisher.isExaUsagePublicationConfigured()).toBe(false);
+    await expect(publisher.isExaUsagePublicationConfigured()).resolves.toBe(false);
     for (const outcome of [
       await publisher.enqueueUsage(payload, { retryTransientFailures: true }),
       await publisher.enqueueEnkryptUsage(enkrypt),

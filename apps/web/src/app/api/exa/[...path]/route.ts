@@ -235,7 +235,7 @@ export async function POST(request: NextRequest) {
         featureId,
         type,
       });
-      const publicationReserveMs = isExaUsageQueueFallbackAvailable()
+      const publicationReserveMs = (await isExaUsageQueueFallbackAvailable())
         ? EXA_PUBLICATION_RESERVE_MS
         : 0;
       const writeBudgetMs =

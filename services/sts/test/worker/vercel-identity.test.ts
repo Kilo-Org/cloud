@@ -32,6 +32,11 @@ identity:
     - preview
     - customEnvironmentId: env_Staging1
 secrets: [APP_SECRET]
+environmentGrants:
+  preview:
+    secrets: [APP_PREVIEW_KEY]
+  custom:env_Staging1:
+    secrets: [APP_STAGING_KEY]
 `,
 });
 
@@ -151,7 +156,7 @@ describe('Vercel function identity', () => {
     });
   });
 
-  it('refuses a preview token on production STS and accepts it on staging STS', async () => {
+  it('admits an explicitly granted preview on staging STS only', async () => {
     const production = await fixture('production');
     expect(
       await production.verify(await signToken(production.slug, vercelClaims('preview')))
@@ -163,7 +168,7 @@ describe('Vercel function identity', () => {
     const staging = await fixture('staging');
     expect(
       await staging.verify(await signToken(staging.slug, vercelClaims('preview')))
-    ).toMatchObject({ status: 'verified', workload: 'web' });
+    ).toMatchObject({ status: 'verified', workload: 'web', vercelTarget: 'preview' });
   });
 
   it('refuses a production token on staging STS', async () => {
@@ -179,6 +184,7 @@ describe('Vercel function identity', () => {
     expect(await staging.verify(await signToken(staging.slug, STAGING_CLAIMS))).toMatchObject({
       status: 'verified',
       workload: 'web',
+      vercelTarget: 'custom:env_Staging1',
     });
     const otherId = await signToken(staging.slug, {
       ...STAGING_CLAIMS,
@@ -457,12 +463,12 @@ describe('Vercel identity of the shipped ai-gateway policy', () => {
     return async (claims: JWTPayload) => await verifier.verify(await signToken(kilocode, claims));
   }
 
-  it('verifies a kilocode-ai-gateway preview function on staging STS as ai-gateway', async () => {
+  it('requires an explicit preview grant on staging STS', async () => {
     const verify = await shipped('staging');
     expect(await verify(gatewayClaims('preview'))).toMatchObject({
-      status: 'verified',
-      workload: 'ai-gateway',
-      provider: 'vercel',
+      status: 'denied',
+      reason: 'identity_rejected',
+      subject: { actor: 'ai-gateway' },
     });
   });
 
@@ -481,13 +487,8 @@ describe('Vercel identity of the shipped ai-gateway policy', () => {
     });
   });
 
-  it('accepts a preview on staging STS and refuses production or staging on the other STS', async () => {
+  it('admits each granted target on its own STS instance only', async () => {
     const staging = await shipped('staging');
-    expect(await staging(gatewayClaims('preview'))).toMatchObject({
-      status: 'verified',
-      workload: 'ai-gateway',
-      provider: 'vercel',
-    });
     expect(await staging(gatewayClaims('production'))).toMatchObject({
       status: 'denied',
       reason: 'environment_mismatch',
@@ -535,7 +536,16 @@ describe('Vercel identity of the shipped ai-gateway policy', () => {
     });
     // The gateway's names on the web app's project id name the web app, not the gateway.
     expect(
-      await verify(gatewayClaims('preview', { project_id: 'prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR' }))
-    ).toMatchObject({ status: 'verified', workload: 'web' });
+      await verify(
+        gatewayClaims('staging', {
+          project_id: 'prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR',
+          custom_environment_id: 'env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b',
+        })
+      )
+    ).toMatchObject({
+      status: 'verified',
+      workload: 'web',
+      vercelTarget: 'custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b',
+    });
   });
 });

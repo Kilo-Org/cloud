@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import type { CustomPricingTiers, OrganizationSettings } from '@kilocode/db/schema-types';
 import type { OrganizationPlan } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { simHash64 } from '@kilocode/web-shared/lib/bouncer/simhash';
@@ -15,7 +15,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import jwt from 'jsonwebtoken';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   validateAuthorizationHeader,
   isRejectedCredentialReason,
@@ -156,6 +156,31 @@ import {
   apiRequestLogBlobKey,
   apiRequestLogBlobSchema,
 } from '@kilocode/web-shared/lib/r2/api-request-log';
+import { createServiceTokens } from '@kilocode/service-token-client';
+import {
+  SERVICE_TOKEN_LIFETIME_SECONDS,
+  SERVICE_TOKEN_RENEW_FRACTION,
+  type MintRequest,
+  type MintResult,
+} from '@kilocode/sts-contracts';
+import {
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  UTS_FEED_AUDIENCE,
+  UTS_FEED_READ_SCOPE,
+} from '@kilocode/uts-contracts';
+import { isGatewayAccountRateLimited } from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
+import type * as GatewayAccountRateLimitModule from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
+import type * as DomainGatesModule from '@kilocode/web-shared/lib/user/domain-gates';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import type * as UserLookupModule from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
+import {
+  createUtsFixture,
+  emptyRevocationList,
+  type UtsFixture,
+} from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
 
 jest.mock('next/server', () => {
   return {
@@ -174,6 +199,27 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 jest.mock('@kilocode/web-shared/lib/user/server');
+jest.mock('@kilocode/web-shared/lib/user/uts-environment-transport', () => ({
+  utsEnvironmentTransport: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
+  const actual = jest.requireActual<typeof UserLookupModule>(
+    '@kilocode/web-shared/lib/user/find-user-by-id'
+  );
+  return { ...actual, findUserById: jest.fn(actual.findUserById) };
+});
+jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => {
+  const actual = jest.requireActual<typeof DomainGatesModule>(
+    '@kilocode/web-shared/lib/user/domain-gates'
+  );
+  return { ...actual, isUserBlacklistedByDomain: jest.fn(actual.isUserBlacklistedByDomain) };
+});
+jest.mock('@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit', () => ({
+  ...jest.requireActual<typeof GatewayAccountRateLimitModule>(
+    '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit'
+  ),
+  isGatewayAccountRateLimited: jest.fn(async () => false),
+}));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage');
 jest.mock('@kilocode/web-shared/lib/autoTopUpInFlight');
 jest.mock('@kilocode/web-shared/lib/creditTransactions', () => ({
@@ -413,8 +459,7 @@ const mockedResolveOpenRouterModelAlias = jest.mocked(resolveOpenRouterModelAlia
 /** Like the OpenRouter catalog stub, Vercel's list accepts every model unless a test narrows it. */
 const everyVercelModel = { has: () => true } as unknown as ReadonlySet<string>;
 
-const originalEnkryptKey = process.env.ENKRYPT_API_KEY;
-
+const originalEnkryptApiKey = process.env.ENKRYPT_API_KEY;
 beforeEach(() => {
   process.env.ENKRYPT_API_KEY = 'test-enkrypt-key';
   mockedGetVercelLanguageModelIds.mockResolvedValue(everyVercelModel);
@@ -422,10 +467,9 @@ beforeEach(() => {
   mockedResolveOpenRouterModelAlias.mockImplementation(async modelId => modelId);
 });
 afterEach(() => {
-  if (originalEnkryptKey === undefined) delete process.env.ENKRYPT_API_KEY;
-  else process.env.ENKRYPT_API_KEY = originalEnkryptKey;
+  if (originalEnkryptApiKey === undefined) delete process.env.ENKRYPT_API_KEY;
+  else process.env.ENKRYPT_API_KEY = originalEnkryptApiKey;
 });
-
 const mockedEmitApiMetricsForResponse = jest.mocked(emitApiMetricsForResponse);
 const mockedAccountForMicrodollarUsage = jest.mocked(accountForMicrodollarUsage);
 function usageAccountingResult(
@@ -574,7 +618,7 @@ function signedToken(audience: string) {
       apiTokenPepper: 'test-pepper',
       aud: audience,
     },
-    NEXTAUTH_SECRET,
+    getEnvVariable('NEXTAUTH_SECRET'),
     { algorithm: 'HS256' }
   );
 }
@@ -587,14 +631,14 @@ function signedTokenWithVersion(audience: string, version: number) {
       apiTokenPepper: 'test-pepper',
       aud: audience,
     },
-    NEXTAUTH_SECRET,
+    getEnvVariable('NEXTAUTH_SECRET'),
     { algorithm: 'HS256' }
   );
 }
 
 function setSignedTokenAuth(token: string, authenticatedResult: AuthResult) {
   mockedGetUserFromAuth.mockImplementation(async options => {
-    const validation = validateAuthorizationHeader(
+    const validation = await validateAuthorizationHeader(
       new Headers({ authorization: `Bearer ${token}` }),
       { expectedAudience: options.expectedAudience }
     );
@@ -703,6 +747,190 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
     });
   });
 
+  describe('Gateway dual bearer mode', () => {
+    const model = 'test/free-model:free';
+    const feedAccess = { audience: UTS_FEED_AUDIENCE, scope: UTS_FEED_READ_SCOPE };
+    const target = { aud: KILO_GATEWAY_AUDIENCE, scope: KILO_GATEWAY_INFERENCE_SCOPE };
+    const issuedAt = Math.floor(Date.now() / 1000) * 1000;
+    const renewAt = issuedAt + SERVICE_TOKEN_LIFETIME_SECONDS * SERVICE_TOKEN_RENEW_FRACTION * 1000;
+    const feedReads: Promise<string>[] = [];
+    const mint = jest.fn(async ({ tokens }: MintRequest): Promise<MintResult> => ({
+      status: 'ok',
+      tokens: tokens.map(token => ({
+        ...token,
+        status: 'issued',
+        token: 'fixture-feed-token',
+        jti: 'fixture-feed-jti',
+        expiresAt: Math.floor(Date.now() / 1000) + SERVICE_TOKEN_LIFETIME_SECONDS,
+      })),
+    }));
+    const scopeRegistry = jest.fn((audience: string, scope: string) =>
+      audience === target.aud && scope === target.scope
+        ? { requiresSession: false, patEligible: true }
+        : null
+    );
+    let fixture: UtsFixture;
+    let user: User;
+
+    beforeAll(async () => {
+      fixture = await createUtsFixture([]);
+      user = await insertTestUser();
+      const tokens = createServiceTokens(mint, { attemptTimeoutMs: 1000 });
+      const readFeedToken = () => {
+        const read = tokens.get(feedAccess);
+        feedReads.push(read);
+        return read;
+      };
+      // Move only the wall clock so the real token client's batching and deadlines still run.
+      jest.useFakeTimers({
+        now: issuedAt,
+        doNotFake: [
+          'hrtime',
+          'nextTick',
+          'performance',
+          'queueMicrotask',
+          'setImmediate',
+          'clearImmediate',
+          'setInterval',
+          'clearInterval',
+          'setTimeout',
+          'clearTimeout',
+        ],
+      });
+      await readFeedToken();
+      expect(mint).toHaveBeenCalledTimes(1);
+      jest.setSystemTime(renewAt - 1);
+      const transport = fixture.transport({ available: true, list: emptyRevocationList() });
+      jest.mocked(utsEnvironmentTransport).mockReturnValue({
+        status: 'configured',
+        transport: {
+          ...transport,
+          bootstrap: async signal => {
+            await readFeedToken();
+            return transport.bootstrap(signal);
+          },
+          revocation: {
+            head: async signal => {
+              await readFeedToken();
+              return transport.revocation.head(signal);
+            },
+            list: async (hash, signal) => {
+              await readFeedToken();
+              return transport.revocation.list(hash, signal);
+            },
+          },
+          scopeRegistry,
+          prewarmFeedToken: waitUntil => waitUntil(readFeedToken()),
+        },
+      });
+    });
+
+    afterAll(() => {
+      jest.useRealTimers();
+      jest.mocked(utsEnvironmentTransport).mockReset();
+    });
+
+    async function runWithDualMode(check: () => Promise<void>) {
+      const mode = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        KILO_GATEWAY_BEARER_ACCEPT: 'legacy-and-uts',
+      });
+      jest.setSystemTime(renewAt - 1);
+      const lookup = jest.mocked(findUserById);
+      const domainGate = jest.mocked(isUserBlacklistedByDomain);
+      const originalLookup = lookup.getMockImplementation();
+      const originalDomainGate = domainGate.getMockImplementation();
+      lookup.mockResolvedValue(user);
+      domainGate.mockResolvedValue(false);
+      try {
+        await check();
+      } finally {
+        if (originalLookup) lookup.mockImplementation(originalLookup);
+        else lookup.mockReset();
+        if (originalDomainGate) domainGate.mockImplementation(originalDomainGate);
+        else domainGate.mockReset();
+        mode.restore();
+      }
+    }
+
+    beforeEach(() => {
+      mockedGetProvider.mockResolvedValue(
+        providerResult({ provider, userByok: null, isFree: true, bypassAccessCheck: false })
+      );
+      mockedUpstreamRequest.mockImplementation(async () => ({
+        type: 'success',
+        response: upstreamJsonResponse({ id: 'chatcmpl-1', model, choices: [] }),
+      }));
+    });
+
+    it('verifies once for free inference and does not mint STS on a warm hit at renewal', async () => {
+      await runWithDualMode(async () => {
+        const bearer = await fixture.token({ ...target, sub: user.id });
+        const signer = jest.fn(async (_name: string, fallback: string) => fallback);
+        const originalSigner = globalThis.__kilocodeServerSecretRead;
+        installServerSecretRead(signer);
+        try {
+          const cold = makeRequest(makeBody(model), { authorization: `Bearer ${bearer}` });
+          expect((await handleLlmProxyRequest(cold)).status).toBe(200);
+          await Promise.all(feedReads);
+          expect(mint).not.toHaveBeenCalled();
+
+          scopeRegistry.mockClear();
+          jest.mocked(isGatewayAccountRateLimited).mockClear();
+          mockedAccountForMicrodollarUsage.mockClear();
+          const readsBeforeWarm = feedReads.length;
+          jest.setSystemTime(renewAt);
+          const warm = makeRequest(makeBody(model), { authorization: `Bearer ${bearer}` });
+          expect((await handleLlmProxyRequest(warm)).status).toBe(200);
+          await Promise.all(feedReads);
+
+          expect(scopeRegistry).toHaveBeenCalledTimes(1);
+          expect(mint).not.toHaveBeenCalled();
+          expect(feedReads).toHaveLength(readsBeforeWarm);
+          expect(isGatewayAccountRateLimited).toHaveBeenCalledTimes(1);
+          expect(isGatewayAccountRateLimited).toHaveBeenCalledWith(warm, user.id);
+          expect(signer.mock.calls.map(([name]) => name)).not.toContain('NEXTAUTH_SECRET');
+          expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+          expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+            kiloUserId: user.id,
+            is_free: true,
+          });
+        } finally {
+          globalThis.__kilocodeServerSecretRead = originalSigner;
+        }
+      });
+    });
+
+    it('does not route or account for a refused UTS bearer', async () => {
+      await runWithDualMode(async () => {
+        const token = await fixture.foreignToken({ ...target, sub: user.id });
+        const request = makeRequest(makeBody(model), { authorization: `Bearer ${token}` });
+        const response = await handleLlmProxyRequest(request);
+        expect(response.status).toBe(401);
+        await expect(response.json()).resolves.toMatchObject({ error: 'invalid_token' });
+        expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+        expect(mockedGetProvider).not.toHaveBeenCalled();
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+        expect(mockedAccountForMicrodollarUsage).not.toHaveBeenCalled();
+        expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
+      });
+    });
+
+    it('still serves free inference to the literal Bearer anonymous sentinel', async () => {
+      await runWithDualMode(async () => {
+        setAnonymousAuth();
+        const request = makeRequest(makeBody(model), { authorization: 'Bearer anonymous' });
+        expect((await handleLlmProxyRequest(request)).status).toBe(200);
+        expect(scopeRegistry).not.toHaveBeenCalled();
+        expect(isGatewayAccountRateLimited).toHaveBeenCalledWith(request, 'anon:127.0.0.1');
+        expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+          kiloUserId: 'anon:127.0.0.1',
+          is_free: true,
+        });
+      });
+    });
+  });
+
   it('returns the authorization response for a refused account', async () => {
     const authFailedResponse = NextResponse.json(
       { success: false as const, error: 'Access denied (R1)' },
@@ -777,7 +1005,7 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
           resourceId: 'workspace_123',
         },
       },
-      NEXTAUTH_SECRET,
+      getEnvVariable('NEXTAUTH_SECRET'),
       { algorithm: 'HS256' }
     );
     const user = { id: 'user-123', google_user_email: 'test@example.com' } as User;
@@ -785,7 +1013,7 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
     /** Mirrors `getUserFromAuth`, which passes its attestation check to the token validation. */
     function setRuntimeTokenAuth(runtimeProxyAttestationVerified: boolean) {
       mockedGetUserFromAuth.mockImplementation(async options => {
-        const validation = validateAuthorizationHeader(
+        const validation = await validateAuthorizationHeader(
           new Headers({ authorization: `Bearer ${runtimeToken}` }),
           { expectedAudience: options.expectedAudience, runtimeProxyAttestationVerified }
         );

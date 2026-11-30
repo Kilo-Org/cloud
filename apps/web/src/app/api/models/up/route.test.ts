@@ -5,15 +5,6 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
 }));
 
-let mockHealthSecret = 'test-models-monitor-secret';
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
-  get MODELS_HEALTH_SECRET() {
-    return mockHealthSecret;
-  },
-}));
-
 let mockMonitoredModelsError: Error | null = null;
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/preferred-models', () => ({
@@ -44,9 +35,9 @@ describe('GET /api/models/up', () => {
   let fetchSpy: jest.SpyInstance;
 
   beforeEach(() => {
-    mockHealthSecret = 'test-models-monitor-secret';
     jest.replaceProperty(process, 'env', {
       ...process.env,
+      MODELS_HEALTH_SECRET: 'test-models-monitor-secret',
       R2_ACCOUNT_ID: 'test-analytics-account',
       CF_ANALYTICS_ENGINE_TOKEN: 'test-analytics-token',
     });
@@ -95,7 +86,7 @@ describe('GET /api/models/up', () => {
   });
 
   it('accepts the selected models probe key instead of the environment key', async () => {
-    const previousReader = globalThis.__kilocodeServerSecretRead;
+    const prior = globalThis.__kilocodeServerSecretRead;
     installServerSecretRead(
       Object.assign(
         async (name: string, fallback: string) =>
@@ -109,7 +100,7 @@ describe('GET /api/models/up', () => {
       expect((await GET(makeRequest('selected-models-key'))).status).toBe(200);
       expect(fetchSpy).toHaveBeenCalledTimes(1);
     } finally {
-      globalThis.__kilocodeServerSecretRead = previousReader;
+      globalThis.__kilocodeServerSecretRead = prior;
     }
   });
 
@@ -153,7 +144,7 @@ describe('GET /api/models/up', () => {
     });
 
     it('rejects every caller when no secret is configured', async () => {
-      mockHealthSecret = '';
+      process.env.MODELS_HEALTH_SECRET = '';
 
       const response = await GET(makeRequest('any-presented-token'));
 

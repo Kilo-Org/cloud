@@ -2,10 +2,6 @@ import { NextRequest } from 'next/server';
 
 import { collectReplicationHealth, type ReplicationHealthReport } from '@/lib/replication-health';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'internal-secret',
-}));
-
 jest.mock('@/lib/replication-health', () => ({
   collectReplicationHealth: jest.fn(),
 }));
@@ -33,6 +29,17 @@ function createRequest(headers: Record<string, string> = {}) {
     headers,
   });
 }
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'internal-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 describe('GET /api/internal/db/replication-lag', () => {
   beforeEach(() => {

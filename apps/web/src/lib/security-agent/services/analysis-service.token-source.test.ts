@@ -17,14 +17,18 @@ import {
 
 const shared = { enabled: true };
 const tokenSecret = 'security-agent-token-source-test-secret';
+const originalEnv = process.env;
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'security-agent-token-source-test-secret',
   isResourceTokenIssuanceEnabled: () => shared.enabled,
 }));
-jest.mock('@/lib/web-config.server', () => ({
-  CALLBACK_TOKEN_SECRET: 'test-callback-token-secret',
-}));
+beforeEach(() => {
+  process.env = { ...originalEnv, NEXTAUTH_SECRET: tokenSecret };
+  process.env.CALLBACK_TOKEN_SECRET = 'test-callback-token-secret';
+});
+afterEach(() => {
+  process.env = originalEnv;
+});
 
 const mockGetSecurityFindingById = jest.fn<typeof securityFindingsModule.getSecurityFindingById>();
 const mockUpdateAnalysisStatus = jest.fn<typeof securityAnalysisModule.updateAnalysisStatus>();

@@ -27,7 +27,7 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 
 import { describe, expect, it } from '@jest/globals';
 import jwt from 'jsonwebtoken';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { registerOpenAiConnectIntent } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
@@ -43,7 +43,7 @@ const WEB_SESSION_ID = 'web-session-1';
 const WEB_SESSION_ID_HASH = hashWebSessionId(WEB_SESSION_ID);
 
 function storeCustomToken(claims: Record<string, unknown>): void {
-  const token = jwt.sign(claims, NEXTAUTH_SECRET, {
+  const token = jwt.sign(claims, getEnvVariable('NEXTAUTH_SECRET'), {
     algorithm: 'HS256',
     expiresIn: 60 * 15,
   });
@@ -196,7 +196,10 @@ describe('account linking session', () => {
       targetProvider: 'openai',
     });
 
-    const claims = jwt.verify(mockCookieStore.get(COOKIE_NAME) ?? '', NEXTAUTH_SECRET);
+    const claims = jwt.verify(
+      mockCookieStore.get(COOKIE_NAME) ?? '',
+      getEnvVariable('NEXTAUTH_SECRET')
+    );
 
     expect(claims).toMatchObject({ tokenPurpose: 'account-linking' });
   });

@@ -36,7 +36,6 @@ const mockBitbucketCredentialEncryptionConfig = {
 };
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'bitbucket-callback-test-secret',
   get BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID() {
     return mockBitbucketCredentialEncryptionConfig.keyId;
   },

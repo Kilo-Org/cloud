@@ -24,11 +24,8 @@ import {
   type VerifiedKiloAuthContext,
 } from '@kilocode/worker-utils/kilo-token-policy';
 import type { RuntimeAdmission } from '@kilocode/worker-utils/runtime-authorization-contract';
-import {
-  isResourceTokenIssuanceEnabled,
-  NEXTAUTH_SECRET,
-} from '@kilocode/web-shared/lib/config.server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
@@ -167,11 +164,10 @@ type VerifiedBearer = Extract<VerifiedKiloAuthContext, { type: 'bearer' }>;
  * failure policy: some return false, some throw unauthorized(), some rethrow.
  */
 async function verifyApiBearer(bearer: string): Promise<VerifiedBearer> {
-  return await verifyKiloTokenForPolicy(
-    bearer,
-    await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET),
-    { audience: KILO_API_AUDIENCE, mode: 'allow-legacy' }
-  );
+  return await verifyKiloTokenForPolicy(bearer, await readNextAuthSecret(), {
+    audience: KILO_API_AUDIENCE,
+    mode: 'allow-legacy',
+  });
 }
 
 /**
@@ -215,7 +211,7 @@ function clampLifetimeSeconds(args: {
 }
 
 async function signModernPayload(payload: ModernKiloTokenClaims): Promise<string> {
-  return jwt.sign(payload, await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET), {
+  return jwt.sign(payload, await readNextAuthSecret(), {
     algorithm: 'HS256',
   });
 }

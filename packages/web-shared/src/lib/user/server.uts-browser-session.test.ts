@@ -38,6 +38,7 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { admitStaff } from '@kilocode/web-shared/lib/admin/admin-guard';
 import {
@@ -178,9 +179,9 @@ describe('switch off and NextAuth-only browsers', () => {
     expect(result.user?.id).toBe(legacyUser.id);
     expect(result.credential).toBe('session');
     expect(result.utsBrowserRefusal).toBeUndefined();
-    // The flag-off read passes the shared options unchanged.
-    expect(mockGetServerSession.mock.calls).toEqual([[sessionAuthOptions]]);
-    expect(mockGetServerSession.mock.calls[0][0]).toBe(sessionAuthOptions);
+    expect(mockGetServerSession.mock.calls).toEqual([
+      [{ ...sessionAuthOptions, secret: getEnvVariable('NEXTAUTH_SECRET') }],
+    ]);
     expect(await getBrowserSessionState()).toMatchObject({
       status: 'signed_in',
       family: 'nextauth',
@@ -370,6 +371,56 @@ describe('one session family per browser', () => {
 });
 
 describe('outage', () => {
+  test.each([undefined, 'theme=dark', 'next-auth.session-token='])(
+    'does not read the signer or turn sign-out into an outage without a credential (%s)',
+    async cookie => {
+      mockHeaders.mockResolvedValue(new Headers(cookie === undefined ? {} : { cookie }));
+      const priorRead = globalThis.__kilocodeServerSecretRead;
+      const read = jest
+        .fn<Promise<string>, [string, string]>()
+        .mockRejectedValue(new Error('denied'));
+      installServerSecretRead(Object.assign(read, { fromSts: () => true }));
+      try {
+        const result = await getUserFromAuth({ adminOnly: false });
+        expect(result.authFailedResponse?.status).toBe(401);
+        expect(result.sessionCheckUnavailable).toBeUndefined();
+        await expect(getBrowserSessionState()).resolves.toEqual({ status: 'signed_out' });
+        expect(mockGetServerSession).not.toHaveBeenCalled();
+        expect(read).not.toHaveBeenCalled();
+      } finally {
+        globalThis.__kilocodeServerSecretRead = priorRead;
+      }
+    }
+  );
+
+  test('loads the exact selected signer for a chunked NextAuth credential', async () => {
+    const user = await insertTestUser();
+    requestWith(
+      '__Secure-next-auth.session-token.0=first; __Secure-next-auth.session-token.1=last'
+    );
+    legacySession(user);
+    const priorRead = globalThis.__kilocodeServerSecretRead;
+    const selected = ' selected Web session signer fixture ';
+    const read = jest.fn<Promise<string>, [string, string]>(async (name, env) =>
+      name === 'NEXTAUTH_SECRET' ? selected : env
+    );
+    installServerSecretRead(
+      Object.assign(read, { fromSts: (name: string) => name === 'NEXTAUTH_SECRET' })
+    );
+    try {
+      expect((await getUserFromAuth({ adminOnly: false })).user?.id).toBe(user.id);
+      expect(mockGetServerSession).toHaveBeenCalledWith({
+        ...sessionAuthOptions,
+        secret: selected,
+      });
+      expect(read.mock.calls.filter(([name]) => name === 'NEXTAUTH_SECRET')).toEqual([
+        ['NEXTAUTH_SECRET', ''],
+      ]);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = priorRead;
+    }
+  });
+
   test('a signer rejection is unavailable, not a credential rejection or a sign-in redirect', async () => {
     requestWith('next-auth.session-token=legacy-cookie');
     const priorRead = globalThis.__kilocodeServerSecretRead;

@@ -34,7 +34,7 @@ import { isKiloUserCredentialPepperCurrent } from '@kilocode/worker-utils/kilo-t
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
-import { NEXTAUTH_SECRET, NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
+import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import jwt from 'jsonwebtoken';
 import {
   logExceptInTest,
@@ -137,7 +137,6 @@ const logger: LoggerInstance = guardNextAuthLogger({
  * (lib/user/next-auth-options) without loading the sign-in flows.
  */
 export const sessionAuthOptions = {
-  secret: NEXTAUTH_SECRET,
   providers: [],
   logger, // Surfacing NextAuth internal logs/errors for diagnostics
   jwt: {
@@ -172,16 +171,15 @@ export const sessionAuthOptions = {
 } satisfies NextAuthOptions;
 
 async function readBrowserSessionSigner(): Promise<string> {
-  const secret = await readNextAuthSecret().catch(() => '');
-  if (!secret.trim()) throw new SessionCheckUnavailableError(UTS_RETRY_AFTER_SECONDS);
-  return secret;
+  try {
+    return await readNextAuthSecret();
+  } catch {
+    throw new SessionCheckUnavailableError(UTS_RETRY_AFTER_SECONDS);
+  }
 }
 
-export async function readSessionAuthOptions(): Promise<typeof sessionAuthOptions> {
-  const secret = await readBrowserSessionSigner();
-  return secret === sessionAuthOptions.secret
-    ? sessionAuthOptions
-    : { ...sessionAuthOptions, secret };
+export async function readSessionAuthOptions() {
+  return { ...sessionAuthOptions, secret: await readBrowserSessionSigner() };
 }
 
 /**
@@ -200,9 +198,24 @@ function acceptsBrowserSessions(): boolean {
  * cookie name that `cookie.serialize` rejects while NextAuth clears an invalid
  * session token. Any other failure is rethrown so it stays visible.
  */
-async function readSession(options?: typeof sessionAuthOptions): Promise<Session | null> {
-  if (!acceptsBrowserSessions()) return null;
-  const selectedOptions = options ?? (await readSessionAuthOptions());
+async function readSession(
+  cookieHeader: string | null,
+  onVerifiedExpiry?: (exp: unknown) => void
+): Promise<Session | null> {
+  if (!acceptsBrowserSessions() || !hasNextAuthSessionCredential(cookieHeader)) return null;
+  const options = await readSessionAuthOptions();
+  const selectedOptions = onVerifiedExpiry
+    ? {
+        ...options,
+        callbacks: {
+          ...options.callbacks,
+          async session(params: Parameters<typeof options.callbacks.session>[0]) {
+            onVerifiedExpiry(params.token.exp);
+            return await options.callbacks.session(params);
+          },
+        },
+      }
+    : options;
   try {
     return await getServerSession(selectedOptions);
   } catch (error) {
@@ -212,6 +225,14 @@ async function readSession(options?: typeof sessionAuthOptions): Promise<Session
     );
     return null;
   }
+}
+
+/** Reads only the legacy NextAuth session, not a bearer or UTS credential. */
+export async function readNextAuthSession(): Promise<Session | null> {
+  if (!acceptsBrowserSessions() || !hasNextAuthSessionCredential((await headers()).get('cookie'))) {
+    return null;
+  }
+  return getServerSession(await readSessionAuthOptions());
 }
 
 const COOKIE_VALIDATION_ERROR_MESSAGE = /^(argument|option) \w+ (is invalid|must be a string)$/;
@@ -227,22 +248,13 @@ function isCookieValidationError(error: unknown): boolean {
  * `exp` is when the presented session ends. It is captured for this read only; NextAuth still
  * encodes its rolling token internally, but this read sends no renewed cookie.
  */
-async function readSessionWithVerifiedExpiry(): Promise<{
+async function readSessionWithVerifiedExpiry(cookieHeader: string | null): Promise<{
   session: Session;
   expires: string;
 } | null> {
-  if (!acceptsBrowserSessions()) return null;
-  const options = await readSessionAuthOptions();
   let verifiedExp: unknown;
-  const session = await readSession({
-    ...options,
-    callbacks: {
-      ...options.callbacks,
-      async session(params) {
-        verifiedExp = params.token.exp;
-        return await options.callbacks.session(params);
-      },
-    },
+  const session = await readSession(cookieHeader, exp => {
+    verifiedExp = exp;
   });
   if (session === null) return null;
   if (typeof verifiedExp !== 'number' || !Number.isFinite(verifiedExp)) {
@@ -581,7 +593,7 @@ export async function getBrowserSessionState(): Promise<BrowserSessionState> {
       if (uts.ended !== null) return { status: 'ended', retirement: uts.ended };
       return refusedOrUnavailable(uts.auth);
     }
-    const legacy = await readSessionWithVerifiedExpiry();
+    const legacy = await readSessionWithVerifiedExpiry(cookieHeader);
     const auth = await resolveNextAuthSession(legacy?.session ?? null, opts, db);
     if (auth.user && legacy !== null) {
       return { status: 'signed_in', family: 'nextauth', expires: legacy.expires };
@@ -617,18 +629,15 @@ function refusedOrUnavailable(auth: GetAuthResponse): BrowserSessionState {
  * never redirects; it is used to decide where an OAuth callback error lands.
  */
 export async function getUserFromSession(): Promise<{ id: string } | null> {
-  if (acceptsBrowserSessions()) {
-    const cookieHeader = (await headers()).get('cookie');
-    if (hasScopedBrowserAuthority(cookieHeader) || hasBrowserBinding(cookieHeader)) {
-      const scoped = await resolveScopedBrowserSession({ adminOnly: false }, db, cookieHeader);
-      if (scoped !== null) {
-        return scoped.family === 'nextauth' && scoped.auth.user
-          ? { id: scoped.auth.user.id }
-          : null;
-      }
+  if (!acceptsBrowserSessions()) return null;
+  const cookieHeader = (await headers()).get('cookie');
+  if (hasScopedBrowserAuthority(cookieHeader) || hasBrowserBinding(cookieHeader)) {
+    const scoped = await resolveScopedBrowserSession({ adminOnly: false }, db, cookieHeader);
+    if (scoped !== null) {
+      return scoped.family === 'nextauth' && scoped.auth.user ? { id: scoped.auth.user.id } : null;
     }
   }
-  const session = await readSession();
+  const session = await readSession(cookieHeader);
   return session?.kiloUserId ? { id: session.kiloUserId } : null;
 }
 
@@ -1150,7 +1159,7 @@ export async function getBrowserSignInOrRedirect(
       ? { user }
       : { user, authProvider: 'workos', ssoSourceOrganizationId };
   }
-  const session = await readSession();
+  const session = await readSession(cookieHeader);
   const user = await userOrRedirect(
     await resolveNextAuthSession(session, opts, db),
     loggedOutRedirectUrl
@@ -1165,7 +1174,8 @@ export async function getBrowserSignInOrRedirect(
 async function verifyKiloApiBearer(requestHeaders: Headers) {
   const token = extractBearerToken(requestHeaders.get('authorization'));
   if (!token) return null;
-  const secret = await readNextAuthSecret();
+  const secret = await readKiloBearerSecret(token);
+  if (!secret) return null;
   try {
     return await verifyKiloTokenForPolicy(token, secret, {
       audience: KILO_API_AUDIENCE,
@@ -1553,6 +1563,22 @@ const NEXTAUTH_SESSION_COOKIE_NAMES = [
   '__Secure-next-auth.session-token',
 ];
 
+function isNextAuthSessionCookie(name: string): boolean {
+  return NEXTAUTH_SESSION_COOKIE_NAMES.some(sessionName => name.startsWith(sessionName));
+}
+
+function hasNextAuthSessionCredential(cookieHeader: string | null): boolean {
+  if (cookieHeader === null) return false;
+  return cookieHeader.split(';').some(pair => {
+    const separator = pair.indexOf('=');
+    return (
+      separator !== -1 &&
+      pair.slice(separator + 1).trim() !== '' &&
+      isNextAuthSessionCookie(pair.slice(0, separator).trim())
+    );
+  });
+}
+
 /** The UTS browser session cookie under each environment's name, read here or not. */
 const UTS_SESSION_COOKIE_NAMES: ReadonlySet<string> = new Set(
   (['production', 'staging', 'development'] satisfies UtsEnvironment[]).map(
@@ -1570,10 +1596,7 @@ function mayCarryBrowserSessionCookie(cookieHeader: string | null): boolean {
   return cookieHeader.split(';').some(pair => {
     const separator = pair.indexOf('=');
     const name = (separator === -1 ? pair : pair.slice(0, separator)).trim();
-    return (
-      UTS_SESSION_COOKIE_NAMES.has(name) ||
-      NEXTAUTH_SESSION_COOKIE_NAMES.some(sessionName => name.startsWith(sessionName))
-    );
+    return UTS_SESSION_COOKIE_NAMES.has(name) || isNextAuthSessionCookie(name);
   });
 }
 
@@ -1629,7 +1652,7 @@ async function resolveUserFromAuth(
             bearer,
           })
         : false;
-    const authorizationValidationResult = validateAuthorizationHeader(headersList, {
+    const authorizationValidationResult = await validateAuthorizationHeader(headersList, {
       secret: signingSecret,
       expectedAudience: opts.expectedAudience,
       runtimeProxyAttestationVerified,
@@ -1760,12 +1783,17 @@ async function resolveUserFromSession(
     }
 
     if (includeVerifiedExpiry) {
-      const legacy = await readSessionWithVerifiedExpiry();
+      const legacy = await readSessionWithVerifiedExpiry(cookieHeader);
       const auth = await resolveNextAuthSession(legacy?.session ?? null, opts, fromDb);
       return auth.user && legacy !== null ? { ...auth, verifiedExpiresAt: legacy.expires } : auth;
     }
 
-    return resolveNextAuthSession(await readSession(), opts, fromDb, discoveryCookieHeader);
+    return resolveNextAuthSession(
+      await readSession(cookieHeader),
+      opts,
+      fromDb,
+      discoveryCookieHeader
+    );
   } catch (error) {
     if (!(error instanceof SessionCheckUnavailableError)) throw error;
     return browserSessionCheckUnavailable(error.retryAfterSeconds);

@@ -15,7 +15,7 @@ import {
   isKiloCredentialExchangeEligible,
   verifyKiloTokenForPolicy,
 } from '@kilocode/worker-utils/kilo-token-policy';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   generateUserCode,
   generateDeviceCode,
@@ -1271,7 +1271,7 @@ describe('Device Auth', () => {
         { deviceAuthRequestCode: pollSecret },
         { expiresIn: THIRTY_DAYS_SECONDS }
       );
-      const auth = await verifyKiloTokenForPolicy(result.token, NEXTAUTH_SECRET, {
+      const auth = await verifyKiloTokenForPolicy(result.token, getEnvVariable('NEXTAUTH_SECRET'), {
         audience: 'kilo-api',
         mode: 'allow-legacy',
       });

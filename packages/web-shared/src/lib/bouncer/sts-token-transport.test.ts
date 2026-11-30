@@ -25,7 +25,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
     return mockStsUrl;
   },
   BOUNCER_URL: 'https://bouncer.kiloapps.io',
-  INTERNAL_API_SECRET: 'env-only-secret',
 }));
 
 jest.mock('@vercel/functions', () => ({
@@ -60,7 +59,7 @@ const runtimeNames = [
   'BOUNCER_CLIENT_AUTH',
   'VERCEL_OIDC_TOKEN',
 ] as const;
-const savedRuntime = Object.fromEntries(runtimeNames.map(name => [name, process.env[name]]));
+const originalEnv = process.env;
 
 function setRuntime(values: Partial<Record<(typeof runtimeNames)[number], string>>): void {
   for (const name of runtimeNames) {
@@ -98,6 +97,7 @@ function stsCalls(): MintRequest[] {
 beforeEach(() => {
   mockStsUrl = STS_ISSUERS.production;
   mockExchangeHeld = true;
+  process.env = { ...originalEnv, INTERNAL_API_SECRET: 'env-only-secret' };
   setRuntime({
     VERCEL_ENV: 'production',
     VERCEL_TARGET_ENV: 'production',
@@ -140,7 +140,7 @@ afterEach(async () => {
   await drainBackgroundMints();
   global.fetch = realFetch;
   globalThis.__kilocodeBouncerAuth = undefined;
-  setRuntime(savedRuntime);
+  process.env = originalEnv;
   jest.clearAllMocks();
 });
 

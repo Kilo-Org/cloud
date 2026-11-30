@@ -12,7 +12,7 @@ import { webhookTriggerModeSchema } from '@/lib/webhook-trigger-validation';
 import type { generateCloudAgentWorkflowToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
-import type { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import jwt from 'jsonwebtoken';
 import type {
   createWorkerTrigger as createWorkerTriggerType,
@@ -1098,9 +1098,7 @@ describe('webhook trigger variant inputs', () => {
     const { verifyKiloTokenForResource: verifyForResource } = jest.requireActual(
       '@kilocode/worker-utils/kilo-token-policy'
     ) as { verifyKiloTokenForResource: typeof verifyKiloTokenForResource };
-    const { NEXTAUTH_SECRET: secret } = jest.requireActual(
-      '@kilocode/web-shared/lib/config.server'
-    ) as { NEXTAUTH_SECRET: typeof NEXTAUTH_SECRET };
+    const secret = getEnvVariable('NEXTAUTH_SECRET');
 
     const saved = new Map(
       ['SHARED_RESOURCE_TOKENS_ENABLED', 'CLOUD_AGENT_RESOURCE_TOKENS_ENABLED'].map(key => [

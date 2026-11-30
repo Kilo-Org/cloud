@@ -14,8 +14,7 @@ import { sendUpstreamAttemptWithByokFailover } from '@kilocode/web-shared/lib/ai
 import type { SendUpstreamAttemptResult } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-attempt';
 import { debugSaveProxyRequest } from '@kilocode/web-shared/lib/debugUtils';
 import { setTag, startInactiveSpan } from '@sentry/nextjs';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
@@ -165,16 +164,19 @@ export async function handleLlmProxyRequest(
   // A benchmark case request is authenticated by its signed assignment and is bounded by the
   // Worker's per-case concurrency, so it is not subject to the per-account inference cap: its
   // bearer is not a user token and an IP-keyed allowance would count every case as one account.
+  const gatewayBearer = benchmark ? undefined : await resolveGatewayBearer(request.headers);
   if (!benchmark) {
     // Cap the account before this function starts any database work. Every WAF
     // rule in front of this route counts per IP, so an actor rotating addresses
     // buys one allowance per address; this one counts the account itself.
     //
-    // The cap has to sit above `getUserFromAuth`, not below it. Auth resolves the
-    // account with a read-replica query, so a cap placed after auth still spends a
-    // connection on every flooded request. The key comes from the signed token
-    // instead, which costs no query.
-    const accountRateLimited = await gatewayAccountRateLimitRejection(request, rawIpAddress);
+    // Account authorization reads the replica, so the cap must run before that
+    // query. A signed legacy bearer or a verified UTS subject keys the cap.
+    const accountRateLimited = await gatewayAccountRateLimitRejection(
+      request,
+      rawIpAddress,
+      gatewayBearer
+    );
     if (accountRateLimited) return accountRateLimited;
   }
 
@@ -186,10 +188,7 @@ export async function handleLlmProxyRequest(
   // this function runs.
   const callerPromise: Promise<GatewayCaller> = benchmark
     ? resolveBenchmarkCaller(benchmark.assignment)
-    : getUserFromAuth({
-        adminOnly: false,
-        expectedAudience: KILO_GATEWAY_AUDIENCE,
-      }).then(auth =>
+    : getGatewayUserFromAuth(request.headers, gatewayBearer).then(auth =>
         resolveGatewayCaller(auth, { allowAnonymous: true, ipAddress: rawIpAddress })
       );
   // Invalid requests return before anything awaits auth. Keep those paths from

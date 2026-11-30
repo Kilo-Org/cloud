@@ -202,6 +202,22 @@ describe('UTS browser sessions off', () => {
 
     await expect(renderPage()).rejects.toThrow(`NEXT_REDIRECT:${SIGN_IN_URL}`);
     expect(acceptOrganizationInvite).not.toHaveBeenCalled();
+    expect(mockGetServerSession).not.toHaveBeenCalled();
+  });
+
+  test('a bearer-only request does not read a NextAuth session for provenance', async () => {
+    const user = await insertTestUser();
+    requestWith({
+      authorization: `Bearer ${signTestApiToken(user, undefined, { expiresIn: 3600 })}`,
+    });
+
+    await renderPage();
+
+    expect(acceptOrganizationInvite).toHaveBeenCalledWith(user.id, TOKEN, {
+      provider: undefined,
+      ssoSourceOrganizationId: undefined,
+    });
+    expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 });
 

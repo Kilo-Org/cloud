@@ -1,5 +1,4 @@
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'internal-secret',
   NOTIFICATIONS_WORKER_URL: 'https://notifications.test',
 }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
@@ -16,6 +15,15 @@ import {
 } from './notifications-worker-client';
 
 const fetchMock = jest.fn();
+const originalEnv = process.env;
+
+beforeEach(() => {
+  process.env = { ...originalEnv, INTERNAL_API_SECRET: 'internal-secret' };
+});
+
+afterEach(() => {
+  process.env = originalEnv;
+});
 
 function okResponse(perRecipient: { userId: string; outcome: string; reason?: string }[] = []) {
   return {
@@ -433,7 +441,6 @@ describe('notifications-worker-client endpoint transport', () => {
   it('requires an https or loopback notifications worker endpoint', async () => {
     jest.resetModules();
     jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
-      INTERNAL_API_SECRET: 'internal-secret',
       NOTIFICATIONS_WORKER_URL: 'http://notifications.example.test',
     }));
     const client = await import('./notifications-worker-client');
@@ -465,7 +472,6 @@ describe('notifications-worker-client endpoint transport', () => {
 
     jest.resetModules();
     jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
-      INTERNAL_API_SECRET: 'internal-secret',
       NOTIFICATIONS_WORKER_URL: 'http://notifications.example.test',
     }));
     const clientWithRejectedEndpoint = await import('./notifications-worker-client');
@@ -491,7 +497,6 @@ describe('notifications-worker-client endpoint transport', () => {
     errorSpy.mockClear();
     jest.resetModules();
     jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
-      INTERNAL_API_SECRET: 'internal-secret',
       NOTIFICATIONS_WORKER_URL: '',
     }));
     const clientWithoutEndpoint = await import('./notifications-worker-client');

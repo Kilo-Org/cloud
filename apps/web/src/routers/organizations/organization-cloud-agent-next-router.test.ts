@@ -1,7 +1,7 @@
 import { describe, expect, it, jest, beforeAll, beforeEach, afterAll } from '@jest/globals';
 import { inspect } from 'node:util';
 import jwt from 'jsonwebtoken';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { DrizzleQueryError } from 'drizzle-orm';
 import type * as TrpcInitModule from '@kilocode/web-shared/lib/trpc/init';
 import type { createWorktreeChat as CreateWorktreeChat } from '@/lib/cloud-agent-next/worktree-chat';
@@ -1952,7 +1952,7 @@ describe('organizationCloudAgentNextRouter.createPreview', () => {
     expect(url.pathname).toBe('/preview/open');
 
     const ticket = url.searchParams.get('ticket') ?? '';
-    const decoded = jwt.verify(ticket, NEXTAUTH_SECRET, {
+    const decoded = jwt.verify(ticket, getEnvVariable('NEXTAUTH_SECRET'), {
       algorithms: ['HS256'],
       audience: 'cloud-agent-preview',
     }) as jwt.JwtPayload & {
@@ -1997,7 +1997,7 @@ describe('organizationCloudAgentNextRouter.createPreview', () => {
     });
 
     const ticket = new URL(result.url).searchParams.get('ticket') ?? '';
-    const decoded = jwt.verify(ticket, NEXTAUTH_SECRET, {
+    const decoded = jwt.verify(ticket, getEnvVariable('NEXTAUTH_SECRET'), {
       algorithms: ['HS256'],
       audience: 'cloud-agent-preview',
     }) as jwt.JwtPayload & {

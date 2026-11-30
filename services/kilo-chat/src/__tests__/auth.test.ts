@@ -1,7 +1,9 @@
+import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { signKiloToken } from '@kilocode/worker-utils';
 import { getWorkerDb } from '@kilocode/db/client';
+import { createPatString } from '@kilocode/verify';
 import {
   EVENT_SERVICE_AUDIENCE,
   KILO_CHAT_AUDIENCE,
@@ -9,13 +11,12 @@ import {
   NOTIFICATIONS_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
-  FIXTURE_CLIENT,
   FIXTURE_REVOKED_SESSION,
   createUtsFixture,
-  fixtureScopeRegistry,
+  type FixtureClaims,
 } from '@kilocode/worker-uts-auth/testing';
-import { createUtsUserGate } from '@kilocode/worker-uts-auth';
-import { authMiddleware, createAuthMiddleware, type AuthContext } from '../auth';
+import { authMiddleware, type AuthContext } from '../auth';
+import { KiloChatService } from '../index';
 
 type MockEnv = {
   NEXTAUTH_SECRET: { get: () => Promise<string> };
@@ -28,6 +29,7 @@ const dbState = vi.hoisted(() => ({ lookupCount: 0, fails: false }));
 const userRow = vi.hoisted(() => ({
   pepper: 'pepper-current' as string | null,
   blockedReason: null as string | null,
+  exists: true,
 }));
 
 vi.mock('@kilocode/db/client', () => ({
@@ -38,6 +40,7 @@ vi.mock('@kilocode/db/client', () => ({
           limit: async () => {
             dbState.lookupCount++;
             if (dbState.fails) throw new Error('connection refused');
+            if (!userRow.exists) return [];
             return [{ api_token_pepper: userRow.pepper, blocked_reason: userRow.blockedReason }];
           },
         }),
@@ -249,66 +252,102 @@ describe('authMiddleware', () => {
 
 describe('UTS bearer on the chat routes', () => {
   const CHAT = 'kilo-chat:chat.use';
-  const gate = createUtsUserGate({
-    audience: KILO_CHAT_AUDIENCE,
-    resourceOriginOf: () => 'https://chat.kiloapps.io',
-    routes: { chat: { scope: CHAT, requiresSession: true, org: 'forbidden' } },
-    scopeRegistry: fixtureScopeRegistry({ [CHAT]: { allowedClients: [FIXTURE_CLIENT] } }),
-  });
   const fixture = createUtsFixture();
+  // The local service bindings expose the chat RPCs, which Wrangler types as plain Fetchers.
+  const workerEnv = env as Env;
 
   beforeEach(() => {
     dbState.lookupCount = 0;
     dbState.fails = false;
     userRow.pepper = 'pepper-current';
     userRow.blockedReason = null;
+    userRow.exists = true;
   });
 
-  async function utsRequest(token: string, mode = 'legacy-and-uts') {
-    const { feed } = await fixture;
+  async function utsRequest(
+    token: string,
+    options: { mode?: string; feed?: Env['UTS_FEED'] | null; workerEnv?: string } = {
+      mode: 'legacy-and-uts',
+    }
+  ) {
+    const feed = options.feed === undefined ? (await fixture).feed : options.feed;
     let downstreamCalls = 0;
     const app = new Hono<{ Bindings: Env; Variables: AuthContext }>();
-    app.use('*', createAuthMiddleware(gate));
+    app.use('*', authMiddleware);
     app.get('/test', c => {
       downstreamCalls++;
       return c.json({ callerId: c.get('callerId'), callerKind: c.get('callerKind') });
     });
-    const pending: Promise<unknown>[] = [];
-    const ctx = {
-      waitUntil: (promise: Promise<unknown>) => void pending.push(promise),
-      passThroughOnException: () => undefined,
-      props: {},
-    } as unknown as ExecutionContext;
-    const env = {
-      ...defaultEnv,
-      WORKER_ENV: 'development',
-      USER_BEARER_ACCEPT: mode,
-      UTS_FEED: feed,
-    } as unknown as Env;
+    const ctx = createExecutionContext();
+    const testEnv: Env = {
+      ...workerEnv,
+      NEXTAUTH_SECRET: defaultEnv.NEXTAUTH_SECRET,
+      WORKER_ENV: options.workerEnv ?? 'development',
+      USER_BEARER_ACCEPT: options.mode,
+      UTS_FEED: feed ?? undefined,
+    };
     const response = await app.request(
       '/test',
       { headers: { authorization: `Bearer ${token}` } },
-      env,
+      testEnv,
       ctx
     );
-    await Promise.allSettled(pending);
+    await waitOnExecutionContext(ctx);
     return { response, downstreamCalls };
   }
 
-  const mint = async (
-    claims: { aud?: string; scope?: string; sid?: string; act?: { sub: string } } = {}
-  ) => (await fixture).mint({ aud: KILO_CHAT_AUDIENCE, scope: CHAT, sub: 'user-uts-1', ...claims });
+  const chatClaims = {
+    aud: KILO_CHAT_AUDIENCE,
+    scope: CHAT,
+    sub: 'user-uts-1',
+    client_id: 'kilo-web',
+  };
+  const mint = async (claims: Partial<FixtureClaims> = {}) =>
+    (await fixture).mint({ ...chatClaims, ...claims });
 
-  it('admits a user token for the chat scope as a user caller', async () => {
+  it('keeps the unset mode legacy-only without touching the feed', async () => {
+    const { calls } = await fixture;
+    const before = { ...calls };
+    const legacy = await signToken({ audience: KILO_CHAT_AUDIENCE, env: 'development' });
+    expect((await utsRequest(legacy, {})).response.status).toBe(200);
+    expect((await utsRequest(await mint(), {})).response.status).toBe(401);
+    expect(calls).toEqual(before);
+    expect(dbState.lookupCount).toBe(1);
+  });
+
+  it('admits the exact web client and session-bound scope as a user caller', async () => {
     const { response } = await utsRequest(await mint());
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ callerId: 'user-uts-1', callerKind: 'user' });
+  });
+
+  it('refuses a token whose signature was changed before the account lookup', async () => {
+    const [header, payload, signature] = (await mint()).split('.');
+    if (!signature) throw new Error('fixture did not produce a signed JWT');
+    const first = signature[0] === 'A' ? 'B' : 'A';
+    const { response, downstreamCalls } = await utsRequest(
+      `${header}.${payload}.${first}${signature.slice(1)}`
+    );
+    expect(response.status).toBe(401);
+    expect(dbState.lookupCount).toBe(0);
+    expect(downstreamCalls).toBe(0);
   });
 
   it.each([
     ['a revoked session', { sid: FIXTURE_REVOKED_SESSION }, 401],
     ['a delegated actor', { act: { sub: 'sandbox-1' } }, 403],
     ['an unregistered scope of this audience', { scope: 'kilo-chat:badges.read' }, 403],
+    ['a combined scope', { scope: `${CHAT} kilo-chat:badges.read` }, 401],
+    ['the wrong environment', { env: 'staging' }, 401],
+    [
+      'an STS issuer and scope',
+      { iss: 'http://localhost:8825', scope: 'kilo-chat:messages.post-as-user' },
+      401,
+    ],
+    ['an expired token', { iat: 1, exp: 2 }, 401],
+    ['the mobile client', { client_id: 'kilo-mobile' }, 403],
+    ['no session', { sid: undefined }, 401],
+    ['an organization claim', { org: 'other-org' }, 403],
   ])('refuses %s before the database and the route', async (_name, claims, status) => {
     const { response, downstreamCalls } = await utsRequest(await mint(claims));
     expect(response.status).toBe(status);
@@ -329,6 +368,95 @@ describe('UTS bearer on the chat routes', () => {
     expect(downstreamCalls).toBe(0);
   });
 
+  it('refuses PATs before the account lookup', async () => {
+    const { response, downstreamCalls } = await utsRequest(createPatString());
+    expect(response.status).toBe(401);
+    expect(dbState.lookupCount).toBe(0);
+    expect(downstreamCalls).toBe(0);
+  });
+
+  it('refuses a UTS subject missing from the app database', async () => {
+    userRow.exists = false;
+    const { response, downstreamCalls } = await utsRequest(await mint());
+    expect(response.status).toBe(401);
+    expect(dbState.lookupCount).toBe(1);
+    expect(downstreamCalls).toBe(0);
+  });
+
+  it('refuses a UTS token without a feed binding and leaves dual-mode legacy usable', async () => {
+    const options = { mode: 'legacy-and-uts', feed: null };
+    const { response, downstreamCalls } = await utsRequest(await mint(), options);
+    expect(response.status).toBe(500);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(dbState.lookupCount).toBe(0);
+    expect(downstreamCalls).toBe(0);
+
+    const legacy = await signToken({ audience: KILO_CHAT_AUDIENCE, env: 'development' });
+    expect((await utsRequest(legacy, options)).response.status).toBe(200);
+  });
+
+  it('refuses when the only signed feed head is stale', async () => {
+    const stale = await createUtsFixture('production');
+    const oldTime = Date.now() - 15 * 60 * 1_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(oldTime);
+    const [bootstrap, head] = await Promise.all([
+      stale.feed.bootstrap(),
+      stale.feed.head(),
+    ]).finally(() => clock.mockRestore());
+    const { response, downstreamCalls } = await utsRequest(await stale.mint(chatClaims), {
+      mode: 'legacy-and-uts',
+      workerEnv: 'production',
+      feed: { ...stale.feed, bootstrap: async () => bootstrap, head: async () => head },
+    });
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).not.toBeNull();
+    expect(dbState.lookupCount).toBe(0);
+    expect(downstreamCalls).toBe(0);
+  });
+
+  it('does not accept the user bearer on bot HTTP, internal HTTP, or an RPC-shaped URL', async () => {
+    const { feed } = await fixture;
+    const ctx = createExecutionContext();
+    const worker = new KiloChatService(ctx, {
+      ...workerEnv,
+      GATEWAY_TOKEN_SECRET: defaultEnv.NEXTAUTH_SECRET,
+      WORKER_ENV: 'development',
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      UTS_FEED: feed,
+    });
+    const token = await mint();
+    const internalPost = {
+      userId: chatClaims.sub,
+      sandboxId: 'sandbox-1',
+      message: 'This must not be posted',
+      source: 'test',
+    };
+    const cases = [
+      {
+        path: '/bot/v1/sandboxes/sandbox-1/messages',
+        status: 401,
+        body: {
+          conversationId: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+          content: [{ type: 'text', text: 'This must not be posted' }],
+        },
+      },
+      { path: '/internal/v1/post-message-as-user', status: 403, body: internalPost },
+      { path: '/rpc/postMessageAsUser', status: 404, body: internalPost },
+    ];
+    for (const { path, status, body } of cases) {
+      const response = await worker.fetch(
+        new Request(`http://localhost:8808${path}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        })
+      );
+      expect(response.status, path).toBe(status);
+    }
+    await waitOnExecutionContext(ctx);
+    expect(dbState.lookupCount).toBe(0);
+  });
+
   it('refuses a blocked account and answers 503 while the account check fails', async () => {
     userRow.blockedReason = 'synthetic block';
     expect((await utsRequest(await mint())).response.status).toBe(401);
@@ -341,12 +469,12 @@ describe('UTS bearer on the chat routes', () => {
   });
 
   it('refuses every bearer in disabled mode', async () => {
-    const { response } = await utsRequest(await mint(), 'disabled');
+    const { response } = await utsRequest(await mint(), { mode: 'disabled' });
     expect(response.status).toBe(401);
   });
 
   it('answers 500 for a mode outside the closed set', async () => {
-    const { response } = await utsRequest(await mint(), 'on');
+    const { response } = await utsRequest(await mint(), { mode: 'on' });
     expect(response.status).toBe(500);
   });
 });

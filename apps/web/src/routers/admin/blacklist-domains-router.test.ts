@@ -6,14 +6,15 @@ jest.mock('@/lib/abuse/block-blacklisted-domains', () => {
   };
 });
 
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: {
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = {
     get: jest.fn(),
     set: jest.fn(),
     del: jest.fn(),
     eval: jest.fn(),
-  },
-}));
+  };
+  return { redisClient, getRedisClient: async () => redisClient };
+});
 
 jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual<typeof Sentry>('@sentry/nextjs'),
@@ -26,7 +27,7 @@ import { describe, expect, it, beforeEach } from '@jest/globals';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { blacklisted_domains, blacklisted_domains_settings, kilocode_users } from '@kilocode/db';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import { count, eq, inArray, sql } from 'drizzle-orm';
 import { createSessionCallerForUser } from '@/routers/test-utils';
 import { computeBlacklistStats } from '@/lib/abuse/blacklist-domain-stats';
@@ -44,6 +45,10 @@ import {
   isEmailBlacklisted,
 } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import type { User } from '@kilocode/db/schema';
+
+const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
+  '@kilocode/web-shared/lib/redis'
+);
 
 type BackfillBatch = typeof backfillBlockBlacklistedDomainsBatch;
 

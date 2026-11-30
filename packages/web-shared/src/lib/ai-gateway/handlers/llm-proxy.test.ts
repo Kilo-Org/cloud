@@ -329,7 +329,11 @@ jest.mock('@kilocode/web-shared/lib/redis', () => {
       return pipeline;
     }),
   };
-  return { redisClient: client, deferredRedisClient: client };
+  return {
+    redisClient: client,
+    getRedisClient: async () => client,
+    getDeferredRedisClient: async () => client,
+  };
 });
 jest.mock('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers');
@@ -9608,6 +9612,7 @@ describe('BYOK failover', () => {
     routeProvider: Provider,
     directByokPolicyTarget?: DirectByokPolicyTarget
   ): ProviderRoute {
+    if (typeof routeProvider.apiKey !== 'string') throw new Error('Expected a literal BYOK key');
     return {
       provider: routeProvider,
       userByok: [{ decryptedAPIKey: routeProvider.apiKey, providerId }],

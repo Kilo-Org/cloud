@@ -42,8 +42,8 @@ type KiloClawUserClientMock = {
   __restartMachineMock: AnyMock;
 };
 
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  client: {
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const client = {
     subscriptions: { retrieve: jest.fn(), update: jest.fn(), list: jest.fn() },
     subscriptionSchedules: {
       create: jest.fn(),
@@ -54,8 +54,9 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
     checkout: { sessions: { create: jest.fn(), list: jest.fn(), expire: jest.fn() } },
     billingPortal: { sessions: { create: jest.fn() } },
     invoices: { list: jest.fn() },
-  },
-}));
+  };
+  return { getStripeClient: async () => client };
+});
 
 jest.mock('next/headers', () => {
   const fn = jest.fn as (...args: unknown[]) => AnyMock;

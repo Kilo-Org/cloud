@@ -11,7 +11,8 @@ import {
 import { count, eq } from 'drizzle-orm';
 import { insertKiloClawSubscriptionChangeLog } from '@kilocode/db';
 import type { User } from '@kilocode/db/schema';
-import { client as stripeMock } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import type Stripe from 'stripe';
 
 const mockKiloclawStart = jest.fn();
 const startedResponse = {
@@ -30,6 +31,11 @@ jest.mock('@/lib/kiloclaw/kiloclaw-internal-client', () => ({
 
 let adminUser: User;
 let targetUser: User;
+let stripeMock: Stripe;
+
+beforeAll(async () => {
+  stripeMock = await getStripeClient();
+});
 
 function expectSameInstant(actual: string | null | undefined, expected: string) {
   expect(actual).not.toBeNull();

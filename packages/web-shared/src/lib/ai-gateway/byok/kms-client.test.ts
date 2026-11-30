@@ -2,17 +2,16 @@
 // tests reach it through jest.requireMock.
 jest.mock('@kilocode/web-shared/lib/redis', () => {
   const store = new Map<string, string>();
-  return {
-    redisClient: {
-      store,
-      get: jest.fn(async (key: string) => store.get(key) ?? null),
-      set: jest.fn(async (key: string, value: string) => {
-        store.set(key, value);
-        return 'OK';
-      }),
-      del: jest.fn(async (key: string) => (store.delete(key) ? 1 : 0)),
-    },
+  const redisClient = {
+    store,
+    get: jest.fn(async (key: string) => store.get(key) ?? null),
+    set: jest.fn(async (key: string, value: string) => {
+      store.set(key, value);
+      return 'OK';
+    }),
+    del: jest.fn(async (key: string) => (store.delete(key) ? 1 : 0)),
   };
+  return { redisClient, getRedisClient: jest.fn(async () => redisClient) };
 });
 
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';

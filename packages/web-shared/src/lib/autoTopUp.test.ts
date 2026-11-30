@@ -1,4 +1,3 @@
-import { client } from '@kilocode/web-shared/lib/stripe-client';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import {
   auto_top_up_configs,
@@ -49,19 +48,20 @@ jest.mock('@kilocode/web-shared/lib/email', () => ({
 }));
 
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
-  return {
-    client: {
-      invoices: {
-        create: jest.fn(function (this: void) {}),
-        update: jest.fn(function (this: void) {}),
-        pay: jest.fn(function (this: void) {}),
-      },
-      invoiceItems: {
-        create: jest.fn(function (this: void) {}),
-      },
+  const client = {
+    invoices: {
+      create: jest.fn(function (this: void) {}),
+      update: jest.fn(function (this: void) {}),
+      pay: jest.fn(function (this: void) {}),
+    },
+    invoiceItems: {
+      create: jest.fn(function (this: void) {}),
     },
   };
+  return { client, getStripeClient: async () => client };
 });
+
+const { client } = jest.requireMock<{ client: Stripe }>('@kilocode/web-shared/lib/stripe-client');
 
 // Helper to create UserForBalance from test user
 function toUserForBalance(user: User): UserForBalance {
@@ -638,7 +638,6 @@ describe('maybePerformAutoTopUp with Kilo Pass', () => {
       next_yearly_issue_at: null,
     });
 
-    const { client } = await import('@kilocode/web-shared/lib/stripe-client');
     const { maybePerformAutoTopUp } = await import('@kilocode/web-shared/lib/autoTopUp');
 
     await maybePerformAutoTopUp(user);
@@ -716,7 +715,6 @@ describe('maybePerformAutoTopUp with Kilo Pass', () => {
       bonus_percent_applied: 0.1,
     });
 
-    const { client } = await import('@kilocode/web-shared/lib/stripe-client');
     (client.invoices.create as jest.Mock).mockResolvedValue({
       id: 'inv_test_1',
       created: 1_700_000_000,
@@ -757,7 +755,6 @@ describe('invoice metadata includes traceId', () => {
       disabled_reason: null,
     });
 
-    const { client } = await import('@kilocode/web-shared/lib/stripe-client');
     (client.invoices.create as jest.Mock).mockResolvedValue({
       id: 'inv_trace_test',
       created: 1_700_000_000,
@@ -834,7 +831,6 @@ describe('invoice metadata includes traceId', () => {
       disabled_reason: null,
     });
 
-    const { client } = await import('@kilocode/web-shared/lib/stripe-client');
     (client.invoices.create as jest.Mock).mockResolvedValue({
       id: 'inv_decline_test',
       created: 1_700_000_000,

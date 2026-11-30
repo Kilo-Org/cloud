@@ -559,7 +559,18 @@ type GuardrailReportBodyProps = {
    * did to the request or the response.
    */
   failOpenNotice: string;
+  /** Shown after `failOpenNotice` when Enkrypt failed: what happens to the content that failed. */
+  failedContentNote?: string;
 };
+
+/**
+ * Whether the fail-open verdict came from the rate limit alone: only the blocking scans gate the
+ * request, so the verdict is theirs, and every one of them that failed was refused by the limit.
+ */
+function failedOpenOnRateLimit(scans: Scan[]): boolean {
+  const failed = scans.filter(scan => scan.scan === 'blocking' && scan.error !== null);
+  return failed.length > 0 && failed.every(scan => scan.error === 'rate_limited');
+}
 
 function GuardrailReportBody({
   title,
@@ -568,9 +579,10 @@ function GuardrailReportBody({
   items = [],
   notice,
   failOpenNotice,
+  failedContentNote,
 }: GuardrailReportBodyProps) {
   const { settings, scans } = report;
-  const rateLimited = scans.some(scan => scan.error === 'rate_limited');
+  const rateLimited = failedOpenOnRateLimit(scans);
   const verdictDetails =
     report.verdict === 'fail_open' && rateLimited
       ? RATE_LIMITED_FAIL_OPEN
@@ -600,6 +612,7 @@ function GuardrailReportBody({
         <p className="text-status-warning text-xs">
           {rateLimited ? "Kilo's limit on calls to Enkrypt was reached" : 'Enkrypt failed'}, so the
           guardrail failed open: {failOpenNotice}
+          {!rateLimited && failedContentNote && ` ${failedContentNote}`}
         </p>
       )}
       {notice}
@@ -648,7 +661,8 @@ export function EnkryptReportSection({ report }: { report: EnkryptGuardrailRepor
       title="Enkrypt input guardrail"
       description="How the organization's Enkrypt guardrail scanned this request."
       report={report}
-      failOpenNotice="the request was sent without a complete scan. The content that failed is treated as allowed for 5 minutes, then scanned again."
+      failOpenNotice="the request was sent without a complete scan."
+      failedContentNote="The content that failed is treated as allowed for 5 minutes, then scanned again."
       notice={
         report.settings === null && (
           <p className="text-status-destructive text-xs">

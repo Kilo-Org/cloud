@@ -176,7 +176,27 @@ describe('EnkryptReportSection rate limit', () => {
     expect(text).toContain(
       "Kilo's limit on calls to Enkrypt was reached, so the guardrail failed open: the request was sent without a complete scan."
     );
+    expect(text).not.toContain('5 minutes');
     expect(text).not.toContain('Enkrypt failed');
+  });
+
+  it('blames the blocking scan when only the log-only scan was rate limited', () => {
+    const blockingFailed: EnkryptInputScanReport = { ...rateLimitedScan, error: 'http_503' };
+    const logOnlyRateLimited: EnkryptInputScanReport = {
+      ...rateLimitedScan,
+      scan: 'log_only',
+      decision: 'error_logged',
+    };
+    const text = sectionText({
+      ...report(blockingFailed, ['block', 'log']),
+      scans: [blockingFailed, logOnlyRateLimited],
+      verdict: 'fail_open',
+    });
+
+    expect(text).toContain(
+      'Enkrypt failed, so the guardrail failed open: the request was sent without a complete scan. The content that failed is treated as allowed for 5 minutes, then scanned again.'
+    );
+    expect(text).not.toContain('Rate limited, allowed unscanned');
   });
 
   it('keeps naming an Enkrypt failure when the request was not rate limited', () => {

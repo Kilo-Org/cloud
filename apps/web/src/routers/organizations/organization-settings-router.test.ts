@@ -1835,6 +1835,79 @@ describe('organizations settings trpc router', () => {
         });
       });
 
+      describe('model_allow_list', () => {
+        afterEach(async () => {
+          // eslint-disable-next-line drizzle/enforce-delete-with-where
+          await db.delete(modelsByProvider);
+        });
+
+        it('recomputes the allow list from the current catalog when the policy is turned on', async () => {
+          await mutateOrganizationSettings(testOrganization.id, () => ({
+            model_deny_list: ['openai/gpt-4o:free'],
+            model_allow_list: ['stale/model'],
+            model_allow_list_version: 1,
+          }));
+          await db.insert(modelsByProvider).values({
+            data: buildCatalogSnapshot([
+              { slug: 'openai', models: ['openai/gpt-4o', 'openai/gpt-4.1'] },
+              { slug: 'anthropic', models: ['anthropic/claude-3-opus'] },
+            ]),
+          });
+          const caller = await createCallerForUser(owner.id);
+
+          const result = await caller.organizations.settings.updateNewModelsPolicy({
+            organizationId: testOrganization.id,
+            disable_new_models: true,
+          });
+
+          expect(result.settings).toMatchObject({
+            disable_new_models: true,
+            model_allow_list: ['anthropic/claude-3-opus', 'openai/gpt-4.1'],
+            model_allow_list_version: 1,
+          });
+        });
+
+        it('leaves the allow list alone when the policy is turned off or already on', async () => {
+          const settings = {
+            disable_new_models: true,
+            model_allow_list: ['kept/model'],
+            model_allow_list_version: 1 as const,
+          };
+          await mutateOrganizationSettings(testOrganization.id, () => settings);
+          await db.insert(modelsByProvider).values({
+            data: buildCatalogSnapshot([{ slug: 'openai', models: ['openai/gpt-4o'] }]),
+          });
+          const caller = await createCallerForUser(owner.id);
+
+          const again = await caller.organizations.settings.updateNewModelsPolicy({
+            organizationId: testOrganization.id,
+            disable_new_models: true,
+          });
+          const off = await caller.organizations.settings.updateNewModelsPolicy({
+            organizationId: testOrganization.id,
+            disable_new_models: false,
+          });
+
+          expect(again.settings).toEqual(settings);
+          expect(off.settings).toEqual({ ...settings, disable_new_models: false });
+        });
+
+        it('clears the allow list for the sync to initialize when there is no snapshot', async () => {
+          await mutateOrganizationSettings(testOrganization.id, () => ({
+            model_allow_list: ['stale/model'],
+            model_allow_list_version: 1,
+          }));
+          const caller = await createCallerForUser(owner.id);
+
+          const result = await caller.organizations.settings.updateNewModelsPolicy({
+            organizationId: testOrganization.id,
+            disable_new_models: true,
+          });
+
+          expect(result.settings).toEqual({ disable_new_models: true });
+        });
+      });
+
       it('records a no-change audit log when the policy already has the requested value', async () => {
         const caller = await createCallerForUser(owner.id);
 

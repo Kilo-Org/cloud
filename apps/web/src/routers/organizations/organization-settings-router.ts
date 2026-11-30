@@ -551,11 +551,12 @@ export const organizationsSettingsRouter = createTRPCRouter({
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {
       const { organizationId, disable_new_models } = input;
+      const prefetchedCatalog = disable_new_models ? await readCurrentModelCatalog(db) : null;
       const updatedSettings = await db.transaction(async tx => {
         let previousSettings: OrganizationSettings = {};
         const settings = await mutateOrganizationSettings(
           organizationId,
-          organization => {
+          async organization => {
             if (organization.plan !== 'enterprise') {
               throw new TRPCError({
                 code: 'FORBIDDEN',
@@ -563,7 +564,19 @@ export const organizationsSettingsRouter = createTRPCRouter({
               });
             }
             previousSettings = organization.settings;
-            return { ...organization.settings, disable_new_models };
+            const nextSettings = { ...organization.settings, disable_new_models };
+            if (!disable_new_models || organization.settings.disable_new_models === true) {
+              return nextSettings;
+            }
+            // Once the policy is on, only the sync's incremental update maintains the allow list
+            // and missed models are never repaired, so start it from the current catalog.
+            const catalog = await readModelCatalogUnderLock(tx, prefetchedCatalog);
+            return withModelAllowList(
+              nextSettings,
+              catalog
+                ? computeModelAllowList(catalog.modelIds, nextSettings.model_deny_list)
+                : undefined
+            );
           },
           tx
         );

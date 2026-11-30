@@ -302,8 +302,8 @@ const EXCEPTIONS = {
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/gateway-bearer.ts': {
     reason: `${sharedWeb}: selects the Gateway bearer family and calls the legacy verifier`,
-    signals: { 'helper-call': 3, 'helper-import': 1 },
-    pins: ["'@kilocode/web-shared/lib/user/server'"],
+    signals: { 'helper-call': 3, 'auth-library-import': 1, 'helper-import': 1 },
+    pins: ["'jsonwebtoken'", "'@kilocode/web-shared/lib/user/server'"],
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-verifier.ts': {
     reason: `${sharedWeb}: constructs the scoped kilo-gateway UTS bearer verifier`,

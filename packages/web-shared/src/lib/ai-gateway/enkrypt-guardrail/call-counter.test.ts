@@ -394,8 +394,7 @@ it('does not include the malformed Redis URL in refresh or flush warnings', asyn
   jest.mocked(getRedisClient).mockImplementationOnce(buildClient);
   jest.mocked(getDeferredRedisClient).mockImplementationOnce(buildClient);
   const limiter = createEnkryptCallRateLimiter(undefined, () => NOW);
-  const fetchFixture = jest.fn<typeof fetch>().mockResolvedValue(new Response());
-  const counter = countEnkryptCalls(fetchFixture, undefined, limiter);
+  const counter = countEnkryptCalls(async () => new Response(), undefined, limiter);
 
   expect(limiter.tryAcquire(2)).toBe(true);
   await flushPromises();

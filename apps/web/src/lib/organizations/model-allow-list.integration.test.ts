@@ -353,6 +353,36 @@ describe('reconcileModelAllowLists', () => {
     });
   });
 
+  test('leaves the batch to the next run when a row stays locked', async () => {
+    const snapshotId = await storeSnapshot();
+    const locked = await createOrg('Reconcile Locked');
+    const other = await createOrg('Reconcile Locked Neighbour');
+
+    let releaseLock = () => {};
+    const lockReleased = new Promise<void>(resolve => {
+      releaseLock = resolve;
+    });
+    let signalLocked = () => {};
+    const lockHeld = new Promise<void>(resolve => {
+      signalLocked = resolve;
+    });
+    const writer = db.transaction(async tx => {
+      await tx.execute(sql`SELECT 1 FROM organizations WHERE id = ${locked.id} FOR UPDATE`);
+      signalLocked();
+      await lockReleased;
+    });
+    await lockHeld;
+    try {
+      expect(await reconcile(snapshotId)).toEqual({ updatedCount: 0, status: 'lock_timeout' });
+    } finally {
+      releaseLock();
+    }
+    await writer;
+    expect((await settingsOf(other.id)).model_allow_list).toBeUndefined();
+
+    expect(await reconcile(snapshotId)).toEqual({ updatedCount: 2, status: 'complete' });
+  }, 30_000);
+
   test('skips a disable_new_models org whose list was marked while the batch waited', async () => {
     const snapshotId = await storeSnapshot();
     const org = await createOrg('Reconcile Concurrent Policy', { disable_new_models: true });

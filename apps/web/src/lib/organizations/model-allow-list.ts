@@ -3,6 +3,7 @@ import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import { modelsByProvider, organizations } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 import { buildModelIdToProviderSlugsIndex } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 
@@ -212,6 +213,14 @@ export async function isSnapshotSuperseded(
 
 export const MODEL_ALLOW_LIST_RECONCILE_BATCH_SIZE = 1_000;
 export const MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS = 60_000;
+/**
+ * A batch locks up to `MODEL_ALLOW_LIST_RECONCILE_BATCH_SIZE` organization rows, so a row another
+ * writer holds must not stall it, or the cron, for long. Row locks on organizations are short, so
+ * a timeout leaves the batch to the next cycle.
+ */
+const RECONCILE_LOCK_TIMEOUT = '5s';
+const RECONCILE_STATEMENT_TIMEOUT = '30s';
+const LOCK_NOT_AVAILABLE = '55P03';
 
 /**
  * The reconcile conditions and target list over `settings`, an organization's settings, in a query
@@ -268,8 +277,11 @@ function reconcileSql(settings: SQL) {
 
 export type ReconcileModelAllowListsResult = {
   updatedCount: number;
-  /** `budget_exhausted` and `superseded` leave the remaining organizations to a later cycle. */
-  status: 'complete' | 'budget_exhausted' | 'superseded';
+  /**
+   * `budget_exhausted`, `superseded` and `lock_timeout` (a batch waited too long for a row lock)
+   * leave the remaining organizations to a later cycle.
+   */
+  status: 'complete' | 'budget_exhausted' | 'superseded' | 'lock_timeout';
 };
 
 /**
@@ -288,8 +300,10 @@ export type ReconcileModelAllowListsResult = {
  * `snapshotId` is visible, and the pass then stops. A newer sync that publishes while a batch runs
  * can still have a few of its rows overwritten with this catalog; those are only organizations
  * without `disable_new_models`, and its own pass or the next one repairs them. It starts no new
- * batch after `deadline` (epoch milliseconds), but always runs the first one; whatever it does not
- * reach is picked up by the next cycle.
+ * batch after `deadline` (epoch milliseconds), but always runs the first one, so every cycle makes
+ * progress; a batch waits at most `RECONCILE_LOCK_TIMEOUT` for row locks and runs at most
+ * `RECONCILE_STATEMENT_TIMEOUT`, so that one batch stays well inside the time the sync leaves
+ * after its cutoff. Whatever it does not reach is picked up by the next cycle.
  */
 export async function reconcileModelAllowLists(params: {
   snapshotId: number;
@@ -340,7 +354,12 @@ export async function reconcileModelAllowLists(params: {
     if (candidates.length === 0) return { updatedCount, status: 'complete' };
     afterId = candidates[candidates.length - 1].id;
 
-    const { rows: updated } = await db.execute<{ id: string }>(sql`
+    let updated: Array<{ id: string }>;
+    try {
+      updated = await db.transaction(async tx => {
+        await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${RECONCILE_LOCK_TIMEOUT}'`));
+        await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${RECONCILE_STATEMENT_TIMEOUT}'`));
+        const { rows } = await tx.execute<{ id: string }>(sql`
       WITH ${paramsCte}
       UPDATE ${organizations}
       SET settings = ${organizations.settings} || jsonb_build_object(
@@ -358,6 +377,14 @@ export async function reconcileModelAllowLists(params: {
         AND NOT EXISTS (SELECT 1 FROM ${modelsByProvider} WHERE ${modelsByProvider.id} > ${snapshotId})
       RETURNING ${organizations.id} AS id
     `);
+        return rows;
+      });
+    } catch (err) {
+      if (getPostgresErrorCode(err) === LOCK_NOT_AVAILABLE) {
+        return { updatedCount, status: 'lock_timeout' };
+      }
+      throw err;
+    }
     updatedCount += updated.length;
     if (candidates.length < batchSize) return { updatedCount, status: 'complete' };
   }

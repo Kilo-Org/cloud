@@ -1,5 +1,6 @@
 name: Notify Main Workflow Failure
 
+# Out-of-band alert: keep the GitHub webhook so STS failures can still reach Slack.
 on:
   workflow_run:
     # Cloud Agent E2E is deliberately not covered: it runs only on manual

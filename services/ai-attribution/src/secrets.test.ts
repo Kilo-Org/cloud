@@ -6,7 +6,7 @@ import {
   type AiAttributionSecretName,
 } from './secrets';
 
-const NAMES: AiAttributionSecretName[] = ['NEXTAUTH_SECRET', 'ADMIN_SECRET'];
+const NAMES: AiAttributionSecretName[] = ['NEXTAUTH_SECRET', 'AI_ATTRIBUTION_ADMIN_SECRET'];
 const ETAG = '"0123456789abcdef"';
 
 function okBundle(secrets: Record<string, string>, missing: string[] = []) {
@@ -28,7 +28,7 @@ function okBundle(secrets: Record<string, string>, missing: string[] = []) {
 function stsBinding(
   bundle = okBundle({
     NEXTAUTH_SECRET: 'bundle-nextauth',
-    ADMIN_SECRET: 'bundle-admin',
+    AI_ATTRIBUTION_ADMIN_SECRET: 'bundle-admin',
   })
 ) {
   const getBundle = jest.fn(async () => bundle);
@@ -78,19 +78,18 @@ describe('readAiAttributionSecret', () => {
   });
 
   it('reads a plain Worker secret, which arrives as a string', async () => {
-    expect(await readAiAttributionSecret({ ADMIN_SECRET: 'plain-value' }, 'ADMIN_SECRET')).toBe(
-      'plain-value'
-    );
+    expect(
+      await readAiAttributionSecret({ ADMIN_SECRET: 'plain-value' }, 'AI_ATTRIBUTION_ADMIN_SECRET')
+    ).toBe('plain-value');
   });
 
   it('refuses a name the bundle does not serve without reading the legacy binding', async () => {
     const store = storeSecret('legacy-value');
-    const sts = stsBinding(okBundle({}, ['ADMIN_SECRET']));
+    const sts = stsBinding(okBundle({}, ['AI_ATTRIBUTION_ADMIN_SECRET']));
     const env = { ADMIN_SECRET: store.secret, STS: sts.binding, SECRETS_SOURCE: 'sts' };
 
-    await expect(readAiAttributionSecret(env, 'ADMIN_SECRET')).rejects.toBeInstanceOf(
-      SecretUnavailableError
-    );
+    const read = readAiAttributionSecret(env, 'AI_ATTRIBUTION_ADMIN_SECRET');
+    await expect(read).rejects.toBeInstanceOf(SecretUnavailableError);
     expect(store.get).not.toHaveBeenCalled();
   });
 
@@ -98,11 +97,14 @@ describe('readAiAttributionSecret', () => {
     const store = storeSecret('legacy-value');
     const env = { ADMIN_SECRET: store.secret, SECRETS_SOURCE: 'sts' };
 
-    await expect(readAiAttributionSecret(env, 'ADMIN_SECRET')).rejects.toThrow(
+    await expect(readAiAttributionSecret(env, 'AI_ATTRIBUTION_ADMIN_SECRET')).rejects.toThrow(
       /STS service binding is missing/
     );
     await expect(
-      readAiAttributionSecret({ ...env, SECRETS_SOURCE: 'infisical' }, 'ADMIN_SECRET')
+      readAiAttributionSecret(
+        { ...env, SECRETS_SOURCE: 'infisical' },
+        'AI_ATTRIBUTION_ADMIN_SECRET'
+      )
     ).rejects.toThrow(/SECRETS_SOURCE/);
     expect(store.get).not.toHaveBeenCalled();
   });
@@ -132,7 +134,7 @@ describe('passive secret comparison', () => {
   ] satisfies [string | undefined, string][])(
     'reports only the comparison result (%#)',
     async (other, result) => {
-      const secret = 'ADMIN_SECRET';
+      const secret = 'AI_ATTRIBUTION_ADMIN_SECRET';
       const { binding, getBundle } = stsBinding(
         other === undefined ? okBundle({}, [secret]) : okBundle({ [secret]: other })
       );
@@ -175,17 +177,17 @@ describe('passive secret comparison', () => {
     compareAdmittedSecret(
       { ...env, SECRETS_COMPARE_ENABLED: 'false' },
       ctx,
-      'ADMIN_SECRET',
+      'AI_ATTRIBUTION_ADMIN_SECRET',
       'synthetic-legacy'
     );
     compareAdmittedSecret(
       { ...env, ENVIRONMENT: 'staging' },
       ctx,
-      'ADMIN_SECRET',
+      'AI_ATTRIBUTION_ADMIN_SECRET',
       'synthetic-legacy'
     );
     expect(work).toHaveLength(0);
-    compareAdmittedSecret(env, refused, 'ADMIN_SECRET', 'synthetic-legacy');
+    compareAdmittedSecret(env, refused, 'AI_ATTRIBUTION_ADMIN_SECRET', 'synthetic-legacy');
     expect(work).toHaveLength(1);
     await Promise.all(work);
     expect(getBundle).not.toHaveBeenCalled();

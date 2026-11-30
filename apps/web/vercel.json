@@ -28,7 +28,7 @@
       "requestMethod": "GET"
     },
     "cleanup-api-request-log": {
-      "schedule": "*/5 * * * *",
+      "schedule": "0 * * * *",
       "path": "/api/cron/cleanup-api-request-log",
       "requestMethod": "GET"
     },

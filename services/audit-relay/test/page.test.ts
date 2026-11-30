@@ -23,6 +23,38 @@ it('states the exact range, first observation, read-only next step, and existing
   expect(readme).toContain(`<a id="${HOLE_RUNBOOK.split('#')[1]}"></a>`);
 });
 
+it.each([
+  ['production', undefined, 'AUDIT_RELAY_SLACK_WEBHOOK_PAGE'],
+  ['production', 'legacy', 'AUDIT_RELAY_SLACK_WEBHOOK_PAGE'],
+  ['production', 'sts', 'O11Y_SLACK_WEBHOOK_PAGE'],
+  ['staging', undefined, 'AUDIT_RELAY_SLACK_WEBHOOK_PAGE'],
+  ['staging', 'sts', 'AUDIT_RELAY_SLACK_WEBHOOK_PAGE'],
+] as const)('uses the paging key in %s with selector %s', async (environment, source, name) => {
+  const STS: BundleBinding = {
+    async getBundle() {
+      return {
+        status: 'ok',
+        workload: 'audit-relay',
+        environment,
+        stale: false,
+        secrets: { [name]: { value: SLACK_WEBHOOK, version: 1 } },
+        missing: [],
+        etag: `"${'a'.repeat(20)}"`,
+        fetchedAt: new Date().toISOString(),
+      };
+    },
+  };
+  const http = recordingFetch(axiomOk);
+  vi.stubGlobal('fetch', http.impl);
+  const bindings = {
+    STS,
+    AUDIT_ENVIRONMENT: environment,
+    ...(source === undefined ? {} : { SECRETS_SOURCE: source }),
+  };
+  expect(await pageArchiveHole(bindings, 'sts:tokens', hole)).toBe(true);
+  expect(http.requests).toHaveLength(1);
+});
+
 it('does not post when the secret becomes available after the deadline', async () => {
   vi.useFakeTimers();
   const reached = Promise.withResolvers<void>();
@@ -36,7 +68,7 @@ it('does not post when the secret becomes available after the deadline', async (
   const http = recordingFetch(axiomOk);
   vi.stubGlobal('fetch', http.impl);
   const attempt = pageArchiveHole(
-    { STS, AUDIT_ENVIRONMENT: 'production' },
+    { STS, AUDIT_ENVIRONMENT: 'production', SECRETS_SOURCE: 'sts' },
     'sts:production:tokens:0',
     hole
   );
@@ -48,7 +80,7 @@ it('does not post when the secret becomes available after the deadline', async (
     workload: 'audit-relay',
     environment: 'production',
     stale: false,
-    secrets: { AUDIT_RELAY_SLACK_WEBHOOK_PAGE: { value: SLACK_WEBHOOK, version: 1 } },
+    secrets: { O11Y_SLACK_WEBHOOK_PAGE: { value: SLACK_WEBHOOK, version: 1 } },
     missing: [],
     etag: `"${'a'.repeat(20)}"`,
     fetchedAt: new Date().toISOString(),

@@ -88,9 +88,36 @@ const EXPECTED: Expected[] = [
     carveOut: true,
   },
   {
+    workload: 'ci-cloud-catalog-merge',
+    stsEnvironment: 'production',
+    environment: 'production-catalog-merge',
+    workflow: 'kilo-mcp-catalog.yml',
+    events: ['push'],
+    secrets: ['MCP_CATALOG_TOKEN_SECRET'],
+    carveOut: false,
+  },
+  {
+    workload: 'ci-cloud-extension-release',
+    stsEnvironment: 'production',
+    environment: 'release',
+    workflow: 'extension-store-release.yml',
+    events: ['workflow_dispatch'],
+    secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    carveOut: false,
+  },
+  {
     workload: 'ci-kilo-app-release',
     stsEnvironment: 'production',
     environment: 'release',
+    workflow: 'kilo-app-release.yml',
+    events: ['push', 'schedule', 'workflow_dispatch'],
+    secrets: ['EXPO_TOKEN', 'KILOCODE_MAINTAINER_APP_KEY'],
+    carveOut: false,
+  },
+  {
+    workload: 'ci-kilo-app-release-preflight',
+    stsEnvironment: 'production',
+    environment: 'release-expo-preflight',
     workflow: 'kilo-app-release.yml',
     events: ['push', 'schedule', 'workflow_dispatch'],
     secrets: ['EXPO_TOKEN'],
@@ -119,8 +146,10 @@ const EXPECTED: Expected[] = [
 const GITHUB_ENVIRONMENTS = [
   'production',
   'staging',
+  'production-catalog-merge',
   ...VERCEL_STAGE.map(stage => stage.environment),
   'release',
+  'release-expo-preflight',
   'kilo-mcp-release',
   'cloud-agent-e2e',
   'cloud-agent-runtime-publication',
@@ -300,6 +329,11 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
         { workload: policy.workload }
       );
       if (outcome.status === 'verified') {
+        if (policy.workload === 'ci-cloud-catalog-merge' && environment === 'production') {
+          expect(outcome.workload).toBe('ci-deploy-cloud-mcp-catalog');
+          expect(policyIndex.get('production', outcome.workload)?.secrets).toEqual([]);
+          continue;
+        }
         expect(
           EXPECTED.some(
             other =>

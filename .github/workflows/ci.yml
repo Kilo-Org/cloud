@@ -793,7 +793,7 @@ jobs:
         run: node --test scripts/verifier-inventory.test.mjs
 
       - name: Browser ACL inventory
-        run: node --test scripts/browser-acl-inventory.test.mjs
+        run: node --test scripts/browser-acl-inventory.test.mjs scripts/browser-acl-inventory-fix.test.mjs
 
   # One producer for the tRPC declarations. Both matrices used to run the
   # trpc-declarations action behind `matrix.group == 'trpc'`, so a cache miss

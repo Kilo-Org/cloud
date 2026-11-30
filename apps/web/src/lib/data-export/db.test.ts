@@ -235,6 +235,35 @@ describe('when the app reads secrets from STS', () => {
     await Promise.all([first, second]);
     expect(reads).toBe(1);
   });
+
+  it('waits for an in-flight initialization and closes its pool', async () => {
+    const credential = Promise.withResolvers<string>();
+    process.env.SECRETS_SOURCE = 'sts';
+    installServerSecretRead(() => credential.promise);
+
+    // The isolated module must capture the selector afresh and use the pool prototype we spy on.
+    await jest.isolateModulesAsync(async () => {
+      const { pg } = await import('@kilocode/db/client');
+      const end = jest.spyOn(pg.Pool.prototype, 'end');
+      try {
+        const { getDataExportDb, closeDataExportDbConnection } = await import('./db');
+        const firstUse = getDataExportDb();
+        let closed = false;
+        const close = closeDataExportDbConnection().then(() => {
+          closed = true;
+        });
+        await Promise.resolve();
+        expect(closed).toBe(false);
+        expect(end).not.toHaveBeenCalled();
+
+        credential.resolve(VALID_EXPORT_URL);
+        await Promise.all([firstUse, close]);
+        expect(end).toHaveBeenCalledTimes(1);
+      } finally {
+        end.mockRestore();
+      }
+    });
+  });
 });
 
 describe('when the process reads its environment', () => {

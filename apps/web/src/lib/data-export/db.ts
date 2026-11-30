@@ -259,6 +259,8 @@ async function createDataExportClient(): Promise<DataExportClient> {
 
 /** Closes the export database pool. For test teardown and script shutdown. */
 export async function closeDataExportDbConnection(): Promise<void> {
+  // A first use can still be reading the connection URL. Close the pool it creates, if any.
+  if (creating) await creating.catch(() => null);
   if (!cached) return;
   const { pool } = cached;
   cached = null;

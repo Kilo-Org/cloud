@@ -3,11 +3,10 @@
 # Each row applies only to these exact source bytes. Review the complete source before changing a row.
 # For a symlink, the digest covers the link payload, a NUL separator, and the target bytes.
 # Percent-escape the first character of each marker within a path so it is not embedded in this file.
-.github/actions/sts-bundle/README.md	63d6cde0abd86573cb7de859d84801544221d7d9de36b8d87699c79beacf0a46	none
-.github/actions/sts-bundle/action.yml	a6fe77c673c1162c677fb9225a4d2251f0ec6ed466054fed5278d23330eae64e	none
+.github/actions/sts-bundle/README.md	257e424e1e555ca1218a3c2cb90c3cb0365f2f668dc4f0fa53665b50cf88ec99	none
+.github/actions/sts-bundle/action.yml	80217622640e6d01c10d57f994c9ca80067aa90bfb8a5e2e1db68264deac07b7	none
 .github/workflows/deploy-production.yml	f2987897bf1c2e4d1338956782779334ba69b6a0891111864da2fbaeb0aabb42	none
 .github/workflows/deploy-staging.yml	6e92174921e9d8229a645726ab4171d59f2e09a8df0a905fd88ddac32f9dc632	none
-.github/workflows/kilo-app-changelog-history.yml	3036a034040f33f37028e633cd025c623301b8cafece408511375f2c1063f196	none
 .plans/contributor-champion-credits.md	755e95413d89df1ce7c56cc44f2736534f19ddad1cd74422ac0e5503752c58e1	none
 .plans/kilo-pass-welcome-promo-card-fingerprint-guard.md	6f3360e4967af6a8eb35259e5c99db05317d24b4b41dac88ea95f155457c286a	none
 .plans/kiloclaw-billing-credits.md	fa0de605a4bc0a7fb39f203102b78906df5b0bf6f8163a19344587b6dac92cce	none
@@ -1148,12 +1147,11 @@ services/cloud-agent-next/wrapper/src/kilo-api.ts	b44bc976f6544812838a584a77262e
 services/cloud-agent-next/wrapper/src/redact-output.test.ts	9be52ac769395c456b75bd0b57174c53812178b3bdc69857cfd72534f11a0344	none
 services/cloud-agent-next/wrapper/src/redact-output.ts	df2185cd8200c3d21c8a984bb86f5ee39afef6d22173ef53d7da7b162cf27507	none
 services/cloud-agent-next/wrapper/src/sentry.test.ts	e8fc7ccff1807f834da31172a1e124c8aea12ebc36de4051df3f5197694318c2	none
-services/code-review-infra/README.md	9c4f4f11aa9fe23b24b85a4fe251103da886c5e84ebf9b11a546d214f3153309	none
+services/code-review-infra/README.md	924c1b99309fa06284f4b467b462a10fd8ce454149744f5467c729fbc14870cb	none
 services/code-review-infra/src/backend-auth.ts	de172a771b2ff02e98de21e91a0bd89ac5dd20eb0af80d230ca0c905d7e6050b	none
-services/code-review-infra/src/secrets-compare.test.ts	506911bbdcd9b69a41ea4301eb12756cb301dbe1c284e498bebe4c3f1d2301ab	none
-services/code-review-infra/src/secrets.ts	2bab5eaa8f07db42e7563d7e41fc11569516a39528e230049870726ab96bbf35	none
-services/code-review-infra/src/status-callback-auth.ts	781ef1c99196d9a42f2e66d7a7109e72dcfc6fe1458b1e43f2885b8faa53aaa0	none
-services/code-review-infra/wrangler.jsonc	192250154bda8d22783de70afdfaf7421ce9ace05f7cdb079da415cce13bef74	none
+services/code-review-infra/src/secrets-compare.test.ts	25dc50586c12bde94221fd11afb780f546264ea0ba1f1cd6d5fb71c9fc3ab383	none
+services/code-review-infra/src/status-callback-auth.ts	b90b1c85337dd98387d1b11dab0faf72f7cabb7d5a78612b9d66da3c94e57a5a	none
+services/code-review-infra/wrangler.jsonc	26fada08fa1af3c9b1408147c63a16a944de18d6752153582841d59646b47e8e	none
 services/container-usage-meter/RUNBOOK.md	ce86b5227210c31069c060de86b8468a38a33bfe0704fb647dd84320c0f37187	none
 services/container-usage-meter/src/secrets.ts	f9b9ef3835b83b0588d12e21d528d02bf46b2ab2c38c6add981c3cfe0a10fce8	none
 services/container-usage-meter/wrangler.jsonc	a064eed2b9d201432549df3455884859df5982235f1cb6fb981cb0def2854237	none
@@ -1360,7 +1358,6 @@ services/sts/policy/ci-deploy-cloud.yaml	3c33627a7724e5bc8fad932589d572eecd885f3
 services/sts/policy/ci-kilocode-opencode-watch.yaml	8d2a2d713985891748603ecf083f56464237f26de6e31d99c3197d4a51eccc7d	none
 services/sts/policy/cloud-agent-next.yaml	9fa5ec416a7049be6b6d171a2f4ea48fc693cce9b3173c0b980aeaa47ceb11aa	none
 services/sts/policy/git-token-service.yaml	2c1b715610ce00626de75d3b69269222c62057492ff15dc24285f0baa202fee1	none
-services/sts/policy/kilo-code-review-worker.yaml	d45391480573032f4069c8d1cfba4a69882bd3bb7c1c60884e6f61b448e1d09c	none
 services/sts/policy/kilo-mcp.yaml	824aa0607351e0ab02025464391820eeec0bf6a43017cbfa268206e1e05d48f7	none
 services/sts/policy/kiloclaw.yaml	9a24d29a7ec3c18b5c8e1575f61a70baf3ca09ecfb99d6745bbc6257865945d7	none
 services/sts/policy/migration-proxy.yaml	6cedc8726bfdfee685c29810c31f298224451734f047fc0e29369d6079566316	none
@@ -1396,15 +1393,15 @@ services/sts/test/fixtures/e2e/probe.ts	b580c3227c50549351462069ae1ae61a9521056f
 services/sts/test/fixtures/e2e/replica-sweep-check.ts	153cdda6e44b4a144806020beaf0db1cbdccb4612217f27276972c3416681d87	inert
 services/sts/test/fixtures/e2e/sts.ts	e673c43a5d92160075b87f464dc9c79b9b5064d6df7b8b18f3b86fa02899623c	none
 services/sts/test/repo/bouncer-app-scopes.test.ts	c041f7a23c9891d7740a8d7e28aa9778ab3419a899abd28db26760f137a23bc0	none
-services/sts/test/repo/policy-reader-names.test.ts	87b50fc3c1bf4f0ccc9f78809aca40288ddca84eefd868d873b905c70bacc020	none
+services/sts/test/repo/policy-reader-names.test.ts	0928d149bd32145a780be8afdb33c375fdc16a2118181cb8a1f31b1e801548f6	none
 services/sts/test/repo/secrets-copier-batch-d.test.ts	1dc56a15f762d515b8844ddb7095df5ad358ca13091fa125101668543d9e05f3	none
 services/sts/test/repo/secrets-copier-cloud-agent-next.test.ts	61aed92c20d19cac586d0a4febcb487fa6e21e57906baa3da549ac761c9e70b4	none
 services/sts/test/repo/secrets-copier-kilo-ops.test.ts	f121511d38941d3edcadd3bb85f453f3db72b817efc16d3804fcf0c985b6d051	none
-services/sts/test/repo/secrets-copier.test.ts	a20625fa3b63f4d0fdd671dc12814184847d3554ae54681fd35493b0dc8580a9	none
+services/sts/test/repo/secrets-copier.test.ts	246d00f4c803cdedd949962d323c6fd517236ce1f306cf99be868ee7c95426ef	none
 services/sts/test/repo/worker-configs.ts	74078ec552876b3671f9902984dd3fb33141c2145bde757b44c5e311a831750a	none
 services/sts/test/worker/attest.test.ts	10c6d640fdb3a24280982167a7ae1ada86fe6ef86ef6996703c9ef21f400068e	none
 services/sts/test/worker/bundle-do.test.ts	7fb654147fffaeb8a0a494e21dd3e33f444857f4ddfc499bd042cdfcfdeb7ae8	none
-services/sts/test/worker/ci-cloud-policies.test.ts	6a478463d559e1c4bd40c06518dcb77d5f9e5f61b755f88e26c6a6a4a7a043c4	none
+services/sts/test/worker/ci-cloud-policies.test.ts	19d8949b3a03057fbecb5ddc3d4e96cb21b986634caea314162dbb7b0da99979	none
 services/sts/test/worker/ci-kilocode-policies.test.ts	dd269450838e4aba0493e8618dbdf38ad5a7b491f3d85790c3f0c3ff3b80925e	none
 services/sts/test/worker/cloud-deploy-policy.test.ts	278762cafc553f02e782391f955f3a06b24b2fd00170cc465a24593caaf500db	none
 services/sts/test/worker/deploy-token.test.ts	17b890e78875027e40509d348ff4df7fa211658f0a4a015817cd7c0adf4f4f05	none

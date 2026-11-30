@@ -2770,8 +2770,15 @@
     {
       "idx": 395,
       "version": "7",
-      "when": 1796073910462,
-      "tag": "0395_backfill_candidate_indexes",
+      "when": 1796070568727,
+      "tag": "0395_numeric_ids",
+      "breakpoints": true
+    },
+    {
+      "idx": 396,
+      "version": "7",
+      "when": 1796070574693,
+      "tag": "0396_numeric_id_defaults",
       "breakpoints": true
     }
   ]

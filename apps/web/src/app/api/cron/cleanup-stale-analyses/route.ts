@@ -12,6 +12,7 @@ import {
 } from '@/lib/security-agent/db/security-analysis';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 if (!CRON_SECRET) {
   throw new Error('CRON_SECRET is not configured in environment variables');
@@ -36,13 +37,14 @@ const STALE_ANOMALY_THRESHOLD = 10;
  * Recommended schedule: Every 15 minutes
  */
 export async function GET(request: Request) {
+  const cronSecret = await readServerSecret('CRON_SECRET', CRON_SECRET).catch(() => '');
   // Verify authorization
   const authHeader = request.headers.get('authorization');
 
   // Check if authorization header matches the secret
   // Vercel sends: Authorization: Bearer <CRON_SECRET>
-  const expectedAuth = `Bearer ${CRON_SECRET}`;
-  if (authHeader !== expectedAuth) {
+  const expectedAuth = `Bearer ${cronSecret}`;
+  if (!cronSecret || authHeader !== expectedAuth) {
     cronWarn(
       'SECURITY: Invalid CRON job authorization attempt: ' +
         (authHeader ? 'Invalid authorization header' : 'Missing authorization header')

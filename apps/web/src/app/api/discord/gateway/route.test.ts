@@ -69,14 +69,16 @@ const fetchMock = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
 const originalFetch = global.fetch;
 
 async function startListener() {
+  const clientCount = clients.length;
+  const previousOwner = mockListenerId;
   const request = GET(
     new NextRequest('http://localhost:3000/api/discord/gateway', {
       headers: { authorization: 'Bearer fixture-cron' },
     })
   );
   requests.push(request);
-  const client = clients[clients.length - 1];
-  const previousOwner = mockListenerId;
+  await until(() => clients.length > clientCount);
+  const client = clients[clientCount];
   client.emit(Events.ClientReady, { user: { id: botId } });
   await until(() => mockListenerId !== previousOwner);
   await setImmediate();

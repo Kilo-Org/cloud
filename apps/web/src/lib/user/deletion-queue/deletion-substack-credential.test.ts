@@ -586,7 +586,7 @@ describe('Substack credential storage', () => {
     const actor = await insertTestUser({ is_admin: true });
     await db.insert(user_deletion_provider_credentials).values({
       provider_scope: UserDeletionProviderScope.Substack,
-      encrypted_material: encryptDeletionCredential(
+      encrypted_material: await encryptDeletionCredential(
         JSON.stringify({ cookie: 'connect.sid=abc', totpSecret: 'bad!' })
       ),
       updated_by_kilo_user_id: actor.id,

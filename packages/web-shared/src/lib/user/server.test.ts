@@ -77,6 +77,8 @@ import {
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { KILO_TOKEN_ADMISSION_OBSERVATION_FLAG } from '@kilocode/worker-utils/kilo-token-admission-observation';
 import { gatewayRateLimitKey } from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
+import { resolveGatewayCaller } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   KILO_TOKEN_MAX_LIFETIME_SECONDS,
   KILO_TOKEN_VERSION,
@@ -509,6 +511,41 @@ describe('getUserFromAuth', () => {
 
     expect(result.user).toBeNull();
     expect(result.credentialsRejected).toBe(true);
+  });
+
+  test('returns 503 instead of anonymous access when a bearer signer is unavailable', async () => {
+    const token = signPolicyClaims({
+      version: KILO_TOKEN_VERSION,
+      kiloUserId: 'signer-unavailable-fixture',
+      apiTokenPepper: 'fixture-pepper',
+      env: process.env.NODE_ENV,
+      aud: KILO_GATEWAY_AUDIENCE,
+    });
+    mockHeaders.mockResolvedValue(new Headers({ authorization: `Bearer ${token}` }));
+    const read = jest
+      .fn<Promise<string>, [string, string]>()
+      .mockRejectedValue(new Error('STS denied'));
+    installServerSecretRead(read);
+    try {
+      const auth = await getUserFromAuth({
+        adminOnly: false,
+        expectedAudience: KILO_GATEWAY_AUDIENCE,
+      });
+      const caller = resolveGatewayCaller(auth, { allowAnonymous: true, ipAddress: '192.0.2.1' });
+
+      expect(read).toHaveBeenCalledWith('NEXTAUTH_SECRET', NEXTAUTH_SECRET);
+      expect(caller.kind).toBe('rejected');
+      if (caller.kind !== 'rejected') return;
+      expect(caller.response).toBe(auth.authFailedResponse);
+      expect(caller.response.status).toBe(503);
+      await expect(caller.response.json()).resolves.toEqual({
+        success: false,
+        error: 'Token verification unavailable',
+      });
+      expect(mockGetServerSession).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
   });
 
   test('does not flag a request that presented no credential', async () => {

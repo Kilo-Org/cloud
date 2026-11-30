@@ -25,7 +25,7 @@ import {
 import { createWorkerAdminFetch } from './ai-gateway/worker-admin-fetch';
 import { recordUsageInPrimaryRegion } from './ai-gateway/usage-record-client';
 import { deliverCreditEventWireBody } from './bouncer/client';
-import { installInternalApiSecretRead } from './internal-api-secret';
+import { installServerSecretRead } from './server-secret';
 import { dispatchSpendAlertPush } from './notifications-worker-client';
 
 // Each shared sender keeps its own header and failure contract: an app (web or AI gateway)
@@ -65,14 +65,14 @@ beforeEach(() => {
   jest.clearAllMocks();
   delete process.env.SECRETS_SOURCE;
   installedRead.mockResolvedValue(DELIVERED);
-  globalThis.__kilocodeInternalApiSecretRead = undefined;
+  globalThis.__kilocodeServerSecretRead = undefined;
   global.fetch = fetchMock as unknown as typeof fetch;
   fetchMock.mockImplementation(async () => Response.json({ perRecipient: [] }));
 });
 
 afterEach(() => {
   delete process.env.SECRETS_SOURCE;
-  globalThis.__kilocodeInternalApiSecretRead = undefined;
+  globalThis.__kilocodeServerSecretRead = undefined;
 });
 
 describe.each([
@@ -80,7 +80,7 @@ describe.each([
   ['an app with the installed read', true, DELIVERED],
 ])('in %s', (_name, installed, expected) => {
   beforeEach(() => {
-    if (installed) installInternalApiSecretRead(installedRead);
+    if (installed) installServerSecretRead(installedRead);
     else process.env.SECRETS_SOURCE = 'sts';
   });
 
@@ -109,7 +109,7 @@ describe.each([
 
 describe('when STS cannot deliver the secret', () => {
   beforeEach(() => {
-    installInternalApiSecretRead(installedRead);
+    installServerSecretRead(installedRead);
     installedRead.mockRejectedValue(denial());
   });
 
@@ -177,7 +177,7 @@ describe('when STS cannot deliver the secret', () => {
 });
 
 it('an empty delivered secret keeps the missing-configuration answer', async () => {
-  installInternalApiSecretRead(installedRead);
+  installServerSecretRead(installedRead);
   installedRead.mockResolvedValue('');
   await expect(deliverCreditEventWireBody({ eventId: 'e-1' })).resolves.toEqual({
     delivered: false,

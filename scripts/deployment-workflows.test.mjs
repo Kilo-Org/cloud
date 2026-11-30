@@ -3214,12 +3214,10 @@ const STS_TWINS = [
   [workers, 'deploy-uts-feed-after-uts'],
   [runtimePublish, 'publish'],
 ];
-// The switch each file compares against 'sts', exactly as the workflow text writes it (a condition
-// wraps it in parentheses). Runtime publication uses the production switch; the catalog index
-// has its own switch. A test below evaluates these to pin behaviour.
+// Workers use their target's switch; runtime publication and the catalog index select independently.
 const WORKERS_TOKEN_SOURCE =
   "vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE";
-const PRODUCTION_TOKEN_SOURCE = 'vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE';
+const RUNTIME_TOKEN_SOURCE = 'vars.DEPLOY_TOKEN_SOURCE_RUNTIME';
 const CATALOG_TOKEN_SOURCE = 'vars.DEPLOY_TOKEN_SOURCE_CATALOG';
 const STS_ONLY_STEPS = new Set([
   'Check DEPLOY_TOKEN_SOURCE',
@@ -3266,8 +3264,9 @@ function asSecretJob(job) {
 /** The switch a file's twins compare against 'sts'. */
 const tokenSource = file => {
   if (file === workers) return WORKERS_TOKEN_SOURCE;
-  if (file === mcpCatalog) return CATALOG_TOKEN_SOURCE;
-  return PRODUCTION_TOKEN_SOURCE;
+  if (file === runtimePublish) return RUNTIME_TOKEN_SOURCE;
+  assert.equal(file, mcpCatalog);
+  return CATALOG_TOKEN_SOURCE;
 };
 
 test('each STS twin is its deploy job plus only the token steps', () => {
@@ -3429,9 +3428,8 @@ function jobRuns(job, { vars, target_environment }) {
   return value !== '' && value !== false && value !== undefined && value !== null;
 }
 
-test('the deploy-token switch isolates targets and the catalog index', () => {
-  // The rule without the workflow text: catalog uses its own switch; Worker deploys and
-  // runtime publication use their target's switch, falling back to the repo-wide variable.
+test('the deploy-token switch isolates Worker targets, runtime publication and the catalog index', () => {
+  // Only Worker deploys fall back to the repository-wide switch.
   const selected = (vars, target_environment) =>
     (target_environment === 'staging'
       ? vars.DEPLOY_TOKEN_SOURCE_STAGING
@@ -3457,6 +3455,8 @@ test('the deploy-token switch isolates targets and the catalog index', () => {
       { DEPLOY_TOKEN_SOURCE: 'sts', DEPLOY_TOKEN_SOURCE_PRODUCTION: 'secret' },
     ],
     ['uppercase', { DEPLOY_TOKEN_SOURCE_STAGING: 'STS' }],
+    ['runtime sts', { DEPLOY_TOKEN_SOURCE_RUNTIME: 'sts' }],
+    ['runtime rollback', { DEPLOY_TOKEN_SOURCE_RUNTIME: 'secret', DEPLOY_TOKEN_SOURCE: 'sts' }],
     ['catalog sts', { DEPLOY_TOKEN_SOURCE_CATALOG: 'sts' }],
     ['catalog rollback', { DEPLOY_TOKEN_SOURCE_CATALOG: 'secret', DEPLOY_TOKEN_SOURCE: 'sts' }],
   ];
@@ -3468,9 +3468,11 @@ test('the deploy-token switch isolates targets and the catalog index', () => {
       for (const [name, vars] of VAR_SETS) {
         const where = `${id} with ${name} for ${target_environment}`;
         const source =
-          file === mcpCatalog
-            ? vars.DEPLOY_TOKEN_SOURCE_CATALOG
-            : selected(vars, target_environment);
+          file === runtimePublish
+            ? vars.DEPLOY_TOKEN_SOURCE_RUNTIME
+            : file === mcpCatalog
+              ? vars.DEPLOY_TOKEN_SOURCE_CATALOG
+              : selected(vars, target_environment);
         const wantSts = source?.toLowerCase() === 'sts';
         assert.equal(
           jobRuns(file.jobs[`${id}-sts`], { vars, target_environment }),

@@ -284,7 +284,7 @@ describe('drizzle', () => {
 
         // The environment POSTGRES_URL is never a fallback for a failed STS read.
         await expect(stsDrizzle.pool.query('select 1')).rejects.toBe(failure);
-        expect(read).toHaveBeenCalledWith('POSTGRES_URL', 'postgres://env.example/never-used');
+        expect(read).toHaveBeenCalledWith('POSTGRES_URL', '');
         await stsDrizzle.closeAllDrizzleConnections();
       });
     });

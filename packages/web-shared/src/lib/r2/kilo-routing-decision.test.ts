@@ -110,7 +110,7 @@ test.each([
   );
 });
 
-test('reads the STS secret access key at upload time and skips the upload when it is empty', async () => {
+test('reports a blank selected STS access key at upload time without uploading', async () => {
   delete process.env.R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY;
   const read: ServerSecretRead = async () => '';
   read.fromSts = () => true;
@@ -127,10 +127,10 @@ test('reads the STS secret access key at upload time and skips the upload when i
   }
 
   expect(fakeR2.send).not.toHaveBeenCalled();
-  expect(errorExceptInTest).not.toHaveBeenCalled();
-  expect(console.debug).toHaveBeenLastCalledWith(
-    '[kilo-routing-decision] capture disabled: missing configuration',
-    { accessKeyIdConfigured: true, secretAccessKeyConfigured: false }
+  expect(errorExceptInTest).toHaveBeenCalledTimes(1);
+  expect(errorExceptInTest).toHaveBeenCalledWith(
+    '[kilo-routing-decision] failed to archive metadata',
+    expect.objectContaining({ stage: 'upload', errorType: 'SecretUnavailableError' })
   );
 });
 

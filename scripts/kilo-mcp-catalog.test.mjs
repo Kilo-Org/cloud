@@ -274,44 +274,28 @@ function assertSingleKiloCliCacheWriter(workflow) {
   );
 }
 
-/**
- * A frozen-lockfile install of the web closure resolves ~2.5k packages. The
- * shared store is content-addressed, so a run that arrives with a new lockfile
- * only adds what it does not hold yet; setup-node's pnpm cache is keyed by the
- * lockfile hash with no restore key, so that run restores no store at all and
- * downloads the whole closure from the registry.
- */
-function assertPnpmStoreSteps(job, gate, jobName) {
+function assertPnpmCacheSteps(job, gate, jobName) {
   const pnpm = findStep(
     job,
     step => (step.uses ?? '').startsWith('pnpm/action-setup@'),
     'sets up pnpm'
   );
-  const mount = findStep(
-    job,
-    step => step.uses === './.github/actions/pnpm-store',
-    'mounts the shared pnpm store'
-  );
-  assert.equal(mount.if, gate, `${jobName}: the store mount is gated on catalog-relevant changes`);
   const node = findStep(
     job,
     step => (step.uses ?? '').startsWith('actions/setup-node@'),
     'sets up Node'
   );
-  assert.equal(
-    node.with?.cache,
-    undefined,
-    `${jobName}: a lockfile-keyed setup-node cache restores nothing on a lockfile move; the store replaces it`
-  );
-  const mountIndex = job.steps.indexOf(mount);
+  assert.equal(node.with?.cache, 'pnpm', `${jobName}: setup-node restores the pnpm cache`);
+  assert.equal(node.if, gate, `${jobName}: the cache is gated on catalog-relevant changes`);
   assert.ok(
-    job.steps.indexOf(pnpm) < mountIndex && mountIndex < job.steps.indexOf(node),
-    `${jobName}: pnpm, then the store mount, then Node`
+    !job.steps.some(step => /(?:^useblacksmith\/stickydisk@|\/pnpm-store$)/.test(step.uses ?? '')),
+    `${jobName}: the cache must not use a shared sticky disk`
   );
+  const nodeIndex = job.steps.indexOf(node);
   const installIndex = job.steps.findIndex(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
   assert.ok(
-    mountIndex < installIndex,
-    `${jobName}: the store must be mounted before the install it warms`
+    job.steps.indexOf(pnpm) < nodeIndex && nodeIndex < installIndex,
+    `${jobName}: set up pnpm and restore its cache before the install`
   );
 }
 
@@ -537,7 +521,7 @@ function validate(workflow) {
     'PR dump must not use the personal CLI credential'
   );
   assertKiloCliSteps(pr, changeGate, 'PR job', kiloCacheRestore);
-  assertPnpmStoreSteps(pr, changeGate, 'PR job');
+  assertPnpmCacheSteps(pr, changeGate, 'PR job');
 
   // One install pass covers the wiring check and the dump. Splitting it back
   // into a root-only pass and a wider pass resolves and links the same
@@ -735,7 +719,7 @@ function validate(workflow) {
     step => step.id === 'package'
   );
   assertSingleKiloCliCacheWriter(workflow);
-  assertPnpmStoreSteps(prepare, prepareChangeGate, 'catalog preparation');
+  assertPnpmCacheSteps(prepare, prepareChangeGate, 'catalog preparation');
   const mergeSkill = findStep(
     merge,
     step => step.run === mergeSkillCommand,
@@ -812,7 +796,9 @@ function validate(workflow) {
     assert.match(ids.run ?? '', /keys\[\]/, 'each version contributes its procedure paths');
     assert.match(ids.run ?? '', /sort -u/, 'the union is deduped');
     // `git log` and `git show` need both the history and every catalog blob.
-    const checkout = job.steps.find(step => step.uses?.startsWith('actions/checkout@'));
+    const checkout = job.steps.find(
+      step => step.uses === 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b'
+    );
     assert.equal(checkout?.with?.['fetch-depth'], 0, 'the history walk needs the full clone');
     assert.equal(checkout.with.filter, undefined, 'load historical catalogs before pruning');
     assert.match(
@@ -1266,42 +1252,46 @@ for (const [name, defect] of [
     },
   ],
   [
-    'pnpm store mount removed from the PR job',
-    workflow => dropStep(workflow, prJobName, step => step.uses === './.github/actions/pnpm-store'),
-  ],
-  [
-    'pnpm store mount removed from the merge job',
-    workflow =>
-      dropStep(workflow, prepareJobName, step => step.uses === './.github/actions/pnpm-store'),
-  ],
-  [
-    'pnpm store mount ungated',
+    'the PR job does not restore the pnpm cache',
     workflow => {
-      const step = workflow.jobs[prJobName].steps.find(
-        item => item.uses === './.github/actions/pnpm-store'
+      const step = workflow.jobs[prJobName].steps.find(item =>
+        item.uses?.startsWith('actions/setup-node@')
+      );
+      delete step.with.cache;
+    },
+  ],
+  [
+    'the preparation job does not restore the pnpm cache',
+    workflow => {
+      const step = workflow.jobs[prepareJobName].steps.find(item =>
+        item.uses?.startsWith('actions/setup-node@')
+      );
+      delete step.with.cache;
+    },
+  ],
+  [
+    'pnpm cache restore is ungated',
+    workflow => {
+      const step = workflow.jobs[prJobName].steps.find(item =>
+        item.uses?.startsWith('actions/setup-node@')
       );
       delete step.if;
     },
   ],
   [
-    'pnpm store mounted after the install',
+    'pnpm cache is restored after the install',
     workflow => {
       const steps = workflow.jobs[prepareJobName].steps;
-      const [mount] = steps.splice(
-        steps.findIndex(item => item.uses === './.github/actions/pnpm-store'),
+      const [node] = steps.splice(
+        steps.findIndex(item => item.uses?.startsWith('actions/setup-node@')),
         1
       );
-      steps.push(mount);
+      steps.push(node);
     },
   ],
   [
-    'lockfile-keyed setup-node cache restored',
-    workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item =>
-        (item.uses ?? '').startsWith('actions/setup-node@')
-      );
-      step.with.cache = 'pnpm';
-    },
+    'the PR job also mounts a shared pnpm store',
+    workflow => addStep(workflow, prJobName, { uses: './.github/actions/pnpm-store' }),
   ],
 ]) {
   test(`wiring check rejects: ${name}`, () => {

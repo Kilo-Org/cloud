@@ -34,6 +34,7 @@ import {
 import { getManagedGatewayFromUrl } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
+  allowsInferenceProviderUserByok,
   isModelAllowedForProviderKey,
   type EffectiveOrganizationModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
@@ -108,8 +109,11 @@ async function isCatalogModelServable(
     requestedModel: model,
     apiKind: routing.apiKind ?? 'chat_completions',
     loadKeys: async () => (await loadStoredByokKeys()).keys,
-    isDirectByokProviderAllowed: async policyProviderId =>
-      !policy || (await isModelAllowedForProviderKey(policy, model, policyProviderId)),
+    // As in `resolveProviderAndPolicy`: provider allow-lists cannot name a private provider.
+    isDirectByokProviderAllowed: async target =>
+      target.kind === 'provider'
+        ? !policy || (await isModelAllowedForProviderKey(policy, model, target.providerSlug))
+        : !access.groupDecision || allowsInferenceProviderUserByok(access.groupDecision),
     getAllowedProviders: async () => access.allowedProviders,
     getRoutingProviderConfig: async () => routingConfig,
     requestIgnoredProviders: getRequestIgnoredVercelProviderIds(routing.requestProvider),
@@ -133,7 +137,13 @@ async function isCandidateServable(
   routing: GatewaySettingsRouting,
   modelId: string
 ): Promise<boolean> {
-  const requested = await classifyRequestedModel(modelId);
+  const { loadStoredByokKeys } = routing;
+  const requested = await classifyRequestedModel(
+    modelId,
+    loadStoredByokKeys ? async () => (await loadStoredByokKeys()).keys : null
+  );
+  // A private provider id the caller's organization cannot serve fails whatever the settings.
+  if (requested.kind === 'unavailable-private-model') return true;
   if (requested.kind === 'custom-llm') {
     return (
       routing.region === null &&

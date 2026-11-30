@@ -1,7 +1,6 @@
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import type { PreviewTarget } from '@cloud-agent-shared/preview-target';
 
 type StreamTicketCommon = {
@@ -54,7 +53,7 @@ export async function signStreamTicket(
       iat: issuedAt,
       nonce: crypto.randomUUID(),
     },
-    await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET),
+    await readNextAuthSecret(),
     {
       algorithm: 'HS256',
       expiresIn: expiresInSeconds,

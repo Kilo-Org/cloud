@@ -3,16 +3,18 @@ import { randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { pool, taggedWriterDb, taggedWriterPool } from '@kilocode/web-shared/lib/drizzle';
 import { queueWriterAdmission } from '@kilocode/web-shared/lib/ai-gateway/usage-writer-admission';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { POST as enkrypt } from '../../enkrypt-usage/record/route';
 import { POST as exa } from '../../exa-usage/record/route';
 
+const internalApiSecret = getEnvVariable('INTERNAL_API_SECRET');
+
 function request(body: unknown) {
   return new NextRequest('http://localhost/api/internal/usage/record', {
     method: 'POST',
-    headers: { 'x-internal-api-key': INTERNAL_API_SECRET, 'x-usage-write-source': 'queue' },
+    headers: { 'x-internal-api-key': internalApiSecret, 'x-usage-write-source': 'queue' },
     body: JSON.stringify(body),
   });
 }

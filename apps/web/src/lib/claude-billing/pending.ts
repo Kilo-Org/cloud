@@ -3,8 +3,7 @@ import { createHash } from 'node:crypto';
 import { cookies } from 'next/headers';
 import { EncryptJWT, jwtDecrypt } from 'jose';
 import { z } from 'zod';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { ClaudeBillingOwnerSchema } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/payer-state';
 
 /**
@@ -36,7 +35,7 @@ async function encryptionKey(): Promise<Uint8Array> {
   // A dedicated key derived from the session secret: the cookie is never a
   // session token, so it cannot be replayed as one.
   return createHash('sha256')
-    .update(`claude-billing-pending:${await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET)}`)
+    .update(`claude-billing-pending:${await readNextAuthSecret()}`)
     .digest();
 }
 

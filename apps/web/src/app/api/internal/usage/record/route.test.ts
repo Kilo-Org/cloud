@@ -4,7 +4,7 @@ import { eq } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 
 import { POST } from './route';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { deliverUsageEventWireBody } from '@kilocode/web-shared/lib/bouncer/client';
 import { dispatchQueuedBouncerUsageEvents } from '@kilocode/web-shared/lib/bouncer/dispatch-usage-event-outbox';
@@ -22,6 +22,8 @@ jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/bouncer/client'),
   deliverUsageEventWireBody: jest.fn(),
 }));
+
+const internalApiSecret = getEnvVariable('INTERNAL_API_SECRET');
 
 const deliver = jest.mocked(deliverUsageEventWireBody);
 
@@ -46,7 +48,7 @@ async function write(payload: UsageRecordRequest) {
   const response = await POST(
     new NextRequest('http://localhost/api/internal/usage/record', {
       method: 'POST',
-      headers: { 'x-internal-api-key': INTERNAL_API_SECRET },
+      headers: { 'x-internal-api-key': internalApiSecret },
       body: JSON.stringify(payload),
     })
   );

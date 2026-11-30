@@ -129,9 +129,9 @@ jest.mock('next/server', () => {
   };
 });
 
-jest.mock('@/lib/web-config.server', () => ({
-  CALLBACK_TOKEN_SECRET: 'test-callback-token-secret',
-}));
+beforeEach(() => {
+  process.env.CALLBACK_TOKEN_SECRET = 'test-callback-token-secret';
+});
 
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   logExceptInTest: jest.fn(),

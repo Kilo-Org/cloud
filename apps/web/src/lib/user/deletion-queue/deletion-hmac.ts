@@ -1,12 +1,19 @@
 import { createHash, createHmac } from 'crypto';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { USER_DELETION_AUDIT_HMAC_KEY } from '@/lib/web-config.server';
 
 export class DeletionHmacError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'DeletionHmacError';
   }
+}
+
+class DeletionHmacCredentialUnavailableError extends DeletionHmacError {}
+
+export function isDeletionHmacParseError(error: unknown): boolean {
+  return (
+    error instanceof DeletionHmacError && !(error instanceof DeletionHmacCredentialUnavailableError)
+  );
 }
 
 export function parseDeletionHmacKey(raw: string): Buffer {
@@ -22,9 +29,13 @@ export function parseDeletionHmacKey(raw: string): Buffer {
 }
 
 export async function readDeletionHmacKey(): Promise<Buffer> {
-  return parseDeletionHmacKey(
-    await readServerSecret('USER_DELETION_AUDIT_HMAC_KEY', USER_DELETION_AUDIT_HMAC_KEY)
-  );
+  const raw = await readServerSecret('USER_DELETION_AUDIT_HMAC_KEY').catch(() => '');
+  if (!raw) {
+    throw new DeletionHmacCredentialUnavailableError(
+      'USER_DELETION_AUDIT_HMAC_KEY is not configured'
+    );
+  }
+  return parseDeletionHmacKey(raw);
 }
 
 export async function hmacDeletionEmail(normalizedEmail: string, key?: Buffer): Promise<string> {

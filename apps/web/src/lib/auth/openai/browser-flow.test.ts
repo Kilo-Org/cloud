@@ -4,7 +4,7 @@ import { inspect } from 'node:util';
 import type { Account, LoggerInstance, NextAuthOptions } from 'next-auth';
 import jwt from 'jsonwebtoken';
 import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   OPENAI_IDENTITY_SCOPE,
   OPENAI_ISSUER,
@@ -414,7 +414,10 @@ test.each([null, user.id])(
     expect(setupSessionReads).toBeGreaterThan(0);
     cookieStore.set(
       'turnstile_jwt',
-      jwt.sign({ guid: captchaGuid, ip }, NEXTAUTH_SECRET, { algorithm: 'HS256', expiresIn: '5m' })
+      jwt.sign({ guid: captchaGuid, ip }, getEnvVariable('NEXTAUTH_SECRET'), {
+        algorithm: 'HS256',
+        expiresIn: '5m',
+      })
     );
     const started = await start(
       new URLSearchParams({ callbackUrl: '/users/after-sign-in?callbackPath=%2Fprofile' }),

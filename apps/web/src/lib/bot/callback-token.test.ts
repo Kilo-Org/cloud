@@ -2,7 +2,9 @@ import { createHmac } from 'crypto';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
-jest.mock('@/lib/web-config.server', () => ({ CALLBACK_TOKEN_SECRET: 'callback-secret' }));
+beforeEach(() => {
+  process.env.CALLBACK_TOKEN_SECRET = 'callback-secret';
+});
 
 import {
   BOT_CALLBACK_TOKEN_SCOPE,

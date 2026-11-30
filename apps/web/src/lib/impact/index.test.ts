@@ -199,14 +199,10 @@ describe('impact', () => {
     expect(fetchMock.mock.calls[0]?.[1]?.body).toContain('DispositionCode=REJECTED');
   });
 
-  it('reads the auth token through the installed secret read when env is unset', async () => {
-    delete process.env.IMPACT_AUTH_TOKEN;
+  it('reads the exact selected auth token without supplying the environment token', async () => {
+    const read = jest.fn(async (_name: string, _fallback: string) => ' sts-impact-token ');
     installServerSecretRead(
-      Object.assign(
-        async (name: string, envValue: string) =>
-          name === 'IMPACT_AUTH_TOKEN' ? 'sts-impact-token' : envValue,
-        { fromSts: (name: string) => name === 'IMPACT_AUTH_TOKEN' }
-      )
+      Object.assign(read, { fromSts: (name: string) => name === 'IMPACT_AUTH_TOKEN' })
     );
     const fetchMock = jest.fn<typeof fetch>().mockResolvedValue(
       new Response(
@@ -221,13 +217,33 @@ describe('impact', () => {
 
     const { isImpactConfigured, reverseImpactAction } = await import('@/lib/impact');
     expect(isImpactConfigured()).toBe(true);
+    expect(read).not.toHaveBeenCalled();
     await reverseImpactAction({ actionId: '1000.2000.3000' });
 
+    expect(read).toHaveBeenCalledWith('IMPACT_AUTH_TOKEN', '');
     expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({
       headers: expect.objectContaining({
         Authorization:
-          'Basic ' + Buffer.from('impact-account-sid:sts-impact-token').toString('base64'),
+          'Basic ' + Buffer.from('impact-account-sid: sts-impact-token ').toString('base64'),
       }),
     });
+  });
+
+  it.each(['denied', 'blank'])('fails closed when the selected auth token is %s', async failure => {
+    const read = jest.fn(async (_name: string, _fallback: string) => {
+      if (failure === 'denied') throw new Error('provider diagnostics must not escape');
+      return ' \t';
+    });
+    installServerSecretRead(
+      Object.assign(read, { fromSts: (name: string) => name === 'IMPACT_AUTH_TOKEN' })
+    );
+    const fetchMock = jest.spyOn(globalThis, 'fetch');
+
+    const { reverseImpactAction } = await import('@/lib/impact');
+    await expect(reverseImpactAction({ actionId: '1000.2000.3000' })).rejects.toThrow(
+      /^Impact API auth token is unavailable$/
+    );
+    expect(read).toHaveBeenCalledWith('IMPACT_AUTH_TOKEN', '');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

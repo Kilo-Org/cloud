@@ -37,6 +37,7 @@ describe('promoCreditCategories', () => {
   let promoCreditCategories: readonly PromoCreditCategoryConfig[];
   beforeAll(async () => {
     promoCreditCategories = await getPromoCreditCategories();
+    expect(promoCreditCategories.some(promo => promo.is_user_selfservicable)).toBe(true);
   });
 
   describe('user self servicable', () => {

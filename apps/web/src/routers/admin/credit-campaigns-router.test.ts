@@ -9,6 +9,8 @@ import { and, eq } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createSessionCallerForUser } from '@/routers/test-utils';
 import type { User } from '@kilocode/db/schema';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { grantCreditCampaignBonus } from '@/lib/credit-campaigns';
 
 let creditManager: User;
 let plainAdmin: User;
@@ -138,6 +140,35 @@ describe('creditCampaigns.create', () => {
       makeValidInput({ slug: 'futureends', campaign_ends_at: tomorrow })
     );
     expect(row.campaign_ends_at).toBeTruthy();
+  });
+});
+
+describe('grantCreditCampaignBonus', () => {
+  it('writes no campaign credit when the selected promo key is denied', async () => {
+    const caller = await createSessionCallerForUser(creditManager.id);
+    const campaign = await caller.admin.creditCampaigns.create(makeValidInput());
+    const keyName = 'CREDIT_CATEGORIES_ENCRYPTION_KEY_V2';
+    const originalRead = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(
+      Object.assign(
+        async (name: string, envValue: string) => {
+          if (name === keyName) throw new Error('denied');
+          return envValue;
+        },
+        { fromSts: (name: string) => name === keyName }
+      )
+    );
+    try {
+      const result = await grantCreditCampaignBonus(nonAdmin, campaign.slug);
+      const credits = await db
+        .select({ id: credit_transactions.id })
+        .from(credit_transactions)
+        .where(eq(credit_transactions.credit_category, campaign.credit_category));
+      expect(credits).toHaveLength(0);
+      expect(result).toEqual({ granted: false, reason: 'error' });
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalRead;
+    }
   });
 });
 

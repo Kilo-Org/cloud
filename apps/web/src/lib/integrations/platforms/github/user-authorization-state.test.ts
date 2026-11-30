@@ -6,9 +6,6 @@ import {
   createGitHubUserAuthorizationState,
 } from './user-authorization-state';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'synthetic-oauth-signing-secret',
-}));
 jest.mock('@kilocode/web-shared/lib/redis', () => {
   const redisClient = { set: jest.fn(), getdel: jest.fn() };
   return { redisClient, getRedisClient: async () => redisClient };

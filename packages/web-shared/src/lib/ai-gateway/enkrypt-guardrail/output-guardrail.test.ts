@@ -439,6 +439,31 @@ describe('resolveEnkryptOutputScan', () => {
 });
 
 describe('guardEnkryptOutput', () => {
+  it.each(['blank', 'denied'])(
+    'withholds blocking output when the selected key is %s',
+    async failure => {
+      const fetchSpy = mockEnkrypt(allowAll);
+      const read = jest.fn(async (_name: string, _fallback: string) => {
+        if (failure === 'denied') throw new Error('private reader detail');
+        return '  ';
+      });
+      installServerSecretRead(Object.assign(read, { fromSts: () => true }));
+
+      const { client, onReject } = await guard(
+        upstreamResponse(UPSTREAM_BODIES.chat_completions.json, 'json'),
+        outputScan(blockingPii),
+        'chat_completions',
+        false
+      );
+
+      expect(read).toHaveBeenCalledWith('ENKRYPT_API_KEY', '');
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(rejection(onReject).verdict).toEqual({ action: 'unavailable', reason: 'failed' });
+      expect(client.status).toBe(503);
+      expect(await client.text()).not.toContain('private reader detail');
+    }
+  );
+
   it('releases the upstream response untouched without an output guardrail', async () => {
     const fetchSpy = mockEnkrypt(allowAll);
     const response = upstreamResponse(UPSTREAM_BODIES.chat_completions.sse, 'sse');

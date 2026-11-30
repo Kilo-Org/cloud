@@ -2,10 +2,7 @@ import 'server-only';
 
 import { and, eq } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import {
-  GOOGLE_WORKSPACE_OAUTH_CLIENT_ID,
-  GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY,
-} from '@kilocode/web-shared/lib/config.server';
+import { GOOGLE_WORKSPACE_OAUTH_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { encryptWithSymmetricKey } from '@kilocode/web-shared/lib/encryption';
 import {
@@ -58,9 +55,8 @@ function effectiveCapabilitiesFromGrants(grants: GrantsBySource): string[] {
 }
 
 async function encryptRefreshToken(refreshToken: string): Promise<string> {
-  const key = await readServerSecret(
-    'GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY',
-    GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY
+  const key = await readServerSecret('GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY').catch(
+    () => ''
   );
   if (!key) {
     throw new Error('GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY is not configured');

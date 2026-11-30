@@ -772,7 +772,7 @@ type SelfServicePromoCatalogue = {
   key: string;
   allowPlaceholder: boolean;
   entries: readonly SelfServicePromoCreditCategoryConfig[];
-  byKey: ReadonlyMap<string, SelfServicePromoCreditCategoryConfig>;
+  byKey: ReadonlyMap<string, PromoCreditCategoryConfig>;
 };
 
 let cachedCatalogue: SelfServicePromoCatalogue | undefined;
@@ -790,9 +790,11 @@ async function getSelfServicePromos(): Promise<SelfServicePromoCatalogue> {
   const entries = buildSelfServicePromos(encryptedSelfServicePromos, encrypted =>
     decryptPromoCode(encrypted, decryption)
   );
-  const byKey = new Map<string, SelfServicePromoCreditCategoryConfig>();
+  const byKey = new Map(staticPromoCategoriesByKey);
   for (const category of entries) {
-    byKey.set(category.credit_category, category);
+    if (!staticPromoCategoriesByKey.has(category.credit_category)) {
+      byKey.set(category.credit_category, category);
+    }
   }
   cachedCatalogue = { ...decryption, entries, byKey };
   return cachedCatalogue;
@@ -814,8 +816,12 @@ const staticPromoCategoriesByKey = new Map<string, PromoCreditCategoryConfig>(
   ])
 );
 
+export async function getPromoCreditCategoriesByKey() {
+  return (await getSelfServicePromos()).byKey;
+}
+
 export async function getPromoCreditCategory(key: string) {
-  return staticPromoCategoriesByKey.get(key) ?? (await getSelfServicePromos()).byKey.get(key);
+  return (await getPromoCreditCategoriesByKey()).get(key);
 }
 
 export type PromoCreditCategoryLookup = (

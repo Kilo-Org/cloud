@@ -33,19 +33,22 @@ afterEach(() => {
 
 // Isolate catalogue imports to test import-time reads and start with an empty cache in each case.
 describe('promoCreditCategories decryption failures', () => {
-  test('does not resolve the key on import or when looking up a fixed category', async () => {
+  test('defers the key on import and requires it for strict but not display lookups', async () => {
     const read = installPromoKeyRead();
     await jest.isolateModulesAsync(async () => {
       const { createPromoCreditCategoryDisplayLookup, getPromoCreditCategory } =
         await import('./promoCreditCategories');
       expect(read).not.toHaveBeenCalled();
-      await expect(getPromoCreditCategory('custom')).resolves.toMatchObject({
-        credit_category: 'custom',
-      });
       await expect(createPromoCreditCategoryDisplayLookup()('custom')).resolves.toMatchObject({
         credit_category: 'custom',
       });
       expect(read).not.toHaveBeenCalled();
+      read.mockRejectedValueOnce(new Error('denied'));
+      await expect(getPromoCreditCategory('custom')).rejects.toThrow(
+        /^Promo credit category encryption key is unavailable$/
+      );
+      expect(read.mock.calls).toEqual([[ACTIVE_KEY_NAME, '']]);
+      expect(mockDecryptPromoCode).not.toHaveBeenCalled();
     });
   });
 

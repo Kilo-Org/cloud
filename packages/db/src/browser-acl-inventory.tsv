@@ -359,7 +359,7 @@ apps/web/src/app/account-verification/page.tsx	510565b590eb58197492971e072ed992e
 apps/web/src/app/admin/api-request-log/page.tsx	25843d411238d25bedca60e8592b58cfc2451a31c84914f7750e3b1ff6d01230	none
 apps/web/src/app/admin/api/organizations/hooks.ts	a2773f1c6659e602b86d0bb219abc7c2e7da042e9b483872be072184da38f29a	none
 apps/web/src/app/admin/api/users/add-credit/route.step-up.test.ts	b7019cf506f08198f27f5ec459d850870d0385bb659ae8bef3f0f9748e4186fd	none
-apps/web/src/app/admin/api/users/add-credit/route.test.ts	7a7c5813acce0265154a0255094925d9d8e74e38b18d70c0f416dc569a28ddfc	none
+apps/web/src/app/admin/api/users/add-credit/route.test.ts	046968ed6ba8fb1ef4cf68a81635553e75baf87dc291906a8233e7a071c5b5e1	none
 apps/web/src/app/admin/api/users/add-credit/route.ts	4963b38a9e2168edb41b0d3d9c21841c5a12f906a92e22a1d2bf14c20775b2b0	none
 apps/web/src/app/admin/bulk-credits/page.tsx	4b7b5bbea7c67216296c984604729bca7e85a09b233c6ef7fb85d4805b7b4ce1	none
 apps/web/src/app/admin/components/ImpactReferralsInvestigation.test.ts	bb5b7cdf02595eeb3ca43450f0a72e49c293e7dacaabf12cc7891d35d6dfea91	none
@@ -484,7 +484,7 @@ apps/web/src/lib/code-reviews/core/council-entitlement.ts	f40a4ba70ed95d4abbc53b
 apps/web/src/lib/contributor-champions/service.test.ts	2941dc3ffb3f3bbbecd1f8edb5e216b6edf3fd7cd50290a6fe6a83a0f5cc8fc8	none
 apps/web/src/lib/contributor-champions/service.ts	417182559f2a92ff7d2f614a10402b6971a317803fd0f0b7271d2a98e190aa8e	none
 apps/web/src/lib/credit-campaigns.test.ts	ee67456e4d504911f9be9cd7d79ef996d323dd91f9716ac544faf4db67ae0650	none
-apps/web/src/lib/credit-campaigns.ts	ee8ba912a29673399accff16bca60690c2b04224bb2d77ee4e728439252941cd	none
+apps/web/src/lib/credit-campaigns.ts	996a49960acecc65b4db3ecd9169d138696a493dbead08c71eac79dfe6df23fb	none
 apps/web/src/lib/credits/deductionGroups.test.ts	ea809a0feaa25831d0d58f21b90abac55b488b2897aacd61b92419ba10b4df44	none
 apps/web/src/lib/credits/deductionGroups.ts	dc6b517c838530d1fde3ff2427bddc8977dd479875887a52d3246c5587c7ebc8	none
 apps/web/src/lib/credits/store-completion.test.ts	7ee27662c9f0547fc0205bf1179eea3878b587b9340fa466003aac370f433ab0	none
@@ -571,8 +571,8 @@ apps/web/src/lib/pages-auth/pages-auth-code.ts	f9d4eaf985729574be808a7ee000db3d6
 apps/web/src/lib/purchase-emails.test.ts	b78d7725cc709cefb55dbc2ecb9dbd61e49fc3a89212eddf9ceeb3394f7fb46d	none
 apps/web/src/lib/recomputeOrganizationBalances.test.ts	baa5efd85ee6839c9094e3209419492576a44aca0bf5e5ca450dd13b1d33a6c6	none
 apps/web/src/lib/recomputeOrganizationBalances.ts	f7afd43a9796938c0ccf56572bb11f977e77723dfbf81d33d96cbbd5981fa05c	none
-apps/web/src/lib/referral.ts	e010aff188b7bddcb1101b706826e30e1df294531838eb42052e4f1116943925	none
-apps/web/src/lib/referrals.test.ts	84c295098568f7e8bb77ecb60f4f6bdeec5e2c0888745e0c9a640366b570beee	none
+apps/web/src/lib/referral.ts	edffa64f1830f3f1486733b40f0707c8c436ca6517618804dfb0f41aaac91988	none
+apps/web/src/lib/referrals.test.ts	415c9d74aa5f6699a61197e9c542f5ae34d70b4dcd7e97375fd129b673faa1f8	none
 apps/web/src/lib/scim/directory-sync.ts	958fa1227599b2b2822be4822c68fd4b80d0204127d407192057cbd526c3bdeb	none
 apps/web/src/lib/security-agent/db/security-audit-report.test.ts	2e000137edd6b6c81680e874f62b318af81ea0e67876522c984cc3a840a6797b	none
 apps/web/src/lib/security-agent/router/audit-report-staff-guard.test.ts	29a53a5b538a176289ced22d0e0f14f1662f4abe42c89ec6cac8ba20d540fc49	none
@@ -614,6 +614,7 @@ apps/web/src/routers/admin/bulk-user-credits-router.test.ts	69b124623a70988fa127
 apps/web/src/routers/admin/bulk-user-credits-router.ts	59e048d7a4b23ce7d4272a16a479378b6788f67b2274167e04a4680fd190cc54	none
 apps/web/src/routers/admin/contributor-champions-router.test.ts	3306b7e517fb65e66c743a7dfb8a71d1ca50dc61251b3b44bf80648acdaab012	none
 apps/web/src/routers/admin/contributor-champions-router.ts	9bcbf45768b10d3f7dfb538f9463a5942afdcbd8d26e23c9aeb5415e52b43858	none
+apps/web/src/routers/admin/credit-campaigns-router.test.ts	0bd3785f95b9cb2d38c356777af2a016b364979c8c0c1daddb4d01f05e05a966	none
 apps/web/src/routers/admin/credit-campaigns-router.ts	ec499a5b275ba78b0f29c684d91e6824f7367fffd315913bc6c8b0a369843a82	none
 apps/web/src/routers/admin/custom-llm-router.test.ts	3eac3dc1c06e128dbf360ad73de5f7db7693c399461b27712a889e464fdb086c	none
 apps/web/src/routers/admin/extend-claw-trial-router.test.ts	9817a9bae7e78169cb21ab0d09c66d773e6b5760959f9df10e7915043339a7d5	none
@@ -867,7 +868,7 @@ packages/web-shared/src/lib/paidCreditAccounting.test.ts	2b7cbd93abf081af2625ae5
 packages/web-shared/src/lib/paidCreditPolicy.test.ts	0afc12a1b6723b1e77e094d927aad5df7d8eec1307746064d317b4e184f7803d	none
 packages/web-shared/src/lib/paidCreditPolicy.ts	03c028633f0d9a0737402b5e3a755b7a1fb0ebb53b153e5a7c2fa395d7610bd4	none
 packages/web-shared/src/lib/posthog-feature-flags.ts	491515293b209a16c2a2d5dd2f39f7ab7c64cce28e9df11b97e47e49a324c837	none
-packages/web-shared/src/lib/promoCreditCategories.ts	4a2910cf0faab8adf6efa5b95ab20025e457d4dc29a103bd67a53585628c36b3	none
+packages/web-shared/src/lib/promoCreditCategories.ts	7b8789c2bddc061a41acdb1479f1c68d2a26f87c67d2f6edc79a9ea2de787428	none
 packages/web-shared/src/lib/promotionalCredits.ts	a6b7a3f484b04ce77ed9ada160619162f0d1c2a38671d869ccfc623569b461e7	none
 packages/web-shared/src/lib/service-fees/checkout.test.ts	be9f32dc4f718cb692523cc0384f905b719a2a9ba5f24526b83764f7e57cb6cd	none
 packages/web-shared/src/lib/service-fees/checkout.ts	66d098ce11a68a3f532717d11ad80e62da2c19456852588d7a783311dadc7e5a	none

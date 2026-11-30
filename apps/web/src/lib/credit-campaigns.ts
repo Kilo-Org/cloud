@@ -11,6 +11,7 @@ import {
 } from '@kilocode/web-shared/lib/promotionalCredits';
 import type { NonSelfServicePromoCreditCategoryConfig } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
 import { getPromoCreditCategory } from '@kilocode/web-shared/lib/promoCreditCategories';
+import { readPromoCodeKey } from '@kilocode/web-shared/lib/promoCreditEncryption';
 import { CREDIT_CAMPAIGN_SLUG_FORMAT, isCampaignEligible } from '@/lib/credit-campaigns-shared';
 
 /**
@@ -85,6 +86,8 @@ export async function grantCreditCampaignBonus(
     const redemptionCount = await countCampaignRedemptions(campaign.credit_category);
     const eligibility = isCampaignEligible(campaign, redemptionCount);
     if (!eligibility.ok) return { granted: false, reason: eligibility.reason };
+
+    await readPromoCodeKey();
 
     const amount_usd = Number(campaign.amount_microdollars) / 1_000_000;
     const config: NonSelfServicePromoCreditCategoryConfig = {

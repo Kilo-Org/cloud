@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from '@jest/globals';
+import { describe, it, expect, beforeEach, jest } from '@jest/globals';
 import {
   createMagicLinkToken,
   createSignInCode,
@@ -43,6 +43,29 @@ describe('Magic Link Tokens', () => {
   beforeEach(async () => {
     // Clean up test tokens before each test
     await db.execute(sql`DELETE FROM magic_link_tokens WHERE email = ${testEmail}`);
+  });
+
+  it.each([undefined, 'env'])('refuses both mint paths without an env signer (%s)', async source => {
+    const env = jest.replaceProperty(process, 'env', { ...process.env });
+    const priorRead = globalThis.__kilocodeServerSecretRead;
+    delete process.env.NEXTAUTH_SECRET;
+    if (source === undefined) delete process.env.SECRETS_SOURCE;
+    else process.env.SECRETS_SOURCE = source;
+    globalThis.__kilocodeServerSecretRead = undefined;
+    try {
+      await expect(createMagicLinkToken(testEmail)).rejects.toThrow(
+        'The Web token signer is not configured'
+      );
+      await expect(createSignInCode(testEmail)).rejects.toThrow(
+        'The Web token signer is not configured'
+      );
+      expect(
+        await db.select().from(magic_link_tokens).where(eq(magic_link_tokens.email, testEmail))
+      ).toEqual([]);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = priorRead;
+      env.restore();
+    }
   });
 
   describe('createMagicLinkToken', () => {

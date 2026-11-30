@@ -6,7 +6,7 @@ import {
   jwtVerify,
   SignJWT,
 } from 'jose';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import {
   UTS_ENDPOINTS,
   UTS_JWKS_MAX_AGE_SECONDS,
@@ -53,6 +53,7 @@ import {
   UTS_FEED_READ_SCOPE,
   UTS_FEED_READER_ENTRYPOINT,
   UTS_FEED_READS_ENTRYPOINT,
+  type FeedFetch,
   type FeedReaderBinding,
   type RevocationListWire,
 } from './revocation';
@@ -457,6 +458,10 @@ describe('revocation feed shapes', () => {
     await expect(sources.feed.list('known', signal)).rejects.toThrow('stub list threw');
     await expect(sources.bootstrap(signal)).rejects.toThrow('stub bootstrap threw');
     await expect(sources.jwks(signal)).rejects.toThrow('stub jwks threw');
+  });
+
+  it('requires the caller to supply the authenticated HTTPS fetcher', () => {
+    expectTypeOf<typeof httpsFeedSources>().parameters.toEqualTypeOf<[string, FeedFetch]>();
   });
 
   it('read the feed over HTTPS and refuse a non-200 answer', async () => {

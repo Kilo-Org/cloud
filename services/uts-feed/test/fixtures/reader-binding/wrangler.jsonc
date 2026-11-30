@@ -1,0 +1,11 @@
+{
+  "$schema": "../../../node_modules/wrangler/config-schema.json",
+  "name": "uts-feed-reader-fixture",
+  "main": "index.ts",
+  "compatibility_date": "2026-06-10",
+  "workers_dev": false,
+  "preview_urls": false,
+  "build": {
+    "command": "test \"$WRANGLER_COMMAND\" = dev || { echo 'UTS FeedReader fixture is local-only' >&2; exit 1; }",
+  },
+}

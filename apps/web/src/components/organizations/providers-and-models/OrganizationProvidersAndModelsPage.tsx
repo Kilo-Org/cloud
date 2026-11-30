@@ -225,9 +225,17 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
       await updateOrganizationSettings.mutateAsync({
         organizationId,
         model_deny_list: state.draftModelDenyList,
-        // With `disable_new_models` the server keeps catalog models listed in neither list, such
-        // as ones new since this page loaded, in their current state instead of enabling them.
-        model_allow_list: [...allowedModelIds].sort(),
+        // With `disable_new_models` the server enables only models the organization has already
+        // classified, so a model new since this page loaded stays disabled. Models this draft
+        // stopped denying are listed even when the catalog no longer shows them.
+        model_allow_list: [
+          ...new Set([
+            ...allowedModelIds,
+            ...state.initialModelDenyList.filter(
+              modelId => !state.draftModelDenyList.includes(modelId)
+            ),
+          ]),
+        ].sort(),
         provider_allow_list: state.draftProviderAllowList,
       });
 

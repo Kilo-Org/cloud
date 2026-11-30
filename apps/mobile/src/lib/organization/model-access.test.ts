@@ -294,6 +294,16 @@ describe('modelAccessSave', () => {
     expect(result).toMatchObject({ modelAllowList: ['anthropic/claude', 'openai/gpt'] });
   });
 
+  it('allows a model the draft stopped denying while the catalog is unavailable', () => {
+    expect(
+      save({
+        baseline: { providerAllowList: ['anthropic'], modelDenyList: ['meta/llama', 'openai/gpt'] },
+        draft: { providerAllowList: ['anthropic'], modelDenyList: ['openai/gpt'] },
+        models: [],
+      })
+    ).toMatchObject({ modelDenyList: ['openai/gpt'], modelAllowList: ['meta/llama'] });
+  });
+
   it('refuses to empty a provider list that still had providers', () => {
     expect(
       save({

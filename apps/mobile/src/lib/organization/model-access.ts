@@ -313,9 +313,11 @@ export type ModelAccessSave =
       providerAllowList: readonly string[] | undefined;
       modelDenyList: readonly string[];
       /**
-       * The form's models the draft does not deny. With `disable_new_models` the
-       * server keeps a model listed in neither list, such as one new since the
-       * form loaded, in its current state instead of enabling it.
+       * The form's models the draft does not deny, plus the ones it stopped
+       * denying, which the form may not list while the catalog is unavailable.
+       * With `disable_new_models` the server enables only models the
+       * organization has already classified, so one new since the form loaded
+       * stays disabled.
        */
       modelAllowList: readonly string[];
     }
@@ -400,7 +402,10 @@ export function modelAccessSave(params: {
     providerAllowList,
     modelDenyList: [...params.draft.modelDenyList],
     modelAllowList: sortedUnique(
-      params.models.map(model => normalizeModelId(model.id)).filter(id => !denied.has(id))
+      [
+        ...params.models.map(model => normalizeModelId(model.id)),
+        ...params.baseline.modelDenyList.map(modelId => normalizeModelId(modelId)),
+      ].filter(id => !denied.has(id))
     ),
   };
 }

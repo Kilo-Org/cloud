@@ -41,6 +41,10 @@ import {
   UpdateByokPrivateProviderInputSchema,
   ListByokPrivateProviderModelsInputSchema,
   ListByokPrivateProviderModelsResponseSchema,
+  ListModelsDevProvidersForPrivateProviderInputSchema,
+  ListModelsDevProvidersForPrivateProviderResponseSchema,
+  ProposeByokPrivateProviderFromModelsDevInputSchema,
+  ByokPrivateProviderModelsDevProposalSchema,
   BYOKKeyTestResultSchema,
   type BYOKApiKeyResponse,
   type BYOKKeyTestResult,
@@ -120,6 +124,7 @@ import { isByokServableCatalogModelId } from '@kilocode/web-shared/lib/ai-gatewa
 import {
   BYOK_PRIVATE_PROVIDER_MAX_MODELS,
   type ByokPrivateProviderCredentials,
+  type ByokPrivateProviderDefinition,
 } from '@kilocode/db/schema-types';
 import {
   ByokPrivateProviderRequestError,
@@ -127,7 +132,17 @@ import {
   findByokPrivateProviderBaseUrlViolation,
 } from '@/lib/byok/private-provider-upstream';
 import { testByokPrivateProvider } from '@/lib/byok/private-provider-test';
-import { privateProviderOriginChanged } from '@/lib/byok/private-provider-origin';
+import {
+  listModelsDevProvidersForPrivateProvider,
+  proposeByokPrivateProviderFromModelsDev,
+} from '@/lib/byok/private-provider-models-dev';
+import { loadModelsDevCatalog } from '@/lib/providers/direct-byok/models-dev';
+import {
+  findPrivateProviderOriginChanges,
+  getPrivateProviderBaseUrls,
+  getPrivateProviderOrigin,
+  isOutsidePrivateProviderOrigins,
+} from '@/lib/byok/private-provider-origin';
 
 const KEYS_CHANGED_MESSAGE = 'Your API keys changed. Reload the page and try again.';
 const PRIVATE_PROVIDER_NOT_FOUND_MESSAGE = 'BYOK private provider not found';
@@ -136,6 +151,8 @@ const PRIVATE_PROVIDER_HOST_CHANGED_MESSAGE = 'Enter the credentials again to us
 const PRIVATE_PROVIDER_CREDENTIALS_UNREADABLE_MESSAGE =
   'The stored private provider credentials could not be read. Try again, or enter the credentials again.';
 const logByokWarning = sentryLogger('byok-key-test', 'warning');
+/** The stored definition as written, which a conditional write compares against. */
+const StoredPrivateProviderSchema = z.object({ private_provider: z.unknown() });
 const logByokWriteWarning = sentryLogger('byok-key-write', 'warning');
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -359,9 +376,45 @@ async function rejectUnavailablePrivateProviders(organizationId: string) {
   }
 }
 
-async function rejectDisallowedPrivateProviderUrl(baseUrl: string) {
-  const violation = await findByokPrivateProviderBaseUrlViolation(baseUrl);
+/**
+ * Applies the upstream URL policy to every base URL of `definition`. The policy depends only on the
+ * scheme and host, so each origin is checked once.
+ */
+async function rejectDisallowedPrivateProviderUrls(definition: ByokPrivateProviderDefinition) {
+  const byOrigin = new Map<string, string>();
+  for (const baseUrl of getPrivateProviderBaseUrls(definition)) {
+    const origin = getPrivateProviderOrigin(baseUrl) ?? baseUrl;
+    if (!byOrigin.has(origin)) byOrigin.set(origin, baseUrl);
+  }
+  const violations = await Promise.all(
+    [...byOrigin.values()].map(findByokPrivateProviderBaseUrlViolation)
+  );
+  const violation = violations.find(found => found !== null);
   if (violation) throw new TRPCError({ code: 'BAD_REQUEST', message: violation });
+}
+
+/**
+ * A model's own catalog mode decides, like the key's, whether organization model and provider
+ * policies apply to it, so only the roles that may change catalog mode may set or change it.
+ */
+function rejectModelCatalogModeChanges(
+  organizationRole: OrganizationRole | null,
+  stored: ByokPrivateProviderDefinition | null,
+  definition: ByokPrivateProviderDefinition
+) {
+  if (canChangeCatalogMode(organizationRole)) return;
+  const storedModes = new Map(
+    (stored?.models ?? []).map(model => [model.id, model.serve_catalog_models])
+  );
+  const changed = definition.models.some(
+    model => model.serve_catalog_models !== storedModes.get(model.id)
+  );
+  if (changed) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Only organization owners and admins can change the Kilo catalog model ID setting.',
+    });
+  }
 }
 
 /** The organization's private provider key `id`, or NOT_FOUND for any other key. */
@@ -384,19 +437,30 @@ async function findOrganizationPrivateProviderKey(organizationId: string, id: st
   return key;
 }
 
+/** The stored definition of private provider key `key`, or BAD_REQUEST when it no longer parses. */
+function readStoredPrivateProviderDefinition(
+  key: Parameters<typeof readByokPrivateProviderDefinition>[0]
+): ByokPrivateProviderDefinition {
+  const stored = readByokPrivateProviderDefinition(key);
+  if (!stored) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: PRIVATE_PROVIDER_HOST_CHANGED_MESSAGE });
+  }
+  return stored;
+}
+
 /**
- * Stored credentials may only be sent to the host they were saved for. Returns the stored base
- * URL, which a write that keeps the credentials must still find in place.
+ * Stored credentials may only be sent to the hosts they were saved for: every base URL of
+ * `definition`, the private provider's and each model's, must be on a host one of the stored base
+ * URLs is on.
  */
 function rejectPrivateProviderHostChange(
   key: Parameters<typeof readByokPrivateProviderDefinition>[0],
-  baseUrl: string
-): string {
-  const stored = readByokPrivateProviderDefinition(key);
-  if (!stored || privateProviderOriginChanged(stored.base_url, baseUrl)) {
+  definition: Pick<ByokPrivateProviderDefinition, 'base_url' | 'models'>
+): void {
+  const stored = readStoredPrivateProviderDefinition(key);
+  if (findPrivateProviderOriginChanges(stored, definition).length > 0) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: PRIVATE_PROVIDER_HOST_CHANGED_MESSAGE });
   }
-  return stored.base_url;
 }
 
 async function decryptPrivateProviderCredentials(
@@ -1292,6 +1356,48 @@ export const byokRouter = createTRPCRouter({
       return modelIds.filter((_, index) => served[index]);
     }),
 
+  /**
+   * The models.dev providers that a private provider can be proposed from, by name, each with the
+   * number of models the proposal would hold.
+   */
+  listModelsDevProvidersForPrivateProvider: baseProcedure
+    .input(ListModelsDevProvidersForPrivateProviderInputSchema)
+    .output(ListModelsDevProvidersForPrivateProviderResponseSchema)
+    .query(async ({ input, ctx }) => {
+      const { organizationId } = input;
+      await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES);
+      await rejectUnavailablePrivateProviders(organizationId);
+
+      return listModelsDevProvidersForPrivateProvider(await loadModelsDevCatalog());
+    }),
+
+  /**
+   * An initial private provider configuration from a models.dev provider, for a one-time fill of
+   * the form: nothing is stored and no credentials are used. Base URLs may hold `${NAME}`
+   * templates, listed in `placeholders`, for the client to fill in.
+   */
+  proposePrivateProviderFromModelsDev: baseProcedure
+    .input(ProposeByokPrivateProviderFromModelsDevInputSchema)
+    .output(ByokPrivateProviderModelsDevProposalSchema)
+    .query(async ({ input, ctx }) => {
+      const { organizationId, modelsDevProviderId } = input;
+      await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES);
+      await rejectUnavailablePrivateProviders(organizationId);
+
+      const proposal = await proposeByokPrivateProviderFromModelsDev(
+        await loadModelsDevCatalog(),
+        modelsDevProviderId,
+        { isServableCatalogModelId: isByokServableCatalogModelId }
+      );
+      if (!proposal) {
+        throw new TRPCError({
+          code: 'NOT_FOUND',
+          message: 'models.dev has no models to import for this provider.',
+        });
+      }
+      return proposal;
+    }),
+
   /** Adds an organization's own private provider as a BYOK key. */
   createPrivateProvider: baseProcedure
     .input(CreateByokPrivateProviderInputSchema)
@@ -1304,7 +1410,8 @@ export const byokRouter = createTRPCRouter({
         ORGANIZATION_BILLING_ROLES
       );
       await rejectUnavailablePrivateProviders(organizationId);
-      await rejectDisallowedPrivateProviderUrl(definition.base_url);
+      rejectModelCatalogModeChanges(organizationRole, null, definition);
+      await rejectDisallowedPrivateProviderUrls(definition);
 
       const keyId = crypto.randomUUID();
       const providerId = generateByokPrivateProviderId();
@@ -1357,10 +1464,19 @@ export const byokRouter = createTRPCRouter({
       await rejectUnavailablePrivateProviders(organizationId);
       const existingKey = await findOrganizationPrivateProviderKey(organizationId, id);
       rejectManagedKeyMutation(existingKey.management_source);
-      const checkedBaseUrl = credentials
-        ? undefined
-        : rejectPrivateProviderHostChange(existingKey, definition.base_url);
-      await rejectDisallowedPrivateProviderUrl(definition.base_url);
+      rejectModelCatalogModeChanges(
+        organizationRole,
+        readByokPrivateProviderDefinition(existingKey),
+        definition
+      );
+      const keepsCredentials = !credentials;
+      // Without new credentials, the write is valid only while the definition the host check read,
+      // and with it every host the saved credentials may be sent to, is still in place.
+      if (keepsCredentials) rejectPrivateProviderHostChange(existingKey, definition);
+      const checkedDefinition = StoredPrivateProviderSchema.parse(
+        existingKey.settings
+      ).private_provider;
+      await rejectDisallowedPrivateProviderUrls(definition);
 
       const envelope = credentials
         ? await encryptByokForStorage({
@@ -1380,19 +1496,17 @@ export const byokRouter = createTRPCRouter({
           and(
             eq(byok_api_keys.id, id),
             eq(byok_api_keys.organization_id, organizationId),
-            // The host check above read the stored base URL; without new credentials the write
-            // is valid only while it is still there.
-            checkedBaseUrl === undefined
-              ? undefined
-              : sql`${byok_api_keys.settings}->'private_provider'->>'base_url' = ${checkedBaseUrl}`
+            keepsCredentials
+              ? sql`${byok_api_keys.settings}->'private_provider' = ${JSON.stringify(checkedDefinition)}::jsonb`
+              : undefined
           )
         )
         .returning(BYOK_KEY_COLUMNS);
       if (!updatedKey) {
         throw new TRPCError(
-          checkedBaseUrl === undefined
-            ? { code: 'NOT_FOUND', message: PRIVATE_PROVIDER_NOT_FOUND_MESSAGE }
-            : { code: 'CONFLICT', message: PRIVATE_PROVIDER_CHANGED_MESSAGE }
+          keepsCredentials
+            ? { code: 'CONFLICT', message: PRIVATE_PROVIDER_CHANGED_MESSAGE }
+            : { code: 'NOT_FOUND', message: PRIVATE_PROVIDER_NOT_FOUND_MESSAGE }
         );
       }
 
@@ -1423,7 +1537,12 @@ export const byokRouter = createTRPCRouter({
       let credentials = input.credentials;
       if (!credentials && id) {
         const key = await findOrganizationPrivateProviderKey(organizationId, id);
-        rejectPrivateProviderHostChange(key, base_url);
+        if (isOutsidePrivateProviderOrigins(readStoredPrivateProviderDefinition(key), base_url)) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: PRIVATE_PROVIDER_HOST_CHANGED_MESSAGE,
+          });
+        }
         const stored = await decryptPrivateProviderCredentials(key);
         if (!stored) {
           throw new TRPCError({

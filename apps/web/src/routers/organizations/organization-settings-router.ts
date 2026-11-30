@@ -409,7 +409,7 @@ const UpdateNewModelsPolicyInputSchema = OrganizationIdInputSchema.extend({
 });
 
 const ModelGatewayAvailabilityResponseSchema = z.object({
-  gateways: z.array(z.enum(['vercel', 'openrouter'])),
+  gateways: z.array(z.enum(['vercel', 'openrouter', 'direct'])),
 });
 
 /**

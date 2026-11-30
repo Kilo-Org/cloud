@@ -87,7 +87,9 @@ function describeStepReason(
         case 'not-catalog-mode':
           return {
             title,
-            detail: `Skipped: the ${holder} uses ${isPrivateProvider ? 'its own' : 'provider'} model IDs. Turn on Kilo catalog model IDs to use it for this model.`,
+            detail: isPrivateProvider
+              ? 'Skipped: the private provider serves this model under its own model ID. Turn on Kilo catalog model IDs for the private provider or this model to use it.'
+              : 'Skipped: the key uses provider model IDs. Turn on Kilo catalog model IDs to use it for this model.',
           };
       }
       break;

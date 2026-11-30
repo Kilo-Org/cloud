@@ -47,6 +47,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/constants', () => ({
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => {
   return {
     getEnhancedOpenRouterModels: jest.fn(),
+    getOpenRouterTranscriptionModels: jest.fn(async () => ({ data: [] })),
     buildAutoModelCatalogEntry: jest.fn(model => ({
       id: model.id,
       name: model.name,

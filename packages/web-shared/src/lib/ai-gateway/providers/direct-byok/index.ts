@@ -325,26 +325,87 @@ export async function offersCatalogMode(provider: DirectByokProvider): Promise<b
   return false;
 }
 
-/** The provider a key serves catalog models with, or undefined when the key is not in catalog mode. */
-function catalogModeProvider(key: EnabledByokProvider): DirectByokProvider | undefined {
-  if (!key.serveCatalogModels) return undefined;
-  const provider = directByokProviderForKey(key);
-  return provider !== undefined && hasCatalogData(provider) ? provider : undefined;
+type CatalogModeKey = Pick<EnabledByokProvider, 'serveCatalogModels'>;
+
+/**
+ * Whether `key` serves `model` of its provider `provider` in catalog mode, that is, only under the
+ * model's catalog id; otherwise it serves the model only under its bespoke id. The key's catalog
+ * mode applies to every model, except that a private provider model can set its own.
+ */
+export function servesModelInCatalogMode(
+  key: CatalogModeKey,
+  provider: DirectByokProvider,
+  model: Pick<DirectByokModel, 'id'>
+): boolean {
+  if (!hasCatalogData(provider)) return false;
+  return provider.catalogModeOverride?.(model) ?? key.serveCatalogModels;
 }
 
-function isCatalogModeKey(key: EnabledByokProvider): boolean {
-  return catalogModeProvider(key) !== undefined;
+type CatalogModeViews = Map<`${boolean}:${boolean}`, DirectByokProvider>;
+
+const catalogModeViewsByProvider = new WeakMap<DirectByokProvider, CatalogModeViews>();
+
+/**
+ * `provider` limited to the models `key` serves in catalog mode (`catalogMode`) or outside it.
+ * Undefined when the key's whole provider is on the other side. A provider whose models can set
+ * their own catalog mode gets a view, built once per provider and setting, so catalog lookups that
+ * cache per model list keep working.
+ */
+function catalogModeView(
+  key: CatalogModeKey,
+  provider: DirectByokProvider,
+  catalogMode: boolean
+): DirectByokProvider | undefined {
+  if (!provider.catalogModeOverride || !hasCatalogData(provider)) {
+    const keyCatalogMode = hasCatalogData(provider) && key.serveCatalogModels;
+    return keyCatalogMode === catalogMode ? provider : undefined;
+  }
+  let views = catalogModeViewsByProvider.get(provider);
+  if (!views) {
+    views = new Map();
+    catalogModeViewsByProvider.set(provider, views);
+  }
+  const viewKey = `${key.serveCatalogModels}:${catalogMode}` as const;
+  let view = views.get(viewKey);
+  if (!view) {
+    let models: Promise<ReadonlyArray<DirectByokModel>> | undefined;
+    view = {
+      ...provider,
+      models: () =>
+        (models ??= provider
+          .models()
+          .then(all =>
+            all.filter(model => servesModelInCatalogMode(key, provider, model) === catalogMode)
+          )),
+    };
+    views.set(viewKey, view);
+  }
+  return view;
 }
 
-/** The providers of the direct BYOK keys among `keys` that are in catalog mode, or that are not. */
+/**
+ * The providers of the direct BYOK keys among `keys`, each limited to the models its key serves in
+ * catalog mode, or to those it serves outside it.
+ */
 function providersOfKeys(
   keys: ReadonlyArray<EnabledByokProvider>,
   { catalogMode }: { catalogMode: boolean }
 ): DirectByokProvider[] {
-  return directByokProvidersForKeys(
-    keys.filter(
-      key => directByokProviderForKey(key) !== undefined && isCatalogModeKey(key) === catalogMode
-    )
+  return directByokProvidersForKeys(keys).flatMap(provider => {
+    const key = keys.find(candidate => candidate.providerId === provider.id);
+    return (key && catalogModeView(key, provider, catalogMode)) ?? [];
+  });
+}
+
+/**
+ * The organization private providers among `keys`, each limited to the models it serves under their
+ * bespoke ids, outside catalog mode.
+ */
+export function getBespokeByokPrivateProviders(
+  keys: ReadonlyArray<EnabledByokProvider>
+): DirectByokProvider[] {
+  return providersOfKeys(keys, { catalogMode: false }).filter(
+    provider => provider.private_provider !== undefined
   );
 }
 

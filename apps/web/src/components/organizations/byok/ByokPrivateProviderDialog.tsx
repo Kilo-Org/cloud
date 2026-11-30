@@ -2,7 +2,17 @@
 
 import { Fragment, useState, type ReactNode } from 'react';
 import { useMutation } from '@tanstack/react-query';
-import { ChevronDown, ChevronRight, Download, Eye, EyeOff, Info, Plus, Trash2 } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronRight,
+  Download,
+  Eye,
+  EyeOff,
+  Info,
+  Library,
+  Plus,
+  Trash2,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import {
   BYOK_PRIVATE_PROVIDER_MAX_MODELS,
@@ -43,11 +53,15 @@ import {
   PRIVATE_PROVIDER_CREDENTIALS_TYPE_LABELS,
   PRIVATE_PROVIDER_REASONING_FORMAT_LABELS,
   buildPrivateProviderCredentials,
+  applyModelsDevProposal,
   buildPrivateProviderDefinition,
+  getCatalogModeModelIds,
   getImportCapacity,
+  isPrivateModelInCatalogMode,
   mergeImportedModels,
   sendsPromptCacheKeyOver,
   setPrivateModelFlag,
+  suggestCredentialsType,
   toPrivateProviderForm,
   toPrivateModelRow,
   type ByokPrivateProviderCredentialsType,
@@ -55,9 +69,10 @@ import {
   type PrivateProviderForm,
   type PrivateModelRow,
 } from '@/lib/byok/private-provider-form';
-import { privateProviderOriginChanged } from '@/lib/byok/private-provider-origin';
+import { findPrivateProviderOriginChanges } from '@/lib/byok/private-provider-origin';
 import { API_KIND_LABELS } from '@/lib/api-kind-labels';
 import { ByokPrivateProviderImportDialog } from './ByokPrivateProviderImportDialog';
+import { ByokPrivateProviderModelsDevDialog } from './ByokPrivateProviderModelsDevDialog';
 import {
   usePrivateProviderCatalogModelIds,
   type PrivateProviderCatalogModelIds,
@@ -67,6 +82,8 @@ export type ByokPrivateProviderDialogKey = {
   id: string;
   private_provider: ByokPrivateProviderDefinition | null;
   serve_catalog_models: boolean;
+  /** Whether the caller may change catalog mode; for a private provider key it follows the role. */
+  can_change_catalog_mode: boolean;
 };
 
 const INHERIT = 'inherit';
@@ -371,13 +388,54 @@ function CredentialsFields({
   );
 }
 
+const CATALOG_ON = 'on';
+const CATALOG_OFF = 'off';
+
+function CatalogModeSelect({
+  id,
+  value,
+  keyCatalogMode,
+  disabled,
+  onChange,
+}: {
+  id: string;
+  value: boolean | null;
+  keyCatalogMode: boolean;
+  disabled: boolean;
+  onChange: (value: boolean | null) => void;
+}) {
+  return (
+    <Select
+      value={value === null ? INHERIT : value ? CATALOG_ON : CATALOG_OFF}
+      onValueChange={next => onChange(next === INHERIT ? null : next === CATALOG_ON)}
+      disabled={disabled}
+    >
+      <SelectTrigger id={id}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value={INHERIT}>
+          Private provider setting ({keyCatalogMode ? 'on' : 'off'})
+        </SelectItem>
+        <SelectItem value={CATALOG_ON}>On: serve under its Kilo catalog ID only</SelectItem>
+        <SelectItem value={CATALOG_OFF}>Off: serve as private-…/&lt;model ID&gt;</SelectItem>
+      </SelectContent>
+    </Select>
+  );
+}
+
 function ModelOverrides({
   row,
   privateProviderApiKinds,
+  keyCatalogMode,
+  canChangeCatalogMode,
   onChange,
 }: {
   row: PrivateModelRow;
   privateProviderApiKinds: CustomLlmApiKind[];
+  /** Whether the key serves Kilo catalog model IDs; a model without a setting follows it. */
+  keyCatalogMode: boolean;
+  canChangeCatalogMode: boolean;
   onChange: (update: Partial<PrivateModelRow>) => void;
 }) {
   const idPrefix = `private-model-${row.rowKey}`;
@@ -429,12 +487,44 @@ function ModelOverrides({
           />
         </div>
       ) : null}
+      <div className="space-y-2 sm:col-span-2">
+        <Label htmlFor={`${idPrefix}-base-url`}>Base URL</Label>
+        <Input
+          id={`${idPrefix}-base-url`}
+          value={row.base_url}
+          onChange={e => onChange({ base_url: e.target.value })}
+          placeholder="Private provider base URL"
+          inputMode="url"
+          className="font-mono text-xs"
+        />
+        <p className="text-muted-foreground text-xs">
+          The API root for this model; empty uses the private provider base URL. Saved credentials
+          are sent to this URL too.
+        </p>
+      </div>
+      <div className="space-y-2">
+        <Label htmlFor={`${idPrefix}-catalog`}>Kilo catalog model ID</Label>
+        <CatalogModeSelect
+          id={`${idPrefix}-catalog`}
+          value={row.serve_catalog_models}
+          keyCatalogMode={keyCatalogMode}
+          disabled={!canChangeCatalogMode}
+          onChange={serve_catalog_models => onChange({ serve_catalog_models })}
+        />
+        {canChangeCatalogMode ? null : (
+          <p className="text-muted-foreground text-xs">
+            Only organization owners and admins can change this.
+          </p>
+        )}
+      </div>
     </div>
   );
 }
 
 function hasOverrides(row: PrivateModelRow) {
   return (
+    row.base_url.trim() !== '' ||
+    row.serve_catalog_models !== null ||
     row.api_kinds !== null ||
     row.client_provider !== null ||
     row.reasoning_format !== null ||
@@ -445,12 +535,17 @@ function hasOverrides(row: PrivateModelRow) {
 function ModelsTable({
   rows,
   privateProviderApiKinds,
+  keyCatalogMode,
+  canChangeCatalogMode,
   catalogModelIds,
   onChange,
 }: {
   rows: PrivateModelRow[];
   privateProviderApiKinds: CustomLlmApiKind[];
-  /** Set in catalog mode, once looked up. */
+  /** Whether the key serves Kilo catalog model IDs; a model without a setting follows it. */
+  keyCatalogMode: boolean;
+  canChangeCatalogMode: boolean;
+  /** Set once looked up, when a model is in catalog mode. */
   catalogModelIds: PrivateProviderCatalogModelIds | null;
   onChange: (rows: PrivateModelRow[]) => void;
 }) {
@@ -510,7 +605,8 @@ function ModelsTable({
                       aria-label={`Model ID of ${label}`}
                       className={`${cellInput} font-mono`}
                     />
-                    {catalogModelIds?.checked.has(row.id.trim()) &&
+                    {isPrivateModelInCatalogMode(row, keyCatalogMode) &&
+                    catalogModelIds?.checked.has(row.id.trim()) &&
                     !catalogModelIds.served.has(row.id.trim()) ? (
                       <p className="mt-1 text-xs text-amber-600 dark:text-amber-500">
                         Not a Kilo catalog model id — not served in catalog mode
@@ -597,6 +693,8 @@ function ModelsTable({
                       <ModelOverrides
                         row={row}
                         privateProviderApiKinds={privateProviderApiKinds}
+                        keyCatalogMode={keyCatalogMode}
+                        canChangeCatalogMode={canChangeCatalogMode}
                         onChange={change => update(row.rowKey, change)}
                       />
                     </td>
@@ -614,11 +712,13 @@ function ModelsTable({
 function ByokPrivateProviderForm({
   organizationId,
   editingKey,
+  canChangeCatalogMode: callerCanChangeCatalogMode,
   onClose,
   onSaved,
 }: {
   organizationId: string;
   editingKey: ByokPrivateProviderDialogKey | null;
+  canChangeCatalogMode: boolean;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -634,19 +734,25 @@ function ByokPrivateProviderForm({
     models: ByokPrivateModel[];
     truncated: boolean;
   } | null>(null);
+  const [modelsDevOpen, setModelsDevOpen] = useState(false);
   const updateForm = (update: Partial<PrivateProviderForm>) =>
     setForm(current => ({ ...current, ...update }));
   // Saved credentials only go to the host they were saved for.
   const hostChanged = editingKey
     ? !editingKey.private_provider ||
-      privateProviderOriginChanged(editingKey.private_provider.base_url, form.base_url)
+      findPrivateProviderOriginChanges(editingKey.private_provider, form).length > 0
     : false;
   // Saved credentials are kept only when the user has not asked to replace them.
   const keepsSavedCredentials = isEditing && !hostChanged && !replacingCredentials;
+  const keyCatalogMode = editingKey?.serve_catalog_models ?? false;
+  const canChangeCatalogMode = editingKey
+    ? editingKey.can_change_catalog_mode
+    : callerCanChangeCatalogMode;
+  const catalogModeModelIds = getCatalogModeModelIds(form.models, keyCatalogMode);
   const catalogModelIds = usePrivateProviderCatalogModelIds(
     organizationId,
-    form.models.map(row => row.id),
-    editingKey?.serve_catalog_models ?? false
+    catalogModeModelIds,
+    catalogModeModelIds.length > 0
   );
 
   const mutationOptions = {
@@ -774,7 +880,7 @@ function ByokPrivateProviderForm({
                 <Alert>
                   <Info className="size-4" />
                   <AlertDescription>
-                    The base URL points to a different host than the saved one. Enter the
+                    A base URL points to a host the saved credentials were not saved for. Enter the
                     credentials again; saved credentials are never sent to another host.
                   </AlertDescription>
                 </Alert>
@@ -890,6 +996,15 @@ function ByokPrivateProviderForm({
                 type="button"
                 variant="outline"
                 size="sm"
+                onClick={() => setModelsDevOpen(true)}
+              >
+                <Library />
+                Import from models.dev
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
                 onClick={() => updateForm({ models: [...form.models, toPrivateModelRow()] })}
                 disabled={form.models.length >= BYOK_PRIVATE_PROVIDER_MAX_MODELS}
               >
@@ -901,7 +1016,7 @@ function ByokPrivateProviderForm({
           <Alert>
             <Info className="size-4" />
             <AlertDescription className="space-y-1">
-              {editingKey?.serve_catalog_models ? (
+              {keyCatalogMode ? (
                 <p>
                   This private provider uses Kilo catalog model IDs: each model ID must be a Kilo
                   catalog ID, such as <code>anthropic/claude-sonnet-4.5</code>, and requests for
@@ -909,23 +1024,25 @@ function ByokPrivateProviderForm({
                   Organization model restrictions apply.
                 </p>
               ) : (
-                <>
-                  <p>
-                    Clients select these models as <code>private-…/&lt;model ID&gt;</code>. The
-                    upstream model ID is what the private provider receives.
-                  </p>
-                  <p>
-                    With Kilo catalog model IDs turned on in the key list, each model ID must
-                    instead be a Kilo catalog ID, such as <code>anthropic/claude-sonnet-4.5</code>,
-                    and requests for that catalog model are served by this private provider.
-                  </p>
-                </>
+                <p>
+                  Clients select these models as <code>private-…/&lt;model ID&gt;</code>. The
+                  upstream model ID is what the private provider receives.
+                </p>
               )}
+              <p>
+                Kilo catalog model IDs are turned {keyCatalogMode ? 'on' : 'off'} for the whole
+                private provider in the key list. To serve a single model the other way, expand its
+                overrides and set Kilo catalog model ID. A model in catalog mode is served only
+                under its Kilo catalog ID; any other model only as{' '}
+                <code>private-…/&lt;model ID&gt;</code>.
+              </p>
             </AlertDescription>
           </Alert>
           <ModelsTable
             rows={form.models}
             privateProviderApiKinds={form.api_kinds}
+            keyCatalogMode={keyCatalogMode}
+            canChangeCatalogMode={canChangeCatalogMode}
             catalogModelIds={catalogModelIds}
             onChange={models => updateForm({ models })}
           />
@@ -955,6 +1072,30 @@ function ByokPrivateProviderForm({
         </Button>
       </DialogFooter>
 
+      {modelsDevOpen ? (
+        <ByokPrivateProviderModelsDevDialog
+          organizationId={organizationId}
+          listedInternalIds={new Set(form.models.map(row => row.internal_id.trim()))}
+          capacity={getImportCapacity(form.models)}
+          onClose={() => setModelsDevOpen(false)}
+          onApply={({ definition, models, credentials_type }) => {
+            const nextForm = applyModelsDevProposal(form, definition, models);
+            setForm(nextForm);
+            // Saved credentials that stay in use are not shown; anything the user typed stays.
+            const keepsSaved =
+              !!editingKey &&
+              !!editingKey.private_provider &&
+              findPrivateProviderOriginChanges(editingKey.private_provider, nextForm).length ===
+                0 &&
+              !replacingCredentials;
+            if (!keepsSaved) {
+              setCredentials(current => suggestCredentialsType(current, credentials_type));
+            }
+            setModelsDevOpen(false);
+          }}
+        />
+      ) : null}
+
       {importedModels ? (
         <ByokPrivateProviderImportDialog
           models={importedModels.models}
@@ -979,6 +1120,7 @@ export function ByokPrivateProviderDialog({
   organizationId,
   open,
   editingKey,
+  canChangeCatalogMode,
   onOpenChange,
   onSaved,
 }: {
@@ -986,6 +1128,8 @@ export function ByokPrivateProviderDialog({
   open: boolean;
   /** The private provider key being edited, or null to add one. */
   editingKey: ByokPrivateProviderDialogKey | null;
+  /** Whether the caller is an owner or admin; for an edited key, its own flag decides. */
+  canChangeCatalogMode: boolean;
   onOpenChange: (open: boolean) => void;
   onSaved: () => void;
 }) {
@@ -997,6 +1141,7 @@ export function ByokPrivateProviderDialog({
             key={editingKey?.id ?? 'new'}
             organizationId={organizationId}
             editingKey={editingKey}
+            canChangeCatalogMode={canChangeCatalogMode}
             onClose={() => onOpenChange(false)}
             onSaved={onSaved}
           />

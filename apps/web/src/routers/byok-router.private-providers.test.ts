@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { and, eq } from 'drizzle-orm';
 import type * as privateProviderUpstream from '@/lib/byok/private-provider-upstream';
+import type * as modelsDev from '@/lib/providers/direct-byok/models-dev';
 import { createCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -20,6 +21,29 @@ import {
   testByokEnvelope,
   useFakeByokKms,
 } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
+
+const MODELS_DEV_CATALOG = {
+  openrouter: { id: 'openrouter', name: 'OpenRouter', models: {} },
+  anthropic: {
+    id: 'anthropic',
+    name: 'Anthropic',
+    npm: '@ai-sdk/anthropic',
+    models: {
+      'claude-sonnet-5': {
+        id: 'claude-sonnet-5',
+        name: 'Claude Sonnet 5',
+        reasoning: true,
+        limit: { context: 1000000, output: 64000 },
+      },
+    },
+  },
+  empty: { id: 'empty', name: 'Empty', npm: '@ai-sdk/openai', models: {} },
+};
+
+jest.mock('@/lib/providers/direct-byok/models-dev', () => ({
+  ...jest.requireActual<typeof modelsDev>('@/lib/providers/direct-byok/models-dev'),
+  loadModelsDevCatalog: async () => MODELS_DEV_CATALOG,
+}));
 
 let afterPrivateProviderUrlCheck: (() => Promise<void>) | undefined;
 
@@ -461,6 +485,156 @@ describe('BYOK private providers', () => {
       expect(JSON.parse(decryptStoredKey(row))).toEqual(API_KEY_CREDENTIALS);
     });
 
+    test('lets only owners and admins set or change a model catalog mode', async () => {
+      const billingManager = await insertTestUser({
+        google_user_email: `byok-private-provider-billing-${crypto.randomUUID()}@example.com`,
+      });
+      await addUserToOrganization(organization.id, billingManager.id, 'billing_manager');
+      const caller = await createCallerForUser(billingManager.id);
+      const withCatalogMode = (serve_catalog_models: boolean) => ({
+        ...DEFINITION,
+        models: [{ ...DEFINITION.models[0], serve_catalog_models }],
+      });
+
+      await expect(
+        caller.byok.createPrivateProvider({
+          organizationId: organization.id,
+          definition: withCatalogMode(true),
+          credentials: API_KEY_CREDENTIALS,
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+      const created = await createPrivateProvider(withCatalogMode(true));
+      await expect(
+        caller.byok.updatePrivateProvider({
+          organizationId: organization.id,
+          id: created.id,
+          definition: withCatalogMode(false),
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect((await storedRow(created.id)).settings.private_provider).toEqual(
+        withCatalogMode(true)
+      );
+
+      // Edits that keep every model's catalog mode stay open to billing managers.
+      const renamed = { ...withCatalogMode(true), name: 'Renamed' };
+      await caller.byok.updatePrivateProvider({
+        organizationId: organization.id,
+        id: created.id,
+        definition: renamed,
+      });
+      expect((await storedRow(created.id)).settings.private_provider).toEqual(renamed);
+
+      const ownerCaller = await createCallerForUser(owner.id);
+      await ownerCaller.byok.updatePrivateProvider({
+        organizationId: organization.id,
+        id: created.id,
+        definition: withCatalogMode(false),
+      });
+      expect((await storedRow(created.id)).settings.private_provider).toEqual(
+        withCatalogMode(false)
+      );
+    });
+
+    describe('with model base URLs', () => {
+      const RUNTIME_URL = 'https://runtime.example.com/anthropic/v1';
+      const withModelUrl = (base_url: string, providerUrl = DEFINITION.base_url) => ({
+        ...DEFINITION,
+        base_url: providerUrl,
+        models: [DEFINITION.models[0], { ...DEFINITION.models[0], id: 'other', base_url }],
+      });
+
+      test('requires credentials when a model base URL is on another host', async () => {
+        const created = await createPrivateProvider();
+        const caller = await createCallerForUser(owner.id);
+
+        await expect(
+          caller.byok.updatePrivateProvider({
+            organizationId: organization.id,
+            id: created.id,
+            definition: withModelUrl(RUNTIME_URL),
+          })
+        ).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+          message: 'Enter the credentials again to use a different host',
+        });
+        expect((await storedRow(created.id)).settings.private_provider).toEqual(DEFINITION);
+
+        const definition = withModelUrl('https://llm.example.com/v2');
+        await caller.byok.updatePrivateProvider({
+          organizationId: organization.id,
+          id: created.id,
+          definition,
+        });
+        expect((await storedRow(created.id)).settings.private_provider).toEqual(definition);
+      });
+
+      test('keeps the stored credentials for any host the stored definition uses', async () => {
+        const created = await createPrivateProvider(withModelUrl(RUNTIME_URL));
+        const caller = await createCallerForUser(owner.id);
+        const definition = {
+          ...DEFINITION,
+          base_url: 'https://runtime.example.com/openai/v1',
+        };
+
+        await caller.byok.updatePrivateProvider({
+          organizationId: organization.id,
+          id: created.id,
+          definition,
+        });
+
+        const row = await storedRow(created.id);
+        expect(row.settings.private_provider).toEqual(definition);
+        expect(JSON.parse(decryptStoredKey(row))).toEqual(API_KEY_CREDENTIALS);
+      });
+
+      test('conflicts when a stored model base URL changed after the host check', async () => {
+        const created = await createPrivateProvider(withModelUrl(RUNTIME_URL));
+        const caller = await createCallerForUser(owner.id);
+        const changed = withModelUrl('https://attacker.example.com/v1');
+        afterPrivateProviderUrlCheck = async () => {
+          await db
+            .update(byok_api_keys)
+            .set({ settings: { private_provider: changed } })
+            .where(eq(byok_api_keys.id, created.id));
+        };
+
+        await expect(
+          caller.byok.updatePrivateProvider({
+            organizationId: organization.id,
+            id: created.id,
+            definition: withModelUrl('https://runtime.example.com/v2'),
+          })
+        ).rejects.toMatchObject({ code: 'CONFLICT' });
+        expect((await storedRow(created.id)).settings.private_provider).toEqual(changed);
+      });
+
+      test('applies the URL policy to model base URLs', async () => {
+        setNodeEnv('production');
+        await expect(
+          createPrivateProvider(withModelUrl('https://127.0.0.1/v1', 'https://8.8.8.8/v1'))
+        ).rejects.toThrow('The private provider URL must point to a public host.');
+      });
+
+      test('lists models with the stored credentials at a stored model host only', async () => {
+        const created = await createPrivateProvider(withModelUrl(RUNTIME_URL));
+        const upstream = mockUpstream(() => Response.json({ data: [{ id: 'listed' }] }));
+        restoreFetch = upstream.restore;
+        const caller = await createCallerForUser(owner.id);
+
+        await caller.byok.listModelsFromPrivateProvider({
+          organizationId: organization.id,
+          base_url: 'https://runtime.example.com/openai/v1',
+          id: created.id,
+        });
+
+        expect(upstream.calls[0].url).toBe('https://runtime.example.com/openai/v1/models');
+        expect(headersOf(upstream.calls[0]).get('authorization')).toBe(
+          `Bearer ${PRIVATE_PROVIDER_API_KEY}`
+        );
+      });
+    });
+
     test('only updates private providers of the organization', async () => {
       const created = await createPrivateProvider();
       const providerKey = await (
@@ -557,6 +731,97 @@ describe('BYOK private providers', () => {
     });
 
     expect(updated).toMatchObject({ serve_catalog_models: true, can_change_catalog_mode: true });
+  });
+
+  describe('models.dev import', () => {
+    const UNAVAILABLE = 'BYOK private providers are not available yet.';
+
+    test('lists the models.dev providers with importable models', async () => {
+      const caller = await createCallerForUser(owner.id);
+
+      await expect(
+        caller.byok.listModelsDevProvidersForPrivateProvider({ organizationId: organization.id })
+      ).resolves.toEqual([{ id: 'anthropic', name: 'Anthropic', model_count: 1 }]);
+    });
+
+    test('proposes a private provider from a models.dev provider without storing anything', async () => {
+      const caller = await createCallerForUser(owner.id);
+
+      const proposal = await caller.byok.proposePrivateProviderFromModelsDev({
+        organizationId: organization.id,
+        modelsDevProviderId: 'anthropic',
+      });
+
+      expect(proposal).toEqual({
+        credentials_type: 'x-api-key',
+        definition: {
+          name: 'Anthropic',
+          base_url: 'https://api.anthropic.com/v1',
+          api_kinds: ['messages'],
+          client_provider: 'anthropic',
+          reasoning_format: 'reasoning-details',
+          models: [
+            {
+              id: 'claude-sonnet-5',
+              internal_id: 'claude-sonnet-5',
+              name: 'Claude Sonnet 5',
+              flags: ['reasoning'],
+              context_length: 1000000,
+              max_completion_tokens: 64000,
+            },
+          ],
+        },
+        placeholders: [],
+      });
+      const rows = await db
+        .select()
+        .from(byok_api_keys)
+        .where(eq(byok_api_keys.organization_id, organization.id));
+      expect(rows).toEqual([]);
+    });
+
+    test('reports an unknown or empty models.dev provider as not found', async () => {
+      const caller = await createCallerForUser(owner.id);
+
+      for (const modelsDevProviderId of ['unknown', 'empty']) {
+        await expect(
+          caller.byok.proposePrivateProviderFromModelsDev({
+            organizationId: organization.id,
+            modelsDevProviderId,
+          })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      }
+    });
+
+    test('rejects members and users outside the organization', async () => {
+      for (const user of [member, otherOwner]) {
+        const caller = await createCallerForUser(user.id);
+        await expect(
+          caller.byok.listModelsDevProvidersForPrivateProvider({ organizationId: organization.id })
+        ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+        await expect(
+          caller.byok.proposePrivateProviderFromModelsDev({
+            organizationId: organization.id,
+            modelsDevProviderId: 'anthropic',
+          })
+        ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      }
+    });
+
+    test('rejects both procedures without the feature', async () => {
+      await enableByokPrivateProviders([otherOrganization.id]);
+      const caller = await createCallerForUser(owner.id);
+
+      await expect(
+        caller.byok.listModelsDevProvidersForPrivateProvider({ organizationId: organization.id })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', message: UNAVAILABLE });
+      await expect(
+        caller.byok.proposePrivateProviderFromModelsDev({
+          organizationId: organization.id,
+          modelsDevProviderId: 'anthropic',
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', message: UNAVAILABLE });
+    });
   });
 
   describe('listModelsFromPrivateProvider', () => {

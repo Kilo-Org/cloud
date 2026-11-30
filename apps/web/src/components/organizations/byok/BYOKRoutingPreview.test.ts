@@ -42,7 +42,7 @@ describe('describeRouteStep', () => {
     ['disabled', 'Skipped: the private provider is disabled.'],
     [
       'not-catalog-mode',
-      'Skipped: the private provider uses its own model IDs. Turn on Kilo catalog model IDs to use it for this model.',
+      'Skipped: the private provider serves this model under its own model ID. Turn on Kilo catalog model IDs for the private provider or this model to use it.',
     ],
   ] as const)('names an organization private provider skipped as %s', (reason, detail) => {
     expect(

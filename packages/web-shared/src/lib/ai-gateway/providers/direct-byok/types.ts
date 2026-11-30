@@ -95,6 +95,11 @@ type DirectByokProviderBase = {
   getAiSdkProvider?(model: string): DirectByokAiSdkProviderChoice | null;
   /** The id the upstream knows `model` by, when it differs from `model.id`. */
   upstreamModelId?(model: DirectByokModel): string;
+  /**
+   * The model's own catalog mode, which overrides the key's (see `servesModelInCatalogMode`), or
+   * undefined when the model follows the key.
+   */
+  catalogModeOverride?(model: Pick<DirectByokModel, 'id'>): boolean | undefined;
 };
 
 /**

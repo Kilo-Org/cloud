@@ -12,7 +12,9 @@ import {
   getDirectByokModels,
   getDirectByokModelChatApis,
   getDirectByokPolicyTarget,
+  getBespokeByokPrivateProviders,
   getDirectByokUpstreamModelId,
+  servesModelInCatalogMode,
   supportsCatalogMode,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { isByokPrivateModelId } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
@@ -140,6 +142,7 @@ describe('createByokPrivateProviderDirectProvider', () => {
       models: [
         {
           ...base.models[0],
+          base_url: 'https://other.acme.example/openai/v1',
           api_kinds: ['responses'],
           client_provider: 'openai',
           reasoning_format: 'reasoning-details',
@@ -155,7 +158,29 @@ describe('createByokPrivateProviderDirectProvider', () => {
       model,
       stream: false,
     });
-    expect(upstream).toMatchObject({ supportedChatApis: ['responses'], responseTransforms: null });
+    expect(upstream).toMatchObject({
+      apiUrl: 'https://other.acme.example/openai/v1',
+      supportedChatApis: ['responses'],
+      responseTransforms: null,
+    });
+  });
+
+  it("states each model's own catalog mode, if it sets one", () => {
+    const base = definition();
+    const provider = createByokPrivateProviderDirectProvider(
+      PROVIDER_ID,
+      definition({
+        models: [
+          { ...base.models[0], id: 'a', serve_catalog_models: true },
+          { ...base.models[0], id: 'b', serve_catalog_models: false },
+          { ...base.models[0], id: 'c' },
+        ],
+      })
+    );
+
+    expect(provider.catalogModeOverride?.({ id: 'a' })).toBe(true);
+    expect(provider.catalogModeOverride?.({ id: 'b' })).toBe(false);
+    expect(provider.catalogModeOverride?.({ id: 'c' })).toBeUndefined();
   });
 
   it('authenticates with an x-api-key header or AWS SigV4', async () => {
@@ -268,6 +293,53 @@ describe('private provider model lists', () => {
         opencode: expect.objectContaining({ ai_sdk_provider: 'anthropic' }),
       }),
     ]);
+  });
+});
+
+describe('per-model catalog mode', () => {
+  const base = definition();
+  const mixed = definition({
+    models: [
+      { ...base.models[0], id: 'openai/gpt-5-nano', serve_catalog_models: true },
+      { ...base.models[0], id: 'acme/coder', internal_id: 'coder' },
+      { ...base.models[0], id: 'acme/fast', internal_id: 'fast', serve_catalog_models: false },
+    ],
+  });
+
+  it('lists only the models served under their bespoke ids', async () => {
+    const listed = async (serveCatalogModels: boolean) =>
+      (
+        await getDirectByokModels([
+          { providerId: PROVIDER_ID, serveCatalogModels, privateProvider: mixed },
+        ])
+      ).map(model => model.id);
+
+    await expect(listed(false)).resolves.toEqual([
+      `${PROVIDER_ID}/acme/coder`,
+      `${PROVIDER_ID}/acme/fast`,
+    ]);
+    await expect(listed(true)).resolves.toEqual([`${PROVIDER_ID}/acme/fast`]);
+  });
+
+  it('decides each model by its own setting, else the key', () => {
+    const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, mixed);
+    const decide = (serveCatalogModels: boolean, id: string) =>
+      servesModelInCatalogMode({ serveCatalogModels }, provider, { id });
+
+    expect(decide(false, 'openai/gpt-5-nano')).toBe(true);
+    expect(decide(false, 'acme/coder')).toBe(false);
+    expect(decide(true, 'acme/coder')).toBe(true);
+    expect(decide(true, 'acme/fast')).toBe(false);
+  });
+
+  it('keeps the bespoke private providers to the models they serve under bespoke ids', async () => {
+    const [provider] = getBespokeByokPrivateProviders([
+      { providerId: PROVIDER_ID, serveCatalogModels: false, privateProvider: mixed },
+      { providerId: 'synthetic', serveCatalogModels: false },
+    ]);
+
+    expect(provider?.id).toBe(PROVIDER_ID);
+    expect((await provider?.models())?.map(model => model.id)).toEqual(['acme/coder', 'acme/fast']);
   });
 });
 

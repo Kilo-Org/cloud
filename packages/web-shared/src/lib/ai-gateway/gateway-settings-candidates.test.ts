@@ -180,6 +180,8 @@ function catalogModel(
   return {
     provider: {
       id: providerId,
+      // A provider that maps a model to a catalog id has catalog data.
+      models_dev_id: providerId,
       openrouter_inference_provider_id: openrouterInferenceProviderId,
       supportedChatApis,
     },

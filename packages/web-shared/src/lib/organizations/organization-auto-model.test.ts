@@ -61,6 +61,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
   getByokPrivateProviders: (keys: { providerId: string; privateProvider?: unknown }[]) =>
     keys.flatMap(key => (key.privateProvider ? [{ id: key.providerId }] : [])),
   supportsCatalogMode: (provider: { id: string }) => provider.id === 'synthetic',
+  servesModelInCatalogMode: (key: { serveCatalogModels: boolean }, provider: { id: string }) =>
+    key.serveCatalogModels && provider.id === 'synthetic',
 }));
 
 const mockedPolicyContext = jest.fn();

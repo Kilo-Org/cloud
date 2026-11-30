@@ -372,13 +372,13 @@ describe('authenticateBearer', () => {
     expect(lookup).not.toHaveBeenCalled();
   });
 
-  it('refuses an access token signed by an unrecognized key without reading the account', async () => {
+  it('refuses a bad signature from a known key without reading the account', async () => {
     const lookup = vi.fn(getUserPepper);
-    const { mintWithUnknownKey } = await fixture;
-    const token = await mintWithUnknownKey({
-      aud: EVENT_SERVICE_AUDIENCE,
-      scope: SUBSCRIBE,
-    });
+    const valid = await mint();
+    await expect(authenticate(valid)).resolves.toEqual({ outcome: 'user', userId: 'user-uts-1' });
+    const signatureStart = valid.lastIndexOf('.') + 1;
+    const replacement = valid[signatureStart] === 'A' ? 'B' : 'A';
+    const token = valid.slice(0, signatureStart) + replacement + valid.slice(signatureStart + 1);
     const result = await authenticate(token, 'legacy-and-uts', lookup);
     expect(result.outcome === 'refused' && result.response.status).toBe(401);
     expect(lookup).not.toHaveBeenCalled();

@@ -6,6 +6,7 @@ import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
 import { createUtsFixture, FIXTURE_REVOKED_SUBJECT } from '@kilocode/worker-uts-auth/testing';
 import type { ConnectionTicketDO } from '../do/connection-ticket-do';
 import { TICKET_MINT_BUDGET_MS } from '../ticket-mint-budget';
+import { selectAccountRows } from './setup';
 
 const TEST_JWT_SECRET = 'test-secret-that-is-long-enough-for-hs256';
 const ACCEPTED_PROTOCOL = 'kilo.events.v1';
@@ -78,19 +79,22 @@ async function connect(ticket: string): Promise<Response> {
   });
 }
 
+const readBundle = vi.fn<BundleBinding['getBundle']>(async () => ({
+  status: 'ok',
+  workload: 'event-service',
+  environment: 'production',
+  etag: '"0123456789abcdef"',
+  stale: false,
+  fetchedAt: '2026-11-27T00:00:00.000Z',
+  secrets: { NEXTAUTH_SECRET: { value: TEST_JWT_SECRET, version: 1 } },
+  missing: [],
+}));
+
 describe('event-service WebSocket connection tickets', () => {
   beforeEach(() => {
     clearSecretCacheForTest();
-    serveBundle(async () => ({
-      status: 'ok',
-      workload: 'event-service',
-      environment: 'production',
-      etag: '"0123456789abcdef"',
-      stale: false,
-      fetchedAt: '2026-11-27T00:00:00.000Z',
-      secrets: { NEXTAUTH_SECRET: { value: TEST_JWT_SECRET, version: 1 } },
-      missing: [],
-    }));
+    readBundle.mockClear();
+    serveBundle(readBundle);
   });
 
   afterEach(() => {
@@ -148,27 +152,57 @@ describe('event-service WebSocket connection tickets', () => {
         headers: { authorization: `Bearer ${token}` },
       });
     const metadata = () => SELF.fetch('https://events.test/.well-known/oauth-protected-resource');
-    const calls = { head: 0, list: 0, bootstrap: 0, jwks: 0 };
+    const realNow = Date.now;
+    let advanceMs = 0;
+    const clock = vi.spyOn(Date, 'now');
     const mode = Object.getOwnPropertyDescriptor(env, 'USER_BEARER_ACCEPT');
     const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
     const mint = vi.spyOn(ticketNamespace(), 'newUniqueId');
+    const refusal = async (label: string, token: string, status: number) => {
+      const allocations = mint.mock.calls.length;
+      const response = await post(token);
+      expect(response.status, label).toBe(status);
+      expect(mint, label).toHaveBeenCalledTimes(allocations);
+      return response;
+    };
     try {
+      // Sign an old head without aging the token or waiting for bootstrap retries in real time.
+      clock.mockImplementation(() => realNow() - 86_400_000);
+      const staleBootstrap = fixture.feed.bootstrap();
+      clock.mockImplementation(() => realNow() + advanceMs);
+      const bootstrap = vi
+        .fn(fixture.feed.bootstrap)
+        .mockResolvedValueOnce({ status: 'unavailable', retryAfterSeconds: 5 })
+        .mockResolvedValueOnce(await staleBootstrap);
+      const calls = { ...fixture.calls };
+      const testFeed = { ...fixture.feed, bootstrap };
       Object.defineProperty(env, 'USER_BEARER_ACCEPT', { configurable: true, value: undefined });
-      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
+      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: testFeed });
       expect((await metadata()).status).toBe(404);
       expect((await post(legacy)).status).toBe(200);
-      expect((await post(valid)).status).toBe(401);
+      await refusal('unset mode rejects UTS', valid, 401);
       expect(fixture.calls).toEqual(calls);
+      expect(bootstrap).not.toHaveBeenCalled();
       expect(mint).toHaveBeenCalledTimes(1);
+      expect(readBundle).toHaveBeenCalledTimes(1);
+      readBundle.mockClear();
+      clearSecretCacheForTest();
+      serveBundle(readBundle);
+
+      Object.defineProperty(env, 'USER_BEARER_ACCEPT', { configurable: true, value: 'disabled' });
+      await refusal('disabled mode rejects UTS', valid, 401);
+      await refusal('disabled mode rejects legacy', legacy, 401);
+      expect((await metadata()).status).toBe(404);
+      expect(bootstrap).not.toHaveBeenCalled();
 
       Object.defineProperty(env, 'USER_BEARER_ACCEPT', {
         configurable: true,
         value: 'legacy-and-uts',
       });
       Reflect.deleteProperty(env, 'UTS_FEED');
-      expect((await post(valid)).status).toBe(500);
+      await refusal('missing feed binding', valid, 500);
       expect((await metadata()).status).toBe(404);
-      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
+      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: testFeed });
       const resource = await metadata();
       expect(resource.status).toBe(200);
       await expect(resource.json()).resolves.toEqual({
@@ -178,21 +212,48 @@ describe('event-service WebSocket connection tickets', () => {
         scopes_supported: [scope],
       });
       expect(fixture.calls).toEqual(calls);
+      expect(bootstrap).not.toHaveBeenCalled();
 
-      for (const [token, status] of [
-        [await fixture.mint({ ...claims, scope: 'event-service:events.publish' }), 403],
-        [await fixture.mint({ ...claims, iat: 1_000, exp: 1_600 }), 401],
-        [await fixture.mint({ ...claims, sub: FIXTURE_REVOKED_SUBJECT }), 401],
-      ] as const) {
-        expect((await post(token)).status).toBe(status);
+      for (const [index, reason] of ['unavailable feed', 'stale signed head'].entries()) {
+        const response = await refusal(reason, valid, 503);
+        const retryAfter = Number(response.headers.get('Retry-After'));
+        expect(retryAfter, reason).toBeGreaterThan(0);
+        expect(bootstrap, reason).toHaveBeenCalledTimes(index + 1);
+        expect(readBundle, reason).not.toHaveBeenCalled();
+        advanceMs += retryAfter * 1_000 + 1;
       }
+
+      for (const [label, token, status] of [
+        ['audience', await fixture.mint({ ...claims, aud: 'kilo-chat' }), 403],
+        ['scope', await fixture.mint({ ...claims, scope: 'event-service:events.publish' }), 403],
+        ['expiry', await fixture.mint({ ...claims, iat: 1_000, exp: 1_600 }), 401],
+        ['revocation', await fixture.mint({ ...claims, sub: FIXTURE_REVOKED_SUBJECT }), 401],
+        ['organization', await fixture.mint({ ...claims, org: 'fixture-org' }), 403],
+        ['environment', await fixture.mint({ ...claims, env: 'development' }), 401],
+        ['STS issuer', await fixture.mint({ ...claims, iss: 'https://sts.kiloapps.io' }), 401],
+        ['PAT', `kilo_pat_${'A'.repeat(49)}`, 401],
+        ['delegated actor', await fixture.mint({ ...claims, act: { sub: otherId } }), 403],
+      ] as const) {
+        await refusal(label, token, status);
+        expect(readBundle, label).not.toHaveBeenCalled();
+      }
+
+      selectAccountRows.mockResolvedValueOnce([
+        { api_token_pepper: null, blocked_at: null, blocked_reason: 'fixture block' },
+      ]);
+      await refusal('blocked account', valid, 401);
+      selectAccountRows.mockResolvedValueOnce([]);
+      await refusal('missing account', valid, 401);
+      expect(readBundle).not.toHaveBeenCalled();
       expect(mint).toHaveBeenCalledTimes(1);
-      expect(fixture.calls).toEqual({ ...calls, bootstrap: 1 });
+      expect(bootstrap).toHaveBeenCalledTimes(3);
+      expect(fixture.calls).toEqual({ ...calls, bootstrap: calls.bootstrap + 1 });
 
       expect((await post(legacy)).status).toBe(200);
       const response = await post(valid);
       expect(response.status).toBe(200);
-      expect(fixture.calls).toEqual({ ...calls, bootstrap: 1 });
+      expect(bootstrap).toHaveBeenCalledTimes(3);
+      expect(fixture.calls).toEqual({ ...calls, bootstrap: calls.bootstrap + 1 });
       expect(mint).toHaveBeenCalledTimes(3);
 
       const { ticket } = await response.json<{ ticket: string }>();
@@ -224,6 +285,8 @@ describe('event-service WebSocket connection tickets', () => {
         ws.close();
       }
     } finally {
+      clock.mockRestore();
+      selectAccountRows.mockReset();
       mint.mockRestore();
       if (mode === undefined) Reflect.deleteProperty(env, 'USER_BEARER_ACCEPT');
       else Object.defineProperty(env, 'USER_BEARER_ACCEPT', mode);

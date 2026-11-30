@@ -3,8 +3,8 @@
 # Each row applies only to these exact source bytes. Review the complete source before changing a row.
 # For a symlink, the digest covers the link payload, a NUL separator, and the target bytes.
 # Percent-escape the first character of each marker within a path so it is not embedded in this file.
-.github/actions/sts-bundle/README.md	eb36ae919daa492b95c95fcb3fba58624201d6af5a142204924080178922e132	none
-.github/actions/sts-bundle/action.yml	aeca9dae9a1c79d2a89838f7510565f43644a3a721a86f7c51f7c24ad3d32c1d	none
+.github/actions/sts-bundle/README.md	05341f989c382d9f82445358bb21544335dd4d07c158bdbcafa2263b93ec63d9	none
+.github/actions/sts-bundle/action.yml	bdd3a1e7a124473c5aab56b3f341f0a2fc89f6f441d8125bf8e1b1bde683782f	none
 .github/workflows/deploy-production.yml	483f7a3c7952d35116cd616d6a80ea17339ddb54cf11a784e2a3ab30be74f82e	none
 .github/workflows/deploy-staging.yml	a48bffbf22e8d90cfe8b871dc83e96dabaf29ff0159b60a64740dfab49de40d5	none
 .github/workflows/kilo-app-changelog-history.yml	3036a034040f33f37028e633cd025c623301b8cafece408511375f2c1063f196	none
@@ -899,7 +899,7 @@ patches/expo-share-intent@9.0.0.patch	f538865672438dd17f5213a728ec53af4158fdf93d
 patches/expo-speech-recognition@58.0.1.patch	02130142acc13fd4dbef9c1936578f8aca97fa76e36d2a0cab7a0efb86f5b620	none
 pnpm-workspace.yaml	0c0b774260e4e32c9723b555ae78d58fd6a94ba50507dd2d8c3f9336235462e0	none
 scripts/ci/r2-temp-credentials.sh	c9af6966f7711c087dce4d84d97ec20786705301145d4d258c9c70c13c177924	none
-scripts/deployment-workflows.test.mjs	39cab02655b33341ae9ec25141d8b22c892d405f5bad5d9480d6ef681a3835fd	none
+scripts/deployment-workflows.test.mjs	89d2a69261f9fb932ae2273517804b36e762320f28c20e985d501fded0818817	none
 scripts/kilo-app-release-notes.mjs	2852170aa8e363dc4fe7bb813504911451c0bae4b8c438a5a838aa55a842a1ef	none
 scripts/main-workflow-failure.test.mjs	6146d7b74797069695d56c8e9e2cd1c4f1f778887b71b3b93ef7b1e74ffd93a7	none
 scripts/secrets-migration/batch-copy/ci-copy-admission.mjs	226f385ba516679f72d6b02dcde38ab5297f01ae4bef5a920cb2d09f81610bfb	none
@@ -1402,7 +1402,7 @@ services/sts/test/repo/secrets-copier.test.ts	457e0792a80d7f4e99178abe1277f0d51d
 services/sts/test/repo/worker-configs.ts	741c6ac1c9ca6e5516913fa8f0a286d94faeebb66d44d013b4e79bb4ea51f49a	none
 services/sts/test/worker/attest.test.ts	10c6d640fdb3a24280982167a7ae1ada86fe6ef86ef6996703c9ef21f400068e	none
 services/sts/test/worker/bundle-do.test.ts	7fb654147fffaeb8a0a494e21dd3e33f444857f4ddfc499bd042cdfcfdeb7ae8	none
-services/sts/test/worker/ci-cloud-policies.test.ts	8cc2eec7f9a1668cbfc8cb8811b7a389a5c0b9479a0c178b7527c5777630b0d1	none
+services/sts/test/worker/ci-cloud-policies.test.ts	17629f5b32f4d113f143fd68491757ac4797a275cfd96f24919ae684ed7899c1	none
 services/sts/test/worker/ci-kilocode-policies.test.ts	dd269450838e4aba0493e8618dbdf38ad5a7b491f3d85790c3f0c3ff3b80925e	none
 services/sts/test/worker/cloud-deploy-policy.test.ts	6820e3236932a412bed9e897d74dc60f07858297368391168714a02186d3bcd3	none
 services/sts/test/worker/deploy-token.test.ts	17b890e78875027e40509d348ff4df7fa211658f0a4a015817cd7c0adf4f4f05	none

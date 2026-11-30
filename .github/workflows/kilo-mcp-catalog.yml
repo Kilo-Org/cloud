@@ -63,6 +63,7 @@ jobs:
   catalog-pr:
     name: catalog (PR)
     if: github.event_name == 'pull_request'
+    # PR-triggered: STS denies PR identities. Keep this credential path until this job needs no secret.
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 20
     # contents: write lets the bot commit the refreshed catalog back to a
@@ -438,18 +439,18 @@ jobs:
           echo "::error::services/kilo-mcp/catalog.json or .kilo/skills/kilo-mcp/SKILL.md is stale and cannot be committed from a fork PR. Apply the catalog.patch artifact attached to this run, or run the dump and the skill generator locally and push."
           exit 1
 
-  catalog-merge:
-    name: catalog + Vectorize (main)
-    # Main pushes only — a pull_request run can never reach this job, so no PR
-    # writes to Vectorize (requirement 10).
+  catalog-prepare:
+    # This job installs packages and the CLI but cannot read the STS bundle.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 20
     permissions:
       contents: read
-    # The index jobs below upsert Vectorize only after this job proved the committed catalog fresh.
+    # Same-run handoff to the required catalog-merge check.
     outputs:
       catalog: ${{ steps.merge_changes.outputs.catalog }}
+      artifact: ${{ steps.package.outputs.artifact }}
+      checksum: ${{ steps.package.outputs.checksum }}
     steps:
       # Full history so the change-detection step can diff the pushed commit
       # against `github.event.before`.
@@ -458,8 +459,7 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
-      # The job always reports (required on main); only the catalog's own paths
-      # justify the expensive dump and the Vectorize upsert. The pattern is the
+      # Only catalog-relevant pushes pay for the dump and Vectorize upsert. The pattern is the
       # PR job's, byte for byte — scripts/kilo-mcp-catalog.test.mjs asserts the
       # equality and derives the workspace set the router sources read.
       - name: Detect catalog-relevant changes
@@ -606,57 +606,135 @@ jobs:
         if: steps.merge_changes.outputs.catalog == 'true'
         run: pnpm install --frozen-lockfile --filter web... --filter cloud-agent-next
 
-      - name: Setup dummy env
+      - name: Pack catalog workspace
+        id: package
         if: steps.merge_changes.outputs.catalog == 'true'
-        working-directory: apps/web
-        run: cp .env.test .env
+        run: |
+          set -euo pipefail
+          find . -path ./.git -prune -o -type d -name node_modules -prune -print0 |
+            tar --zstd -cf "$RUNNER_TEMP/catalog-workspace.tar.zst" --null -T -
+          tar --zstd -cf "$RUNNER_TEMP/catalog-cli.tar.zst" -C "$RUNNER_TEMP/kilo-cli" .
+          cd "$RUNNER_TEMP"
+          sha256sum catalog-workspace.tar.zst catalog-cli.tar.zst > catalog-sha256.txt
+          echo "checksum=$(sha256sum catalog-sha256.txt | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          echo "artifact=catalog-workspace-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
-      # The first main run after this workflow lands may race the apps/web
-      # deploy that adds the mint endpoint; the dump only needs the credential
-      # when summaries are missing, so a failed mint is tolerated here too.
-      - name: Mint catalog token
+      - name: Hand over catalog workspace
         if: steps.merge_changes.outputs.catalog == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.package.outputs.artifact }}
+          path: |
+            ${{ runner.temp }}/catalog-workspace.tar.zst
+            ${{ runner.temp }}/catalog-cli.tar.zst
+            ${{ runner.temp }}/catalog-sha256.txt
+          compression-level: 0
+          retention-days: 7
+
+  catalog-merge:
+    name: catalog + Vectorize (main)
+    needs: catalog-prepare
+    # The required check must report a preparation failure instead of skipping.
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    environment:
+      name: production-catalog-merge
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      catalog: ${{ needs.catalog-prepare.outputs.catalog }}
+    steps:
+      - name: Require catalog workspace preparation
+        if: needs.catalog-prepare.result != 'success'
+        run: exit 1
+
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        if: needs.catalog-prepare.outputs.catalog == 'true'
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        if: needs.catalog-prepare.outputs.catalog == 'true'
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Read catalog mint key from STS
+        id: sts
+        if: needs.catalog-prepare.outputs.catalog == 'true' && vars.CATALOG_MINT_SECRET_SOURCE == 'sts'
+        uses: ./.github/actions/sts-bundle
+        with:
+          workload: ci-cloud-catalog-merge
+          secrets: MCP_CATALOG_TOKEN_SECRET
+
+      # No package code runs before the short-lived catalog token is minted.
+      - name: Mint catalog token
+        if: needs.catalog-prepare.outputs.catalog == 'true'
         id: mint
-        continue-on-error: true
+        continue-on-error: ${{ vars.CATALOG_MINT_SECRET_SOURCE != 'sts' }}
         env:
-          MCP_CATALOG_TOKEN_SECRET: ${{ secrets.MCP_CATALOG_TOKEN_SECRET }}
+          MCP_CATALOG_TOKEN_SECRET: ${{ steps.sts.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.CATALOG_MINT_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET) || '' }}
           WEB_API_BASE_URL: https://app.kilo.ai
         run: |
           set -euo pipefail
-          # `curl -f` discards the response body on an HTTP error, which turned
-          # a diagnosable 404 into a bare "curl: (22)". Capture the status and
-          # surface the body so the next failure names its cause.
-          status="$(curl -sS -o /tmp/catalog-mint.json -w '%{http_code}' \
-            -X POST "$WEB_API_BASE_URL/api/internal/mcp-catalog/token" \
-            -H "Authorization: Bearer $MCP_CATALOG_TOKEN_SECRET" \
-            -H 'content-type: application/json' \
-            -d '{}')"
-          if [ "$status" != "200" ]; then
-            echo "::error::The catalog token mint returned HTTP $status: $(cat /tmp/catalog-mint.json)"
+          response=$(mktemp)
+          trap 'rm -f "$response"' EXIT
+          status=$(printf 'header = "Authorization: Bearer %s"\n' "$MCP_CATALOG_TOKEN_SECRET" |
+            curl -q -sS --proto '=https' --config - -o "$response" -w '%{http_code}' \
+              -X POST "$WEB_API_BASE_URL/api/internal/mcp-catalog/token" \
+              -H 'content-type: application/json' -d '{}')
+          if [[ "$status" != 200 ]]; then
+            echo "::error::The catalog token mint returned HTTP $status"
             exit 1
           fi
-          response="$(cat /tmp/catalog-mint.json)"
-          token="$(printf '%s' "$response" | jq -r '.token')"
-          org="$(printf '%s' "$response" | jq -r '.organizationId')"
-          if [ -z "$token" ] || [ "$token" = "null" ]; then
-            echo "::error::The catalog token mint returned no token"
-            exit 1
-          fi
+          token=$(jq -er '.token | select(type == "string" and length > 0)' "$response" 2>/dev/null)
+          org=$(jq -er '.organizationId | select(type == "string" and length > 0)' "$response" 2>/dev/null)
           echo "::add-mask::$token"
           echo "KILO_API_KEY=$token" >> "$GITHUB_ENV"
           echo "KILO_ORG_ID=$org" >> "$GITHUB_ENV"
 
+      - name: Download catalog workspace
+        if: needs.catalog-prepare.outputs.catalog == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ needs.catalog-prepare.outputs.artifact }}
+          path: ${{ runner.temp }}/catalog-install
+
+      - name: Verify and unpack catalog workspace
+        if: needs.catalog-prepare.outputs.catalog == 'true'
+        env:
+          CHECKSUM: ${{ needs.catalog-prepare.outputs.checksum }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/catalog-install"
+          [[ $(sha256sum catalog-sha256.txt | cut -d ' ' -f 1) == "$CHECKSUM" ]]
+          sha256sum --check catalog-sha256.txt
+          tar --zstd -xf catalog-workspace.tar.zst -C "$GITHUB_WORKSPACE" --no-same-owner
+          mkdir "$RUNNER_TEMP/kilo-cli"
+          tar --zstd -xf catalog-cli.tar.zst -C "$RUNNER_TEMP/kilo-cli" --no-same-owner
+          echo "$RUNNER_TEMP/kilo-cli/bin" >> "$GITHUB_PATH"
+
+      - name: Setup dummy env
+        if: needs.catalog-prepare.outputs.catalog == 'true'
+        working-directory: apps/web
+        run: cp .env.test .env
+
       # Fill any summaries that slipped through before the index is updated
       # (requirement 8); keep-edit semantics leave author edits alone.
       - name: Regenerate catalog.json
-        if: steps.merge_changes.outputs.catalog == 'true'
-        run: pnpm --filter web script src/scripts/mcp-catalog/dump.ts
+        if: needs.catalog-prepare.outputs.catalog == 'true'
+        working-directory: apps/web
+        run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL IS_SCRIPT=true ./node_modules/.bin/tsx --tsconfig tsconfig.scripts.json src/scripts/mcp-catalog/dump.ts
 
       # Regenerate the skill from the catalog the dump just wrote, so the
       # committed skill cannot drift from its source on main either.
       - name: Regenerate kilo-mcp skill
-        if: steps.merge_changes.outputs.catalog == 'true'
-        run: pnpm --filter web script src/scripts/mcp-catalog/skill.ts
+        if: needs.catalog-prepare.outputs.catalog == 'true'
+        working-directory: apps/web
+        run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL IS_SCRIPT=true ./node_modules/.bin/tsx --tsconfig tsconfig.scripts.json src/scripts/mcp-catalog/skill.ts
 
       # The bundled catalog a production deploy serves must match the index this
       # run upserts. If the dump or the skill generator changes the checked-in
@@ -664,7 +742,7 @@ jobs:
       # instead of indexing content the Worker bundle does not carry
       # (requirement 22).
       - name: Fail if the regenerated catalog or skill is not the committed one
-        if: steps.merge_changes.outputs.catalog == 'true'
+        if: needs.catalog-prepare.outputs.catalog == 'true'
         run: |
           if ! git diff --exit-code -- services/kilo-mcp/catalog.json .kilo/skills/kilo-mcp/SKILL.md > /dev/null; then
             echo "::error::The dump or the skill generator changed services/kilo-mcp/catalog.json or .kilo/skills/kilo-mcp/SKILL.md on main. Commit the regenerated artifacts before the Vectorize upsert; otherwise the deployed Worker bundle and the index diverge."

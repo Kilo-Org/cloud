@@ -6,6 +6,7 @@
 export const POLICY_FILES = [
   'o11y.yaml',
   'audit-relay.yaml',
+  'bouncer.yaml',
   'bouncer-watch.yaml',
   'notifications.yaml',
   'usage-ingest.yaml',
@@ -64,6 +65,7 @@ export const POLICY_FILES = [
   'ci-cloud-agent-sentry-staging.yaml',
   'ci-cloud-extension-release.yaml',
   'ci-kilo-app-release.yaml',
+  'ci-kilo-app-release-preflight.yaml',
   'ci-auto-docs.yaml',
   'ci-kiloclaw-dev-push.yaml',
 ] as const;

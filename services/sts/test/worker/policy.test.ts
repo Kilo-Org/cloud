@@ -1354,7 +1354,9 @@ describe('Bouncer Watch credentials', () => {
       audiences: ['uts'],
       scopes: [mintScope],
       identity: { kind: 'worker-binding' },
-      dynamic: [{ grant: 'replica-read', maxTtlSeconds: 9000, defaultTtlSeconds: 3600, maxActive: 2 }],
+      dynamic: [
+        { grant: 'replica-read', maxTtlSeconds: 9000, defaultTtlSeconds: 3600, maxActive: 2 },
+      ],
     });
     for (const environment of STS_ENVIRONMENTS) {
       const holders = policyIndex

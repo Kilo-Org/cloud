@@ -40,6 +40,9 @@ const PREDEPLOY =
   'if [ "$(jq -r \'.scripts.predeploy // empty\' package.json)" != "" ] && ' +
   '[ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi';
 
+const SENTRY_SOURCE =
+  "vars[inputs.target_environment == 'staging' && 'SENTRY_CI_SECRET_SOURCE_STAGING' || 'SENTRY_CI_SECRET_SOURCE']";
+
 test('Cloud Agent source-map uploads are best-effort without masking build or deploy failures', () => {
   for (const [job, selector] of [
     ['deploy-manual', 'inputs.worker'],
@@ -51,7 +54,11 @@ test('Cloud Agent source-map uploads are best-effort without masking build or de
     const retry = steps.find(step => step.name?.endsWith('(retry)'));
     const maps = steps.find(step => step.name === 'Upload Cloud Agent Sentry source maps');
     assert.equal(maps['continue-on-error'], true);
-    assert.equal(maps.if, selector ? `${selector} == 'services/cloud-agent-next'` : undefined);
+    const worker = selector ? ` && ${selector} == 'services/cloud-agent-next'` : '';
+    assert.equal(
+      maps.if,
+      `(${SENTRY_SOURCE} != 'sts' || github.ref != 'refs/heads/main')${worker}`
+    );
     assert.doesNotMatch(maps.if ?? '', /always\(|failure\(/);
     assert.ok(steps.indexOf(maps) > steps.indexOf(retry));
     assert.equal(maps.run, 'pnpm run sentry:sourcemaps');
@@ -65,6 +72,183 @@ test('Cloud Agent source-map uploads are best-effort without masking build or de
       assert.equal(upload.env.CLOUD_AGENT_DEPLOY_ENVIRONMENT, '${{ inputs.target_environment }}');
       assert.equal(upload.with.preCommands.trim(), PREDEPLOY);
     }
+  }
+});
+
+test('only the isolated upload job reads the Cloud Agent Sentry bundle', () => {
+  const file = 'cloud-agent-sentry-sourcemaps.yml';
+  const jobs = Object.keys(workers.jobs).filter(id =>
+    /^(deploy-manual|deploy-changed|deploy-cloud-agent-after-session-ingest)(-sts)?$/.test(id)
+  );
+  assert.equal(jobs.length, 6);
+  const callers = readdirSync(new URL('../.github/workflows/', import.meta.url))
+    .filter(name => /\.ya?ml$/.test(name))
+    .flatMap(name => {
+      const parsed = load(
+        readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8')
+      );
+      return Object.entries(parsed.jobs).flatMap(([id, job]) =>
+        job.uses?.includes(`/.github/workflows/${file}`) ? [`${name}:${id}`] : []
+      );
+    });
+  assert.deepEqual(callers, ['deploy-workers.yml:upload-cloud-agent-sentry']);
+  const caller = workers.jobs['upload-cloud-agent-sentry'];
+  assert.deepEqual(caller.needs.toSorted(), jobs.toSorted());
+  const enabled = `${SENTRY_SOURCE} == 'sts' && github.ref == 'refs/heads/main'`;
+  assert.ok(caller.if.includes(`${enabled} &&`));
+  assert.equal(caller.secrets, undefined);
+  for (const [target_environment, source] of [
+    ['production', 'sts'],
+    ['staging', 'secret'],
+  ]) {
+    assert.equal(
+      evaluateExpression(SENTRY_SOURCE, {
+        inputs: { target_environment },
+        vars: { SENTRY_CI_SECRET_SOURCE: 'sts', SENTRY_CI_SECRET_SOURCE_STAGING: 'secret' },
+      }),
+      source
+    );
+  }
+  for (const id of jobs) {
+    const { steps } = workers.jobs[id];
+    const stage = steps.find(step => step.id === 'sentry-stage');
+    const handoff = steps.find(step => step.name === 'Hand over Cloud Agent Sentry source maps');
+    assert.ok(stage.if.startsWith(enabled));
+    assert.match(stage.run, /pnpm run sentry:sourcemaps "\$stage"/);
+    assert.match(stage.run, /GITHUB_RUN_ID.*GITHUB_RUN_ATTEMPT.*SOURCE_SHA/);
+    assert.doesNotMatch(JSON.stringify(stage), /SENTRY_AUTH_TOKEN|sts-bundle/);
+    assert.equal(handoff.if, "steps.sentry-stage.outcome == 'success'");
+    assert.equal(handoff.with.name, 'cloud-agent-sentry-${{ github.run_attempt }}');
+  }
+  const { upload } = workflow('cloud-agent-sentry-sourcemaps').jobs;
+  assert.deepEqual(upload.environment, {
+    name: '${{ inputs.target_environment }}',
+    deployment: false,
+  });
+  assert.equal(upload.permissions['id-token'], 'write');
+  assert.equal(upload['continue-on-error'], true);
+  const [lookup, checkout, bundle, consume] = upload.steps;
+  assert.equal(lookup.id, 'handoff');
+  assert.equal(checkout.with['persist-credentials'], false);
+  assert.equal(checkout.with.ref, undefined, 'trust the workflow commit, not the deployed ref');
+  assert.equal(bundle.uses, './.github/actions/sts-bundle');
+  assert.equal(bundle.with.secrets, 'SENTRY_AUTH_TOKEN');
+  assert.equal(consume.env.SENTRY_AUTH_TOKEN, '${{ steps.sts.outputs.SENTRY_AUTH_TOKEN }}');
+  assert.match(consume.run, /unzip -p.*cloud-agent-sentry\.tgz/);
+  assert.match(consume.run, /\[\[ \$actual == "\$integrity" \]\]/);
+  assert.match(consume.run, /os\.execve\(cli, \[cli, \*argv\], \{/);
+  assert.match(consume.run, /'SENTRY_URL': 'https:\/\/sentry\.io\/'/);
+});
+
+test('Cloud Agent source maps still upload when a sibling matrix deployment fails', () => {
+  const caller = workers.jobs['upload-cloud-agent-sentry'];
+  assert.equal(
+    evaluateExpression(caller.if, {
+      cancelled: false,
+      github: { repository: 'Kilo-Org/cloud', ref: 'refs/heads/main' },
+      vars: { SENTRY_CI_SECRET_SOURCE: 'sts' },
+      inputs: {
+        target_environment: 'production',
+        worker_matrix: '["services/cloud-agent-next","services/kilo-ops"]',
+      },
+      needs: {
+        'deploy-changed': { result: 'failure' },
+        'deploy-changed-sts': { result: 'skipped' },
+      },
+    }),
+    true
+  );
+  const [lookup, checkout, bundle, consume] = workflow('cloud-agent-sentry-sourcemaps').jobs.upload
+    .steps;
+  const dir = mkdtempSync(join(tmpdir(), 'sentry-matrix-'));
+  try {
+    const output = join(dir, 'output');
+    const check = artifacts => {
+      writeFileSync(output, '');
+      const result = spawnSync(
+        'bash',
+        ['-c', `gh() { printf '%s' "$ARTIFACTS"; }\n${lookup.run}`],
+        {
+          env: {
+            ...process.env,
+            ARTIFACTS: JSON.stringify({ artifacts }),
+            GITHUB_RUN_ATTEMPT: '2',
+            GITHUB_RUN_ID: '23',
+            GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+            GITHUB_OUTPUT: output,
+          },
+        }
+      );
+      assert.equal(result.status, 0, result.stderr.toString());
+      return readFileSync(output, 'utf8').match(/^artifact_id=(\d+)\n$/)?.[1] ?? '';
+    };
+    const earlier = { name: 'cloud-agent-sentry-1', id: 120, expired: false };
+    const current = { name: 'cloud-agent-sentry-2', id: 127, expired: false };
+    const selected = check([earlier, current]);
+    assert.equal(selected, '127', 'the successful Cloud Agent leg can upload its own maps');
+    const absent = check([earlier]);
+    assert.equal(absent, '', 'an earlier run attempt is not a handoff for this one');
+    for (const step of [checkout, bundle, consume]) {
+      const stepRuns = artifact_id =>
+        evaluateExpression(step.if, { steps: { handoff: { outputs: { artifact_id } } } });
+      assert.equal(stepRuns(selected), true, step.name);
+      assert.equal(stepRuns(absent), false, step.name);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the Sentry hand-off permits maps and a fixed upload command only', () => {
+  const root = mkdtempSync(join(tmpdir(), 'sentry-handoff-'));
+  const check = (...args) => spawnSync('bash', ['scripts/ci/check-sentry-handoff.sh', ...args]);
+  try {
+    const stage = join(root, 'stage');
+    mkdirSync(join(stage, '0'), { recursive: true });
+    const upload = [
+      'sourcemaps',
+      'upload',
+      '--org',
+      'kilo-code',
+      '--project',
+      'kilo-cloud-agent',
+      '--strict',
+      '--validate',
+      '--no-rewrite',
+      '--wait-for',
+      '120',
+      '0/index.js',
+      '0/index.js.map',
+    ];
+    writeFileSync(join(stage, '0', 'index.js'), 'code');
+    writeFileSync(join(stage, '0', 'index.js.map'), '{}');
+    writeFileSync(join(stage, 'handoff.json'), '{}');
+    writeFileSync(join(stage, 'uploads.json'), JSON.stringify([upload]));
+    const archive = join(root, 'maps.tgz');
+    const pack = () => execFileSync('tar', ['-czf', archive, '-C', stage, '.']);
+    pack();
+    assert.equal(check(archive).status, 0);
+    assert.equal(check('--workdir', stage).status, 0);
+    assert.equal(check('--upload-args', stage, '0').status, 0);
+    for (const suffix of [
+      ['--url', 'https://example.invalid'],
+      ['0/../index.js'],
+      ['--release', 'bad'],
+      ['0/index.js\u0000x'],
+    ]) {
+      writeFileSync(join(stage, 'uploads.json'), JSON.stringify([[...upload, ...suffix]]));
+      assert.notEqual(check('--upload-args', stage, '0').status, 0);
+    }
+    symlinkSync('index.js', join(stage, '0', 'link.js'));
+    pack();
+    assert.notEqual(check(archive).status, 0, 'links cannot be extracted');
+    rmSync(join(stage, '0', 'link.js'));
+    writeFileSync(join(stage, '.sentryclirc'), '[defaults]');
+    pack();
+    assert.notEqual(check(archive).status, 0, 'config cannot be extracted');
+    assert.notEqual(check('--workdir', stage).status, 0, 'config cannot be loaded');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -2500,6 +2684,7 @@ test('production deploys cloud-agent-next after the session-ingest job', () => {
   // The order is a job dependency, so no job holds a runner while it waits: no
   // step reads the run's jobs or sleeps.
   for (const [name, job] of Object.entries(workers.jobs)) {
+    if (job.uses) continue;
     for (const step of job.steps) {
       assert.doesNotMatch(step.name ?? '', /Wait for session-ingest/, name);
       assert.doesNotMatch(step.run ?? '', /actions\/runs\/.*\/jobs|sleep \d/, name);
@@ -3010,12 +3195,12 @@ const STS_TWINS = [
   [runtimePublish, 'publish'],
 ];
 // The switch each file compares against 'sts', exactly as the workflow text writes it (a condition
-// wraps it in parentheses). deploy-workers reads the target environment's variable; runtime-publish
-// and kilo-mcp-catalog publish production only, so they read the production variable alone. A test
-// below evaluates these to pin behaviour.
+// wraps it in parentheses). Runtime publication uses the production switch; the catalog index
+// has its own switch. A test below evaluates these to pin behaviour.
 const WORKERS_TOKEN_SOURCE =
   "vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE";
 const PRODUCTION_TOKEN_SOURCE = 'vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE';
+const CATALOG_TOKEN_SOURCE = 'vars.DEPLOY_TOKEN_SOURCE_CATALOG';
 const STS_ONLY_STEPS = new Set([
   'Check DEPLOY_TOKEN_SOURCE',
   'Get a runtime token from STS',
@@ -3059,7 +3244,11 @@ function asSecretJob(job) {
 }
 
 /** The switch a file's twins compare against 'sts'. */
-const tokenSource = file => (file === workers ? WORKERS_TOKEN_SOURCE : PRODUCTION_TOKEN_SOURCE);
+const tokenSource = file => {
+  if (file === workers) return WORKERS_TOKEN_SOURCE;
+  if (file === mcpCatalog) return CATALOG_TOKEN_SOURCE;
+  return PRODUCTION_TOKEN_SOURCE;
+};
 
 test('each STS twin is its deploy job plus only the token steps', () => {
   for (const [file, id] of STS_TWINS) {
@@ -3082,9 +3271,9 @@ test('each STS twin is its deploy job plus only the token steps', () => {
 
 /**
  * Evaluates the GitHub expression subset these `if` conditions use: property paths, `vars[...]`
- * indexing, string literals, `!`, `==`, `!=`, `&&`, `||` and parentheses. Anything else throws, so
- * a condition of a new shape fails the test instead of passing unread. `==`/`!=` compare without
- * case, as GitHub does.
+ * indexing, string literals, `!`, `==`, `!=`, `&&`, `||`, `cancelled()`, `contains()` and parentheses.
+ * Anything else throws, so a new condition fails the test instead of passing unread. `==` and
+ * `!=` compare without case, as GitHub does.
  */
 function evaluateExpression(expression, context) {
   const tokens =
@@ -3129,6 +3318,21 @@ function evaluateExpression(expression, context) {
     }
     if (token !== undefined && /^[A-Za-z_]/.test(token)) {
       index += 1;
+      if (peek() === '(') {
+        take('(');
+        if (token === 'cancelled') {
+          take(')');
+          return property('cancelled');
+        }
+        if (token === 'contains') {
+          const haystack = text(disjunction()).toLowerCase();
+          take(',');
+          const needle = text(disjunction()).toLowerCase();
+          take(')');
+          return haystack.includes(needle);
+        }
+        throw new Error(`unsupported function ${token}`);
+      }
       if (peek() === '[') {
         index += 1;
         const key = disjunction();
@@ -3205,9 +3409,9 @@ function jobRuns(job, { vars, target_environment }) {
   return value !== '' && value !== false && value !== undefined && value !== null;
 }
 
-test('the deploy-token switch is per target environment and falls back to the repo-wide variable', () => {
-  // The rule, written without the workflow text: the target environment's variable when set,
-  // otherwise the repo-wide DEPLOY_TOKEN_SOURCE; only exactly `sts`, in any case, takes the twin.
+test('the deploy-token switch isolates targets and the catalog index', () => {
+  // The rule without the workflow text: catalog uses its own switch; Worker deploys and
+  // runtime publication use their target's switch, falling back to the repo-wide variable.
   const selected = (vars, target_environment) =>
     (target_environment === 'staging'
       ? vars.DEPLOY_TOKEN_SOURCE_STAGING
@@ -3233,6 +3437,8 @@ test('the deploy-token switch is per target environment and falls back to the re
       { DEPLOY_TOKEN_SOURCE: 'sts', DEPLOY_TOKEN_SOURCE_PRODUCTION: 'secret' },
     ],
     ['uppercase', { DEPLOY_TOKEN_SOURCE_STAGING: 'STS' }],
+    ['catalog sts', { DEPLOY_TOKEN_SOURCE_CATALOG: 'sts' }],
+    ['catalog rollback', { DEPLOY_TOKEN_SOURCE_CATALOG: 'secret', DEPLOY_TOKEN_SOURCE: 'sts' }],
   ];
   const pairs = [...STS_TWINS, [mcpCatalog, 'catalog-index']];
   for (const [file, id] of pairs) {
@@ -3241,7 +3447,11 @@ test('the deploy-token switch is per target environment and falls back to the re
     for (const target_environment of targets) {
       for (const [name, vars] of VAR_SETS) {
         const where = `${id} with ${name} for ${target_environment}`;
-        const wantSts = selected(vars, target_environment).toLowerCase() === 'sts';
+        const source =
+          file === mcpCatalog
+            ? vars.DEPLOY_TOKEN_SOURCE_CATALOG
+            : selected(vars, target_environment);
+        const wantSts = source?.toLowerCase() === 'sts';
         assert.equal(
           jobRuns(file.jobs[`${id}-sts`], { vars, target_environment }),
           wantSts,
@@ -3293,7 +3503,7 @@ test('the STS twins check the switch their environment reads, and only exactly `
   assert.equal(effectiveText({ DEPLOY_TOKEN_SOURCE_PRODUCTION: 'sts' }, 'production'), 'sts');
 });
 
-test('only the STS twins and catalog verifier hold OIDC and none reads stored deploy secrets', () => {
+test('only deploy-token twins and isolated bundle readers hold OIDC, with no stored deploy secrets', () => {
   const twins = [
     ...STS_TWINS.map(([file, id]) => [file, `${id}-sts`]),
     [mcpCatalog, 'catalog-index-sts'],
@@ -3302,13 +3512,15 @@ test('only the STS twins and catalog verifier hold OIDC and none reads stored de
     assert.equal(file.permissions['id-token'], undefined, 'no workflow-level id-token');
     for (const [id, job] of Object.entries(file.jobs)) {
       const sts = twins.some(([twinFile, twinId]) => twinFile === file && twinId === id);
-      const catalogVerifier = file === mcpCatalog && id === 'catalog-merge';
+      const bundleReader =
+        (file === workers && id === 'upload-cloud-agent-sentry') ||
+        (file === mcpCatalog && id === 'catalog-merge');
       assert.equal(
         job.permissions?.['id-token'],
-        sts || catalogVerifier ? 'write' : undefined,
+        sts || bundleReader ? 'write' : undefined,
         `${id} id-token`
       );
-      if (catalogVerifier) assert.doesNotMatch(JSON.stringify(job), STORED_DEPLOY_SECRET);
+      if (bundleReader) assert.doesNotMatch(JSON.stringify(job), STORED_DEPLOY_SECRET);
       const text = JSON.stringify(job);
       if (sts) {
         assert.doesNotMatch(text, STORED_DEPLOY_SECRET, `${id} reads no stored deploy secret`);
@@ -3323,8 +3535,7 @@ test('only the STS twins and catalog verifier hold OIDC and none reads stored de
     const steps = file.jobs[id].steps;
     const names = steps.map(step => step.name);
     assert.equal(names[0], 'Check DEPLOY_TOKEN_SOURCE', `${id} checks the exact value first`);
-    // The step validates the value the condition compared: the environment's variable, else the
-    // repo-wide one.
+    // The step validates the same value the condition compared.
     assert.equal(
       steps[0].env.DEPLOY_TOKEN_SOURCE,
       `\${{ ${tokenSource(file)} }}`,

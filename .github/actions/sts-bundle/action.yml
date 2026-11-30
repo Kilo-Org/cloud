@@ -27,6 +27,9 @@ outputs:
   MCP_CATALOG_TOKEN_SECRET:
     description: 'Scoped production catalog token mint key (ci-cloud-catalog-merge)'
     value: ${{ steps.bundle.outputs.MCP_CATALOG_TOKEN_SECRET }}
+  SENTRY_AUTH_TOKEN:
+    description: 'Cloud Agent source-map upload token (ci-cloud-agent-sentry or ci-cloud-agent-sentry-staging)'
+    value: ${{ steps.bundle.outputs.SENTRY_AUTH_TOKEN }}
 runs:
   using: 'composite'
   steps:

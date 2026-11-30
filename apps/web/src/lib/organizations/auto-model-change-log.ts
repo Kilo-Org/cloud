@@ -261,6 +261,8 @@ function auditDetails(changes: RelevantChanges, addedModelsDisabled: boolean) {
 type SyncContext = {
   previousCatalog: ReadonlySet<string>;
   currentCatalog: ReadonlySet<string>;
+  /** Providers serving each model of `currentCatalog`. */
+  currentModelProvidersIndex: ReadonlyMap<string, Set<string>>;
   /** The `models_by_provider` row this sync published, when known. */
   snapshotId: number | undefined;
 };
@@ -316,6 +318,46 @@ function settingsAfterSync(
 }
 
 /**
+ * `changes` plus the other models the write from `organization`'s settings to `nextSettings`
+ * disabled that the organization can reach. A write disables every catalog model the organization
+ * has not seen yet, which includes models an overlapping sync added that this sync's diff does not
+ * name; that sync then finds them already disabled and does not audit them, so this write names
+ * them.
+ */
+function withAllDisabledAdditions(
+  organization: Organization,
+  changes: RelevantChanges,
+  nextSettings: OrganizationSettings,
+  sync: SyncContext
+): RelevantChanges {
+  const previouslyDenied = new Set(
+    (organization.settings.model_deny_list ?? []).map(normalizeModelId)
+  );
+  const audited = new Set([...changes.addedByReasonProvider.values()].flat());
+  const precomputed = precompute(getEffectiveModelRestrictions(organization));
+  const addedByReasonProvider = new Map(
+    [...changes.addedByReasonProvider].map(([provider, models]) => [provider, [...models]])
+  );
+  for (const modelId of new Set((nextSettings.model_deny_list ?? []).map(normalizeModelId))) {
+    if (previouslyDenied.has(modelId) || audited.has(modelId)) continue;
+    const { allowed, reasonProvider } = checkAvailability(
+      sync.currentModelProvidersIndex.get(modelId),
+      modelId,
+      precomputed
+    );
+    if (!allowed || !reasonProvider) continue;
+    addedByReasonProvider.set(reasonProvider, [
+      ...(addedByReasonProvider.get(reasonProvider) ?? []),
+      modelId,
+    ]);
+  }
+  for (const models of addedByReasonProvider.values()) {
+    models.sort((a, b) => a.localeCompare(b));
+  }
+  return { ...changes, addedByReasonProvider };
+}
+
+/**
  * Add the models `changes` newly admits to the organization's deny list, update its allow list,
  * and record the change, in one transaction. The policy is read again under the row lock, so an
  * organization that turned it off since the sync read it only gets the audit row and the allow
@@ -331,6 +373,7 @@ async function disableAddedModelsAndLog(
     // Same lock order as `updateAllowLists`: the group policy revision, then the organization row.
     await bumpOrganizationGroupPolicyRevision(tx, organizationId, null);
     let addedModelsDisabled = false;
+    let auditedChanges = changes;
     await mutateOrganizationSettings(
       organizationId,
       async organization => {
@@ -338,12 +381,16 @@ async function disableAddedModelsAndLog(
           return organization.settings;
         }
         addedModelsDisabled = organization.settings.disable_new_models === true;
-        return settingsAfterSync(
+        const nextSettings = settingsAfterSync(
           organization.settings,
           addedModelsDisabled ? addedModels : [],
           sync,
           await isSnapshotSuperseded(tx, sync.snapshotId)
         );
+        if (addedModelsDisabled) {
+          auditedChanges = withAllDisabledAdditions(organization, changes, nextSettings, sync);
+        }
+        return nextSettings;
       },
       tx
     );
@@ -352,8 +399,8 @@ async function disableAddedModelsAndLog(
       actor_id: null,
       actor_email: null,
       actor_name: null,
-      details: auditDetails(changes, addedModelsDisabled),
-      message: buildAutoChangeMessage(changes, { addedModelsDisabled }),
+      details: auditDetails(auditedChanges, addedModelsDisabled),
+      message: buildAutoChangeMessage(auditedChanges, { addedModelsDisabled }),
       organization_id: organizationId,
       tx,
     });
@@ -406,6 +453,7 @@ export async function logAutoModelChangesForAllOrgs(
   const sync: SyncContext = {
     previousCatalog: new Set(diff.oldModelProvidersIndex.keys()),
     currentCatalog: new Set(diff.newModelProvidersIndex.keys()),
+    currentModelProvidersIndex: diff.newModelProvidersIndex,
     snapshotId,
   };
 

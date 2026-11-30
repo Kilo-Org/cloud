@@ -907,6 +907,40 @@ describe('logAutoModelChangesForAllOrgs model_allow_list maintenance', () => {
     expect(unmarkedSettings?.model_allow_list_version).toBeUndefined();
   });
 
+  test('audits every model it disables when an overlapping sync added one too', async () => {
+    const middleSnapshot = buildSnapshot([
+      { slug: 'z-ai', models: ['z-ai/glm-4.0', 'z-ai/glm-5', 'z-ai/glm-5.1'] },
+    ]);
+    const latestSnapshot = buildSnapshot([
+      { slug: 'z-ai', models: ['z-ai/glm-4.0', 'z-ai/glm-5', 'z-ai/glm-5.1', 'z-ai/glm-6'] },
+    ]);
+    const [middleRow] = await db
+      .insert(modelsByProvider)
+      .values({ data: middleSnapshot })
+      .returning({ id: modelsByProvider.id });
+    const [latestRow] = await db
+      .insert(modelsByProvider)
+      .values({ data: latestSnapshot })
+      .returning({ id: modelsByProvider.id });
+    const owner = await insertTestUser();
+    const org = await createTestOrganization('Allow List Overlapping Policy Org', owner.id, 0, {
+      disable_new_models: true,
+      ...marked(['z-ai/glm-4.0', 'z-ai/glm-5']),
+    });
+
+    // The newer sync processes the organization before the older one: its diff names only glm-6,
+    // but its write also disables glm-5.1, which the older sync added.
+    await logAutoModelChangesForAllOrgs(middleSnapshot, latestSnapshot, latestRow.id);
+    await logAutoModelChangesForAllOrgs(oldSnapshot, middleSnapshot, middleRow.id);
+
+    const settings = (await getOrganizationById(org.id))?.settings;
+    expect(settings?.model_allow_list).toEqual(['z-ai/glm-4.0', 'z-ai/glm-5']);
+    expect([...(settings?.model_deny_list ?? [])].sort()).toEqual(['z-ai/glm-5.1', 'z-ai/glm-6']);
+    expect((await fetchAutoChangeLogs(org.id)).map(log => log.message)).toEqual([
+      'Disabled new models from provider z-ai: z-ai/glm-5.1, z-ai/glm-6',
+    ]);
+  });
+
   test('does nothing when the catalog did not change', async () => {
     const owner = await insertTestUser();
     const org = await createTestOrganization('Allow List No Diff Org', owner.id, 0);

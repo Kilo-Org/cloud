@@ -76,10 +76,10 @@ function branchChangelog(clone) {
   return git(clone, ['show', `FETCH_HEAD:${CHANGELOG}`]);
 }
 
-/** The `run:` block of the release job's check step. */
+/** The `run:` block of the prepare job's check step. */
 function checkStepScript() {
   const workflow = load(readFileSync(WORKFLOW, 'utf8'));
-  const step = workflow.jobs.release.steps.find(candidate => candidate.id === 'check');
+  const step = workflow.jobs.prepare.steps.find(candidate => candidate.id === 'check');
   assert.equal(typeof step?.run, 'string');
   return step.run;
 }

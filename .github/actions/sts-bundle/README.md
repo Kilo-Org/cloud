@@ -8,10 +8,18 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | Workflow | Job | Workload | Keys |
 |---|---|---|---|
 | `.github/workflows/cloud-agent-e2e.yml` | `tests` | `ci-cloud-agent-e2e` | `E2E_ACCESS_CLIENT_ID`, `E2E_ACCESS_CLIENT_SECRET` |
+| `.github/workflows/kilo-mcp-release.yml` | `tag` | `ci-kilo-mcp-release` | `KILOCODE_MAINTAINER_APP_KEY` |
 
 The `ci-cloud-agent-e2e` policy (`services/sts/policy/`) pins `cloud-agent-e2e.yml` at
 `refs/heads/main`, the environment `cloud-agent-e2e` and the event `workflow_dispatch`. Its values
 live in Infisical production `/ci/ci-cloud-agent-e2e`.
+
+The `ci-kilo-mcp-release` policy pins `kilo-mcp-release.yml` at `refs/heads/main`, the environment
+`release-kilo-mcp` and the events `workflow_run`, `schedule` and `workflow_dispatch`. Its key lives
+in Infisical production `/shared/KILOCODE_MAINTAINER_APP_KEY`. The workflow reads it only in the
+`tag` job, which installs nothing and runs no candidate code; the repository variable
+`CLOUD_MCP_RELEASE_KEY_SOURCE` selects it. Unset or `secret` keeps the legacy
+`KILO_APP_RELEASE_TOKEN` in environment `release`, so the workflow moves one arm at a time.
 
 ## What it does
 

@@ -3,11 +3,12 @@
 # Each row applies only to these exact source bytes. Review the complete source before changing a row.
 # For a symlink, the digest covers the link payload, a NUL separator, and the target bytes.
 # Percent-escape the first character of each marker within a path so it is not embedded in this file.
-.github/actions/sts-bundle/README.md	ad51704c9dcbad656f320299fee9f19485785e8b9913c5f66bc84e619cffdc9e	none
-.github/actions/sts-bundle/action.yml	577ec7d377cf4766c8055e982b2ffe5bf8a990c48a387e0f7c33e5a9cf7e06b2	none
-.github/workflows/deploy-production.yml	37eed519cbe3b0b21d863592b137e1b68cfaf3ce70a4625f1f4287062ef4cbcd	none
+.github/actions/sts-bundle/README.md	2466fe555f2291479b2c7571bdf65e7df57668c95076653582d48483581d4226	none
+.github/actions/sts-bundle/action.yml	b562575b37418e6abe948fdac8970e4a53e3633e9e9d30e91cbba80c8ce61023	none
+.github/workflows/deploy-production.yml	a5466e6b5ba49b2ab74812831a6a9a1fbf9366e1e4265dc7828455bd59f6f585	none
 .github/workflows/deploy-staging.yml	8d533ace4856468c55d82612e9f40d16d9390514c0dfd94b845b3144bd8e4e59	none
 .github/workflows/kilo-app-changelog-history.yml	3036a034040f33f37028e633cd025c623301b8cafece408511375f2c1063f196	none
+.github/workflows/kilo-mcp-release.yml	5f1155bc0d70b76fec60ca1b6f70d4f635de8137b1200b198fe938a7cd1483eb	none
 .plans/contributor-champion-credits.md	755e95413d89df1ce7c56cc44f2736534f19ddad1cd74422ac0e5503752c58e1	none
 .plans/kilo-pass-welcome-promo-card-fingerprint-guard.md	6f3360e4967af6a8eb35259e5c99db05317d24b4b41dac88ea95f155457c286a	none
 .plans/kiloclaw-billing-credits.md	fa0de605a4bc0a7fb39f203102b78906df5b0bf6f8163a19344587b6dac92cce	none
@@ -899,7 +900,7 @@ patches/expo-share-intent@9.0.0.patch	f538865672438dd17f5213a728ec53af4158fdf93d
 patches/expo-speech-recognition@58.0.1.patch	02130142acc13fd4dbef9c1936578f8aca97fa76e36d2a0cab7a0efb86f5b620	none
 pnpm-workspace.yaml	0c0b774260e4e32c9723b555ae78d58fd6a94ba50507dd2d8c3f9336235462e0	none
 scripts/ci/r2-temp-credentials.sh	c9af6966f7711c087dce4d84d97ec20786705301145d4d258c9c70c13c177924	none
-scripts/deployment-workflows.test.mjs	2b90800060ab18eecf329c81d12c74d0ff27174a3b9281a68c1845a8d899cdb5	none
+scripts/deployment-workflows.test.mjs	26857bed073016817f29dbdab03fab43ace1b72c02b45bc2b76c3855d334f52e	none
 scripts/kilo-app-release-notes.mjs	2852170aa8e363dc4fe7bb813504911451c0bae4b8c438a5a838aa55a842a1ef	none
 scripts/main-workflow-failure.test.mjs	6146d7b74797069695d56c8e9e2cd1c4f1f778887b71b3b93ef7b1e74ffd93a7	none
 scripts/secrets-migration/batch-copy/ci-copy-admission.mjs	226f385ba516679f72d6b02dcde38ab5297f01ae4bef5a920cb2d09f81610bfb	none
@@ -1341,7 +1342,7 @@ services/session-sync/test/integration/rate-limit.test.ts	5d70c4764b8c798d7957e5
 services/session-sync/test/integration/session-sync.test.ts	c53c1f8d928a87d4749a0f069a8f7fcbe9e878cb21112b621cc73dfa5862af7d	none
 services/session-sync/test/postgres/exchange.test.ts	def25ba26087d9e0b991e20a80844940940e8a0c9af6f4fd23229ad10fb73d7b	none
 services/session-sync/wrangler.jsonc	ef36be1297e1483bdbff1ab9feeb339c6575a3772c02ec610915f4d0455c4285	none
-services/sts/README.md	8eb4eb23ccbe6a5c509fa33aabfa24c34f8395f6dec78732782e270ede7f2087	none
+services/sts/README.md	ce66a769ccefceffb99186b447ad263500778a57e498b79481cd75ebff617a73	none
 services/sts/drizzle.lease/0000_mighty_miss_america.sql	121377b59120fe388236ee84c77a6ec3c910d59f82bac077967c2a04b0ffde2a	none
 services/sts/drizzle.lease/meta/0000_snapshot.json	f79b3b3319e503d4f0b82c5826fc11eb44ab6654f79a93d597f405e12e965a74	none
 services/sts/drizzle.lease/meta/0001_snapshot.json	60179a47565d6c02aa9610fc21673afbccbd6be661357633c616db103f8e0ac1	none
@@ -1385,7 +1386,7 @@ services/sts/src/dos/LeaseDO.ts	e6a6f9d5e9f4b92b44c0a6f4e828b9d6592bc31497c6bf3c
 services/sts/src/leases/serve.ts	7497c524f0640095798b67e89a1ac7f0b7435581bee8c10f3aabcb5afe397277	none
 services/sts/src/migration/attest.ts	7e672b9e7301e521dcc8d339f86734ca626e89c4ead5c5c0b5ba2b10dc9e8702	none
 services/sts/src/policy/load.ts	e854df67e3c41294a192acf9d2bcf05e6a7200e4b7ed1dbd40052fd27a4a0116	none
-services/sts/src/policy/schema.ts	b8e6563e9703813e138cf5de6b6ddff33ac5b925ca80ce0df6fcc1f957bbc86c	none
+services/sts/src/policy/schema.ts	f11bf4d05cfb0c761e981815f6fcb3ec4eaabaae5fe9a8690ccc3130e7425ca4	none
 services/sts/src/tokens/mint.ts	da9ef55e83ef0ca21ec6fd6a16470551386887c2e2e1469e0b8b73f637786004	none
 services/sts/test/fixtures/e2e/lease-check.ts	cf7f39e7af02a895a70505953bde56c9900b637a61e84a970592c9f571aabdec	none
 services/sts/test/fixtures/e2e/probe.ts	b580c3227c50549351462069ae1ae61a9521056f2d50319e458e5941bb594760	none
@@ -1400,7 +1401,7 @@ services/sts/test/repo/secrets-copier.test.ts	80b11be4fbbcb8ecda97924729c917531d
 services/sts/test/repo/worker-configs.ts	741c6ac1c9ca6e5516913fa8f0a286d94faeebb66d44d013b4e79bb4ea51f49a	none
 services/sts/test/worker/attest.test.ts	10c6d640fdb3a24280982167a7ae1ada86fe6ef86ef6996703c9ef21f400068e	none
 services/sts/test/worker/bundle-do.test.ts	7fb654147fffaeb8a0a494e21dd3e33f444857f4ddfc499bd042cdfcfdeb7ae8	none
-services/sts/test/worker/ci-cloud-policies.test.ts	8cc2eec7f9a1668cbfc8cb8811b7a389a5c0b9479a0c178b7527c5777630b0d1	none
+services/sts/test/worker/ci-cloud-policies.test.ts	fb392373628395324030d60120770cb63e7e042f451a52adf3ee0e8f08fcabcf	none
 services/sts/test/worker/ci-kilocode-policies.test.ts	dd269450838e4aba0493e8618dbdf38ad5a7b491f3d85790c3f0c3ff3b80925e	none
 services/sts/test/worker/cloud-deploy-policy.test.ts	43e13c7bfd0b06a17156d2e01d848f962b6f84c7033061aa674f8e4f80aff9db	none
 services/sts/test/worker/deploy-token.test.ts	17b890e78875027e40509d348ff4df7fa211658f0a4a015817cd7c0adf4f4f05	none

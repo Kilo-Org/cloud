@@ -127,7 +127,8 @@ test('only the isolated upload job reads the Cloud Agent Sentry bundle', () => {
   });
   assert.equal(upload.permissions['id-token'], 'write');
   assert.equal(upload['continue-on-error'], true);
-  const [checkout, bundle, consume] = upload.steps;
+  const [lookup, checkout, bundle, consume] = upload.steps;
+  assert.equal(lookup.id, 'handoff');
   assert.equal(checkout.with['persist-credentials'], false);
   assert.equal(checkout.with.ref, undefined, 'trust the workflow commit, not the deployed ref');
   assert.equal(bundle.uses, './.github/actions/sts-bundle');
@@ -137,6 +138,65 @@ test('only the isolated upload job reads the Cloud Agent Sentry bundle', () => {
   assert.match(consume.run, /\[\[ \$actual == "\$integrity" \]\]/);
   assert.match(consume.run, /os\.execve\(cli, \[cli, \*argv\], \{/);
   assert.match(consume.run, /'SENTRY_URL': 'https:\/\/sentry\.io\/'/);
+});
+
+test('Cloud Agent source maps still upload when a sibling matrix deployment fails', () => {
+  const caller = workers.jobs['upload-cloud-agent-sentry'];
+  assert.equal(
+    evaluateExpression(caller.if, {
+      cancelled: false,
+      github: { repository: 'Kilo-Org/cloud', ref: 'refs/heads/main' },
+      vars: { SENTRY_CI_SECRET_SOURCE: 'sts' },
+      inputs: {
+        target_environment: 'production',
+        worker_matrix: '["services/cloud-agent-next","services/kilo-ops"]',
+      },
+      needs: {
+        'deploy-changed': { result: 'failure' },
+        'deploy-changed-sts': { result: 'skipped' },
+      },
+    }),
+    true
+  );
+  const [lookup, checkout, bundle, consume] = workflow('cloud-agent-sentry-sourcemaps').jobs.upload
+    .steps;
+  const dir = mkdtempSync(join(tmpdir(), 'sentry-matrix-'));
+  try {
+    const output = join(dir, 'output');
+    const check = artifacts => {
+      writeFileSync(output, '');
+      const result = spawnSync(
+        'bash',
+        ['-c', `gh() { printf '%s' "$ARTIFACTS"; }\n${lookup.run}`],
+        {
+          env: {
+            ...process.env,
+            ARTIFACTS: JSON.stringify({ artifacts }),
+            GITHUB_RUN_ATTEMPT: '2',
+            GITHUB_RUN_ID: '23',
+            GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+            GITHUB_OUTPUT: output,
+          },
+        }
+      );
+      assert.equal(result.status, 0, result.stderr.toString());
+      return readFileSync(output, 'utf8').match(/^artifact_id=(\d+)\n$/)?.[1] ?? '';
+    };
+    const earlier = { name: 'cloud-agent-sentry-1', id: 120, expired: false };
+    const current = { name: 'cloud-agent-sentry-2', id: 127, expired: false };
+    const selected = check([earlier, current]);
+    assert.equal(selected, '127', 'the successful Cloud Agent leg can upload its own maps');
+    const absent = check([earlier]);
+    assert.equal(absent, '', 'an earlier run attempt is not a handoff for this one');
+    for (const step of [checkout, bundle, consume]) {
+      const stepRuns = artifact_id =>
+        evaluateExpression(step.if, { steps: { handoff: { outputs: { artifact_id } } } });
+      assert.equal(stepRuns(selected), true, step.name);
+      assert.equal(stepRuns(absent), false, step.name);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('the Sentry hand-off permits maps and a fixed upload command only', () => {
@@ -3182,9 +3242,9 @@ test('each STS twin is its deploy job plus only the token steps', () => {
 
 /**
  * Evaluates the GitHub expression subset these `if` conditions use: property paths, `vars[...]`
- * indexing, string literals, `!`, `==`, `!=`, `&&`, `||` and parentheses. Anything else throws, so
- * a condition of a new shape fails the test instead of passing unread. `==`/`!=` compare without
- * case, as GitHub does.
+ * indexing, string literals, `!`, `==`, `!=`, `&&`, `||`, `cancelled()`, `contains()` and parentheses.
+ * Anything else throws, so a new condition fails the test instead of passing unread. `==` and
+ * `!=` compare without case, as GitHub does.
  */
 function evaluateExpression(expression, context) {
   const tokens =
@@ -3229,6 +3289,21 @@ function evaluateExpression(expression, context) {
     }
     if (token !== undefined && /^[A-Za-z_]/.test(token)) {
       index += 1;
+      if (peek() === '(') {
+        take('(');
+        if (token === 'cancelled') {
+          take(')');
+          return property('cancelled');
+        }
+        if (token === 'contains') {
+          const haystack = text(disjunction()).toLowerCase();
+          take(',');
+          const needle = text(disjunction()).toLowerCase();
+          take(')');
+          return haystack.includes(needle);
+        }
+        throw new Error(`unsupported function ${token}`);
+      }
       if (peek() === '[') {
         index += 1;
         const key = disjunction();

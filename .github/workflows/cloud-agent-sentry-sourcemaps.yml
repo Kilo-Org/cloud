@@ -44,7 +44,28 @@ jobs:
       contents: read
       id-token: write
     steps:
+      # Only the Cloud Agent leg can publish this attempt's maps. A sibling's failure
+      # must not prevent their upload; a failed Cloud Agent leg supplies no artifact.
+      - name: Find this attempt's map handoff
+        id: handoff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          name="cloud-agent-sentry-$GITHUB_RUN_ATTEMPT"
+          artifact_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$name" |
+            jq -r --arg name "$name" '[.artifacts[] | select(.name == $name and (.expired | not))] | .[0].id // empty')
+          if [[ -z $artifact_id ]]; then
+            echo "::notice::No $name handoff; rerun the Cloud Agent deploy leg to upload its maps"
+          elif [[ $artifact_id =~ ^[0-9]+$ ]]; then
+            echo "artifact_id=$artifact_id" >> "$GITHUB_OUTPUT"
+          else
+            echo '::error::The Sentry handoff has an invalid artifact ID'
+            exit 1
+          fi
+
       - name: Checkout the STS action, hand-off check and lockfile
+        if: steps.handoff.outputs.artifact_id != ''
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
@@ -60,6 +81,7 @@ jobs:
       # of the read is trusted.
       - name: Read the Sentry token from STS
         id: sts
+        if: steps.handoff.outputs.artifact_id != ''
         uses: ./.github/actions/sts-bundle
         with:
           workload: ${{ inputs.target_environment == 'production' && 'ci-cloud-agent-sentry' || format('ci-cloud-agent-sentry-{0}', inputs.target_environment) }}
@@ -69,19 +91,17 @@ jobs:
       # inputs: all CLI arguments are checked and the binary comes from the
       # trusted workflow lockfile. Re-run the deploy leg if its artifact is absent.
       - name: Upload source maps
+        if: steps.handoff.outputs.artifact_id != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.handoff.outputs.artifact_id }}
           SENTRY_AUTH_TOKEN: ${{ steps.sts.outputs.SENTRY_AUTH_TOKEN }}
           EXPECTED_SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
         run: |
           set -euo pipefail
           fail() { echo "::error::$1"; exit 1; }
           handoff=$(mktemp -d "$RUNNER_TEMP/handoff.XXXXXX")
-          name="cloud-agent-sentry-$GITHUB_RUN_ATTEMPT"
-          artifact_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$name" |
-            jq -r --arg name "$name" '[.artifacts[] | select(.name == $name and (.expired | not))] | .[0].id // empty')
-          [[ -n $artifact_id ]] || fail "No $name hand-off; re-run the Cloud Agent deploy leg"
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > "$handoff/handoff.zip"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$handoff/handoff.zip"
           [[ $(unzip -Z1 "$handoff/handoff.zip") == 'cloud-agent-sentry.tgz' ]] || fail "unexpected artifact contents"
           unzip -p "$handoff/handoff.zip" cloud-agent-sentry.tgz > "$handoff/cloud-agent-sentry.tgz"
           bash scripts/ci/check-sentry-handoff.sh "$handoff/cloud-agent-sentry.tgz"

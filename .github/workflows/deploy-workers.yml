@@ -967,6 +967,7 @@ jobs:
           compression-level: 0
 
   # Only the upload job can read the Sentry bundle; it does not install or run build packages.
+  # A failed sibling Worker does not invalidate the Cloud Agent leg's own handoff.
   upload-cloud-agent-sentry:
     needs:
       [
@@ -982,9 +983,9 @@ jobs:
       github.repository == 'Kilo-Org/cloud' &&
       vars[inputs.target_environment == 'staging' && 'SENTRY_CI_SECRET_SOURCE_STAGING' || 'SENTRY_CI_SECRET_SOURCE'] == 'sts' && github.ref == 'refs/heads/main' &&
       (
-        (inputs.worker == 'services/cloud-agent-next' && (needs.deploy-manual.result == 'success' || needs.deploy-manual-sts.result == 'success')) ||
-        (contains(inputs.worker_matrix, '"services/cloud-agent-next"') && (needs.deploy-changed.result == 'success' || needs.deploy-changed-sts.result == 'success')) ||
-        (inputs.deploy_cloud_agent_after_session_ingest == 'true' && (needs.deploy-cloud-agent-after-session-ingest.result == 'success' || needs.deploy-cloud-agent-after-session-ingest-sts.result == 'success'))
+        inputs.worker == 'services/cloud-agent-next' ||
+        contains(inputs.worker_matrix, '"services/cloud-agent-next"') ||
+        inputs.deploy_cloud_agent_after_session_ingest == 'true'
       )
     permissions:
       actions: read

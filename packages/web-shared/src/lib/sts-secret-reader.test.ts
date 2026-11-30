@@ -16,10 +16,11 @@ import {
   resetReportWindowsForTest,
 } from '@kilocode/web-shared/lib/ai-gateway/report-window';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { StsSecretReadConfigError } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import {
-  createSelectedInternalApiSecretRead,
-  installSelectedInternalApiSecretRead,
+  createSelectedSecretRead,
+  installSelectedSecretRead,
   internalApiSecretFromSts,
   internalApiSecretSource,
   lazyStsSecretReader,
@@ -31,12 +32,12 @@ beforeEach(() => {
   delete process.env.SECRETS_SOURCE;
   mockReadSts.mockReset();
   mockReadSts.mockResolvedValue(DELIVERED);
-  globalThis.__kilocodeInternalApiSecretRead = undefined;
+  globalThis.__kilocodeServerSecretRead = undefined;
 });
 
 afterEach(() => {
   delete process.env.SECRETS_SOURCE;
-  globalThis.__kilocodeInternalApiSecretRead = undefined;
+  globalThis.__kilocodeServerSecretRead = undefined;
   jest.useRealTimers();
 });
 
@@ -66,7 +67,7 @@ describe('internalApiSecretFromSts', () => {
   );
 
   it('follows the selector once the read is installed', () => {
-    installSelectedInternalApiSecretRead();
+    installSelectedSecretRead();
     expect(internalApiSecretFromSts()).toBe(false);
     process.env.SECRETS_SOURCE = 'sts';
     expect(internalApiSecretFromSts()).toBe(true);
@@ -78,7 +79,7 @@ describe('internalApiSecretFromSts', () => {
 // One test owns the module-load counter: jest evaluates a mocked module once per registry, so the
 // order of reads inside it is the discriminator.
 it('loads the STS transport only on the first STS read, and once', async () => {
-  installSelectedInternalApiSecretRead();
+  installSelectedSecretRead();
   expect(mockTransportLoads).toBe(0);
 
   await expect(readInternalApiSecret()).resolves.toBe('env-only-secret');
@@ -100,11 +101,36 @@ it('loads the STS transport only on the first STS read, and once', async () => {
 });
 
 it('fails an STS read without the environment value when the transport read rejects', async () => {
-  installSelectedInternalApiSecretRead();
+  installSelectedSecretRead();
   process.env.SECRETS_SOURCE = 'sts';
   const error = new Error('STS denied the bundle request for this workload');
   mockReadSts.mockRejectedValue(error);
   await expect(readInternalApiSecret()).rejects.toBe(error);
+});
+
+it('enrolls additional names only on the production target, leaving all other reads unchanged', async () => {
+  const savedEnv = process.env;
+  try {
+    process.env = { ...savedEnv, VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
+    installSelectedSecretRead(['MISTRAL_API_KEY']);
+    process.env.SECRETS_SOURCE = 'sts';
+    await expect(readServerSecret('MISTRAL_API_KEY', 'env-key')).resolves.toBe('env-key');
+    expect(mockReadSts).not.toHaveBeenCalled();
+
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    installSelectedSecretRead(['MISTRAL_API_KEY']);
+    await expect(readServerSecret('MISTRAL_API_KEY', 'env-key')).resolves.toBe(DELIVERED);
+    expect(mockReadSts).toHaveBeenCalledWith('MISTRAL_API_KEY');
+    await expect(readServerSecret('UNENROLLED', 'env-only')).resolves.toBe('env-only');
+    expect(mockReadSts).toHaveBeenCalledTimes(1);
+
+    delete process.env.SECRETS_SOURCE;
+    await expect(readServerSecret('MISTRAL_API_KEY', 'env-key')).resolves.toBe('env-key');
+    expect(mockReadSts).toHaveBeenCalledTimes(1);
+  } finally {
+    process.env = savedEnv;
+  }
 });
 
 describe('lazyStsSecretReader', () => {
@@ -173,7 +199,7 @@ describe('the STS read failure signal', () => {
     resetReportWindowsForTest();
     warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
-    installSelectedInternalApiSecretRead();
+    installSelectedSecretRead();
   });
 
   afterEach(() => {
@@ -231,12 +257,12 @@ describe('the STS read failure signal', () => {
 
   it('emits load when the transport module does not load', async () => {
     const failure = new Error(DETAIL);
-    const read = createSelectedInternalApiSecretRead({
+    const read = createSelectedSecretRead({
       source: () => 'sts',
-      env: () => 'env-only-secret',
+      names: new Set(['INTERNAL_API_SECRET']),
       readSts: lazyStsSecretReader(() => Promise.reject(failure), 1_000),
     });
-    await expect(read()).rejects.toBe(failure);
+    await expect(read('INTERNAL_API_SECRET', 'env-only-secret')).rejects.toBe(failure);
     expect(warn.mock.calls).toEqual([signal('load')]);
     expectNoDetail();
   });

@@ -3,17 +3,15 @@ import { LOCAL_STS_ISSUER, STS_ISSUERS, type BundleResult } from '@kilocode/sts-
 import { getCache } from '@vercel/functions';
 import { vercelIdentity } from '@kilocode/service-token-client/vercel';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
-import {
-  installSelectedInternalApiSecretRead,
-  internalApiSecretFromSts,
-} from './sts-secret-reader';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { installSelectedSecretRead, internalApiSecretFromSts } from './sts-secret-reader';
 import {
   createStsSecretReader,
   stsEnvironmentOfDeployment,
   stsIssuerOfDeployment,
 } from './sts-secret-transport';
 
-// The shipped wiring end to end in one process: `installSelectedInternalApiSecretRead` loads the
+// The shipped wiring end to end in one process: `installSelectedSecretRead` loads the
 // real transport on the first STS read, which uses the real `createHttpSecrets` against a faked
 // fetch.
 
@@ -86,7 +84,7 @@ afterEach(() => {
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
   }
-  globalThis.__kilocodeInternalApiSecretRead = undefined;
+  globalThis.__kilocodeServerSecretRead = undefined;
 });
 
 describe('stsEnvironmentOfDeployment', () => {
@@ -236,7 +234,7 @@ describe('internalApiSecretFromSts', () => {
   );
 
   it('follows the selector once the read is installed', () => {
-    installSelectedInternalApiSecretRead();
+    installSelectedSecretRead();
     expect(internalApiSecretFromSts()).toBe(false);
     setRuntime({ SECRETS_SOURCE: 'sts' });
     expect(internalApiSecretFromSts()).toBe(true);
@@ -245,9 +243,9 @@ describe('internalApiSecretFromSts', () => {
   });
 });
 
-describe('installSelectedInternalApiSecretRead', () => {
+describe('installSelectedSecretRead', () => {
   beforeEach(() => {
-    installSelectedInternalApiSecretRead();
+    installSelectedSecretRead();
   });
 
   it.each([undefined, 'env'])(
@@ -299,6 +297,29 @@ describe('installSelectedInternalApiSecretRead', () => {
     const [url, init] = mockFetch.mock.calls[0] ?? [];
     expect(url).toBe(`${STS_ISSUERS.production}/v1/bundle`);
     expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${IDENTITY_TOKEN}`);
+  });
+
+  it('shares the bundle across named reads and refuses a missing enrolled key', async () => {
+    setRuntime({
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+      SECRETS_SOURCE: 'sts',
+    });
+    installSelectedSecretRead(['MISTRAL_API_KEY', 'O11Y_KILO_GATEWAY_CLIENT_SECRET']);
+    answer(
+      okBundle({ INTERNAL_API_SECRET: DELIVERED, MISTRAL_API_KEY: 'delivered-mistral' }, [
+        'O11Y_KILO_GATEWAY_CLIENT_SECRET',
+      ]),
+      200
+    );
+
+    await expect(
+      Promise.all([readInternalApiSecret(), readServerSecret('MISTRAL_API_KEY', 'legacy-mistral')])
+    ).resolves.toEqual([DELIVERED, 'delivered-mistral']);
+    await expect(
+      readServerSecret('O11Y_KILO_GATEWAY_CLIENT_SECRET', 'legacy-o11y')
+    ).rejects.toMatchObject({ reason: 'missing' });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
   it('refuses a staging deployment whose STS_URL is production without any request', async () => {

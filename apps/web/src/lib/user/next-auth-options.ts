@@ -126,7 +126,6 @@ import {
   APPLE_TEAM_ID,
   APPLE_KEY_ID,
 } from '@kilocode/web-shared/lib/config.server';
-import { requireEnv } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import jwt from 'jsonwebtoken';
@@ -2203,7 +2202,7 @@ function buildAuthOptions(
   secret: string,
   providers: NextAuthOptions['providers']
 ): NextAuthOptions {
-  return { ...baseAuthOptions, secret: requireEnv('NEXTAUTH_SECRET', secret), providers };
+  return { ...baseAuthOptions, secret, providers };
 }
 
 export async function readAuthOptions(providerId?: string): Promise<NextAuthOptions> {

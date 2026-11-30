@@ -1,8 +1,8 @@
 import { captureException } from '@sentry/nextjs';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { OPENROUTER } from './definitions/openrouter';
 import type { OpenRouterChatCompletionRequest } from './openrouter/types';
-import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import type { Provider } from './types';
 import { upstreamRequest } from './upstream-request';
 
@@ -94,6 +94,7 @@ describe('upstreamRequest client disconnects', () => {
 
   afterEach(() => {
     global.fetch = originalFetch;
+    globalThis.__kilocodeServerSecretRead = undefined;
     jest.restoreAllMocks();
   });
 
@@ -150,9 +151,99 @@ describe('upstreamRequest client disconnects', () => {
     expect(result.fetchFailure).toEqual({ timedOut: true });
     expect(mockErrorExceptInTest).toHaveBeenCalledWith(
       'AI gateway upstream fetch failed',
-      expect.objectContaining({ failureFamily: 'request_timeout', errorName: 'TimeoutError' })
+      expect.objectContaining({ failureFamily: 'request_timeout', errorName: 'Error' })
     );
     expectUpstreamFailureLogged();
+  });
+
+  it('detaches the deadline when the client leaves during key resolution', async () => {
+    const key = Promise.withResolvers<string>();
+    const readSecret = jest.fn(() => key.promise);
+    installServerSecretRead(Object.assign(readSecret, { fromSts: () => true }));
+    global.fetch = jest.fn(async () => new Response('{}'));
+    const client = new AbortController();
+
+    const pending = request(client.signal);
+    expect(readSecret).toHaveBeenCalledTimes(1);
+    client.abort(new ResponseAborted());
+    const result = await pending;
+    budgetTimer.abort();
+    key.resolve('synthetic-key');
+    await key.promise;
+
+    if (result.type !== 'error') throw new Error('expected an error result');
+    expect(result).toMatchObject({ notInvoked: true, response: { status: 499 } });
+    expect(result.fetchFailure).toBeUndefined();
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(mockErrorExceptInTest).not.toHaveBeenCalled();
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it('returns a pre-dial timeout when the key is still pending at the deadline', async () => {
+    const key = Promise.withResolvers<string>();
+    const readSecret = jest.fn(() => key.promise);
+    installServerSecretRead(Object.assign(readSecret, { fromSts: () => true }));
+    global.fetch = jest.fn(async () => new Response('{}'));
+
+    const pending = request(new AbortController().signal);
+    expect(readSecret).toHaveBeenCalledTimes(1);
+    budgetTimer.abort();
+    const result = await pending;
+    key.resolve('synthetic-key');
+    await key.promise;
+
+    if (result.type !== 'error') throw new Error('expected an error result');
+    expect(result).toMatchObject({ notInvoked: true, response: { status: 503 } });
+    expect(result.fetchFailure).toBeUndefined();
+    expect(global.fetch).not.toHaveBeenCalled();
+    expectNoUpstreamFailureLogged();
+  });
+
+  it('refuses a malformed key before invoking fetch or reporting the credential', async () => {
+    const readSecret = async () => 'synthetic-credential-marker\r\ninvalid';
+    installServerSecretRead(Object.assign(readSecret, { fromSts: () => true }));
+    global.fetch = jest.fn(async () => new Response('{}'));
+
+    const result = await request(new AbortController().signal);
+
+    if (result.type !== 'error') throw new Error('expected an error result');
+    expect(result).toMatchObject({ notInvoked: true, response: { status: 503 } });
+    expect(await result.response.text()).not.toContain('synthetic-credential-marker');
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(mockErrorExceptInTest).not.toHaveBeenCalled();
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it('redacts OpenRouter transport errors without losing failure classification', async () => {
+    const marker = 'synthetic-credential-marker';
+    global.fetch = jest.fn(async () => {
+      throw new TypeError(marker, {
+        cause: Object.assign(new Error(marker), { code: 'ECONNRESET' }),
+      });
+    });
+
+    const result = await request(new AbortController().signal);
+
+    if (result.type !== 'error') throw new Error('expected an error result');
+    expect(result.notInvoked).toBeUndefined();
+    expect(await result.response.text()).not.toContain(marker);
+    expect(mockErrorExceptInTest).toHaveBeenCalledWith(
+      'AI gateway upstream fetch failed',
+      expect.objectContaining({
+        failureFamily: 'conn_reset',
+        errorMessage: 'OpenRouter upstream request failed',
+      })
+    );
+    expect(JSON.stringify(mockErrorExceptInTest.mock.calls)).not.toContain(marker);
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    expect(mockCaptureException).toHaveBeenCalledWith(
+      new Error('OpenRouter upstream request failed'),
+      expect.anything()
+    );
+    for (const [reported, context] of mockCaptureException.mock.calls) {
+      expect(reported).not.toHaveProperty('cause');
+      expect(JSON.stringify(context)).not.toContain(marker);
+    }
   });
 
   it('keeps an upstream failure when the client leaves after the connection broke', async () => {

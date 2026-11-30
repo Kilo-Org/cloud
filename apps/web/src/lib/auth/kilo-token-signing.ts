@@ -19,19 +19,12 @@ import {
 } from '@kilocode/worker-utils/kilo-token';
 import { buildModernKiloTokenPayload } from '@kilocode/worker-utils/kilo-token-policy';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-import type { JWTTokenExtraPayload } from '@kilocode/web-shared/lib/tokens';
+import { readNextAuthSecret, type JWTTokenExtraPayload } from '@kilocode/web-shared/lib/tokens';
 import jwt from 'jsonwebtoken';
 import {
   isBoundedInternalServiceTokenIssuanceEnabled,
   isResourceTokenIssuanceEnabled,
-  NEXTAUTH_SECRET,
 } from '@kilocode/web-shared/lib/config.server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-
-/** The signing secret for one mint: STS when this deployment selects it, else the environment value. */
-function readSigningSecret(): Promise<string> {
-  return readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET);
-}
 
 export { BITBUCKET_REPOSITORY_LIST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 
@@ -92,7 +85,7 @@ export async function generateInternalServiceToken(
       version: KILO_TOKEN_VERSION,
       ...(options?.organizationId ? { organizationId: options.organizationId } : {}),
     },
-    await readSigningSecret(),
+    await readNextAuthSecret(),
     {
       algorithm: jwtSigningAlgorithm,
       expiresIn,
@@ -130,7 +123,7 @@ export async function generateBoundedInternalServiceToken(
   });
 
   if (isBoundedInternalServiceTokenIssuanceEnabled()) {
-    return jwt.sign(payload, await readSigningSecret(), { algorithm: jwtSigningAlgorithm });
+    return jwt.sign(payload, await readNextAuthSecret(), { algorithm: jwtSigningAlgorithm });
   }
 
   return await generateInternalServiceToken(userId, {
@@ -162,7 +155,7 @@ export async function generateApiToken(
       version: KILO_TOKEN_VERSION,
       ...extraPayload,
     },
-    await readSigningSecret(),
+    await readNextAuthSecret(),
     {
       algorithm: jwtSigningAlgorithm,
       expiresIn: options.expiresIn,
@@ -231,7 +224,7 @@ async function signWorkflowKiloToken(options: {
     credentialExchange: false,
     extra: options.extra,
   });
-  return jwt.sign(payload, await readSigningSecret(), { algorithm: jwtSigningAlgorithm });
+  return jwt.sign(payload, await readNextAuthSecret(), { algorithm: jwtSigningAlgorithm });
 }
 
 export async function generateCloudAgentWorkflowToken(

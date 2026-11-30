@@ -32,13 +32,13 @@ export async function fetchMetadata<T>(
   // The header lookup spends the fetch's own deadline. It is left to finish when that deadline
   // passes, since another request may share the secret read, but no fetch starts after it.
   signal.throwIfAborted();
-  const headers = source.headers
-    ? await untilAborted(Promise.resolve(source.headers()), signal)
-    : undefined;
+  const headers = source.headers?.();
+  const authorizationHeaders =
+    headers instanceof Promise ? await untilAborted(headers, signal) : headers;
   signal.throwIfAborted();
   const response = await fetch(source.url, {
     method: 'GET',
-    headers: { accept: 'application/json', ...headers },
+    headers: { accept: 'application/json', ...authorizationHeaders },
     cache: 'no-store',
     signal,
   });

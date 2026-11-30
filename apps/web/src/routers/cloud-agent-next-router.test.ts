@@ -1,6 +1,6 @@
 import { describe, expect, it, jest, beforeAll, beforeEach, afterAll } from '@jest/globals';
 import jwt from 'jsonwebtoken';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   cli_sessions_v2,
   cloud_agent_pending_uploads,
@@ -2286,7 +2286,7 @@ describe('cloudAgentNextRouter.createPreview', () => {
     expect(url.pathname).toBe('/preview/open');
 
     const ticket = url.searchParams.get('ticket') ?? '';
-    const decoded = jwt.verify(ticket, NEXTAUTH_SECRET, {
+    const decoded = jwt.verify(ticket, getEnvVariable('NEXTAUTH_SECRET'), {
       algorithms: ['HS256'],
       audience: 'cloud-agent-preview',
     }) as jwt.JwtPayload & {
@@ -2325,7 +2325,7 @@ describe('cloudAgentNextRouter.createPreview', () => {
     });
 
     const ticket = new URL(result.url).searchParams.get('ticket') ?? '';
-    const decoded = jwt.verify(ticket, NEXTAUTH_SECRET, {
+    const decoded = jwt.verify(ticket, getEnvVariable('NEXTAUTH_SECRET'), {
       algorithms: ['HS256'],
       audience: 'cloud-agent-preview',
     }) as jwt.JwtPayload & { worktreeId?: string; cloudAgentSessionId?: string };

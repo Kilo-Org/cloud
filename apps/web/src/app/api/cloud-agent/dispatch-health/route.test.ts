@@ -4,14 +4,6 @@ import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret'
 const mockCaptureException = jest.fn();
 const mockEvaluateDispatchHealth = jest.fn();
 const MONITOR_TOKEN = 'test-dispatch-monitor-token';
-let mockDispatchHealthSecret = MONITOR_TOKEN;
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
-  get CLOUD_AGENT_DISPATCH_HEALTH_SECRET() {
-    return mockDispatchHealthSecret;
-  },
-}));
 
 jest.mock('@sentry/nextjs', () => ({
   captureException: (...args: unknown[]) => mockCaptureException(...args),
@@ -47,11 +39,11 @@ describe('GET /api/cloud-agent/dispatch-health', () => {
   beforeEach(() => {
     mockCaptureException.mockReset();
     mockEvaluateDispatchHealth.mockReset();
-    mockDispatchHealthSecret = MONITOR_TOKEN;
+    process.env.CLOUD_AGENT_DISPATCH_HEALTH_SECRET = MONITOR_TOKEN;
   });
 
   it('refuses every caller when the configured secret is empty', async () => {
-    mockDispatchHealthSecret = '';
+    process.env.CLOUD_AGENT_DISPATCH_HEALTH_SECRET = '';
     const transactionSpy = jest.spyOn(db, 'transaction');
 
     try {
@@ -111,8 +103,10 @@ describe('GET /api/cloud-agent/dispatch-health', () => {
 
   it('accepts the selected dispatch probe key instead of the environment key', async () => {
     mockEvaluateDispatchHealth.mockResolvedValue({ tripped: false });
-    installServerSecretRead(async name =>
-      name === 'CLOUD_AGENT_DISPATCH_HEALTH_SECRET' ? 'selected-dispatch-key' : ''
+    installServerSecretRead(
+      Object.assign(async () => 'selected-dispatch-key', {
+        fromSts: (name: string) => name === 'CLOUD_AGENT_DISPATCH_HEALTH_SECRET',
+      })
     );
     try {
       expect((await GET(makeRequest())).status).toBe(401);

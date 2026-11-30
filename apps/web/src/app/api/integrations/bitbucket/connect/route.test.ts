@@ -7,7 +7,6 @@ import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/org
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   BITBUCKET_CLIENT_ID: 'bitbucket-client-id',
-  NEXTAUTH_SECRET: 'test-nextauth-secret',
 }));
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({

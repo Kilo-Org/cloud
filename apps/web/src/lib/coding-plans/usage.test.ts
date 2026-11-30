@@ -11,7 +11,6 @@ import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID: 'test-byteplus-access',
-  BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY: 'test-byteplus-secret',
 }));
 jest.mock('@/lib/coding-plans', () => ({
   getAssignedCodingPlanApiKey: jest.fn(),
@@ -66,6 +65,10 @@ const mockedRedisSet = jest.mocked(redisClient.set);
 const mockedRedisDel = jest.mocked(redisClient.del);
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY: 'test-byteplus-secret',
+  });
   mockedGetAssignedCodingPlanApiKey.mockResolvedValue('managed-api-key');
   mockedGetMiniMaxUsage.mockResolvedValue(snapshot);
   mockedGetBytePlusUsage.mockResolvedValue(snapshot);
@@ -79,6 +82,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  jest.restoreAllMocks();
   jest.clearAllMocks();
 });
 

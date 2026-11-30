@@ -1,14 +1,12 @@
 import 'server-only';
 import crypto from 'node:crypto';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 
 const HMAC_ALGORITHM = 'sha256';
 const NONCE_BYTES = 16;
 
 async function hmacSign(data: string): Promise<string> {
-  const key = await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET);
-  if (key === '') throw new Error('The Web token signer is not configured');
+  const key = await readNextAuthSecret();
   return crypto.createHmac(HMAC_ALGORITHM, key).update(data).digest('base64url');
 }
 

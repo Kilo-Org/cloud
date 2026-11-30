@@ -1,11 +1,8 @@
 import 'server-only';
 
 import { createHash } from 'crypto';
-import {
-  IMPACT_ACCOUNT_SID,
-  IMPACT_AUTH_TOKEN,
-  IMPACT_CAMPAIGN_ID,
-} from '@kilocode/web-shared/lib/config.server';
+import { IMPACT_ACCOUNT_SID, IMPACT_CAMPAIGN_ID } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { logImpactReferralDebug, truncateForLog } from '@/lib/impact/debug';
 
@@ -139,15 +136,13 @@ export type ImpactSubmissionResolutionResult =
     };
 
 async function getImpactConfig(): Promise<ImpactConfig | null> {
-  if (
-    !IMPACT_ACCOUNT_SID ||
-    (!IMPACT_AUTH_TOKEN && !serverSecretFromSts('IMPACT_AUTH_TOKEN')) ||
-    !IMPACT_CAMPAIGN_ID
-  ) {
+  if (!IMPACT_ACCOUNT_SID || !IMPACT_CAMPAIGN_ID) {
     return null;
   }
 
-  const authToken = await readServerSecret('IMPACT_AUTH_TOKEN', IMPACT_AUTH_TOKEN);
+  const authToken = await readServerSecret('IMPACT_AUTH_TOKEN').catch(() => {
+    throw new Error('Impact API auth token is unavailable');
+  });
   if (!authToken) {
     return null;
   }
@@ -162,7 +157,7 @@ async function getImpactConfig(): Promise<ImpactConfig | null> {
 export function isImpactConfigured(): boolean {
   return Boolean(
     IMPACT_ACCOUNT_SID &&
-    (IMPACT_AUTH_TOKEN || serverSecretFromSts('IMPACT_AUTH_TOKEN')) &&
+    (serverSecretFromSts('IMPACT_AUTH_TOKEN') || getEnvVariable('IMPACT_AUTH_TOKEN')) &&
     IMPACT_CAMPAIGN_ID
   );
 }

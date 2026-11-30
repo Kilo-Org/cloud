@@ -501,7 +501,7 @@ describe('gatewayAccountRateLimitRejection', () => {
   const request = new NextRequest('http://localhost:3000/api/v1/embeddings', { method: 'POST' });
 
   beforeEach(() => {
-    jest.mocked(gatewayRateLimitKey).mockReset().mockReturnValue('account-key');
+    jest.mocked(gatewayRateLimitKey).mockReset().mockResolvedValue('account-key');
     jest.mocked(isGatewayAccountRateLimited).mockReset();
   });
 
@@ -511,6 +511,30 @@ describe('gatewayAccountRateLimitRejection', () => {
     await expect(gatewayAccountRateLimitRejection(request, '192.0.2.1')).resolves.toBeNull();
     expect(gatewayRateLimitKey).toHaveBeenCalledWith(request.headers, '192.0.2.1');
     expect(isGatewayAccountRateLimited).toHaveBeenCalledWith(request, 'account-key');
+  });
+
+  it('keys the cap by the verified UTS subject without reading the legacy signer', async () => {
+    const signed = new NextRequest(request.url, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fixture-token' },
+    });
+    const read = jest
+      .fn<Promise<string>, [string, string]>()
+      .mockRejectedValue(new Error('legacy signer unavailable'));
+    installServerSecretRead(read);
+    jest.mocked(isGatewayAccountRateLimited).mockResolvedValue(true);
+    try {
+      const response = await gatewayAccountRateLimitRejection(signed, '192.0.2.1', {
+        kind: 'uts',
+        subject: 'verified-user',
+      });
+      expect(response?.status).toBe(429);
+      expect(isGatewayAccountRateLimited).toHaveBeenCalledWith(signed, 'verified-user');
+      expect(read).not.toHaveBeenCalled();
+      expect(gatewayRateLimitKey).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
   });
 
   it('reads the selected signer only for a bearer and fails closed if the read fails', async () => {

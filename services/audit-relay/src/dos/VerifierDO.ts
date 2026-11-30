@@ -75,12 +75,21 @@ export class VerifierDO extends DurableObject<Env> {
     const latest = await this.completeLegacyFloor(stream, legacyFloor);
     if (latest === null || latest > legacyFloor) return;
     const fresh = await recheckPageCandidate(this.env.AUDIT_ARCHIVE, stream, result.state, hole);
-    if (fresh === 'changed') await this.ctx.storage.put(STATE, result.state);
-    if (fresh !== 'missing') return;
-    const posted = await pageArchiveHole(this.env, stream, hole, this.ctx);
+    if (fresh === 'changed') {
+      await this.ctx.storage.put(STATE, result.state);
+      return;
+    }
+    const unconfirmed = fresh === 'incomplete';
+    const posted = await pageArchiveHole(this.env, stream, hole, this.ctx, unconfirmed);
     if (posted) await this.ctx.storage.put(LAST_PAGE, Date.now());
     console.warn(
-      JSON.stringify({ event: 'audit_relay.sequence_hole_page', stream, ...hole, posted })
+      JSON.stringify({
+        event: 'audit_relay.sequence_hole_page',
+        stream,
+        ...hole,
+        unconfirmed,
+        posted,
+      })
     );
   }
 

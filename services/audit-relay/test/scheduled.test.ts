@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import worker from '../src';
 import { getSignerDOStub } from '../src/dos/SignerDO';
 import { archiveObjectKey } from '../src/relay/archive';
-import { writeDirectBatch } from '../src/relay/direct-archive';
+import { directBatchPrefix, writeDirectBatch } from '../src/relay/direct-archive';
 import { scanHoles, type HoleScanState } from '../src/relay/holes';
 import {
   auditBatch,
@@ -130,6 +130,58 @@ it('does not page for an old hole filled behind a paused recheck cursor', async 
     state.storage.get<HoleScanState>('sequence_holes')
   );
   expect(state?.holes).toEqual([second]);
+});
+
+it('pages an old hole as unconfirmed when the final LIST budget is exhausted', async () => {
+  freezeClock();
+  const stream = uniqueStream('hourly-incomplete-recheck');
+  const archive = env.AUDIT_ARCHIVE;
+  for (let seq = 1; seq <= 5; seq++) {
+    await writeDirectBatch(archive, auditBatch(seq, seq, stream));
+  }
+  await writeDirectBatch(archive, auditBatch(6, 499, stream));
+  await writeDirectBatch(archive, auditBatch(501, 501, stream));
+
+  const prefix = directBatchPrefix(stream);
+  let finalLists = 0;
+  const smallFinalPages: Pick<R2Bucket, 'list'> = {
+    list(options) {
+      if (
+        options?.prefix === prefix &&
+        (options.startAfter === `${prefix}0000000000000001` || finalLists > 0)
+      ) {
+        finalLists++;
+        return archive.list({ ...options, limit: 1 });
+      }
+      return archive.list(options);
+    },
+  };
+  const nowMs = Date.now();
+  const hole = { fromSeq: 500, toSeq: 500, firstSeenAtMs: nowMs - 25 * HOUR };
+  const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+  await runInDurableObject(stub, async (instance, state) => {
+    Object.defineProperty(instance, 'env', { value: { ...env, AUDIT_ARCHIVE: smallFinalPages } });
+    await state.storage.put({
+      legacy_floor: 0,
+      sequence_holes: {
+        legacyFloor: 0,
+        highSeq: 501,
+        holes: [hole],
+        next: 'recheck',
+        recheck: { startedAtMs: nowMs - HOUR, highSeq: 501, nextSeq: 501 },
+      } satisfies HoleScanState,
+    });
+  });
+
+  const http = recordingFetch(axiomOk);
+  vi.stubGlobal('fetch', http.impl);
+  await stub.check(stream);
+  expect(finalLists).toBe(4);
+  expect(pageTexts(http.requests)).toEqual([
+    expect.stringContaining(
+      `audit stream ${stream}: seq 500..500 observed missing for at least 24 hours — unconfirmed (recheck incomplete)`
+    ),
+  ]);
 });
 
 it('still serves an existing historical public key without its private bytes', async () => {

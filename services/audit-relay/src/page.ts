@@ -13,10 +13,14 @@ export async function pageArchiveHole(
   env: SecretsEnv,
   stream: string,
   hole: SequenceHole,
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  unconfirmed = false
 ): Promise<boolean> {
   const firstSeen = new Date(hole.firstSeenAtMs).toISOString();
-  const text = `audit stream ${stream}: seq ${hole.fromSeq}..${hole.toSeq} missing from the archive for at least 24 hours (first seen ${firstSeen}) — next: preserve retained copies and open an incident with the producer and audit-relay owners. Check queue and archive metadata only; do not replay, rewrite, delete or disclose retained bytes. — runbook: ${HOLE_RUNBOOK}`;
+  const status = unconfirmed
+    ? 'observed missing for at least 24 hours — unconfirmed (recheck incomplete)'
+    : 'missing from the archive for at least 24 hours';
+  const text = `audit stream ${stream}: seq ${hole.fromSeq}..${hole.toSeq} ${status} (first seen ${firstSeen}) — next: preserve retained copies and open an incident with the producer and audit-relay owners. Check queue and archive metadata only; do not replay, rewrite, delete or disclose retained bytes. — runbook: ${HOLE_RUNBOOK}`;
   const controller = new AbortController();
   const { promise, resolve } = Promise.withResolvers<false>();
   const timer = setTimeout(() => {

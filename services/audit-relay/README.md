@@ -31,7 +31,7 @@ For example, count unique events per type and time bin, keeping the earliest ing
 Once an hour, the relay lists R2 object **keys only**, by stream. It remembers its coverage and rechecks missing intervals so an earlier batch arriving late closes a hole. The check does not fetch event bodies, wait for a producer, rewrite an archive object, or advance an audit stream. Legacy archive keys seed the verified historical prefix at cutover.
 
 - A sequence range absent from the archive for at least one hour logs `audit_relay.sequence_hole` with its stream, range, and age. Absence is not proof that no copy exists elsewhere.
-- A range still absent after a completed recheck at least 24 hours later can page, at most one confirmed delivery per stream per day. The relay logs `audit_relay.sequence_hole_page` and whether Slack accepted it. A failed send does not start the cooldown; the next hourly check can try again. No other condition pages.
+- A range still absent after a completed recheck at least 24 hours later can page, at most one successful delivery per stream per day. If the final targeted LIST exhausts its budget without finding coverage, the page is marked `unconfirmed (recheck incomplete)`. The relay logs `audit_relay.sequence_hole_page` and whether Slack accepted it. A failed send does not start the cooldown; the next hourly check can try again. No other condition pages.
 - A late arrival can close or shrink a hole. Recovery is not paged.
 - A missing tail has no later sequence to establish a hole, so this check cannot detect it.
 

@@ -6,9 +6,11 @@ The relay copies audit batches from Cloudflare Queues into a locked R2 archive a
 
 1. Decode the bounded gzip envelope and verify that the stream and events belong to the queue's producer.
 2. Conditionally create `streams/<stream>/batches/<first>-<last>-<sha256>.gz` in R2. The sequence fields are fixed-width decimal; the hash identifies the canonical batch content. A batch that arrives twice has one archive object. Existing objects are not rewritten, and batches do not wait for preceding sequences.
-3. Send each original event to Axiom with its CloudEvent `id` and `_time` from the event timestamp. Ack only once Axiom confirms all events in the batch.
+3. Send each original event to Axiom with its CloudEvent `id` and `_time` from the event timestamp. Normally ack only once Axiom confirms all events in the batch.
 
 There is no Durable Object call on the delivery path. Cloudflare scales queue consumers independently, and each invocation works on at most eight messages concurrently. The dead-letter queue runs the same writer. R2 or Axiom failures leave messages unacked for the queue's normal retry policy. Invalid envelopes or cross-producer messages go to create-only `dead-letter/unknown/` custody instead of either sink; those messages are acked only after the raw bytes are proven retained. None of these delivery paths pages.
+
+On the last DLQ delivery, if the R2 write still fails the relay leaves the message unacked and writes no fallback copy. Queues drops it at its retry limit. If R2 retention is confirmed and only Axiom fails, the relay logs `audit_relay.dead_letter_axiom_owed` and acks: R2 is the source of record for any later, separately approved Axiom re-ingest.
 
 **R2 is authoritative.** The EU archive bucket's lock prevents writes from replacing or deleting existing evidence during the retention period. Production retains archive objects for 400 days; staging uses its own bucket and shorter retention. Archive identity is per batch, not per sequence: batches that overlap but contain different ranges or content can each have an object. Hourly signed checkpoints and chain verification are retired. Existing archive objects and checkpoints stay untouched. The historical public-key endpoint only reads an already-published key for old checkpoints; it never signs or generates a key.
 
@@ -27,8 +29,9 @@ For example, count unique events per type and time bin, keeping the earliest ing
 Once an hour, the relay lists R2 object **keys only**, by stream. It remembers its coverage and rechecks missing intervals so an earlier batch arriving late closes a hole. The check does not fetch event bodies, wait for a producer, rewrite an archive object, or advance an audit stream. Legacy archive keys seed the verified historical prefix at cutover.
 
 - A sequence range absent from the archive for at least one hour logs `audit_relay.sequence_hole` with its stream, range, and age. Absence is not proof that no copy exists elsewhere.
-- A range still absent after a completed recheck at least 24 hours later can page, at most once per stream per day. The relay logs `audit_relay.sequence_hole_page` and whether Slack accepted it. No other condition pages.
+- A range still absent after a completed recheck at least 24 hours later can page, at most one confirmed delivery per stream per day. The relay logs `audit_relay.sequence_hole_page` and whether Slack accepted it. A failed send does not start the cooldown; the next hourly check can try again. No other condition pages.
 - A late arrival can close or shrink a hole. Recovery is not paged.
+- A missing tail has no later sequence to establish a hole, so this check cannot detect it.
 
 <a id="on-call-runbook-gap"></a>
 ### On-call: an archive sequence hole has persisted for 24 hours
@@ -42,6 +45,25 @@ The check stops reporting the missing range once archived batches cover it. Chec
 ## Rollout and old custody
 
 New queue deliveries never enter custody. The existing Durable Object alarm drains previously acknowledged rows through the new writer and removes a pending row only after both sinks succeed. It also completes previously owed Axiom copies and previously accepted dead-letter backup writes using their recorded data. This is a one-way drain, not a replay of retained dead-letter objects. Check the migration logs and leave the existing Durable Object binding in service until that drain is proven complete. Keep all historical archive objects and bucket-lock rules.
+
+Removing the legacy drain class or bindings is a separate change. Before doing so:
+
+1. Inventory the stream names from the legacy R2 keys (the numeric `.json.gz` objects directly under each stream prefix; exclude the `batches/` subdirectory). Also account for custody-only actors: an actor can have accepted a batch before any R2 key existed for its stream.
+2. Require a zero `audit_relay.legacy_drained` line for every legacy stream. Compare this query with that inventory; quiet logs or a sweep alone are not proof of a drain:
+
+   ```apl
+   ['cloudflare-logpush']
+   | where ScriptName == 'audit-relay'
+   | project Logs
+   | mv-expand Logs
+   | extend event = parse_json(tostring(Logs.Message[0]))
+   | where tostring(event.event) == 'audit_relay.legacy_drained' and toint(event.count) == 0
+   | summarize lastDrain = max(_time) by stream = tostring(event.stream)
+   ```
+
+3. Require that no legacy-format R2 object has been written for 24 hours. Preserve any parked or otherwise retained custody that is still a unique copy. If the inventory or evidence is incomplete, retain the class and its storage.
+
+After deployment, watch backlog depth and oldest-message age on the primary queues and DLQs. Local load proof uses simulated R2 and Axiom and does not establish production headroom.
 
 Once direct writes begin, roll forward rather than rollback to the old ordered consumer: it would not see batches already acknowledged into the new archive keys.
 

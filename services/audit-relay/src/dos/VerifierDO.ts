@@ -39,7 +39,7 @@ export class VerifierDO extends DurableObject<Env> {
       // Existing counters are the migration inventory. A new archive writes no custody rows.
       await withDORetry(
         () => getStreamDOStub(this.env, stream),
-        stub => stub.resumeLegacyDrain(),
+        stub => stub.resumeLegacyDrain(stream),
         'resumeLegacyDrain'
       );
       if (savedFloor === undefined) {
@@ -74,8 +74,8 @@ export class VerifierDO extends DurableObject<Env> {
     // Do not page for a range it covered, even if the old registry write was interrupted.
     const latest = await this.completeLegacyFloor(stream, legacyFloor);
     if (latest === null || latest > legacyFloor) return;
-    await this.ctx.storage.put(LAST_PAGE, nowMs);
     const posted = await pageArchiveHole(this.env, stream, hole, this.ctx);
+    if (posted) await this.ctx.storage.put(LAST_PAGE, Date.now());
     console.warn(
       JSON.stringify({ event: 'audit_relay.sequence_hole_page', stream, ...hole, posted })
     );

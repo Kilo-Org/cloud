@@ -259,37 +259,39 @@ describe('audit-relay direct hot path', () => {
     expect(down.posts[0].ids).toEqual(ids);
   });
 
-  it('retries a true primary failure with archive backoff and posts nothing to Axiom', async () => {
-    const stream = uniqueStream('primary-put-fail');
-    const body = await encoded(auditBatch(1, 2, stream));
-    const sink = axiomSink(post => receipt(post.ids.length));
-    vi.stubGlobal('fetch', sink.impl);
-    const counters = emptyCounters();
-    const target: Env = {
-      ...instrumentR2(env, counters),
-      AUDIT_ARCHIVE: {
-        ...env.AUDIT_ARCHIVE,
-        put: async () => {
-          throw new Error('r2 unavailable');
+  it.each([
+    { queue: 'kilo-audit', attempts: 2, delay: archiveRetryDelaySeconds(2) },
+    { queue: 'kilo-audit-dlq', attempts: 101, delay: 900 },
+  ])(
+    'leaves a failed R2 write unacked on $queue without another copy or Axiom',
+    async ({ queue, attempts, delay }) => {
+      const stream = uniqueStream('primary-put-fail');
+      const body = await encoded(auditBatch(1, 2, stream));
+      const sink = axiomSink(post => receipt(post.ids.length));
+      vi.stubGlobal('fetch', sink.impl);
+      const counters = emptyCounters();
+      const target: Env = {
+        ...instrumentR2(env, counters),
+        AUDIT_ARCHIVE: {
+          ...env.AUDIT_ARCHIVE,
+          head: env.AUDIT_ARCHIVE.head.bind(env.AUDIT_ARCHIVE),
+          put: async () => {
+            throw new Error('r2 unavailable');
+          },
         },
-      },
-    };
+      };
 
-    const order: string[] = [];
-    const { batch, result } = await runDelivery(
-      'kilo-audit',
-      [{ body, attempts: 2 }],
-      target,
-      order
-    );
+      const order: string[] = [];
+      const { batch, result } = await runDelivery(queue, [{ body, attempts }], target, order);
 
-    expect(result.explicitAcks).toEqual([]);
-    expect(result.retryMessages).toEqual([
-      expect.objectContaining({ msgId: batch.messages[0].id }),
-    ]);
-    expect(order).toEqual([`retry:${batch.messages[0].id}:${archiveRetryDelaySeconds(2)}`]);
-    expect(sink.posts).toEqual([]);
-  });
+      expect(result.explicitAcks).toEqual([]);
+      expect(result.retryMessages).toEqual([
+        expect.objectContaining({ msgId: batch.messages[0].id }),
+      ]);
+      expect(order).toEqual([`retry:${batch.messages[0].id}:${delay}`]);
+      expect(sink.posts).toEqual([]);
+    }
+  );
 
   it('retries a duplicate delivery as existing and still posts the same events to Axiom', async () => {
     const stream = uniqueStream('duplicate');
@@ -349,7 +351,7 @@ describe('audit-relay direct hot path', () => {
     }
   });
 
-  it('retries 2xx partial receipts on the primary and DLQ, never acking a true failure', async () => {
+  it('retries incomplete Axiom receipts until the last DLQ attempt, then preserves the R2 copy', async () => {
     const stream = uniqueStream('partial');
     const batch = auditBatch(1, 3, stream);
     const body = await encoded(batch);
@@ -376,7 +378,7 @@ describe('audit-relay direct hot path', () => {
     expect(dlqOrder).toEqual([`retry:${dlq.batch.messages[0].id}:900`]);
     expect(bad.posts).toHaveLength(1);
 
-    // Even the last DLQ delivery leaves a true failure unacked and writes no custody copy.
+    // The last DLQ delivery can ack only because this exact archive key is confirmed in R2.
     vi.stubGlobal('fetch', partial.impl);
     const finalOrder: string[] = [];
     const final = await runDelivery(
@@ -385,9 +387,10 @@ describe('audit-relay direct hot path', () => {
       target,
       finalOrder
     );
-    expect(final.result.explicitAcks).toEqual([]);
-    expect(final.result.retryMessages).toHaveLength(1);
-    expect(finalOrder).toEqual([`retry:${final.batch.messages[0].id}:900`]);
+    expect(final.result.explicitAcks).toEqual([final.batch.messages[0].id]);
+    expect(final.result.retryMessages).toEqual([]);
+    expect(finalOrder).toEqual([`ack:${final.batch.messages[0].id}`]);
+    expect(await readDirect(await directBatchKey(stream, batch))).toEqual(batch);
     expect(await listObjectKeys(`dead-letter/${stream}/`)).toEqual([]);
     expect(counters).toMatchObject({ attempts: 3, written: 1, existing: 2 });
   });

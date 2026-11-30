@@ -43,13 +43,16 @@ it('finds direct streams hourly and treats legacy archive keys as covered', asyn
   expect(http.requests).toEqual([]);
 });
 
-it('logs after an hour, pages only a persistent hole once per day, and stops after a late fill', async () => {
+it('logs after an hour, retries a failed page next hour, then observes cooldown and late fill', async () => {
   freezeClock();
   const stream = uniqueStream('hourly-persistent');
   await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(2, 2, stream));
   const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
   const logs = captureLogs();
-  const http = recordingFetch(axiomOk);
+  let slackDown = true;
+  const http = recordingFetch(request =>
+    slackDown ? new Response(null, { status: 503 }) : axiomOk(request)
+  );
   vi.stubGlobal('fetch', http.impl);
   const start = Date.now();
   await stub.check(stream);
@@ -65,14 +68,18 @@ it('logs after an hour, pages only a persistent hole once per day, and stops aft
   expect(pageTexts(http.requests)).toEqual([
     expect.stringContaining(`audit stream ${stream}: seq 1..1`),
   ]);
+  slackDown = false;
   vi.setSystemTime(start + 25 * HOUR);
   await stub.check(stream);
-  expect(pageTexts(http.requests)).toHaveLength(1);
+  expect(pageTexts(http.requests)).toHaveLength(2);
+  vi.setSystemTime(start + 26 * HOUR);
+  await stub.check(stream);
+  expect(pageTexts(http.requests)).toHaveLength(2);
 
   await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(1, 1, stream));
   vi.setSystemTime(start + 48 * HOUR);
   await stub.check(stream);
-  expect(pageTexts(http.requests)).toHaveLength(1);
+  expect(pageTexts(http.requests)).toHaveLength(2);
   const state = await runInDurableObject(stub, (_instance, storage) =>
     storage.storage.get<HoleScanState>('sequence_holes')
   );

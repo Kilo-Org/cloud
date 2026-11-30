@@ -15,9 +15,10 @@ const DLQ_SUFFIX = '-dlq';
 const MESSAGE_CONCURRENCY = 8;
 /**
  * A dead letter whose direct delivery failed is offered again this often. With the DLQ consumers'
- * `max_retries: 100` that is about 25 hours, and the final delivery still leaves it unacked.
+ * `max_retries: 100` that is about 25 hours.
  */
 const DEAD_LETTER_RETRY_SECONDS = 900;
+const FINAL_DLQ_ATTEMPT = 101;
 /**
  * A main-queue direct write that fails retries 60 s, 120 s, 240 s, 480 s, then every 15 minutes:
  * with `max_retries: 24` that spans about 5.25 hours before the DLQ takes over.
@@ -90,6 +91,25 @@ async function handleMessage(message: Message<unknown>, queue: string, env: Env)
     );
     message.ack();
   } catch (error) {
+    if (
+      error instanceof AxiomDeliveryError &&
+      queue.endsWith(DLQ_SUFFIX) &&
+      message.attempts >= FINAL_DLQ_ATTEMPT
+    ) {
+      // R2 already confirmed retention. Axiom does not justify dropping the archive receipt.
+      console.error(
+        JSON.stringify({
+          event: 'audit_relay.dead_letter_axiom_owed',
+          queue,
+          stream: auditBatch.stream,
+          fromSeq: auditBatch.fromSeq,
+          toSeq: auditBatch.toSeq,
+          error: error.kind,
+        })
+      );
+      message.ack();
+      return;
+    }
     const failure =
       error instanceof AxiomDeliveryError
         ? { stage: 'axiom' as const, error: `${error.kind}:${error.detail}` }
@@ -98,7 +118,7 @@ async function handleMessage(message: Message<unknown>, queue: string, env: Env)
   }
 }
 
-/** Retries a failed delivery. A true failure is never acked, even on the last DLQ delivery. */
+/** Leave sink failures unacknowledged; at the DLQ limit this adds no retention copy. */
 function retryDelivery(
   message: Message<unknown>,
   queue: string,
@@ -128,8 +148,7 @@ function retryDelivery(
  * Quarantines one poison body: an undecodable message, or one that does not belong to its queue.
  * The raw bytes are written create-only under `dead-letter/unknown/<enqueue time>-<id>.gz` and are
  * never sent to a sink. The message is acked only once that immutable copy is proven, and retried
- * otherwise. This is not a fallback for a valid batch whose delivery failed: those stay unacked,
- * and existing backup custody exists for old data only.
+ * otherwise. This is not a fallback for a valid batch whose R2 write failed: those stay unacked.
  */
 async function quarantine(
   message: Message<unknown>,

@@ -75,6 +75,8 @@ type StorageView = {
   hot: HotStoreGap[];
   parked: HotStoreGap[];
   counters: unknown;
+  cursor: { pending: string | null; hot: string | null; next: string } | undefined;
+  drained: { stream: string; at: number } | undefined;
   alarm: number | null;
   keys: string[];
 };
@@ -89,9 +91,33 @@ function storageView(stub: DurableObjectStub<StreamDO>): Promise<StorageView> {
     hot: [...(await state.storage.list<HotStoreGap>({ prefix: 'hot_copy:' })).values()],
     parked: [...(await state.storage.list<HotStoreGap>({ prefix: 'hot_copy_parked:' })).values()],
     counters: await state.storage.get('pending_counters'),
+    cursor: await state.storage.get<NonNullable<StorageView['cursor']>>('legacy_cursor'),
+    drained: await state.storage.get<NonNullable<StorageView['drained']>>('legacy_drained'),
     alarm: await state.storage.getAlarm(),
     keys: [...(await state.storage.list()).keys()],
   }));
+}
+
+/** Owed hot-copy rows whose legacy archive objects are absent, so every delivery is rejected. */
+async function seedRejectedHotRows(
+  stub: DurableObjectStub<StreamDO>,
+  stream: string,
+  count: number
+): Promise<void> {
+  await runInDurableObject(stub, async (_instance, state) => {
+    const entries: Record<string, HotStoreGap> = {};
+    for (let seq = 1; seq <= count; seq += 1) {
+      entries[`hot_copy:${String(seq).padStart(12, '0')}`] = {
+        stream,
+        fromSeq: seq,
+        toSeq: seq,
+        reason: 'axiom_unavailable',
+        recordedAt: new Date().toISOString(),
+      };
+    }
+    await state.storage.put(entries);
+    await state.storage.setAlarm(Date.now() - 1_000);
+  });
 }
 
 /** One owed hot-copy row plus its legacy chain archive object, as the previous build left them. */
@@ -258,6 +284,13 @@ describe('StreamDO legacy drain', () => {
     const view = await storageView(stub);
     expect(view.parked).toEqual([parked]);
     expect(axiomRequests(http.requests)).toEqual([]);
+
+    // Even once the coordinator marks this actor drained, the parked retained bytes stay: the
+    // marker is not storage-empty, and those bytes bar later class removal.
+    await stub.resumeLegacyDrain(stream);
+    const marked = await storageView(stub);
+    expect(marked.parked).toEqual([parked]);
+    expect(marked.drained).toMatchObject({ stream });
   });
 
   it('resumeLegacyDrain re-arms an actor whose alarm was lost, and is a no-op once drained', async () => {
@@ -325,5 +358,132 @@ describe('StreamDO legacy drain', () => {
       headAdvancedAt: null,
     });
     expect((await storageView(stub)).keys).toEqual([]);
+  });
+
+  it('acceptBatch writes nothing for a stream this object does not own', async () => {
+    const http = recordingFetch(request => axiomOk(request));
+    vi.stubGlobal('fetch', http.impl);
+    const other = uniqueStream('legacy-accept-other');
+    const stub = getStreamDOStub(env, uniqueStream('legacy-accept-owner'));
+
+    expect(await stub.acceptBatch(auditBatch(9, 9, other))).toMatchObject({
+      kind: 'retry',
+      stream: other,
+      fromSeq: 9,
+    });
+    expect(await listObjectKeys(directBatchPrefix(other))).toEqual([]);
+    expect(axiomRequests(http.requests)).toEqual([]);
+    expect((await storageView(stub)).keys).toEqual([]);
+  });
+
+  it('a full slice of rejected pending rows never starves the healthy row behind them', async () => {
+    const http = recordingFetch(request => axiomOk(request));
+    vi.stubGlobal('fetch', http.impl);
+    const stream = uniqueStream('legacy-cursor-pending');
+    const stub = getStreamDOStub(env, stream);
+    const rejected = Array.from({ length: 10 }, (_, index) =>
+      auditBatch(index + 1, index + 1, stream)
+    );
+    const healthy = auditBatch(11, 11, stream);
+    await seedPending(stub, [...rejected, healthy]);
+    for (const batch of rejected) await corruptPendingDigest(stub, batch.fromSeq);
+
+    // First alarm: the whole 10-row slice is rejected; the cursor persists past it.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    let view = await storageView(stub);
+    expect(view.pending).toHaveLength(11);
+    expect(view.cursor).toMatchObject({ pending: 'pending:000000000010' });
+    expect(axiomRequests(http.requests)).toEqual([]);
+
+    // Next alarm starts after the cursor and reaches the healthy 11th row.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    view = await storageView(stub);
+    expect(view.pending).toHaveLength(10);
+    expect(axiomRequests(http.requests).flatMap(eventIds)).toEqual(
+      healthy.events.map(event => event.id)
+    );
+
+    // The following alarm wraps and retries the rejected rows; they stay byte for byte.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    view = await storageView(stub);
+    expect(view.pending).toHaveLength(10);
+    expect(view.cursor).toMatchObject({ pending: 'pending:000000000010' });
+    expect(axiomRequests(http.requests)).toHaveLength(1);
+    expect(view.drained).toBeUndefined();
+  });
+
+  it('a full slice of rejected hot-copy rows never starves the healthy row behind them', async () => {
+    const http = recordingFetch(request => axiomOk(request));
+    vi.stubGlobal('fetch', http.impl);
+    const stream = uniqueStream('legacy-cursor-hot');
+    const stub = getStreamDOStub(env, stream);
+    await seedRejectedHotRows(stub, stream, 10);
+    const healthy = auditBatch(11, 11, stream);
+    await seedHotCopy(stub, healthy);
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    let view = await storageView(stub);
+    expect(view.hot).toHaveLength(11);
+    expect(view.cursor).toMatchObject({ hot: 'hot_copy:000000000010' });
+    expect(axiomRequests(http.requests)).toEqual([]);
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    view = await storageView(stub);
+    expect(view.hot).toHaveLength(10);
+    expect(view.hot.every(row => row.toSeq <= 10)).toBe(true);
+    expect(axiomRequests(http.requests).flatMap(eventIds)).toEqual(
+      healthy.events.map(event => event.id)
+    );
+    expect(view.drained).toBeUndefined();
+  });
+
+  it('writes the drained marker once, after a pending-only actor reaches zero', async () => {
+    const http = recordingFetch(request => axiomOk(request));
+    vi.stubGlobal('fetch', http.impl);
+    const logs = captureLogs();
+    const stream = uniqueStream('legacy-drained-pending');
+    const stub = getStreamDOStub(env, stream);
+    await seedPending(stub, [auditBatch(4, 4, stream)]);
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const view = await storageView(stub);
+    expect(view.pending).toEqual([]);
+    expect(view.drained).toMatchObject({ stream });
+    const drainedLines = (): string[] =>
+      logs.lines.filter(line => line.includes('audit_relay.legacy_drained'));
+    expect(drainedLines()).toHaveLength(1);
+    expect(drainedLines()[0]).toContain('"count":0');
+    expect(drainedLines()[0]).toContain(stream);
+
+    // A later wake and a coordinator resume never write or log it a second time.
+    await runDurableObjectAlarm(stub);
+    await stub.resumeLegacyDrain(stream);
+    expect(drainedLines()).toHaveLength(1);
+    expect(pageTexts(http.requests)).toEqual([]);
+  });
+
+  it('resumeLegacyDrain(stream) marks a zero-row actor found only by its old R2 keys', async () => {
+    vi.stubGlobal('fetch', recordingFetch(request => axiomOk(request)).impl);
+    const logs = captureLogs();
+    const stream = uniqueStream('legacy-drained-r2');
+    const stub = getStreamDOStub(env, stream);
+    const batch = auditBatch(1, 1, stream);
+    await env.AUDIT_ARCHIVE.put(
+      archiveObjectKey(stream, batch.toSeq),
+      await gzipJson({ batch, prevHash: '0'.repeat(64), hash: '1'.repeat(64) })
+    );
+
+    // A misrouted resume (this object does not own that stream) marks nothing.
+    await stub.resumeLegacyDrain(uniqueStream('legacy-drained-other'));
+    expect((await storageView(stub)).drained).toBeUndefined();
+
+    await stub.resumeLegacyDrain(stream);
+    const view = await storageView(stub);
+    expect(view.drained).toMatchObject({ stream });
+    expect(view.alarm).toBeNull();
+    expect(logs.events().filter(event => event === 'audit_relay.legacy_drained')).toHaveLength(1);
+
+    await stub.resumeLegacyDrain(stream);
+    expect(logs.events().filter(event => event === 'audit_relay.legacy_drained')).toHaveLength(1);
   });
 });

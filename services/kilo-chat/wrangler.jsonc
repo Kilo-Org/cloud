@@ -19,7 +19,7 @@
     // Where every runtime secret read goes: `secrets-store` (the Secrets Store binding below) or
     // `sts` (the bundle over the `STS` binding). An absent value means `secrets-store`; any other
     // value refuses every read. The `sts` source never falls back to the Secrets Store.
-    "SECRETS_SOURCE": "secrets-store",
+    "SECRETS_SOURCE": "sts",
   },
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
 
@@ -64,8 +64,8 @@
     },
     // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
     // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // kilo-chat.yaml grants the five secrets below. Nothing reads it while SECRETS_SOURCE is
-    // `secrets-store`.
+    // kilo-chat.yaml grants the five secrets below. The Secrets Store bindings remain available
+    // for rollback.
     {
       "binding": "STS",
       "service": "sts",

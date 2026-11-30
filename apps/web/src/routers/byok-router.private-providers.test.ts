@@ -1089,6 +1089,59 @@ describe('BYOK private providers', () => {
       expect(body).toMatchObject({ model: 'claude/sonnet', max_tokens: 256 });
     });
 
+    test.each([
+      [
+        'vertex-anthropic',
+        'claude-sonnet-4-5@20250929',
+        ['messages'],
+        'https://aiplatform.googleapis.com/v1/projects/p/locations/global/publishers/anthropic/models/claude-sonnet-4-5@20250929:rawPredict',
+      ],
+      [
+        'vertex-mistral',
+        'mistral-medium-3',
+        ['chat_completions'],
+        'https://aiplatform.googleapis.com/v1/projects/p/locations/global/publishers/mistralai/models/mistral-medium-3:rawPredict',
+      ],
+    ] as const)(
+      'sends a %s model to its rawPredict URL',
+      async (request_format, internal_id, api_kinds, url) => {
+        const created = await createPrivateProvider({
+          ...DEFINITION,
+          base_url: 'https://aiplatform.googleapis.com/v1/projects/p/locations/global',
+          models: [
+            {
+              id: 'vertex-model',
+              internal_id,
+              context_length: 200000,
+              max_completion_tokens: 64000,
+              request_format,
+              api_kinds: [...api_kinds],
+              client_provider: api_kinds[0] === 'messages' ? 'anthropic' : 'openrouter',
+            },
+          ],
+        });
+        const upstream = mockUpstream(() => Response.json({ content: [], choices: [] }));
+        restoreFetch = upstream.restore;
+        const caller = await createCallerForUser(owner.id);
+
+        await expect(
+          caller.byok.testApiKey({ organizationId: organization.id, id: created.id })
+        ).resolves.toMatchObject({ outcome: 'ok' });
+        expect(upstream.calls[0].url).toBe(url);
+        const body = bodyOf(upstream.calls[0]);
+        if (request_format === 'vertex-anthropic') {
+          expect(body).not.toHaveProperty('model');
+          expect(body).toMatchObject({ anthropic_version: 'vertex-2023-10-16', max_tokens: 256 });
+        } else {
+          expect(body).toEqual({
+            model: 'mistral-medium-3',
+            messages: [{ role: 'user', content: 'Say hi' }],
+            max_tokens: 256,
+          });
+        }
+      }
+    );
+
     test('reports the upstream error', async () => {
       const created = await createPrivateProvider();
       const upstream = mockUpstream(() =>

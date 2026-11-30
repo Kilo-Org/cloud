@@ -50,11 +50,21 @@ const ReceiptSchema = z.strictObject({
 type Receipt = z.infer<typeof ReceiptSchema>;
 type ReceiptAttributes = Receipt['data']['attributes'];
 
+const PreparedRefreshSchema = z.strictObject({
+  receipt: ReceiptSchema,
+  epoch: z.uuid(),
+  sequence: z.int().positive(),
+});
+type PreparedRefresh = z.infer<typeof PreparedRefreshSchema>;
+
+let preparationEpoch: string | undefined;
+let preparationSequence = 0;
+
 const CodeObservationSchema = z.strictObject({
   key: z.uuid(),
   attemptId: z.uuid(),
   history: z.array(z.uuid()),
-  refresh: ReceiptSchema.nullable(),
+  refresh: PreparedRefreshSchema.nullable(),
 });
 
 const RecordedAttemptSchema = z.object({
@@ -66,7 +76,7 @@ const RecordedAttemptSchema = z.object({
   refresh: z
     .string()
     .transform((value): unknown => JSON.parse(value))
-    .pipe(ReceiptSchema)
+    .pipe(PreparedRefreshSchema)
     .nullable(),
 });
 
@@ -116,10 +126,17 @@ export class CredentialIssuanceFixtureOutbox extends DurableObject<Env> {
         .toArray()
         .map(row => RecordedAttemptSchema.parse(row));
       const observed = new Set(attempts.map(attempt => attempt.attemptId));
-      let earliest: { receipt: Receipt; history: string[] } | undefined;
+      let earliest: { refresh: PreparedRefresh; history: string[] } | undefined;
       for (const { refresh, history } of attempts) {
-        if (refresh !== null && (earliest === undefined || refresh.time < earliest.receipt.time)) {
-          earliest = { receipt: refresh, history };
+        if (refresh === null) continue;
+        const prior = earliest?.refresh;
+        if (
+          prior === undefined ||
+          (refresh.epoch === prior.epoch
+            ? refresh.sequence < prior.sequence
+            : refresh.receipt.time < prior.receipt.time)
+        ) {
+          earliest = { refresh, history };
         }
       }
       if (earliest === undefined) return 'settled';
@@ -127,7 +144,18 @@ export class CredentialIssuanceFixtureOutbox extends DurableObject<Env> {
       // have completed earlier is in that snapshot. Require its actual outcome, not merely the
       // absence of a receipt. Concurrent observations can settle each other's pending candidate.
       if (earliest.history.some(attempt => !observed.has(attempt))) return 'pending';
-      this.#appendEvent(earliest.receipt);
+      const { refresh } = earliest;
+      // A counter is comparable only inside its isolate. Do not guess across equal clocks.
+      if (
+        attempts.some(
+          attempt =>
+            attempt.refresh !== null &&
+            attempt.refresh.epoch !== refresh.epoch &&
+            attempt.refresh.receipt.time === refresh.receipt.time
+        )
+      )
+        return 'pending';
+      this.#appendEvent(refresh.receipt);
       storage.sql.exec('INSERT INTO completed_code_refreshes (grant_key) VALUES (?)', code.key);
       storage.sql.exec('DELETE FROM code_observations WHERE grant_key = ?', code.key);
       return 'settled';
@@ -188,6 +216,12 @@ export function recordFixtureMint(
     const outbox = issuanceFixtureOutbox(env);
     if (outbox === null) throw new Error('missing fixture outbox');
     const { flow } = observation;
+    // This callback starts synchronously at response preparation. Stamp a code completion
+    // before the audit read can reorder its arrival at the Durable Object.
+    const preparation =
+      observation.status === 'prepared' && flow === 'authorization_code'
+        ? { epoch: (preparationEpoch ??= crypto.randomUUID()), sequence: ++preparationSequence }
+        : undefined;
     let code: z.infer<typeof CodeObservationSchema> | undefined;
     let retry: z.infer<typeof CodeRetrySchema> | undefined;
     if (flow === 'authorization_code') {
@@ -252,8 +286,12 @@ export function recordFixtureMint(
           kind: 'refresh',
           change: 'created',
         });
-        if (code === undefined) events.push(refresh);
-        else code.refresh = refresh;
+        if (code === undefined) {
+          events.push(refresh);
+        } else {
+          if (preparation === undefined) throw new Error('missing fixture preparation order');
+          code.refresh = { receipt: refresh, ...preparation };
+        }
       }
     }
     const status = await outbox.append({ events, code });

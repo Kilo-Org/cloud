@@ -18,6 +18,7 @@ import { getTokenSignerStub, pickTokenSignerShard } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import { policyIndex } from '../policy';
 import type { PolicyIndex } from '../policy/load';
+import type { Policy } from '../policy/schema';
 import { callWithDeadline } from '../rpc';
 
 /** What a mint is checked against: the policy files and the scope registry. */
@@ -35,6 +36,7 @@ export type MintCaller = {
   workload: string;
   /** `worker-binding`, or the provider the token came from. */
   identity: string;
+  vercelTarget?: string;
   /** The attestation's `exp` in seconds; null for a worker binding, which has none. */
   attestationExp: number | null;
   /** Stable claims for a denial row (the provider, never the token). */
@@ -49,14 +51,12 @@ type Decision = { audience: string; scope: string; reason: MintDeniedReason | nu
  * default deny).
  */
 function decide(
-  authority: MintAuthority,
-  environment: StsConfig['environment'],
-  workload: string,
+  policy: Policy | null,
+  scopes: StsScopeRegistry,
   entry: { audience: string; scope: string }
 ): MintDeniedReason | null {
-  const policy = authority.policies.get(environment, workload);
   if (policy === null) return 'unknown_workload';
-  if (!isRegisteredStsScope(entry.audience, entry.scope, authority.scopes)) return 'unknown_scope';
+  if (!isRegisteredStsScope(entry.audience, entry.scope, scopes)) return 'unknown_scope';
   if (!policy.audiences.includes(entry.audience)) return 'audience_not_allowed';
   if (!policy.scopes.includes(entry.scope)) return 'scope_not_allowed';
   return null;
@@ -91,11 +91,12 @@ export async function serveMint(
   );
   if (oversized) return { status: 'invalid_request' };
 
+  const policy = authority.policies.get(config.environment, caller.workload, caller.vercelTarget);
   const expiring =
     caller.attestationExp !== null &&
     caller.attestationExp - Math.floor(Date.now() / 1000) < MIN_TOKEN_LIFETIME_SECONDS;
   const decisions: Decision[] = parsed.data.tokens.map(entry => {
-    const reason = decide(authority, config.environment, caller.workload, entry);
+    const reason = decide(policy, authority.scopes, entry);
     return { ...entry, reason: reason ?? (expiring ? 'attestation_expiring' : null) };
   });
   const allowed = decisions.filter(decision => decision.reason === null);

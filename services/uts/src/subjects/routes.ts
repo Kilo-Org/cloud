@@ -42,6 +42,7 @@ import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from './service-
  * `503 temporarily_unavailable` with `Retry-After`, never 500 and never a write.
  */
 export type InternalDeps = {
+  authoritySyncEnabled: boolean;
   serviceTokens: ServiceTokenVerifier;
   /** Null until the environment binds its identity store. */
   subjects: SubjectDeps | null;
@@ -53,6 +54,8 @@ type Route =
   | { kind: 'authority'; authority: AuthorityKind }
   | { kind: 'events_read' }
   | { kind: 'events_ack' };
+
+const AUTHORITY_SYNC_PAUSED_RETRY_SECONDS = 60;
 
 function routeOf(pathname: string): Route | null {
   if (pathname.startsWith(UTS_SUBJECT_OPERATIONS_PATH_PREFIX)) {
@@ -212,6 +215,9 @@ export async function handleInternalRequest(
   if (route === null) return null;
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+  }
+  if ((route.kind === 'import' || route.kind === 'authority') && !deps.authoritySyncEnabled) {
+    return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
   }
   const scope = scopeOf(route);
   const check = await deps.serviceTokens(request.headers.get('Authorization'), scope);

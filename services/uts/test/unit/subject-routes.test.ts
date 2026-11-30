@@ -98,7 +98,7 @@ function deps(stub: Stub = {}): InternalDeps & {
     subjects: work => work(store),
     publish,
   };
-  return { serviceTokens: tokens, subjects, published, ssoSyncs };
+  return { authoritySyncEnabled: true, serviceTokens: tokens, subjects, published, ssoSyncs };
 }
 
 function post(path: string, body: unknown, bearer: string | null) {
@@ -138,6 +138,43 @@ describe('admission', () => {
     expect(await handleInternalRequest(request, '/internal/subjects/unknown', deps())).toBeNull();
     const get = new Request(`${ISSUER}/internal/subjects/revoke`);
     expect((await call(get, deps())).status).toBe(405);
+  });
+
+  it('pauses only import and authority sync without verifying credentials or reading the body', async () => {
+    const routeDeps = { ...deps(), authoritySyncEnabled: false, serviceTokens: vi.fn(tokens) };
+    for (const path of [
+      '/internal/accounts/import',
+      '/internal/authority/email',
+      '/internal/authority/membership',
+      '/internal/authority/sso-organization',
+    ]) {
+      const request = post(path, {}, 'web uts:accounts.import');
+      expect(await call(request, routeDeps)).toEqual({
+        status: 503,
+        retryAfter: '60',
+        body: { error: 'temporarily_unavailable' },
+      });
+      expect(request.bodyUsed).toBe(false);
+    }
+    expect(routeDeps.serviceTokens).not.toHaveBeenCalled();
+    expect(routeDeps.published).toEqual([]);
+    expect(routeDeps.ssoSyncs).toEqual([]);
+
+    expect(
+      (await call(post('/internal/subjects/revoke', operationBody(), REVOKE), routeDeps)).status
+    ).toBe(200);
+    const events = 'web uts:app-events.read';
+    expect(
+      (await call(post('/internal/app-events/read', { limit: 1 }, events), routeDeps)).status
+    ).toBe(200);
+    expect(
+      (
+        await call(
+          post('/internal/app-events/ack', { event_ids: [randomUUID()] }, events),
+          routeDeps
+        )
+      ).status
+    ).toBe(200);
   });
 
   it('answers 503 with Retry-After on every route while the STS check cannot run, and writes nothing', async () => {
@@ -206,6 +243,7 @@ describe('admission', () => {
   it('answers 503 while the identity store is not bound', async () => {
     const answer = await call(post('/internal/subjects/revoke', operationBody(), REVOKE), {
       serviceTokens: tokens,
+      authoritySyncEnabled: false,
       subjects: null,
     });
     expect(answer).toMatchObject({ status: 503, retryAfter: '60' });

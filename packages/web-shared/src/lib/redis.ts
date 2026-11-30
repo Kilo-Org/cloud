@@ -1,6 +1,6 @@
 import { Redis } from '@upstash/redis';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 
 // Redis commands should still be fast over REST; anything over 200ms means Redis
 // is overloaded or unreachable and callers should fail open.
@@ -49,13 +49,14 @@ const deferredRedisFor = memoizeLatest(
  * Redis command: a failed read then takes the same path, fail-open callers included.
  */
 async function restConnection(): Promise<[url: string, token: string]> {
-  const url = getEnvVariable('UPSTASH_REDIS_REST_URL');
+  const url = getEnvVariable('UPSTASH_REDIS_REST_URL') || getEnvVariable('KV_REST_API_URL');
   if (!url) {
     throw new Error('UPSTASH_REDIS_REST_URL is not configured');
   }
+  const name = 'UPSTASH_REDIS_REST_TOKEN';
   const token = await readServerSecret(
-    'UPSTASH_REDIS_REST_TOKEN',
-    getEnvVariable('UPSTASH_REDIS_REST_TOKEN')
+    name,
+    serverSecretFromSts(name) ? '' : getEnvVariable(name) || getEnvVariable('KV_REST_API_TOKEN')
   );
   if (!token) {
     throw new Error('UPSTASH_REDIS_REST_TOKEN is not configured');

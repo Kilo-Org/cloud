@@ -435,6 +435,69 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
       expect(result.success).toBe(true);
     });
   });
+
+  describe('extra_headers', () => {
+    it('accepts allowed headers in any case, per provider and per model', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse({
+        ...withModel({ extra_headers: { 'anthropic-beta': 'context-1m-2025-08-07' } }),
+        extra_headers: { 'OpenAI-Organization': 'org-123', 'X-Title': 'Acme' },
+      });
+
+      expect(result.success).toBe(true);
+    });
+
+    it.each([
+      'Authorization',
+      'authorization',
+      'api-key',
+      'x-api-key',
+      'X-Api-Key',
+      'Cookie',
+      'set-cookie',
+      'proxy-authorization',
+      'x-goog-api-key',
+      'x-auth-token',
+      'x-secret',
+      'cf-aig-authorization',
+      'host',
+      'content-type',
+    ])('rejects the header %s', name => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        definition({ extra_headers: { [name]: 'value' } })
+      );
+
+      expect(result.error?.issues[0]).toMatchObject({ path: ['extra_headers', name] });
+    });
+
+    it('rejects a disallowed header on a model', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        withModel({ extra_headers: { authorization: 'Bearer sk-1' } })
+      );
+
+      expect(result.error?.issues[0]).toMatchObject({
+        path: ['models', 0, 'extra_headers', 'authorization'],
+      });
+    });
+
+    it('rejects the same header in two cases', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        definition({ extra_headers: { 'x-title': 'a', 'X-Title': 'b' } })
+      );
+
+      expect(result.success).toBe(false);
+    });
+
+    it.each(['a\r\nAuthorization: Bearer x', 'a\nb', '', ' padded', 'é', 'x'.repeat(1001)])(
+      'rejects the header value %j',
+      value => {
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(
+          definition({ extra_headers: { 'x-title': value } })
+        );
+
+        expect(result.success).toBe(false);
+      }
+    );
+  });
 });
 
 describe('OrganizationBrowserAllowedOriginSchema', () => {

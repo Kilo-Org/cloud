@@ -1,8 +1,9 @@
-import type {
-  ByokPrivateProviderCredentials,
-  ByokPrivateProviderDefinition,
-  ByokPrivateModel,
-  ByokPrivateProviderId,
+import {
+  isAllowedByokPrivateProviderHeaderName,
+  type ByokPrivateProviderCredentials,
+  type ByokPrivateProviderDefinition,
+  type ByokPrivateModel,
+  type ByokPrivateProviderId,
 } from '@kilocode/db/schema-types';
 import {
   appendByokPrivateProviderApiPath,
@@ -10,10 +11,12 @@ import {
   getByokPrivateModelBaseUrl,
   getByokPrivateModelClientApiKind,
   getByokPrivateModelDisablesUrlSuffix,
+  getByokPrivateModelRequestOptions,
   getByokPrivateModelResponseTransform,
   getByokPrivateModelSendsPromptCacheKey,
   parseByokPrivateProviderCredentials,
 } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
+import { appendAnthropicBetaHeader } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/beta-header';
 import { CHAT_API_PATHS } from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
 import { getGoogleServiceAccountAccessToken } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/google-service-account';
 import {
@@ -98,6 +101,29 @@ function getByokPrivateModelUpstreamUrls(
   };
 }
 
+/**
+ * Sets the configured headers, replacing any the gateway set under the same name in another case,
+ * except that `anthropic-beta` flags are added to the gateway's. The schema allows only
+ * non-secret headers; they are checked again here, so they can never replace the auth headers.
+ */
+function applyExtraHeaders(
+  extraHeaders: Record<string, string>,
+  configured: Record<string, string> | undefined
+) {
+  for (const [name, value] of Object.entries(configured ?? {})) {
+    if (!isAllowedByokPrivateProviderHeaderName(name)) continue;
+    const lower = name.toLowerCase();
+    if (lower === 'anthropic-beta') {
+      appendAnthropicBetaHeader(extraHeaders, value);
+      continue;
+    }
+    for (const existing of Object.keys(extraHeaders)) {
+      if (existing.toLowerCase() === lower) delete extraHeaders[existing];
+    }
+    extraHeaders[lower] = value;
+  }
+}
+
 /** The upstream authentication for private provider credentials. */
 export async function resolveByokPrivateProviderUpstreamAuth(
   credentials: ByokPrivateProviderCredentials
@@ -148,6 +174,7 @@ function createProvider(
     },
     transformRequest({ request, extraHeaders, directByokModel }) {
       const served = privateModel(directByokModel);
+      const options = getByokPrivateModelRequestOptions(definition, served);
       const body = request.body as Record<string, unknown>;
       // An organization's upstream has no use for the user and session ids Kilo adds.
       removeTrackingIds(body);
@@ -156,6 +183,7 @@ function createProvider(
       }
       // Anthropic's own API rejects Messages requests without it; compatible upstreams ignore it.
       if (request.kind === 'messages') extraHeaders['anthropic-version'] ??= ANTHROPIC_VERSION;
+      applyExtraHeaders(extraHeaders, options.extra_headers);
     },
   };
 }

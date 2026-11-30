@@ -3446,6 +3446,70 @@ export type ByokPrivateProviderReasoningFormat = z.infer<
   typeof ByokPrivateProviderReasoningFormatSchema
 >;
 
+/**
+ * The request headers a private provider may set, lowercase. The definition is stored
+ * unencrypted, so only headers that carry identifiers, versions or feature flags are allowed, never
+ * credentials:
+ * - `openai-organization`, `openai-project`: the OpenAI organization and project ids a request is
+ *   billed to, which OpenAI publishes as identifiers, not secrets.
+ * - `openai-beta`: OpenAI beta feature flags.
+ * - `anthropic-version`, `anthropic-beta`: the Anthropic API version and beta feature flags.
+ *   `anthropic-beta` is added to the flags the gateway sets.
+ * - `http-referer`, `x-title`: OpenRouter's app attribution, replacing Kilo's.
+ * - `x-goog-user-project`: the Google Cloud project billed for quota.
+ * Configured headers are applied after the gateway's own and never include the auth headers
+ * (`authorization`, `x-api-key`), so they cannot replace the saved credentials.
+ */
+export const BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES = [
+  'openai-organization',
+  'openai-project',
+  'openai-beta',
+  'anthropic-version',
+  'anthropic-beta',
+  'http-referer',
+  'x-title',
+  'x-goog-user-project',
+] as const;
+
+const BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAME_SET: ReadonlySet<string> = new Set(
+  BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES
+);
+
+/** Whether a private provider may set header `name`; header names are case-insensitive. */
+export function isAllowedByokPrivateProviderHeaderName(name: string): boolean {
+  return BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAME_SET.has(name.toLowerCase());
+}
+
+const BYOK_PRIVATE_PROVIDER_HEADER_VALUE_MAX_LENGTH = 1000;
+
+/** Printable ASCII without leading or trailing spaces, so a value can never add a header line. */
+const ByokPrivateProviderHeaderValueSchema = z
+  .string()
+  .min(1)
+  .max(BYOK_PRIVATE_PROVIDER_HEADER_VALUE_MAX_LENGTH)
+  .regex(/^[\x20-\x7e]+$/, 'Header values may only contain printable ASCII characters')
+  .refine(value => value.trim() === value, 'Header values must not start or end with a space');
+
+/** Non-secret request headers, by name; see `BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES`. */
+export const ByokPrivateProviderExtraHeadersSchema = z
+  .record(z.string(), ByokPrivateProviderHeaderValueSchema)
+  .superRefine((headers, ctx) => {
+    const seen = new Set<string>();
+    for (const name of Object.keys(headers)) {
+      const lower = name.toLowerCase();
+      if (!isAllowedByokPrivateProviderHeaderName(name)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [name],
+          message: `Header ${name} is not allowed. Allowed headers: ${BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES.join(', ')}`,
+        });
+      } else if (seen.has(lower)) {
+        ctx.addIssue({ code: 'custom', path: [name], message: `Duplicate header ${name}` });
+      }
+      seen.add(lower);
+    }
+  });
+
 /** Lowercase like every gateway model id, without the `:` variant and `~` alias markers. */
 export const ByokPrivateModelIdSchema = z
   .string()
@@ -3503,6 +3567,8 @@ const ByokPrivateModelOverridesSchema = z.object({
    * `/responses`, for full deployment URLs such as Azure OpenAI's. The model then supports one API.
    */
   disable_url_suffix: z.boolean().optional(),
+  /** Request headers; see `BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES`. A model's replace these. */
+  extra_headers: ByokPrivateProviderExtraHeadersSchema.optional(),
 });
 
 export const ByokPrivateModelSchema = DirectByokModelSchema.pick({ flags: true })
@@ -3538,6 +3604,7 @@ export const ByokPrivateProviderDefinitionSchema = z
     reasoning_format: ByokPrivateProviderReasoningFormatSchema,
     send_prompt_cache_key: ByokPrivateModelOverridesSchema.shape.send_prompt_cache_key,
     disable_url_suffix: ByokPrivateModelOverridesSchema.shape.disable_url_suffix,
+    extra_headers: ByokPrivateModelOverridesSchema.shape.extra_headers,
     models: z.array(ByokPrivateModelSchema).min(1).max(BYOK_PRIVATE_PROVIDER_MAX_MODELS),
   })
   .superRefine((definition, ctx) => {

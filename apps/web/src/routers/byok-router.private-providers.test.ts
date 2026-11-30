@@ -570,6 +570,20 @@ describe('BYOK private providers', () => {
       expect(JSON.parse(decryptStoredKey(row))).toEqual(API_KEY_CREDENTIALS);
     });
 
+    test('rejects a header outside the allow-list', async () => {
+      const created = await createPrivateProvider();
+      const caller = await createCallerForUser(owner.id);
+
+      await expect(
+        caller.byok.updatePrivateProvider({
+          organizationId: organization.id,
+          id: created.id,
+          definition: { ...DEFINITION, extra_headers: { Authorization: 'Bearer sk-x' } },
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect((await storedRow(created.id)).settings.private_provider).toEqual(DEFINITION);
+    });
+
     describe('with model base URLs', () => {
       const RUNTIME_URL = 'https://runtime.example.com/anthropic/v1';
       const withModelUrl = (base_url: string, providerUrl = DEFINITION.base_url) => ({

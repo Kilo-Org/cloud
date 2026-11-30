@@ -97,6 +97,16 @@ export function getByokPrivateModelDisablesUrlSuffix(
   return model.disable_url_suffix ?? definition.disable_url_suffix ?? false;
 }
 
+/** The request customizations for `model`; each one a model sets replaces the private provider's. */
+export function getByokPrivateModelRequestOptions(
+  definition: ByokPrivateProviderDefinition,
+  model: ByokPrivateModel
+): Pick<ByokPrivateModel, 'extra_headers'> {
+  return {
+    extra_headers: model.extra_headers ?? definition.extra_headers,
+  };
+}
+
 export function parseByokPrivateProviderCredentials(
   decrypted: string
 ): ByokPrivateProviderCredentials | null {

@@ -324,6 +324,72 @@ describe('private provider request URLs', () => {
   });
 });
 
+describe('private provider request options', () => {
+  const base = definition();
+
+  it('sets the configured headers in lowercase, replacing gateway headers of the same name', async () => {
+    const { extraHeaders } = await transform(
+      definition({
+        extra_headers: {
+          'OpenAI-Organization': 'org-1',
+          'Anthropic-Version': '2024-01-01',
+          'X-Title': 'Acme',
+        },
+      }),
+      messagesRequest()
+    );
+
+    expect(extraHeaders).toEqual({
+      'openai-organization': 'org-1',
+      'anthropic-version': '2024-01-01',
+      'x-title': 'Acme',
+    });
+  });
+
+  it('adds configured anthropic-beta flags to the ones the gateway set', async () => {
+    const privateProvider = definition({ extra_headers: { 'anthropic-beta': 'context-1m' } });
+    const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+    const extraHeaders: Record<string, string> = { 'anthropic-beta': 'gateway-flag' };
+    provider.transformRequest({
+      provider: { type: 'direct-byok', apiKey: 'k' } as Provider & { apiKey: string },
+      model: `${PROVIDER_ID}/acme/coder`,
+      request: chatRequest(),
+      originalHeaders: EmptyFraudDetectionHeaders,
+      extraHeaders,
+      userByok: null,
+      kilo_user_id: 'user-1',
+      organization_id: 'org-1',
+      session_id: null,
+      directByokModel: await firstModel(privateProvider),
+    });
+
+    expect(extraHeaders['anthropic-beta']).toBe('gateway-flag,context-1m');
+  });
+
+  it('never sets a header outside the allow-list, even from an unvalidated definition', async () => {
+    const { extraHeaders } = await transform(
+      definition({
+        extra_headers: { Authorization: 'Bearer stolen', 'x-api-key': 'stolen', 'x-title': 'ok' },
+      }),
+      chatRequest()
+    );
+
+    expect(extraHeaders).toEqual({ 'x-title': 'ok' });
+  });
+
+  it("uses a model's headers instead of the private provider's", async () => {
+    const { extraHeaders } = await transform(
+      definition({
+        extra_headers: { 'x-title': 'provider', 'openai-project': 'p' },
+        models: [{ ...base.models[0], extra_headers: { 'x-title': 'model' } }],
+      }),
+      chatRequest()
+    );
+
+    expect(extraHeaders).toEqual({ 'x-title': 'model' });
+  });
+});
+
 describe('private provider model lists', () => {
   it('lists the models of private providers outside catalog mode like direct BYOK models', async () => {
     const base = definition();

@@ -58,6 +58,13 @@ const DATABASE_URL_SECRETS = [
 /** Secrets shared by the web and ai-gateway policies in staging and production. */
 const APP_SECRETS = ['INTERNAL_API_SECRET', ...DATABASE_URL_SECRETS];
 const WEB_STAGING_SECRETS = [...APP_SECRETS, 'UTS_KILO_WEB_CLIENT_KEY'];
+const WEB_PRODUCTION_SECRETS = [
+  ...APP_SECRETS,
+  'CLOUD_AGENT_DISPATCH_HEALTH_SECRET',
+  'CODE_REVIEW_HEALTH_SECRET',
+  'MODELS_HEALTH_SECRET',
+  'UPTIME_PROBE_SECRET',
+];
 
 /** The shipped web policy's audiences and scopes in production: Bouncer, then its phase 2 C1 calls. */
 const WEB_PRODUCTION_AUDIENCES = [
@@ -1018,6 +1025,7 @@ secrets: [APP_TWO_SECRET]
     expect(o11y?.identity.kind).toBe('worker-binding');
     expect([...(o11y?.secrets ?? [])].sort()).toEqual(
       [
+        'CF_ANALYTICS_ENGINE_TOKEN',
         'O11Y_CF_AE_API_TOKEN',
         'O11Y_CF_CONTAINERS_API_TOKEN',
         'O11Y_KILO_GATEWAY_CLIENT_SECRET',
@@ -1027,6 +1035,14 @@ secrets: [APP_TWO_SECRET]
     );
     const auditRelay = policyFor('production', 'audit-relay');
     expect([...(auditRelay?.secrets ?? [])].sort()).toEqual([
+      'AUDIT_RELAY_AXIOM_TOKEN',
+      'AUDIT_RELAY_SLACK_WEBHOOK_PAGE',
+      'O11Y_SLACK_WEBHOOK_PAGE',
+    ]);
+    expect(policyFor('staging', 'o11y')?.secrets).toEqual(
+      o11y?.secrets.filter(name => name !== 'CF_ANALYTICS_ENGINE_TOKEN')
+    );
+    expect(policyFor('staging', 'audit-relay')?.secrets).toEqual([
       'AUDIT_RELAY_AXIOM_TOKEN',
       'AUDIT_RELAY_SLACK_WEBHOOK_PAGE',
     ]);
@@ -1116,7 +1132,7 @@ describe('dual-accept grants of the shipped policies', () => {
       expect(policyFor(environment, 'web')).toMatchObject({
         audiences: production ? WEB_PRODUCTION_AUDIENCES : WEB_STAGING_AUDIENCES,
         scopes: production ? WEB_PRODUCTION_SCOPES : WEB_STAGING_SCOPES,
-        secrets: production ? APP_SECRETS : WEB_STAGING_SECRETS,
+        secrets: production ? WEB_PRODUCTION_SECRETS : WEB_STAGING_SECRETS,
       });
       expect(policyFor(environment, 'ai-gateway')).toMatchObject({
         audiences: production ? GATEWAY_PRODUCTION_AUDIENCES : GATEWAY_STAGING_AUDIENCES,
@@ -1719,9 +1735,9 @@ scopes: ['gateway:models.read']
     if (production === null) throw new Error('expected the production Web policy');
     const { audiences, scopes, secrets, dynamic, ...productionIdentity } = production;
     expect(productionIdentity).toEqual(shared);
-    // These ordered grant lists (including no dynamic grants) predate the staging change.
+    // Preserve the ordered production grants, including no dynamic grants.
     expect(JSON.stringify([audiences, scopes, secrets, dynamic])).toBe(
-      JSON.stringify([WEB_PRODUCTION_AUDIENCES, WEB_PRODUCTION_SCOPES, APP_SECRETS, []])
+      JSON.stringify([WEB_PRODUCTION_AUDIENCES, WEB_PRODUCTION_SCOPES, WEB_PRODUCTION_SECRETS, []])
     );
   });
 });

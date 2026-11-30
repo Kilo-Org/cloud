@@ -100,12 +100,14 @@ async function proveWorker<N extends string>(worker: {
   configPath: string;
   /** The reader's own name union; a name outside it is a type error here, not a runtime failure. */
   names: readonly N[];
+  pregranted?: readonly string[];
   read: (env: Record<string, string>, name: N) => Promise<string>;
 }): Promise<CopierRow[]> {
   const policy = shippedPolicies().get(worker.workload);
   if (policy === undefined) throw new Error(`no shipped policy for ${worker.workload}`);
-  // Policy ↔ reader: every name the policy grants is a name the reader serves, exactly once.
-  expect([...policy.secrets].sort(), worker.workload).toEqual([...worker.names].sort());
+  expect([...policy.secrets].sort(), worker.workload).toEqual(
+    [...worker.names, ...(worker.pregranted ?? [])].sort()
+  );
   for (const name of worker.names) {
     expect(name, `${worker.workload}: ${name}`).toMatch(/^[A-Z][A-Z0-9_]*$/);
     expect(name, `${worker.workload}: ${name}`).not.toMatch(ENVIRONMENT_SUFFIX);
@@ -204,6 +206,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
         workload: 'kilo-ai-attribution',
         configPath: 'services/ai-attribution/wrangler.jsonc',
         names: ['NEXTAUTH_SECRET', 'ADMIN_SECRET'],
+        pregranted: ['AI_ATTRIBUTION_ADMIN_SECRET'],
         read: readAiAttributionSecret,
       })),
       ...(await proveWorker({

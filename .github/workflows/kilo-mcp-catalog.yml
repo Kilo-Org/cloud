@@ -751,7 +751,7 @@ jobs:
 
   # DEPLOY_TOKEN_SOURCE_CATALOG controls the two index jobs independently of Worker deploys:
   # unset or `secret` uses CLOUDFLARE_API_TOKEN; `sts` mints a scoped token over GitHub OIDC
-  # (policy ci-deploy-cloud-mcp-catalog: Vectorize Write and Workers AI Read only).
+  # (policy ci-deploy-cloud-mcp-catalog: Vectorize Write and Workers AI Read / Write).
   # Both run after catalog-merge passed on the same commit, so the index never takes a stale catalog.
   catalog-index:
     name: catalog Vectorize index (main)

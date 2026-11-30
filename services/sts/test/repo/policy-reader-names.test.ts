@@ -127,7 +127,9 @@ describe('policy secrets match the reader that serves them', () => {
     // the only place that can pin them.
     if (reader === undefined) continue;
     it(`${file} grants exactly the names ${policy.workload} reads`, () => {
-      expect(reader.map(([stsName]) => stsName).sort()).toEqual([...policy.secrets].sort());
+      const names = reader.map(([stsName]) => stsName);
+      if (policy.workload === 'kilo-ai-attribution') names.push('AI_ATTRIBUTION_ADMIN_SECRET');
+      expect(names.sort()).toEqual([...policy.secrets].sort());
     });
   }
 

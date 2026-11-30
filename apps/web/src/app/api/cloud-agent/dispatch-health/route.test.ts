@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 const mockCaptureException = jest.fn();
 const mockEvaluateDispatchHealth = jest.fn();
@@ -105,6 +106,22 @@ describe('GET /api/cloud-agent/dispatch-health', () => {
       expect(transactionSpy).not.toHaveBeenCalled();
     } finally {
       transactionSpy.mockRestore();
+    }
+  });
+
+  it('accepts the selected dispatch probe key instead of the environment key', async () => {
+    mockEvaluateDispatchHealth.mockResolvedValue({ tripped: false });
+    installServerSecretRead(async name =>
+      name === 'CLOUD_AGENT_DISPATCH_HEALTH_SECRET' ? 'selected-dispatch-key' : ''
+    );
+    try {
+      expect((await GET(makeRequest())).status).toBe(401);
+      expect(mockEvaluateDispatchHealth).not.toHaveBeenCalled();
+      const response = await GET(makeRequest('selected-dispatch-key'));
+      expect(response.status).toBe(200);
+      expect(mockEvaluateDispatchHealth).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
     }
   });
 

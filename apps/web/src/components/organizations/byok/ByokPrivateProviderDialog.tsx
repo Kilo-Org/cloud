@@ -1202,11 +1202,13 @@ function ByokPrivateProviderForm({
       {modelsDevOpen ? (
         <ByokPrivateProviderModelsDevDialog
           organizationId={organizationId}
-          listedInternalIds={new Set(form.models.map(row => row.internal_id.trim()))}
+          form={form}
           capacity={getImportCapacity(form.models)}
           onClose={() => setModelsDevOpen(false)}
-          onApply={({ definition, models, credentials_type }) => {
-            const nextForm = applyModelsDevProposal(form, definition, models);
+          onApply={({ definition, models, removeUnlistedFrom, credentials_type }) => {
+            const nextForm = applyModelsDevProposal(form, definition, models, {
+              ...(removeUnlistedFrom && { removeUnlistedFrom }),
+            });
             setForm(nextForm);
             // Saved credentials that stay in use are not shown; anything the user typed stays.
             const keepsSaved =
@@ -1227,13 +1229,15 @@ function ByokPrivateProviderForm({
         <ByokPrivateProviderImportDialog
           models={importedModels.models}
           truncated={importedModels.truncated}
-          listedInternalIds={new Set(form.models.map(row => row.internal_id.trim()))}
+          rows={form.models}
           capacity={getImportCapacity(form.models)}
           onClose={() => setImportedModels(null)}
-          onAdd={models => {
+          onImport={(models, removeUnlistedFrom) => {
             setForm(current => ({
               ...current,
-              models: mergeImportedModels(current.models, models),
+              models: mergeImportedModels(current.models, models, {
+                ...(removeUnlistedFrom && { removeUnlistedFrom }),
+              }),
             }));
             setImportedModels(null);
           }}

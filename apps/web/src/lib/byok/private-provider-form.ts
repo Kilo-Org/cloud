@@ -432,6 +432,29 @@ export function removalLeavesNoModel(
   );
 }
 
+/** What an import does, for its confirm button: "Add 3 and update 12 models". */
+export function describeImportAction({
+  added,
+  updated,
+  removed,
+}: {
+  added: number;
+  updated: number;
+  removed: number;
+}): string {
+  const parts = [
+    ['Add', added],
+    ['update', updated],
+    ['remove', removed],
+  ].filter((part): part is [string, number] => (part[1] as number) > 0);
+  if (parts.length === 0) return 'Import models';
+  const last = parts[parts.length - 1][1];
+  const text = parts.map(([verb, count]) => `${verb} ${count}`);
+  const list = text.length > 1 ? `${text.slice(0, -1).join(', ')} and ${text.at(-1)}` : text[0];
+  const first = list.charAt(0).toUpperCase() + list.slice(1);
+  return `${first} model${last === 1 ? '' : 's'}`;
+}
+
 export type ImportMergeOptions = {
   /**
    * The upstream ids the source lists in full. Rows that are not among them are removed, unless

@@ -7,6 +7,7 @@ import {
   buildPrivateProviderCredentials,
   buildPrivateProviderDefinition,
   countNewModels,
+  describeImportAction,
   findUnlistedRows,
   getCatalogModeModelIds,
   getImportCapacity,
@@ -550,6 +551,21 @@ describe('removing models the source no longer lists', () => {
   test('ignores untouched empty rows', () => {
     expect(removalLeavesNoModel([toPrivateModelRow()], [], 0)).toBe(false);
     expect(findUnlistedRows([toPrivateModelRow()], new Set())).toEqual([]);
+  });
+});
+
+describe('describeImportAction', () => {
+  test.each([
+    [{ added: 3, updated: 12, removed: 0 }, 'Add 3 and update 12 models'],
+    [{ added: 1, updated: 0, removed: 0 }, 'Add 1 model'],
+    [{ added: 0, updated: 1, removed: 0 }, 'Update 1 model'],
+    [{ added: 0, updated: 2, removed: 0 }, 'Update 2 models'],
+    [{ added: 1, updated: 1, removed: 0 }, 'Add 1 and update 1 model'],
+    [{ added: 2, updated: 3, removed: 4 }, 'Add 2, update 3 and remove 4 models'],
+    [{ added: 0, updated: 0, removed: 1 }, 'Remove 1 model'],
+    [{ added: 0, updated: 0, removed: 0 }, 'Import models'],
+  ])('describes %j', (counts, label) => {
+    expect(describeImportAction(counts)).toBe(label);
   });
 });
 

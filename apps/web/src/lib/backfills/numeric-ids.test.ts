@@ -13,6 +13,8 @@ beforeEach(async () => {
   await cleanupDbForTest();
 });
 
+afterEach(() => jest.restoreAllMocks());
+
 async function insertUsersWithoutNumericId(count: number): Promise<string[]> {
   const ids: string[] = [];
   for (let i = 0; i < count; i++) ids.push((await insertTestUser({ updated_at: updatedAt })).id);
@@ -73,12 +75,51 @@ describe('backfillUserNumericIdBatch', () => {
     }
   });
 
-  it('stops at the deadline and reports remaining work', async () => {
+  it('does not start a statement without budget and reports remaining work', async () => {
     await insertUsersWithoutNumericId(1);
+    const transaction = jest.spyOn(db, 'transaction');
 
-    const result = await backfillUserNumericIdBatch({ deadlineAt: Date.now() - 1 });
+    const result = await backfillUserNumericIdBatch({ deadlineAt: Date.now() + 500 });
 
     expect(result).toEqual({ processed: 0, remaining: true });
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it('reports remaining work when the budget runs out before the final check', async () => {
+    await insertUsersWithoutNumericId(1);
+    const deadlineAt = Date.now() + 60_000;
+    const transaction = db.transaction.bind(db);
+    const now = jest.spyOn(Date, 'now');
+    jest.spyOn(db, 'transaction').mockImplementation((async (
+      ...args: Parameters<typeof db.transaction>
+    ) => {
+      const result = await transaction(...args);
+      now.mockReturnValue(deadlineAt);
+      return result;
+    }) as typeof db.transaction);
+
+    const result = await backfillUserNumericIdBatch({ deadlineAt });
+
+    expect(result).toEqual({ processed: 1, remaining: true });
+  });
+
+  it('treats a statement cancelled by the budget timeout as remaining work', async () => {
+    await insertUsersWithoutNumericId(1);
+    jest
+      .spyOn(db, 'transaction')
+      .mockRejectedValueOnce(Object.assign(new Error('canceling statement'), { code: '57014' }));
+
+    const result = await backfillUserNumericIdBatch(forever);
+
+    expect(result).toEqual({ processed: 0, remaining: true });
+  });
+
+  it('rethrows other database errors', async () => {
+    jest
+      .spyOn(db, 'transaction')
+      .mockRejectedValueOnce(Object.assign(new Error('serialization'), { code: '40001' }));
+
+    await expect(backfillUserNumericIdBatch(forever)).rejects.toThrow('serialization');
   });
 
   it('skips rows locked by live traffic instead of waiting for them', async () => {

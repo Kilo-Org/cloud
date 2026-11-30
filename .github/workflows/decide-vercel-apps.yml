@@ -51,7 +51,7 @@ jobs:
   verify:
     # Guard: privileged workflow — only the canonical repo may run it.
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && inputs.source_sha != ''
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 8
     # The STS policy `ci-vercel-decision` names this environment; its deployment
     # branch policy admits `main` alone. The token of a called reusable workflow
@@ -74,7 +74,7 @@ jobs:
       # candidate. The checkout is the revision this workflow was loaded from;
       # the candidate is checked out in the `decide` job.
       - name: Checkout code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
         continue-on-error: true
         with:
           fetch-depth: 0
@@ -182,7 +182,7 @@ jobs:
   # "stage both".
   decide:
     needs: verify
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 8
     permissions:
       contents: read
@@ -195,7 +195,7 @@ jobs:
       # checkout, so a candidate that cannot install cannot skew the package
       # graph. The detector then reads the candidate it attributes.
       - name: Checkout code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
         continue-on-error: true
         with:
           fetch-depth: 0

@@ -1531,6 +1531,11 @@ test('a Vercel app stages only when its own build inputs changed', () => {
   assert.equal(appGate.on.workflow_call.secrets.VERCEL_AI_GATEWAY_TOKEN.required, false);
   for (const job of ['verify', 'decide']) {
     assert.equal(appGate.jobs[job]['timeout-minutes'], 8);
+    assert.equal(appGate.jobs[job]['runs-on'], 'blacksmith-2vcpu-ubuntu-2404');
+    assert.equal(
+      appGate.jobs[job].steps.find(step => step.name === 'Checkout code').uses,
+      'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b'
+    );
   }
 
   // The trusted read is its own job, before any candidate checkout or package

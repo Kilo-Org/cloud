@@ -58,10 +58,7 @@ function requireEnvVariable(name: string): string {
 }
 
 async function apiRequestLogCredentials() {
-  const secretAccessKey = await readServerSecret(
-    'R2_API_REQUEST_LOG_SECRET_ACCESS_KEY',
-    getEnvVariable('R2_API_REQUEST_LOG_SECRET_ACCESS_KEY')
-  );
+  const secretAccessKey = await readServerSecret('R2_API_REQUEST_LOG_SECRET_ACCESS_KEY');
   if (!secretAccessKey) {
     throw new Error('R2_API_REQUEST_LOG_SECRET_ACCESS_KEY environment variable is required');
   }

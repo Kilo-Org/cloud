@@ -19,6 +19,7 @@ import {
 import {
   readEnkryptApiKey,
   recordEnkryptUsageRecords,
+  type EnkryptApiKeyRead,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/input-guardrail';
 import {
   extractResponseText,
@@ -329,13 +330,25 @@ export async function guardEnkryptOutput({
     added_latency_ms: null,
     scans: [],
   };
+  type KeyState = {
+    key: EnkryptApiKeyRead;
+    deadline: AbortSignal;
+  };
+  let keyRead: Promise<KeyState> | undefined;
+  const readKey = (): Promise<KeyState> =>
+    (keyRead ??= limits.then(({ timeout_ms }) => {
+      const deadline = AbortSignal.timeout(timeout_ms);
+      return readEnkryptApiKey(AbortSignal.any([signal, deadline])).then(key => ({
+        key,
+        deadline,
+      }));
+    }));
   const scanOutput = async (
     config: EnkryptOutputScan['config'],
     text: string
   ): Promise<OutputScanResult> => {
-    const { timeout_ms, max_scan_characters, calls_per_minute } = await limits;
-    const deadline = AbortSignal.timeout(timeout_ms);
-    const key = await readEnkryptApiKey(AbortSignal.any([signal, deadline]));
+    const [{ timeout_ms, max_scan_characters, calls_per_minute }, { key, deadline }] =
+      await Promise.all([limits, readKey()]);
     if (key.kind === 'failed') throw new Error('key_read_failed');
     const coverage = wholeResponseCoverage(text);
     if (key.kind === 'aborted' && text.length > 0) {

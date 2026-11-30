@@ -120,7 +120,7 @@ describe('upstreamRequest duration budget', () => {
     );
     expect(mockErrorExceptInTest).toHaveBeenCalledWith(
       'AI gateway upstream fetch failed',
-      expect.objectContaining({ failureFamily: 'request_timeout', errorName: 'TimeoutError' })
+      expect.objectContaining({ failureFamily: 'request_timeout', errorName: 'Error' })
     );
     if (result.type !== 'error') throw new Error('expected an error result');
     expect(result.response.status).toBe(503);

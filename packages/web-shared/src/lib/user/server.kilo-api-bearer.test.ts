@@ -80,7 +80,7 @@ import {
   KILO_TOKEN_MAX_LIFETIME_SECONDS,
   KILO_TOKEN_VERSION,
 } from '@kilocode/worker-utils/kilo-token';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { browserSessionCookieNames } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 
@@ -854,7 +854,7 @@ function legacyTokenWithClaims(
       version: KILO_TOKEN_VERSION,
       ...claims,
     },
-    NEXTAUTH_SECRET,
+    getEnvVariable('NEXTAUTH_SECRET'),
     { algorithm: 'HS256', expiresIn: 3600 }
   );
 }
@@ -1402,33 +1402,35 @@ describe('the discovery challenge needs a request that presented no session', ()
     expect(mockVerifierState).not.toHaveBeenCalled();
   }
 
-  // No cookie header in these three: the session itself, not the cookie check, must decide.
   test('a NextAuth session revoked by a pepper rotation keeps its 401', async () => {
     const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
-    mockHeaders.mockResolvedValue(new Headers());
+    mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=test-session' }));
     mockGetServerSession.mockResolvedValue({
       kiloUserId: user.id,
       webSessionPepper: 'revoked-web-session-pepper',
     });
 
     await expectPlainRefusal(await getUserFromAuth(ROUTE), 'Reauthentication required');
+    expect(mockGetServerSession).toHaveBeenCalledTimes(1);
   });
 
   test('a NextAuth session naming no account keeps its plain 401', async () => {
-    mockHeaders.mockResolvedValue(new Headers());
+    mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=test-session' }));
     mockGetServerSession.mockResolvedValue({
       kiloUserId: `missing-user-${Math.random()}`,
       webSessionPepper: null,
     });
 
     await expectPlainRefusal(await getUserFromAuth(ROUTE), 'Unauthorized (D)');
+    expect(mockGetServerSession).toHaveBeenCalledTimes(1);
   });
 
   test('a NextAuth session without an account id keeps its plain 401', async () => {
-    mockHeaders.mockResolvedValue(new Headers());
+    mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=test-session' }));
     mockGetServerSession.mockResolvedValue({ webSessionPepper: null });
 
     await expectPlainRefusal(await getUserFromAuth(ROUTE), 'Unauthorized');
+    expect(mockGetServerSession).toHaveBeenCalledTimes(1);
   });
 
   test.each([

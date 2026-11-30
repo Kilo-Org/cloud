@@ -8,9 +8,6 @@ import { exchangeAndStoreGitHubUserAuthorization } from '@/lib/integrations/plat
 import { GitHubIdentityConflictError } from '@kilocode/db/github-identity';
 import { GET } from './route';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'synthetic-oauth-signing-secret',
-}));
 jest.mock('@kilocode/web-shared/lib/constants', () => ({ APP_URL: 'https://app.example.test' }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/redis', () => {

@@ -65,10 +65,10 @@ export async function sendAdminSlackNotification(
   notification: AdminSlackNotification,
   options: { requireConfigured?: boolean } = {}
 ): Promise<void> {
-  const url = await readServerSecret('SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL').catch(() => {
+  const webhookUrl = await readServerSecret('SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL').catch(() => {
     throw new AdminSlackNotificationError('configuration');
   });
-  if (!url) {
+  if (!webhookUrl) {
     if (options.requireConfigured) {
       throw new AdminSlackNotificationError('configuration');
     }
@@ -81,7 +81,7 @@ export async function sendAdminSlackNotification(
   let response: Response;
 
   try {
-    response = await fetch(url, {
+    response = await fetch(webhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json; charset=utf-8' },
       body: JSON.stringify(notification),

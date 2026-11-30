@@ -11,10 +11,6 @@ jest.mock('@workos-inc/node', () => {
   };
 });
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  WORKOS_API_KEY: 'workos-test-key',
-}));
-
 jest.mock('@/lib/user', () => ({
   createOrUpdateUser: jest.fn(),
 }));
@@ -66,6 +62,12 @@ const { mockWorkOSInstance } = jest.requireMock('@workos-inc/node') as {
 function getMockListOrganizations() {
   return mockWorkOSInstance.organizations.listOrganizations;
 }
+
+beforeEach(() => {
+  jest.replaceProperty(process, 'env', { ...process.env, WORKOS_API_KEY: 'workos-test-key' });
+});
+
+afterEach(() => jest.restoreAllMocks());
 
 test('uses the selected WorkOS key and rejects a missing selected key before calling the SDK', async () => {
   const previousRead = globalThis.__kilocodeServerSecretRead;

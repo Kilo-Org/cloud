@@ -69,9 +69,8 @@ export const CLAUDE_BILLING_ASSERTION_AUDIENCE = getEnvVariable(
 export const CLAUDE_BILLING_SCOPE = 'org:billing_attribution';
 
 export async function isClaudeBillingLinkingConfigured(): Promise<boolean> {
-  return Boolean(
-    CLAUDE_BILLING_CLIENT_ID &&
-    CLAUDE_BILLING_ASSERTION_AUDIENCE &&
+  return (
+    Boolean(CLAUDE_BILLING_CLIENT_ID && CLAUDE_BILLING_ASSERTION_AUDIENCE) &&
     (await isClaudeFederationConfigured())
   );
 }

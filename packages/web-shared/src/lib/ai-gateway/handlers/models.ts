@@ -2,8 +2,7 @@ import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { getGatewayCatalogAuth } from './gateway-bearer';
 import {
   getDirectByokCatalogServing,
   getDirectByokModelsForUser,
@@ -43,18 +42,6 @@ async function modelResponse(
     },
     { headers: CATALOG_CACHE_HEADERS[cacheScope] }
   );
-}
-
-async function tryGetUserFromAuth() {
-  try {
-    return await getUserFromAuth({
-      adminOnly: false,
-      expectedAudience: KILO_GATEWAY_AUDIENCE,
-    });
-  } catch (e) {
-    console.error('[tryGetUserFromAuth] failed to get user from auth', e);
-    return { user: null, organizationId: null };
-  }
 }
 
 /**
@@ -116,7 +103,8 @@ export async function getPersonalModelList(params: {
 export async function handleModelsRequest(
   request: Request
 ): Promise<NextResponse<{ error: string; message?: string } | OpenRouterModelsResponse>> {
-  const auth = await tryGetUserFromAuth();
+  const auth = await getGatewayCatalogAuth(request.headers);
+  if (auth?.authFailedResponse) return auth.authFailedResponse;
   const countryCode = requestCountryCode(request.headers);
   try {
     if (auth?.organizationId && auth.user) {

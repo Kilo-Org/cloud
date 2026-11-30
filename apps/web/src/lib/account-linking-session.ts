@@ -3,8 +3,7 @@ import { cookies, headers } from 'next/headers';
 import { createHash, randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
@@ -80,7 +79,7 @@ export async function createAccountLinkingSession(params: {
 
   const signedToken = jwt.sign(
     { ...session, tokenPurpose: LINKING_TOKEN_PURPOSE },
-    await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET),
+    await readNextAuthSecret(),
     {
       algorithm: jwtSigningAlgorithm,
       expiresIn: LINKING_COOKIE_MAX_AGE,
@@ -163,11 +162,9 @@ async function readAccountLinkingSession(peek: boolean, expectedFingerprint?: st
 
   let payload: string | jwt.JwtPayload;
   try {
-    payload = jwt.verify(
-      sessionCookie.value,
-      await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET),
-      { algorithms: [jwtSigningAlgorithm] }
-    );
+    payload = jwt.verify(sessionCookie.value, await readNextAuthSecret(), {
+      algorithms: [jwtSigningAlgorithm],
+    });
   } catch (error) {
     console.error('[ACCOUNT-LINKING] Error verifying account linking session JWT:', error);
     return null;

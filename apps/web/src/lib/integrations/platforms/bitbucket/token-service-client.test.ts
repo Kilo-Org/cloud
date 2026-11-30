@@ -2,7 +2,6 @@ import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
 
 const mockConfig = {
   gitTokenServiceUrl: 'https://git-token-service.example.test',
-  nextAuthSecret: 'bitbucket-repository-list-test-secret',
 };
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => {
@@ -11,9 +10,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
     ...actual,
     get GIT_TOKEN_SERVICE_API_URL() {
       return mockConfig.gitTokenServiceUrl;
-    },
-    get NEXTAUTH_SECRET() {
-      return mockConfig.nextAuthSecret;
     },
   };
 });

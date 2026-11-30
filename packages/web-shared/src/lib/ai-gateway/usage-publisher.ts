@@ -2,7 +2,6 @@ import 'server-only';
 
 import { captureException } from '@sentry/nextjs';
 import { USAGE_INGEST_URL } from '@kilocode/web-shared/lib/config.server';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import {
   toUsageRecordWireBody,
@@ -236,13 +235,13 @@ export async function enqueueEnkryptUsage(
  * sibling `/exa-usage` path and the publish secret is enrolled or set in the environment;
  * under `sts` the STS destination is valid. This preflight never fetches a credential from STS.
  */
-export function isExaUsagePublicationConfigured(): boolean {
+export async function isExaUsagePublicationConfigured(): Promise<boolean> {
   const target = publisherTarget(EXA_USAGE_INGEST_PATH);
   return (
     target !== null &&
     (target.kind === 'sts' ||
       serverSecretFromSts('USAGE_INGEST_PUBLISH_SECRET') ||
-      Boolean(getEnvVariable('USAGE_INGEST_PUBLISH_SECRET')))
+      Boolean(await readServerSecret('USAGE_INGEST_PUBLISH_SECRET')))
   );
 }
 

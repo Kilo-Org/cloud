@@ -10,7 +10,6 @@ import {
   microdollar_usage_metadata,
   type User,
 } from '@kilocode/db/schema';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { generateApiToken } from '@/lib/auth/kilo-token-signing';
@@ -410,8 +409,8 @@ export async function estimateBriefingSummary(
     maxSpendMicrodollars,
     maxDurationSeconds,
   };
-  const signingSecret = await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET);
-  if (!signingSecret) throw new Error('Summary estimate signing is unavailable');
+  const signingSecret = await readServerSecret('NEXTAUTH_SECRET');
+  if (!/\S/.test(signingSecret)) throw new Error('Summary estimate signing is unavailable');
   return {
     model,
     estimatedCostMicrodollars,
@@ -426,8 +425,8 @@ export async function verifyBriefingEstimate(
   token: string,
   expected: Omit<z.infer<typeof estimateClaimsSchema>, 'purpose'>
 ): Promise<void> {
-  const signingSecret = await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET);
-  if (!signingSecret) throw new Error('Summary estimate signing is unavailable');
+  const signingSecret = await readServerSecret('NEXTAUTH_SECRET');
+  if (!/\S/.test(signingSecret)) throw new Error('Summary estimate signing is unavailable');
   try {
     const claims = estimateClaimsSchema.parse(
       jwt.verify(token, signingSecret, { algorithms: ['HS256'] })

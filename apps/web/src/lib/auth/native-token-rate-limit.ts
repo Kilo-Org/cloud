@@ -1,7 +1,6 @@
 import 'server-only';
 import { createHmac } from 'node:crypto';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { callerAddressFromHeaders } from './caller-address';
 import { checkFirewallRateLimit } from './firewall-rate-limit';
 
@@ -24,7 +23,7 @@ const USER_RATE_LIMIT_ID = 'native-token-user';
 
 /** The account key counts on an opaque digest, never on the address or id itself. */
 async function accountRateLimitKey(kiloUserId: string): Promise<string> {
-  const digest = createHmac('sha256', await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET))
+  const digest = createHmac('sha256', await readNextAuthSecret())
     .update(kiloUserId)
     .digest('base64url');
   return `${USER_RATE_LIMIT_ID}:${digest}`;

@@ -4,11 +4,7 @@ import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret'
 import { POST } from './route';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'test-secret',
   NEXTAUTH_URL: 'http://localhost:3000',
-}));
-jest.mock('@/lib/web-config.server', () => ({
-  TURNSTILE_SECRET_KEY: 'test-turnstile-secret',
 }));
 
 const originalFetch = global.fetch;
@@ -32,7 +28,11 @@ function verifySiteverifyCalls() {
 
 beforeEach(() => {
   global.fetch = jest.fn().mockResolvedValue(Response.json({ success: true }));
-  process.env = { ...originalEnv };
+  process.env = {
+    ...originalEnv,
+    NEXTAUTH_SECRET: 'test-secret',
+    TURNSTILE_SECRET_KEY: 'test-turnstile-secret',
+  };
   delete process.env.VERCEL;
   delete process.env.VERCEL_ENV;
 });

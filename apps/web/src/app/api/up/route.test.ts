@@ -2,14 +2,6 @@ import { NextRequest } from 'next/server';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 const mockFindFirst = jest.fn();
-let mockProbeSecret = 'test-probe-secret';
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
-  get UPTIME_PROBE_SECRET() {
-    return mockProbeSecret;
-  },
-}));
 
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
@@ -52,7 +44,7 @@ describe('GET /api/up', () => {
     clock += 61_000;
     jest.spyOn(Date, 'now').mockImplementation(() => clock);
     mockFindFirst.mockReset();
-    mockProbeSecret = 'test-probe-secret';
+    process.env.UPTIME_PROBE_SECRET = 'test-probe-secret';
     jest.mocked(captureException).mockReset();
   });
 
@@ -73,7 +65,9 @@ describe('GET /api/up', () => {
     const read = jest
       .fn<Promise<string>, [string, string]>()
       .mockResolvedValue('installed-probe-key');
-    installServerSecretRead(read);
+    installServerSecretRead(
+      Object.assign(read, { fromSts: (name: string) => name === 'UPTIME_PROBE_SECRET' })
+    );
     try {
       expect((await GET(makeRequest(null))).status).toBe(401);
       expect(read).not.toHaveBeenCalled();
@@ -81,8 +75,11 @@ describe('GET /api/up', () => {
       expect(mockFindFirst).not.toHaveBeenCalled();
       mockFindFirst.mockResolvedValue({ id: 'usage-1' });
       expect((await GET(makeRequest('installed-probe-key'))).status).toBe(200);
-      expect(read).toHaveBeenCalledWith('UPTIME_PROBE_SECRET', mockProbeSecret);
+      expect(read).toHaveBeenCalledWith('UPTIME_PROBE_SECRET', '');
       read.mockRejectedValue(new Error('bundle denied'));
+      expect((await GET(makeRequest())).status).toBe(401);
+      expect(mockFindFirst).toHaveBeenCalledTimes(1);
+      read.mockResolvedValue('   ');
       expect((await GET(makeRequest())).status).toBe(401);
       expect(mockFindFirst).toHaveBeenCalledTimes(1);
     } finally {
@@ -99,7 +96,7 @@ describe('GET /api/up', () => {
   });
 
   it('rejects every caller when the credential is not configured', async () => {
-    mockProbeSecret = '';
+    process.env.UPTIME_PROBE_SECRET = '';
     const response = await GET(makeRequest());
 
     expect(response.status).toBe(401);

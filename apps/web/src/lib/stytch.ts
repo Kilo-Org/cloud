@@ -16,13 +16,14 @@ import PostHogClient from '@kilocode/web-shared/lib/posthog';
 
 const NEXT_PUBLIC_STYTCH_PROJECT_ENV = getEnvVariable('NEXT_PUBLIC_STYTCH_PROJECT_ENV');
 const STYTCH_PROJECT_ID = getEnvVariable('STYTCH_PROJECT_ID');
-const STYTCH_PROJECT_SECRET = getEnvVariable('STYTCH_PROJECT_SECRET');
 
 let cachedClient: { secret: string; client: Client } | undefined;
 
 /** The Stytch client for this request's secret, rebuilt when the read secret changes. */
 async function getStytchClient(): Promise<Client> {
-  const secret = await readServerSecret('STYTCH_PROJECT_SECRET', STYTCH_PROJECT_SECRET);
+  const secret = await readServerSecret('STYTCH_PROJECT_SECRET').catch(() => {
+    throw new Error('Stytch credential unavailable');
+  });
   if (cachedClient?.secret === secret) return cachedClient.client;
   const client = new Client({
     project_id: STYTCH_PROJECT_ID,

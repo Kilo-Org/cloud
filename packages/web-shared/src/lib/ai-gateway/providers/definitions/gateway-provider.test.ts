@@ -140,7 +140,7 @@ describe('resolveProviderApiKey', () => {
     });
 
     await expect(resolveProviderApiKey({ serverSecret: 'OPENROUTER_API_KEY' })).rejects.toThrow(
-      'sts unavailable'
+      /^OpenRouter credential unavailable$/
     );
   });
 });

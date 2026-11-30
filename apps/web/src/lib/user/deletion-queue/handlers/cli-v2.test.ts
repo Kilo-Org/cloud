@@ -4,7 +4,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
   );
   return {
     ...actual,
-    INTERNAL_API_SECRET: 'session-sync-test-secret',
     SESSION_INGEST_WORKER_URL: 'https://test-ingest.example.com',
   };
 });
@@ -31,7 +30,7 @@ import {
   type UserDeletionTaskProgress,
 } from '@kilocode/db/schema-types';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   USER_DELETION_MAX_ORDINARY_ATTEMPTS,
   USER_DELETION_RESOURCE_BATCH_SIZE,
@@ -47,6 +46,17 @@ const SYNC_BASE = 'https://test-sync.example.com/internal/users/';
 const SYNC_ERASURE_PROGRESS = { provider_ref: 'session-sync:accepted' };
 const boundedTokenFlag = 'BOUNDED_INTERNAL_SERVICE_TOKENS_ENABLED';
 const originalBoundedTokenFlag = process.env[boundedTokenFlag];
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'session-sync-test-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 describe('handleCliV2Sessions', () => {
   beforeEach(async () => {
@@ -85,7 +95,9 @@ describe('handleCliV2Sessions', () => {
         expect(authorization).toMatch(/^Bearer .+$/);
         if (!authorization) throw new Error('expected authorization header');
         const token = authorization.slice('Bearer '.length);
-        const claims = jwt.verify(token, NEXTAUTH_SECRET, { algorithms: ['HS256'] });
+        const claims = jwt.verify(token, getEnvVariable('NEXTAUTH_SECRET'), {
+          algorithms: ['HS256'],
+        });
         if (typeof claims === 'string') throw new Error('expected JWT claims');
 
         expect(claims).toMatchObject({

@@ -54,14 +54,6 @@ const mockCreateCloudAgentNextClientForModel = jest.fn<(...args: unknown[]) => u
 const mockComputeCloudAgentNextBalanceCheckEligibility =
   jest.fn<(...args: unknown[]) => Promise<{ isFree: boolean; hasUserByokAvailable: boolean }>>();
 
-const mockCallbackConfig = { secret: 'callback-secret' };
-
-jest.mock('@/lib/web-config.server', () => ({
-  get CALLBACK_TOKEN_SECRET() {
-    return mockCallbackConfig.secret;
-  },
-}));
-
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   APP_URL: 'https://app.example.test',
 }));
@@ -211,7 +203,7 @@ describe('spawnCloudAgentSession delegation', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    mockCallbackConfig.secret = 'callback-secret';
+    process.env.CALLBACK_TOKEN_SECRET = 'callback-secret';
     mockComputeCloudAgentNextBalanceCheckEligibility.mockResolvedValue({
       isFree: false,
       hasUserByokAvailable: false,
@@ -274,10 +266,8 @@ describe('spawnCloudAgentSession delegation', () => {
   it.each(['env', 'sts'] as const)(
     'preserves GitHub context with a %s callback credential',
     async source => {
-      const secret =
-        source === 'sts' ? '  fixture-selected-callback-key\n' : mockCallbackConfig.secret;
+      const secret = source === 'sts' ? '  fixture-selected-callback-key\n' : 'callback-secret';
       if (source === 'sts') {
-        mockCallbackConfig.secret = '';
         installServerSecretRead(
           Object.assign(
             async (name: string, env: string) => (name === 'CALLBACK_TOKEN_SECRET' ? secret : env),

@@ -5,8 +5,7 @@ import {
   projectNativeSnapshot,
 } from '@kilocode/cloud-agent-sdk/native-sync-snapshot';
 import { CLI_SESSION_VERSION_BY_RUNTIME_HARNESS } from '@kilocode/session-ingest-contracts';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import {
   SESSION_TRANSCRIPT_TOKEN_AUDIENCE,
@@ -29,9 +28,7 @@ type TranscriptSession = {
 const syncErrorSchema = z.object({ error: z.object({ code: z.string() }) });
 
 async function fetchSyncedTranscript({ sessionId, userId, organizationId }: TranscriptSession) {
-  const signingKey = new TextEncoder().encode(
-    await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET)
-  );
+  const signingKey = new TextEncoder().encode(await readNextAuthSecret());
   const env = process.env.VERCEL_TARGET_ENV === 'staging' ? 'staging' : process.env.NODE_ENV;
 
   async function request(path: string, init?: RequestInit) {

@@ -2,12 +2,11 @@ import type { User } from '@kilocode/db/schema';
 import {
   getBrowserSignInOrRedirect,
   getUserFromAuthOrRedirect,
-  readSessionAuthOptions,
+  readNextAuthSession,
 } from '@kilocode/web-shared/lib/user/server';
 import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { hasScopedBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { headers } from 'next/headers';
-import { getServerSession } from 'next-auth';
 import { redirect } from 'next/navigation';
 import {
   acceptOrganizationInvite,
@@ -39,7 +38,7 @@ async function invitationSignIn(
     return { user, authentication: { provider: authProvider, ssoSourceOrganizationId } };
   }
   const user = await getUserFromAuthOrRedirect(signInUrl);
-  const session = await getServerSession(await readSessionAuthOptions());
+  const session = await readNextAuthSession();
   return {
     user,
     authentication: {

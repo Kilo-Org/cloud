@@ -13,7 +13,7 @@ import type { BotRunInput, BotRunResult } from '@/lib/bots/core/run-bot';
 import type { RunSessionInput, RunSessionResult } from '@/lib/cloud-agent-next/run-session';
 import type { DiscordBotMessageResult } from './discord-bot';
 import type { DiscordEventContext } from './discord-bot/discord-channel-context';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { generateBotUserId } from '@/lib/bot-users/types';
@@ -392,7 +392,7 @@ describe('processDiscordBotMessage session start authorization', () => {
       jest.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
         const bearer = new Headers(init?.headers).get('authorization')?.replace(/^Bearer /, '');
         if (!bearer) throw new Error('Session credential required');
-        const verified = await verifyKiloTokenForPolicy(bearer, NEXTAUTH_SECRET, {
+        const verified = await verifyKiloTokenForPolicy(bearer, getEnvVariable('NEXTAUTH_SECRET'), {
           audience: 'cloud-agent-next',
           mode: 'required',
         });

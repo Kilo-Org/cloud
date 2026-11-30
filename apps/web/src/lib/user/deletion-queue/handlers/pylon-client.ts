@@ -22,9 +22,7 @@ export function pylonHost(): string {
 }
 
 export async function pylonConfig(): Promise<{ apiKey: string } | DeletionHandlerOutcome> {
-  const apiKey = (
-    await readServerSecret('PYLON_API_KEY', getEnvVariable('PYLON_API_KEY')).catch(() => '')
-  ).trim();
+  const apiKey = (await readServerSecret('PYLON_API_KEY').catch(() => '')).trim();
   if (!apiKey) return configurationMissing();
   return { apiKey };
 }

@@ -5,6 +5,7 @@ import {
   addToImportSelection,
   applyModelsDevProposal,
   buildPrivateProviderCredentials,
+  changeModelRequestFormat,
   buildPrivateProviderDefinition,
   getCatalogModeModelIds,
   getImportCapacity,
@@ -246,6 +247,38 @@ describe('settingsForRequestFormat', () => {
       const form = { ...base, request_format: format, ...settingsForRequestFormat(format) };
       expect(buildPrivateProviderDefinition(form).success).toBe(true);
     }
+  });
+});
+
+describe('changeModelRequestFormat', () => {
+  test('sets the APIs of a Vertex AI format and clears them again when the model leaves it', () => {
+    const row = toPrivateModelRow(MODEL);
+    const vertex = { ...row, ...changeModelRequestFormat(row, 'vertex-anthropic') };
+
+    expect(vertex).toMatchObject({
+      request_format: 'vertex-anthropic',
+      api_kinds: ['messages'],
+      client_provider: 'anthropic',
+    });
+    expect(changeModelRequestFormat(vertex, null)).toEqual({
+      request_format: null,
+      api_kinds: null,
+      client_provider: null,
+    });
+  });
+
+  test('keeps settings the user changed after choosing the format', () => {
+    const row = {
+      ...toPrivateModelRow(MODEL),
+      request_format: 'vertex-mistral' as const,
+      api_kinds: ['chat_completions' as const],
+      client_provider: 'openai' as const,
+    };
+
+    expect(changeModelRequestFormat(row, 'standard')).toEqual({
+      request_format: 'standard',
+      api_kinds: null,
+    });
   });
 });
 

@@ -70,6 +70,26 @@ export function settingsForRequestFormat(
   }
 }
 
+/**
+ * The row update for choosing a model's request format. Settings a Vertex AI format set on the row
+ * are cleared again when the row leaves that format, unless the user changed them since.
+ */
+export function changeModelRequestFormat(
+  row: Pick<PrivateModelRow, 'request_format' | 'api_kinds' | 'client_provider'>,
+  request_format: ByokPrivateProviderRequestFormat | null
+): Partial<PrivateModelRow> {
+  const next = request_format && settingsForRequestFormat(request_format);
+  if (next) return { request_format, ...next };
+  const previous = row.request_format && settingsForRequestFormat(row.request_format);
+  return {
+    request_format,
+    ...(previous &&
+      row.api_kinds !== null &&
+      sameApiKinds(row.api_kinds, previous.api_kinds) && { api_kinds: null }),
+    ...(previous && row.client_provider === previous.client_provider && { client_provider: null }),
+  };
+}
+
 export const PRIVATE_PROVIDER_CREDENTIALS_TYPE_LABELS = {
   api_key: 'API key (Bearer)',
   'x-api-key': 'API key (x-api-key header)',

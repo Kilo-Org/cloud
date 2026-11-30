@@ -1100,14 +1100,14 @@ describe('BYOK private providers', () => {
         'vertex-mistral',
         'mistral-medium-3',
         ['chat_completions'],
-        'https://aiplatform.googleapis.com/v1/projects/p/locations/global/publishers/mistralai/models/mistral-medium-3:rawPredict',
+        'https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/publishers/mistralai/models/mistral-medium-3:rawPredict',
       ],
     ] as const)(
       'sends a %s model to its rawPredict URL',
       async (request_format, internal_id, api_kinds, url) => {
         const created = await createPrivateProvider({
           ...DEFINITION,
-          base_url: 'https://aiplatform.googleapis.com/v1/projects/p/locations/global',
+          base_url: url.slice(0, url.indexOf('/publishers/')),
           models: [
             {
               id: 'vertex-model',

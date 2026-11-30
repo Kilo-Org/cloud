@@ -16,6 +16,7 @@ import {
 import { toast } from 'sonner';
 import {
   BYOK_PRIVATE_PROVIDER_MAX_MODELS,
+  BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS,
   type ByokPrivateProviderDefinition,
   type ByokPrivateModel,
   type ByokPrivateProviderReasoningFormat,
@@ -56,6 +57,7 @@ import {
   PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS,
   buildPrivateProviderCredentials,
   applyModelsDevProposal,
+  changeModelRequestFormat,
   buildPrivateProviderDefinition,
   getCatalogModeModelIds,
   getImportCapacity,
@@ -482,17 +484,14 @@ function ModelOverrides({
         <RequestFormatSelect
           id={`${idPrefix}-request-format`}
           value={row.request_format}
-          onChange={request_format =>
-            onChange({
-              request_format,
-              ...(request_format && settingsForRequestFormat(request_format)),
-            })
-          }
+          onChange={request_format => onChange(changeModelRequestFormat(row, request_format))}
           inheritLabel="Private provider setting"
         />
         {row.request_format && row.request_format !== 'standard' ? (
           <p className="text-muted-foreground text-xs">
-            Sets this model&apos;s supported APIs and preferred client API.
+            Supports{' '}
+            {API_KIND_LABELS[BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS[row.request_format]]}{' '}
+            only.
           </p>
         ) : null}
       </div>
@@ -793,12 +792,6 @@ function ByokPrivateProviderForm({
   const [modelsDevOpen, setModelsDevOpen] = useState(false);
   const updateForm = (update: Partial<PrivateProviderForm>) =>
     setForm(current => ({ ...current, ...update }));
-  const handleRequestFormatChange = (request_format: ByokPrivateProviderRequestFormat) => {
-    updateForm({ request_format, ...settingsForRequestFormat(request_format) });
-    if (request_format !== 'standard' && !keepsSavedCredentials) {
-      setCredentials(current => suggestCredentialsType(current, 'service_account'));
-    }
-  };
   // Saved credentials only go to the host they were saved for.
   const hostChanged = editingKey
     ? !editingKey.private_provider ||
@@ -806,6 +799,12 @@ function ByokPrivateProviderForm({
     : false;
   // Saved credentials are kept only when the user has not asked to replace them.
   const keepsSavedCredentials = isEditing && !hostChanged && !replacingCredentials;
+  const handleRequestFormatChange = (request_format: ByokPrivateProviderRequestFormat) => {
+    updateForm({ request_format, ...settingsForRequestFormat(request_format) });
+    if (request_format !== 'standard' && !keepsSavedCredentials) {
+      setCredentials(current => suggestCredentialsType(current, 'service_account'));
+    }
+  };
   const keyCatalogMode = editingKey?.serve_catalog_models ?? false;
   const canChangeCatalogMode = editingKey
     ? editingKey.can_change_catalog_mode
@@ -951,8 +950,8 @@ function ByokPrivateProviderForm({
                   {form.request_format === 'vertex-anthropic' ? 'anthropic' : 'mistralai'}
                   /models/&lt;upstream model ID&gt;:rawPredict
                 </code>
-                . Use a Google service account key as the credentials. Individual models can
-                override the request format.
+                , or <code>:streamRawPredict</code> when streaming. Use a Google service account key
+                as the credentials. Individual models can override the request format.
               </>
             )}
           </p>

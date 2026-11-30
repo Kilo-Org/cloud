@@ -21,7 +21,7 @@ const MINT_PATH = '/v1/ci/cloudflare-deploy-token';
 const REVOKE_PATH = '/v1/ci/cloudflare-deploy-token/revoke';
 const ACCOUNT_ID = 'e115e769bcdd4c3d66af59d3332cb394';
 const VERIFY_PATH = `/accounts/${ACCOUNT_ID}/tokens/verify`;
-const CATALOG_AI_PATH = `/accounts/${ACCOUNT_ID}/ai/models/search`;
+const CATALOG_AI_PATH = `/accounts/${ACCOUNT_ID}/ai/run/@cf/baai/bge-base-en-v1.5`;
 const REQUEST_TOKEN = 'request-bearer-7f3a';
 const OIDC_TOKEN = 'oidc.jwt-91c2';
 const TOKEN = 'cfat_SECRETdeploy0123';
@@ -268,16 +268,23 @@ test('the catalog waits for the Workers AI endpoint to recognize its token', asy
     { env: CATALOG_AI_ENV, script: CATALOG_AI_SCRIPT, shim: 'real' }
   );
   assert.equal(result.code, 0, result.stdout);
-  assert.match(result.stdout, /Workers AI authentication succeeded \(HTTP 200, \d+s elapsed\)/);
+  assert.match(
+    result.stdout,
+    /Workers AI inference not ready \(HTTP 401, Cloudflare error codes: 10000, \d+s elapsed\)/
+  );
+  assert.match(
+    result.stdout,
+    /Workers AI inference succeeded \(HTTP 200, Cloudflare error codes: none, \d+s elapsed\)/
+  );
   assert.equal(polls, 2);
   for (const request of result.requests) {
     assert.deepEqual(request, {
       authorization: `Bearer ${TOKEN}`,
-      body: '',
-      contentType: undefined,
-      method: 'GET',
+      body: '{"text":["ready"]}',
+      contentType: 'application/json',
+      method: 'POST',
       path: CATALOG_AI_PATH,
-      query: { per_page: '1' },
+      query: {},
     });
   }
   for (const call of result.curlArgs) {
@@ -298,6 +305,18 @@ test('the catalog reports only the status, elapsed time and code if Workers AI n
   );
   assert.equal(result.code, 1);
   assert.match(errorLine(result.stdout), /HTTP 401, Cloudflare error codes: 10000, \d+s elapsed/);
+  assertNoLeak(result);
+});
+
+test('the catalog does not retry other Workers AI errors', async () => {
+  const result = await runAgainst(
+    { [CATALOG_AI_PATH]: { body: { errors: [{ code: 10001, message: TOKEN }] }, status: 403 } },
+    [],
+    { env: CATALOG_AI_ENV, script: CATALOG_AI_SCRIPT }
+  );
+  assert.equal(result.code, 1);
+  assert.equal(result.requests.length, 1);
+  assert.match(errorLine(result.stdout), /HTTP 403, Cloudflare error codes: 10001, \d+s elapsed/);
   assertNoLeak(result);
 });
 

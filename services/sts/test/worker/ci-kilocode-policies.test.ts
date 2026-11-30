@@ -159,8 +159,10 @@ describe('shipped Kilo-Org/kilocode policies', () => {
   it('load with exactly the requested identity and secrets, production only, bundles in /ci', () => {
     const shipped = policyIndex
       .all()
-      .filter(policy => policy.identity.kind === 'github-oidc')
-      .filter(policy => policy.workload.startsWith('ci-kilocode-'));
+      .filter(
+        policy =>
+          policy.identity.kind === 'github-oidc' && policy.identity.repositoryId === REPOSITORY_ID
+      );
     expect(shipped.map(policy => policy.workload).sort()).toEqual(
       EXPECTED.map(policy => policy.workload).sort()
     );

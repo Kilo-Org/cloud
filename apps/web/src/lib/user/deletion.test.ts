@@ -123,7 +123,7 @@ describe('getUserDeletionRequestById', () => {
 
 async function insertDeletionRequest(user: { id: string; google_user_email: string }) {
   const email = user.google_user_email.toLowerCase();
-  const hmac = hmacDeletionEmail(email);
+  const hmac = await hmacDeletionEmail(email);
   const [request] = await db
     .insert(user_deletion_requests)
     .values({

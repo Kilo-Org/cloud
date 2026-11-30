@@ -43,12 +43,40 @@ import { cleanupExpiredInstallStates } from '@/lib/integrations/github/install-s
 import { cleanupExpiredSessionStepUpRows } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { cleanupExpiredAppShellHandoffTokens } from '@/lib/app-shell/handoff-token';
 import { emitScheduledJobEvent } from '@kilocode/worker-utils/scheduled-job-observability';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { GET } from './route';
 
 const mockEmitScheduledJobEvent = jest.mocked(emitScheduledJobEvent);
 
 describe('GET /api/cron/cleanup-device-auth', () => {
   beforeEach(() => jest.clearAllMocks());
+
+  it.each(['empty', 'denied'])(
+    'refuses a literal empty bearer with an %s selected secret',
+    async failure => {
+      const originalRead = globalThis.__kilocodeServerSecretRead;
+      const request = new Request('http://localhost/api/cron/cleanup-device-auth');
+      // WHATWG Headers trims the trailing space; preserve it here to exercise the comparison.
+      jest.spyOn(request.headers, 'get').mockReturnValue('Bearer ');
+      installServerSecretRead(
+        Object.assign(
+          async () => {
+            if (failure === 'denied') throw new Error('selected read denied');
+            return '';
+          },
+          { fromSts: () => true }
+        )
+      );
+
+      try {
+        expect((await GET(request)).status).toBe(401);
+        expect(cleanupExpiredDeviceAuthRequests).not.toHaveBeenCalled();
+      } finally {
+        globalThis.__kilocodeServerSecretRead = originalRead;
+        jest.restoreAllMocks();
+      }
+    }
+  );
 
   it('emits one success event with all cleanup counts', async () => {
     jest.mocked(cleanupExpiredDeviceAuthRequests).mockResolvedValue(2);

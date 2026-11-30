@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 
 import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { reapStaleCodeReviews } from '@/lib/code-reviews/reap-stale-reviews';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
@@ -17,9 +18,10 @@ if (!CRON_SECRET) {
 export const maxDuration = 300;
 
 export async function GET(request: Request) {
+  const cronSecret = await readServerSecret('CRON_SECRET', CRON_SECRET).catch(() => '');
   const authHeader = request.headers.get('authorization');
-  const expectedAuth = `Bearer ${CRON_SECRET}`;
-  if (authHeader !== expectedAuth) {
+  const expectedAuth = `Bearer ${cronSecret}`;
+  if (!cronSecret || authHeader !== expectedAuth) {
     sentryLogger(
       'cron',
       'warning'

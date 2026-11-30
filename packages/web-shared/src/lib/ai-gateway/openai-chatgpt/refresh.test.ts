@@ -8,9 +8,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
 });
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  BYOK_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
   OPENAI_CLIENT_ID: 'test-client-id',
-  OPENAI_CLIENT_SECRET: 'super-secret-value',
 }));
 
 jest.mock('@kilocode/web-shared/lib/auth/openai/config', () => ({
@@ -21,7 +19,7 @@ jest.mock('@kilocode/web-shared/lib/auth/openai/config', () => ({
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { OpenAiChatGptConnectionEnvelope } from '@kilocode/db/schema-types';
 import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
-import { OPENAI_CLIENT_ID, OPENAI_CLIENT_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { OPENAI_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import {
   fetchWithFakeByokKms,
   TEST_BYOK_DATA_KEY,
@@ -58,6 +56,16 @@ type StoredRow = {
 };
 
 const TEST_USER_ID = 'user-1';
+// The refresh reads the client secret per call, so the environment value set here is the one sent.
+const OPENAI_CLIENT_SECRET = 'super-secret-value';
+const originalClientSecret = process.env.OPENAI_CLIENT_SECRET;
+beforeEach(() => {
+  process.env.OPENAI_CLIENT_SECRET = OPENAI_CLIENT_SECRET;
+});
+afterEach(() => {
+  if (originalClientSecret === undefined) delete process.env.OPENAI_CLIENT_SECRET;
+  else process.env.OPENAI_CLIENT_SECRET = originalClientSecret;
+});
 const USER_OWNER: OpenAiChatGptOwner = { kiloUserId: TEST_USER_ID, organizationId: null };
 
 function nowSeconds(): number {

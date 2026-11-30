@@ -5,6 +5,7 @@ import {
   validateAuthorizationHeader,
   isRejectedCredentialReason,
   readKiloBearerSecret,
+  readNextAuthSecret,
 } from '@kilocode/web-shared/lib/tokens';
 import {
   CloudAgentNextRuntimeAuthorizationClaimSchema,
@@ -169,6 +170,13 @@ export const sessionAuthOptions = {
   debug: !!getEnvVariable('DEBUG_AUTH'),
 } satisfies NextAuthOptions;
 
+export async function readSessionAuthOptions(): Promise<typeof sessionAuthOptions> {
+  const secret = await readNextAuthSecret();
+  return secret === sessionAuthOptions.secret
+    ? sessionAuthOptions
+    : { ...sessionAuthOptions, secret };
+}
+
 /**
  * False on apps/ai-gateway, whose next.config `env` inlines
  * `KILO_BROWSER_SESSIONS` at build time. The gateway authenticates by bearer
@@ -185,10 +193,11 @@ function acceptsBrowserSessions(): boolean {
  * cookie name that `cookie.serialize` rejects while NextAuth clears an invalid
  * session token. Any other failure is rethrown so it stays visible.
  */
-async function readSession(options = sessionAuthOptions): Promise<Session | null> {
+async function readSession(options?: typeof sessionAuthOptions): Promise<Session | null> {
   if (!acceptsBrowserSessions()) return null;
+  const selectedOptions = options ?? (await readSessionAuthOptions());
   try {
-    return await getServerSession(options);
+    return await getServerSession(selectedOptions);
   } catch (error) {
     if (!isCookieValidationError(error)) throw error;
     warnExceptInTest(
@@ -215,14 +224,16 @@ async function readSessionWithVerifiedExpiry(): Promise<{
   session: Session;
   expires: string;
 } | null> {
+  if (!acceptsBrowserSessions()) return null;
+  const options = await readSessionAuthOptions();
   let verifiedExp: unknown;
   const session = await readSession({
-    ...sessionAuthOptions,
+    ...options,
     callbacks: {
-      ...sessionAuthOptions.callbacks,
+      ...options.callbacks,
       async session(params) {
         verifiedExp = params.token.exp;
-        return await sessionAuthOptions.callbacks.session(params);
+        return await options.callbacks.session(params);
       },
     },
   });
@@ -499,8 +510,9 @@ async function resolveScopedBrowserSession(
     };
   }
   if (current.family !== 'nextauth' || current.user_id === null) return ended();
+  const secret = await readNextAuthSecret();
   const token = ScopedLegacyClaims.safeParse(
-    await decodeNextAuthToken({ token: credential, secret: NEXTAUTH_SECRET }).catch(() => null)
+    await decodeNextAuthToken({ token: credential, secret }).catch(() => null)
   );
   if (!token.success || token.data.webBridgeGeneration !== current.generation) return ended();
   const user = await findUserById(current.user_id, db);
@@ -1143,9 +1155,9 @@ export async function getBrowserSignInOrRedirect(
 async function verifyKiloApiBearer(requestHeaders: Headers) {
   const token = extractBearerToken(requestHeaders.get('authorization'));
   if (!token) return null;
-
+  const secret = await readNextAuthSecret();
   try {
-    return await verifyKiloTokenForPolicy(token, NEXTAUTH_SECRET, {
+    return await verifyKiloTokenForPolicy(token, secret, {
       audience: KILO_API_AUDIENCE,
       mode: 'allow-legacy',
     });
@@ -1158,7 +1170,8 @@ export async function getUserFromBearerForCredentialExchange(
   requestHeaders: Headers,
   policy: KiloCredentialExchangeEligibilityPolicy
 ): Promise<GetAuthResponse> {
-  const auth = await verifyKiloApiBearer(requestHeaders);
+  const auth = await verifyKiloApiBearer(requestHeaders).catch(() => 'unavailable' as const);
+  if (auth === 'unavailable') return authError(503, 'Token verification unavailable', '?');
   if (!auth) return authError(401, 'Unauthorized', '?');
 
   if (auth.claims.env !== process.env.NODE_ENV) {
@@ -1198,7 +1211,8 @@ const accountBearerClaimNames: ReadonlySet<string> = new Set([
 ]);
 
 export async function getUserFromAccountBearer(requestHeaders: Headers): Promise<GetAuthResponse> {
-  const auth = await verifyKiloApiBearer(requestHeaders);
+  const auth = await verifyKiloApiBearer(requestHeaders).catch(() => 'unavailable' as const);
+  if (auth === 'unavailable') return authError(503, 'Token verification unavailable', '?');
   if (!auth) return authError(401, 'Unauthorized', '?');
 
   const { userId, claims, claimNames } = auth;

@@ -5,6 +5,7 @@ import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import {
   ENKRYPT_GUARDRAIL_TIMEOUT_MS,
   ENKRYPT_MAX_SCAN_CHARACTERS,
+  coverageReport,
   scanLogFields,
   scanRequest,
   type EnkryptGuardrailScanResult,
@@ -15,8 +16,12 @@ import {
 import {
   guardrailSettings,
   type EnkryptOutputGuardrailReport,
+  type EnkryptOutputScanReport,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
-import { recordEnkryptUsageRecords } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/input-guardrail';
+import {
+  readEnkryptApiKey,
+  recordEnkryptUsageRecords,
+} from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/input-guardrail';
 import {
   extractResponseText,
   type ResponseBodyFormat,
@@ -34,7 +39,6 @@ import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/pro
 import { getOutputHeaders } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
 import { KEEP_ALIVE_COMMENT } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 import { countEnkryptCalls } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/call-counter';
-import { ENKRYPT_API_KEY } from '@kilocode/web-shared/lib/config.server';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { EnkryptRequestLog } from '@kilocode/web-shared/lib/r2/api-request-log';
 
@@ -291,7 +295,6 @@ export async function guardEnkryptOutput({
   const captureResponse = Promise.withResolvers<boolean>();
   const calls = countEnkryptCalls();
   const deps = {
-    apiKey: ENKRYPT_API_KEY,
     fetch: calls.fetch,
     timeoutMs: ENKRYPT_GUARDRAIL_TIMEOUT_MS,
     signal,
@@ -321,9 +324,41 @@ export async function guardEnkryptOutput({
     config: EnkryptOutputScan['config'],
     text: string
   ): Promise<OutputScanResult> => {
+    const deadline = AbortSignal.timeout(ENKRYPT_GUARDRAIL_TIMEOUT_MS);
+    const key = await readEnkryptApiKey(AbortSignal.any([signal, deadline]));
+    if (key.kind === 'failed') throw new Error('key_read_failed');
+    const coverage = wholeResponseCoverage(text);
+    if (key.kind === 'aborted' && text.length > 0) {
+      const error = signal.aborted ? 'client_aborted' : 'key_read_timeout';
+      const fields = coverageReport(config, coverage);
+      const logOnly = fields.scan === 'log_only';
+      const outcome: EnkryptOutputScanReport = {
+        ...fields,
+        part: 'response',
+        decision: signal.aborted
+          ? 'client_aborted'
+          : logOnly
+            ? 'error_logged'
+            : 'error_fail_closed',
+        error,
+        scanned_characters: 0,
+        detectors_fired: [],
+        attempts: 0,
+        credits_cost: null,
+        latency_ms: 0,
+      };
+      report.scans.push(outcome);
+      if (signal.aborted)
+        console.debug('[enkrypt-guardrail] decision', { ...logFields, ...outcome });
+      else warnExceptInTest('[enkrypt-guardrail] decision', { ...logFields, ...outcome });
+      return {
+        verdict: logOnly ? { action: 'allow' } : { action: 'unavailable', reason: 'failed' },
+        usageRecords: [],
+      };
+    }
     const result = await scanRequest(
-      { ...scan, config, text, coverage: wholeResponseCoverage(text) },
-      deps
+      { ...scan, config, text, coverage },
+      { ...deps, apiKey: key.kind === 'ready' ? key.value : undefined, deadline }
     );
     report.scans.push({ ...result.report, part: 'response' });
     return result;

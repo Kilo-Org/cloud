@@ -196,6 +196,7 @@ beforeEach(() => {
 
 afterEach(() => {
   setEnv(originalEnv);
+  globalThis.__kilocodeServerSecretRead = undefined;
   jest.restoreAllMocks();
   jest.useRealTimers();
 });
@@ -286,6 +287,32 @@ describe('USAGE_PUBLISHER_AUTH legacy', () => {
     expect(await publisher.enqueueUsage(payload)).toEqual({ kind: 'accepted' });
     expect(sentAuthorizations()).toEqual([`Bearer ${SECRET}`]);
     expectNoStsWork();
+  });
+
+  test('preflight declines a missing legacy secret with no enrolled replacement', () => {
+    mockConfig.USAGE_INGEST_PUBLISH_SECRET = undefined;
+    expect(load().publisher.isExaUsagePublicationConfigured()).toBe(false);
+    expect(mockFetch).not.toHaveBeenCalled();
+    expectNoStsWork();
+  });
+
+  test('an enrolled secret is read only when publishing, not during preflight', async () => {
+    mockConfig.USAGE_INGEST_PUBLISH_SECRET = undefined;
+    mockFetch.mockImplementation(accepted);
+    const read = Object.assign(
+      jest.fn(async () => SECRET),
+      {
+        fromSts: (name: string) => name === 'USAGE_INGEST_PUBLISH_SECRET',
+      }
+    );
+    globalThis.__kilocodeServerSecretRead = read;
+    const { publisher } = load();
+
+    expect(publisher.isExaUsagePublicationConfigured()).toBe(true);
+    expect(read).not.toHaveBeenCalled();
+    expect(await publisher.enqueueExaUsage(exa)).toEqual({ kind: 'accepted' });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(sentAuthorizations()).toEqual([`Bearer ${SECRET}`]);
   });
 });
 

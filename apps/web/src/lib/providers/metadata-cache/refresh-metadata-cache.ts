@@ -51,7 +51,7 @@ type ModelEndpointsGroup = {
   sources: MetadataSource<unknown>[];
 };
 
-function catalogSources(): MetadataSource<unknown>[] {
+async function catalogSources(): Promise<MetadataSource<unknown>[]> {
   const sources: MetadataSource<unknown>[] = [
     openRouterModelsMetadataSource,
     openRouterTranscriptionModelsMetadataSource,
@@ -62,7 +62,7 @@ function catalogSources(): MetadataSource<unknown>[] {
     modelsDevCatalogSource,
     ...directByokMetadataSources,
   ];
-  if (readOpenAiChatGptPartnerKey() !== null) {
+  if ((await readOpenAiChatGptPartnerKey()) !== null) {
     sources.push(openAiServedModelsMetadataSource);
   }
   return [...new Map(sources.map(source => [source.url, source])).values()];
@@ -185,7 +185,7 @@ function warnAboutStaleEntries(staleEntries: StaleMetadataEntry[]) {
 
 export async function refreshMetadataCache() {
   const budget = AbortSignal.timeout(REFRESH_BUDGET_MS);
-  const sources = catalogSources();
+  const sources = await catalogSources();
   const failedUrls = await refreshSources(sources, SOURCE_CONCURRENCY, budget);
 
   const providers = (await readStoredMetadata(openRouterProvidersSource, db)) ?? [];

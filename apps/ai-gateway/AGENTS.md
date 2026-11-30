@@ -62,9 +62,9 @@ through those paths and that no `apps/web` route is shadowed by a rewrite.
   `src/instrumentation.ts` with the `kilocode-ai-gateway` service name. The app
   has no client or Edge runtime code, so it has no client or Edge Sentry config.
 - Runtime secret source is selected per project by `SECRETS_SOURCE` (`ENVIRONMENT.md`).
-  Keep it unset until placement and policy are live for every enrolled name in
-  `src/instrumentation.ts`. `sts` never falls back for an enrolled name. Each caller keeps
-  its own failure response; the bounded `sts_secret_read_failed` log shows the reason.
+  Before promoting code that enrolls more names, verify the deployed STS policy serves a complete
+  bundle for `src/instrumentation.ts`. The first selected request read rejects an incomplete
+  bundle without env fallback; `sts_secret_read_failed` reports the failure reason.
 - `src/instrumentation.ts` also installs the shared Bouncer auth
   (`installBouncerAuth('kilocode-ai-gateway')`, `packages/web-shared/src/lib/bouncer/sts-auth.ts`):
   every Bouncer call names this app in `x-kilo-caller`, and `BOUNCER_CLIENT_AUTH` on the

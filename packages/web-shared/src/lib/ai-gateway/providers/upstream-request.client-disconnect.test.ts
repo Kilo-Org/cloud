@@ -2,6 +2,7 @@ import { captureException } from '@sentry/nextjs';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { OPENROUTER } from './definitions/openrouter';
 import type { OpenRouterChatCompletionRequest } from './openrouter/types';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { upstreamRequest } from './upstream-request';
 
 jest.mock('@sentry/nextjs', () => ({
@@ -47,16 +48,22 @@ function request(signal: AbortSignal) {
   });
 }
 
-/** Upstream that never sends headers; like undici, the fetch rejects with the abort reason. */
+/**
+ * Upstream that never sends headers; like undici, the fetch rejects with the abort reason.
+ * `fetchStarted` settles once the fetch listens for the abort: the provider key is read first.
+ */
 function headersNeverArrive() {
+  const fetchStarted = Promise.withResolvers<void>();
   global.fetch = jest.fn(
     (_input: RequestInfo | URL, init?: RequestInit) =>
       new Promise<Response>((_resolve, reject) => {
         const signal = init?.signal;
         if (!signal) throw new Error('expected a signal');
         signal.addEventListener('abort', () => reject(signal.reason));
+        fetchStarted.resolve();
       })
   );
+  return { fetchStarted: fetchStarted.promise };
 }
 
 function expectUpstreamFailureLogged() {
@@ -90,10 +97,11 @@ describe('upstreamRequest client disconnects', () => {
   });
 
   it('answers 499 when Next.js aborts the request signal with ResponseAborted', async () => {
-    headersNeverArrive();
+    const upstream = headersNeverArrive();
     const client = new AbortController();
 
     const pending = request(client.signal);
+    await upstream.fetchStarted;
     client.abort(new ResponseAborted());
     const result = await pending;
 
@@ -107,10 +115,11 @@ describe('upstreamRequest client disconnects', () => {
   });
 
   it('answers 499 when the client leaves before the duration budget runs out', async () => {
-    headersNeverArrive();
+    const upstream = headersNeverArrive();
     const client = new AbortController();
 
     const pending = request(client.signal);
+    await upstream.fetchStarted;
     client.abort(new ResponseAborted());
     budgetTimer.abort();
     const result = await pending;
@@ -121,10 +130,11 @@ describe('upstreamRequest client disconnects', () => {
   });
 
   it('keeps a timeout when the client leaves after the duration budget ran out', async () => {
-    headersNeverArrive();
+    const upstream = headersNeverArrive();
     const client = new AbortController();
 
     const pending = request(client.signal);
+    await upstream.fetchStarted;
     budgetTimer.abort();
     client.abort(new ResponseAborted());
     const result = await pending;
@@ -162,5 +172,108 @@ describe('upstreamRequest client disconnects', () => {
       expect.objectContaining({ failureFamily: 'conn_reset' })
     );
     expectUpstreamFailureLogged();
+  });
+});
+
+describe('upstreamRequest provider key read', () => {
+  let budgetTimer: AbortController;
+  let keyRead: PromiseWithResolvers<string>;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    budgetTimer = new AbortController();
+    jest.spyOn(AbortSignal, 'timeout').mockReturnValue(budgetTimer.signal);
+    keyRead = Promise.withResolvers<string>();
+    installServerSecretRead(async name => {
+      if (name !== 'OPENROUTER_API_KEY') throw new Error(`unexpected secret ${name}`);
+      return keyRead.promise;
+    });
+    global.fetch = jest.fn(async () => new Response('{}'));
+  });
+
+  afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = undefined;
+    global.fetch = originalFetch;
+    jest.restoreAllMocks();
+  });
+
+  it('does not start a key read or fetch when the client is already gone', async () => {
+    const read = jest.fn(async () => 'test-gateway-key');
+    installServerSecretRead(read);
+    const client = new AbortController();
+    client.abort(new ResponseAborted());
+
+    const result = await request(client.signal);
+
+    if (result.type !== 'error') throw new Error('expected an error result');
+    expect(result.response.status).toBe(499);
+    expect(result.notInvoked).toBe(true);
+    expect(result.fetchFailure).toBeUndefined();
+    expect(read).not.toHaveBeenCalled();
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('answers 499 without dialling when the client leaves during the key read', async () => {
+    const client = new AbortController();
+
+    const pending = request(client.signal);
+    client.abort(new ResponseAborted());
+    const result = await pending;
+    keyRead.resolve('test-gateway-key');
+
+    if (result.type !== 'error') throw new Error('expected an error result');
+    expect(result.response.status).toBe(499);
+    expect(result.notInvoked).toBe(true);
+    expect(result.fetchFailure).toBeUndefined();
+    expect(global.fetch).not.toHaveBeenCalled();
+    expectNoUpstreamFailureLogged();
+  });
+
+  it('answers a timeout without dialling when the budget runs out during the key read', async () => {
+    const client = new AbortController();
+
+    const pending = request(client.signal);
+    budgetTimer.abort();
+    client.abort(new ResponseAborted());
+    const result = await pending;
+    keyRead.resolve('test-gateway-key');
+
+    if (result.type !== 'error') throw new Error('expected an error result');
+    expect(result.response.status).toBe(503);
+    await expect(result.response.json()).resolves.toMatchObject({
+      error_type: 'upstream_disconnect',
+    });
+    expect(result.notInvoked).toBe(true);
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(mockErrorExceptInTest).toHaveBeenCalledWith(
+      '[upstreamRequest] gateway timeout after 60000ms waiting for upstream response headers',
+      { vercelRequestId: 'iad1::request-id', phase: 'headers' }
+    );
+  });
+
+  it('answers 503 without dialling when the key read fails', async () => {
+    const pending = request(new AbortController().signal);
+    keyRead.reject(new Error('sts read failed'));
+    const result = await pending;
+
+    if (result.type !== 'error') throw new Error('expected an error result');
+    expect(result.response.status).toBe(503);
+    await expect(result.response.json()).resolves.toMatchObject({
+      error_type: 'temporarily_unavailable',
+    });
+    expect(result.notInvoked).toBe(true);
+    expect(global.fetch).not.toHaveBeenCalled();
+    expectNoUpstreamFailureLogged();
+  });
+
+  it('sends the key it read', async () => {
+    const pending = request(new AbortController().signal);
+    keyRead.resolve('test-gateway-key');
+    const result = await pending;
+
+    expect(result.type).toBe('success');
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    const init = jest.mocked(global.fetch).mock.calls[0]?.[1];
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-gateway-key');
   });
 });

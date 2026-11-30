@@ -1,5 +1,6 @@
 import { createGateway, generateText } from 'ai';
 
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { listBytePlusSeatsByUsername } from '@/lib/coding-plans/byteplus-control-plane';
 import { validateCodingPlanCredential } from '@/lib/coding-plans/inventory-validation';
 
@@ -50,11 +51,14 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
   jest.clearAllMocks();
 });
 
 describe('validateCodingPlanCredential', () => {
   it('tests MiniMax inventory credentials through ordinary BYOK routing with a minimal request', async () => {
+    const read = jest.fn(async () => 'bundle-provider-key');
+    installServerSecretRead(read);
     mockedGenerateText.mockResolvedValueOnce({ finishReason: 'stop' } as never);
 
     await expect(
@@ -66,7 +70,8 @@ describe('validateCodingPlanCredential', () => {
       })
     ).resolves.toEqual({ valid: true });
 
-    expect(createGateway).toHaveBeenCalled();
+    expect(read).toHaveBeenCalledWith('AI_GATEWAY_PROVIDER_API_KEY', expect.any(String));
+    expect(createGateway).toHaveBeenCalledWith({ apiKey: 'bundle-provider-key' });
     expect(mockedGenerateText).toHaveBeenCalledWith({
       model: { modelId: 'minimax/minimax-m2.5' },
       prompt: 'Say hi',

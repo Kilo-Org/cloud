@@ -94,7 +94,9 @@ export const openAiServedModelsMetadataSource: MetadataSource<Set<string>> = {
   url: MODELS_URL,
   // The same trimmed read the gate uses, so a whitespace-padded value cannot
   // pass the gate and then be sent as a broken bearer credential.
-  headers: () => ({ authorization: `Bearer ${readOpenAiChatGptPartnerKey() ?? ''}` }),
+  headers: async () => ({
+    authorization: `Bearer ${(await readOpenAiChatGptPartnerKey()) ?? ''}`,
+  }),
   parse: parseServedModelIds,
 };
 
@@ -127,7 +129,7 @@ async function fetchServedModelIds(): Promise<Set<string> | null> {
  * only request path.
  */
 export async function isOpenAiModelServed(modelId: string): Promise<boolean> {
-  if (readOpenAiChatGptPartnerKey() === null) return true;
+  if ((await readOpenAiChatGptPartnerKey()) === null) return true;
 
   if (!cachedModelIds || Date.now() >= cacheExpiresAt) {
     // A recent failure already answered "unknown": fail open without another

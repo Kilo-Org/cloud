@@ -20,6 +20,7 @@ import {
 import type { CodingPlanId, CodingPlanProviderId } from '@/lib/coding-plans/pricing';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
+import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
 const logWarning = sentryLogger('coding-plans-inventory-validation', 'warning');
@@ -72,7 +73,7 @@ async function validateMiniMaxCodingPlanCredential(
   });
 
   const output = await generateText({
-    model: createGateway({ apiKey: VERCEL_AI_GATEWAY.apiKey })(
+    model: createGateway({ apiKey: await resolveProviderApiKey(VERCEL_AI_GATEWAY.apiKey) })(
       UserByokTestModels[MINIMAX_PROVIDER_ID]
     ),
     prompt: 'Say hi',

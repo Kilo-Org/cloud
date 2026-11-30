@@ -210,7 +210,11 @@ async function directByokRoute(
       async transformRequest(context) {
         context.request.body.model = directByokModel.id;
         delete context.request.body.provider;
-        directByok.transformRequest({ ...context, directByokModel: modelMetadata });
+        directByok.transformRequest({
+          ...context,
+          provider: { ...context.provider, apiKey: upstream.apiKey },
+          directByokModel: modelMetadata,
+        });
       },
     } satisfies Provider,
     userByok: [{ decryptedAPIKey: credential.decryptedAPIKey, providerId: credential.providerId }],

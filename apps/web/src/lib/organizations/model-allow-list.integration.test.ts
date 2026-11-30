@@ -6,8 +6,9 @@ import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
-  computeModelAllowList,
   classifyModelAccessLists,
+  computeModelAllowList,
+  lockSnapshotPublication,
   reconcileModelAllowLists,
 } from '@/lib/organizations/model-allow-list';
 import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
@@ -434,6 +435,76 @@ describe('reconcileModelAllowLists', () => {
       model_allow_list_version: 1,
     });
   });
+
+  test('holds back a snapshot publication until an in-flight batch commits', async () => {
+    const snapshotId = await storeSnapshot();
+    const org = await createOrg('Reconcile Publication', {
+      disable_new_models: true,
+      model_allow_list: ['gone/model', ...fullList],
+      model_allow_list_version: 1,
+    });
+
+    // A writer holds the row, so the batch's UPDATE starts and then waits for it.
+    let releaseRow = () => {};
+    const rowReleased = new Promise<void>(resolve => {
+      releaseRow = resolve;
+    });
+    let signalRowLocked = () => {};
+    const rowLocked = new Promise<void>(resolve => {
+      signalRowLocked = resolve;
+    });
+    const writer = db.transaction(async tx => {
+      await tx.execute(sql`SELECT 1 FROM organizations WHERE id = ${org.id} FOR UPDATE`);
+      signalRowLocked();
+      await rowReleased;
+    });
+    await rowLocked;
+    const reconciling = reconcile(snapshotId);
+
+    async function waitingOn(lock: 'transactionid' | 'advisory') {
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const { rows } = await db.execute<{ waiting: number }>(
+          sql`SELECT count(*)::int AS waiting FROM pg_stat_activity
+              WHERE wait_event_type = 'Lock' AND wait_event = ${lock}`
+        );
+        if (rows[0].waiting > 0) return true;
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      return false;
+    }
+
+    let published = false;
+    let publishing: Promise<void> | undefined;
+    try {
+      expect(await waitingOn('transactionid')).toBe(true);
+      publishing = db
+        .transaction(async tx => {
+          await lockSnapshotPublication(tx);
+          await tx.insert(modelsByProvider).values({
+            data: {
+              providers: [],
+              total_providers: 0,
+              total_models: 0,
+              generated_at: '2026-01-02T00:00:00Z',
+            },
+          });
+        })
+        .then(() => {
+          published = true;
+        });
+      expect(await waitingOn('advisory')).toBe(true);
+      expect(published).toBe(false);
+    } finally {
+      releaseRow();
+    }
+    await writer;
+
+    // The batch commits against its own snapshot first; only then does the newer one publish.
+    expect(await reconciling).toEqual({ updatedCount: 1, status: 'complete' });
+    await publishing;
+    expect(published).toBe(true);
+    expect((await settingsOf(org.id)).model_allow_list).toEqual(fullList);
+  }, 30_000);
 
   test('leaves the batch to the next run when a row stays locked', async () => {
     const snapshotId = await storeSnapshot();

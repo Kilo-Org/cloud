@@ -171,37 +171,55 @@ export function modelAccessListsAfterSync(params: {
 }
 
 /**
- * The lists `updateAllowLists` writes for an organization from what the client sent, at least one
- * of `modelAllowList` and `modelDenyList`. The current web and mobile clients send both: the models
- * their form shows split into enabled and disabled ones, plus the ones the draft stopped denying.
- * Older mobile clients send only the deny list.
- *
- * The client's lists are applied as changes to the stored lists, so a client can disable any model
- * but only enable one the organization has seen, on the stored allow or deny list, and a model it
- * lists in neither keeps its current state:
- * - Both lists: the models it denies are disabled, the stored-denied models it allows are
- *   enabled, and a stored-denied model it lists in neither stays disabled.
- * - A deny list alone: the models it denies are disabled, and the stored-denied models it no
- *   longer denies are enabled. A model the policy disabled after such a client loaded its form is
- *   therefore enabled by its save, as it was before the allow list was enforced.
- * - An allow list alone: it is the complete list of enabled models among those the organization
- *   has seen.
- * The models the organization has not seen, such as one new since the client loaded its form, are
- * then classified by `disable_new_models` (`classifyModelAccessLists`), as the next sync would. An
- * uninitialized allow list counts as the catalog minus the stored deny list, which is what the
- * fallback enforces.
+ * A model access change `updateAllowLists` received:
+ * - `changes`: the models an admin enabled and disabled in a form, compared with the lists it
+ *   loaded. The web and mobile forms send this.
+ * - `allow`: the complete allow list, for API callers.
+ * - `deny`: a complete deny list, which older mobile builds send.
+ */
+export type ModelAccessRequest =
+  | { kind: 'changes'; enable: readonly string[]; disable: readonly string[] }
+  | { kind: 'allow'; modelAllowList: readonly string[] }
+  | { kind: 'deny'; modelDenyList: readonly string[] };
+
+/**
+ * The obsolete deny list after `request`, for an organization without a snapshot to compute the
+ * allow list from, or `undefined` when the request needs one.
+ */
+export function modelDenyListForUpdateWithoutCatalog(
+  settings: OrganizationSettings,
+  request: ModelAccessRequest
+): string[] | undefined {
+  if (request.kind === 'deny') return dedupeModelIds(request.modelDenyList);
+  if (request.kind === 'allow') return undefined;
+  const enabled = normalizedSet(request.enable);
+  return dedupeModelIds([
+    ...(settings.model_deny_list ?? []).filter(modelId => !enabled.has(normalizeModelId(modelId))),
+    ...request.disable,
+  ]);
+}
+
+/**
+ * The lists `updateAllowLists` writes for an organization. Each request is applied to the stored
+ * lists, and the models the organization has not seen, such as one new since an admin loaded a
+ * form, are then classified by `disable_new_models` (`classifyModelAccessLists`), as the next sync
+ * would. An uninitialized allow list counts as the catalog minus the stored deny list, which is
+ * what the fallback enforces.
+ * - `changes` enables and disables exactly the models it names; a model disabled in both wins.
+ *   Every other model keeps its current state, so a form that was loaded before a sync or another
+ *   admin changed the lists cannot undo those changes.
+ * - `allow` is the complete list of enabled models among those the organization has seen; it can
+ *   disable any model but enable only a seen one.
+ * - `deny` disables the models it lists and enables the stored-denied models it no longer lists. A
+ *   model the policy disabled after an older client loaded its form is therefore enabled by its
+ *   save, as it was before the allow list was enforced.
  */
 export function modelAccessListsForUpdate(params: {
   settings: OrganizationSettings;
   catalog: ReadonlySet<string>;
-  modelAllowList: readonly string[] | undefined;
-  modelDenyList: readonly string[] | undefined;
+  request: ModelAccessRequest;
 }): { modelAllowList: string[]; modelDenyList: string[] } {
-  const { settings, catalog } = params;
-  const requestedDenyList =
-    params.modelDenyList === undefined ? undefined : dedupeModelIds(params.modelDenyList);
-  const requestedAllowed =
-    params.modelAllowList === undefined ? undefined : normalizedSet(params.modelAllowList);
+  const { settings, catalog, request } = params;
   const storedDenyList = settings.model_deny_list ?? [];
   const storedDenied = normalizedSet(storedDenyList);
   const current = new Set(
@@ -210,11 +228,13 @@ export function modelAccessListsForUpdate(params: {
 
   let allowed: string[];
   let modelDenyList: string[];
-  if (requestedAllowed === undefined) {
-    const stillDenied = normalizedSet(requestedDenyList);
-    allowed = [...current, ...[...storedDenied].filter(modelId => !stillDenied.has(modelId))];
-    modelDenyList = requestedDenyList ?? [...storedDenyList];
-  } else if (requestedDenyList === undefined) {
+  if (request.kind === 'changes') {
+    const enabled = normalizedSet(request.enable);
+    const disabled = normalizedSet(request.disable);
+    allowed = [...current, ...enabled].filter(modelId => !disabled.has(modelId));
+    modelDenyList = modelDenyListForUpdateWithoutCatalog(settings, request) ?? [];
+  } else if (request.kind === 'allow') {
+    const requestedAllowed = normalizedSet(request.modelAllowList);
     allowed = [...requestedAllowed].filter(
       modelId => current.has(modelId) || storedDenied.has(modelId)
     );
@@ -223,11 +243,9 @@ export function modelAccessListsForUpdate(params: {
       ...[...current].filter(modelId => !requestedAllowed.has(modelId)).toSorted(),
     ]);
   } else {
-    allowed = [...current, ...[...requestedAllowed].filter(modelId => storedDenied.has(modelId))];
-    modelDenyList = dedupeModelIds([
-      ...requestedDenyList,
-      ...storedDenyList.filter(modelId => !requestedAllowed.has(normalizeModelId(modelId))),
-    ]);
+    const stillDenied = normalizedSet(request.modelDenyList);
+    allowed = [...current, ...[...storedDenied].filter(modelId => !stillDenied.has(modelId))];
+    modelDenyList = dedupeModelIds(request.modelDenyList);
   }
   return classifyModelAccessLists({
     modelAllowList: allowed,
@@ -238,7 +256,7 @@ export function modelAccessListsForUpdate(params: {
 }
 
 /** Normalized model ids without duplicates, in their first-seen order. */
-export function dedupeModelIds(modelIds: readonly string[]): string[] {
+function dedupeModelIds(modelIds: readonly string[]): string[] {
   return [...new Set(modelIds.map(normalizeModelId))];
 }
 
@@ -300,6 +318,18 @@ export async function isSnapshotSuperseded(
   if (snapshotId === undefined) return false;
   const currentSnapshotId = await readCurrentSnapshotId(tx);
   return currentSnapshotId !== null && currentSnapshotId > snapshotId;
+}
+
+/**
+ * Advisory lock key hashed from a stable identifier. The provider sync publishes each snapshot
+ * under it exclusively, which also serializes overlapping syncs, and every reconcile batch holds it
+ * shared while it writes.
+ */
+const SNAPSHOT_PUBLICATION_LOCK_KEY = 'sync-providers:snapshot';
+
+/** Taken exclusively by the transaction that publishes a `models_by_provider` snapshot. */
+export async function lockSnapshotPublication(tx: DrizzleTransaction): Promise<void> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${SNAPSHOT_PUBLICATION_LOCK_KEY}))`);
 }
 
 export const MODEL_ALLOW_LIST_RECONCILE_BATCH_SIZE = 1_000;
@@ -398,7 +428,7 @@ function reconcileSql(settings: SQL) {
 export type ReconcileModelAllowListsResult = {
   updatedCount: number;
   /**
-   * `budget_exhausted`, `superseded` and `lock_timeout` (a batch waited too long for a row lock)
+   * `budget_exhausted`, `superseded` and `lock_timeout` (a batch waited too long for a lock)
    * leave the remaining organizations to a later cycle.
    */
   status: 'complete' | 'budget_exhausted' | 'superseded' | 'lock_timeout';
@@ -417,11 +447,9 @@ export type ReconcileModelAllowListsResult = {
  * the lists in SQL and only writes rows that still differ. Under READ COMMITTED, a row that changed
  * after the batch was selected is re-checked and recomputed from its committed settings, so a
  * concurrent `updateAllowLists` change is kept. A batch writes nothing once a newer snapshot than
- * `snapshotId` is visible, and the pass then stops. A newer sync that publishes while a batch runs
- * can still have a few of its rows written with this catalog. That can only disable models: the
- * newer catalog's new models, which the newer pass or the next one classifies, and a model an
- * admin enabled from the newer catalog in that window, which becomes unseen again and is then
- * classified by the policy. It starts no new batch after `deadline` (epoch milliseconds), but always runs the first
+ * `snapshotId` is visible, and the pass then stops. Each batch holds the snapshot publication lock
+ * shared (`lockSnapshotPublication`), so a newer snapshot is either visible to its whole `UPDATE`,
+ * which then writes nothing, or published only after it commits. It starts no new batch after `deadline` (epoch milliseconds), but always runs the first
  * one, so every cycle makes progress; a batch waits at most `RECONCILE_LOCK_TIMEOUT` for row locks
  * and runs at most `RECONCILE_STATEMENT_TIMEOUT`, so that one batch stays well inside the time the
  * sync leaves after its cutoff. Whatever it does not reach is picked up by the next cycle.
@@ -480,6 +508,13 @@ export async function reconcileModelAllowLists(params: {
       updated = await db.transaction(async tx => {
         await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${RECONCILE_LOCK_TIMEOUT}'`));
         await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${RECONCILE_STATEMENT_TIMEOUT}'`));
+        // No snapshot can be published while the batch writes, so the newer-snapshot check below
+        // stays true until it commits. Without it, a batch whose statement started before a newer
+        // snapshot committed could recompute a row a newer writer just updated against its older
+        // catalog, and deny a model the newer catalog dropped, which would then stay denied.
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock_shared(hashtext(${SNAPSHOT_PUBLICATION_LOCK_KEY}))`
+        );
         const { rows } = await tx.execute<{ id: string }>(sql`
       WITH ${paramsCte}
       UPDATE ${organizations}

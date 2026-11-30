@@ -485,9 +485,10 @@ describe('organizations settings trpc router', () => {
         expect(result.settings.model_allow_list_version).toBe(1);
       });
 
-      it('keeps the obsolete provider_deny_list through a settings write', async () => {
+      it('keeps the obsolete provider keys through a settings write', async () => {
         await mutateOrganizationSettings(allowListOrg.id, () => ({
           provider_deny_list: ['legacy-provider'],
+          provider_policy_mode: 'allow',
         }));
         await storeCatalogSnapshot();
         const caller = await createCallerForUser(owner.id);
@@ -498,7 +499,10 @@ describe('organizations settings trpc router', () => {
         });
 
         const updatedOrg = await getOrganizationById(allowListOrg.id);
-        expect(updatedOrg?.settings.provider_deny_list).toEqual(['legacy-provider']);
+        expect(updatedOrg?.settings).toMatchObject({
+          provider_deny_list: ['legacy-provider'],
+          provider_policy_mode: 'allow',
+        });
       });
 
       it('takes an allow list sent alone and derives the deny list', async () => {
@@ -528,16 +532,17 @@ describe('organizations settings trpc router', () => {
           model_allow_list_version: 1 as const,
         };
 
-        it('keeps a catalog model the client listed in neither list disabled', async () => {
+        it('applies only the changes a form made', async () => {
           await mutateOrganizationSettings(allowListOrg.id, () => policySettings);
           await storeCatalogSnapshot();
           const caller = await createCallerForUser(owner.id);
 
-          // openai/gpt-4.1 joined the catalog after the client loaded its form.
+          // openai/gpt-4.1 joined the catalog after the form loaded. The deny list is what older
+          // servers apply; this one takes the changes.
           const result = await caller.organizations.settings.updateAllowLists({
             organizationId: allowListOrg.id,
+            model_changes: { enable: ['anthropic/claude-3-opus'], disable: ['openai/gpt-4o'] },
             model_deny_list: ['openai/gpt-4o'],
-            model_allow_list: ['anthropic/claude-3-opus'],
           });
 
           expect(result.settings).toMatchObject({
@@ -547,21 +552,26 @@ describe('organizations settings trpc router', () => {
           });
         });
 
-        it('keeps a model new since the form loaded disabled with the payload the forms send', async () => {
+        it('does not let repeated saves from a stale form enable a model the policy disabled', async () => {
           await mutateOrganizationSettings(allowListOrg.id, () => policySettings);
           await storeCatalogSnapshot();
           const caller = await createCallerForUser(owner.id);
 
-          // The form's catalog has openai/gpt-4.1, which is on neither stored list, so it lists it
-          // as allowed. An unrelated change must not enable it.
-          const result = await caller.organizations.settings.updateAllowLists({
-            organizationId: allowListOrg.id,
-            model_deny_list: ['anthropic/claude-3-opus'],
-            model_allow_list: ['openai/gpt-4.1', 'openai/gpt-4o'],
-            provider_allow_list: ['openai'],
-          });
+          // The form shows openai/gpt-4.1, new since it loaded, as enabled; the admin only changes
+          // providers, twice.
+          for (let save = 0; save < 2; save++) {
+            await caller.organizations.settings.updateAllowLists({
+              organizationId: allowListOrg.id,
+              provider_allow_list: ['openai'],
+            });
+            await caller.organizations.settings.updateAllowLists({
+              organizationId: allowListOrg.id,
+              model_changes: { enable: [], disable: [] },
+              model_deny_list: ['anthropic/claude-3-opus'],
+            });
+          }
 
-          expect(result.settings).toMatchObject({
+          expect((await getOrganizationById(allowListOrg.id))?.settings).toMatchObject({
             model_allow_list: ['openai/gpt-4o'],
             model_deny_list: ['anthropic/claude-3-opus', 'openai/gpt-4.1'],
           });

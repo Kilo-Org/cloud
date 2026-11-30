@@ -25,8 +25,9 @@ import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/orga
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { getEffectiveModelRestrictions } from '@/lib/organizations/model-restrictions';
 import {
-  dedupeModelIds,
   modelAccessListsForUpdate,
+  modelDenyListForUpdateWithoutCatalog,
+  type ModelAccessRequest,
   readCurrentModelCatalog,
   readModelCatalogUnderLock,
   withModelAllowList,
@@ -213,14 +214,25 @@ async function assertActiveOrganizationAutoTargetsAllowed(
   }
 }
 
-// Current clients send both model lists, split from the catalog they show; older mobile clients
-// send only `model_deny_list`, which is obsolete but still accepted. See
+// At most one model input applies, in this order: `model_changes` (the web and mobile forms),
+// `model_allow_list` (API callers), `model_deny_list` (obsolete, sent by older mobile builds). A
+// client may send a lower one too, for servers that predate the higher one. See
 // `modelAccessListsForUpdate` for how each is applied.
 const UpdateAllowListsInputSchema = OrganizationIdInputSchema.extend({
   provider_allow_list: z.array(z.string()).optional(),
-  model_deny_list: z.array(z.string()).optional(),
+  model_changes: z.object({ enable: z.array(z.string()), disable: z.array(z.string()) }).optional(),
   model_allow_list: z.array(z.string()).optional(),
+  model_deny_list: z.array(z.string()).optional(),
 });
+
+function modelAccessRequest(
+  input: z.infer<typeof UpdateAllowListsInputSchema>
+): ModelAccessRequest | undefined {
+  if (input.model_changes) return { kind: 'changes', ...input.model_changes };
+  if (input.model_allow_list) return { kind: 'allow', modelAllowList: input.model_allow_list };
+  if (input.model_deny_list) return { kind: 'deny', modelDenyList: input.model_deny_list };
+  return undefined;
+}
 
 async function validateOrganizationDefaultModel(
   organization: NonNullable<Awaited<ReturnType<typeof getOrganizationById>>>,
@@ -591,8 +603,8 @@ export const organizationsSettingsRouter = createTRPCRouter({
     .input(UpdateAllowListsInputSchema)
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {
-      const { organizationId, provider_allow_list, model_deny_list, model_allow_list } = input;
-      const updatesModelLists = model_deny_list !== undefined || model_allow_list !== undefined;
+      const { organizationId, provider_allow_list } = input;
+      const modelRequest = modelAccessRequest(input);
       const existingOrg = await getOrganizationById(organizationId);
       if (!existingOrg) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
@@ -604,7 +616,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
         });
       }
 
-      const prefetchedCatalog = updatesModelLists ? await readCurrentModelCatalog(db) : null;
+      const prefetchedCatalog = modelRequest ? await readCurrentModelCatalog(db) : null;
       let previousSettings: OrganizationSettings | undefined;
       const updatedSettings = await db.transaction(async tx => {
         await bumpOrganizationGroupPolicyRevision(tx, organizationId, ctx.user.id);
@@ -624,21 +636,23 @@ export const organizationsSettingsRouter = createTRPCRouter({
               settingsUpdate.provider_allow_list =
                 normalizeInferenceProviderIds(provider_allow_list);
             }
-            if (updatesModelLists) {
+            if (modelRequest) {
               const catalog = await readModelCatalogUnderLock(tx, prefetchedCatalog);
+              // Without a snapshot the allow list can't be computed; the deny list applies until
+              // the first sync initializes it.
+              const modelDenyListWithoutCatalog = catalog
+                ? undefined
+                : modelDenyListForUpdateWithoutCatalog(currentSettings, modelRequest);
               if (catalog) {
                 const lists = modelAccessListsForUpdate({
                   settings: currentSettings,
                   catalog: catalog.modelIds,
-                  modelAllowList: model_allow_list,
-                  modelDenyList: model_deny_list,
+                  request: modelRequest,
                 });
                 settingsUpdate.model_deny_list = lists.modelDenyList;
                 settingsUpdate = withModelAllowList(settingsUpdate, lists.modelAllowList);
-              } else if (model_deny_list !== undefined) {
-                // Without a snapshot the allow list can't be computed; the deny list applies until
-                // the first sync initializes it.
-                settingsUpdate.model_deny_list = dedupeModelIds(model_deny_list);
+              } else if (modelDenyListWithoutCatalog) {
+                settingsUpdate.model_deny_list = modelDenyListWithoutCatalog;
                 settingsUpdate = withModelAllowList(settingsUpdate, undefined);
               } else {
                 throw new TRPCError({
@@ -648,7 +662,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
               }
             }
             if (
-              (provider_allow_list !== undefined || updatesModelLists) &&
+              (provider_allow_list !== undefined || modelRequest) &&
               currentSettings.default_model &&
               currentSettings.default_model !== ORG_AUTO_MODEL.id
             ) {

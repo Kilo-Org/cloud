@@ -9,6 +9,7 @@ import {
   getCatalogModelIds,
   modelAccessListsAfterSync,
   modelAccessListsForUpdate,
+  modelDenyListForUpdateWithoutCatalog,
   modelIdListsEqual,
   withModelAllowList,
 } from '@/lib/organizations/model-allow-list';
@@ -195,173 +196,61 @@ describe('modelAccessListsAfterSync', () => {
 
 describe('modelAccessListsForUpdate', () => {
   const catalog = new Set(['a/model', 'b/model', 'c/model', 'new/model']);
+  // new/model joined the catalog after the lists were last written.
+  const stored = {
+    model_allow_list: ['a/model', 'b/model'],
+    model_allow_list_version: 1 as const,
+    model_deny_list: ['c/model', 'off/catalog'],
+  };
+  const bothPolicyStates = [false, true].map(disable_new_models => ({
+    settings: { ...stored, disable_new_models },
+    unseen: disable_new_models
+      ? { modelAllowList: [], modelDenyList: ['new/model'] }
+      : { modelAllowList: ['new/model'], modelDenyList: [] },
+  }));
 
-  test('keeps a stored-denied model the client lists in neither list disabled in both policy states', () => {
-    for (const disable_new_models of [false, true]) {
-      expect(
-        modelAccessListsForUpdate({
-          settings: {
-            disable_new_models,
-            model_allow_list: ['a/model', 'b/model', 'new/model'],
-            model_allow_list_version: 1,
-            model_deny_list: ['c/model'],
-          },
-          catalog,
-          modelDenyList: [],
-          modelAllowList: ['a/model', 'b/model'],
-        })
-      ).toEqual({
-        modelAllowList: ['a/model', 'b/model', 'new/model'],
-        modelDenyList: ['c/model'],
-      });
-    }
-  });
-
-  describe('without disable_new_models', () => {
-    test('applies the changes the client made, starting from the fallback for an unmarked list', () => {
-      expect(
-        modelAccessListsForUpdate({
-          settings: { model_deny_list: ['a/model'] },
-          catalog,
-          modelDenyList: ['b/model:free', 'b/model', 'off/catalog'],
-          modelAllowList: ['a/model', 'c/model'],
-        })
-      ).toEqual({
-        modelAllowList: ['a/model', 'c/model', 'new/model'],
-        modelDenyList: ['b/model', 'off/catalog'],
-      });
+  describe('changes', () => {
+    test('enables and disables exactly the models it names, in both policy states', () => {
+      for (const { settings, unseen } of bothPolicyStates) {
+        expect(
+          modelAccessListsForUpdate({
+            settings,
+            catalog,
+            request: { kind: 'changes', enable: ['c/model:free'], disable: ['a/model'] },
+          })
+        ).toEqual({
+          modelAllowList: ['b/model', 'c/model', ...unseen.modelAllowList].toSorted(),
+          modelDenyList: ['off/catalog', 'a/model', ...unseen.modelDenyList],
+        });
+      }
     });
 
-    test('enables a model the organization has not seen unless the client disables it', () => {
+    test('leaves models it does not name alone, whatever a stale form shows', () => {
+      // The form was loaded before new/model and before another admin disabled b/model.
       expect(
         modelAccessListsForUpdate({
           settings: {
-            model_allow_list: ['a/model', 'b/model'],
-            model_allow_list_version: 1,
-            model_deny_list: ['c/model'],
+            ...stored,
+            disable_new_models: true,
+            model_deny_list: ['b/model', 'c/model'],
           },
           catalog,
-          modelDenyList: ['c/model', 'new/model'],
-          modelAllowList: ['b/model'],
-        })
-      ).toEqual({
-        modelAllowList: ['a/model', 'b/model'],
-        modelDenyList: ['c/model', 'new/model'],
-      });
-      expect(
-        modelAccessListsForUpdate({
-          settings: {
-            model_allow_list: ['a/model', 'b/model'],
-            model_allow_list_version: 1,
-            model_deny_list: ['c/model'],
-          },
-          catalog,
-          modelDenyList: ['c/model'],
-          modelAllowList: ['a/model', 'b/model'],
-        })
-      ).toEqual({
-        modelAllowList: ['a/model', 'b/model', 'new/model'],
-        modelDenyList: ['c/model'],
-      });
-    });
-
-    test('enables an unseen model on a deny-only save from an older client', () => {
-      expect(
-        modelAccessListsForUpdate({
-          settings: {
-            model_allow_list: ['a/model', 'b/model'],
-            model_allow_list_version: 1,
-            model_deny_list: ['c/model'],
-          },
-          catalog,
-          modelDenyList: ['b/model'],
-          modelAllowList: undefined,
-        })
-      ).toEqual({
-        modelAllowList: ['a/model', 'c/model', 'new/model'],
-        modelDenyList: ['b/model'],
-      });
-    });
-
-    test('derives the deny list from an allow list sent alone', () => {
-      expect(
-        modelAccessListsForUpdate({
-          settings: { model_deny_list: ['off/catalog', 'gone/model', 'a/model'] },
-          catalog,
-          modelDenyList: undefined,
-          modelAllowList: ['a/model', 'gone/model'],
+          request: { kind: 'changes', enable: [], disable: [] },
         })
       ).toEqual({
         modelAllowList: ['a/model'],
-        modelDenyList: ['off/catalog', 'b/model', 'c/model', 'new/model'],
-      });
-    });
-  });
-
-  describe('with disable_new_models', () => {
-    const settings = {
-      disable_new_models: true,
-      model_allow_list: ['a/model', 'b/model'],
-      model_allow_list_version: 1 as const,
-      model_deny_list: ['c/model', 'new/model'],
-    };
-
-    test('keeps a model the client listed in neither list in its current state', () => {
-      expect(
-        modelAccessListsForUpdate({
-          settings: { ...settings, model_deny_list: ['c/model'] },
-          catalog,
-          modelDenyList: ['a/model'],
-          modelAllowList: ['b/model', 'c/model'],
-        })
-      ).toEqual({
-        modelAllowList: ['b/model', 'c/model'],
-        modelDenyList: ['a/model', 'new/model'],
+        modelDenyList: ['b/model', 'c/model', 'new/model'],
       });
     });
 
-    test('does not enable a catalog model the organization has not classified yet', () => {
-      // What the forms send for a model new since they loaded: it is not on the loaded deny list,
-      // so it is listed as allowed.
+    test('lets a disable win over an enable of the same model', () => {
       expect(
         modelAccessListsForUpdate({
-          settings: { ...settings, model_deny_list: ['c/model'] },
+          settings: stored,
           catalog,
-          modelDenyList: ['c/model'],
-          modelAllowList: ['a/model', 'b/model', 'new/model'],
-        })
-      ).toEqual({
-        modelAllowList: ['a/model', 'b/model'],
-        modelDenyList: ['c/model', 'new/model'],
-      });
-    });
-
-    test('treats an allow list sent alone as the complete list', () => {
-      expect(
-        modelAccessListsForUpdate({
-          settings,
-          catalog,
-          modelDenyList: undefined,
-          modelAllowList: ['c/model'],
-        })
-      ).toEqual({
-        modelAllowList: ['c/model'],
-        modelDenyList: ['new/model', 'a/model', 'b/model'],
-      });
-    });
-
-    test('enables only the models a deny list sent alone no longer denies', () => {
-      expect(
-        modelAccessListsForUpdate({
-          settings,
-          catalog,
-          modelDenyList: ['new/model', 'b/model'],
-          modelAllowList: undefined,
-        })
-      ).toEqual({
-        modelAllowList: ['a/model', 'c/model'],
-        modelDenyList: ['new/model', 'b/model'],
-      });
+          request: { kind: 'changes', enable: ['c/model'], disable: ['c/model'] },
+        }).modelAllowList
+      ).toEqual(['a/model', 'b/model', 'new/model']);
     });
 
     test('starts an uninitialized list from the catalog minus the stored deny list', () => {
@@ -369,14 +258,66 @@ describe('modelAccessListsForUpdate', () => {
         modelAccessListsForUpdate({
           settings: { disable_new_models: true, model_deny_list: ['c/model'] },
           catalog,
-          modelDenyList: ['c/model', 'a/model'],
-          modelAllowList: ['b/model'],
+          request: { kind: 'changes', enable: [], disable: ['a/model'] },
         })
       ).toEqual({
         modelAllowList: ['b/model', 'new/model'],
         modelDenyList: ['c/model', 'a/model'],
       });
     });
+  });
+
+  describe('allow', () => {
+    test('is the complete list among seen models; unseen ones follow the policy', () => {
+      for (const { settings, unseen } of bothPolicyStates) {
+        expect(
+          modelAccessListsForUpdate({
+            settings,
+            catalog,
+            request: { kind: 'allow', modelAllowList: ['c/model', 'off/catalog', 'new/model'] },
+          })
+        ).toEqual({
+          modelAllowList: ['c/model', ...unseen.modelAllowList],
+          modelDenyList: ['a/model', 'b/model', ...unseen.modelDenyList],
+        });
+      }
+    });
+  });
+
+  describe('deny', () => {
+    test('enables the stored-denied models it no longer lists; unseen ones follow the policy', () => {
+      for (const { settings, unseen } of bothPolicyStates) {
+        expect(
+          modelAccessListsForUpdate({
+            settings,
+            catalog,
+            request: { kind: 'deny', modelDenyList: ['b/model:free', 'b/model'] },
+          })
+        ).toEqual({
+          modelAllowList: ['a/model', 'c/model', ...unseen.modelAllowList],
+          modelDenyList: ['b/model', ...unseen.modelDenyList],
+        });
+      }
+    });
+  });
+});
+
+describe('modelDenyListForUpdateWithoutCatalog', () => {
+  test('applies changes and deny lists to the stored deny list, and needs a catalog for allow', () => {
+    const settings = { model_deny_list: ['a/model', 'b/model'] };
+    expect(
+      modelDenyListForUpdateWithoutCatalog(settings, {
+        kind: 'changes',
+        enable: ['a/model'],
+        disable: ['c/model'],
+      })
+    ).toEqual(['b/model', 'c/model']);
+    expect(
+      modelDenyListForUpdateWithoutCatalog(settings, { kind: 'deny', modelDenyList: ['d/model'] })
+    ).toEqual(['d/model']);
+    expect(
+      modelDenyListForUpdateWithoutCatalog(settings, { kind: 'allow', modelAllowList: [] })
+    ).toBeUndefined();
   });
 });
 

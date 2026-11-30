@@ -1237,6 +1237,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:browser-sessions.end': 'UTS',
     'uts:api-credentials.revoke': 'UTS',
     'uts:token-exchange': 'UTS',
+    'uts:bot-token.mint': 'UTS',
     'ai-gateway-secure-proxy:request.forward': 'phase 4',
     'usage-ingest:usage.publish': 'phase 4',
     'web:usage.record': 'phase 4',

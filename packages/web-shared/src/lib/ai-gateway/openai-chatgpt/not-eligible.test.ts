@@ -9,6 +9,7 @@ import { and, eq, isNull } from 'drizzle-orm';
 import { openai_chatgpt_connections } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { isChatGptUserNotEligible, probeOpenAiChatGptEligibility } from './eligibility';
 import {
   getOpenAiChatGptConnection,
@@ -73,7 +74,10 @@ describe('probeOpenAiChatGptEligibility', () => {
 
     await expect(probeOpenAiChatGptEligibility('token')).resolves.toBe(false);
     const init = fetchMock.mock.calls[0][1];
-    expect(init?.headers).toMatchObject({ 'OpenAI-On-Behalf-Of-Token': 'token' });
+    expect(init?.headers).toMatchObject({
+      Authorization: 'Bearer partner-key',
+      'OpenAI-On-Behalf-Of-Token': 'token',
+    });
   });
 
   it.each([
@@ -90,6 +94,21 @@ describe('probeOpenAiChatGptEligibility', () => {
     fetchMock.mockRejectedValue(new Error('timeout'));
 
     await expect(probeOpenAiChatGptEligibility('token')).resolves.toBe(true);
+  });
+
+  it('does not trim away a line break in the selected partner key or make a request', async () => {
+    const previousReader = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(async () => 'partner-fixture\r\n');
+    fetchMock.mockResolvedValue(new Response('{}'));
+
+    try {
+      await expect(probeOpenAiChatGptEligibility('token')).rejects.toThrow(
+        /^Invalid provider credential header$/
+      );
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = previousReader;
+    }
   });
 });
 

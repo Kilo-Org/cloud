@@ -1,6 +1,30 @@
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getEnvVariable, requireEnv } from '@kilocode/web-shared/lib/dotenvx';
 import 'server-only';
+import type { GATEWAY_PRODUCTION_SECRET_NAMES } from '@kilocode/web-shared/lib/ai-gateway/production-secret-names';
+
+export type DeploymentEnvironment = { VERCEL_ENV?: string; VERCEL_TARGET_ENV?: string };
+
+const deploymentEnvironment: DeploymentEnvironment = {
+  VERCEL_ENV: process.env.VERCEL_ENV,
+  VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+};
+
+// Vercel sets both values to `production` only on a production deployment of the production
+// target; a staging, preview or local runtime never has both, whatever its NODE_ENV.
+function isConfirmedVercelProduction(env: DeploymentEnvironment): boolean {
+  return env.VERCEL_ENV === 'production' && env.VERCEL_TARGET_ENV === 'production';
+}
+
+// Config can load before instrumentation registers the secret reader.
+const gatewayUsesStsSecrets =
+  process.env.KILO_STS_WORKLOAD === 'ai-gateway' &&
+  process.env.SECRETS_SOURCE === 'sts' &&
+  isConfirmedVercelProduction(deploymentEnvironment);
+
+function gatewaySecretEnvFallback(name: (typeof GATEWAY_PRODUCTION_SECRET_NAMES)[number]): string {
+  return gatewayUsesStsSecrets ? '' : getEnvVariable(name);
+}
 
 export const IS_IN_AUTOMATED_TEST = !!getEnvVariable('IS_IN_AUTOMATED_TEST');
 export const PAID_CREDIT_EXPIRATION_EFFECTIVE_AT =
@@ -55,13 +79,12 @@ export const BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL =
   getEnvVariable('BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL') || '';
 export const LINKEDIN_CLIENT_ID = getEnvVariable('LINKEDIN_CLIENT_ID');
 export const LINKEDIN_CLIENT_SECRET = getEnvVariable('LINKEDIN_CLIENT_SECRET');
-export const NEXTAUTH_SECRET = getEnvVariable('NEXTAUTH_SECRET');
+export const NEXTAUTH_SECRET = gatewaySecretEnvFallback('NEXTAUTH_SECRET');
 export const PAGES_AUTH_SECRET = getEnvVariable('PAGES_AUTH_SECRET');
 export const PAGES_DEV_AUTH_SECRET = getEnvVariable('PAGES_DEV_AUTH_SECRET');
-export const OPENROUTER_API_KEY = getEnvVariable('OPENROUTER_API_KEY');
-export const MISTRAL_API_KEY = getEnvVariable('MISTRAL_API_KEY');
+export const MISTRAL_API_KEY = gatewaySecretEnvFallback('MISTRAL_API_KEY');
 export const EXA_API_KEY = getEnvVariable('EXA_API_KEY');
-export const INTERNAL_API_SECRET = getEnvVariable('INTERNAL_API_SECRET');
+export const INTERNAL_API_SECRET = gatewaySecretEnvFallback('INTERNAL_API_SECRET');
 export const CODE_REVIEW_HEALTH_SECRET = getEnvVariable('CODE_REVIEW_HEALTH_SECRET');
 export const UPTIME_PROBE_SECRET = getEnvVariable('UPTIME_PROBE_SECRET');
 export const MODELS_HEALTH_SECRET = getEnvVariable('MODELS_HEALTH_SECRET');
@@ -311,19 +334,6 @@ export const COMPOSIO_AGENTS_API_BASE_URL =
 export const COMPOSIO_API_BASE_URL =
   getEnvVariable('COMPOSIO_API_BASE_URL') || 'https://backend.composio.dev';
 
-export type DeploymentEnvironment = { VERCEL_ENV?: string; VERCEL_TARGET_ENV?: string };
-
-const deploymentEnvironment: DeploymentEnvironment = {
-  VERCEL_ENV: process.env.VERCEL_ENV,
-  VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
-};
-
-// Vercel sets both values to `production` only on a production deployment of the production
-// target; a staging, preview or local runtime never has both, whatever its NODE_ENV.
-function isConfirmedVercelProduction(env: DeploymentEnvironment): boolean {
-  return env.VERCEL_ENV === 'production' && env.VERCEL_TARGET_ENV === 'production';
-}
-
 // A fully qualified name (trailing dots) and any scheme or port still reach the same host.
 function urlHost(value: string): string | null {
   try {
@@ -495,7 +505,9 @@ export const NOTIFICATIONS_WORKER_URL = getEnvVariable('NOTIFICATIONS_WORKER_URL
 
 // Auto routing worker
 export const AUTO_ROUTING_WORKER_URL = getEnvVariable('AUTO_ROUTING_WORKER_URL') || '';
-export const AUTO_ROUTING_DECISION_SECRET = getEnvVariable('AUTO_ROUTING_DECISION_SECRET') || '';
+export const AUTO_ROUTING_DECISION_SECRET = gatewaySecretEnvFallback(
+  'AUTO_ROUTING_DECISION_SECRET'
+);
 
 // Auto routing benchmark worker
 export const AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH = getEnvVariable(
@@ -535,7 +547,9 @@ export const GOOGLE_WEB_RISK_API_KEY = getEnvVariable('GOOGLE_WEB_RISK_API_KEY')
 
 // Agent observability ingest service
 export const O11Y_SERVICE_URL = getEnvVariable('O11Y_SERVICE_URL') || '';
-export const O11Y_KILO_GATEWAY_CLIENT_SECRET = getEnvVariable('O11Y_KILO_GATEWAY_CLIENT_SECRET');
+export const O11Y_KILO_GATEWAY_CLIENT_SECRET = gatewaySecretEnvFallback(
+  'O11Y_KILO_GATEWAY_CLIENT_SECRET'
+);
 export const O11Y_API_METRICS_SENDER_AUTH = getEnvVariable('O11Y_API_METRICS_SENDER_AUTH');
 export const O11Y_ALERTING_SENDER_AUTH = getEnvVariable('O11Y_ALERTING_SENDER_AUTH');
 // The credential the AI Gateway presents to the Secure Proxy (providers/secure-proxy-sender.ts):

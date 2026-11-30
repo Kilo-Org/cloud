@@ -5,21 +5,31 @@ import type {
   TransformRequestContext,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { GatewayChatApiKindSchema } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import {
+  providerApiKeyHeaderValue,
+  type ProviderApiKeyFormat,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 
 export type GatewaySecretName = 'OPENROUTER_API_KEY' | 'AI_GATEWAY_PROVIDER_API_KEY';
 
 /**
- * The key a request sends: a literal key as is, or the Kilo gateway key, read now. Call it only
- * where a request sends the key, so a request that does not use the gateway reads nothing. Under
- * `SECRETS_SOURCE=sts` a failed read rejects; it never falls back to the environment.
+ * Resolve the key at send time and validate it before any transport can report its contents.
+ * SDKs that construct their own Authorization header get the original key in the default raw
+ * format. Under `SECRETS_SOURCE=sts` a failed read rejects; it never falls back to the environment.
  */
-export async function resolveProviderApiKey(apiKey: Provider['apiKey']): Promise<string> {
-  if (typeof apiKey === 'string') return apiKey;
-  return apiKey.serverSecret === 'AI_GATEWAY_PROVIDER_API_KEY'
-    ? readServerSecret(apiKey.serverSecret, getEnvVariable('VERCEL_AI_GATEWAY_API_KEY'))
-    : readServerSecret(apiKey.serverSecret);
+export async function resolveProviderApiKey(
+  apiKey: Provider['apiKey'],
+  format: ProviderApiKeyFormat = 'raw'
+): Promise<string> {
+  const key =
+    typeof apiKey === 'string'
+      ? apiKey
+      : apiKey.serverSecret === 'AI_GATEWAY_PROVIDER_API_KEY'
+        ? await readServerSecret(apiKey.serverSecret, getEnvVariable('VERCEL_AI_GATEWAY_API_KEY'))
+        : await readServerSecret(apiKey.serverSecret);
+  return providerApiKeyHeaderValue(key, format);
 }
 
 export function defineGatewayProvider<

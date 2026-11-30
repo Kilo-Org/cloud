@@ -61,7 +61,7 @@ const LOGGED_MODEL_ID_LIMIT = 20;
 async function gatewayHeaders(gateway: Provider) {
   return {
     ...ATTRIBUTION_HEADERS,
-    authorization: `Bearer ${await resolveProviderApiKey(gateway.apiKey)}`,
+    authorization: await resolveProviderApiKey(gateway.apiKey, 'bearer'),
   };
 }
 

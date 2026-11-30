@@ -18,6 +18,7 @@ import type {
   EnkryptUnavailableReason,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
 import { MAX_ENKRYPT_CREDITS_PER_CALL } from '@kilocode/usage-contracts';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { EnkryptRequestLog } from '@kilocode/web-shared/lib/r2/api-request-log';
 
@@ -320,7 +321,10 @@ async function detectOnce(
   try {
     response = await deps.fetch(ENKRYPT_DETECT_URL, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', apikey: deps.apiKey },
+      headers: {
+        'content-type': 'application/json',
+        apikey: providerApiKeyHeaderValue(deps.apiKey, 'raw'),
+      },
       body,
       signal,
     });

@@ -8,6 +8,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/local-fake-llm';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import {
   OpenRouterModelsResponseSchema,
@@ -528,17 +529,17 @@ function openRouterCatalogueHeaders(authorization: string) {
  * The transport policy of one live OpenRouter catalogue request: a GET, no cache, and the
  * catalogue timeout. Only the credential differs between the readers.
  */
-function openRouterCatalogueFetchInit(authorization: string): RequestInit {
+function openRouterCatalogueFetchInit(headers: Record<string, string>): RequestInit {
   return {
     method: 'GET',
-    headers: openRouterCatalogueHeaders(authorization),
+    headers,
     cache: 'no-store',
     signal: AbortSignal.timeout(OPENROUTER_MODELS_FETCH_TIMEOUT_MS),
   };
 }
 
 async function openRouterModelsHeaders() {
-  return openRouterCatalogueHeaders(`Bearer ${await resolveProviderApiKey(OPENROUTER.apiKey)}`);
+  return openRouterCatalogueHeaders(await resolveProviderApiKey(OPENROUTER.apiKey, 'bearer'));
 }
 
 function parseOpenRouterModels(
@@ -589,7 +590,7 @@ function createOpenRouterModelsReader(
     fetchFallback: async () =>
       fetchOpenRouterModels(
         source.url,
-        openRouterCatalogueFetchInit(`Bearer ${await resolveProviderApiKey(OPENROUTER.apiKey)}`),
+        openRouterCatalogueFetchInit(await openRouterModelsHeaders()),
         { subject, endpoint }
       ),
   });
@@ -668,7 +669,9 @@ export async function getOpenRouterTranscriptionModels(): Promise<OpenRouterMode
   }
   return fetchOpenRouterModels(
     localFakeModelsUrl,
-    openRouterCatalogueFetchInit(`Bearer ${LOCAL_FAKE_LLM_API_KEY}`),
+    openRouterCatalogueFetchInit(
+      openRouterCatalogueHeaders(providerApiKeyHeaderValue(LOCAL_FAKE_LLM_API_KEY, 'bearer'))
+    ),
     TRANSCRIPTION_CATALOGUE
   );
 }

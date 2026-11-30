@@ -1,4 +1,6 @@
-import { describe, it, expect } from '@jest/globals';
+import { describe, it, expect, jest } from '@jest/globals';
+import { GATEWAY_PRODUCTION_SECRET_NAMES } from './ai-gateway/production-secret-names';
+import type * as ConfigServer from './config.server';
 import {
   resolveInstanceUrlTemplate,
   resolveLegacyWorkerUrl,
@@ -198,33 +200,65 @@ describe('resolveLegacyWorkerUrl', () => {
   });
 });
 
-describe('Gateway credentials', () => {
-  it('does not read migrated credentials at configuration import', () => {
-    const secretNames = [
-      'MAILGUN_API_KEY',
-      'OPENAI_CLIENT_SECRET',
-      'USAGE_INGEST_PUBLISH_SECRET',
-      'ENKRYPT_API_KEY',
-      'SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL',
-    ];
-    const secretReads: string[] = [];
-    const env = jest.replaceProperty(
-      process,
-      'env',
-      new Proxy(process.env, {
-        get(target, key, receiver) {
-          if (typeof key === 'string' && secretNames.includes(key)) secretReads.push(key);
-          return Reflect.get(target, key, receiver);
-        },
-      })
-    );
+describe('Gateway credentials at configuration import', () => {
+  const gatewaySts = { KILO_STS_WORKLOAD: 'ai-gateway', SECRETS_SOURCE: 'sts' };
+  const legacyExports = [
+    'NEXTAUTH_SECRET',
+    'INTERNAL_API_SECRET',
+    'MISTRAL_API_KEY',
+    'AUTO_ROUTING_DECISION_SECRET',
+    'O11Y_KILO_GATEWAY_CLIENT_SECRET',
+  ] as const;
+
+  function configEnv(overrides: Partial<NodeJS.ProcessEnv>): NodeJS.ProcessEnv {
+    return {
+      ...process.env,
+      ...Object.fromEntries(legacyExports.map(name => [name, `test-${name}`])),
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+      KILO_STS_WORKLOAD: undefined,
+      SECRETS_SOURCE: undefined,
+      ...overrides,
+    };
+  }
+
+  function withConfig(env: NodeJS.ProcessEnv, use: (config: typeof ConfigServer) => void) {
+    const replacement = jest.replaceProperty(process, 'env', env);
     try {
-      jest.isolateModules(() => {
-        jest.requireActual('./config.server');
-      });
-      expect(secretReads).toEqual([]);
+      jest.isolateModules(() => use(jest.requireActual('./config.server')));
     } finally {
-      env.restore();
+      replacement.restore();
     }
+  }
+
+  it('does not read any enrolled env secret in Gateway production STS mode', () => {
+    const secretNames = new Set<string>(GATEWAY_PRODUCTION_SECRET_NAMES);
+    expect(secretNames.size).toBe(25);
+    const secretReads: string[] = [];
+    const env = new Proxy(configEnv({ ...production, ...gatewaySts }), {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && secretNames.has(key)) secretReads.push(key);
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    withConfig(env, config => {
+      for (const name of legacyExports) expect(config[name]).toBe('');
+    });
+    expect(secretReads).toEqual([]);
+  });
+
+  const legacyEnvironments = [
+    ['Gateway production with env source', { ...production, ...gatewaySts, SECRETS_SOURCE: 'env' }],
+    ['Gateway production with source unset', { ...production, KILO_STS_WORKLOAD: 'ai-gateway' }],
+    ['Web production with STS source', { ...production, SECRETS_SOURCE: 'sts' }],
+    ...outsideProduction.map(
+      ([name, env]) => [`Gateway ${name}`, { ...env, ...gatewaySts }] as const
+    ),
+  ] as const;
+
+  it.each(legacyEnvironments)('keeps the env fallback in %s', (_name, overrides) => {
+    withConfig(configEnv(overrides), config => {
+      for (const name of legacyExports) expect(config[name]).toBe(`test-${name}`);
+    });
   });
 });

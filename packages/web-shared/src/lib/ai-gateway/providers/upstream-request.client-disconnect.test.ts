@@ -3,6 +3,7 @@ import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { OPENROUTER } from './definitions/openrouter';
 import type { OpenRouterChatCompletionRequest } from './openrouter/types';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import type { Provider } from './types';
 import { upstreamRequest } from './upstream-request';
 
 jest.mock('@sentry/nextjs', () => ({
@@ -29,7 +30,7 @@ class ResponseAborted extends Error {
   override readonly name = 'ResponseAborted';
 }
 
-function request(signal: AbortSignal) {
+function request(signal: AbortSignal, provider: Provider = OPENROUTER) {
   const body: OpenRouterChatCompletionRequest = {
     model: 'test-model',
     messages: [{ role: 'user', content: 'test' }],
@@ -40,7 +41,7 @@ function request(signal: AbortSignal) {
     method: 'POST',
     body,
     extraHeaders: {},
-    provider: OPENROUTER,
+    provider,
     signal,
     vercelRequestId: 'iad1::request-id',
     reasoningEffort: null,
@@ -281,14 +282,20 @@ describe('upstreamRequest provider key read', () => {
     expectNoUpstreamFailureLogged();
   });
 
-  it('sends the key it read', async () => {
-    const pending = request(new AbortController().signal);
-    keyRead.resolve('test-gateway-key');
-    const result = await pending;
+  it.each([
+    [null, 'Authorization', 'Bearer MiXeD-Key_+'],
+    ['x-api-key', 'x-api-key', 'MiXeD-Key_+'],
+  ] as const)(
+    'sends the selected key without changing its bytes (%s)',
+    async (apiKeyHeader, name, value) => {
+      const pending = request(new AbortController().signal, { ...OPENROUTER, apiKeyHeader });
+      keyRead.resolve('MiXeD-Key_+');
+      const result = await pending;
 
-    expect(result.type).toBe('success');
-    expect(global.fetch).toHaveBeenCalledTimes(1);
-    const init = jest.mocked(global.fetch).mock.calls[0]?.[1];
-    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-gateway-key');
-  });
+      expect(result.type).toBe('success');
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+      const init = jest.mocked(global.fetch).mock.calls[0]?.[1];
+      expect(new Headers(init?.headers).get(name)).toBe(value);
+    }
+  );
 });

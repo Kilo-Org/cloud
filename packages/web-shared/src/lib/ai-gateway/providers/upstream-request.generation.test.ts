@@ -1,5 +1,7 @@
 import { fetchWithBackoff } from '../../fetchWithBackoff';
-import { captureMessage } from '@sentry/nextjs';
+import { captureException, captureMessage } from '@sentry/nextjs';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { OPENROUTER } from './definitions/openrouter';
 import { fetchGeneration } from './upstream-request';
 import type { Provider } from './types';
 import { VERCEL_AI_GATEWAY } from './definitions/vercel';
@@ -101,6 +103,38 @@ describe('fetchGeneration', () => {
     expect(mockFetchWithBackoff.mock.calls[0]?.[0]).toBe(
       `${VERCEL_AI_GATEWAY.apiUrl}/generation?id=message-id`
     );
+  });
+
+  it('reports only the fixed error for a malformed generation credential without fetching', async () => {
+    const previousReader = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(async () => 'generation-fixture-first\r\ngeneration-fixture-second');
+    const capture = jest.mocked(captureException);
+    capture.mockClear();
+
+    try {
+      const result = fetchGeneration('message-id', OPENROUTER);
+      await jest.advanceTimersByTimeAsync(200);
+
+      await expect(result).resolves.toBeUndefined();
+      expect(mockFetchWithBackoff).not.toHaveBeenCalled();
+      expect(capture).toHaveBeenCalledTimes(1);
+      expect(capture.mock.calls[0]).toEqual([
+        new Error('Invalid provider credential header'),
+        {
+          level: 'info',
+          tags: { source: 'openrouter_generation_fetch' },
+          extra: { messageId: 'message-id' },
+        },
+      ]);
+      expect(capture.mock.calls[0]?.[0]).not.toHaveProperty('cause');
+      expect(capture.mock.calls[0]?.[0]).not.toHaveProperty('data');
+      expect(capture.mock.calls[0]?.[0]).not.toHaveProperty(
+        'stack',
+        expect.stringContaining('generation-fixture-')
+      );
+    } finally {
+      globalThis.__kilocodeServerSecretRead = previousReader;
+    }
   });
 
   it.each([

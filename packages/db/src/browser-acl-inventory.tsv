@@ -30,7 +30,7 @@ ENVIRONMENT.md	985489e72c1fb93c486708b0867bfd70e90163cbb74822b2b323f7edf804dd9d	
 apps/ai-gateway-secure-proxy/src/lib/credential-admission.ts	29611ebeba94d09d79ca1a5fa6ba733dae812a61310650df1480bb4846bdcd77	none
 apps/ai-gateway/AGENTS.md	eaf5a1e9ca52dc64a13146e902012b5ceafcca9e31fd62c23fe1cfca408233ba	none
 apps/ai-gateway/next.config.mjs	bbf8412063d3881bd7d7bb6fb507425ab6f515158a858b4e6a26dea2e4c6108a	none
-apps/ai-gateway/src/instrumentation.ts	59e0bfa62404dc672d2e6bf8b49bfaf2ec0cf9ae0ea5d3cf9f30ca69c34d3a21	none
+apps/ai-gateway/src/instrumentation.ts	c7138ce0cb3ad76af1e031acf4232b1be8dcb5b6f4c38bc2dbc6827ac3698d6a	none
 apps/extension/AGENTS.md	44e9a3e21000c3c9ab957e2f5c7aef46612365d7c8f8308161594f1987020341	none
 apps/extension/entrypoints/background.ts	34b22d53aeef40cb282c94288160688fb23e46e931cb6724c9f99b1110d4c53a	none
 apps/extension/entrypoints/sidepanel/agent-workflow-runtime.test.ts	a3b7e87414792a2301668fd2dbe7c63c83d1aecebe89a458070e3302d8131cd8	none
@@ -825,8 +825,8 @@ packages/web-shared/src/lib/ai-gateway/openai-chatgpt/refresh-terminal-race.test
 packages/web-shared/src/lib/ai-gateway/openai-chatgpt/refresh.test.ts	b3730412ece87f23118236a6e2973bc5dcf1c4e15a56d37e3af96df2541b00d1	none
 packages/web-shared/src/lib/ai-gateway/openai-chatgpt/refresh.ts	282cee79da60aa36dbe73175b4ebd25939a09359cfa5fcce679f6a4ffa7e8846	none
 packages/web-shared/src/lib/ai-gateway/providers/get-provider.public-custom-llm.test.ts	d4581bc33f1bcd2ec21889a7ea53469a364a8bb7e6e7223bad82a19c8c5891c7	none
-packages/web-shared/src/lib/ai-gateway/providers/secure-proxy-sender.ts	fc202e07b10b7e0f27117c3d52e289b1bf99a60126d759024d1d6d81290d2d49	none
-packages/web-shared/src/lib/ai-gateway/providers/upstream-request.ts	ca2eb23493f4ae8bfeddb2e9c0baa1f3da1ea7e4535f2d4e21b2a1a53286a8a1	none
+packages/web-shared/src/lib/ai-gateway/providers/secure-proxy-sender.ts	da7ab0e4a6b4b57e54883a1fa4ca3a0811fc24dee9ba7c679fd3531d4621ee02	none
+packages/web-shared/src/lib/ai-gateway/providers/upstream-request.ts	97cb5aef2bf520eb5556a628c865919958f4a7fd0b6d9ec5be70542a004b3c58	none
 packages/web-shared/src/lib/ai-gateway/typesafe/handler.test.ts	f4e76d4b8348d72d24541b8c0a998ff20a35c9f891d9b1f1edc1ae6264b49289	none
 packages/web-shared/src/lib/ai-gateway/usage-writer-admission.test.ts	a5d285b73556f2892a6f80c0a50299e0c8a8372e8a21dff6c9754e3e7b75e620	none
 packages/web-shared/src/lib/ai-gateway/usage-writer-admission.ts	b6d13061b91d470e6937497e512a2827d3af2464829d3722e42ef10df987436e	none

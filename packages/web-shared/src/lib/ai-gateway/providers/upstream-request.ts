@@ -38,6 +38,7 @@ import { fetchClaudeWithRetry } from '@kilocode/web-shared/lib/auth/claude/http'
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { untilAborted } from '@kilocode/web-shared/lib/until-aborted';
 
 type UpstreamFetchFailureFamily =
@@ -497,17 +498,16 @@ async function sendUpstreamFetch({
         headers.set(key, value);
       }
     } else if (!provider.awsBedrock) {
+      const format = provider.apiKeyHeader === 'x-api-key' ? 'raw' : 'bearer';
       // The read itself is left to finish when the wait ends, since other requests may share it.
-      const apiKey =
+      const value =
         typeof provider.apiKey === 'string'
-          ? provider.apiKey
-          : await untilAborted(resolveProviderApiKey(provider.apiKey), combinedSignal);
-      if (provider.apiKeyHeader === 'x-api-key') headers.set('x-api-key', apiKey);
-      else headers.set('Authorization', `Bearer ${apiKey}`);
+          ? providerApiKeyHeaderValue(provider.apiKey, format)
+          : await untilAborted(resolveProviderApiKey(provider.apiKey, format), combinedSignal);
+      headers.set(provider.apiKeyHeader ?? 'Authorization', value);
     }
   } catch {
     budgetSignal.removeEventListener('abort', onBudgetExceeded);
-    // Header validation errors can include the credential. Never log or return the error.
     const abortedByClient = signal !== undefined && combinedSignal.reason === signal.reason;
     return {
       type: 'error',
@@ -534,7 +534,10 @@ async function sendUpstreamFetch({
     let credentialMode: 'legacy' | 'sts' | null = null;
     if (provider.secureProxy) {
       const credential = await secureProxyCredential({
-        legacySecret: () => resolveProviderApiKey(provider.apiKey),
+        legacySecret: () =>
+          typeof provider.apiKey === 'string'
+            ? provider.apiKey
+            : resolveProviderApiKey(provider.apiKey),
         proxyUrl: provider.secureProxy.url,
         signal: combinedSignal,
       });
@@ -854,13 +857,13 @@ export async function fetchGeneration(messageId: string, provider: Provider) {
   let response: Response;
   try {
     // A failed key read is reported like a failed lookup: the generation cost is not fetched.
-    const apiKey = await resolveProviderApiKey(provider.apiKey);
+    const authorization = await resolveProviderApiKey(provider.apiKey, 'bearer');
     response = await fetchWithBackoff(
       `${provider.apiUrl}/generation?id=${encodeURIComponent(messageId)}`,
       {
         method: 'GET',
         headers: {
-          Authorization: `Bearer ${apiKey}`,
+          Authorization: authorization,
           ...ATTRIBUTION_HEADERS,
         },
       },

@@ -1962,7 +1962,9 @@ describe('BYOK Router', () => {
           '@kilocode/web-shared/lib/ai-gateway/byok/data-key-cache'
         );
         const cacheRead = jest.spyOn(dataKeyCache, 'getCachedByokDataKey').mockResolvedValue(null);
-        const cacheWrite = jest.spyOn(dataKeyCache, 'cacheByokDataKey').mockResolvedValue(undefined);
+        const cacheWrite = jest
+          .spyOn(dataKeyCache, 'cacheByokDataKey')
+          .mockResolvedValue(undefined);
         const fakeKms = globalThis.fetch;
         const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
           if (isFakeByokKmsRequest(input)) return fakeKms(input, init);

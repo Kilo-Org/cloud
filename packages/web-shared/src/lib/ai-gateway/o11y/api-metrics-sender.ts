@@ -10,7 +10,8 @@ import { z } from 'zod';
  *   `Authorization: Bearer`, only to o11y's production origin; never the secret, and no return to
  *   it when the token or the send fails. o11y has no staging or preview deployment, so a staging or
  *   preview deployment set to `sts` sends nothing. A process outside Vercel (local development)
- *   uses staging STS and o11y's local origin.
+ *   sends only to o11y's local origin, minting from the issuer its own `STS_URL` names: staging
+ *   STS, or the loopback issuer `sts-local` serves.
  * Any other value sends nothing. o11y must accept STS (`ADMIN_CREDENTIAL_ACCEPT=legacy-and-sts`
  * with its `STS_ENVIRONMENT`) before a sender moves to `sts`; rollback is this switch back to
  * `legacy`, before touching o11y.

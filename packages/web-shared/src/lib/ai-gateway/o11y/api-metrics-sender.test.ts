@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
-import { STS_ISSUERS, STS_O11Y_API_METRICS_WRITE } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS, STS_O11Y_API_METRICS_WRITE } from '@kilocode/sts-contracts';
 import { resolveApiMetricsSender } from './api-metrics-sender';
 import type { ApiMetricsParams } from './api-metrics.server';
 
@@ -79,6 +79,7 @@ async function loadSender(config: {
   secret?: string;
   url?: string;
   runtime?: Runtime;
+  stsUrl?: string;
 }) {
   setRuntime(config.runtime ?? PRODUCTION);
   jest.resetModules();
@@ -86,6 +87,7 @@ async function loadSender(config: {
     O11Y_SERVICE_URL: config.url ?? PRODUCTION_URL,
     O11Y_KILO_GATEWAY_CLIENT_SECRET: config.secret ?? SECRET,
     O11Y_API_METRICS_SENDER_AUTH: config.auth ?? '',
+    STS_URL: config.stsUrl ?? '',
   }));
   const sender = await import('./api-metrics.server');
   const { ServiceTokenError } = await import('@kilocode/service-token-client');
@@ -231,7 +233,11 @@ describe('api metrics sender, legacy', () => {
 describe('api metrics sender, sts', () => {
   test('sends only an o11y:api-metrics.write token from production STS, never the configured secret', async () => {
     mockTokenGet.mockResolvedValue(TOKEN);
-    const { sender } = await loadSender({ auth: 'sts', secret: SECRET });
+    const { sender } = await loadSender({
+      auth: 'sts',
+      secret: SECRET,
+      stsUrl: STS_ISSUERS.production,
+    });
     sender.emitApiMetrics(params);
     expect(await runDeferred()).toBe(1);
 
@@ -263,7 +269,37 @@ describe('api metrics sender, sts', () => {
     expect(sentHeaders().get('authorization')).toBe(`Bearer ${TOKEN}`);
   });
 
-  test('a local process mints from staging STS for the local o11y origin', async () => {
+  test('a local process naming the sts-local issuer mints from it for the local o11y origin', async () => {
+    mockTokenGet.mockResolvedValue(TOKEN);
+    const { sender } = await loadSender({
+      auth: 'sts',
+      url: LOCAL_URL,
+      runtime: LOCAL,
+      stsUrl: LOCAL_STS_ISSUER,
+    });
+    sender.emitApiMetrics(params);
+    await runDeferred();
+
+    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(LOCAL_STS_ISSUER);
+    expect(sentTarget()).toBe(`${LOCAL_URL}/ingest/api-metrics`);
+  });
+
+  test('a local process naming staging STS keeps minting from staging', async () => {
+    mockTokenGet.mockResolvedValue(TOKEN);
+    const { sender } = await loadSender({
+      auth: 'sts',
+      url: LOCAL_URL,
+      runtime: LOCAL,
+      stsUrl: STS_ISSUERS.staging,
+    });
+    sender.emitApiMetrics(params);
+    await runDeferred();
+
+    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.staging);
+    expect(sentTarget()).toBe(`${LOCAL_URL}/ingest/api-metrics`);
+  });
+
+  test('a local process naming no issuer mints from its environment STS', async () => {
     mockTokenGet.mockResolvedValue(TOKEN);
     const { sender } = await loadSender({ auth: 'sts', url: LOCAL_URL, runtime: LOCAL });
     sender.emitApiMetrics(params);
@@ -271,6 +307,20 @@ describe('api metrics sender, sts', () => {
 
     expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.staging);
     expect(sentTarget()).toBe(`${LOCAL_URL}/ingest/api-metrics`);
+  });
+
+  test('Vercel production never mints from the loopback issuer', async () => {
+    mockTokenGet.mockResolvedValue(TOKEN);
+    const { sender } = await loadSender({
+      auth: 'sts',
+      runtime: PRODUCTION,
+      stsUrl: LOCAL_STS_ISSUER,
+    });
+    sender.emitApiMetrics(params);
+    await runDeferred();
+
+    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.production);
+    expect(sentTarget()).toBe(`${PRODUCTION_URL}/ingest/api-metrics`);
   });
 
   test('one token client serves every send of the process', async () => {

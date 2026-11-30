@@ -1,7 +1,12 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import { NextRequest } from 'next/server';
 import { SignJWT, exportJWK, generateKeyPair, type CryptoKey as JoseKey } from 'jose';
-import { JWKS_PATH, STS_ISSUERS, STS_USAGE_RECORD } from '@kilocode/sts-contracts';
+import {
+  JWKS_PATH,
+  LOCAL_STS_ISSUER,
+  STS_ISSUERS,
+  STS_USAGE_RECORD,
+} from '@kilocode/sts-contracts';
 import { ENKRYPT_USAGE_WRITE_PATH, EXA_USAGE_WRITE_PATH } from '@kilocode/usage-contracts';
 import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
@@ -84,7 +89,8 @@ const KID = 'internal-service-test';
 const ORIGIN = new URL(APP_URL).origin;
 // The STS resource `/api/internal`, never the origin document that describes the UTS `kilo-api`.
 const CHALLENGE = `resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/api/internal"`;
-const JWKS_URL = `${STS_ISSUERS.staging}${JWKS_PATH}`;
+// A local run may name either the staging issuer or the loopback `sts-local` issuer.
+const JWKS_URLS = [STS_ISSUERS.staging, LOCAL_STS_ISSUER].map(issuer => `${issuer}${JWKS_PATH}`);
 const SWITCHES = [
   'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH',
   'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH',
@@ -119,7 +125,7 @@ beforeAll(async () => {
   jwks = { keys: [{ ...(await exportJWK(pair.publicKey)), kid: KID, alg: 'EdDSA' }] };
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
-    if (url !== JWKS_URL) return nativeFetch(input, init);
+    if (!JWKS_URLS.includes(url)) return nativeFetch(input, init);
     keySetFetches.push(url);
     return keySetUp ? Response.json(jwks) : new Response(null, { status: 503 });
   }) as typeof fetch;
@@ -805,5 +811,50 @@ describe('the /api/internal protected-resource metadata', () => {
     expect(challenge).not.toContain(`"${ORIGIN}/.well-known/oauth-protected-resource"`);
     // The UTS document is unpublished while UTS is not accepted, whatever the STS edges do.
     expect((await utsResourceMetadata()).status).toBe(404);
+  });
+});
+
+describe('a local run naming the loopback issuer sts-local serves', () => {
+  const config = jest.requireMock<{ STS_URL: string }>('@kilocode/web-shared/lib/config.server');
+  let savedStsUrl: string;
+
+  beforeEach(() => {
+    savedStsUrl = config.STS_URL;
+    config.STS_URL = LOCAL_STS_ISSUER;
+    process.env.SCIM_SYNC_RECEIVER_AUTH = 'sts';
+  });
+
+  afterEach(() => {
+    config.STS_URL = savedStsUrl;
+  });
+
+  it('accepts a token the local issuer signed, fetching its key set from loopback', async () => {
+    const before = keySetFetches.length;
+
+    const outcome = await authorize(
+      'scim_sync',
+      await bearer({ ...SCIM, issuer: LOCAL_STS_ISSUER }),
+      'scim_user'
+    );
+
+    expect(outcome.result).toEqual({ credential: 'sts', scope: 'web:scim.sync' });
+    expect(keySetFetches.slice(before)).toEqual([`${LOCAL_STS_ISSUER}${JWKS_PATH}`]);
+  });
+
+  it('refuses a token of the hosted staging issuer once the local issuer is named', async () => {
+    const outcome = await authorize('scim_sync', await bearer(SCIM));
+
+    await expectRefused(outcome, 401, { error: 'invalid_token' });
+    expect(outcome.legacyCalls).toBe(0);
+  });
+
+  it('names the local issuer in the protected-resource metadata', async () => {
+    process.env.SCIM_SYNC_RECEIVER_AUTH = 'dual';
+
+    const document = (await (await internalResourceMetadata()).json()) as {
+      authorization_servers: string[];
+    };
+
+    expect(document.authorization_servers).toEqual([LOCAL_STS_ISSUER]);
   });
 });

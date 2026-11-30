@@ -1,7 +1,7 @@
 import 'server-only';
 import { createHttpSecrets, type Secrets } from '@kilocode/secrets-client';
 import { vercelIdentity } from '@kilocode/service-token-client/vercel';
-import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { StsSecretReadConfigError } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import { getCache, waitUntil } from '@vercel/functions';
@@ -39,10 +39,25 @@ export function stsEnvironmentOfDeployment(runtime: VercelRuntime): StsEnvironme
 }
 
 /**
+ * The STS issuer this deployment presents its identity to, named by its own `STS_URL`: `STS_ISSUERS`
+ * of the deployment's environment, or, outside Vercel, the loopback issuer `sts-local` serves
+ * (`LOCAL_STS_ISSUER`, which no deployed environment names). `null`: `STS_URL` is empty or names an
+ * issuer this deployment may not use, so its reads and token checks refuse instead of reaching the
+ * wrong STS.
+ */
+export function stsIssuerOfDeployment(runtime: VercelRuntime, stsUrl: string): string | null {
+  const environment = stsEnvironmentOfDeployment(runtime);
+  if (stsUrl === STS_ISSUERS[environment]) return stsUrl;
+  const { VERCEL_ENV: vercel, VERCEL_TARGET_ENV: target } = runtime;
+  const local = vercel === undefined && target === undefined;
+  return local && stsUrl === LOCAL_STS_ISSUER ? LOCAL_STS_ISSUER : null;
+}
+
+/**
  * One bundle client per process, built on the first read. Before building it, the read checks that
- * `STS_URL` is the issuer of this deployment's own STS environment, so a staging deployment
- * configured with production STS (or the reverse) refuses every read instead of presenting its
- * identity there.
+ * `STS_URL` names an issuer this deployment may present its identity to (its environment's, or the
+ * loopback one a local run serves), so a staging deployment configured with production STS (or the
+ * reverse) refuses every read instead of presenting its identity there.
  */
 export function createStsSecretReader(options: {
   runtime: VercelRuntime;
@@ -53,8 +68,8 @@ export function createStsSecretReader(options: {
   let secrets: Secrets | null = null;
   return async name => {
     if (secrets === null) {
-      const issuer = STS_ISSUERS[stsEnvironmentOfDeployment(options.runtime)];
-      if (options.stsUrl !== issuer) {
+      const issuer = stsIssuerOfDeployment(options.runtime, options.stsUrl);
+      if (issuer === null) {
         throw new StsSecretReadConfigError(
           'STS_URL is not the STS issuer of this deployment environment'
         );

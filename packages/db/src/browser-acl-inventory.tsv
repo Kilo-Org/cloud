@@ -3,8 +3,8 @@
 # Each row applies only to these exact source bytes. Review the complete source before changing a row.
 # For a symlink, the digest covers the link payload, a NUL separator, and the target bytes.
 # Percent-escape the first character of each marker within a path so it is not embedded in this file.
-.github/actions/sts-bundle/README.md	92fac646665f1ab43b1f12150617741701cc7b3572092d0e42891bf9bf0333d4	none
-.github/actions/sts-bundle/action.yml	d03b52f70cb457c98e5aa2925b7ac3c732da9de03d9951f33586f83c75ac9442	none
+.github/actions/sts-bundle/README.md	a8400e903ae3ad9332876b5245f2c97b2caa3447495c37388dcedbfc00da7fda	none
+.github/actions/sts-bundle/action.yml	628a9aa725089ebc8ed0e71d37c4462b1ff5dfbf1cac5c60f7fd47e976cfe1d4	none
 .github/workflows/deploy-production.yml	48cebd44da7cab771e14c5cafd085b4afbc92f583f3e72fb37e8cee38cec0078	none
 .github/workflows/deploy-staging.yml	6bcc333b531746f6745443dddcd62d90204caf1458734abeeb85ed6e7b66f2f0	none
 .github/workflows/kilo-app-changelog-history.yml	a5b0eb8167b3a505b502cd6709ea4ce89517226db36d9904ad46bd9c56ba1b13	none
@@ -900,7 +900,7 @@ patches/expo-share-intent@9.0.0.patch	f538865672438dd17f5213a728ec53af4158fdf93d
 patches/expo-speech-recognition@58.0.1.patch	02130142acc13fd4dbef9c1936578f8aca97fa76e36d2a0cab7a0efb86f5b620	none
 pnpm-workspace.yaml	0c0b774260e4e32c9723b555ae78d58fd6a94ba50507dd2d8c3f9336235462e0	none
 scripts/ci/r2-temp-credentials.sh	c9af6966f7711c087dce4d84d97ec20786705301145d4d258c9c70c13c177924	none
-scripts/deployment-workflows.test.mjs	bfc0b9480bb510fcfb41153eab7fbca4f81da10ebeabf8a7947c23985d886511	none
+scripts/deployment-workflows.test.mjs	abe5e89b05dfba3273e50f56af83f8f13c6bc5d040abb5f70a6e3e8425836992	none
 scripts/kilo-app-release-notes.mjs	2852170aa8e363dc4fe7bb813504911451c0bae4b8c438a5a838aa55a842a1ef	none
 scripts/main-workflow-failure.test.mjs	6146d7b74797069695d56c8e9e2cd1c4f1f778887b71b3b93ef7b1e74ffd93a7	none
 scripts/secrets-migration/batch-copy/ci-copy-admission.mjs	226f385ba516679f72d6b02dcde38ab5297f01ae4bef5a920cb2d09f81610bfb	none
@@ -1338,7 +1338,7 @@ services/session-sync/test/integration/rate-limit.test.ts	5d70c4764b8c798d7957e5
 services/session-sync/test/integration/session-sync.test.ts	c53c1f8d928a87d4749a0f069a8f7fcbe9e878cb21112b621cc73dfa5862af7d	none
 services/session-sync/test/postgres/exchange.test.ts	def25ba26087d9e0b991e20a80844940940e8a0c9af6f4fd23229ad10fb73d7b	none
 services/session-sync/wrangler.jsonc	d33eaba83c2c4ddf8fdcf544357959b98ebb1a30c06f0cbf6786f4e863a8edab	none
-services/sts/README.md	627df975902943e94cfe61fe46785a029291c40084ca96748e97d4348e539708	none
+services/sts/README.md	1cbb081eca31b6dc8b5147808f87d13b735073e3e0a56dc5fb94249eb8429e51	none
 services/sts/drizzle.lease/0000_mighty_miss_america.sql	121377b59120fe388236ee84c77a6ec3c910d59f82bac077967c2a04b0ffde2a	none
 services/sts/drizzle.lease/meta/0000_snapshot.json	f79b3b3319e503d4f0b82c5826fc11eb44ab6654f79a93d597f405e12e965a74	none
 services/sts/drizzle.lease/meta/0001_snapshot.json	60179a47565d6c02aa9610fc21673afbccbd6be661357633c616db103f8e0ac1	none
@@ -1400,7 +1400,7 @@ services/sts/test/repo/secrets-copier.test.ts	a20625fa3b63f4d0fdd671dc1281418484
 services/sts/test/repo/worker-configs.ts	74078ec552876b3671f9902984dd3fb33141c2145bde757b44c5e311a831750a	none
 services/sts/test/worker/attest.test.ts	10c6d640fdb3a24280982167a7ae1ada86fe6ef86ef6996703c9ef21f400068e	none
 services/sts/test/worker/bundle-do.test.ts	7fb654147fffaeb8a0a494e21dd3e33f444857f4ddfc499bd042cdfcfdeb7ae8	none
-services/sts/test/worker/ci-cloud-policies.test.ts	980c76b60b399fa538f1de45e1e8c9c56751838b9b3b129c8f6eb897258086fa	none
+services/sts/test/worker/ci-cloud-policies.test.ts	84d243fa92799c28a6783d307a817a1ec3ab668934570da2be81ad8e40c962ff	none
 services/sts/test/worker/ci-kilocode-policies.test.ts	dd269450838e4aba0493e8618dbdf38ad5a7b491f3d85790c3f0c3ff3b80925e	none
 services/sts/test/worker/cloud-deploy-policy.test.ts	278762cafc553f02e782391f955f3a06b24b2fd00170cc465a24593caaf500db	none
 services/sts/test/worker/deploy-token.test.ts	17b890e78875027e40509d348ff4df7fa211658f0a4a015817cd7c0adf4f4f05	none

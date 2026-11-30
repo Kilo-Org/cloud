@@ -18,6 +18,7 @@ import ciDeployCloudRuntimePolicy from '../../policy/ci-deploy-cloud-runtime.yam
 import ciDeployCloudStagingPolicy from '../../policy/ci-deploy-cloud-staging.yaml';
 import ciDeployCloudPolicy from '../../policy/ci-deploy-cloud.yaml';
 import ciKiloAppReleasePolicy from '../../policy/ci-kilo-app-release.yaml';
+import ciKiloAppReleasePreflightPolicy from '../../policy/ci-kilo-app-release-preflight.yaml';
 import ciKiloclawDevPushPolicy from '../../policy/ci-kiloclaw-dev-push.yaml';
 import ciKilocodeAppKeyPolicy from '../../policy/ci-kilocode-app-key.yaml';
 import ciKilocodeAppKeyV2Policy from '../../policy/ci-kilocode-app-key-v2.yaml';
@@ -86,6 +87,7 @@ const sources: Record<PolicyFile, string> = {
   'ci-cloud-catalog-merge.yaml': ciCloudCatalogMergePolicy,
   'ci-cloud-extension-release.yaml': ciCloudExtensionReleasePolicy,
   'ci-kilo-app-release.yaml': ciKiloAppReleasePolicy,
+  'ci-kilo-app-release-preflight.yaml': ciKiloAppReleasePreflightPolicy,
   'ci-auto-docs.yaml': ciAutoDocsPolicy,
   'ci-kiloclaw-dev-push.yaml': ciKiloclawDevPushPolicy,
   'ci-db-migrate.yaml': ciDbMigratePolicy,

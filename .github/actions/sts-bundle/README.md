@@ -11,10 +11,18 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | `.github/workflows/kilo-mcp-catalog.yml` | `catalog-merge` | `ci-cloud-catalog-merge` | `MCP_CATALOG_TOKEN_SECRET` |
 | `.github/workflows/cloud-agent-sentry-sourcemaps.yml` | `upload` | `ci-cloud-agent-sentry` or `ci-cloud-agent-sentry-staging` | `SENTRY_AUTH_TOKEN` |
 | `.github/workflows/extension-store-release.yml` | `release` | `ci-cloud-extension-release` | `KILOCODE_MAINTAINER_APP_KEY` |
+| `.github/workflows/kilo-app-release.yml` | `preflight` | `ci-kilo-app-release-preflight` | `EXPO_TOKEN` |
+| `.github/workflows/kilo-app-release.yml` | `build-and-submit` | `ci-kilo-app-release` | `EXPO_TOKEN`, `KILOCODE_MAINTAINER_APP_KEY` |
 
-The `ci-cloud-agent-e2e` policy (`services/sts/policy/`) pins `cloud-agent-e2e.yml` at
-`refs/heads/main`, the environment `cloud-agent-e2e` and the event `workflow_dispatch`. Its values
-live in Infisical production `/ci/ci-cloud-agent-e2e`.
+Each policy (`services/sts/policy/`) pins its one workflow file at `refs/heads/main`, the GitHub
+environment and events it runs on; values live in Infisical production under `/ci/<workload>`
+or `/shared`. The `ci-cloud-agent-e2e` policy pins `cloud-agent-e2e.yml` at `refs/heads/main`, the
+environment `cloud-agent-e2e` and the event `workflow_dispatch`. The two `kilo-app-release.yml`
+policies split its token readers by GitHub environment: `ci-kilo-app-release-preflight` binds
+`release-expo-preflight` to the `preflight` job, and `ci-kilo-app-release` binds `release` to the
+`build-and-submit` job, so the App key in the `release` bundle never reaches preflight.
+Both accept `push`, `schedule` and `workflow_dispatch`. `EXPO_CI_SECRET_SOURCE=sts` selects STS for
+both jobs; unset or `secret` selects their original GitHub secrets.
 
 ## What it does
 

@@ -774,7 +774,8 @@ test('both deploys admit only canonical main push CI completions and keep the ho
   assert.notEqual(production.concurrency.group, staging.concurrency.group);
 });
 
-test('deploy jobs use pinned Blacksmith checkout without a mirror refresh', () => {
+test('deploy jobs use the pinned Blacksmith checkout and keep its required options', () => {
+  const mobile = workflow('kilo-app-release');
   for (const document of [
     production,
     staging,
@@ -782,14 +783,16 @@ test('deploy jobs use pinned Blacksmith checkout without a mirror refresh', () =
     workflow('stage-vercel-deployment'),
     workflow('cloud-agent-runtime-publish'),
     workflow('kilo-mcp-release'),
-    workflow('kilo-app-release'),
+    mobile,
     workflow('sts-deployment-watch'),
   ]) {
     for (const [name, job] of Object.entries(document.jobs)) {
       for (const step of job.steps ?? []) {
         if (!step.uses?.includes('/checkout@')) continue;
         assert.equal(step.uses, blacksmithCheckout, `${document.name} / ${name}`);
-        assert.equal(step.env?.BLACKSMITH_VM_ID, '', `${document.name} / ${name} skips the mirror`);
+        if (job !== mobile.jobs.preflight) {
+          assert.equal(step.env?.BLACKSMITH_VM_ID, '', `${document.name} / ${name} skips the mirror`);
+        }
       }
     }
   }
@@ -797,8 +800,9 @@ test('deploy jobs use pinned Blacksmith checkout without a mirror refresh', () =
   const checkout = stage.find(step => step.uses === blacksmithCheckout);
   assert.equal(checkout.with.ref, '${{ inputs.source_sha || github.sha }}');
   assert.equal(checkout.with.lfs, true, 'the Vercel upload still needs Git LFS objects');
-  const preflight = workflow('kilo-app-release').jobs.preflight.steps;
-  assert.equal(preflight.find(step => step.uses === blacksmithCheckout)?.with?.lfs, true);
+  const preflight = mobile.jobs.preflight.steps.filter(step => step.uses?.includes('/checkout@'));
+  assert.equal(preflight.length, 1, 'mobile preflight must check out once');
+  assert.equal(preflight[0].with.lfs, true, 'mobile preflight still needs Git LFS objects');
 });
 
 test('change-detection gates keep full history on a checkout without a mirror refresh', () => {

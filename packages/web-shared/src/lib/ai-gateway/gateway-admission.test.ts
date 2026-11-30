@@ -434,6 +434,7 @@ describe('gatewayUsageContextBase', () => {
         'x-kilocode-machineid': 'machine-1',
         'x-kilocode-mode': 'code',
         'x-kilocode-taskid': 'task-1',
+        'x-kilocode-parent-taskid': 'task-parent',
         'x-kilo-session': 'session-1',
       }),
       { kind: 'signed-in', user, organizationId: 'org-1', cloudAgentRuntimeProxied: false },
@@ -449,6 +450,7 @@ describe('gatewayUsageContextBase', () => {
       machine_id: 'machine-1',
       mode: 'code',
       session_id: 'task-1',
+      parent_session_id: 'task-parent',
       posthog_distinct_id: 'user@example.com',
       prior_microdollar_usage: 5,
       requestStartedAt: 42,
@@ -462,6 +464,19 @@ describe('gatewayUsageContextBase', () => {
     });
   });
 
+  it.each([
+    ['at the header bound', 's'.repeat(500), 's'.repeat(500)],
+    ['over the header bound, rather than a truncated id', 's'.repeat(501), null],
+    ['blank', '   ', null],
+  ])('records a parent session id %s', (_, header, expected) => {
+    const { context } = gatewayUsageContextBase(
+      request({ 'x-kilocode-parent-taskid': header }),
+      { kind: 'signed-in', user, organizationId: 'org-1', cloudAgentRuntimeProxied: false },
+      { requestStartedAt: 0 }
+    );
+    expect(context.parent_session_id).toBe(expected);
+  });
+
   it('falls back to the session header and leaves anonymous callers unattributed', () => {
     const anonymous = createAnonymousContext('192.0.2.1');
 
@@ -473,6 +488,7 @@ describe('gatewayUsageContextBase', () => {
 
     expect(context).toMatchObject({
       kiloUserId: anonymous.id,
+      parent_session_id: null,
       organizationId: undefined,
       posthog_distinct_id: undefined,
       prior_microdollar_usage: 0,

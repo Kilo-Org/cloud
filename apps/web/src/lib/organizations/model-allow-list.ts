@@ -1,4 +1,5 @@
-import { and, asc, desc, eq, gt, isNull } from 'drizzle-orm';
+import { captureException } from '@sentry/nextjs';
+import { and, asc, desc, eq, gt, isNull, sql } from 'drizzle-orm';
 import { modelsByProvider, organizations } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { mutateOrganizationSettings } from '@kilocode/web-shared/lib/organizations/organizations';
@@ -25,8 +26,9 @@ import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-g
  *   (`modelAllowListAfterSync`). Models new to the catalog are added unless they are denied, which
  *   includes the models it denies for an organization with `disable_new_models`, and models that
  *   left the catalog are dropped.
- * - `backfillModelAllowLists` recomputes it for every enterprise organization.
- * An absent list means not initialized yet; the next sync with catalog changes initializes it.
+ * - Every provider sync also initializes absent lists (`initializeMissingModelAllowLists`), so
+ *   existing organizations and organizations that became enterprise get one without a backfill.
+ * An absent list means not initialized yet.
  */
 
 type Executor = typeof db | DrizzleTransaction;
@@ -149,105 +151,93 @@ export async function readModelCatalogUnderLock(
   return readCurrentModelCatalog(tx);
 }
 
-export type ModelAllowListBackfillResult = {
-  snapshotId: number | null;
-  scannedCount: number;
-  changedCount: number;
-  failedCount: number;
-};
+/**
+ * Whether a newer snapshot than `snapshotId` has been published. Checked under the organization
+ * row lock: a newer sync commits its snapshot before it locks the organization, so if none is
+ * visible here, its update of this organization comes after this one.
+ */
+export async function isSnapshotSuperseded(
+  tx: DrizzleTransaction,
+  snapshotId: number | undefined
+): Promise<boolean> {
+  if (snapshotId === undefined) return false;
+  const currentSnapshotId = await readCurrentSnapshotId(tx);
+  return currentSnapshotId !== null && currentSnapshotId > snapshotId;
+}
 
-export type ModelAllowListBackfillOutcome = 'unchanged' | 'changed' | 'failed';
-
-const BACKFILL_PAGE_SIZE = 500;
+const INITIALIZE_PAGE_SIZE = 500;
 
 /**
- * Recomputes `model_allow_list` from the current snapshot and deny list for every enterprise
- * organization that is not deleted. Idempotent: an organization whose list already matches is
- * not written. Without `execute` it only counts the organizations it would change. An
- * organization that fails is reported and skipped, so a re-run retries it.
+ * Initializes `model_allow_list` for every enterprise organization that is not deleted and has
+ * none yet, from the catalog of `snapshot` and the organization's deny list. The provider sync
+ * runs it on every cycle, whether or not the catalog changed, before it applies the cycle's
+ * catalog change; once every organization has a list, it is one query that returns nothing.
+ * `snapshotId` is the `models_by_provider` row the sync published: if a newer one is visible under
+ * the row lock, the organization is left to the newer sync. Per-org failures are reported and do
+ * not stop the rest.
  */
-export async function backfillModelAllowLists(options: {
-  execute: boolean;
-  onProgress?: (
-    organizationId: string,
-    outcome: ModelAllowListBackfillOutcome,
-    error?: unknown
-  ) => void;
-}): Promise<ModelAllowListBackfillResult> {
-  const initialCatalog = await readCurrentModelCatalog(db);
-  if (!initialCatalog) {
-    return { snapshotId: null, scannedCount: 0, changedCount: 0, failedCount: 0 };
-  }
-  let catalog: ModelCatalog = initialCatalog;
-
-  const updateOrganization = async (organizationId: string): Promise<boolean> => {
-    let changed = false;
-    await db.transaction(async tx => {
-      await mutateOrganizationSettings(
-        organizationId,
-        async locked => {
-          if (locked.plan !== 'enterprise' || locked.deleted_at !== null) {
-            return locked.settings;
-          }
-          catalog = (await readModelCatalogUnderLock(tx, catalog)) ?? catalog;
-          const next = computeModelAllowList(catalog.modelIds, locked.settings.model_deny_list);
-          if (modelAllowListsEqual(locked.settings.model_allow_list, next)) {
-            return locked.settings;
-          }
-          changed = true;
-          return { ...locked.settings, model_allow_list: next };
-        },
-        tx
-      );
-    });
-    return changed;
-  };
-
-  let scannedCount = 0;
-  let changedCount = 0;
-  let failedCount = 0;
+export async function initializeMissingModelAllowLists(
+  snapshot: NormalizedOpenRouterResponse,
+  snapshotId: number
+): Promise<{ initializedCount: number }> {
+  let catalogModelIds: Set<string> | null = null;
+  let initializedCount = 0;
   let afterId: string | null = null;
   for (;;) {
-    const page: Array<Pick<typeof organizations.$inferSelect, 'id' | 'settings'>> = await db
-      .select({ id: organizations.id, settings: organizations.settings })
+    const page: Array<{ id: string }> = await db
+      .select({ id: organizations.id })
       .from(organizations)
       .where(
         and(
           eq(organizations.plan, 'enterprise'),
           isNull(organizations.deleted_at),
+          sql`${organizations.settings}->'model_allow_list' IS NULL`,
           afterId === null ? undefined : gt(organizations.id, afterId)
         )
       )
       .orderBy(asc(organizations.id))
-      .limit(BACKFILL_PAGE_SIZE);
+      .limit(INITIALIZE_PAGE_SIZE);
     if (page.length === 0) break;
     afterId = page[page.length - 1].id;
+    catalogModelIds ??= getCatalogModelIds(snapshot);
+    const modelIds = catalogModelIds;
 
-    for (const organization of page) {
-      scannedCount++;
-      const unlockedNext = computeModelAllowList(
-        catalog.modelIds,
-        organization.settings.model_deny_list
-      );
-      if (modelAllowListsEqual(organization.settings.model_allow_list, unlockedNext)) {
-        options.onProgress?.(organization.id, 'unchanged');
-        continue;
-      }
-      if (!options.execute) {
-        changedCount++;
-        options.onProgress?.(organization.id, 'changed');
-        continue;
-      }
+    for (const { id } of page) {
       try {
-        const changed = await updateOrganization(organization.id);
-        if (changed) changedCount++;
-        options.onProgress?.(organization.id, changed ? 'changed' : 'unchanged');
-      } catch (error) {
-        failedCount++;
-        options.onProgress?.(organization.id, 'failed', error);
+        let initialized = false;
+        await db.transaction(async tx => {
+          await mutateOrganizationSettings(
+            id,
+            async organization => {
+              if (
+                organization.plan !== 'enterprise' ||
+                organization.deleted_at !== null ||
+                organization.settings.model_allow_list !== undefined ||
+                (await isSnapshotSuperseded(tx, snapshotId))
+              ) {
+                return organization.settings;
+              }
+              initialized = true;
+              return {
+                ...organization.settings,
+                model_allow_list: computeModelAllowList(
+                  modelIds,
+                  organization.settings.model_deny_list
+                ),
+              };
+            },
+            tx
+          );
+        });
+        if (initialized) initializedCount++;
+      } catch (err) {
+        console.error(`[model-allow-list] failed to initialize org ${id}`, err);
+        captureException(err, {
+          tags: { component: 'model-allow-list' },
+          extra: { organization_id: id },
+        });
       }
     }
   }
-
-  return { snapshotId: catalog.snapshotId, scannedCount, changedCount, failedCount };
+  return { initializedCount };
 }

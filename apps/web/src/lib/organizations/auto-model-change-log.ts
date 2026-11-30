@@ -3,7 +3,7 @@ import { and, asc, eq, gt, isNull, sql } from 'drizzle-orm';
 import type { Organization } from '@kilocode/db/schema';
 import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import { organization_seats_purchases, organizations } from '@kilocode/db/schema';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { mutateOrganizationSettings } from '@kilocode/web-shared/lib/organizations/organizations';
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
@@ -20,9 +20,9 @@ import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organizat
 import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 import { computeSnapshotDiff, type SnapshotDiff } from '@/lib/providers/openrouter/snapshot-diff';
 import {
+  isSnapshotSuperseded,
   modelAllowListAfterSync,
   modelAllowListsEqual,
-  readCurrentSnapshotId,
 } from '@/lib/organizations/model-allow-list';
 
 export type RelevantChanges = {
@@ -302,17 +302,6 @@ function settingsAfterSync(
 }
 
 /**
- * Whether a newer snapshot than this sync's has been published. Checked under the organization
- * row lock: a newer sync commits its snapshot before it locks the organization, so if none is
- * visible here, its update of this organization comes after this one.
- */
-async function isSyncSuperseded(tx: DrizzleTransaction, sync: SyncContext): Promise<boolean> {
-  if (sync.snapshotId === undefined) return false;
-  const currentSnapshotId = await readCurrentSnapshotId(tx);
-  return currentSnapshotId !== null && currentSnapshotId > sync.snapshotId;
-}
-
-/**
  * Add the models `changes` newly admits to the organization's deny list, update its allow list,
  * and record the change, in one transaction. The policy is read again under the row lock, so an
  * organization that turned it off since the sync read it only gets the audit row and the allow
@@ -339,7 +328,7 @@ async function disableAddedModelsAndLog(
           organization.settings,
           addedModelsDisabled ? addedModels : [],
           sync,
-          await isSyncSuperseded(tx, sync)
+          await isSnapshotSuperseded(tx, sync.snapshotId)
         );
       },
       tx
@@ -369,7 +358,12 @@ async function updateModelAllowListAfterSync(organizationId: string, sync: SyncC
         if (organization.plan !== 'enterprise') {
           return organization.settings;
         }
-        return settingsAfterSync(organization.settings, [], sync, await isSyncSuperseded(tx, sync));
+        return settingsAfterSync(
+          organization.settings,
+          [],
+          sync,
+          await isSnapshotSuperseded(tx, sync.snapshotId)
+        );
       },
       tx
     );

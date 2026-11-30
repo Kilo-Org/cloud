@@ -1,10 +1,10 @@
 import { DurableObject } from 'cloudflare:workers';
-import { utsScopeEntry } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { withIdentityStore } from './db/client';
 import type { Env } from './env';
 import { identityStoreBinding } from './grants/binding';
 import type { RecordMintCompletion } from './oauth/token-endpoint';
+import { developmentScopes } from './scopes/development-fixtures';
 
 export const DEV_ISSUANCE_OUTBOX_PATH = '/__dev/credential-issuance';
 
@@ -15,8 +15,7 @@ export type IssuanceFixtureEnv = {
 };
 
 const CodeRetrySchema = z.enum(['initial', 'code_retry']);
-const AuditAttemptSchema = z.object({ retry: CodeRetrySchema });
-const XidSchema = z.string().regex(/^\d{1,20}$/);
+const AuditAttemptSchema = z.object({ id: z.uuid(), retry: CodeRetrySchema });
 const AttributesSchema = z.strictObject({
   producer: z.literal('uts'),
   route: z.enum(['oauth_token', 'device_token']),
@@ -41,7 +40,7 @@ const ReceiptSchema = z.strictObject({
       AttributesSchema.extend({
         kind: z.literal('access'),
         change: z.enum(['created', 'validity_extended']),
-        scope: z.string().refine(scope => utsScopeEntry(scope) !== null),
+        scope: z.string().refine(scope => developmentScopes(scope) !== null),
       }),
       AttributesSchema.extend({ kind: z.literal('refresh'), change: z.literal('created') }),
     ]),
@@ -51,9 +50,29 @@ const ReceiptSchema = z.strictObject({
 type Receipt = z.infer<typeof ReceiptSchema>;
 type ReceiptAttributes = Receipt['data']['attributes'];
 
+const CodeObservationSchema = z.strictObject({
+  key: z.uuid(),
+  attemptId: z.uuid(),
+  history: z.array(z.uuid()),
+  refresh: ReceiptSchema.nullable(),
+});
+
+const RecordedAttemptSchema = z.object({
+  attemptId: z.uuid(),
+  history: z
+    .string()
+    .transform((value): unknown => JSON.parse(value))
+    .pipe(z.array(z.uuid())),
+  refresh: z
+    .string()
+    .transform((value): unknown => JSON.parse(value))
+    .pipe(ReceiptSchema)
+    .nullable(),
+});
+
 const AppendSchema = z.strictObject({
   events: z.array(ReceiptSchema),
-  firstCodeRefreshKey: z.uuid().optional(),
+  code: CodeObservationSchema.optional(),
 });
 
 /** A single fixture-only SQLite outbox. There is no sender or relay binding. */
@@ -66,31 +85,67 @@ export class CredentialIssuanceFixtureOutbox extends DurableObject<Env> {
     ctx.storage.sql.exec(
       'CREATE TABLE IF NOT EXISTS completed_code_refreshes (grant_key TEXT PRIMARY KEY)'
     );
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS code_observations (
+      grant_key TEXT NOT NULL,
+      attempt_id TEXT NOT NULL,
+      history TEXT NOT NULL,
+      refresh TEXT,
+      PRIMARY KEY (grant_key, attempt_id)
+    )`);
   }
 
-  append(input: z.input<typeof AppendSchema>): void {
-    const { events, firstCodeRefreshKey } = AppendSchema.parse(input);
+  append(input: z.input<typeof AppendSchema>): 'settled' | 'pending' {
+    const { events, code } = AppendSchema.parse(input);
     const storage = this.ctx.storage;
-    storage.transactionSync(() => {
-      // The marker is private storage, never part of the receipt or the readback. Marking and
-      // appending together prevents concurrent code retries from both counting the same refresh.
-      const countRefresh =
-        firstCodeRefreshKey === undefined ||
-        storage.sql
-          .exec(
-            'INSERT INTO completed_code_refreshes (grant_key) VALUES (?) ON CONFLICT DO NOTHING RETURNING 1',
-            firstCodeRefreshKey
-          )
-          .toArray().length === 1;
-      for (const event of events) {
-        if (!countRefresh && event.data.attributes.kind === 'refresh') continue;
-        storage.sql.exec(
-          'INSERT INTO events (id, event) VALUES (?, ?) ON CONFLICT DO NOTHING',
-          event.id,
-          JSON.stringify(event)
-        );
+    return storage.transactionSync(() => {
+      for (const event of events) this.#appendEvent(event);
+      if (code === undefined || this.hasCountedRefresh(code.key)) return 'settled';
+      storage.sql.exec(
+        `INSERT INTO code_observations (grant_key, attempt_id, history, refresh)
+         VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+        code.key,
+        code.attemptId,
+        JSON.stringify(code.history),
+        code.refresh === null ? null : JSON.stringify(code.refresh)
+      );
+      const attempts = storage.sql
+        .exec(
+          `SELECT attempt_id AS attemptId, history, refresh FROM code_observations WHERE grant_key = ?`,
+          code.key
+        )
+        .toArray()
+        .map(row => RecordedAttemptSchema.parse(row));
+      const observed = new Set(attempts.map(attempt => attempt.attemptId));
+      let earliest: { receipt: Receipt; history: string[] } | undefined;
+      for (const { refresh, history } of attempts) {
+        if (refresh !== null && (earliest === undefined || refresh.time < earliest.receipt.time)) {
+          earliest = { receipt: refresh, history };
+        }
       }
+      if (earliest === undefined) return 'settled';
+      // The audit snapshot is taken after response preparation. Any other attempt that could
+      // have completed earlier is in that snapshot. Require its actual outcome, not merely the
+      // absence of a receipt. Concurrent observations can settle each other's pending candidate.
+      if (earliest.history.some(attempt => !observed.has(attempt))) return 'pending';
+      this.#appendEvent(earliest.receipt);
+      storage.sql.exec('INSERT INTO completed_code_refreshes (grant_key) VALUES (?)', code.key);
+      storage.sql.exec('DELETE FROM code_observations WHERE grant_key = ?', code.key);
+      return 'settled';
     });
+  }
+
+  #appendEvent(event: Receipt): void {
+    this.ctx.storage.sql.exec(
+      'INSERT INTO events (id, event) VALUES (?, ?) ON CONFLICT DO NOTHING',
+      event.id,
+      JSON.stringify(event)
+    );
+  }
+
+  hasCountedRefresh(key: string): boolean {
+    return !this.ctx.storage.sql
+      .exec('SELECT 1 FROM completed_code_refreshes WHERE grant_key = ?', z.uuid().parse(key))
+      .next().done;
   }
 
   read(): Receipt[] {
@@ -129,62 +184,99 @@ export function recordFixtureMint(
   ctx: ExecutionContext
 ): RecordMintCompletion | undefined {
   if (env.CREDENTIAL_ISSUANCE_RECEIPTS !== 'true') return undefined;
-  return async completion => {
+  return async observation => {
     const outbox = issuanceFixtureOutbox(env);
     if (outbox === null) throw new Error('missing fixture outbox');
-    const version = z.uuid().parse(env.CF_VERSION_METADATA?.id);
-    const { flow, scopes, returnedRefresh, time } = completion;
+    const { flow } = observation;
+    let code: z.infer<typeof CodeObservationSchema> | undefined;
     let retry: z.infer<typeof CodeRetrySchema> | undefined;
-    if (completion.flow === 'authorization_code') {
-      const txid = XidSchema.parse(completion.txid);
+    if (flow === 'authorization_code') {
       const binding = identityStoreBinding(env);
       if (binding.kind !== 'ready') throw new Error('missing fixture identity store');
-      const attempt = await withIdentityStore(
+      const history = await withIdentityStore(
         binding.connectionString,
         ctx,
         store =>
-          store.maybeOne(
+          store.rows(
             {
-              text: `SELECT CASE
-                 WHEN event_type = 'ai.kilo.uts.grant.created' THEN 'initial'
-                 WHEN event #>> '{data,attributes,rotation}' = 'code_retry' THEN 'code_retry'
-               END AS retry
-               FROM uts.audit_events
-               WHERE txid = $1::xid8 AND shard IN (0, 1, 2, 3, 4, 5, 6, 7)
-                 AND event #>> '{data,attributes,grantType}' = 'authorization_code'
-                 AND event #>> '{data,outcome}' = 'success'`,
-              values: [txid],
+              text: `SELECT event #>> '{data,attributes,tokenRefs,0}' AS id,
+                   CASE WHEN event_type = 'ai.kilo.uts.grant.created' THEN 'initial'
+                        ELSE 'code_retry' END AS retry
+                 FROM uts.audit_events
+                 WHERE event #>> '{data,attributes,grantId}' = $1
+                   AND event #>> '{data,attributes,grantType}' = 'authorization_code'
+                   AND (event_type = 'ai.kilo.uts.grant.created' OR
+                     (event_type = 'ai.kilo.uts.token.issued' AND
+                       event #>> '{data,attributes,rotation}' = 'code_retry'))`,
+              values: [observation.refreshKey],
             },
             AuditAttemptSchema
           ),
-        { connectionTimeoutMillis: 1000 }
+        { connectionTimeoutMillis: 250 }
       );
-      if (attempt === null) throw new Error('missing fixture code attempt');
+      const attempt = history.find(entry => entry.id === observation.attemptId);
+      if (attempt === undefined || !history.some(entry => entry.retry === 'initial')) {
+        throw new Error('missing fixture code history');
+      }
       retry = attempt.retry;
+      code = {
+        key: observation.refreshKey,
+        attemptId: attempt.id,
+        history: history.map(entry => entry.id),
+        refresh: null,
+      };
     }
-    const attributes: z.infer<typeof AttributesSchema> = {
-      producer: 'uts',
-      route: flow === 'device_code' ? 'device_token' : 'oauth_token',
-      version,
-      family: 'uts',
-      flow,
-      ...(retry === undefined ? {} : { retry }),
-    };
-    const events = scopes.map(scope =>
-      event(time, {
-        ...attributes,
-        kind: 'access',
-        change: flow === 'refresh_token' ? 'validity_extended' : 'created',
-        scope,
-      })
-    );
-    if (returnedRefresh)
-      events.push(event(time, { ...attributes, kind: 'refresh', change: 'created' }));
-    await outbox.append({
-      events,
-      ...(returnedRefresh && completion.flow === 'authorization_code'
-        ? { firstCodeRefreshKey: completion.refreshKey }
-        : {}),
-    });
+    const events: Receipt[] = [];
+    if (observation.status === 'prepared') {
+      const attributes: z.infer<typeof AttributesSchema> = {
+        producer: 'uts',
+        route: flow === 'device_code' ? 'device_token' : 'oauth_token',
+        version: z.uuid().parse(env.CF_VERSION_METADATA?.id),
+        family: 'uts',
+        flow,
+        ...(retry === undefined ? {} : { retry }),
+      };
+      for (const scope of observation.scopes) {
+        events.push(
+          event(observation.time, {
+            ...attributes,
+            kind: 'access',
+            change: flow === 'refresh_token' ? 'validity_extended' : 'created',
+            scope,
+          })
+        );
+      }
+      if (observation.returnedRefresh) {
+        const refresh = event(observation.time, {
+          ...attributes,
+          kind: 'refresh',
+          change: 'created',
+        });
+        if (code === undefined) events.push(refresh);
+        else code.refresh = refresh;
+      }
+    }
+    const status = await outbox.append({ events, code });
+    if (status === 'pending' && code !== undefined) {
+      const { key } = code;
+      ctx.waitUntil(
+        (async () => {
+          // Give in-flight attempts a chance to settle; uncovered attempts will still have no outcome.
+          await scheduler.wait(1000);
+          const settled = await Promise.race([
+            outbox.hasCountedRefresh(key).catch(() => false),
+            scheduler.wait(250).then(() => false),
+          ]);
+          if (!settled)
+            console.error(
+              JSON.stringify({
+                event: 'uts.credential_issuance.gap',
+                flow,
+                reason: 'unproven_refresh_history',
+              })
+            );
+        })()
+      );
+    }
   };
 }

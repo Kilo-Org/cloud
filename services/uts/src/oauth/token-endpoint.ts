@@ -81,17 +81,19 @@ export type WebClientGrant = (
 /** The home-widget exchange, which src/home-widget/exchange.ts provides. */
 export type HomeWidgetGrant = (request: Request, params: Params) => Promise<Response>;
 
-type CompletionFlow =
-  | { flow: 'authorization_code'; refreshKey: string; txid: string | null }
-  | { flow: 'refresh_token' | 'device_code' };
+type CodeAttempt = { flow: 'authorization_code'; refreshKey: string; attemptId: string };
+type CompletionFlow = CodeAttempt | { flow: 'refresh_token' | 'device_code' };
 
-export type RecordMintCompletion = (
-  completion: CompletionFlow & {
-    scopes: readonly string[];
-    returnedRefresh: boolean;
-    time: string;
-  }
-) => Promise<void>;
+export type MintObservation =
+  | (CodeAttempt & { status: 'not_prepared' })
+  | (CompletionFlow & {
+      status: 'prepared';
+      scopes: readonly string[];
+      returnedRefresh: boolean;
+      time: string;
+    });
+
+export type RecordMintCompletion = (observation: MintObservation) => Promise<void>;
 
 export type TokenDeps = {
   config: UtsConfig;
@@ -280,6 +282,21 @@ export async function signMinted(
   return { claims, tokens: signed.tokens, nowMs };
 }
 
+async function observeMint(
+  record: RecordMintCompletion,
+  observation: MintObservation
+): Promise<void> {
+  const deadline = Promise.withResolvers<never>();
+  const timer = setTimeout(() => deadline.reject(new Error('receipt deadline')), 500);
+  try {
+    await Promise.race([record(observation), deadline.promise]);
+  } catch {
+    console.error(JSON.stringify({ event: 'uts.credential_issuance.gap', flow: observation.flow }));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Signs the minted tokens and answers the token response. */
 export async function completeMint(
   deps: Pick<TokenDeps, 'config' | 'sign' | 'scopes' | 'recordMintCompletion'>,
@@ -287,27 +304,33 @@ export async function completeMint(
   grantId: string,
   minted: Minted,
   refresh: { token: string; expiresAt: Date } | null,
-  flow: CompletionFlow['flow'],
-  receiptTxid?: string
+  flow: CompletionFlow['flow']
 ): Promise<Response> {
   const signed = await signMinted(deps, client, grantId, minted);
-  if (signed instanceof Response) return signed;
+  if (signed instanceof Response) {
+    if (flow === 'authorization_code' && deps.recordMintCompletion !== undefined) {
+      // This is coverage evidence only. No signed response was prepared and no receipt is written.
+      await observeMint(deps.recordMintCompletion, {
+        status: 'not_prepared',
+        flow,
+        refreshKey: grantId,
+        attemptId: minted.tokenIds[0],
+      });
+    }
+    return signed;
+  }
   const body = tokenResponseBody(signed.claims, signed.tokens, refresh, signed.nowMs);
   const response = jsonResponse(body, 200, { Pragma: 'no-cache' });
   if (deps.recordMintCompletion !== undefined) {
-    try {
-      await deps.recordMintCompletion({
-        ...(flow === 'authorization_code'
-          ? { flow, refreshKey: grantId, txid: receiptTxid ?? null }
-          : { flow }),
-        scopes: body.issued_tokens.map(token => token.scope),
-        returnedRefresh: body.refresh_token !== undefined,
-        time: new Date().toISOString(),
-      });
-    } catch {
-      // Receipt custody is independent of auth. Log a gap without logging claims or store errors.
-      console.error(JSON.stringify({ event: 'uts.credential_issuance.gap', flow }));
-    }
+    await observeMint(deps.recordMintCompletion, {
+      status: 'prepared',
+      ...(flow === 'authorization_code'
+        ? { flow, refreshKey: grantId, attemptId: minted.tokenIds[0] }
+        : { flow }),
+      scopes: body.issued_tokens.map(token => token.scope),
+      returnedRefresh: body.refresh_token !== undefined,
+      time: new Date().toISOString(),
+    });
   }
   return response;
 }
@@ -391,7 +414,6 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
       binding,
       grantId,
       refreshTokenHash: await sha256(refreshToken),
-      captureReceiptTxid: deps.recordMintCompletion !== undefined,
       ...selection,
     })
   );
@@ -405,8 +427,7 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
     grantId,
     result,
     { token: refreshToken, expiresAt: result.refreshExpiresAt },
-    'authorization_code',
-    result.receiptTxid
+    'authorization_code'
   );
 }
 

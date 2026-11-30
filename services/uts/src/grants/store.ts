@@ -76,7 +76,6 @@ export type ExchangeCodeInput = TokenSelection & {
   /** Derived from the code (`grantIdOfCode`), so every attempt with one code names one grant. */
   grantId: string;
   refreshTokenHash: Uint8Array;
-  captureReceiptTxid?: boolean;
 };
 
 export type FirstPartyRefreshInput = TokenSelection & {
@@ -117,7 +116,7 @@ type SelectionFailure = 'invalid_grant' | 'invalid_scope' | 'invalid_target';
  * the feed entries its statement wrote: a second use of a code revokes the grant the code created.
  */
 export type ExchangeResult =
-  | ({ outcome: 'issued'; refreshExpiresAt: Date; receiptTxid?: string } & Minted)
+  | ({ outcome: 'issued'; refreshExpiresAt: Date } & Minted)
   | { outcome: SelectionFailure | 'dpop_replay'; feedEntries: FeedEntry[] };
 export type FirstPartyRefreshResult =
   | ({ outcome: 'issued' } & Minted)
@@ -275,7 +274,6 @@ const ExchangeRowSchema = z.discriminatedUnion('outcome', [
     ...MintedColumns,
     ...OrgRoleColumn,
     refresh_expires_at: z.date(),
-    receipt_txid: z.string().nullish(),
   }),
   revokingFailure(['invalid_grant', 'invalid_scope', 'invalid_target', 'dpop_replay']),
 ]);
@@ -381,13 +379,8 @@ export function identityStoreGrants(store: IdentityStore): GrantStore {
     async exchangeCode(input) {
       const firstParty = input.binding.kind === 'first_party' ? input.binding : null;
       const device = firstParty?.device ?? null;
-      // The fixture uses the exact mint attempt's audit row to classify code_retry. Capture
-      // the transaction ID only when it is on; the audit row is never evidence of completion.
-      const receiptTxid = input.captureReceiptTxid
-        ? ', pg_current_xact_id_if_assigned()::text AS receipt_txid'
-        : '';
       const row = await one(
-        `SELECT ${WITH_FEED_ENTRIES}${receiptTxid} FROM uts.exchange_authorization_code($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) AS result`,
+        `SELECT ${WITH_FEED_ENTRIES} FROM uts.exchange_authorization_code($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) AS result`,
         [
           input.environment,
           input.codeHash,
@@ -414,7 +407,6 @@ export function identityStoreGrants(store: IdentityStore): GrantStore {
       return {
         outcome: 'issued',
         refreshExpiresAt: row.refresh_expires_at,
-        ...(row.receipt_txid == null ? {} : { receiptTxid: row.receipt_txid }),
         ...minted(row, row.org_role),
       };
     },

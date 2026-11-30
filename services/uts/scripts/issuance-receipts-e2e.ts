@@ -4,6 +4,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { TokenResponseSchema, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
@@ -42,7 +43,7 @@ const account = 'dev:uts-local';
 const callback = 'http://127.0.0.1:4100/callback';
 const profile = 'kilo-api:profile.read';
 const pats = 'uts:pats.manage';
-const catalog = 'kilo-mcp:catalog.read';
+const fixtureScope = 'fixture:read';
 const thirdParty = `https://client.example.com/${randomUUID()}`;
 const thirdPartyCallback = 'https://client.example.com/callback';
 const cookie = randomBytes(32).toString('base64url');
@@ -207,7 +208,7 @@ async function seed(admin: pg.Client) {
   const consent = await admin.query(
     `INSERT INTO uts.third_party_consents (account_id, client_id, scopes, gate_pass_id)
     VALUES ($1, $2, ARRAY[$3]::text[], $4) RETURNING id`,
-    [account, thirdParty, catalog, IdRowSchema.parse(pass.rows[0]).id]
+    [account, thirdParty, fixtureScope, IdRowSchema.parse(pass.rows[0]).id]
   );
   return IdRowSchema.parse(consent.rows[0]).id;
 }
@@ -215,6 +216,15 @@ async function seed(admin: pg.Client) {
 const persist = await mkdtemp(join(tmpdir(), 'uts-issuance-receipts-'));
 let worker: ChildProcess | undefined;
 let exited: Promise<void> | undefined;
+let coverageGaps = 0;
+
+async function expectCoverageGap(previous: number) {
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    if (coverageGaps > previous) return;
+    await delay(50);
+  }
+  throw new Error('the uncovered retry did not log a receipt coverage gap');
+}
 
 async function stopWorker() {
   if (worker?.pid !== undefined && worker.exitCode === null && worker.signalCode === null) {
@@ -246,8 +256,18 @@ async function startWorker(enabled: boolean) {
   worker = spawn('./node_modules/.bin/wrangler', args, {
     detached: true,
     env: { ...process.env, CI: '1', WRANGLER_SEND_METRICS: 'false' },
-    stdio: 'inherit',
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
+  for (const { input, output } of [
+    { input: worker.stdout, output: process.stdout },
+    { input: worker.stderr, output: process.stderr },
+  ]) {
+    if (input === null) throw new Error('missing fixture Worker log stream');
+    createInterface({ input }).on('line', line => {
+      if (line.includes('"reason":"unproven_refresh_history"')) coverageGaps += 1;
+      output.write(`${line}\n`);
+    });
+  }
   const exit = Promise.withResolvers<void>();
   worker.once('exit', () => exit.resolve());
   worker.once('error', () => exit.resolve());
@@ -266,11 +286,24 @@ try {
   await admin.connect();
   const consent = await seed(admin);
   await startWorker(false);
-  await tokens(await form('/token', await authorize(profile), { DPoP: await proof() }));
+  const offExchange = await authorize(profile);
+  const offMint = await tokens(await form('/token', offExchange, { DPoP: await proof() }));
   assert.equal((await readOutbox()).status, 404);
   await stopWorker();
   await startWorker(true);
   await expectReceipts('default-off mint, then flag on', 'authorization_code', []);
+  const offGapBaseline = coverageGaps;
+  const offRetry = await tokens(await form('/token', offExchange, { DPoP: await proof() }));
+  assert.ok(
+    offMint.refresh_token !== undefined && offRetry.refresh_token === offMint.refresh_token
+  );
+  await expectReceipts(
+    'off-to-on retry omits the unproven refresh',
+    'authorization_code',
+    [created(profile)],
+    'code_retry'
+  );
+  await expectCoverageGap(offGapBaseline);
 
   const exchange = await authorize(`${profile} ${pats}`);
   await refuse(
@@ -346,11 +379,11 @@ try {
     'code_retry'
   );
 
-  const third = await tokens(await form('/token', await authorize(catalog, consent)));
+  const third = await tokens(await form('/token', await authorize(fixtureScope, consent)));
   await expectReceipts(
     'third-party initial exchange',
     'authorization_code',
-    [created(catalog), newRefresh],
+    [created(fixtureScope), newRefresh],
     'initial'
   );
   const rotated = await tokens(
@@ -361,8 +394,8 @@ try {
     })
   );
   assert.ok(rotated.refresh_token !== undefined && rotated.refresh_token !== third.refresh_token);
-  await expectReceipts('rotating third-party refresh', 'refresh_token', [
-    extended(catalog),
+  await expectReceipts('rotating fixture-scope refresh', 'refresh_token', [
+    extended(fixtureScope),
     newRefresh,
   ]);
 
@@ -432,9 +465,12 @@ try {
   );
   await expectReceipts('expired poll', 'device_code', []);
 
+  const outageExchange = await authorize(profile);
+  let outageRefresh: string;
   await admin.query('REVOKE SELECT ON uts.audit_events FROM uts_app');
   try {
-    await tokens(await form('/token', await authorize(profile), { DPoP: await proof() }));
+    const outageMint = await tokens(await form('/token', outageExchange, { DPoP: await proof() }));
+    outageRefresh = z.string().parse(outageMint.refresh_token);
     await expectReceipts(
       'receipt classification outage does not refuse mint',
       'authorization_code',
@@ -443,6 +479,18 @@ try {
   } finally {
     await admin.query('GRANT SELECT ON uts.audit_events TO uts_app');
   }
+  const outageGapBaseline = coverageGaps;
+  const recoveredOutage = await tokens(
+    await form('/token', outageExchange, { DPoP: await proof() })
+  );
+  assert.ok(recoveredOutage.refresh_token === outageRefresh);
+  await expectReceipts(
+    'outage-to-healthy retry omits the unproven refresh',
+    'authorization_code',
+    [created(profile)],
+    'code_retry'
+  );
+  await expectCoverageGap(outageGapBaseline);
 } finally {
   await stopWorker();
   await admin.end();

@@ -22,6 +22,7 @@ import { signerForGrant } from '../../src/keys/signer-choice';
 import type { AuthorizationHandoff, PendingAuthorization } from '../../src/oauth/authorize';
 import { type OAuthDeps, handleOAuthRequest } from '../../src/oauth/routes';
 import { s256Challenge } from '../../src/oauth/pkce';
+import { completeMint } from '../../src/oauth/token-endpoint';
 import type { ThirdPartyClients } from '../../src/third-party/clients';
 import {
   firstPartyRefreshToken,
@@ -65,6 +66,32 @@ async function verifiedClaims(token: string, audience: string) {
   });
   return { claims: UtsAccessTokenClaimsSchema.parse(payload), kid: protectedHeader.kid ?? '' };
 }
+
+it('returns a prepared token response while the receipt recorder is still pending', async () => {
+  const stalled = Promise.withResolvers<void>();
+  const recordMintCompletion = vi.fn(() => stalled.promise);
+  const deps = oauthDeps(fakeGrants().access, { recordMintCompletion });
+  try {
+    const response = await Promise.race([
+      completeMint(
+        deps,
+        { kind: 'first_party', clientId: 'kilo-cli' },
+        crypto.randomUUID(),
+        minted(),
+        null,
+        'refresh_token'
+      ),
+      scheduler.wait(2000).then(() => {
+        throw new Error('successful mint waited for its stalled recorder');
+      }),
+    ]);
+    expect(response.status).toBe(200);
+    expect(TokenResponseSchema.parse(await response.json()).issued_tokens).toHaveLength(1);
+    expect(recordMintCompletion).toHaveBeenCalledTimes(1);
+  } finally {
+    stalled.resolve();
+  }
+});
 
 describe('token endpoint: authorization_code', () => {
   it('exchanges a first-party code with a DPoP proof for a grant and signed tokens', async () => {

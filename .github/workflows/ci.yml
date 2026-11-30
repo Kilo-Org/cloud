@@ -1916,6 +1916,25 @@ jobs:
       - name: Run UTS identity-store tests
         run: pnpm --filter cloudflare-uts test:postgres
 
+      - name: Exercise UTS issuance receipts over local HTTP
+        env:
+          UTS_PG_CONTAINER: ${{ job.services.postgres.id }}
+          UTS_MIGRATION_DATABASE_URL: postgres://uts_admin:uts-local-admin@127.0.0.1:5432/uts
+          UTS_E2E_ADMIN_URL: postgres://uts_admin:uts-local-admin@127.0.0.1:5432/uts
+          UTS_E2E_BASE_URL: http://127.0.0.1:9291/
+          UTS_E2E_INSPECTOR_PORT: '9292'
+          CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: postgres://uts_app_a:uts-fixture-app@127.0.0.1:5432/uts
+          CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: postgres://uts_pat_a:uts-fixture-pat@127.0.0.1:5432/uts
+          CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: postgres://uts_reader_a:uts-fixture-reader@127.0.0.1:5432/uts
+        run: |
+          pnpm --filter cloudflare-uts db:migrate
+          docker exec -i "$UTS_PG_CONTAINER" psql -qX -v ON_ERROR_STOP=1 -U postgres -d uts <<'SQL'
+          ALTER ROLE uts_app_a PASSWORD 'uts-fixture-app';
+          ALTER ROLE uts_pat_a PASSWORD 'uts-fixture-pat';
+          ALTER ROLE uts_reader_a PASSWORD 'uts-fixture-reader';
+          SQL
+          pnpm --filter cloudflare-uts test:issuance-receipts
+
   workspace-tests:
     needs: changes
     if: ${{ needs.changes.outputs.workspace_matrix != '[]' }}

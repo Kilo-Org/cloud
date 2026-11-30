@@ -233,15 +233,7 @@ export function oauthService(
         secret.status === 'on'
           ? {
               status: 'served',
-              grant: deviceCodeGrant(
-                {
-                  config,
-                  sign: signer,
-                  scopes,
-                  recordMintCompletion: options.recordMintCompletion,
-                },
-                signInStore
-              ),
+              grant: deviceCodeGrant(service.deps, signInStore),
               pages: { ...signIn, userCodeSecret: secret.secret },
             }
           : { status: secret.status },
@@ -254,14 +246,13 @@ export function oauthService(
     };
   };
   let secretDeps: Promise<SecretDeps> | null = null;
-  return {
+  const service: Extract<OAuthService, { kind: 'ready' }> = {
     kind: 'ready',
     deps: {
       config,
       grants: grantsAccess(binding.connectionString, ctx),
       sign: signer,
       scopes,
-      recordMintCompletion: options.recordMintCompletion,
       publish,
       tickets: { config, tickets: ticketAccess(binding.connectionString, ctx) },
       web: {
@@ -306,6 +297,10 @@ export function oauthService(
       },
     },
   };
+  if (options.recordMintCompletion !== undefined) {
+    service.deps.recordMintCompletion = options.recordMintCompletion;
+  }
+  return service;
 }
 
 /** GET /signin/passkeys: the add-a-passkey page for a signed-in user, else the sign-in page. */

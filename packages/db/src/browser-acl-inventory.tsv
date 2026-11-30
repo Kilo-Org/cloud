@@ -1401,7 +1401,7 @@ services/sts/test/repo/secrets-copier-batch-d.test.ts	1dc56a15f762d515b8844ddb70
 services/sts/test/repo/secrets-copier-cloud-agent-next.test.ts	61aed92c20d19cac586d0a4febcb487fa6e21e57906baa3da549ac761c9e70b4	none
 services/sts/test/repo/secrets-copier-kilo-ops.test.ts	f121511d38941d3edcadd3bb85f453f3db72b817efc16d3804fcf0c985b6d051	none
 services/sts/test/repo/secrets-copier.test.ts	a20625fa3b63f4d0fdd671dc12814184847d3554ae54681fd35493b0dc8580a9	none
-services/sts/test/repo/worker-configs.ts	741c6ac1c9ca6e5516913fa8f0a286d94faeebb66d44d013b4e79bb4ea51f49a	none
+services/sts/test/repo/worker-configs.ts	74078ec552876b3671f9902984dd3fb33141c2145bde757b44c5e311a831750a	none
 services/sts/test/worker/attest.test.ts	10c6d640fdb3a24280982167a7ae1ada86fe6ef86ef6996703c9ef21f400068e	none
 services/sts/test/worker/bundle-do.test.ts	7fb654147fffaeb8a0a494e21dd3e33f444857f4ddfc499bd042cdfcfdeb7ae8	none
 services/sts/test/worker/ci-cloud-policies.test.ts	980c76b60b399fa538f1de45e1e8c9c56751838b9b3b129c8f6eb897258086fa	none

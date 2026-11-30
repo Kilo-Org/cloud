@@ -610,6 +610,7 @@ describe('organizations trpc router', () => {
         );
         expect(ownerResult).toHaveProperty('stripe_customer_id', 'cus_dto_org');
         expect(ownerResult).not.toHaveProperty('anthropic_user_profile_id');
+        expect(ownerResult).not.toHaveProperty('organization_numeric_id');
 
         const ownerActive = ownerResult.members.find(
           m => m.status === 'active' && m.id === member.id

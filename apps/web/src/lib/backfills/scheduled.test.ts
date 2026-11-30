@@ -15,6 +15,8 @@ const backfillOrder = [
   'blocked_at',
   'blocked_user_pepper',
   'safety_identifiers',
+  'organization_numeric_id',
+  'user_numeric_id',
 ];
 
 async function selectUser(id: string) {
@@ -24,7 +26,7 @@ async function selectUser(id: string) {
 
 async function insertScenario() {
   await db.insert(blacklisted_domains).values({ domain: 'mailinator.com' });
-  return {
+  const users = {
     regular: await insertTestUser({ google_user_email: 'Some.One+tag@Example.com' }),
     blacklisted: await insertTestUser({ google_user_email: 'spammer@mailinator.com' }),
     blocked: await insertTestUser({
@@ -33,6 +35,11 @@ async function insertScenario() {
       updated_at: blockedUpdatedAt,
     }),
   };
+  await db
+    .update(kilocode_users)
+    .set({ user_numeric_id: null })
+    .where(eq(kilocode_users.id, users.regular.id));
+  return users;
 }
 
 beforeEach(async () => {
@@ -60,6 +67,8 @@ describe('runScheduledBackfills', () => {
       { name: 'blocked_at', status: 'completed', processed: 1, remaining: false },
       { name: 'blocked_user_pepper', status: 'completed', processed: 1, remaining: false },
       { name: 'safety_identifiers', status: 'completed', processed: 3, remaining: false },
+      { name: 'organization_numeric_id', status: 'completed', processed: 0, remaining: false },
+      { name: 'user_numeric_id', status: 'completed', processed: 1, remaining: false },
     ]);
 
     expect(await selectUser(regular.id)).toMatchObject({
@@ -67,6 +76,7 @@ describe('runScheduledBackfills', () => {
       email_domain: 'example.com',
       blocked_reason: null,
       vercel_downstream_safety_identifier: generateVercelDownstreamSafetyIdentifier(regular.id),
+      user_numeric_id: expect.any(Number),
     });
 
     const blockedRow = await selectUser(blocked.id);
@@ -137,8 +147,15 @@ describe('runScheduledBackfills', () => {
     const outcomes = await runScheduledBackfills({ deadlineAt: Number.POSITIVE_INFINITY });
 
     expect(outcomes.map(outcome => outcome.name)).toEqual(backfillOrder);
-    expect(outcomes.at(-1)).toEqual({ name: 'safety_identifiers', status: 'failed' });
-    expect(outcomes.slice(0, -1).every(outcome => outcome.status === 'completed')).toBe(true);
+    expect(outcomes.find(outcome => outcome.name === 'safety_identifiers')).toEqual({
+      name: 'safety_identifiers',
+      status: 'failed',
+    });
+    expect(
+      outcomes
+        .filter(outcome => outcome.name !== 'safety_identifiers')
+        .every(outcome => outcome.status === 'completed')
+    ).toBe(true);
     expect(console.error).toHaveBeenCalledWith('Scheduled backfill failed', {
       backfill: 'safety_identifiers',
       exception_name: 'Error',

@@ -422,9 +422,12 @@ export const organizationsRouter = createTRPCRouter({
               configurationError: ssoPolicy.status === 'misconfigured',
             };
 
-      // The Anthropic user profile id is internal to the AI gateway; no role gets it.
-      const { anthropic_user_profile_id: _anthropicUserProfileId, ...publicOrganization } =
-        organization;
+      // The Anthropic user profile id and the numeric id are internal; no role gets them.
+      const {
+        anthropic_user_profile_id: _anthropicUserProfileId,
+        organization_numeric_id: _organizationNumericId,
+        ...publicOrganization
+      } = organization;
 
       if (callerRole === 'member') {
         const { stripe_customer_id: _stripeCustomerId, ...memberOrganization } = publicOrganization;

@@ -1126,6 +1126,13 @@ describe('final Enkrypt serialization boundaries', () => {
 });
 
 describe('getOpenRouterTranscriptionModels', () => {
+  function expectNoCatalogueReportContains(marker: string) {
+    const reports = [warnExceptInTest, errorExceptInTest, captureException, captureMessage];
+    for (const report of reports) {
+      expect(inspect(jest.mocked(report).mock.calls, { depth: null }).includes(marker)).toBe(false);
+    }
+  }
+
   function mockTranscriptionFetch() {
     const fetchMock = jest
       .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
@@ -1192,17 +1199,56 @@ describe('getOpenRouterTranscriptionModels', () => {
           new Error(reason),
           expect.objectContaining({ tags: { endpoint: 'gateway/transcription-models' } })
         );
-        const reports = [warnExceptInTest, errorExceptInTest, captureException, captureMessage];
-        for (const report of reports) {
-          expect(inspect(jest.mocked(report).mock.calls, { depth: null }).includes(marker)).toBe(
-            false
-          );
-        }
+        expectNoCatalogueReportContains(marker);
       } finally {
         globalThis.__kilocodeServerSecretRead = originalRead;
       }
     }
   );
+
+  const responseMarker = 'testEcho';
+  test.each([
+    {
+      scenario: 'a response stream failure',
+      makeResponse: () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              controller.error(new Error(responseMarker));
+            },
+          })
+        ),
+      reason: 'response body could not be read as JSON',
+    },
+    {
+      scenario: 'invalid JSON',
+      makeResponse: () => new Response(responseMarker),
+      reason: 'response body could not be read as JSON',
+    },
+    {
+      scenario: 'an unsuccessful HTTP status',
+      makeResponse: () => new Response(null, { status: 503, statusText: responseMarker }),
+      reason: 'request returned an unsuccessful status',
+    },
+  ])('reports only safe diagnostics for $scenario', async ({ makeResponse, reason }) => {
+    const upstream = makeResponse();
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue(upstream);
+
+    const response = await transcriptionModelsGET(
+      createTestRequest('/api/v1/transcription-models')
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(readDb.select).toHaveBeenCalledWith({ data: ai_gateway_metadata_cache.data });
+    expect(response.status).toBe(500);
+    expectNoCatalogueReportContains(responseMarker);
+    const message = `OpenRouter transcription models ${reason} (HTTP ${upstream.status})`;
+    expect(warnExceptInTest).toHaveBeenCalledWith(expect.stringContaining(message));
+    expect(captureException).toHaveBeenCalledWith(new Error(message), {
+      tags: { endpoint: 'openrouter/transcription-models', source: 'openrouter_api' },
+      extra: { status: upstream.status },
+    });
+  });
 });
 
 afterEach(() => {

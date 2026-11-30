@@ -484,6 +484,20 @@ function removeUpstreamEnkrypt(response: unknown): unknown {
   };
 }
 
+function reportOpenRouterCatalogueResponseFailure(
+  subject: OpenRouterCatalogueSubject,
+  endpoint: string,
+  status: number,
+  reason: 'request returned an unsuccessful status' | 'response body could not be read as JSON'
+): Error {
+  const error = new Error(`OpenRouter ${subject} ${reason} (HTTP ${status})`);
+  captureException(error, {
+    tags: { endpoint, source: 'openrouter_api' },
+    extra: { status },
+  });
+  return error;
+}
+
 /**
  * Reads one OpenRouter catalogue: fetch, sanitize, validate and report.
  * Callers own the URL, the headers and the cache policy; the metadata cache readers use this
@@ -502,18 +516,25 @@ async function fetchOpenRouterModels(
   }
 
   if (!response.ok) {
-    const errorMessage = `Failed to fetch OpenRouter ${subject}: ${response.status} ${response.statusText}`;
-    captureException(new Error(errorMessage), {
-      tags: { endpoint, source: 'openrouter_api' },
-      extra: {
-        status: response.status,
-        statusText: response.statusText,
-      },
-    });
-    throw new Error(`Failed to fetch ${subject} from OpenRouter API`);
+    throw reportOpenRouterCatalogueResponseFailure(
+      subject,
+      endpoint,
+      response.status,
+      'request returned an unsuccessful status'
+    );
   }
 
-  const raw: unknown = await response.json();
+  let raw: unknown;
+  try {
+    raw = await response.json();
+  } catch {
+    throw reportOpenRouterCatalogueResponseFailure(
+      subject,
+      endpoint,
+      response.status,
+      'response body could not be read as JSON'
+    );
+  }
 
   try {
     return parseOpenRouterCatalogue(raw, url, subject);

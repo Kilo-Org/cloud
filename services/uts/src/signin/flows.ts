@@ -12,6 +12,8 @@ import { readBoundedText } from '../request-body';
 import { classifyFailure } from '../oauth/errors';
 import { base64url, isRandomCredential, randomCredential, sha256 } from '../token/credentials';
 import type { EmailSignIn } from './email/delivery';
+import { continuedReturnPath, plainReturnPath } from './device/continuation';
+import { clientReturnOrigin } from './form-action';
 import { anonymousWriteRetryAfter } from './limits';
 import { requestNetwork } from './network';
 import { type SignInChoices, continuePage, messagePage, unavailablePage } from './pages';
@@ -48,6 +50,7 @@ export function signInChoices(methods: SignInMethods, returnTo: string): SignInC
   const { settings, config } = methods;
   return {
     returnTo,
+    clientOrigin: clientReturnOrigin(returnTo, config.environment),
     rpId: config.relyingParty.rpId,
     providers: UTS_OAUTH_PROVIDERS.filter(
       provider => settings.providers[provider].status === 'on'
@@ -60,6 +63,7 @@ export function signInChoices(methods: SignInMethods, returnTo: string): SignInC
               methods.email.delivery.kind === 'mailgun' ? methods.email.delivery.siteKey : null,
           },
     sso: settings.sso.status === 'on',
+    device: null,
   };
 }
 
@@ -89,7 +93,9 @@ const MAX_RETURN_LENGTH = 4096;
 
 /**
  * The path a sign-in returns to: a relative path to one of the issuer's sign-in destinations, or
- * the signed-in page. Anything else, such as another origin, becomes the signed-in page.
+ * the signed-in page. Anything else, such as another origin, becomes the signed-in page. Only an
+ * authorization request keeps its query; the other destinations take none, so no device code
+ * (src/signin/device/continuation.ts) rides in a return path accepted from a request.
  */
 export function returnPathOf(value: string | null): string {
   if (value === null || value.length > MAX_RETURN_LENGTH || !value.startsWith('/')) {
@@ -105,7 +111,7 @@ export function returnPathOf(value: string | null): string {
     return UTS_SIGNED_IN_PATH;
   }
   // The parsed form, so no backslash or dot segment survives.
-  return `${url.pathname}${url.search}`;
+  return url.pathname === UTS_AUTHORIZE_PATH ? `${url.pathname}${url.search}` : url.pathname;
 }
 
 export type NewFlow = {
@@ -165,7 +171,16 @@ export function clearedFlowCookie(name: string): string {
 
 /** The binder the request carries for this flow, or null. A repeated cookie is refused. */
 export function flowBinder(request: Request, name: string): string | null {
-  const values = (request.headers.get('Cookie') ?? '')
+  return cookieHeaderBinder(request.headers.get('Cookie') ?? '', name);
+}
+
+/**
+ * The binder a `Cookie` request header carries for the flow cookie `name`, or null. The callback
+ * reads its request through this; `scripts/provider-start.ts` reads the header a browser would
+ * send back from the start's `Set-Cookie` through it too.
+ */
+export function cookieHeaderBinder(header: string, name: string): string | null {
+  const values = header
     .split(';')
     .map(part => part.trim())
     .filter(part => part.startsWith(`${name}=`))
@@ -510,16 +525,21 @@ export async function finishFlow(
   } catch (error) {
     return withCleared(unavailablePage(classifyFailure(error, 'signin_callback') === 'retryable'));
   }
+  // A return path to the device page leaves with no code in it (src/signin/device/continuation.ts).
   switch (result.outcome) {
-    case 'signed_in':
-      return signedInRedirect(sessionToken, result.returnTo, [cleared]);
-    case 'linked':
-      return redirectWithCookies(result.returnTo, [cleared]);
+    case 'signed_in': {
+      const back = continuedReturnPath(result.returnTo);
+      return signedInRedirect(sessionToken, back.returnTo, [cleared, ...back.cookies]);
+    }
+    case 'linked': {
+      const back = continuedReturnPath(result.returnTo);
+      return redirectWithCookies(back.returnTo, [cleared, ...back.cookies]);
+    }
     case 'invalid_state':
       logSignInOutcome('flow', provider, result.outcome);
       return withCleared(refusalPage('invalid_state', null));
     default:
       logSignInOutcome('flow', provider, result.outcome);
-      return withCleared(refusalPage(result.outcome, result.returnTo));
+      return withCleared(refusalPage(result.outcome, plainReturnPath(result.returnTo)));
   }
 }

@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   UTS_ENDPOINTS,
   UTS_FEED_READER_ENTRYPOINT,
@@ -551,6 +551,31 @@ function hyperdriveProblems(
     : [`${where}: binds Hyperdrive ${bound || 'nothing'}; expected ${expected}`];
 }
 
+/** The STS deployment whose bundle each deployed mint block reads. */
+const STS_SERVICES = { production: 'sts', staging: 'sts-staging' } as const;
+
+/**
+ * A deployed mint block binds its own environment's STS exactly once as caller `uts`, the only
+ * source of its runtime secrets.
+ */
+function stsBindingProblems(
+  where: string,
+  bindings: Bindings,
+  environment: 'production' | 'staging'
+): string[] {
+  const bound = (bindings.services ?? [])
+    .filter(binding => binding.binding === 'STS')
+    .map(
+      binding =>
+        `${binding.service}/${binding.entrypoint ?? '(default)'}/${String(binding.props?.caller)}`
+    )
+    .join(', ');
+  const expected = `${STS_SERVICES[environment]}/SecretsBroker/uts`;
+  return bound === expected
+    ? []
+    : [`${where}: binds STS as ${bound || 'nothing'}; expected ${expected}`];
+}
+
 /** Problems with the development config; `utsConfigProblems` lists its rules. */
 function devConfigProblems(dev: WorkerConfig): string[] {
   const { config } = dev;
@@ -579,8 +604,8 @@ function devConfigProblems(dev: WorkerConfig): string[] {
 /**
  * The feed Worker's HTTPS switch and STS issuer in one block: `FEED_HTTPS_ENABLED` is absent (off)
  * or exactly `true`, and `STS_URL`, when set, is the STS issuer of the block's own environment, so
- * a deployed block can never accept another environment's service tokens. A loopback stand-in is
- * set only on the command line of a local run, never here.
+ * a deployed block can never accept another environment's service tokens. The local block alone may
+ * name the loopback stand-in its end-to-end runs serve, never a deployed one.
  */
 function feedHttpsProblems(block: Block): string[] {
   const problems: string[] = [];
@@ -591,16 +616,62 @@ function feedHttpsProblems(block: Block): string[] {
       `${block.where}: FEED_HTTPS_ENABLED is ${JSON.stringify(enabled)}; it is exactly "true" or absent (off)`
     );
   }
+  const stsUrl = vars.STS_URL;
   const environment = WRANGLER_ENVIRONMENTS.get(block.env);
   if (
-    vars.STS_URL !== undefined &&
-    (environment === undefined || vars.STS_URL !== STS_ISSUERS[environment])
+    stsUrl !== undefined &&
+    (environment === undefined ||
+      typeof stsUrl !== 'string' ||
+      !stsUrlAccepted(block, environment, stsUrl))
   ) {
     problems.push(
-      `${block.where}: STS_URL is ${JSON.stringify(vars.STS_URL)}; it must be the STS issuer of ${String(environment)}`
+      `${block.where}: STS_URL is ${JSON.stringify(vars.STS_URL)}; it must be the STS issuer of ${String(environment)}, or the local block's loopback stand-in`
     );
   }
   return problems;
+}
+
+/**
+ * The STS issuer each UTS environment's feed blocks name; a deployed development Worker (none
+ * exists) would name staging's. The local block names the local issuer `sts-local` serves.
+ */
+const FEED_STS_ISSUERS: Readonly<Record<UtsEnvironment, string>> = {
+  development: STS_ISSUERS.staging,
+  staging: STS_ISSUERS.staging,
+  production: STS_ISSUERS.production,
+};
+
+/** The issuer `block` must name: the local block's own loopback issuer, else its environment's. */
+function feedStsIssuer(block: Block, environment: UtsEnvironment): string {
+  return block.env === 'local' ? LOCAL_STS_ISSUER : FEED_STS_ISSUERS[environment];
+}
+
+/** A bare loopback origin, the stand-in issuer of the local end-to-end runs. */
+const LOOPBACK_STS_URL = z.url({ protocol: /^http$/, hostname: /^(localhost|127\.0\.0\.1)$/ });
+
+/** Whether `stsUrl` is the STS issuer of `environment`, or the local block's loopback stand-in. */
+function stsUrlAccepted(block: Block, environment: UtsEnvironment, stsUrl: string): boolean {
+  if (stsUrl === feedStsIssuer(block, environment)) return true;
+  if (block.env !== 'local') return false;
+  const loopback = LOOPBACK_STS_URL.safeParse(stsUrl);
+  return loopback.success && new URL(loopback.data).origin === stsUrl;
+}
+
+/**
+ * The home-widget exchange's switch in one mint block: `HOME_WIDGET_GRANT_ENABLED` is absent (off)
+ * or exactly `true`, and production keeps it off until the widget moves to UTS (phase 4).
+ */
+function homeWidgetSwitchProblems(block: Block, environment: UtsEnvironment | undefined): string[] {
+  const enabled = block.bindings.vars?.HOME_WIDGET_GRANT_ENABLED;
+  if (enabled === undefined) return [];
+  if (enabled !== 'true') {
+    return [
+      `${block.where}: HOME_WIDGET_GRANT_ENABLED is ${JSON.stringify(enabled)}; it is exactly "true" or absent (off)`,
+    ];
+  }
+  return environment === 'production'
+    ? [`${block.where}: HOME_WIDGET_GRANT_ENABLED stays off in production`]
+    : [];
 }
 
 /**
@@ -668,17 +739,22 @@ export const FEED_MAX_LOG_SAMPLING_RATE = 0.05;
 
 /**
  * Problems inside the UTS Workers' own configs: each deployed config deploys exactly its names
- * with matching `UTS_ENVIRONMENT`; traces stay off in every block, since the signer and feed
- * objects hold private keys; every mint block of `wrangler.jsonc` runs the deployed entry, keeps
- * its objects in the `eu` jurisdiction, places its fetch handler next to the identity store, and
- * keeps query strings (a provider callback's authorization code) out of its logs;
+ * with matching `UTS_ENVIRONMENT`; every block keeps traces off, since the signer and feed objects
+ * hold private keys, and sets no `SECRETS_SOURCE`, since no code reads that var and setting it
+ * could only look like a rollback to the legacy Worker secrets, which is a revert instead; every
+ * mint block of `wrangler.jsonc` runs the deployed entry, keeps its objects in the `eu`
+ * jurisdiction, places its fetch handler next to the identity store, keeps query strings (a
+ * provider callback's authorization code) out of its logs, binds its own environment's STS as
+ * caller `uts`, and offers the home-widget exchange only with `HOME_WIDGET_GRANT_ENABLED` exactly
+ * `true`, never in production;
  * the development config is one block that runs the development entry under the development name,
  * unrouted, behind the build command that fails every command but `dev`; the feed Worker runs
  * without placement, binds no Durable Object, binds each mint entrypoint once, keeps at most a
  * `FEED_MAX_LOG_SAMPLING_RATE` head sample of its logs, and turns its HTTPS feed on only with
- * `FEED_HTTPS_ENABLED` exactly `true` and the STS issuer of its own environment; and every
- * jose-verifying config lists `unhandled_rejection_after_microtask_checkpoint` exactly when its
- * compatibility date is before 2026-03-03, the date the flag became workerd's default (jose#892).
+ * `FEED_HTTPS_ENABLED` exactly `true` and the STS issuer of its own environment, the local block
+ * alone naming its loopback stand-in; and every jose-verifying config lists
+ * `unhandled_rejection_after_microtask_checkpoint` exactly when its compatibility date is before
+ * 2026-03-03, the date the flag became workerd's default (jose#892).
  */
 export function utsConfigProblems(configs: readonly WorkerConfig[]): string[] {
   const problems: string[] = [];
@@ -697,6 +773,9 @@ export function utsConfigProblems(configs: readonly WorkerConfig[]): string[] {
         );
       }
       if (block.preview) problems.push(`${block.where}: a UTS Worker has no preview deployments`);
+      if (block.bindings.vars?.SECRETS_SOURCE !== undefined) {
+        problems.push(`${block.where}: sets SECRETS_SOURCE; runtime secrets come only from STS`);
+      }
     }
   }
   const mint = byPath.get(MINT_CONFIG);
@@ -712,6 +791,7 @@ export function utsConfigProblems(configs: readonly WorkerConfig[]): string[] {
         problems.push(...auditQueueProblems(block.where, block.bindings, environment));
         if (environment === 'production' || environment === 'staging') {
           problems.push(...hyperdriveProblems(block.where, block.bindings, environment));
+          problems.push(...stsBindingProblems(block.where, block.bindings, environment));
         }
       }
       const main = block.block?.main ?? mint.config.main;
@@ -736,6 +816,7 @@ export function utsConfigProblems(configs: readonly WorkerConfig[]): string[] {
           `${block.where}: observability.redact_query_string resolves to ${String(redacted)}; it must be true`
         );
       }
+      problems.push(...homeWidgetSwitchProblems(block, environment));
     }
   }
   const dev = byPath.get(MINT_DEV_CONFIG);

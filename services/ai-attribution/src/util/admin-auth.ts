@@ -1,6 +1,12 @@
 import { createMiddleware } from 'hono/factory';
 import { timingSafeEqual } from '@kilocode/encryption';
+import {
+  INTERNAL_CALLER_HEADER,
+  callerLabel,
+  observeInternalAuth,
+} from '@kilocode/worker-utils/internal-auth-observation';
 import { logger } from './logger';
+import { compareAdmittedSecret, readAiAttributionSecret, requestContext } from '../secrets';
 import type { HonoContext } from '../ai-attribution.worker';
 
 const ADMIN_SECRET_HEADER = 'X-Admin-Secret';
@@ -22,7 +28,8 @@ export function validateAdminSecret(
 
 export const adminAuthMiddleware = createMiddleware<HonoContext>(async (c, next) => {
   const secretHeader = c.req.header(ADMIN_SECRET_HEADER);
-  const expectedSecret = await c.env.ADMIN_SECRET.get();
+  const ctx = requestContext(c);
+  const expectedSecret = await readAiAttributionSecret(c.env, 'AI_ATTRIBUTION_ADMIN_SECRET', ctx);
 
   const result = validateAdminSecret(secretHeader ?? null, expectedSecret);
 
@@ -30,8 +37,15 @@ export const adminAuthMiddleware = createMiddleware<HonoContext>(async (c, next)
     logger.warn('Admin authentication failed', { error: result.error });
     return c.json({ success: false, error: result.error }, 401);
   }
+  compareAdmittedSecret(c.env, ctx, 'AI_ATTRIBUTION_ADMIN_SECRET', expectedSecret);
 
   logger.info('Admin request authenticated');
+  observeInternalAuth(
+    'ai-attribution',
+    'admin',
+    'legacy_shared_secret',
+    callerLabel(c.req.header(INTERNAL_CALLER_HEADER) ?? null)
+  );
 
   await next();
 });

@@ -1,3 +1,4 @@
+import { StsEnvironmentSchema } from '@kilocode/sts-contracts';
 import { UTS_ACCOUNT_AUDIENCE } from '@kilocode/uts-contracts';
 import { type JWTVerifyGetKey, createRemoteJWKSet, jwtVerify } from 'jose';
 import { z } from 'zod';
@@ -15,10 +16,10 @@ import type { MetadataFetcher } from './third-party/metadata';
  *   host, so the run can serve its Client ID Metadata Documents. Every other client id keeps the
  *   platform `fetch`, and the URL guards and document checks apply unchanged.
  * * `DEV_STS_JWKS_URL`: the broker exchange accepts STS tokens signed by the run's fake STS signer,
- *   whose public keys this URL serves. The tokens carry the STS service-token profile of the
- *   development STS issuer (`@kilocode/sts-contracts`, phase 2): `EdDSA`, `typ` `at+jwt`, audience
- *   `uts`, `sub` `service:<workload>`, `client_id` and `req` the workload, one scope, `env`
- *   `development`, at most 5 minutes. `@kilocode/verify` replaces this once it is on this branch.
+ *   whose public keys this URL serves. The tokens carry the STS service-token profile of
+ *   `@kilocode/sts-contracts` (phase 2): `EdDSA`, `typ` `at+jwt`, audience `uts`, `sub`
+ *   `service:<workload>`, `client_id` and `req` the workload, one scope, an `env` of a configured
+ *   STS environment, at most 5 minutes. `@kilocode/verify` replaces this once it is on this branch.
  */
 
 const DevVarsSchema = z.looseObject({
@@ -26,13 +27,13 @@ const DevVarsSchema = z.looseObject({
   DEV_STS_JWKS_URL: z.url().optional(),
 });
 
-/** `STS_ISSUERS.development` of `@kilocode/sts-contracts`. */
-const DEVELOPMENT_STS_ISSUER = 'http://localhost:8825';
+/** The loopback issuer of the local end-to-end run's fake STS (`scripts/clients-e2e.ts`). */
+const DEV_STS_ISSUER = 'http://localhost:8825';
 const SERVICE_TOKEN_MAX_SECONDS = 300;
 const TEST_DOMAIN = /(^|\.)example(\.com)?$/;
 
 const ServiceClaimsSchema = z.looseObject({
-  iss: z.literal(DEVELOPMENT_STS_ISSUER),
+  iss: z.literal(DEV_STS_ISSUER),
   aud: z.literal(UTS_ACCOUNT_AUDIENCE),
   sub: z.string().regex(/^service:[a-z0-9-]+$/),
   client_id: z.string().regex(/^[a-z0-9-]+$/),
@@ -41,7 +42,7 @@ const ServiceClaimsSchema = z.looseObject({
   iat: z.number().int().positive(),
   exp: z.number().int().positive(),
   jti: z.string().min(1),
-  env: z.literal('development'),
+  env: StsEnvironmentSchema,
 });
 
 export function devMetadataFetcher(env: Env): MetadataFetcher | null {
@@ -73,7 +74,7 @@ export function devStsCallers(env: Env): StsCallerVerifier | null {
         await jwtVerify(token, keys, {
           algorithms: ['EdDSA'],
           typ: 'at+jwt',
-          issuer: DEVELOPMENT_STS_ISSUER,
+          issuer: DEV_STS_ISSUER,
           audience: UTS_ACCOUNT_AUDIENCE,
           clockTolerance: 60,
         })

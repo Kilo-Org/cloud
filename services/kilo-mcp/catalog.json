@@ -31371,6 +31371,37 @@
     ],
     "searchBlob": "organizations.settings.updateMinimumBalanceAlert Configure or turn off low-balance email alerts for an organization. Use to set a balance threshold and alert recipients. organizations settings updateminimumbalancealert organizationid enabled minimum_balance minimum_balance_alert_email organizationId enabled minimum_balance minimum_balance_alert_email"
   },
+  "organizations.settings.updateNewModelsPolicy": {
+    "path": "organizations.settings.updateNewModelsPolicy",
+    "kind": "mutation",
+    "summary": "Toggles whether newly released AI models are disabled by default for an organization, setting the org-wide new-models policy. Use to turn access to new models off or on for everyone in the organization.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "disable_new_models": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "organizationId",
+        "disable_new_models"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "settings",
+      "updatenewmodelspolicy",
+      "organizationid",
+      "disable_new_models"
+    ],
+    "searchBlob": "organizations.settings.updateNewModelsPolicy Toggles whether newly released AI models are disabled by default for an organization, setting the org-wide new-models policy. Use to turn access to new models off or on for everyone in the organization. organizations settings updatenewmodelspolicy organizationid disable_new_models organizationId disable_new_models"
+  },
   "organizations.settings.updateProjectsUIEnabled": {
     "path": "organizations.settings.updateProjectsUIEnabled",
     "kind": "mutation",
@@ -39609,6 +39640,10 @@
           "type": "string",
           "const": "shared_services"
         },
+        "openAiIntent": {
+          "type": "string",
+          "const": "connect"
+        },
         "code": {
           "type": "string",
           "maxLength": 32
@@ -39629,10 +39664,11 @@
       "provider",
       "organizationid",
       "chatgptscope",
+      "openaiintent",
       "code",
       "challengeid"
     ],
-    "searchBlob": "user.linkAuthProvider Connect a social login provider, such as GitHub, Google, or Discord, to the current account so the user can sign in with it. user linkauthprovider provider organizationid chatgptscope code challengeid provider organizationId chatGptScope code challengeId"
+    "searchBlob": "user.linkAuthProvider Connect a social login provider, such as GitHub, Google, or Discord, to the current account so the user can sign in with it. user linkauthprovider provider organizationid chatgptscope openaiintent code challengeid provider organizationId chatGptScope openAiIntent code challengeId"
   },
   "user.listDeviceSessions": {
     "path": "user.listDeviceSessions",

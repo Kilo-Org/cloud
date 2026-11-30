@@ -2,7 +2,7 @@
 
 import posthog from 'posthog-js';
 import { PostHogProvider as PHProvider, usePostHog } from 'posthog-js/react';
-import { useSession } from 'next-auth/react';
+import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import { Suspense, useEffect, useRef } from 'react';
 import { usePathname, useSearchParams } from 'next/navigation';
 import {
@@ -98,10 +98,8 @@ function SuspendedPostHogPageView() {
 
 function IdentifyUser() {
   const posthog = usePostHog();
-  const { data: session, status } = useSession();
+  const { status, email, name } = useBrowserViewer();
   const previousStatusRef = useRef<string | undefined>(undefined);
-  const email = session?.user?.email;
-  const name = session?.user?.name;
 
   useEffect(() => {
     // Check if posthog is loaded before using it

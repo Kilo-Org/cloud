@@ -45,6 +45,7 @@ import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/g
 import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/non-trial-enterprise';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { AUTO_ROUTING_DECISION_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   createDirectByokReferenceResolver,
   getDirectByokModel,
@@ -240,13 +241,19 @@ async function resolveSignedDecision(
 ): Promise<ModelResolution> {
   const auth = await authenticatedRoutingCaller(ctx.callerPromise);
   if ('failure' in auth) return rejected(auth.failure);
-  if (!AUTO_ROUTING_DECISION_SECRET) {
+  let secret: string;
+  try {
+    secret = await readServerSecret('AUTO_ROUTING_DECISION_SECRET', AUTO_ROUTING_DECISION_SECRET);
+  } catch {
+    return rejected({ kind: 'decision_secret_missing' });
+  }
+  if (!secret) {
     console.error(`${AUTO_DECISION_HEADER} received but AUTO_ROUTING_DECISION_SECRET is unset`);
     return rejected({ kind: 'decision_secret_missing' });
   }
   const check = await checkAutoDecision({
     token,
-    secret: AUTO_ROUTING_DECISION_SECRET,
+    secret,
     nowMs: Date.now(),
     userId: auth.caller.userId,
     organizationId: auth.caller.organizationId,

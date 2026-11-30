@@ -10,7 +10,11 @@ import {
   type MintResult,
 } from '@kilocode/sts-contracts';
 import { ServiceTokenError, type ServiceTokenDeniedReason } from './errors';
-import type { ServiceTokenRequest, ServiceTokens, ServiceTokensExecutionContext } from './types';
+import type {
+  InvalidatableServiceTokens,
+  ServiceTokenRequest,
+  ServiceTokensExecutionContext,
+} from './types';
 
 /** Sends one mint request and returns the result; a transport error rejects. */
 export type MintTransport = (request: MintRequest) => Promise<MintResult>;
@@ -32,6 +36,11 @@ export const OPEN_ATTEMPT_STALE_MS = 1_000;
  * A held token is served while renewal fails until this many seconds before its `exp`, never
  * later: the request that presents it needs time to reach the callee. A 300 s token renews at
  * 240 s and keeps serving until 270 s.
+ *
+ * A read that finds a usable held token answers within microtasks: no timer, no I/O, even when it
+ * starts a renewal. `stsServiceTokenIfHeld` in `packages/web-shared/src/lib/sts-service-tokens.ts`
+ * relies on that to tell a held token from a mint with a zero-delay timer; keep that path free of
+ * awaits on timers or I/O (its test runs this client).
  */
 export const HELD_TOKEN_MARGIN_SECONDS = 30;
 /**
@@ -143,7 +152,7 @@ function splitIntoCalls(entries: readonly Entry[]): Entry[][] {
 export function createServiceTokens(
   transport: MintTransport,
   options: ServiceTokensOptions
-): ServiceTokens {
+): InvalidatableServiceTokens {
   const { attemptTimeoutMs } = options;
   /** Long enough for a slow answer to still land, short enough to bound a hung call. */
   const keepAliveMs = MINT_BATCH_WINDOW_MS + attemptTimeoutMs + 5_000;
@@ -365,6 +374,10 @@ export function createServiceTokens(
           for (const own of owned) if (own.pending) ctx.waitUntil(withinKeepAlive(own.settled));
         }
       }
+    },
+    invalidate(target, rejectedToken) {
+      const entry = entries.get(`${target.audience} ${target.scope}`);
+      if (entry?.held?.token === rejectedToken) entry.held = null;
     },
   };
 }

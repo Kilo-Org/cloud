@@ -1,4 +1,9 @@
-import { encodeAuditBatch, type AuditBatch, type AuditEvent } from '@kilocode/sts-contracts';
+import {
+  decodeAuditBatch,
+  encodeAuditBatch,
+  type AuditBatch,
+  type AuditEvent,
+} from '@kilocode/sts-contracts';
 import {
   abortAllDurableObjects,
   createExecutionContext,
@@ -8,12 +13,11 @@ import {
 } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src';
-import { GENESIS_HASH, chainHash } from '../src/relay/chain';
+import { directBatchKey } from '../src/relay/direct-archive';
 import {
   axiomOk,
   axiomRequests,
   env,
-  readArchived,
   recordingFetch,
   requestBodyOf,
   uniqueStream,
@@ -22,7 +26,7 @@ import {
 // STS's three token events, with the shapes `services/sts/src/audit/events.ts` builds
 // (`tokenIssuedEvent`, `tokenDeniedEvent`, `tokenKeyRotatedEvent`); STS's
 // test/worker/token-audit-events.test.ts checks the builders themselves at their largest. Here they
-// go through the relay: decoded from a queue message, archived on the hash chain, and ingested
+// go through the relay: decoded from a queue message, written as one immutable batch, and ingested
 // into Axiom as one row each.
 
 const JTIS = ['5a0f3a52-8d55-4d0e-9a0d-1f1b7f7d6a01', '5a0f3a52-8d55-4d0e-9a0d-1f1b7f7d6a02'];
@@ -112,7 +116,7 @@ describe('STS token events through the relay', () => {
     await abortAllDurableObjects();
   });
 
-  it('decodes, archives on the chain and ingests issued, denied and rotated events', async () => {
+  it('archives and ingests issued, denied and rotated events without changing their IDs', async () => {
     const stream = uniqueStream('sts-tokens');
     const http = recordingFetch(axiomOk);
     vi.stubGlobal('fetch', http.impl);
@@ -139,10 +143,10 @@ describe('STS token events through the relay', () => {
     expect(result.retryBatch.retry).toBe(false);
     expect(result.retryMessages).toEqual([]);
 
-    const archived = await readArchived(stream, 3);
-    expect(archived.batch).toEqual(batch);
-    expect(archived.prevHash).toBe(GENESIS_HASH);
-    expect(archived.hash).toBe(await chainHash(GENESIS_HASH, batch));
+    expect(result.explicitAcks).toEqual([messages.messages[0].id]);
+    const archived = await env.AUDIT_ARCHIVE.get(await directBatchKey(stream, batch));
+    if (!archived) throw new Error('missing archive batch');
+    expect(await decodeAuditBatch(await archived.arrayBuffer())).toEqual(batch);
 
     const [ingest] = axiomRequests(http.requests);
     expect(requestBodyOf(ingest)).toEqual(

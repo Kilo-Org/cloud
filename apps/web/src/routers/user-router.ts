@@ -49,6 +49,7 @@ import { consumePasskeyManagementAuthorization } from '@/lib/auth/passkey-manage
 import { performGdprRemoval } from '@/lib/user/gdpr-removal';
 import { createAccountLinkingSession } from '@/lib/account-linking-session';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
+import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
 import {
   authorizeSignInMethodChange,
@@ -281,6 +282,7 @@ const LinkAuthProviderInputSchema = z.object({
   organizationId: z.uuid().optional(),
   /** Set when the person connects the organization's shared-services account. */
   chatGptScope: z.literal('shared_services').optional(),
+  openAiIntent: z.literal('connect').optional(),
   ...SignInMethodChangeCodeInput,
 });
 
@@ -833,7 +835,7 @@ async function signInMethodChangeBinding(
   if (!session.webSessionId) {
     throw signInMethodChangeRefused('sessionReauthRequired');
   }
-  const refusal = await authorizeSignInMethodChange({ user: session.user, change });
+  const refusal = await authorizeSignInMethodChange({ user: session.user, change, provider });
   if (refusal) {
     throw signInMethodChangeRefused(refusal);
   }
@@ -1124,11 +1126,24 @@ export const userRouter = createTRPCRouter({
           // inherited) membership counts; a platform-admin or support grant never
           // stands in. The access denial must surface as-is, so it stays outside
           // the try.
+          const scopedOpenAi = utsBrowserSessionEnvironment() !== null;
+          if (scopedOpenAi && input.openAiIntent && input.provider !== 'openai') {
+            throw new TRPCError({
+              code: 'BAD_REQUEST',
+              message: 'This is not a ChatGPT connection.',
+            });
+          }
           if (input.organizationId) {
             if (input.provider !== 'openai') {
               throw new TRPCError({
                 code: 'BAD_REQUEST',
                 message: 'Organization connections are only supported for OpenAI.',
+              });
+            }
+            if (scopedOpenAi && input.openAiIntent !== 'connect') {
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message: 'Start from the ChatGPT BYOK settings.',
               });
             }
             const role = await ensureMemberOrganizationAccess(ctx.user, input.organizationId);
@@ -1158,6 +1173,9 @@ export const userRouter = createTRPCRouter({
               targetProvider: input.provider,
               organizationId: input.organizationId,
               chatGptScope: input.chatGptScope,
+              ...(scopedOpenAi && input.provider === 'openai'
+                ? { openAiIntent: input.openAiIntent ?? 'link' }
+                : {}),
             });
 
             return successResult();

@@ -456,11 +456,13 @@ function OpenAiChatGptCardConnected({
     try {
       await startOpenAiChatGptConnect(
         () =>
-          linkMutation.mutateAsync(
-            organizationId
-              ? { provider: 'openai', organizationId, code, challengeId }
-              : { provider: 'openai', code, challengeId }
-          ),
+          linkMutation.mutateAsync({
+            provider: 'openai',
+            openAiIntent: 'connect',
+            organizationId,
+            code,
+            challengeId,
+          }),
         organizationId
       );
     } catch (error) {

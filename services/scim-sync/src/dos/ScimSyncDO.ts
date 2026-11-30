@@ -1,7 +1,12 @@
 import { DurableObject } from 'cloudflare:workers';
 import { WorkOS } from '@workos-inc/node';
+import { getCachedSecret } from '@kilocode/worker-utils';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
+import {
+  STS_WEB_SCIM_SYNC,
+  webInternalCredential,
+} from '@kilocode/worker-utils/web-internal-credential';
 
 import migrations from '../../drizzle/migrations';
 import * as state from '../db/state';
@@ -20,7 +25,7 @@ import {
 } from '../util/constants';
 import { clampPollIntervalSeconds } from '../util/interval';
 import { logger } from '../util/logger';
-import { resolveSecret } from '../util/secret';
+import { compareAdmittedSecret, readScimSyncSecret, type ScimSyncSecretName } from '../secrets';
 
 /**
  * A failure the loop steps over, and what it records for it.
@@ -43,6 +48,17 @@ export class ScimSyncDO extends DurableObject<Env> {
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.db, migrations);
     });
+  }
+
+  /**
+   * Reads one of this Worker's secrets through the STS-flagged reader.
+   *
+   * The lazy binding keeps `getCachedSecret`'s isolate cache: these values are
+   * read on every poll, so re-fetching them each time would add three round
+   * trips per alarm, whichever source `SECRETS_SOURCE` selects.
+   */
+  private secret(name: ScimSyncSecretName): Promise<string> {
+    return getCachedSecret({ get: () => readScimSyncSecret(this.env, name, this.ctx) }, name);
   }
 
   /**
@@ -95,7 +111,7 @@ export class ScimSyncDO extends DurableObject<Env> {
     // Persisted rather than held in a field: the object hibernates between
     // ticks, which discards in-memory state, and a `/status` read right after
     // a successful poll would then report nothing.
-    const result = await this.poll();
+    const result = await this.#drain(true);
     await this.ctx.storage.put(LAST_POLL_KEY, result);
     await this.ctx.storage.setAlarm(Date.now() + this.nextDelaySeconds(result) * 1000);
   }
@@ -116,6 +132,10 @@ export class ScimSyncDO extends DurableObject<Env> {
    * `workerd` build constructs the HTTP client without forwarding it.
    */
   async poll(): Promise<PollResult> {
+    return this.#drain(false);
+  }
+
+  async #drain(fromAlarm: boolean): Promise<PollResult> {
     const at = new Date().toISOString();
     const seed = this.configuredCursor();
     // Resolved before the `try` so the failure path can report the source, but
@@ -139,8 +159,10 @@ export class ScimSyncDO extends DurableObject<Env> {
       cursor = resolved.cursor;
       cursorSource = resolved.source;
 
-      const workos = new WorkOS(await resolveSecret(this.env.WORKOS_API_KEY, 'WORKOS_API_KEY'), {
-        clientId: await resolveSecret(this.env.WORKOS_CLIENT_ID, 'WORKOS_CLIENT_ID'),
+      const apiKey = await this.secret('WORKOS_API_KEY');
+      const clientId = await this.secret('WORKOS_CLIENT_ID');
+      const workos = new WorkOS(apiKey, {
+        clientId,
         // The SDK retries 4xx-adjacent and 5xx responses internally. Leaving
         // that on would stretch a single alarm across several attempts and hide
         // the failure; the alarm interval is the retry.
@@ -148,7 +170,11 @@ export class ScimSyncDO extends DurableObject<Env> {
       });
       const app: AppCallContext = {
         origin: this.env.BACKEND_API_URL,
-        apiKey: await resolveSecret(this.env.INTERNAL_API_SECRET, 'INTERNAL_API_SECRET'),
+        credential: () =>
+          webInternalCredential(this.env, STS_WEB_SCIM_SYNC, {
+            header: 'x-internal-api-key',
+            secret: () => this.secret('INTERNAL_API_SECRET'),
+          }),
         // A plain Worker secret rather than a Secrets Store binding, because
         // only the protected origin needs one: a `secrets_store_secrets` entry
         // for a secret that does not exist fails the deploy, so production
@@ -168,6 +194,11 @@ export class ScimSyncDO extends DurableObject<Env> {
           limit: PAGE_LIMIT,
           ...(cursor === null ? {} : { after: cursor }),
         });
+        if (fromAlarm) {
+          compareAdmittedSecret(this.env, this.ctx, 'WORKOS_API_KEY', apiKey);
+          compareAdmittedSecret(this.env, this.ctx, 'WORKOS_CLIENT_ID', clientId);
+          fromAlarm = false;
+        }
         caughtUp = page.data.length < PAGE_LIMIT;
         eventCount += page.data.length;
 

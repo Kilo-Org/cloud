@@ -5,32 +5,45 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-02-01",
   "compatibility_flags": ["nodejs_compat", "unhandled_rejection_after_microtask_checkpoint"],
+  "logpush": true,
   "dev": { "port": 8804 },
   "placement": { "mode": "smart" },
   // Traces stay off: a trace records outbound URLs and Durable Object SQL
   // bindings, and a Worker that binds STS records none
   // (services/sts/test/repo/worker-configs.ts).
   "observability": { "enabled": true, "traces": { "enabled": false } },
+  // Item 9 internal-auth counter (design section 9.4): each `kilo_internal_auth` line also
+  // becomes one Analytics Engine data point, which `o11y` reads once a minute and relays to
+  // Axiom. Logpush ships this Worker's own copy too; per-receiver totals use only the relay
+  // (services/o11y/src/internal-auth-counter.ts). At most two writes per bucket per isolate per
+  // minute, and never more writes than accepted requests in total.
+  "analytics_engine_datasets": [
+    { "binding": "INTERNAL_AUTH_COUNTER", "dataset": "kilo_internal_auth" },
+  ],
   // Notification history retention. `NotificationsService.scheduled` prunes rows
   // older than the 90-day history window; see
   // src/lib/notification-history-prune.ts.
   "triggers": { "crons": ["41 3 * * *"] },
   "vars": {
+    // `WORKER_ENV` also fixes where every runtime secret read goes
+    // (src/secrets.ts): `production` reads the STS bundle over the `STS`
+    // binding and never falls back to the Secrets Store; `staging` and
+    // `development` (local `wrangler dev`, through .dev.vars.example) read the
+    // Secrets Store bindings. Any other value refuses every read.
     "WORKER_ENV": "production",
     "KILO_WEB_API_BASE_URL": "https://app.kilo.ai",
+    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://notifications.kiloapps.io",
     // APNs auth for Live Activity push. The topic is the iOS bundle id; the
     // client appends `.push-type.liveactivity`. The team and key ids are public
-    // identifiers, so they live here; the .p8 itself is a Secrets Store secret.
+    // identifiers, so they live here; the .p8 itself is a runtime secret, read
+    // from the STS bundle.
     // Until all four values are present the worker logs "credentials missing"
     // and skips Live Activity delivery.
     "APNS_TOPIC": "com.kilocode.kiloapp",
     "APNS_TEAM_ID": "X96D76J65Z",
     "APNS_KEY_ID": "KRYMZL626P",
-    // Where every runtime secret read goes: `secrets-store` (the Secrets Store
-    // bindings below) or `sts` (the STS bundle over the `STS` binding). An
-    // absent value means `secrets-store`; any other value refuses every read.
-    // The `sts` source never falls back to the Secrets Store.
-    "SECRETS_SOURCE": "secrets-store",
   },
 
   "routes": [
@@ -84,7 +97,7 @@
     // `props.caller` is what STS authorizes on and must equal this Worker's
     // top-level name. This config deploys only production, so it binds the
     // production `sts`; services/sts/policy/notifications.yaml grants the four
-    // names. Nothing reads it while SECRETS_SOURCE is `secrets-store`.
+    // names. Production reads every runtime secret over this binding.
     {
       "binding": "STS",
       "service": "sts",
@@ -93,9 +106,10 @@
     },
   ],
 
-  // Secrets Store bindings: the `secrets-store` source reads these. They stay
-  // bound while STS reads are proven, so a rollback is one redeploy with
-  // SECRETS_SOURCE set to `secrets-store`.
+  // Secrets Store bindings. Production never reads them (src/secrets.ts);
+  // they stay bound so reverting the change that removed the production
+  // Secrets Store read is one redeploy, and local `wrangler dev` reads its
+  // seeded copies through them.
   "secrets_store_secrets": [
     {
       // The APNs .p8 auth key, stored as one line: `pemToDer()` strips every
@@ -141,6 +155,7 @@
   "env": {
     "staging": {
       "name": "notifications-staging",
+      "logpush": true,
       "workers_dev": true,
       "preview_urls": true,
       "routes": [],
@@ -148,7 +163,6 @@
       "vars": {
         "WORKER_ENV": "staging",
         "NOTIFICATIONS_PUSH_ENABLED": "false",
-        "SECRETS_SOURCE": "secrets-store",
       },
       // The staging database, cache disabled; never the production config.
       "hyperdrive": [

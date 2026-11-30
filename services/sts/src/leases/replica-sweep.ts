@@ -1,4 +1,3 @@
-import pg from 'pg';
 import { z } from 'zod';
 import { LEASE_REPLICA_SWEEP_STEP_TIMEOUT_MS } from '../constants';
 
@@ -19,6 +18,8 @@ const SweepRowSchema = z.object({ ended: z.number().int().nonnegative() });
  * https://developers.cloudflare.com/hyperdrive/examples/connect-to-postgres/postgres-drivers-and-libraries/node-postgres/
  */
 export const sweepReplica: ReplicaSweep = async connectionString => {
+  // Loaded here, not at module load: no other route evaluates pg (a cold isolate's startup).
+  const { default: pg } = await import('pg');
   const client = new pg.Client({
     connectionString,
     connectionTimeoutMillis: LEASE_REPLICA_SWEEP_STEP_TIMEOUT_MS,

@@ -3,12 +3,12 @@
 import { useState, useRef, useEffect, useMemo } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
-import { useSession } from 'next-auth/react';
+import { useBrowserStatus } from '@/components/auth/UtsSessionProvider';
 
 export function AnimatedLogo() {
   const [isHovered, setIsHovered] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
-  const { status } = useSession();
+  const status = useBrowserStatus();
 
   useEffect(() => {
     if (videoRef.current) {

@@ -377,12 +377,15 @@ log loss must be handled separately. Production sampled IDs cannot establish
 exact distinct-event completeness. Success latency samples are uniform within
 each outcome/path/region; keep them separate from the slow-biased phase series.
 
-Worker logs are available in Cloudflare through `observability.enabled`. This
-service's configuration does not opt in to Workers Logpush or configure an
-OpenTelemetry export destination: Logpush would ship every publish and consume
-invocation of this billing hot path to Axiom (about 14 million publish invocations
-a day at the Nov 12 rate below), so the STS canary's Axiom signal comes from the
-web side instead ([STS canary](#sts-canary)).
+Worker logs are available in Cloudflare through `observability.enabled`. Workers
+Logpush is on in both environments, so every publish and consume invocation of
+this billing hot path reaches Axiom (about 14 million publish invocations a day
+at the Nov 12 rate below); the service configures no OpenTelemetry export
+destination. The STS canary's Axiom signal still comes from the web side
+([STS canary](#sts-canary)). The item-9 `kilo_internal_auth` counter lines reach
+Axiom twice, directly and through `o11y`'s Analytics Engine relay; this
+receiver's totals use only the relay lines (`source` `analytics_engine`), as
+`services/o11y/src/internal-auth-counter.ts` describes.
 Each selected persistence attempt adds one completion line; IDs remain log
 fields, not metric labels. Logs can be dropped, and are not durable accounting:
 reconcile against persisted usage rows when exact completeness matters.
@@ -680,8 +683,10 @@ while the backlog stays high does not trigger more pages. There is no manual
 reset UI or incident-system integration. Tickets retain their existing
 25,000 threshold and three-below-threshold re-arm policy. State is isolated by
 queue ID, and failed notifications leave state unchanged so the next tick retries.
-The generic ingest-queue monitor retains its existing 100,000-message page
-escalations; this once-per-episode page policy applies only to the main usage queue.
+The generic ingest-queue monitor (`session-ingest-processing`) follows the same
+once-per-episode policy: its 50,000 page threshold and 25,000 ticket threshold
+are unchanged, a larger backlog no longer re-pages at 100,000-message bands, and
+its persisted state keeps the legacy band field so a rollback can still read it.
 These are count thresholds, not a backlog growth-rate detector or accounting SLO.
 The existing ingest-queue monitor and usage DLQ alert remain separate.
 
@@ -826,8 +831,8 @@ audience `usage-ingest`, scope `usage-ingest:sts.canary`, key set from `STS_URL`
 answers 204 or the section 7 refusal (401 `invalid_token`, 403 `insufficient_scope`, 503
 `temporarily_unavailable`). It answers 503 while `STS_URL` or `STS_ENVIRONMENT` is not configured
 or the two disagree: `STS_ENVIRONMENT` must be the environment `STS_ISSUERS` names `STS_URL` under,
-and an issuer outside `STS_ISSUERS` is accepted only on loopback for `development` (the runtime
-test's stand-in). Each
+and an issuer outside `STS_ISSUERS` is accepted on a loopback host whatever the environment (the
+runtime test's stand-in). Each
 outcome logs `sts_canary_verify_accepted` or `sts_canary_verify_refused` (status, error, reason,
 the run id), never the token. The route works whether or not the flag is on.
 
@@ -840,10 +845,10 @@ the run id), never the token. The route works whether or not the flag is on.
 
 Binding STS turns `observability.traces` off in every block (see [Observability](#observability));
 Workers Logs stay on and carry the `scheduled_job.completed` and `sts_canary_verify_*` lines.
-There is no Logpush: it is a setting of the whole Worker and would send every billing publish
-and consume invocation to Axiom.
+Logpush is on: it is a setting of the whole Worker, so every billing publish and consume
+invocation also reaches Axiom.
 
-The Axiom signal is the web route's line instead. Every run the route answers logs one JSON line
+The Axiom signal stays the web route's line. Every run the route answers logs one JSON line
 (`event` `sts_canary`, `step` `report`, `outcome` `succeeded` or `failed`, `run`, `caller`,
 `inbound`, `outbound` and `negatives` with each check's `result`, `status` and `detail`; never a
 token). The route writes it only after it verified the caller's `web:sts.canary` token, so other
@@ -996,8 +1001,8 @@ token gets 503 (`usage_ingest_publish_auth_sts_unconfigured`).
 
 The publish routes have their own verifier per isolate, keyed only by the verified issuer and
 environment. Its challenges name a fixed origin per environment
-(`USAGE_INGEST_RESOURCE_ORIGINS` in `src/sts.ts`: each script's `workers.dev` address, and
-`http://localhost:8787` for development), never the request's host. The STS canary keeps its
+(`USAGE_INGEST_RESOURCE_ORIGINS` in `src/sts.ts`: each script's `workers.dev` address), never the
+request's host. The STS canary keeps its
 own verifier and token client. A legacy publish does no STS work. A warm STS publish verifies
 from the held key set, with no network call; the verifier fetches the key set once per 5
 minutes per isolate.

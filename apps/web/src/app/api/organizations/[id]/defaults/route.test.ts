@@ -103,6 +103,33 @@ describe('GET /api/organizations/[id]/defaults', () => {
     expect(mockedGetEnhancedOpenRouterModels).not.toHaveBeenCalled();
   });
 
+  test('a UTS caller reads the authorized row when the path spells the UUID in another case', async () => {
+    const user = await insertTestUser();
+    const organization = await createOrganization('Uppercase UTS Org', user.id);
+    mockedGetEnhancedOpenRouterModels.mockRejectedValue(new Error('should not be called'));
+
+    mockedGetAuthorizedOrgContext.mockResolvedValue({
+      success: true,
+      data: {
+        user: { ...user, role: 'owner' },
+        access: { kind: 'member', role: 'owner' },
+        organization: {
+          ...organization,
+          settings: {},
+        },
+        userBearerFamily: 'uts',
+      },
+    });
+
+    const response = await GET(new NextRequest('http://localhost:3000'), {
+      params: Promise.resolve({ id: organization.id.toUpperCase() }),
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ defaultModel: PRIMARY_DEFAULT_MODEL });
+    expect(mockedGetEnhancedOpenRouterModels).not.toHaveBeenCalled();
+  });
+
   test('Enterprise without configured restrictions still requires snapshot membership', async () => {
     const user = await insertTestUser();
     const organization = await createOrganization('Enterprise Snapshot Org', user.id);

@@ -2904,6 +2904,77 @@ export const microdollar_usage_daily_repairs = pgTable(
 
 export type MicrodollarUsageDailyRepair = typeof microdollar_usage_daily_repairs.$inferSelect;
 
+// Obsolete: replaced by `leaderboard_usage_hourly`. Nothing reads or writes this
+// table any more; drop it in a later migration.
+export const leaderboard_usage_daily = pgTable(
+  'leaderboard_usage_daily',
+  {
+    id: uuid()
+      .notNull()
+      .default(sql`pg_catalog.gen_random_uuid()`)
+      .primaryKey(),
+    usage_date: date({ mode: 'string' }).notNull(),
+    provider: text(),
+    requested_model: text(),
+    model: text(),
+    inference_provider: text(),
+    mode: text(),
+    // Usage without a metadata row, or with a NULL flag, counts as not BYOK.
+    is_user_byok: boolean().notNull(),
+    input_tokens: bigint({ mode: 'number' }).notNull(),
+    output_tokens: bigint({ mode: 'number' }).notNull(),
+    cache_hit_tokens: bigint({ mode: 'number' }).notNull(),
+    cost_microdollars: bigint({ mode: 'number' }).notNull(),
+    request_count: bigint({ mode: 'number' }).notNull(),
+    error_count: bigint({ mode: 'number' }).notNull(),
+  },
+  table => [index('IDX_leaderboard_usage_daily_usage_date').on(table.usage_date)]
+);
+
+export type LeaderboardUsageDaily = typeof leaderboard_usage_daily.$inferSelect;
+
+// Global per-hour usage rollup behind the public leaderboard routes, with no
+// user or organization dimension. Each UTC hour is built whole from recent
+// usage by the `leaderboard-usage-hourly-rollup` cron. Leaderboard filters are
+// applied when reading, so the stored dimensions stay unfiltered.
+export const leaderboard_usage_hourly = pgTable(
+  'leaderboard_usage_hourly',
+  {
+    id: uuid()
+      .notNull()
+      .default(sql`pg_catalog.gen_random_uuid()`)
+      .primaryKey(),
+    hour_start: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    provider: text(),
+    requested_model: text(),
+    model: text(),
+    inference_provider: text(),
+    mode: text(),
+    // Usage without a metadata row, or with a NULL flag, counts as not BYOK.
+    is_user_byok: boolean().notNull(),
+    input_tokens: bigint({ mode: 'number' }).notNull(),
+    output_tokens: bigint({ mode: 'number' }).notNull(),
+    cache_hit_tokens: bigint({ mode: 'number' }).notNull(),
+    cost_microdollars: bigint({ mode: 'number' }).notNull(),
+    request_count: bigint({ mode: 'number' }).notNull(),
+    error_count: bigint({ mode: 'number' }).notNull(),
+  },
+  // No unique index over the dimensions: they are unbounded text, and one value
+  // too wide for a B-tree entry would fail the hour's write and drop its day.
+  // The rollup merges each hour in memory and replaces it under a lock instead.
+  table => [index('IDX_leaderboard_usage_hourly_hour_start').on(table.hour_start)]
+);
+
+export type LeaderboardUsageHourly = typeof leaderboard_usage_hourly.$inferSelect;
+
+// One row per UTC hour built into `leaderboard_usage_hourly`, including hours
+// with no usage, so readers can tell a complete day from a partly built one.
+export const leaderboard_usage_hours = pgTable('leaderboard_usage_hours', {
+  hour_start: timestamp({ withTimezone: true, mode: 'string' }).primaryKey(),
+  rows: integer().notNull(),
+  built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+});
+
 export const microdollar_usage_metadata = pgTable(
   'microdollar_usage_metadata',
   {
@@ -5823,6 +5894,60 @@ export const passkey_sign_in_tickets = pgTable(
 
 export type PasskeySignInTicket = typeof passkey_sign_in_tickets.$inferSelect;
 export type NewPasskeySignInTicket = typeof passkey_sign_in_tickets.$inferInsert;
+
+export const web_browser_authorities = pgTable(
+  'web_browser_authorities',
+  {
+    binding_hash: text().primaryKey(),
+    generation: uuid().notNull(),
+    state: text({ enum: ['initial', 'live', 'ended'] }).notNull(),
+    family: text({ enum: ['uts', 'nextauth'] }),
+    credential_hash: text(),
+    user_id: text(),
+    expires_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    binding_expires_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    reservation_hash: text(),
+    reservation_action: text({ enum: ['issue', 'end', 'end_all'] }),
+    reservation_rotated: boolean().default(false).notNull(),
+    reservation_expires_at: timestamp({ withTimezone: true, mode: 'string' }),
+    last_end_hash: text(),
+  },
+  table => [
+    index('idx_web_browser_authorities_binding_expiry').on(table.binding_expires_at),
+    index('idx_web_browser_authorities_user_id').on(table.user_id),
+  ]
+);
+
+export const web_browser_continuations = pgTable(
+  'web_browser_continuations',
+  {
+    proof_hash: text().primaryKey(),
+    binding_hash: text()
+      .notNull()
+      .references(() => web_browser_authorities.binding_hash, { onDelete: 'cascade' }),
+    generation: uuid().notNull(),
+    kind: text({
+      enum: [
+        'oauth_start',
+        'uts_start',
+        'legacy_sign_in',
+        'passkey_start',
+        'passkey_current',
+        'sign_out',
+      ],
+    }).notNull(),
+    user_id: text(),
+    captcha_guid: uuid(),
+    facts: jsonb(),
+    expires_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+  },
+  table => [
+    index('idx_web_browser_continuations_binding').on(table.binding_hash),
+    index('idx_web_browser_continuations_expires_at').on(table.expires_at),
+    index('idx_web_browser_continuations_user_id').on(table.user_id),
+    index('idx_web_browser_continuations_captcha_guid').on(table.captcha_guid),
+  ]
+);
 
 /**
  * A one-time WebAuthn challenge for session-bound MFA step-up.

@@ -31,6 +31,7 @@ import {
 import { expoPushExtrasForPushData } from '../lib/push-message-extras';
 import { agentBriefingDispatchGate, pushIdempotencyTtlMs } from '../lib/agent-briefing-push';
 import { recordNotificationHistory } from '../lib/notification-history';
+import { toDiagnosticError, withDiagnosticStage } from '../lib/diagnostic-error';
 import { readNotificationsSecret } from '../secrets';
 
 type ReceiptCheckMessage = { ticketTokenPairs: TicketTokenPair[] };
@@ -96,12 +97,16 @@ export class NotificationChannelDO extends DurableObject<Env> {
     // or credential. The adapter gates below stay as a second line.
     if (skipProviderPush(this.env, 'glanceable_refresh')) return;
     const { userId, organizationId, approvalChanged } = params;
-    await refreshGlanceableSnapshot(
-      { userId, organizationId },
-      this.ctx.storage,
-      glanceableDeliveryDeps(this.env, this.ctx),
-      Date.now,
-      { approvalChanged }
+    // A thrown error leaves this Durable Object as an exported exception record:
+    // only the fixed label crosses, never a database message with its params.
+    await withDiagnosticStage('glanceable_refresh', () =>
+      refreshGlanceableSnapshot(
+        { userId, organizationId },
+        this.ctx.storage,
+        glanceableDeliveryDeps(this.env, this.ctx),
+        Date.now,
+        { approvalChanged }
+      )
     );
   }
 
@@ -171,7 +176,7 @@ export class NotificationChannelDO extends DurableObject<Env> {
         console.warn('Presence lookup failed while dispatching push; continuing delivery', {
           presenceContext: input.presenceContext,
           badgeBucket: input.badge?.badgeBucket,
-          error: err instanceof Error ? err.message : String(err),
+          error: toDiagnosticError('presence_lookup', err).message,
         });
       }
       if (inContext) {
@@ -217,14 +222,16 @@ export class NotificationChannelDO extends DurableObject<Env> {
 
     // 5. Tokens. Missing Expo tokens only means no OS push can be sent; the
     //    in-app badge state above is still authoritative for client hydration.
-    const tokens = await db
-      .select({
-        token: user_push_tokens.token,
-        app_version: user_push_tokens.app_version,
-        locale: user_push_tokens.locale,
-      })
-      .from(user_push_tokens)
-      .where(eq(user_push_tokens.user_id, input.userId));
+    const tokens = await withDiagnosticStage('push_token_lookup', () =>
+      db
+        .select({
+          token: user_push_tokens.token,
+          app_version: user_push_tokens.app_version,
+          locale: user_push_tokens.locale,
+        })
+        .from(user_push_tokens)
+        .where(eq(user_push_tokens.user_id, input.userId))
+    );
 
     // Preview mode + notification kind routing. Resolved before the sink
     // branch so the sink log can record them (both are non-content). Fail
@@ -422,10 +429,7 @@ export class NotificationChannelDO extends DurableObject<Env> {
     } catch (err) {
       // Leave any `pending` marker in place — retries will re-attempt the
       // send while skipping the badge increment.
-      return {
-        kind: 'failed',
-        error: err instanceof Error ? err.message : String(err),
-      };
+      return { kind: 'failed', error: toDiagnosticError('expo_send', err).message };
     }
 
     if (result.ticketTokenPairs.length > 0) {
@@ -458,7 +462,7 @@ export class NotificationChannelDO extends DurableObject<Env> {
         await this.ensureCleanupAlarm(acceptedDelivery.ts);
       } catch (error) {
         console.warn('Failed to schedule accepted push cleanup before bookkeeping; continuing', {
-          error: error instanceof Error ? error.message : String(error),
+          error: toDiagnosticError('cleanup_alarm', error).message,
         });
       }
       const bookkeepingError = await this.completeAcceptedDelivery(idemKey, acceptedDelivery, db);
@@ -470,7 +474,9 @@ export class NotificationChannelDO extends DurableObject<Env> {
     }
 
     if (result.staleTokens.length > 0) {
-      await db.delete(user_push_tokens).where(inArray(user_push_tokens.token, result.staleTokens));
+      await withDiagnosticStage('stale_push_token_cleanup', () =>
+        db.delete(user_push_tokens).where(inArray(user_push_tokens.token, result.staleTokens))
+      );
     }
 
     if (result.ticketErrors.length > 0) {
@@ -519,18 +525,22 @@ export class NotificationChannelDO extends DurableObject<Env> {
     try {
       if (workerDb !== null) {
         if (record.staleTokens.length > 0) {
-          await workerDb
-            .delete(user_push_tokens)
-            .where(inArray(user_push_tokens.token, record.staleTokens));
+          await withDiagnosticStage('stale_push_token_cleanup', () =>
+            workerDb
+              .delete(user_push_tokens)
+              .where(inArray(user_push_tokens.token, record.staleTokens))
+          );
         }
 
         const receiptMsg = {
           ticketTokenPairs: record.ticketTokenPairs,
         } satisfies ReceiptCheckMessage;
         // An unbound queue fails the bookkeeping like a failed send, so it is repaired.
-        const receipts = this.env.RECEIPTS_QUEUE;
-        if (receipts === undefined) throw new Error('RECEIPTS_QUEUE binding is missing');
-        await receipts.send(receiptMsg, { delaySeconds: 900 });
+        await withDiagnosticStage('receipt_enqueue', async () => {
+          const receipts = this.env.RECEIPTS_QUEUE;
+          if (receipts === undefined) throw new Error('RECEIPTS_QUEUE binding is missing');
+          await receipts.send(receiptMsg, { delaySeconds: 900 });
+        });
       }
 
       const ts = Date.now();
@@ -538,8 +548,9 @@ export class NotificationChannelDO extends DurableObject<Env> {
       await this.ensureCleanupAlarm(ts);
       return null;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      return `Accepted push bookkeeping failed: ${message}`;
+      // The fixed prefix is what `classifyDispatchError` reports; the rest is a
+      // bounded label, never the database or queue message.
+      return `Accepted push bookkeeping failed: ${toDiagnosticError('accepted_bookkeeping', error).message}`;
     }
   }
 

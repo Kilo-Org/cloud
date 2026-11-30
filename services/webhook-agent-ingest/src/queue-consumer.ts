@@ -1,5 +1,5 @@
 import type { WebhookDeliveryMessage } from './util/queue';
-import type { TriggerConfig, TriggerDO } from './dos/TriggerDO';
+import type { DispatchClaimResult, TriggerConfig, TriggerDO } from './dos/TriggerDO';
 import { renderPromptTemplate } from './util/prompt-template';
 import { logger } from './util/logger';
 import { withDORetry } from './util/do-retry';
@@ -12,13 +12,14 @@ import { findActiveSandboxIdForInstance, getWorkerDb } from './db/queries';
 import { getKiloChat } from './kilo-chat-binding';
 import type { PostMessageAsUserResult } from '@kilocode/kilo-chat';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
+import { CALLBACK_CAPABILITY_HEADER, issueCallbackCapability } from './util/callback-capability';
 import {
   isSelectableSandboxAllocation,
   normalizeSandboxAllocation,
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { z } from 'zod';
-import { getSecretValue } from './util/secret';
+import { readSecret, SecretSourceUnavailableError } from './secrets';
 import { deliverExistingChatMessage, ExistingChatDeliveryError } from './existing-chat-delivery';
 
 // Token cache TTL: 30 minutes. Token validity is 1 hour, so 30 min gives safety margin.
@@ -60,6 +61,33 @@ async function failRequest(
         error_message: message,
       }),
     'updateRequest'
+  );
+}
+
+/**
+ * Fails a request this delivery has not claimed (TriggerDO.failUnclaimedRequest): only while it is
+ * still `captured`, or holds `dispatch`, this delivery's own claim whose answer was lost. A request
+ * another delivery claimed keeps its dispatch.
+ */
+async function failUnclaimed(
+  stub: DurableObjectStub<TriggerDO>,
+  requestId: string,
+  message: string,
+  dispatch: { cloudAgentSessionId: string; capabilityHash: string } | null = null
+): Promise<void> {
+  await withDORetry(
+    () => stub,
+    doStub =>
+      doStub.failUnclaimedRequest(
+        requestId,
+        {
+          process_status: 'failed',
+          completed_at: new Date().toISOString(),
+          error_message: message,
+        },
+        dispatch
+      ),
+    'failUnclaimedRequest'
   );
 }
 
@@ -273,6 +301,12 @@ async function processWebhookMessage(
   let sessionCreated = false;
   let canRetryInitiate = false;
   let cloudAgentSessionId: string | null = null;
+  // True from when a captured request enters the Cloud Agent path until this delivery's claim
+  // (TriggerDO.claimDispatch) confirms. Until then any failure write may only fail a row that is
+  // still `captured` or holds this delivery's own claim, never one another delivery claimed.
+  let awaitingClaim = false;
+  // The session id and capability hash this delivery is claiming the request with, once prepared.
+  let claimingDispatch: { cloudAgentSessionId: string; capabilityHash: string } | null = null;
   let isExistingChatDelivery = false;
 
   logger.info('Processing webhook delivery', {
@@ -316,16 +350,11 @@ async function processWebhookMessage(
         triggerId: webhook.triggerId,
         requestId: webhook.requestId,
       });
-      await withDORetry(
-        () => stub,
-        doStub =>
-          doStub.updateRequest(webhook.requestId, {
-            process_status: 'failed',
-            completed_at: new Date().toISOString(),
-            error_message: 'Trigger configuration not found - trigger may have been deleted',
-          }),
-        'updateRequest'
-      );
+      const configMissing = 'Trigger configuration not found - trigger may have been deleted';
+      // A request read as `captured` may since have been claimed by another delivery.
+      await (request.processStatus === 'captured'
+        ? failUnclaimed(stub, webhook.requestId, configMissing)
+        : failRequest(stub, webhook.requestId, configMissing));
       message.ack();
       return;
     }
@@ -368,6 +397,10 @@ async function processWebhookMessage(
       return;
     }
 
+    // A captured request is not this delivery's until its claim confirms; an `inprogress` one
+    // with a session was claimed by the dispatch whose session this delivery now follows.
+    awaitingClaim = cloudAgentSessionId === null;
+
     // Cloud Agent path — extract and guard required fields (guaranteed non-null by DB
     // CHECK constraint, but TypeScript can't infer this from the targetType branch above)
     const {
@@ -377,11 +410,10 @@ async function processWebhookMessage(
       profileId: triggerProfileId,
     } = triggerConfig;
     if (!triggerMode || !triggerModel || !triggerGithubRepo) {
-      await failRequest(
-        stub,
-        webhook.requestId,
-        'Cloud Agent trigger missing required fields (mode, model, githubRepo)'
-      );
+      const missingFields = 'Cloud Agent trigger missing required fields (mode, model, githubRepo)';
+      await (awaitingClaim
+        ? failUnclaimed(stub, webhook.requestId, missingFields)
+        : failRequest(stub, webhook.requestId, missingFields));
       message.ack();
       return;
     }
@@ -389,8 +421,8 @@ async function processWebhookMessage(
     const { token } = await getOrMintToken(env, triggerConfig);
 
     const [internalApiSecret, callbackTokenSecret] = await Promise.all([
-      getSecretValue(env.INTERNAL_API_SECRET),
-      getSecretValue(env.CALLBACK_TOKEN_SECRET),
+      readSecret(env, 'INTERNAL_API_SECRET'),
+      readSecret(env, 'CALLBACK_TOKEN_SECRET'),
     ]);
 
     if (!cloudAgentSessionId) {
@@ -415,10 +447,16 @@ async function processWebhookMessage(
         scope: 'webhook-execution-callback',
         resourceParts: [webhook.namespace, webhook.triggerId, webhook.requestId],
       });
+      // Binds an STS callback to this one request (src/util/callback-capability.ts), on every
+      // dispatch whatever the accept mode, so a request in flight across a switch change can still
+      // complete. Only this dispatch knows the value until its claim below stores the hash beside
+      // the session id prepared with it.
+      const callbackCapability = await issueCallbackCapability();
       const callbackTarget = {
         url: callbackUrl,
         headers: {
           'X-Callback-Token': callbackToken,
+          [CALLBACK_CAPABILITY_HEADER]: callbackCapability.value,
           'x-webhook-namespace': webhook.namespace,
           'x-webhook-trigger-id': webhook.triggerId,
           'x-webhook-request-id': webhook.requestId,
@@ -533,16 +571,9 @@ async function processWebhookMessage(
           error: errorBody,
         });
 
-        await withDORetry(
-          () => stub,
-          doStub =>
-            doStub.updateRequest(webhook.requestId, {
-              process_status: 'failed',
-              completed_at: new Date().toISOString(),
-              error_message: errorMessage,
-            }),
-          'updateRequest'
-        );
+        // No session was prepared, so this delivery claimed nothing: fail the request only if no
+        // other delivery has claimed it.
+        await failUnclaimed(stub, webhook.requestId, errorMessage);
         message.ack();
         return;
       }
@@ -556,25 +587,48 @@ async function processWebhookMessage(
         cloudAgentSessionId,
       });
 
-      const updateResult = await withDORetry(
+      // One statement moves the request to `inprogress` with this session id and the hash of the
+      // capability its callback target carries (TriggerDO.claimDispatch). If the claim fails or its
+      // outcome is unknown, redelivery re-reads the stored row and acts on it, so no second
+      // session is initiated on a guess.
+      canRetryInitiate = true;
+      const dispatch = {
+        cloudAgentSessionId: prepareResult.result.data.cloudAgentSessionId,
+        capabilityHash: callbackCapability.hash,
+      };
+      claimingDispatch = dispatch;
+      const claim = await withDORetry(
         () => stub,
-        doStub =>
-          doStub.updateRequest(webhook.requestId, {
-            process_status: 'inprogress',
-            started_at: new Date().toISOString(),
-            cloud_agent_session_id: cloudAgentSessionId ?? undefined,
+        async (doStub): Promise<DispatchClaimResult> =>
+          await doStub.claimDispatch(webhook.requestId, {
+            ...dispatch,
+            capabilityExpiresAt: callbackCapability.expiresAt,
+            startedAt: new Date().toISOString(),
           }),
-        'updateRequest'
+        'claimDispatch'
       );
 
-      if (updateResult.success) {
-        canRetryInitiate = true;
-      } else {
+      if (claim.outcome === 'missing') {
         logger.error('Failed to persist session id for request', {
           requestId: webhook.requestId,
           cloudAgentSessionId,
         });
+        message.ack();
+        return;
       }
+      if (claim.outcome === 'lost') {
+        // Another delivery of this request claimed it first and owns its session and capability.
+        // This session was prepared but is never initiated.
+        logger.warn('Request claimed by another dispatch; not initiating this session', {
+          requestId: webhook.requestId,
+          cloudAgentSessionId,
+          currentStatus: claim.processStatus,
+          claimedSessionId: claim.cloudAgentSessionId,
+        });
+        message.ack();
+        return;
+      }
+      awaitingClaim = false;
     }
 
     let initiateResponse: Response;
@@ -649,8 +703,12 @@ async function processWebhookMessage(
         throw new Error(initiateAction.errorMessage);
     }
   } catch (error) {
+    // A failed `sts` read happens before the send, so it is a known, retryable failure with a
+    // fixed message, not an unconfirmed delivery.
     const isUnexpectedChatError =
-      isExistingChatDelivery && !(error instanceof ExistingChatDeliveryError);
+      isExistingChatDelivery &&
+      !(error instanceof ExistingChatDeliveryError) &&
+      !(error instanceof SecretSourceUnavailableError);
     const errorMessage = isUnexpectedChatError
       ? 'Could not confirm delivery to the target Cloud Agent chat. Check the chat before retrying.'
       : error instanceof Error
@@ -689,16 +747,13 @@ async function processWebhookMessage(
       const doId = env.TRIGGER_DO.idFromName(doKey);
       const stub = env.TRIGGER_DO.get(doId);
 
-      await withDORetry(
-        () => stub,
-        doStub =>
-          doStub.updateRequest(webhook.requestId, {
-            process_status: 'failed',
-            completed_at: new Date().toISOString(),
-            error_message: errorMessage,
-          }),
-        'updateRequest'
-      );
+      if (awaitingClaim) {
+        // This delivery's claim did not confirm: fail the request only if it is still captured or
+        // holds this delivery's own claim, never a dispatch another delivery claimed.
+        await failUnclaimed(stub, webhook.requestId, errorMessage, claimingDispatch);
+      } else {
+        await failRequest(stub, webhook.requestId, errorMessage);
+      }
     } catch (updateError) {
       logger.error('Failed to update request status after failure', {
         requestId: webhook.requestId,

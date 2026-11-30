@@ -6,7 +6,7 @@
  */
 export type SignInEmail = {
   to: string;
-  /** The link's confirmation page on the issuer origin; its token is the link's secret. */
+  /** The link's landing page on the issuer origin; its token, in the fragment, is the link's secret. */
   link: string;
   /** Six digits, or null while sign-in codes are stopped for the address. */
   code: string | null;

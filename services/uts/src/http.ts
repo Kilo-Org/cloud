@@ -6,6 +6,7 @@ import {
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { shardAccessTokenKeys } from './account/bearer';
+import { handleAccountCheckRequest, replicaAccountCheck } from './account/check';
 import { isBrowserSessionPath } from './bff/routes';
 import { webClientUnavailable } from './bff/responses';
 import { type AccountDeps, handleAccountRequest } from './account/routes';
@@ -226,6 +227,12 @@ export async function handleRequest(
     subjects: subjectDeps(env, ctx, config),
   });
   if (internal !== null) return internal;
+  const replica = env.IDENTITY_STORE_REPLICA;
+  const accountCheck = await handleAccountCheckRequest(request, pathname, {
+    serviceTokens: mint.serviceTokens,
+    check: replica === undefined ? null : replicaAccountCheck(replica.connectionString, ctx),
+  });
+  if (accountCheck !== null) return accountCheck;
   if (pathname === UTS_BOT_TOKEN_PATH) {
     return await handleBotTokenRequest(request, botTokenDeps(env, ctx, config, mint));
   }

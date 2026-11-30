@@ -448,7 +448,8 @@ hold; both default to empty, so a policy without them mints nothing. Every scope
 `STS_SCOPE_REGISTRY` (`@kilocode/sts-contracts`: the canary scopes `web:sts.canary` and
 `usage-ingest:sts.canary`, the reserved `canary:denied-probe`, `uts-feed:revocation.read`,
 under `uts` the scopes `uts:subjects.revoke`, `uts:browser-sessions.end`,
-`uts:api-credentials.revoke` and `uts:token-exchange`, under `bouncer` the scopes `bouncer:decide`,
+`uts:api-credentials.revoke`, `uts:token-exchange`, `uts:bot-token.mint`, `uts:accounts.import`
+and `uts:accounts.read`, under `bouncer` the scopes `bouncer:decide`,
 `bouncer:usage.write`, `bouncer:signup.decide` and `bouncer:signup.history`, the phase 4
 service scopes, and the phase 2 C1 scopes listed in the grant table below, under `web`,
 `webhook-agent-ingest`, `security-auto-analysis`, `code-review`, `session-ingest`,
@@ -529,6 +530,7 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `web` | `security-sync`: `security-sync:manual-sync.enqueue`, `security-sync:dismiss-finding.enqueue`; `security-auto-analysis`: `security-auto-analysis:internal.call`; `model-eval-ingest`: `model-eval-ingest:internal.call`; `webhook-agent-ingest`: `webhook-agent-ingest:internal.call`; `session-sync`: `session-sync:internal.call`; `notifications`: `notifications:internal.call` | | production only (`environmentGrants`) |
 | `web` | `auto-routing`: `auto-routing:admin.read`, `auto-routing:admin.write`; `auto-routing-benchmark`: `auto-routing-benchmark:admin.read`, `auto-routing-benchmark:admin.write`, `auto-routing-benchmark:routing-tables.read` | | production only (`environmentGrants`) |
 | `web` | `kilo-chat`: `kilo-chat:messages.post-as-user` | | production only (`environmentGrants`) |
+| `web` | `uts`: `uts:accounts.import`, `uts:accounts.read` (D151) | | production only (`environmentGrants`) |
 | `kilo-mcp` | `uts`: `uts:token-exchange` (registered, reserved) | none | only those its own policy lists, once its Worker config binds STS (below); until then STS refuses it |
 | `ai-gateway` | `usage-ingest`: `usage-ingest:usage.publish`; `o11y`: `o11y:api-metrics.write`; `ai-gateway-secure-proxy`: `ai-gateway-secure-proxy:request.forward` | none | custom staging, production |
 | `ai-gateway` | | `INTERNAL_API_SECRET` | custom staging and production only |
@@ -548,7 +550,8 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `kilo-code-review-worker` | `web`: `web:code-review.status-callback` | in its file | production |
 
 For the Web proof, staging grants `web` only the UTS feed read scope and the current client key.
-Production has no `web` UTS grants. The `bouncer` grants are production only because Bouncer
+Production grants `web` the `uts` audience's two D151 account scopes (`uts:accounts.import` and
+`uts:accounts.read`), not the feed. The `bouncer` grants are production only because Bouncer
 (`Kilo-Org/bouncer`) runs in production only and accepts only production STS tokens.
 `bouncer:signup.history` is registered for the signup-history import job,
 and no policy grants it yet. The phase 2 C1 grants are production only except the two AI gateway

@@ -3,6 +3,8 @@ import {
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
   STS_RESERVED_SCOPES,
   STS_SCOPE_REGISTRY,
+  STS_UTS_ACCOUNTS_IMPORT,
+  STS_UTS_ACCOUNTS_READ,
 } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -10,7 +12,7 @@ import { policyChangedEvent } from '../../src/audit/events';
 import { resolveWorkloadSecrets } from '../../src/bundle/resolve';
 import { loadPolicies } from '../../src/policy/load';
 import { policyFor, policyIndex } from '../../src/policy';
-import { PolicySnapshotSchema, bundleFolder } from '../../src/policy/schema';
+import { PolicySnapshotSchema, bundleFolder, vercelStsEnvironments } from '../../src/policy/schema';
 import { WEB_PRODUCTION_SECRET_NAMES } from '../../../../apps/web/src/production-secret-names';
 
 const REGISTRY = {
@@ -168,6 +170,7 @@ const WEB_PRODUCTION_AUDIENCES = [
   'auto-routing',
   'auto-routing-benchmark',
   'kilo-chat',
+  'uts',
 ];
 const WEB_PRODUCTION_SCOPES = [
   ...WEB_BASE_SCOPES,
@@ -192,6 +195,8 @@ const WEB_PRODUCTION_SCOPES = [
   'auto-routing-benchmark:admin.write',
   'auto-routing-benchmark:routing-tables.read',
   'kilo-chat:messages.post-as-user',
+  'uts:accounts.import',
+  'uts:accounts.read',
 ];
 
 /** The shipped ai-gateway policy's audiences and scopes in production: Bouncer, then its C1 calls. */
@@ -1394,6 +1399,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:api-credentials.revoke': 'UTS',
     'uts:token-exchange': 'UTS',
     'uts:bot-token.mint': 'UTS',
+    'uts:accounts.import': 'UTS',
+    'uts:accounts.read': 'UTS',
     'ai-gateway-secure-proxy:request.forward': 'phase 4',
     'usage-ingest:usage.publish': 'phase 4',
     'web:usage.record': 'phase 4',
@@ -1525,6 +1532,40 @@ describe('Bouncer Watch credentials', () => {
         .filter(policy => policy.scopes.includes(mintScope))
         .map(policy => policy.workload);
       expect(holders).toEqual(environment === 'production' ? ['bouncer-watch'] : []);
+    }
+  });
+});
+
+describe('UTS account grants of the shipped web policy (D151)', () => {
+  const ACCOUNT_SCOPES = [STS_UTS_ACCOUNTS_IMPORT.scope, STS_UTS_ACCOUNTS_READ.scope];
+  const WEB_PREVIEW = { customEnvironmentId: 'env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b' } as const;
+
+  it('registers both scopes under the uts audience', () => {
+    expect(STS_UTS_ACCOUNTS_IMPORT.audience).toBe('uts');
+    expect(STS_UTS_ACCOUNTS_READ.audience).toBe('uts');
+    expect(STS_SCOPE_REGISTRY.uts.scopes).toEqual(expect.arrayContaining(ACCOUNT_SCOPES));
+  });
+
+  it('grants exactly the two account scopes to web under uts in production', () => {
+    const production = policyFor('production', 'web');
+    expect(production?.audiences).toContain('uts');
+    expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual(ACCOUNT_SCOPES);
+  });
+
+  it.each(STS_ENVIRONMENTS)('grants them to web alone in %s', environment => {
+    const holders = policyIndex
+      .forEnvironment(environment)
+      .filter(policy => ACCOUNT_SCOPES.some(scope => policy.scopes.includes(scope)))
+      .map(policy => policy.workload);
+    expect(holders).toEqual(environment === 'production' ? ['web'] : []);
+  });
+
+  it('keeps preview and the custom staging environment on staging, which grants neither', () => {
+    for (const environment of ['preview', WEB_PREVIEW] as const) {
+      expect(vercelStsEnvironments(environment)).toEqual(['staging']);
+      const staging = policyFor('staging', 'web');
+      expect(staging?.audiences ?? []).not.toContain('uts');
+      expect(staging?.scopes ?? []).not.toEqual(expect.arrayContaining(ACCOUNT_SCOPES));
     }
   });
 });

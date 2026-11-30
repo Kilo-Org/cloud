@@ -784,7 +784,7 @@ describe('STS headers from the installed Bouncer auth', () => {
 
   afterEach(() => {
     globalThis.__kilocodeBouncerAuth = undefined;
-    globalThis.__kilocodeInternalApiSecretRead = undefined;
+    globalThis.__kilocodeServerSecretRead = undefined;
     headersOf.mockReset();
     refused.mockReset();
   });
@@ -985,7 +985,7 @@ describe('STS headers from the installed Bouncer auth', () => {
     beforeEach(() => {
       mode.value = 'sts';
       // No legacy secret anywhere: a read of it would fail the call.
-      globalThis.__kilocodeInternalApiSecretRead = jest.fn(async () => {
+      globalThis.__kilocodeServerSecretRead = jest.fn(async () => {
         throw new Error('the legacy secret was read');
       });
     });
@@ -996,7 +996,7 @@ describe('STS headers from the installed Bouncer auth', () => {
       await expect(
         decide({ requestId: 'r', tier: 'anonymous', ip: '203.0.113.7' }, { timeoutMs: 1000 })
       ).resolves.toEqual(verdict);
-      expect(globalThis.__kilocodeInternalApiSecretRead).not.toHaveBeenCalled();
+      expect(globalThis.__kilocodeServerSecretRead).not.toHaveBeenCalled();
       const { headers } = sent();
       expect(headers.get('authorization')).toBe('Bearer token-for-bouncer:decide');
       expect(headers.get('x-internal-api-key')).toBeNull();
@@ -1011,7 +1011,7 @@ describe('STS headers from the installed Bouncer auth', () => {
         userId: 'user-1',
       });
       expect(mockFetch).not.toHaveBeenCalled();
-      expect(globalThis.__kilocodeInternalApiSecretRead).not.toHaveBeenCalled();
+      expect(globalThis.__kilocodeServerSecretRead).not.toHaveBeenCalled();
       expect(result).toEqual({
         delivered: false,
         permanent: false,
@@ -1100,7 +1100,7 @@ describe("one resend after Bouncer's pre-handler STS refusal", () => {
 
   afterEach(() => {
     globalThis.__kilocodeBouncerAuth = undefined;
-    globalThis.__kilocodeInternalApiSecretRead = undefined;
+    globalThis.__kilocodeServerSecretRead = undefined;
     headersOf.mockReset();
     refused.mockReset();
   });
@@ -1318,7 +1318,7 @@ describe("one resend after Bouncer's pre-handler STS refusal", () => {
 
   it('in sts, retries once with the same token and still no legacy key', async () => {
     mode.value = 'sts';
-    globalThis.__kilocodeInternalApiSecretRead = jest.fn(async () => {
+    globalThis.__kilocodeServerSecretRead = jest.fn(async () => {
       throw new Error('the legacy secret was read');
     });
     mockFetch

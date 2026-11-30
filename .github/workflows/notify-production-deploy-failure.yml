@@ -1,5 +1,6 @@
 name: Notify Production Deployment Failure
 
+# Out-of-band alert: keep the GitHub webhook so STS failures can still reach Slack.
 on:
   workflow_run:
     workflows: [Deploy to Production]

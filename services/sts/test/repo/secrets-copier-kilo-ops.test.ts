@@ -147,8 +147,7 @@ describe('the secrets copier table for kilo-ops', () => {
     }
 
     const { config } = readWorkerConfig(CONFIG_PATH);
-    // The default deployment keeps reading the Secrets Store bindings: merging is a runtime no-op.
-    expect(config.vars?.SECRETS_SOURCE).toBe('secrets-store');
+    expect(config.vars?.SECRETS_SOURCE).toBe('sts');
     const sts = (config.services ?? []).find(service => service.binding === 'STS');
     expect(sts?.service, WORKLOAD).toBe('sts');
     expect(sts?.entrypoint, WORKLOAD).toBe('SecretsBroker');

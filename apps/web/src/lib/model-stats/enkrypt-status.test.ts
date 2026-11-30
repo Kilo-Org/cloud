@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { enkrypt_sync_state } from '@kilocode/db/schema';
 import type { NewEnkryptSyncState } from '@kilocode/db/schema';
 import { ENKRYPT_STALE_AFTER_MS, EnkryptFailureCategorySchema } from '@kilocode/db/schema-types';
@@ -252,6 +253,25 @@ describe('Enkrypt singleton health with PostgreSQL', () => {
       });
     }
   );
+
+  it('recognizes the selected STS key without reading it', async () => {
+    delete process.env.ENKRYPT_API_KEY;
+    const previous = globalThis.__kilocodeServerSecretRead;
+    const read = jest.fn(async () => 'synthetic-sts-key');
+    installServerSecretRead(
+      Object.assign(read, { fromSts: (name: string) => name === 'ENKRYPT_API_KEY' })
+    );
+    try {
+      expect(await getEnkryptSyncHealth()).toEqual({
+        status: 'never_succeeded',
+        reason: 'never_succeeded',
+        ...empty,
+      });
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = previous;
+    }
+  });
 
   it('exposes no database errors, logs, or score payload on read failure', async () => {
     jest.spyOn(db, 'select').mockImplementationOnce(() => {

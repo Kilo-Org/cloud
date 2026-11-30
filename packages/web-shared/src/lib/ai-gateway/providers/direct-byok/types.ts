@@ -32,18 +32,20 @@ export type DirectByokProviderListing = {
   icon: NonNullable<OpenRouterProvider['icon']>;
 };
 
-/** Upstream routing and authentication derived from a stored credential. */
+/**
+ * Upstream routing and authentication derived from a stored credential. Its key is always the
+ * literal stored credential, never a Kilo server secret.
+ */
 export type DirectByokUpstream = Pick<
   Provider,
   | 'apiUrl'
   | 'apiUrlOverrides'
   | 'disableUrlSuffix'
-  | 'apiKey'
   | 'apiKeyHeader'
   | 'awsBedrock'
   | 'supportedChatApis'
   | 'responseTransforms'
->;
+> & { apiKey: string };
 
 export type DirectByokResolveUpstreamInput = {
   /** The decrypted credential stored for the provider. */
@@ -69,6 +71,7 @@ export type DirectByokAiSdkProviderChoice = {
  * place that knows the model, so it always passes it.
  */
 export type DirectByokTransformRequestContext = TransformRequestContext & {
+  provider: Provider & { apiKey: string };
   directByokModel: Readonly<Pick<DirectByokModel, 'id' | 'endpoint'>>;
 };
 
@@ -92,6 +95,11 @@ type DirectByokProviderBase = {
   getAiSdkProvider?(model: string): DirectByokAiSdkProviderChoice | null;
   /** The id the upstream knows `model` by, when it differs from `model.id`. */
   upstreamModelId?(model: DirectByokModel): string;
+  /**
+   * The model's own catalog mode, which overrides the key's (see `servesModelInCatalogMode`), or
+   * undefined when the model follows the key.
+   */
+  catalogModeOverride?(model: Pick<DirectByokModel, 'id'>): boolean | undefined;
 };
 
 /**

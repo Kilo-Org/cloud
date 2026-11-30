@@ -1874,9 +1874,13 @@ const OrganizationSettingsSchema = z.object({
   // Populated ahead of switching enforcement from `model_deny_list` to an allow list, and
   // not read for access decisions yet. For an enterprise organization it holds the sorted,
   // normalized ids of the current models catalog minus `model_deny_list`, independent of
-  // `provider_allow_list`. Absent means not initialized yet. See
-  // `apps/web/src/lib/organizations/model-allow-list.ts`.
+  // `provider_allow_list`. Trusted only when `model_allow_list_version` is set; otherwise it is
+  // not initialized yet. See `apps/web/src/lib/organizations/model-allow-list.ts`.
   model_allow_list: z.array(z.string()).optional(),
+  // Marker for `model_allow_list`. The key was used before, with different semantics, by a
+  // feature removed in April 2026, so some organizations still carry stale values. Every writer
+  // of `model_allow_list` sets this in the same write; an unmarked list is overwritten.
+  model_allow_list_version: z.literal(1).optional(),
 
   default_model: z.string().optional(),
   org_auto_model: OrganizationAutoModelSettingsSchema.optional(),
@@ -3450,8 +3454,36 @@ export const ByokPrivateModelIdSchema = z
   .max(200)
   .regex(/^[a-z0-9._/-]+$/, 'Model IDs may only contain lowercase letters, digits, and . / _ -');
 
+// Refinements still run after Zod records a URL error, so an unparsable value passes here and is
+// reported by the URL check alone.
+function hasNoUserInfo(url: string): boolean {
+  try {
+    const { username, password } = new URL(url);
+    return username === '' && password === '';
+  } catch {
+    return true;
+  }
+}
+
+/** The API root of a private provider, or of one of its models, without a trailing slash. */
+// Plain HTTP is accepted so local development can reach local servers. Deployed gateways refuse
+// non-HTTPS and non-public upstreams at request time (`isUpstreamUrlPolicyEnforced`), as they do
+// for every configurable upstream.
+export const ByokPrivateProviderBaseUrlSchema = z
+  .url({ protocol: /^https?$/ })
+  .refine(url => !url.endsWith('/'), 'must not end with a slash')
+  .refine(url => !url.includes('?') && !url.includes('#'), 'must not have a query or fragment')
+  .refine(hasNoUserInfo, 'must not contain a username or password')
+  // Nothing substitutes URL templates such as `{model}`; the URL is used verbatim.
+  .refine(url => !/[{}]/.test(url), 'must not contain { or }');
+
 /** Settings that the private provider sets for every model and a model may override. */
 const ByokPrivateModelOverridesSchema = z.object({
+  /**
+   * The model's own API root, for upstreams that serve some models from another host, such as
+   * Amazon Bedrock's mantle and runtime endpoints. The saved credentials are sent there too.
+   */
+  base_url: ByokPrivateProviderBaseUrlSchema.optional(),
   api_kinds: z.array(CustomLlmApiKindSchema).min(1).optional(),
   client_provider: CustomLlmProviderSchema.optional(),
   reasoning_format: ByokPrivateProviderReasoningFormatSchema.optional(),
@@ -3471,6 +3503,12 @@ export const ByokPrivateModelSchema = DirectByokModelSchema.pick({ flags: true }
     name: z.string().trim().min(1).max(200).optional(),
     context_length: z.number().int().positive(),
     max_completion_tokens: z.number().int().positive(),
+    /**
+     * Catalog mode for this model, overriding the key's `serve_catalog_models`: in catalog mode the
+     * model is served only under its id as a Kilo catalog id, otherwise only under its private
+     * provider model id.
+     */
+    serve_catalog_models: z.boolean().optional(),
   })
   .extend(ByokPrivateModelOverridesSchema.shape);
 
@@ -3478,31 +3516,10 @@ export type ByokPrivateModel = z.infer<typeof ByokPrivateModelSchema>;
 
 export const BYOK_PRIVATE_PROVIDER_MAX_MODELS = 500;
 
-// Refinements still run after Zod records a URL error, so an unparsable value passes here and is
-// reported by the URL check alone.
-function hasNoUserInfo(url: string): boolean {
-  try {
-    const { username, password } = new URL(url);
-    return username === '' && password === '';
-  } catch {
-    return true;
-  }
-}
-
 export const ByokPrivateProviderDefinitionSchema = z
   .object({
     name: z.string().trim().min(1).max(100),
-    /** The API root without a trailing slash. */
-    // Plain HTTP is accepted so local development can reach local servers. Deployed gateways
-    // refuse non-HTTPS and non-public upstreams at request time (`isUpstreamUrlPolicyEnforced`),
-    // as they do for every configurable upstream.
-    base_url: z
-      .url({ protocol: /^https?$/ })
-      .refine(url => !url.endsWith('/'), 'must not end with a slash')
-      .refine(url => !url.includes('?') && !url.includes('#'), 'must not have a query or fragment')
-      .refine(hasNoUserInfo, 'must not contain a username or password')
-      // Nothing substitutes URL templates such as `{model}`; the URL is used verbatim.
-      .refine(url => !/[{}]/.test(url), 'must not contain { or }'),
+    base_url: ByokPrivateProviderBaseUrlSchema,
     /** Gateway APIs the upstream serves. */
     api_kinds: z.array(CustomLlmApiKindSchema).min(1),
     /** The API clients use: `anthropic` Messages, `openai` Responses, `openrouter` Chat Completions. */

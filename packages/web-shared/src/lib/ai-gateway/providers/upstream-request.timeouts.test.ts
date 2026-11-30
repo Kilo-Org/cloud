@@ -52,18 +52,21 @@ function signalFrom(init: RequestInit | undefined): AbortSignal {
   return init.signal;
 }
 
-/** Upstream that never sends headers; the fetch rejects with the abort reason. */
+/**
+ * Upstream that never sends headers; the fetch rejects with the abort reason. `fetchStarted`
+ * settles once the fetch listens for the abort: the provider key is read first.
+ */
 function headersNeverArrive() {
-  const started = Promise.withResolvers<void>();
+  const fetchStarted = Promise.withResolvers<void>();
   global.fetch = jest.fn(
     (_input: RequestInfo | URL, init?: RequestInit) =>
       new Promise<Response>((_resolve, reject) => {
         const signal = signalFrom(init);
         signal.addEventListener('abort', () => reject(signal.reason));
-        started.resolve();
+        fetchStarted.resolve();
       })
   );
-  return started.promise;
+  return { fetchStarted: fetchStarted.promise };
 }
 
 /** Upstream that sends headers, then a chunk each time `push` is called; the body errors on abort. */
@@ -101,10 +104,10 @@ describe('upstreamRequest duration budget', () => {
   });
 
   it('logs the header message when the budget runs out before the headers arrive', async () => {
-    const started = headersNeverArrive();
+    const upstream = headersNeverArrive();
 
     const pending = request(false);
-    await started;
+    await upstream.fetchStarted;
     budgetTimer.abort();
     const result = await pending;
 
@@ -159,10 +162,10 @@ describe('upstreamRequest duration budget', () => {
   });
 
   it('aborts at a smaller budget an earlier attempt left', async () => {
-    const started = headersNeverArrive();
+    const upstream = headersNeverArrive();
 
     const pending = request(false, 90_000);
-    await started;
+    await upstream.fetchStarted;
     budgetTimer.abort();
     const result = await pending;
 

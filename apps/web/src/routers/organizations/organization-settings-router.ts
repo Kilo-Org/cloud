@@ -28,6 +28,7 @@ import {
   computeModelAllowList,
   readCurrentModelCatalog,
   readModelCatalogUnderLock,
+  withModelAllowList,
 } from '@/lib/organizations/model-allow-list';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { normalizeInferenceProviderIds } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
@@ -409,7 +410,7 @@ const UpdateNewModelsPolicyInputSchema = OrganizationIdInputSchema.extend({
 });
 
 const ModelGatewayAvailabilityResponseSchema = z.object({
-  gateways: z.array(z.enum(['vercel', 'openrouter'])),
+  gateways: z.array(z.enum(['vercel', 'openrouter', 'direct'])),
 });
 
 /**
@@ -550,11 +551,12 @@ export const organizationsSettingsRouter = createTRPCRouter({
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {
       const { organizationId, disable_new_models } = input;
+      const prefetchedCatalog = disable_new_models ? await readCurrentModelCatalog(db) : null;
       const updatedSettings = await db.transaction(async tx => {
         let previousSettings: OrganizationSettings = {};
         const settings = await mutateOrganizationSettings(
           organizationId,
-          organization => {
+          async organization => {
             if (organization.plan !== 'enterprise') {
               throw new TRPCError({
                 code: 'FORBIDDEN',
@@ -562,7 +564,19 @@ export const organizationsSettingsRouter = createTRPCRouter({
               });
             }
             previousSettings = organization.settings;
-            return { ...organization.settings, disable_new_models };
+            const nextSettings = { ...organization.settings, disable_new_models };
+            if (!disable_new_models || organization.settings.disable_new_models === true) {
+              return nextSettings;
+            }
+            // Once the policy is on, only the sync's incremental update maintains the allow list
+            // and missed models are never repaired, so start it from the current catalog.
+            const catalog = await readModelCatalogUnderLock(tx, prefetchedCatalog);
+            return withModelAllowList(
+              nextSettings,
+              catalog
+                ? computeModelAllowList(catalog.modelIds, nextSettings.model_deny_list)
+                : undefined
+            );
           },
           tx
         );
@@ -615,7 +629,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
             }
             previousSettings = organization.settings;
             const currentSettings = organization.settings || {};
-            const settingsUpdate: OrganizationSettings = { ...currentSettings };
+            let settingsUpdate: OrganizationSettings = { ...currentSettings };
             if (provider_allow_list !== undefined) {
               settingsUpdate.provider_allow_list =
                 normalizeInferenceProviderIds(provider_allow_list);
@@ -623,9 +637,12 @@ export const organizationsSettingsRouter = createTRPCRouter({
             if (model_deny_list !== undefined) {
               settingsUpdate.model_deny_list = dedupeModels(model_deny_list);
               const catalog = await readModelCatalogUnderLock(tx, prefetchedCatalog);
-              settingsUpdate.model_allow_list = catalog
-                ? computeModelAllowList(catalog.modelIds, settingsUpdate.model_deny_list)
-                : undefined;
+              settingsUpdate = withModelAllowList(
+                settingsUpdate,
+                catalog
+                  ? computeModelAllowList(catalog.modelIds, settingsUpdate.model_deny_list)
+                  : undefined
+              );
             }
             if (
               (provider_allow_list !== undefined || model_deny_list !== undefined) &&

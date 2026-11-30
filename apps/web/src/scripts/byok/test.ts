@@ -1,8 +1,7 @@
 import 'dotenv/config';
 import OpenAI from 'openai';
-import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
+import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 import type { Stream } from 'openai/streaming';
 import type { ChatCompletionChunk } from 'openai/resources';
 
@@ -20,12 +19,7 @@ async function main() {
   }
 
   const openai = new OpenAI({
-    apiKey: await readServerSecret(
-      'AI_GATEWAY_PROVIDER_API_KEY',
-      serverSecretFromSts('AI_GATEWAY_PROVIDER_API_KEY')
-        ? ''
-        : getEnvVariable('VERCEL_AI_GATEWAY_API_KEY')
-    ),
+    apiKey: await resolveProviderApiKey(VERCEL_AI_GATEWAY.apiKey),
     baseURL: VERCEL_AI_GATEWAY.apiUrl,
   });
 

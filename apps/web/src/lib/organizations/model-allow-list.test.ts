@@ -8,7 +8,9 @@ import {
   getCatalogModelIds,
   modelAllowListAfterSync,
   modelAllowListsEqual,
+  readModelAllowList,
   updateModelAllowListForCatalogChange,
+  withModelAllowList,
 } from '@/lib/organizations/model-allow-list';
 
 function buildSnapshot(
@@ -180,5 +182,26 @@ describe('modelAllowListsEqual', () => {
     expect(modelAllowListsEqual(['a', 'b'], ['b', 'a'])).toBe(false);
     expect(modelAllowListsEqual(['a'], ['a', 'b'])).toBe(false);
     expect(modelAllowListsEqual(undefined, [])).toBe(false);
+  });
+});
+
+describe('readModelAllowList', () => {
+  test('trusts the list only when its marker is set', () => {
+    expect(readModelAllowList({ model_allow_list: ['a'], model_allow_list_version: 1 })).toEqual([
+      'a',
+    ]);
+    expect(readModelAllowList({ model_allow_list: ['legacy'] })).toBeUndefined();
+    expect(readModelAllowList({})).toBeUndefined();
+  });
+});
+
+describe('withModelAllowList', () => {
+  test('writes the list with its marker, or clears both', () => {
+    expect(withModelAllowList({ model_allow_list: ['legacy'], default_model: 'm' }, ['a'])).toEqual(
+      { model_allow_list: ['a'], model_allow_list_version: 1, default_model: 'm' }
+    );
+    expect(
+      withModelAllowList({ model_allow_list: ['a'], model_allow_list_version: 1 }, undefined)
+    ).toEqual({ model_allow_list: undefined, model_allow_list_version: undefined });
   });
 });

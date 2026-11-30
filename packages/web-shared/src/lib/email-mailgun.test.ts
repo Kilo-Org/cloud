@@ -80,6 +80,7 @@ afterEach(() => {
   restoreEnvironmentVariable('LOCAL_EMAIL_OUTBOX_IN_AUTOMATED_TEST', originalAutomatedTestOutbox);
   restoreEnvironmentVariable('MAILGUN_API_KEY', originalMailgunKey);
   globalThis.__kilocodeServerSecretRead = undefined;
+  jest.restoreAllMocks();
   mailgunClientMock.mockClear();
   writeEmailToLocalOutboxMock.mockClear();
   captureMessageMock.mockClear();
@@ -112,11 +113,13 @@ describe('Mailgun email boundary', () => {
   it('delivers the original message in the production target', async () => {
     restoreEnvironmentVariable('NODE_ENV', 'production');
     process.env.VERCEL_TARGET_ENV = 'production';
+    const key = '  synthetic+key%:/=  ';
+    process.env.MAILGUN_API_KEY = key;
 
     expect(getEmailVerificationRecipient(message.to)).toBe(message.to);
     await expect(sendViaMailgun(message)).resolves.toBe(true);
+    expect(mailgunClientMock).toHaveBeenCalledWith({ username: 'api', key });
 
-    expect(mailgunClientMock).toHaveBeenCalledWith({ username: 'api', key: 'test-mailgun-key' });
     expect(latestMessagesCreateMock()).toHaveBeenCalledWith('mail.example.test', {
       from: 'Kilo Code <hi@app.kilocode.ai>',
       'h:Reply-To': 'customer@example.com',
@@ -158,6 +161,27 @@ describe('Mailgun email boundary', () => {
 
     await expect(sendViaMailgun(message)).resolves.toBe(false);
     expect(mailgunClientMock).not.toHaveBeenCalled();
+  });
+
+  it('does not access the legacy key when selected by STS', async () => {
+    const readEnv = jest.fn(() => 'legacy-mailgun-key');
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      NODE_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+      get MAILGUN_API_KEY() {
+        return readEnv();
+      },
+    });
+    const read = jest.fn(async (_name: string, _envValue: string) => 'sts-mailgun-key');
+    installServerSecretRead(
+      Object.assign(read, { fromSts: (name: string) => name === 'MAILGUN_API_KEY' })
+    );
+
+    await expect(sendViaMailgun(message)).resolves.toBe(true);
+    expect(mailgunClientMock).toHaveBeenCalledWith({ username: 'api', key: 'sts-mailgun-key' });
+    expect(read).toHaveBeenCalledWith('MAILGUN_API_KEY', '');
+    expect(readEnv).not.toHaveBeenCalled();
   });
 
   it('scopes marketing suppression to marketing messages, not receipts', async () => {

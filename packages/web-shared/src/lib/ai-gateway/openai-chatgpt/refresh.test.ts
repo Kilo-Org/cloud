@@ -8,7 +8,6 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
 });
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  BYOK_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
   OPENAI_CLIENT_ID: 'test-client-id',
 }));
 
@@ -58,7 +57,16 @@ type StoredRow = {
 };
 
 const TEST_USER_ID = 'user-1';
-const OPENAI_CLIENT_SECRET = 'synthetic-openai-client-secret';
+// The refresh reads the client secret per call, so the environment value set here is the one sent.
+const OPENAI_CLIENT_SECRET = '  synthetic+client%:/=  ';
+const originalClientSecret = process.env.OPENAI_CLIENT_SECRET;
+beforeEach(() => {
+  process.env.OPENAI_CLIENT_SECRET = OPENAI_CLIENT_SECRET;
+});
+afterEach(() => {
+  if (originalClientSecret === undefined) delete process.env.OPENAI_CLIENT_SECRET;
+  else process.env.OPENAI_CLIENT_SECRET = originalClientSecret;
+});
 const USER_OWNER: OpenAiChatGptOwner = { kiloUserId: TEST_USER_ID, organizationId: null };
 
 function nowSeconds(): number {
@@ -167,7 +175,6 @@ describe('resolveOpenAiChatGptAccessToken', () => {
   });
 
   beforeEach(() => {
-    jest.replaceProperty(process, 'env', { ...process.env, OPENAI_CLIENT_SECRET });
     storedRow = null;
     replicaOverride = undefined;
     txUpdateSetCalls.length = 0;
@@ -344,6 +351,30 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     expect(persisted.status).toBe('connected');
     expect(persisted.expires_at).toBeGreaterThan(nowSeconds() + 3000);
     expect(txUpdateSetCalls[0].is_enabled).toBe(true);
+  });
+
+  it('does not access the legacy client secret when selected by STS', async () => {
+    const readEnv = jest.fn(() => OPENAI_CLIENT_SECRET);
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      get OPENAI_CLIENT_SECRET() {
+        return readEnv();
+      },
+    });
+    const read = jest.fn(async (name: string, fallback: string) =>
+      name === 'OPENAI_CLIENT_SECRET' ? 'synthetic-sts-client' : fallback
+    );
+    installServerSecretRead(
+      Object.assign(read, { fromSts: (name: string) => name === 'OPENAI_CLIENT_SECRET' })
+    );
+    try {
+      expect(await resolveOpenAiChatGptAccessToken(USER_OWNER)).toEqual({ kind: 'no_connection' });
+      expect(read).toHaveBeenCalledWith('OPENAI_CLIENT_SECRET', '');
+      expect(readEnv).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+      env.restore();
+    }
   });
 
   it('keeps the previous refresh token when the response does not rotate it', async () => {

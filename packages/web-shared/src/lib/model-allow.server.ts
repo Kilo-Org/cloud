@@ -9,7 +9,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { hasCustomLlmAccess } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/access';
 import {
-  getByokPrivateProviders,
+  getBespokeByokPrivateProviders,
   getDirectByokModel,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import type { DirectByokProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
@@ -56,7 +56,7 @@ async function getBespokePrivateProviders(
     type: 'organization',
     id: customLlmGrantee.organizationId,
   });
-  return getByokPrivateProviders(keys.filter(key => !key.serveCatalogModels));
+  return getBespokeByokPrivateProviders(keys);
 }
 
 /**

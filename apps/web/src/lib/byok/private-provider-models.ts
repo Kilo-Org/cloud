@@ -110,7 +110,7 @@ export function toByokPrivateModelId(internalId: string): string | null {
   return ByokPrivateModelIdSchema.safeParse(id).success ? id : null;
 }
 
-function uniqueModelId(id: string, taken: ReadonlySet<string>): string {
+export function uniqueModelId(id: string, taken: ReadonlySet<string>): string {
   if (!taken.has(id)) return id;
   for (let suffix = 2; ; suffix++) {
     const candidate = `${id.slice(0, MAX_MODEL_ID_LENGTH - String(suffix).length - 1)}-${suffix}`;

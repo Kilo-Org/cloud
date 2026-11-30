@@ -103,10 +103,12 @@ export async function sendViaMailgun(params: OutboundEmailParams): Promise<boole
     replyTo = sink;
   }
 
-  const apiKey = await readServerSecret('MAILGUN_API_KEY').catch(() => {
-    throw new Error('Mailgun API key is unavailable');
-  });
-  if (!apiKey || !MAILGUN_DOMAIN) {
+  const key = MAILGUN_DOMAIN
+    ? await readServerSecret('MAILGUN_API_KEY').catch(() => {
+        throw new Error('Mailgun API key is unavailable');
+      })
+    : '';
+  if (!key || !MAILGUN_DOMAIN) {
     const message = 'MAILGUN_API_KEY/MAILGUN_DOMAIN not set — cannot send email via Mailgun';
     console.warn(message);
     captureMessage(message, { level: 'warning', tags: { source: 'email_service' } });
@@ -115,7 +117,7 @@ export async function sendViaMailgun(params: OutboundEmailParams): Promise<boole
 
   const client = mailgun.client({
     username: 'api',
-    key: apiKey,
+    key,
     ...(params.marketingTag ? { timeout: 30_000 } : {}),
   });
   await client.messages.create(MAILGUN_DOMAIN, {

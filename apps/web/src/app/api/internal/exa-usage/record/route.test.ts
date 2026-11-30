@@ -43,7 +43,6 @@ async function holdNonLlmSlots(): Promise<HeldSlot[]> {
   for (let attempt = 0; attempt <= SHARED_LIMIT; attempt++) {
     const slot = await taggedWriterAdmission.acquire('queue', randomUUID(), {
       maxWaitMs: 0,
-      writerClass: 'non_llm',
     });
     if (!slot.admitted) break;
     held.push(slot);
@@ -297,7 +296,6 @@ describe(`POST ${EXA_USAGE_WRITE_PATH}`, () => {
     expect(acquire).toHaveBeenCalledWith('queue', record.id, {
       maxWaitMs: 250,
       signal: expect.any(AbortSignal),
-      writerClass: 'non_llm',
     });
     expect(transaction).not.toHaveBeenCalled();
     expect(await logRows(record.userId)).toEqual([]);

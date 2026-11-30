@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 import { ai_gateway_metadata_cache } from '@kilocode/db/schema';
 import { EndpointsSchema, ModelSchema, VercelModelSchema } from '@kilocode/db/schema-types';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
-import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
-import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { fetchMetadata } from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import {
   NO_ENDPOINTS_RESOURCE,
   formatModelIds,
@@ -158,6 +158,27 @@ it('rejects a malformed OpenRouter key before fetching live metadata', async () 
     fetchMetadata(gatewayModelEndpointsSource(OPENROUTER, 'vendor/full'))
   ).rejects.toThrow(/^Invalid provider credential header$/);
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it('never fetches model metadata with a malformed selected Gateway credential', async () => {
+  const source = gatewayModelsSource(
+    { ...gateway, apiKey: { serverSecret: 'AI_GATEWAY_PROVIDER_API_KEY' } },
+    '/models'
+  );
+  const previousReader = globalThis.__kilocodeServerSecretRead;
+  const read = jest.fn<(name: string, envValue: string) => Promise<string>>(
+    async () => 'metadata-fixture-first\r\nmetadata-fixture-second'
+  );
+  installServerSecretRead(read);
+  const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'));
+
+  try {
+    await expect(fetchMetadata(source)).rejects.toThrow(/^Invalid provider credential header$/);
+    expect(read).toHaveBeenCalledWith('AI_GATEWAY_PROVIDER_API_KEY', expect.any(String));
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    globalThis.__kilocodeServerSecretRead = previousReader;
+  }
 });
 
 describe('readStoredGatewayModels', () => {

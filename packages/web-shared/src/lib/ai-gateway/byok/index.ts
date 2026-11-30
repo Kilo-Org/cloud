@@ -403,8 +403,10 @@ export const NO_STORED_BYOK_KEYS: StoredByokKeys = {
 
 /** The enabled keys among `stored`, in the order it lists them. */
 export function enabledStoredByokKeys(stored: StoredByokKeys): EnabledByokProvider[] {
-  return stored.keys.flatMap(({ providerId, serveCatalogModels, isEnabled }) =>
-    isEnabled ? [{ providerId, serveCatalogModels }] : []
+  return stored.keys.flatMap(({ providerId, serveCatalogModels, isEnabled, privateProvider }) =>
+    isEnabled
+      ? [{ providerId, serveCatalogModels, ...(privateProvider && { privateProvider }) }]
+      : []
   );
 }
 

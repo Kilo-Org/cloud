@@ -4130,6 +4130,13 @@
                     "exclusiveMinimum": 0,
                     "maximum": 9007199254740991
                   },
+                  "serve_catalog_models": {
+                    "type": "boolean"
+                  },
+                  "base_url": {
+                    "type": "string",
+                    "format": "uri"
+                  },
                   "api_kinds": {
                     "minItems": 1,
                     "type": "array",
@@ -4409,6 +4416,31 @@
       "listcatalogmodesupportedmodels"
     ],
     "searchBlob": "byok.listCatalogModeSupportedModels List which AI models each direct BYOK provider supports when running in catalog mode, grouped by provider and returned as model names with catalog ids. Use to discover available catalog-mode models per provider. byok listcatalogmodesupportedmodels"
+  },
+  "byok.listModelsDevProvidersForPrivateProvider": {
+    "path": "byok.listModelsDevProvidersForPrivateProvider",
+    "kind": "query",
+    "summary": "List the models.dev providers an organization can start a BYOK private provider from, by name, with the number of importable models each has. Use to find the models.dev provider id to propose a private provider from.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "byok",
+      "listmodelsdevprovidersforprivateprovider",
+      "organizationid"
+    ],
+    "searchBlob": "byok.listModelsDevProvidersForPrivateProvider List the models.dev providers an organization can start a BYOK private provider from, by name, with the number of importable models each has. Use to find the models.dev provider id to propose a private provider from. byok listmodelsdevprovidersforprivateprovider organizationid organizationId"
   },
   "byok.listModelsFromPrivateProvider": {
     "path": "byok.listModelsFromPrivateProvider",
@@ -4704,6 +4736,38 @@
     ],
     "searchBlob": "byok.privateProvidersEnabled Check whether an organization may add or edit BYOK private providers. Use to see if a team can connect its own model provider with its own credentials. byok privateprovidersenabled organizationid organizationId"
   },
+  "byok.proposePrivateProviderFromModelsDev": {
+    "path": "byok.proposePrivateProviderFromModelsDev",
+    "kind": "query",
+    "summary": "Propose an initial BYOK private provider configuration from a models.dev provider: name, base URL, supported APIs, reasoning format and models, plus the placeholders (such as AWS region) to fill in. Nothing is saved; use to prefill a private provider before creating it.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "modelsDevProviderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "organizationId",
+        "modelsDevProviderId"
+      ]
+    },
+    "tags": [
+      "byok",
+      "proposeprivateproviderfrommodelsdev",
+      "organizationid",
+      "modelsdevproviderid"
+    ],
+    "searchBlob": "byok.proposePrivateProviderFromModelsDev Propose an initial BYOK private provider configuration from a models.dev provider: name, base URL, supported APIs, reasoning format and models, plus the placeholders (such as AWS region) to fill in. Nothing is saved; use to prefill a private provider before creating it. byok proposeprivateproviderfrommodelsdev organizationid modelsdevproviderid organizationId modelsDevProviderId"
+  },
   "byok.reorder": {
     "path": "byok.reorder",
     "kind": "mutation",
@@ -4992,6 +5056,13 @@
                     "type": "integer",
                     "exclusiveMinimum": 0,
                     "maximum": 9007199254740991
+                  },
+                  "serve_catalog_models": {
+                    "type": "boolean"
+                  },
+                  "base_url": {
+                    "type": "string",
+                    "format": "uri"
                   },
                   "api_kinds": {
                     "minItems": 1,

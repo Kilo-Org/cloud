@@ -9,7 +9,6 @@ jest.mock('next/server', () => ({
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
   USAGE_INGEST_URL: undefined,
-  USAGE_INGEST_PUBLISH_SECRET: undefined,
 }));
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/constants'),

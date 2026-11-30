@@ -17,13 +17,10 @@ import {
   type MetadataSource,
 } from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
 import { ATTRIBUTION_HEADERS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/attribution-headers';
-import {
-  OPENROUTER,
-  readOpenRouterApiKey,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
+import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
+import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
-import { providerApiKeyHeaderValue } from './provider-api-key-header';
 
 export type GatewayModelWithEndpoints = GatewayModel & { endpoints: Endpoint[] };
 
@@ -61,16 +58,10 @@ const MINIMUM_LISTED_MODEL_COUNT = 100;
 const MINIMUM_SERVABLE_MODEL_COUNT = 100;
 const LOGGED_MODEL_ID_LIMIT = 20;
 
-function gatewayHeaders(gateway: Provider) {
-  if (gateway === OPENROUTER) {
-    return readOpenRouterApiKey().then(apiKey => ({
-      ...ATTRIBUTION_HEADERS,
-      authorization: providerApiKeyHeaderValue(apiKey, 'bearer'),
-    }));
-  }
+async function gatewayHeaders(gateway: Provider) {
   return {
     ...ATTRIBUTION_HEADERS,
-    authorization: providerApiKeyHeaderValue(gateway.apiKey, 'bearer'),
+    authorization: await resolveProviderApiKey(gateway.apiKey, 'bearer'),
   };
 }
 

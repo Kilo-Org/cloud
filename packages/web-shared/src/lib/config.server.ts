@@ -1,6 +1,30 @@
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import 'server-only';
+import type { GATEWAY_PRODUCTION_SECRET_NAMES } from '@kilocode/web-shared/lib/ai-gateway/production-secret-names';
+
+export type DeploymentEnvironment = { VERCEL_ENV?: string; VERCEL_TARGET_ENV?: string };
+
+const deploymentEnvironment: DeploymentEnvironment = {
+  VERCEL_ENV: process.env.VERCEL_ENV,
+  VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+};
+
+// Vercel sets both values to `production` only on a production deployment of the production
+// target; a staging, preview or local runtime never has both, whatever its NODE_ENV.
+function isConfirmedVercelProduction(env: DeploymentEnvironment): boolean {
+  return env.VERCEL_ENV === 'production' && env.VERCEL_TARGET_ENV === 'production';
+}
+
+// Config can load before instrumentation registers the secret reader.
+const gatewayUsesStsSecrets =
+  process.env.KILO_STS_WORKLOAD === 'ai-gateway' &&
+  process.env.SECRETS_SOURCE === 'sts' &&
+  isConfirmedVercelProduction(deploymentEnvironment);
+
+function gatewaySecretEnvFallback(name: (typeof GATEWAY_PRODUCTION_SECRET_NAMES)[number]): string {
+  return gatewayUsesStsSecrets ? '' : getEnvVariable(name);
+}
 
 export const IS_IN_AUTOMATED_TEST = !!getEnvVariable('IS_IN_AUTOMATED_TEST');
 export const PAID_CREDIT_EXPIRATION_EFFECTIVE_AT =
@@ -39,7 +63,6 @@ export const BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL =
 export const LINKEDIN_CLIENT_ID = getEnvVariable('LINKEDIN_CLIENT_ID');
 export const PAGES_AUTH_SECRET = getEnvVariable('PAGES_AUTH_SECRET');
 export const USAGE_INGEST_URL = getEnvVariable('USAGE_INGEST_URL');
-export const USAGE_INGEST_PUBLISH_SECRET = getEnvVariable('USAGE_INGEST_PUBLISH_SECRET');
 // The STS issuer of this deployment's environment (https://sts.kiloapps.io, staging
 // https://sts-staging.kiloapps.io): the STS canary route verifies tokens it issued, for the
 // environment `STS_ISSUERS` names it under, and mints from it with the function's Vercel identity.
@@ -218,19 +241,6 @@ export const COMPOSIO_AGENTS_API_BASE_URL =
 export const COMPOSIO_API_BASE_URL =
   getEnvVariable('COMPOSIO_API_BASE_URL') || 'https://backend.composio.dev';
 
-export type DeploymentEnvironment = { VERCEL_ENV?: string; VERCEL_TARGET_ENV?: string };
-
-const deploymentEnvironment: DeploymentEnvironment = {
-  VERCEL_ENV: process.env.VERCEL_ENV,
-  VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
-};
-
-// Vercel sets both values to `production` only on a production deployment of the production
-// target; a staging, preview or local runtime never has both, whatever its NODE_ENV.
-function isConfirmedVercelProduction(env: DeploymentEnvironment): boolean {
-  return env.VERCEL_ENV === 'production' && env.VERCEL_TARGET_ENV === 'production';
-}
-
 // A fully qualified name (trailing dots) and any scheme or port still reach the same host.
 function urlHost(value: string): string | null {
   try {
@@ -402,7 +412,9 @@ export const NOTIFICATIONS_WORKER_URL = getEnvVariable('NOTIFICATIONS_WORKER_URL
 
 // Auto routing worker
 export const AUTO_ROUTING_WORKER_URL = getEnvVariable('AUTO_ROUTING_WORKER_URL') || '';
-export const AUTO_ROUTING_DECISION_SECRET = getEnvVariable('AUTO_ROUTING_DECISION_SECRET') || '';
+export const AUTO_ROUTING_DECISION_SECRET = gatewaySecretEnvFallback(
+  'AUTO_ROUTING_DECISION_SECRET'
+);
 
 // Auto routing benchmark worker
 export const AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH = getEnvVariable(

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
-import { createUserOpenRouterProvider, OPENROUTER, readOpenRouterApiKey } from './openrouter';
+import { resolveProviderApiKey } from './gateway-provider';
+import { createUserOpenRouterProvider, OPENROUTER } from './openrouter';
 
 afterEach(() => {
   globalThis.__kilocodeServerSecretRead = undefined;
@@ -31,16 +32,17 @@ describe('createUserOpenRouterProvider', () => {
 
     expect(createUserOpenRouterProvider('factory-user-key').apiKey).toBe('factory-user-key');
     expect(read).not.toHaveBeenCalled();
-    expect(OPENROUTER.apiKey).toBe('');
+    expect(OPENROUTER.apiKey).toEqual({ serverSecret: 'OPENROUTER_API_KEY' });
   });
 });
 
 describe('OPENROUTER', () => {
-  test('reads the current environment bytes without putting them on the routing definition', async () => {
+  test('reads the current key without putting its bytes on the routing definition', async () => {
     jest.replaceProperty(process, 'env', { ...process.env, OPENROUTER_API_KEY: ' first-key ' });
-    await expect(readOpenRouterApiKey()).resolves.toBe(' first-key ');
+    await expect(resolveProviderApiKey(OPENROUTER.apiKey)).resolves.toBe(' first-key ');
+
     process.env.OPENROUTER_API_KEY = 'rotated-key';
-    await expect(readOpenRouterApiKey()).resolves.toBe('rotated-key');
-    expect(OPENROUTER.apiKey).toBe('');
+    await expect(resolveProviderApiKey(OPENROUTER.apiKey)).resolves.toBe('rotated-key');
+    expect(OPENROUTER.apiKey).toEqual({ serverSecret: 'OPENROUTER_API_KEY' });
   });
 });

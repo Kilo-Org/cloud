@@ -401,6 +401,32 @@ describe('enabledStoredByokKeys', () => {
     ]);
   });
 
+  test('keeps the definition of a private provider key, which catalog lookups need', () => {
+    const privateProvider = {
+      name: 'Acme',
+      base_url: 'https://llm.acme.example/v1',
+      api_kinds: ['chat_completions' as const],
+      client_provider: 'openrouter' as const,
+      reasoning_format: 'reasoning-details' as const,
+      models: [
+        { id: 'acme/coder', internal_id: 'coder', context_length: 1, max_completion_tokens: 1 },
+      ],
+    };
+
+    expect(
+      enabledStoredByokKeys(
+        stored([
+          {
+            providerId: 'private-a1b2c3d4e5',
+            serveCatalogModels: true,
+            isEnabled: true,
+            privateProvider,
+          },
+        ])
+      )
+    ).toEqual([{ providerId: 'private-a1b2c3d4e5', serveCatalogModels: true, privateProvider }]);
+  });
+
   test('returns nothing without keys or with only disabled keys', () => {
     expect(enabledStoredByokKeys(stored([]))).toEqual([]);
     expect(

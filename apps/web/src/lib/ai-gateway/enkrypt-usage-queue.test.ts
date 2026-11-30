@@ -20,7 +20,6 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
   USAGE_INGEST_URL: 'https://ingest.synthetic.invalid/usage',
-  USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publish-secret',
 }));
 
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
@@ -91,6 +90,10 @@ async function routeFetch(input: string | URL | Request, init?: RequestInit): Pr
 }
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publish-secret',
+  });
   queued.length = 0;
   requestedUrls.length = 0;
   jest.spyOn(globalThis, 'fetch').mockImplementation(routeFetch);

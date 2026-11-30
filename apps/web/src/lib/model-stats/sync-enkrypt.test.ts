@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { setTimeout } from 'node:timers/promises';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { invalidateModelStatsCache } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
 import { insertTestModelStats } from '@/tests/helpers/model-stats.helper';
 import { ENKRYPT_REVIEWED_CASES, ENKRYPT_SCORE_EXAMPLES } from '@/tests/fixtures/enkrypt-scores';
@@ -747,6 +748,59 @@ describe('syncEnkryptBenchmarks with PostgreSQL', () => {
       await expectFailure(syncEnkryptBenchmarks(), 'configuration');
       expect(mockFetch).not.toHaveBeenCalled();
       for (const call of calls) expect(call).not.toHaveBeenCalled();
+    }
+  );
+
+  it('uses the selected STS key instead of the configured environment key', async () => {
+    const key = 'synthetic-sts+key%:/=';
+    const previous = globalThis.__kilocodeServerSecretRead;
+    const read = jest.fn(async (_name: string, _fallback: string) => key);
+    installServerSecretRead(
+      Object.assign(read, { fromSts: (name: string) => name === 'ENKRYPT_API_KEY' })
+    );
+    try {
+      expect(await syncEnkryptBenchmarks()).toMatchObject({ status: 'succeeded' });
+      expect(read).toHaveBeenCalledWith('ENKRYPT_API_KEY', '');
+      expect(mockFetch).toHaveBeenCalledWith(
+        'https://api.enkryptai.com/leaderboard/v2/scores',
+        expect.objectContaining({
+          headers: { apikey: key, 'X-Enkrypt-Leaderboard-Mode': 'public' },
+        })
+      );
+    } finally {
+      globalThis.__kilocodeServerSecretRead = previous;
+    }
+  });
+
+  it.each([
+    ['blank key', ' \t'],
+    ['malformed key', 'unsafe-marker\r\nkey'],
+    ['read failure', new Error('unsafe-marker from the secret reader')],
+  ])(
+    'reports a fixed configuration error for a selected STS %s without falling back',
+    async (_label, key) => {
+      const previous = globalThis.__kilocodeServerSecretRead;
+      const read = jest.fn(async (_name: string, _fallback: string) => {
+        if (key instanceof Error) throw key;
+        return key;
+      });
+      installServerSecretRead(
+        Object.assign(read, { fromSts: (name: string) => name === 'ENKRYPT_API_KEY' })
+      );
+      try {
+        const calls = [
+          jest.spyOn(db, 'insert'),
+          jest.spyOn(db, 'select'),
+          jest.spyOn(db, 'update'),
+          jest.spyOn(db, 'transaction'),
+        ];
+        await expectFailure(syncEnkryptBenchmarks(), 'configuration');
+        expect(read).toHaveBeenCalledWith('ENKRYPT_API_KEY', '');
+        expect(mockFetch).not.toHaveBeenCalled();
+        for (const call of calls) expect(call).not.toHaveBeenCalled();
+      } finally {
+        globalThis.__kilocodeServerSecretRead = previous;
+      }
     }
   );
 

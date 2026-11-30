@@ -94,13 +94,14 @@ export function createStsSecretReader(options: {
  * `waitUntil` keeps a background revalidation alive past the response, and is a no-op outside a
  * Vercel request.
  */
-export function createVercelStsSecretReader(): StsSecretReader {
+export function createVercelStsSecretReader(requiredNames?: ReadonlySet<string>): StsSecretReader {
   return createStsSecretReader({
     runtime: process.env,
     stsUrl: STS_URL,
     createSecrets: stsIssuer =>
       createHttpSecrets({
         stsUrl: stsIssuer,
+        requiredNames,
         getIdentityToken: vercelIdentity({
           stsAudience: stsIssuer,
           // The keys are SHA-256 already; the default 32-bit key hash could let two share an entry.

@@ -37,6 +37,14 @@ export function isByokPrivateModelId(modelId: string): boolean {
   return getByokPrivateProviderIdOfModel(modelId) !== null;
 }
 
+/** The API root requests for `model` go to. */
+export function getByokPrivateModelBaseUrl(
+  definition: ByokPrivateProviderDefinition,
+  model: ByokPrivateModel
+): string {
+  return model.base_url ?? definition.base_url;
+}
+
 /** The gateway APIs the private provider serves `model` over. */
 export function getByokPrivateModelApiKinds(
   definition: ByokPrivateProviderDefinition,

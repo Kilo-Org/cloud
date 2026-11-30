@@ -3,8 +3,7 @@ import 'server-only';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import { OPENAI_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   OPENAI_RESOURCE,
   OPENAI_TOKEN_ENDPOINT,
@@ -147,7 +146,7 @@ function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-function refreshRequestAuthorization(clientSecret: string): string {
+function refreshRequestHeaders(clientSecret: string): string {
   // OpenAI authenticates the confidential client with HTTP Basic, with both
   // halves form-urlencoded exactly as the spec requires.
   const credentials = `${encodeURIComponent(OPENAI_CLIENT_ID)}:${encodeURIComponent(clientSecret)}`;
@@ -165,7 +164,7 @@ function refreshRequestAuthorization(clientSecret: string): string {
  */
 async function postRefreshRequest(
   refreshToken: string,
-  authorization: string,
+  clientSecret: string,
   signal: AbortSignal
 ): Promise<Response> {
   const body = new URLSearchParams({
@@ -178,7 +177,7 @@ async function postRefreshRequest(
   return fetch(OPENAI_TOKEN_ENDPOINT, {
     method: 'POST',
     headers: {
-      Authorization: authorization,
+      Authorization: refreshRequestHeaders(clientSecret),
       'Content-Type': 'application/x-www-form-urlencoded',
     },
     body: body.toString(),
@@ -303,8 +302,8 @@ async function attemptRefresh(
   tx: OpenAiChatGptDatabase,
   owner: OpenAiChatGptOwner,
   connection: OpenAiChatGptConnection,
-  authorization: string,
-  sealingKey: OpenAiChatGptSealingKey
+  sealingKey: OpenAiChatGptSealingKey,
+  clientSecret: string
 ): Promise<RefreshAttempt> {
   const refreshToken = connection.refresh_token;
   if (!refreshToken) {
@@ -317,7 +316,7 @@ async function attemptRefresh(
   let response: Response;
   let body: unknown;
   try {
-    response = await postRefreshRequest(refreshToken, authorization, signal);
+    response = await postRefreshRequest(refreshToken, clientSecret, signal);
     body = await readResponseBody(response);
   } catch (error) {
     // The budget running out is transient, exactly like a 429 or a 5xx: report a
@@ -406,8 +405,8 @@ function memoizedSealingKey(owner: OpenAiChatGptOwner): SealingKeySource {
 async function resolveInsideLock(
   tx: OpenAiChatGptDatabase,
   owner: OpenAiChatGptOwner,
-  authorization: string,
-  sealingKeySource: SealingKeySource
+  sealingKeySource: SealingKeySource,
+  clientSecret: string
 ): Promise<RefreshAttempt> {
   const row = await readOpenAiChatGptConnectionRow(tx, owner, { forUpdate: true });
   if (!row || !row.is_enabled) return { kind: 'no_connection' };
@@ -433,7 +432,7 @@ async function resolveInsideLock(
     return { kind: 'failed' };
   }
 
-  const attempt = await attemptRefresh(tx, owner, connection, authorization, sealingKey);
+  const attempt = await attemptRefresh(tx, owner, connection, sealingKey, clientSecret);
   if (attempt.kind === 'terminal') {
     await markOpenAiChatGptConnectionErrored(
       tx,
@@ -450,9 +449,14 @@ async function resolveOpenAiChatGptAccessTokenUncached(
   owner: OpenAiChatGptOwner
 ): Promise<OpenAiChatGptAccessTokenOutcome> {
   try {
-    const name = 'OPENAI_CLIENT_SECRET';
-    if (!OPENAI_CLIENT_ID || (!serverSecretFromSts(name) && !getEnvVariable(name))) {
-      logRefreshFailure(owner, 'missing client configuration');
+    // Read per call, before the fast path, so an unconfigured client fails here exactly as
+    // before; a failed read is caught below and fails the same way.
+    const clientSecret = await readServerSecret('OPENAI_CLIENT_SECRET');
+    if (!OPENAI_CLIENT_ID || !clientSecret) {
+      console.error(
+        '[openai-chatgpt] refresh failed: missing client configuration (%s)',
+        openAiChatGptOwnerKey(owner)
+      );
       return { kind: 'failed' };
     }
 
@@ -471,13 +475,6 @@ async function resolveOpenAiChatGptAccessTokenUncached(
       };
     }
 
-    const clientSecret = await readServerSecret(name).catch(() => '');
-    if (!clientSecret) {
-      logRefreshFailure(owner, 'missing client configuration');
-      return { kind: 'failed' };
-    }
-    const authorization = refreshRequestAuthorization(clientSecret);
-
     // A live row needs a refresh, so its data key is created now, before the row lock,
     // keeping the KMS round trip out of the time the lock is held.
     const sealingKeySource = memoizedSealingKey(owner);
@@ -492,7 +489,7 @@ async function resolveOpenAiChatGptAccessTokenUncached(
 
     for (let attempt = 1; attempt <= OPENAI_CHATGPT_REFRESH_MAX_ATTEMPTS; attempt++) {
       const decision = await db.transaction(tx =>
-        resolveInsideLock(tx, owner, authorization, sealingKeySource)
+        resolveInsideLock(tx, owner, sealingKeySource, clientSecret)
       );
 
       // A terminal decision has already disabled the row inside that transaction.

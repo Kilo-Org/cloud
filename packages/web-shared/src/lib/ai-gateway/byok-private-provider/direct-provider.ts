@@ -6,6 +6,7 @@ import type {
 } from '@kilocode/db/schema-types';
 import {
   getByokPrivateModelApiKinds,
+  getByokPrivateModelBaseUrl,
   getByokPrivateModelClientApiKind,
   getByokPrivateModelResponseTransform,
   getByokPrivateModelSendsPromptCacheKey,
@@ -104,11 +105,12 @@ function createProvider(
     upstreamModelId: model => privateModel(model).internal_id,
     getModelChatApi: model => getByokPrivateModelClientApiKind(definition, privateModel(model)),
     getModelChatApis: model => getByokPrivateModelApiKinds(definition, privateModel(model)),
+    catalogModeOverride: model => privateModels.get(model.id)?.serve_catalog_models,
     chatCompletionsHeaders: credentialHeaders,
     async resolveUpstream({ credential, model }) {
       const served = privateModel(model);
       return {
-        apiUrl: definition.base_url,
+        apiUrl: getByokPrivateModelBaseUrl(definition, served),
         apiUrlOverrides: {},
         disableUrlSuffix: false,
         ...(await resolveByokPrivateProviderUpstreamAuth(parseCredentials(providerId, credential))),

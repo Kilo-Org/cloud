@@ -318,3 +318,67 @@ describe('createDirectByokReferenceResolver', () => {
     expect(mockedKeys).not.toHaveBeenCalled();
   });
 });
+
+describe('private provider models with their own catalog mode', () => {
+  const PRIVATE_PROVIDER_ID = 'private-a1b2c3d4e5';
+  const model = (id: string, serve_catalog_models?: boolean) => ({
+    id,
+    internal_id: id,
+    context_length: 4096,
+    max_completion_tokens: 1024,
+    ...(serve_catalog_models !== undefined && { serve_catalog_models }),
+  });
+  const privateKey = (serveCatalogModels: boolean): EnabledByokProvider => ({
+    providerId: PRIVATE_PROVIDER_ID,
+    serveCatalogModels,
+    privateProvider: {
+      name: 'Acme',
+      base_url: 'https://llm.acme.example/v1',
+      api_kinds: ['chat_completions'],
+      client_provider: 'openrouter',
+      reasoning_format: 'reasoning-details',
+      models: [
+        model('moonshotai/kimi-k2.6', true),
+        model('z-ai/glm-5.2'),
+        model('acme/coder', false),
+      ],
+    },
+  });
+
+  test('serve only the catalog ids of the models in catalog mode', async () => {
+    mockedKeys.mockResolvedValueOnce([privateKey(false)]);
+    const offKey = await getDirectByokCatalogModelIds({ type: 'organization', id: 'org' });
+    mockedKeys.mockResolvedValueOnce([privateKey(true)]);
+    const onKey = await getDirectByokCatalogModelIds({ type: 'organization', id: 'org' });
+
+    expect([...offKey]).toEqual(['moonshotai/kimi-k2.6', '~moonshotai/kimi-latest']);
+    expect([...onKey]).toEqual([
+      'moonshotai/kimi-k2.6',
+      'z-ai/glm-5.2',
+      '~moonshotai/kimi-latest',
+      '~z-ai/glm-latest',
+    ]);
+  });
+
+  test('resolve the bespoke ids of models in catalog mode only', async () => {
+    const resolve = createDirectByokReferenceResolver([privateKey(false)]);
+
+    await expect(resolve(`${PRIVATE_PROVIDER_ID}/moonshotai/kimi-k2.6`)).resolves.toBe(
+      'moonshotai/kimi-k2.6'
+    );
+    await expect(resolve(`${PRIVATE_PROVIDER_ID}/z-ai/glm-5.2`)).resolves.toBe(
+      `${PRIVATE_PROVIDER_ID}/z-ai/glm-5.2`
+    );
+    await expect(resolve(`${PRIVATE_PROVIDER_ID}/acme/coder`)).resolves.toBe(
+      `${PRIVATE_PROVIDER_ID}/acme/coder`
+    );
+  });
+
+  test('list the other models under their bespoke ids', async () => {
+    mockedKeys.mockResolvedValueOnce([privateKey(true)]);
+
+    const models = await getDirectByokModelsForUser('user-id');
+
+    expect(models.map(entry => entry.id)).toEqual([`${PRIVATE_PROVIDER_ID}/acme/coder`]);
+  });
+});

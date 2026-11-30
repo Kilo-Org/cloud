@@ -62,6 +62,10 @@ import {
   DIRECT_BYOK_PROVIDERS_LIST,
   getByokProviderDisplayName,
 } from '@/lib/byok/provider-names';
+import {
+  getCatalogModeModelIds,
+  isPrivateModelInCatalogMode,
+} from '@/lib/byok/private-provider-form';
 import type { BYOKApiKeyResponse } from '@/lib/byok/types';
 import { cn } from '@/lib/utils';
 import type { BYOKKeyTestResult } from '@/lib/byok/types';
@@ -70,6 +74,8 @@ import {
   usePrivateProviderCatalogModelIds,
   type PrivateProviderCatalogModelIds,
 } from './usePrivateProviderCatalogModelIds';
+import { canManageOrganization } from '@kilocode/app-shared/organizations';
+import { useUserOrganizationRole } from '../OrganizationContext';
 import { ByokPrivateProviderDialog } from './ByokPrivateProviderDialog';
 
 export {
@@ -101,12 +107,14 @@ function keyObjectLabel(key: NamedKey): string {
 
 function privateModelLabels(key: BYOKApiKeyResponse): string[] {
   return (key.private_provider?.models ?? []).map(model => {
-    const id = key.serve_catalog_models ? model.id : `${key.provider_id}/${model.id}`;
+    const id = isPrivateModelInCatalogMode(model, key.serve_catalog_models)
+      ? model.id
+      : `${key.provider_id}/${model.id}`;
     return model.name ? `${model.name} (${id})` : id;
   });
 }
 
-/** Warns about the models of a catalog-mode private provider that no catalog id names, which it does not serve. */
+/** Warns about the catalog-mode models of a private provider that no catalog id names, which it does not serve. */
 function PrivateProviderCatalogModelWarning({
   models,
   catalogModelIds,
@@ -123,8 +131,8 @@ function PrivateProviderCatalogModelWarning({
   return (
     <p className="mt-1 text-xs text-amber-600 dark:text-amber-500">
       {all
-        ? 'None of this private provider’s model IDs is a Kilo catalog model ID, so it serves no requests in catalog mode.'
-        : `${unserved.length} of this private provider’s model IDs ${unserved.length === 1 ? 'is' : 'are'} not Kilo catalog model IDs and ${unserved.length === 1 ? 'is' : 'are'} not served in catalog mode: ${unserved.slice(0, 3).join(', ')}${unserved.length > 3 ? ', …' : ''}.`}
+        ? 'None of this private provider’s catalog-mode model IDs is a Kilo catalog model ID, so it serves no requests for them.'
+        : `${unserved.length} of this private provider’s catalog-mode model IDs ${unserved.length === 1 ? 'is' : 'are'} not Kilo catalog model IDs and ${unserved.length === 1 ? 'is' : 'are'} not served in catalog mode: ${unserved.slice(0, 3).join(', ')}${unserved.length > 3 ? ', …' : ''}.`}
     </p>
   );
 }
@@ -372,6 +380,7 @@ function byokKeyTestMessage(result: BYOKKeyTestResult, providerId: string | unde
 }
 
 export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
+  const userRole = useUserOrganizationRole();
   const [dialogState, updateDialogState] = useReducer(
     updateBYOKDialogState,
     INITIAL_BYOK_DIALOG_STATE
@@ -726,8 +735,10 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
   const listedKeyIds = listedKeys?.map(key => key.id) ?? [];
   const catalogModePrivateModelIds =
     listedKeys
-      ?.filter(key => key.is_private_provider && key.serve_catalog_models)
-      .flatMap(key => key.private_provider?.models.map(model => model.id) ?? []) ?? [];
+      ?.filter(key => key.is_private_provider)
+      .flatMap(key =>
+        getCatalogModeModelIds(key.private_provider?.models ?? [], key.serve_catalog_models)
+      ) ?? [];
   const privateProviderCatalogModelIds = usePrivateProviderCatalogModelIds(
     organizationId ?? '',
     catalogModePrivateModelIds,
@@ -889,11 +900,12 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
                                 : getProviderModels(key.provider_id, key.serve_catalog_models)
                             }
                           />
-                          {key.is_private_provider &&
-                          key.serve_catalog_models &&
-                          key.private_provider ? (
+                          {key.is_private_provider && key.private_provider ? (
                             <PrivateProviderCatalogModelWarning
-                              models={key.private_provider.models.map(model => model.id)}
+                              models={getCatalogModeModelIds(
+                                key.private_provider.models,
+                                key.serve_catalog_models
+                              )}
                               catalogModelIds={privateProviderCatalogModelIds}
                             />
                           ) : null}
@@ -1412,6 +1424,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
           <ByokPrivateProviderDialog
             organizationId={organizationId}
             open={privateProviderDialog.open}
+            canChangeCatalogMode={canManageOrganization(userRole)}
             editingKey={
               listedKeys?.find(
                 key => key.id === privateProviderDialog.editingKeyId && key.is_private_provider

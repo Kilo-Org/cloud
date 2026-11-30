@@ -1,9 +1,9 @@
 import { createGateway, generateText } from 'ai';
 import { createAiSdkProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { listBytePlusSeatsByUsername } from '@/lib/coding-plans/byteplus-control-plane';
 import { validateCodingPlanCredential } from '@/lib/coding-plans/inventory-validation';
-import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID: 'test-byteplus-access',
@@ -59,6 +59,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
   jest.restoreAllMocks();
   jest.clearAllMocks();
 });
@@ -104,6 +105,8 @@ describe('validateCodingPlanCredential', () => {
   });
 
   it('tests MiniMax inventory credentials through ordinary BYOK routing with a minimal request', async () => {
+    const read = jest.fn(async () => 'bundle-provider-key');
+    installServerSecretRead(read);
     mockedGenerateText.mockResolvedValueOnce({ finishReason: 'stop' } as never);
 
     await expect(
@@ -115,7 +118,8 @@ describe('validateCodingPlanCredential', () => {
       })
     ).resolves.toEqual({ valid: true });
 
-    expect(createGateway).toHaveBeenCalledWith({ apiKey: gatewayKey });
+    expect(read).toHaveBeenCalledWith('AI_GATEWAY_PROVIDER_API_KEY', gatewayKey);
+    expect(createGateway).toHaveBeenCalledWith({ apiKey: 'bundle-provider-key' });
     expect(mockedGenerateText).toHaveBeenCalledWith({
       model: { modelId: 'minimax/minimax-m2.5' },
       prompt: 'Say hi',

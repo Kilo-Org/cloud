@@ -29,6 +29,8 @@ type FederationSigner = {
   privateKey: KeyObject;
 };
 
+let cachedSigner: (FederationSigner & { pem: string }) | null = null;
+
 export class ClaudeFederationConfigError extends Error {
   override readonly name = 'ClaudeFederationConfigError';
 }
@@ -40,10 +42,17 @@ async function loadSigner(): Promise<FederationSigner> {
   if (!issuer || !subject || !keyId) {
     throw new ClaudeFederationConfigError('Claude federation signing is not configured');
   }
-
   const pem = await readServerSecret('CLAUDE_FEDERATION_PRIVATE_KEY').catch(() => '');
   if (!pem.trim()) {
     throw new ClaudeFederationConfigError('Claude federation signing is not configured');
+  }
+  if (
+    cachedSigner?.pem === pem &&
+    cachedSigner.keyId === keyId &&
+    cachedSigner.issuer === issuer &&
+    cachedSigner.subject === subject
+  ) {
+    return cachedSigner;
   }
 
   let privateKey: KeyObject;
@@ -59,7 +68,8 @@ async function loadSigner(): Promise<FederationSigner> {
     throw new ClaudeFederationConfigError('CLAUDE_FEDERATION_PRIVATE_KEY must be a P-256 key');
   }
 
-  return { issuer, subject, keyId, privateKey };
+  cachedSigner = { issuer, subject, keyId, privateKey, pem };
+  return cachedSigner;
 }
 
 /** Whether a JWT can be signed: every federation value is present and usable. */

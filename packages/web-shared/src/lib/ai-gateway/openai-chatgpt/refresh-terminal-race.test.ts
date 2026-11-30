@@ -1,9 +1,8 @@
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  BYOK_ENCRYPTION_KEY: process.env.BYOK_ENCRYPTION_KEY,
   OPENAI_CLIENT_ID: 'test-client-id',
 }));
 
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'crypto';
 import {
   fetchWithFakeByokKms,
@@ -21,15 +20,6 @@ import {
   type OpenAiChatGptOwner,
 } from './store';
 import type { OpenAiChatGptConnection } from './types';
-
-const originalClientSecret = process.env.OPENAI_CLIENT_SECRET;
-beforeEach(() => {
-  process.env.OPENAI_CLIENT_SECRET = 'synthetic-client-secret';
-});
-afterEach(() => {
-  if (originalClientSecret === undefined) delete process.env.OPENAI_CLIENT_SECRET;
-  else process.env.OPENAI_CLIENT_SECRET = originalClientSecret;
-});
 
 function nowSeconds(): number {
   return Math.floor(Date.now() / 1000);
@@ -58,6 +48,19 @@ const TERMINAL_REFRESH_RESPONSE = {
   headers: new Headers(),
   json: async () => ({ error: 'invalid_grant' }),
 } as unknown as Response;
+
+// The refresh reads the client secret per call; with no installed read that is this environment.
+// Both suites below reach the refresh, so the fixture covers the whole file.
+const originalClientSecret = process.env.OPENAI_CLIENT_SECRET;
+
+beforeAll(() => {
+  process.env.OPENAI_CLIENT_SECRET = 'test-client-secret';
+});
+
+afterAll(() => {
+  if (originalClientSecret === undefined) delete process.env.OPENAI_CLIENT_SECRET;
+  else process.env.OPENAI_CLIENT_SECRET = originalClientSecret;
+});
 
 describe('terminal refresh failure against a real database', () => {
   let owner: OpenAiChatGptOwner;

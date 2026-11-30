@@ -141,9 +141,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter'
   OPENROUTER: {
     type: 'openrouter',
     apiUrl: 'https://openrouter.ai/api/v1',
-    apiKey: '',
+    apiKey: 'test-platform-openrouter-key',
   },
-  readOpenRouterApiKey: async () => 'test-platform-openrouter-key',
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes', () => ({
   resolveEmbeddingOrDecisionRoute: jest.fn(),

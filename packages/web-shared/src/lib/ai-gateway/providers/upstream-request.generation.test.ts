@@ -1,5 +1,7 @@
 import { fetchWithBackoff } from '../../fetchWithBackoff';
 import { captureException, captureMessage } from '@sentry/nextjs';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { createUserOpenRouterProvider, OPENROUTER } from './definitions/openrouter';
 import { fetchGeneration } from './upstream-request';
 import type { Provider } from './types';
 import { VERCEL_AI_GATEWAY } from './definitions/vercel';
@@ -28,7 +30,10 @@ const provider: Provider = {
 const mockFetchWithBackoff = jest.mocked(fetchWithBackoff);
 
 describe('fetchGeneration', () => {
+  let previousReader: typeof globalThis.__kilocodeServerSecretRead;
+
   beforeEach(() => {
+    previousReader = globalThis.__kilocodeServerSecretRead;
     jest.useFakeTimers();
     mockFetchWithBackoff.mockReset();
     jest.mocked(captureException).mockClear();
@@ -36,6 +41,7 @@ describe('fetchGeneration', () => {
   });
 
   afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = previousReader;
     jest.restoreAllMocks();
     jest.useRealTimers();
   });
@@ -84,21 +90,62 @@ describe('fetchGeneration', () => {
     );
   });
 
-  it('looks generations up on the Vercel AI gateway', async () => {
+  it('reads the Vercel AI gateway credential at lookup time', async () => {
+    const read = jest.fn(async () => 'MiXeD-Vercel-Key_+');
+    installServerSecretRead(read);
     mockFetchWithBackoff.mockResolvedValue(
       new Response(JSON.stringify({ id: 'generation-id' }), { status: 200 })
     );
 
-    const result = fetchGeneration('message-id', {
-      ...provider,
-      type: 'vercel',
-      apiUrl: VERCEL_AI_GATEWAY.apiUrl,
-    });
+    const result = fetchGeneration('message-id', VERCEL_AI_GATEWAY);
+    expect(read).not.toHaveBeenCalled();
     await jest.advanceTimersByTimeAsync(200);
 
     await expect(result).resolves.toEqual({ id: 'generation-id' });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith('AI_GATEWAY_PROVIDER_API_KEY', expect.any(String));
     expect(mockFetchWithBackoff.mock.calls[0]?.[0]).toBe(
       `${VERCEL_AI_GATEWAY.apiUrl}/generation?id=message-id`
+    );
+    expect(mockFetchWithBackoff.mock.calls[0]?.[1]?.headers).toMatchObject({
+      Authorization: 'Bearer MiXeD-Vercel-Key_+',
+    });
+  });
+
+  it('uses the BYOK credential for the lookup without reading the gateway secret', async () => {
+    const read = jest.fn(async () => 'gateway-api-key');
+    installServerSecretRead(read);
+    mockFetchWithBackoff.mockResolvedValue(new Response(JSON.stringify({ id: 'generation-id' })));
+
+    const result = fetchGeneration('message-id', createUserOpenRouterProvider('byok-api-key'));
+    await jest.advanceTimersByTimeAsync(200);
+
+    await expect(result).resolves.toEqual({ id: 'generation-id' });
+    expect(read).not.toHaveBeenCalled();
+    expect(mockFetchWithBackoff.mock.calls[0]?.[1]?.headers).toMatchObject({
+      Authorization: 'Bearer byok-api-key',
+    });
+  });
+
+  it('reports only the fixed error for a malformed generation credential without fetching', async () => {
+    installServerSecretRead(async () => 'generation-fixture-first\r\ngeneration-fixture-second');
+
+    const result = fetchGeneration('message-id', OPENROUTER);
+    await jest.advanceTimersByTimeAsync(200);
+
+    await expect(result).resolves.toBeUndefined();
+    expect(mockFetchWithBackoff).not.toHaveBeenCalled();
+    expect(captureException).toHaveBeenCalledTimes(1);
+    expect(captureException).toHaveBeenCalledWith(new Error('Generation lookup request failed'), {
+      level: 'info',
+      tags: { source: 'openrouter_generation_fetch' },
+    });
+    const reportedError = jest.mocked(captureException).mock.calls[0]?.[0];
+    expect(reportedError).not.toHaveProperty('cause');
+    expect(reportedError).not.toHaveProperty('data');
+    expect(reportedError).not.toHaveProperty(
+      'stack',
+      expect.stringContaining('generation-fixture-')
     );
   });
 
@@ -117,6 +164,28 @@ describe('fetchGeneration', () => {
     expect(captureMessage).not.toHaveBeenCalled();
   });
 
+  it('reports only the HTTP status for an unsuccessful lookup', async () => {
+    const cancel = jest.fn();
+    const response = new Response(new ReadableStream({ cancel }), {
+      status: 429,
+      statusText: 'synthetic-credential-marker',
+    });
+    mockFetchWithBackoff.mockResolvedValue(response);
+
+    const result = fetchGeneration('message-id', provider);
+    await jest.advanceTimersByTimeAsync(200);
+
+    await expect(result).resolves.toBeUndefined();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(captureException).not.toHaveBeenCalled();
+    expect(captureMessage).toHaveBeenCalledTimes(1);
+    expect(captureMessage).toHaveBeenCalledWith('Timed out fetching openrouter generation', {
+      level: 'info',
+      tags: { source: 'openrouter_generation_fetch' },
+      extra: { status: 429 },
+    });
+  });
+
   it.each([
     'https://evil.example/v1',
     'https://openrouter.ai.evil.example/api/v1',
@@ -124,12 +193,14 @@ describe('fetchGeneration', () => {
     'https://openrouter.ai:8443/api/v1',
     'not a url',
   ])('skips the lookup, and the provider key, for the apiUrl %s', async apiUrl => {
-    jest.mocked(captureMessage).mockClear();
+    const read = jest.fn(async () => 'gateway-api-key');
+    installServerSecretRead(read);
 
-    const result = fetchGeneration('message-id', { ...provider, apiUrl });
+    const result = fetchGeneration('message-id', { ...OPENROUTER, apiUrl });
     await jest.advanceTimersByTimeAsync(1_000);
 
     await expect(result).resolves.toBeUndefined();
+    expect(read).not.toHaveBeenCalled();
     expect(mockFetchWithBackoff).not.toHaveBeenCalled();
     expect(captureMessage).toHaveBeenCalledTimes(1);
     expect(captureMessage).toHaveBeenCalledWith(

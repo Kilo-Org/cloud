@@ -272,6 +272,9 @@ describe('installSelectedSecretRead', () => {
         VERCEL_TARGET_ENV: 'production',
         SECRETS_SOURCE: source,
       });
+      const envBytes = '  env-fallback\r\nwith spacing  ';
+      installSelectedSecretRead(['MISTRAL_API_KEY'], { requireCompleteBundle: true });
+      await expect(readServerSecret('MISTRAL_API_KEY', envBytes)).resolves.toBe(envBytes);
       await expect(readInternalApiSecret()).resolves.toBe('env-only-secret');
       expect(getCache).not.toHaveBeenCalled();
       expect(vercelIdentity).not.toHaveBeenCalled();
@@ -315,27 +318,75 @@ describe('installSelectedSecretRead', () => {
     expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${IDENTITY_TOKEN}`);
   });
 
-  it('shares the bundle across named reads and refuses a missing enrolled key', async () => {
+  it('shares one complete bundle across named reads', async () => {
     setRuntime({
       VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: 'production',
       SECRETS_SOURCE: 'sts',
     });
-    installSelectedSecretRead(['MISTRAL_API_KEY', 'O11Y_KILO_GATEWAY_CLIENT_SECRET']);
+    installSelectedSecretRead(['MISTRAL_API_KEY', 'O11Y_KILO_GATEWAY_CLIENT_SECRET'], {
+      requireCompleteBundle: true,
+    });
     answer(
-      okBundle({ INTERNAL_API_SECRET: DELIVERED, MISTRAL_API_KEY: 'delivered-mistral' }, [
-        'O11Y_KILO_GATEWAY_CLIENT_SECRET',
-      ]),
+      okBundle({
+        INTERNAL_API_SECRET: DELIVERED,
+        MISTRAL_API_KEY: 'delivered-mistral',
+        O11Y_KILO_GATEWAY_CLIENT_SECRET: 'delivered-o11y',
+      }),
       200
     );
 
     await expect(
       Promise.all([readInternalApiSecret(), readServerSecret('MISTRAL_API_KEY', 'legacy-mistral')])
     ).resolves.toEqual([DELIVERED, 'delivered-mistral']);
-    await expect(
-      readServerSecret('O11Y_KILO_GATEWAY_CLIENT_SECRET', 'legacy-o11y')
-    ).rejects.toMatchObject({ reason: 'missing' });
+    await expect(readServerSecret('O11Y_KILO_GATEWAY_CLIENT_SECRET', 'legacy-o11y')).resolves.toBe(
+      'delivered-o11y'
+    );
     expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['missing', 'not_granted'] as const)(
+    'refuses even an available name on the first request when another required name is %s',
+    async reason => {
+      setRuntime({
+        VERCEL_ENV: 'production',
+        VERCEL_TARGET_ENV: 'production',
+        SECRETS_SOURCE: 'sts',
+      });
+      installSelectedSecretRead(['MISTRAL_API_KEY'], { requireCompleteBundle: true });
+      answer(
+        okBundle(
+          { INTERNAL_API_SECRET: DELIVERED },
+          reason === 'missing' ? ['MISTRAL_API_KEY'] : []
+        ),
+        200
+      );
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await expect(readInternalApiSecret()).rejects.toMatchObject({ reason });
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+        expect(warn.mock.calls).toEqual([
+          [JSON.stringify({ event: 'sts_secret_read_failed', reason })],
+        ]);
+      } finally {
+        warn.mockRestore();
+      }
+    }
+  );
+
+  it('rejects a bundle with an empty enrolled replica URL rather than using env', async () => {
+    setRuntime({
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+      SECRETS_SOURCE: 'sts',
+    });
+    installSelectedSecretRead(['POSTGRES_REPLICA_US_URL'], { requireCompleteBundle: true });
+    answer(okBundle({ INTERNAL_API_SECRET: DELIVERED, POSTGRES_REPLICA_US_URL: '' }), 200);
+
+    await expect(readInternalApiSecret()).rejects.toMatchObject({ reason: 'missing' });
+    await expect(
+      readServerSecret('POSTGRES_REPLICA_US_URL', 'postgres://legacy.example.test/db')
+    ).rejects.toMatchObject({ reason: 'missing' });
   });
 
   it('refuses a staging deployment whose STS_URL is production without any request', async () => {

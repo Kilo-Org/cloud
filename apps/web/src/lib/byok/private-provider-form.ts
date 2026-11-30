@@ -56,11 +56,15 @@ export type PrivateModelRow = {
   max_completion_tokens: string;
   /** Kept as stored, so flags the form does not edit, such as `recommended`, survive. */
   flags: DirectByokModelFlag[];
+  /** Empty uses the private provider base URL. */
+  base_url: string;
   /** Null uses the private provider setting. */
   api_kinds: CustomLlmApiKind[] | null;
   client_provider: CustomLlmProvider | null;
   reasoning_format: ByokPrivateProviderReasoningFormat | null;
   send_prompt_cache_key: boolean | null;
+  /** Null follows the key's catalog mode. */
+  serve_catalog_models: boolean | null;
 };
 
 export type PrivateProviderForm = {
@@ -110,10 +114,12 @@ export function toPrivateModelRow(model?: ByokPrivateModel): PrivateModelRow {
     context_length: model ? String(model.context_length) : '',
     max_completion_tokens: model ? String(model.max_completion_tokens) : '',
     flags: [...(model?.flags ?? [])],
+    base_url: model?.base_url ?? '',
     api_kinds: model?.api_kinds ?? null,
     client_provider: model?.client_provider ?? null,
     reasoning_format: model?.reasoning_format ?? null,
     send_prompt_cache_key: model?.send_prompt_cache_key ?? null,
+    serve_catalog_models: model?.serve_catalog_models ?? null,
   };
 }
 
@@ -163,6 +169,8 @@ function toPrivateModel(row: PrivateModelRow): Record<string, unknown> {
     context_length: toNumber(row.context_length),
     max_completion_tokens: toNumber(row.max_completion_tokens),
     ...(row.flags.length > 0 && { flags: row.flags }),
+    ...(row.serve_catalog_models !== null && { serve_catalog_models: row.serve_catalog_models }),
+    ...(row.base_url.trim() && { base_url: row.base_url.trim() }),
     ...(row.api_kinds && { api_kinds: row.api_kinds }),
     ...(row.client_provider && { client_provider: row.client_provider }),
     ...(row.reasoning_format && { reasoning_format: row.reasoning_format }),
@@ -182,6 +190,7 @@ const FIELD_LABELS: Record<string, string> = {
   internal_id: 'Upstream model ID',
   context_length: 'Context window',
   max_completion_tokens: 'Max output tokens',
+  serve_catalog_models: 'Kilo catalog model ID',
 };
 
 function describeIssue(issue: z.core.$ZodIssue, form: PrivateProviderForm): string {
@@ -282,8 +291,10 @@ function isUntouchedRow(row: PrivateModelRow): boolean {
     row.flags.length === 0 &&
     row.api_kinds === null &&
     row.client_provider === null &&
+    row.base_url.trim() === '' &&
     row.reasoning_format === null &&
-    row.send_prompt_cache_key === null
+    row.send_prompt_cache_key === null &&
+    row.serve_catalog_models === null
   );
 }
 
@@ -332,4 +343,103 @@ export function mergeImportedModels(
     added.push(toPrivateModelRow({ ...model, id }));
   }
   return [...kept, ...added];
+}
+
+/** Whether a model is served in catalog mode: its own setting, else the key's. */
+export function isPrivateModelInCatalogMode(
+  model: { serve_catalog_models?: boolean | null },
+  keyCatalogMode: boolean
+): boolean {
+  return model.serve_catalog_models ?? keyCatalogMode;
+}
+
+/** The ids of the models that are in catalog mode, whether through their own setting or the key's. */
+export function getCatalogModeModelIds(
+  models: ReadonlyArray<{ id: string; serve_catalog_models?: boolean | null }>,
+  keyCatalogMode: boolean
+): string[] {
+  return models
+    .filter(model => isPrivateModelInCatalogMode(model, keyCatalogMode))
+    .map(model => model.id);
+}
+
+/** The private provider settings a models.dev proposal sets, once its placeholders are filled in. */
+type ModelsDevProposalSettings = {
+  name: string;
+  base_url: string;
+  api_kinds: CustomLlmApiKind[];
+  client_provider: CustomLlmProvider;
+  reasoning_format: ByokPrivateProviderReasoningFormat;
+};
+
+function sameApiKinds(a: readonly CustomLlmApiKind[], b: readonly CustomLlmApiKind[]): boolean {
+  return a.length === b.length && a.every(kind => b.includes(kind));
+}
+
+/**
+ * Keeps the provider-level settings a row follows in place when the provider's settings change,
+ * by setting them on the row as overrides. Rows that override a setting keep their own.
+ */
+function pinProviderSettings(
+  row: PrivateModelRow,
+  from: PrivateProviderForm,
+  to: Pick<PrivateProviderForm, 'base_url' | 'api_kinds' | 'client_provider' | 'reasoning_format'>
+): PrivateModelRow {
+  if (isUntouchedRow(row)) return row;
+  const oldBaseUrl = from.base_url.trim();
+  return {
+    ...row,
+    base_url:
+      row.base_url.trim() === '' && oldBaseUrl !== '' && oldBaseUrl !== to.base_url.trim()
+        ? oldBaseUrl
+        : row.base_url,
+    api_kinds:
+      row.api_kinds === null && !sameApiKinds(from.api_kinds, to.api_kinds)
+        ? from.api_kinds
+        : row.api_kinds,
+    client_provider:
+      row.client_provider === null && from.client_provider !== to.client_provider
+        ? from.client_provider
+        : row.client_provider,
+    reasoning_format:
+      row.reasoning_format === null && from.reasoning_format !== to.reasoning_format
+        ? from.reasoning_format
+        : row.reasoning_format,
+  };
+}
+
+/**
+ * Fills the form from a models.dev proposal once. Keeps a name the user entered and a base URL when
+ * the proposal has none; the proposed models are added like imported ones. The models already in
+ * the form keep the settings they had, as overrides where the provider's settings change.
+ */
+export function applyModelsDevProposal(
+  form: PrivateProviderForm,
+  definition: ModelsDevProposalSettings,
+  selectedModels: ByokPrivateModel[]
+): PrivateProviderForm {
+  const baseUrl = definition.base_url.trim();
+  const settings = {
+    base_url: baseUrl === '' ? form.base_url : baseUrl,
+    api_kinds: definition.api_kinds,
+    client_provider: definition.client_provider,
+    reasoning_format: definition.reasoning_format,
+  };
+  return {
+    ...form,
+    ...settings,
+    name: form.name.trim() === '' ? definition.name : form.name,
+    models: mergeImportedModels(
+      form.models.map(row => pinProviderSettings(row, form, settings)),
+      selectedModels
+    ),
+  };
+}
+
+/** Switches untouched credentials to the suggested type; credentials the user typed stay as they are. */
+export function suggestCredentialsType(
+  credentials: PrivateProviderCredentialsForm,
+  type: ByokPrivateProviderCredentialsType
+): PrivateProviderCredentialsForm {
+  return hasCredentialsInput(credentials) ? credentials : { ...credentials, type };
 }

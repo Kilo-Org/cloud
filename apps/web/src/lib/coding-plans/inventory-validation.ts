@@ -17,7 +17,9 @@ import {
 } from '@/lib/coding-plans/byteplus-control-plane';
 import type { CodingPlanId, CodingPlanProviderId } from '@/lib/coding-plans/pricing';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
-import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
+import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
+import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
+import { serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
@@ -70,13 +72,9 @@ async function validateMiniMaxCodingPlanCredential(
     decryptedAPIKey: apiKey,
   });
 
-  const platformKey = await readServerSecret('AI_GATEWAY_PROVIDER_API_KEY', () =>
-    getEnvVariable('VERCEL_AI_GATEWAY_API_KEY')
-  );
+  const platformKey = await resolveProviderApiKey(VERCEL_AI_GATEWAY.apiKey);
   const output = await generateText({
-    model: createGateway({
-      apiKey: providerApiKeyHeaderValue(platformKey, 'raw'),
-    })(UserByokTestModels[MINIMAX_PROVIDER_ID]),
+    model: createGateway({ apiKey: platformKey })(UserByokTestModels[MINIMAX_PROVIDER_ID]),
     prompt: 'Say hi',
     maxOutputTokens: 1,
     providerOptions: {

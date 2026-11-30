@@ -1,4 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+import { ai_gateway_metadata_cache } from '@kilocode/db/schema';
+import { captureException, captureMessage } from '@sentry/nextjs';
+import type * as Sentry from '@sentry/nextjs';
+import { eq } from 'drizzle-orm';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { errorExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import type * as UtilsServer from '@kilocode/web-shared/lib/utils.server';
 import {
   buildAutoModelCatalogEntry,
   formatName,
@@ -6,6 +14,7 @@ import {
   getOpenRouterTranscriptionModels,
   getRawOpenRouterModels,
   OPENROUTER_CATALOGUE_MINIMUM_COUNTS,
+  openRouterModelsMetadataSource,
   resetOpenRouterModelsCaches,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import type {
@@ -56,6 +65,18 @@ import { EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG } from '@kilocode/web-shared/lib/
 import type { CustomPricing } from '@kilocode/db/schema-types';
 import type * as LatestAliasTargetsModule from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
 import { getLatestAliasTargets } from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
+
+jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<typeof Sentry>('@sentry/nextjs'),
+  captureException: jest.fn(),
+  captureMessage: jest.fn(),
+}));
+
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  ...jest.requireActual<typeof UtilsServer>('@kilocode/web-shared/lib/utils.server'),
+  errorExceptInTest: jest.fn(),
+  warnExceptInTest: jest.fn(),
+}));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
   ...jest.requireActual<typeof CustomPricingConfigModule>(
@@ -1166,6 +1187,43 @@ describe('OpenRouter transcription model fetcher', () => {
 });
 
 describe('live catalogue validation', () => {
+  it('rejects a multiline credential on a cache miss without fetching or disclosing it', async () => {
+    const { url } = openRouterModelsMetadataSource;
+    await db.delete(ai_gateway_metadata_cache).where(eq(ai_gateway_metadata_cache.url, url));
+    const previousReader = globalThis.__kilocodeServerSecretRead;
+    const read = jest.fn<Promise<string>, [string, string]>(
+      async () => 'catalogue-fixture-first\r\ncatalogue-fixture-second'
+    );
+    installServerSecretRead(read);
+    global.fetch = jest.fn(async () => new Response('{}'));
+    const warn = jest.mocked(warnExceptInTest);
+    warn.mockClear();
+    jest.mocked(errorExceptInTest).mockClear();
+    jest.mocked(captureException).mockClear();
+    jest.mocked(captureMessage).mockClear();
+
+    try {
+      await expect(getRawOpenRouterModels()).rejects.toThrow(
+        /^Invalid provider credential header$/
+      );
+      expect(read).toHaveBeenCalledWith('OPENROUTER_API_KEY', expect.any(String));
+      expect(global.fetch).not.toHaveBeenCalled();
+      expect(warn.mock.calls).toEqual([
+        [
+          expect.stringContaining(
+            `[cached-fetch] metadata-cache ${url} refresh failed: Invalid provider credential header;`
+          ),
+        ],
+      ]);
+      expect(warn.mock.calls.flat().join(' ')).not.toContain('catalogue-fixture-');
+      expect(errorExceptInTest).not.toHaveBeenCalled();
+      expect(captureException).not.toHaveBeenCalled();
+      expect(captureMessage).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = previousReader;
+    }
+  });
+
   afterEach(() => {
     global.fetch = originalFetch;
   });

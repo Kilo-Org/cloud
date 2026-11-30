@@ -61,7 +61,7 @@ test('Cloud Agent source-map uploads are best-effort without masking build or de
     );
     assert.doesNotMatch(maps.if ?? '', /always\(|failure\(/);
     assert.ok(steps.indexOf(maps) > steps.indexOf(retry));
-    assert.equal(maps.run, 'pnpm run sentry:sourcemaps');
+    assert.match(maps.run, /^pnpm run sentry:sourcemaps \|\| .*::warning::.*exit 1;/);
     assert.equal(maps.env.SENTRY_AUTH_TOKEN, '${{ secrets.SENTRY_AUTH_TOKEN }}');
     assert.equal(retry.if, `steps.${deploy.id}.outcome == 'failure'`);
     assert.equal(retry['continue-on-error'], undefined);
@@ -127,7 +127,7 @@ test('only the isolated upload job reads the Cloud Agent Sentry bundle', () => {
   });
   assert.equal(upload.permissions['id-token'], 'write');
   assert.equal(upload['continue-on-error'], true);
-  const [lookup, checkout, bundle, consume] = upload.steps;
+  const [lookup, checkout, bundle, consume, warn] = upload.steps;
   assert.equal(lookup.id, 'handoff');
   assert.equal(checkout.with['persist-credentials'], false);
   assert.equal(checkout.with.ref, undefined, 'trust the workflow commit, not the deployed ref');
@@ -138,6 +138,8 @@ test('only the isolated upload job reads the Cloud Agent Sentry bundle', () => {
   assert.match(consume.run, /\[\[ \$actual == "\$integrity" \]\]/);
   assert.match(consume.run, /os\.execve\(cli, \[cli, \*argv\], \{/);
   assert.match(consume.run, /'SENTRY_URL': 'https:\/\/sentry\.io\/'/);
+  assert.equal(warn.if, 'failure()');
+  assert.match(warn.run, /::warning::Cloud Agent Sentry source map upload failed/);
 });
 
 test('Cloud Agent source maps still upload when a sibling matrix deployment fails', () => {
@@ -209,7 +211,7 @@ test('the Sentry hand-off permits maps and a fixed upload command only', () => {
       'sourcemaps',
       'upload',
       '--org',
-      'kilo-code',
+      'anaconda-nq',
       '--project',
       'kilo-cloud-agent',
       '--strict',
@@ -230,6 +232,8 @@ test('the Sentry hand-off permits maps and a fixed upload command only', () => {
     assert.equal(check(archive).status, 0);
     assert.equal(check('--workdir', stage).status, 0);
     assert.equal(check('--upload-args', stage, '0').status, 0);
+    writeFileSync(join(stage, 'uploads.json'), JSON.stringify([upload.with(3, 'kilo-code')]));
+    assert.notEqual(check('--upload-args', stage, '0').status, 0);
     for (const suffix of [
       ['--url', 'https://example.invalid'],
       ['0/../index.js'],

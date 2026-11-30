@@ -153,3 +153,7 @@ jobs:
           })
           PY
           done
+
+      - name: Warn if source map upload failed
+        if: failure()
+        run: echo '::warning::Cloud Agent Sentry source map upload failed; check the upload job logs.'

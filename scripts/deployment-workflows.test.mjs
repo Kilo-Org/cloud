@@ -3010,12 +3010,12 @@ const STS_TWINS = [
   [runtimePublish, 'publish'],
 ];
 // The switch each file compares against 'sts', exactly as the workflow text writes it (a condition
-// wraps it in parentheses). deploy-workers reads the target environment's variable; runtime-publish
-// and kilo-mcp-catalog publish production only, so they read the production variable alone. A test
-// below evaluates these to pin behaviour.
+// wraps it in parentheses). Runtime publication uses the production switch; the catalog index
+// has its own switch. A test below evaluates these to pin behaviour.
 const WORKERS_TOKEN_SOURCE =
   "vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE";
 const PRODUCTION_TOKEN_SOURCE = 'vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE';
+const CATALOG_TOKEN_SOURCE = 'vars.DEPLOY_TOKEN_SOURCE_CATALOG';
 const STS_ONLY_STEPS = new Set([
   'Check DEPLOY_TOKEN_SOURCE',
   'Get a runtime token from STS',
@@ -3059,7 +3059,11 @@ function asSecretJob(job) {
 }
 
 /** The switch a file's twins compare against 'sts'. */
-const tokenSource = file => (file === workers ? WORKERS_TOKEN_SOURCE : PRODUCTION_TOKEN_SOURCE);
+const tokenSource = file => {
+  if (file === workers) return WORKERS_TOKEN_SOURCE;
+  if (file === mcpCatalog) return CATALOG_TOKEN_SOURCE;
+  return PRODUCTION_TOKEN_SOURCE;
+};
 
 test('each STS twin is its deploy job plus only the token steps', () => {
   for (const [file, id] of STS_TWINS) {
@@ -3205,9 +3209,9 @@ function jobRuns(job, { vars, target_environment }) {
   return value !== '' && value !== false && value !== undefined && value !== null;
 }
 
-test('the deploy-token switch is per target environment and falls back to the repo-wide variable', () => {
-  // The rule, written without the workflow text: the target environment's variable when set,
-  // otherwise the repo-wide DEPLOY_TOKEN_SOURCE; only exactly `sts`, in any case, takes the twin.
+test('the deploy-token switch isolates targets and the catalog index', () => {
+  // The rule without the workflow text: catalog uses its own switch; Worker deploys and
+  // runtime publication use their target's switch, falling back to the repo-wide variable.
   const selected = (vars, target_environment) =>
     (target_environment === 'staging'
       ? vars.DEPLOY_TOKEN_SOURCE_STAGING
@@ -3233,6 +3237,8 @@ test('the deploy-token switch is per target environment and falls back to the re
       { DEPLOY_TOKEN_SOURCE: 'sts', DEPLOY_TOKEN_SOURCE_PRODUCTION: 'secret' },
     ],
     ['uppercase', { DEPLOY_TOKEN_SOURCE_STAGING: 'STS' }],
+    ['catalog sts', { DEPLOY_TOKEN_SOURCE_CATALOG: 'sts' }],
+    ['catalog rollback', { DEPLOY_TOKEN_SOURCE_CATALOG: 'secret', DEPLOY_TOKEN_SOURCE: 'sts' }],
   ];
   const pairs = [...STS_TWINS, [mcpCatalog, 'catalog-index']];
   for (const [file, id] of pairs) {
@@ -3241,7 +3247,11 @@ test('the deploy-token switch is per target environment and falls back to the re
     for (const target_environment of targets) {
       for (const [name, vars] of VAR_SETS) {
         const where = `${id} with ${name} for ${target_environment}`;
-        const wantSts = selected(vars, target_environment).toLowerCase() === 'sts';
+        const source =
+          file === mcpCatalog
+            ? vars.DEPLOY_TOKEN_SOURCE_CATALOG
+            : selected(vars, target_environment);
+        const wantSts = source?.toLowerCase() === 'sts';
         assert.equal(
           jobRuns(file.jobs[`${id}-sts`], { vars, target_environment }),
           wantSts,
@@ -3317,8 +3327,7 @@ test('only the STS twins hold an OIDC token, and none reads the stored deploy se
     const steps = file.jobs[id].steps;
     const names = steps.map(step => step.name);
     assert.equal(names[0], 'Check DEPLOY_TOKEN_SOURCE', `${id} checks the exact value first`);
-    // The step validates the value the condition compared: the environment's variable, else the
-    // repo-wide one.
+    // The step validates the same value the condition compared.
     assert.equal(
       steps[0].env.DEPLOY_TOKEN_SOURCE,
       `\${{ ${tokenSource(file)} }}`,

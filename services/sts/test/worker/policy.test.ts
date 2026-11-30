@@ -123,6 +123,13 @@ const GATEWAY_PRODUCTION_SCOPES = [
   'auto-routing-benchmark:case-inference',
   'notifications:low-balance.dispatch',
 ];
+const GATEWAY_PRODUCTION_SECRETS = [
+  ...APP_SECRETS,
+  'AUTO_ROUTING_DECISION_SECRET',
+  'MISTRAL_API_KEY',
+  'NEXTAUTH_SECRET',
+  'O11Y_KILO_GATEWAY_CLIENT_SECRET',
+];
 
 function withGrants(grants: string): string {
   return `${valid}${grants}`;
@@ -1071,7 +1078,7 @@ secrets: [APP_TWO_SECRET]
       environments: ['staging', 'production'],
       audiences: GATEWAY_PRODUCTION_AUDIENCES,
       scopes: GATEWAY_PRODUCTION_SCOPES,
-      secrets: APP_SECRETS,
+      secrets: GATEWAY_PRODUCTION_SECRETS,
       dynamic: [],
       environmentGrants: {},
     });
@@ -1123,7 +1130,7 @@ describe('dual-accept grants of the shipped policies', () => {
       expect(policyFor(environment, 'ai-gateway')).toMatchObject({
         audiences: production ? GATEWAY_PRODUCTION_AUDIENCES : GATEWAY_STAGING_AUDIENCES,
         scopes: production ? GATEWAY_PRODUCTION_SCOPES : GATEWAY_STAGING_SCOPES,
-        secrets: APP_SECRETS,
+        secrets: production ? GATEWAY_PRODUCTION_SECRETS : APP_SECRETS,
       });
     }
   );

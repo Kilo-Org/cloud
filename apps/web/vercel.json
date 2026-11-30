@@ -253,7 +253,7 @@
       "requestMethod": "GET"
     },
     "backfill-users": {
-      "schedule": "20 2 * * *",
+      "schedule": "20 * * * *",
       "path": "/api/cron/backfill-users",
       "requestMethod": "GET"
     },

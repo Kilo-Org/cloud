@@ -10,10 +10,10 @@ import {
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
 import { runScheduledBackfills } from '@/lib/backfills/scheduled';
 
-export const maxDuration = 300;
+export const maxDuration = 420;
 
 /** Leaves the rest of `maxDuration` for the backfill already in flight and the response. */
-const WORK_BUDGET_MS = 180_000;
+const WORK_BUDGET_MS = 300_000;
 
 export async function GET(request: Request) {
   const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');

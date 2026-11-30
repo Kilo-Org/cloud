@@ -3,10 +3,10 @@
 # Each row applies only to these exact source bytes. Review the complete source before changing a row.
 # For a symlink, the digest covers the link payload, a NUL separator, and the target bytes.
 # Percent-escape the first character of each marker within a path so it is not embedded in this file.
-.github/actions/sts-bundle/README.md	97b844c44e92183fa41aac4b11bc27e04db497f4cf3b9e5459ec417135831ddf	none
-.github/actions/sts-bundle/action.yml	942fcad87e575d589b2237ce0674bd333526babf6cce2318fe7b1cb1c452201d	none
-.github/workflows/deploy-production.yml	c04cc682d4d2a86ffb33f81870d5f6c4485805a021529964bd5c07ff7daebef0	none
-.github/workflows/deploy-staging.yml	491253d311dd752f9ba1958bb5215bf0b7dde0158307f2adf830d88eacec5da5	none
+.github/actions/sts-bundle/README.md	ce001a0677b7e8025374e3aeebeb370324ad19023ed20365b30d25965a6f3728	none
+.github/actions/sts-bundle/action.yml	47ecb67be279d8af946cd4d68eb7a97d36d6cc529f656c12c4acb895d61321d4	none
+.github/workflows/deploy-production.yml	809f4d12c780519a5d252146ffdb6b01e15698ddb7eb10e920bea71de2078fd3	none
+.github/workflows/deploy-staging.yml	9b824c8bde3e3302ac2af3399f030f05de6d14f0d140969d9216e61b13b1726b	none
 .github/workflows/kilo-mcp-release.yml	50f03bb983cbffa07d21a2446d531a0927da3e5e992b7459a34c4789952a6e81	none
 .plans/contributor-champion-credits.md	755e95413d89df1ce7c56cc44f2736534f19ddad1cd74422ac0e5503752c58e1	none
 .plans/kilo-pass-welcome-promo-card-fingerprint-guard.md	6f3360e4967af6a8eb35259e5c99db05317d24b4b41dac88ea95f155457c286a	none
@@ -903,7 +903,7 @@ patches/expo-share-intent@9.0.0.patch	f538865672438dd17f5213a728ec53af4158fdf93d
 patches/expo-speech-recognition@58.0.1.patch	02130142acc13fd4dbef9c1936578f8aca97fa76e36d2a0cab7a0efb86f5b620	none
 pnpm-workspace.yaml	0c0b774260e4e32c9723b555ae78d58fd6a94ba50507dd2d8c3f9336235462e0	none
 scripts/ci/r2-temp-credentials.sh	c9af6966f7711c087dce4d84d97ec20786705301145d4d258c9c70c13c177924	none
-scripts/deployment-workflows.test.mjs	f8e64808b25d99b1bd80cfe24062bc8892e6871c2f1fefc6fd658cb31021ce68	none
+scripts/deployment-workflows.test.mjs	b2669003c251b273bd472717f0d16d36071016abd2ed56d3bc874dc972ebeca0	none
 scripts/kilo-app-release-notes.mjs	2852170aa8e363dc4fe7bb813504911451c0bae4b8c438a5a838aa55a842a1ef	none
 scripts/main-workflow-failure.test.mjs	6146d7b74797069695d56c8e9e2cd1c4f1f778887b71b3b93ef7b1e74ffd93a7	none
 scripts/secrets-migration/batch-copy/ci-copy-admission.mjs	226f385ba516679f72d6b02dcde38ab5297f01ae4bef5a920cb2d09f81610bfb	none
@@ -1401,7 +1401,7 @@ services/sts/test/repo/secrets-copier.test.ts	246d00f4c803cdedd949962d323c6fd517
 services/sts/test/repo/worker-configs.ts	74078ec552876b3671f9902984dd3fb33141c2145bde757b44c5e311a831750a	none
 services/sts/test/worker/attest.test.ts	10c6d640fdb3a24280982167a7ae1ada86fe6ef86ef6996703c9ef21f400068e	none
 services/sts/test/worker/bundle-do.test.ts	7fb654147fffaeb8a0a494e21dd3e33f444857f4ddfc499bd042cdfcfdeb7ae8	none
-services/sts/test/worker/ci-cloud-policies.test.ts	1b417fa35a50acc41262acd61dc149f88ac7536f8a6e8bfe1e7e340d8156f01e	none
+services/sts/test/worker/ci-cloud-policies.test.ts	5672f0e69c1c824b6558cc35b5275833471ba058e6134362a51d1b341a39b041	none
 services/sts/test/worker/ci-kilocode-policies.test.ts	d97c9f01767ae5ff4fd41fde072ae3fe6204bf729de1af9feae8e1e5d3a67c41	none
 services/sts/test/worker/cloud-deploy-policy.test.ts	278762cafc553f02e782391f955f3a06b24b2fd00170cc465a24593caaf500db	none
 services/sts/test/worker/deploy-token.test.ts	17b890e78875027e40509d348ff4df7fa211658f0a4a015817cd7c0adf4f4f05	none

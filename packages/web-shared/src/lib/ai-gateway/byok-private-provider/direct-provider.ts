@@ -1,8 +1,9 @@
-import type {
-  ByokPrivateProviderCredentials,
-  ByokPrivateProviderDefinition,
-  ByokPrivateModel,
-  ByokPrivateProviderId,
+import {
+  VERTEX_MODEL_ID_PATTERN,
+  type ByokPrivateProviderCredentials,
+  type ByokPrivateProviderDefinition,
+  type ByokPrivateModel,
+  type ByokPrivateProviderId,
 } from '@kilocode/db/schema-types';
 import {
   getByokPrivateModelApiKinds,
@@ -79,15 +80,19 @@ function toDirectByokModel(model: ByokPrivateModel): DirectByokModel {
  * Vertex AI's Claude and Mistral models take the upstream model id and the streaming mode in the
  * path under the base URL, so the origin stays the base URL's.
  */
-export function getByokPrivateModelRequestUrl(
+function getByokPrivateModelRequestUrl(
   definition: ByokPrivateProviderDefinition,
   model: ByokPrivateModel,
   stream: boolean
 ): Pick<DirectByokUpstream, 'apiUrl' | 'disableUrlSuffix'> {
   const baseUrl = getByokPrivateModelBaseUrl(definition, model);
-  switch (getByokPrivateModelRequestFormat(definition, model)) {
-    case 'standard':
-      return { apiUrl: baseUrl, disableUrlSuffix: false };
+  const requestFormat = getByokPrivateModelRequestFormat(definition, model);
+  if (requestFormat === 'standard') return { apiUrl: baseUrl, disableUrlSuffix: false };
+  // The schema checks this too; the id must stay one path segment of the saved origin's URL.
+  if (!VERTEX_MODEL_ID_PATTERN.test(model.internal_id)) {
+    throw new Error('Invalid Vertex AI model id');
+  }
+  switch (requestFormat) {
     case 'vertex-anthropic':
       return {
         apiUrl: getGcpVertexRawPredictUrl(baseUrl, 'anthropic', model.internal_id, stream),

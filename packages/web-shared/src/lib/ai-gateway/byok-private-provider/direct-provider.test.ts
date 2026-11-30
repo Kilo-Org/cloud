@@ -369,18 +369,21 @@ describe('createByokPrivateProviderDirectProvider', () => {
       });
     });
 
-    it('refuses an upstream id that would change the path', async () => {
-      const privateProvider = {
-        ...vertexDefinition(),
-        models: [{ ...vertexDefinition().models[0], internal_id: '../../other' }],
-      };
-      const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
-      const model = await firstModel(privateProvider);
+    it.each(['../../other', '..', '.hidden', 'claude?x', 'claude#x'])(
+      'refuses the upstream id %j, which could change the path',
+      async internal_id => {
+        const privateProvider = {
+          ...vertexDefinition(),
+          models: [{ ...vertexDefinition().models[0], internal_id }],
+        };
+        const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+        const model = await firstModel(privateProvider);
 
-      await expect(
-        provider.resolveUpstream({ credential: JSON.stringify(API_KEY), model, stream: false })
-      ).rejects.toThrow('Invalid Vertex AI model id');
-    });
+        await expect(
+          provider.resolveUpstream({ credential: JSON.stringify(API_KEY), model, stream: false })
+        ).rejects.toThrow('Invalid Vertex AI model id');
+      }
+    );
 
     async function transformVertex(id: string, request: GatewayRequest) {
       const { provider, model } = await vertexModel(id);

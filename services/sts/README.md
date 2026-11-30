@@ -744,12 +744,13 @@ triggers; the environments `production`, `staging` and `release` admit deploymen
 only (read back 2026-11-27), and the five `*-vercel-*` environments must be created with the same
 `main`-only branch policy before the first run.
 
-Exceptions that stay outside STS on purpose (criterion 2): `sts-deployment-watch.yml` and
-`sts-deployment-watch-health.yml` (the watcher of STS's own deployments, with its own Cloudflare
-read token) post with the `DEPLOY_NOTIFY_SLACK_WEBHOOK_URL` GitHub secret to `#kilo-on-call`,
-while `notify-main-failure.yml` and `notify-production-deploy-failure.yml` (manager ruling M112b)
-post with `DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL` to `#kilo-ci`. The webhooks cannot depend on STS,
-because each alert must still reach Slack when STS is down.
+Out-of-band alerting stays outside STS, like its bootstrap credentials:
+
+| Workflow | GitHub credentials retained | Why |
+|---|---|---|
+| `sts-deployment-watch.yml` | `STS_WATCH_CLOUDFLARE_TOKEN`, `DEPLOY_NOTIFY_SLACK_WEBHOOK_URL` | A replacement STS deployment must not control its own monitoring. |
+| `sts-deployment-watch-health.yml` | `DEPLOY_NOTIFY_SLACK_WEBHOOK_URL` | Pages if the watch cannot run, including failure before checkout. |
+| `notify-main-failure.yml`, `notify-production-deploy-failure.yml` | `DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL` | Workflow and deployment failures must reach Slack even if STS is unavailable. |
 
 A Worker whose config lives in another repository is listed in `EXTERNAL_WORKLOADS` in
 `test/repo/worker-configs.ts`. The config check below cannot read that config, so that repository's
@@ -1750,11 +1751,11 @@ Decided by Igor 2026-11-27 (W5): this reads the design's §3 limits per run for 
 **Kilo-Org/cloud's own deploys** (repository id `1145038391`, owner id `201822503`, each workflow
 pinned to `@refs/heads/main`; the repository variable `DEPLOY_TOKEN_SOURCE_STAGING` decides the
 `deploy-workers.yml` jobs whose target environment is `staging`, and
-`DEPLOY_TOKEN_SOURCE_PRODUCTION` the production ones — including `cloud-agent-runtime-publish.yml`
-and `kilo-mcp-catalog.yml`, which publish production only. Each falls back to the repo-wide
-`DEPLOY_TOKEN_SOURCE` while it is unset, so with both unset the old single switch is unchanged.
+`DEPLOY_TOKEN_SOURCE_PRODUCTION` the production ones, including `cloud-agent-runtime-publish.yml`.
+Each falls back to the repo-wide `DEPLOY_TOKEN_SOURCE` while unset. The catalog index is selected
+independently by `DEPLOY_TOKEN_SOURCE_CATALOG`, with no repo-wide fallback.
 `sts` runs each deploy job's `-sts` twin, which reads no stored Cloudflare or R2 secret; unset or
-`secret` keeps the stored-secret jobs as the rollback):
+`secret` keeps the stored-secret jobs as the rollback.
 
 | Workload | STS environment | GitHub environment | Workflow file | Events | Permission groups | Limits |
 |---|---|---|---|---|---|---|

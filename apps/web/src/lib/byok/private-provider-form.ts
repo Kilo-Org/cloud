@@ -378,29 +378,122 @@ export function getImportCapacity(rows: PrivateModelRow[]): number {
   );
 }
 
-/** Adds upstream ids to a selection, in order, without exceeding `capacity` selected. */
+/** How many selected upstream ids are not in the form yet; only those take a model slot. */
+export function countNewModels(
+  selected: ReadonlySet<string>,
+  listedInternalIds: ReadonlySet<string>
+): number {
+  let count = 0;
+  for (const internalId of selected) if (!listedInternalIds.has(internalId)) count++;
+  return count;
+}
+
+/**
+ * Adds upstream ids to a selection, in order, without exceeding `capacity` new models selected.
+ * Ids in `listedInternalIds` update an existing model and take no slot.
+ */
 export function addToImportSelection(
   selected: ReadonlySet<string>,
   internalIds: readonly string[],
-  capacity: number
+  capacity: number,
+  listedInternalIds: ReadonlySet<string> = new Set()
 ): Set<string> {
   const next = new Set(selected);
+  let newCount = countNewModels(next, listedInternalIds);
   for (const internalId of internalIds) {
-    if (next.size >= capacity) break;
+    if (next.has(internalId)) continue;
+    if (!listedInternalIds.has(internalId)) {
+      if (newCount >= capacity) continue;
+      newCount++;
+    }
     next.add(internalId);
   }
   return next;
 }
 
+/** The rows with content whose upstream id the source does not list. */
+export function findUnlistedRows(
+  rows: readonly PrivateModelRow[],
+  sourceInternalIds: ReadonlySet<string>
+): PrivateModelRow[] {
+  return rows.filter(row => !isUntouchedRow(row) && !sourceInternalIds.has(row.internal_id.trim()));
+}
+
+/** Whether removing `unlisted` rows would leave the form without a model, given `newCount` additions. */
+export function removalLeavesNoModel(
+  rows: readonly PrivateModelRow[],
+  unlisted: readonly PrivateModelRow[],
+  newCount: number
+): boolean {
+  return (
+    newCount === 0 &&
+    unlisted.length > 0 &&
+    unlisted.length === rows.filter(row => !isUntouchedRow(row)).length
+  );
+}
+
+export type ImportMergeOptions = {
+  /**
+   * The upstream ids the source lists in full. Rows that are not among them are removed, unless
+   * that would leave no model.
+   */
+  removeUnlistedFrom?: ReadonlySet<string>;
+  /**
+   * Selected existing rows also take the import's per-model route settings, as models.dev proposes
+   * them. Otherwise their own stay.
+   */
+  updateRouteSettings?: boolean;
+};
+
+/** The import's values for an existing row; the id, catalog mode and prompt cache key stay. */
+function updateImportedRow(
+  row: PrivateModelRow,
+  model: ByokPrivateModel,
+  updateRouteSettings: boolean
+): PrivateModelRow {
+  let flags = row.flags;
+  for (const flag of ['vision', 'reasoning'] as const) {
+    const enabled = model.flags?.includes(flag) ?? false;
+    if (flags.includes(flag) !== enabled) flags = setPrivateModelFlag(flags, flag, enabled);
+  }
+  return {
+    ...row,
+    name: model.name ?? row.name,
+    context_length: String(model.context_length),
+    max_completion_tokens: String(model.max_completion_tokens),
+    flags,
+    ...(updateRouteSettings && {
+      base_url: model.base_url ?? '',
+      request_format: model.request_format ?? null,
+      api_kinds: model.api_kinds ?? null,
+      client_provider: model.client_provider ?? null,
+      reasoning_format: model.reasoning_format ?? null,
+    }),
+  };
+}
+
 /**
- * Adds imported models after the existing rows, skipping models whose upstream id is already
- * listed and renaming a public id that is taken. A single empty row is replaced.
+ * Merges imported models into the rows: a model whose upstream id is already listed updates that
+ * row, the others are added after the existing rows with a renamed public id where it is taken.
+ * Empty rows are dropped. With `removeUnlistedFrom`, rows the source no longer lists are removed.
  */
 export function mergeImportedModels(
   rows: PrivateModelRow[],
-  imported: ByokPrivateModel[]
+  imported: ByokPrivateModel[],
+  options: ImportMergeOptions = {}
 ): PrivateModelRow[] {
-  const kept = rows.filter(row => !isUntouchedRow(row));
+  const importedByInternalId = new Map<string, ByokPrivateModel>();
+  for (const model of imported) {
+    if (!importedByInternalId.has(model.internal_id)) {
+      importedByInternalId.set(model.internal_id, model);
+    }
+  }
+  const kept = rows
+    .filter(row => !isUntouchedRow(row))
+    .map(row => {
+      const model = importedByInternalId.get(row.internal_id.trim());
+      return model ? updateImportedRow(row, model, options.updateRouteSettings === true) : row;
+    });
   const internalIds = new Set(kept.map(row => row.internal_id.trim()));
   const ids = new Set(kept.map(row => row.id.trim()));
   const added: PrivateModelRow[] = [];
@@ -414,7 +507,13 @@ export function mergeImportedModels(
     internalIds.add(model.internal_id);
     added.push(toPrivateModelRow({ ...model, id }));
   }
-  return [...kept, ...added];
+  const unlisted = options.removeUnlistedFrom
+    ? findUnlistedRows(kept, options.removeUnlistedFrom)
+    : [];
+  if (unlisted.length === 0 || removalLeavesNoModel(kept, unlisted, added.length)) {
+    return [...kept, ...added];
+  }
+  return [...kept.filter(row => !unlisted.includes(row)), ...added];
 }
 
 /** Whether a model is served in catalog mode: its own setting, else the key's. */
@@ -491,13 +590,16 @@ function pinProviderSettings(
 
 /**
  * Fills the form from a models.dev proposal once. Keeps a name the user entered and a base URL when
- * the proposal has none; the proposed models are added like imported ones. The models already in
- * the form keep the settings they had, as overrides where the provider's settings change.
+ * the proposal has none; the proposed models are added like imported ones. A selected model the
+ * form already has takes the proposal's values and route settings, relative to the new provider
+ * settings. The other models already in the form keep the settings they had, as overrides where
+ * the provider's settings change.
  */
 export function applyModelsDevProposal(
   form: PrivateProviderForm,
   definition: ModelsDevProposalSettings,
-  selectedModels: ByokPrivateModel[]
+  selectedModels: ByokPrivateModel[],
+  options: Pick<ImportMergeOptions, 'removeUnlistedFrom'> = {}
 ): PrivateProviderForm {
   const baseUrl = definition.base_url.trim();
   const settings = {
@@ -507,13 +609,19 @@ export function applyModelsDevProposal(
     client_provider: definition.client_provider,
     reasoning_format: definition.reasoning_format,
   };
+  const updatedInternalIds = new Set(selectedModels.map(model => model.internal_id));
   return {
     ...form,
     ...settings,
     name: form.name.trim() === '' ? definition.name : form.name,
     models: mergeImportedModels(
-      form.models.map(row => pinProviderSettings(row, form, settings)),
-      selectedModels
+      form.models.map(row =>
+        updatedInternalIds.has(row.internal_id.trim())
+          ? row
+          : pinProviderSettings(row, form, settings)
+      ),
+      selectedModels,
+      { ...options, updateRouteSettings: true }
     ),
   };
 }

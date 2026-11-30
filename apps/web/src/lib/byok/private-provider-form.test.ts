@@ -6,10 +6,13 @@ import {
   applyModelsDevProposal,
   buildPrivateProviderCredentials,
   buildPrivateProviderDefinition,
+  countNewModels,
+  findUnlistedRows,
   getCatalogModeModelIds,
   getImportCapacity,
   isPrivateModelInCatalogMode,
   mergeImportedModels,
+  removalLeavesNoModel,
   settingsForRequestFormat,
   suggestCredentialsType,
   sendsPromptCacheKeyOver,
@@ -414,6 +417,142 @@ describe('mergeImportedModels', () => {
   });
 });
 
+describe('updating models with an import', () => {
+  const stored = {
+    ...MODEL,
+    name: 'Old name',
+    flags: ['recommended' as const, 'vision' as const],
+    serve_catalog_models: true,
+    send_prompt_cache_key: true,
+    base_url: 'https://own.example.com/v1',
+    api_kinds: ['messages' as const],
+    client_provider: 'anthropic' as const,
+  };
+
+  test('takes the imported values and keeps the id, flags it does not set, and route settings', () => {
+    const existing = [toPrivateModelRow(stored)];
+
+    const [row] = mergeImportedModels(existing, [
+      {
+        ...MODEL,
+        id: 'renamed-upstream',
+        name: 'New name',
+        context_length: 200000,
+        max_completion_tokens: 16000,
+        flags: ['reasoning'],
+        base_url: 'https://ignored.example.com/v1',
+        api_kinds: ['responses'],
+      },
+    ]);
+
+    expect(row).toMatchObject({
+      rowKey: existing[0].rowKey,
+      id: 'my-model',
+      internal_id: 'My-Model',
+      name: 'New name',
+      context_length: '200000',
+      max_completion_tokens: '16000',
+      serve_catalog_models: true,
+      send_prompt_cache_key: true,
+      base_url: 'https://own.example.com/v1',
+      api_kinds: ['messages'],
+      client_provider: 'anthropic',
+    });
+    expect([...row.flags].sort()).toEqual(['reasoning', 'recommended']);
+  });
+
+  test('keeps the name when the import has none, and matches the trimmed upstream id', () => {
+    const [row] = mergeImportedModels(
+      [toPrivateModelRow({ ...stored, internal_id: ' My-Model ' })],
+      [{ ...MODEL, context_length: 5 }]
+    );
+
+    expect(row).toMatchObject({ name: 'Old name', context_length: '5' });
+    expect(row.flags).toEqual(['recommended']);
+  });
+
+  test('updates and adds in one merge, without renaming the updated id', () => {
+    const merged = mergeImportedModels(
+      [toPrivateModelRow(stored), toPrivateModelRow()],
+      [
+        { ...MODEL, id: 'my-model-2', context_length: 1 },
+        { ...MODEL, id: 'my-model', internal_id: 'Other' },
+      ]
+    );
+
+    expect(merged.map(row => [row.id, row.internal_id, row.context_length])).toEqual([
+      ['my-model', 'My-Model', '1'],
+      ['my-model-2', 'Other', '100000'],
+    ]);
+  });
+
+  test('counts only new models against the capacity', () => {
+    const listed = new Set(['a', 'b', 'c']);
+
+    expect(countNewModels(new Set(['a', 'b', 'x']), listed)).toBe(1);
+    expect([...addToImportSelection(new Set(), ['a', 'x', 'b', 'y', 'c', 'z'], 1, listed)]).toEqual(
+      ['a', 'x', 'b', 'c']
+    );
+    expect([...addToImportSelection(new Set(['x']), ['a', 'y'], 1, listed)]).toEqual(['x', 'a']);
+  });
+});
+
+describe('removing models the source no longer lists', () => {
+  const rows = () => [
+    toPrivateModelRow({ ...MODEL, id: 'a', internal_id: 'a' }),
+    toPrivateModelRow({ ...MODEL, id: 'b', internal_id: 'b' }),
+    toPrivateModelRow(),
+  ];
+
+  test('finds the rows with content that the source lacks', () => {
+    expect(findUnlistedRows(rows(), new Set(['a'])).map(row => row.internal_id)).toEqual(['b']);
+    expect(findUnlistedRows(rows(), new Set(['a', 'b']))).toEqual([]);
+  });
+
+  test('removes them on request, whatever was selected', () => {
+    const merged = mergeImportedModels(rows(), [{ ...MODEL, id: 'c', internal_id: 'c' }], {
+      removeUnlistedFrom: new Set(['a', 'c']),
+    });
+
+    expect(merged.map(row => row.internal_id)).toEqual(['a', 'c']);
+  });
+
+  test('keeps them by default', () => {
+    const merged = mergeImportedModels(rows(), [{ ...MODEL, id: 'c', internal_id: 'c' }]);
+
+    expect(merged.map(row => row.internal_id)).toEqual(['a', 'b', 'c']);
+  });
+
+  test('never removes the last model', () => {
+    const existing = rows();
+
+    expect(removalLeavesNoModel(existing, findUnlistedRows(existing, new Set(['z'])), 0)).toBe(
+      true
+    );
+    expect(removalLeavesNoModel(existing, findUnlistedRows(existing, new Set(['z'])), 1)).toBe(
+      false
+    );
+    expect(removalLeavesNoModel(existing, findUnlistedRows(existing, new Set(['a'])), 0)).toBe(
+      false
+    );
+    expect(
+      mergeImportedModels(existing, [], { removeUnlistedFrom: new Set(['z']) }).map(
+        row => row.internal_id
+      )
+    ).toEqual(['a', 'b']);
+    expect(
+      mergeImportedModels(existing, [{ ...MODEL, id: 'z', internal_id: 'z' }], {
+        removeUnlistedFrom: new Set(['z']),
+      }).map(row => row.internal_id)
+    ).toEqual(['z']);
+  });
+
+  test('ignores untouched empty rows', () => {
+    expect(removalLeavesNoModel([toPrivateModelRow()], [], 0)).toBe(false);
+    expect(findUnlistedRows([toPrivateModelRow()], new Set())).toEqual([]);
+  });
+});
+
 describe('import capacity', () => {
   test('counts only the rows with content against the model limit', () => {
     expect(getImportCapacity([toPrivateModelRow()])).toBe(BYOK_PRIVATE_PROVIDER_MAX_MODELS);
@@ -654,6 +793,99 @@ describe('applyModelsDevProposal', () => {
     const applied = applyModelsDevProposal(form, proposal, []);
 
     expect(applied.models).toEqual([]);
+  });
+
+  describe('refreshing a provider', () => {
+    const stored = () =>
+      toPrivateProviderForm({
+        name: 'Gateway',
+        base_url: 'https://gateway.example.com/v1',
+        api_kinds: ['responses'],
+        client_provider: 'openai',
+        reasoning_format: 'reasoning',
+        models: [
+          { ...MODEL, id: 'plain', internal_id: 'plain', name: 'Plain' },
+          {
+            ...MODEL,
+            id: 'selected',
+            internal_id: 'selected',
+            base_url: 'https://old.example.com/v1',
+            api_kinds: ['messages'],
+            reasoning_format: 'reasoning-details',
+            send_prompt_cache_key: false,
+          },
+          { ...MODEL, id: 'gone', internal_id: 'gone' },
+        ],
+      });
+
+    test('gives a selected model the proposal route settings and does not pin it', () => {
+      const applied = applyModelsDevProposal(stored(), proposal, [
+        {
+          ...MODEL,
+          id: 'selected',
+          internal_id: 'selected',
+          context_length: 7,
+          base_url: 'https://new.example.com/v1',
+          request_format: 'vertex-mistral',
+          api_kinds: ['chat_completions'],
+          client_provider: 'openrouter',
+        },
+      ]);
+
+      const [, selected] = applied.models;
+      expect(selected).toMatchObject({
+        id: 'selected',
+        context_length: '7',
+        base_url: 'https://new.example.com/v1',
+        request_format: 'vertex-mistral',
+        api_kinds: ['chat_completions'],
+        client_provider: 'openrouter',
+        reasoning_format: null,
+        send_prompt_cache_key: false,
+      });
+    });
+
+    test('clears overrides the proposal does not set instead of pinning the old settings', () => {
+      const applied = applyModelsDevProposal(stored(), proposal, [
+        { ...MODEL, id: 'selected', internal_id: 'selected' },
+      ]);
+
+      expect(applied.models[1]).toMatchObject({
+        base_url: '',
+        request_format: null,
+        api_kinds: null,
+        client_provider: null,
+        reasoning_format: null,
+      });
+    });
+
+    test('pins the models that are not selected', () => {
+      const applied = applyModelsDevProposal(stored(), proposal, [
+        { ...MODEL, id: 'selected', internal_id: 'selected' },
+      ]);
+
+      expect(applied.models[0]).toMatchObject({
+        id: 'plain',
+        base_url: 'https://gateway.example.com/v1',
+        api_kinds: ['responses'],
+        client_provider: 'openai',
+        reasoning_format: 'reasoning',
+      });
+    });
+
+    test('removes the models the proposal no longer lists on request', () => {
+      const applied = applyModelsDevProposal(
+        stored(),
+        proposal,
+        [
+          { ...MODEL, id: 'selected', internal_id: 'selected' },
+          { ...MODEL, id: 'new', internal_id: 'new' },
+        ],
+        { removeUnlistedFrom: new Set(['selected', 'new', 'unselected']) }
+      );
+
+      expect(applied.models.map(row => row.id)).toEqual(['selected', 'new']);
+    });
   });
 
   test('merges into existing models without duplicating upstream ids', () => {

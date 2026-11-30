@@ -56,3 +56,67 @@ export function applyModelsDevPlaceholders<
     ),
   };
 }
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * The values of a template's placeholders in a URL, or null when the URL does not match the
+ * template or gives a placeholder that appears twice two different values.
+ */
+function matchTemplate(template: string, url: string): Record<string, string> | null {
+  const names: string[] = [];
+  let pattern = '';
+  let last = 0;
+  for (const match of template.matchAll(PLACEHOLDER_PATTERN)) {
+    pattern += escapeRegExp(template.slice(last, match.index));
+    pattern += '([^/?#]+)';
+    names.push(match[1]);
+    last = match.index + match[0].length;
+  }
+  if (names.length === 0) return null;
+  pattern += escapeRegExp(template.slice(last));
+  const matched = new RegExp(`^${pattern}$`).exec(url);
+  if (!matched) return null;
+  const values: Record<string, string> = {};
+  for (const [index, name] of names.entries()) {
+    const value = matched[index + 1];
+    if (Object.hasOwn(values, name) && values[name] !== value) return null;
+    values[name] = value;
+  }
+  return values;
+}
+
+/**
+ * The starting values for a proposal's placeholders. Each base URL template of the proposal is
+ * matched against the base URLs the form already has, `${NAME}` standing for one or more characters
+ * other than `/`, `?` and `#`. A name takes the value of the first consistent match, in the order
+ * of the templates and then of the URLs; otherwise its default, or an empty value.
+ */
+export function prefillModelsDevPlaceholders(
+  placeholders: readonly ModelsDevPlaceholder[],
+  templates: Iterable<string | undefined>,
+  formBaseUrls: Iterable<string | undefined>
+): Record<string, string> {
+  const urls = [...formBaseUrls].map(url => url?.trim()).filter((url): url is string => !!url);
+  const found: Record<string, string> = {};
+  for (const template of templates) {
+    if (!template) continue;
+    for (const url of urls) {
+      const values = matchTemplate(template, url);
+      if (!values) continue;
+      for (const [name, value] of Object.entries(values)) {
+        if (!Object.hasOwn(found, name)) found[name] = value;
+      }
+    }
+  }
+  return Object.fromEntries(
+    placeholders.map(placeholder => [
+      placeholder.name,
+      Object.hasOwn(found, placeholder.name)
+        ? found[placeholder.name]
+        : (placeholder.default_value ?? ''),
+    ])
+  );
+}

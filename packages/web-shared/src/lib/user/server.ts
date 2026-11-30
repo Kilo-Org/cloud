@@ -1580,7 +1580,7 @@ async function resolveUserFromAuth(
     try {
       signingSecret = await readKiloBearerSecret(bearer);
     } catch {
-      return authError(503, 'Token verification unavailable', '?');
+      return authError(503, 'Token verification unavailable', '?', { authorizationRefused: true });
     }
     const decodedPayload = decoded !== null && typeof decoded !== 'string' ? decoded : null;
     const decodedRuntimeAuthorization: unknown = decodedPayload?.runtimeAuthorization;

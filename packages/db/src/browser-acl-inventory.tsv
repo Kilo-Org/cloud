@@ -878,7 +878,7 @@ packages/web-shared/src/lib/trpc/init.ts	2ed23926e29b68b756e6a03c6aad976517d04fe
 packages/web-shared/src/lib/trpc/transport.test.ts	a32a7313c4089cee2d6e2efebf94f5be4e67c9e424d86242bfefcd41940bb4a7	none
 packages/web-shared/src/lib/user/kilo-api-uts-transport.test.ts	2609d0910924df932dce82363ef47215c0c7ace0ed9f23a3822609438964a0a5	none
 packages/web-shared/src/lib/user/server.kilo-api-bearer.test.ts	3fbe585be2ad94f3729c950867b79efd5653ddcdf4a40b1911504a598b5ce071	none
-packages/web-shared/src/lib/user/server.ts	38572396b05a379e6d850a30d101ef9d4013451f267b2ce09ce5a2c81b5484de	none
+packages/web-shared/src/lib/user/server.ts	73dea467142d9e240e761a2eb473ea005ba4d7682a91384bacf1e11f320e9d5d	none
 packages/web-shared/src/lib/uts-bff/browser-session.test.ts	cf4de4dac8f47e254ee16898d97f016a340a16824f3d78bd300e390bc6555013	none
 packages/web-shared/src/lib/uts-bff/kilo-web-client.ts	a56e4a38a5da0952516de16ba473478a62705bf44dbdc97ea66770641ba63990	none
 packages/web-shared/src/lib/uts-bff/kilo-web-key.test.ts	f6bb17ae75e9f2ac91a4a39998667106eb34d210d49dbd15a5964068e90550c2	none

@@ -17,13 +17,11 @@ import { parseWorkerConfig } from './worker-configs';
 const ENVIRONMENT_SUFFIX = /_(PROD|PRODUCTION|STAGING|DEV|DEVELOPMENT)$/;
 
 /**
- * Store items whose name is neither the binding's own nor its `_PROD` alias. Listed one row at a
- * time, keyed by `workload|policy entry`, and the same value `policy-reader-names.test.ts` pins as
- * its `STORE_SUFFIX_EXCEPTIONS` row: an item named after another app is a deliberate reuse, and a
- * rename must fail here rather than pass as a prefix match.
+ * Legacy Store items whose name is neither the binding's own nor its `_PROD` alias. Pin each
+ * exact Store name by workload and STS lookup key.
  */
 const STORE_NAME_ALIASES: Readonly<Record<string, string>> = {
-  'kilo-ai-attribution|ADMIN_SECRET': 'AI_ATTRIBUTION_ADMIN_SECRET_PROD',
+  'kilo-ai-attribution|AI_ATTRIBUTION_ADMIN_SECRET': 'AI_ATTRIBUTION_ADMIN_SECRET_PROD',
 };
 
 /** One row of the copier table the PR body publishes. */
@@ -71,7 +69,7 @@ const PUBLISHED_PATHS: Record<string, string> = {
   'kilo-code-review-worker|BACKEND_AUTH_TOKEN':
     '/workloads/kilo-code-review-worker/BACKEND_AUTH_TOKEN',
   'kilo-ai-attribution|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
-  'kilo-ai-attribution|ADMIN_SECRET': '/workloads/kilo-ai-attribution/ADMIN_SECRET',
+  'kilo-ai-attribution|AI_ATTRIBUTION_ADMIN_SECRET': '/shared/AI_ATTRIBUTION_ADMIN_SECRET',
   'auto-routing|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
   'auto-routing|OPENROUTER_API_KEY': '/shared/OPENROUTER_API_KEY',
   'auto-routing|O11Y_CF_AE_API_TOKEN': '/shared/O11Y_CF_AE_API_TOKEN',
@@ -100,12 +98,14 @@ async function proveWorker<N extends string>(worker: {
   configPath: string;
   /** The reader's own name union; a name outside it is a type error here, not a runtime failure. */
   names: readonly N[];
+  retainedForRollback?: readonly string[];
   read: (env: Record<string, string>, name: N) => Promise<string>;
 }): Promise<CopierRow[]> {
   const policy = shippedPolicies().get(worker.workload);
   if (policy === undefined) throw new Error(`no shipped policy for ${worker.workload}`);
-  // Policy ↔ reader: every name the policy grants is a name the reader serves, exactly once.
-  expect([...policy.secrets].sort(), worker.workload).toEqual([...worker.names].sort());
+  expect([...policy.secrets].sort(), worker.workload).toEqual(
+    [...worker.names, ...(worker.retainedForRollback ?? [])].sort()
+  );
   for (const name of worker.names) {
     expect(name, `${worker.workload}: ${name}`).toMatch(/^[A-Z][A-Z0-9_]*$/);
     expect(name, `${worker.workload}: ${name}`).not.toMatch(ENVIRONMENT_SUFFIX);
@@ -203,7 +203,8 @@ describe('the secrets copier table for the Workers that read STS', () => {
       ...(await proveWorker({
         workload: 'kilo-ai-attribution',
         configPath: 'services/ai-attribution/wrangler.jsonc',
-        names: ['NEXTAUTH_SECRET', 'ADMIN_SECRET'],
+        names: ['NEXTAUTH_SECRET', 'AI_ATTRIBUTION_ADMIN_SECRET'],
+        retainedForRollback: ['ADMIN_SECRET'],
         read: readAiAttributionSecret,
       })),
       ...(await proveWorker({

@@ -143,7 +143,10 @@ describe('fetchGeneration', () => {
     const reportedError = jest.mocked(captureException).mock.calls[0]?.[0];
     expect(reportedError).not.toHaveProperty('cause');
     expect(reportedError).not.toHaveProperty('data');
-    expect(reportedError).not.toHaveProperty('stack', expect.stringContaining('generation-fixture-'));
+    expect(reportedError).not.toHaveProperty(
+      'stack',
+      expect.stringContaining('generation-fixture-')
+    );
   });
 
   it('rejects malformed successful JSON without retaining the response body', async () => {

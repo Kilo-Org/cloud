@@ -754,7 +754,7 @@ describe('syncEnkryptBenchmarks with PostgreSQL', () => {
   it('uses the selected STS key instead of the configured environment key', async () => {
     const key = 'synthetic-sts+key%:/=';
     const previous = globalThis.__kilocodeServerSecretRead;
-    const read = jest.fn(async () => key);
+    const read = jest.fn(async (_name: string, _fallback: string) => key);
     installServerSecretRead(
       Object.assign(read, { fromSts: (name: string) => name === 'ENKRYPT_API_KEY' })
     );
@@ -763,7 +763,9 @@ describe('syncEnkryptBenchmarks with PostgreSQL', () => {
       expect(read).toHaveBeenCalledWith('ENKRYPT_API_KEY', '');
       expect(mockFetch).toHaveBeenCalledWith(
         'https://api.enkryptai.com/leaderboard/v2/scores',
-        expect.objectContaining({ headers: { apikey: key, 'X-Enkrypt-Leaderboard-Mode': 'public' } })
+        expect.objectContaining({
+          headers: { apikey: key, 'X-Enkrypt-Leaderboard-Mode': 'public' },
+        })
       );
     } finally {
       globalThis.__kilocodeServerSecretRead = previous;
@@ -778,7 +780,7 @@ describe('syncEnkryptBenchmarks with PostgreSQL', () => {
     'reports a fixed configuration error for a selected STS %s without falling back',
     async (_label, key) => {
       const previous = globalThis.__kilocodeServerSecretRead;
-      const read = jest.fn(async () => {
+      const read = jest.fn(async (_name: string, _fallback: string) => {
         if (key instanceof Error) throw key;
         return key;
       });

@@ -103,7 +103,8 @@ export class BundleDO extends DurableObject<Env> {
     workload: string,
     environment: string,
     request: BundleRequest,
-    run: GithubRun | null = null
+    run: GithubRun | null = null,
+    vercelTarget?: string
   ): Promise<BundleResult> {
     const target = BundleTargetSchema.parse({ workload, environment });
     const ifNoneMatch = BundleRequestSchema.parse(request).ifNoneMatch;
@@ -132,12 +133,19 @@ export class BundleDO extends DurableObject<Env> {
         retryAfterSeconds: AUDIT_RETRY_AFTER_SECONDS,
       };
     }
-    const policy = this.#policies.get(this.#config.environment, target.workload);
+    const policy = this.#policies.get(this.#config.environment, target.workload, vercelTarget);
     if (policy === null) {
       return {
         status: 'denied',
         reason: this.#policies.has(target.workload) ? 'environment_mismatch' : 'unknown_workload',
       };
+    }
+    if (
+      policy.identity.kind === 'vercel-oidc' &&
+      target.environment === 'staging' &&
+      vercelTarget === undefined
+    ) {
+      return { status: 'denied', reason: 'identity_rejected' };
     }
     this.#checkRefresher();
 
@@ -150,7 +158,7 @@ export class BundleDO extends DurableObject<Env> {
       };
     }
 
-    const served = await this.#serve(row, policy);
+    const served = await this.#serve(row, policy, vercelTarget);
     if (served === null) {
       return {
         status: 'unavailable',
@@ -305,8 +313,16 @@ export class BundleDO extends DurableObject<Env> {
    * example during a manager outage after a deploy, is cut down to the current grants first, so a
    * removed grant is never served (design 4.4: STS refuses any read the policy does not list).
    */
-  async #serve(row: BundleRow, policy: Policy): Promise<ServedBundle | null> {
-    const policyHash = await this.#policies.workloadHash(this.#config.environment, policy.workload);
+  async #serve(
+    row: BundleRow,
+    policy: Policy,
+    vercelTarget?: string
+  ): Promise<ServedBundle | null> {
+    const policyHash = await this.#policies.workloadHash(
+      this.#config.environment,
+      policy.workload,
+      vercelTarget
+    );
     if (row.policyHash === policyHash) return { kind: 'stored', row };
     const stored = await this.#open(row);
     if (stored === null) return null;

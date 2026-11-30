@@ -1,6 +1,7 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import {
   STS_AUTO_ROUTING_ADMIN_READ,
+  STS_BUNDLE_HTTP_PATH,
   STS_AUTO_ROUTING_ADMIN_WRITE,
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ,
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE,
@@ -62,6 +63,7 @@ import {
   STS_WEB_USAGE_RECORD_REGION_HANDOFF,
   STS_WEB_USER_DATA_EXPORT_READY,
   isStsDeniedProbe,
+  type BundleResult,
   type MintRequest,
   type MintResult,
 } from '@kilocode/sts-contracts';
@@ -70,9 +72,10 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { clearDenialBuffers, recordDenial } from '../../src/audit/denials';
 import { SecretsBroker, serveWorkerMint } from '../../src/broker';
 import { TOKEN_SIGNER_RETRY_AFTER_SECONDS, TOKEN_SIGNER_SHARDS } from '../../src/constants';
-import { getDenialStub, getTokenSignerStub } from '../../src/dos/stubs';
+import { getBundleStub, getDenialStub, getTokenSignerStub } from '../../src/dos/stubs';
 import type { TokenSignerDO } from '../../src/dos/TokenSignerDO';
 import { handleRequest, mintResponse } from '../../src/http';
+import { workloadPolicyHash } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
 import {
   defaultMintAuthority,
@@ -163,10 +166,15 @@ identity:
   teamId: team_Acme1
   projectId: prj_Web1
   projectName: acme-web
-  environments: [preview]
+  environments: [preview, { customEnvironmentId: env_Staging1 }]
 secrets: []
-audiences: [aud-2]
-scopes: ['aud-2:read']
+environmentGrants:
+  preview:
+    audiences: [aud-2]
+    scopes: ['aud-2:read']
+  custom:env_Staging1:
+    audiences: [aud-1]
+    scopes: ['aud-1:read']
 `,
     },
     { scopeRegistry: scopes }
@@ -484,6 +492,36 @@ describe('HTTP mint', () => {
     );
   }
 
+  it('uses only the scopes granted to the verified Vercel target', async () => {
+    const request = JSON.stringify({ tokens: entries(2) });
+    const preview = await post(request, await signToken(vercel, VERCEL_CLAIMS));
+    expect(preview.status).toBe(200);
+    expect(await preview.json()).toMatchObject({
+      status: 'ok',
+      tokens: [
+        { status: 'denied', audience: 'aud-1', reason: 'audience_not_allowed' },
+        { status: 'issued', audience: 'aud-2' },
+      ],
+    });
+    const custom = await post(
+      request,
+      await signToken(vercel, {
+        ...VERCEL_CLAIMS,
+        sub: 'owner:acme:project:acme-web:environment:staging',
+        environment: 'staging',
+        custom_environment_id: 'env_Staging1',
+      })
+    );
+    expect(custom.status).toBe(200);
+    expect(await custom.json()).toMatchObject({
+      status: 'ok',
+      tokens: [
+        { status: 'issued', audience: 'aud-1' },
+        { status: 'denied', audience: 'aud-2', reason: 'audience_not_allowed' },
+      ],
+    });
+  });
+
   it('caps the token at the attestation exp', async () => {
     const issuedAt = Math.floor(Date.now() / 1000);
     const token = await signToken(provider, FLY_CLAIMS, { issuedAt, expiresAt: issuedAt + 120 });
@@ -606,18 +644,26 @@ beforeAll(async () => {
   kilocode = await createProvider('https://oidc.vercel.com/kilocode', config.issuer);
 });
 
-/** An exchanged preview function token of a project of team kilocode. */
-async function kilocodePreviewToken(project: string, projectId: string): Promise<string> {
+const WEB_PROJECT_ID = 'prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR';
+const WEB_STAGING_ID = 'env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b';
+
+async function kilocodeToken(
+  project: string,
+  projectId: string,
+  customEnvironmentId?: string
+): Promise<string> {
+  const environment = customEnvironmentId === undefined ? 'preview' : 'staging';
   const issuedAt = Math.floor(Date.now() / 1000);
   return await signToken(
     kilocode,
     {
-      sub: `owner:kilocode:project:${project}:environment:preview`,
+      sub: `owner:kilocode:project:${project}:environment:${environment}`,
       owner: 'kilocode',
       owner_id: 'team_ItxRShuUkJaEd9GmXMEEgunb',
       project,
       project_id: projectId,
-      environment: 'preview',
+      environment,
+      ...(customEnvironmentId === undefined ? {} : { custom_environment_id: customEnvironmentId }),
       act: { iat: issuedAt - 60, aud: 'https://vercel.com/kilocode' },
     },
     { issuedAt, expiresAt: issuedAt + 3600 }
@@ -685,9 +731,9 @@ describe('UTS grants of the shipped web policy', () => {
     });
   });
 
-  it('issues a kilocode-app preview function the UTS feed over HTTP', async () => {
+  it('issues a custom-staging web function the UTS feed over HTTP', async () => {
     const response = await postShipped(
-      await kilocodePreviewToken('kilocode-app', 'prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR'),
+      await kilocodeToken('kilocode-app', WEB_PROJECT_ID, WEB_STAGING_ID),
       { tokens: [UTS_GRANTS[0]] }
     );
     expect(response.status).toBe(200);
@@ -702,15 +748,58 @@ describe('UTS grants of the shipped web policy', () => {
       scope: 'uts-feed:revocation.read',
     });
   });
+
+  it('requires the web deployment target on the mint and bundle routes', async () => {
+    const stub = getBundleStub(env, config, 'web');
+    await stub.putBundle({
+      workload: 'web',
+      secrets: {
+        UTS_KILO_WEB_CLIENT_KEY: { value: 'fixture-value', version: 1, id: 'fixture-id' },
+      },
+      missing: [],
+      policyHash: await workloadPolicyHash('staging', 'web'),
+      fetchedAt: new Date().toISOString(),
+      stale: false,
+    });
+    const preview = await kilocodeToken('kilocode-app', WEB_PROJECT_ID);
+    const mint = await postShipped(preview, { tokens: [UTS_GRANTS[0]] });
+    expect(mint.status).toBe(401);
+    expect(await mint.json()).toEqual({ status: 'identity_rejected' });
+    expect(await issuedRows()).toEqual([]);
+    const ctx = { waitUntil, passThroughOnException: () => undefined, props: {} };
+    const bundle = (token: string) =>
+      handleRequest(
+        new Request(`${config.issuer}${STS_BUNDLE_HTTP_PATH}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}` },
+          body: '{}',
+        }),
+        env,
+        ctx as unknown as ExecutionContext,
+        defaultMintAuthority
+      );
+    const denied = await bundle(preview);
+    expect(denied.status).toBe(401);
+    expect(await denied.json()).toEqual({ status: 'denied', reason: 'identity_rejected' });
+    const granted = await bundle(
+      await kilocodeToken('kilocode-app', WEB_PROJECT_ID, WEB_STAGING_ID)
+    );
+    expect(granted.status).toBe(200);
+    expect(await granted.json<BundleResult>()).toMatchObject({
+      status: 'ok',
+      secrets: { UTS_KILO_WEB_CLIENT_KEY: { version: 1 } },
+    });
+  });
 });
 
 describe('UTS feed grant of the shipped ai-gateway policy', () => {
   const FEED = { audience: 'uts-feed', scope: 'uts-feed:revocation.read' };
   const GATEWAY_PROJECT_ID = 'prj_cFtsRYRBCm4qa8D35LC2j183FohC';
+  const GATEWAY_STAGING_ID = 'env_t9p3Xr8paMqpucgHbz0gg1Xrd4PV';
 
-  it('denies a kilocode-ai-gateway preview function the UTS feed over HTTP', async () => {
+  it('denies a kilocode-ai-gateway custom-staging function the UTS feed over HTTP', async () => {
     const response = await postShipped(
-      await kilocodePreviewToken('kilocode-ai-gateway', GATEWAY_PROJECT_ID),
+      await kilocodeToken('kilocode-ai-gateway', GATEWAY_PROJECT_ID, GATEWAY_STAGING_ID),
       { tokens: [FEED] }
     );
     expect(response.status).toBe(200);
@@ -722,7 +811,11 @@ describe('UTS feed grant of the shipped ai-gateway policy', () => {
   });
 
   it('denies it every other audience and scope', async () => {
-    const token = await kilocodePreviewToken('kilocode-ai-gateway', GATEWAY_PROJECT_ID);
+    const token = await kilocodeToken(
+      'kilocode-ai-gateway',
+      GATEWAY_PROJECT_ID,
+      GATEWAY_STAGING_ID
+    );
     // One token per audience in a call, so the second uts and uts-feed entries go in a second call.
     const calls = [
       [
@@ -784,7 +877,7 @@ describe('UTS feed grant of the shipped ai-gateway policy', () => {
 
   it('refuses a kilocode-ai-gateway token from another project id', async () => {
     const otherProjectId = 'prj_cFtsRYRBCm4qa8D35LC2j183FohD';
-    const token = await kilocodePreviewToken('kilocode-ai-gateway', otherProjectId);
+    const token = await kilocodeToken('kilocode-ai-gateway', otherProjectId, GATEWAY_STAGING_ID);
     const response = await postShipped(token, { tokens: [FEED] });
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ status: 'identity_rejected' });

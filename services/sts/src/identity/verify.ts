@@ -20,6 +20,7 @@ import {
   VERCEL_ISSUER_PREFIX,
   githubLegacySubject,
   githubSubject,
+  vercelEnvironmentKey,
   vercelStsEnvironments,
   type GithubIdentity,
   type Policy,
@@ -51,6 +52,8 @@ export type VerifyOutcome =
       status: 'verified';
       workload: WorkloadName;
       provider: IdentityProvider;
+      /** Verified deployment target for a Vercel caller on staging STS. */
+      vercelTarget?: string;
       /** The provider token's own `exp` and `iat`, in seconds; a minted token never outlives it. */
       attestationExp: number;
       attestationIat: number;
@@ -503,10 +506,11 @@ export class IdentityVerifier {
     if (provider === 'vercel' && payload.aud !== this.options.audience) {
       return { status: 'denied', reason: 'identity_rejected' };
     }
-    const verified = (workload: WorkloadName): VerifyOutcome => ({
+    const verified = (workload: WorkloadName, vercelTarget?: string): VerifyOutcome => ({
       status: 'verified',
       workload,
       provider,
+      ...(vercelTarget === undefined ? {} : { vercelTarget }),
       attestationExp: exp,
       attestationIat: iat,
       run: provider === 'github' ? githubRun(payload) : null,
@@ -584,7 +588,11 @@ export class IdentityVerifier {
             mismatchedWorkload = policy.workload;
             continue;
           }
-          return verified(policy.workload);
+          if (this.options.environment === 'production') return verified(policy.workload);
+          const target = vercelEnvironmentKey(source);
+          return policy.environmentGrants[target] === undefined
+            ? rejected(policy.workload, 'identity_rejected')
+            : verified(policy.workload, target);
         }
         case 'worker-binding':
           continue;

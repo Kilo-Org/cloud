@@ -1,8 +1,9 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BundleDO } from '../../src/dos/BundleDO';
+import { BundleDO } from '../../src/dos/BundleDO';
 import { getBundleStub, getRefresherStub } from '../../src/dos/stubs';
 import { workloadPolicyHash } from '../../src/policy';
+import { loadPolicies } from '../../src/policy/load';
 import type { WorkloadBundle } from '../../src/types';
 import { installManager, secret, stubOfflineNetwork } from './manager';
 import { resetBundleObject, resetRefresherObject } from './reset';
@@ -72,6 +73,70 @@ async function read(stub: DurableObjectStub<BundleDO>, ifNoneMatch?: string) {
 }
 
 describe('bundle delivery', () => {
+  it('serves each Vercel target its own bundle and ETag', async () => {
+    const index = loadPolicies({
+      'fixture-web.yaml': `
+workload: fixture-web
+environments: [staging]
+identity:
+  kind: vercel-oidc
+  teamSlug: acme
+  teamId: team_Acme1
+  projectId: prj_Web1
+  projectName: acme-web
+  environments: [preview, { customEnvironmentId: env_Stage1 }]
+secrets: []
+environmentGrants:
+  preview:
+    secrets: [APP_PREVIEW_KEY, PREVIEW_MISSING_KEY]
+  custom:env_Stage1:
+    secrets: [APP_STAGE_KEY, STAGE_MISSING_KEY]
+`,
+    });
+    class TargetBundleDO extends BundleDO {
+      static override readonly policies = index;
+    }
+    const stub = getBundleStub(env, config, 'fixture-web');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const object = new TargetBundleDO(state, env);
+      await object.putBundle({
+        ...(await workloadBundle({
+          APP_STAGE_KEY: { version: 1 },
+          APP_PREVIEW_KEY: { version: 2 },
+        })),
+        workload: 'fixture-web',
+        policyHash: await index.workloadHash('staging', 'fixture-web'),
+        missing: ['STAGE_MISSING_KEY', 'PREVIEW_MISSING_KEY'],
+      });
+      const custom = await object.getBundle(
+        'fixture-web',
+        'staging',
+        {},
+        null,
+        'custom:env_Stage1'
+      );
+      if (custom.status !== 'ok') throw new Error(`expected custom bundle, got ${custom.status}`);
+      expect(Object.keys(custom.secrets)).toEqual(['APP_STAGE_KEY']);
+      expect(custom.missing).toEqual(['STAGE_MISSING_KEY']);
+      const preview = await object.getBundle(
+        'fixture-web',
+        'staging',
+        { ifNoneMatch: custom.etag },
+        null,
+        'preview'
+      );
+      if (preview.status !== 'ok')
+        throw new Error(`expected preview bundle, got ${preview.status}`);
+      expect(Object.keys(preview.secrets)).toEqual(['APP_PREVIEW_KEY']);
+      expect(preview.missing).toEqual(['PREVIEW_MISSING_KEY']);
+      expect(preview.etag).not.toEqual(custom.etag);
+      expect(await object.getBundle('fixture-web', 'staging', {}, null)).toEqual({
+        status: 'denied',
+        reason: 'identity_rejected',
+      });
+    });
+  });
+
   it("records a GitHub caller's workflow file, run id and attempt as flat attributes", async () => {
     const stub = getBundleStub(env, config, 'o11y');
     await stub.putBundle(await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));

@@ -14,6 +14,8 @@ import ciDeployCloudMcpCatalogPolicy from '../../policy/ci-deploy-cloud-mcp-cata
 import ciDeployCloudRuntimePolicy from '../../policy/ci-deploy-cloud-runtime.yaml';
 import ciDeployCloudStagingPolicy from '../../policy/ci-deploy-cloud-staging.yaml';
 import ciDeployCloudPolicy from '../../policy/ci-deploy-cloud.yaml';
+import ciKiloAppChangelogHistoryPolicy from '../../policy/ci-kilo-app-changelog-history.yaml';
+import ciKiloAppReleaseNotesPolicy from '../../policy/ci-kilo-app-release-notes.yaml';
 import ciKiloAppReleasePolicy from '../../policy/ci-kilo-app-release.yaml';
 import ciKiloclawDevPushPolicy from '../../policy/ci-kiloclaw-dev-push.yaml';
 import ciKilocodeAppKeyPolicy from '../../policy/ci-kilocode-app-key.yaml';
@@ -80,6 +82,8 @@ const sources: Record<PolicyFile, string> = {
   'ci-cloud-agent-sentry.yaml': ciCloudAgentSentryPolicy,
   'ci-cloud-agent-sentry-staging.yaml': ciCloudAgentSentryStagingPolicy,
   'ci-kilo-app-release.yaml': ciKiloAppReleasePolicy,
+  'ci-kilo-app-release-notes.yaml': ciKiloAppReleaseNotesPolicy,
+  'ci-kilo-app-changelog-history.yaml': ciKiloAppChangelogHistoryPolicy,
   'ci-auto-docs.yaml': ciAutoDocsPolicy,
   'ci-kiloclaw-dev-push.yaml': ciKiloclawDevPushPolicy,
   'ci-db-migrate.yaml': ciDbMigratePolicy,

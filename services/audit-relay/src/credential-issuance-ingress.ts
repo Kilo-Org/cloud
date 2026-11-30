@@ -4,6 +4,7 @@ import {
   STS_CREDENTIAL_ISSUANCE_PUBLISH,
   STS_ISSUERS,
   decodeAuditBatch,
+  encodeAuditBatch,
 } from '@kilocode/sts-contracts';
 import { createVerifier, failureResponse, httpJwksSource, type Verifier } from '@kilocode/verify';
 import type { Env } from './env';
@@ -92,7 +93,7 @@ export async function handleCredentialIssuanceIngress(
     if (streamRefusal(batch, CREDENTIAL_ISSUANCE_QUEUES[deployment].web, deployment) !== null) {
       return reply(400, 'invalid_batch');
     }
-    envelope = body;
+    envelope = await encodeAuditBatch(batch);
   } catch {
     return reply(400, 'invalid_batch');
   }

@@ -1,3 +1,5 @@
+import { Buffer } from 'node:buffer';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import {
   AUDIT_BATCH_MAX_COMPRESSED_BYTES,
   LOCAL_STS_ISSUER,
@@ -16,8 +18,17 @@ import worker from '../src';
 import { CREDENTIAL_ISSUANCE_PATH } from '../src/credential-issuance-ingress';
 import type { Env } from '../src/env';
 import { deadLetterKey } from '../src/relay/archive';
-import { directBatchPrefix } from '../src/relay/direct-archive';
-import { auditEvent, axiomOk, env, eventIds, listObjectKeys, recordingFetch } from './helpers';
+import { canonicalJson } from '../src/relay/canonical';
+import { directBatchKey, directBatchPrefix } from '../src/relay/direct-archive';
+import {
+  auditEvent,
+  axiomOk,
+  env,
+  eventIds,
+  listObjectKeys,
+  recordingFetch,
+  uniqueStream,
+} from './helpers';
 
 const WEB_QUEUE = 'kilo-audit-credential-issuance-web-local';
 const UTS_QUEUE = 'kilo-audit-credential-issuance-uts-local';
@@ -74,6 +85,27 @@ function utsEvent(seq: number): AuditEvent {
 
 function batch(event: AuditEvent, stream = WEB_STREAM): AuditBatch {
   return { schemaVersion: 1, stream, fromSeq: 1, toSeq: 1, events: [event] };
+}
+
+function withDiscardedWireData(payload: AuditBatch): Uint8Array {
+  const json = `{"stream":"discarded.fixture.member",${JSON.stringify(payload).slice(1)}`;
+  const gzip = gzipSync(json);
+  gzip[3] |= 0x10; // RFC 1952 FCOMMENT; payload and CRC32 are unchanged.
+  return Buffer.concat([
+    gzip.subarray(0, 10),
+    Buffer.from('discarded.fixture.comment\0'),
+    gzip.subarray(10),
+  ]);
+}
+
+async function readCanonicalArchive(key: string): Promise<AuditBatch> {
+  const entry = await env.AUDIT_ARCHIVE.get(key);
+  if (entry === null) throw new Error('Missing archived batch');
+  const wire = new Uint8Array(await entry.arrayBuffer());
+  const parsed = await decodeAuditBatch(wire);
+  expect(wire[3]).toBe(0);
+  expect(gunzipSync(wire).toString()).toBe(canonicalJson(parsed));
+  return parsed;
 }
 
 function base64Url(bytes: Uint8Array): string {
@@ -197,12 +229,17 @@ it('enqueues only authenticated local Web receipts and reconciles the outbox, ho
     (await ingress(target, new Uint8Array(AUDIT_BATCH_MAX_COMPRESSED_BYTES + 1), webToken)).status
   ).toBe(413);
   expect(
-    (await ingress(target, await encodeAuditBatch(batch(utsEvent(1), UTS_STREAM)), webToken)).status
+    (await ingress(target, await encodeAuditBatch(batch(first, UTS_STREAM)), webToken)).status
   ).toBe(400);
   expect(queued).toEqual([]);
   expect(await listObjectKeys('streams/')).toEqual([]);
+  expect(
+    posted.requests.every(request => request.url === `${LOCAL_STS_ISSUER}/.well-known/jwks.json`)
+  ).toBe(true);
 
   const outbox: AuditRow[] = [{ seq: 1, event: first }];
+  const tainted = withDiscardedWireData(batch(first));
+  expect(await decodeAuditBatch(tainted)).toEqual(batch(first));
   let watermark = 0;
   const relay = () =>
     relayAudit({
@@ -215,7 +252,8 @@ it('enqueues only authenticated local Web receipts and reconciles the outbox, ho
         },
       },
       send: async payload => {
-        const response = await ingress(target, await encodeAuditBatch(payload), webToken);
+        const wire = payload.fromSeq === 1 ? tainted : await encodeAuditBatch(payload);
+        const response = await ingress(target, wire, webToken);
         if (response.status !== 202) throw new Error(`HTTP ${response.status}`);
       },
     });
@@ -232,17 +270,14 @@ it('enqueues only authenticated local Web receipts and reconciles the outbox, ho
 
   const [one, two] = queued;
   expect(queued).toHaveLength(2);
+  expect(one[3]).toBe(0);
+  expect(gunzipSync(one).toString()).toBe(gunzipSync(bytes).toString());
   await deliver(WEB_QUEUE, two);
   await deliver(WEB_QUEUE, one);
   await deliver(`${WEB_QUEUE}-dlq`, one);
   const keys = (await listObjectKeys(directBatchPrefix(WEB_STREAM))).sort();
   expect(keys).toHaveLength(2);
-  const copies = [];
-  for (const key of keys) {
-    const entry = await env.AUDIT_ARCHIVE.get(key);
-    if (entry === null) throw new Error('Missing archived batch');
-    copies.push(await decodeAuditBatch(await entry.arrayBuffer()));
-  }
+  const copies = await Promise.all(keys.map(readCanonicalArchive));
   expect(copies.map(copy => [copy.fromSeq, copy.toSeq])).toEqual([
     [1, 1],
     [2, 3],
@@ -283,7 +318,10 @@ it('allows only UTS completions on its exact environment queue and refuses relab
     events: [utsEvent(1), access],
   };
   const acceptedIds = valid.events.map(event => event.id);
-  await deliver(UTS_QUEUE, await encodeAuditBatch(valid));
+  const tainted = withDiscardedWireData(valid);
+  expect(await decodeAuditBatch(tainted)).toEqual(valid);
+  await deliver(UTS_QUEUE, tainted);
+  expect(await readCanonicalArchive(await directBatchKey(UTS_STREAM, valid))).toEqual(valid);
   expect(sink.requests.map(eventIds)).toEqual([acceptedIds]);
   const acceptedKeys = await listObjectKeys('streams/');
   const privateLabel = utsEvent(1);
@@ -330,4 +368,40 @@ it('allows only UTS completions on its exact environment queue and refuses relab
   expect(await listObjectKeys('streams/')).toEqual(acceptedKeys);
   expect(await listObjectKeys(directBatchPrefix(UTS_STREAM))).toHaveLength(1);
   expect(sink.requests.map(eventIds)).toEqual([acceptedIds]);
+});
+
+it('quarantines a malformed C4 marker on a legacy queue without retaining its wire body', async () => {
+  const sink = recordingFetch(axiomOk);
+  vi.stubGlobal('fetch', sink.impl);
+  const queue = 'kilo-audit';
+  const stream = uniqueStream('malformed-c4');
+  const event = auditEvent(1);
+  const malformed = {
+    ...batch(event, stream),
+    events: [
+      {
+        ...event,
+        type: TYPE,
+        data: {
+          ...event.data,
+          actor: { ...event.data.actor, unexpected: 'fixture-only private label' },
+        },
+      },
+    ],
+  };
+  const before = await listObjectKeys(directBatchPrefix(stream));
+  const rejected = await deliver(queue, gzipSync(JSON.stringify(malformed)));
+  expect(await (await env.AUDIT_ARCHIVE.get(rejected))?.text()).toBe(
+    JSON.stringify({ queue, reason: 'undecodable' })
+  );
+  expect(await listObjectKeys(directBatchPrefix(stream))).toEqual(before);
+  expect(sink.requests).toEqual([]);
+
+  const legacy = batch(event, stream);
+  const wire = withDiscardedWireData(legacy);
+  await deliver(queue, wire);
+  const stored = await env.AUDIT_ARCHIVE.get(await directBatchKey(stream, legacy));
+  if (stored === null) throw new Error('Missing legacy archive batch');
+  expect(new Uint8Array(await stored.arrayBuffer())).toEqual(new Uint8Array(wire));
+  expect(sink.requests.map(eventIds)).toEqual([[event.id]]);
 });

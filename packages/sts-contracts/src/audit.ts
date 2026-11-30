@@ -169,16 +169,17 @@ export async function encodeAuditBatch(batch: AuditBatch): Promise<Uint8Array> {
   return compressed;
 }
 
-/**
- * Decodes and validates a queue message body produced by `encodeAuditBatch`. Throws
- * `AuditBatchDecompressionLimitError` without reading further once the body inflates past
- * `AUDIT_BATCH_MAX_DECOMPRESSED_BYTES`.
- */
-export async function decodeAuditBatch(body: ArrayBuffer | Uint8Array): Promise<AuditBatch> {
+/** Inflates and parses bounded queue JSON without accepting it as an audit batch. */
+export async function decodeAuditBatchJson(body: ArrayBuffer | Uint8Array): Promise<unknown> {
   const bytes = arrayBufferView(body instanceof Uint8Array ? body : new Uint8Array(body));
   const json = await readAtMost(
     transformed(bytes, new DecompressionStream('gzip')),
     AUDIT_BATCH_MAX_DECOMPRESSED_BYTES
   );
-  return AuditBatchSchema.parse(JSON.parse(new TextDecoder().decode(json)));
+  return JSON.parse(new TextDecoder().decode(json));
+}
+
+/** Decodes the bounded JSON and validates it as a queue audit batch. */
+export async function decodeAuditBatch(body: ArrayBuffer | Uint8Array): Promise<AuditBatch> {
+  return AuditBatchSchema.parse(await decodeAuditBatchJson(body));
 }

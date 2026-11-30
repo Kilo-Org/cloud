@@ -56,19 +56,27 @@ for (const deployment of ['production', 'staging', 'local'] as const) {
   }
 }
 
-function hasReceiptMarker(batch: AuditBatch): boolean {
+function hasEventMarker(event: unknown): boolean {
   return (
-    batch.stream.startsWith(CREDENTIAL_ISSUANCE_STREAM) ||
-    batch.events.some(
-      event =>
-        event.type === CREDENTIAL_ISSUANCE_TYPE ||
-        event.source.startsWith(CREDENTIAL_ISSUANCE_SOURCE)
-    )
+    typeof event === 'object' &&
+    event !== null &&
+    (('type' in event && event.type === CREDENTIAL_ISSUANCE_TYPE) ||
+      ('source' in event &&
+        typeof event.source === 'string' &&
+        event.source.startsWith(CREDENTIAL_ISSUANCE_SOURCE)))
   );
 }
 
-export function isCredentialIssuanceDelivery(queue: string, batch: AuditBatch | null): boolean {
-  return RECEIPT_QUEUES.has(queue) || (batch !== null && hasReceiptMarker(batch));
+export function isCredentialIssuanceDelivery(queue: string, batch: unknown): boolean {
+  if (RECEIPT_QUEUES.has(queue)) return true;
+  if (typeof batch !== 'object' || batch === null) return false;
+  return (
+    ('stream' in batch &&
+      typeof batch.stream === 'string' &&
+      batch.stream.startsWith(CREDENTIAL_ISSUANCE_STREAM)) ||
+    hasEventMarker(batch) ||
+    ('events' in batch && Array.isArray(batch.events) && batch.events.some(hasEventMarker))
+  );
 }
 
 const QUEUE_PRODUCERS: ReadonlyMap<string, Producer> = new Map([

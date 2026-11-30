@@ -1,5 +1,4 @@
-import { decodeAuditBatch } from '@kilocode/sts-contracts';
-import type { AuditBatch } from '@kilocode/sts-contracts';
+import { AuditBatchSchema, decodeAuditBatchJson, type AuditBatch } from '@kilocode/sts-contracts';
 import type { Env } from './env';
 import { deadLetterKey, putImmutable, readBackExact } from './relay/archive';
 import { AxiomDeliveryError, deliverBatch } from './relay/direct-archive';
@@ -63,15 +62,31 @@ export async function handleQueue(batch: MessageBatch<unknown>, env: Env): Promi
 
 async function handleMessage(message: Message<unknown>, queue: string, env: Env): Promise<void> {
   const bytes = toBytes(message.body);
-  const auditBatch = bytes === null ? null : await decodeMessage(bytes);
-  if (auditBatch === null || bytes === null) {
-    await quarantine(message, queue, null, 'undecodable', env);
+  const decoded = bytes === null ? message.body : await decodeMessage(bytes);
+  const parsed = bytes === null ? null : AuditBatchSchema.safeParse(decoded);
+  if (bytes === null || !parsed?.success) {
+    await quarantine(
+      message,
+      queue,
+      null,
+      'undecodable',
+      env,
+      isCredentialIssuanceDelivery(queue, decoded)
+    );
     return;
   }
+  const auditBatch = parsed.data;
 
   const refusal = streamRefusal(auditBatch, queue, env.AUDIT_ENVIRONMENT);
   if (refusal !== null) {
-    await quarantine(message, queue, auditBatch, `refused_${refusal}`, env);
+    await quarantine(
+      message,
+      queue,
+      auditBatch,
+      `refused_${refusal}`,
+      env,
+      isCredentialIssuanceDelivery(queue, auditBatch)
+    );
     return;
   }
 
@@ -155,9 +170,9 @@ async function quarantine(
   queue: string,
   auditBatch: AuditBatch | null,
   reason: string,
-  env: Env
+  env: Env,
+  metadataOnly: boolean
 ): Promise<void> {
-  const metadataOnly = isCredentialIssuanceDelivery(queue, auditBatch);
   const log = {
     queue,
     stream: metadataOnly ? null : (auditBatch?.stream ?? null),
@@ -232,9 +247,9 @@ function rawBytes(body: unknown): Uint8Array {
   }
 }
 
-async function decodeMessage(bytes: Uint8Array): Promise<AuditBatch | null> {
+async function decodeMessage(bytes: Uint8Array): Promise<unknown> {
   try {
-    return await decodeAuditBatch(bytes);
+    return await decodeAuditBatchJson(bytes);
   } catch {
     return null;
   }

@@ -1026,8 +1026,8 @@ services/cloud-agent-next/src/router/handlers/session-worktree.test.ts	1a5db26cf
 services/cloud-agent-next/src/runtime-credential-proxy-diagnostics.ts	f7b34726b78cf74cc1891a3a9121742f4977fee6fa7f81c3595baf53dcd27960	none
 services/cloud-agent-next/src/runtime-credential-proxy-rpc.test.ts	ee71c7ebe18c8e9bd80800ad839a918f6d15c54743015866871911f87b2c38ea	none
 services/cloud-agent-next/src/runtime-credential-proxy-rpc.ts	f85ce8d3432809d1d012be65719d5e5344e2d771eb1816390fe064888742a5e5	none
-services/cloud-agent-next/src/runtime-credential-proxy.test.ts	d33b190dd9825a9e62ec703dc415310f244758a225234749b36f983783117d65	none
-services/cloud-agent-next/src/runtime-credential-proxy.ts	f541989e4f90086a0fe8d4d987269d23be7ed45e1b711e346250807deccb0a5b	none
+services/cloud-agent-next/src/runtime-credential-proxy.test.ts	1d8b461bc76919a9b6efb342c933f62096b59146c8336775b9eb87670f7ab21f	none
+services/cloud-agent-next/src/runtime-credential-proxy.ts	6ddfcd616b3b96532c1480e89f17c20420e9e39b6412d571387ed7ab469c0e79	none
 services/cloud-agent-next/src/sandbox-containers/main-process.ts	68690d8031df1866587b2d02ae18e4240bc190666a82255d0d71abc2aa933c27	none
 services/cloud-agent-next/src/sandbox-control/credential-admission.ts	2668cbb1a59fca7088944b88f77167d009bef584ffa1336dbbfb4be66f7000b7	none
 services/cloud-agent-next/src/sandbox-control/downloaded-startup.test.ts	c8047f69fe241dd3fb9414604344876c8aa8c3af3cba17deeee6cb1a5c1d5f01	none
@@ -1069,8 +1069,8 @@ services/cloud-agent-next/src/scm-broker/vercel-policy.ts	70b617de650431df4b7586
 services/cloud-agent-next/src/scm-broker/vercel-route.ts	fa158acc3be24650ac21389b8c1c574eeb2a776b5e39eea45286e7e7bc7459f0	none
 services/cloud-agent-next/src/secrets.ts	d18cfea20f2fe671b8a1a77b7282a2baa20c80855843552211f0dc83cdf88902	none
 services/cloud-agent-next/src/server-vercel-egress.test.ts	cafc07d347da1e7cc7aa1fac188cc82199c680b84fdf0b0f7e83fcffaa55a742	none
-services/cloud-agent-next/src/server.test.ts	b53046d56b6c690f38586ded7eee9d08b7a48605f710693b13816268608c475c	none
-services/cloud-agent-next/src/server.ts	6dc3587f1a4168fdf028b35aef05f3789a2f5f39915a38f5ec7a1393fc28f19e	none
+services/cloud-agent-next/src/server.test.ts	a8536364065e222b8d897aa9a7d0d67dbf41a55c09902c8589f0d6e53653a92b	none
+services/cloud-agent-next/src/server.ts	a3588bcb76db0812d983a80ee547bc8b55cab70bbb5639de68bb1e8abde17fa2	none
 services/cloud-agent-next/src/session-prepare.test.ts	9701765cc56813c133a66544ce67eb0088a9275a7966ff6de6df2006b57d5d93	none
 services/cloud-agent-next/src/session-sync-authorization.ts	3e7e2722e42c01feac93bc118f63ffd7978761681e34cc454fc886cdda36c6a0	none
 services/cloud-agent-next/src/session/runtime-authorization-diagnostics.ts	4365b792885059ebacfa40ec436bb5f74e3d1774110eb360839d917f50fc6ed7	none

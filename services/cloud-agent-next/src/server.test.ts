@@ -106,7 +106,8 @@ vi.mock('./telemetry/open-stock.js', () => ({
   runCloudAgentOpenStockCollection: runCloudAgentOpenStockCollectionMock,
 }));
 
-vi.mock('./middleware/auth.js', () => ({
+vi.mock(import('./middleware/auth.js'), async importOriginal => ({
+  ...(await importOriginal()),
   authMiddleware: vi.fn(),
 }));
 

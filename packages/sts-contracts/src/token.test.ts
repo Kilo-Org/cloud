@@ -259,6 +259,7 @@ describe('STS scope registry', () => {
           'uts:browser-sessions.end',
           'uts:api-credentials.revoke',
           'uts:token-exchange',
+          'uts:bot-token.mint',
         ],
       },
       'ai-gateway-secure-proxy': { scopes: ['ai-gateway-secure-proxy:request.forward'] },

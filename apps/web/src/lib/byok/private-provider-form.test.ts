@@ -462,6 +462,77 @@ describe('updating models with an import', () => {
     expect([...row.flags].sort()).toEqual(['reasoning', 'recommended']);
   });
 
+  test('keeps the current value of everything the import guessed', () => {
+    const existing = [toPrivateModelRow(stored)];
+    const imported = {
+      ...MODEL,
+      name: 'Guessed name',
+      context_length: 200000,
+      max_completion_tokens: 16000,
+      flags: ['reasoning' as const],
+    };
+
+    const [row] = mergeImportedModels(existing, [
+      {
+        ...imported,
+        guessed: ['name', 'context_length', 'max_completion_tokens', 'vision', 'reasoning'],
+      },
+    ]);
+
+    expect(row).toMatchObject({
+      name: 'Old name',
+      context_length: '100000',
+      max_completion_tokens: '8000',
+    });
+    expect(row.flags).toEqual(['recommended', 'vision']);
+
+    const [partial] = mergeImportedModels(existing, [
+      { ...imported, guessed: ['context_length', 'vision'] },
+    ]);
+
+    expect(partial).toMatchObject({
+      name: 'Guessed name',
+      context_length: '100000',
+      max_completion_tokens: '16000',
+    });
+    expect([...partial.flags].sort()).toEqual(['reasoning', 'recommended', 'vision']);
+  });
+
+  test('gives new rows the guessed values, without the guess list', () => {
+    const [row] = mergeImportedModels(
+      [toPrivateModelRow()],
+      [{ ...MODEL, name: 'Default', flags: ['reasoning'], guessed: ['name', 'reasoning'] }]
+    );
+
+    expect(row).toMatchObject({ name: 'Default', flags: ['reasoning'] });
+    expect(row).not.toHaveProperty('guessed');
+  });
+
+  test('keeps the guessed values when a models.dev proposal updates a row', () => {
+    const form = {
+      ...toPrivateProviderForm(null),
+      models: [toPrivateModelRow(stored)],
+    };
+
+    const applied = applyModelsDevProposal(
+      form,
+      {
+        name: 'P',
+        base_url: 'https://p.example.com/v1',
+        api_kinds: ['chat_completions'],
+        client_provider: 'openrouter',
+        reasoning_format: 'reasoning-details',
+      },
+      [{ ...MODEL, context_length: 1, max_completion_tokens: 1, guessed: ['context_length'] }]
+    );
+
+    expect(applied.models[0]).toMatchObject({
+      context_length: '100000',
+      max_completion_tokens: '1',
+    });
+    expect(applied.models[0]).not.toHaveProperty('guessed');
+  });
+
   test('keeps the name when the import has none, and matches the trimmed upstream id', () => {
     const [row] = mergeImportedModels(
       [toPrivateModelRow({ ...stored, internal_id: ' My-Model ' })],

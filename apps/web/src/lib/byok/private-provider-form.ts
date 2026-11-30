@@ -17,6 +17,7 @@ import {
 import type * as z from 'zod';
 import { formatZodIssues } from '@/lib/zod/format-zod-error';
 import { API_KIND_LABELS } from '@/lib/api-kind-labels';
+import type { ImportedByokPrivateModel } from '@/lib/byok/types';
 
 export type ByokPrivateProviderCredentialsType = ByokPrivateProviderCredentials['type'];
 
@@ -468,22 +469,31 @@ export type ImportMergeOptions = {
   updateRouteSettings?: boolean;
 };
 
-/** The import's values for an existing row; the id, catalog mode and prompt cache key stay. */
+/**
+ * The import's values for an existing row; the id, catalog mode and prompt cache key stay, and so
+ * does every value the import guessed rather than read from its source.
+ */
 function updateImportedRow(
   row: PrivateModelRow,
-  model: ByokPrivateModel,
+  model: ImportedByokPrivateModel,
   updateRouteSettings: boolean
 ): PrivateModelRow {
+  const guessed = new Set(model.guessed);
   let flags = row.flags;
   for (const flag of ['vision', 'reasoning'] as const) {
+    if (guessed.has(flag)) continue;
     const enabled = model.flags?.includes(flag) ?? false;
     if (flags.includes(flag) !== enabled) flags = setPrivateModelFlag(flags, flag, enabled);
   }
   return {
     ...row,
-    name: model.name ?? row.name,
-    context_length: String(model.context_length),
-    max_completion_tokens: String(model.max_completion_tokens),
+    name: guessed.has('name') ? row.name : (model.name ?? row.name),
+    context_length: guessed.has('context_length')
+      ? row.context_length
+      : String(model.context_length),
+    max_completion_tokens: guessed.has('max_completion_tokens')
+      ? row.max_completion_tokens
+      : String(model.max_completion_tokens),
     flags,
     ...(updateRouteSettings && {
       base_url: model.base_url ?? '',
@@ -502,10 +512,10 @@ function updateImportedRow(
  */
 export function mergeImportedModels(
   rows: PrivateModelRow[],
-  imported: ByokPrivateModel[],
+  imported: ImportedByokPrivateModel[],
   options: ImportMergeOptions = {}
 ): PrivateModelRow[] {
-  const importedByInternalId = new Map<string, ByokPrivateModel>();
+  const importedByInternalId = new Map<string, ImportedByokPrivateModel>();
   for (const model of imported) {
     if (!importedByInternalId.has(model.internal_id)) {
       importedByInternalId.set(model.internal_id, model);
@@ -621,7 +631,7 @@ function pinProviderSettings(
 export function applyModelsDevProposal(
   form: PrivateProviderForm,
   definition: ModelsDevProposalSettings,
-  selectedModels: ByokPrivateModel[],
+  selectedModels: ImportedByokPrivateModel[],
   options: Pick<ImportMergeOptions, 'removeUnlistedFrom'> = {}
 ): PrivateProviderForm {
   const baseUrl = definition.base_url.trim();

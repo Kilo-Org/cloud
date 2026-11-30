@@ -18,7 +18,6 @@ import {
   BYOK_PRIVATE_PROVIDER_MAX_MODELS,
   BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS,
   type ByokPrivateProviderDefinition,
-  type ByokPrivateModel,
   type ByokPrivateProviderReasoningFormat,
   type ByokPrivateProviderRequestFormat,
   type CustomLlmApiKind,
@@ -75,6 +74,7 @@ import {
 } from '@/lib/byok/private-provider-form';
 import { findPrivateProviderOriginChanges } from '@/lib/byok/private-provider-origin';
 import { API_KIND_LABELS } from '@/lib/api-kind-labels';
+import type { ImportedByokPrivateModel } from '@/lib/byok/types';
 import { ByokPrivateProviderImportDialog } from './ByokPrivateProviderImportDialog';
 import { ByokPrivateProviderModelsDevDialog } from './ByokPrivateProviderModelsDevDialog';
 import {
@@ -807,7 +807,7 @@ function ByokPrivateProviderForm({
   const [replacingCredentials, setReplacingCredentials] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const [importedModels, setImportedModels] = useState<{
-    models: ByokPrivateModel[];
+    models: ImportedByokPrivateModel[];
     truncated: boolean;
   } | null>(null);
   const [modelsDevOpen, setModelsDevOpen] = useState(false);

@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import type { ByokPrivateModel } from '@kilocode/db/schema-types';
+import type { ImportedByokPrivateModel } from '@/lib/byok/types';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -31,7 +31,7 @@ export function ByokPrivateProviderImportDialog({
   onClose,
 }: {
   /** The models the private provider lists. */
-  models: ByokPrivateModel[];
+  models: ImportedByokPrivateModel[];
   /** The list may hold more models than were read. */
   truncated: boolean;
   /** The models in the form; those the private provider lists are updated, the others added. */
@@ -39,7 +39,10 @@ export function ByokPrivateProviderImportDialog({
   /** How many more new models the private provider can take. */
   capacity: number;
   /** `removeUnlistedFrom` is set when the models the private provider no longer lists go. */
-  onImport: (models: ByokPrivateModel[], removeUnlistedFrom: ReadonlySet<string> | null) => void;
+  onImport: (
+    models: ImportedByokPrivateModel[],
+    removeUnlistedFrom: ReadonlySet<string> | null
+  ) => void;
   onClose: () => void;
 }) {
   const listedInternalIds = useMemo(() => new Set(rows.map(row => row.internal_id.trim())), [rows]);

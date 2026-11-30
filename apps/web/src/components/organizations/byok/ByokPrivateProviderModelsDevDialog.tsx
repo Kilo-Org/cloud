@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import type { ByokPrivateModel } from '@kilocode/db/schema-types';
+
 import { Info, TriangleAlert } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -34,6 +34,7 @@ import {
 } from '@/lib/byok/private-provider-form';
 import type {
   ByokPrivateProviderModelsDevProposal,
+  ImportedByokPrivateModel,
   ModelsDevProviderSummary,
   ProposedByokPrivateProviderDefinition,
 } from '@/lib/byok/types';
@@ -46,7 +47,7 @@ export type AppliedModelsDevProposal = {
   /** With the placeholders filled in. */
   definition: ProposedByokPrivateProviderDefinition;
   /** The models the user selected. */
-  models: ByokPrivateModel[];
+  models: ImportedByokPrivateModel[];
   /** Set when the models models.dev no longer lists go: the upstream ids it lists. */
   removeUnlistedFrom: ReadonlySet<string> | null;
   credentials_type: ByokPrivateProviderModelsDevProposal['credentials_type'];

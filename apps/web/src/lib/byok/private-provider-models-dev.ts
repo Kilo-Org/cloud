@@ -41,6 +41,8 @@ import {
 import { listModelsDevPlaceholders } from '@/lib/byok/private-provider-models-dev-placeholders';
 import type {
   ByokPrivateProviderModelsDevProposal,
+  ImportedByokPrivateModel,
+  ImportedModelGuess,
   ModelsDevProviderSummary,
 } from '@/lib/byok/types';
 
@@ -505,13 +507,20 @@ export async function proposeByokPrivateProviderFromModelsDev(
   );
   const ids = await assignPublicIds(candidates, catalogIds, options.isServableCatalogModelId);
 
-  const models = candidates.map(({ raw, internalId, route }, index): ByokPrivateModel => {
+  const models = candidates.map(({ raw, internalId, route }, index): ImportedByokPrivateModel => {
     // models.dev states an unknown limit as 0 for some models; the defaults apply instead.
+    const contextLength = positiveLimit(raw.context_length);
+    const maxCompletionTokens = positiveLimit(raw.max_completion_tokens);
     const normalized = normalizeRawModel({
       ...raw,
-      context_length: positiveLimit(raw.context_length),
-      max_completion_tokens: positiveLimit(raw.max_completion_tokens),
+      context_length: contextLength,
+      max_completion_tokens: maxCompletionTokens,
     });
+    const guessed: ImportedModelGuess[] = [
+      ...(raw.name?.trim() ? [] : (['name'] as const)),
+      ...(contextLength === undefined ? (['context_length'] as const) : []),
+      ...(maxCompletionTokens === undefined ? (['max_completion_tokens'] as const) : []),
+    ];
     const name = normalized.name.trim().slice(0, MAX_NAME_LENGTH);
     return {
       id: ids[index],
@@ -520,6 +529,7 @@ export async function proposeByokPrivateProviderFromModelsDev(
       ...(normalized.flags && { flags: normalized.flags }),
       context_length: normalized.context_length,
       max_completion_tokens: normalized.max_completion_tokens,
+      ...(guessed.length > 0 && { guessed }),
       ...toRouteOverrides(route, providerRoute),
     };
   });

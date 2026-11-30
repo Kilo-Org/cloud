@@ -1,7 +1,5 @@
-import {
-  type ByokPrivateProviderCredentials,
-  type ByokPrivateModel,
-} from '@kilocode/db/schema-types';
+import { type ByokPrivateProviderCredentials } from '@kilocode/db/schema-types';
+import type { ImportedByokPrivateModel } from '@/lib/byok/types';
 import { resolveByokPrivateProviderUpstreamAuth } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/direct-provider';
 import {
   MAX_LISTED_MODELS,
@@ -222,7 +220,7 @@ export async function fetchByokPrivateProviderModels({
 }: {
   baseUrl: string;
   credentials: ByokPrivateProviderCredentials;
-}): Promise<{ models: ByokPrivateModel[]; truncated: boolean }> {
+}): Promise<{ models: ImportedByokPrivateModel[]; truncated: boolean }> {
   const deadline = Date.now() + MODEL_LIST_BUDGET_MS;
   const entries: unknown[] = [];
   const visited = new Set<string>();

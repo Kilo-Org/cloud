@@ -1,8 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
-import {
-  ByokPrivateProviderDefinitionSchema,
-  type ByokPrivateModel,
-} from '@kilocode/db/schema-types';
+import { ByokPrivateProviderDefinitionSchema } from '@kilocode/db/schema-types';
+import type { ImportedByokPrivateModel } from '@/lib/byok/types';
 import {
   listModelsDevProvidersForPrivateProvider,
   proposeByokPrivateProviderFromModelsDev,
@@ -207,7 +205,7 @@ async function propose(providerId: string, options = noCatalogIds) {
   return proposal;
 }
 
-function modelById(models: ByokPrivateModel[], id: string) {
+function modelById(models: ImportedByokPrivateModel[], id: string) {
   const model = models.find(model => model.id === id);
   if (!model) throw new Error(`no model ${id} in ${models.map(model => model.id).join(', ')}`);
   return model;
@@ -318,6 +316,16 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
       context_length: 200_000,
       max_completion_tokens: 32_000,
     });
+  });
+
+  test('marks the name and limits models.dev does not state as guessed', async () => {
+    const { definition } = await propose('openai');
+    const guessed = (id: string) => modelById(definition.models, id)?.guessed;
+
+    expect(guessed('gpt-6')).toBeUndefined();
+    expect(guessed('gpt-6-mini')).toEqual(['max_completion_tokens']);
+    expect(guessed('gpt-6-nano')).toEqual(['name', 'context_length', 'max_completion_tokens']);
+    expect(guessed('gpt-6.mini')).toEqual(['context_length', 'max_completion_tokens']);
   });
 
   test('strips a trailing slash from the models.dev API root and sets the reasoning format', async () => {

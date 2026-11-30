@@ -848,6 +848,7 @@ describe('BYOK private providers', () => {
           context_length: 64000,
           max_completion_tokens: 32000,
           flags: ['reasoning'],
+          guessed: ['max_completion_tokens', 'vision', 'reasoning'],
         },
       ]);
       expect(upstream.calls).toHaveLength(1);

@@ -4,47 +4,60 @@ import { modelsByProvider, organizations } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { getPostgresErrorCode } from '@/lib/db-errors';
+import {
+  MODEL_ALLOW_LIST_VERSION,
+  readModelAllowList,
+} from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 import { buildModelIdToProviderSlugsIndex } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 
 /*
- * `model_allow_list` is populated ahead of switching model enforcement from `model_deny_list`
- * to an allow list, so that a missed or failed provider sync leaves a new model disabled instead
- * of enabled. Nothing reads it for an access decision yet.
+ * An enterprise organization's model access is enforced from `model_allow_list`
+ * (`getEnforcedModelAllowList` in `@kilocode/web-shared/lib/organizations/organization-model-allow-list`),
+ * so a model new to the catalog stays disabled until a writer adds it: a missed or failed provider
+ * sync fails closed. An organization whose list is not initialized falls back to its deny list.
  *
- * For an enterprise organization it holds the sorted, normalized ids (`normalizeModelId`) of the
- * models in the current `models_by_provider` snapshot, counting only providers Kilo routes to (the
- * same index as `buildModelIdToProviderSlugsIndex` and `computeSnapshotDiff`), minus the
- * organization's `model_deny_list`. It is a model-level list only: `provider_allow_list` stays a
- * separate gate, so a model that only a disallowed provider serves can still be on it. Models that
- * bypass model policy, such as private custom LLMs and direct BYOK models, are not in the snapshot
- * and so not on it; snapshot models such as `kilo-auto/*` are listed like any other model.
+ * The list holds the sorted, normalized ids (`normalizeModelId`) of the models in the current
+ * `models_by_provider` snapshot that the organization admits, counting only providers Kilo routes
+ * to (the same index as `buildModelIdToProviderSlugsIndex` and `computeSnapshotDiff`). It is a
+ * model-level list only: `provider_allow_list` stays a separate gate, so a model that only a
+ * disallowed provider serves can still be on it. Models that bypass model policy, such as private
+ * custom LLMs and direct BYOK models, are not in the snapshot and so not on it. It is trusted only
+ * when `model_allow_list_version` is set (`readModelAllowList`), and every writer sets the marker in
+ * the same write as the list (`withModelAllowList`).
  *
- * The `model_allow_list` key was used before, with different semantics, by a feature removed in
- * April 2026, and some organizations still carry those stale values. The list is therefore trusted
- * only when `model_allow_list_version` is `MODEL_ALLOW_LIST_VERSION` (`readModelAllowList`); an
- * unmarked list counts as not initialized and is overwritten. Every writer sets the marker in the
- * same write as the list (`withModelAllowList`).
+ * Which list holds the admin's intent depends on `disable_new_models`, and the other one is
+ * derived from it and the catalog:
+ * - Without the policy, `model_deny_list` holds the models the admin disabled, and the allow list
+ *   is the catalog minus it. New catalog models are therefore added, and a model the admin disabled
+ *   stays off because it stays on the deny list.
+ * - With the policy, the allow list holds the models the organization may use, and new catalog
+ *   models are never added to it. `model_deny_list` mirrors it for the admin-facing readers (the
+ *   web and mobile forms, audit diffs and older clients): every catalog model not on the allow
+ *   list is appended to it (`policyModelAccessLists`). The mirror is not read for safety, so a
+ *   mirror write that is missed only delays what admins see; the next reconcile repairs it.
+ * Enforcement also refuses a model on the deny list, and writers keep the two lists disjoint.
  *
- * Writers keep it in step with the deny list:
- * - `updateAllowLists` recomputes it from the current snapshot whenever it writes the deny list,
- *   and clears it with its marker when there is no snapshot yet.
+ * Writers:
+ * - `updateAllowLists` takes the allow list, the deny list or both from the client and derives the
+ *   other one (`modelAccessListsForUpdate`). It clears the list with its marker when there is no
+ *   snapshot yet.
+ * - `updateNewModelsPolicy` recomputes the list as the catalog minus the deny list when the policy
+ *   is turned on. Turning it off needs no write, because the mirror already denies every catalog
+ *   model the allow list leaves out.
  * - Each provider sync first applies its catalog change (`logAutoModelChangesForAllOrgs`): for an
- *   organization with `disable_new_models` it adds the models new to the catalog unless they are
- *   denied, which includes the models it denies in the same row-locked write, and drops models that
- *   left the catalog (`modelAllowListAfterSync`). An unmarked list of such an organization is
- *   initialized there from the current catalog minus the updated deny list.
- * - Then it reconciles the rest in batched, set-based updates (`reconcileModelAllowLists`): every
- *   enterprise organization without `disable_new_models` gets the catalog minus its deny list, and
- *   every organization with the policy whose list is still unmarked is initialized from the
- *   catalog without the models new to it this cycle, minus its deny list. Such an organization is
- *   one whose catalog-change write failed or that the step did not see, so a model the cycle should
- *   have disabled stays off, which is the safe direction for that policy. A model the step did
- *   disable is on the deny list, which was written first, so it stays off too.
+ *   organization with the policy that gains models it audits as disabled, the same row-locked write
+ *   records them on the deny list and updates both lists (`modelAccessListsAfterSync`).
+ * - Then it reconciles every enterprise organization in batched, set-based updates
+ *   (`reconcileModelAllowLists`) with the same rules: without the policy the list becomes the
+ *   catalog minus the deny list; with it the list keeps only catalog models that are not denied,
+ *   and the mirror is completed. An organization with the policy whose list is still unmarked is
+ *   initialized from the catalog without the models new to it this cycle, minus its deny list, so
+ *   a model the cycle should have disabled stays off.
  *   The pass runs every cycle, whether or not the catalog changed: when every list is current it
  *   is a snapshot id read and one read query that write nothing, and running it every cycle also
- *   finishes a backlog an earlier cycle left and repairs lists that unlocked settings writers
- *   reverted, without state kept between cycles. It has a time budget
+ *   finishes a backlog an earlier cycle left and repairs lists and mirrors that failed or unlocked
+ *   writes left behind, without state kept between cycles. It has a time budget
  *   (`MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS`, well under the cron's limit) and leaves what it does
  *   not reach to the next cycle.
  */
@@ -52,15 +65,6 @@ import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-g
 type Executor = typeof db | DrizzleTransaction;
 
 export type ModelCatalog = { snapshotId: number; modelIds: ReadonlySet<string> };
-
-export const MODEL_ALLOW_LIST_VERSION = 1;
-
-/** The organization's `model_allow_list`, or `undefined` when it is absent or unmarked. */
-export function readModelAllowList(settings: OrganizationSettings): readonly string[] | undefined {
-  return settings.model_allow_list_version === MODEL_ALLOW_LIST_VERSION
-    ? settings.model_allow_list
-    : undefined;
-}
 
 /**
  * `settings` with `modelAllowList` and its marker, or with both cleared when `modelAllowList` is
@@ -91,67 +95,148 @@ export function computeModelAllowList(
   return [...new Set(catalogModelIds)].filter(modelId => !denied.has(modelId)).toSorted();
 }
 
-/**
- * The allow list after the catalog moved from `previousCatalog` to `currentCatalog`: models new
- * to the catalog are added unless denied, and models no longer in it are dropped. Denied models
- * are always left out, so a model the sync just denied never gets on the list. An uninitialized
- * list is computed from the current catalog.
- */
-export function updateModelAllowListForCatalogChange(params: {
-  modelAllowList: readonly string[] | undefined;
-  modelDenyList: readonly string[] | undefined;
-  previousCatalog: ReadonlySet<string>;
-  currentCatalog: ReadonlySet<string>;
-}): string[] {
-  const { modelAllowList, modelDenyList, previousCatalog, currentCatalog } = params;
-  if (modelAllowList === undefined) {
-    return computeModelAllowList(currentCatalog, modelDenyList);
-  }
-  const denied = new Set((modelDenyList ?? []).map(normalizeModelId));
-  const next = new Set<string>();
-  for (const modelId of modelAllowList.map(normalizeModelId)) {
-    if (currentCatalog.has(modelId) && !denied.has(modelId)) next.add(modelId);
-  }
-  for (const modelId of currentCatalog) {
-    if (!previousCatalog.has(modelId) && !denied.has(modelId)) next.add(modelId);
-  }
-  return [...next].toSorted();
+function normalizedSet(modelIds: readonly string[] | undefined): Set<string> {
+  return new Set((modelIds ?? []).map(normalizeModelId));
 }
 
 /**
- * The allow list a provider sync writes for an organization, after the catalog moved from
- * `previousCatalog` to `currentCatalog`:
- * - Without `disable_new_models` it is recomputed from the current catalog and deny list, which
- *   also repairs a list that missed an earlier sync.
- * - With the policy, it follows only this catalog change, so a model an earlier sync missed stays
- *   off the list, which is the safe direction for that policy.
- * - When a newer snapshot has already been published (`superseded`), the newer sync owns the
- *   catalog change, so denied models are only removed. Returns `undefined` to leave an
- *   uninitialized list alone.
- * `modelAllowList` is the trusted list (`readModelAllowList`), so an unmarked list counts as
- * uninitialized.
+ * The lists of an organization with `disable_new_models`, where `modelAllowList` is authoritative:
+ * the allow list keeps only catalog models that are not denied, and every catalog model it leaves
+ * out that is not denied yet is appended to the deny list, sorted, so the deny list mirrors what
+ * is enforced. Existing deny entries are kept as they are.
  */
-export function modelAllowListAfterSync(params: {
+export function policyModelAccessLists(params: {
+  modelAllowList: Iterable<string>;
+  modelDenyList: readonly string[] | undefined;
+  catalog: ReadonlySet<string>;
+}): { modelAllowList: string[]; modelDenyList: string[] } {
+  const { catalog } = params;
+  const modelDenyList = params.modelDenyList ?? [];
+  const denied = normalizedSet(modelDenyList);
+  const allowed = new Set(
+    [...params.modelAllowList]
+      .map(normalizeModelId)
+      .filter(modelId => catalog.has(modelId) && !denied.has(modelId))
+  );
+  const mirrored = [...catalog]
+    .filter(modelId => !allowed.has(modelId) && !denied.has(modelId))
+    .toSorted();
+  return {
+    modelAllowList: [...allowed].toSorted(),
+    modelDenyList: mirrored.length > 0 ? [...modelDenyList, ...mirrored] : [...modelDenyList],
+  };
+}
+
+/**
+ * The lists a provider sync writes for an organization, after the catalog moved from
+ * `previousCatalog` to `currentCatalog` and the models it disables were added to `modelDenyList`:
+ * - Without `disable_new_models` the allow list is recomputed from the current catalog and deny
+ *   list, which also repairs a list that missed an earlier sync.
+ * - With the policy, models new to the catalog are never added, models that left it are dropped,
+ *   and the deny list mirrors the result (`policyModelAccessLists`). An uninitialized list starts
+ *   from the models in both catalogs, so the models new this cycle stay off.
+ * - When a newer snapshot has already been published (`superseded`), the newer sync owns the
+ *   catalog change, so denied models are only removed and an uninitialized list is left alone
+ *   (`modelAllowList: undefined`).
+ * `modelAllowList` is the trusted list (`readModelAllowList`), so an unmarked list counts as
+ * uninitialized. The deny list is returned unchanged except for the policy's mirror.
+ */
+export function modelAccessListsAfterSync(params: {
   modelAllowList: readonly string[] | undefined;
   modelDenyList: readonly string[] | undefined;
   disablesNewModels: boolean;
   superseded: boolean;
   previousCatalog: ReadonlySet<string>;
   currentCatalog: ReadonlySet<string>;
-}): string[] | undefined {
-  const { modelAllowList, modelDenyList, disablesNewModels, superseded } = params;
-  if (superseded) {
-    if (modelAllowList === undefined) return undefined;
-    const denied = new Set((modelDenyList ?? []).map(normalizeModelId));
-    return modelAllowList.filter(modelId => !denied.has(normalizeModelId(modelId)));
+}): { modelAllowList: string[] | undefined; modelDenyList: readonly string[] | undefined } {
+  const { modelAllowList, modelDenyList, disablesNewModels, previousCatalog, currentCatalog } =
+    params;
+  if (params.superseded) {
+    const denied = normalizedSet(modelDenyList);
+    return {
+      modelAllowList: modelAllowList?.filter(modelId => !denied.has(normalizeModelId(modelId))),
+      modelDenyList,
+    };
   }
   if (!disablesNewModels) {
-    return computeModelAllowList(params.currentCatalog, modelDenyList);
+    return { modelAllowList: computeModelAllowList(currentCatalog, modelDenyList), modelDenyList };
   }
-  return updateModelAllowListForCatalogChange(params);
+  return policyModelAccessLists({
+    modelAllowList:
+      modelAllowList ?? [...currentCatalog].filter(modelId => previousCatalog.has(modelId)),
+    modelDenyList,
+    catalog: currentCatalog,
+  });
 }
 
-export function modelAllowListsEqual(
+/**
+ * The lists `updateAllowLists` writes for an organization from what the client sent, at least one
+ * of `modelAllowList` and `modelDenyList`. The current web and mobile clients send both: the models
+ * of their catalog split into enabled and disabled ones. Older mobile clients send only the deny
+ * list.
+ * - Without `disable_new_models` the deny list is authoritative and the allow list is the catalog
+ *   minus it. A client that sends only an allow list disables every catalog model that is not on
+ *   it; deny entries outside the catalog that it does not allow are kept.
+ * - With the policy, the allow list is authoritative and the deny list mirrors it
+ *   (`policyModelAccessLists`). When both are sent, a catalog model the client listed in neither,
+ *   such as one new since it loaded the form, keeps its current state, so it stays disabled unless
+ *   it was enabled. An allow list sent alone is the complete list. A deny list sent alone enables
+ *   only the models it no longer denies compared with the stored deny list; a model the policy
+ *   disabled after such a client loaded the form is therefore enabled by its save.
+ * An uninitialized allow list counts as the catalog minus the stored deny list, which is what the
+ * fallback enforces.
+ */
+export function modelAccessListsForUpdate(params: {
+  settings: OrganizationSettings;
+  catalog: ReadonlySet<string>;
+  modelAllowList: readonly string[] | undefined;
+  modelDenyList: readonly string[] | undefined;
+}): { modelAllowList: string[]; modelDenyList: string[] } {
+  const { settings, catalog } = params;
+  const requestedDenyList =
+    params.modelDenyList === undefined ? undefined : dedupeModelIds(params.modelDenyList);
+  const requestedAllowed =
+    params.modelAllowList === undefined ? undefined : normalizedSet(params.modelAllowList);
+  const storedDenyList = settings.model_deny_list ?? [];
+
+  if (settings.disable_new_models !== true) {
+    const modelDenyList =
+      requestedDenyList ??
+      dedupeModelIds([
+        ...storedDenyList.filter(modelId => {
+          const normalized = normalizeModelId(modelId);
+          return !catalog.has(normalized) && !requestedAllowed?.has(normalized);
+        }),
+        ...[...catalog].filter(modelId => !requestedAllowed?.has(modelId)).toSorted(),
+      ]);
+    return { modelAllowList: computeModelAllowList(catalog, modelDenyList), modelDenyList };
+  }
+
+  const current =
+    readModelAllowList(settings) ?? computeModelAllowList(catalog, settings.model_deny_list);
+  let allowed: Iterable<string>;
+  if (requestedAllowed === undefined) {
+    const stillDenied = normalizedSet(requestedDenyList);
+    const undenied = [...normalizedSet(storedDenyList)].filter(
+      modelId => !stillDenied.has(modelId)
+    );
+    allowed = [...current, ...undenied];
+  } else {
+    allowed =
+      requestedDenyList === undefined ? requestedAllowed : [...current, ...requestedAllowed];
+  }
+  const modelDenyList =
+    requestedDenyList ??
+    storedDenyList.filter(modelId => !requestedAllowed?.has(normalizeModelId(modelId)));
+  return policyModelAccessLists({ modelAllowList: allowed, modelDenyList, catalog });
+}
+
+/** Normalized model ids without duplicates, in their first-seen order. */
+export function dedupeModelIds(modelIds: readonly string[]): string[] {
+  return [...new Set(modelIds.map(normalizeModelId))];
+}
+
+export function modelIdListsEqual(
   current: readonly string[] | undefined,
   next: readonly string[]
 ): boolean {
@@ -223,9 +308,9 @@ const RECONCILE_STATEMENT_TIMEOUT = '30s';
 const LOCK_NOT_AVAILABLE = '55P03';
 
 /**
- * The reconcile conditions and target list over `settings`, an organization's settings, in a query
- * whose `params` relation has `catalog` (the catalog ids sorted by `toSorted()`) and
- * `policy_catalog` (the same without the models new to it this cycle).
+ * The reconcile conditions, target list and deny list mirror over `settings`, an organization's
+ * settings, in a query whose `params` relation has `catalog` (the catalog ids sorted by
+ * `toSorted()`) and `policy_catalog` (the same without the models new to it this cycle).
  */
 function reconcileSql(settings: SQL) {
   const modelDenyList = sql`${settings}->'model_deny_list'`;
@@ -236,42 +321,68 @@ function reconcileSql(settings: SQL) {
     false
   )`;
   const disablesNewModels = sql`coalesce(${settings}->>'disable_new_models' = 'true', false)`;
-  const baseCatalog = sql`(CASE WHEN ${disablesNewModels} THEN params.policy_catalog ELSE params.catalog END)`;
+  const keepsStoredModelAllowList = sql`(${disablesNewModels} AND ${hasMarkedModelAllowList})`;
+  const modelDenyArray = sql`(CASE WHEN jsonb_typeof(${modelDenyList}) = 'array' THEN ${modelDenyList} ELSE '[]'::jsonb END)`;
+  /** Deny list entries are normalized like `normalizeModelId`. */
+  const isDenied = (modelId: SQL) => sql`EXISTS (
+    SELECT 1
+    FROM jsonb_array_elements_text(${modelDenyArray}) AS denied_model(id)
+    WHERE split_part(denied_model.id, ':', 1) = ${modelId}
+  )`;
 
   /**
-   * `computeModelAllowList` in SQL. Deny list entries are normalized like `normalizeModelId`, and
-   * `COLLATE "C"` sorts these ASCII ids in the same order as `toSorted()`. Without a deny list the
-   * presorted catalog is the result, which keeps the pass cheap for most organizations.
+   * `computeModelAllowList` in SQL, or for a marked list of an organization with
+   * `disable_new_models` the allow list of `policyModelAccessLists`. `COLLATE "C"` sorts these
+   * ASCII ids in the same order as `toSorted()`. Without a deny list or the policy the presorted
+   * catalog is the result, which keeps the pass cheap for most organizations.
    */
   const target = sql`(CASE
-    WHEN jsonb_typeof(${modelDenyList}) IS DISTINCT FROM 'array' THEN ${baseCatalog}
-    WHEN jsonb_array_length(${modelDenyList}) = 0 THEN ${baseCatalog}
+    WHEN NOT ${disablesNewModels} AND jsonb_array_length(${modelDenyArray}) = 0 THEN params.catalog
     ELSE coalesce((
       SELECT jsonb_agg(catalog_model.id ORDER BY catalog_model.id COLLATE "C")
-      FROM jsonb_array_elements_text(${baseCatalog}) AS catalog_model(id)
-      WHERE NOT EXISTS (
-        SELECT 1
-        FROM jsonb_array_elements_text(${modelDenyList}) AS denied_model(id)
-        WHERE split_part(denied_model.id, ':', 1) = catalog_model.id
-      )
+      FROM jsonb_array_elements_text(
+        CASE WHEN ${disablesNewModels} AND NOT ${hasMarkedModelAllowList}
+          THEN params.policy_catalog ELSE params.catalog END
+      ) AS catalog_model(id)
+      WHERE NOT ${isDenied(sql`catalog_model.id`)}
+        AND (
+          NOT ${keepsStoredModelAllowList}
+          OR ${storedModelAllowList} @> jsonb_build_array(catalog_model.id)
+        )
     ), '[]'::jsonb)
   END)`;
 
+  /**
+   * For an organization with `disable_new_models`, the catalog models that neither the target
+   * list nor the deny list holds, sorted, which `policyModelAccessLists` appends to the deny list.
+   * A model is on the target list when it is not denied and its source list (the marked list, or
+   * the catalog without this cycle's new models) holds it, so this does not evaluate `target`
+   * once per catalog model.
+   */
+  const policySource = sql`(CASE WHEN ${hasMarkedModelAllowList}
+    THEN ${storedModelAllowList} ELSE params.policy_catalog END)`;
+  const mirroredDenials = sql`(CASE WHEN ${disablesNewModels} THEN coalesce((
+    SELECT jsonb_agg(catalog_model.id ORDER BY catalog_model.id COLLATE "C")
+    FROM jsonb_array_elements_text(params.catalog) AS catalog_model(id)
+    WHERE NOT ${policySource} @> jsonb_build_array(catalog_model.id)
+      AND NOT ${isDenied(sql`catalog_model.id`)}
+  ), '[]'::jsonb) ELSE '[]'::jsonb END)`;
+
   return {
-    /**
-     * Enterprise organizations the pass owns: every one without `disable_new_models`, and the ones
-     * with the policy whose list is not initialized. The sync's catalog change maintains marked
-     * lists of organizations with the policy.
-     */
     owned: sql`(
       ${organizations.plan} = 'enterprise'
       AND ${organizations.deleted_at} IS NULL
-      AND (NOT ${disablesNewModels} OR NOT ${hasMarkedModelAllowList})
     )`,
     needsWrite: sql`(
-      NOT ${hasMarkedModelAllowList} OR ${storedModelAllowList} IS DISTINCT FROM ${target}
+      NOT ${hasMarkedModelAllowList}
+      OR ${storedModelAllowList} IS DISTINCT FROM ${target}
+      OR ${mirroredDenials} <> '[]'::jsonb
     )`,
-    target,
+    settingsUpdate: sql`jsonb_build_object(
+      'model_allow_list', ${target},
+      'model_allow_list_version', ${MODEL_ALLOW_LIST_VERSION}::int
+    ) || (CASE WHEN ${mirroredDenials} = '[]'::jsonb THEN '{}'::jsonb
+      ELSE jsonb_build_object('model_deny_list', ${modelDenyArray} || ${mirroredDenials}) END)`,
   };
 }
 
@@ -285,25 +396,27 @@ export type ReconcileModelAllowListsResult = {
 };
 
 /**
- * Sets `model_allow_list` to the catalog minus the deny list, with its marker, for every
- * organization the pass owns whose stored list or marker differs: every enterprise organization
- * without `disable_new_models`, and the ones with the policy whose list is unmarked. For the
- * latter the catalog leaves out `newModelIds`, the models new to it this cycle (see the header).
- * The provider sync runs it every cycle after it applied its catalog change, so the deny list
- * already holds the models the cycle disabled.
+ * Brings `model_allow_list`, with its marker, in line for every non-deleted enterprise
+ * organization whose stored list or marker differs (see the header for the rules): without
+ * `disable_new_models` it becomes the catalog minus the deny list; with the policy it keeps only
+ * the catalog models that are not denied, and the catalog models it leaves out are appended to the
+ * deny list. An organization with the policy whose list is unmarked starts from the catalog
+ * without `newModelIds`, the models new to it this cycle. The provider sync runs it every cycle
+ * after it applied its catalog change, so the deny list already holds the models the cycle
+ * disabled with an audit row.
  *
  * It works in batches of `batchSize` organizations ordered by id, each one `UPDATE` that computes
- * the list in SQL and only writes rows that still differ. Under READ COMMITTED, a row that changed
+ * the lists in SQL and only writes rows that still differ. Under READ COMMITTED, a row that changed
  * after the batch was selected is re-checked and recomputed from its committed settings, so a
- * concurrent `updateAllowLists` deny list change is kept, and a list another writer marked for an
- * organization with the policy is left alone. A batch writes nothing once a newer snapshot than
+ * concurrent `updateAllowLists` change is kept. A batch writes nothing once a newer snapshot than
  * `snapshotId` is visible, and the pass then stops. A newer sync that publishes while a batch runs
- * can still have a few of its rows overwritten with this catalog; those are only organizations
- * without `disable_new_models`, and its own pass or the next one repairs them. It starts no new
- * batch after `deadline` (epoch milliseconds), but always runs the first one, so every cycle makes
- * progress; a batch waits at most `RECONCILE_LOCK_TIMEOUT` for row locks and runs at most
- * `RECONCILE_STATEMENT_TIMEOUT`, so that one batch stays well inside the time the sync leaves
- * after its cutoff. Whatever it does not reach is picked up by the next cycle.
+ * can still have a few of its rows written with this catalog. For organizations without the policy
+ * that leaves the newer catalog's new models off their list, which fails closed until the newer
+ * pass or the next one repairs it; with the policy it can only deny models the newer catalog
+ * dropped. It starts no new batch after `deadline` (epoch milliseconds), but always runs the first
+ * one, so every cycle makes progress; a batch waits at most `RECONCILE_LOCK_TIMEOUT` for row locks
+ * and runs at most `RECONCILE_STATEMENT_TIMEOUT`, so that one batch stays well inside the time the
+ * sync leaves after its cutoff. Whatever it does not reach is picked up by the next cycle.
  */
 export async function reconcileModelAllowLists(params: {
   snapshotId: number;
@@ -362,10 +475,7 @@ export async function reconcileModelAllowLists(params: {
         const { rows } = await tx.execute<{ id: string }>(sql`
       WITH ${paramsCte}
       UPDATE ${organizations}
-      SET settings = ${organizations.settings} || jsonb_build_object(
-            'model_allow_list', ${update.target},
-            'model_allow_list_version', ${MODEL_ALLOW_LIST_VERSION}::int
-          ),
+      SET settings = ${organizations.settings} || ${update.settingsUpdate},
           updated_at = now()
       FROM params
       WHERE ${inArray(

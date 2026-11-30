@@ -485,6 +485,119 @@ describe('organizations settings trpc router', () => {
         expect(result.settings.model_allow_list_version).toBe(1);
       });
 
+      it('takes an allow list sent alone and derives the deny list', async () => {
+        await mutateOrganizationSettings(allowListOrg.id, () => ({
+          model_deny_list: ['not/in-catalog', 'openai/gpt-4o'],
+        }));
+        await storeCatalogSnapshot();
+        const caller = await createCallerForUser(owner.id);
+
+        const result = await caller.organizations.settings.updateAllowLists({
+          organizationId: allowListOrg.id,
+          model_allow_list: ['openai/gpt-4o:free', 'anthropic/claude-3-opus'],
+        });
+
+        expect(result.settings).toMatchObject({
+          model_deny_list: ['not/in-catalog', 'openai/gpt-4.1'],
+          model_allow_list: ['anthropic/claude-3-opus', 'openai/gpt-4o'],
+          model_allow_list_version: 1,
+        });
+      });
+
+      describe('with disable_new_models', () => {
+        const policySettings = {
+          disable_new_models: true,
+          model_deny_list: ['anthropic/claude-3-opus'],
+          model_allow_list: ['openai/gpt-4o'],
+          model_allow_list_version: 1 as const,
+        };
+
+        it('keeps a catalog model the client listed in neither list disabled', async () => {
+          await mutateOrganizationSettings(allowListOrg.id, () => policySettings);
+          await storeCatalogSnapshot();
+          const caller = await createCallerForUser(owner.id);
+
+          // openai/gpt-4.1 joined the catalog after the client loaded its form.
+          const result = await caller.organizations.settings.updateAllowLists({
+            organizationId: allowListOrg.id,
+            model_deny_list: ['openai/gpt-4o'],
+            model_allow_list: ['anthropic/claude-3-opus'],
+          });
+
+          expect(result.settings).toMatchObject({
+            model_allow_list: ['anthropic/claude-3-opus'],
+            model_deny_list: ['openai/gpt-4o', 'openai/gpt-4.1'],
+            model_allow_list_version: 1,
+          });
+        });
+
+        it('enables only the models a deny list sent alone no longer denies', async () => {
+          await mutateOrganizationSettings(allowListOrg.id, () => ({
+            ...policySettings,
+            model_deny_list: ['anthropic/claude-3-opus', 'openai/gpt-4.1'],
+          }));
+          await storeCatalogSnapshot();
+          const caller = await createCallerForUser(owner.id);
+
+          const result = await caller.organizations.settings.updateAllowLists({
+            organizationId: allowListOrg.id,
+            model_deny_list: ['openai/gpt-4.1'],
+          });
+
+          expect(result.settings).toMatchObject({
+            model_allow_list: ['anthropic/claude-3-opus', 'openai/gpt-4o'],
+            model_deny_list: ['openai/gpt-4.1'],
+          });
+        });
+
+        it('clears a default model that is no longer on the allow list', async () => {
+          await mutateOrganizationSettings(allowListOrg.id, () => ({
+            ...policySettings,
+            default_model: 'openai/gpt-4o',
+          }));
+          await storeCatalogSnapshot();
+          mockedGetProviderSlugsForModel.mockResolvedValue(new Set(['openai']));
+          const caller = await createCallerForUser(owner.id);
+
+          const result = await caller.organizations.settings.updateAllowLists({
+            organizationId: allowListOrg.id,
+            model_allow_list: ['anthropic/claude-3-opus'],
+          });
+
+          expect(result.settings.model_allow_list).toEqual(['anthropic/claude-3-opus']);
+          expect(result.settings.default_model).toBeUndefined();
+        });
+      });
+
+      it('rejects a default model that is not on the allow list, even when it is not denied', async () => {
+        await mutateOrganizationSettings(allowListOrg.id, () => ({
+          model_allow_list: ['anthropic/claude-3-opus'],
+          model_allow_list_version: 1,
+        }));
+        mockedGetProviderSlugsForModel.mockResolvedValue(new Set(['openai']));
+        const caller = await createCallerForUser(owner.id);
+
+        await expect(
+          caller.organizations.settings.updateDefaultModel({
+            organizationId: allowListOrg.id,
+            default_model: 'openai/gpt-4o',
+          })
+        ).rejects.toThrow(
+          "Default model 'openai/gpt-4o' is not in the organization's allowed models list"
+        );
+      });
+
+      it('rejects an allow list sent alone when there is no snapshot', async () => {
+        const caller = await createCallerForUser(owner.id);
+
+        await expect(
+          caller.organizations.settings.updateAllowLists({
+            organizationId: allowListOrg.id,
+            model_allow_list: ['openai/gpt-4o'],
+          })
+        ).rejects.toThrow('Model and provider catalog has not been synchronized.');
+      });
+
       it('clears the allow list and its marker when there is no snapshot', async () => {
         await mutateOrganizationSettings(allowListOrg.id, () => ({
           model_allow_list: ['stale/model'],
@@ -1867,7 +1980,7 @@ describe('organizations settings trpc router', () => {
           });
         });
 
-        it('leaves the allow list alone when the policy is turned off or already on', async () => {
+        it('leaves the lists alone when the policy is already on', async () => {
           const settings = {
             disable_new_models: true,
             model_allow_list: ['kept/model'],
@@ -1883,13 +1996,37 @@ describe('organizations settings trpc router', () => {
             organizationId: testOrganization.id,
             disable_new_models: true,
           });
+
+          expect(again.settings).toEqual(settings);
+        });
+
+        it('completes the deny list mirror when the policy is turned off', async () => {
+          await mutateOrganizationSettings(testOrganization.id, () => ({
+            disable_new_models: true,
+            model_deny_list: ['anthropic/claude-3-opus'],
+            model_allow_list: ['openai/gpt-4o'],
+            model_allow_list_version: 1,
+          }));
+          await db.insert(modelsByProvider).values({
+            data: buildCatalogSnapshot([
+              { slug: 'openai', models: ['openai/gpt-4o', 'openai/gpt-4.1'] },
+              { slug: 'anthropic', models: ['anthropic/claude-3-opus'] },
+            ]),
+          });
+          const caller = await createCallerForUser(owner.id);
+
           const off = await caller.organizations.settings.updateNewModelsPolicy({
             organizationId: testOrganization.id,
             disable_new_models: false,
           });
 
-          expect(again.settings).toEqual(settings);
-          expect(off.settings).toEqual({ ...settings, disable_new_models: false });
+          // openai/gpt-4.1 was off the allow list, so it stays disabled.
+          expect(off.settings).toEqual({
+            disable_new_models: false,
+            model_deny_list: ['anthropic/claude-3-opus', 'openai/gpt-4.1'],
+            model_allow_list: ['openai/gpt-4o'],
+            model_allow_list_version: 1,
+          });
         });
 
         it('clears the allow list for the sync to initialize when there is no snapshot', async () => {

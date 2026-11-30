@@ -6,12 +6,16 @@ import type {
 import {
   computeModelAllowList,
   getCatalogModelIds,
-  modelAllowListAfterSync,
-  modelAllowListsEqual,
-  readModelAllowList,
-  updateModelAllowListForCatalogChange,
+  modelAccessListsAfterSync,
+  modelAccessListsForUpdate,
+  modelIdListsEqual,
+  policyModelAccessLists,
   withModelAllowList,
 } from '@/lib/organizations/model-allow-list';
+import {
+  getEnforcedModelAllowList,
+  readModelAllowList,
+} from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 
 function buildSnapshot(
   providers: Array<{ slug: string; models: string[]; byokOnly?: boolean }>
@@ -77,62 +81,40 @@ describe('computeModelAllowList', () => {
   });
 });
 
-describe('updateModelAllowListForCatalogChange', () => {
-  const previousCatalog = new Set(['a/model', 'b/model', 'c/model']);
-  const currentCatalog = new Set(['a/model', 'b/model', 'd/model', 'e/model']);
+describe('policyModelAccessLists', () => {
+  const catalog = new Set(['a/model', 'b/model', 'c/model', 'd/model']);
 
-  test('adds models new to the catalog and drops models that left it', () => {
+  test('keeps catalog models that are not denied and mirrors the rest onto the deny list', () => {
     expect(
-      updateModelAllowListForCatalogChange({
-        modelAllowList: ['a/model', 'c/model'],
-        modelDenyList: ['b/model'],
-        previousCatalog,
-        currentCatalog,
+      policyModelAccessLists({
+        modelAllowList: ['c/model', 'a/model:free', 'gone/model', 'b/model'],
+        modelDenyList: ['b/model:free', 'other/model'],
+        catalog,
       })
-    ).toEqual(['a/model', 'd/model', 'e/model']);
+    ).toEqual({
+      modelAllowList: ['a/model', 'c/model'],
+      modelDenyList: ['b/model:free', 'other/model', 'd/model'],
+    });
   });
 
-  test('leaves denied models out, including ones new to the catalog', () => {
+  test('leaves a complete mirror unchanged', () => {
     expect(
-      updateModelAllowListForCatalogChange({
-        modelAllowList: ['a/model', 'b/model', 'c/model'],
-        modelDenyList: ['d/model', 'a/model:free'],
-        previousCatalog,
-        currentCatalog,
+      policyModelAccessLists({
+        modelAllowList: ['a/model', 'b/model'],
+        modelDenyList: ['d/model', 'c/model'],
+        catalog,
       })
-    ).toEqual(['b/model', 'e/model']);
-  });
-
-  test('does not re-add a model the organization left off while it stays in the catalog', () => {
-    expect(
-      updateModelAllowListForCatalogChange({
-        modelAllowList: ['b/model'],
-        modelDenyList: [],
-        previousCatalog,
-        currentCatalog,
-      })
-    ).toEqual(['b/model', 'd/model', 'e/model']);
-  });
-
-  test('initializes an absent list from the current catalog and deny list', () => {
-    expect(
-      updateModelAllowListForCatalogChange({
-        modelAllowList: undefined,
-        modelDenyList: ['e/model'],
-        previousCatalog,
-        currentCatalog,
-      })
-    ).toEqual(['a/model', 'b/model', 'd/model']);
+    ).toEqual({ modelAllowList: ['a/model', 'b/model'], modelDenyList: ['d/model', 'c/model'] });
   });
 });
 
-describe('modelAllowListAfterSync', () => {
+describe('modelAccessListsAfterSync', () => {
   const previousCatalog = new Set(['a/model', 'b/model', 'c/model']);
   const currentCatalog = new Set(['a/model', 'b/model', 'd/model']);
 
   test('recomputes the list for an org without the policy, repairing a missed model', () => {
     expect(
-      modelAllowListAfterSync({
+      modelAccessListsAfterSync({
         modelAllowList: ['a/model', 'c/model'],
         modelDenyList: ['d/model'],
         disablesNewModels: false,
@@ -140,20 +122,46 @@ describe('modelAllowListAfterSync', () => {
         previousCatalog,
         currentCatalog,
       })
-    ).toEqual(['a/model', 'b/model']);
+    ).toEqual({ modelAllowList: ['a/model', 'b/model'], modelDenyList: ['d/model'] });
   });
 
-  test('only applies the catalog change for an org with the policy', () => {
+  test('never adds new models for an org with the policy, and mirrors them as denied', () => {
     expect(
-      modelAllowListAfterSync({
+      modelAccessListsAfterSync({
         modelAllowList: ['a/model', 'c/model'],
-        modelDenyList: [],
+        modelDenyList: ['b/model'],
         disablesNewModels: true,
         superseded: false,
         previousCatalog,
         currentCatalog,
       })
-    ).toEqual(['a/model', 'd/model']);
+    ).toEqual({ modelAllowList: ['a/model'], modelDenyList: ['b/model', 'd/model'] });
+  });
+
+  test('does not repair a model an earlier sync missed for an org with the policy', () => {
+    expect(
+      modelAccessListsAfterSync({
+        modelAllowList: ['a/model'],
+        modelDenyList: [],
+        disablesNewModels: true,
+        superseded: false,
+        previousCatalog: currentCatalog,
+        currentCatalog,
+      })
+    ).toEqual({ modelAllowList: ['a/model'], modelDenyList: ['b/model', 'd/model'] });
+  });
+
+  test('initializes an uninitialized policy list without the models new this cycle', () => {
+    expect(
+      modelAccessListsAfterSync({
+        modelAllowList: undefined,
+        modelDenyList: ['a/model'],
+        disablesNewModels: true,
+        superseded: false,
+        previousCatalog,
+        currentCatalog,
+      })
+    ).toEqual({ modelAllowList: ['b/model'], modelDenyList: ['a/model', 'd/model'] });
   });
 
   test('only removes denied models when a newer snapshot was published', () => {
@@ -164,24 +172,123 @@ describe('modelAllowListAfterSync', () => {
       currentCatalog,
     };
     expect(
-      modelAllowListAfterSync({
+      modelAccessListsAfterSync({
         ...params,
         modelAllowList: ['a/model', 'b/model', 'c/model'],
-        disablesNewModels: false,
+        disablesNewModels: true,
       })
-    ).toEqual(['a/model', 'c/model']);
+    ).toEqual({ modelAllowList: ['a/model', 'c/model'], modelDenyList: ['b/model'] });
     expect(
-      modelAllowListAfterSync({ ...params, modelAllowList: undefined, disablesNewModels: true })
-    ).toBeUndefined();
+      modelAccessListsAfterSync({ ...params, modelAllowList: undefined, disablesNewModels: true })
+    ).toEqual({ modelAllowList: undefined, modelDenyList: ['b/model'] });
   });
 });
 
-describe('modelAllowListsEqual', () => {
+describe('modelAccessListsForUpdate', () => {
+  const catalog = new Set(['a/model', 'b/model', 'c/model', 'new/model']);
+
+  describe('without disable_new_models', () => {
+    test('takes the deny list, even when an allow list is sent too', () => {
+      expect(
+        modelAccessListsForUpdate({
+          settings: { model_deny_list: ['a/model'] },
+          catalog,
+          modelDenyList: ['b/model:free', 'b/model', 'off/catalog'],
+          modelAllowList: ['a/model', 'c/model'],
+        })
+      ).toEqual({
+        modelAllowList: ['a/model', 'c/model', 'new/model'],
+        modelDenyList: ['b/model', 'off/catalog'],
+      });
+    });
+
+    test('derives the deny list from an allow list sent alone', () => {
+      expect(
+        modelAccessListsForUpdate({
+          settings: { model_deny_list: ['off/catalog', 'gone/model', 'a/model'] },
+          catalog,
+          modelDenyList: undefined,
+          modelAllowList: ['a/model', 'gone/model'],
+        })
+      ).toEqual({
+        modelAllowList: ['a/model'],
+        modelDenyList: ['off/catalog', 'b/model', 'c/model', 'new/model'],
+      });
+    });
+  });
+
+  describe('with disable_new_models', () => {
+    const settings = {
+      disable_new_models: true,
+      model_allow_list: ['a/model', 'b/model'],
+      model_allow_list_version: 1 as const,
+      model_deny_list: ['c/model', 'new/model'],
+    };
+
+    test('keeps a model the client listed in neither list in its current state', () => {
+      expect(
+        modelAccessListsForUpdate({
+          settings: { ...settings, model_deny_list: ['c/model'] },
+          catalog,
+          modelDenyList: ['a/model'],
+          modelAllowList: ['b/model', 'c/model'],
+        })
+      ).toEqual({
+        modelAllowList: ['b/model', 'c/model'],
+        modelDenyList: ['a/model', 'new/model'],
+      });
+    });
+
+    test('treats an allow list sent alone as the complete list', () => {
+      expect(
+        modelAccessListsForUpdate({
+          settings,
+          catalog,
+          modelDenyList: undefined,
+          modelAllowList: ['c/model'],
+        })
+      ).toEqual({
+        modelAllowList: ['c/model'],
+        modelDenyList: ['new/model', 'a/model', 'b/model'],
+      });
+    });
+
+    test('enables only the models a deny list sent alone no longer denies', () => {
+      expect(
+        modelAccessListsForUpdate({
+          settings,
+          catalog,
+          modelDenyList: ['new/model', 'b/model'],
+          modelAllowList: undefined,
+        })
+      ).toEqual({
+        modelAllowList: ['a/model', 'c/model'],
+        modelDenyList: ['new/model', 'b/model'],
+      });
+    });
+
+    test('starts an uninitialized list from the catalog minus the stored deny list', () => {
+      expect(
+        modelAccessListsForUpdate({
+          settings: { disable_new_models: true, model_deny_list: ['c/model'] },
+          catalog,
+          modelDenyList: ['c/model', 'a/model'],
+          modelAllowList: ['b/model'],
+        })
+      ).toEqual({
+        modelAllowList: ['b/model', 'new/model'],
+        modelDenyList: ['c/model', 'a/model'],
+      });
+    });
+  });
+});
+
+describe('modelIdListsEqual', () => {
   test('compares element by element and treats an absent list as different', () => {
-    expect(modelAllowListsEqual(['a', 'b'], ['a', 'b'])).toBe(true);
-    expect(modelAllowListsEqual(['a', 'b'], ['b', 'a'])).toBe(false);
-    expect(modelAllowListsEqual(['a'], ['a', 'b'])).toBe(false);
-    expect(modelAllowListsEqual(undefined, [])).toBe(false);
+    expect(modelIdListsEqual(['a', 'b'], ['a', 'b'])).toBe(true);
+    expect(modelIdListsEqual(['a', 'b'], ['b', 'a'])).toBe(false);
+    expect(modelIdListsEqual(['a'], ['a', 'b'])).toBe(false);
+    expect(modelIdListsEqual(undefined, [])).toBe(false);
   });
 });
 
@@ -192,6 +299,22 @@ describe('readModelAllowList', () => {
     ]);
     expect(readModelAllowList({ model_allow_list: ['legacy'] })).toBeUndefined();
     expect(readModelAllowList({})).toBeUndefined();
+  });
+});
+
+describe('getEnforcedModelAllowList', () => {
+  test('applies to enterprise organizations with a marked list only', () => {
+    const settings = {
+      model_allow_list: ['a/model:free', 'b/model'],
+      model_allow_list_version: 1 as const,
+    };
+    expect(getEnforcedModelAllowList({ plan: 'enterprise', settings })).toEqual(
+      new Set(['a/model', 'b/model'])
+    );
+    expect(getEnforcedModelAllowList({ plan: 'teams', settings })).toBeUndefined();
+    expect(
+      getEnforcedModelAllowList({ plan: 'enterprise', settings: { model_allow_list: ['a/model'] } })
+    ).toBeUndefined();
   });
 });
 

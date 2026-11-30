@@ -26,11 +26,15 @@ import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/or
 import { getEffectiveModelRestrictions } from '@/lib/organizations/model-restrictions';
 import {
   computeModelAllowList,
+  dedupeModelIds,
+  modelAccessListsForUpdate,
+  policyModelAccessLists,
   readCurrentModelCatalog,
   readModelCatalogUnderLock,
   withModelAllowList,
 } from '@/lib/organizations/model-allow-list';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { readModelAllowList } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 import { normalizeInferenceProviderIds } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -212,14 +216,13 @@ async function assertActiveOrganizationAutoTargetsAllowed(
   }
 }
 
+// Current clients send both model lists, split from the catalog they show; older mobile clients
+// send only `model_deny_list`. See `modelAccessListsForUpdate` for how each is applied.
 const UpdateAllowListsInputSchema = OrganizationIdInputSchema.extend({
   provider_allow_list: z.array(z.string()).optional(),
   model_deny_list: z.array(z.string()).optional(),
+  model_allow_list: z.array(z.string()).optional(),
 });
-
-function dedupeModels(values: string[]): string[] {
-  return [...new Set(values.map(value => normalizeModelId(value)))];
-}
 
 async function validateOrganizationDefaultModel(
   organization: NonNullable<Awaited<ReturnType<typeof getOrganizationById>>>,
@@ -551,7 +554,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {
       const { organizationId, disable_new_models } = input;
-      const prefetchedCatalog = disable_new_models ? await readCurrentModelCatalog(db) : null;
+      const prefetchedCatalog = await readCurrentModelCatalog(db);
       const updatedSettings = await db.transaction(async tx => {
         let previousSettings: OrganizationSettings = {};
         const settings = await mutateOrganizationSettings(
@@ -565,17 +568,33 @@ export const organizationsSettingsRouter = createTRPCRouter({
             }
             previousSettings = organization.settings;
             const nextSettings = { ...organization.settings, disable_new_models };
-            if (!disable_new_models || organization.settings.disable_new_models === true) {
+            const wasEnabled = organization.settings.disable_new_models === true;
+            if (disable_new_models === wasEnabled) {
               return nextSettings;
             }
-            // Once the policy is on, only the sync's incremental update maintains the allow list
-            // and missed models are never repaired, so start it from the current catalog.
             const catalog = await readModelCatalogUnderLock(tx, prefetchedCatalog);
+            if (disable_new_models) {
+              // With the policy on, the allow list becomes authoritative and new models are never
+              // added, so start it from what the deny list enforced until now.
+              return withModelAllowList(
+                nextSettings,
+                catalog
+                  ? computeModelAllowList(catalog.modelIds, nextSettings.model_deny_list)
+                  : undefined
+              );
+            }
+            // With the policy off, the deny list becomes authoritative again. Complete its mirror
+            // first, so that no catalog model the allow list left out gets enabled.
+            const modelAllowList = readModelAllowList(nextSettings);
+            if (!catalog || modelAllowList === undefined) return nextSettings;
+            const lists = policyModelAccessLists({
+              modelAllowList,
+              modelDenyList: nextSettings.model_deny_list,
+              catalog: catalog.modelIds,
+            });
             return withModelAllowList(
-              nextSettings,
-              catalog
-                ? computeModelAllowList(catalog.modelIds, nextSettings.model_deny_list)
-                : undefined
+              { ...nextSettings, model_deny_list: lists.modelDenyList },
+              lists.modelAllowList
             );
           },
           tx
@@ -601,7 +620,8 @@ export const organizationsSettingsRouter = createTRPCRouter({
     .input(UpdateAllowListsInputSchema)
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {
-      const { organizationId, provider_allow_list, model_deny_list } = input;
+      const { organizationId, provider_allow_list, model_deny_list, model_allow_list } = input;
+      const updatesModelLists = model_deny_list !== undefined || model_allow_list !== undefined;
       const existingOrg = await getOrganizationById(organizationId);
       if (!existingOrg) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
@@ -613,8 +633,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
         });
       }
 
-      const prefetchedCatalog =
-        model_deny_list !== undefined ? await readCurrentModelCatalog(db) : null;
+      const prefetchedCatalog = updatesModelLists ? await readCurrentModelCatalog(db) : null;
       let previousSettings: OrganizationSettings | undefined;
       const updatedSettings = await db.transaction(async tx => {
         await bumpOrganizationGroupPolicyRevision(tx, organizationId, ctx.user.id);
@@ -634,27 +653,37 @@ export const organizationsSettingsRouter = createTRPCRouter({
               settingsUpdate.provider_allow_list =
                 normalizeInferenceProviderIds(provider_allow_list);
             }
-            if (model_deny_list !== undefined) {
-              settingsUpdate.model_deny_list = dedupeModels(model_deny_list);
+            if (updatesModelLists) {
               const catalog = await readModelCatalogUnderLock(tx, prefetchedCatalog);
-              settingsUpdate = withModelAllowList(
-                settingsUpdate,
-                catalog
-                  ? computeModelAllowList(catalog.modelIds, settingsUpdate.model_deny_list)
-                  : undefined
-              );
+              if (catalog) {
+                const lists = modelAccessListsForUpdate({
+                  settings: currentSettings,
+                  catalog: catalog.modelIds,
+                  modelAllowList: model_allow_list,
+                  modelDenyList: model_deny_list,
+                });
+                settingsUpdate.model_deny_list = lists.modelDenyList;
+                settingsUpdate = withModelAllowList(settingsUpdate, lists.modelAllowList);
+              } else if (model_deny_list !== undefined) {
+                // Without a snapshot the allow list can't be computed; the deny list applies until
+                // the first sync initializes it.
+                settingsUpdate.model_deny_list = dedupeModelIds(model_deny_list);
+                settingsUpdate = withModelAllowList(settingsUpdate, undefined);
+              } else {
+                throw new TRPCError({
+                  code: 'PRECONDITION_FAILED',
+                  message: 'Model and provider catalog has not been synchronized.',
+                });
+              }
             }
             if (
-              (provider_allow_list !== undefined || model_deny_list !== undefined) &&
+              (provider_allow_list !== undefined || updatesModelLists) &&
               currentSettings.default_model &&
               currentSettings.default_model !== ORG_AUTO_MODEL.id
             ) {
-              const isAllowed = createAllowPredicateFromRestrictions({
-                requireModelInCurrentSnapshot: true,
-                providerAllowList: settingsUpdate.provider_allow_list,
-                modelDenyList: settingsUpdate.model_deny_list ?? [],
-                customLlmGrantee: { organizationId: organization.id, groupIds: [] },
-              });
+              const isAllowed = createAllowPredicateFromRestrictions(
+                getEffectiveModelRestrictions({ ...organization, settings: settingsUpdate })
+              );
               if (!(await isAllowed(currentSettings.default_model))) {
                 settingsUpdate.default_model = undefined;
               }

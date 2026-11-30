@@ -7,6 +7,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
   computeModelAllowList,
+  policyModelAccessLists,
   reconcileModelAllowLists,
 } from '@/lib/organizations/model-allow-list';
 import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
@@ -147,17 +148,12 @@ describe('reconcileModelAllowLists', () => {
     expect(await updatedAtOf(current.id)).toBe(currentUpdatedAt);
   });
 
-  test('initializes an unmarked disable_new_models org but leaves a marked one to the sync', async () => {
+  test('initializes an unmarked disable_new_models org', async () => {
     const snapshotId = await storeSnapshot();
     const unmarked = await createOrg('Reconcile Policy Unmarked', {
       disable_new_models: true,
       model_deny_list: ['z-ai/glm-5'],
       model_allow_list: ['legacy/model'],
-    });
-    const marked = await createOrg('Reconcile Policy Marked', {
-      disable_new_models: true,
-      model_allow_list: ['openai/gpt-4o'],
-      model_allow_list_version: 1,
     });
 
     expect(await reconcile(snapshotId)).toEqual({ updatedCount: 1, status: 'complete' });
@@ -167,7 +163,61 @@ describe('reconcileModelAllowLists', () => {
       model_allow_list: ['openai/gpt-4.1', 'openai/gpt-4o'],
       model_allow_list_version: 1,
     });
-    expect((await settingsOf(marked.id)).model_allow_list).toEqual(['openai/gpt-4o']);
+  });
+
+  test('never adds catalog models to a marked disable_new_models list and mirrors them as denied', async () => {
+    const snapshotId = await storeSnapshot();
+    const marked = await createOrg('Reconcile Policy Marked', {
+      disable_new_models: true,
+      model_deny_list: ['openai/gpt-4.1:free'],
+      model_allow_list: ['gone/model', 'openai/gpt-4.1', 'openai/gpt-4o'],
+      model_allow_list_version: 1,
+    });
+    const complete = await createOrg('Reconcile Policy Complete', {
+      disable_new_models: true,
+      model_deny_list: ['z-ai/glm-5', 'openai/gpt-4.1'],
+      model_allow_list: ['openai/gpt-4o'],
+      model_allow_list_version: 1,
+    });
+    const completeUpdatedAt = await updatedAtOf(complete.id);
+
+    expect(await reconcile(snapshotId)).toEqual({ updatedCount: 1, status: 'complete' });
+    expect(await settingsOf(marked.id)).toEqual({
+      disable_new_models: true,
+      // Removed and denied models leave the list; the new model is appended to the mirror.
+      model_deny_list: ['openai/gpt-4.1:free', 'z-ai/glm-5'],
+      model_allow_list: ['openai/gpt-4o'],
+      model_allow_list_version: 1,
+    });
+    expect(await updatedAtOf(complete.id)).toBe(completeUpdatedAt);
+  });
+
+  test('matches policyModelAccessLists for a disable_new_models org', async () => {
+    const snapshotId = await storeSnapshot();
+    const settings = {
+      disable_new_models: true,
+      model_deny_list: ['b/model:free', 'other/model'],
+      model_allow_list: ['c/model', 'a/model', 'gone/model', 'b/model'],
+      model_allow_list_version: 1 as const,
+    };
+    const org = await createOrg('Reconcile Policy Parity', settings);
+    const catalog = new Set(['a/model', 'b/model', 'c/model', 'd/model', 'e/model']);
+
+    await reconcileModelAllowLists({
+      snapshotId,
+      catalogModelIds: catalog,
+      deadline: Number.POSITIVE_INFINITY,
+    });
+
+    const expected = policyModelAccessLists({
+      modelAllowList: settings.model_allow_list,
+      modelDenyList: settings.model_deny_list,
+      catalog,
+    });
+    expect(await settingsOf(org.id)).toMatchObject({
+      model_allow_list: expected.modelAllowList,
+      model_deny_list: expected.modelDenyList,
+    });
   });
 
   test('leaves models new this cycle off an unmarked disable_new_models list only', async () => {
@@ -180,7 +230,10 @@ describe('reconcileModelAllowLists', () => {
 
     await reconcile(snapshotId, { newModelIds: new Set(['z-ai/glm-5']) });
 
-    expect((await settingsOf(policy.id)).model_allow_list).toEqual(['openai/gpt-4.1']);
+    expect(await settingsOf(policy.id)).toMatchObject({
+      model_allow_list: ['openai/gpt-4.1'],
+      model_deny_list: ['openai/gpt-4o', 'z-ai/glm-5'],
+    });
     expect((await settingsOf(plain.id)).model_allow_list).toEqual(fullList);
   });
 
@@ -383,11 +436,12 @@ describe('reconcileModelAllowLists', () => {
     expect(await reconcile(snapshotId)).toEqual({ updatedCount: 2, status: 'complete' });
   }, 30_000);
 
-  test('skips a disable_new_models org whose list was marked while the batch waited', async () => {
+  test('keeps a disable_new_models list marked while the batch waited for the row lock', async () => {
     const snapshotId = await storeSnapshot();
     const org = await createOrg('Reconcile Concurrent Policy', { disable_new_models: true });
     const markedSettings: OrganizationSettings = {
       disable_new_models: true,
+      model_deny_list: ['openai/gpt-4.1', 'z-ai/glm-5'],
       model_allow_list: ['openai/gpt-4o'],
       model_allow_list_version: 1,
     };

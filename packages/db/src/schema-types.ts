@@ -1869,13 +1869,17 @@ const OrganizationSettingsSchema = z.object({
   // `packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.server.ts`.
   provider_allow_list: z.array(z.string()).optional(),
 
+  // Without `disable_new_models`, the models the admin disabled; with it, a mirror of the catalog
+  // models `model_allow_list` leaves out. See `apps/web/src/lib/organizations/model-allow-list.ts`.
   model_deny_list: z.array(z.string()).optional(),
 
-  // Populated ahead of switching enforcement from `model_deny_list` to an allow list, and
-  // not read for access decisions yet. For an enterprise organization it holds the sorted,
-  // normalized ids of the current models catalog minus `model_deny_list`, independent of
-  // `provider_allow_list`. Trusted only when `model_allow_list_version` is set; otherwise it is
-  // not initialized yet. See `apps/web/src/lib/organizations/model-allow-list.ts`.
+  // The sorted, normalized ids of the current models catalog an enterprise organization may use,
+  // independent of `provider_allow_list`; model access is enforced from it. Without
+  // `disable_new_models` it is the catalog minus `model_deny_list`; with it, new catalog models are
+  // never added. Trusted only when `model_allow_list_version` is set; otherwise it is not
+  // initialized yet and `model_deny_list` alone applies. See
+  // `packages/web-shared/src/lib/organizations/organization-model-allow-list.ts` and
+  // `apps/web/src/lib/organizations/model-allow-list.ts`.
   model_allow_list: z.array(z.string()).optional(),
   // Marker for `model_allow_list`. The key was used before, with different semantics, by a
   // feature removed in April 2026, so some organizations still carry stale values. Every writer
@@ -1939,9 +1943,9 @@ const OrganizationSettingsSchema = z.object({
   // means members can not link them.
   allow_non_sso_sign_in_methods: z.boolean().optional(),
   // Enterprise-only advanced policy, independent of `gateway_settings`. When true, the provider
-  // sync adds models that become newly available to the organization to `model_deny_list`, so
-  // they stay out of `model_allow_list`, and records them in the audit log. See
-  // `apps/web/src/lib/organizations/auto-model-change-log.ts`.
+  // sync never adds models new to the catalog to `model_allow_list`, mirrors them on
+  // `model_deny_list`, and records the ones that become available to the organization in the
+  // audit log. See `apps/web/src/lib/organizations/auto-model-change-log.ts`.
   disable_new_models: z.boolean().optional(),
 });
 

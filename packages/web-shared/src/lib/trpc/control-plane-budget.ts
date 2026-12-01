@@ -147,6 +147,7 @@ export async function withControlPlaneBudget<TResult>({
     logControlPlaneBudgetExceeded({
       path,
       procedureType: type,
+      stage: surface,
       headersList,
       durationMs: performance.now() - clockStart,
     });
@@ -187,18 +188,20 @@ export async function withControlPlaneBudget<TResult>({
 function logControlPlaneBudgetExceeded({
   path,
   procedureType,
+  stage,
   headersList,
   durationMs,
 }: {
   path: string;
   procedureType: ProcedureType;
+  stage: ControlPlaneBudgetSurface;
   headersList?: AppHeaderList | null;
   durationMs: number;
 }): void {
   try {
     console.log(
-      JSON.stringify(
-        buildTimingLine({
+      JSON.stringify({
+        ...buildTimingLine({
           surface: 'trpc',
           path,
           procedureType,
@@ -206,8 +209,10 @@ function logControlPlaneBudgetExceeded({
           ok: false,
           userId: null,
           dimensions: readClientDimensions(headersList),
-        })
-      )
+        }),
+        stage,
+        budget: 'mobile_control_plane',
+      })
     );
   } catch {
     // Logging must never throw into the request path.

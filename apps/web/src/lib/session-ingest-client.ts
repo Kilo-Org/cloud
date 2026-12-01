@@ -168,6 +168,8 @@ async function fetchSessionIngest(
         JSON.stringify({
           type: 'session_ingest_timeout',
           route: redactedRouteForLog(requestUrl),
+          stage: error.stage,
+          budget: 'control_plane_upstream',
           durationMs: Date.now() - startedAt,
           outcome: 'timeout',
         })

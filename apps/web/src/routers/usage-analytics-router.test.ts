@@ -359,6 +359,36 @@ describe('partial history', () => {
     });
   });
 
+  test('says there is no covered part when the range ends before coverage', async () => {
+    await backdate('kilocode_users', user.id);
+
+    await expect(
+      callerFor().getSummary({
+        ...beforeCoverage,
+        startDate: '2026-10-01T00:00:00.000Z',
+        endDate: '2026-10-20T00:00:00.000Z',
+      })
+    ).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: expect.stringContaining('this range ends before it'),
+    });
+  });
+
+  test('rechecks cached coverage before refusing', async () => {
+    await backdate('kilocode_users', user.id);
+    await expect(callerFor().getCoverage()).resolves.toMatchObject({ startDate: BUILT_FROM });
+    // The backfill reaches back past the requested start after coverage was cached.
+    await recordUsageHours('2026-10-20T00:00:00.000Z', BUILT_FROM);
+    await usage({ hour: '2026-10-26T10:00:00.000Z', requestCount: 3 });
+
+    await expect(summaryRequests(beforeCoverage)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse(NOW) + 60 * 1000);
+    await expect(summaryRequests(beforeCoverage)).resolves.toBe(3);
+  });
+
   test('refuses any window for an existing account when nothing is built', async () => {
     await db.delete(usage_hourly_hours).where(sql`true`);
 

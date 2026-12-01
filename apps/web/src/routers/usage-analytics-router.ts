@@ -177,48 +177,33 @@ async function scopeExistedBefore(
   return result.rows[0]?.existed === true;
 }
 
-/**
- * Refuses a request whose window starts before built history when the scope
- * existed before then, unless the caller accepts partial totals. Such totals
- * would look complete while missing usage that is not backfilled yet. Hours
- * not built yet at the recent end only lag, so they never refuse a request.
- */
-async function ensureHistoryCovered(
-  ctx: TRPCContext,
-  filters: UsageAnalyticsFilters,
-  coverage: UsageCoverage | null,
-  route: string
-): Promise<void> {
-  if (filters.allowPartialHistory) return;
-  if (coverage && Date.parse(filters.startDate) >= Date.parse(coverage.startDate)) return;
-  const organizationIds = scopeOrganizationIds(filters);
-  const existedBefore = await scopeExistedBefore(
-    organizationIds ? { organizationIds } : { userId: ctx.user.id },
-    coverage?.startDate ?? null
-  );
-  if (!existedBefore) return;
+// A refusal rechecks coverage this fresh, so a caller retrying from the start
+// one instance advertised is not refused by another's older cached window.
+const COVERAGE_MAX_AGE_FOR_REFUSAL_MS = 30_000;
 
-  console.log(
-    JSON.stringify({
-      type: 'usage_query_rejected',
-      route,
-      scope: isOrgScope(filters) ? 'org' : 'user',
-      reason: 'partial_history',
-      coverageStart: coverage?.startDate ?? null,
-    })
-  );
-  throw new TRPCError({
-    code: 'PRECONDITION_FAILED',
-    message: coverage
-      ? `Usage history is only available from ${coverage.startDate}, so totals from an earlier startDate would be incomplete. Request a startDate on or after it, or set allowPartialHistory to accept partial totals.`
-      : 'No usage history is available yet. Retry later, or set allowPartialHistory to accept empty totals.',
-  });
+function startsBeforeCoverage(filters: UsageAnalyticsFilters, coverage: UsageCoverage | null) {
+  return coverage === null || Date.parse(filters.startDate) < Date.parse(coverage.startDate);
+}
+
+function partialHistoryMessage(filters: UsageAnalyticsFilters, coverage: UsageCoverage | null) {
+  if (!coverage) {
+    return 'No usage history is available yet. Retry later, or set allowPartialHistory to accept empty totals.';
+  }
+  if (Date.parse(filters.endDate) <= Date.parse(coverage.startDate)) {
+    return `Usage history is only available from ${coverage.startDate}, and this range ends before it. Request a range that ends after it, or set allowPartialHistory to accept empty totals.`;
+  }
+  return `Usage history is only available from ${coverage.startDate}, so totals from an earlier startDate would be incomplete. Request a startDate on or after it, or set allowPartialHistory to accept partial totals.`;
 }
 
 /**
  * Authorizes the request, then returns the `usage_hourly` window it reads:
  * widened to the granularity's buckets and clamped to the built coverage.
  * Null means the window holds no built history, so there is nothing to query.
+ *
+ * Unless the caller accepts partial totals, a request whose `startDate` is
+ * before built history is refused when the scope existed before then: such
+ * totals would look complete while missing usage that is not backfilled yet.
+ * Hours not built yet at the recent end only lag, so they never refuse one.
  */
 async function authorizeAndResolveWindow(
   ctx: TRPCContext,
@@ -226,8 +211,32 @@ async function authorizeAndResolveWindow(
   route: string
 ): Promise<HourWindow | null> {
   await ensureScopeAccess(ctx, filters);
-  const coverage = await getUsageCoverage();
-  await ensureHistoryCovered(ctx, filters, coverage, route);
+  let coverage = await getUsageCoverage();
+  if (!filters.allowPartialHistory && startsBeforeCoverage(filters, coverage)) {
+    coverage = await getUsageCoverage({ maxAgeMs: COVERAGE_MAX_AGE_FOR_REFUSAL_MS });
+    if (startsBeforeCoverage(filters, coverage)) {
+      const organizationIds = scopeOrganizationIds(filters);
+      const existedBefore = await scopeExistedBefore(
+        organizationIds ? { organizationIds } : { userId: ctx.user.id },
+        coverage?.startDate ?? null
+      );
+      if (existedBefore) {
+        console.log(
+          JSON.stringify({
+            type: 'usage_query_rejected',
+            route,
+            scope: isOrgScope(filters) ? 'org' : 'user',
+            reason: 'partial_history',
+            coverageStart: coverage?.startDate ?? null,
+          })
+        );
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: partialHistoryMessage(filters, coverage),
+        });
+      }
+    }
+  }
   return resolveHourWindow(filters, coverage);
 }
 

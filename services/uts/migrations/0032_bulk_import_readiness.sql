@@ -89,10 +89,20 @@ BEGIN
     RETURN QUERY SELECT 'not_ready'::text, NULL::text;
     RETURN;
   END IF;
-  -- Reuse the exact-domain guard independently of the pinned canary's policy flag.
-  RETURN QUERY SELECT result.outcome, result.error FROM uts.import_account_guarded(p_environment,
-    p_workload, p_app_user_id, p_primary_email, p_status, p_identities, p_sso_authority,
-    p_passkeys, p_rp_id, p_source_version) AS result;
+  BEGIN
+    -- The importer can still wait on a unique key after taking its advisory locks. Keep all
+    -- its writes in a subtransaction until the final heartbeat check succeeds.
+    SELECT result.outcome, result.error INTO STRICT outcome, error
+    FROM uts.import_account_guarded(p_environment, p_workload, p_app_user_id, p_primary_email,
+      p_status, p_identities, p_sso_authority, p_passkeys, p_rp_id, p_source_version) AS result;
+    IF outcome = 'imported' AND NOT uts.bulk_import_ready(p_environment, false) THEN
+      RAISE EXCEPTION 'Web authority readiness expired during import' USING ERRCODE = 'PBR01';
+    END IF;
+  EXCEPTION WHEN SQLSTATE 'PBR01' THEN
+    outcome := 'not_ready';
+    error := NULL;
+  END;
+  RETURN NEXT;
 END
 $$;
 

@@ -237,47 +237,61 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
   );
   expect(membership.rows).toEqual([{ org_id: org, role: 'member' }]);
 
-  const contender = fixture('contended@example.test');
-  const lock = await database.connectAsOwner();
-  const {
-    rows: [backend],
-  } = await lock.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
-  let pending: Promise<{ status: number; body: unknown }> | undefined;
-  try {
-    await lock.query('BEGIN');
-    await lock.query(
-      "SELECT pg_advisory_xact_lock(hashtextextended('uts.primary_email:' || $1, 0))",
-      [contender.primary_email]
-    );
-    pending = post(importPath, contender, importScope);
-    void pending.catch(() => undefined);
-    await vi.waitFor(
-      async () => {
-        const { rows } = await owner.query(
-          `SELECT pid FROM pg_stat_activity WHERE datname = current_database()
-            AND $1 = ANY(pg_blocking_pids(pid))`,
-          [backend.pid]
+  for (const lockType of ['advisory', 'transactionid'] as const) {
+    expect(await post(BULK_HEARTBEAT_PATH, {}, syncScope)).toEqual({
+      status: 200,
+      body: { outcome: 'ready' },
+    });
+    const contender = fixture(`${lockType}@example.test`);
+    const lock = await database.connectAsOwner();
+    const {
+      rows: [backend],
+    } = await lock.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    let pending: Promise<{ status: number; body: unknown }> | undefined;
+    try {
+      await lock.query('BEGIN');
+      if (lockType === 'advisory') {
+        await lock.query(
+          "SELECT pg_advisory_xact_lock(hashtextextended('uts.primary_email:' || $1, 0))",
+          [contender.primary_email]
         );
-        expect(rows).toHaveLength(1);
-      },
-      { timeout: 2000, interval: 20 }
+      } else {
+        await lock.query(
+          `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject)
+           VALUES ($1, 'github', $2)`,
+          [ordinary.app_user_id, contender.verified_identities[0].provider_subject]
+        );
+      }
+      pending = post(importPath, contender, importScope);
+      void pending.catch(() => undefined);
+      await vi.waitFor(
+        async () => {
+          const { rows } = await owner.query(
+            `SELECT pid FROM pg_locks WHERE locktype = $2 AND NOT granted
+              AND $1 = ANY(pg_blocking_pids(pid))`,
+            [backend.pid, lockType]
+          );
+          expect(rows).toHaveLength(1);
+        },
+        { timeout: 2000, interval: 20 }
+      );
+      await owner.query(
+        "UPDATE uts.web_authority_readiness SET fresh_until = clock_timestamp() - interval '1 second'"
+      );
+      await lock.query('ROLLBACK');
+      expect(await pending).toEqual(notReady);
+    } finally {
+      await lock.query('ROLLBACK');
+      await pending?.catch(() => undefined);
+    }
+    const writes = await owner.query(
+      `SELECT (SELECT count(*)::int FROM uts.accounts WHERE id = $1) AS accounts,
+              (SELECT count(*)::int FROM uts.sign_in_methods WHERE account_id = $1) AS methods,
+              (SELECT count(*)::int FROM uts.audit_events WHERE account_id = $1) AS audits`,
+      [contender.app_user_id]
     );
-    await owner.query(
-      "UPDATE uts.web_authority_readiness SET fresh_until = clock_timestamp() - interval '1 second'"
-    );
-    await lock.query('COMMIT');
-    expect(await pending).toEqual(notReady);
-  } finally {
-    await lock.query('ROLLBACK');
-    await pending?.catch(() => undefined);
+    expect(writes.rows).toEqual([{ accounts: 0, methods: 0, audits: 0 }]);
   }
-  const writes = await owner.query(
-    `SELECT (SELECT count(*)::int FROM uts.accounts WHERE id = $1) AS accounts,
-            (SELECT count(*)::int FROM uts.sign_in_methods WHERE account_id = $1) AS methods,
-            (SELECT count(*)::int FROM uts.audit_events WHERE account_id = $1) AS audits`,
-    [contender.app_user_id]
-  );
-  expect(writes.rows).toEqual([{ accounts: 0, methods: 0, audits: 0 }]);
   expect(await post(BULK_READINESS_PATH, {}, syncScope)).toEqual(notReady);
   expect(await post(importPath, fixture('expired@example.test'), importScope)).toEqual(notReady);
   expect((await owner.query('SELECT id FROM uts.accounts ORDER BY id')).rows).toEqual(

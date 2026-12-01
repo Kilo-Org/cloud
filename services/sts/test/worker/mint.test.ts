@@ -256,9 +256,9 @@ describe('worker-binding mint', () => {
   it('issues a batch of 8 in one signer call with one audit row', async () => {
     const signerCalls = vi.fn();
     const namespace = env.STS_TOKEN_SIGNER_DO;
-    const get = namespace.get.bind(namespace);
-    const spy = vi.spyOn(namespace, 'get').mockImplementation(id => {
-      const real = get(id);
+    const getByName = namespace.getByName.bind(namespace);
+    const spy = vi.spyOn(namespace, 'getByName').mockImplementation(name => {
+      const real = getByName(name);
       return {
         id: real.id,
         mint: async (...args: Parameters<TokenSignerDO['mint']>) => {
@@ -420,11 +420,10 @@ describe('worker-binding mint', () => {
     async outcome => {
       const log = vi.spyOn(console, 'error').mockImplementation(() => {});
       const namespace = env.STS_TOKEN_SIGNER_DO;
-      const get = namespace.get.bind(namespace);
-      vi.spyOn(namespace, 'get').mockImplementation(
-        id =>
+      vi.spyOn(namespace, 'getByName').mockImplementation(
+        name =>
           ({
-            id: get(id).id,
+            id: namespace.idFromName(name),
             mint: async () => {
               if (outcome === 'failed') throw new TypeError('signer RPC rejected');
               return outcome === 'unavailable'
@@ -885,10 +884,10 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
 
   it('hands each account scope to the signer as its own one-scope token', async () => {
     const signed: Array<Parameters<TokenSignerDO['mint']>[0]> = [];
-    const spy = vi.spyOn(env.STS_TOKEN_SIGNER_DO, 'get').mockImplementation(
-      id =>
+    const spy = vi.spyOn(env.STS_TOKEN_SIGNER_DO, 'getByName').mockImplementation(
+      name =>
         ({
-          id,
+          id: env.STS_TOKEN_SIGNER_DO.idFromName(name),
           mint: async (request: Parameters<TokenSignerDO['mint']>[0]) => {
             signed.push(request);
             return { status: 'unavailable' };
@@ -1219,10 +1218,10 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
       // environment, so this records what the policy decision hands the signer instead of signing.
       const signed: Array<Parameters<TokenSignerDO['mint']>[0]> = [];
       const namespace = env.STS_TOKEN_SIGNER_DO;
-      const spy = vi.spyOn(namespace, 'get').mockImplementation(
-        id =>
+      const spy = vi.spyOn(namespace, 'getByName').mockImplementation(
+        name =>
           ({
-            id,
+            id: namespace.idFromName(name),
             mint: async (request: Parameters<TokenSignerDO['mint']>[0]) => {
               signed.push(request);
               return { status: 'unavailable' };
@@ -1467,10 +1466,10 @@ describe('phase 2 C1 grants under the shipped policies', () => {
   it('hands the migration proxy its GitHub relay read only in staging', async () => {
     const entry = STS_GITHUB_RELAY_MIGRATION_PROXY_READ;
     const signed: Array<Parameters<TokenSignerDO['mint']>[0]> = [];
-    const spy = vi.spyOn(env.STS_TOKEN_SIGNER_DO, 'get').mockImplementation(
-      id =>
+    const spy = vi.spyOn(env.STS_TOKEN_SIGNER_DO, 'getByName').mockImplementation(
+      name =>
         ({
-          id,
+          id: env.STS_TOKEN_SIGNER_DO.idFromName(name),
           mint: async (request: Parameters<TokenSignerDO['mint']>[0]) => {
             signed.push(request);
             return { status: 'unavailable' };

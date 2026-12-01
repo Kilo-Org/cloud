@@ -461,9 +461,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Prijavi se putem ChatGPT naloga)",
         "xiaomi": "Xiaomi (plaćanje po potrošnji)",
-        "zai": "Z.ai (plaćanje po potrošnji)",
-        "bedrockByok": "Amazon Bedrock (direktno)",
-        "vertexByok": "Google Vertex AI (direktno)"
+        "zai": "Z.ai (plaćanje po potrošnji)"
       },
       "modelMappings": "Mapiranja modela",
       "modelMappingsDescription": "Usmeri gateway model na prilagođeni naziv deploymenta.",
@@ -5079,9 +5077,9 @@
     "topModels": "Najčešći modeli",
     "topFeatures": "Najčešće funkcije",
     "emptyTitle": "Nema korišćenja u ovom periodu",
-    "unavailableTitle": "Korišćenje nije dostupno",
-    "unavailableDescription": "Korišćenje nije podešeno za ovaj radni prostor. Obratite se podršci ako ovde očekujete podatke o korišćenju.",
     "orgSelfNotice": "Vidite sopstveno korišćenje u ovoj organizaciji.",
+    "historyPartialNotice": "Korišćenje pre {{date}} još nije dostupno, pa ovi zbirovi mogu biti nepotpuni.",
+    "historyNotBuiltNotice": "Istorija korišćenja još nije dostupna.",
     "viewDetails": "Prikaži detalje korišćenja",
     "orgSelfEntryTitle": "Vaše korišćenje"
   },

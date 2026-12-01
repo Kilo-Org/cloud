@@ -460,9 +460,7 @@
         "openai": "OpenAI-API",
         "openaiChatgpt": "OpenAI (Logg inn med ChatGPT)",
         "xiaomi": "Xiaomi (betal etter bruk)",
-        "zai": "Z.ai (betal etter bruk)",
-        "bedrockByok": "Amazon Bedrock (direkte)",
-        "vertexByok": "Google Vertex AI (direkte)"
+        "zai": "Z.ai (betal etter bruk)"
       },
       "modelMappings": "Modelltilordninger",
       "modelMappingsDescription": "Send en gateway-modell til et egendefinert deployment-navn.",
@@ -4985,9 +4983,9 @@
     "topModels": "Mest brukte modeller",
     "topFeatures": "Mest brukte funksjoner",
     "emptyTitle": "Ikke noe forbruk i denne perioden",
-    "unavailableTitle": "Forbruk er ikke tilgjengelig",
-    "unavailableDescription": "Forbruk er ikke satt opp for dette arbeidsområdet. Kontakt brukerstøtte hvis du forventer å se forbruk her.",
     "orgSelfNotice": "Du ser ditt eget forbruk i denne organisasjonen.",
+    "historyPartialNotice": "Forbruk før {{date}} er ikke tilgjengelig ennå, så disse totalene kan være ufullstendige.",
+    "historyNotBuiltNotice": "Forbrukshistorikken er ikke tilgjengelig ennå.",
     "viewDetails": "Vis forbruksdetaljer",
     "orgSelfEntryTitle": "Ditt forbruk"
   },

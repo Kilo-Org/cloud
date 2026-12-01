@@ -47,6 +47,19 @@ describe('child organization Anthropic user profile', () => {
   );
 });
 
+describe('organization numeric id', () => {
+  test('assigns distinct numeric ids to new organizations from the column default', async () => {
+    const user = await insertTestUser();
+
+    const first = await createOrganization('Numeric Id A', user.id);
+    const second = await createOrganization('Numeric Id B', user.id);
+
+    expect(first.organization_numeric_id).toEqual(expect.any(Number));
+    expect(second.organization_numeric_id).toEqual(expect.any(Number));
+    expect(first.organization_numeric_id).not.toBe(second.organization_numeric_id);
+  });
+});
+
 describe('organization creation limit', () => {
   beforeEach(() => {
     jest.clearAllMocks();

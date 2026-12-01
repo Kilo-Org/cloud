@@ -3,7 +3,12 @@ import {
   type AccountImportRequest,
   type AppUserCreatedEvent,
   type AuthorityAnswer,
+  type AuthorityHoldAction,
+  type AuthorityHoldAnswer,
+  AuthorityHoldPrepareSchema,
+  AuthorityHoldReferenceSchema,
   type AuthorityKind,
+  CredentialRemovalRequestSchema,
   EmailSyncRequestSchema,
   MembershipSyncRequestSchema,
   type SubjectOperation,
@@ -113,6 +118,7 @@ export async function runSubjectOperation(
 export type ImportResult =
   | AccountImportAnswer
   | { outcome: 'invalid_request' }
+  | { outcome: 'not_ready' }
   | { outcome: 'unavailable'; retryAfterSeconds: number };
 
 /** Seconds an import waits for the SSO sync it needs. */
@@ -121,11 +127,18 @@ export const SSO_SYNC_RETRY_SECONDS = 60;
 export async function runAccountImport(
   deps: SubjectDeps,
   request: AccountImportRequest,
-  workload: string
+  workload: string,
+  enforceSsoPolicy = false
 ): Promise<ImportResult> {
   try {
     const row = await deps.subjects(store =>
-      store.importAccount({ environment: deps.environment, workload, request, rpId: deps.rpId })
+      store.importAccount({
+        environment: deps.environment,
+        workload,
+        request,
+        rpId: deps.rpId,
+        enforceSsoPolicy,
+      })
     );
     switch (row.outcome) {
       case 'imported':
@@ -160,10 +173,18 @@ async function syncOf(
   deps: SubjectDeps,
   kind: AuthorityKind,
   body: unknown,
-  workload: string
+  workload: string,
+  revokeEmailAccess: boolean
 ): Promise<{ operationId: string; row: SyncRow } | null> {
   const caller = { environment: deps.environment, workload };
   switch (kind) {
+    case 'credential-removal': {
+      const parsed = CredentialRemovalRequestSchema.safeParse(body);
+      if (!parsed.success) return null;
+      const request = parsed.data;
+      const row = await deps.subjects(store => store.syncCredentialRemoval({ ...caller, request }));
+      return { operationId: request.operation_id, row };
+    }
     case 'email': {
       const parsed = EmailSyncRequestSchema.safeParse(body);
       if (!parsed.success) return null;
@@ -176,6 +197,7 @@ async function syncOf(
           sourceVersion: request.source_version,
           subject: request.subject,
           primaryEmail: request.primary_email,
+          revokeEmailAccess,
         })
       );
       return { operationId: request.operation_id, row };
@@ -223,11 +245,12 @@ export async function runAuthoritySync(
   deps: SubjectDeps,
   kind: AuthorityKind,
   body: unknown,
-  workload: string
+  workload: string,
+  revokeEmailAccess = false
 ): Promise<AuthorityResult> {
   let synced;
   try {
-    synced = await syncOf(deps, kind, body, workload);
+    synced = await syncOf(deps, kind, body, workload, revokeEmailAccess);
   } catch (error) {
     const failure = storeFailure(error, `authority.${kind}`);
     return failure.kind === 'invalid_request'
@@ -242,7 +265,42 @@ export async function runAuthoritySync(
   if ((await deps.publish(row.feedEntries)) === 'unpublished') {
     return { outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS };
   }
+  if (row.outcome === 'refused') {
+    return { outcome: 'refused', error: row.error, operation_id: operationId };
+  }
   return { outcome: row.outcome, operation_id: operationId };
+}
+
+export async function runAuthorityHold(
+  deps: SubjectDeps,
+  action: AuthorityHoldAction,
+  body: unknown,
+  workload: string
+): Promise<
+  | AuthorityHoldAnswer
+  | { outcome: 'invalid_request' }
+  | { outcome: 'unavailable'; retryAfterSeconds: number }
+> {
+  const caller = { environment: deps.environment, workload };
+  try {
+    if (action === 'prepare') {
+      const parsed = AuthorityHoldPrepareSchema.safeParse(body);
+      if (!parsed.success) return { outcome: 'invalid_request' };
+      return await deps.subjects(store =>
+        store.authorityHold({ ...caller, action, request: parsed.data })
+      );
+    }
+    const parsed = AuthorityHoldReferenceSchema.safeParse(body);
+    if (!parsed.success) return { outcome: 'invalid_request' };
+    return await deps.subjects(store =>
+      store.authorityHold({ ...caller, action, request: parsed.data })
+    );
+  } catch (error) {
+    const failure = storeFailure(error, 'authority.hold');
+    return failure.kind === 'invalid_request'
+      ? { outcome: 'invalid_request' }
+      : { outcome: 'unavailable', retryAfterSeconds: failure.retryAfterSeconds };
+  }
 }
 
 export type AppEventsResult =

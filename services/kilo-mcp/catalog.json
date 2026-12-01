@@ -3975,7 +3975,6 @@
                       "type": "string",
                       "enum": [
                         "alibaba-token-plan",
-                        "bedrock-byok",
                         "byteplus-coding",
                         "chutes-byok",
                         "edenai",
@@ -3988,7 +3987,6 @@
                         "opencode-go",
                         "orcarouter",
                         "synthetic",
-                        "vertex-byok",
                         "xiaomi-token-plan-ams",
                         "xiaomi-token-plan-sgp",
                         "zai-coding",
@@ -4053,6 +4051,14 @@
               "type": "string",
               "format": "uri"
             },
+            "request_format": {
+              "type": "string",
+              "enum": [
+                "standard",
+                "vertex-anthropic",
+                "vertex-mistral"
+              ]
+            },
             "api_kinds": {
               "minItems": 1,
               "type": "array",
@@ -4084,6 +4090,63 @@
             },
             "send_prompt_cache_key": {
               "type": "boolean"
+            },
+            "disable_url_suffix": {
+              "type": "boolean"
+            },
+            "extra_headers": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000,
+                "pattern": "^[\\x20-\\x7e]+$"
+              }
+            },
+            "extra_body": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            },
+            "remove_from_body": {
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 200
+              }
+            },
+            "reasoning_effort_map": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "minimal",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ]
+              },
+              "additionalProperties": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "minimal",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ]
+              }
             },
             "models": {
               "minItems": 1,
@@ -4133,9 +4196,77 @@
                   "serve_catalog_models": {
                     "type": "boolean"
                   },
+                  "reasoning_options": {
+                    "minItems": 1,
+                    "maxItems": 2,
+                    "type": "array",
+                    "items": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "toggle"
+                            }
+                          },
+                          "required": [
+                            "type"
+                          ]
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "effort"
+                            },
+                            "values": {
+                              "type": "array",
+                              "items": {
+                                "anyOf": [
+                                  {
+                                    "type": "null"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "none",
+                                      "minimal",
+                                      "low",
+                                      "medium",
+                                      "high",
+                                      "xhigh",
+                                      "max"
+                                    ]
+                                  },
+                                  {
+                                    "type": "string",
+                                    "const": "default"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          "required": [
+                            "type",
+                            "values"
+                          ]
+                        }
+                      ]
+                    }
+                  },
                   "base_url": {
                     "type": "string",
                     "format": "uri"
+                  },
+                  "request_format": {
+                    "type": "string",
+                    "enum": [
+                      "standard",
+                      "vertex-anthropic",
+                      "vertex-mistral"
+                    ]
                   },
                   "api_kinds": {
                     "minItems": 1,
@@ -4168,6 +4299,63 @@
                   },
                   "send_prompt_cache_key": {
                     "type": "boolean"
+                  },
+                  "disable_url_suffix": {
+                    "type": "boolean"
+                  },
+                  "extra_headers": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1000,
+                      "pattern": "^[\\x20-\\x7e]+$"
+                    }
+                  },
+                  "extra_body": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  },
+                  "remove_from_body": {
+                    "maxItems": 20,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 200
+                    }
+                  },
+                  "reasoning_effort_map": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "minimal",
+                        "low",
+                        "medium",
+                        "high",
+                        "xhigh",
+                        "max"
+                      ]
+                    },
+                    "additionalProperties": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "minimal",
+                        "low",
+                        "medium",
+                        "high",
+                        "xhigh",
+                        "max"
+                      ]
+                    }
                   }
                 },
                 "required": [
@@ -4361,28 +4549,6 @@
       "id"
     ],
     "searchBlob": "byok.delete Remove a stored BYOK provider API key belonging to the current user or an organization. Deletes the saved credential so it can no longer be used for inference. byok delete organizationid id organizationId id"
-  },
-  "byok.experimentalByokEnabled": {
-    "path": "byok.experimentalByokEnabled",
-    "kind": "query",
-    "summary": "Check whether experimental BYOK providers, such as direct Amazon Bedrock and Google Vertex AI, can be added for the current user or a specified organization. Use before offering those providers when adding a key.",
-    "inputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "organizationId": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        }
-      }
-    },
-    "tags": [
-      "byok",
-      "experimentalbyokenabled",
-      "organizationid"
-    ],
-    "searchBlob": "byok.experimentalByokEnabled Check whether experimental BYOK providers, such as direct Amazon Bedrock and Google Vertex AI, can be added for the current user or a specified organization. Use before offering those providers when adding a key. byok experimentalbyokenabled organizationid organizationId"
   },
   "byok.list": {
     "path": "byok.list",
@@ -4643,7 +4809,7 @@
   "byok.listProviders": {
     "path": "byok.listProviders",
     "kind": "query",
-    "summary": "List the AI model providers you can connect with your own API key (bring your own key), optionally scoped to an organization. Includes experimental providers only when experimental BYOK is enabled.",
+    "summary": "List the AI model providers you can connect with your own API key (bring your own key), optionally scoped to an organization.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -4660,7 +4826,7 @@
       "listproviders",
       "organizationid"
     ],
-    "searchBlob": "byok.listProviders List the AI model providers you can connect with your own API key (bring your own key), optionally scoped to an organization. Includes experimental providers only when experimental BYOK is enabled. byok listproviders organizationid organizationId"
+    "searchBlob": "byok.listProviders List the AI model providers you can connect with your own API key (bring your own key), optionally scoped to an organization. byok listproviders organizationid organizationId"
   },
   "byok.listSupportedModels": {
     "path": "byok.listSupportedModels",
@@ -4980,6 +5146,14 @@
               "type": "string",
               "format": "uri"
             },
+            "request_format": {
+              "type": "string",
+              "enum": [
+                "standard",
+                "vertex-anthropic",
+                "vertex-mistral"
+              ]
+            },
             "api_kinds": {
               "minItems": 1,
               "type": "array",
@@ -5011,6 +5185,63 @@
             },
             "send_prompt_cache_key": {
               "type": "boolean"
+            },
+            "disable_url_suffix": {
+              "type": "boolean"
+            },
+            "extra_headers": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000,
+                "pattern": "^[\\x20-\\x7e]+$"
+              }
+            },
+            "extra_body": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            },
+            "remove_from_body": {
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 200
+              }
+            },
+            "reasoning_effort_map": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "minimal",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ]
+              },
+              "additionalProperties": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "minimal",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ]
+              }
             },
             "models": {
               "minItems": 1,
@@ -5060,9 +5291,77 @@
                   "serve_catalog_models": {
                     "type": "boolean"
                   },
+                  "reasoning_options": {
+                    "minItems": 1,
+                    "maxItems": 2,
+                    "type": "array",
+                    "items": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "toggle"
+                            }
+                          },
+                          "required": [
+                            "type"
+                          ]
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "effort"
+                            },
+                            "values": {
+                              "type": "array",
+                              "items": {
+                                "anyOf": [
+                                  {
+                                    "type": "null"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "none",
+                                      "minimal",
+                                      "low",
+                                      "medium",
+                                      "high",
+                                      "xhigh",
+                                      "max"
+                                    ]
+                                  },
+                                  {
+                                    "type": "string",
+                                    "const": "default"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          "required": [
+                            "type",
+                            "values"
+                          ]
+                        }
+                      ]
+                    }
+                  },
                   "base_url": {
                     "type": "string",
                     "format": "uri"
+                  },
+                  "request_format": {
+                    "type": "string",
+                    "enum": [
+                      "standard",
+                      "vertex-anthropic",
+                      "vertex-mistral"
+                    ]
                   },
                   "api_kinds": {
                     "minItems": 1,
@@ -5095,6 +5394,63 @@
                   },
                   "send_prompt_cache_key": {
                     "type": "boolean"
+                  },
+                  "disable_url_suffix": {
+                    "type": "boolean"
+                  },
+                  "extra_headers": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1000,
+                      "pattern": "^[\\x20-\\x7e]+$"
+                    }
+                  },
+                  "extra_body": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  },
+                  "remove_from_body": {
+                    "maxItems": 20,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 200
+                    }
+                  },
+                  "reasoning_effort_map": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "minimal",
+                        "low",
+                        "medium",
+                        "high",
+                        "xhigh",
+                        "max"
+                      ]
+                    },
+                    "additionalProperties": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "minimal",
+                        "low",
+                        "medium",
+                        "high",
+                        "xhigh",
+                        "max"
+                      ]
+                    }
                   }
                 },
                 "required": [
@@ -32129,6 +32485,33 @@
             "type": "string"
           }
         },
+        "model_changes": {
+          "type": "object",
+          "properties": {
+            "enable": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "disable": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "enable",
+            "disable"
+          ]
+        },
+        "model_allow_list": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "model_deny_list": {
           "type": "array",
           "items": {
@@ -32146,9 +32529,11 @@
       "updateallowlists",
       "organizationid",
       "provider_allow_list",
+      "model_changes",
+      "model_allow_list",
       "model_deny_list"
     ],
-    "searchBlob": "organizations.settings.updateAllowLists Set which model providers are allowed and which models are blocked for an organization. Use to restrict model access for enterprise plans. organizations settings updateallowlists organizationid provider_allow_list model_deny_list organizationId provider_allow_list model_deny_list"
+    "searchBlob": "organizations.settings.updateAllowLists Set which model providers are allowed and which models are blocked for an organization. Use to restrict model access for enterprise plans. organizations settings updateallowlists organizationid provider_allow_list model_changes model_allow_list model_deny_list organizationId provider_allow_list model_changes model_allow_list model_deny_list"
   },
   "organizations.settings.updateDataCollection": {
     "path": "organizations.settings.updateDataCollection",
@@ -38879,6 +39264,10 @@
             "maxLength": 256
           }
         },
+        "allowPartialHistory": {
+          "description": "Accept totals that leave out usage before the built history starts. Without it, a startDate before getCoverage.startDate fails with PRECONDITION_FAILED when the account or organization existed before then.",
+          "type": "boolean"
+        },
         "excludedFeatures": {
           "maxItems": 500,
           "type": "array",
@@ -38975,6 +39364,7 @@
       "providers",
       "inferenceproviders",
       "projects",
+      "allowpartialhistory",
       "excludedfeatures",
       "excludedmodels",
       "excludedautomodels",
@@ -38985,7 +39375,7 @@
       "excludedprojects",
       "poollimit"
     ],
-    "searchBlob": "usageAnalytics.getBenchmarkCharges Read benchmark usage charges by custom pool and concrete model. usageanalytics getbenchmarkcharges startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects poollimit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects poolLimit"
+    "searchBlob": "usageAnalytics.getBenchmarkCharges Read benchmark usage charges by custom pool and concrete model. usageanalytics getbenchmarkcharges startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects poollimit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects poolLimit"
   },
   "usageAnalytics.getBreakdown": {
     "path": "usageAnalytics.getBreakdown",
@@ -39119,6 +39509,10 @@
         "benchmarkProjects": {
           "type": "boolean"
         },
+        "allowPartialHistory": {
+          "description": "Accept totals that leave out usage before the built history starts. Without it, a startDate before getCoverage.startDate fails with PRECONDITION_FAILED when the account or organization existed before then.",
+          "type": "boolean"
+        },
         "excludedFeatures": {
           "maxItems": 500,
           "type": "array",
@@ -39240,6 +39634,7 @@
       "inferenceproviders",
       "projects",
       "benchmarkprojects",
+      "allowpartialhistory",
       "excludedfeatures",
       "excludedmodels",
       "excludedautomodels",
@@ -39252,7 +39647,39 @@
       "metric",
       "limit"
     ],
-    "searchBlob": "usageAnalytics.getBreakdown Rank a dimension (model, feature, project, provider, user, mode) by an aggregate metric to show top contributors and their percentages. usageanalytics getbreakdown startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects dimension metric limit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects dimension metric limit"
+    "searchBlob": "usageAnalytics.getBreakdown Rank a dimension (model, feature, project, provider, user, mode) by an aggregate metric to show top contributors and their percentages. usageanalytics getbreakdown startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects dimension metric limit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects dimension metric limit"
+  },
+  "usageAnalytics.getCoverage": {
+    "path": "usageAnalytics.getCoverage",
+    "kind": "query",
+    "summary": "Get the date range covered by usage analytics data, returning the earliest and latest available dates, or null when no data exists. Use this to check what time period usage and cost statistics are available for.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "organizationIds": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        }
+      }
+    },
+    "tags": [
+      "usageanalytics",
+      "getcoverage",
+      "organizationid",
+      "organizationids"
+    ],
+    "searchBlob": "usageAnalytics.getCoverage Get the date range covered by usage analytics data, returning the earliest and latest available dates, or null when no data exists. Use this to check what time period usage and cost statistics are available for. usageanalytics getcoverage organizationid organizationids organizationId organizationIds"
   },
   "usageAnalytics.getScopeOrganizations": {
     "path": "usageAnalytics.getScopeOrganizations",
@@ -39411,6 +39838,10 @@
         "benchmarkProjects": {
           "type": "boolean"
         },
+        "allowPartialHistory": {
+          "description": "Accept totals that leave out usage before the built history starts. Without it, a startDate before getCoverage.startDate fails with PRECONDITION_FAILED when the account or organization existed before then.",
+          "type": "boolean"
+        },
         "excludedFeatures": {
           "maxItems": 500,
           "type": "array",
@@ -39502,6 +39933,7 @@
       "inferenceproviders",
       "projects",
       "benchmarkprojects",
+      "allowpartialhistory",
       "excludedfeatures",
       "excludedmodels",
       "excludedautomodels",
@@ -39511,7 +39943,7 @@
       "excludedinferenceproviders",
       "excludedprojects"
     ],
-    "searchBlob": "usageAnalytics.getSummary Fetch aggregate usage totals (cost, requests, tokens, errors, latency, active users) over a date range for a user or organization, optionally filtered by model/feature/project/provider. usageanalytics getsummary startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects"
+    "searchBlob": "usageAnalytics.getSummary Fetch aggregate usage totals (cost, requests, tokens, errors, latency, active users) over a date range for a user or organization, optionally filtered by model/feature/project/provider. usageanalytics getsummary startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects"
   },
   "usageAnalytics.getTable": {
     "path": "usageAnalytics.getTable",
@@ -39645,6 +40077,10 @@
         "benchmarkProjects": {
           "type": "boolean"
         },
+        "allowPartialHistory": {
+          "description": "Accept totals that leave out usage before the built history starts. Without it, a startDate before getCoverage.startDate fails with PRECONDITION_FAILED when the account or organization existed before then.",
+          "type": "boolean"
+        },
         "excludedFeatures": {
           "maxItems": 500,
           "type": "array",
@@ -39760,6 +40196,7 @@
       "inferenceproviders",
       "projects",
       "benchmarkprojects",
+      "allowpartialhistory",
       "excludedfeatures",
       "excludedmodels",
       "excludedautomodels",
@@ -39771,7 +40208,7 @@
       "groupby",
       "limit"
     ],
-    "searchBlob": "usageAnalytics.getTable Return a tabular grid of usage rows (cost, tokens, errors) grouped by any combination of feature, model, mode, user, provider, and project dimensions over time. usageanalytics gettable startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects groupby limit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects groupBy limit"
+    "searchBlob": "usageAnalytics.getTable Return a tabular grid of usage rows (cost, tokens, errors) grouped by any combination of feature, model, mode, user, provider, and project dimensions over time. usageanalytics gettable startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects groupby limit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects groupBy limit"
   },
   "usageAnalytics.getTimeseries": {
     "path": "usageAnalytics.getTimeseries",
@@ -39905,6 +40342,10 @@
         "benchmarkProjects": {
           "type": "boolean"
         },
+        "allowPartialHistory": {
+          "description": "Accept totals that leave out usage before the built history starts. Without it, a startDate before getCoverage.startDate fails with PRECONDITION_FAILED when the account or organization existed before then.",
+          "type": "boolean"
+        },
         "excludedFeatures": {
           "maxItems": 500,
           "type": "array",
@@ -40027,6 +40468,7 @@
       "inferenceproviders",
       "projects",
       "benchmarkprojects",
+      "allowpartialhistory",
       "excludedfeatures",
       "excludedmodels",
       "excludedautomodels",
@@ -40038,7 +40480,7 @@
       "metric",
       "splitby"
     ],
-    "searchBlob": "usageAnalytics.getTimeseries Get a metric (requests, cost, tokens, latency, etc.) bucketed over time for a date range, optionally split into per-dimension series. usageanalytics gettimeseries startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects metric splitby startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects metric splitBy"
+    "searchBlob": "usageAnalytics.getTimeseries Get a metric (requests, cost, tokens, latency, etc.) bucketed over time for a date range, optionally split into per-dimension series. usageanalytics gettimeseries startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects metric splitby startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects metric splitBy"
   },
   "usageAnalytics.resolveOrgUsers": {
     "path": "usageAnalytics.resolveOrgUsers",

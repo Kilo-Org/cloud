@@ -459,9 +459,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Log masuk dengan ChatGPT)",
         "xiaomi": "Xiaomi (bayar mengikut penggunaan)",
-        "zai": "Z.ai (bayar mengikut penggunaan)",
-        "bedrockByok": "Amazon Bedrock (terus)",
-        "vertexByok": "Google Vertex AI (terus)"
+        "zai": "Z.ai (bayar mengikut penggunaan)"
       },
       "modelMappings": "Pemetaan model",
       "modelMappingsDescription": "Halakan model gateway kepada nama deployment tersuai.",
@@ -4899,9 +4897,9 @@
     "topModels": "Model teratas",
     "topFeatures": "Ciri teratas",
     "emptyTitle": "Tiada penggunaan dalam tempoh ini",
-    "unavailableTitle": "Penggunaan tidak tersedia",
-    "unavailableDescription": "Penggunaan belum disediakan untuk ruang kerja ini. Hubungi sokongan jika anda menjangkakan penggunaan dipaparkan di sini.",
     "orgSelfNotice": "Anda sedang melihat penggunaan anda sendiri dalam organisasi ini.",
+    "historyPartialNotice": "Penggunaan sebelum {{date}} belum tersedia, jadi jumlah ini mungkin tidak lengkap.",
+    "historyNotBuiltNotice": "Sejarah penggunaan belum tersedia.",
     "viewDetails": "Lihat butiran penggunaan",
     "orgSelfEntryTitle": "Penggunaan anda"
   },

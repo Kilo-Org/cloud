@@ -172,6 +172,7 @@ export type SignInChoices = {
   email: { turnstileSiteKey: string | null } | null;
   /** Whether the page offers SSO, which starts with the user's work address. */
   sso: boolean;
+  guidedPreviousSignIn?: boolean;
   /**
    * The device page's sign-in, or null for any other. Its email form posts the tab's code from a
    * link (`device_code`), and `handoff` gives a continuation's code to the tab
@@ -205,6 +206,11 @@ export function signInPage(choices: SignInChoices): Response {
 <button type="button" id="passkey-sign-in"${passkeyStyle}>Sign in with a passkey</button>
 </div>`,
   ];
+  if (choices.guidedPreviousSignIn) {
+    parts.push(
+      `<form id="previous-sign-in" method="post" action="/signin/guided/previous"><input type="hidden" name="return_to" value="${returnTo}"><button type="submit" class="button-outline">Use previous sign-in</button></form>`
+    );
+  }
   if (choices.providers.length > 0) {
     parts.push(
       `<ul class="providers" role="list">${choices.providers
@@ -434,13 +440,23 @@ export function deviceMessagePage(message: string, status: number): Response {
  * from this origin, which the hand-off approves and redirects to `redirectUri`, so the page's
  * `form-action` allows that redirect's origin (loopback) or scheme (private use).
  */
-export function confirmAppPage(appName: string, redirectUri: string): Response {
+export function confirmAppPage(
+  appName: string,
+  redirectUri: string,
+  scopes: readonly string[] = []
+): Response {
+  const access =
+    scopes.length === 0
+      ? ''
+      : `<p>Access requested by the app:</p><ul>${scopes
+          .map(scope => `<li><code>${escapeHtml(scope)}</code></li>`)
+          .join('')}</ul>\n`;
   const response = page(
     'Continue to the app',
     'confirm-app',
     `<p>Open ${escapeHtml(appName)} signed in as you? Only continue if you started this sign-in in the app yourself.</p>
 <p>The app receives the sign-in at <code>${escapeHtml(redirectUri)}</code>.</p>
-<form method="post">
+${access}<form method="post">
 <button type="submit" id="confirm-app">Continue</button>
 </form>`
   );

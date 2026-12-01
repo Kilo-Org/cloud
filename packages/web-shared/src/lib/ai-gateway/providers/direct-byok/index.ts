@@ -199,22 +199,31 @@ function convertModel(
 export function createDirectByokGatewayProvider(
   directByok: DirectByokProvider,
   model: DirectByokModel,
-  upstream: DirectByokUpstream
+  upstream: DirectByokUpstream,
+  { servesCatalogId = false }: { servesCatalogId?: boolean } = {}
 ): Provider {
   const directByokModel: DirectByokTransformRequestContext['directByokModel'] = {
     id: model.id,
     endpoint: model.endpoint,
   };
+  // A catalog id names the model it serves; a private provider's own model id is the organization's
+  // choice, so its upstream id names the model instead.
+  const modelFamilyId =
+    directByok.private_provider && !servesCatalogId
+      ? getDirectByokUpstreamModelId(directByok, model)
+      : undefined;
   return {
     type: 'direct-byok',
     ...upstream,
     inferenceProviderId: getDirectByokPolicyProviderId(directByok),
     directByokKeyLabel: getDirectByokKeyLabel(directByok),
+    ...(modelFamilyId !== undefined && { modelFamilyId }),
     async transformRequest(context) {
       context.request.body.model = getDirectByokUpstreamModelId(directByok, model);
       delete context.request.body.provider;
       directByok.transformRequest({
         ...context,
+        model: modelFamilyId ?? context.model,
         provider: { ...context.provider, apiKey: upstream.apiKey },
         directByokModel,
       });

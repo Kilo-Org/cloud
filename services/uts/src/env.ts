@@ -118,6 +118,8 @@ export type UtsConfig = {
   jurisdiction: 'eu' | 'none';
   relyingParty: RelyingParty;
   extensionRedirectUris?: readonly string[];
+  /** When enabled, unknown subjects cannot attach or create. A missing Web origin fails closed. */
+  guidedMigration?: { webOrigin: string | null };
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
   managerBaseUrl: string | null;
   /** The identity-store login rotation switch (src/rotation/config.ts); off unless `LOGIN_ROTATION=on`. */
@@ -158,11 +160,23 @@ export type Env = {
   LOGIN_ROTATION?: string;
   /** `on` admits account import and authority sync; every other value leaves them paused. */
   UTS_AUTHORITY_SYNC_MODE?: string;
+  /** `on` additionally admits Web credential removals; absent or `off` keeps them paused. */
+  UTS_CREDENTIAL_REMOVAL_SYNC_MODE?: string;
+  /** `on` lets Web prepare and resolve a durable subject authority hold. */
+  UTS_AUTHORITY_HOLD_MODE?: string;
+  /** `on` admits the Web lifecycle scopes at UTS; STS grants remain independent. */
+  UTS_WEB_AUTHORITY_CALLERS?: string;
+  UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
+  UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
+  /** `on` enforces the synced SSO domain policy at the account import boundary. */
+  UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE?: string;
   /**
-   * The one app user id the production account import and read endpoints admit, the same
-   * `UTS_ACCOUNT_IMPORT_CANARY_ID` Web uses. Absent in production refuses both endpoints.
+   * The one app user id the production account read and import admit.
+   * This is the same `UTS_ACCOUNT_IMPORT_CANARY_ID` Web uses.
    */
   UTS_ACCOUNT_IMPORT_CANARY_ID?: string;
+  UTS_GUIDED_ACCOUNT_MIGRATION?: string;
+  UTS_GUIDED_WEB_ORIGIN?: string;
   /** Development only: origin of a stand-in Cloudflare API for the local end-to-end run. */
   CLOUDFLARE_API_BASE_URL?: string;
   /** Development only: the rotation period in seconds. */
@@ -230,12 +244,28 @@ export const FEED_DEPLOYMENTS: Readonly<Record<UtsEnvironment, string>> = {
   development: 'uts-feed-local',
 };
 
+function guidedWebOrigin(value: string | undefined, environment: UtsEnvironment): string | null {
+  if (value === undefined || !OriginSchema.safeParse(value).success) return null;
+  const url = new URL(value);
+  return url.protocol === 'https:' ||
+    (environment === 'development' && url.protocol === 'http:' && url.hostname === 'localhost')
+    ? value
+    : null;
+}
+
 /** Validates every plain configuration var. Called at the start of each entry. */
 export function readConfig(env: Env): UtsConfig {
   const vars = EnvVarsSchema.parse(env);
   return {
     environment: vars.UTS_ENVIRONMENT,
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
+    ...(env.UTS_GUIDED_ACCOUNT_MIGRATION === 'on'
+      ? {
+          guidedMigration: {
+            webOrigin: guidedWebOrigin(env.UTS_GUIDED_WEB_ORIGIN, vars.UTS_ENVIRONMENT),
+          },
+        }
+      : {}),
     jurisdiction: vars.DO_JURISDICTION,
     relyingParty: { rpId: vars.WEBAUTHN_RP_ID, origins: vars.WEBAUTHN_ORIGINS },
     ...(vars.UTS_EXTENSION_REDIRECT_URIS === undefined

@@ -462,9 +462,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Přihlásit se přes ChatGPT)",
         "xiaomi": "Xiaomi (platba podle spotřeby)",
-        "zai": "Z.ai (platba podle spotřeby)",
-        "bedrockByok": "Amazon Bedrock (přímé účtování)",
-        "vertexByok": "Google Vertex AI (přímé účtování)"
+        "zai": "Z.ai (platba podle spotřeby)"
       },
       "modelMappings": "Mapování modelů",
       "modelMappingsDescription": "Přesměrujte model brány na vlastní název nasazení.",
@@ -5173,9 +5171,9 @@
     "topModels": "Nejpoužívanější modely",
     "topFeatures": "Nejpoužívanější funkce",
     "emptyTitle": "V tomto období žádné využití",
-    "unavailableTitle": "Využití není k dispozici",
-    "unavailableDescription": "Využití pro tento pracovní prostor není nastaveno. Pokud zde očekáváte údaje o využití, kontaktujte podporu.",
     "orgSelfNotice": "Vidíte své vlastní využití v této organizaci.",
+    "historyPartialNotice": "Využití před {{date}} zatím není k dispozici, proto mohou být tyto součty neúplné.",
+    "historyNotBuiltNotice": "Historie využití zatím není k dispozici.",
     "viewDetails": "Zobrazit podrobnosti o využití",
     "orgSelfEntryTitle": "Vaše využití"
   },

@@ -1,0 +1,526 @@
+import { sql, type SQL } from 'drizzle-orm';
+
+import { BENCHMARK_PROJECT_PREFIX } from '@kilocode/auto-routing-contracts';
+import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
+import {
+  RENAMED_FEATURES,
+  rawFeatureNamesFor,
+  UNKNOWN_FEATURE,
+} from '@/lib/usage-analytics/canonical-features';
+import type { UsageCoverage } from '@/lib/usage-analytics/coverage';
+import type {
+  BreakdownDimension,
+  CostSource,
+  Granularity,
+  Metric,
+  UsageAnalyticsFilters,
+} from '@/routers/usage-analytics-schemas';
+
+// ---------------------------------------------------------------------------
+// Query window
+// ---------------------------------------------------------------------------
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function floorUtcDayMs(ms: number): number {
+  return Math.floor(ms / DAY_MS) * DAY_MS;
+}
+
+function ceilUtcDayMs(ms: number): number {
+  const floor = floorUtcDayMs(ms);
+  return floor === ms ? ms : floor + DAY_MS;
+}
+
+function floorUtcMonthMs(ms: number): number {
+  const date = new Date(ms);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1);
+}
+
+function ceilUtcMonthMs(ms: number): number {
+  const floor = floorUtcMonthMs(ms);
+  if (floor === ms) return ms;
+  const date = new Date(ms);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1);
+}
+
+/** A half-open `[start, end)` window over `usage_hourly.hour`, as ISO strings. */
+export type HourWindow = { start: string; end: string };
+
+/**
+ * The `usage_hourly` window a request reads, or null when it is empty.
+ *
+ * Hourly requests read their exact window. Day and week requests widen it to
+ * whole UTC days, and month requests to whole UTC months, as the Snowflake
+ * daily rollup did. The result is then clamped to the built coverage, so a
+ * request never reads history that is not built or only partly built.
+ */
+export function resolveHourWindow(
+  filters: Pick<UsageAnalyticsFilters, 'startDate' | 'endDate' | 'granularity'>,
+  coverage: UsageCoverage | null
+): HourWindow | null {
+  if (!coverage) return null;
+  let startMs = Date.parse(filters.startDate);
+  let endMs = Date.parse(filters.endDate);
+  if (filters.granularity === 'day' || filters.granularity === 'week') {
+    startMs = floorUtcDayMs(startMs);
+    endMs = ceilUtcDayMs(endMs);
+  } else if (filters.granularity === 'month') {
+    startMs = floorUtcMonthMs(startMs);
+    endMs = ceilUtcMonthMs(endMs);
+  }
+  startMs = Math.max(startMs, Date.parse(coverage.startDate));
+  endMs = Math.min(endMs, Date.parse(coverage.endDate));
+  if (startMs >= endMs) return null;
+  return { start: new Date(startMs).toISOString(), end: new Date(endMs).toISOString() };
+}
+
+// ---------------------------------------------------------------------------
+// Text <-> numeric user and organization ids
+// ---------------------------------------------------------------------------
+
+export type NumericIds = {
+  users: ReadonlyMap<string, number>;
+  organizations: ReadonlyMap<string, number>;
+};
+
+/** The text user ids and organization ids a request's scope and filters name. */
+export function scopeIdsToResolve(
+  filters: UsageAnalyticsFilters,
+  ctxUserId: string
+): { userIds: string[]; organizationIds: string[] } {
+  const userIds = new Set([...(filters.userIds ?? []), ...(filters.excludedUserIds ?? [])]);
+  const multiOrg = (filters.organizationIds?.length ?? 0) > 0;
+  if (!multiOrg && (!filters.organizationId || filters.viewAs === 'self')) userIds.add(ctxUserId);
+  const organizationIds = multiOrg
+    ? (filters.organizationIds ?? [])
+    : filters.organizationId
+      ? [filters.organizationId]
+      : [];
+  return { userIds: [...userIds], organizationIds: [...new Set(organizationIds)] };
+}
+
+/** Maps text user and organization ids to their numeric ids in one query. Unknown ids are left out. */
+export async function resolveNumericIds(
+  db: DrizzleDatabase,
+  { userIds, organizationIds }: { userIds: string[]; organizationIds: string[] }
+): Promise<NumericIds> {
+  const users = new Map<string, number>();
+  const organizations = new Map<string, number>();
+  if (userIds.length === 0 && organizationIds.length === 0) return { users, organizations };
+  const result = await db.execute<{
+    kind: 'user' | 'organization';
+    id: string;
+    numeric_id: number;
+  }>(
+    sql`
+      SELECT 'user' AS kind, id, user_numeric_id AS numeric_id
+      FROM kilocode_users
+      WHERE id = ANY(${sql.param(userIds)}::text[])
+      UNION ALL
+      SELECT 'organization' AS kind, id::text, organization_numeric_id AS numeric_id
+      FROM organizations
+      WHERE id = ANY(${sql.param(organizationIds)}::uuid[])
+    `
+  );
+  for (const row of result.rows) {
+    (row.kind === 'user' ? users : organizations).set(row.id, row.numeric_id);
+  }
+  return { users, organizations };
+}
+
+function numericIdsOf(ids: ReadonlyMap<string, number>, values: readonly string[]): number[] {
+  return values.flatMap(value => {
+    const id = ids.get(value);
+    return id === undefined ? [] : [id];
+  });
+}
+
+function numericIn(column: SQL, ids: number[]): SQL {
+  return sql`${column} = ANY(${sql.param(ids)}::int[])`;
+}
+
+function numericNotIn(column: SQL, ids: number[]): SQL {
+  return sql`${column} <> ALL(${sql.param(ids)}::int[])`;
+}
+
+const USER_COLUMN = sql.raw('u.user_numeric_id');
+const ORGANIZATION_COLUMN = sql.raw('u.organization_numeric_id');
+
+/**
+ * Scope conditions over numeric ids. Authorization is checked before this
+ * runs; this only narrows rows. A text id with no numeric id matches nothing,
+ * and usage without an account (a NULL user) never matches a user or
+ * organization scope. Returns null when the scope can match no row, such as an
+ * organization the replica does not have yet, so callers can skip the query.
+ */
+export function scopeConditions(
+  filters: UsageAnalyticsFilters,
+  ctxUserId: string,
+  ids: NumericIds
+): SQL[] | null {
+  const conditions: SQL[] = [];
+  let matchesNothing = false;
+  const requireIn = (column: SQL, numericIds: number[]) => {
+    if (numericIds.length === 0) matchesNothing = true;
+    conditions.push(numericIn(column, numericIds));
+  };
+  const addUserFilters = () => {
+    conditions.push(sql`${USER_COLUMN} IS NOT NULL`);
+    if (filters.userIds && filters.userIds.length > 0) {
+      requireIn(USER_COLUMN, numericIdsOf(ids.users, filters.userIds));
+    }
+    if (filters.excludedUserIds && filters.excludedUserIds.length > 0) {
+      conditions.push(numericNotIn(USER_COLUMN, numericIdsOf(ids.users, filters.excludedUserIds)));
+    }
+  };
+
+  if (filters.organizationIds && filters.organizationIds.length > 0) {
+    requireIn(ORGANIZATION_COLUMN, numericIdsOf(ids.organizations, filters.organizationIds));
+    addUserFilters();
+  } else if (filters.organizationId) {
+    requireIn(ORGANIZATION_COLUMN, numericIdsOf(ids.organizations, [filters.organizationId]));
+    if (filters.viewAs === 'self') {
+      requireIn(USER_COLUMN, numericIdsOf(ids.users, [ctxUserId]));
+    } else {
+      addUserFilters();
+    }
+  } else {
+    requireIn(USER_COLUMN, numericIdsOf(ids.users, [ctxUserId]));
+    if (filters.personalScope === 'personal-only') {
+      conditions.push(sql`${ORGANIZATION_COLUMN} IS NULL`);
+    }
+  }
+  return matchesNothing ? null : conditions;
+}
+
+// ---------------------------------------------------------------------------
+// Dimensions
+// ---------------------------------------------------------------------------
+
+type LookupDimension = {
+  /** `usage_hourly` id column. */
+  idColumn: string;
+  /** Lookup table, its id column and its value column. */
+  table: string;
+  tableId: string;
+  tableValue: string;
+  /** API value for usage with no value, matching the Snowflake rollup. */
+  placeholder: string;
+};
+
+/**
+ * How each API dimension maps onto `usage_hourly`. `model` is the served model
+ * and `provider` the gateway provider, as in Snowflake. Placeholders keep the
+ * values the Snowflake rollup coalesced missing values to.
+ */
+const DIMENSIONS = {
+  feature: {
+    idColumn: 'feature_id',
+    table: 'feature',
+    tableId: 'feature_id',
+    tableValue: 'feature',
+    placeholder: UNKNOWN_FEATURE,
+  },
+  model: {
+    idColumn: 'model_id',
+    table: 'usage_model',
+    tableId: 'usage_model_id',
+    tableValue: 'usage_model',
+    placeholder: 'unknown',
+  },
+  autoModel: {
+    idColumn: 'auto_model_id',
+    table: 'auto_model',
+    tableId: 'auto_model_id',
+    tableValue: 'auto_model',
+    placeholder: '',
+  },
+  mode: {
+    idColumn: 'mode_id',
+    table: 'mode',
+    tableId: 'mode_id',
+    tableValue: 'mode',
+    placeholder: 'unknown',
+  },
+  provider: {
+    idColumn: 'provider_id',
+    table: 'usage_provider',
+    tableId: 'usage_provider_id',
+    tableValue: 'usage_provider',
+    placeholder: 'unknown',
+  },
+  inferenceProvider: {
+    idColumn: 'inference_provider_id',
+    table: 'usage_provider',
+    tableId: 'usage_provider_id',
+    tableValue: 'usage_provider',
+    placeholder: 'unknown',
+  },
+  project: {
+    idColumn: 'project_id',
+    table: 'usage_project',
+    tableId: 'usage_project_id',
+    tableValue: 'usage_project',
+    placeholder: '',
+  },
+  user: {
+    idColumn: 'user_numeric_id',
+    table: 'kilocode_users',
+    tableId: 'user_numeric_id',
+    tableValue: 'id',
+    placeholder: '',
+  },
+  organization: {
+    idColumn: 'organization_numeric_id',
+    table: 'organizations',
+    tableId: 'organization_numeric_id',
+    tableValue: 'id::text',
+    placeholder: '',
+  },
+} as const satisfies Record<BreakdownDimension, LookupDimension>;
+
+/** Feature values are canonicalized; every other lookup value is used as stored. */
+function canonicalValueSql(dimension: BreakdownDimension, value: SQL): SQL {
+  if (dimension !== 'feature' || RENAMED_FEATURES.length === 0) return value;
+  const branches = RENAMED_FEATURES.map(([raw, canonical]) => sql`WHEN ${raw} THEN ${canonical}`);
+  return sql`CASE ${value} ${sql.join(branches, sql` `)} ELSE ${value} END`;
+}
+
+/** Raw lookup values an API filter value covers. */
+function rawValuesFor(dimension: BreakdownDimension, value: string): string[] {
+  return dimension === 'feature' ? rawFeatureNamesFor(value) : [value];
+}
+
+/** The alias of a dimension's id column in the grouped `agg` CTE. */
+function aggIdColumn(dimension: BreakdownDimension): SQL {
+  return sql.raw(`d_${DIMENSIONS[dimension].idColumn}`);
+}
+
+function lookupAlias(dimension: BreakdownDimension): string {
+  return `l_${DIMENSIONS[dimension].idColumn}`;
+}
+
+/** `LEFT JOIN` that labels a dimension's grouped id in the outer query. */
+function lookupJoin(dimension: BreakdownDimension): SQL {
+  const def = DIMENSIONS[dimension];
+  const alias = lookupAlias(dimension);
+  return sql.raw(
+    `LEFT JOIN ${def.table} ${alias} ON ${alias}.${def.tableId} = agg.d_${def.idColumn}`
+  );
+}
+
+/** The API value of a dimension in the outer query, with the placeholder for missing values. */
+function labelSql(dimension: BreakdownDimension): SQL {
+  const def = DIMENSIONS[dimension];
+  const value = sql.raw(`${lookupAlias(dimension)}.${def.tableValue}`);
+  return sql`COALESCE(${canonicalValueSql(dimension, value)}, ${def.placeholder})`;
+}
+
+/**
+ * `usage_hourly` rows whose API value of `dimension` is in `values`, or not in
+ * it when `exclude` is set. The placeholder matches usage with no value as
+ * well as a stored value equal to it, like the Snowflake rollup's COALESCE.
+ */
+function dimensionFilterSql(
+  dimension: BreakdownDimension,
+  values: readonly string[],
+  exclude: boolean
+): SQL {
+  const def = DIMENSIONS[dimension];
+  const column = sql.raw(`u.${def.idColumn}`);
+  const raw = [...new Set(values.flatMap(value => rawValuesFor(dimension, value)))];
+  const matching = sql`${column} IN (SELECT ${sql.raw(def.tableId)} FROM ${sql.raw(def.table)} WHERE ${sql.raw(def.tableValue)} = ANY(${sql.param(raw)}::text[]))`;
+  const matchesMissing = values.includes(def.placeholder);
+  if (exclude) {
+    return matchesMissing
+      ? sql`(${column} IS NOT NULL AND NOT (${matching}))`
+      : sql`(${column} IS NULL OR NOT (${matching}))`;
+  }
+  return matchesMissing ? sql`(${column} IS NULL OR ${matching})` : matching;
+}
+
+const FILTERED_DIMENSIONS = [
+  ['feature', 'features', 'excludedFeatures'],
+  ['model', 'models', 'excludedModels'],
+  ['autoModel', 'autoModels', 'excludedAutoModels'],
+  ['mode', 'modes', 'excludedModes'],
+  ['provider', 'providers', 'excludedProviders'],
+  ['inferenceProvider', 'inferenceProviders', 'excludedInferenceProviders'],
+  ['project', 'projects', 'excludedProjects'],
+] as const satisfies readonly (readonly [
+  BreakdownDimension,
+  keyof UsageAnalyticsFilters,
+  keyof UsageAnalyticsFilters,
+])[];
+
+export function dimensionConditions(filters: UsageAnalyticsFilters): SQL[] {
+  const conditions: SQL[] = [];
+  for (const [dimension, includeKey, excludeKey] of FILTERED_DIMENSIONS) {
+    const include = filters[includeKey];
+    const exclude = filters[excludeKey];
+    if (include && include.length > 0)
+      conditions.push(dimensionFilterSql(dimension, include, false));
+    if (exclude && exclude.length > 0)
+      conditions.push(dimensionFilterSql(dimension, exclude, true));
+  }
+  // Benchmark charges are a billing category, not a scope widening: this is
+  // ANDed with the scope and window, so it only narrows rows the caller may
+  // already see. The prefix carries no LIKE metacharacters.
+  if (filters.benchmarkProjects) {
+    conditions.push(
+      sql`u.project_id IN (SELECT usage_project_id FROM usage_project WHERE usage_project LIKE ${`${BENCHMARK_PROJECT_PREFIX} / %`})`
+    );
+  }
+  return conditions;
+}
+
+// ---------------------------------------------------------------------------
+// Aggregation
+// ---------------------------------------------------------------------------
+
+function costColumn(costSource: CostSource): SQL {
+  switch (costSource) {
+    case 'cost':
+      return sql.raw('u.cost_microdollars');
+    case 'market':
+      return sql.raw('u.market_cost_microdollars');
+  }
+}
+
+/** Sums of the `usage_hourly` measures under the names the outer query reads. */
+export function measureSumsSql(costSource: CostSource): SQL {
+  return sql`
+    COALESCE(SUM(${costColumn(costSource)}), 0) AS cost,
+    COALESCE(SUM(u.request_count), 0) AS request_count,
+    COALESCE(SUM(u.error_count), 0) AS error_count,
+    COALESCE(SUM(u.cancelled_count), 0) AS cancelled_count,
+    COALESCE(SUM(u.input_tokens), 0) AS input_tokens,
+    COALESCE(SUM(u.output_tokens), 0) AS output_tokens,
+    COALESCE(SUM(u.cache_write_tokens), 0) AS cache_write_tokens,
+    COALESCE(SUM(u.cache_hit_tokens), 0) AS cache_hit_tokens,
+    COALESCE(SUM(u.latency_ms_sum), 0) AS latency_ms_sum,
+    COALESCE(SUM(u.latency_count), 0) AS latency_count,
+    COALESCE(SUM(u.generation_time_ms_sum), 0) AS generation_time_ms_sum,
+    COALESCE(SUM(u.generation_time_count), 0) AS generation_time_count`;
+}
+
+function ratioSql(numerator: SQL, denominator: SQL): SQL {
+  return sql`COALESCE((${numerator})::float8 / NULLIF(${denominator}, 0), 0)`;
+}
+
+/** A metric over the grouped `agg` rows. `total_tokens` is input plus output tokens. */
+export function metricSql(metric: Metric): SQL {
+  const sum = (column: string) => sql.raw(`COALESCE(SUM(agg.${column}), 0)`);
+  const tokens = sql.raw('COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0)');
+  switch (metric) {
+    case 'cost':
+      return sql`(${sum('cost')})::float8`;
+    case 'requests':
+      return sql`(${sum('request_count')})::float8`;
+    case 'tokens':
+      return sql`(${tokens})::float8`;
+    case 'inputTokens':
+      return sql`(${sum('input_tokens')})::float8`;
+    case 'outputTokens':
+      return sql`(${sum('output_tokens')})::float8`;
+    case 'errorRate':
+      return ratioSql(sum('error_count'), sum('request_count'));
+    case 'avgLatencyMs':
+      return ratioSql(sum('latency_ms_sum'), sum('latency_count'));
+    case 'avgGenerationTimeMs':
+      return ratioSql(sum('generation_time_ms_sum'), sum('generation_time_count'));
+    case 'costPerRequest':
+      return ratioSql(sum('cost'), sum('request_count'));
+    case 'tokensPerRequest':
+      return ratioSql(tokens, sum('request_count'));
+    case 'cacheHitRatio':
+      return ratioSql(
+        sum('cache_hit_tokens'),
+        sql.raw('COALESCE(SUM(agg.input_tokens + agg.cache_hit_tokens), 0)')
+      );
+    case 'outputInputRatio':
+      return ratioSql(sum('output_tokens'), sum('input_tokens'));
+  }
+}
+
+const TRUNC_UNIT: Record<Granularity, string> = {
+  hour: 'hour',
+  day: 'day',
+  // ISO weeks, starting on Monday, as in Snowflake.
+  week: 'week',
+  month: 'month',
+};
+
+/**
+ * A grouped read of `usage_hourly`: the `agg` CTE groups the window's rows by
+ * the bucket and the dimensions' ids, and the outer query labels the ids and
+ * regroups by label, because several ids can share one label (feature aliases,
+ * a placeholder and a missing value). Lookups then only touch grouped rows.
+ *
+ * `select` builds the outer select list after the bucket and dimension labels,
+ * which come first in that order, so `GROUP BY` can use their positions.
+ */
+export function groupedUsageSql({
+  where,
+  costSource,
+  granularity,
+  dimensions,
+  select,
+  orderBy,
+  limit,
+}: {
+  where: SQL;
+  costSource: CostSource;
+  granularity: Granularity | null;
+  dimensions: readonly BreakdownDimension[];
+  select: SQL;
+  orderBy: SQL;
+  limit?: number;
+}): SQL {
+  const innerColumns: SQL[] = [];
+  const outerColumns: SQL[] = [];
+  if (granularity) {
+    const unit = TRUNC_UNIT[granularity];
+    const format = granularity === 'hour' ? 'YYYY-MM-DD HH24:MI:SS' : 'YYYY-MM-DD';
+    innerColumns.push(sql.raw(`date_trunc('${unit}', u.hour, 'UTC') AS bucket`));
+    outerColumns.push(sql.raw(`to_char(agg.bucket AT TIME ZONE 'UTC', '${format}') AS bucket`));
+  }
+  for (const dimension of dimensions) {
+    innerColumns.push(
+      sql`u.${sql.raw(DIMENSIONS[dimension].idColumn)} AS ${aggIdColumn(dimension)}`
+    );
+    outerColumns.push(sql`${labelSql(dimension)} AS ${sql.identifier(`dim_${dimension}`)}`);
+  }
+  const groupPositions = (count: number) =>
+    count === 0
+      ? sql``
+      : sql.raw(`GROUP BY ${Array.from({ length: count }, (_, i) => i + 1).join(', ')}`);
+
+  return sql`
+    WITH agg AS (
+      SELECT ${sql.join([...innerColumns, measureSumsSql(costSource)], sql`, `)}
+      FROM usage_hourly u
+      WHERE ${where}
+      ${groupPositions(innerColumns.length)}
+    )
+    SELECT ${sql.join([...outerColumns, select], sql`, `)}
+    FROM agg
+    ${sql.join(dimensions.map(lookupJoin), sql` `)}
+    ${groupPositions(outerColumns.length)}
+    ORDER BY ${orderBy}
+    ${limit === undefined ? sql`` : sql`LIMIT ${limit}`}
+  `;
+}
+
+/** The full `WHERE` clause: window, scope and dimension filters. */
+export function whereSql(window: HourWindow, scope: SQL[], dimensions: SQL[]): SQL {
+  return sql.join(
+    [
+      sql`u.hour >= ${window.start}::timestamptz`,
+      sql`u.hour < ${window.end}::timestamptz`,
+      ...scope,
+      ...dimensions,
+    ],
+    sql` AND `
+  );
+}

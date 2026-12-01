@@ -6,6 +6,7 @@ import { resolveSecret } from '../../src/auth.js';
 import type { AllocationKind } from '../../src/control-plane/sandbox/allocation.js';
 import { allocation } from '../../src/control-plane/sandbox/sqlite-schema.js';
 import type { HonoContext } from '../../src/hono-context.js';
+import { LOG_UPLOAD_MAX_WINDOW_REQUESTS } from '../../src/log-upload-policy.js';
 import { registerControlLogRoutes } from '../../src/sandbox-control/log-routes.js';
 import type * as SandboxControlDiagnostics from '../../src/sandbox-control/diagnostics.js';
 import { mintControlLogUploadGrant } from '../../src/sandbox-control/sandbox-transfer-grant.js';
@@ -99,7 +100,7 @@ async function seedExhaustedBudget(f: Awaited<ReturnType<typeof fixture>>): Prom
     context.storage.kv.put('log_upload_budget', {
       scope: f.identity.allocationId,
       bytes: 0,
-      requests: 1_680,
+      requests: LOG_UPLOAD_MAX_WINDOW_REQUESTS,
       windowStartedAt: Date.now(),
     });
   });
@@ -227,13 +228,19 @@ describe('control log allocation revocation', () => {
   });
 
   it.each(['stopping', 'stopped'] as const)(
-    'stores the final archive for a %s allocation with an exhausted rate window',
+    'stores only the archive for a %s allocation with an exhausted rate window',
     async kind => {
       const f = await fixture(kind);
       await seedExhaustedBudget(f);
-      const upload = f.upload(uploads[1]);
-      expect((await upload.response).status).toBe(204);
-      expect(await (await env.R2_BUCKET.get(upload.key))?.text()).toBe(uploads[1].body);
+      const archiveUpload = f.upload(uploads[1]);
+      expect((await archiveUpload.response).status).toBe(204);
+      expect(await (await env.R2_BUCKET.get(archiveUpload.key))?.text()).toBe(uploads[1].body);
+
+      const batchUpload = f.upload(uploads[0]);
+      const response = await batchUpload.response;
+      expect(response.status).toBe(429);
+      expect(await response.text()).toBe('Log upload rate exceeded');
+      expect(await env.R2_BUCKET.head(batchUpload.key)).toBeNull();
     }
   );
 

@@ -601,6 +601,7 @@ const CREDENTIAL_HASH_KEY = 'wrapper_credential_hash';
  * its only reader.
  */
 const LOG_UPLOAD_FENCE_KEY = 'log_upload_allocation';
+export type LogUploadKind = 'archive' | 'batch';
 const RUNTIME_HARNESS_KEY = 'runtime_harness';
 const OWNER_KEY = 'control_plane_owner';
 /** Durable workspace Stop epoch/at, shared by every route on this sandbox. */
@@ -1492,13 +1493,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   /**
-   * Reserves one upload. The wrapper sends the periodic and the final archive
-   * with the same PUT, so the stop path (`final`) is always admitted and never
-   * consumes the hourly rate window; a caller flag could not select it safely.
+   * Periodic and final archives use the same route. Only the allocation's
+   * stop state can give an archive a rate exemption.
    */
   async reserveLogUpload(
     identity: ControlLogIdentity,
-    bytes: number
+    bytes: number,
+    kind: LogUploadKind
   ): Promise<LogUploadReservation> {
     await this.initialized;
     return this.enqueue(async () => {
@@ -1511,7 +1512,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         );
         return 'inactive';
       }
-      if (admission === 'final') return 'admitted';
+      if (admission === 'final' && kind === 'archive') return 'admitted';
       if (!(await reserveLogUploadBudget(this.ctx.storage, identity.allocationId, bytes))) {
         logControlDiagnostic(
           'log_upload_denied',

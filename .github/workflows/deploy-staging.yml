@@ -304,8 +304,17 @@ jobs:
   # requires every one of the three.
   deploy-workers:
     needs: [check-changes, db-gate, detect-workers]
-    # Guard: only the canonical repo may run this deploy or use its rollback token.
-    if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
+    # Guard: only the canonical repo may run this deploy or use its rollback token. A skipped
+    # arm of the split gate must not skip this job through the join (actions/runner#2205), so
+    # every needed result is named, as production already does.
+    if: >-
+      ${{
+        github.repository == 'Kilo-Org/cloud' &&
+        !cancelled() &&
+        needs.check-changes.outputs.should_deploy == 'true' &&
+        needs.detect-workers.result == 'success' &&
+        needs.db-gate.result == 'success'
+      }}
     # The ceiling of the called jobs: only its `-sts` deploy jobs request id-token, and their
     # tokens name deploy-workers.yml, so they match the ci-deploy-cloud-staging policy and never
     # this workflow's trigger-only ci-db-migrate-staging.

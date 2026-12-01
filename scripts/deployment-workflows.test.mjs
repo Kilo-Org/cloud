@@ -2435,13 +2435,33 @@ test('one database gate per deployment: production is direct, staging selects ex
     );
   }
   assert.deepEqual(staging.jobs['vercel-cli'].needs, 'check-changes');
-  // Production names the gate result explicitly so a skipped gate cannot let the
-  // Worker deploy run ahead of the migrations; staging relies on the default
-  // needs-success behaviour for the same gate.
-  for (const job of ['deploy-workers', 'record-deployment']) {
-    assert.match(production.jobs[job].if, /needs\.db-gate\.result == 'success'/);
+  // Both deployments name every needed result, so a skipped arm of the split gate cannot skip
+  // the Worker deploy or the release record through the join (actions/runner#2205).
+  for (const [name, deployment] of [
+    ['production', production],
+    ['staging', staging],
+  ]) {
+    for (const job of ['deploy-workers', 'record-deployment']) {
+      const condition = deployment.jobs[job].if;
+      assert.match(condition, /!cancelled\(\)/, `${name} ${job} must not inherit a skip`);
+      assert.match(
+        condition,
+        /needs\.check-changes\.outputs\.should_deploy == 'true'/,
+        `${name} ${job} names the deploy guard`
+      );
+      assert.match(
+        condition,
+        /needs\.db-gate\.result == 'success'/,
+        `${name} ${job} names the gate result`
+      );
+    }
   }
-  assert.match(staging.jobs['record-deployment'].if, /needs\.db-gate\.result == 'success'/);
+  assert.match(
+    staging.jobs['deploy-workers'].if,
+    /needs\.detect-workers\.result == 'success'/,
+    'staging Worker deploy names the matrix result'
+  );
+  assert.match(production.jobs['deploy-workers'].if, /needs\.detect-workers\.result == 'success'/);
 });
 
 test('the staging database-gate selector matches only an exact lowercase proxy', () => {

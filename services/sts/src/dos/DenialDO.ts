@@ -176,20 +176,33 @@ export class DenialDO extends DurableObject<Env> {
       };
       const denial = row.denial;
       try {
-        await this.#audit.append(this.#stream, deniedEvent(window, denial));
+        const append = await this.#audit.prepareAppend(this.#stream, [deniedEvent(window, denial)]);
+        this.ctx.storage.transactionSync(() => {
+          append();
+          const sameWindow = and(
+            eq(schema.denialWindow.minute, row.minute),
+            eq(schema.denialWindow.key, row.key)
+          );
+          // A delayed record() may have added to this closed window during audit preparation.
+          const deleted = this.#db
+            .delete(schema.denialWindow)
+            .where(and(sameWindow, eq(schema.denialWindow.count, row.count)))
+            .returning({ key: schema.denialWindow.key })
+            .get();
+          if (deleted === undefined) {
+            this.#db
+              .update(schema.denialWindow)
+              .set({ count: sql`${schema.denialWindow.count} - ${row.count}` })
+              .where(sameWindow)
+              .run();
+          }
+        });
       } catch (error) {
         console.error('sts: denial audit append failed; the row stays for the next alarm', {
           reason: errorName(error),
         });
         flushed = false;
-        continue;
       }
-      this.#db
-        .delete(schema.denialWindow)
-        .where(
-          and(eq(schema.denialWindow.minute, row.minute), eq(schema.denialWindow.key, row.key))
-        )
-        .run();
     }
     return flushed;
   }
@@ -239,8 +252,6 @@ export class DenialDO extends DurableObject<Env> {
     if (target === Number.POSITIVE_INFINITY) return;
     target = Math.max(target, now + 1_000);
     const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > target || current < now) {
-      await this.ctx.storage.setAlarm(target);
-    }
+    if (current === null || current > target) await this.ctx.storage.setAlarm(target);
   }
 }

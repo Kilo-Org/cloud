@@ -9,6 +9,8 @@ import {
 import { UserAdminTabbedSections } from '@/app/admin/components/UserAdmin/UserAdminTabbedSections';
 import { getPromoCreditCategories } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { toGuiCreditCategory } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
+import { isUtsAccountCanary } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
+import { UtsAccountCanary } from './UtsAccountCanary';
 
 export async function UserAdminDashboard({ ...user }: UserDetailProps) {
   const guiCreditCategories = (await getPromoCreditCategories()).map(toGuiCreditCategory);
@@ -27,6 +29,7 @@ export async function UserAdminDashboard({ ...user }: UserDetailProps) {
   return (
     <AdminPage breadcrumbs={breadcrumbs}>
       <div className="flex w-full flex-col gap-y-4">
+        {isUtsAccountCanary(user.id) && <UtsAccountCanary userId={user.id} />}
         <UserAdminTabbedSections {...user} promoCreditCategories={guiCreditCategories} />
       </div>
     </AdminPage>

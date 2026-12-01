@@ -5,10 +5,7 @@ import {
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
-/**
- * The canonical names o11y reads from its STS bundle. Legacy Store bindings are kept separately
- * for deployment rollback.
- */
+/** Names read from the STS bundle, including the local analytics name. */
 export type O11ySecretName =
   | 'O11Y_KILO_GATEWAY_CLIENT_SECRET'
   | 'CF_ANALYTICS_ENGINE_TOKEN'
@@ -20,8 +17,8 @@ export type O11ySecretName =
 /**
  * Every read goes through the STS bundle over the service binding: production binds `sts`, and
  * `wrangler dev --env local` binds `sts-local`, so a local run reads the local broker and never the
- * production one. The Secrets Store bindings stay bound and unread until the cutover removes them;
- * rollback is a revert of the STS-only change.
+ * production one. Keep the production selector set to `sts`; a safe rollback version uses that
+ * same selector and the canonical analytics name (see `wrangler.jsonc`).
  */
 export type O11ySecretsEnv = {
   STS: BundleBinding;

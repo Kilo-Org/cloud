@@ -10,18 +10,27 @@ import {
 import { TURNSTILE_ACTION, TURNSTILE_RESPONSE_FIELD } from './email/turnstile';
 import { SIGNIN_SCRIPT_URL } from './script';
 import type { PendingDevice, UserCodeSource } from './store';
+import { SIGNIN_STYLE_URL } from './style';
 
 /**
  * The sign-in pages on the issuer origin (design 5.14). They are plain HTML with one same-origin
- * script (src/signin/script.ts), which runs the WebAuthn ceremonies and the device decision; no
- * inline script and no framing of the pages. The one third-party resource is Cloudflare
- * Turnstile's widget on a sign-in page that offers the email sign-in through Mailgun (design 5.3).
+ * script (src/signin/script.ts) and stylesheet. There is no inline script or style, or framing
+ * of the pages. The one third-party resource is Cloudflare Turnstile's widget on a sign-in page
+ * that offers the email sign-in through Mailgun (design 5.3).
  * Every value a page shows is escaped.
  */
 
 /** Turnstile's script; Cloudflare requires this exact URL, never a proxied or cached copy. */
 const TURNSTILE_ORIGIN = 'https://challenges.cloudflare.com';
 const TURNSTILE_SCRIPT = `${TURNSTILE_ORIGIN}/turnstile/v0/api.js`;
+
+// The static mark from apps/web/src/components/KiloLogo.tsx.
+const KILO_BRAND = `<div class="brand">
+<svg aria-hidden="true" focusable="false" width="36" height="36" viewBox="0 0 100 100">
+<path fill="currentColor" d="M0,0v100h100V0H0ZM92.5925926,92.5925926H7.4074074V7.4074074h85.1851852v85.1851852ZM61.1111044,71.9096084h9.2592593v7.4074074h-11.6402116l-5.026455-5.026455v-11.6402116h7.4074074v9.2592593ZM77.7777711,71.9096084h-7.4074074v-9.2592593h-9.2592593v-7.4074074h11.6402116l5.026455,5.026455v11.6402116ZM46.2962963,61.1114207h-7.4074074v-7.4074074h7.4074074v7.4074074ZM22.2222222,53.7040133h7.4074074v16.6666667h16.6666667v7.4074074h-19.047619l-5.026455-5.026455v-19.047619ZM77.7777711,38.8888889v7.4074074h-24.0740741v-7.4074074h8.2781918v-9.2592593h-8.2781918v-7.4074074h10.6591442l5.026455,5.026455v11.6402116h8.3884749ZM29.6296296,30.5555556h9.2592593l7.4074074,7.4074074v8.3333333h-7.4074074v-8.3333333h-9.2592593v8.3333333h-7.4074074v-24.0740741h7.4074074v8.3333333ZM46.2962963,30.5555556h-7.4074074v-8.3333333h7.4074074v8.3333333Z"/>
+</svg>
+<span>Kilo</span>
+</div>`;
 
 /**
  * `form-action` also governs where a form submission redirects, so a page whose form ends in an
@@ -100,21 +109,26 @@ function render(
   const notice =
     passkey === null
       ? ''
-      : `<p id="passkey-unavailable" role="alert" hidden>${escapeHtml(passkey.unavailable)}</p>\n`;
+      : `<p id="passkey-unavailable" class="notice notice-warning" role="alert" hidden>${escapeHtml(passkey.unavailable)}</p>\n`;
   const html = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
 <title>${escapeHtml(title)}</title>
+<link rel="stylesheet" href="${SIGNIN_STYLE_URL}">
 <script src="${SIGNIN_SCRIPT_URL}" defer></script>
 ${turnstile ? `<script src="${TURNSTILE_SCRIPT}" async defer></script>\n` : ''}</head>
 <body data-page="${escapeHtml(pageName)}"${rpId}>
-<main>
-<h1>${escapeHtml(title)}</h1>
+<main class="auth-shell">
+${KILO_BRAND}
+<section class="card" aria-labelledby="page-title">
+<h1 id="page-title">${escapeHtml(title)}</h1>
 ${notice}${body}
 <p id="status" role="status" aria-live="polite"></p>
 <noscript><p>Sign-in needs JavaScript and a browser with passkey support.</p></noscript>
+</section>
 </main>
 </body>
 </html>
@@ -184,15 +198,19 @@ function deviceCodeHandoff(code: string | null): string {
 export function signInPage(choices: SignInChoices): Response {
   const returnTo = escapeHtml(choices.returnTo);
   const returnQuery = escapeHtml(new URLSearchParams({ return_to: choices.returnTo }).toString());
+  const passkeyStyle = choices.email !== null || choices.sso ? ' class="button-outline"' : '';
   const parts = [
-    '<div data-passkey>\n<p>Use a passkey saved for your Kilo account.</p>\n<button type="button" id="passkey-sign-in">Sign in with a passkey</button>\n</div>',
+    `<div class="stack" data-passkey>
+<p>Use a passkey saved for your Kilo account.</p>
+<button type="button" id="passkey-sign-in"${passkeyStyle}>Sign in with a passkey</button>
+</div>`,
   ];
   if (choices.providers.length > 0) {
     parts.push(
-      `<ul>${choices.providers
+      `<ul class="providers" role="list">${choices.providers
         .map(
           ({ provider, name }) =>
-            `<li><a href="${escapeHtml(utsProviderStartPath(provider))}?${returnQuery}">Continue with ${escapeHtml(name)}</a></li>`
+            `<li><a class="button button-outline" href="${escapeHtml(utsProviderStartPath(provider))}?${returnQuery}">Continue with ${escapeHtml(name)}</a></li>`
         )
         .join('')}</ul>`
     );
@@ -202,24 +220,29 @@ export function signInPage(choices: SignInChoices): Response {
     const widget =
       siteKey === null
         ? ''
-        : `<div class="cf-turnstile" data-sitekey="${escapeHtml(siteKey)}" data-action="${TURNSTILE_ACTION}" data-response-field-name="${TURNSTILE_RESPONSE_FIELD}"></div>\n`;
+        : `<div class="cf-turnstile" data-sitekey="${escapeHtml(siteKey)}" data-action="${TURNSTILE_ACTION}" data-response-field-name="${TURNSTILE_RESPONSE_FIELD}" data-theme="dark" data-size="compact"></div>\n`;
     const deviceCode =
       choices.device === null
         ? ''
         : '<input type="hidden" id="email-device-code" name="device_code" value="">\n';
     parts.push(`<form method="post" action="${UTS_EMAIL_START_PATH}">
 <input type="hidden" name="return_to" value="${returnTo}">
-${deviceCode}<label for="email-address">Email address</label>
+${deviceCode}<div class="field">
+<label for="email-address">Email address</label>
 <input id="email-address" name="email" type="email" autocomplete="email" maxlength="320" required>
+</div>
 ${widget}<button type="submit">Email me a sign-in link and code</button>
 </form>`);
   }
   if (choices.sso) {
+    const ssoStyle = choices.email !== null ? ' class="button-outline"' : '';
     parts.push(`<form method="post" action="${UTS_SSO_START_PATH}">
 <input type="hidden" name="return_to" value="${returnTo}">
+<div class="field">
 <label for="sso-email">Work email address</label>
 <input id="sso-email" name="email" type="email" autocomplete="email" maxlength="320" required>
-<button type="submit">Sign in with SSO</button>
+</div>
+<button type="submit"${ssoStyle}>Sign in with SSO</button>
 </form>`);
   }
   const otherMethods = choices.providers.length > 0 || choices.email !== null || choices.sso;
@@ -252,7 +275,7 @@ export function continuePage(message: string, url: string): Response {
     'continue',
     `<meta http-equiv="refresh" content="0;url=${target}">
 <p>${escapeHtml(message)}</p>
-<p><a href="${target}" id="continue">Continue</a></p>`
+<a class="button" href="${target}" id="continue">Continue</a>`
   );
 }
 
@@ -263,8 +286,10 @@ export function messagePage(
   status: number,
   back: string | null
 ): Response {
-  const link = back === null ? '' : `\n<p><a href="${escapeHtml(back)}">Back</a></p>`;
-  return page(title, 'message', `<p>${escapeHtml(message)}</p>${link}`, status);
+  const link =
+    back === null ? '' : `\n<p><a href="${escapeHtml(back)}" class="back-link">Back</a></p>`;
+  const notice = status >= 400 ? ' class="notice notice-error" role="alert"' : '';
+  return page(title, 'message', `<p${notice}>${escapeHtml(message)}</p>${link}`, status);
 }
 
 /**
@@ -278,7 +303,7 @@ export function emailLinkLandingPage(): Response {
     'Sign in to Kilo',
     'email-link-landing',
     `<p id="email-link-opening">Opening your sign-in link.</p>
-<p id="email-link-missing" role="alert" hidden>This link is incomplete or expired. Request a new link.</p>`
+<p id="email-link-missing" class="notice notice-error" role="alert" hidden>This link is incomplete or expired. Request a new link.</p>`
   );
 }
 
@@ -292,9 +317,11 @@ export function passkeysPage(rpId: string): Response {
     'Add a passkey',
     'passkeys',
     `<p>A passkey lets you sign in without a password.</p>
-<div data-passkey>
+<div class="stack" data-passkey>
+<div class="field">
 <label for="passkey-name">Passkey name</label>
 <input id="passkey-name" name="name" maxlength="100" autocomplete="off" required>
+</div>
 <button type="button" id="passkey-register">Add a passkey</button>
 </div>`,
     200,
@@ -313,15 +340,22 @@ export function passkeysPage(rpId: string): Response {
  * lookup that found no code (`message`) the page is `device-retry`, which ends the tab's code.
  */
 export function deviceCodeEntryPage(message: string | null, handoff: string | null): Response {
-  const notice = message === null ? '' : `<p>${escapeHtml(message)}</p>\n`;
+  const notice =
+    message === null
+      ? ''
+      : `<p id="device-code-error" class="notice notice-error" role="alert">${escapeHtml(message)}</p>\n`;
+  const invalid =
+    message === null ? '' : ' aria-invalid="true" aria-describedby="device-code-error"';
   return page(
     'Sign in on a device',
     message === null ? 'device-entry' : 'device-retry',
     `${notice}<form method="post" action="${UTS_DEVICE_VERIFICATION_PATH}">
 <p id="linked-code-note" hidden>Check that this code matches the code on your device.</p>
 <input type="hidden" id="linked-code" name="linked_code" value="">
+<div class="field">
 <label for="user-code">Code shown on your device</label>
-<input id="user-code" name="user_code" value="" autocomplete="off" autocapitalize="characters" maxlength="16" required>
+<input id="user-code" name="user_code" value="" autocomplete="off" autocapitalize="characters" maxlength="16" required${invalid}>
+</div>
 <button type="submit">Continue</button>
 </form>${deviceCodeHandoff(handoff)}`
   );
@@ -353,13 +387,15 @@ export function deviceApprovalPage(
   return render(
     'Approve a device sign-in',
     'device-approval',
-    `<p>Only approve this if you started the sign-in yourself and the code matches your device.</p>${linkNotice}
+    `<p class="notice notice-warning">Only approve this if you started the sign-in yourself and the code matches your device.</p>${linkNotice}
+<div class="account">
 <p>Signed in as <strong>${escapeHtml(device.accountEmail)}</strong></p>
 <form method="post" action="${UTS_DEVICE_SIGN_OUT_PATH}">
 <input type="hidden" name="approval_session" value="${escapedApprovalSession}">
 <button type="submit">Not you? Sign out</button>
 </form>
-<dl>
+</div>
+<dl class="details">
 <dt>Code</dt><dd id="device-user-code" data-user-code="${escapeHtml(userCode)}" data-code-source="${source}" data-approval-session="${escapedApprovalSession}">${escapeHtml(userCode)}</dd>
 <dt>Application</dt><dd>${escapeHtml(clientName)}</dd>
 <dt>Requested</dt><dd>${escapeHtml(device.createdAt.toISOString())}</dd>
@@ -367,8 +403,10 @@ export function deviceApprovalPage(
 <dt>Device</dt><dd>${escapeHtml(device.userAgent ?? 'unknown')}</dd>
 <dt>Access</dt><dd><ul>${scopes}</ul></dd>
 </dl>
+<div class="actions">
 ${approve}
-<button type="button" id="device-deny">Deny</button>`,
+<button type="button" class="button-outline" id="device-deny">Deny</button>
+</div>`,
     200,
     {
       rpId,
@@ -382,7 +420,12 @@ ${approve}
 
 /** A device page that only tells the user something, such as too many wrong codes. */
 export function deviceMessagePage(message: string, status: number): Response {
-  return page('Sign in on a device', 'device-message', `<p>${escapeHtml(message)}</p>`, status);
+  return page(
+    'Sign in on a device',
+    'device-message',
+    `<p class="notice notice-error" role="alert">${escapeHtml(message)}</p>`,
+    status
+  );
 }
 
 /**
@@ -391,13 +434,23 @@ export function deviceMessagePage(message: string, status: number): Response {
  * from this origin, which the hand-off approves and redirects to `redirectUri`, so the page's
  * `form-action` allows that redirect's origin (loopback) or scheme (private use).
  */
-export function confirmAppPage(appName: string, redirectUri: string): Response {
+export function confirmAppPage(
+  appName: string,
+  redirectUri: string,
+  scopes: readonly string[] = []
+): Response {
+  const access =
+    scopes.length === 0
+      ? ''
+      : `<p>Access requested by the app:</p><ul>${scopes
+          .map(scope => `<li><code>${escapeHtml(scope)}</code></li>`)
+          .join('')}</ul>\n`;
   const response = page(
     'Continue to the app',
     'confirm-app',
     `<p>Open ${escapeHtml(appName)} signed in as you? Only continue if you started this sign-in in the app yourself.</p>
 <p>The app receives the sign-in at <code>${escapeHtml(redirectUri)}</code>.</p>
-<form method="post">
+${access}<form method="post">
 <button type="submit" id="confirm-app">Continue</button>
 </form>`
   );
@@ -413,7 +466,7 @@ export function unavailablePage(retryable: boolean): Response {
   const response = page(
     'Kilo sign-in',
     'unavailable',
-    '<p>Sign-in is not available right now. Try again in a moment.</p>',
+    '<p class="notice notice-error" role="alert">Sign-in is not available right now. Try again in a moment.</p>',
     retryable ? 503 : 500
   );
   if (retryable) response.headers.set('Retry-After', '2');
@@ -458,8 +511,9 @@ export type ConsentView = {
 export function consentPage(view: ConsentView): Response {
   const notices = {
     ask: '',
-    untick: '<p role="alert">Tick each box to allow this access, or deny it.</p>\n',
-    gate: '<p role="alert">You signed in more than 10 minutes ago. Confirm with your passkey to allow this app.</p>\n',
+    untick:
+      '<p class="notice notice-error" role="alert">Tick each box to allow this access, or deny it.</p>\n',
+    gate: '<p class="notice notice-warning" role="alert">You signed in more than 10 minutes ago. Confirm with your passkey to allow this app.</p>\n',
   } as const;
   const org =
     view.orgId === null
@@ -468,7 +522,7 @@ export function consentPage(view: ConsentView): Response {
   const boxes = view.lines
     .map(
       (line, index) =>
-        `<p><input type="checkbox" id="consent-${index}" name="consent" value="${escapeHtml(line.scope)}" required> <label for="consent-${index}">${escapeHtml(line.text)}</label></p>`
+        `<label class="consent-option" for="consent-${index}"><input type="checkbox" id="consent-${index}" name="consent" value="${escapeHtml(line.scope)}" required><span>${escapeHtml(line.text)}</span></label>`
     )
     .join('\n');
   const stepUp = view.state === 'gate' ? ' data-step-up data-passkey' : '';
@@ -476,15 +530,17 @@ export function consentPage(view: ConsentView): Response {
     `Allow ${view.clientName}?`,
     'consent',
     `${notices[view.state]}<p><strong>${escapeHtml(view.clientName)}</strong> asks for access to your Kilo account. Only allow apps you trust.</p>
-<dl>
+<dl class="details">
 <dt>App</dt><dd>${escapeHtml(view.clientName)}</dd>
 <dt>Registered at</dt><dd><code>${escapeHtml(view.clientId)}</code></dd>${org}
 <dt>Returns to</dt><dd><code>${escapeHtml(view.redirectUri)}</code></dd>
 </dl>
 <form method="post" id="consent-form">
 ${boxes}
+<div class="actions">
 <button type="submit" name="decision" value="allow" id="consent-allow"${stepUp}>Allow</button>
-<button type="submit" name="decision" value="deny" id="consent-deny" formnovalidate>Deny</button>
+<button type="submit" class="button-outline" name="decision" value="deny" id="consent-deny" formnovalidate>Deny</button>
+</div>
 </form>`,
     view.state === 'ask' ? 200 : view.state === 'untick' ? 400 : 403,
     {
@@ -519,7 +575,8 @@ export function appsPage(
   message: string | null,
   status = 200
 ): Response {
-  const notice = message === null ? '' : `<p role="status">${escapeHtml(message)}</p>\n`;
+  const notice =
+    message === null ? '' : `<p class="notice" role="status">${escapeHtml(message)}</p>\n`;
   const items = apps
     .map(app => {
       const org =
@@ -540,7 +597,7 @@ export function appsPage(
     apps.length === 0
       ? '<p>No app has access to your Kilo account.</p>'
       : `<p>These apps can act for you within the access you allowed. Withdrawing ends their access within a minute.</p>
-<ul>
+<ul class="app-list" role="list">
 ${items}
 </ul>`;
   return page('Apps with access', 'apps', `${notice}${body}`, status);

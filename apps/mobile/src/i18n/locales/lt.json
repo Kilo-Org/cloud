@@ -5173,9 +5173,9 @@
     "topModels": "Populiariausi modeliai",
     "topFeatures": "Populiariausios funkcijos",
     "emptyTitle": "Šiuo laikotarpiu naudojimo nėra",
-    "unavailableTitle": "Naudojimas nepasiekiamas",
-    "unavailableDescription": "Šioje darbo srityje naudojimas nenustatytas. Jei tikitės čia matyti naudojimą, susisiekite su palaikymo komanda.",
     "orgSelfNotice": "Matote savo naudojimą šioje organizacijoje.",
+    "historyPartialNotice": "Naudojimas iki {{date}} dar nepasiekiamas, todėl šios sumos gali būti nepilnos.",
+    "historyNotBuiltNotice": "Naudojimo istorija dar nepasiekiama.",
     "viewDetails": "Peržiūrėti naudojimo informaciją",
     "orgSelfEntryTitle": "Jūsų naudojimas"
   },

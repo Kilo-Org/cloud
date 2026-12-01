@@ -30,7 +30,8 @@ scopes:
   - o11y:alerting.read
   - o11y:alerting.write
 # The staging Web proof reads the UTS revocation feed (uts-feed) and uses UTS_KILO_WEB_CLIENT_KEY
-# to sign kilo-web client assertions; production has no UTS grants. Bouncer (repo
+# to sign kilo-web client assertions; production holds no UTS feed grant but grants the D151
+# one-account import and read to the uts audience (below). Bouncer (repo
 # Kilo-Org/bouncer) runs in production only and accepts only production STS tokens,
 # so its scopes are a production grant: the shared Bouncer client sends one token per call
 # (bouncer:decide for decide, charge-decide and release; bouncer:usage.write for usage and credit
@@ -45,6 +46,13 @@ scopes:
 # (auto-routing-benchmark), and its posts into a user's bot conversation at Kilo Chat
 # (kilo-chat:messages.post-as-user) are a production grant, like every phase 2 C1 grant; another
 # environment gets them by adding its key.
+# D151: production grants the uts audience exactly two scopes, the one explicitly approved admin
+# account import (uts:accounts.import, POST /internal/accounts/import) and its existence read
+# (uts:accounts.read, POST /internal/accounts/check). They are a production grant only: preview and
+# the staging custom environment read staging, which lists no uts audience or scope. STS keeps the
+# protocol's one token one audience and one scope, and refuses a second entry for an audience
+# (MintRequestSchema); both scopes share the uts audience, so the web app asks for each in its own
+# mint request and STS has no per-policy exact-request restriction to add.
 # INTERNAL_API_SECRET, staging and production only: the internal API secret read under
 # SECRETS_SOURCE=sts (packages/web-shared/src/lib/sts-secret-reader.ts).
 # The four database URLs, staging and production only (decision D67): POSTGRES_URL, the primary
@@ -88,6 +96,7 @@ environmentGrants:
       - auto-routing
       - auto-routing-benchmark
       - kilo-chat
+      - uts
     scopes:
       - bouncer:decide
       - bouncer:usage.write
@@ -110,6 +119,8 @@ environmentGrants:
       - auto-routing-benchmark:admin.write
       - auto-routing-benchmark:routing-tables.read
       - kilo-chat:messages.post-as-user
+      - uts:accounts.import
+      - uts:accounts.read
     secrets:
       - INTERNAL_API_SECRET
       - POSTGRES_URL
@@ -205,3 +216,6 @@ environmentGrants:
       - WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON
       - WEB_SNOWFLAKE_PRIVATE_KEY_PEM
       - WORKOS_API_KEY
+    aliases:
+      CALLBACK_TOKEN_SECRET: CODE_REVIEW_CALLBACK_TOKEN_SECRET
+      IMPACT_ADVOCATE_AUTH_TOKEN: IMPACT_AUTH_TOKEN

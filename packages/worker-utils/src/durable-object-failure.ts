@@ -38,7 +38,7 @@ export function isTransientDurableObjectFailure(error: unknown): boolean {
   // `retryable` (an overload must not be retried immediately), and it may drop
   // either flag when the exception crosses an RPC boundary. The caller's answer
   // is still "come back later", so it belongs here; the immediate retry loop
-  // keys on `retryable` alone.
+  // requires `retryable` and excludes `overloaded`.
   if ('overloaded' in error && error.overloaded === true) return true;
   if (!('message' in error) || typeof error.message !== 'string') return false;
   const message = error.message;

@@ -1,9 +1,10 @@
 import {
   type AccountImportAnswer,
-  AccountImportRequestSchema,
+  type AccountImportRequest,
   type AppUserCreatedEvent,
   type AuthorityAnswer,
   type AuthorityKind,
+  CredentialRemovalRequestSchema,
   EmailSyncRequestSchema,
   MembershipSyncRequestSchema,
   type SubjectOperation,
@@ -120,15 +121,19 @@ export const SSO_SYNC_RETRY_SECONDS = 60;
 
 export async function runAccountImport(
   deps: SubjectDeps,
-  body: unknown,
-  workload: string
+  request: AccountImportRequest,
+  workload: string,
+  enforceSsoPolicy = false
 ): Promise<ImportResult> {
-  const parsed = AccountImportRequestSchema.safeParse(body);
-  if (!parsed.success) return { outcome: 'invalid_request' };
-  const request = parsed.data;
   try {
     const row = await deps.subjects(store =>
-      store.importAccount({ environment: deps.environment, workload, request, rpId: deps.rpId })
+      store.importAccount({
+        environment: deps.environment,
+        workload,
+        request,
+        rpId: deps.rpId,
+        enforceSsoPolicy,
+      })
     );
     switch (row.outcome) {
       case 'imported':
@@ -138,6 +143,15 @@ export async function runAccountImport(
         return row;
     }
   } catch (error) {
+    // A concurrent link can win after the pre-check. PostgreSQL rolls back the entire import.
+    if (
+      error instanceof IdentityStoreError &&
+      error.sqlState === '23505' &&
+      error.table === 'sign_in_methods' &&
+      error.constraint === 'sign_in_methods_provider_subject_key'
+    ) {
+      return { outcome: 'refused', error: 'identity_taken' };
+    }
     const failure = storeFailure(error, 'accounts.import');
     return failure.kind === 'invalid_request'
       ? { outcome: 'invalid_request' }
@@ -154,10 +168,18 @@ async function syncOf(
   deps: SubjectDeps,
   kind: AuthorityKind,
   body: unknown,
-  workload: string
+  workload: string,
+  revokeEmailAccess: boolean
 ): Promise<{ operationId: string; row: SyncRow } | null> {
   const caller = { environment: deps.environment, workload };
   switch (kind) {
+    case 'credential-removal': {
+      const parsed = CredentialRemovalRequestSchema.safeParse(body);
+      if (!parsed.success) return null;
+      const request = parsed.data;
+      const row = await deps.subjects(store => store.syncCredentialRemoval({ ...caller, request }));
+      return { operationId: request.operation_id, row };
+    }
     case 'email': {
       const parsed = EmailSyncRequestSchema.safeParse(body);
       if (!parsed.success) return null;
@@ -170,6 +192,7 @@ async function syncOf(
           sourceVersion: request.source_version,
           subject: request.subject,
           primaryEmail: request.primary_email,
+          revokeEmailAccess,
         })
       );
       return { operationId: request.operation_id, row };
@@ -217,11 +240,12 @@ export async function runAuthoritySync(
   deps: SubjectDeps,
   kind: AuthorityKind,
   body: unknown,
-  workload: string
+  workload: string,
+  revokeEmailAccess = false
 ): Promise<AuthorityResult> {
   let synced;
   try {
-    synced = await syncOf(deps, kind, body, workload);
+    synced = await syncOf(deps, kind, body, workload, revokeEmailAccess);
   } catch (error) {
     const failure = storeFailure(error, `authority.${kind}`);
     return failure.kind === 'invalid_request'
@@ -235,6 +259,9 @@ export async function runAuthoritySync(
   }
   if ((await deps.publish(row.feedEntries)) === 'unpublished') {
     return { outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS };
+  }
+  if (row.outcome === 'refused') {
+    return { outcome: 'refused', error: row.error, operation_id: operationId };
   }
   return { outcome: row.outcome, operation_id: operationId };
 }

@@ -47,13 +47,13 @@ Worker.
   append refuses the read. An event too large to travel in a queue message on its own is refused at
   append time, so the read fails closed and the relay never has to skip a row.
 - The ETag is an HMAC-SHA256, under a second key that only the bundle object holds, over the
-  workload's policy hash and every secret's manager id, version and value. A value replaced under
-  the same version (a delete and recreate in Infisical) therefore reaches the workload.
+  workload's policy hash and every secret's manager id, version, value and source. A value replaced
+  under the same version (a delete and recreate in Infisical) therefore reaches the workload.
 - A bundle whose `fetchedAt` is more than 8 minutes old (two refresh intervals) is served marked
   stale, whatever its flag says, so a copy whose pushes keep failing is never served as fresh.
-- A copy built under an older policy (for example during a manager outage right after a deploy) is
-  cut down to the current grants on read, with its ETag and `missing` list recomputed, so a removed
-  grant is never served.
+- A copy built under an older policy or resolver is projected on read, with its ETag and `missing`
+  list recomputed. STS leaves out removed grants and old values with literal `${` syntax, even
+  before the first refresh after an upgrade.
 - An empty object (a new workload) asks the refresher for its bundle and waits; concurrent reads
   share one fill, and the refresher merges concurrent fills into one login and one read pair. Each
   Infisical request has an 8-second timeout, so a fill fits the secrets client's 25-second
@@ -317,6 +317,8 @@ One `RefresherDO` per environment reads the manager's folders together: `GET /ap
 `recursive=true`, `expandSecretReferences=false` and
 `includeImports=false` (https://infisical.com/docs/api-reference/endpoints/secrets/list). It
 revalidates each folder with its ETag, so an unchanged folder costs a 304.
+An unchanged folder still uses the current refresh's `/shared` copy to resolve its references;
+rotating the canonical row changes the dependent bundles without editing the reference rows.
 
 - **Resolution.** A workload's policy names secrets. Each name resolves from the workload's own
   folder first, then `/shared`; secrets in deeper folders are never served. The own folder is
@@ -325,9 +327,10 @@ revalidates each folder with its ETag, so an unchanged folder costs a 304.
 - **`/ci`.** The refresher reads `/ci` as a third folder, in the same read and with the same rules,
   only in an environment where at least one GitHub policy applies; elsewhere it makes no `/ci` call.
   A `/ci` read that fails holds back nothing else: `/workloads` and `/shared` are stored and every
-  other bundle is rebuilt as usual, while each CI bundle keeps the last `/ci` copy, marked stale, or
-  stays empty if `/ci` was never read. STS logs `sts: /ci read failed` and retries at the next
-  regular refresh, with no backoff. The refresher records the failure
+  other bundle is rebuilt as usual, while CI keeps the last successful `/ci` and `/shared`
+  pair, marked stale. An empty CI bundle object fills from that same pair or stays unavailable
+  if there is none. STS logs `sts: /ci read failed` and retries at the next regular refresh,
+  with no backoff. The refresher records the failure
   (`refresher_state.ci_failed_at`), so until then a fill of an empty CI bundle object makes no
   manager read while `/workloads` and `/shared` are current: a refused `/ci` costs at most one read
   per refresh interval, not one per CI request. The read drops every entry in `/ci/minting` and
@@ -337,10 +340,25 @@ revalidates each folder with its ETag, so an unchanged folder costs a 304.
 - **Missing folder.** Infisical answers a folder that does not exist with 404 and error
   `SecretPathNotFound`; STS reads that as an empty folder, not an outage. Only a transport error, a
   timeout, 429, 5xx, a refused login or a malformed response counts as unreachable.
-- **References.** The `kilo` project uses no secret references. A value that starts with `${` is
-  refused: STS keeps the last good copy of that one secret (or leaves it missing), logs
-  `sts: manager value refused`, appends one `ai.kilo.sts.manager.reference_refused` audit event per
-  refused version (names and versions only), and updates every other secret.
+- **References.** To give a shared value a different name, first approve the exact local-to-shared
+  pair in the workload's [policy](#policy). Set the workload or CI row to exactly
+  `${<environment>.shared.<NAME>}`, using `MANAGER_ENVIRONMENT_SLUG`. STS resolves it from a plain
+  row in root `/shared` and serves the target's value, id (internally), and version under the local
+  name. STS treats any value containing `${` anywhere as a reference candidate. Do not store `${`
+  as literal text in a secret. STS refuses references in `/shared`, to another environment or
+  folder (including `/ci/minting`), to a missing or reference-valued target, and local, partial or
+  multiple references. A refused row keeps only its last good value if still authorized. A pair
+  the policy does not approve, including a removed approval, makes the name missing even in a
+  cached bundle and never falls back to a same-name `/shared` row. STS logs and audits refusals
+  once per refused row version while it stays refused and updates every other secret.
+- **Duplicate values.** After a complete refresh, STS compares nonempty plain manager values
+  across the folders it read, including subfolders. It excludes references, retained last-good
+  values and `/ci/minting`. The reviewed allowlist (`src/bundle/duplicate-values.ts`) is empty;
+  add only approved pairs of full row paths. STS logs `sts: manager duplicate values` with
+  `environment` and `count` on every complete refresh. Alert when the maximum count over the last
+  15 minutes is greater than zero for an environment. The count is the number of duplicate groups,
+  not rows. The first complete refresh after startup and subsequent changes in duplicate membership
+  or reference mappings append an audit event.
 - **Cadence.** Every 4 minutes. A signed `secrets.modified` webhook opens a 30-second merge window;
   the refresh runs at the window's end and never sooner than 30 seconds after the last refresh. A
   policy change after a deploy refreshes within about 5 seconds.
@@ -354,6 +372,28 @@ revalidates each folder with its ETag, so an unchanged folder costs a 304.
   calls the refresher's `ensureStarted`, so the first refresh and the deploy's policy-change event
   happen within 5 minutes of a deploy, before any read. Each bundle object also asks the refresher,
   in the background and at most once a minute, to confirm its alarm; the read never waits on it.
+
+### Bundle and refresher audit events
+
+| Event | Attributes |
+|---|---|
+| `ai.kilo.sts.bundle.delivered` | `secrets` stays `NAME:version`; the new `sources` array uses the same order (`own`, `shared`, `ref:/shared/<NAME>`, or `unknown` for a previously sealed bundle without provenance). A reference reports the target's version. |
+| `ai.kilo.sts.manager.reference_refused` | `environment`, `path`, `secret`, manager row `version`, and `keptLastGood`. Does not record the refused value. |
+| `ai.kilo.sts.manager.duplicate_values` | `environment`, group `count`, `duplicateGroups` (`group-number:/path/NAME` per member), `resolvedReferences` (`/path/NAME -> /shared/TARGET` per reference), and `duplicateGroupsTruncated`/`resolvedReferencesTruncated` for the audit attribute limits. No values, hashes, or value lengths. |
+| `ai.kilo.sts.policy.changed` | `addedAliases` and `removedAliases` list approved names as `environment:workload:LOCAL->SHARED` (Vercel staging includes the deployment target before `LOCAL`). A retarget appears in both lists. `aliasesTruncated` flags audit size limits. If the old approvals are unavailable, `aliasBaselineUnknown` is true and the event lists the current approvals as additions without inferring removals. |
+
+Existing callers see the same secret data until a reference is written, except that literal `${`
+values are withheld. The resolver upgrade changes bundle ETags even if every value stays the same.
+Before downgrading to an STS version without reference support:
+
+1. Restore all affected manager rows to their intended plain values.
+2. Run a successful refresh on the currently deployed, compatibility-aware version.
+3. Verify with the rollback version's readers that the refresher snapshots and every affected
+   `BundleDO` replica can be opened and return the intended plain values. A pre-alias refresher
+   cannot record a per-workload block on a same-name `/shared` value, so an absent local alias can
+   resolve to a different secret. A successful refresher read alone does not prove replicas were
+   updated.
+4. Roll back only after those checks pass. Do not rely on a refresh after rollback.
 
 ### Internal Durable Objects
 
@@ -448,7 +488,8 @@ hold; both default to empty, so a policy without them mints nothing. Every scope
 `STS_SCOPE_REGISTRY` (`@kilocode/sts-contracts`: the canary scopes `web:sts.canary` and
 `usage-ingest:sts.canary`, the reserved `canary:denied-probe`, `uts-feed:revocation.read`,
 under `uts` the scopes `uts:subjects.revoke`, `uts:browser-sessions.end`,
-`uts:api-credentials.revoke` and `uts:token-exchange`, under `bouncer` the scopes `bouncer:decide`,
+`uts:api-credentials.revoke`, `uts:token-exchange`, `uts:bot-token.mint`, `uts:accounts.import`
+and `uts:accounts.read`, under `bouncer` the scopes `bouncer:decide`,
 `bouncer:usage.write`, `bouncer:signup.decide` and `bouncer:signup.history`, the phase 4
 service scopes, and the phase 2 C1 scopes listed in the grant table below, under `web`,
 `webhook-agent-ingest`, `security-auto-analysis`, `code-review`, `session-ingest`,
@@ -486,8 +527,28 @@ environmentGrants:
     secrets: [UTS_KILO_WEB_CLIENT_KEY]
 ```
 
-The `ai.kilo.sts.policy.changed` event lists added and removed `workload:audience` and
-`workload:scope` grants next to the workload and secret changes.
+Approve a shared reference with `aliases` inside the environment's grant. The key is the local
+secret name and must already be in that environment's effective `secrets` list. The value is the
+different name of the plain root `/shared` row; it need not be granted as a separate secret. Each
+local name has at most one target. Aliases are not accepted at the top level. Vercel staging uses
+the verified target's approvals only; two targets cannot approve different destinations for one
+local row in their shared manager environment.
+
+```yaml
+secrets: [APPLICATION_KEY]
+environmentGrants:
+  production:
+    aliases:
+      APPLICATION_KEY: CANONICAL_APPLICATION_KEY
+```
+
+An alias is a grant of the shared value and must be reviewed before any matching reference is
+written. Removing approval blocks delivery immediately, including from older bundles and retained
+manager copies.
+
+The `ai.kilo.sts.policy.changed` event records additions and removals of alias approvals alongside
+the existing workload, secret, token and dynamic changes. The last audited alias approvals are
+stored separately so an older worker can still read the policy snapshot after a downgrade.
 
 Adding a file also means adding it to `src/policy/registry.ts`; the typed import map in
 `src/policy/index.ts` makes the two disagree at typecheck, and `test/repo/policy-files.test.ts`
@@ -529,6 +590,7 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `web` | `security-sync`: `security-sync:manual-sync.enqueue`, `security-sync:dismiss-finding.enqueue`; `security-auto-analysis`: `security-auto-analysis:internal.call`; `model-eval-ingest`: `model-eval-ingest:internal.call`; `webhook-agent-ingest`: `webhook-agent-ingest:internal.call`; `session-sync`: `session-sync:internal.call`; `notifications`: `notifications:internal.call` | | production only (`environmentGrants`) |
 | `web` | `auto-routing`: `auto-routing:admin.read`, `auto-routing:admin.write`; `auto-routing-benchmark`: `auto-routing-benchmark:admin.read`, `auto-routing-benchmark:admin.write`, `auto-routing-benchmark:routing-tables.read` | | production only (`environmentGrants`) |
 | `web` | `kilo-chat`: `kilo-chat:messages.post-as-user` | | production only (`environmentGrants`) |
+| `web` | `uts`: `uts:accounts.import`, `uts:accounts.read` (D151) | | production only (`environmentGrants`) |
 | `kilo-mcp` | `uts`: `uts:token-exchange` (registered, reserved) | none | only those its own policy lists, once its Worker config binds STS (below); until then STS refuses it |
 | `ai-gateway` | `usage-ingest`: `usage-ingest:usage.publish`; `o11y`: `o11y:api-metrics.write`; `ai-gateway-secure-proxy`: `ai-gateway-secure-proxy:request.forward` | none | custom staging, production |
 | `ai-gateway` | | `INTERNAL_API_SECRET` | custom staging and production only |
@@ -548,7 +610,8 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `kilo-code-review-worker` | `web`: `web:code-review.status-callback` | in its file | production |
 
 For the Web proof, staging grants `web` only the UTS feed read scope and the current client key.
-Production has no `web` UTS grants. The `bouncer` grants are production only because Bouncer
+Production grants `web` the `uts` audience's two D151 account scopes (`uts:accounts.import` and
+`uts:accounts.read`), not the feed. The `bouncer` grants are production only because Bouncer
 (`Kilo-Org/bouncer`) runs in production only and accepts only production STS tokens.
 `bouncer:signup.history` is registered for the signup-history import job,
 and no policy grants it yet. The phase 2 C1 grants are production only except the two AI gateway
@@ -1821,6 +1884,20 @@ repo-wide fallback.
   Write. The matrix deploys every Worker under one workload, so `ci-deploy-cloud` holds both for
   every job.
 
+**Deploy an existing production Worker version.** Use **Deploy a pinned Cloudflare Worker
+version** in GitHub Actions to roll back or roll forward to a version already uploaded to
+Cloudflare. Select `main`, choose the production Worker by its Cloudflare name, and supply the
+full version UUID and an incident or change reason (not a secret). Only `iscekic`, `eshurakov`,
+`intentionally-left-nil`, and `chrarnoldus` may start or rerun it. The `production` environment
+restricts deployments to `main`; there is no reviewer step. The job uses the normal Worker deploy
+policy, records the reason and Actions run URL in Cloudflare, and verifies the specified version
+is serving 100% of traffic. It does not build or upload a new version.
+
+A later normal deploy of that Worker redeploys the code and configuration from `main` and can
+replace the pin. For a lasting rollback, also revert the responsible code or configuration on
+`main`. This workflow does not roll back external state such as database or Durable Object
+migrations.
+
 **Calling it.** Cloud CI uses `scripts/ci/sts-deploy-token.sh mint` to wait up to 30 seconds for
 Cloudflare to verify the new account token as active before exposing it to deploy steps.
 Verification never retries minting. If it times out, the token ID remains available to the revoke
@@ -2119,10 +2196,13 @@ first; the production deploy policy (step 5) follows the staging proof.
    `Deploy services/sts` of `deploy-production.yml` (production), `deploy-staging.yml` (staging) and
    `deploy-workers.yml` (either), and posts to Slack (`DEPLOY_NOTIFY_SLACK_WEBHOOK_URL`) each
    deployment in the window (below) that is not a `wrangler deploy` (source
-   `wrangler`, `workers/triggered_by` `deployment`, as every CI deploy of STS records) inside a span
-   of a deploy job run on `main` of this repository, from a push, schedule, dispatch or workflow
-   event, for its environment (from 1 minute before the job started to 2 minutes after it ended). A
-   rollback, a secret change or a dashboard edit is reported even inside a job. A `wrangler deploy`
+   `wrangler`, `workers/triggered_by` `deployment`) inside a span of a deploy job run on `main` of
+   this repository, for its environment (from 1 minute before the job started to 2 minutes after it
+   ended), or a production pin from `worker-version-deploy.yml` with the exact Cloudflare deployment
+   ID and Actions run attempt recorded for that job. An in-progress pin within the watch overlap
+   gets one poll to publish its receipt. The next poll reports the deployment if it still cannot
+   match that receipt. A rollback, a secret change or a dashboard edit is reported even inside a
+   normal deploy job. A `wrangler deploy`
    with any other credential inside a span of a deploy job run on `main` is hidden: Cloudflare
    records no author for an API token, so nothing tells it apart. A run on another branch or from a
    fork makes no span. Outside a span it is reported. The window opens at the newest **automatic**
@@ -2246,23 +2326,20 @@ clients or Vercel instances: only GitHub deploy jobs with this grant mint.
 
 ### Unexpected STS deployment (runbook)
 
-The watch pages when `sts` or `sts-staging` gained a Cloudflare deployment that no `Deploy
-services/sts` job made (source `wrangler` and `workers/triggered_by` `deployment` inside a job
-span). A replaced Worker can read every bundle and the Cloudflare minting token, so this is the
-one STS page to treat as a possible leak.
+The watch pages when `sts` or `sts-staging` gained a Cloudflare deployment that no normal STS
+deploy job or authorized production pin accounts for. A replaced Worker can read every bundle and
+the Cloudflare minting token, so treat this page as a possible leak.
 
 1. **Compare before anything else.** Open the deployment's version and `created_on` and the
    `Deploy services/sts` job of that environment in the same watch run: the version must be the one
-   that job built, and the time inside its span. If either does not match, contact the STS incident
-   owner immediately; this page is not authority for containment.
-2. **Confirm it was unexpected.** Only three workflows may deploy STS: `deploy-production.yml` and
-   `deploy-staging.yml` (each calling `deploy-workers.yml`) and a `deploy-workers.yml` dispatch.
-   They deploy under the `ci-deploy-cloud` (production) or `ci-deploy-cloud-staging` (staging)
-   policy, with `DEPLOY_TOKEN_SOURCE` set to `sts`; a `wrangler deploy` with the stored token runs
-   the same job name, so compare the deployment's time with the job's span in the watch run. A
-   dashboard edit, a rollback and a secret change are never a deploy job. A later successful
-   deploy of the same script does not prove the earlier deployment was harmless: a replaced Worker
-   can read bundles before it is replaced, so compare each version and timestamp.
+   that job built, and the time inside its span. For a production pin, match the exact deployment
+   ID in the `Record STS deployment` step of the Actions attempt linked in Cloudflare. If they do
+   not match, contact the STS incident owner immediately; this page is not authority for containment.
+2. **Confirm it was unexpected.** STS deploys through `deploy-production.yml`,
+   `deploy-staging.yml`, a `deploy-workers.yml` dispatch, or `worker-version-deploy.yml` for a
+   production pin. A dashboard edit, a rollback outside the pinned workflow, and a secret change
+   are not CI deployments. A later successful deploy does not prove the earlier deployment was
+   harmless: a replaced Worker can read bundles before it is replaced.
 3. **Read what changed.** For the window, read the `ai.kilo.sts.*` audit rows and the Worker's
    version and secret bindings in the dashboard: what the replaced bundle could read, and whether
    a minted token was used. If rows for the window are missing, the audit stream is stalled (its
@@ -2286,7 +2363,7 @@ unchecked.
    that the workflow file parses, then dispatch the watch by hand; a manual dispatch completes one
    check but does not restore the schedule lane or advance the automatic watermark.
 2. **Cover the gap by hand while it is broken:** list the deployments of `sts` and `sts-staging` in
-   the Cloudflare dashboard and compare them with the `Deploy services/sts` jobs of the window.
+   the Cloudflare dashboard and compare them with the STS deploy and production pin jobs of the window.
 3. **Confirm the episode ended.** Only a successful **automatic** scheduled run resets it; a manual
    dispatch completes one check but does not restore the schedule or reset the episode. This health
    job then skips its `Notify Slack` step, and the next outage pages again. Re-running or

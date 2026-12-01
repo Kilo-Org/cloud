@@ -3,6 +3,7 @@ import { calculateJwkThumbprint, exportJWK, generateKeyPair, importJWK, SignJWT 
 import { z } from 'zod';
 import { readConfig, type Env, type UtsConfig } from '../env';
 import { managerLoginClaims, type ManagerLoginClaims } from '../manager/config';
+import { KeyLock } from './key-lock';
 import { managerAuthObjectId } from './stubs';
 
 const PublicJwkSchema = z.object({
@@ -75,6 +76,7 @@ type ReadyOrRefused = Extract<Phase, { status: 'ready' | 'refused' }>;
 export class UtsManagerAuthDO extends DurableObject<Env> {
   readonly #config: UtsConfig;
   readonly #login: ManagerLoginClaims;
+  readonly #keyCreation = new KeyLock();
   #phase: Phase = { status: 'loading' };
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -89,17 +91,34 @@ export class UtsManagerAuthDO extends DurableObject<Env> {
     }
     // A load that throws (a storage failure or a stored key that does not parse) resets the
     // object, and the next call loads again; it never replaces a stored key.
-    void ctx.blockConcurrencyWhile(async () => {
-      const stored: unknown = await ctx.storage.get(LOGIN_KEY_NAME);
-      this.#phase =
-        stored === undefined
-          ? { status: 'no_key' }
-          : { status: 'ready', signing: await adopt(StoredLoginKeySchema.parse(stored)) };
-    });
+    ctx
+      .blockConcurrencyWhile(async () => {
+        const stored: unknown = await ctx.storage.get(LOGIN_KEY_NAME);
+        this.#phase =
+          stored === undefined
+            ? { status: 'no_key' }
+            : { status: 'ready', signing: await adopt(StoredLoginKeySchema.parse(stored)) };
+      })
+      .catch((error: unknown) => {
+        console.error(
+          JSON.stringify({
+            event: 'uts.manager_auth.load_failed',
+            error: error instanceof Error ? error.name : 'unknown',
+          })
+        );
+      });
   }
 
   async jwks(): Promise<ManagerJwksResult> {
+    // An overlapping first login must finish persisting its key before this read answers.
+    return this.#keyCreation.busy
+      ? await this.#keyCreation.run(async () => this.#jwks())
+      : this.#jwks();
+  }
+
+  #jwks(): ManagerJwksResult {
     const phase = this.#phase;
+    if (phase.status === 'loading') throw new Error('manager auth key is not loaded');
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
     return { status: 'ok', jwks: { keys: phase.status === 'ready' ? [phase.signing.jwk] : [] } };
   }
@@ -123,21 +142,17 @@ export class UtsManagerAuthDO extends DurableObject<Env> {
   async #signing(): Promise<ReadyOrRefused> {
     const phase = this.#phase;
     if (phase.status === 'ready' || phase.status === 'refused') return phase;
-    // The one admission guard: no other call runs until the key is stored, so two first calls
-    // never create two keys. A key already in storage is adopted, never replaced.
-    return await this.ctx.blockConcurrencyWhile(async (): Promise<ReadyOrRefused> => {
+    return await this.#keyCreation.run(async (): Promise<ReadyOrRefused> => {
       const current = this.#phase;
       if (current.status === 'ready' || current.status === 'refused') return current;
+      if (current.status === 'loading') throw new Error('manager auth key is not loaded');
       const stored: unknown = await this.ctx.storage.get(LOGIN_KEY_NAME);
-      let key: StoredLoginKey;
+      const key = stored === undefined ? await createKey() : StoredLoginKeySchema.parse(stored);
+      const ready: ReadyOrRefused = { status: 'ready', signing: await adopt(key) };
       if (stored === undefined) {
-        key = await createKey();
         await this.ctx.storage.put(LOGIN_KEY_NAME, key);
         console.log(JSON.stringify({ event: 'uts.manager_auth.key_created', kid: key.kid }));
-      } else {
-        key = StoredLoginKeySchema.parse(stored);
       }
-      const ready: ReadyOrRefused = { status: 'ready', signing: await adopt(key) };
       this.#phase = ready;
       return ready;
     });

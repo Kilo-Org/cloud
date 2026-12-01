@@ -21,7 +21,7 @@ import {
   updateOrganizationGroupDetails,
   withOrganizationGroupPolicyMutation,
 } from '@kilocode/web-shared/lib/organizations/organization-groups';
-import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq, inArray, sql } from 'drizzle-orm';
 
 const browserSessionRequired = {
@@ -44,7 +44,7 @@ async function seedFixture() {
     });
     const [admin, member] = await tx
       .insert(kilocode_users)
-      .values([defineTestUser(), defineTestUser()])
+      .values([defineTestUserInsert(), defineTestUserInsert()])
       .returning();
     const actor = { id: admin.id, email: admin.google_user_email, name: admin.google_user_name };
     await tx.insert(organization_memberships).values([

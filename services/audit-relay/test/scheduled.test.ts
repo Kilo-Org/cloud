@@ -43,6 +43,30 @@ it('finds direct streams hourly and treats legacy archive keys as covered', asyn
   expect(http.requests).toEqual([]);
 });
 
+it('does not replay a page-capable check on a retryable object error', async () => {
+  const stream = uniqueStream('hourly-check-reset');
+  await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(2, 2, stream));
+  const logs = captureLogs();
+  const check = vi.fn(async () => {
+    throw Object.assign(new Error('Object reset'), { retryable: true });
+  });
+  const AUDIT_VERIFIER = new Proxy(env.AUDIT_VERIFIER, {
+    get(target, key, receiver) {
+      if (key === 'getByName') {
+        return (name: string) => (name === `holes:${stream}` ? { check } : target.getByName(name));
+      }
+      return Reflect.get(target, key, receiver);
+    },
+  });
+
+  await worker.scheduled(createScheduledController({ cron: '0 * * * *' }), {
+    ...env,
+    AUDIT_VERIFIER,
+  });
+  expect(check).toHaveBeenCalledExactlyOnceWith(stream);
+  expect(logs.events()).toContain('audit_relay.hole_check_failed');
+});
+
 it('logs after an hour, retries a failed page next hour, then observes cooldown and late fill', async () => {
   freezeClock();
   const stream = uniqueStream('hourly-persistent');

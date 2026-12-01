@@ -97,6 +97,7 @@
     // the legacy binding.
     "SECRETS_SOURCE": "sts",
     "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
+    "USER_BEARER_ACCEPT": "legacy-and-uts",
   },
   "placement": { "mode": "smart" },
   "ai": { "binding": "AI" },
@@ -166,6 +167,12 @@
       "binding": "STS",
       "service": "sts",
       "entrypoint": "SecretsBroker",
+      "props": { "caller": "cloud-agent-next" },
+    },
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
       "props": { "caller": "cloud-agent-next" },
     },
   ],

@@ -20,7 +20,7 @@ import {
 } from '@kilocode/db/schema';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 import {
   createPasskeyEnrollmentCode,
@@ -155,7 +155,7 @@ describe('passkey', () => {
     for (const id of [userId, otherUserId]) {
       await db
         .insert(kilocode_users)
-        .values(defineTestUser({ id, web_session_pepper: SESSION_PEPPER }))
+        .values(defineTestUserInsert({ id, web_session_pepper: SESSION_PEPPER }))
         .onConflictDoUpdate({
           target: kilocode_users.id,
           set: { web_session_pepper: SESSION_PEPPER },

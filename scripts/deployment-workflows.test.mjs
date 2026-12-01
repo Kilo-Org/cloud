@@ -33,6 +33,7 @@ const appGate = workflow('decide-vercel-apps');
 // A sha256-shaped fingerprint for the stage workflow stamp tests.
 const WORKFLOW_FINGERPRINT = 'f00dface'.repeat(8);
 const workers = workflow('deploy-workers');
+const pinnedWorker = workflow('worker-version-deploy');
 const ci = workflow('ci');
 const extensionCi = workflow('extension-ci');
 const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';
@@ -2548,10 +2549,7 @@ test('Worker detection and deploy run beside the Vercel chain in both pipelines'
   assert.match(changed.if, /inputs\.worker_matrix != '\[\]'/);
   assert.match(changed.if, /inputs\.worker_matrix != ''/);
   const missing = workers.jobs['missing-selection'];
-  assert.equal(
-    missing.if,
-    "inputs.worker == '' && inputs.worker_matrix == '' && inputs.base_sha == ''"
-  );
+  assert.equal(missing.needs, 'deploy-pinned-version');
   assert.match(missing.steps[0].run, /exit 1/);
   assert.equal(
     workers.on.workflow_call.inputs.worker_matrix.default,
@@ -3701,6 +3699,9 @@ const RUNTIME_TOKEN_SOURCE = 'vars.DEPLOY_TOKEN_SOURCE_RUNTIME';
 const CATALOG_TOKEN_SOURCE = 'vars.DEPLOY_TOKEN_SOURCE_CATALOG';
 const STS_ONLY_STEPS = new Set([
   'Check DEPLOY_TOKEN_SOURCE',
+  'Checkout publisher tooling from the workflow revision',
+  'Checkout runtime preparation tooling from the workflow revision',
+  'Wait for the pinned runtime publisher before minting credentials',
   'Get a runtime token from STS',
   'Get a deploy token from STS',
   'Get temporary R2 credentials',
@@ -3736,6 +3737,12 @@ function asSecretJob(job) {
         );
       const mapped = JSON.parse(text);
       if (mapped.env !== undefined) delete mapped.env.RUNTIME_R2_SESSION_TOKEN;
+      if (mapped.id === 'runtime') {
+        mapped.run = mapped.run.replace(
+          'timeout --kill-after=10s 55m pnpm --dir "$GITHUB_WORKSPACE/.wrangler/runtime-deploy-workflow/services/cloud-agent-next" exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA" "$PWD"',
+          'pnpm exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA"'
+        );
+      }
       return mapped;
     });
   return copy;
@@ -3770,7 +3777,7 @@ test('each STS twin is its deploy job plus only the token steps', () => {
 
 /**
  * Evaluates the GitHub expression subset these `if` conditions use: property paths, `vars[...]`
- * indexing, string literals, `!`, `==`, `!=`, `&&`, `||`, `cancelled()`, `contains()` and parentheses.
+ * indexing, string literals, `!`, `==`, `!=`, `&&`, `||`, `always()`, `cancelled()`, `contains()` and parentheses.
  * Anything else throws, so a new condition fails the test instead of passing unread. `==` and
  * `!=` compare without case, as GitHub does.
  */
@@ -3819,6 +3826,10 @@ function evaluateExpression(expression, context) {
       index += 1;
       if (peek() === '(') {
         take('(');
+        if (token === 'always') {
+          take(')');
+          return true;
+        }
         if (token === 'cancelled') {
           take(')');
           return property('cancelled');
@@ -3969,6 +3980,42 @@ test('the deploy-token switch isolates Worker targets, runtime publication and t
   }
 });
 
+const PUBLISHER_TOOLING_PATH = '.wrangler/runtime-publisher-workflow';
+const PUBLISHER_STS_HELPER = `bash "$GITHUB_WORKSPACE/${PUBLISHER_TOOLING_PATH}/scripts/ci/sts-deploy-token.sh"`;
+
+test('runtime publication shares one queue and waits for the STS slot without changing cleanup', () => {
+  assert.deepEqual(runtimePublish.concurrency, {
+    group: 'cloud-agent-runtime-publisher',
+    queue: 'max',
+    'cancel-in-progress': false,
+  });
+  for (const id of ['publish', 'publish-sts']) {
+    assert.equal(runtimePublish.jobs[id].concurrency, undefined);
+  }
+  const { steps } = runtimePublish.jobs['publish-sts'];
+  const source = steps.find(step => step.with?.ref === '${{ needs.admit.outputs.source_sha }}');
+  const tooling = steps.find(step => step.with?.path === PUBLISHER_TOOLING_PATH);
+  assert.ok(source && tooling && steps.indexOf(source) < steps.indexOf(tooling));
+  assert.deepEqual(tooling.with, {
+    ref: '${{ github.workflow_sha }}',
+    path: PUBLISHER_TOOLING_PATH,
+    'sparse-checkout': 'scripts/ci',
+    'persist-credentials': false,
+  });
+  assert.equal(
+    steps.find(step => step.name === 'Publish verified runtime and exact-SHA handoff')?.env
+      .SOURCE_SHA,
+    '${{ needs.admit.outputs.source_sha }}'
+  );
+  const mint = steps.find(step => step.id === 'sts');
+  assert.equal(mint.env.STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT, '1');
+  assert.ok(steps.indexOf(tooling) < steps.indexOf(mint));
+  assert.equal(mint.run, `${PUBLISHER_STS_HELPER} mint`);
+  const revoke = steps.at(-1);
+  assert.equal(revoke.if, "always() && steps.sts.outputs.token_id != ''");
+  assert.equal(revoke.run, `${PUBLISHER_STS_HELPER} revoke "$TOKEN_ID"`);
+});
+
 test('the STS twins check the switch their environment reads, and only exactly `sts`', () => {
   const check = workers.jobs['deploy-manual-sts'].steps[0];
   assert.equal(check.name, 'Check DEPLOY_TOKEN_SOURCE');
@@ -4005,7 +4052,7 @@ test('the STS twins check the switch their environment reads, and only exactly `
   assert.equal(effectiveText({ DEPLOY_TOKEN_SOURCE_PRODUCTION: 'sts' }, 'production'), 'sts');
 });
 
-test('only deploy-token twins and isolated bundle readers hold OIDC, with no stored deploy secrets', () => {
+test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stored deploy secrets', () => {
   const twins = [
     ...STS_TWINS.map(([file, id]) => [file, `${id}-sts`]),
     [mcpCatalog, 'catalog-index-sts'],
@@ -4014,15 +4061,16 @@ test('only deploy-token twins and isolated bundle readers hold OIDC, with no sto
     assert.equal(file.permissions['id-token'], undefined, 'no workflow-level id-token');
     for (const [id, job] of Object.entries(file.jobs)) {
       const sts = twins.some(([twinFile, twinId]) => twinFile === file && twinId === id);
+      const pinned = file === workers && id === 'deploy-pinned-version';
       const bundleReader =
         (file === workers && id === 'upload-cloud-agent-sentry') ||
         (file === mcpCatalog && id === 'catalog-merge');
       assert.equal(
         job.permissions?.['id-token'],
-        sts || bundleReader ? 'write' : undefined,
+        sts || pinned || bundleReader ? 'write' : undefined,
         `${id} id-token`
       );
-      if (bundleReader) assert.doesNotMatch(JSON.stringify(job), STORED_DEPLOY_SECRET);
+      if (pinned || bundleReader) assert.doesNotMatch(JSON.stringify(job), STORED_DEPLOY_SECRET);
       const text = JSON.stringify(job);
       if (sts) {
         assert.doesNotMatch(text, STORED_DEPLOY_SECRET, `${id} reads no stored deploy secret`);
@@ -4045,7 +4093,9 @@ test('only deploy-token twins and isolated bundle readers hold OIDC, with no sto
     );
     assert.match(steps[0].run, /\[\[ \$DEPLOY_TOKEN_SOURCE != sts \]\]/);
     const mint = steps.findIndex(step => step.id === 'sts');
-    assert.equal(steps[mint].run, 'bash scripts/ci/sts-deploy-token.sh mint', id);
+    const helper =
+      file === runtimePublish ? PUBLISHER_STS_HELPER : 'bash scripts/ci/sts-deploy-token.sh';
+    assert.equal(steps[mint].run, `${helper} mint`, id);
     assert.match(
       steps[mint].env.STS_ENVIRONMENT,
       /^(production|\$\{\{ inputs\.target_environment \}\})$/
@@ -4064,7 +4114,7 @@ test('only deploy-token twins and isolated bundle readers hold OIDC, with no sto
     const revoke = steps.at(-1);
     assert.equal(revoke.name, 'Revoke the deploy token', `${id} revokes last`);
     assert.equal(revoke.if, "always() && steps.sts.outputs.token_id != ''");
-    assert.equal(revoke.run, 'bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"');
+    assert.equal(revoke.run, `${helper} revoke "$TOKEN_ID"`);
     assert.equal(revoke.env.STS_ENVIRONMENT, steps[mint].env.STS_ENVIRONMENT);
   }
   // Every Worker deploy step of a twin runs after the inherit step, which rewrites the config the
@@ -4082,8 +4132,6 @@ test('only deploy-token twins and isolated bundle readers hold OIDC, with no sto
 });
 
 test('cloud-agent-next mints its deploy token after the runtime handoff wait', () => {
-  // The preparation waits up to 45 minutes (HANDOFF_WAIT_MS) for the runtime handoff; a 1-hour
-  // token minted before it could expire before the deploy and its retry.
   for (const id of [
     'deploy-manual-sts',
     'deploy-changed-sts',
@@ -4091,15 +4139,51 @@ test('cloud-agent-next mints its deploy token after the runtime handoff wait', (
   ]) {
     const steps = workers.jobs[id].steps;
     const at = predicate => steps.findIndex(predicate);
+    const publisherWait = at(
+      step => step.name === 'Wait for the pinned runtime publisher before minting credentials'
+    );
+    const tooling = at(step => step.with?.path === '.wrangler/runtime-deploy-workflow');
     const runtimeMint = at(step => step.id === 'sts_runtime');
     const r2 = at(step => step.id === 'r2');
     const handoff = at(step => step.id === 'runtime');
     const runtimeRevoke = at(step => step.name === 'Revoke the runtime token');
     const deployMint = at(step => step.id === 'sts');
     assert.ok(
-      runtimeMint >= 0 && runtimeMint < r2 && r2 < handoff && handoff < runtimeRevoke,
-      `${id}: the runtime token serves the handoff wait alone`
+      tooling >= 0 &&
+        tooling < publisherWait &&
+        publisherWait < runtimeMint &&
+        runtimeMint < r2 &&
+        r2 < handoff &&
+        handoff < runtimeRevoke,
+      `${id}: publisher queue wait precedes the runtime credential lifetime`
     );
+    assert.equal(steps[publisherWait].env.SOURCE_SHA, '${{ inputs.source_sha || github.sha }}');
+    assert.equal(steps[publisherWait].env.GITHUB_TOKEN, '${{ github.token }}');
+    assert.deepEqual(steps[tooling].with, {
+      ref: '${{ github.workflow_sha }}',
+      path: '.wrangler/runtime-deploy-workflow',
+      'persist-credentials': false,
+    });
+    assert.ok(steps.some(step => step.with?.ref === '${{ inputs.source_sha || github.sha }}'));
+    assert.match(
+      steps[publisherWait].run,
+      /tooling="\$GITHUB_WORKSPACE\/\.wrangler\/runtime-deploy-workflow"/
+    );
+    assert.doesNotMatch(steps[publisherWait].run, /-f scripts\/wait-for-runtime-publication\.ts/);
+    assert.match(
+      steps[publisherWait].run,
+      /pnpm --dir "\$tooling\/services\/cloud-agent-next" exec tsx scripts\/wait-for-runtime-publication\.ts "\$SOURCE_SHA"/
+    );
+    assert.match(
+      steps[handoff].run,
+      /timeout --kill-after=10s 55m pnpm --dir "\$GITHUB_WORKSPACE\/\.wrangler\/runtime-deploy-workflow\/services\/cloud-agent-next"/
+    );
+    assert.match(
+      steps[handoff].run,
+      /scripts\/prepare-runtime-deploy\.ts "\$TARGET_ENVIRONMENT" "\$SOURCE_SHA" "\$PWD"/
+    );
+    assert.equal(steps[handoff]['working-directory'], 'services/cloud-agent-next');
+    assert.match(String(workers.jobs[id]['timeout-minutes']), /\b90\b/);
     assert.ok(deployMint > handoff, `${id}: the deploy token is minted after the handoff step`);
     assert.equal(steps[runtimeRevoke].if, "always() && steps.sts_runtime.outputs.token_id != ''");
     assert.equal(steps[r2].env.CLOUDFLARE_API_TOKEN, '${{ steps.sts_runtime.outputs.token }}');
@@ -4114,6 +4198,7 @@ test('cloud-agent-next mints its deploy token after the runtime handoff wait', (
       }
     });
   }
+  assert.equal(workflow('cloud-agent-e2e').jobs.deploy['timeout-minutes'], 90);
   const publisher = runtimePublish.jobs['publish-sts'].steps.find(step => step.id === 'r2');
   assert.equal(
     publisher.env.RUNTIME_R2_PERMISSION,
@@ -4199,6 +4284,187 @@ test('the STS deploy policies intend exactly the Workers deploy-workers.yml can 
       grant.maxPerRun >= names.length + 2,
       `${policy} maxPerRun covers ${names.length} jobs and the follow-on tokens`
     );
+  }
+});
+
+test('pinned Worker dispatch uses the existing protected production STS job', () => {
+  const events = pinnedWorker.on;
+  assert.deepEqual(Object.keys(events), ['workflow_dispatch']);
+  const { worker, version_id, reason } = events.workflow_dispatch.inputs;
+  assert.equal(worker.type, 'choice');
+  assert.deepEqual(
+    [...worker.options].sort(),
+    deployableWorkers()
+      .map(entry => entry.production)
+      .sort()
+  );
+  assert.equal(worker.required, true);
+  for (const input of [version_id, reason]) {
+    assert.equal(input.required, true);
+    assert.equal(input.type, 'string');
+  }
+
+  const caller = pinnedWorker.jobs.deploy;
+  const job = workers.jobs['deploy-pinned-version'];
+  assert.equal(caller.uses, './.github/workflows/deploy-workers.yml');
+  assert.deepEqual(caller.with, {
+    pinned_worker: '${{ inputs.worker }}',
+    pinned_version_id: '${{ inputs.version_id }}',
+    pinned_reason: '${{ inputs.reason }}',
+  });
+  assert.deepEqual(caller.permissions, { contents: 'read', actions: 'read', 'id-token': 'write' });
+  assert.deepEqual(job.permissions, { contents: 'read', 'id-token': 'write' });
+  assert.equal(job.environment, workers.on.workflow_call.inputs.target_environment.default);
+  assert.equal(job.environment, 'production');
+  assert.deepEqual(workers.concurrency, {
+    group: 'deploy-workers-${{ inputs.target_environment }}',
+    'cancel-in-progress': false,
+    queue: 'max',
+  });
+  assert.equal(pinnedWorker.concurrency, undefined, 'the call queues on the shared Worker lock');
+  const github = {
+    repository: 'Kilo-Org/cloud',
+    ref: 'refs/heads/main',
+    event_name: 'workflow_dispatch',
+    workflow_ref: 'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main',
+  };
+  for (const { if: guard } of [caller, job]) {
+    assert.equal(evaluateExpression(guard, { github }), true);
+    assert.equal(
+      evaluateExpression(guard, { github: { ...github, ref: 'refs/tags/main' } }),
+      false
+    );
+    assert.equal(
+      evaluateExpression(guard, { github: { ...github, repository: 'fork/cloud' } }),
+      false
+    );
+  }
+  assert.equal(
+    evaluateExpression(job.if, { github: { ...github, event_name: 'schedule' } }),
+    false
+  );
+  assert.equal(
+    evaluateExpression(job.if, {
+      github: {
+        ...github,
+        workflow_ref: 'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
+      },
+    }),
+    false
+  );
+
+  const mint = job.steps.findIndex(step => step.id === 'sts');
+  assert.equal(job.steps[mint].run, 'bash scripts/ci/sts-deploy-token.sh mint');
+  assert.deepEqual(job.steps[mint].env, { STS_ENVIRONMENT: 'production' });
+  const deploy = job.steps[mint + 1];
+  assert.equal(deploy.env.CLOUDFLARE_API_TOKEN, '${{ steps.sts.outputs.token }}');
+  const revoke = job.steps.at(-1);
+  assert.equal(revoke.if, "always() && steps.sts.outputs.token_id != ''");
+  assert.equal(revoke.run, 'bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"');
+  assert.deepEqual(revoke.env, {
+    STS_ENVIRONMENT: 'production',
+    TOKEN_ID: '${{ steps.sts.outputs.token_id }}',
+  });
+});
+
+test('Worker job selection runs only the pin path for a pin and still rejects empty ordinary calls', () => {
+  const defaults = Object.fromEntries(
+    Object.entries(workers.on.workflow_call.inputs).map(([name, input]) => [
+      name,
+      input.default ?? '',
+    ])
+  );
+  const pinned = 'deploy-pinned-version';
+  const jobs = (workflow, inputs, tokenSource, pinResult) => {
+    const context = {
+      github: {
+        ...satisfiedConditions.github,
+        workflow_ref: `Kilo-Org/cloud/.github/workflows/${workflow}.yml@refs/heads/main`,
+      },
+      inputs: { ...defaults, ...inputs },
+      needs: { [pinned]: { result: pinResult } },
+      vars: { DEPLOY_TOKEN_SOURCE_PRODUCTION: tokenSource, SENTRY_CI_SECRET_SOURCE: 'sts' },
+      cancelled: false,
+    };
+    return Object.entries(workers.jobs)
+      .filter(([, job]) => evaluateExpression(job.if, context))
+      .map(([name]) => name);
+  };
+  const selection = {
+    pinned_worker: 'sts',
+    pinned_version_id: 'unused',
+    pinned_reason: 'incident',
+  };
+  for (const source of ['secret', 'sts']) {
+    assert.deepEqual(jobs('worker-version-deploy', selection, source, 'success'), [pinned]);
+    assert.deepEqual(jobs('worker-version-deploy', selection, source, 'failure'), [pinned]);
+    assert.deepEqual(jobs('deploy-workers', selection, source, 'skipped'), ['missing-selection']);
+    assert.deepEqual(jobs('deploy-workers', { worker: 'services/sts' }, source, 'skipped'), [
+      source === 'sts' ? 'deploy-manual-sts' : 'deploy-manual',
+    ]);
+  }
+});
+
+test('pinned Worker requires an allowlisted operator to start or rerun before any deploy work', () => {
+  const { steps } = workers.jobs['deploy-pinned-version'];
+  const [authorize] = steps;
+  assert.equal(authorize.name, 'Authorize pinned deployment operator');
+  assert.equal(authorize.if, undefined);
+  assert.equal(authorize['continue-on-error'], undefined);
+  const run = (actor, triggering) =>
+    spawnSync('bash', ['-eo', 'pipefail', '-c', authorize.run], {
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, GITHUB_ACTOR: actor, GITHUB_TRIGGERING_ACTOR: triggering },
+    });
+  for (const operator of ['iscekic', 'eshurakov', 'intentionally-left-nil', 'chrarnoldus']) {
+    assert.equal(run(operator, operator).status, 0);
+  }
+  assert.equal(run('iscekic', 'eshurakov').status, 0);
+  for (const [actor, triggering] of [
+    ['not-iscekic', 'iscekic'],
+    ['iscekic', 'untrusted-user'],
+    ['iscekic', ''],
+  ]) {
+    const result = run(actor, triggering);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Only an authorized Worker deploy operator/);
+  }
+});
+
+test('pinned Worker validation runs before mint and rejects invalid dispatch inputs', () => {
+  const { steps } = workers.jobs['deploy-pinned-version'];
+  const validation = steps[steps.findIndex(step => step.id === 'sts') - 1];
+  assert.equal(validation.name, 'Validate pinned deployment inputs');
+  assert.equal(validation.if, undefined);
+  assert.equal(validation['continue-on-error'], undefined);
+  const version = '01234567-89ab-4def-89ab-0123456789AB';
+  const run = env =>
+    spawnSync('bash', ['-eo', 'pipefail', '-c', validation.run], {
+      cwd: fileURLToPath(new URL('..', import.meta.url)),
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH,
+        GITHUB_REF: 'refs/heads/main',
+        WORKER: 'session-sync',
+        VERSION_ID: version,
+        REASON: 'Restore the last known good version',
+        RUN_URL: 'https://github.com/Kilo-Org/cloud/actions/runs/12345/attempts/2',
+        ...env,
+      },
+    });
+  assert.equal(run({}).status, 0);
+  for (const [env, error] of [
+    [{ VERSION_ID: '01234567' }, /version_id must be a full UUID/],
+    [{ VERSION_ID: `${version}\n` }, /version_id must be a full UUID/],
+    [{ WORKER: 'session-sync-staging' }, /worker is not in the production Worker list/],
+    [{ WORKER: '--help' }, /worker is not in the production Worker list/],
+    [{ GITHUB_REF: 'refs/heads/Main' }, /must run from main/],
+    [{ REASON: ' \n ' }, /Supply a reason/],
+    [{ REASON: 'é'.repeat(500) }, /Supply a reason/],
+  ]) {
+    const result = run(env);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, error);
   }
 });
 

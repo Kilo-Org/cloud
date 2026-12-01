@@ -82,19 +82,23 @@ credentials or deploy the Worker.
 `runtime-targets.json` owns target mode/image selection. See [runtime-rollout.md](runtime-rollout.md)
 for rendering, isolated qualification and rollback.
 
-Downloaded and Vercel deployment preparation use the exact checked-out source SHA. The same downloaded catalog
-starts publication for that SHA after its CI succeeds. Preparation waits at most 45 minutes for that SHA's handoff
-without holding the publisher's concurrency lock. Publication runs are titled with their source SHA,
-so preparation reads their state with the deploy's read-only token. While any run for the SHA is
-queued or running, including a re-run, preparation keeps waiting. Before any run exists, preparation
-also keeps waiting while the SHA's main push CI is queued or running. When every run has finished without
-a handoff, or no run starts within 10 minutes of that CI succeeding, preparation fails immediately with
-the run links and the `workflow_dispatch` command, instead of holding the deployment for the full wait.
-A SHA without a successful main CI run fails after 10 minutes of waiting, since it cannot publish.
-If run state cannot be read, preparation keeps waiting within the same bound. It checks source identity,
-base inputs, stored payload bytes, compatibility and target image configuration before Wrangler or
-its custom build can run. Runtime-free targets use the recorded registry digest. Registry credentials
-stay in a temporary Docker configuration, which the command removes on exit.
+Deployment preparation uses the exact checked-out SHA. Eligible main CI runs publish through one queue
+across SHAs; each publisher writes only its own handoff. Cloud Agent Worker jobs have a 90-minute
+timeout. Up to 70 minutes of that is available for handoff waiting, leaving 20 minutes for job setup
+and deployment. The STS path runs the wait and validation tooling from the workflow revision,
+against the selected SHA's source. It waits up to 65 minutes for the publisher before minting runtime
+credentials, then checks R2 even if the publisher is still active. Both waits share the same
+70-minute deadline. Once it has temporary credentials, it polls for at most 40 minutes and finishes
+credentialed preparation within 55 minutes. That reserves 15 minutes for artifact and registry
+validation if polling uses its full budget.
+
+Preparation follows the exact publisher while it is queued or running, including a rerun. When it
+finishes, preparation checks R2 before failing: a run may have written the handoff before it stopped.
+If no handoff exists, the error includes the run links and exact-SHA `workflow_dispatch` command.
+If no publisher has started, preparation gives a successful main CI run ten minutes to trigger one.
+If GitHub status is unavailable, preparation checks R2 within the same budget. The handoff, source
+identity, base inputs, and target configuration must all verify before Wrangler runs. Registry
+credentials stay in a temporary Docker configuration, which the command removes on exit.
 
 The Worker deployment matrix does not cancel unrelated jobs when one target fails.
 

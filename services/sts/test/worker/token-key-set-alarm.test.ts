@@ -59,3 +59,14 @@ it('never stores again a list a newer read pushed out during the alarm, nor push
   // The pushed-out first list was not stored again, and the third (current) list was kept.
   expect(await storedLists()).toEqual([second, third].sort());
 });
+
+it('reschedules refresh when an invalidation is replayed after the alarm was lost', async () => {
+  const stub = keySet();
+  await stub.read([unusedKid()]);
+  await runInDurableObject(stub, async (instance, state) => {
+    await instance.invalidate(0);
+    await state.storage.deleteAlarm();
+    await instance.invalidate(0);
+    expect(await state.storage.getAlarm()).not.toBeNull();
+  });
+});

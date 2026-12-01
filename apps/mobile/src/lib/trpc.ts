@@ -25,6 +25,8 @@ import { requestUrlString } from '@/lib/telemetry/request-target';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { tagDispatchSessionAt } from '@/lib/auth/dispatch-epoch';
+import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
+import { createMobileUtsTrpcLink } from '@/lib/auth/uts-trpc';
 import { isForcedProcedure, withForceState } from '@/lib/force-state-fixture';
 import {
   type ActiveTokenSnapshot,
@@ -422,9 +424,12 @@ export function createDispatchSessionLink(): TRPCLink<MobileRouter> {
     ({ op, next }) => {
       // Captured when the operation starts: the session that issued this call.
       const epoch = currentAuthEpoch();
+      const request = MOBILE_USES_UTS
+        ? { ...op, context: { ...op.context, mobileAuthEpoch: epoch } }
+        : op;
       const result = {
         subscribe(observer: ObserverOf) {
-          const subscription = next(op).subscribe({
+          const subscription = next(request).subscribe({
             next: value => {
               observer.next?.(value);
             },
@@ -470,14 +475,16 @@ const batchLink = httpBatchLink({
 
 const trpcLinks = [
   createDispatchSessionLink(),
-  splitLink({
-    condition: op =>
-      op.context.skipBatch === true ||
-      UNBATCHED_PROCEDURES.has(op.path) ||
-      (__DEV__ && isForcedProcedure(op.path)),
-    true: singleLink,
-    false: batchLink,
-  }),
+  MOBILE_USES_UTS
+    ? createMobileUtsTrpcLink()
+    : splitLink({
+        condition: op =>
+          op.context.skipBatch === true ||
+          UNBATCHED_PROCEDURES.has(op.path) ||
+          (__DEV__ && isForcedProcedure(op.path)),
+        true: singleLink,
+        false: batchLink,
+      }),
 ];
 
 export const trpcClient = createTRPCClient<MobileRouter>({

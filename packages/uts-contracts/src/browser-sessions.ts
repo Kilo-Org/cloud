@@ -28,6 +28,9 @@ export const UTS_BROWSER_SESSION_READ_PATH = '/account/browser-sessions/read';
  * `access_denied`. The token's `sub` is always the session's subject.
  */
 export const UTS_BROWSER_SESSION_TOKEN_PATH = '/account/browser-sessions/token';
+
+/** The recent-sign-in window of the Tier B credential gate. */
+export const UTS_BROWSER_REAUTH_MAX_AGE_SECONDS = 600;
 /** `POST <issuer>/account/browser-sessions/end`: ends this browser session only. */
 export const UTS_BROWSER_SESSION_END_PATH = '/account/browser-sessions/end';
 /** `POST <issuer>/account/browser-sessions/end-all`: ends every browser session of the subject. */

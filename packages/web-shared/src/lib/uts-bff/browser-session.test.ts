@@ -53,8 +53,8 @@ function parseSetCookie(header: string) {
 
 type Pending = { cookieHeader: string; state: string; verifier: string };
 
-function start(returnTo: string | null = '/profile'): Pending & { location: URL } {
-  const { location, setCookie } = startBrowserSignIn(setup, returnTo);
+function start(returnTo: string | null = '/profile', reauth = false): Pending & { location: URL } {
+  const { location, setCookie } = startBrowserSignIn(setup, returnTo, reauth);
   const { name, value } = parseSetCookie(setCookie);
   const transaction = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as {
     state: string;
@@ -223,6 +223,32 @@ describe('startBrowserSignIn', () => {
 });
 
 describe('completeBrowserSignIn', () => {
+  test('a recent-sign-in callback cannot replace the session with another account', async () => {
+    const prior = await signIn();
+    const pending = start('/profile', true);
+    expect(pending.location.searchParams.get('max_age')).toBe('600');
+    const outcome = await completeBrowserSignIn(
+      setup,
+      callbackRequest({
+        requestUrl: callbackUrl({
+          code: codeFor(pending, 'different-account'),
+          state: pending.state,
+          iss: uts.issuer,
+        }),
+        cookieHeader: `${pending.cookieHeader}; ${prior.sessionCookie}`,
+      }),
+      admitAll,
+      async () => ({
+        kind: 'ready',
+        priorCookieHeader: prior.sessionCookie,
+        scoped: true,
+        reauthSubject: SUBJECT,
+      })
+    );
+    expect(outcome).toMatchObject({ kind: 'failed', code: 'reauth_not_confirmed' });
+    expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
+  });
+
   test('exchanges the code and sets only an HTTP-only session cookie with the pepper binding', async () => {
     const { outcome, session, pending } = await signIn();
     expect(outcome.location).toBe('http://localhost:3000/profile');

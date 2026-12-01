@@ -772,7 +772,7 @@ packages/sts-contracts/src/token.test.ts	e6a74cda54c9607da7f59e7e175be6381d16a02
 packages/uts-contracts/src/account.ts	cde391e0f728fcdf0017cb0d75c1d0ff101d8e546bf1237df50a118a06cbff3a	none
 packages/uts-contracts/src/attestation.ts	14874a3022eff8a0900f5b494d3391c54e4bb2b74dd366c9e9b1a26c652a6f6e	none
 packages/uts-contracts/src/bot-token.ts	112fd3f3884616d62a074d5dc7dc10761a8d96696a9208610b5479c70fe4bda6	none
-packages/uts-contracts/src/browser-sessions.ts	5883a5e9cd1585cbf669d3a2205c870f197717cbb67f37507b195868a1d8ae50	none
+packages/uts-contracts/src/browser-sessions.ts	a2d44619e6134eef6e042f2fad0fe02503ce90d9e0a109d5c267c5dba93246fb	none
 packages/uts-contracts/src/ci.ts	40b9f8b51b6522ad2c19a9d2db5a6aa797f18eec970f93992972552f4ca48371	none
 packages/uts-contracts/src/clients.ts	17ce3e28ddaeed2d46d7a029cbe7c87638a94d88223222889509c819b6d4baed	none
 packages/uts-contracts/src/contracts.test.ts	025f4ca2ebcefd9d523856794a01790a04728f67208ad03bf8f7e05d590efc4b	none
@@ -886,7 +886,7 @@ packages/web-shared/src/lib/trpc/transport.test.ts	a32a7313c4089cee2d6e2efebf94f
 packages/web-shared/src/lib/user/kilo-api-uts-transport.test.ts	2609d0910924df932dce82363ef47215c0c7ace0ed9f23a3822609438964a0a5	none
 packages/web-shared/src/lib/user/server.kilo-api-bearer.test.ts	20fecce9255a0b5fee18a0181d7494d9a4eee5ecaff2a29b3f379cd9afc9b444	none
 packages/web-shared/src/lib/user/server.ts	def71a7021ecf4f2211c8aa69498638e903ddec01a75aa72bc07a4f12dbbf5f6	none
-packages/web-shared/src/lib/uts-bff/browser-session.test.ts	cf4de4dac8f47e254ee16898d97f016a340a16824f3d78bd300e390bc6555013	none
+packages/web-shared/src/lib/uts-bff/browser-session.test.ts	990b16a6d3bfd0d561d4a742612124a4ae01f12d842d63d1db83eeb143992505	none
 packages/web-shared/src/lib/uts-bff/kilo-web-client.ts	a410b52e0de12b1ca72597022ddaf636a0116aaaff1e0b87716c2dc45ad96eaa	none
 packages/web-shared/src/lib/uts-bff/kilo-web-key.test.ts	f6bb17ae75e9f2ac91a4a39998667106eb34d210d49dbd15a5964068e90550c2	none
 packages/web-shared/src/lib/uts-bff/kilo-web-key.ts	6ac99e03fc5afe9b87c2530e6fa605d38f8585c49de6528347a7d34c32a2e5f1	none
@@ -1502,7 +1502,7 @@ services/uts/src/keys/signer-choice.ts	b4b863a7498e725defc6d1cac95b53981b4ac72b1
 services/uts/src/manager/config.ts	d34bd89fd7f805cfe230f5bc3c07ebd29e18406e72771112455d9c159abbc319	none
 services/uts/src/metadata/authorization-server.ts	43e00cdf5239bbe1609fa94f015b15634b3f782c501f66ef82fd5b4ab911894d	none
 services/uts/src/notices/security-view.ts	a89e9cb709b569a13690e16ce043fc498b67964278188c0874dd6d5240e9dd3c	none
-services/uts/src/oauth/authorize.ts	039a07c79314075ca7109bff8bb71912a42488884d3a2deb00b16bf34114d3d9	none
+services/uts/src/oauth/authorize.ts	295a4e8b0deec63645b4cb8c26f9c772b3fe09b4db4a988623ff542b50617c26	none
 services/uts/src/oauth/clients.ts	d9dbdf5b8c56b990785e7b9ca9876f03d8b082346809c67212e9e78d55db4ac3	none
 services/uts/src/oauth/dpop.ts	5e83ed494d9033b0baf815a2555d6a7f2268a7a8ccac72185c6f83197ce0af12	none
 services/uts/src/oauth/introspect.ts	c4111c46f226a3d21548f786bda7cf7372521b204960d6f5aea9a7148a0799ff	none

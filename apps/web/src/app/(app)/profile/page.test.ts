@@ -6,11 +6,15 @@ const mockGetCustomerInfo = jest.fn();
 const mockSupportCard = jest.fn(() => null);
 const mockCustomRoutersCard = jest.fn(() => null);
 const mockAccountCredentialsCard = jest.fn(() => null);
+const mockGetCredentialCardReference = jest.fn();
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromSessionForCredentialIssuanceOrRedirect: mockGetUserForCredentialIssuance,
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/credential-management', () => ({
+  getCredentialCardReference: mockGetCredentialCardReference,
 }));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateApiToken: mockGenerateApiToken,
@@ -136,10 +140,12 @@ describe('ProfilePage', () => {
       const environment = jest.replaceProperty(process, 'env', {
         ...process.env,
         PROFILE_PAT_ISSUER: mode,
+        UTS_BROWSER_SESSIONS: 'on',
       });
       try {
         const user = { id: 'profile-user' };
         mockGetUserForCredentialIssuance.mockResolvedValue(user);
+        mockGetCredentialCardReference.mockResolvedValue('render-session-reference');
         mockGetCustomerInfo.mockResolvedValue({ hasOrganizations: false, hasPaid: false, user });
         // Load the server page after its eager module mocks are installed.
         const { default: ProfilePage } = await import('./page');
@@ -163,7 +169,14 @@ describe('ProfilePage', () => {
           React.Children.forEach(node.props.children, collect);
         }
         collect(page);
-        expect(cards).toEqual([{ allowCreate: mode === 'uts' }]);
+        expect(mockGetCredentialCardReference).toHaveBeenCalledWith(user.id);
+        expect(cards).toEqual([
+          {
+            allowCreate: mode === 'uts',
+            canSignIn: true,
+            sessionRef: 'render-session-reference',
+          },
+        ]);
         expect(mockGenerateApiToken).not.toHaveBeenCalled();
         expect(legacyLinks).toEqual([expect.objectContaining({ prefetch: false })]);
 

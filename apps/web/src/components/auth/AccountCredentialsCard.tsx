@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -16,8 +16,9 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { isPeerSignOutNotice, useBrowserSignOut } from '@/lib/auth/browser-sign-out';
+import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
 import {
+  CREDENTIAL_SESSION_HEADER,
   CreateCredentialSchema,
   CredentialErrorSchema,
   CredentialListSchema,
@@ -28,7 +29,7 @@ import {
 type Load =
   | { status: 'loading' }
   | { status: 'failed'; message: string }
-  | { status: 'reauth' }
+  | { status: 'stale' | 'sign_in' }
   | { status: 'ready'; keys: CredentialRow[] };
 
 type ChangeState =
@@ -37,23 +38,27 @@ type ChangeState =
 
 const DATE = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
 
-async function needsSignIn(response: Response): Promise<boolean> {
-  return response.status === 401 && CredentialErrorSchema.safeParse(await response.json()).success;
+async function credentialRefusal(response: Response) {
+  if (response.status !== 401) return undefined;
+  return CredentialErrorSchema.safeParse(await response.json().catch(() => null)).data?.error;
 }
 
 export function AccountCredentialsCard({
   orgId,
   allowCreate,
+  sessionRef,
+  canSignIn,
 }: {
   orgId?: string;
   allowCreate: boolean;
+  sessionRef: string | null;
+  canSignIn: boolean;
 }) {
   const organization = orgId !== undefined;
   const fieldId = useId();
   const endpoint = organization ? `/api/organizations/${orgId}/bot-keys` : '/api/account/pats';
   const title = organization ? 'Organization bot keys' : 'Personal access tokens';
   const credential = organization ? 'bot key' : 'token';
-  const signOut = useBrowserSignOut();
   const queryClient = useQueryClient();
   const [retired, setRetired] = useState(false);
   const [changeState, setChangeState] = useState<ChangeState>({ status: 'idle' });
@@ -62,21 +67,49 @@ export function AccountCredentialsCard({
   const [revoke, setRevoke] = useState<CredentialRow>();
   const lifetime = useRef<AbortController | null>(null);
   const busy = useRef(false);
+  const restoreCreateFocus = useRef(false);
+  const focusCreate = useCallback((field: HTMLInputElement | null) => {
+    if (field && restoreCreateFocus.current) {
+      restoreCreateFocus.current = false;
+      field.focus();
+    }
+  }, []);
 
   // Cache only redacted list metadata, scoped to this mounted card. The create result lives only
   // in component state so React Query never retains a disclosed credential.
   const queryKey = useMemo(
-    () => ['uts-account-credentials', endpoint, fieldId],
-    [endpoint, fieldId]
+    () => ['uts-account-credentials', endpoint, sessionRef, fieldId],
+    [endpoint, sessionRef, fieldId]
   );
+  const retire = useCallback(() => {
+    lifetime.current?.abort();
+    queryClient.removeQueries({ queryKey, exact: true });
+    restoreCreateFocus.current = false;
+    setSecret(undefined);
+    setCopied(false);
+    setRevoke(undefined);
+    setChangeState({ status: 'idle' });
+    setRetired(true);
+  }, [queryClient, queryKey]);
   const keys = useQuery({
     queryKey,
-    enabled: !retired,
+    enabled: !retired && sessionRef !== null,
     gcTime: 0,
     retry: false,
-    queryFn: async ({ signal }): Promise<Extract<Load, { status: 'reauth' | 'ready' }>> => {
-      const response = await fetch(endpoint, { cache: 'no-store', signal });
-      if (await needsSignIn(response)) return { status: 'reauth' };
+    queryFn: async ({
+      signal,
+    }): Promise<{ status: 'stale' } | Extract<Load, { status: 'ready' }>> => {
+      if (sessionRef === null) return { status: 'stale' };
+      const response = await fetch(endpoint, {
+        headers: { [CREDENTIAL_SESSION_HEADER]: sessionRef },
+        cache: 'no-store',
+        signal,
+      });
+      if ((await credentialRefusal(response)) === 'uts_session_stale') {
+        signal.throwIfAborted();
+        retire();
+        return { status: 'stale' };
+      }
       if (!response.ok) {
         throw new Error(
           response.status === 403
@@ -90,22 +123,17 @@ export function AccountCredentialsCard({
     },
   });
   const load: Load = retired
-    ? { status: 'reauth' }
-    : keys.isError
-      ? { status: 'failed', message: keys.error.message }
-      : (keys.data ?? { status: 'loading' });
+    ? { status: 'stale' }
+    : sessionRef === null
+      ? { status: 'sign_in' }
+      : keys.isError
+        ? { status: 'failed', message: keys.error.message }
+        : (keys.data ?? { status: 'loading' });
   const pending = changeState.status === 'pending';
 
   useEffect(() => {
     const controller = new AbortController();
     lifetime.current = controller;
-    const retire = () => {
-      controller.abort();
-      queryClient.removeQueries({ queryKey, exact: true });
-      setSecret(undefined);
-      setCopied(false);
-      setRetired(true);
-    };
     const peerSignOut = (event: StorageEvent) => {
       if (isPeerSignOutNotice(event.key, event.newValue)) retire();
     };
@@ -119,13 +147,13 @@ export function AccountCredentialsCard({
       window.removeEventListener('storage', peerSignOut);
       window.removeEventListener('pageshow', restore);
     };
-  }, [queryClient, queryKey]);
+  }, [retire]);
 
   async function changeKey(
     change: { action: 'create'; input: FormData } | { action: 'revoke' | 'keep'; id: string }
   ) {
     const signal = lifetime.current?.signal;
-    if (!signal || signal.aborted || busy.current) return;
+    if (sessionRef === null || !signal || signal.aborted || busy.current) return;
     busy.current = true;
     setChangeState({ status: 'pending' });
     setSecret(undefined);
@@ -149,14 +177,21 @@ export function AccountCredentialsCard({
       }
       const response = await fetch('id' in change ? `${endpoint}/${change.id}` : endpoint, {
         method: change.action === 'revoke' ? 'DELETE' : 'POST',
-        headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+        headers: {
+          [CREDENTIAL_SESSION_HEADER]: sessionRef,
+          ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        },
         body,
         cache: 'no-store',
         signal,
       });
-      const retrySignIn = await needsSignIn(response);
+      const refusal = await credentialRefusal(response);
       signal.throwIfAborted();
-      if (retrySignIn) {
+      if (refusal === 'uts_session_stale') {
+        retire();
+        return;
+      }
+      if (refusal === 'insufficient_user_authentication') {
         setChangeState({ status: 'reauth' });
         return;
       }
@@ -191,6 +226,12 @@ export function AccountCredentialsCard({
     void changeKey({ action: 'create', input: new FormData(event.currentTarget) });
   }
 
+  function startSignIn(reauth: boolean) {
+    const params = new URLSearchParams({ callbackPath: location.pathname });
+    if (reauth && sessionRef !== null) params.set('reauth', sessionRef);
+    location.assign(`/api/auth/uts/start?${params}`);
+  }
+
   return (
     <Card>
       <CardHeader>
@@ -205,28 +246,39 @@ export function AccountCredentialsCard({
       <CardContent className="space-y-4">
         {load.status === 'loading' && <p role="status">Loading keys…</p>}
         {load.status === 'failed' && <p role="alert">{load.message}</p>}
-        {(load.status === 'reauth' || changeState.status === 'reauth') && (
+        {load.status === 'stale' && (
           <div className="space-y-2">
             <p role="status">
-              {changeState.status === 'reauth'
-                ? 'Sign in again before continuing.'
-                : 'You need a Kilo sign-in to manage these keys.'}
+              Your sign-in has changed. Reload to manage keys for the current account.
             </p>
-            <Button
-              variant="outline"
-              onClick={() =>
-                void signOut({
-                  callbackUrl: `/api/auth/uts/start?callbackPath=${encodeURIComponent(location.pathname)}`,
-                  onStart: () => setSecret(undefined),
-                })
-              }
-            >
-              Sign out and sign in again
+            <Button className="min-h-11" variant="outline" onClick={() => location.reload()}>
+              Reload account page
             </Button>
           </div>
         )}
+        {(load.status === 'sign_in' ||
+          (load.status === 'ready' && changeState.status === 'reauth')) && (
+          <div className="space-y-2">
+            <p role="status">
+              {canSignIn
+                ? changeState.status === 'reauth'
+                  ? 'Sign in again before continuing.'
+                  : 'Sign in with Kilo to manage these keys.'
+                : 'A new sign-in is unavailable. Your current session has not ended.'}
+            </p>
+            {canSignIn && (
+              <Button
+                className="min-h-11"
+                variant="outline"
+                onClick={() => startSignIn(changeState.status === 'reauth')}
+              >
+                {changeState.status === 'reauth' ? 'Sign in again' : 'Sign in with Kilo'}
+              </Button>
+            )}
+          </div>
+        )}
         {load.status === 'failed' && (
-          <Button variant="outline" onClick={() => void keys.refetch()}>
+          <Button className="min-h-11" variant="outline" onClick={() => void keys.refetch()}>
             Refresh list
           </Button>
         )}
@@ -249,6 +301,13 @@ export function AccountCredentialsCard({
                       <p className="text-muted-foreground">
                         {key.scope} · Expires {DATE.format(new Date(key.expires_at))}
                       </p>
+                      {organization && (
+                        <p className="text-muted-foreground">
+                          {key.last_used_at
+                            ? `Last used ${DATE.format(new Date(key.last_used_at))}`
+                            : 'Never used'}
+                        </p>
+                      )}
                       {key.stops_at && (
                         <p className="text-muted-foreground">
                           Stops {DATE.format(new Date(key.stops_at))} unless kept
@@ -260,6 +319,7 @@ export function AccountCredentialsCard({
                         <Button
                           variant="outline"
                           size="sm"
+                          className="min-h-11"
                           disabled={pending}
                           onClick={() => void changeKey({ action: 'keep', id: key.id })}
                         >
@@ -269,6 +329,7 @@ export function AccountCredentialsCard({
                       <Button
                         variant="outline"
                         size="sm"
+                        className="min-h-11"
                         disabled={pending}
                         aria-label={`Revoke ${key.name}`}
                         onClick={() => setRevoke(key)}
@@ -284,7 +345,13 @@ export function AccountCredentialsCard({
               <form onSubmit={create} className="flex flex-wrap items-end gap-3" key={endpoint}>
                 <div className="space-y-1">
                   <Label htmlFor={`${fieldId}-name`}>Name</Label>
-                  <Input id={`${fieldId}-name`} name="name" required maxLength={100} />
+                  <Input
+                    id={`${fieldId}-name`}
+                    ref={focusCreate}
+                    name="name"
+                    required
+                    maxLength={100}
+                  />
                 </div>
                 <div className="space-y-1">
                   <Label htmlFor={`${fieldId}-days`}>Expires in (days)</Label>
@@ -297,14 +364,14 @@ export function AccountCredentialsCard({
                     defaultValue={90}
                   />
                 </div>
-                <Button type="submit" disabled={pending}>
+                <Button className="min-h-11" type="submit" disabled={pending}>
                   Create {credential}
                 </Button>
               </form>
             )}
           </>
         )}
-        {secret && (
+        {load.status !== 'stale' && secret && (
           <div className="ph-no-capture border-border space-y-2 rounded-md border p-3">
             <Label htmlFor={`${fieldId}-secret`}>New {credential}</Label>
             <p className="text-muted-foreground text-sm">
@@ -321,6 +388,7 @@ export function AccountCredentialsCard({
             />
             <div className="flex gap-2">
               <Button
+                className="min-h-11"
                 onClick={async () => {
                   try {
                     await navigator.clipboard.writeText(secret);
@@ -336,8 +404,10 @@ export function AccountCredentialsCard({
                 {copied ? 'Copied' : `Copy ${credential}`}
               </Button>
               <Button
+                className="min-h-11"
                 variant="outline"
                 onClick={() => {
+                  restoreCreateFocus.current = true;
                   setSecret(undefined);
                   setCopied(false);
                 }}
@@ -353,7 +423,7 @@ export function AccountCredentialsCard({
           </p>
         )}
         <AlertDialog
-          open={revoke !== undefined}
+          open={load.status === 'ready' && revoke !== undefined}
           onOpenChange={open => {
             if (!open) setRevoke(undefined);
           }}
@@ -366,8 +436,9 @@ export function AccountCredentialsCard({
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
-              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogCancel className="min-h-11">Cancel</AlertDialogCancel>
               <AlertDialogAction
+                className="min-h-11"
                 variant="destructive"
                 onClick={() => {
                   if (revoke) void changeKey({ action: 'revoke', id: revoke.id });

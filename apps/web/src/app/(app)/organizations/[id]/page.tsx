@@ -6,6 +6,8 @@ import { isKiloEncryptEnabled } from '@/lib/organizations/kilo-encrypt';
 import { AccountCredentialsCard } from '@/components/auth/AccountCredentialsCard';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 import { credentialIssuer } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
+import { getCredentialCardReference } from '@kilocode/web-shared/lib/uts-bff/credential-management';
+import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 
 async function BotKeys({
   organizationId,
@@ -18,9 +20,17 @@ async function BotKeys({
     membershipOnly: true,
     surface: 'server-component',
   });
-  return access.success ? (
-    <AccountCredentialsCard orgId={organizationId} key={organizationId} allowCreate={allowCreate} />
-  ) : null;
+  if (!access.success) return null;
+  const sessionRef = await getCredentialCardReference(access.data.user.id);
+  return (
+    <AccountCredentialsCard
+      orgId={organizationId}
+      key={sessionRef ?? 'sign-in'}
+      sessionRef={sessionRef}
+      canSignIn={utsBrowserSessionEnvironment() !== null}
+      allowCreate={allowCreate}
+    />
+  );
 }
 
 export default async function OrganizationByIdPage({

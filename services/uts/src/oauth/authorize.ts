@@ -1,5 +1,7 @@
 import {
   type OAuthErrorCode,
+  UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+  UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_MAX_TOKENS_PER_CALL,
   audienceOfScope,
   firstPartyClient,
@@ -94,6 +96,7 @@ export type PendingAuthorization = {
   audiences: readonly string[];
   /** The organization the client asked for (`org`), which the user may change. */
   orgHint: string | null;
+  maxAgeSeconds?: number;
 };
 
 type ApprovalSubject = {
@@ -312,12 +315,25 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     return refuse('invalid_request', 'org must be one organization id');
   }
 
+  const maxAge = params.one('max_age');
+  const reauth = client.kind === 'confidential_web' && maxAge.status !== 'absent';
+  if (
+    reauth &&
+    (maxAge.status !== 'present' ||
+      maxAge.value !== String(UTS_BROWSER_REAUTH_MAX_AGE_SECONDS) ||
+      scopes.length !== 1 ||
+      scopes[0] !== UTS_BROWSER_SESSION_READ_SCOPE ||
+      orgHint !== null)
+  )
+    return refuse('invalid_request', 'invalid browser reauthentication request');
+
   const decision = await deps.handoff(request, {
     client,
     redirectUri,
     scopes,
     audiences,
     orgHint,
+    ...(reauth ? { maxAgeSeconds: UTS_BROWSER_REAUTH_MAX_AGE_SECONDS } : {}),
   });
   if (decision.status === 'interaction') return decision.response;
   if (decision.status === 'denied') return fail('access_denied', 'the user denied the request');

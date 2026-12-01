@@ -18,6 +18,7 @@ import {
 import { parsePat } from '@kilocode/verify';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { decodeJwt } from 'jose';
+import { headers } from 'next/headers';
 import { z } from 'zod';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { loadEffectiveMembershipRowsWithOrganization } from '@kilocode/web-shared/lib/organizations/effective-membership';
@@ -30,12 +31,13 @@ import {
   isAppOriginRequest,
   isAppOriginSubmission,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
-  cookieValues,
-  isBrowserSessionBindingCurrent,
-} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { credentialIssuer } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
+  credentialIssuer,
+  credentialSessionRef,
+} from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import {
+  CREDENTIAL_SESSION_HEADER,
   CreateCredentialSchema,
   type CredentialRow,
 } from '@kilocode/web-shared/lib/uts-bff/credential-wire';
@@ -52,6 +54,7 @@ const ACCOUNT_API_TIMEOUT_MS = 8_000;
 const ORG_ROLES = ['owner', 'admin'] as const;
 const BOT_KEY = /^kilo_bot_[A-Za-z0-9_-]{49}$/;
 const ErrorSchema = z.object({ error: z.string() });
+const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
 
 type Target = { kind: 'pat' } | { kind: 'bot'; orgId: string };
 type Operation = { action: 'list' | 'create' } | { action: 'revoke' | 'keep'; id: string };
@@ -61,38 +64,23 @@ function credentialError(status: number, error: string, retryAfterSeconds?: numb
 }
 
 function staleSession() {
-  return credentialError(401, 'uts_sign_in_required');
+  return credentialError(401, 'uts_session_stale');
 }
 
 function unavailable(retryAfterSeconds?: number | null) {
   return credentialError(503, 'credentials_unavailable', retryAfterSeconds);
 }
 
-async function readBrowserCredential(cookieHeader: string | null, fallbackName: string) {
-  const selected = await readBrowserAuthority(cookieHeader, NEXTAUTH_URL.startsWith('https://'));
-  if (selected.kind === 'unavailable') return selected;
-  if (selected.kind === 'current' && selected.authority.family === 'uts') {
-    return {
-      kind: 'current' as const,
-      subject: selected.authority.user_id,
-      credential: selected.credential,
-      generation: selected.authority.generation,
-      reserved: browserReservationIsLive(selected.authority),
-    };
-  }
-  if (selected.kind === 'initial' || selected.kind === 'unbound') {
-    const [credential, ...others] = cookieValues(cookieHeader, fallbackName);
-    if (credential !== undefined && others.length === 0) {
-      return {
-        kind: 'current' as const,
-        subject: null,
-        credential,
-        generation: null,
-        reserved: false,
-      };
-    }
-  }
-  return { kind: 'absent' as const };
+export async function getCredentialCardReference(userId: string): Promise<string | null> {
+  const auth = await getUserFromSessionForCredentialIssuance();
+  if (auth.user?.id !== userId || auth.browserSessionFamily !== 'uts') return null;
+  const selected = await readBrowserAuthority((await headers()).get('cookie'), SECURE_BROWSER);
+  return selected.kind === 'current' &&
+    selected.authority.family === 'uts' &&
+    selected.authority.user_id === userId &&
+    !browserReservationIsLive(selected.authority)
+    ? credentialSessionRef(selected.authority.generation)
+    : null;
 }
 
 function claimsOf(token: string) {
@@ -119,7 +107,7 @@ async function boundedJson(
 }
 
 function rowOf(row: CredentialRow): CredentialRow {
-  const { id, name, org, scope, last_four, expires_at, stops_at } = row;
+  const { id, name, org, scope, last_four, expires_at, stops_at, last_used_at } = row;
   return {
     id,
     name,
@@ -127,6 +115,7 @@ function rowOf(row: CredentialRow): CredentialRow {
     scope,
     last_four,
     expires_at,
+    last_used_at,
     ...(stops_at === undefined ? {} : { stops_at }),
   };
 }
@@ -210,6 +199,18 @@ export async function manageAccountCredential(
       ? isAppOriginRequest(setup, request, new URL(request.url))
       : isAppOriginSubmission(setup, request);
   if (!sameOrigin) return credentialError(403, 'invalid_origin');
+  const reference = request.headers.get(CREDENTIAL_SESSION_HEADER);
+  if (reference === null) return staleSession();
+  const cookieHeader = request.headers.get('cookie');
+  const selected = await readBrowserAuthority(cookieHeader, SECURE_BROWSER);
+  if (selected.kind === 'unavailable') return unavailable();
+  if (
+    selected.kind !== 'current' ||
+    selected.authority.family !== 'uts' ||
+    browserReservationIsLive(selected.authority) ||
+    reference !== credentialSessionRef(selected.authority.generation)
+  )
+    return staleSession();
 
   const auth = await getUserFromSessionForCredentialIssuance();
   if (!auth.user) {
@@ -249,15 +250,7 @@ export async function manageAccountCredential(
     body = JSON.stringify(parsed.data);
   }
 
-  const cookieHeader = request.headers.get('cookie');
-  const selected = await readBrowserCredential(cookieHeader, setup.cookies.session);
-  if (selected.kind === 'unavailable') return unavailable();
-  if (
-    selected.kind !== 'current' ||
-    selected.reserved ||
-    (selected.subject !== null && selected.subject !== auth.user.id)
-  )
-    return staleSession();
+  if (selected.authority.user_id !== auth.user.id) return staleSession();
   const credential = decodeBrowserSessionCookie(selected.credential);
   if (!credential || !isBrowserSessionBindingCurrent(credential.binding, auth.webSessionPepper))
     return staleSession();
@@ -309,13 +302,14 @@ export async function manageAccountCredential(
     });
     const answer = await accountAnswer(response, target, operation);
     if (answer.ok && (operation.action === 'create' || operation.action === 'list')) {
-      const current = await readBrowserCredential(cookieHeader, setup.cookies.session);
+      const current = await readBrowserAuthority(cookieHeader, SECURE_BROWSER);
       if (current.kind === 'unavailable') return unavailable();
       if (
         current.kind !== 'current' ||
-        current.reserved ||
+        current.authority.family !== 'uts' ||
+        browserReservationIsLive(current.authority) ||
         current.credential !== selected.credential ||
-        current.generation !== selected.generation
+        current.authority.generation !== selected.authority.generation
       )
         return staleSession();
     }

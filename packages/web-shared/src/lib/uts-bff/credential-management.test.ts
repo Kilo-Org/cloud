@@ -1,6 +1,8 @@
 import { createPatString } from '@kilocode/verify';
 import { SignJWT } from 'jose';
 import { randomUUID } from 'node:crypto';
+import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
+import { CREDENTIAL_SESSION_HEADER } from '@kilocode/web-shared/lib/uts-bff/credential-wire';
 import type { manageAccountCredential as ManageAccountCredential } from './credential-management';
 
 const mockAuth = jest.fn();
@@ -99,7 +101,11 @@ async function accountBearer(scope: string, org?: string, sub = SUBJECT) {
 function request(method = 'GET', body?: unknown, origin = WEB) {
   return new Request(`${WEB}/api/account/pats`, {
     method,
-    headers: { origin, 'content-type': 'application/json' },
+    headers: {
+      origin,
+      'content-type': 'application/json',
+      [CREDENTIAL_SESSION_HEADER]: credentialSessionRef(fixtureGeneration.authority.generation),
+    },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 }
@@ -150,13 +156,33 @@ it('requires same-origin writes and rejects unknown create fields', async () => 
 it('requires UTS browser authority, without crossing into a legacy session', async () => {
   mockAuth.mockResolvedValueOnce({ user: fixtureAuth.user });
   expect(await (await manage(request(), pat, list)).json()).toEqual({
-    error: 'uts_sign_in_required',
+    error: 'uts_session_stale',
   });
   mockMint.mockResolvedValueOnce({
     kind: 'ok',
     value: await accountBearer(PAT_SCOPE, undefined, 'other-user'),
   });
   expect((await manage(request(), pat, list)).status).toBe(503);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('rejects every action from a card rendered before a replacement account signed in', async () => {
+  mockBrowserAuthority.mockResolvedValue({
+    ...fixtureGeneration,
+    authority: { user_id: 'different-account', family: 'uts', generation: randomUUID() },
+  });
+  const refusals = await Promise.all([
+    manage(request(), pat, list),
+    manage(request('POST', { name: 'Stale' }), pat, create),
+    manage(request('POST'), bot, { action: 'keep', id: KEY }),
+    manage(request('DELETE'), pat, { action: 'revoke', id: KEY }),
+  ]);
+  for (const response of refusals) {
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'uts_session_stale' });
+  }
+  expect(mockAuth).not.toHaveBeenCalled();
+  expect(mockMint).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
 });
 
@@ -204,6 +230,7 @@ it('returns only the deliberate PAT create value, then lists and revokes without
         org: null,
         last_four: summary.last_four,
         expires_at: summary.expires_at,
+        last_used_at: null,
       },
     ],
   });

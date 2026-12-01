@@ -34,6 +34,8 @@ import { smartAppBannerItunes } from '@/lib/smart-app-banner';
 import { DeleteAccountDialog } from '@/components/profile/DeleteAccountDialog';
 import { AccountCredentialsCard } from '@/components/auth/AccountCredentialsCard';
 import { credentialIssuer } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
+import { getCredentialCardReference } from '@kilocode/web-shared/lib/uts-bff/credential-management';
+import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import Link from 'next/link';
 
 export const metadata = { itunes: smartAppBannerItunes('/profile') };
@@ -41,6 +43,7 @@ export const metadata = { itunes: smartAppBannerItunes('/profile') };
 export default async function ProfilePage({ searchParams }: AppPageProps) {
   const user = await getUserFromSessionForCredentialIssuanceOrRedirect('/users/sign_in');
   const issuer = credentialIssuer('pat');
+  const sessionRef = issuer === 'legacy' ? null : await getCredentialCardReference(user.id);
   const selectedParams = issuer === 'legacy' ? undefined : await searchParams;
   const legacyApiKey = selectedParams?.legacyApiKey === '1';
   const kiloToken =
@@ -152,7 +155,12 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
 
       {issuer !== 'legacy' && (
         <>
-          <AccountCredentialsCard allowCreate={issuer === 'uts'} />
+          <AccountCredentialsCard
+            key={sessionRef ?? 'sign-in'}
+            sessionRef={sessionRef}
+            canSignIn={utsBrowserSessionEnvironment() !== null}
+            allowCreate={issuer === 'uts'}
+          />
           {!legacyApiKey && (
             <Link
               className="text-muted-foreground text-sm underline"

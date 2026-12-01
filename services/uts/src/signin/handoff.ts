@@ -48,7 +48,11 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
         response: unavailablePage(classifyFailure(error, 'authorize') === 'retryable'),
       };
     }
-    if (session === null) {
+    const maxAge = pending.maxAgeSeconds;
+    if (
+      session === null ||
+      (maxAge !== undefined && session.authTime.getTime() <= Date.now() - maxAge * 1000)
+    ) {
       // A provider, SSO or email sign-in returns to this authorization request.
       const { pathname, search } = new URL(request.url);
       const choices = signInChoices(deps.methods, returnPathOf(`${pathname}${search}`));

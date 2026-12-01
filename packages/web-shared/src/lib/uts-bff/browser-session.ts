@@ -3,6 +3,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import {
   KILO_WEB_CLIENT_ID,
   UTS_AUTHORIZE_PATH,
+  UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_ENDPOINTS,
   firstPartyClient,
@@ -238,6 +239,7 @@ const TransactionSchema = z.strictObject({
   verifier: RandomValueSchema,
   return_to: z.string(),
   exp: z.int().positive(),
+  reauth: z.literal(true).optional(),
 });
 type Transaction = z.infer<typeof TransactionSchema>;
 
@@ -312,7 +314,8 @@ function transactionCookieName(setup: BrowserSessionSetup, state: string): strin
 /** Redirect to the UTS authorization endpoint with a new transaction cookie. */
 export function startBrowserSignIn(
   setup: BrowserSessionSetup,
-  returnTo: string | null
+  returnTo: string | null,
+  reauth = false
 ): { location: string; setCookie: string } {
   const transaction: Transaction = {
     v: 1,
@@ -320,6 +323,7 @@ export function startBrowserSignIn(
     verifier: randomValue(),
     return_to: (returnTo === null ? null : safeReturnPath(returnTo)) ?? '/',
     exp: Math.floor(Date.now() / 1000) + TRANSACTION_LIFETIME_SECONDS,
+    ...(reauth ? { reauth: true } : {}),
   };
   const query = new URLSearchParams({
     response_type: 'code',
@@ -331,6 +335,7 @@ export function startBrowserSignIn(
     code_challenge: createHash('sha256').update(transaction.verifier).digest('base64url'),
     code_challenge_method: 'S256',
   });
+  if (reauth) query.set('max_age', String(UTS_BROWSER_REAUTH_MAX_AGE_SECONDS));
   return {
     location: `${setup.issuer}${UTS_AUTHORIZE_PATH}?${query}`,
     setCookie: cookie(
@@ -463,9 +468,10 @@ export async function completeBrowserSignIn(
   admit: (session: BrowserSession) => Promise<BrowserSessionAdmission> = admitSubject,
   reserve?: (
     state: string,
-    code: string
+    code: string,
+    reauth?: true
   ) => Promise<
-    | { kind: 'ready'; priorCookieHeader: string | null; scoped?: boolean }
+    | { kind: 'ready'; priorCookieHeader: string | null; scoped?: boolean; reauthSubject?: string }
     | { kind: 'retry' }
     | { kind: 'stale' }
   >
@@ -524,9 +530,12 @@ export async function completeBrowserSignIn(
     return restart('malformed_callback');
   }
 
-  const reservation = reserve === undefined ? undefined : await reserve(state, code);
+  const reservation =
+    reserve === undefined ? undefined : await reserve(state, code, transaction.reauth);
   if (reservation?.kind === 'retry') return retry('browser_authority_unavailable', null);
   if (reservation?.kind === 'stale') return restart('stale_authority');
+  if (transaction.reauth && reservation?.reauthSubject === undefined)
+    return restart('stale_authority');
 
   const exchange = await setup.client.exchangeCode({
     code,
@@ -545,6 +554,21 @@ export async function completeBrowserSignIn(
     };
   }
   const { handle, session } = exchange.value;
+  if (reservation?.reauthSubject !== undefined) {
+    const now = Math.floor(Date.now() / 1000);
+    if (
+      session.subject !== reservation.reauthSubject ||
+      session.auth_time <= now - UTS_BROWSER_REAUTH_MAX_AGE_SECONDS ||
+      session.auth_time > now
+    ) {
+      return {
+        kind: 'failed',
+        reason: 'account_refused',
+        code: 'reauth_not_confirmed',
+        setCookies: [clearTransaction],
+      };
+    }
+  }
 
   let admission: BrowserSessionAdmission;
   try {

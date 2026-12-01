@@ -145,6 +145,7 @@ async function accountAnswer(response: Response, target: Target, operation: Oper
         ? credentialError(401, error)
         : staleSession();
     }
+    void response.body?.cancel().catch(() => undefined);
     switch (response.status) {
       case 403:
         return credentialError(403, 'credential_access_denied');

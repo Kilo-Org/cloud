@@ -1,11 +1,13 @@
 import 'server-only';
 import type { Account } from 'next-auth';
+import { randomUUID } from 'node:crypto';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import { and, eq, gt, isNull, or, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   user_auth_provider,
   uts_auth_import_handoffs as handoffs,
+  uts_mailbox_proof_corrections,
 } from '@kilocode/db/schema';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { runAfterResponse } from '@/lib/after-response';
@@ -32,6 +34,8 @@ import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address
 import { enqueueUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
+  MAILBOX_OBSERVATION_WINDOW_MS,
+  googleEmailIsAuthoritative,
   utsAuthMethodObservationSchema,
   utsAuthMethodProofSchema,
   type UtsAuthMethodObservation,
@@ -96,33 +100,78 @@ type Receipt = {
   receiptOrder?: string;
   sourceEnvironment?: 'production' | 'staging' | 'development';
 };
-const oauthReceipts = new WeakMap<Account, Promise<Receipt | undefined>>();
+const oauthReceipts = new WeakMap<Account, { id: string; result: Promise<Receipt | undefined> }>();
 
-/** Called upon receipt of NextAuth's authenticated provider result, before Web settlement. */
-export function noteUtsAuthMethodReceipt(account: Account | null): void {
-  const sourceEnvironment = utsBrowserSessionServingEnvironment();
-  if (account?.type === 'oauth' && readProofEnabled() && sourceEnvironment !== null) {
-    const observedAt = new Date().toISOString();
-    // Reserve here, but only after-response work observes the result.
-    oauthReceipts.set(
-      account,
-      db
-        .execute<{ receipt: string }>(sql`
+/** Starts the primary receipt, but does not wait on it in the auth response path. */
+export function noteUtsAuthMethodReceipt(account: Account | null): string | undefined {
+  const environment = utsBrowserSessionServingEnvironment();
+  if (account?.type !== 'oauth' || !readProofEnabled() || environment === null) return;
+  const provider = utsAuthMethodProofSchema.shape.provider.safeParse(account.provider).data;
+  if (!provider) return;
+  const observedAt = new Date().toISOString();
+  const id = randomUUID();
+  const method =
+    provider === 'openai' || provider === 'claude'
+      ? `${registrations[provider].issuer}#${account.providerAccountId}`
+      : account.providerAccountId;
+  const result = db
+    .transaction(async tx => {
+      const { rows } = await tx.execute<{ receipt: string }>(sql`
       SELECT nextval('web_uts_import.uts_auth_import_receipt_seq')::text AS receipt
-    `)
-        .then(({ rows }) => {
-          const receiptOrder = rows[0]?.receipt;
-          return receiptOrder === undefined
-            ? undefined
-            : { observedAt, receiptOrder, sourceEnvironment };
-        })
-        .catch(() => undefined)
-    );
-  }
+    `);
+      const receiptOrder = rows[0]?.receipt;
+      if (receiptOrder === undefined) return undefined;
+      const identity = and(
+        eq(user_auth_provider.provider, provider),
+        eq(user_auth_provider.provider_account_id, method)
+      );
+      const [linked] = await tx
+        .select({ userId: user_auth_provider.kilo_user_id })
+        .from(user_auth_provider)
+        .where(identity);
+      if (linked && (await lockProofOwner(tx, linked.userId))) {
+        const ownerMethod = and(identity, eq(user_auth_provider.kilo_user_id, linked.userId));
+        const [stillLinked] = await tx
+          .select({ userId: user_auth_provider.kilo_user_id })
+          .from(user_auth_provider)
+          .where(ownerMethod)
+          .for('key share');
+        if (stillLinked) {
+          const hold = {
+            user_id: linked.userId,
+            receipt_provider: provider,
+            receipt_method: method,
+            receipt_at: observedAt,
+            receipt_order: receiptOrder,
+            hold_until: sql`now() + ${MAILBOX_OBSERVATION_WINDOW_MS} * interval '1 millisecond'`,
+          };
+          await tx
+            .insert(handoffs)
+            .values({ id, expires_at: sql`now() + interval '20 minutes'`, ...hold })
+            .onConflictDoUpdate({
+              target: handoffs.id,
+              set: hold,
+              setWhere: and(
+                eq(handoffs.cancelled, false),
+                or(isNull(handoffs.user_id), eq(handoffs.user_id, linked.userId)),
+                isNull(handoffs.receipt_at)
+              ),
+            });
+        }
+      }
+      return { observedAt, receiptOrder, sourceEnvironment: environment };
+    })
+    .catch(() => undefined);
+  oauthReceipts.set(account, { id, result });
+  return id;
 }
 
 export function utsAuthMethodReceipt(account: Account): Promise<Receipt | undefined> | undefined {
-  return oauthReceipts.get(account);
+  return oauthReceipts.get(account)?.result;
+}
+
+export function utsAuthReceiptHandoffId(account: Account): string | undefined {
+  return oauthReceipts.get(account)?.id;
 }
 
 export async function observeUtsAuthMethod(
@@ -240,6 +289,45 @@ async function lockProofOwner(tx: DrizzleTransaction, userId: string): Promise<b
   return !!owner && !owner.deleting && !isBlockedAccount(owner);
 }
 
+function observationSupersedes(
+  previous: UtsAuthMethodObservation,
+  current: UtsAuthMethodObservation,
+  previousMailbox: string | null,
+  currentMailbox: string | null
+): boolean {
+  if (current.receiptOrder && current.receiptOrder === previous.receiptOrder) return false;
+  const elapsed = Date.parse(current.observedAt) - Date.parse(previous.observedAt);
+  // The bounded provider fetch can overlap another callback, and asynchronous sequence
+  // reservations from different processes can arrive inverted. In that window a withdrawal
+  // beats an assertion; a later, unambiguous affirmative observation can restore it.
+  if (
+    Math.abs(elapsed) <= MAILBOX_OBSERVATION_WINDOW_MS &&
+    (previousMailbox === null) !== (currentMailbox === null)
+  )
+    return currentMailbox === null;
+  return (
+    elapsed > 0 ||
+    (elapsed === 0 &&
+      current.receiptOrder !== undefined &&
+      BigInt(current.receiptOrder) > BigInt(previous.receiptOrder ?? 0))
+  );
+}
+
+function effectiveMethodMailbox(
+  observation: UtsAuthMethodObservation | undefined,
+  mailbox: string
+): string | null {
+  const proof = utsAuthMethodProofSchema.safeParse(observation).data;
+  if (!proof?.verifiedEmail || getDeliveredEmailAddress(proof.verifiedEmail) !== mailbox)
+    return null;
+  if (
+    proof.provider === 'google' &&
+    !googleEmailIsAuthoritative(mailbox, Boolean(proof.googleHostedDomain))
+  )
+    return null;
+  return mailbox;
+}
+
 async function persistAcceptedProof(
   tx: DrizzleTransaction,
   { userId, method, acceptedAt, enqueue }: Settlement,
@@ -248,41 +336,73 @@ async function persistAcceptedProof(
   if (observed !== undefined) {
     const asserted = utsAuthMethodProofSchema.safeParse(observed).data;
     if (
-      asserted &&
-      (asserted.provider !== method.provider ||
-        asserted.providerAccountId !== method.provider_account_id)
-    )
-      return;
-    const proof = asserted ?? {
-      observedAt: observed.observedAt,
-      receiptOrder: observed.receiptOrder,
-    };
-    // Bind the observed address to the stored method without rewriting legacy email.
-    const json = JSON.stringify(proof);
-    const proofForMethod =
-      'verifiedEmail' in proof && proof.verifiedEmail !== null
-        ? sql`CASE WHEN lower(btrim(${user_auth_provider.email})) = ${proof.verifiedEmail}
-                 THEN ${json}::jsonb
-                 ELSE jsonb_set(${json}::jsonb, '{verifiedEmail}', 'null'::jsonb) END`
-        : sql`${json}::jsonb`;
-    const sequence = sql`${user_auth_provider.uts_import_proof}->>'receiptOrder'`;
-    const olderProof =
-      proof.receiptOrder === undefined
-        ? sql`(${sequence} IS NULL AND (${user_auth_provider.uts_import_proof}->>'observedAt' IS NULL OR
-        ${user_auth_provider.uts_import_proof}->>'observedAt' < ${proof.observedAt}))`
-        : sql`(${sequence} IS NULL OR (${sequence})::numeric < ${proof.receiptOrder}::numeric)`;
-    await tx
-      .update(user_auth_provider)
-      .set({ uts_import_proof: proofForMethod })
-      .where(
-        and(
-          eq(user_auth_provider.kilo_user_id, userId),
-          eq(user_auth_provider.provider, method.provider),
-          eq(user_auth_provider.provider_account_id, method.provider_account_id),
-          sql`date_trunc('milliseconds', ${user_auth_provider.created_at}) <= ${acceptedAt}::timestamptz`,
-          olderProof
-        )
+      !asserted ||
+      (asserted.provider === method.provider &&
+        asserted.providerAccountId === method.provider_account_id)
+    ) {
+      const key = and(
+        eq(user_auth_provider.kilo_user_id, userId),
+        eq(user_auth_provider.provider, method.provider),
+        eq(user_auth_provider.provider_account_id, method.provider_account_id),
+        sql`date_trunc('milliseconds', ${user_auth_provider.created_at}) <= ${acceptedAt}::timestamptz`
       );
+      const [row] = await tx
+        .select({
+          email: user_auth_provider.email,
+          proof: user_auth_provider.uts_import_proof,
+          hostedDomain: user_auth_provider.hosted_domain,
+        })
+        .from(user_auth_provider)
+        .where(key)
+        .for('update');
+      if (row) {
+        const mailbox = getDeliveredEmailAddress(row.email);
+        const previous = utsAuthMethodObservationSchema.safeParse(row.proof).data;
+        const current = asserted
+          ? {
+              ...asserted,
+              verifiedEmail:
+                asserted.verifiedEmail &&
+                getDeliveredEmailAddress(asserted.verifiedEmail) === mailbox
+                  ? mailbox
+                  : null,
+            }
+          : {
+              observedAt: observed.observedAt,
+              receiptOrder: observed.receiptOrder,
+              sourceEnvironment: observed.sourceEnvironment,
+            };
+        const legacyGoogleMailbox =
+          !row.proof &&
+          method.provider === 'google' &&
+          googleEmailIsAuthoritative(
+            mailbox,
+            Boolean(
+              row.hostedDomain &&
+              row.hostedDomain !== hosted_domain_specials.non_workspace_google_account
+            )
+          );
+        const previousMailbox = legacyGoogleMailbox
+          ? mailbox
+          : effectiveMethodMailbox(previous, mailbox);
+        const currentMailbox = effectiveMethodMailbox(current, mailbox);
+        if (
+          !previous ||
+          observationSupersedes(previous, current, previousMailbox, currentMailbox)
+        ) {
+          if (previousMailbox !== null && currentMailbox === null) {
+            await tx.insert(uts_mailbox_proof_corrections).values({
+              user_id: userId,
+              provider: method.provider,
+              provider_account_id: method.provider_account_id,
+              expected_verified_email: previousMailbox,
+              observed_at: current.observedAt,
+            });
+          }
+          await tx.update(user_auth_provider).set({ uts_import_proof: current }).where(key);
+        }
+      }
+    }
   }
   if (enqueue && lazyEnabled()) await enqueueUtsAccountImport(userId, tx);
 }
@@ -297,12 +417,54 @@ async function advanceHandoff(
   await db.transaction(async tx => {
     if (userId !== null && !(await lockProofOwner(tx, userId))) return;
     const now = sql`now()`;
+    const accepted = 'settlement' in update ? update.settlement : undefined;
+    // Admission can finish before the nonblocking receipt reservation reaches Postgres.
+    // Establish the same fence in this case before making the existing row dispatchable.
+    const reserve = accepted
+      ? await tx
+          .select({ id: user_auth_provider.provider_account_id })
+          .from(user_auth_provider)
+          .where(
+            and(
+              eq(user_auth_provider.kilo_user_id, accepted.userId),
+              eq(user_auth_provider.provider, accepted.method.provider),
+              eq(user_auth_provider.provider_account_id, accepted.method.provider_account_id)
+            )
+          )
+          .for('key share')
+      : [];
+    const hold =
+      accepted && reserve.length
+        ? {
+            receipt_provider: accepted.method.provider,
+            receipt_method: accepted.method.provider_account_id,
+            receipt_at: accepted.acceptedAt,
+            hold_until: sql`now() + ${MAILBOX_OBSERVATION_WINDOW_MS} * interval '1 millisecond'`,
+          }
+        : {};
     await tx
       .insert(handoffs)
-      .values({ id, user_id: userId, expires_at: sql`now() + interval '20 minutes'`, ...update })
+      .values({
+        id,
+        user_id: userId,
+        expires_at: sql`now() + interval '20 minutes'`,
+        ...hold,
+        ...update,
+      })
       .onConflictDoUpdate({
         target: handoffs.id,
-        set: { user_id: userId ?? sql`${handoffs.user_id}`, ...update },
+        set: {
+          user_id: userId ?? sql`${handoffs.user_id}`,
+          ...update,
+          ...(accepted && reserve.length
+            ? {
+                receipt_provider: sql`COALESCE(${handoffs.receipt_provider}, ${accepted.method.provider})`,
+                receipt_method: sql`COALESCE(${handoffs.receipt_method}, ${accepted.method.provider_account_id})`,
+                receipt_at: sql`COALESCE(${handoffs.receipt_at}, ${accepted.acceptedAt}::timestamptz)`,
+                hold_until: sql`COALESCE(${handoffs.hold_until}, now() + ${MAILBOX_OBSERVATION_WINDOW_MS} * interval '1 millisecond')`,
+              }
+            : {}),
+        },
         setWhere: and(
           gt(handoffs.expires_at, now),
           eq(handoffs.cancelled, false),
@@ -311,15 +473,35 @@ async function advanceHandoff(
         ),
       });
   });
+  await settleHandoff(id);
+}
 
+async function settleHandoff(id: string, expired = false): Promise<void> {
   // Keep both halves retryable if the joined write fails. Lock user before handoff, as deletion does.
   await db.transaction(async tx => {
     const [candidate] = await tx
-      .select({ userId: handoffs.user_id })
+      .select({
+        userId: handoffs.user_id,
+        settlement: handoffs.settlement,
+        observation: handoffs.observation,
+      })
       .from(handoffs)
       .where(eq(handoffs.id, id));
     if (!candidate?.userId) return;
     if (!(await lockProofOwner(tx, candidate.userId))) return;
+    const candidateSettlement = settlementSchema.safeParse(candidate.settlement).data;
+    if (!candidateSettlement || (!expired && !candidate.observation)) return;
+    await tx
+      .select({ owner: user_auth_provider.kilo_user_id })
+      .from(user_auth_provider)
+      .where(
+        and(
+          eq(user_auth_provider.kilo_user_id, candidate.userId),
+          eq(user_auth_provider.provider, candidateSettlement.method.provider),
+          eq(user_auth_provider.provider_account_id, candidateSettlement.method.provider_account_id)
+        )
+      )
+      .for('update');
     const [row] = await tx
       .select()
       .from(handoffs)
@@ -328,23 +510,69 @@ async function advanceHandoff(
           eq(handoffs.id, id),
           eq(handoffs.user_id, candidate.userId),
           eq(handoffs.cancelled, false),
-          gt(handoffs.expires_at, sql`now()`)
+          expired ? sql`${handoffs.expires_at} <= now()` : gt(handoffs.expires_at, sql`now()`)
         )
       )
       .for('update');
     const settlement = settlementSchema.safeParse(row?.settlement).data;
-    const proof = utsAuthMethodObservationSchema.safeParse(row?.observation).data;
+    const expiry = row?.receipt_at
+      ? new Date(row.receipt_at).toISOString()
+      : settlement?.acceptedAt;
+    const proof =
+      expired && expiry
+        ? { observedAt: expiry, receiptOrder: row?.receipt_order ?? undefined }
+        : utsAuthMethodObservationSchema.safeParse(row?.observation).data;
     if (!settlement || !proof || row?.user_id !== settlement.userId) return;
     await persistAcceptedProof(tx, settlement, proof);
-    await tx.delete(handoffs).where(eq(handoffs.id, id));
+    if (expired) {
+      await tx
+        .update(handoffs)
+        .set({
+          cancelled: true,
+          user_id: null,
+          observation: null,
+          settlement: null,
+          receipt_provider: null,
+          receipt_method: null,
+          receipt_at: null,
+          receipt_order: null,
+          hold_until: null,
+          expires_at: sql`now() + interval '20 minutes'`,
+        })
+        .where(eq(handoffs.id, id));
+    } else await tx.delete(handoffs).where(eq(handoffs.id, id));
   });
+}
+
+export async function settleExpiredUtsAuthHandoffs(): Promise<void> {
+  const rows = await db
+    .select({ id: handoffs.id })
+    .from(handoffs)
+    .where(sql`${handoffs.expires_at} <= now() AND ${handoffs.settlement} IS NOT NULL`)
+    .orderBy(handoffs.expires_at)
+    .limit(32);
+  for (const { id } of rows) {
+    await settleHandoff(id, true).catch(() =>
+      warnExceptInTest('Could not settle an expired Web account import observation')
+    );
+  }
 }
 
 export async function discardUtsAuthHandoff(id: string | undefined): Promise<void> {
   if (!id) return;
   await runAfterResponse(async () => {
     try {
-      const cancelled = { cancelled: true, observation: null, settlement: null, user_id: null };
+      const cancelled = {
+        cancelled: true,
+        observation: null,
+        settlement: null,
+        user_id: null,
+        receipt_provider: null,
+        receipt_method: null,
+        receipt_at: null,
+        receipt_order: null,
+        hold_until: null,
+      };
       await db
         .insert(handoffs)
         .values({ id, expires_at: sql`now() + interval '20 minutes'`, ...cancelled })
@@ -380,7 +608,8 @@ export async function scheduleUtsAuthObservation(
 export async function recordAcceptedUtsAccountImport(
   userId: string,
   method: Method,
-  observation?: UtsAuthMethodObservation | ReadObservation | string
+  observation?: UtsAuthMethodObservation | ReadObservation | string,
+  directReceiptId?: string
 ): Promise<void> {
   if (method.provider === 'fake-login') return;
   const record = observation !== undefined && readProofEnabled();
@@ -394,34 +623,48 @@ export async function recordAcceptedUtsAccountImport(
     enqueue,
   };
   await runAfterResponse(async () => {
-    if (enqueue && typeof observation === 'string') {
+    if (typeof observation === 'string') {
       try {
-        await enqueueUtsAccountImport(userId);
+        if (record) await advanceHandoff(observation, userId, { settlement });
       } catch {
-        warnExceptInTest('Could not enqueue an accepted Web sign-in for account import');
+        warnExceptInTest('Could not record an accepted Web sign-in for account import');
+      } finally {
+        if (enqueue)
+          await enqueueUtsAccountImport(userId).catch(() =>
+            warnExceptInTest('Could not enqueue an accepted Web sign-in for account import')
+          );
       }
-      if (!record) return;
+      return;
+    }
+    if (record && directReceiptId && typeof observation === 'function') {
+      try {
+        await advanceHandoff(directReceiptId, userId, { settlement });
+        const proof = await observation();
+        if (proof) await advanceHandoff(directReceiptId, userId, { observation: proof });
+      } catch {
+        warnExceptInTest('Could not record an accepted Web sign-in for account import');
+      } finally {
+        if (enqueue)
+          await enqueueUtsAccountImport(userId).catch(() =>
+            warnExceptInTest('Could not enqueue an accepted Web sign-in for account import')
+          );
+      }
+      return;
     }
     try {
-      if (record && typeof observation === 'string') {
-        await advanceHandoff(observation, userId, { settlement });
-      } else {
-        const proof =
-          record && typeof observation === 'function'
-            ? await observation()
-            : record && typeof observation === 'object'
-              ? observation
-              : undefined;
-        await db.transaction(async tx => {
-          if (!proof || (await lockProofOwner(tx, userId)))
-            await persistAcceptedProof(tx, settlement, proof);
-          else if (enqueue) await enqueueUtsAccountImport(userId, tx);
-        });
-      }
+      const proof =
+        record && typeof observation === 'function'
+          ? await observation()
+          : record && typeof observation === 'object'
+            ? observation
+            : undefined;
+      await db.transaction(async tx => {
+        if (!proof || (await lockProofOwner(tx, userId))) {
+          await persistAcceptedProof(tx, settlement, proof);
+        } else if (enqueue) await enqueueUtsAccountImport(userId, tx);
+      });
     } catch {
-      if (enqueue && typeof observation !== 'string') {
-        await enqueueUtsAccountImport(userId).catch(() => undefined);
-      }
+      if (enqueue) await enqueueUtsAccountImport(userId).catch(() => undefined);
       warnExceptInTest('Could not record an accepted Web sign-in for account import');
     }
   });

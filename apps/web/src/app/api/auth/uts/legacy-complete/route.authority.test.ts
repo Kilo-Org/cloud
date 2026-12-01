@@ -268,7 +268,13 @@ test('a refused ChatGPT publication never offers a connection', async () => {
 test.each([true, false])(
   'ChatGPT proof offers BYOK for a matching current UTS account only: %s',
   async matches => {
-    jest.mocked(readBrowserContinuation).mockResolvedValue(chatGptProof);
+    const handoffId = '8351b4fe-fa96-47d5-ab13-d449828c8e36';
+    jest
+      .mocked(readBrowserContinuation)
+      .mockResolvedValue({
+        ...chatGptProof,
+        facts: { ...chatGptProof.facts, utsImportHandoffId: handoffId },
+      });
     jest
       .mocked(getBrowserSessionState)
       .mockResolvedValue({ status: 'signed_in', family: 'uts', expires: '2099-01-01T00:00:00Z' });
@@ -286,6 +292,8 @@ test.each([true, false])(
         : { status: 'refused', error: 'different_browser_account' }
     );
     expect(publishBrowserAuthority).not.toHaveBeenCalled();
+    expect(discardUtsAuthHandoff).toHaveBeenCalledWith(handoffId);
+    expect(recordAcceptedUtsAccountImport).not.toHaveBeenCalled();
   }
 );
 

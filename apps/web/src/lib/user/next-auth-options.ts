@@ -10,11 +10,13 @@ import { createOrUpdateUser, findAndSyncExistingUser } from '@/lib/user';
 import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
 import { scheduleNewSignInCheck } from '@/lib/auth/new-sign-in-check';
 import {
+  discardUtsAuthHandoff,
   noteUtsAuthMethodReceipt,
   observeUtsAuthMethod,
   recordAcceptedUtsAccountImport,
   scheduleUtsAuthObservation,
   utsAuthMethodReceipt,
+  utsAuthReceiptHandoffId,
 } from '@/lib/auth/uts-account-import';
 import { claimWebSignInDevice } from '@/lib/auth/web-sign-in-device';
 import type { NextAuthOptions, Account, User as NextUser, Profile } from 'next-auth';
@@ -1405,7 +1407,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
     // any string returned from here is a redirect URL and returning "true" is considered a successful login.
     // next-auth is...special.
     async signIn({ user, account, profile }) {
-      noteUtsAuthMethodReceipt(account);
+      let receiptHandoff = noteUtsAuthMethodReceipt(account);
       let accountInfo: CreateOrUpdateUserArgs | undefined;
       let isAccountLinking: boolean | null = null;
       let linkingSession: AccountLinkingSession | null = null;
@@ -1568,7 +1570,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
               if (targetProviders.some(p => p.provider === 'apple')) {
                 return redirectUrlForCode('PROVIDER-ALREADY-LINKED');
               }
-              const handoffId = readProof ? crypto.randomUUID() : undefined;
+              const handoffId = receiptHandoff;
               const created = await createPendingLink({
                 kiloUserId: linkingSession.existingUserId,
                 kind: 'explicit_link',
@@ -1704,7 +1706,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
               }
             }
           }
-          const handoffId = readProof ? crypto.randomUUID() : undefined;
+          const handoffId = receiptHandoff;
           const facts = legacyBrowserFactsSchema.safeParse({
             account: accountInfo,
             verifiedEmail,
@@ -2016,7 +2018,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
             !isAccountLinking &&
             !result.providerAlreadyPresent
           ) {
-            const handoffId = readProof ? crypto.randomUUID() : undefined;
+            const handoffId = receiptHandoff;
             const created = await createPendingLinkForDifferentOAuth(
               accountInfo,
               result,
@@ -2031,6 +2033,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
                   created.pendingLink.kilo_user_id,
                   readProof
                 );
+              receiptHandoff = undefined;
               refuse('DIFFERENT-OAUTH');
               return pendingLinkPageUrl;
             }
@@ -2104,7 +2107,12 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
               await persistOpenAiChatGptConnection(result.user.id, account, profile, owner);
             }
           }
-          await recordAcceptedUtsAccountImport(result.user.id, accountInfo, readProof);
+          await recordAcceptedUtsAccountImport(
+            result.user.id,
+            accountInfo,
+            readProof,
+            receiptHandoff
+          );
           decision = { outcome: 'success' };
           if (openAiLink?.kind === 'connect' && browserAttempt?.returnPath)
             return browserAttempt.returnPath;
@@ -2157,6 +2165,8 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         refuse('unexpected_error');
         return redirect;
       } finally {
+        if (decision?.outcome !== 'success' && decision?.outcome !== 'deferred')
+          await discardUtsAuthHandoff(receiptHandoff);
         await recordSignInDecision(decision, {
           linking: Boolean(isAccountLinking),
           method: account?.provider ?? null,
@@ -2253,10 +2263,12 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
           await recordAcceptedUtsAccountImport(
             existingUser.id,
             accountInfo,
-            readImportObservation(accountInfo, account, profile)
+            readImportObservation(accountInfo, account, profile),
+            utsAuthReceiptHandoffId(account)
           );
         }
       } catch (error) {
+        if (account) await discardUtsAuthHandoff(utsAuthReceiptHandoffId(account));
         captureException(error, {
           tags: {
             operation: 'user_sync_jwt',

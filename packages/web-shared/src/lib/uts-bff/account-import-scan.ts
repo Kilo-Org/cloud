@@ -53,7 +53,11 @@ export async function scanUtsAccounts(scan: UtsImportScan, deadline: AbortSignal
     } else {
       refusals[source.reason] = (refusals[source.reason] ?? 0) + 1;
       // Leave eligibility to the next fresh snapshot once the challenge has expired.
-      if (source.reason === 'account_deletion_requested') admissionIds.push(row.id);
+      if (
+        source.reason === 'account_deletion_requested' ||
+        source.reason === 'mailbox_proof_pending'
+      )
+        admissionIds.push(row.id);
     }
     cursor = row.cursor;
     candidates++;

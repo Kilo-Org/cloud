@@ -54,8 +54,9 @@ export type AccountSnapshotRefusal =
 /** The stored proof observation, or null when it is absent or no longer a valid assertion. */
 function continuityProofFor(stored: unknown): ContinuityProof | null {
   const parsed = utsAuthMethodProofSchema.safeParse(stored);
-  if (!parsed.success || !isContinuityProvider(parsed.data.provider)) return null;
+  if (!parsed.success) return null;
   const proof = parsed.data;
+  if (!isContinuityProvider(proof.provider)) return null;
   return {
     provider: proof.provider,
     providerAccountId: proof.providerAccountId,

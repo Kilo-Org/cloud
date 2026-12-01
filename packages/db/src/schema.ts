@@ -2926,10 +2926,11 @@ export const microdollar_usage_daily_repairs = pgTable(
 
 export type MicrodollarUsageDailyRepair = typeof microdollar_usage_daily_repairs.$inferSelect;
 
-// Global per-hour usage rollup behind the public leaderboard routes, with no
-// user or organization dimension. Each UTC hour is built whole from recent
-// usage by the `leaderboard-usage-hourly-rollup` cron. Leaderboard filters are
-// applied when reading, so the stored dimensions stay unfiltered.
+// OBSOLETE: nothing writes or reads `leaderboard_usage_hourly` and `leaderboard_usage_hours`. The
+// public leaderboard routes read the `usage_hourly` rollup instead. Drop both in a later migration.
+//
+// Global per-hour usage rollup that was behind the public leaderboard routes, with no
+// user or organization dimension.
 export const leaderboard_usage_hourly = pgTable(
   'leaderboard_usage_hourly',
   {

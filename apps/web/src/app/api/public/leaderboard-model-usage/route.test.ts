@@ -1,6 +1,7 @@
 import { cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
 import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { insertUsageHourly } from '@/tests/helpers/usage-hourly.helper';
 import { insertLeaderboardUsage, utcDaysAgo } from '@/tests/helpers/leaderboard-usage.helper';
 import { GET } from './route';
 
@@ -73,8 +74,10 @@ describe('GET /api/public/leaderboard-model-usage', () => {
       { usageDate: utcDaysAgo(1), model: 'model', mode: 'code', tokens: 15 },
       { usageDate: utcDaysAgo(7), model: 'model', mode: 'code', tokens: 20 },
     ]);
-    expect(redisClient.get).not.toHaveBeenCalled();
-    expect(redisClient.set).not.toHaveBeenCalled();
+    expect(redisClient.get).toHaveBeenCalledWith('public-api:leaderboard-model-usage:v1');
+    expect(redisClient.set).toHaveBeenCalledWith('public-api:leaderboard-model-usage:v1', expect.any(String), {
+      ex: 3600,
+    });
   });
 
   test('sums the hours of each UTC day', async () => {
@@ -89,6 +92,22 @@ describe('GET /api/public/leaderboard-model-usage', () => {
     expect(await response.json()).toEqual([
       { usageDate: utcDaysAgo(1), model: 'model', mode: 'code', tokens: 16 },
       { usageDate: utcDaysAgo(2), model: 'model', mode: 'code', tokens: 15 },
+    ]);
+  });
+
+  test('sums usage that differs only in dimensions the leaderboard ignores', async () => {
+    const hour = `${utcDaysAgo(1)}T12:00:00.000Z`;
+    const model = { requestedModel: 'acme/model', model: 'acme/model', provider: 'openrouter' };
+    await insertUsageHourly({ hour, ...model, userNumericId: 1, feature: 'a', inputTokens: 3 });
+    await insertUsageHourly({ hour, ...model, userNumericId: 2, feature: 'b', inputTokens: 4 });
+    await insertUsageHourly({ hour, ...model, organizationNumericId: 9, inputTokens: 5 });
+    await insertLeaderboardUsage([{ hour_start: hour, model: 'acme/other', requested_model: 'acme/other', input_tokens: 100, output_tokens: 0 }]);
+
+    const response = await GET();
+
+    expect(await response.json()).toEqual([
+      { usageDate: utcDaysAgo(1), model: 'other', mode: 'code', tokens: 100 },
+      { usageDate: utcDaysAgo(1), model: 'model', mode: null, tokens: 12 },
     ]);
   });
 

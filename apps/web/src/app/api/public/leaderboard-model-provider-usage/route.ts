@@ -8,9 +8,10 @@ import {
   resolveLeaderboardModel,
 } from '@/lib/leaderboard-model';
 import { normalizePublicInferenceProvider } from '@/lib/public-inference-provider';
-import { LEADERBOARD_WINDOW_USAGE_SQL } from '@/lib/leaderboard-usage-hourly-rollup';
+import { LEADERBOARD_WINDOW_USAGE_SQL } from '@/lib/leaderboard-window-usage';
 import { createPublicReport, publicReportOptions } from '@/lib/public-report';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { LEADERBOARD_MODEL_PROVIDER_USAGE_REDIS_KEY } from '@kilocode/web-shared/lib/redis-keys';
 
 const MINIMUM_TOKENS = 10_000_000;
 const MAXIMUM_ERROR_RATE = 0.5;
@@ -155,7 +156,10 @@ async function aggregateUsage(rows: ModelProviderUsageRow[]): Promise<ModelProvi
     .filter(usage => usage.errorRate < MAXIMUM_ERROR_RATE);
 }
 
+// The window query sums a week of `usage_hourly` rows, which takes seconds, so
+// the report is kept in Redis for an hour: its days are complete and never change.
 export const GET = createPublicReport({
+  cacheKey: LEADERBOARD_MODEL_PROVIDER_USAGE_REDIS_KEY,
   errorMessage: 'Failed to fetch leaderboard model provider usage',
   load: async () => {
     const { rows } = await readDb.execute<ModelProviderUsageRow>(
@@ -164,7 +168,7 @@ export const GET = createPublicReport({
     // An empty window means no day in it is complete yet; failing keeps the
     // last good report in the in-process cache instead of caching nothing.
     if (rows.length === 0) {
-      throw new Error('leaderboard_usage_hourly has no complete days in the leaderboard window');
+      throw new Error('usage_hourly has no complete days in the leaderboard window');
     }
     return await aggregateUsage(rows);
   },

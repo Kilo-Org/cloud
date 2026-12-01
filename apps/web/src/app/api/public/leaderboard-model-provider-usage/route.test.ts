@@ -99,8 +99,10 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
         percentageOfModel: 100,
       },
     ]);
-    expect(redisClient.get).not.toHaveBeenCalled();
-    expect(redisClient.set).not.toHaveBeenCalled();
+    expect(redisClient.get).toHaveBeenCalledWith('public-api:leaderboard-model-provider-usage:v1');
+    expect(redisClient.set).toHaveBeenCalledWith('public-api:leaderboard-model-provider-usage:v1', expect.any(String), {
+      ex: 3600,
+    });
   });
 
   test('leaves out a day with an hour that was not built', async () => {

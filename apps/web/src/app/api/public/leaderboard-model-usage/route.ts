@@ -7,9 +7,10 @@ import {
   LEADERBOARD_SERVED_MODEL_SQL,
   resolveLeaderboardModel,
 } from '@/lib/leaderboard-model';
-import { LEADERBOARD_WINDOW_USAGE_SQL } from '@/lib/leaderboard-usage-hourly-rollup';
+import { LEADERBOARD_WINDOW_USAGE_SQL } from '@/lib/leaderboard-window-usage';
 import { createPublicReport, publicReportOptions } from '@/lib/public-report';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { LEADERBOARD_MODEL_USAGE_REDIS_KEY } from '@kilocode/web-shared/lib/redis-keys';
 
 type ModelUsageRow = {
   usage_date: string;
@@ -81,14 +82,17 @@ async function aggregateModelUsage(rows: ModelUsageRow[]): Promise<ModelUsage[]>
   );
 }
 
+// The window query sums a week of `usage_hourly` rows, which takes seconds, so
+// the report is kept in Redis for an hour: its days are complete and never change.
 export const GET = createPublicReport({
+  cacheKey: LEADERBOARD_MODEL_USAGE_REDIS_KEY,
   errorMessage: 'Failed to fetch leaderboard model usage',
   load: async () => {
     const { rows } = await readDb.execute<ModelUsageRow>(LEADERBOARD_MODEL_USAGE_QUERY);
     // An empty window means no day in it is complete yet; failing keeps the
     // last good report in the in-process cache instead of caching nothing.
     if (rows.length === 0) {
-      throw new Error('leaderboard_usage_hourly has no complete days in the leaderboard window');
+      throw new Error('usage_hourly has no complete days in the leaderboard window');
     }
     return await aggregateModelUsage(rows);
   },

@@ -1084,7 +1084,7 @@ services/cloud-agent-next/src/scm-broker/vercel-route.ts	fa158acc3be24650ac21389
 services/cloud-agent-next/src/secrets.ts	d18cfea20f2fe671b8a1a77b7282a2baa20c80855843552211f0dc83cdf88902	none
 services/cloud-agent-next/src/server-vercel-egress.test.ts	cafc07d347da1e7cc7aa1fac188cc82199c680b84fdf0b0f7e83fcffaa55a742	none
 services/cloud-agent-next/src/server.test.ts	a8536364065e222b8d897aa9a7d0d67dbf41a55c09902c8589f0d6e53653a92b	none
-services/cloud-agent-next/src/server.ts	a3588bcb76db0812d983a80ee547bc8b55cab70bbb5639de68bb1e8abde17fa2	none
+services/cloud-agent-next/src/server.ts	d28dda34e4eaf1ae55e83d87099062b67317874ef7f7d282f0d1a87bb7d29f3a	none
 services/cloud-agent-next/src/session-prepare.test.ts	9701765cc56813c133a66544ce67eb0088a9275a7966ff6de6df2006b57d5d93	none
 services/cloud-agent-next/src/session-sync-authorization.ts	3e7e2722e42c01feac93bc118f63ffd7978761681e34cc454fc886cdda36c6a0	none
 services/cloud-agent-next/src/session/runtime-authorization-diagnostics.ts	4365b792885059ebacfa40ec436bb5f74e3d1774110eb360839d917f50fc6ed7	none

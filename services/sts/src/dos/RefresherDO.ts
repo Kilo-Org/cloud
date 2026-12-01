@@ -51,6 +51,8 @@ type RefresherDatabase = DrizzleSqliteDODatabase<typeof schema>;
 
 /** KV storage key of the folder seal key (see `crypto/key-store.ts`). */
 const SEAL_KEY_NAME = 'refresher-seal-key';
+const POLICY_ALIASES_KEY = 'policy-aliases-v1';
+const PolicyAliasesSchema = z.strictObject({ hash: z.string(), aliases: z.array(z.string()) });
 type RefresherState = typeof schema.refresherState.$inferSelect;
 
 /** A folder copy with its own age, and whether its last read failed (it is then served stale). */
@@ -596,10 +598,14 @@ export class RefresherDO extends DurableObject<Env> {
       .from(schema.policyState)
       .where(eq(schema.policyState.id, 1))
       .get();
-    if (state?.hash === hash) return false;
+    const baseline = PolicyAliasesSchema.safeParse(this.ctx.storage.kv.get(POLICY_ALIASES_KEY));
+    const previousAliases =
+      baseline.success && baseline.data.hash === state?.hash ? baseline.data.aliases : null;
+    if (state?.hash === hash && previousAliases !== null) return false;
 
     const previous: PolicySnapshotEntry[] = state ? PolicySnapshotSchema.parse(state.snapshot) : [];
     const current = this.#policies.snapshot(this.#config.environment);
+    const aliases = this.#policies.aliasApprovals(this.#config.environment);
     await this.#audit.append(
       this.#stream,
       policyChangedEvent({
@@ -608,13 +614,18 @@ export class RefresherDO extends DurableObject<Env> {
         previousPolicyHash: state?.hash ?? null,
         previous,
         current,
+        previousAliases,
+        currentAliases: aliases,
       })
     );
-    this.#db
-      .insert(schema.policyState)
-      .values({ id: 1, hash, snapshot: current })
-      .onConflictDoUpdate({ target: schema.policyState.id, set: { hash, snapshot: current } })
-      .run();
+    this.ctx.storage.transactionSync(() => {
+      this.#db
+        .insert(schema.policyState)
+        .values({ id: 1, hash, snapshot: current })
+        .onConflictDoUpdate({ target: schema.policyState.id, set: { hash, snapshot: current } })
+        .run();
+      this.ctx.storage.kv.put(POLICY_ALIASES_KEY, { hash, aliases });
+    });
     return true;
   }
 

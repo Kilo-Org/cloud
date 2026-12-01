@@ -229,6 +229,8 @@ export function policyChangedEvent(input: {
   previousPolicyHash: string | null;
   previous: PolicySnapshotEntry[];
   current: PolicySnapshotEntry[];
+  previousAliases: readonly string[] | null;
+  currentAliases: readonly string[];
 }): AuditEvent {
   const workloads = diff(
     new Set(input.previous.map(entry => entry.workload)),
@@ -241,6 +243,11 @@ export function policyChangedEvent(input: {
   );
   const scopes = diff(grantKeys(input.previous, 'scopes'), grantKeys(input.current, 'scopes'));
   const dynamic = diff(grantKeys(input.previous, 'dynamic'), grantKeys(input.current, 'dynamic'));
+  const aliases = diff(new Set(input.previousAliases ?? []), new Set(input.currentAliases));
+  const aliasesTruncated =
+    aliases.truncated ||
+    aliases.added.some(entry => entry.length > 256) ||
+    aliases.removed.some(entry => entry.length > 256);
 
   return AuditEventSchema.parse({
     specversion: '1.0',
@@ -263,6 +270,10 @@ export function policyChangedEvent(input: {
         removedWorkloads: workloads.removed,
         addedSecrets: secrets.added,
         removedSecrets: secrets.removed,
+        addedAliases: aliases.added.map(entry => entry.slice(0, 256)),
+        removedAliases: aliases.removed.map(entry => entry.slice(0, 256)),
+        aliasesTruncated,
+        aliasBaselineUnknown: input.previousAliases === null,
         addedAudiences: audiences.added,
         removedAudiences: audiences.removed,
         addedScopes: scopes.added,

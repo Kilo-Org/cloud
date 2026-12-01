@@ -382,6 +382,8 @@ scopes: ['o11y:alerts.read']
       previousPolicyHash: 'before',
       previous: before.snapshot('production'),
       current: after.snapshot('production'),
+      previousAliases: [],
+      currentAliases: [],
     });
     expect(event.data.attributes).toMatchObject({
       addedAudiences: ['app-one:o11y'],
@@ -467,6 +469,39 @@ secrets: [APP_ONE_SECRET]
       { 'app-one.yaml': valid.replace('APP_ONE_SECRET', 'APP_ONE_SECRET_PROD') },
       'carries an environment suffix'
     );
+  });
+
+  it('flags truncation of long alias entries and of oversized alias lists', () => {
+    const longAlias = `production:app-one:${'A'.repeat(128)}->${'B'.repeat(128)}`;
+    const oldAliases = Array.from(
+      { length: 257 },
+      (_, i) => `production:app-one:KEY_${i}->CANONICAL`
+    );
+    const context = {
+      environment: 'production' as const,
+      policyHash: 'after',
+      previousPolicyHash: 'before',
+      previous: [],
+      current: [],
+    };
+    const long = policyChangedEvent({
+      ...context,
+      previousAliases: [],
+      currentAliases: [longAlias],
+    });
+    expect(long.data.attributes).toMatchObject({
+      addedAliases: [longAlias.slice(0, 256)],
+      aliasesTruncated: true,
+    });
+    const many = policyChangedEvent({
+      ...context,
+      previousAliases: oldAliases,
+      currentAliases: [],
+    });
+    expect(many.data.attributes).toMatchObject({
+      removedAliases: oldAliases.slice(0, 256),
+      aliasesTruncated: true,
+    });
   });
 
   it('applies an alias approval only in its own environment and includes it in both policy hashes', async () => {
@@ -1025,6 +1060,12 @@ secrets: [APP_ONE_SECRET]
       const custom = withGrant('custom:env_S1');
       expect(preview.snapshot('staging')).toEqual(custom.snapshot('staging'));
       expect(await preview.hash('staging')).not.toBe(await custom.hash('staging'));
+      expect(preview.aliasApprovals('staging')).toEqual([
+        'staging:web:preview:APP_ONE_SECRET->CANONICAL',
+      ]);
+      expect(custom.aliasApprovals('staging')).toEqual([
+        'staging:web:custom:env_S1:APP_ONE_SECRET->CANONICAL',
+      ]);
     });
 
     it('rejects conflicting aliases on the same manager row across staging targets', () => {
@@ -1833,6 +1874,8 @@ ${dynamic}`;
       previousPolicyHash: 'before',
       previous: before.snapshot('production'),
       current: after.snapshot('production'),
+      previousAliases: [],
+      currentAliases: [],
     });
     expect(event.data.attributes).toMatchObject({
       addedDynamic: ['app-one:replica-read:9000:3600:2'],

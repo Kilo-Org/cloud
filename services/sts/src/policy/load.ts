@@ -71,6 +71,7 @@ export type PolicyIndex = {
   has(workload: string): boolean;
   get(environment: StsEnvironment, workload: string, vercelTarget?: string): Policy | null;
   snapshot(environment: StsEnvironment): PolicySnapshotEntry[];
+  aliasApprovals(environment: StsEnvironment): readonly string[];
   hash(environment: StsEnvironment): Promise<string>;
   /** Hash of the secret grants for a workload or one of its Vercel targets. */
   workloadHash(
@@ -307,6 +308,7 @@ export function loadPolicies(
     served: Policy[];
     servedByWorkload: Map<string, Policy>;
     entries: PolicySnapshotEntry[];
+    aliases?: string[];
   };
   const views = new Map<StsEnvironment, EnvironmentView>();
   const viewOf = (environment: StsEnvironment): EnvironmentView => {
@@ -329,6 +331,29 @@ export function loadPolicies(
     return view;
   };
 
+  const aliasApprovals = (environment: StsEnvironment): readonly string[] => {
+    const view = viewOf(environment);
+    if (view.aliases !== undefined) return view.aliases;
+    const aliases: string[] = [];
+    for (const policy of view.served) {
+      // The staging union serves the refresher, but grants nothing to a Vercel caller by itself.
+      if (environment === 'staging' && policy.identity.kind === 'vercel-oidc') continue;
+      for (const [name, target] of Object.entries(policy.aliases ?? {})) {
+        aliases.push(`${environment}:${policy.workload}:${name}->${target}`);
+      }
+    }
+    if (environment === 'staging') {
+      for (const [key, policy] of targetPolicies) {
+        const vercelTarget = key.slice(policy.workload.length + 1);
+        for (const [name, target] of Object.entries(policy.aliases ?? {})) {
+          aliases.push(`${environment}:${policy.workload}:${vercelTarget}:${name}->${target}`);
+        }
+      }
+    }
+    view.aliases = aliases.sort();
+    return view.aliases;
+  };
+
   // Hashes are kept as strings, never promises, so no request awaits a digest another request
   // started (workerd ties a promise to the request that created it).
   const policyHashes = new Map<StsEnvironment, string>();
@@ -346,22 +371,13 @@ export function loadPolicies(
       return viewOf(environment).servedByWorkload.get(workload) ?? null;
     },
     snapshot: environment => viewOf(environment).entries,
+    aliasApprovals,
     hash: async environment => {
       const cached = policyHashes.get(environment);
       if (cached !== undefined) return cached;
-      const { entries, served } = viewOf(environment);
+      const { entries } = viewOf(environment);
       // The digest covers alias approvals, but the persisted audit snapshot keeps its old shape.
-      const aliases: Array<[string, string[]]> = [];
-      for (const policy of served) {
-        const pairs = sortedAliases(policy.aliases);
-        if (pairs !== undefined) aliases.push([policy.workload, pairs]);
-      }
-      if (environment === 'staging') {
-        for (const [key, policy] of targetPolicies) {
-          const pairs = sortedAliases(policy.aliases);
-          if (pairs !== undefined) aliases.push([key, pairs]);
-        }
-      }
+      const aliases = aliasApprovals(environment);
       const hash = await sha256Base64Url(
         JSON.stringify(aliases.length === 0 ? entries : { entries, aliases })
       );

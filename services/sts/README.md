@@ -380,6 +380,7 @@ rotating the canonical row changes the dependent bundles without editing the ref
 | `ai.kilo.sts.bundle.delivered` | `secrets` stays `NAME:version`; the new `sources` array uses the same order (`own`, `shared`, `ref:/shared/<NAME>`, or `unknown` for a previously sealed bundle without provenance). A reference reports the target's version. |
 | `ai.kilo.sts.manager.reference_refused` | `environment`, `path`, `secret`, manager row `version`, and `keptLastGood`. Does not record the refused value. |
 | `ai.kilo.sts.manager.duplicate_values` | `environment`, group `count`, `duplicateGroups` (`group-number:/path/NAME` per member), `resolvedReferences` (`/path/NAME -> /shared/TARGET` per reference), and `duplicateGroupsTruncated`/`resolvedReferencesTruncated` for the audit attribute limits. No values, hashes, or value lengths. |
+| `ai.kilo.sts.policy.changed` | `addedAliases` and `removedAliases` list approved names as `environment:workload:LOCAL->SHARED` (Vercel staging includes the deployment target before `LOCAL`). A retarget appears in both lists. `aliasesTruncated` flags audit size limits. If the old approvals are unavailable, `aliasBaselineUnknown` is true and the event lists the current approvals as additions without inferring removals. |
 
 Existing callers see the same secret data until a reference is written, except that literal `${`
 values are withheld. The resolver upgrade changes bundle ETags even if every value stays the same.
@@ -538,8 +539,9 @@ An alias is a grant of the shared value and must be reviewed before any matching
 written. Removing approval blocks delivery immediately, including from older bundles and retained
 manager copies.
 
-The `ai.kilo.sts.policy.changed` event lists added and removed `workload:audience` and
-`workload:scope` grants next to the workload and secret changes.
+The `ai.kilo.sts.policy.changed` event records additions and removals of alias approvals alongside
+the existing workload, secret, token and dynamic changes. The last audited alias approvals are
+stored separately so an older worker can still read the policy snapshot after a downgrade.
 
 Adding a file also means adding it to `src/policy/registry.ts`; the typed import map in
 `src/policy/index.ts` makes the two disagree at typecheck, and `test/repo/policy-files.test.ts`

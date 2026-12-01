@@ -88,18 +88,22 @@ function policyBundle(policies: PolicyIndex, workload: string) {
   );
 }
 
-function o11yAliasPolicy(target: string): string {
+function o11yAliasPolicy(target?: string): string {
+  const aliases =
+    target === undefined
+      ? ''
+      : `environmentGrants:
+  staging:
+    aliases:
+      O11Y_CF_AE_API_TOKEN: ${target}
+`;
   return `
 workload: o11y
 environments: [staging]
 identity:
   kind: worker-binding
 secrets: [O11Y_CF_AE_API_TOKEN, O11Y_CF_CONTAINERS_API_TOKEN, O11Y_KILO_GATEWAY_CLIENT_SECRET, O11Y_SLACK_WEBHOOK_PAGE, O11Y_SLACK_WEBHOOK_TICKET]
-environmentGrants:
-  staging:
-    aliases:
-      O11Y_CF_AE_API_TOKEN: ${target}
-`;
+${aliases}`;
 }
 
 describe('manager login', () => {
@@ -956,7 +960,7 @@ describe('policy audit stream', () => {
     expect(event.data.attributes.removedWorkloads).toEqual([]);
   });
 
-  it('writes an alias policy snapshot the pre-reference worker can read on downgrade', async () => {
+  it('audits alias adds, retargets and removals across deployments without changing the legacy snapshot', async () => {
     const legacySnapshot = z.array(
       z.strictObject({
         workload: z.string(),
@@ -968,9 +972,11 @@ describe('policy audit stream', () => {
         dynamic: z.array(z.string()).optional(),
       })
     );
+    const plain = loadPolicies({ 'o11y.yaml': o11yAliasPolicy() });
     const before = loadPolicies({ 'o11y.yaml': o11yAliasPolicy('CANONICAL') });
     const after = loadPolicies({ 'o11y.yaml': o11yAliasPolicy('OTHER') });
     installManager({ secrets: [] });
+    await withPolicy(plain, refresher => refresher.refreshAll());
     await withPolicy(before, refresher => refresher.refreshAll());
     await withPolicy(after, refresher => refresher.refreshAll());
 
@@ -984,9 +990,47 @@ describe('policy audit stream', () => {
     ]);
     expect(persisted.hash).toBe(await after.hash('staging'));
     expect(persisted.hash).not.toBe(await before.hash('staging'));
-    const events = (await refresherEvents()).map(row => AuditEventSchema.parse(JSON.parse(row)));
-    expect(events.filter(event => event.type === 'ai.kilo.sts.policy.changed')).toHaveLength(2);
+    await withPolicy(plain, refresher => refresher.refreshAll());
+    const events = (await refresherEvents())
+      .map(row => AuditEventSchema.parse(JSON.parse(row)))
+      .filter(event => event.type === 'ai.kilo.sts.policy.changed');
+    const canonical = 'staging:o11y:O11Y_CF_AE_API_TOKEN->CANONICAL';
+    const other = 'staging:o11y:O11Y_CF_AE_API_TOKEN->OTHER';
+    expect(events.map(event => event.data.attributes)).toMatchObject([
+      { addedAliases: [], removedAliases: [], aliasBaselineUnknown: true },
+      { addedAliases: [canonical], removedAliases: [], aliasBaselineUnknown: false },
+      { addedAliases: [other], removedAliases: [canonical], aliasBaselineUnknown: false },
+      { addedAliases: [], removedAliases: [other], aliasBaselineUnknown: false },
+    ]);
   });
+
+  it.each(['missing', 'mismatched'] as const)(
+    'rebuilds a %s alias baseline without inferring removals',
+    async scenario => {
+      const approved = loadPolicies({ 'o11y.yaml': o11yAliasPolicy('CANONICAL') });
+      const plain = loadPolicies({ 'o11y.yaml': o11yAliasPolicy() });
+      const alias = 'staging:o11y:O11Y_CF_AE_API_TOKEN->CANONICAL';
+      installManager({ secrets: [] });
+      await withPolicy(approved, refresher => refresher.refreshAll());
+      await runInDurableObject(getRefresherStub(env, config), (_instance, state) => {
+        if (scenario === 'missing') {
+          state.storage.kv.delete('policy-aliases-v1');
+        } else {
+          state.storage.sql.exec('UPDATE policy_state SET hash = ?', 'older-worker-hash');
+        }
+      });
+      await withPolicy(approved, refresher => refresher.refreshAll());
+      await withPolicy(plain, refresher => refresher.refreshAll());
+
+      const events = (await refresherEvents())
+        .map(row => AuditEventSchema.parse(JSON.parse(row)))
+        .filter(event => event.type === 'ai.kilo.sts.policy.changed');
+      expect(events.slice(1).map(event => event.data.attributes)).toMatchObject([
+        { addedAliases: [alias], removedAliases: [], aliasBaselineUnknown: true },
+        { addedAliases: [], removedAliases: [alias], aliasBaselineUnknown: false },
+      ]);
+    }
+  );
 
   it('relays the refresher stream and advances its own watermark', async () => {
     const manager = installManager({ secrets: MANAGER });

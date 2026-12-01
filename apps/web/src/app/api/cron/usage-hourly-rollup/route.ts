@@ -16,6 +16,11 @@ export const maxDuration = 300;
 // write to finish inside `maxDuration`.
 const BUILD_BUDGET_MS = 200_000;
 
+// During a backfill `remaining` holds every unbuilt hour, ~14k from the start
+// date, which would make the log line and the response hundreds of kilobytes.
+// It is in build order, so the first hours are the next ones to build.
+const REMAINING_HOURS_LISTED = 10;
+
 /**
  * Builds `usage_hourly`, the hourly usage rollup that replaces the Snowflake
  * usage analytics. Each run fills the settled hours since the backfill start
@@ -41,16 +46,23 @@ export async function GET(request: Request) {
     deadline: Date.now() + BUILD_BUDGET_MS,
   });
 
+  const { remaining, ...rest } = summary;
+  const reported = {
+    ...rest,
+    remaining: remaining.slice(0, REMAINING_HOURS_LISTED),
+    remainingCount: remaining.length,
+  };
+
   // Console only: these logs are for investigating, not alerting.
   const log =
     summary.failed.length > 0 || summary.overBudget.length > 0 || summary.stoppedBy
       ? warnExceptInTest
       : logExceptInTest;
-  log(JSON.stringify({ type: 'usage_hourly_rollup', ...summary }));
+  log(JSON.stringify({ type: 'usage_hourly_rollup', ...reported }));
 
   return NextResponse.json({
     success: true,
-    summary,
+    summary: reported,
     timestamp: new Date().toISOString(),
   });
 }

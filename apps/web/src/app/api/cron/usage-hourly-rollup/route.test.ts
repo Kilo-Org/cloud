@@ -83,6 +83,7 @@ describe('GET /api/cron/usage-hourly-rollup', () => {
     expect(loggedLine(jest.mocked(logExceptInTest))).toEqual({
       type: 'usage_hourly_rollup',
       ...summary(),
+      remainingCount: 0,
     });
     expect(warnExceptInTest).not.toHaveBeenCalled();
     expect(mockSentryLog).not.toHaveBeenCalled();
@@ -97,9 +98,31 @@ describe('GET /api/cron/usage-hourly-rollup', () => {
 
     expect(loggedLine(jest.mocked(warnExceptInTest))).toMatchObject({
       remaining: ['2026-11-10T09:00:00.000Z'],
+      remainingCount: 1,
       stoppedBy: 'deadline',
     });
     expect(logExceptInTest).not.toHaveBeenCalled();
+  });
+
+  test('lists only the next remaining hours in the log and response, with the full count', async () => {
+    const remaining = Array.from({ length: 14_000 }, (_, index) =>
+      new Date(Date.UTC(2026, 10, 1) + index * 3_600_000).toISOString()
+    );
+    mockBuild.mockResolvedValue(summary({ remaining, stoppedBy: 'deadline' }));
+
+    const response = await GET(request('cron-secret'));
+
+    const logged = loggedLine(jest.mocked(warnExceptInTest)) as {
+      remaining: string[];
+      remainingCount: number;
+    };
+    expect(logged.remaining).toEqual(remaining.slice(0, 10));
+    expect(logged.remainingCount).toBe(14_000);
+    const [line] = jest.mocked(warnExceptInTest).mock.calls[0] as [string];
+    expect(line.length).toBeLessThan(2_000);
+    const body = (await response.json()) as { summary: typeof logged };
+    expect(body.summary.remaining).toEqual(remaining.slice(0, 10));
+    expect(body.summary.remainingCount).toBe(14_000);
   });
 
   test('logs a warning when an hour failed', async () => {

@@ -51,7 +51,7 @@ function ingest(
   replayMode?: ImportReplayMode,
   bulk?: readonly string[]
 ) {
-  return identityStoreSubjects(new IdentityStore(app), bulk).importAccount({
+  return identityStoreSubjects(new IdentityStore(app), undefined, bulk).importAccount({
     environment,
     workload,
     request,

@@ -269,6 +269,29 @@ describe('installErrorReporting', () => {
     expect(sentryMock.captureException).toHaveBeenCalledTimes(1);
   });
 
+  // The mark is the invocation, not the URL: a plain GET that settles while
+  // a probe to the same URL is still in flight must not ride on its mark.
+  it('still reports a plain GET that settles while a probe to the same URL is in flight', async () => {
+    const install = await loadInstallErrorReporting();
+    install();
+    const { withMcpSseProbeMarking } = await import('./mcp-sse-probe');
+    const clientFetch = withMcpSseProbeMarking(globalThis.fetch);
+    const url = 'https://tools.example.com/connect';
+
+    const { promise: probeResponse, resolve: settleProbe } = Promise.withResolvers<Response>();
+    baseFetch.mockImplementationOnce(() => probeResponse);
+    baseFetch.mockResolvedValue(new Response('', { status: 405 }));
+
+    const probe = clientFetch(url, { method: 'GET', headers: { Accept: 'text/event-stream' } });
+    await globalThis.fetch(url, { method: 'GET' });
+    expect(sentryMock.captureException).toHaveBeenCalledTimes(1);
+
+    settleProbe(new Response('', { status: 405 }));
+    await probe;
+    expect(sentryMock.captureException).toHaveBeenCalledTimes(1);
+    expect(sentryMock.addBreadcrumb).toHaveBeenCalledTimes(1);
+  });
+
   it('still reports a marked fetch’s non-probe GET and failing POST', async () => {
     const install = await loadInstallErrorReporting();
     install();

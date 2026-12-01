@@ -96,6 +96,13 @@ export type NetworkErrorContext = {
   statusText?: string;
   durationMs: number;
   error?: unknown;
+  /**
+   * The exact init object this invocation was fetched with, for
+   * {@link NetworkErrorFetchOptions.isExpectedAnswer} classifiers that key
+   * on per-invocation identity (never on its contents). Classifier-only:
+   * no report, breadcrumb, or fingerprint reads it.
+   */
+  init?: RequestInit;
 };
 
 export type NetworkErrorFetchOptions = {
@@ -1093,6 +1100,7 @@ export function createNetworkErrorFetch(
           statusText: response.statusText,
           durationMs: Date.now() - startedAt,
           ...(error === undefined ? {} : { error }),
+          ...(init === undefined ? {} : { init }),
         };
         if (isBatchEnvelopeWithoutError(context)) {
           return response;

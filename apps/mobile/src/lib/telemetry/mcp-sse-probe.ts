@@ -9,21 +9,23 @@
  * event — but only for the request the client actually made. This module is
  * the mark: the fetch an MCP client is handed is wrapped with
  * {@link withMcpSseProbeMarking}, which recognizes the probe from what the
- * SDK already sends and records it while it is in flight; the reporter
- * (`install-error-reporting.ts`) exempts only a marked probe. Deliberately
+ * SDK already sends and passes it on under an init object created for that
+ * one invocation; the reporter (`install-error-reporting.ts`) exempts only
+ * the invocation carrying a marked init. Identity, never the URL: a plain
+ * GET to the same endpoint while a probe is still in flight is a different
+ * invocation with an unmarked init, so it still reports. Deliberately
  * dependency-light — the chat modules and their node tests import it, so it
  * must never pull in the Sentry adapter.
  */
 
 import { type NetworkErrorContext } from '@/lib/telemetry/network-errors';
-import { requestUrlString } from '@/lib/telemetry/request-target';
 
 /**
- * In-flight marked probes, by request URL: how many to that URL have not
- * answered yet. Keyed by URL because that is all the reporter's context
- * carries; the method and answer are checked beside the mark.
+ * The init objects of marked probe invocations. Weak, so a mark lives
+ * exactly as long as the invocation that carries it — an abort or a throw
+ * needs no cleanup, and simultaneous probes never share a mark.
  */
-const mcpSseProbes = new Map<string, number>();
+const mcpSseProbeInits = new WeakSet<RequestInit>();
 
 const EVENT_STREAM_ACCEPT = 'text/event-stream';
 
@@ -49,38 +51,37 @@ function acceptOf(input: RequestInfo | URL, init?: RequestInit): string | undefi
 
 /**
  * The fetch an MCP client is handed, marking its SSE probes for the
- * reporter. Nothing on the wire changes: the mark is set from the request
- * the SDK already sends, and no other caller inherits the exemption.
+ * reporter. A probe is passed on under a fresh init object (a shallow copy:
+ * same method, headers, body, and signal — nothing on the wire changes)
+ * whose identity is the mark, so no other caller inherits the exemption.
  */
 export function withMcpSseProbeMarking(baseFetch: typeof fetch): typeof fetch {
-  return async (input, init) => {
+  return (input, init) => {
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
     const probe =
       method === 'GET' && acceptOf(input, init)?.trim().toLowerCase() === EVENT_STREAM_ACCEPT;
     if (!probe) {
       return baseFetch(input, init);
     }
-    const url = requestUrlString(input);
-    mcpSseProbes.set(url, (mcpSseProbes.get(url) ?? 0) + 1);
-    try {
-      return await baseFetch(input, init);
-    } finally {
-      const remaining = (mcpSseProbes.get(url) ?? 1) - 1;
-      if (remaining <= 0) {
-        mcpSseProbes.delete(url);
-      } else {
-        mcpSseProbes.set(url, remaining);
-      }
-    }
+    const markedInit: RequestInit = { ...init };
+    mcpSseProbeInits.add(markedInit);
+    return baseFetch(input, markedInit);
   };
 }
 
 /**
- * True for the one MCP answer the reporter exempts: a marked SSE probe
- * answered 405. An unmarked request — even a GET to the same URL — and
- * every other answer still name app code and are reported.
+ * True for the one MCP answer the reporter exempts: this invocation was a
+ * marked SSE probe (its init is in {@link mcpSseProbeInits}) and it answered
+ * 405. An unmarked invocation — even a GET to the same URL settling while a
+ * probe is in flight — and every other answer still name app code and are
+ * reported.
  */
 export function isMcpSseProbe(context: NetworkErrorContext): boolean {
   const method = context.method ?? 'GET';
-  return method === 'GET' && context.status === 405 && mcpSseProbes.has(context.url);
+  return (
+    method === 'GET' &&
+    context.status === 405 &&
+    context.init !== undefined &&
+    mcpSseProbeInits.has(context.init)
+  );
 }

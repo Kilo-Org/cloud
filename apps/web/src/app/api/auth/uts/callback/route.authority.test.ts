@@ -217,11 +217,10 @@ test('a launched subject is carried to the reservation', async () => {
   expect(lastReservation).toMatchObject({ kind: 'ready', expectedSubject: launchedSubject });
 });
 
-test('a binding without its signed subject cookie is stale before any exchange', async () => {
+test('a binding without a browser cookie still enforces the attempted subject', async () => {
   proof = { ...startProof, facts: { expected_subject: launchedSubject } } as BrowserContinuation;
-  const response = await callback();
-  expect(lastReservation).toEqual({ kind: 'stale' });
-  expect(response.status).toBe(400);
+  await callback();
+  expect(lastReservation).toMatchObject({ kind: 'ready', expectedSubject: launchedSubject });
 });
 
 test('a resumed callback with its continued attempt consumed keeps the subject', async () => {

@@ -23,7 +23,6 @@ import {
   type BrowserAuthority,
   type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { browserCohortBucket } from './browser-session-cohort';
 import { MOVE_ACCOUNT_PATH } from './guided-migration-config';
 import { PENDING_LINK_COOKIE } from './pending-link';
 
@@ -577,12 +576,6 @@ test.each([true, false])(
   }
 );
 
-const cohortId = (inside: boolean) => {
-  for (let counter = 0; ; counter += 1) {
-    const id = createHash('sha256').update(`cohort-${counter}`).digest('base64url');
-    if ((browserCohortBucket(id) < 10) === inside) return id;
-  }
-};
 const assignmentCookie = (response: Response) =>
   response.headers.getSetCookie().find(value => value.startsWith('__Host-kilo-web-cohort='));
 const assignedId = (cookie: string | undefined) =>

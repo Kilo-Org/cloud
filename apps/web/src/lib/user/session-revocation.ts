@@ -12,6 +12,7 @@ import {
 import type { db, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
+  credentialRemovalAuthorityEvent,
   enqueueUserAuthority,
   webAuthorityEnabled,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -110,10 +111,9 @@ export async function deleteUserPasskeys(
     await enqueueUserAuthority(
       tx,
       kiloUserId,
-      ...removed.map(({ credential_id }) => ({
-        kind: 'credential-removal' as const,
-        body: { actor: authorityActor, credential: { kind: 'passkey' as const, credential_id } },
-      }))
+      ...removed.map(({ credential_id }) =>
+        credentialRemovalAuthorityEvent({ kind: 'passkey', credential_id }, authorityActor)
+      )
     );
   }
   return removed.length;

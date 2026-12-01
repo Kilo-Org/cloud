@@ -76,6 +76,16 @@ export function userAuthorityActor(id: string | null | undefined, fallback: stri
   return id ? `user:${id}` : `system:${fallback}`;
 }
 
+export function credentialRemovalAuthorityEvent(
+  credential: Extract<UserAuthorityEvent, { kind: 'credential-removal' }>['body']['credential'],
+  actor: string
+): UserAuthorityEvent {
+  return {
+    kind: 'credential-removal',
+    body: { actor, credential, assurance: { kind: 'not_attested' } },
+  };
+}
+
 export function providerRemovalEvent(
   row: { provider: string; provider_account_id: string },
   actor: string
@@ -92,17 +102,14 @@ export function providerRemovalEvent(
     case 'linkedin':
     case 'workos':
     case 'email':
-      return {
-        kind: 'credential-removal',
-        body: {
-          actor,
-          credential: {
-            kind: 'identity',
-            provider: row.provider === 'claude' ? 'anthropic' : row.provider,
-            provider_subject: row.provider_account_id,
-          },
+      return credentialRemovalAuthorityEvent(
+        {
+          kind: 'identity',
+          provider: row.provider === 'claude' ? 'anthropic' : row.provider,
+          provider_subject: row.provider_account_id,
         },
-      };
+        actor
+      );
     default:
       return undefined;
   }

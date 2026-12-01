@@ -3,17 +3,13 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { eq, inArray, sql } from 'drizzle-orm';
 import {
+  kilocode_users,
   organizations,
   passkey_credentials,
   user_auth_provider,
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
-import {
-  createUtsAccountOperator,
-  UTS_ACCOUNT_IMPORT_PATH,
-  type AccountImportRequest,
-} from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUserAndGoogleAuth } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -25,6 +21,7 @@ import {
 import {
   enqueueSsoAuthority,
   enqueueUserAuthority,
+  primaryEmailAuthorityEvent,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { blockUser } from './block';
 import { unlinkAuthProviderFromUser } from './index';
@@ -35,10 +32,6 @@ import { deletePasskey } from '@/lib/auth/passkey';
 const proof = process.env.UTS_WEB_AUTHORITY_LOCAL_RECEIVER === 'on' ? describe : describe.skip;
 const issuer = 'http://127.0.0.1:8800';
 const send = createWebAuthoritySender({ issuer, mint: async scope => `uts-dev-sts:web:${scope}` });
-const importer = createUtsAccountOperator({
-  issuer,
-  mint: async ({ scope }) => `uts-dev-sts:web:${scope}`,
-});
 const drain = () => drainWebAuthority({ send, lookupSso: async () => null });
 const actor = 'system:proof';
 const fixtureIds: string[] = [];
@@ -58,8 +51,8 @@ async function snapshot(id: string) {
   return source.snapshot;
 }
 
-async function rawImport(body: AccountImportRequest) {
-  const response = await fetch(new URL(UTS_ACCOUNT_IMPORT_PATH, issuer), {
+async function rawImport(body: object) {
+  const response = await fetch(new URL('/internal/accounts/import', issuer), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -97,7 +90,10 @@ proof('Web primary to local UTS receiver', () => {
     );
     expect(await loadUtsAccountSnapshot(user.id)).not.toMatchObject({ outcome: 'snapshot' });
     // This can still import before the asynchronous deletion reaches UTS, so it is not a hold.
-    await expect(importer.importAccount(old)).resolves.toEqual({ outcome: 'imported' });
+    await expect(rawImport(old)).resolves.toMatchObject({
+      status: 200,
+      body: { outcome: 'imported', account_id: user.id },
+    });
     const rows = await db
       .select()
       .from(uts_web_authority_outbox)
@@ -154,7 +150,10 @@ proof('Web primary to local UTS receiver', () => {
       status: 409,
       body: { error: 'stale' },
     });
-    await expect(importer.importAccount(active)).resolves.toEqual({ outcome: 'imported' });
+    await expect(rawImport(active)).resolves.toMatchObject({
+      status: 200,
+      body: { outcome: 'imported', account_id: user.id },
+    });
   });
 
   it('writes a credential fence for an unimported Web account using the exact removed legacy identifier', async () => {
@@ -180,10 +179,13 @@ proof('Web primary to local UTS receiver', () => {
     );
     await expect(drain()).resolves.toMatchObject({ done: 1 });
     await expect(rawImport(old)).resolves.toMatchObject({ status: 409, body: { error: 'stale' } });
-    await expect(importer.importAccount(fresh)).resolves.toEqual({ outcome: 'imported' });
+    await expect(rawImport(fresh)).resolves.toMatchObject({
+      status: 200,
+      body: { outcome: 'imported', account_id: user.id },
+    });
   });
 
-  it('fences a previously captured passkey after the legacy credential is removed', async () => {
+  it('fences the stale passkey snapshot and requires recovery for an unattested downgrade', async () => {
     process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await setupUser();
     const credentialId = randomBytes(32).toString('base64url');
@@ -203,7 +205,29 @@ proof('Web primary to local UTS receiver', () => {
     expect(fresh.source_version).toBeGreaterThan(old.source_version);
     await expect(drain()).resolves.toMatchObject({ done: 1 });
     await expect(rawImport(old)).resolves.toMatchObject({ status: 409, body: { error: 'stale' } });
-    await expect(importer.importAccount(fresh)).resolves.toEqual({ outcome: 'imported' });
+    await expect(rawImport(fresh)).resolves.toMatchObject({
+      status: 409,
+      body: { outcome: 'refused', error: 'credential_recovery_required' },
+    });
+  });
+
+  it('refuses an older snapshot after the primary mailbox authority moves', async () => {
+    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+    const user = await setupUser();
+    const old = await snapshot(user.id);
+    const updated = `${randomUUID()}@gmail.com`;
+    await db.transaction(async tx => {
+      await tx
+        .update(kilocode_users)
+        .set({ google_user_email: updated })
+        .where(eq(kilocode_users.id, user.id));
+      await enqueueUserAuthority(tx, user.id, primaryEmailAuthorityEvent(updated, actor));
+    });
+    await expect(drain()).resolves.toMatchObject({ done: 1 });
+    await expect(rawImport(old)).resolves.toMatchObject({ status: 409, body: { error: 'stale' } });
+    await expect(loadUtsAccountSnapshot(user.id)).resolves.toMatchObject({
+      outcome: 'unverified_primary_email',
+    });
   });
 
   it('does not mistake a pre-import membership fence for membership synchronization', async () => {

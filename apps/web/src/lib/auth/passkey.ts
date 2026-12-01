@@ -32,6 +32,7 @@ import {
 } from '@kilocode/web-shared/lib/drizzle';
 import { isWebSessionCurrent } from '@kilocode/web-shared/lib/web-session-revocation';
 import {
+  credentialRemovalAuthorityEvent,
   enqueueUserAuthority,
   webAuthorityEnabled,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -824,13 +825,14 @@ export async function deletePasskey(
       )
       .returning({ id: passkey_credentials.id, name: passkey_credentials.name });
     if (deleted && 'rollback' in executor) {
-      await enqueueUserAuthority(executor, kiloUserId, {
-        kind: 'credential-removal',
-        body: {
-          actor: `user:${kiloUserId}`,
-          credential: { kind: 'passkey', credential_id: credentialId },
-        },
-      });
+      await enqueueUserAuthority(
+        executor,
+        kiloUserId,
+        credentialRemovalAuthorityEvent(
+          { kind: 'passkey', credential_id: credentialId },
+          `user:${kiloUserId}`
+        )
+      );
     }
     return deleted ?? null;
   }

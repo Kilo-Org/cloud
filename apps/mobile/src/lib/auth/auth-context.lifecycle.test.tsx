@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import type * as AuthContextModule from './auth-context';
 import type * as ContextScopeModule from '../context-scope';
 import type * as TokenOwnerModule from './token-owner';
+import type * as UtsProtocolModule from './uts-protocol';
 import {
   ATTEST_KEY_ID_KEY,
   AUTH_TOKEN_KEY,
@@ -17,6 +18,13 @@ import {
 } from '@/lib/storage-keys';
 import { type AuthSignOutCause } from './sign-out-telemetry';
 import { clearRecentPrs } from '@/lib/pr-review/recent-prs';
+
+const uts = vi.hoisted(() => ({ authorize: vi.fn(), renew: vi.fn(), revoke: vi.fn() }));
+vi.mock('./uts-login', () => ({ authorizeMobile: uts.authorize }));
+vi.mock('./uts-protocol', async importOriginal => {
+  const actual = await importOriginal<typeof UtsProtocolModule>();
+  return { ...actual, requestUtsTokens: uts.renew, revokeMobileGrant: uts.revoke };
+});
 
 // The mobile-app gate runs `vitest related` over ~170 files concurrently with
 // the device stack, so every real timer in this file stretches several-fold.
@@ -518,6 +526,7 @@ vi.mock('@/lib/storage-keys', () => ({
 
 vi.mock('@/lib/config', () => ({
   API_BASE_URL: 'https://api.example.com',
+  WEB_BASE_URL: 'http://localhost:3000',
   SESSION_INGEST_WS_URL: 'wss://ingest.example.com',
   // The E2E fault hook stays closed: these cases drive the failure through
   // the SecureStore mock instead.
@@ -533,6 +542,7 @@ vi.mock('react-native', () => ({
 
 type AuthContextValue = {
   token: string | undefined;
+  utsUserId: string | undefined;
   isLoading: boolean;
   sessionEnded: boolean;
   authEpoch: number;
@@ -540,6 +550,7 @@ type AuthContextValue = {
   restoreFailed: boolean;
   retryRestore: () => void;
   signIn: (token: string, refreshToken?: string, expiresIn?: number) => Promise<void>;
+  signInWithUts: (signal: AbortSignal) => Promise<void>;
   signOut: (ended?: boolean, cause?: AuthSignOutCause) => Promise<void>;
 };
 
@@ -3666,4 +3677,70 @@ describe('session restoration after provider remount', () => {
     expect(restored.getCtx().token).toBeUndefined();
     expect(restored.getCtx().restoreFailed).toBe(false);
   });
+});
+
+it('keeps an aborted UTS sign-in unrestorable when retirement and revoke cannot complete', async () => {
+  vi.stubEnv('EXPO_PUBLIC_MOBILE_TOKEN_ISSUER', 'uts');
+  const originalRead = hoisted.secureStore.getItemAsync.getMockImplementation();
+  const originalWrite = hoisted.secureStore.setItemAsync.getMockImplementation();
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+    if (originalRead) {
+      hoisted.secureStore.getItemAsync.mockImplementation(originalRead);
+    }
+    if (originalWrite) {
+      hoisted.secureStore.setItemAsync.mockImplementation(originalWrite);
+    }
+  });
+  const staged = Promise.withResolvers<undefined>();
+  const unblock = Promise.withResolvers<undefined>();
+  const storageKey = 'mobile.uts.credentials.v1.development';
+  const records = new Map<string, string>();
+  const refreshToken = `kilo_rt_${'A'.repeat(65)}`;
+  uts.authorize.mockResolvedValue({
+    key: 'a'.repeat(64),
+    refreshToken,
+    subject: { userId: 'owned-fixture' },
+    tokens: new Map(),
+  });
+  uts.revoke.mockRejectedValue(new Error('offline'));
+  hoisted.secureStore.getItemAsync.mockImplementation(async (name: string) => {
+    await Promise.resolve();
+    return records.get(name) ?? null;
+  });
+  let writes = 0;
+  hoisted.secureStore.setItemAsync.mockImplementation(async (name: string, value: string) => {
+    if (name === storageKey) {
+      writes += 1;
+      if (writes > 1) {
+        throw new Error('keychain unavailable after the first write');
+      }
+      staged.resolve(undefined);
+      await unblock.promise;
+    }
+    records.set(name, value);
+  });
+
+  const first = await mountAndGetContext();
+  const controller = new AbortController();
+  await act(async () => {
+    const signIn = first.ctx.signInWithUts(controller.signal);
+    await staged.promise;
+    controller.abort();
+    unblock.resolve(undefined);
+    await signIn;
+  });
+  expect(first.getCtx()).toMatchObject({ isSigningOut: false, utsUserId: undefined });
+  expect(writes).toBe(1);
+  expect(uts.revoke).toHaveBeenCalledWith(refreshToken);
+  first.unmount();
+
+  const restarted = await mountAndGetContext();
+  expect(restarted.getCtx()).toMatchObject({
+    isLoading: false,
+    restoreFailed: false,
+    utsUserId: undefined,
+  });
+  expect(uts.renew).not.toHaveBeenCalled();
+  restarted.unmount();
 });

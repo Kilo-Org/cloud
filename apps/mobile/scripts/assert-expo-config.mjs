@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -212,9 +213,16 @@ if (args.config !== undefined) {
   }
 } else {
   try {
+    const childEnv = { ...process.env };
+    const fromApp = createRequire(join(mobileDir, 'package.json'));
+    const fromExpo = createRequire(fromApp.resolve('expo/package.json'));
+    const cliDir = dirname(fromExpo.resolve('@expo/cli/package.json'));
+    const { getConfigEnvMode, loadEnvFiles } = fromExpo(join(cliDir, 'build/src/utils/nodeEnv.js'));
+    loadEnvFiles(mobileDir, { mode: getConfigEnvMode(), silent: true });
     raw = execFileSync('npx', ['expo', 'config', '--json'], {
       cwd: mobileDir,
       encoding: 'utf8',
+      env: childEnv,
       stdio: ['ignore', 'pipe', 'inherit'],
     });
   } catch (error) {

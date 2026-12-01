@@ -9,33 +9,52 @@ import { Image } from '@/components/ui/image';
 import { Text } from '@/components/ui/text';
 import { useAuth } from '@/lib/auth/auth-context';
 
-type SignInPhase = 'idle' | 'signing-in' | 'failed';
+type ReadyPhase = { kind: 'idle' } | { kind: 'session-ended' };
+type SignInPhase =
+  | ReadyPhase
+  | { kind: 'signing-in'; controller: AbortController }
+  | { kind: 'failed' };
 
 export function UtsLogin() {
+  const { sessionEnded } = useAuth();
+  const initial: ReadyPhase = sessionEnded ? { kind: 'session-ended' } : { kind: 'idle' };
+  return <UtsLoginForm key={initial.kind} initial={initial} />;
+}
+
+function UtsLoginForm({ initial }: { readonly initial: ReadyPhase }) {
   const { t } = useTranslation();
-  const { signInWithUts, sessionEnded } = useAuth();
-  const [phase, setPhase] = useState<SignInPhase>('idle');
-  const attempt = useRef<AbortController | null>(null);
-  useEffect(() => () => attempt.current?.abort(), []);
+  const { signInWithUts } = useAuth();
+  const [phase, setPhase] = useState<SignInPhase>(initial);
+  const current = useRef<SignInPhase>(initial);
+  useEffect(
+    () => () => {
+      if (current.current.kind === 'signing-in') {
+        current.current.controller.abort();
+      }
+    },
+    []
+  );
+
+  function publish(next: SignInPhase) {
+    current.current = next;
+    setPhase(next);
+  }
 
   async function signIn() {
-    if (attempt.current !== null) {
+    if (current.current.kind === 'signing-in') {
       return;
     }
     const controller = new AbortController();
-    attempt.current = controller;
-    setPhase('signing-in');
+    publish({ kind: 'signing-in', controller });
     try {
       await signInWithUts(controller.signal);
       if (!controller.signal.aborted) {
-        setPhase('idle');
+        publish(initial);
       }
     } catch {
       if (!controller.signal.aborted) {
-        setPhase('failed');
+        publish({ kind: 'failed' });
       }
-    } finally {
-      attempt.current = null;
     }
   }
 
@@ -44,14 +63,14 @@ export function UtsLogin() {
       <View className="w-full max-w-sm items-center gap-3">
         <Image source={logo} className="h-16 w-16" accessibilityLabel={t('login.logo')} />
         <Text variant="h3">{t('login.welcome')}</Text>
-        {phase === 'failed' || (phase === 'idle' && sessionEnded) ? (
+        {phase.kind === 'failed' || phase.kind === 'session-ended' ? (
           <Text accessibilityRole="alert" className="text-center text-destructive">
-            {phase === 'failed' ? t('login.couldNotCompleteSignIn') : t('login.sessionEnded')}
+            {phase.kind === 'failed' ? t('login.couldNotCompleteSignIn') : t('login.sessionEnded')}
           </Text>
         ) : null}
-        <Button disabled={phase === 'signing-in'} onPress={signIn}>
+        <Button disabled={phase.kind === 'signing-in'} onPress={signIn}>
           <Text>
-            {phase === 'signing-in'
+            {phase.kind === 'signing-in'
               ? t('login.startingSignIn')
               : t('login.openSignInPageInBrowser')}
           </Text>

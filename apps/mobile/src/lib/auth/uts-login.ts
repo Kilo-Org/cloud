@@ -11,8 +11,8 @@ import { addUtsAttestation } from './uts-attestation';
 import { openMobileUtsBrowser } from './uts-browser';
 import { MOBILE_SCOPES, MOBILE_UTS_REDIRECT, mobileUtsConfig } from './uts-config';
 import { createDpopKey, dpopThumbprint, randomOAuthValue, sha256Base64url } from './uts-dpop';
+import { MobileUtsError } from './uts-error';
 import {
-  MobileUtsError,
   readScopedTokens,
   refreshGrantSchema,
   requestUtsTokens,

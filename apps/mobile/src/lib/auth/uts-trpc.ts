@@ -1,14 +1,12 @@
 import { type MobileRouter } from '@kilocode/trpc/mobile';
 import { httpBatchLink, httpLink, splitLink, type TRPCLink } from '@trpc/client';
-import { fetch } from 'expo/fetch';
 import { z } from 'zod';
 
 import { isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { buildAuthHeaders } from './auth-header';
 import { ORGANIZATIONS_SCOPE, PROFILE_SCOPE } from './uts-config';
-import { MobileUtsError } from './uts-protocol';
-import { mobileAccessToken } from './uts-session';
+import { MobileUtsError } from './uts-error';
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
 import { WEB_BASE_URL } from '@/lib/config';
 
@@ -26,6 +24,8 @@ function scopedBatch(scope: string): TRPCLink<MobileRouter> {
       if (opList.some(op => op.context.mobileAuthEpoch !== epoch)) {
         throw new MobileUtsError('superseded');
       }
+      // Resolve the native credential store only when a UTS request is sent.
+      const { mobileAccessToken } = await import('./uts-session');
       const token = await mobileAccessToken(scope, WEB_BASE_URL, epoch);
       if (!isCurrentAuthEpoch(epoch) || isSignOutTeardownActive()) {
         throw new MobileUtsError('superseded');
@@ -33,6 +33,7 @@ function scopedBatch(scope: string): TRPCLink<MobileRouter> {
       return { ...buildAuthHeaders(token), ...buildClientMetadataHeaders() };
     },
     fetch: async (input, init) => {
+      const { fetch } = await import('expo/fetch');
       const response = await fetch(requestUrl.parse(input), {
         method: init?.method,
         headers: init?.headers,

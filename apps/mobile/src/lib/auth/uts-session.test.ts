@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
 import { setSignOutTeardownActive } from './auth-transition-state';
 import { ORGANIZATIONS_SCOPE, PROFILE_SCOPE } from './uts-config';
-import * as protocol from './uts-protocol';
+import { MobileUtsError } from './uts-error';
+import type * as protocol from './uts-protocol';
 import {
   mobileAccessToken,
   type MobileUtsSession,
@@ -93,7 +94,7 @@ beforeEach(() => {
 describe('mobile UTS grant ownership', () => {
   it('persists only the private refresh grant and reopens it with scoped DPoP renewal', async () => {
     deps.requestUtsTokens.mockResolvedValue(issued(PROFILE_SCOPE));
-    await persistMobileGrant(newSession());
+    await persistMobileGrant(newSession(), new AbortController().signal);
     expect([...deps.store.keys()]).toEqual([grantKey]);
     const restored = await restoreMobileGrant();
     expect(restored?.subject).toEqual(subject);
@@ -140,12 +141,10 @@ describe('mobile UTS grant ownership', () => {
     const refused = vi.fn<(epoch: number) => Promise<void>>().mockResolvedValue(undefined);
     const remove = setMobileGrantRefusedHandler(refused);
     publishMobileGrant(newSession(), epoch);
-    deps.requestUtsTokens.mockRejectedValueOnce(
-      new protocol.MobileUtsError('temporarily_unavailable')
-    );
+    deps.requestUtsTokens.mockRejectedValueOnce(new MobileUtsError('temporarily_unavailable'));
     await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toThrow();
     expect(refused).not.toHaveBeenCalled();
-    deps.requestUtsTokens.mockRejectedValueOnce(new protocol.MobileUtsError('invalid_grant'));
+    deps.requestUtsTokens.mockRejectedValueOnce(new MobileUtsError('invalid_grant'));
     await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toThrow();
     expect(refused).toHaveBeenCalledExactlyOnceWith(epoch);
     remove();
@@ -153,14 +152,17 @@ describe('mobile UTS grant ownership', () => {
 
   it('never restores a locally retired grant and completes pending revoke before storing another', async () => {
     const session = newSession();
-    await persistMobileGrant(session);
+    await persistMobileGrant(session, new AbortController().signal);
     publishMobileGrant(session, currentAuthEpoch());
     deps.revokeMobileGrant.mockRejectedValueOnce(new Error('offline'));
     await retireMobileGrant();
     expect(await restoreMobileGrant()).toBeNull();
     expect(deps.requestUtsTokens).not.toHaveBeenCalled();
     expect(deps.store.get(grantKey)).not.toContain(key);
-    await persistMobileGrant({ ...session, refreshToken: `kilo_rt_${'B'.repeat(65)}` });
+    await persistMobileGrant(
+      { ...session, refreshToken: `kilo_rt_${'B'.repeat(65)}` },
+      new AbortController().signal
+    );
     expect(deps.revokeMobileGrant.mock.calls).toEqual([[refreshToken], [refreshToken]]);
     expect(deps.store.get(grantKey)).not.toContain(refreshToken);
   });

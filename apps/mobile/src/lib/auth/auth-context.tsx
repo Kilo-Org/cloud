@@ -48,6 +48,7 @@ import {
 import {
   clearActiveToken,
   getActiveToken,
+  isSignOutTeardownActive,
   setActiveToken,
   setSignOutTeardownActive,
 } from '@/lib/auth/token-owner';
@@ -59,15 +60,8 @@ import {
   readStoredValueSafe,
 } from '@/lib/auth/secure-store-value';
 import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
-import { MobileUtsError, revokeMobileGrant } from '@/lib/auth/uts-protocol';
-import {
-  type MobileUtsSession,
-  persistMobileGrant,
-  publishMobileGrant,
-  restoreMobileGrant,
-  retireMobileGrant,
-  setMobileGrantRefusedHandler,
-} from '@/lib/auth/uts-session';
+import { MobileUtsError } from '@/lib/auth/uts-error';
+import { type MobileUtsSession } from '@/lib/auth/uts-session';
 import { type AuthSignOutCause, reportAuthBranch } from '@/lib/auth/sign-out-telemetry';
 import { chainSave } from '@/lib/hooks/save-chain';
 import { isProtectedDataAvailable, whenProtectedDataAvailable } from '@/lib/protected-data';
@@ -263,6 +257,8 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           if (sequence !== restoreSequence.current) {
             return;
           }
+          // Only the selected native arm loads SecureStore for UTS.
+          const { restoreMobileGrant, publishMobileGrant } = await import('@/lib/auth/uts-session');
           let session: MobileUtsSession | null = null;
           let ended = false;
           try {
@@ -468,146 +464,140 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     // a sign-in queued behind an in-flight sign-out lands only after the
     // full teardown, and a sign-out queued behind a sign-in signs that new
     // session out (documented, correct FIFO semantics).
+    const utsStore = credential.kind === 'uts' ? await import('@/lib/auth/uts-session') : null;
     await chainSave('auth-transition', async () => {
-      if (
-        credential.kind === 'uts' &&
-        (credential.signal.aborted || !isCurrentAuthEpoch(credential.epoch))
-      ) {
-        throw new MobileUtsError('superseded');
-      }
-      // Close admission before publishing the pending generation or writing credentials.
-      setSignOutTeardownActive(true);
-      setSignOutActive(true);
-      bumpAuthEpoch();
-      beginAuthenticatedOwner();
-      // Blank the prior account's glanceable surface before any credential
-      // persist, so a direct account switch never shows the previous account.
-      writeSignedOutSnapshotAndEnd();
-      // Unregister the prior account's activity tokens (Live Activity /
-      // push-to-start) BEFORE persisting the new credentials, so the
-      // unregister runs under the old token owner's auth. This never revokes
-      // the device session or unregisters the Expo push token (logout-only).
-      if (credential.kind === 'legacy') {
-        await unregisterActivityTokensAndTombstone();
-      }
-      setAuthEpoch(currentAuthEpoch());
-      setToken(undefined);
-      clearActiveToken();
-      // Clear behind any in-flight hint write before persisting new credentials.
-      // If this fails, fail sign-in closed: a restart must never restore B's
-      // token alongside A's cache identity, even before B's getMe can answer.
-      await deleteAccountMetadata(ACTIVE_USER_ID_KEY);
-      // The Personal-choice marker is the same account-scoped selection
-      // state as the organization key: a login — including a direct account
-      // switch — must resolve its own default instead of inheriting the
-      // prior account's explicit Personal choice. Awaited before the new
-      // credentials publish, while still inside the FIFO auth-transition
-      // run, so the provider's restore can never read the prior account's
-      // marker.
-      await deleteAccountMetadata(ORGANIZATION_PERSONAL_STORAGE_KEY);
-      // Clear backend credentials durably before publishing another account.
-      // A terminated sign-in must not restore B with A's backend credentials.
-      await deleteAccountMetadata(CHAT_BACKENDS_KEY);
-      if (credential.kind === 'uts' && credential.signal.aborted) {
-        throw new MobileUtsError('superseded');
-      }
-      // As before, bind a legacy attempt's pending deep link before persistence.
-      if (credential.kind === 'legacy') {
-        setCurrentDeepLinkUserId(readUserIdFromToken(credential.token));
-      }
-      const epoch = currentAuthEpoch();
-      let published = false;
-      if (credential.kind === 'uts') {
-        await persistMobileGrant(credential.session);
-        if (credential.signal.aborted) {
-          await retireMobileGrant();
+      let restoreUtsFences: (() => void) | undefined = undefined;
+      try {
+        if (
+          credential.kind === 'uts' &&
+          (credential.signal.aborted || !isCurrentAuthEpoch(credential.epoch))
+        ) {
           throw new MobileUtsError('superseded');
         }
-        published = isCurrentAuthEpoch(epoch);
-      } else {
-        published = await persistSignInCredentialsAtEpoch(
-          credential.token,
-          credential.refreshToken,
-          {
+        if (credential.kind === 'uts' && utsStore) {
+          const previousTeardown = isSignOutTeardownActive();
+          const previousSignOut = isSignOutActive();
+          restoreUtsFences = () => {
+            setSignOutTeardownActive(previousTeardown);
+            setSignOutActive(previousSignOut);
+          };
+          setSignOutTeardownActive(true);
+          setSignOutActive(true);
+          await utsStore.persistMobileGrant(credential.session, credential.signal, async () => {
+            await deleteAccountMetadata(ACTIVE_USER_ID_KEY);
+            await deleteAccountMetadata(ORGANIZATION_PERSONAL_STORAGE_KEY);
+            await deleteAccountMetadata(CHAT_BACKENDS_KEY);
+            await Promise.allSettled([releaseChatsForAccountSwitch()]);
+          });
+        }
+        // Close admission before publishing the pending generation or writing credentials.
+        setSignOutTeardownActive(true);
+        setSignOutActive(true);
+        bumpAuthEpoch();
+        beginAuthenticatedOwner();
+        // Blank the prior account's glanceable surface before any credential
+        // persist, so a direct account switch never shows the previous account.
+        writeSignedOutSnapshotAndEnd();
+        // Unregister the prior account's activity tokens (Live Activity /
+        // push-to-start) BEFORE persisting the new credentials, so the
+        // unregister runs under the old token owner's auth. This never revokes
+        // the device session or unregisters the Expo push token (logout-only).
+        if (credential.kind === 'legacy') {
+          await unregisterActivityTokensAndTombstone();
+        }
+        setAuthEpoch(currentAuthEpoch());
+        setToken(undefined);
+        clearActiveToken();
+        // Clear behind any in-flight hint write before persisting new credentials.
+        if (credential.kind === 'legacy') {
+          await deleteAccountMetadata(ACTIVE_USER_ID_KEY);
+          await deleteAccountMetadata(ORGANIZATION_PERSONAL_STORAGE_KEY);
+          await deleteAccountMetadata(CHAT_BACKENDS_KEY);
+          setCurrentDeepLinkUserId(readUserIdFromToken(credential.token));
+        }
+        const epoch = currentAuthEpoch();
+        const published =
+          credential.kind === 'uts' ||
+          (await persistSignInCredentialsAtEpoch(credential.token, credential.refreshToken, {
             expiresIn: credential.expiresIn,
-          }
-        );
-      }
-      // A sign-in superseded by a newer sign-in or sign-out while its
-      // credential write was fenced must not clear the signed-out guard,
-      // update React auth state, or run login side effects.
-      if (!published || !isCurrentAuthEpoch(epoch)) {
-        return;
-      }
-      // Clear the guard so a later refused refresh can sign out again.
-      isSignedOutReference.current = false;
-      setSessionEnded(false);
-      trackEvent('login');
-      resetPurchaseErrorToastDedup();
-      // A direct account switch must not keep the prior account's query
-      // cache: the org list is keyed account-independently, so a stale list
-      // would otherwise drive a false lost-org blank in the org fence.
-      // A direct account switch must not keep the prior account's running
-      // chats, which outlive any screen. A release that fails can never hold
-      // up the account signing in.
-      await Promise.allSettled([releaseChatsForAccountSwitch()]);
-      if (credential.kind === 'uts' && credential.signal.aborted) {
-        await retireMobileGrant();
-        throw new MobileUtsError('superseded');
-      }
-      queryClient.clear();
-      if (credential.kind === 'uts') {
-        publishMobileGrant(credential.session, epoch);
-        setCurrentDeepLinkUserId(credential.session.subject.userId);
-        setUtsUserId(credential.session.subject.userId);
-      } else {
-        setToken(credential.token);
-      }
-      // The teardown window and the sign-out fence close only here, after
-      // the new credentials are published: a request from the previous
-      // session that settles between the await above and this block carries
-      // its own refusal, and must not raise the blocked-account explanation
-      // (or any other previous-session state) over the account just signed
-      // in. React batches the same synchronous block into one render, so the
-      // read-cache mount subscribes on the first new-session commit exactly
-      // as before.
-      setSignOutTeardownActive(false);
-      // A successful sign-in is the one event that proves the block no
-      // longer applies, so it clears the blocked-account explanation the
-      // signed-out surface would otherwise keep showing.
-      setBlockedAccountExplanation(null);
-      // The sign-out fence opens so the read-cache mount can subscribe for
-      // the new session, and the reactive `isSigningOut` follows the same
-      // flag.
-      setSignOutActive(false);
-      // A Quick Action tapped while the app was signed out parks its launch
-      // URL natively, and the signed-in launcher mount is its only reader.
-      // Take the account-independent destination before the teardown below
-      // clears the launcher surfaces, and stage it for the account that just
-      // signed in, so the tap still lands where it points. The parked URL has
-      // no deadline while a captured link is live, so an occupied slot keeps
-      // the destination the person actually opened.
-      const parkedLaunchUrl = takeAccountIndependentLaunchUrl();
-      const parkedLaunchHref =
-        parkedLaunchUrl === null ? null : resolveIncomingUrl(parkedLaunchUrl);
-      if (parkedLaunchHref !== null && getPendingDeepLinkSnapshot() === null) {
-        setPendingDeepLink(parkedLaunchHref, 'universal-link');
-      }
-      // Every account boundary drops the session-scoped local state: trusted
-      // hosts, image confirms, media caches, temp copies, and the device-wide
-      // records that belong to an account (the OS launcher surfaces and the
-      // durable last-opened-session and last-route records). It runs in the
-      // same synchronous block as the token publish, ahead of every read a
-      // derived surface performs.
-      clearSessionScopedState();
-      // The sign-in form's drafts belong to the attempt that just succeeded,
-      // whatever provider finished it; a later signed-out screen must not
-      // prefill the previous attempt's address or SSO banner. The token is
-      // already published, so a keychain write that fails here may not undo
-      // the sign-in: the retirement is left as an obligation, reported, and
-      // retried on the sign-out path before that screen can draw.
-      if (credential.kind === 'legacy') {
-        await retireLoginAttempt();
+          }));
+        // A sign-in superseded by a newer sign-in or sign-out while its
+        // credential write was fenced must not clear the signed-out guard,
+        // update React auth state, or run login side effects.
+        if (!published || !isCurrentAuthEpoch(epoch)) {
+          return;
+        }
+        // Clear the guard so a later refused refresh can sign out again.
+        isSignedOutReference.current = false;
+        setSessionEnded(false);
+        trackEvent('login');
+        resetPurchaseErrorToastDedup();
+        // A direct account switch must not keep the prior account's query
+        // cache: the org list is keyed account-independently, so a stale list
+        // would otherwise drive a false lost-org blank in the org fence.
+        // A direct account switch must not keep the prior account's running
+        // chats, which outlive any screen. A release that fails can never hold
+        // up the account signing in.
+        if (credential.kind === 'legacy') {
+          await Promise.allSettled([releaseChatsForAccountSwitch()]);
+        }
+        queryClient.clear();
+        if (credential.kind === 'uts') {
+          utsStore?.publishMobileGrant(credential.session, epoch);
+          setCurrentDeepLinkUserId(credential.session.subject.userId);
+          setUtsUserId(credential.session.subject.userId);
+        } else {
+          setToken(credential.token);
+        }
+        // The teardown window and the sign-out fence close only here, after
+        // the new credentials are published: a request from the previous
+        // session that settles between the await above and this block carries
+        // its own refusal, and must not raise the blocked-account explanation
+        // (or any other previous-session state) over the account just signed
+        // in. React batches the same synchronous block into one render, so the
+        // read-cache mount subscribes on the first new-session commit exactly
+        // as before.
+        setSignOutTeardownActive(false);
+        // A successful sign-in is the one event that proves the block no
+        // longer applies, so it clears the blocked-account explanation the
+        // signed-out surface would otherwise keep showing.
+        setBlockedAccountExplanation(null);
+        // The sign-out fence opens so the read-cache mount can subscribe for
+        // the new session, and the reactive `isSigningOut` follows the same
+        // flag.
+        setSignOutActive(false);
+        restoreUtsFences = undefined;
+        // A Quick Action tapped while the app was signed out parks its launch
+        // URL natively, and the signed-in launcher mount is its only reader.
+        // Take the account-independent destination before the teardown below
+        // clears the launcher surfaces, and stage it for the account that just
+        // signed in, so the tap still lands where it points. The parked URL has
+        // no deadline while a captured link is live, so an occupied slot keeps
+        // the destination the person actually opened.
+        const parkedLaunchUrl = takeAccountIndependentLaunchUrl();
+        const parkedLaunchHref =
+          parkedLaunchUrl === null ? null : resolveIncomingUrl(parkedLaunchUrl);
+        if (parkedLaunchHref !== null && getPendingDeepLinkSnapshot() === null) {
+          setPendingDeepLink(parkedLaunchHref, 'universal-link');
+        }
+        // Every account boundary drops the session-scoped local state: trusted
+        // hosts, image confirms, media caches, temp copies, and the device-wide
+        // records that belong to an account (the OS launcher surfaces and the
+        // durable last-opened-session and last-route records). It runs in the
+        // same synchronous block as the token publish, ahead of every read a
+        // derived surface performs.
+        clearSessionScopedState();
+        // The sign-in form's drafts belong to the attempt that just succeeded,
+        // whatever provider finished it; a later signed-out screen must not
+        // prefill the previous attempt's address or SSO banner. The token is
+        // already published, so a keychain write that fails here may not undo
+        // the sign-in: the retirement is left as an obligation, reported, and
+        // retried on the sign-out path before that screen can draw.
+        if (credential.kind === 'legacy') {
+          await retireLoginAttempt();
+        }
+      } finally {
+        restoreUtsFences?.();
       }
     });
   }, []);
@@ -627,9 +617,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       if (!MOBILE_USES_UTS) {
         throw new MobileUtsError('uts_disabled');
       }
+      const epoch = currentAuthEpoch();
       // Only the native browser arm loads the Expo attestation and crypto modules.
       const { authorizeMobile } = await import('@/lib/auth/uts-login');
-      const epoch = currentAuthEpoch();
       const session = await authorizeMobile(signal);
       if (!session) {
         return;
@@ -637,6 +627,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       try {
         await publishSignIn({ kind: 'uts', session, epoch, signal });
       } catch (error) {
+        const { revokeMobileGrant } = await import('@/lib/auth/uts-protocol');
         await revokeMobileGrant(session.refreshToken).catch(() => undefined);
         if (!signal.aborted) {
           throw error;
@@ -679,6 +670,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       setSignOutActive(true);
       if (MOBILE_USES_UTS) {
         try {
+          const { retireMobileGrant } = await import('@/lib/auth/uts-session');
           await retireMobileGrant();
         } catch {
           isSignedOutReference.current = false;
@@ -858,11 +850,22 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
   // performRefresh handles concurrent callers via its own single-flight lock.
   useEffect(() => {
     if (MOBILE_USES_UTS) {
-      return setMobileGrantRefusedHandler(async epoch => {
-        if (isCurrentAuthEpoch(epoch)) {
-          await signOut(true, 'session_ended');
+      const subscription = new AbortController();
+      let unregister: (() => void) | undefined = undefined;
+      void (async () => {
+        const { setMobileGrantRefusedHandler } = await import('@/lib/auth/uts-session');
+        if (!subscription.signal.aborted) {
+          unregister = setMobileGrantRefusedHandler(async epoch => {
+            if (isCurrentAuthEpoch(epoch)) {
+              await signOut(true, 'session_ended');
+            }
+          });
         }
-      });
+      })();
+      return () => {
+        subscription.abort();
+        unregister?.();
+      };
     }
     const handler = async () => {
       // A refusal another caller's rotation discarded still ends this session.

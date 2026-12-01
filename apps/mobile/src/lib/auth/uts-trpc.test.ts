@@ -18,7 +18,16 @@ it('never batches different scopes or dispatches unsupported tRPC procedures', a
     await Promise.resolve();
     return Response.json([{ result: { data: {} } }]);
   });
-  deps.mobileAccessToken.mockResolvedValueOnce('first-scope').mockResolvedValueOnce('second-scope');
+  deps.mobileAccessToken.mockImplementation(async (scope: string) => {
+    await Promise.resolve();
+    if (scope === PROFILE_SCOPE) {
+      return 'profile-credential';
+    }
+    if (scope === ORGANIZATIONS_SCOPE) {
+      return 'organizations-credential';
+    }
+    throw new Error('unexpected scope');
+  });
   const epoch = currentAuthEpoch();
   const context = { mobileAuthEpoch: epoch };
   const settled = await Promise.allSettled([
@@ -40,11 +49,25 @@ it('never batches different scopes or dispatches unsupported tRPC procedures', a
   expect(deps.fetch).toHaveBeenCalledTimes(2);
   expect(deps.fetch).toHaveBeenCalledWith(
     'http://localhost:3000/api/trpc/user.getMe?batch=1',
-    expect.objectContaining({ method: 'POST', credentials: 'omit', redirect: 'error' })
+    expect.objectContaining({
+      method: 'POST',
+      credentials: 'omit',
+      redirect: 'error',
+      headers: expect.objectContaining({
+        Authorization: ['Bearer', 'profile-credential'].join(' '),
+      }),
+    })
   );
   expect(deps.fetch).toHaveBeenCalledWith(
     'http://localhost:3000/api/trpc/organizations.list?batch=1',
-    expect.objectContaining({ method: 'POST', credentials: 'omit', redirect: 'error' })
+    expect.objectContaining({
+      method: 'POST',
+      credentials: 'omit',
+      redirect: 'error',
+      headers: expect.objectContaining({
+        Authorization: ['Bearer', 'organizations-credential'].join(' '),
+      }),
+    })
   );
 
   deps.fetch.mockClear();

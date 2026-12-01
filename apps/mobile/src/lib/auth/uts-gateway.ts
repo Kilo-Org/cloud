@@ -3,7 +3,7 @@ import { fetch } from 'expo/fetch';
 
 import { currentAuthEpoch } from './auth-epoch';
 import { GATEWAY_SCOPE, mobileUtsConfig } from './uts-config';
-import { MobileUtsError } from './uts-protocol';
+import { MobileUtsError } from './uts-error';
 import { mobileAccessToken } from './uts-session';
 
 export async function fetchPersonalGatewayModels() {

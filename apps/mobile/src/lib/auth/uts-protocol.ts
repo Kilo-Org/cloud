@@ -15,20 +15,12 @@ import { fetch } from 'expo/fetch';
 import { z } from 'zod';
 
 import { mobileUtsConfig } from './uts-config';
+import { MobileUtsError } from './uts-error';
 
 const endpointDeadlineMs = 15_000;
 export const refreshGrantSchema = z
   .string()
   .regex(new RegExp(`^${UTS_REFRESH_TOKEN_PREFIX}[A-Za-z0-9_-]{65}$`));
-
-export class MobileUtsError extends Error {
-  readonly code: string;
-
-  constructor(code: string) {
-    super('Mobile authorization request was refused');
-    this.code = code;
-  }
-}
 
 export async function requestUtsTokens(
   key: string,

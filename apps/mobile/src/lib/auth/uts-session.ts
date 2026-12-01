@@ -7,8 +7,8 @@ import { isSignOutTeardownActive } from './auth-transition-state';
 import { readStoredValueWithRetry } from './secure-store-read';
 import { deleteStoredValue, writeStoredValue } from './secure-store-value';
 import { MOBILE_SCOPES, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
+import { MobileUtsError } from './uts-error';
 import {
-  MobileUtsError,
   readScopedTokens,
   refreshGrantSchema,
   requestUtsTokens,
@@ -95,12 +95,36 @@ export async function restoreMobileGrant(): Promise<MobileUtsSession | null> {
   return { key, refreshToken, subject, tokens };
 }
 
-export async function persistMobileGrant(session: MobileUtsSession): Promise<void> {
+function assertSignInNotCancelled(signal: AbortSignal): void {
+  if (signal.aborted) {
+    throw new MobileUtsError('superseded');
+  }
+}
+
+export async function persistMobileGrant(
+  session: MobileUtsSession,
+  signal: AbortSignal,
+  prepareAccount?: () => Promise<void>
+): Promise<void> {
+  assertSignInNotCancelled(signal);
+  if (active && isCurrentAuthEpoch(active.epoch)) {
+    throw new MobileUtsError('superseded');
+  }
+  await prepareAccount?.();
+  assertSignInNotCancelled(signal);
   const previous = await readRecord();
   if (previous !== null) {
     await clearRevokedRecord(previous.refreshToken);
   }
   const { key, refreshToken } = session;
+  // A cancellation during this write can leave only a revocation obligation,
+  // never a restorable session. The final write starts the irrevocable commit.
+  await writeStoredValue(
+    storeKey(),
+    JSON.stringify({ kind: 'revoking', refreshToken }),
+    storageOptions
+  );
+  assertSignInNotCancelled(signal);
   await writeStoredValue(
     storeKey(),
     JSON.stringify({ kind: 'grant', key, refreshToken }),

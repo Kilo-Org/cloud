@@ -8,6 +8,7 @@ import {
   AuthorityHoldRefusalSchema,
   AuthorityHoldStateSchema,
   type CredentialRemovalRequest,
+  importContinuityProvider,
   type SubjectOperation,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
@@ -280,7 +281,8 @@ export function identityStoreSubjects(
               verified_identities: request.verified_identities.filter(
                 identity =>
                   identity.continuity !== undefined ||
-                  additionalBulkProviders.includes(identity.provider)
+                  additionalBulkProviders.includes(identity.provider) ||
+                  importContinuityProvider(identity.provider) === undefined
               ),
             };
       const admission = continuity ? await continuity.admits(governed) : 'admitted';

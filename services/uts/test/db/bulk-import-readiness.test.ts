@@ -354,6 +354,7 @@ it('reads one request-scoped registration for the admitted bulk receiver', async
   ) {
     const bulk = bulkReadinessDeps(env, config, context, reader);
     if (bulk === null) throw new Error('bulk receiver was not admitted');
+    expect(await bulk.ready(true)).toBe(true);
     const email = `bulk-continuity-${id}@example.test`;
     return await bulk.subjects.subjects(store =>
       store.importAccount({

@@ -255,12 +255,12 @@ export async function handleRequest(
       pathname === UTS_ACCOUNT_IMPORT_PATH ||
       pathname === BULK_READINESS_PATH ||
       pathname === BULK_HEARTBEAT_PATH
-        ? bulkReadinessDeps(env, config, ctx)
+        ? bulkReadinessDeps(env, config, ctx, importContinuity)
         : null,
     importSsoPolicyEnabled: env.UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE === 'on',
     serviceTokens: mint.serviceTokens,
     canary,
-    subjects: subjectDeps(env, ctx, config, undefined, importContinuity),
+    subjects: subjectDeps(env, ctx, config, importContinuity),
     readImportContinuity: importContinuity.read,
   });
   if (internal !== null) return internal;

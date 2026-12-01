@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { STS_ISSUERS, serviceSubject } from '@kilocode/sts-contracts';
 import { type AccountImportRequest, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
@@ -11,6 +11,7 @@ import {
   bulkReadinessDeps,
 } from '../../src/subjects/bulk-readiness';
 import { subjectDeps } from '../../src/subjects/deps';
+import { importContinuityFor } from '../../src/subjects/import-continuity';
 import { handleInternalRequest } from '../../src/subjects/routes';
 import { TestDatabase } from './harness';
 
@@ -297,4 +298,100 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
   expect((await owner.query('SELECT id FROM uts.accounts ORDER BY id')).rows).toEqual(
     [ordinary.app_user_id, workos.app_user_id].sort().map(id => ({ id }))
   );
+});
+
+it('reads one request-scoped registration for the admitted bulk receiver', async () => {
+  const context: ExecutionContext = { waitUntil() {}, passThroughOnException() {}, props: {} };
+  const config: UtsConfig = {
+    environment: 'production',
+    endpoints: UTS_ENDPOINTS.production,
+    jurisdiction: 'eu',
+    relyingParty: { rpId: 'app.kilo.ai', origins: ['https://app.kilo.ai'] },
+    managerBaseUrl: null,
+    loginRotation: { status: 'off' },
+    guidedMigration: { webOrigin: 'https://app.kilo.ai' },
+  };
+  const vars = {
+    SIGNIN_OPENAI_CLIENT_ID: 'fixture-openai-uts',
+    SIGNIN_OPENAI_CLIENT_SECRET: 'fixture-secret',
+  };
+  const version = `sha256:${createHash('sha256').update('reviewed-openai').digest('hex')}`;
+  const pair = {
+    sourceEnvironment: 'production' as const,
+    basis: 'public_oidc_subject' as const,
+    evidence: 'fixture-openai',
+    legacy: { issuer: 'https://auth.openai.com', clientId: 'fixture-openai-web', teamId: null },
+    uts: { issuer: 'https://auth.openai.com', clientId: vars.SIGNIN_OPENAI_CLIENT_ID, teamId: null },
+    utsRegistrationVersion: version,
+  };
+  const qualified = {
+    UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: JSON.stringify({ openai: pair }),
+    UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: JSON.stringify({ openai: version }),
+  };
+  const env = {
+    IDENTITY_STORE: { connectionString: database.url('uts_app_a') },
+    UTS_AUTHORITY_SYNC_MODE: 'on',
+    UTS_CREDENTIAL_REMOVAL_SYNC_MODE: 'on',
+    UTS_AUTHORITY_HOLD_MODE: 'on',
+    UTS_WEB_AUTHORITY_CALLERS: 'on',
+    UTS_ACCOUNT_IMPORT_BULK_RECEIVER: 'on',
+    UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS: 'openai',
+    ...qualified,
+  } as Env;
+  const continuity = (secretState: 'fresh' | 'unavailable' = 'fresh') =>
+    importContinuityFor({ ...vars, ...qualified }, config, async () =>
+      secretState === 'fresh'
+        ? {
+            status: 'read',
+            values: { SIGNIN_OPENAI_CLIENT_SECRET: 'fixture-secret' },
+          }
+        : { status: 'unavailable' }
+    );
+  async function importWith(
+    reader: ReturnType<typeof continuity>,
+    claim: typeof pair,
+    id = randomUUID()
+  ) {
+    const bulk = bulkReadinessDeps(env, config, context, reader);
+    if (bulk === null) throw new Error('bulk receiver was not admitted');
+    const email = `bulk-continuity-${id}@example.test`;
+    return await bulk.subjects.subjects(store =>
+      store.importAccount({
+        environment: 'production',
+        workload: 'web',
+        rpId: config.relyingParty.rpId,
+        request: {
+          app_user_id: id,
+          primary_email: email,
+          status: 'active',
+          verified_identities: [
+            {
+              provider: 'openai',
+              provider_subject: `openai-${id}`,
+              verified_email: null,
+              workos_connection_id: null,
+              linked_at: '2025-03-04T05:06:07.000Z',
+              continuity: claim,
+            },
+            {
+              provider: 'email',
+              provider_subject: email,
+              verified_email: email,
+              workos_connection_id: null,
+              linked_at: '2025-03-04T05:06:07.000Z',
+            },
+          ],
+          sso_authority: null,
+          passkeys: [],
+          source_version: 1,
+        },
+      })
+    );
+  }
+
+  expect(await importWith(continuity(), pair)).toMatchObject({ outcome: 'imported' });
+  expect(
+    await importWith(continuity(), { ...pair, utsRegistrationVersion: `sha256:${'f'.repeat(64)}` })
+  ).toEqual({ outcome: 'refused', error: 'provider_continuity_mismatch' });
+  expect(await importWith(continuity('unavailable'), pair)).toEqual({ outcome: 'unavailable' });
 });

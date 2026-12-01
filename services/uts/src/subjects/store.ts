@@ -230,8 +230,8 @@ const CountSchema = z.object({ acknowledged: z.number().int().nonnegative() });
 /** Every subject statement over one identity-store connection. */
 export function identityStoreSubjects(
   store: IdentityStore,
-  additionalBulkProviders?: readonly string[],
-  continuity?: ImportContinuity
+  continuity?: ImportContinuity,
+  additionalBulkProviders?: readonly string[]
 ): SubjectStore {
   async function one<Row extends z.ZodType>(
     text: string,

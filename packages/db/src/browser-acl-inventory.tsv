@@ -1524,7 +1524,7 @@ services/uts/src/feed/UtsFeedDO.ts	9f07e9ec1306ef284eef38b3e8e8929472b86024c6e63
 services/uts/src/%67rants/binding.ts	3aff819d1ecceac544fbd551f20bd1b34a03d99c14c1938b30e80e672fae3a2e	none
 services/uts/src/%67rants/store.ts	593b397725fa20f19e35fba1ae4438e1242f4060bbb05b9bdf6d885912f735bf	none
 services/uts/src/home-widget/exchange.ts	72dad027c429289439bdbcac618dd24dc91051aa3d1a5658488cd86ab6c318bd	none
-services/uts/src/http.ts	8e55c90c03357cbc1707df5490edabd83408a24745669879de078dbf4be15868	none
+services/uts/src/http.ts	acea8b813b8c49ff5ccfc110e28c49475de407d1e31f664660226c617d3a67e4	none
 services/uts/src/keys/signer-choice.ts	b4b863a7498e725defc6d1cac95b53981b4ac72b15fe1c4a7dc8dc335ebc9135	none
 services/uts/src/manager/config.ts	d34bd89fd7f805cfe230f5bc3c07ebd29e18406e72771112455d9c159abbc319	none
 services/uts/src/metadata/authorization-server.ts	43e00cdf5239bbe1609fa94f015b15634b3f782c501f66ef82fd5b4ab911894d	none
@@ -1552,8 +1552,8 @@ services/uts/src/signin/providers/exchange.ts	419cabc6877f9fd28147b637821176f7b7
 services/uts/src/signin/providers/specs.ts	cdb2fac8d4b452f68630e1038257879d2dea9b41ee4ecac3d115d45db4333a80	none
 services/uts/src/signin/store.ts	cab8022c899c28e3ec63d258b66527304c259a3a79bd0bb2fec449651c6f029b	none
 services/uts/src/sts-callers.ts	c839e7ba39f5190aede0507e0a57ff488c5c6a90578a10817632b2f939432344	none
-services/uts/src/subjects/bulk-readiness.ts	680dbe1633d8c5a835a99c854e72e990cc2b9e6e4b48807bcae9e253e5cb7031	none
-services/uts/src/subjects/deps.ts	2958c6f98519c9da5c794517423a9a3cefd545bd02e381581178c109f66533d2	none
+services/uts/src/subjects/bulk-readiness.ts	f877a0ef5ff9dee7cae0946d1d267ce9b23765369947838e0662936a53166057	none
+services/uts/src/subjects/deps.ts	e28eb3e4dc7c16a023289ab047877b8f7fb468bcc99eada03c809b7f2d51e817	none
 services/uts/src/third-party/consent.ts	be381684583cce3650ddd0a5f16d51fe1da89313d09040b0e387fa369f66f5e5	none
 services/uts/src/third-party/metadata.ts	c5a672809e74f74b997f9f5d351c6cb64bf39961b96c9f47f6da0d7ed7d8024c	none
 services/uts/src/third-party/store.ts	445be4a0f01736fc9ddff5c5643cb11e100ff9b224c6bf981c034b38ac69d555	none
@@ -1567,7 +1567,7 @@ services/uts/test/db/attestation.test.ts	3a5eda6760ab6feff0c1fb72fa314ef5cf2c89c
 services/uts/test/db/audit-maintenance.test.ts	4e4e2e225b6ccf8f35ffd5d1891af7bbbdd3b937a493e0509a2994f7a2c393c4	none
 services/uts/test/db/audit-outbox.test.ts	a839559b238ab972d58cd3f1d18a3644d0b4f47449bf63466a1c5784335ab102	none
 services/uts/test/db/bot-token.test.ts	b8cc9a49bb2a248d4abf66880c3b3b10b1503005294222e2e319642402d39a0f	none
-services/uts/test/db/bulk-import-readiness.test.ts	f5fdcc6fdcf3499df1f5eb896ae910db7779a0c22c368753711b90392c2f1d6e	none
+services/uts/test/db/bulk-import-readiness.test.ts	9a522fd1e49e112f3279b754c568fe559819c1dbb75c7574e3a2f622522aa051	none
 services/uts/test/db/ci-token.test.ts	fd093faf0c7738ef19f7d8f46dbb8ebec0e6d6cdac9c396c27a46ff5d8606e3a	none
 services/uts/test/db/client.test.ts	2b32261e9010869cd09be1a9760c05ae150965001405bfcd6b6b5918cd384825	none
 services/uts/test/db/constraints.test.ts	4555245a18f7152038c8491b0366b0e00857e1b9a6a421d8945c4b55642f932c	none

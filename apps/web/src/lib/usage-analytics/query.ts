@@ -150,18 +150,24 @@ const ORGANIZATION_COLUMN = sql.raw('u.organization_numeric_id');
  * Scope conditions over numeric ids. Authorization is checked before this
  * runs; this only narrows rows. A text id with no numeric id matches nothing,
  * and usage without an account (a NULL user) never matches a user or
- * organization scope.
+ * organization scope. Returns null when the scope can match no row, such as an
+ * organization the replica does not have yet, so callers can skip the query.
  */
 export function scopeConditions(
   filters: UsageAnalyticsFilters,
   ctxUserId: string,
   ids: NumericIds
-): SQL[] {
+): SQL[] | null {
   const conditions: SQL[] = [];
+  let matchesNothing = false;
+  const requireIn = (column: SQL, numericIds: number[]) => {
+    if (numericIds.length === 0) matchesNothing = true;
+    conditions.push(numericIn(column, numericIds));
+  };
   const addUserFilters = () => {
     conditions.push(sql`${USER_COLUMN} IS NOT NULL`);
     if (filters.userIds && filters.userIds.length > 0) {
-      conditions.push(numericIn(USER_COLUMN, numericIdsOf(ids.users, filters.userIds)));
+      requireIn(USER_COLUMN, numericIdsOf(ids.users, filters.userIds));
     }
     if (filters.excludedUserIds && filters.excludedUserIds.length > 0) {
       conditions.push(numericNotIn(USER_COLUMN, numericIdsOf(ids.users, filters.excludedUserIds)));
@@ -169,28 +175,22 @@ export function scopeConditions(
   };
 
   if (filters.organizationIds && filters.organizationIds.length > 0) {
-    conditions.push(
-      numericIn(ORGANIZATION_COLUMN, numericIdsOf(ids.organizations, filters.organizationIds))
-    );
+    requireIn(ORGANIZATION_COLUMN, numericIdsOf(ids.organizations, filters.organizationIds));
     addUserFilters();
-    return conditions;
-  }
-  if (filters.organizationId) {
-    conditions.push(
-      numericIn(ORGANIZATION_COLUMN, numericIdsOf(ids.organizations, [filters.organizationId]))
-    );
+  } else if (filters.organizationId) {
+    requireIn(ORGANIZATION_COLUMN, numericIdsOf(ids.organizations, [filters.organizationId]));
     if (filters.viewAs === 'self') {
-      conditions.push(numericIn(USER_COLUMN, numericIdsOf(ids.users, [ctxUserId])));
+      requireIn(USER_COLUMN, numericIdsOf(ids.users, [ctxUserId]));
     } else {
       addUserFilters();
     }
-    return conditions;
+  } else {
+    requireIn(USER_COLUMN, numericIdsOf(ids.users, [ctxUserId]));
+    if (filters.personalScope === 'personal-only') {
+      conditions.push(sql`${ORGANIZATION_COLUMN} IS NULL`);
+    }
   }
-  conditions.push(numericIn(USER_COLUMN, numericIdsOf(ids.users, [ctxUserId])));
-  if (filters.personalScope === 'personal-only') {
-    conditions.push(sql`${ORGANIZATION_COLUMN} IS NULL`);
-  }
-  return conditions;
+  return matchesNothing ? null : conditions;
 }
 
 // ---------------------------------------------------------------------------

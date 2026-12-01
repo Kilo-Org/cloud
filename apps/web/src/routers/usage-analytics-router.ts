@@ -22,7 +22,7 @@ import {
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { parseBenchmarkProjectId } from '@kilocode/auto-routing-contracts';
 import { timedUsageQuery } from '@/lib/usage-query';
-import { getUsageCoverage, type UsageCoverage } from '@/lib/usage-analytics/coverage';
+import { getUsageCoverage } from '@/lib/usage-analytics/coverage';
 import {
   dimensionConditions,
   groupedUsageSql,
@@ -144,24 +144,6 @@ async function ensureScopeAccess(ctx: TRPCContext, filters: UsageAnalyticsFilter
 // Query execution
 // ---------------------------------------------------------------------------
 
-const USAGE_UNAVAILABLE_MESSAGE = 'Usage data temporarily unavailable';
-
-async function loadCoverage(route: string): Promise<UsageCoverage | null> {
-  try {
-    return await getUsageCoverage();
-  } catch {
-    console.error(
-      JSON.stringify({
-        type: 'usage_query_error',
-        route,
-        queryLabel: 'coverage',
-        reason: 'query_failed',
-      })
-    );
-    throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: USAGE_UNAVAILABLE_MESSAGE });
-  }
-}
-
 /**
  * Authorizes the request, then returns the `usage_hourly` window it reads:
  * widened to the granularity's buckets and clamped to the built coverage.
@@ -169,11 +151,10 @@ async function loadCoverage(route: string): Promise<UsageCoverage | null> {
  */
 async function authorizeAndResolveWindow(
   ctx: TRPCContext,
-  filters: UsageAnalyticsFilters,
-  route: string
+  filters: UsageAnalyticsFilters
 ): Promise<HourWindow | null> {
   await ensureScopeAccess(ctx, filters);
-  return resolveHourWindow(filters, await loadCoverage(route));
+  return resolveHourWindow(filters, await getUsageCoverage());
 }
 
 /**
@@ -208,11 +189,9 @@ async function queryUsage(
     },
     async tx => {
       const ids = await resolveNumericIds(tx, scopeIdsToResolve(filters, ctx.user.id));
-      const where = whereSql(
-        window,
-        scopeConditions(filters, ctx.user.id, ids),
-        dimensionConditions(filters)
-      );
+      const scope = scopeConditions(filters, ctx.user.id, ids);
+      if (!scope) return [];
+      const where = whereSql(window, scope, dimensionConditions(filters));
       const result = await tx.execute<Record<string, unknown>>(statement(where));
       return result.rows;
     }
@@ -374,7 +353,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
   getCoverage: baseProcedure
     .output(CoverageOutputSchema)
     .query(async (): Promise<CoverageOutput> => {
-      const coverage = await loadCoverage('usageAnalytics.getCoverage');
+      const coverage = await getUsageCoverage();
       return { startDate: coverage?.startDate ?? null, endDate: coverage?.endDate ?? null };
     }),
 
@@ -383,7 +362,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .output(SummaryOutputSchema)
     .query(async ({ input, ctx }): Promise<SummaryOutput> => {
       const route = 'usageAnalytics.getSummary';
-      const window = await authorizeAndResolveWindow(ctx, input, route);
+      const window = await authorizeAndResolveWindow(ctx, input);
       if (!window) return summaryFromRow(undefined, input);
 
       const [row] = await queryUsage(
@@ -406,7 +385,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .output(TimeseriesOutputSchema)
     .query(async ({ input, ctx }) => {
       const route = 'usageAnalytics.getTimeseries';
-      const window = await authorizeAndResolveWindow(ctx, input, route);
+      const window = await authorizeAndResolveWindow(ctx, input);
       if (!window) return { timeseries: [], effectiveGranularity: input.granularity };
 
       const { splitBy } = input;
@@ -447,7 +426,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .output(BreakdownOutputSchema)
     .query(async ({ input, ctx }) => {
       const route = 'usageAnalytics.getBreakdown';
-      const window = await authorizeAndResolveWindow(ctx, input, route);
+      const window = await authorizeAndResolveWindow(ctx, input);
       if (!window) return { breakdown: [], totalValue: 0, effectiveGranularity: input.granularity };
 
       const keyColumn = `dim_${input.dimension}`;
@@ -495,7 +474,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .output(TableOutputSchema)
     .query(async ({ input, ctx }) => {
       const route = 'usageAnalytics.getTable';
-      const window = await authorizeAndResolveWindow(ctx, input, route);
+      const window = await authorizeAndResolveWindow(ctx, input);
       if (!window) return { rows: [], effectiveGranularity: input.granularity };
 
       const groupBy: Dimension[] = [...new Set(input.groupBy)];
@@ -578,7 +557,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
         pools: [],
         hasMorePools: false,
       };
-      const window = await authorizeAndResolveWindow(ctx, filters, route);
+      const window = await authorizeAndResolveWindow(ctx, filters);
       if (!window) return empty;
 
       // `per_model` groups to one row per (pool, concrete model). `pooled` adds
@@ -676,7 +655,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
         }
 
         pool.models.push({
-          model: stringValue(row.model) || 'Unknown model',
+          model: stringValue(row.model),
           costMicrodollars: toSafeNumber(row.cost),
           requestCount: toSafeNumber(row.request_count),
         });

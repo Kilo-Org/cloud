@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { USAGE_HOURLY_START } from '@/lib/usage-hourly-rollup';
+import { timedUsageQuery } from '@/lib/usage-query';
 
 const HOUR_MS = 60 * 60 * 1000;
 // Hours are built by a 15-minute cron, so a short cache delays new data by at
@@ -81,8 +82,18 @@ export function computeUsageCoverage({
 }
 
 async function loadUsageCoverage(now: number): Promise<UsageCoverage | null> {
-  const result = await readDb.execute<{ month_start: string; hours: number; latest_hour: string }>(
-    sql`
+  const rows = await timedUsageQuery(
+    {
+      db: readDb,
+      route: 'usageAnalytics.coverage',
+      queryLabel: 'coverage',
+      scope: 'user',
+      period: null,
+      omitErrorMessage: true,
+    },
+    async tx => {
+      const result = await tx.execute<{ month_start: string; hours: number; latest_hour: string }>(
+        sql`
       SELECT
         to_char(date_trunc('month', hour, 'UTC') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"00:00:00.000"Z"') AS month_start,
         count(*)::int AS hours,
@@ -91,9 +102,12 @@ async function loadUsageCoverage(now: number): Promise<UsageCoverage | null> {
       WHERE hour >= ${USAGE_HOURLY_START}::timestamptz
       GROUP BY 1
     `
+      );
+      return result.rows;
+    }
   );
-  const months = result.rows.map(row => ({ monthStart: row.month_start, hours: row.hours }));
-  const latestHour = result.rows.reduce<string | null>(
+  const months = rows.map(row => ({ monthStart: row.month_start, hours: row.hours }));
+  const latestHour = rows.reduce<string | null>(
     (latest, row) => (latest === null || row.latest_hour > latest ? row.latest_hour : latest),
     null
   );

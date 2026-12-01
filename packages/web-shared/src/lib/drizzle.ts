@@ -567,7 +567,7 @@ async function primaryUrlOnFirstUse(): Promise<string> {
       'The server secret read is not installed, so the database URL source cannot be selected'
     );
   }
-  const url = await readServerSecret(POSTGRES_URL_VARIABLE, getEnvVariable(POSTGRES_URL_VARIABLE));
+  const url = await readServerSecret(POSTGRES_URL_VARIABLE);
   return computeDatabaseUrl(url);
 }
 

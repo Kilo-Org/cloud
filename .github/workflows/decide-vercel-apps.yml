@@ -3,6 +3,10 @@ name: Decide Vercel Apps
 on:
   workflow_call:
     inputs:
+      use_sts:
+        description: 'Read project tokens from STS instead of caller secrets'
+        required: true
+        type: boolean
       target_environment:
         description: 'Environment whose serving deployments decide the two apps'
         required: true
@@ -12,9 +16,7 @@ on:
         required: true
         type: string
     secrets:
-      # Legacy source of the two project tokens, read only while
-      # vars.VERCEL_DECISION_SECRET_SOURCE is not `sts`. They stay optional: a run
-      # without them stages both apps.
+      # Legacy source only. Both tokens stay optional: a run without them stages both apps.
       VERCEL_APP_TOKEN:
         description: 'Vercel token for the kilocode-app project'
         required: false
@@ -42,11 +44,8 @@ permissions:
 # checks out the candidate and installs packages, with no token permission and
 # no STS read.
 #
-# vars.VERCEL_DECISION_SECRET_SOURCE selects the token source. Unset, or any
-# value other than `sts`, reads the two legacy workflow_call secrets. `sts`
-# reads the `ci-vercel-decision` bundle. A selected source has no fallback: when
-# the bundle read fails, this workflow stages both apps rather than reading a
-# stored secret.
+# The caller selects the credential source before passing any secrets. When
+# use_sts is true, a failed bundle read stages both apps, never falls back.
 jobs:
   verify:
     # Guard: privileged workflow — only the canonical repo may run it.
@@ -109,7 +108,7 @@ jobs:
       # apps. It never falls back to the legacy secrets.
       - name: Read the project tokens from STS
         id: bundle
-        if: vars.VERCEL_DECISION_SECRET_SOURCE == 'sts'
+        if: inputs.use_sts
         continue-on-error: true
         uses: ./.github/actions/sts-bundle
         with:
@@ -141,8 +140,8 @@ jobs:
         env:
           TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
           WORKFLOW_FINGERPRINT: ${{ steps.fingerprint.outputs.sha }}
-          APP_TOKEN: ${{ steps.bundle.outputs.VERCEL_TOKEN_APP || (vars.VERCEL_DECISION_SECRET_SOURCE != 'sts' && secrets.VERCEL_APP_TOKEN) || '' }}
-          AI_GATEWAY_TOKEN: ${{ steps.bundle.outputs.VERCEL_TOKEN_AI_GATEWAY || (vars.VERCEL_DECISION_SECRET_SOURCE != 'sts' && secrets.VERCEL_AI_GATEWAY_TOKEN) || '' }}
+          APP_TOKEN: ${{ inputs.use_sts && steps.bundle.outputs.VERCEL_TOKEN_APP || !inputs.use_sts && secrets.VERCEL_APP_TOKEN || '' }}
+          AI_GATEWAY_TOKEN: ${{ inputs.use_sts && steps.bundle.outputs.VERCEL_TOKEN_AI_GATEWAY || !inputs.use_sts && secrets.VERCEL_AI_GATEWAY_TOKEN || '' }}
           VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
           APP_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID_APP }}
           AI_GATEWAY_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID_AI_GATEWAY }}

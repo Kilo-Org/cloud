@@ -207,9 +207,6 @@ export const GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME = getEnvVariable(
 export const GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS = getEnvVariable(
   'GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS'
 );
-export const GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY = getEnvVariable(
-  'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY'
-);
 
 // Bouncer: configurable signup and inference admission, plus payment and usage evidence. Bouncer
 // runs in production only, so a Vercel production deployment defaults to it and a Vercel preview

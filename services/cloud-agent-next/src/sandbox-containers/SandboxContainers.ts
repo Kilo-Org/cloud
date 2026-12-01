@@ -189,6 +189,8 @@ const WRAPPER_READINESS_POLL_MS = 1_000;
 /** Bounds one snapshot capture. The environment coordinator's wait is a backstop over this. */
 export const SNAPSHOT_CAPTURE_TIMEOUT_MS = 5 * 60_000;
 const DESTROY_TIMEOUT_MS = 30_000;
+const SUPERVISOR_SHUTDOWN_TIMEOUT_MS = 10_000;
+const SIGTERM = 15;
 
 /**
  * One line per capture, with how long the platform snapshot took and its size
@@ -399,7 +401,7 @@ export class SandboxContainers extends DurableObject<Env> {
       { sandboxId: this.sandboxNameForLog(), previousState: stored.state },
       'warn'
     );
-    if ((await this.stopRecord(stored)) === 'retryable') {
+    if ((await this.finishStop(await this.markStopping(stored))) === 'retryable') {
       throw new Error('Container from a superseded allocation could not be destroyed');
     }
     return this.readRecord();
@@ -927,7 +929,14 @@ export class SandboxContainers extends DurableObject<Env> {
     await billing?.billingForceStop(generation);
   }
 
-  async stop(allocationRef: string): Promise<'terminal' | 'retryable'> {
+  stop(allocationRef: string): Promise<'terminal' | 'retryable'> {
+    return this.stopAllocation(allocationRef, SUPERVISOR_SHUTDOWN_TIMEOUT_MS);
+  }
+
+  private async stopAllocation(
+    allocationRef: string,
+    shutdownTimeoutMs = 0
+  ): Promise<'terminal' | 'retryable'> {
     for (const pending of this.pendingStarts) {
       if (pending.allocationRef === allocationRef) {
         pending.controller.abort(new ContainersLaunchInterruptedError());
@@ -941,25 +950,22 @@ export class SandboxContainers extends DurableObject<Env> {
         return stopPath('other_allocation', 'terminal');
       }
       if (record.allocationRef !== ref) return stopPath('other_allocation_stopping', 'retryable');
-      return this.stopRecord(record);
+      return this.finishStop(
+        await this.markStopping(record),
+        record.state === 'running' ? shutdownTimeoutMs : 0
+      );
     });
   }
 
-  /** Persist `stopping` for the record's allocation, then destroy the container. */
-  private async stopRecord(record: ContainersRecord): Promise<'terminal' | 'retryable'> {
-    if (record.state === 'stopping') {
-      if (record.stopOpId === null) {
-        await this.writeRecord({ ...record, stopOpId: crypto.randomUUID() });
-      }
-      return this.finishStop(record);
-    }
+  private async markStopping(record: ContainersRecord): Promise<ContainersRecord> {
+    if (record.state === 'stopping' && record.stopOpId !== null) return record;
     const stopping: ContainersRecord = {
       ...record,
       state: 'stopping',
       stopOpId: crypto.randomUUID(),
     };
     await this.writeRecord(stopping);
-    return this.finishStop(stopping);
+    return stopping;
   }
 
   async ensureLeaseAtLeast(allocationRef: string, ms: number): Promise<void> {
@@ -1347,7 +1353,7 @@ export class SandboxContainers extends DurableObject<Env> {
 
   private async observeMainProcess(
     container: Container,
-    command: ProviderStartupCommand,
+    command: ProviderStartupCommand | undefined,
     deadlineAt: number
   ): Promise<MainProcessObservation> {
     let phase: MainProcessProbePhase | undefined = Date.now() < deadlineAt ? 'exec' : undefined;
@@ -1491,7 +1497,32 @@ export class SandboxContainers extends DurableObject<Env> {
     };
   }
 
-  private async finishStop(record: ContainersRecord): Promise<'terminal' | 'retryable'> {
+  private async requestSupervisorShutdown(container: Container, deadlineAt: number) {
+    const observation = await this.observeMainProcess(container, undefined, deadlineAt);
+    const timeoutMs = remainingMs(deadlineAt);
+    if (timeoutMs === 0) return 'deadline';
+    if (observation.identity !== 'supervisor' || !container.running) return 'no_supervisor';
+    try {
+      // PID 1 forwards TERM to the wrapper and waits for its final uploads.
+      container.signal(SIGTERM);
+    } catch {
+      return 'signal_failed';
+    }
+    let timedOut = false;
+    try {
+      await withTimeout(container.monitor(), timeoutMs, 'supervisor shutdown timed out', () => {
+        timedOut = true;
+      });
+      return 'exited';
+    } catch {
+      return timedOut ? 'deadline' : 'monitor_failed';
+    }
+  }
+
+  private async finishStop(
+    record: ContainersRecord,
+    shutdownTimeoutMs = 0
+  ): Promise<'terminal' | 'retryable'> {
     const container = this.ctx.container;
     if (!container) {
       // A missing container only proves cleanup for a record that never reached
@@ -1506,24 +1537,46 @@ export class SandboxContainers extends DurableObject<Env> {
       await this.settleBillingAtStop(record);
       return stopPath('no_container_not_started', 'terminal');
     }
+    const stopStartedAt = Date.now();
+    const graceful =
+      shutdownTimeoutMs > 0 && container.running
+        ? await this.requestSupervisorShutdown(container, stopStartedAt + shutdownTimeoutMs)
+        : 'not_attempted';
+    if (graceful === 'exited') {
+      const stoppedAtMs = Date.now();
+      await this.completeStop(stoppedAtMs);
+      return stopPath('supervisor_stopped', 'terminal', { stopMs: stoppedAtMs - stopStartedAt });
+    }
     const destroyStartedAt = Date.now();
     const stoppedAtMs = container.running ? destroyStartedAt : undefined;
     try {
-      await withTimeout(container.destroy(), DESTROY_TIMEOUT_MS, 'container destroy timed out');
+      await withTimeout(
+        container.destroy(),
+        remainingMs(stopStartedAt + DESTROY_TIMEOUT_MS),
+        'container destroy timed out'
+      );
     } catch (error) {
       // A timed-out destroy has no late callback; the phase is cleared only by a
       // later stop that observes the destroy resolve.
       return stopPath('destroy_failed', 'retryable', {
         destroyMs: Date.now() - destroyStartedAt,
+        graceful,
         running: container.running,
         errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
         cause: error instanceof Error ? diagnosticCause(error.message) : 'unknown',
       });
     }
+    await this.completeStop(stoppedAtMs);
+    return stopPath('destroyed', 'terminal', {
+      destroyMs: Date.now() - destroyStartedAt,
+      graceful,
+    });
+  }
+
+  private async completeStop(stoppedAtMs: number | undefined): Promise<void> {
     const current = await this.readRecord();
     await this.writeRecord(this.terminalRecord(current));
     await this.settleBillingAtStop(current, stoppedAtMs);
-    return stopPath('destroyed', 'terminal', { destroyMs: Date.now() - destroyStartedAt });
   }
 
   /**
@@ -1831,7 +1884,7 @@ export class SandboxContainers extends DurableObject<Env> {
       Promise.resolve()
         .then(() => getSandboxControlStub(this.env, context.instanceId).requestBillingStop(request))
         .then(async owned => {
-          if (!owned && (await this.stop(request.allocationRef)) === 'retryable') {
+          if (!owned && (await this.stopAllocation(request.allocationRef)) === 'retryable') {
             throw new Error('Native billing stop remained retryable');
           }
         })
@@ -1846,7 +1899,7 @@ export class SandboxContainers extends DurableObject<Env> {
   private async destroyBillingContainer(): Promise<void> {
     const record = await this.readRecord();
     if (record.allocationRef === null) return;
-    if ((await this.stop(record.allocationRef)) === 'retryable') {
+    if ((await this.stopAllocation(record.allocationRef)) === 'retryable') {
       throw new Error('Container force-destroy remained retryable');
     }
   }

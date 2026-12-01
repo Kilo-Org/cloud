@@ -1,4 +1,4 @@
-import { createHash, createHmac } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import AppleProvider from 'next-auth/providers/apple';
 import { decode, encode } from 'next-auth/jwt';
@@ -23,7 +23,7 @@ import {
   type BrowserAuthority,
   type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { browserCohortBucket, browserCohortCookieName } from './browser-session-cohort';
+import { browserCohortBucket } from './browser-session-cohort';
 import { MOVE_ACCOUNT_PATH } from './guided-migration-config';
 import { PENDING_LINK_COOKIE } from './pending-link';
 
@@ -582,12 +582,6 @@ const cohortId = (inside: boolean) => {
     const id = createHash('sha256').update(`cohort-${counter}`).digest('base64url');
     if ((browserCohortBucket(id) < 10) === inside) return id;
   }
-};
-const cohortCookie = (inside = true) => {
-  const id = cohortId(inside);
-  return `${browserCohortCookieName(true)}=${id}.${createHmac('sha256', 'synthetic-cohort-secret')
-    .update(`kilo-web browser cohort v1:${id}`)
-    .digest('base64url')}`;
 };
 const assignmentCookie = (response: Response) =>
   response.headers.getSetCookie().find(value => value.startsWith('__Host-kilo-web-cohort='));

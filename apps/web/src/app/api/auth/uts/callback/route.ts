@@ -121,14 +121,21 @@ export async function GET(request: NextRequest): Promise<Response> {
         expectedSubject = launchedSubject(continued.facts);
       }
     }
+    const storedSubject =
+      reauthSubject === null ? await readBrowserCohortSubjectBinding(state) : null;
     if (
       reauthSubject === null &&
-      expectedSubject !== undefined &&
-      stateSubject !== expectedSubject
+      ((expectedSubject !== undefined &&
+        stateSubject !== null &&
+        stateSubject !== expectedSubject) ||
+        (expectedSubject !== undefined &&
+          storedSubject !== null &&
+          storedSubject !== expectedSubject) ||
+        (stateSubject !== null && storedSubject !== null && stateSubject !== storedSubject))
     ) {
       return { kind: 'stale' as const };
     }
-    expectedSubject ??= stateSubject ?? undefined;
+    expectedSubject ??= stateSubject ?? storedSubject ?? undefined;
     if (
       reauthSubject === null &&
       expectedSubject === undefined &&

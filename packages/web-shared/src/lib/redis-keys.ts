@@ -41,8 +41,6 @@ export const byokDataKeyRedisKey = (digest: string) => redisKey(`byok-data-key:v
 export const partnerUpstreamErrorRedisKey = (digest: string) =>
   redisKey(`partner-upstream-error:v1:${digest}`);
 
-export const LEADERBOARD_PROVIDER_RACE_REDIS_KEY = redisKey('public-api:leaderboard-provider-race');
-
 /** Enkrypt guardrail calls started in one minute; `minute` counts minutes since the Unix epoch. */
 export const enkryptCallsMinuteRedisKey = (minute: number) =>
   redisKey(`enkrypt:calls:v1:${minute}`);
@@ -80,3 +78,6 @@ export const watchPrCiInboxRedisKey = (input: {
   appType: 'standard' | 'lite';
   repositoryId: string;
 }) => redisKey(`watch-pr-ci:v1:${input.installationId}:${input.appType}:${input.repositoryId}`);
+
+/** Held while a run of the cron `name` is in progress; see `withCronRunLock`. */
+export const cronRunLockRedisKey = (name: string) => redisKey(`cron-run-lock:v1:${name}`);

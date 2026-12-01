@@ -1,17 +1,24 @@
-import type {
-  ByokPrivateProviderCredentials,
-  ByokPrivateProviderDefinition,
-  ByokPrivateModel,
-  ByokPrivateProviderId,
+import {
+  isAllowedByokPrivateProviderHeaderName,
+  type ByokPrivateProviderCredentials,
+  type ByokPrivateProviderDefinition,
+  type ByokPrivateModel,
+  type ByokPrivateProviderId,
 } from '@kilocode/db/schema-types';
 import {
+  appendByokPrivateProviderApiPath,
   getByokPrivateModelApiKinds,
   getByokPrivateModelBaseUrl,
   getByokPrivateModelClientApiKind,
+  getByokPrivateModelDisablesUrlSuffix,
+  getByokPrivateModelRequestOptions,
   getByokPrivateModelResponseTransform,
   getByokPrivateModelSendsPromptCacheKey,
   parseByokPrivateProviderCredentials,
 } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
+import { applyReasoningEffortMap } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-effort-map';
+import { CHAT_API_PATHS } from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
+import { deleteAtPath } from '@kilocode/web-shared/lib/ai-gateway/providers/delete-at-path';
 import { getGoogleServiceAccountAccessToken } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/google-service-account';
 import {
   credentialHeaders,
@@ -63,9 +70,63 @@ function toDirectByokModel(model: ByokPrivateModel): DirectByokModel {
     // In catalog mode the private provider serves each model under the catalog id it is named after.
     catalog_model_id: model.id,
     reasoning_options: model.flags?.includes('reasoning')
-      ? (getFallbackReasoningOptions(model.id) ?? getFallbackReasoningOptions(model.internal_id))
+      ? (model.reasoning_options ??
+        getFallbackReasoningOptions(model.id) ??
+        getFallbackReasoningOptions(model.internal_id))
       : undefined,
   };
+}
+
+/**
+ * Where requests for `model` go. A base URL with a query gets each API path inserted before the
+ * query. In both of those cases the gateway merges the client's query into the URL, as it does for
+ * custom LLMs. Every URL keeps the base URL's origin.
+ */
+function getByokPrivateModelUpstreamUrls(
+  definition: ByokPrivateProviderDefinition,
+  model: ByokPrivateModel
+): Pick<DirectByokUpstream, 'apiUrl' | 'apiUrlOverrides' | 'disableUrlSuffix'> {
+  const baseUrl = getByokPrivateModelBaseUrl(definition, model);
+  if (getByokPrivateModelDisablesUrlSuffix(definition, model)) {
+    return { apiUrl: baseUrl, apiUrlOverrides: {}, disableUrlSuffix: true };
+  }
+  if (!baseUrl.includes('?')) {
+    return { apiUrl: baseUrl, apiUrlOverrides: {}, disableUrlSuffix: false };
+  }
+  return {
+    apiUrl: baseUrl,
+    apiUrlOverrides: {
+      chat_completions: appendByokPrivateProviderApiPath(baseUrl, CHAT_API_PATHS.chat_completions),
+      messages: appendByokPrivateProviderApiPath(baseUrl, CHAT_API_PATHS.messages),
+      responses: appendByokPrivateProviderApiPath(baseUrl, CHAT_API_PATHS.responses),
+    },
+    disableUrlSuffix: true,
+  };
+}
+
+/**
+ * Sets the configured headers, replacing any the gateway set under the same name in another case,
+ * except that `anthropic-beta` flags are added to the gateway's. The schema allows only
+ * non-secret headers; they are checked again here, so they can never replace the auth headers.
+ */
+function applyExtraHeaders(
+  extraHeaders: Record<string, string>,
+  configured: Record<string, string> | undefined
+) {
+  for (const [name, value] of Object.entries(configured ?? {})) {
+    if (!isAllowedByokPrivateProviderHeaderName(name)) continue;
+    const lower = name.toLowerCase();
+    if (lower === 'anthropic-beta') {
+      extraHeaders['anthropic-beta'] = [extraHeaders['anthropic-beta'], value]
+        .filter(Boolean)
+        .join(',');
+      continue;
+    }
+    for (const existing of Object.keys(extraHeaders)) {
+      if (existing.toLowerCase() === lower) delete extraHeaders[existing];
+    }
+    extraHeaders[lower] = value;
+  }
 }
 
 /** The upstream authentication for private provider credentials. */
@@ -110,23 +171,29 @@ function createProvider(
     async resolveUpstream({ credential, model }) {
       const served = privateModel(model);
       return {
-        apiUrl: getByokPrivateModelBaseUrl(definition, served),
-        apiUrlOverrides: {},
-        disableUrlSuffix: false,
+        ...getByokPrivateModelUpstreamUrls(definition, served),
         ...(await resolveByokPrivateProviderUpstreamAuth(parseCredentials(providerId, credential))),
         supportedChatApis: getByokPrivateModelApiKinds(definition, served),
         responseTransforms: getByokPrivateModelResponseTransform(definition, served),
       };
     },
     transformRequest({ request, extraHeaders, directByokModel }) {
+      const served = privateModel(directByokModel);
+      const options = getByokPrivateModelRequestOptions(definition, served);
       const body = request.body as Record<string, unknown>;
-      // An organization's upstream has no use for the user and session ids Kilo adds.
+      applyReasoningEffortMap(request, options.reasoning_effort_map);
+      for (const path of options.remove_from_body ?? []) deleteAtPath(body, path);
+      // A copy, so later request transforms never change the loaded definition.
+      if (options.extra_body) Object.assign(body, structuredClone(options.extra_body));
+      // An organization's upstream has no use for the user and session ids Kilo adds. This runs
+      // after `extra_body`, so the fields it removes always stay removed.
       removeTrackingIds(body);
-      if (!getByokPrivateModelSendsPromptCacheKey(definition, privateModel(directByokModel))) {
+      if (!getByokPrivateModelSendsPromptCacheKey(definition, served)) {
         delete body.prompt_cache_key;
       }
       // Anthropic's own API rejects Messages requests without it; compatible upstreams ignore it.
       if (request.kind === 'messages') extraHeaders['anthropic-version'] ??= ANTHROPIC_VERSION;
+      applyExtraHeaders(extraHeaders, options.extra_headers);
     },
   };
 }

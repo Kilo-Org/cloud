@@ -56,15 +56,20 @@ async function post(
   };
 }
 
-async function postRevocation(route: string, body: unknown, scope = UTS_AUTHORITY_SCOPE) {
-  let answer = await post(route, body, { scope });
+async function postRevocation(
+  route: string,
+  body: unknown,
+  scope = UTS_AUTHORITY_SCOPE,
+  url = enabled
+) {
+  let answer = await post(route, body, { scope, url });
   for (
     let attempt = 0;
     answer.status === 503 && answer.retry === '2' && attempt < 6;
     attempt += 1
   ) {
     await delay(2_000);
-    answer = await post(route, body, { scope });
+    answer = await post(route, body, { scope, url });
   }
   return answer;
 }
@@ -151,6 +156,7 @@ try {
     actor: 'system:e2e',
     source_version: 7,
     primary_email: email,
+    move: { kind: 'unconfirmed' },
   });
   assert.equal(synced.status, 200);
   await admin.query(
@@ -244,14 +250,42 @@ try {
      FROM (VALUES ($2::bytea, 'email_code'::uts.auth_method), ($3::bytea, 'oauth'::uts.auth_method)) AS fixture(hash, method)`,
     [mailboxSubject, randomBytes(32), randomBytes(32)]
   );
-  const moved = await postRevocation(`${UTS_AUTHORITY_PATH_PREFIX}email`, {
+  for (const feed of [0, 1]) {
+    const paused = await fetch(new URL('/__dev/feed/stop', enabled), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ feed, seconds: 30 }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(paused.status, 200);
+    await paused.body?.cancel();
+  }
+  const move = {
     operation_id: randomUUID(),
     subject: mailboxSubject,
     actor: 'system:e2e',
     source_version: 5,
     primary_email: `${randomUUID()}@example.test`,
+    move: { kind: 'unconfirmed' },
+  };
+  const emailPath = `${UTS_AUTHORITY_PATH_PREFIX}email`;
+  assert.deepEqual(await post(emailPath, move), {
+    status: 503,
+    retry: '2',
+    body: { error: 'temporarily_unavailable' },
   });
-  assert.equal(moved.status, 200);
+  const receipt = await admin.query<{ feed_entries: unknown }>(
+    'SELECT feed_entries FROM uts.subject_operations WHERE operation_id = $1',
+    [move.operation_id]
+  );
+  assert(Array.isArray(receipt.rows[0]?.feed_entries) && receipt.rows[0].feed_entries.length > 0);
+  // The disabled Worker has independent live feed objects; it can republish the frozen receipt.
+  assert.deepEqual(await postRevocation(emailPath, move, UTS_AUTHORITY_SCOPE, disabled), {
+    status: 200,
+    retry: null,
+    body: { outcome: 'already_applied', operation_id: move.operation_id, mailbox_action: 'confirm_with_existing_method' },
+  });
   const sessions = await admin.query(
     'SELECT status::text, amr::text AS method FROM uts.browser_sessions WHERE account_id = $1 ORDER BY method',
     [mailboxSubject]
@@ -268,6 +302,57 @@ try {
     credential: { kind: 'identity', provider: 'email', provider_subject: oldEmail },
   });
   assert.equal(later.status, 200);
+
+  const pausedSubject = `mailbox-move-paused:${randomUUID()}`;
+  const pausedEmail = `${randomUUID()}@example.test`;
+  await expectImport(
+    {
+      ...snapshot,
+      app_user_id: pausedSubject,
+      primary_email: pausedEmail,
+      verified_identities: [
+        {
+          provider: 'email',
+          provider_subject: pausedEmail,
+          verified_email: pausedEmail,
+          workos_connection_id: null,
+          linked_at: '2025-01-02T03:04:05Z',
+        },
+      ],
+    },
+    { outcome: 'imported', account_id: pausedSubject }
+  );
+  await admin.query(
+    `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
+     VALUES ($1, $2, now(), '{email_code}', now() + interval '1 day', now() + interval '2 days')`,
+    [pausedSubject, randomBytes(32)]
+  );
+  const pausedOperation = randomUUID();
+  const pausedNewEmail = `${randomUUID()}@example.test`;
+  assert.deepEqual(
+    await post(
+      `${UTS_AUTHORITY_PATH_PREFIX}email`,
+      {
+        operation_id: pausedOperation,
+        subject: pausedSubject,
+        actor: 'system:e2e',
+        source_version: 4,
+        primary_email: pausedNewEmail,
+        move: { kind: 'unconfirmed' },
+      },
+      { url: disabled }
+    ),
+    { status: 200, retry: null, body: { outcome: 'applied', operation_id: pausedOperation } }
+  );
+  const pausedOutcome = await admin.query(
+    `SELECT account.primary_email, account.status::text, session.status::text AS session_status
+     FROM uts.accounts AS account JOIN uts.browser_sessions AS session ON session.account_id = account.id
+     WHERE account.id = $1`,
+    [pausedSubject]
+  );
+  assert.deepEqual(pausedOutcome.rows, [
+    { primary_email: pausedNewEmail, status: 'active', session_status: 'active' },
+  ]);
 
   const domain = `company-${randomUUID()}.example.test`;
   assert.equal(

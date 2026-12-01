@@ -13622,6 +13622,10 @@ export const uts_account_import_drain_state = web_uts_import_schema.table(
   table => [check('uts_import_drain_state_singleton_check', sql`${table.singleton}`)]
 );
 
+export const uts_auth_import_receipt_seq = web_uts_import_schema.sequence(
+  'uts_auth_import_receipt_seq'
+);
+
 export const uts_auth_import_handoffs = web_uts_import_schema.table(
   'uts_auth_import_handoffs',
   {
@@ -13630,6 +13634,7 @@ export const uts_auth_import_handoffs = web_uts_import_schema.table(
     observation: jsonb(),
     settlement: jsonb(),
     expires_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    cancelled: boolean().notNull().default(false),
   },
   table => [
     index('IDX_uts_auth_import_handoffs_expiry').on(table.expires_at),

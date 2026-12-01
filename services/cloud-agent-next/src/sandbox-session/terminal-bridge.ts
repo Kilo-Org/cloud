@@ -294,6 +294,23 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
     closeSockets(sockets, code, reason);
   }
 
+  /**
+   * Closes the sockets of exactly one (PTY, wrapper) pair. A stale record and a
+   * replacement for the same PTY must not close each other's sockets.
+   */
+  function closeTerminalRuntime(
+    ptyId: string,
+    wrapperId: string,
+    code = 1000,
+    reason = TERMINAL_ENDED_REASON
+  ): void {
+    const sockets = state.getWebSockets(TERMINAL_TAG).filter(socket => {
+      const attachment = readAttachment(socket);
+      return attachment?.ptyId === ptyId && attachment.wrapperInstanceId === wrapperId;
+    });
+    closeSockets(sockets, code, reason);
+  }
+
   function reportSocketActivity(socket: WebSocket, attachment: TerminalSocketAttachment): void {
     const now = Date.now();
     if (
@@ -593,5 +610,6 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
     closeAll,
     closeBrowserSockets,
     closeRuntime,
+    closeTerminalRuntime,
   };
 }

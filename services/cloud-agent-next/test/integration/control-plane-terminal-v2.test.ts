@@ -29,6 +29,7 @@ import {
   installFakeSandboxEnv,
 } from './helpers/fake-credentials.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
+import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
 import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
 import { waitFor } from './wait-for.js';
 
@@ -611,6 +612,33 @@ describe('control-plane terminal bridge routing on the Session DO (B10)', () => 
     });
     await alarm;
     await waitFor(() => expect(browserSocket.readyState).not.toBe(WebSocket.OPEN));
+    browserSocket.close();
+    terminalSocket.close();
+    wrapper.close();
+  });
+
+  it('ends a stale terminal and drops the authorization alarm when the sandbox is stopped', async () => {
+    const { sessionStub, wrapper, browserSocket, terminalSocket } = await connectedTerminal();
+    const peer = new FakeSandboxPeer();
+    peer.allocationKind = 'stopped';
+    await runInDurableObject(sessionStub, async instance => {
+      instance.sandboxPeerFor = () => peer;
+      await instance.alarm();
+    });
+
+    expect(
+      await runInDurableObject(sessionStub, (_instance, state) =>
+        state.storage.get<{ state: string }>('control_terminal:pty_1')
+      )
+    ).toMatchObject({ state: 'ended' });
+    await waitFor(() => expect(browserSocket.readyState).not.toBe(WebSocket.OPEN));
+    await waitFor(() => expect(terminalSocket.readyState).not.toBe(WebSocket.OPEN));
+    // The stopped record no longer keeps the authorization alarm alive.
+    expect(
+      await runInDurableObject(sessionStub, instance =>
+        Reflect.get(instance, 'terminals').nextAuthorizationCheckAt()
+      )
+    ).toBeNull();
     browserSocket.close();
     terminalSocket.close();
     wrapper.close();

@@ -360,6 +360,7 @@ import {
   type WorkspaceArtifactsChanged,
 } from '../sandbox/notifications.js';
 import { createControlPlaneTerminals, type ControlPlaneTerminals } from './terminals.js';
+import type { AllocationKind } from '../sandbox/allocation.js';
 import { createControlPlanePreview, type ControlPlanePreview } from './preview.js';
 import type {
   PreviewSandboxScope,
@@ -785,6 +786,12 @@ export type ControlPlaneSandboxPeer = SharedWorktreeChangesPeer & {
   getWrapperId(): Promise<string | null>;
   /** B10: the public sandbox status snapshot projected from the allocation. */
   getStatusSnapshot(identity?: WorkspaceSnapshotIdentity | null): Promise<SandboxStatusSnapshot>;
+  /**
+   * The Sandbox DO's raw logical allocation state and bound wrapper. Terminal
+   * maintenance ends stale running records when it reports a stop or a
+   * replacement wrapper.
+   */
+  getAllocationState(): Promise<{ kind: AllocationKind; wrapperId: string | null }>;
   /** Passive billing projection for the workspace that owns this sandbox. */
   getWorkspaceBillingProjection(): Promise<WorkspaceBillingProjection | null>;
   /**
@@ -1162,6 +1169,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       getWrapperId: () => this.currentWrapperId(),
       isRouteReady: () => this.route.state === 'ready',
       getSandboxStatus: () => this.getSandboxStatus(),
+      getAllocationState: () => this.readSandboxAllocationState(),
       checkAccess: metadata => this.checkTerminalAccess(metadata),
       scheduleAuthorization: () => this.armAlarm(),
       request: (sandboxId, input) => this.terminalRequest(sandboxId, input),
@@ -4687,6 +4695,25 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       return await peer.getStatusSnapshot(statusWorkspaceIdentity(this.registration));
     } catch {
       return unavailableStatusSnapshot();
+    }
+  }
+
+  /**
+   * The Sandbox DO's raw logical allocation state for terminal maintenance, or
+   * null when no sandbox is registered or the read fails. A failed read must
+   * never read as a stop.
+   */
+  private async readSandboxAllocationState(): Promise<{
+    kind: AllocationKind;
+    wrapperId: string | null;
+  } | null> {
+    const sandboxId = this.registration?.sandboxId;
+    const peer = sandboxId === undefined ? null : this.sandboxPeerFor(sandboxId);
+    if (peer === null) return null;
+    try {
+      return await peer.getAllocationState();
+    } catch {
+      return null;
     }
   }
 

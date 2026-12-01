@@ -148,6 +148,8 @@ export async function runAccountImport(
       })
     );
     switch (row.outcome) {
+      case 'unavailable':
+        return { outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS };
       case 'imported':
       case 'already_imported':
         return { outcome: row.outcome, account_id: request.app_user_id };

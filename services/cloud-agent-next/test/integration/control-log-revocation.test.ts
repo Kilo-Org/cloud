@@ -1,13 +1,33 @@
 import { env, evictDurableObject, reset, runInDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { Hono } from 'hono';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveSecret } from '../../src/auth.js';
 import type { AllocationKind } from '../../src/control-plane/sandbox/allocation.js';
 import { allocation } from '../../src/control-plane/sandbox/sqlite-schema.js';
 import type { HonoContext } from '../../src/hono-context.js';
 import { registerControlLogRoutes } from '../../src/sandbox-control/log-routes.js';
+import type * as SandboxControlDiagnostics from '../../src/sandbox-control/diagnostics.js';
 import { mintControlLogUploadGrant } from '../../src/sandbox-control/sandbox-transfer-grant.js';
+
+/** The denied-upload diagnostics the Sandbox DO emits, observed directly. */
+const diagnostics = vi.hoisted(() => ({
+  entries: [] as Array<{ event: string; fields: Record<string, unknown>; level: string }>,
+}));
+
+vi.mock('../../src/sandbox-control/diagnostics.js', async importOriginal => {
+  const original = await importOriginal<typeof SandboxControlDiagnostics>();
+  return {
+    ...original,
+    logControlDiagnostic: (event: string, fields: Record<string, unknown>, level?: string) => {
+      diagnostics.entries.push({ event, fields: { ...fields }, level: level ?? 'info' });
+    },
+  };
+});
+
+function denials() {
+  return diagnostics.entries.filter(entry => entry.event === 'log_upload_denied');
+}
 
 const batch = JSON.stringify({
   version: 1,
@@ -71,10 +91,22 @@ async function fixture(kind: AllocationKind = 'connected') {
       ),
     };
   }
-  return { identity, stub, setAllocation, upload };
+  return { identity, stub, grant, setAllocation, upload };
+}
+
+async function seedExhaustedBudget(f: Awaited<ReturnType<typeof fixture>>): Promise<void> {
+  await runInDurableObject(f.stub, async (_instance, context) => {
+    context.storage.kv.put('log_upload_budget', {
+      scope: f.identity.allocationId,
+      bytes: 0,
+      requests: 1_680,
+      windowStartedAt: Date.now(),
+    });
+  });
 }
 
 afterEach(async () => {
+  diagnostics.entries.length = 0;
   await reset();
 });
 
@@ -109,14 +141,18 @@ describe('control log allocation revocation', () => {
     }
   );
 
-  it.each(['stopping', 'stopped'] as const)('rejects %s allocations before writing', async kind => {
-    const f = await fixture(kind);
-    for (const spec of uploads) {
-      const upload = f.upload(spec);
-      expect((await upload.response).status).toBe(403);
-      expect(await env.R2_BUCKET.head(upload.key)).toBeNull();
+  it.each(['stopping', 'stopped'] as const)(
+    'stores the final archive for a %s allocation',
+    async kind => {
+      const f = await fixture(kind);
+      for (const spec of uploads) {
+        const upload = f.upload(spec);
+        expect((await upload.response).status).toBe(204);
+        const object = await env.R2_BUCKET.get(upload.key);
+        expect(await object?.text()).toBe(spec.body);
+      }
     }
-  });
+  );
 
   it('rejects an old grant after allocation replacement and eviction', async () => {
     const f = await fixture();
@@ -129,17 +165,79 @@ describe('control log allocation revocation', () => {
     }
   });
 
-  it('rejects a grant after the owner reports the provider stopped', async () => {
+  it('stores the final archive after the owner reports the provider stopped', async () => {
     const f = await fixture();
     expect((await f.upload(uploads[0]).response).status).toBe(204);
     await f.stub.reportProviderGone();
     expect((await f.stub.getAllocationState()).kind).toBe('stopped');
-    const upload = f.upload(uploads[0]);
-    expect((await upload.response).status).toBe(403);
-    expect(await env.R2_BUCKET.head(upload.key)).toBeNull();
+    // The stop clears `allocationId`; the retired fence keeps the final upload admitted.
+    const fence = await runInDurableObject(f.stub, async (_instance, context) =>
+      context.storage.kv.get('log_upload_allocation')
+    );
+    expect(fence).toBe(f.identity.allocationId);
+    const upload = f.upload(uploads[1]);
+    expect((await upload.response).status).toBe(204);
+    expect(await (await env.R2_BUCKET.get(upload.key))?.text()).toBe(uploads[1].body);
   });
 
-  it.each(uploads)('rechecks the allocation after reading a $name body', async spec => {
+  it('denies an upload once a replacement allocation is current and logs its reason', async () => {
+    const f = await fixture();
+    await f.stub.reportProviderGone();
+    expect((await f.upload(uploads[0]).response).status).toBe(204);
+    await f.setAllocation('connected', crypto.randomUUID());
+    const upload = f.upload(uploads[1]);
+    expect((await upload.response).status).toBe(403);
+    expect(await env.R2_BUCKET.head(upload.key)).toBeNull();
+    expect(denials()).toEqual([
+      {
+        event: 'log_upload_denied',
+        fields: { sandboxId: f.identity.sandboxId, reason: 'allocation_inactive' },
+        level: 'warn',
+      },
+    ]);
+    expect(JSON.stringify(diagnostics.entries)).not.toContain(f.grant);
+  });
+
+  it.each(['connected', 'disconnected'] as const)(
+    'refuses an archive for a %s allocation with an exhausted rate window',
+    async kind => {
+      const f = await fixture(kind);
+      await seedExhaustedBudget(f);
+      const upload = f.upload(uploads[1]);
+      const response = await upload.response;
+      expect(response.status).toBe(429);
+      expect(await response.text()).toBe('Log upload rate exceeded');
+      expect(await env.R2_BUCKET.head(upload.key)).toBeNull();
+    }
+  );
+
+  it('logs the rate-exhausted reason without the grant', async () => {
+    const f = await fixture('connected');
+    await seedExhaustedBudget(f);
+    const response = await f.upload(uploads[1]).response;
+    expect(response.status).toBe(429);
+    expect(denials()).toEqual([
+      {
+        event: 'log_upload_denied',
+        fields: { sandboxId: f.identity.sandboxId, reason: 'rate_exhausted' },
+        level: 'warn',
+      },
+    ]);
+    expect(JSON.stringify(diagnostics.entries)).not.toContain(f.grant);
+  });
+
+  it.each(['stopping', 'stopped'] as const)(
+    'stores the final archive for a %s allocation with an exhausted rate window',
+    async kind => {
+      const f = await fixture(kind);
+      await seedExhaustedBudget(f);
+      const upload = f.upload(uploads[1]);
+      expect((await upload.response).status).toBe(204);
+      expect(await (await env.R2_BUCKET.get(upload.key))?.text()).toBe(uploads[1].body);
+    }
+  );
+
+  it.each(uploads)('stores a $name body that completes after the provider stops', async spec => {
     const f = await fixture();
     const reading = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -158,7 +256,7 @@ describe('control log allocation revocation', () => {
     await reading.promise;
     await f.stub.reportProviderGone();
     release.resolve();
-    expect((await upload.response).status).toBe(403);
-    expect(await env.R2_BUCKET.head(upload.key)).toBeNull();
+    expect((await upload.response).status).toBe(204);
+    expect(await (await env.R2_BUCKET.get(upload.key))?.text()).toBe(spec.body);
   });
 });

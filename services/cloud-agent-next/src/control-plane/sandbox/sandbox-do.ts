@@ -230,7 +230,7 @@ import {
 import { sessionDoName } from '../../session-identity.js';
 import { logger } from '../../logger.js';
 import type { PreviewTunnelDemandResult } from '../../preview-tunnel/tunnel-demand.js';
-import { reserveLogUploadBudget } from '../../log-upload-policy.js';
+import { reserveLogUploadBudget, type LogUploadReservation } from '../../log-upload-policy.js';
 import {
   controlLogIdentitySchema,
   type ControlLogIdentity,
@@ -594,6 +594,13 @@ const GENERATION = 2;
 const WORKSPACE_ARTIFACT_ORPHAN_SWEEP_DELAY_MS = 60_000;
 const WORKSPACE_ARTIFACT_ORPHAN_SWEEP_BATCH = 100;
 const CREDENTIAL_HASH_KEY = 'wrapper_credential_hash';
+/**
+ * The allocation identity whose log uploads are still admitted after its stop
+ * cleared `allocationId`. Written with the allocation row so the final archive
+ * of a stopped sandbox cannot race a replacement allocation. Log uploads are
+ * its only reader.
+ */
+const LOG_UPLOAD_FENCE_KEY = 'log_upload_allocation';
 const RUNTIME_HARNESS_KEY = 'runtime_harness';
 const OWNER_KEY = 'control_plane_owner';
 /** Durable workspace Stop epoch/at, shared by every route on this sandbox. */
@@ -1450,26 +1457,70 @@ export class SandboxControlV2 extends DurableObject<Env> {
     };
   }
 
-  /** Passive authorization read: log uploads cannot extend allocation liveness. */
-  async isLogUploadAuthorized(identity: ControlLogIdentity): Promise<boolean> {
-    await this.initialized;
+  /**
+   * The log-upload admission rule. A grant for the current allocation is
+   * admitted in any state. When a stop clears `allocationId`, only the retired
+   * fence is admitted, and only while the allocation stays stopping or stopped.
+   * A replacement allocation deletes the fence and takes precedence.
+   */
+  private async logUploadAdmission(
+    identity: ControlLogIdentity
+  ): Promise<'active' | 'final' | 'inactive'> {
     const parsed = controlLogIdentitySchema.safeParse(identity);
-    if (!parsed.success || parsed.data.sandboxId !== this.sandboxId) return false;
+    if (!parsed.success || parsed.data.sandboxId !== this.sandboxId) return 'inactive';
     const state = await this.readAllocation();
-    // The signed grant binds the diagnostic wrapper ID, which differs from
-    // the connection's wrapper ID and survives wrapper reconnects.
-    return (
-      state.allocationId === parsed.data.allocationId &&
-      state.kind !== 'stopping' &&
-      state.kind !== 'stopped'
-    );
+    if (state.kind === 'stopping' || state.kind === 'stopped') {
+      const fence = state.allocationId ?? this.ctx.storage.kv.get<string>(LOG_UPLOAD_FENCE_KEY);
+      return fence === parsed.data.allocationId ? 'final' : 'inactive';
+    }
+    return state.allocationId === parsed.data.allocationId ? 'active' : 'inactive';
   }
 
-  async reserveLogUpload(identity: ControlLogIdentity, bytes: number): Promise<boolean> {
+  /**
+   * Passive authorization read: log uploads cannot extend allocation liveness.
+   * A refused read logs the denial reason here, where the admission rule lives.
+   */
+  async isLogUploadAuthorized(identity: ControlLogIdentity): Promise<boolean> {
+    await this.initialized;
+    if ((await this.logUploadAdmission(identity)) !== 'inactive') return true;
+    logControlDiagnostic(
+      'log_upload_denied',
+      { sandboxId: this.sandboxId, reason: 'allocation_inactive' },
+      'warn'
+    );
+    return false;
+  }
+
+  /**
+   * Reserves one upload. The wrapper sends the periodic and the final archive
+   * with the same PUT, so the stop path (`final`) is always admitted and never
+   * consumes the hourly rate window; a caller flag could not select it safely.
+   */
+  async reserveLogUpload(
+    identity: ControlLogIdentity,
+    bytes: number
+  ): Promise<LogUploadReservation> {
     await this.initialized;
     return this.enqueue(async () => {
-      if (!(await this.isLogUploadAuthorized(identity))) return false;
-      return reserveLogUploadBudget(this.ctx.storage, identity.allocationId, bytes);
+      const admission = await this.logUploadAdmission(identity);
+      if (admission === 'inactive') {
+        logControlDiagnostic(
+          'log_upload_denied',
+          { sandboxId: this.sandboxId, reason: 'allocation_inactive' },
+          'warn'
+        );
+        return 'inactive';
+      }
+      if (admission === 'final') return 'admitted';
+      if (!(await reserveLogUploadBudget(this.ctx.storage, identity.allocationId, bytes))) {
+        logControlDiagnostic(
+          'log_upload_denied',
+          { sandboxId: this.sandboxId, reason: 'rate_exhausted' },
+          'warn'
+        );
+        return 'rate_exhausted';
+      }
+      return 'admitted';
     });
   }
 
@@ -9412,6 +9463,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
         resetRuntimeContract(this.ctx.storage.kv, state.allocationId);
         resetRuntimeIdentity(this.ctx.storage.kv);
         markRuntimeProxyOriginAllocation(this.ctx.storage.kv, state.allocationId);
+        // A stop clears `allocationId`; keep the retired identity only for log
+        // uploads so the final archive still lands. A replacement allocation
+        // deletes the fence, and the active identity always takes precedence.
+        if (state.allocationId === null && previous.allocationId !== null) {
+          this.ctx.storage.kv.put(LOG_UPLOAD_FENCE_KEY, previous.allocationId);
+        } else {
+          this.ctx.storage.kv.delete(LOG_UPLOAD_FENCE_KEY);
+        }
       }
     });
     if (

@@ -92,7 +92,7 @@ describe('sign-in page policy', () => {
       '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>'
     );
     expect(html).toContain(
-      '<div class="cf-turnstile" data-sitekey="0x4AAAAAAA-test_key" data-action="email-sign-in" data-response-field-name="cf-turnstile-response" data-theme="dark"></div>'
+      '<div class="cf-turnstile" data-sitekey="0x4AAAAAAA-test_key" data-action="email-sign-in" data-response-field-name="cf-turnstile-response" data-theme="dark" data-size="compact"></div>'
     );
     for (const page of [
       signInPage(choices({ email: RECORDING_EMAIL })),

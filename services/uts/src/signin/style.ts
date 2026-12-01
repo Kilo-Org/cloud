@@ -30,6 +30,7 @@ const CSS = `
   --radius-md: 8px;
   --radius-xl: 14px;
   --control-height: 2.25rem;
+  --control-size-touch: 2.75rem;
   --font-mono: 'Roboto Mono', ui-monospace, monospace;
   font-family: Inter, ui-sans-serif, system-ui, sans-serif;
   line-height: 1.5;
@@ -89,7 +90,6 @@ strong { color: var(--foreground); font-weight: 600; }
   padding-block-start: 1rem;
   border-block-start: 1px solid var(--border);
 }
-.cf-turnstile { min-inline-size: 0; overflow-x: auto; }
 
 input:not([type='checkbox'], [type='hidden']) {
   inline-size: 100%;
@@ -145,6 +145,13 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .account button:hover:not(:disabled) { background: transparent; color: var(--link-hover); }
 a { color: var(--link); text-underline-offset: 0.2em; }
 a:hover { color: var(--link-hover); }
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: var(--control-size-touch);
+  min-block-size: var(--control-size-touch);
+}
 :is(a, button, input):focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
@@ -192,8 +199,8 @@ a:hover { color: var(--link-hover); }
   .card { padding: 1rem; }
   input:not([type='checkbox'], [type='hidden']) { font-size: 1rem; }
 }
-@media (pointer: coarse) {
-  :root { --control-height: 2.75rem; }
+@media (any-pointer: coarse) {
+  :root { --control-height: var(--control-size-touch); }
 }
 `;
 

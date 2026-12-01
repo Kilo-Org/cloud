@@ -220,7 +220,7 @@ export function signInPage(choices: SignInChoices): Response {
     const widget =
       siteKey === null
         ? ''
-        : `<div class="cf-turnstile" data-sitekey="${escapeHtml(siteKey)}" data-action="${TURNSTILE_ACTION}" data-response-field-name="${TURNSTILE_RESPONSE_FIELD}" data-theme="dark"></div>\n`;
+        : `<div class="cf-turnstile" data-sitekey="${escapeHtml(siteKey)}" data-action="${TURNSTILE_ACTION}" data-response-field-name="${TURNSTILE_RESPONSE_FIELD}" data-theme="dark" data-size="compact"></div>\n`;
     const deviceCode =
       choices.device === null
         ? ''
@@ -286,7 +286,8 @@ export function messagePage(
   status: number,
   back: string | null
 ): Response {
-  const link = back === null ? '' : `\n<p><a href="${escapeHtml(back)}">Back</a></p>`;
+  const link =
+    back === null ? '' : `\n<p><a href="${escapeHtml(back)}" class="back-link">Back</a></p>`;
   const notice = status >= 400 ? ' class="notice notice-error" role="alert"' : '';
   return page(title, 'message', `<p${notice}>${escapeHtml(message)}</p>${link}`, status);
 }

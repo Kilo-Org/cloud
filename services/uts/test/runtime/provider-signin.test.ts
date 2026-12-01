@@ -321,7 +321,7 @@ describe('provider routes', () => {
     );
     const refused = await finish({ outcome: 'no_session', returnTo: stored });
     const html = await refused.text();
-    expect(html).toContain('<a href="/device">Back</a>');
+    expect(html).toContain('<a href="/device" class="back-link">Back</a>');
     expect(html).not.toContain('user_code');
     expect(html).not.toContain('BCDF');
   });
@@ -834,7 +834,7 @@ describe('email routes', () => {
       locked.methods
     );
     const refusedHtml = (await refused?.text()) ?? '';
-    expect(refusedHtml).toContain('<a href="/device">Back</a>');
+    expect(refusedHtml).toContain('<a href="/device" class="back-link">Back</a>');
     expect(refusedHtml).not.toContain('continuation');
 
     // A value sealed under another key or altered returns to the device page without a code.

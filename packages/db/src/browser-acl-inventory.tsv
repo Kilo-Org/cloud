@@ -466,7 +466,7 @@ apps/web/src/lib/auth/native-id-tokens.test.ts	41fd14eb9c52c81cf1513ff3bf1ac0b85
 apps/web/src/lib/auth/openai/browser-flow.test.ts	6fa643f93a9fb83025a3d697be4520b60f91db7aa84f6124c9486e115685cdcf	none
 apps/web/src/lib/auth/passkey-management.test.ts	76c176520acb31f848daf7d39c93ee823a5feda5ede6bdcbb76bccfec3fe1d53	none
 apps/web/src/lib/auth/passkey-management.ts	2d60fd7269b98be0b74065bdce8cd492aea3a77f11d2723a9adf75a2da40a96f	none
-apps/web/src/lib/auth/passkey.test.ts	ff2e9858a0b36c59c50be806b85ad1f7a22929c57e46720c98ba2a5c338d67c6	none
+apps/web/src/lib/auth/passkey.test.ts	9310c5ed340d5502faa205f19abea3bae481926a90d3c3954b6fac467be0d909	none
 apps/web/src/lib/auth/passkey.ts	4ca4b93524fd5c34ad66baca86ef515c24948bdf3df0e24a6750199a9171ecc9	none
 apps/web/src/lib/auth/resource-delegation.ts	3861139e48ebd7689dcf32bbbb87e3ef0bf36948da3bb74e61f98b8b383f6cc0	none
 apps/web/src/lib/auth/web-sign-in-device.ts	cc9cd3ce89a052a5a998669dd633e9871a10967351cb9243db95f13df660dc1b	none
@@ -568,7 +568,7 @@ apps/web/src/lib/organizations/organization-promotions.test.ts	52276442068386c70
 apps/web/src/lib/organizations/organization-seats.ts	87de3fded9ccfa55c9868e5eef3bea35ec229148dc23429f0f9f3f84347ffd12	none
 apps/web/src/lib/organizations/organization-subscription-event.test.ts	88e093e6d5e448369192df27cc3a8b164158c9b92b5344785402c6e68f95ef25	none
 apps/web/src/lib/organizations/sales-demo-usage.ts	575367eb16324a9824128f16ce2b4ab280c65b2c8d6f9ebcc7906a37950ca8a4	none
-apps/web/src/lib/organizations/sub-organizations/model-policy.test.ts	4fb6f50b43bb86ee16a21c62bcbaaeda87dc0e60c41036491bcb7de3a3696ba0	none
+apps/web/src/lib/organizations/sub-organizations/model-policy.test.ts	67844807d4ace56fe65096a92f9c9c855c350f19d0edac2a8d899bf6cb91cb5b	none
 apps/web/src/lib/organizations/sub-organizations/model-policy.ts	3c6cbc47f6b2211e2426c12b469669d22d3f17441c723de8f39a122995978f2d	none
 apps/web/src/lib/organizations/support-access-needed-content.ts	3b1ac1f85eec6532ba1bbb66424819d98cf9a9a489ab989fc058f3870a1f732c	none
 apps/web/src/lib/pages-auth/pages-auth-code.test.ts	357ee94aa2b72130316d893b3fe9f1dffe5e8b0cce3d731bb27e31c0f4b1d954	none
@@ -597,7 +597,7 @@ apps/web/src/lib/stytch.ts	0bdfd10c47b6821aa54a569ea06b7a86f7586e1015df924a1de5f
 apps/web/src/lib/usage-record-auth.test.ts	6053093209406c167fc8ca4b5164d02636db83e19c2cac26653d4d148e5336dd	none
 apps/web/src/lib/usage-record-auth.ts	871a651c205852e57cb09875116a3681389979b8b6a9f4c216095c4026dae8cf	none
 apps/web/src/lib/user/deletion-queue/deletion-identity-fence.test.ts	85c511d302473d311ebee60fd993a9fda6a6c7f6fb055ce5f3fad47dd0ad5504	none
-apps/web/src/lib/user/index.test.ts	81b0c148b39ce2ceb5e9e0dc7e65c9363890c4dc67305586a07b5401e439e804	none
+apps/web/src/lib/user/index.test.ts	27e8cac39328870a4e9faa98ed76316cd1c8f37a78ceccc389de4b8e81a00b6f	none
 apps/web/src/lib/user/index.ts	c19fb33a9a49c3157f526898eb1b53e576c93c88e86cf63d4cbf08e6039a2c42	none
 apps/web/src/lib/user/next-auth-options.test.ts	3a96b2767f628c9b5cd267147bc91b6fac1f492f2f0dd292f1d0e8d287aaf04f	none
 apps/web/src/lib/user/next-auth-options.ts	e9046bd5b32953d3b1cd6b0b50cd1b25ce5267ad10d44a389ba6e402f2e85888	none
@@ -684,8 +684,8 @@ apps/web/src/scripts/d2025-08-22_%67rant-sonic-usage-compensation.ts	d36fb010dcc
 apps/web/src/scripts/d2025-09-01_backfill-referral-code-usages.ts	5ceb0defcd993a2c9084680d2db8a54e0cdd98fd25d32fb7560e018ddbc521bb	none
 apps/web/src/scripts/d2025-10-07-backfill-github-welcome.ts	a86e96535d153eeddef29a86fa7d051bbcd6befcb9b4ba8432ca653524629ab1	none
 apps/web/src/scripts/d2025-11-24_autocomplete-rollout-2025-11.ts	ea681b89fe897b92c21253dcff76402ede9f6b03080bd26a9d63d30c9ff2bc67	none
-apps/web/src/scripts/d2026-03-18_expire-free-credits-revert.test.ts	ca6724e1612e19a731636b783409b6275bc9b13cc59253d721a6aee9d4f9ca8f	none
-apps/web/src/scripts/d2026-03-18_expire-free-credits.test.ts	0630bab8209e63298a67d750ca4e2572609c9fe339cbf00f629070094ddf659e	none
+apps/web/src/scripts/d2026-03-18_expire-free-credits-revert.test.ts	876bb6d28d399cee361355686b748da376023460116158f6cc2e3a8a7d9280c0	none
+apps/web/src/scripts/d2026-03-18_expire-free-credits.test.ts	320b428ca80c661cc7a4fdf3f20b2a927c26bddeba79de323804f8bc7aabd4f2	none
 apps/web/src/scripts/d2026-06-26_expire-internal-free-credits.ts	422010f0279da1c10ddbbaf6ef0d3eccc7d279de741438a6728f172c916d4082	none
 apps/web/src/scripts/db/kiloclaw-subscription-alignment.ts	1638e0ef9bd46162f45879230bee2f232b4e5c08fb399a15337ec115904fb138	none
 apps/web/src/scripts/managed-indexing/garbage-collect.ts	6aa86e7ba424e683df8f4e34126c3111d40f79abe8d1ef9f67275e86546cc83c	none
@@ -756,7 +756,7 @@ packages/db/src/migrations/0338_support_access_%67rants.sql	25affea5b172627689e2
 packages/db/src/migrations/0353_claude_billing_connection_%67rants.sql	a9623d8a1a7503cc43420f51bcab4df4a40561473e00cf1b187790c8921ebbba	none
 packages/db/src/schema-types.ts	30f3058ab7b6c7f093ecf62cabb6f9aa36ce684cfdbda8bebfcf3e9ab2a79f7a	none
 packages/db/src/schema.test.ts	9d0467205de9fd79e221528e7deb15c9375f6176a810fe99b78fff82d3355fb9	none
-packages/db/src/schema.ts	815110aec4485be56f218b79e6bedabec2a8703d0e9cfb356d7c82285b01a451	none
+packages/db/src/schema.ts	e87f9ea17a55d8977e48ef4da78f34d8f3264675a26f6237d163a9de71c63591	none
 packages/harness-sdk/src/plugins/remote-mcp/remote-mcp-oauth-fixture.ts	d7c2df2c2c6e6ee76724fe58a4e1404a22cfbb4f2fb383cfc5e38a241128e99f	none
 packages/harness-sdk/src/plugins/store/expo.ts	a9f407b67f4bb70b5061dd4e508c8c8ff8043eccf56efcfc27bc0c475e95f76f	none
 packages/secrets-client/src/client.ts	077d627240f95749723ba0974dcc82b3c57b605f3103d7265bd1373e5517f4d2	none
@@ -850,7 +850,7 @@ packages/web-shared/src/lib/bouncer/sts-auth.ts	8c29af0fe4c36a1377439f2bab8f36b7
 packages/web-shared/src/lib/bouncer/sts-token-transport.ts	e970aee681e990aac6c07c4c048be8d7b0ef44ee8733972da66838acde46a969	none
 packages/web-shared/src/lib/creditAdjustments.test.ts	c92512cc5861c2a5695038ec8749d07287675026dc0ccea7c3df43086bf043a0	none
 packages/web-shared/src/lib/creditAdjustments.ts	b01e712dc74b04c2a4fb3833dd292f4d33c7bd649c356b435f80da5f25d51680	none
-packages/web-shared/src/lib/creditExpiration.test.ts	fc3dd80938cf9f7078dc82e7c9eb340038da588364bc5eb2dbb87fa8f157e275	none
+packages/web-shared/src/lib/creditExpiration.test.ts	ac3e917cca8ed4e0e17227ea38d66d8407eef876de568a858e9f77beff5db85a	none
 packages/web-shared/src/lib/creditExpirationOrg.test.ts	ac16e8d88d8ad354da1cf9bed30ce2bfc17d57d82fe3dec8661db3b90928e776	none
 packages/web-shared/src/lib/creditTransactions.ts	af91407891ec594146fb3bc62679fa1cf1f3c0e5a817c6ab995ac09deb7d1e75	none
 packages/web-shared/src/lib/credits.ts	cf5240b7eef34c71a43ba1e5a42619f57f65b0b6703466f9aba86ba692f26617	none
@@ -861,13 +861,13 @@ packages/web-shared/src/lib/kilo-pass/issuance.ts	a77df52962a20a86bb1a002ba48ecb
 packages/web-shared/src/lib/model-allow.server.test.ts	7cf9899764635bac837a596c0b874d0de232d8eb3ab539e60c16861e17e3d605	none
 packages/web-shared/src/lib/model-allow.server.ts	505d89603d227f396792cc4398680c5295fd32b8e484a77287d939463a5ffa2e	none
 packages/web-shared/src/lib/observability/sentry-secret-patterns.test.ts	310434e1380b8c07d0d0a55fbbb59590397740f094106bfc4763f5ff0d53b2f0	none
-packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.evaluation.test.ts	2a000225580650c08db1c6bf1de86446c92148ba63a3db9839f18fb0750f99b9	none
+packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.evaluation.test.ts	e7f5a2943aee0cfc365981e30fcb9b53f5dcea528f45df93067c0c2022d1a653	none
 packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.server.ts	74d224d2acd074019de8405733bc7f90f393e02b4cf9d30884b84c43f0458011	none
-packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.unrestricted.test.ts	87828778af7c1c74a9bceb94e96470d5e908b4616b79cbeb59a8764f676f5737	none
+packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.unrestricted.test.ts	f7740288e744b0be3fcf4e912fd50a6a9779f171190f452a7c7160002f7150e2	none
 packages/web-shared/src/lib/organizations/organization-auto-model.test.ts	b2e1bad5961e2941922ac91b4f9e9e9346f26e683854777181458c741314be09	none
 packages/web-shared/src/lib/organizations/organization-auto-model.ts	f060937184a761fe6e2f9004e9f2b6e212f115796be24442724f55fca5d69cf9	none
 packages/web-shared/src/lib/organizations/organization-groups.test.ts	e0e9d5e1ad3b80119e7ca0c19463f4398f17944bfe2fa176d570af9ad121cb9c	none
-packages/web-shared/src/lib/organizations/organization-models.test.ts	9170379a3d96cdcd521172f9cbb3651a8eaafb5283145525663d8726f8e45a45	none
+packages/web-shared/src/lib/organizations/organization-models.test.ts	8c7074a3a7f46e371fdf4705c7bebf153c73a4df94b9e2ffc1c5e8f812c9e4fd	none
 packages/web-shared/src/lib/organizations/organization-models.ts	b942646d28efbd8f3ce238179d006100e9d5b3d188d0e6c9e71009e17c0b9c22	none
 packages/web-shared/src/lib/organizations/organizations.test.ts	f5e1d5be3f3b407b2f9a1dc3f17dd7743d73f08c09fce1343b079972ca6f47fe	none
 packages/web-shared/src/lib/paidCreditAccounting.test.ts	2b7cbd93abf081af2625ae5196709653dd475eda068f0e79055a2ed301ac946e	none

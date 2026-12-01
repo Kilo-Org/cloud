@@ -591,10 +591,11 @@ export const kilocode_users = pgTable(
 
     /**
      * Compact integer surrogate for `id`, intended to eventually replace the text
-     * `kilo_user_id` column in `microdollar_usage`. Null only for users created before
-     * the column existed until the scheduled backfill reaches them.
+     * `kilo_user_id` column in `microdollar_usage`. Assigned by the column default.
      */
-    user_numeric_id: integer().default(sql`nextval('kilocode_users_user_numeric_id_seq')`),
+    user_numeric_id: integer()
+      .notNull()
+      .default(sql`nextval('kilocode_users_user_numeric_id_seq')`),
   },
   table => [
     unique('UQ_b1afacbcf43f2c7c4cb9f7e7faa').on(table.google_user_email),
@@ -3543,12 +3544,11 @@ export const organizations = pgTable(
     anthropic_user_profile_id: text(),
     /**
      * Compact integer surrogate for `id`, intended to eventually replace the uuid
-     * `organization_id` column in `microdollar_usage`. Null only for organizations
-     * created before the column existed until the scheduled backfill reaches them.
+     * `organization_id` column in `microdollar_usage`. Assigned by the column default.
      */
-    organization_numeric_id: integer().default(
-      sql`nextval('organizations_organization_numeric_id_seq')`
-    ),
+    organization_numeric_id: integer()
+      .notNull()
+      .default(sql`nextval('organizations_organization_numeric_id_seq')`),
   },
   table => [
     uniqueIndex('UQ_organizations_organization_numeric_id')

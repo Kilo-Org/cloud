@@ -1066,6 +1066,34 @@ describe('User', () => {
       expect(verifyAdmission).not.toHaveBeenCalled();
     });
 
+    it('assigns distinct numeric ids to new users from the column default', async () => {
+      const createUser = async (email: string) => {
+        const result = await createOrUpdateUser(
+          {
+            google_user_email: email,
+            google_user_name: 'Numeric Id User',
+            google_user_image_url: '',
+            hosted_domain: null,
+            provider: 'email',
+            provider_account_id: email,
+          },
+          undefined,
+          true,
+          new Headers({ 'x-forwarded-for': '203.0.113.71' })
+        );
+        expect(result.success).toBe(true);
+        if (!result.success) throw new Error('Expected user creation to succeed');
+        return result.user;
+      };
+
+      const first = await createUser('numeric-id-first@example.com');
+      const second = await createUser('numeric-id-second@example.com');
+
+      expect(first.user_numeric_id).toEqual(expect.any(Number));
+      expect(second.user_numeric_id).toEqual(expect.any(Number));
+      expect(first.user_numeric_id).not.toBe(second.user_numeric_id);
+    });
+
     describe('while email signups are disabled', () => {
       const emailArgs = (email: string) => ({
         google_user_email: email,

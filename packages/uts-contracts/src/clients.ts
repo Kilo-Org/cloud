@@ -57,7 +57,7 @@ const extensionRedirect = new RegExp(
 
 /** The browser-owned callback shape. Admission also requires an exact registered URI. */
 export function isKiloExtensionRedirect(uri: string): boolean {
-  return extensionRedirect.test(uri) && URL.parse(uri)?.href === uri;
+  return extensionRedirect.test(uri) && new URL(uri).href === uri;
 }
 
 /** Where the web BFF receives the authorization code, on its own origin. */

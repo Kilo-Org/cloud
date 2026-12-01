@@ -5,7 +5,11 @@ import { EventServiceClient } from '@kilocode/event-service';
 import { KiloChatClient } from '@kilocode/kilo-chat';
 import { KiloChatHooksProvider } from '@kilocode/kilo-chat-hooks';
 import { EVENT_SERVICE_URL, KILO_CHAT_URL } from '@/lib/service-urls';
-import { getKiloChatToken, clearKiloChatToken } from '@/app/(app)/claw/kilo-chat/token';
+import {
+  clearKiloChatToken,
+  getKiloChatEventServiceToken,
+  getKiloChatToken,
+} from '@/app/(app)/claw/kilo-chat/token';
 
 export type EventServiceContextValue = {
   eventService: EventServiceClient;
@@ -29,7 +33,7 @@ export function EventServiceProvider({ children }: EventServiceProviderProps) {
     () =>
       new EventServiceClient({
         url: EVENT_SERVICE_URL,
-        getToken: getKiloChatToken,
+        getToken: getKiloChatEventServiceToken,
         // Event Service rejected our token as 401/403. Drop the cached token
         // so the bounded reconnect path refetches a fresh one.
         onUnauthorized: () => {

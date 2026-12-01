@@ -49,14 +49,18 @@ describe('kiloChat router - getToken', () => {
     expect(expiresAtMs).toBeLessThanOrEqual(after + oneHourMs + 5_000);
   });
 
-  it('with the UTS issuer selected refuses a caller without a live browser session and never falls back to legacy', async () => {
+  it('with the UTS issuer selected keeps minting the legacy token for installed mobile callers', async () => {
     process.env.KILO_CHAT_TOKEN_ISSUER = 'uts';
     try {
       const caller = await createCallerForUser(testUser.id);
-      await expect(caller.kiloChat.getToken()).rejects.toMatchObject({
-        code: 'UNAUTHORIZED',
-        message: 'uts_session_stale',
-      });
+      const result = await caller.kiloChat.getToken();
+      const payload = jwt.verify(result.token, getEnvVariable('NEXTAUTH_SECRET'), {
+        algorithms: ['HS256'],
+      }) as jwt.JwtPayload & { kiloUserId: string; tokenSource: string };
+      expect(result.userId).toBe(testUser.id);
+      expect(payload.kiloUserId).toBe(testUser.id);
+      expect(payload.tokenSource).toBe('kilo-chat');
+      expect(mockBrowserSessionSetup).not.toHaveBeenCalled();
     } finally {
       delete process.env.KILO_CHAT_TOKEN_ISSUER;
     }

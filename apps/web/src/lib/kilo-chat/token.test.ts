@@ -3,7 +3,12 @@ import { randomUUID } from 'node:crypto';
 import { KILO_CHAT_USE_SCOPE, KILO_WEB_CLIENT_ID } from '@kilocode/uts-contracts';
 import { KILO_CHAT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type { User } from '@kilocode/db/schema';
-import { issueKiloChatToken, kiloChatTokenIssuer, type KiloChatSession } from './token';
+import {
+  createKiloChatEventServiceTokenResponse,
+  issueKiloChatToken,
+  kiloChatTokenIssuer,
+  type KiloChatSession,
+} from './token';
 
 const mockMint = jest.fn();
 const mockBrowserSessionSetup = jest.fn();
@@ -108,6 +113,23 @@ it('defaults to legacy and only `uts` selects the UTS issuer', () => {
   expect(kiloChatTokenIssuer({ [ENV_KEY]: 'uts' })).toBe('uts');
 });
 
+it('mints the Event legacy token with the current Chat issuer hint', async () => {
+  process.env[ENV_KEY] = 'uts';
+  generateApiToken.mockResolvedValue('legacy-event-token');
+  const response = await createKiloChatEventServiceTokenResponse(user);
+  expect(response).toMatchObject({
+    token: 'legacy-event-token',
+    userId: SUBJECT,
+    issuer: 'legacy',
+    chatIssuer: 'uts',
+  });
+  expect(generateApiToken).toHaveBeenCalledWith(
+    user,
+    { tokenSource: 'kilo-chat' },
+    { expiresIn: 60 * 60 }
+  );
+});
+
 it('with the switch off mints the unchanged legacy token and never reads a session', async () => {
   const result = await issueKiloChatToken(session);
   expect(result.kind).toBe('issued');
@@ -134,6 +156,7 @@ it('with the switch on mints exactly the Kilo Chat scope from the live browser s
   if (result.kind !== 'issued') return;
   expect(result.response.token).toBe(token);
   expect(result.response.userId).toBe(SUBJECT);
+  expect(result.response.issuer).toBe('uts');
   // The token's own expiry, not the legacy one-hour TTL.
   expect(Date.parse(result.response.expiresAt)).toBeLessThan(Date.now() + 11 * 60 * 1000);
   expect(mockMint).toHaveBeenCalledWith(HANDLE, { scope: KILO_CHAT_USE_SCOPE });

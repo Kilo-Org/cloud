@@ -41,7 +41,25 @@ export async function createKiloChatTokenResponse(user: User): Promise<KiloChatT
     { expiresIn: KILO_CHAT_TOKEN_TTL_SECONDS }
   );
   const expiresAt = new Date(Date.now() + KILO_CHAT_TOKEN_TTL_SECONDS * 1000).toISOString();
-  return { token, expiresAt, userId: user.id } satisfies KiloChatTokenResponse;
+  return {
+    token,
+    expiresAt,
+    userId: user.id,
+    issuer: 'legacy',
+  } satisfies KiloChatTokenResponse;
+}
+
+/**
+ * The Event service's legacy credential. The Event reader still takes only the legacy HS256
+ * token, so this mint stays available whatever `KILO_CHAT_TOKEN_ISSUER` selects for Chat. It
+ * reports what the Chat mint currently issues so the browser can share this one legacy mint
+ * with Chat only while Chat is also legacy.
+ */
+export async function createKiloChatEventServiceTokenResponse(
+  user: User
+): Promise<KiloChatTokenResponse> {
+  const response = await createKiloChatTokenResponse(user);
+  return { ...response, chatIssuer: kiloChatTokenIssuer() };
 }
 
 /**
@@ -151,6 +169,7 @@ async function mintUtsKiloChatToken(session: KiloChatSession): Promise<KiloChatT
       token: mint.value,
       expiresAt: new Date(claims.exp * 1000).toISOString(),
       userId: session.user.id,
+      issuer: 'uts',
     },
   };
 }

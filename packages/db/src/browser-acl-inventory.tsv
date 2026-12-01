@@ -1609,7 +1609,7 @@ services/uts/test/unit/claims.test.ts	1566c5b5ed56ac3e69676bc8309c12f5d6e73b7e2f
 services/uts/test/unit/client-metadata.test.ts	f5d5b7a4ddebedb7b593e4ffecf8eb19b41f441a02c329ef10ecd749f5abed45	none
 services/uts/test/unit/feed-entries.test.ts	57f692375000bd43536218327d1aa20f326cf3b3bc7b2cf6e20302ea2ae33205	none
 services/uts/test/unit/feed-ledger.test.ts	94440a953f6f3a47e303b41952fbaaff0b72721db35c54a04fbc38e074505f58	none
-services/uts/test/unit/oauth-params.test.ts	5ac642d089aaa076020dcca593618b39fb23a97dd6604873a3dc12fdc1ac8826	none
+services/uts/test/unit/oauth-params.test.ts	599ee19c6adfc64c9d3a2021388f5df8495f07d44390b4eb917f373ae87b8a66	none
 services/uts/test/unit/security-view.test.ts	4b4af10cc4b20f920524b5f587974fe1b42a1d74e1ae1b609fd862e5e4fff371	none
 services/uts/test/unit/signer-choice.test.ts	2a1ccb670f76880994b2d14940905fa7719249b1c265f15b464c4cf76a992d5f	none
 services/uts/test/unit/signin-providers.test.ts	426a12c4f0122c43bd96c12d20f94217980dfee5ac64e3251265ffc5dc299c80	none

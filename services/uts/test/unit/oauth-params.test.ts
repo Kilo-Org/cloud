@@ -440,6 +440,7 @@ describe('clients', () => {
         expect(
           isRegisteredRedirect(identity.client, redirect, {
             environment,
+            extensionReleaseClient: false,
             extensionRedirectUris: KILO_EXTENSION_RELEASE_REDIRECT_URIS,
           })
         ).toBe(false);

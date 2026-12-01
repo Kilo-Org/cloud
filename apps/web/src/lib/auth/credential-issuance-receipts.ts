@@ -26,6 +26,7 @@ import {
  */
 
 export type WebCredentialIssuanceRoute =
+  | 'device_auth_codes'
   | 'device_auth_token'
   | 'native_token'
   | 'native_exchange'
@@ -46,6 +47,7 @@ type RouteLabels = {
 };
 
 const ROUTE_LABELS: Record<WebCredentialIssuanceRoute, RouteLabels> = {
+  device_auth_codes: { flow: 'device_code', change: 'created' },
   device_auth_token: { flow: 'device_code', change: 'created' },
   native_token: { flow: 'native_sign_in', change: 'created' },
   native_exchange: { flow: 'native_exchange', change: 'created' },

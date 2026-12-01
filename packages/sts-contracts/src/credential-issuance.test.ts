@@ -55,6 +55,7 @@ describe('Web credential issuance labels', () => {
     for (const event of [
       deviceAccess,
       deviceRefresh,
+      legacyPoll,
       nativeSignIn,
       nativeExchange,
       refreshedAccess,
@@ -66,6 +67,12 @@ describe('Web credential issuance labels', () => {
       expect(event.source).toBe('kilo:credential-issuance:development');
     }
     expect(deviceAccess.data.activityId).toBe(1);
+    expect(legacyPoll.data.attributes).toMatchObject({
+      route: 'device_auth_codes',
+      kind: 'access',
+      flow: 'device_code',
+      change: 'created',
+    });
     expect(refreshedAccess.data.activityId).toBe(3);
     expect(refreshedAccess.data.attributes.change).toBe('validity_extended');
   });
@@ -83,6 +90,10 @@ describe('Web credential issuance labels', () => {
       )
     ).toThrow();
     expect(() => receipt(labels({ route: 'native_token', flow: 'device_code' }))).toThrow();
+    expect(() => receipt(labels({ route: 'device_auth_codes', kind: 'refresh' }))).toThrow();
+    expect(() =>
+      receipt(labels({ route: 'device_auth_codes', change: 'validity_extended' }))
+    ).toThrow();
     expect(() =>
       receipt(
         labels({

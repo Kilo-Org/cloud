@@ -57,6 +57,20 @@ const DeviceCodeLabels = z.strictObject({
   change: z.literal('created'),
 });
 
+/**
+ * The legacy CLI poll (`GET /api/device-auth/codes/[code]`) redeems the same one-time request and
+ * returns only the 30-day access token; it never returns a refresh credential.
+ */
+const DeviceCodesLabels = z.strictObject({
+  producer: z.literal('web'),
+  route: z.literal('device_auth_codes'),
+  version: WebVersion,
+  family: Family,
+  kind: z.literal('access'),
+  flow: z.literal('device_code'),
+  change: z.literal('created'),
+});
+
 /** A native sign-in or ticket exchange creates the pair it returns. */
 const NativeSignInLabels = z.strictObject({
   producer: z.literal('web'),
@@ -110,6 +124,7 @@ const NativeRefreshLabels = z
 export const WebCredentialIssuanceLabelsSchema = z.union([
   BrowserSessionLabels,
   DeviceCodeLabels,
+  DeviceCodesLabels,
   NativeSignInLabels,
   NativeExchangeLabels,
   NativeRefreshLabels,

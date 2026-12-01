@@ -451,6 +451,18 @@ it('admits encoded C4.5/C4.6 device and native Web receipts and refuses cross-ar
     receipt(
       {
         producer: 'web',
+        route: 'device_auth_codes',
+        version,
+        family: 'legacy',
+        kind: 'access',
+        flow: 'device_code',
+        change: 'created',
+      },
+      '66666666-6666-4666-8666-666666666666'
+    ),
+    receipt(
+      {
+        producer: 'web',
         route: 'native_token',
         version,
         family: 'legacy',
@@ -495,6 +507,7 @@ it('admits encoded C4.5/C4.6 device and native Web receipts and refuses cross-ar
   const decoded = await decodeAuditBatch(encoded);
   expect(streamRefusal(decoded, WEB_QUEUE, 'local')).toBeNull();
   expect(decoded.events.map(event => isCredentialIssuanceReceipt(event, 'web'))).toEqual([
+    true,
     true,
     true,
     true,

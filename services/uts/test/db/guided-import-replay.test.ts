@@ -360,10 +360,7 @@ describe('guided primary proof', () => {
       await ingest({ ...request, primary_email: `second@${domain}` }, UTS_EXACT_IMPORT_REPLAY)
     ).toEqual({ outcome: 'replayed_exact' });
     expect(
-      await ingest(
-        { ...request, primary_email: `second@other.${domain}` },
-        UTS_EXACT_IMPORT_REPLAY
-      )
+      await ingest({ ...request, primary_email: `second@other.${domain}` }, UTS_EXACT_IMPORT_REPLAY)
     ).toEqual(stale);
   });
 

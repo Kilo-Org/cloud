@@ -79,6 +79,7 @@ const ROW_MAINTENANCE = {
   oauth_rows: 'SELECT kind, deleted FROM uts.maintain_oauth_rows()',
   sign_in_rows: 'SELECT kind, deleted FROM uts.maintain_sign_in_rows()',
   provider_sign_in_rows: 'SELECT kind, deleted FROM uts.maintain_provider_sign_in_rows()',
+  guided_attempts: 'SELECT kind, deleted FROM uts.maintain_guided_attempts()',
   subject_operation_rows: 'SELECT kind, deleted FROM uts.maintain_subject_operation_rows()',
   attestation_rows: 'SELECT kind, deleted FROM uts.maintain_attestation_rows()',
   third_party_client_rows: 'SELECT kind, deleted FROM uts.maintain_third_party_client_rows()',

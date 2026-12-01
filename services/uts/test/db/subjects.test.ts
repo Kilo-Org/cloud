@@ -537,6 +537,66 @@ describe('credential removal authority', () => {
     }
   });
 
+  it.each([false, true])(
+    'uses the current required-domain policy for a late passkey removal (qualified WorkOS: %s)',
+    async qualifies => {
+      const org = randomUUID();
+      const connection = `conn_${randomUUID()}`;
+      const workosOrg = `org_${randomUUID()}`;
+      const domain = `required-${randomUUID()}.example.com`;
+      await syncSso(org, workosOrg, [connection], 1);
+      const prior = passkey();
+      const replacement = passkey();
+      const request = importRequest({
+        passkeys: [replacement],
+        source_version: 9,
+        primary_email: `person@${domain}`,
+      });
+      if (qualifies) {
+        request.verified_identities.push({
+          ...imported(identity('workos')),
+          workos_connection_id: connection,
+          verified_email: request.primary_email,
+        });
+        request.sso_authority = {
+          app_organization_id: org,
+          workos_organization_id: workosOrg,
+          workos_connection_id: connection,
+          role: 'member',
+        };
+      }
+      expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+      await credentials(request.app_user_id);
+      await syncSso(org, workosOrg, [connection], 2, [domain]);
+      const answer = await removal(
+        request.app_user_id,
+        { kind: 'passkey', credential_id: prior.credential_id },
+        8
+      );
+      expect(answer).toMatchObject(
+        qualifies
+          ? { outcome: 'already_applied', feedEntries: [] }
+          : {
+              outcome: 'refused',
+              error: 'credential_recovery_required',
+              feedEntries: expect.arrayContaining([
+                expect.objectContaining({ kind: 'subject', id: request.app_user_id }),
+              ]),
+            }
+      );
+      const keys = await owner.query(
+        'SELECT credential_id FROM uts.passkey_credentials WHERE account_id = $1',
+        [request.app_user_id]
+      );
+      expect(keys.rows).toEqual([
+        { credential_id: Buffer.from(replacement.credential_id, 'base64url') },
+      ]);
+      expect(await accountRow(request.app_user_id)).toMatchObject({
+        status: qualifies ? 'active' : 'blocked',
+      });
+    }
+  );
+
   it('does not silently downgrade the Tier A requirement when the last strongest method is removed', async () => {
     const key = passkey();
     const google = identity('google');

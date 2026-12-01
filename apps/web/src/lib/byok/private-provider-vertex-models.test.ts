@@ -1,5 +1,5 @@
-import { ModelsDevProviderSchema } from './models-dev';
-import { parseGcpVertexModelsDevModels } from './vertex-models';
+import { ModelsDevProviderSchema } from '@/lib/providers/direct-byok/models-dev';
+import { parseGcpVertexModelsDevModels } from './private-provider-vertex-models';
 
 describe('parseGcpVertexModelsDevModels', () => {
   test('routes each model family to the endpoint that serves it, Grok always through Responses', () => {

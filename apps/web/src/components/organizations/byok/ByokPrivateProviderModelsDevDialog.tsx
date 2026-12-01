@@ -1,8 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import type { ByokPrivateModel } from '@kilocode/db/schema-types';
+
 import { Info, TriangleAlert } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -19,32 +19,42 @@ import { Label } from '@/components/ui/label';
 import {
   applyModelsDevPlaceholders,
   listModelsDevPlaceholders,
-  type ModelsDevPlaceholder,
+  prefillModelsDevPlaceholders,
 } from '@/lib/byok/private-provider-models-dev-placeholders';
 import {
   addToImportSelection,
+  countNewModels,
+  describeImportAction,
+  findUnlistedRows,
+  removalLeavesNoModel,
+  type PrivateProviderForm,
   PRIVATE_PROVIDER_REASONING_FORMAT_LABELS,
+  PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS,
   privateProviderClientProviderLabel,
 } from '@/lib/byok/private-provider-form';
 import type {
   ByokPrivateProviderModelsDevProposal,
+  ImportedByokPrivateModel,
   ModelsDevProviderSummary,
   ProposedByokPrivateProviderDefinition,
 } from '@/lib/byok/types';
 import { API_KIND_LABELS } from '@/lib/api-kind-labels';
 import { useTRPC } from '@/lib/trpc/utils';
 import { ByokPrivateProviderModelSelection } from './ByokPrivateProviderModelSelection';
+import { ByokPrivateProviderRemoveUnlisted } from './ByokPrivateProviderRemoveUnlisted';
 
 export type AppliedModelsDevProposal = {
   /** With the placeholders filled in. */
   definition: ProposedByokPrivateProviderDefinition;
   /** The models the user selected. */
-  models: ByokPrivateModel[];
+  models: ImportedByokPrivateModel[];
+  /** Set when the models models.dev no longer lists go: the upstream ids it lists. */
+  removeUnlistedFrom: ReadonlySet<string> | null;
   credentials_type: ByokPrivateProviderModelsDevProposal['credentials_type'];
 };
 
 const DESCRIPTION =
-  'Fills the form once from models.dev. Nothing is synced afterwards, and models.dev has no credentials: you still enter them yourself.';
+  'Fills the form once from models.dev, or refreshes it: models the form already has are updated, along with the provider settings. Nothing is synced afterwards, and models.dev has no credentials: you still enter them yourself.';
 
 function matchesProvider(provider: ModelsDevProviderSummary, search: string) {
   const query = search.trim().toLowerCase();
@@ -132,12 +142,6 @@ function ProviderStep({
   );
 }
 
-function initialPlaceholderValues(placeholders: ModelsDevPlaceholder[]) {
-  return Object.fromEntries(
-    placeholders.map(placeholder => [placeholder.name, placeholder.default_value ?? ''])
-  );
-}
-
 function SettingsPreview({ definition }: { definition: ProposedByokPrivateProviderDefinition }) {
   return (
     <dl className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[max-content_minmax(0,1fr)]">
@@ -145,6 +149,12 @@ function SettingsPreview({ definition }: { definition: ProposedByokPrivateProvid
       <dd className="font-mono text-xs break-all">
         {definition.base_url || <span className="font-sans">Not known</span>}
       </dd>
+      {definition.request_format && definition.request_format !== 'standard' ? (
+        <>
+          <dt className="text-muted-foreground">Request format</dt>
+          <dd>{PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS[definition.request_format]}</dd>
+        </>
+      ) : null}
       <dt className="text-muted-foreground">Supported APIs</dt>
       <dd>{definition.api_kinds.map(kind => API_KIND_LABELS[kind]).join(', ')}</dd>
       <dt className="text-muted-foreground">Preferred client API</dt>
@@ -158,7 +168,7 @@ function SettingsPreview({ definition }: { definition: ProposedByokPrivateProvid
 function ProposalStep({
   provider,
   proposal,
-  listedInternalIds,
+  form,
   capacity,
   onApply,
   onBack,
@@ -166,22 +176,46 @@ function ProposalStep({
 }: {
   provider: ModelsDevProviderSummary;
   proposal: ByokPrivateProviderModelsDevProposal;
-  listedInternalIds: ReadonlySet<string>;
+  form: PrivateProviderForm;
   capacity: number;
   onApply: (proposal: AppliedModelsDevProposal) => void;
   onBack: () => void;
   onClose: () => void;
 }) {
-  const [values, setValues] = useState(() => initialPlaceholderValues(proposal.placeholders));
+  const listedInternalIds = useMemo(
+    () => new Set(form.models.map(row => row.internal_id.trim())),
+    [form.models]
+  );
+  const [values, setValues] = useState(() =>
+    prefillModelsDevPlaceholders(
+      proposal.placeholders,
+      [proposal.definition.base_url, ...proposal.definition.models.map(model => model.base_url)],
+      [form.base_url, ...form.models.map(row => row.base_url)]
+    )
+  );
   const [selected, setSelected] = useState<ReadonlySet<string>>(() =>
     addToImportSelection(
       new Set(),
-      proposal.definition.models
-        .filter(model => !listedInternalIds.has(model.internal_id))
-        .map(model => model.internal_id),
-      capacity
+      proposal.definition.models.map(model => model.internal_id),
+      capacity,
+      listedInternalIds
     )
   );
+  const [removeUnlisted, setRemoveUnlisted] = useState(false);
+  const newCount = countNewModels(selected, listedInternalIds);
+  const updateCount = selected.size - newCount;
+  const sourceInternalIds = useMemo(
+    () => new Set(proposal.definition.models.map(model => model.internal_id)),
+    [proposal.definition.models]
+  );
+  const unlisted = useMemo(
+    () => findUnlistedRows(form.models, sourceInternalIds),
+    [form.models, sourceInternalIds]
+  );
+  const unavailableReason = removalLeavesNoModel(form.models, unlisted, newCount)
+    ? 'This would leave no model.'
+    : null;
+  const removed = removeUnlisted && !unavailableReason ? unlisted.length : 0;
 
   const definition = applyModelsDevPlaceholders(proposal, values);
   // Only the base URLs that will be applied need their values.
@@ -197,7 +231,7 @@ function ProposalStep({
     placeholder =>
       neededNames.has(placeholder.name) && (values[placeholder.name] ?? '').trim() === ''
   );
-  const remaining = Math.max(0, capacity - selected.size);
+  const remaining = Math.max(0, capacity - newCount);
 
   return (
     <>
@@ -265,7 +299,7 @@ function ProposalStep({
               </span>
             </h3>
             <p className="text-muted-foreground text-xs tabular-nums">
-              {selected.size} selected · {remaining} of {capacity} model slot
+              {selected.size} selected · {remaining} of {capacity} new model slot
               {capacity === 1 ? '' : 's'} left
             </p>
           </div>
@@ -277,6 +311,13 @@ function ProposalStep({
             onSelectedChange={setSelected}
             listClassName="max-h-72 rounded-md border px-3"
           />
+          <ByokPrivateProviderRemoveUnlisted
+            unlisted={unlisted}
+            source="models.dev"
+            checked={removeUnlisted}
+            onCheckedChange={setRemoveUnlisted}
+            unavailableReason={unavailableReason}
+          />
         </section>
       </div>
       <DialogFooter className="gap-2">
@@ -285,7 +326,7 @@ function ProposalStep({
             <TriangleAlert className="size-3.5" />
             Enter {missing.map(placeholder => placeholder.name).join(', ')} to continue.
           </p>
-        ) : selected.size === 0 ? (
+        ) : selected.size === 0 && removed === 0 ? (
           <p className="text-muted-foreground mr-auto text-xs">Select at least one model.</p>
         ) : null}
         <Button variant="outline" onClick={onBack}>
@@ -295,16 +336,17 @@ function ProposalStep({
           Cancel
         </Button>
         <Button
-          disabled={selected.size === 0 || missing.length > 0}
+          disabled={(selected.size === 0 && removed === 0) || missing.length > 0}
           onClick={() =>
             onApply({
               definition,
               models: definition.models.filter(model => selected.has(model.internal_id)),
+              removeUnlistedFrom: removed > 0 ? sourceInternalIds : null,
               credentials_type: proposal.credentials_type,
             })
           }
         >
-          Fill form with {selected.size} model{selected.size === 1 ? '' : 's'}
+          {describeImportAction({ added: newCount, updated: updateCount, removed })}
         </Button>
       </DialogFooter>
     </>
@@ -314,7 +356,7 @@ function ProposalStep({
 function ProposalLoader({
   organizationId,
   provider,
-  listedInternalIds,
+  form,
   capacity,
   onApply,
   onBack,
@@ -322,7 +364,7 @@ function ProposalLoader({
 }: {
   organizationId: string;
   provider: ModelsDevProviderSummary;
-  listedInternalIds: ReadonlySet<string>;
+  form: PrivateProviderForm;
   capacity: number;
   onApply: (proposal: AppliedModelsDevProposal) => void;
   onBack: () => void;
@@ -341,7 +383,7 @@ function ProposalLoader({
       <ProposalStep
         provider={provider}
         proposal={data}
-        listedInternalIds={listedInternalIds}
+        form={form}
         capacity={capacity}
         onApply={onApply}
         onBack={onBack}
@@ -390,15 +432,15 @@ function ProposalLoader({
  */
 export function ByokPrivateProviderModelsDevDialog({
   organizationId,
-  listedInternalIds,
+  form,
   capacity,
   onApply,
   onClose,
 }: {
   organizationId: string;
-  /** Upstream ids the private provider already has; they cannot be added twice. */
-  listedInternalIds: ReadonlySet<string>;
-  /** How many more models the private provider can take. */
+  /** The form as it is: its models are updated, and its base URLs prefill the placeholders. */
+  form: PrivateProviderForm;
+  /** How many more new models the private provider can take. */
   capacity: number;
   onApply: (proposal: AppliedModelsDevProposal) => void;
   onClose: () => void;
@@ -413,7 +455,7 @@ export function ByokPrivateProviderModelsDevDialog({
             key={provider.id}
             organizationId={organizationId}
             provider={provider}
-            listedInternalIds={listedInternalIds}
+            form={form}
             capacity={capacity}
             onApply={onApply}
             onBack={() => setProvider(null)}

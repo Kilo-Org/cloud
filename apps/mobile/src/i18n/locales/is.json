@@ -460,9 +460,7 @@
         "openai": "OpenAI-API",
         "openaiChatgpt": "OpenAI (Skrá sig inn með ChatGPT)",
         "xiaomi": "Xiaomi (greiða eftir notkun)",
-        "zai": "Z.ai (greiða eftir notkun)",
-        "bedrockByok": "Amazon Bedrock (beint)",
-        "vertexByok": "Google Vertex AI (beint)"
+        "zai": "Z.ai (greiða eftir notkun)"
       },
       "modelMappings": "Líkanavarpanir",
       "modelMappingsDescription": "Beina gáttarlíkani á sérsniðið heiti uppsetningar.",

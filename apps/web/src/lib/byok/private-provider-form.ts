@@ -1,6 +1,7 @@
 import {
   BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES,
   BYOK_PRIVATE_PROVIDER_MAX_MODELS,
+  BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS,
   CustomLlmApiKindSchema,
   getCustomLlmClientApiKind,
   ByokPrivateProviderCredentialsSchema,
@@ -10,6 +11,7 @@ import {
   type ByokPrivateProviderDefinition,
   type ByokPrivateModel,
   type ByokPrivateProviderReasoningFormat,
+  type ByokPrivateProviderRequestFormat,
   type CustomLlmApiKind,
   type CustomLlmProvider,
   type DirectByokModelFlag,
@@ -20,6 +22,7 @@ import {
 import type * as z from 'zod';
 import { formatZodIssues } from '@/lib/zod/format-zod-error';
 import { API_KIND_LABELS } from '@/lib/api-kind-labels';
+import type { ImportedByokPrivateModel } from '@/lib/byok/types';
 
 export type ByokPrivateProviderCredentialsType = ByokPrivateProviderCredentials['type'];
 
@@ -48,6 +51,35 @@ export const PRIVATE_PROVIDER_REASONING_FORMAT_LABELS = {
   'gemini-thought': 'Gemini thought signatures',
 } as const satisfies Record<ByokPrivateProviderReasoningFormat, string>;
 
+export const PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS = {
+  standard: 'Standard (base URL + API path)',
+  'vertex-anthropic': 'Vertex AI Claude (rawPredict)',
+  'vertex-mistral': 'Vertex AI Mistral (rawPredict)',
+} as const satisfies Record<ByokPrivateProviderRequestFormat, string>;
+
+/**
+ * The supported APIs and preferred client API a request format decides. `standard` leaves them to
+ * the user.
+ */
+export function settingsForRequestFormat(
+  format: ByokPrivateProviderRequestFormat
+): { api_kinds: CustomLlmApiKind[]; client_provider: CustomLlmProvider } | null {
+  switch (format) {
+    case 'standard':
+      return null;
+    case 'vertex-anthropic':
+      return {
+        api_kinds: [BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS[format]],
+        client_provider: 'anthropic',
+      };
+    case 'vertex-mistral':
+      return {
+        api_kinds: [BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS[format]],
+        client_provider: 'openrouter',
+      };
+  }
+}
+
 export const PRIVATE_PROVIDER_CREDENTIALS_TYPE_LABELS = {
   api_key: 'API key (Bearer)',
   'x-api-key': 'API key (x-api-key header)',
@@ -73,6 +105,7 @@ export type PrivateModelRow = {
   /** Empty uses the private provider base URL. */
   base_url: string;
   /** Null uses the private provider setting. */
+  request_format: ByokPrivateProviderRequestFormat | null;
   api_kinds: CustomLlmApiKind[] | null;
   client_provider: CustomLlmProvider | null;
   reasoning_format: ByokPrivateProviderReasoningFormat | null;
@@ -94,6 +127,7 @@ export type PrivateModelRow = {
 export type PrivateProviderForm = {
   name: string;
   base_url: string;
+  request_format: ByokPrivateProviderRequestFormat;
   api_kinds: CustomLlmApiKind[];
   client_provider: CustomLlmProvider;
   reasoning_format: ByokPrivateProviderReasoningFormat;
@@ -173,6 +207,7 @@ export function toPrivateModelRow(model?: ByokPrivateModel): PrivateModelRow {
     max_completion_tokens: model ? String(model.max_completion_tokens) : '',
     flags: [...(model?.flags ?? [])],
     base_url: model?.base_url ?? '',
+    request_format: model?.request_format ?? null,
     api_kinds: model?.api_kinds ?? null,
     client_provider: model?.client_provider ?? null,
     reasoning_format: model?.reasoning_format ?? null,
@@ -194,6 +229,7 @@ export function toPrivateProviderForm(
     return {
       name: '',
       base_url: '',
+      request_format: 'standard',
       api_kinds: ['chat_completions'],
       client_provider: 'openrouter',
       reasoning_format: 'reasoning-details',
@@ -209,6 +245,7 @@ export function toPrivateProviderForm(
   return {
     name: definition.name,
     base_url: definition.base_url,
+    request_format: definition.request_format ?? 'standard',
     api_kinds: definition.api_kinds,
     client_provider: definition.client_provider,
     reasoning_format: definition.reasoning_format,
@@ -295,6 +332,11 @@ function toNumber(value: string): number {
   return value.trim() === '' ? Number.NaN : Number(value);
 }
 
+type ProviderSettings = Pick<
+  PrivateProviderForm,
+  'request_format' | 'api_kinds' | 'client_provider'
+>;
+
 type Fail = (field: string, message: string) => void;
 
 function buildHeaders(rows: readonly HeaderRow[], fail: Fail): Record<string, string> | undefined {
@@ -364,7 +406,15 @@ function buildEffortMap(rows: readonly EffortMapRow[], fail: Fail): ReasoningEff
   return valid ? map : undefined;
 }
 
-function toPrivateModel(row: PrivateModelRow, fail: Fail): Record<string, unknown> {
+/**
+ * A model as saved. A model on a Vertex AI request format saves only the API settings that differ
+ * from what it inherits, and none of the settings the format does not use.
+ */
+function toPrivateModel(
+  row: PrivateModelRow,
+  provider: ProviderSettings,
+  fail: Fail
+): Record<string, unknown> {
   const extraHeaders = row.extra_headers && buildHeaders(row.extra_headers, fail);
   const extraBody = row.extra_body === null ? undefined : buildExtraBody(row.extra_body, fail);
   const effortMap = row.reasoning_effort_map && buildEffortMap(row.reasoning_effort_map, fail);
@@ -378,6 +428,25 @@ function toPrivateModel(row: PrivateModelRow, fail: Fail): Record<string, unknow
       );
     }
   }
+  const decided = settingsForRequestFormat(row.request_format ?? provider.request_format);
+  const apiSettings = decided
+    ? {
+        ...(!sameApiKinds(decided.api_kinds, provider.api_kinds) && {
+          api_kinds: decided.api_kinds,
+        }),
+        ...(decided.client_provider !== provider.client_provider && {
+          client_provider: decided.client_provider,
+        }),
+      }
+    : {
+        ...(row.api_kinds && { api_kinds: row.api_kinds }),
+        ...(row.client_provider && { client_provider: row.client_provider }),
+        ...(row.reasoning_format && { reasoning_format: row.reasoning_format }),
+        ...(row.send_prompt_cache_key !== null && {
+          send_prompt_cache_key: row.send_prompt_cache_key,
+        }),
+        ...(row.disable_url_suffix !== null && { disable_url_suffix: row.disable_url_suffix }),
+      };
   return {
     id: row.id.trim(),
     internal_id: row.internal_id.trim(),
@@ -387,11 +456,8 @@ function toPrivateModel(row: PrivateModelRow, fail: Fail): Record<string, unknow
     ...(row.flags.length > 0 && { flags: row.flags }),
     ...(row.serve_catalog_models !== null && { serve_catalog_models: row.serve_catalog_models }),
     ...(row.base_url.trim() && { base_url: row.base_url.trim() }),
-    ...(row.api_kinds && { api_kinds: row.api_kinds }),
-    ...(row.client_provider && { client_provider: row.client_provider }),
-    ...(row.reasoning_format && { reasoning_format: row.reasoning_format }),
-    ...(row.send_prompt_cache_key !== null && { send_prompt_cache_key: row.send_prompt_cache_key }),
-    ...(row.disable_url_suffix !== null && { disable_url_suffix: row.disable_url_suffix }),
+    ...(row.request_format && { request_format: row.request_format }),
+    ...apiSettings,
     ...(extraHeaders && { extra_headers: extraHeaders }),
     ...(extraBody && { extra_body: extraBody }),
     ...(row.remove_from_body !== null && {
@@ -405,6 +471,7 @@ function toPrivateModel(row: PrivateModelRow, fail: Fail): Record<string, unknow
 const FIELD_LABELS: Record<string, string> = {
   name: 'Name',
   base_url: 'Base URL',
+  request_format: 'Request format',
   api_kinds: 'Supported APIs',
   client_provider: 'Preferred client API',
   reasoning_format: 'Reasoning format',
@@ -472,6 +539,14 @@ export type BuildResult<T> = { success: true; data: T } | { success: false; erro
 export function buildPrivateProviderDefinition(
   form: PrivateProviderForm
 ): BuildResult<ByokPrivateProviderDefinition> {
+  // A Vertex AI request format decides the APIs and does not use the reasoning format, prompt
+  // cache key or full request URL, which the form hides for it.
+  const decided = settingsForRequestFormat(form.request_format);
+  const provider: ProviderSettings = {
+    request_format: form.request_format,
+    api_kinds: decided?.api_kinds ?? form.api_kinds,
+    client_provider: decided?.client_provider ?? form.client_provider,
+  };
   const localErrors: string[] = [];
   const failProvider: Fail = (field, message) =>
     localErrors.push(`${FIELD_LABELS[field]}: ${message}`);
@@ -480,18 +555,19 @@ export function buildPrivateProviderDefinition(
   const effortMap = buildEffortMap(form.reasoning_effort_map, failProvider);
   const removeFromBody = parseRemoveFromBody(form.remove_from_body);
   const models = form.models.map((row, index) =>
-    toPrivateModel(row, (field, message) =>
+    toPrivateModel(row, provider, (field, message) =>
       localErrors.push(`${describeModel(form, index)}, ${FIELD_LABELS[field]}: ${message}`)
     )
   );
   const result = ByokPrivateProviderDefinitionSchema.safeParse({
     name: form.name,
     base_url: form.base_url.trim(),
-    api_kinds: form.api_kinds,
-    client_provider: form.client_provider,
-    reasoning_format: form.reasoning_format,
-    ...(form.send_prompt_cache_key && { send_prompt_cache_key: true }),
-    ...(form.disable_url_suffix && { disable_url_suffix: true }),
+    ...(form.request_format !== 'standard' && { request_format: form.request_format }),
+    api_kinds: provider.api_kinds,
+    client_provider: provider.client_provider,
+    reasoning_format: decided ? 'reasoning-details' : form.reasoning_format,
+    ...(!decided && form.send_prompt_cache_key && { send_prompt_cache_key: true }),
+    ...(!decided && form.disable_url_suffix && { disable_url_suffix: true }),
     ...(extraHeaders && Object.keys(extraHeaders).length > 0 && { extra_headers: extraHeaders }),
     ...(extraBody && Object.keys(extraBody).length > 0 && { extra_body: extraBody }),
     ...(removeFromBody.length > 0 && { remove_from_body: removeFromBody }),
@@ -566,6 +642,7 @@ function isUntouchedRow(row: PrivateModelRow): boolean {
       value => value.trim() === ''
     ) &&
     row.flags.length === 0 &&
+    row.request_format === null &&
     row.api_kinds === null &&
     row.client_provider === null &&
     row.base_url.trim() === '' &&
@@ -589,29 +666,157 @@ export function getImportCapacity(rows: PrivateModelRow[]): number {
   );
 }
 
-/** Adds upstream ids to a selection, in order, without exceeding `capacity` selected. */
+/** How many selected upstream ids are not in the form yet; only those take a model slot. */
+export function countNewModels(
+  selected: ReadonlySet<string>,
+  listedInternalIds: ReadonlySet<string>
+): number {
+  let count = 0;
+  for (const internalId of selected) if (!listedInternalIds.has(internalId)) count++;
+  return count;
+}
+
+/**
+ * Adds upstream ids to a selection, in order, without exceeding `capacity` new models selected.
+ * Ids in `listedInternalIds` update an existing model and take no slot.
+ */
 export function addToImportSelection(
   selected: ReadonlySet<string>,
   internalIds: readonly string[],
-  capacity: number
+  capacity: number,
+  listedInternalIds: ReadonlySet<string> = new Set()
 ): Set<string> {
   const next = new Set(selected);
+  let newCount = countNewModels(next, listedInternalIds);
   for (const internalId of internalIds) {
-    if (next.size >= capacity) break;
+    if (next.has(internalId)) continue;
+    if (!listedInternalIds.has(internalId)) {
+      if (newCount >= capacity) continue;
+      newCount++;
+    }
     next.add(internalId);
   }
   return next;
 }
 
+/** The rows with content whose upstream id the source does not list. */
+export function findUnlistedRows(
+  rows: readonly PrivateModelRow[],
+  sourceInternalIds: ReadonlySet<string>
+): PrivateModelRow[] {
+  return rows.filter(row => !isUntouchedRow(row) && !sourceInternalIds.has(row.internal_id.trim()));
+}
+
+/** Whether removing `unlisted` rows would leave the form without a model, given `newCount` additions. */
+export function removalLeavesNoModel(
+  rows: readonly PrivateModelRow[],
+  unlisted: readonly PrivateModelRow[],
+  newCount: number
+): boolean {
+  return (
+    newCount === 0 &&
+    unlisted.length > 0 &&
+    unlisted.length === rows.filter(row => !isUntouchedRow(row)).length
+  );
+}
+
+/** What an import does, for its confirm button: "Add 3 and update 12 models". */
+export function describeImportAction({
+  added,
+  updated,
+  removed,
+}: {
+  added: number;
+  updated: number;
+  removed: number;
+}): string {
+  const parts = [
+    ['Add', added],
+    ['update', updated],
+    ['remove', removed],
+  ].filter((part): part is [string, number] => (part[1] as number) > 0);
+  if (parts.length === 0) return 'Import models';
+  const last = parts[parts.length - 1][1];
+  const text = parts.map(([verb, count]) => `${verb} ${count}`);
+  const list = text.length > 1 ? `${text.slice(0, -1).join(', ')} and ${text.at(-1)}` : text[0];
+  const first = list.charAt(0).toUpperCase() + list.slice(1);
+  return `${first} model${last === 1 ? '' : 's'}`;
+}
+
+export type ImportMergeOptions = {
+  /**
+   * The upstream ids the source lists in full. Rows that are not among them are removed, unless
+   * that would leave no model.
+   */
+  removeUnlistedFrom?: ReadonlySet<string>;
+  /**
+   * Selected existing rows also take the import's per-model route settings, as models.dev proposes
+   * them. Otherwise their own stay.
+   */
+  updateRouteSettings?: boolean;
+};
+
 /**
- * Adds imported models after the existing rows, skipping models whose upstream id is already
- * listed and renaming a public id that is taken. A single empty row is replaced.
+ * The import's values for an existing row; the id, catalog mode and prompt cache key stay, and so
+ * does every value the import guessed rather than read from its source.
+ */
+function updateImportedRow(
+  row: PrivateModelRow,
+  model: ImportedByokPrivateModel,
+  updateRouteSettings: boolean
+): PrivateModelRow {
+  const guessed = new Set(model.guessed);
+  let flags = row.flags;
+  for (const flag of ['vision', 'reasoning'] as const) {
+    if (guessed.has(flag)) continue;
+    const enabled = model.flags?.includes(flag) ?? false;
+    if (flags.includes(flag) !== enabled) flags = setPrivateModelFlag(flags, flag, enabled);
+  }
+  return {
+    ...row,
+    name: guessed.has('name') ? row.name : (model.name ?? row.name),
+    context_length: guessed.has('context_length')
+      ? row.context_length
+      : String(model.context_length),
+    max_completion_tokens: guessed.has('max_completion_tokens')
+      ? row.max_completion_tokens
+      : String(model.max_completion_tokens),
+    flags,
+    // Reasoning options are only imported where the source states them.
+    ...(model.reasoning_options && { reasoning_options: model.reasoning_options }),
+    ...(updateRouteSettings && {
+      base_url: model.base_url ?? '',
+      request_format: model.request_format ?? null,
+      api_kinds: model.api_kinds ?? null,
+      client_provider: model.client_provider ?? null,
+      reasoning_format: model.reasoning_format ?? null,
+      disable_url_suffix: null,
+    }),
+  };
+}
+
+/**
+ * Merges imported models into the rows: a model whose upstream id is already listed updates that
+ * row, the others are added after the existing rows with a renamed public id where it is taken.
+ * Empty rows are dropped. With `removeUnlistedFrom`, rows the source no longer lists are removed.
  */
 export function mergeImportedModels(
   rows: PrivateModelRow[],
-  imported: ByokPrivateModel[]
+  imported: ImportedByokPrivateModel[],
+  options: ImportMergeOptions = {}
 ): PrivateModelRow[] {
-  const kept = rows.filter(row => !isUntouchedRow(row));
+  const importedByInternalId = new Map<string, ImportedByokPrivateModel>();
+  for (const model of imported) {
+    if (!importedByInternalId.has(model.internal_id)) {
+      importedByInternalId.set(model.internal_id, model);
+    }
+  }
+  const kept = rows
+    .filter(row => !isUntouchedRow(row))
+    .map(row => {
+      const model = importedByInternalId.get(row.internal_id.trim());
+      return model ? updateImportedRow(row, model, options.updateRouteSettings === true) : row;
+    });
   const internalIds = new Set(kept.map(row => row.internal_id.trim()));
   const ids = new Set(kept.map(row => row.id.trim()));
   const added: PrivateModelRow[] = [];
@@ -625,7 +830,13 @@ export function mergeImportedModels(
     internalIds.add(model.internal_id);
     added.push(toPrivateModelRow({ ...model, id }));
   }
-  return [...kept, ...added];
+  const unlisted = options.removeUnlistedFrom
+    ? findUnlistedRows(kept, options.removeUnlistedFrom)
+    : [];
+  if (unlisted.length === 0 || removalLeavesNoModel(kept, unlisted, added.length)) {
+    return [...kept, ...added];
+  }
+  return [...kept.filter(row => !unlisted.includes(row)), ...added];
 }
 
 /** Whether a model is served in catalog mode: its own setting, else the key's. */
@@ -650,6 +861,8 @@ export function getCatalogModeModelIds(
 type ModelsDevProposalSettings = {
   name: string;
   base_url: string;
+  /** Absent is `standard`. */
+  request_format?: ByokPrivateProviderRequestFormat;
   api_kinds: CustomLlmApiKind[];
   client_provider: CustomLlmProvider;
   reasoning_format: ByokPrivateProviderReasoningFormat;
@@ -668,7 +881,12 @@ function pinProviderSettings(
   from: PrivateProviderForm,
   to: Pick<
     PrivateProviderForm,
-    'base_url' | 'api_kinds' | 'client_provider' | 'reasoning_format' | 'disable_url_suffix'
+    | 'base_url'
+    | 'request_format'
+    | 'api_kinds'
+    | 'client_provider'
+    | 'reasoning_format'
+    | 'disable_url_suffix'
   >
 ): PrivateModelRow {
   if (isUntouchedRow(row)) return row;
@@ -679,6 +897,10 @@ function pinProviderSettings(
       row.base_url.trim() === '' && oldBaseUrl !== '' && oldBaseUrl !== to.base_url.trim()
         ? oldBaseUrl
         : row.base_url,
+    request_format:
+      row.request_format === null && from.request_format !== to.request_format
+        ? from.request_format
+        : row.request_format,
     api_kinds:
       row.api_kinds === null && !sameApiKinds(from.api_kinds, to.api_kinds)
         ? from.api_kinds
@@ -700,30 +922,40 @@ function pinProviderSettings(
 
 /**
  * Fills the form from a models.dev proposal once. Keeps a name the user entered and a base URL when
- * the proposal has none; the proposed models are added like imported ones. The models already in
- * the form keep the settings they had, as overrides where the provider's settings change. A
- * proposal sets no request options, so the extra headers, body fields, and effort map stay.
+ * the proposal has none; the proposed models are added like imported ones. A selected model the
+ * form already has takes the proposal's values and route settings, relative to the new provider
+ * settings. The other models already in the form keep the settings they had, as overrides where
+ * the provider's settings change. A proposal sets no request options, so the extra headers, body
+ * fields, and effort map stay.
  */
 export function applyModelsDevProposal(
   form: PrivateProviderForm,
   definition: ModelsDevProposalSettings,
-  selectedModels: ByokPrivateModel[]
+  selectedModels: ImportedByokPrivateModel[],
+  options: Pick<ImportMergeOptions, 'removeUnlistedFrom'> = {}
 ): PrivateProviderForm {
   const baseUrl = definition.base_url.trim();
   const settings = {
     base_url: baseUrl === '' ? form.base_url : baseUrl,
+    request_format: definition.request_format ?? 'standard',
     api_kinds: definition.api_kinds,
     client_provider: definition.client_provider,
     reasoning_format: definition.reasoning_format,
     disable_url_suffix: false,
   };
+  const updatedInternalIds = new Set(selectedModels.map(model => model.internal_id));
   return {
     ...form,
     ...settings,
     name: form.name.trim() === '' ? definition.name : form.name,
     models: mergeImportedModels(
-      form.models.map(row => pinProviderSettings(row, form, settings)),
-      selectedModels
+      form.models.map(row =>
+        updatedInternalIds.has(row.internal_id.trim())
+          ? row
+          : pinProviderSettings(row, form, settings)
+      ),
+      selectedModels,
+      { ...options, updateRouteSettings: true }
     ),
   };
 }

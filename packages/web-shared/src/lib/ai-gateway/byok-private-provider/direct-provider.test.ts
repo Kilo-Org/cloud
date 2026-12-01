@@ -8,6 +8,7 @@ import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/provide
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { applyTrackingIds } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import {
+  createDirectByokGatewayProvider,
   getDirectByokKeyLabel,
   getDirectByokModels,
   getDirectByokModelChatApis,
@@ -256,6 +257,275 @@ describe('createByokPrivateProviderDirectProvider', () => {
     expect(chatHeaders).not.toHaveProperty('anthropic-version');
   });
 
+  describe('Vertex AI request formats', () => {
+    const VERTEX_BASE_URL =
+      'https://aiplatform.googleapis.com/v1/projects/acme-project/locations/global';
+    const MISTRAL_BASE_URL =
+      'https://us-central1-aiplatform.googleapis.com/v1/projects/acme-project/locations/us-central1';
+
+    function vertexDefinition(): ByokPrivateProviderDefinition {
+      return definition({
+        base_url: `${VERTEX_BASE_URL}/endpoints/openapi`,
+        api_kinds: ['chat_completions'],
+        models: [
+          {
+            id: 'claude-sonnet',
+            internal_id: 'claude-sonnet-5-5@default',
+            context_length: 1000,
+            max_completion_tokens: 100,
+            base_url: VERTEX_BASE_URL,
+            request_format: 'vertex-anthropic',
+            api_kinds: ['messages'],
+            client_provider: 'anthropic',
+          },
+          {
+            id: 'mistral-medium',
+            internal_id: 'mistral-medium-3',
+            context_length: 1000,
+            max_completion_tokens: 100,
+            base_url: MISTRAL_BASE_URL,
+            request_format: 'vertex-mistral',
+          },
+          {
+            id: 'gemini',
+            internal_id: 'google/gemini-2.5-flash',
+            context_length: 1000,
+            max_completion_tokens: 100,
+          },
+        ],
+      });
+    }
+
+    async function vertexModel(id: string) {
+      const privateProvider = vertexDefinition();
+      const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+      const model = (await provider.models()).find(candidate => candidate.id === id);
+      if (!model) throw new Error(`expected model ${id}`);
+      return { provider, model };
+    }
+
+    it.each([
+      [
+        'claude-sonnet',
+        false,
+        `${VERTEX_BASE_URL}/publishers/anthropic/models/claude-sonnet-5-5@default:rawPredict`,
+      ],
+      [
+        'claude-sonnet',
+        true,
+        `${VERTEX_BASE_URL}/publishers/anthropic/models/claude-sonnet-5-5@default:streamRawPredict`,
+      ],
+      [
+        'mistral-medium',
+        false,
+        `${MISTRAL_BASE_URL}/publishers/mistralai/models/mistral-medium-3:rawPredict`,
+      ],
+      [
+        'mistral-medium',
+        true,
+        `${MISTRAL_BASE_URL}/publishers/mistralai/models/mistral-medium-3:streamRawPredict`,
+      ],
+    ])('sends %s (stream: %s) to its rawPredict URL', async (id, stream, apiUrl) => {
+      const { provider, model } = await vertexModel(id);
+
+      await expect(
+        provider.resolveUpstream({ credential: JSON.stringify(API_KEY), model, stream })
+      ).resolves.toMatchObject({ apiUrl, disableUrlSuffix: true });
+    });
+
+    it('ignores the reasoning format and prompt cache key a Vertex AI model inherits', async () => {
+      const privateProvider = {
+        ...vertexDefinition(),
+        reasoning_format: 'gemini-thought' as const,
+        send_prompt_cache_key: true,
+      };
+      const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+      const models = await provider.models();
+      const resolve = (id: string) => {
+        const model = models.find(candidate => candidate.id === id);
+        if (!model) throw new Error(`expected model ${id}`);
+        return provider.resolveUpstream({
+          credential: JSON.stringify(API_KEY),
+          model,
+          stream: false,
+        });
+      };
+
+      await expect(resolve('claude-sonnet')).resolves.toMatchObject({ responseTransforms: null });
+      await expect(resolve('mistral-medium')).resolves.toMatchObject({ responseTransforms: null });
+      await expect(resolve('gemini')).resolves.toMatchObject({
+        responseTransforms: 'gemini-thought',
+      });
+
+      const request = chatRequest();
+      applyTrackingIds(request, { type: 'direct-byok' } as Provider, 'user-1', 'task-1');
+      const mistral = models.find(model => model.id === 'mistral-medium');
+      if (!mistral) throw new Error('expected model mistral-medium');
+      provider.transformRequest({
+        provider: { type: 'direct-byok', apiKey: 'synthetic-private-provider-key' } as Provider & {
+          apiKey: string;
+        },
+        model: `${PROVIDER_ID}/mistral-medium`,
+        request,
+        originalHeaders: EmptyFraudDetectionHeaders,
+        extraHeaders: {},
+        userByok: null,
+        kilo_user_id: 'user-1',
+        organization_id: 'org-1',
+        session_id: null,
+        directByokModel: mistral,
+      });
+      expect(request.body).not.toHaveProperty('prompt_cache_key');
+    });
+
+    it('applies request options to Vertex AI models and keeps a base URL query', async () => {
+      const base = vertexDefinition();
+      const privateProvider: ByokPrivateProviderDefinition = {
+        ...base,
+        models: [
+          {
+            ...base.models[0],
+            base_url: `${VERTEX_BASE_URL}?alt=sse`,
+            extra_headers: { 'x-goog-user-project': 'billing-project' },
+            extra_body: { temperature: 0.3 },
+          },
+        ],
+      };
+      const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+      const model = await firstModel(privateProvider);
+
+      await expect(
+        provider.resolveUpstream({ credential: JSON.stringify(API_KEY), model, stream: true })
+      ).resolves.toMatchObject({
+        apiUrl: `${VERTEX_BASE_URL}/publishers/anthropic/models/claude-sonnet-5-5@default:streamRawPredict?alt=sse`,
+        disableUrlSuffix: true,
+      });
+      const request = messagesRequest();
+      const extraHeaders: Record<string, string> = {};
+      provider.transformRequest({
+        provider: { type: 'direct-byok', apiKey: 'synthetic-private-provider-key' } as Provider & {
+          apiKey: string;
+        },
+        model: 'claude-sonnet-5-5@default',
+        request,
+        originalHeaders: EmptyFraudDetectionHeaders,
+        extraHeaders,
+        userByok: null,
+        kilo_user_id: 'user-1',
+        organization_id: 'org-1',
+        session_id: null,
+        directByokModel: model,
+      });
+
+      expect(request.body).toMatchObject({
+        temperature: 0.3,
+        anthropic_version: 'vertex-2023-10-16',
+      });
+      expect(request.body).not.toHaveProperty('model');
+      expect(extraHeaders['x-goog-user-project']).toBe('billing-project');
+    });
+
+    it('keeps the standard URL for models without a Vertex AI request format', async () => {
+      const { provider, model } = await vertexModel('gemini');
+
+      await expect(
+        provider.resolveUpstream({ credential: JSON.stringify(API_KEY), model, stream: true })
+      ).resolves.toMatchObject({
+        apiUrl: `${VERTEX_BASE_URL}/endpoints/openapi`,
+        disableUrlSuffix: false,
+      });
+    });
+
+    it('applies a provider-level request format to models without their own', async () => {
+      const privateProvider = definition({
+        base_url: MISTRAL_BASE_URL,
+        request_format: 'vertex-mistral',
+        api_kinds: ['chat_completions'],
+        models: [
+          {
+            id: 'codestral',
+            internal_id: 'codestral-2',
+            context_length: 1000,
+            max_completion_tokens: 100,
+          },
+        ],
+      });
+      const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+      const model = await firstModel(privateProvider);
+
+      await expect(
+        provider.resolveUpstream({ credential: JSON.stringify(API_KEY), model, stream: false })
+      ).resolves.toMatchObject({
+        apiUrl: `${MISTRAL_BASE_URL}/publishers/mistralai/models/codestral-2:rawPredict`,
+        disableUrlSuffix: true,
+      });
+    });
+
+    it.each(['../../other', '..', '.hidden', 'claude?x', 'claude#x'])(
+      'refuses the upstream id %j, which could change the path',
+      async internal_id => {
+        const privateProvider = {
+          ...vertexDefinition(),
+          models: [{ ...vertexDefinition().models[0], internal_id }],
+        };
+        const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+        const model = await firstModel(privateProvider);
+
+        await expect(
+          provider.resolveUpstream({ credential: JSON.stringify(API_KEY), model, stream: false })
+        ).rejects.toThrow('Invalid Vertex AI model id');
+      }
+    );
+
+    async function transformVertex(id: string, request: GatewayRequest) {
+      const { provider, model } = await vertexModel(id);
+      const gatewayProvider = { type: 'direct-byok' } as Provider;
+      applyTrackingIds(request, gatewayProvider, 'user-1', 'task-1');
+      const extraHeaders: Record<string, string> = {};
+      // The gateway sets the upstream id before the provider transform.
+      request.body.model = getDirectByokUpstreamModelId(provider, model);
+      provider.transformRequest({
+        provider: { ...gatewayProvider, apiKey: 'synthetic-private-provider-key' },
+        // The gateway provider passes the upstream id as the model family id.
+        model: getDirectByokUpstreamModelId(provider, model),
+        request,
+        originalHeaders: EmptyFraudDetectionHeaders,
+        extraHeaders,
+        userByok: null,
+        kilo_user_id: 'user-1',
+        organization_id: 'org-1',
+        session_id: null,
+        directByokModel: model,
+      });
+      return { body: request.body as Record<string, unknown>, extraHeaders };
+    }
+
+    it('sends Claude Messages without a model, with the Vertex AI Anthropic version', async () => {
+      const { body, extraHeaders } = await transformVertex('claude-sonnet', messagesRequest());
+
+      expect(body).not.toHaveProperty('model');
+      expect(body).not.toHaveProperty('metadata');
+      expect(body.anthropic_version).toBe('vertex-2023-10-16');
+      expect(extraHeaders).not.toHaveProperty('anthropic-version');
+      // Claude 5.5 binds thinking blocks to their prefix, which the upstream id names.
+      expect(extraHeaders['anthropic-beta']).toContain('thinking-binding-controls');
+    });
+
+    it('reduces Mistral Chat Completions to the fields Mistral accepts', async () => {
+      const request = chatRequest();
+      if (request.kind !== 'chat_completions') throw new Error('expected Chat Completions');
+      Object.assign(request.body, { max_completion_tokens: 32, seed: 7, reasoning: {} });
+      const { body } = await transformVertex('mistral-medium', request);
+
+      expect(body).toEqual({
+        model: 'mistral-medium-3',
+        messages: [{ role: 'user', content: 'hi' }],
+        max_tokens: 32,
+        random_seed: 7,
+      });
+    });
+  });
+
   it('offers reasoning options for reasoning models, falling back to the upstream id', async () => {
     const base = definition();
     const model = await firstModel(
@@ -497,6 +767,68 @@ describe('private provider request options', () => {
     if (chat2.kind !== 'chat_completions') throw new Error('expected Chat Completions');
     chat2.body.reasoning = { effort: 'xhigh' };
     expect((await transform(modelMap, chat2)).body.reasoning).toEqual({ effort: 'medium' });
+  });
+});
+
+describe('Claude models of a private provider', () => {
+  // The organization names the model freely; only the upstream id says it is Claude Sonnet 5.5.
+  const claudeDefinition = (): ByokPrivateProviderDefinition =>
+    definition({
+      api_kinds: ['messages'],
+      client_provider: 'anthropic',
+      models: [
+        {
+          id: 'prod-sonnet',
+          internal_id: 'claude-sonnet-5-5',
+          context_length: 1000,
+          max_completion_tokens: 100,
+        },
+      ],
+    });
+
+  async function gatewayProvider(servesCatalogId: boolean) {
+    const privateProvider = claudeDefinition();
+    const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+    const model = await firstModel(privateProvider);
+    const upstream = await provider.resolveUpstream({
+      credential: JSON.stringify(API_KEY),
+      model,
+      stream: false,
+    });
+    return createDirectByokGatewayProvider(provider, model, upstream, { servesCatalogId });
+  }
+
+  it('names the upstream id as the model family under a private id, and the catalog id otherwise', async () => {
+    expect((await gatewayProvider(false)).modelFamilyId).toBe('claude-sonnet-5-5');
+    expect(await gatewayProvider(true)).not.toHaveProperty('modelFamilyId');
+  });
+
+  it('drops thinking blocks that no longer match on standard Messages upstreams', async () => {
+    const provider = await gatewayProvider(false);
+    const request = messagesRequest();
+    const extraHeaders: Record<string, string> = {};
+
+    await provider.transformRequest({
+      provider,
+      model: `${PROVIDER_ID}/prod-sonnet`,
+      request,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      extraHeaders,
+      userByok: null,
+      kilo_user_id: 'user-1',
+      organization_id: 'org-1',
+      session_id: null,
+    });
+
+    expect(request.body.model).toBe('claude-sonnet-5-5');
+    expect(extraHeaders['anthropic-version']).toBe('2023-06-01');
+    expect(extraHeaders['anthropic-beta']).toContain('thinking-binding-controls');
+  });
+
+  it('leaves non-Claude Messages upstreams without the thinking binding', async () => {
+    const { extraHeaders } = await transform(definition(), messagesRequest());
+
+    expect(extraHeaders).not.toHaveProperty('anthropic-beta');
   });
 });
 

@@ -461,9 +461,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Accedi con ChatGPT)",
         "xiaomi": "Xiaomi (a consumo)",
-        "zai": "Z.ai (a consumo)",
-        "bedrockByok": "Amazon Bedrock (diretto)",
-        "vertexByok": "Google Vertex AI (diretto)"
+        "zai": "Z.ai (a consumo)"
       },
       "modelMappings": "Mappature dei modelli",
       "modelMappingsDescription": "Indirizza un modello del gateway verso un nome di deployment personalizzato.",

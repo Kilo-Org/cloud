@@ -111,12 +111,12 @@ async function handleRefreshFailure(
     await clearHomeWidgetRefresh();
     if (reportedRevocationAuthEpoch !== state.authEpoch) {
       reportedRevocationAuthEpoch = state.authEpoch;
-      Sentry.captureException(error, {
+      // The latch already handled the revocation: breadcrumb, not an issue.
+      Sentry.addBreadcrumb({
+        category: 'home_widget',
         level: 'warning',
-        tags: {
-          'error.subsystem': 'home_widget',
-          'error.operation': 'widget_credential_revoked',
-        },
+        message: 'Widget credential is no longer authorized',
+        data: { 'error.subsystem': 'home_widget', 'error.operation': 'widget_credential_revoked' },
       });
     }
     return;

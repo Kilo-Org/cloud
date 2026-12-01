@@ -464,9 +464,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Mewngofnodi gyda ChatGPT)",
         "xiaomi": "Xiaomi (talu wrth fynd)",
-        "zai": "Z.ai (talu wrth fynd)",
-        "bedrockByok": "Amazon Bedrock (uniongyrchol)",
-        "vertexByok": "Google Vertex AI (uniongyrchol)"
+        "zai": "Z.ai (talu wrth fynd)"
       },
       "modelMappings": "Mapiadau model",
       "modelMappingsDescription": "Anfon model porth at enw gosodiad personol.",

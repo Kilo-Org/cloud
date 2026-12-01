@@ -289,6 +289,10 @@ export async function applyProviderSpecificLogic({
   // request rewrite read that id.
   const servedModel = await resolveOpenRouterModelAlias(requestedModel);
 
+  // The model-specific fixes below classify the served model, which a private provider model's own
+  // id does not name.
+  const modelFamilyId = provider.modelFamilyId ?? requestedModel;
+
   removeModelsFallback(requestedModel, requestToMutate);
   // Kilo's paid server features are removed for a free model, and for a user BYOK
   // key that is not a gateway key. A user gateway key keeps them: the gateway
@@ -300,25 +304,25 @@ export async function applyProviderSpecificLogic({
 
   sanitizeBinaryToolResults(requestToMutate);
 
-  if (isGeminiModel(requestedModel)) {
+  if (isGeminiModel(modelFamilyId)) {
     sanitizeJsonRefToolResults(requestToMutate);
     // Gemini rejects tools with "schema specified other fields alongside any_of. When using any_of, it must be the only field set."
     repairGeminiToolSchemas(requestToMutate);
   }
 
-  if (isMuseModel(requestedModel)) {
+  if (isMuseModel(modelFamilyId)) {
     // Meta rejects tools with "Recursive JSON schemas are not currently supported"
     removeRecursiveToolSchemaRefs(requestToMutate);
   }
 
-  if (isClaudeModel(requestedModel)) {
+  if (isClaudeModel(modelFamilyId)) {
     // Anthropic rejects tools with "input_schema does not support oneOf, allOf, or anyOf at the top level"
     removeTopLevelToolSchemaCombinators(requestToMutate);
     // Anthropic rejects tools with "input_schema.properties: Property keys should match pattern '^[a-zA-Z0-9_.-]{1,64}$'"
     moveInvalidToolPropertyKeys(requestToMutate);
   }
 
-  if (isKimiModel(requestedModel)) {
+  if (isKimiModel(modelFamilyId)) {
     // Moonshot rejects tools with "tools.function.parameters is not a valid moonshot flavored json schema, details: <At path '...': type is not defined>"
     addMissingToolSchemaEnumTypes(requestToMutate);
   }
@@ -328,10 +332,10 @@ export async function applyProviderSpecificLogic({
 
     repairChatCompletionsTools(requestToMutate.body);
 
-    if (isClaudeModel(requestedModel)) {
+    if (isClaudeModel(modelFamilyId)) {
       // Workaround for older clients corrupting Claude reasoning, resulting in:
       // `thinking` or `redacted_thinking` blocks in the latest assistant message cannot be modified
-      fixOpenCodeDuplicateReasoning(requestedModel, requestToMutate.body, taskId ?? undefined);
+      fixOpenCodeDuplicateReasoning(modelFamilyId, requestToMutate.body, taskId ?? undefined);
     }
   }
 
@@ -360,11 +364,11 @@ export async function applyProviderSpecificLogic({
     requestToMutate.body.model = servedModel;
   }
 
-  if (isClaudeModel(requestedModel)) {
+  if (isClaudeModel(modelFamilyId)) {
     applyAnthropicModelSettings(requestToMutate, extraHeaders);
   }
 
-  if (isOpenAiModel(requestedModel)) {
+  if (isOpenAiModel(modelFamilyId)) {
     applyOpenAiModelSettings(requestToMutate);
   }
 
@@ -378,20 +382,20 @@ export async function applyProviderSpecificLogic({
     );
   }
 
-  if (isKimiModel(requestedModel)) {
+  if (isKimiModel(modelFamilyId)) {
     applyMoonshotModelSettings(requestToMutate);
   }
 
-  if (isMistralModel(requestedModel)) {
+  if (isMistralModel(modelFamilyId)) {
     applyMistralModelSettings(requestToMutate);
   }
 
-  if (isQwenExplicitCacheModel(requestedModel)) {
+  if (isQwenExplicitCacheModel(modelFamilyId)) {
     addCacheBreakpoints(requestToMutate);
   }
 
-  if (isReflectionModel(requestedModel)) {
-    addReflectionReasoningPlaceholders(requestedModel, requestToMutate);
+  if (isReflectionModel(modelFamilyId)) {
+    addReflectionReasoningPlaceholders(modelFamilyId, requestToMutate);
   }
 
   if (provider.type === 'vercel') {

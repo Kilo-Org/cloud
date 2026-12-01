@@ -22,8 +22,6 @@ import {
   type ModelsDevProvider,
   type RawModel,
 } from './models-dev';
-import { parseAwsBedrockModelsDevModels } from './bedrock-models';
-import { parseGcpVertexModelsDevModels } from './vertex-models';
 import { recordSyncCompleted } from '@/lib/providers/sync-state';
 
 const OpenAICompatibleModelsResponseSchema = z.object({
@@ -195,21 +193,6 @@ function getModelsDevEntry(
   return entry;
 }
 
-/** Parses a provider's models.dev entry with a provider-specific selection. */
-function customModelsDevFetcher(
-  providerId: DirectUserByokInferenceProviderId,
-  parse: (provider: ModelsDevProvider) => RawModel[]
-): ProviderFetcher {
-  return {
-    providerId,
-    metadataSources: [modelsDevCatalogSource],
-    async fetch(ctx) {
-      const entry = getModelsDevEntry(providerId, await ctx.getModelsDevCatalog());
-      return parse(ModelsDevProviderSchema.parse(entry));
-    },
-  };
-}
-
 function modelsDevFetcher(
   providerId: DirectUserByokInferenceProviderId,
   availableModelsUrl?: string
@@ -267,8 +250,6 @@ const FETCHERS: ReadonlyArray<ProviderFetcher> = [
   modelsDevFetcher('opencode-go', 'https://opencode.ai/zen/go/v1/models'),
   modelsDevFetcher('xiaomi-token-plan-ams'),
   modelsDevFetcher('xiaomi-token-plan-sgp'),
-  customModelsDevFetcher('bedrock-byok', parseAwsBedrockModelsDevModels),
-  customModelsDevFetcher('vertex-byok', parseGcpVertexModelsDevModels),
 ];
 
 export const directByokMetadataSources: ReadonlyArray<MetadataSource<unknown>> = [

@@ -31,7 +31,8 @@ const CSS = `
   --radius-xl: 14px;
   --control-height: 2.25rem;
   --font-mono: 'Roboto Mono', ui-monospace, monospace;
-  font: 400 0.875rem/1.5 Inter, ui-sans-serif, system-ui, sans-serif;
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  line-height: 1.5;
   background: var(--background);
   color: var(--foreground);
 }
@@ -46,6 +47,7 @@ body {
   min-block-size: 100svh;
   margin: 0;
   padding: 2rem 1rem;
+  font-size: 0.875rem;
   overflow-wrap: anywhere;
   background: var(--background);
 }

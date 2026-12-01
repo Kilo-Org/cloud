@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import {
-  assistantFailureMessage,
   classifyAssistantFailure,
+  NATIVE_CHATGPT_USAGE_LIMIT_TYPE,
 } from '../../../src/shared/assistant-failure.js';
 
 export const nativeErrorSchema = z.object({
@@ -29,7 +29,7 @@ const NATIVE_ERROR_STATUSES = new Map([
   ['provider.budget-limit', 429],
   ['provider.model-budget-limit', 429],
   ['provider.go-limit', 429],
-  ['provider.chatgpt-limit', 429],
+  [NATIVE_CHATGPT_USAGE_LIMIT_TYPE, 429],
   ['provider.quota', 402],
   ['provider.internal', 500],
   ['provider.transport', 503],
@@ -46,16 +46,16 @@ export function nativeTurnError(error: z.infer<typeof nativeErrorSchema>) {
       ? (NATIVE_ERROR_NAMES.get(error.type) ?? error.name ?? 'UnknownError')
       : 'APIError';
   const data = status === undefined ? {} : { statusCode: status };
-  const message = classifyAssistantFailure(error.message);
+  const message = classifyAssistantFailure({ type: error.type, message: error.message });
   const byokPrefix = message.providerOwnership === 'byok' ? '[BYOK] ' : '';
   // The ChatGPT limit belongs to the user's ChatGPT account. Kilo v2 types only
   // the plan limit as `provider.chatgpt-limit`; the other limit texts arrive with
   // other types or a 200 stream status. The status must not turn it into a
   // provider rate limit that code review retries.
-  if (error.type === 'provider.chatgpt-limit' || message.reason === 'chatgpt_usage_limit') {
+  if (message.reason === 'chatgpt_usage_limit') {
     return {
       name,
-      data: { ...data, message: `${byokPrefix}${assistantFailureMessage('chatgpt_usage_limit')}` },
+      data: { ...data, message: `${byokPrefix}${message.safeMessage}` },
     };
   }
   // Generic request rejections omit the native context-overflow classification.

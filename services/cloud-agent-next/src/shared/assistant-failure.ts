@@ -5,6 +5,8 @@ import type {
   CloudAgentProviderOwnership,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 
+export const NATIVE_CHATGPT_USAGE_LIMIT_TYPE = 'provider.chatgpt-limit';
+
 const ASSISTANT_FAILURE_MESSAGES = {
   insufficient_credits: 'Assistant request failed: insufficient credits',
   rate_limited: 'Assistant request was rate limited',
@@ -143,24 +145,6 @@ export function missingAgentSlug(source: unknown): string | undefined {
   );
 }
 
-// Kilo v2 `SessionRunnerModel.VariantUnavailableError` text, and the safe message
-// built from it. The model and variant come from the session configuration.
-// Each capture is restricted to identifier characters; other text gets the
-// generic variant message.
-function unsupportedVariant(source: unknown): { model: string; variant: string } | undefined {
-  const message = assistantFailureText(source).replace(/^\[BYOK\] /, '');
-  const match =
-    /^(?:SessionRunnerModel\.VariantUnavailableError: )?Variant unavailable for ([A-Za-z0-9/._:-]{1,200}): ([A-Za-z0-9._-]{1,64})$/.exec(
-      message
-    ) ??
-    /^The selected model ([A-Za-z0-9/._:-]{1,200}) does not support the variant ([A-Za-z0-9._-]{1,64})$/.exec(
-      message
-    );
-  const model = match?.[1];
-  const variant = match?.[2];
-  return model === undefined || variant === undefined ? undefined : { model, variant };
-}
-
 export function classifyAssistantFailure(
   source: unknown,
   defaultProviderOwnership: CloudAgentProviderOwnership = 'unknown'
@@ -179,14 +163,11 @@ export function classifyAssistantFailure(
       providerOwnership,
     };
   }
-  const variant = unsupportedVariant(source);
-  if (variant !== undefined) {
-    return {
-      reason: 'variant_unsupported',
-      safeMessage: `The selected model ${variant.model} does not support the variant ${variant.variant}`,
-      providerOwnership,
-    };
-  }
+  const isNativeChatGptUsageLimit =
+    typeof source === 'object' &&
+    source !== null &&
+    'type' in source &&
+    source.type === NATIVE_CHATGPT_USAGE_LIMIT_TYPE;
   const messageReason = classifyAssistantFailureText(message);
   const specificMessageReason =
     messageReason !== 'unknown' &&
@@ -198,12 +179,12 @@ export function classifyAssistantFailure(
   // structured `error_type` is the origin tag and is read before that text.
   const reason =
     classifyGatewayOrigin(gatewayErrorType) ??
-    (specificMessageReason
-      ? messageReason
-      : (classifySdkErrorName(source) ??
-        (gatewayErrorType === 'byok_error' ? classifySdkStatus(source) : undefined) ??
-        (messageReason !== 'unknown' ? messageReason : classifySdkStatus(source)) ??
-        'unknown'));
+    (isNativeChatGptUsageLimit ? 'chatgpt_usage_limit' : undefined) ??
+    (specificMessageReason ? messageReason : undefined) ??
+    classifySdkErrorName(source) ??
+    (gatewayErrorType === 'byok_error' ? classifySdkStatus(source) : undefined) ??
+    (messageReason !== 'unknown' ? messageReason : classifySdkStatus(source)) ??
+    'unknown';
   const terminalCode = assistantTerminalCode(reason);
 
   return {

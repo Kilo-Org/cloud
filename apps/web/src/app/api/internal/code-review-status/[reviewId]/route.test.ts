@@ -1851,7 +1851,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       [
         'variant_unsupported',
         'unknown',
-        'The selected model kilo/example-byok/example/model-1 does not support the variant thinking',
+        'The selected model does not support the selected variant',
         'model_variant_unsupported',
       ],
       [

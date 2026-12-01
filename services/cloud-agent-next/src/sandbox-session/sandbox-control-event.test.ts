@@ -96,6 +96,33 @@ describe('session event public projection', () => {
     expect(JSON.stringify(projected)).not.toContain('private-provider');
   });
 
+  it.each([undefined, 200, 429])('projects a typed ChatGPT limit with status %s', status => {
+    const projected = publicEventProperties({
+      type: 'conversation.event',
+      properties: {
+        sessionID: 'ses_native',
+        event: {
+          id: 'evt_native',
+          type: 'session.execution.failed',
+          data: {
+            error: { type: 'provider.chatgpt-limit', message: 'fixture provider error', status },
+          },
+        },
+      },
+    });
+
+    expect(projected).toMatchObject({
+      event: {
+        data: {
+          error: {
+            type: 'provider.chatgpt-limit',
+            message: 'The ChatGPT usage limit was reached; check usage in ChatGPT settings',
+          },
+        },
+      },
+    });
+  });
+
   it.each([
     [
       'Failed to load the Kilo model catalog (HTTP 404). Check your connection and credentials.',
@@ -111,7 +138,7 @@ describe('session event public projection', () => {
     ],
     [
       'Variant unavailable for kilo/nvidia/nemotron-3.5-super-vl:free: instant',
-      'The selected model kilo/nvidia/nemotron-3.5-super-vl:free does not support the variant instant',
+      'The selected model does not support the selected variant',
     ],
     [
       'SessionRunnerModel.ModelUnavailableError: Model unavailable: kilo/example',
@@ -119,7 +146,7 @@ describe('session event public projection', () => {
     ],
     [
       'SessionRunnerModel.VariantUnavailableError: Variant unavailable for kilo/example: instant',
-      'The selected model kilo/example does not support the variant instant',
+      'The selected model does not support the selected variant',
     ],
     [
       'SessionRunnerModel.ModelUnavailableError: The selected Kilo team is no longer available. Select another team or clear the team selection.',

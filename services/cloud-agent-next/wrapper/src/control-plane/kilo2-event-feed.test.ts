@@ -863,9 +863,7 @@ it.each([
     expect(failure.terminalCode).toBeUndefined();
   }
   if (reason === 'variant_unsupported') {
-    expect(failure.safeMessage).toMatch(
-      /^The selected model kilo\/\S+ does not support the variant instant$/
-    );
+    expect(failure.safeMessage).toBe('The selected model does not support the selected variant');
     expect(failure.terminalCode).toBeUndefined();
     expect(
       classifyCloudAgentFailure({

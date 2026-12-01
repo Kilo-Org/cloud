@@ -277,19 +277,16 @@ describe('Unsupported model variant', () => {
   const GENERIC_VARIANT_MESSAGE = 'The selected model does not support the selected variant';
 
   it.each([
-    ['Variant unavailable for kilo/example/model-1: thinking', 'kilo/example/model-1', 'thinking'],
-    [
-      'SessionRunnerModel.VariantUnavailableError: Variant unavailable for kilo/example/model-2:free: instant',
-      'kilo/example/model-2:free',
-      'instant',
-    ],
-  ])('names the model and variant from %s', (text, model, variant) => {
+    'Variant unavailable for kilo/example/model-1: thinking',
+    'SessionRunnerModel.VariantUnavailableError: Variant unavailable for kilo/example/model-2:free: instant',
+    'Variant unavailable for kilo/example/model-1: thinking. Private detail',
+  ])('keeps the failure reason without copying details from %s', text => {
     const source = { name: 'UnknownError', data: { message: text } };
     const failure = classifyAssistantFailure(source);
     expect(failure).toEqual({
       reason: 'variant_unsupported',
       providerOwnership: 'unknown',
-      safeMessage: `The selected model ${model} does not support the variant ${variant}`,
+      safeMessage: GENERIC_VARIANT_MESSAGE,
     });
     const safeError = projectSafeAssistantError(source);
     expect(safeError).toBe(failure.safeMessage);
@@ -302,25 +299,11 @@ describe('Unsupported model variant', () => {
     expect(failure).toEqual({
       reason: 'variant_unsupported',
       providerOwnership: 'byok',
-      safeMessage: 'The selected model kilo/example/model-1 does not support the variant thinking',
+      safeMessage: GENERIC_VARIANT_MESSAGE,
     });
     const safeError = projectSafeAssistantError(source);
     expect(safeError).toBe(`[BYOK] ${failure.safeMessage}`);
     expect(classifyAssistantFailure(safeError)).toEqual(failure);
-  });
-
-  it.each([
-    'Variant unavailable for kilo/example model: thinking',
-    `Variant unavailable for kilo/example/model-1: ${'x'.repeat(65)}`,
-    'Variant unavailable for kilo/example/model-1: thinking. Private detail',
-  ])('uses the generic message when %s has an unsafe name', text => {
-    const failure = classifyAssistantFailure(text);
-    expect(failure).toEqual({
-      reason: 'variant_unsupported',
-      providerOwnership: 'unknown',
-      safeMessage: GENERIC_VARIANT_MESSAGE,
-    });
-    expect(classifyAssistantFailure(projectSafeAssistantError(text))).toEqual(failure);
   });
 });
 

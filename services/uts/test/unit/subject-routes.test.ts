@@ -100,6 +100,7 @@ function deps(stub: Stub = {}): InternalDeps & {
   };
   return {
     authoritySyncEnabled: true,
+    bulkImportEnabled: false,
     serviceTokens: tokens,
     canary: { environment: 'development', appUserId: null },
     subjects,
@@ -446,6 +447,24 @@ describe('import, authority sync and app events', () => {
           canaryDeps
         )
       ).toMatchObject({ status: 200, body: { outcome: 'imported' } });
+
+      const bulkDeps: InternalDeps = {
+        ...canaryDeps,
+        bulkImportEnabled: true,
+        canary: { environment: 'production', appUserId: null },
+      };
+      expect(
+        await call(post('/internal/accounts/import', importBody, 'web uts:accounts.import'), bulkDeps)
+      ).toMatchObject({ status: 200, body: { outcome: 'imported', account_id: 'oauth/google:1' } });
+      expect(
+        await call(post('/internal/accounts/import', importBody, 'web uts:accounts.import'), {
+          ...bulkDeps,
+          authoritySyncEnabled: false,
+        })
+      ).toMatchObject({ status: 503 });
+      expect(
+        await call(post('/internal/accounts/import', importBody, 'web uts:accounts.read'), bulkDeps)
+      ).toMatchObject({ status: 403 });
 
       // Outside production the import admits any account id, as before.
       expect(

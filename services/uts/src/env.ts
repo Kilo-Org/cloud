@@ -158,9 +158,11 @@ export type Env = {
   LOGIN_ROTATION?: string;
   /** `on` admits account import and authority sync; every other value leaves them paused. */
   UTS_AUTHORITY_SYNC_MODE?: string;
+  /** `on` admits production imports outside the canary; the authority gate must also be on. */
+  UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
   /**
-   * The one app user id the production account import and read endpoints admit, the same
-   * `UTS_ACCOUNT_IMPORT_CANARY_ID` Web uses. Absent in production refuses both endpoints.
+   * The one app user id the production account read and, unless bulk is enabled, import admit.
+   * This is the same `UTS_ACCOUNT_IMPORT_CANARY_ID` Web uses.
    */
   UTS_ACCOUNT_IMPORT_CANARY_ID?: string;
   /** Development only: origin of a stand-in Cloudflare API for the local end-to-end run. */

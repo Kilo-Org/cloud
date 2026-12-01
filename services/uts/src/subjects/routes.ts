@@ -50,8 +50,9 @@ import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from './service-
  */
 export type InternalDeps = {
   authoritySyncEnabled: boolean;
+  bulkImportEnabled: boolean;
   serviceTokens: ServiceTokenVerifier;
-  /** The production canary: the one app user id the account import admits, if any. */
+  /** The production import pin when bulk imports are disabled. */
   canary: AccountCanary;
   /** Null until the environment binds its identity store. */
   subjects: SubjectDeps | null;
@@ -254,8 +255,7 @@ export async function handleInternalRequest(
   if (route.kind === 'import') {
     const parsed = AccountImportRequestSchema.safeParse(body);
     if (!parsed.success) return invalidRequest();
-    // The import is pinned to the canary account after its body checks and before any store work.
-    if (!accountCanaryAdmits(deps.canary, parsed.data.app_user_id)) {
+    if (!deps.bulkImportEnabled && !accountCanaryAdmits(deps.canary, parsed.data.app_user_id)) {
       logAccountCanaryRefused(scope);
       return accountCanaryRefused();
     }

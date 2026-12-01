@@ -553,10 +553,13 @@ async function applyDirectoryUserChanges(
           )
         );
       const actor = 'system:scim-mailbox-move';
-      await enqueueUserAuthority(tx, bound.id, primaryEmailAuthorityEvent(input.email, actor), {
-        kind: 'end-browser-sessions',
-        body: { actor, reason: 'scim_mailbox_move' },
-      });
+      await enqueueUserAuthority(
+        tx,
+        bound.id,
+        primaryEmailAuthorityEvent(input.email, actor),
+        { kind: 'end-browser-sessions', body: { actor, reason: 'scim_mailbox_move' } },
+        { kind: 'end-device-sessions', body: { actor, reason: 'scim_mailbox_move' } }
+      );
     }
   });
 }

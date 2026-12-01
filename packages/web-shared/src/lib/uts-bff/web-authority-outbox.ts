@@ -116,7 +116,10 @@ export function providerRemovalEvent(
 }
 
 export function primaryEmailAuthorityEvent(email: string, actor: string): UserAuthorityEvent {
-  return { kind: 'email', body: { actor, primary_email: getDeliveredEmailAddress(email) } };
+  return {
+    kind: 'email',
+    body: { actor, primary_email: getDeliveredEmailAddress(email), move: { kind: 'unconfirmed' } },
+  };
 }
 
 export function membershipAuthorityEvent(

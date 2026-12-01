@@ -237,6 +237,95 @@ proof('Web primary to local UTS receiver', () => {
     });
   });
 
+  it('retains unconfirmed movement as a next step for the already imported account', async () => {
+    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+    const user = await setupUser();
+    const old = await snapshot(user.id);
+    await expect(rawImport(old)).resolves.toMatchObject({
+      status: 200,
+      body: { account_id: user.id },
+    });
+    const updated = `${randomUUID()}@gmail.com`;
+    await db.transaction(async tx => {
+      await tx
+        .update(kilocode_users)
+        .set({ google_user_email: updated })
+        .where(eq(kilocode_users.id, user.id));
+      await enqueueUserAuthority(
+        tx,
+        user.id,
+        primaryEmailAuthorityEvent(updated, 'system:scim-mailbox-move')
+      );
+    });
+    const [row] = await db
+      .select()
+      .from(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.subject, user.id));
+    if (!row) throw new Error('missing mailbox event');
+    const forbidden = await fetch(new URL('/internal/authority/email', issuer), {
+      method: 'POST',
+      signal: AbortSignal.timeout(4000),
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer uts-dev-sts:web:uts:authority.sync',
+      },
+      body: JSON.stringify({
+        ...row.body,
+        move: { kind: 'confirmed' },
+        operation_id: row.operation_id,
+        subject: user.id,
+        source_version: row.source_version,
+      }),
+    });
+    expect(forbidden.status).toBe(400);
+    await expect(drain()).resolves.toMatchObject({ done: 1 });
+    const replay = await fetch(new URL('/internal/authority/email', issuer), {
+      method: 'POST',
+      signal: AbortSignal.timeout(4000),
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer uts-dev-sts:web:uts:authority.sync',
+      },
+      body: JSON.stringify({
+        ...row.body,
+        operation_id: row.operation_id,
+        subject: user.id,
+        source_version: row.source_version,
+      }),
+    });
+    expect(replay.status).toBe(200);
+    await expect(replay.json()).resolves.toMatchObject({
+      outcome: 'already_applied',
+      mailbox_action: 'confirm_with_existing_method',
+    });
+  });
+
+  it('settles an applied membership replay without creating reconciliation work', async () => {
+    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+    const user = await setupUser();
+    await expect(rawImport(await snapshot(user.id))).resolves.toMatchObject({ status: 200 });
+    await db.transaction(tx =>
+      enqueueUserAuthority(tx, user.id, {
+        kind: 'membership',
+        body: { actor, app_organization_id: randomUUID(), role: 'member' },
+      })
+    );
+    await expect(
+      drainWebAuthority({
+        lookupSso: async () => null,
+        send: async row => {
+          expect(await send(row)).toEqual({ state: 'done' });
+          throw new Error('lost membership receipt');
+        },
+      })
+    ).rejects.toThrow('lost membership receipt');
+    await db
+      .update(uts_web_authority_outbox)
+      .set({ due_at: sql`now()` })
+      .where(eq(uts_web_authority_outbox.subject, user.id));
+    await expect(drain()).resolves.toMatchObject({ done: 1, dead: 0 });
+  });
+
   it('does not mistake a pre-import membership fence for membership synchronization', async () => {
     process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await setupUser();
@@ -248,8 +337,8 @@ proof('Web primary to local UTS receiver', () => {
         { kind: 'revoke', body: { actor, reason: 'access_block' } }
       )
     );
-    await expect(drain()).resolves.toMatchObject({ dead: 1 });
     await expect(drain()).resolves.toMatchObject({ done: 1 });
+    await expect(drain()).resolves.toMatchObject({ dead: 1 });
     const rows = await db
       .select()
       .from(uts_web_authority_outbox)

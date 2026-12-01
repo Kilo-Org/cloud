@@ -215,10 +215,11 @@ describe('Web lifecycle authority outbox', () => {
     process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await insertTestUser();
     await db.transaction(tx =>
-      enqueueUserAuthority(tx, user.id, {
-        kind: 'email',
-        body: { actor, primary_email: 'fixture@example.invalid' },
-      })
+      enqueueUserAuthority(
+        tx,
+        user.id,
+        primaryEmailAuthorityEvent('fixture@example.invalid', actor)
+      )
     );
     const before = await db
       .select()

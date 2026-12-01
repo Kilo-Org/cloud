@@ -1,7 +1,10 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { shareClaudeBillingConnection } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
-import { enqueueUserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  enqueueUserAuthority,
+  primaryEmailAuthorityEvent,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { enqueueUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import {
   payment_methods,
@@ -2723,10 +2726,11 @@ describe('User', () => {
       const user = await insertTestUser();
       try {
         await db.transaction(tx =>
-          enqueueUserAuthority(tx, user.id, {
-            kind: 'email',
-            body: { actor: `user:${user.id}`, primary_email: user.google_user_email },
-          })
+          enqueueUserAuthority(
+            tx,
+            user.id,
+            primaryEmailAuthorityEvent(user.google_user_email, `user:${user.id}`)
+          )
         );
         await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
         const events = await db

@@ -8,12 +8,15 @@ import {
   AuthorityHoldRefusalSchema,
   AuthorityHoldStateSchema,
   type CredentialRemovalRequest,
+  type ImportReplayMode,
   type SubjectOperation,
   type UtsEnvironment,
+  UTS_EXACT_MAILBOX_REPLAY,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { IdentityStore } from '../db/client';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
+import type { ImportContinuity } from './import-continuity';
 
 /**
  * The identity-import, authority-sync and subject-operation statements (migration
@@ -52,11 +55,20 @@ export type ImportInput = Caller & {
   request: AccountImportRequest;
   rpId: string;
   enforceSsoPolicy?: boolean;
+  replayMode?: ImportReplayMode;
 };
 
 export type ImportRow =
-  | { outcome: 'imported' | 'already_imported' }
+  | {
+      outcome:
+        | 'imported'
+        | 'already_imported'
+        | 'replayed_exact'
+        | 'imported_mailbox'
+        | 'replayed_mailbox';
+    }
   | { outcome: 'retry_later'; error: 'sso_connection_unknown' }
+  | { outcome: 'unavailable' }
   | { outcome: 'not_ready' }
   | {
       outcome: 'refused';
@@ -68,6 +80,7 @@ export type ImportRow =
         | 'email_taken'
         | 'passkey_taken'
         | 'sso_authority_mismatch'
+        | 'provider_continuity_mismatch'
         | 'unsupported_provider'
         | 'unverified_primary_email';
     };
@@ -153,7 +166,15 @@ const OperationRowSchema = z.discriminatedUnion('outcome', [
 ]);
 
 const ImportRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.enum(['imported', 'already_imported']) }),
+  z.object({
+    outcome: z.enum([
+      'imported',
+      'already_imported',
+      'replayed_exact',
+      'imported_mailbox',
+      'replayed_mailbox',
+    ]),
+  }),
   z.object({ outcome: z.literal('retry_later'), error: z.literal('sso_connection_unknown') }),
   z.object({ outcome: z.literal('not_ready') }),
   z.object({
@@ -223,9 +244,21 @@ const AppEventRowSchema = z.object({
 
 const CountSchema = z.object({ acknowledged: z.number().int().nonnegative() });
 
+/** The providers the bulk import statement admits without an additional-provider setting. */
+const BULK_BASE_PROVIDERS: Readonly<Record<string, true>> = {
+  google: true,
+  github: true,
+  gitlab: true,
+  discord: true,
+  email: true,
+};
+
+const ReadinessRowSchema = z.object({ ready: z.boolean() });
+
 /** Every subject statement over one identity-store connection. */
 export function identityStoreSubjects(
   store: IdentityStore,
+  continuity?: ImportContinuity,
   additionalBulkProviders?: readonly string[]
 ): SubjectStore {
   async function one<Row extends z.ZodType>(
@@ -265,7 +298,39 @@ export function identityStoreSubjects(
       }
     },
 
-    async importAccount({ environment, workload, request, rpId, enforceSsoPolicy }) {
+    async importAccount({ environment, workload, request, rpId, enforceSsoPolicy, replayMode }) {
+      // The bulk import statement admits only its baseline providers plus the configured
+      // additions (`0032_bulk_import_readiness.sql`). Decide that before continuity probing, so a
+      // tagged provider outside the allowlist never reads sign-in secrets; the mutating importer
+      // runs only when this list agrees with the statement's own allowlist.
+      if (
+        additionalBulkProviders !== undefined &&
+        request.verified_identities.some(
+          identity =>
+            !Object.hasOwn(BULK_BASE_PROVIDERS, identity.provider) &&
+            !additionalBulkProviders.includes(identity.provider)
+        )
+      ) {
+        const readiness = await one(
+          'SELECT uts.bulk_import_ready($1, false) AS ready',
+          [environment],
+          ReadinessRowSchema
+        );
+        return readiness.ready
+          ? { outcome: 'refused', error: 'unsupported_provider' }
+          : { outcome: 'not_ready' };
+      }
+      // Only the route-validated exact mailbox replay may omit a provider mailbox here; SQL 0035
+      // still attests the inbox and strongest evidence. Any other replay keeps the ordinary proof.
+      const admission = continuity
+        ? await continuity.admits(
+            request,
+            replayMode === UTS_EXACT_MAILBOX_REPLAY ? { exactMailboxReplay: true } : undefined
+          )
+        : 'admitted';
+      if (admission === 'unavailable') return { outcome: 'unavailable' };
+      if (admission === 'refused')
+        return { outcome: 'refused', error: 'provider_continuity_mismatch' };
       const values: unknown[] = [
         environment,
         workload,
@@ -278,6 +343,14 @@ export function identityStoreSubjects(
         rpId,
         request.source_version,
       ];
+      if (replayMode !== undefined) {
+        values.push(enforceSsoPolicy ?? false, additionalBulkProviders ?? null, replayMode);
+        return await one(
+          'SELECT result.outcome, result.error FROM uts.import_account_attested($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) AS result',
+          values,
+          ImportRowSchema
+        );
+      }
       if (additionalBulkProviders !== undefined) {
         values.push(additionalBulkProviders);
         return await one(

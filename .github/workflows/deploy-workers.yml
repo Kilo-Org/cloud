@@ -70,6 +70,19 @@ on:
       pinned_reason:
         description: Reason for the pinned deployment from worker-version-deploy.yml
         type: string
+    secrets:
+      CLOUDFLARE_API_TOKEN:
+        description: 'Rollback Cloudflare deploy token'
+        required: false
+      CLOUD_AGENT_RUNTIME_R2_ACCESS_KEY_ID:
+        description: 'Rollback Cloud Agent runtime bucket access key ID'
+        required: false
+      CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY:
+        description: 'Rollback Cloud Agent runtime bucket access key'
+        required: false
+      SENTRY_AUTH_TOKEN:
+        description: 'Rollback Cloud Agent source map upload token'
+        required: false
     outputs:
       matrix:
         value: ${{ jobs.detect-changes.outputs.matrix }}

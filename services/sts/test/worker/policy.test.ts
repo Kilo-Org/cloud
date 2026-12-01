@@ -1471,6 +1471,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:compute-balance-alert.send': ['container-usage-meter'],
     'web:scim.sync': ['cloudflare-scim-sync'],
     'web:user-data-exports.ready': ['user-data-export'],
+    'web:security-notifications.dispatch': ['cloudflare-security-sync'],
     'web:security-notifications.lifecycle': ['security-auto-analysis'],
     'web:auto-routing.pool-pins.write': ['auto-routing-benchmark'],
     'web:usage.receipts.read': ['auto-routing-benchmark'],
@@ -1533,6 +1534,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'container-usage-meter',
     'cloudflare-scim-sync',
     'user-data-export',
+    'cloudflare-security-sync',
     'security-auto-analysis',
     'auto-routing-benchmark',
     'auto-routing',
@@ -1574,33 +1576,21 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope]: 'ungranted relay mint proof',
     'audit-relay:credential-issuance.publish': 'C4 receipt ingress; no mint grant until enrollment',
   };
-  /** Registered C1 scopes that no policy grants yet, each with the reason and what grants it. */
-  const UNGRANTED: Readonly<Record<string, string>> = {
-    'web:security-notifications.dispatch':
-      'cloudflare-security-sync stays a registration until its STS binding lands (#12999)',
-  };
+  it('addresses Security Sync notification dispatch only to Web', () => {
+    expect(policyFor('production', 'cloudflare-security-sync')?.audiences).toEqual(['web']);
+  });
 
-  it('classifies every registered scope: a C1 grant, an ungranted C1 scope with a reason, or not C1', () => {
+  it('classifies every registered scope as a C1 grant or not C1', () => {
     const registered = Object.values(STS_SCOPE_REGISTRY).flatMap(entry => entry.scopes);
     const unclassified = registered.filter(
       scope =>
         !STS_RESERVED_SCOPES.includes(scope) &&
         !Object.hasOwn(SENDERS, scope) &&
-        !Object.hasOwn(UNGRANTED, scope) &&
         !Object.hasOwn(NOT_C1, scope)
     );
     expect(unclassified).toEqual([]);
-    const listed = [...Object.keys(SENDERS), ...Object.keys(UNGRANTED), ...Object.keys(NOT_C1)];
+    const listed = [...Object.keys(SENDERS), ...Object.keys(NOT_C1)];
     expect(listed.filter(scope => !registered.includes(scope))).toEqual([]);
-    expect(Object.keys(UNGRANTED).filter(scope => Object.hasOwn(SENDERS, scope))).toEqual([]);
-  });
-
-  it.each(Object.keys(UNGRANTED))('grants the ungranted C1 scope %s to no policy', scope => {
-    for (const environment of STS_ENVIRONMENTS) {
-      expect(
-        policyIndex.forEnvironment(environment).filter(policy => policy.scopes.includes(scope))
-      ).toEqual([]);
-    }
   });
 
   it.each(Object.entries(SENDERS))(

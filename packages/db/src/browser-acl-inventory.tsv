@@ -418,7 +418,7 @@ apps/web/src/app/api/organizations/[id]/defaults/route.ts	bf8b4034a4a7c79c23398f
 apps/web/src/app/api/organizations/[id]/guardrails/mcp-connections/route.test.ts	a6757bc287cf45758cc684f6f112810639bc60dd21e7b2326c07fb214c0e5143	none
 apps/web/src/app/api/organizations/[id]/guardrails/route.test.ts	f98b45da0f604b28ecef72c2ec8152c19dc7602d233be967e8d3925a394a621d	none
 apps/web/src/app/api/organizations/[id]/policy/permission/route.test.ts	024df83c2b652a91bdaa12ab7f729f1e8931ea0ac0b4be5878211b856bce1c5f	none
-apps/web/src/app/api/pages-auth/exchange/route.ts	b7f308eee8dbcfd8bbac4e97c84e6a2c34fe57551dcb6ef6fb512235138dbbfa	none
+apps/web/src/app/api/pages-auth/exchange/route.ts	712115653ed07764805a9c25a47cb5a5648947613169db373a7971d99116bbd2	none
 apps/web/src/app/claude/billing/callback/route.ts	4e937224fed481bfb775c215df6081f062956cb6e39b3e75f10584c6a83809ec	none
 apps/web/src/app/cloud-agent-fork/review-md/route.ts	92ce6241a0b7a446c03ab4547b1149f7a3378fbadc89533ab5d41bca16a1d840	none
 apps/web/src/app/openclaw-advisor/page.tsx	f4eb7b22e515123df82916b085c395d2577a133ef1e28291844ce20e7594a8e6	none

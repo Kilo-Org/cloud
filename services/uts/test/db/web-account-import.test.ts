@@ -336,7 +336,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
     {
       authoritySyncEnabled,
-      bulkImportEnabled: false,
+      bulkRequested: false,
       serviceTokens,
       canary,
       subjects,

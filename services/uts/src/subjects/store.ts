@@ -8,7 +8,6 @@ import {
   AuthorityHoldRefusalSchema,
   AuthorityHoldStateSchema,
   type CredentialRemovalRequest,
-  importContinuityProvider,
   type SubjectOperation,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
@@ -227,6 +226,9 @@ const AppEventRowSchema = z.object({
 
 const CountSchema = z.object({ acknowledged: z.number().int().nonnegative() });
 
+/** The providers the bulk import statement admits without an additional-provider setting. */
+const BULK_BASE_PROVIDERS = new Set(['google', 'github', 'gitlab', 'discord', 'email']);
+
 /** Every subject statement over one identity-store connection. */
 export function identityStoreSubjects(
   store: IdentityStore,
@@ -271,8 +273,9 @@ export function identityStoreSubjects(
     },
 
     async importAccount({ environment, workload, request, rpId, enforceSsoPolicy }) {
-      // A bulk writer leaves identities outside its additional-provider allowlist to the
-      // import statement, which answers `unsupported_provider` as it always has.
+      // The bulk import statement admits only its baseline providers plus the configured
+      // additions (`0032_bulk_import_readiness.sql`). A scoped provider outside both keeps the
+      // statement's own `unsupported_provider` answer instead of a continuity refusal.
       const governed =
         additionalBulkProviders === undefined
           ? request
@@ -282,7 +285,7 @@ export function identityStoreSubjects(
                 identity =>
                   identity.continuity !== undefined ||
                   additionalBulkProviders.includes(identity.provider) ||
-                  importContinuityProvider(identity.provider) === undefined
+                  BULK_BASE_PROVIDERS.has(identity.provider)
               ),
             };
       const admission = continuity ? await continuity.admits(governed) : 'admitted';

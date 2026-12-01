@@ -396,3 +396,97 @@ it('reads one request-scoped registration for the admitted bulk receiver', async
   ).toEqual({ outcome: 'refused', error: 'provider_continuity_mismatch' });
   expect(await importWith(continuity('unavailable'), pair)).toEqual({ outcome: 'unavailable' });
 });
+
+it('keeps the GitLab legacy path on bulk until the registry names GitLab', async () => {
+  const context: ExecutionContext = { waitUntil() {}, passThroughOnException() {}, props: {} };
+  const config: UtsConfig = {
+    environment: 'production',
+    endpoints: UTS_ENDPOINTS.production,
+    jurisdiction: 'eu',
+    relyingParty: { rpId: 'app.kilo.ai', origins: ['https://app.kilo.ai'] },
+    managerBaseUrl: null,
+    loginRotation: { status: 'off' },
+    guidedMigration: { webOrigin: 'https://app.kilo.ai' },
+  };
+  const vars = {
+    SIGNIN_GITLAB_CLIENT_ID: 'fixture-gitlab-uts',
+    SIGNIN_GITLAB_CLIENT_SECRET: 'fixture-secret',
+  };
+  const version = `sha256:${createHash('sha256').update('reviewed-gitlab').digest('hex')}`;
+  const pair = {
+    sourceEnvironment: 'production' as const,
+    basis: 'gitlab_rest_id_equals_oidc_sub' as const,
+    evidence: 'fixture-gitlab',
+    legacy: { issuer: 'https://gitlab.com', clientId: 'fixture-gitlab-web', teamId: null },
+    uts: { issuer: 'https://gitlab.com', clientId: vars.SIGNIN_GITLAB_CLIENT_ID, teamId: null },
+    utsRegistrationVersion: version,
+  };
+  const env = (qualified: boolean) =>
+    ({
+      IDENTITY_STORE: { connectionString: database.url('uts_app_a') },
+      UTS_AUTHORITY_SYNC_MODE: 'on',
+      UTS_CREDENTIAL_REMOVAL_SYNC_MODE: 'on',
+      UTS_AUTHORITY_HOLD_MODE: 'on',
+      UTS_WEB_AUTHORITY_CALLERS: 'on',
+      UTS_ACCOUNT_IMPORT_BULK_RECEIVER: 'on',
+      ...(qualified
+        ? {
+            UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: JSON.stringify({ gitlab: pair }),
+            UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: JSON.stringify({ gitlab: version }),
+          }
+        : {}),
+    }) as Env;
+  const qualifications = {
+    UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: JSON.stringify({ gitlab: pair }),
+    UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: JSON.stringify({ gitlab: version }),
+  };
+  const continuity = (qualified: boolean) =>
+    importContinuityFor({ ...vars, ...(qualified ? qualifications : {}) }, config, async () => ({
+      status: 'read',
+      values: { SIGNIN_GITLAB_CLIENT_SECRET: 'fixture-secret' },
+    }));
+  async function importGitlab(qualified: boolean, gitlabSubject = String(randomUUID().length)) {
+    const bulk = bulkReadinessDeps(env(qualified), config, context, continuity(qualified));
+    if (bulk === null) throw new Error('bulk receiver was not admitted');
+    expect(await bulk.ready(true)).toBe(true);
+    const id = randomUUID();
+    const email = `bulk-gitlab-${id}@example.test`;
+    return await bulk.subjects.subjects(store =>
+      store.importAccount({
+        environment: 'production',
+        workload: 'web',
+        rpId: config.relyingParty.rpId,
+        request: {
+          app_user_id: id,
+          primary_email: email,
+          status: 'active',
+          verified_identities: [
+            {
+              provider: 'gitlab',
+              provider_subject: gitlabSubject,
+              verified_email: null,
+              workos_connection_id: null,
+              linked_at: '2025-03-04T05:06:07.000Z',
+            },
+            {
+              provider: 'email',
+              provider_subject: email,
+              verified_email: email,
+              workos_connection_id: null,
+              linked_at: '2025-03-04T05:06:07.000Z',
+            },
+          ],
+          sso_authority: null,
+          passkeys: [],
+          source_version: 1,
+        },
+      })
+    );
+  }
+  const untagged = String(Math.floor(Math.random() * 1e9));
+  expect(await importGitlab(false, untagged)).toMatchObject({ outcome: 'imported' });
+  expect(await importGitlab(true, untagged)).toEqual({
+    outcome: 'refused',
+    error: 'provider_continuity_mismatch',
+  });
+});

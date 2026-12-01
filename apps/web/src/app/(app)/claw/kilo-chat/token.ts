@@ -198,9 +198,8 @@ export function invalidateKiloChatEventServiceToken(): void {
 }
 
 /**
- * Clears both in-memory caches so the next Chat and Event calls refetch. A dependent service
- * that rejected a token uses the per-client invalidation above; this full reset is for a caller
- * that cannot attribute the rejection to one client (and for tests).
+ * Clears both in-memory caches and advances the mode fence. A service that rejected a token uses
+ * the per-client invalidation above; this is the module's full reset (tests use it between cases).
  */
 export function clearKiloChatToken(): void {
   generation += 1;

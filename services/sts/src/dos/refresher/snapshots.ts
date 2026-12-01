@@ -29,7 +29,7 @@ const SidecarSchema = z.strictObject({
         version: z.number().int().nonnegative(),
         id: z.string(),
         value: z.string(),
-        sharedTarget: SecretNameSchema,
+        sharedTarget: SecretNameSchema.optional(),
       }),
     ])
   ),
@@ -67,18 +67,27 @@ export function sameSidecar(left: Sidecar, right: Sidecar): boolean {
 }
 
 export async function sealCopy(key: string, copy: FolderCopy): Promise<SealedCopy> {
+  let approvalDependent: Set<string> | undefined;
+  for (const reference of copy.references ?? []) {
+    if (reference.target !== null) {
+      (approvalDependent ??= new Set()).add(`${reference.path}\n${reference.name}`);
+    }
+  }
   let plainEntries: FolderCopy['entries'] | undefined;
   const aliases: Array<[number, FolderCopy['entries'][number]]> = [];
   for (const [index, entry] of copy.entries.entries()) {
-    if (entry.sharedTarget === undefined) {
+    if (
+      entry.sharedTarget === undefined &&
+      !approvalDependent?.has(`${entry.path}\n${entry.name}`)
+    ) {
       plainEntries?.push(entry);
     } else {
       plainEntries ??= copy.entries.slice(0, index);
       aliases.push([index, entry]);
     }
   }
-  // An old refresher can keep a plain entry as last-good and reseal it with a new IV. Never
-  // flatten an alias into a plain entry: after rollback its provenance would be unrecoverable.
+  // An old refresher can retain and reseal a plain last-good value without its provenance.
+  // Keep both resolved aliases and last-good values that still require alias approval out of it.
   const canonical = await sealJson(key, {
     entries: plainEntries ?? copy.entries,
     refused: copy.refused,

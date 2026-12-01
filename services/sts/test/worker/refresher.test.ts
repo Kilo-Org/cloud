@@ -9,6 +9,7 @@ import { backoffDelayMs, RefresherDO } from '../../src/dos/RefresherDO';
 import { getBundleStub, getRefresherStub, getSignerStub } from '../../src/dos/stubs';
 import { loadPolicies, type PolicyIndex } from '../../src/policy/load';
 import type { FillResult } from '../../src/types';
+import { LegacyBundleReceiverDO } from '../fixtures/legacy-bundle';
 import {
   FolderCopySchema as PreAliasFolderCopySchema,
   resolveWorkloadSecrets as preAliasResolveWorkloadSecrets,
@@ -713,6 +714,71 @@ environmentGrants:
     });
     expect(rolledForward).not.toHaveProperty(['provenance', alias.name]);
   });
+
+  it.each(['same-name shared value', 'retained plain last-good'] as const)(
+    'requires a verified plain refresh before rollback with a %s',
+    async scenario => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const name = 'O11Y_CF_AE_API_TOKEN';
+      const path = '/workloads/o11y';
+      const alias = secret(path, name, '${staging.shared.CANONICAL}', { version: 2 });
+      const canonical = secret('/shared', 'CANONICAL', 'canonical-fixture');
+      const fallback = secret('/shared', name, 'different-shared-fixture');
+      const retained = secret(path, name, 'retained-fixture');
+      const keepLastGood = scenario === 'retained plain last-good';
+      const manager = installManager({
+        secrets: keepLastGood ? [retained] : [alias, canonical, fallback],
+      });
+      await withCiPolicy(refresher => refresher.refreshAll());
+      if (keepLastGood) {
+        manager.setFolderSecrets('/workloads', [alias]);
+        await withCiPolicy(refresher => refresher.refreshAll());
+      }
+
+      const readPinnedValue = async () => {
+        const snapshots = await readPinnedManagerSnapshots();
+        const workload = snapshots.get('/workloads');
+        const shared = snapshots.get('/shared');
+        if (!workload || !shared) throw new Error('missing rollback snapshots');
+        return preAliasResolveWorkloadSecrets(path, [name], workload, shared);
+      };
+
+      manager.setReadStatus(503);
+      await withCiPolicy(refresher => refresher.refreshAll());
+      const current = await withCiPolicy(refresher => refresher.buildBundle('o11y'));
+      expect(current).toMatchObject({
+        status: 'built',
+        bundle: { stale: true, missing: expect.arrayContaining([name]) },
+        provenance: {
+          [name]: keepLastGood
+            ? { value: retained.value, aliasTarget: canonical.name }
+            : { value: canonical.value, sharedTarget: canonical.name },
+        },
+      });
+      const unsafe = await readPinnedValue();
+      if (keepLastGood) {
+        expect(unsafe).toEqual({ secrets: {}, missing: [name] });
+      } else {
+        // The pinned resolver cannot represent this block. Rollback is not safe yet.
+        expect(unsafe.secrets[name]?.value).toBe(fallback.value);
+      }
+
+      const restored = secret(path, name, 'restored-plain-fixture', { version: 3 });
+      manager.setFolderSecrets('/workloads', [restored]);
+      manager.setReadStatus(200);
+      await withCiPolicy(refresher => refresher.refreshAll());
+      manager.setReadStatus(503);
+
+      expect((await readPinnedValue()).secrets[name]?.value).toBe(restored.value);
+      const replica = await runInDurableObject(
+        getBundleStub(env, config, 'o11y'),
+        (_instance, state) => new LegacyBundleReceiverDO(state, env).readBundle('o11y')
+      );
+      expect(replica).toMatchObject({ secrets: { [name]: { value: restored.value } } });
+      expect(replica?.missing).not.toContain(name);
+    }
+  );
 
   it('rolls back the canonical rows and paired sidecars together when a refresh commit fails', async () => {
     const manager = installManager({ secrets: CI_MANAGER });

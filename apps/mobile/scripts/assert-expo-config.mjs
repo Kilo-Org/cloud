@@ -26,7 +26,8 @@ import {
 // source.
 const BUNDLE_IDENTIFIER = 'com.kilocode.kiloapp';
 const ANDROID_PACKAGE = 'com.kilocode.kiloapp';
-const SCHEMES = ['kiloapp', 'com.kilocode.kiloapp'];
+const LEGACY_SCHEME = 'kiloapp';
+const UTS_CALLBACK_SCHEME = 'com.kilocode.kiloapp';
 // The one host this app claims on the web. The universal-link claim, the
 // passkey relying-party claim and the Expo Head origin below derive from it, so
 // the three forms cannot name different hosts.
@@ -266,9 +267,17 @@ check(
   `ios.bundleIdentifier must be "${BUNDLE_IDENTIFIER}"`
 );
 check(config.android?.package === ANDROID_PACKAGE, `android.package must be "${ANDROID_PACKAGE}"`);
+const useUts = process.env.EXPO_PUBLIC_MOBILE_TOKEN_ISSUER === 'uts';
 check(
-  Array.isArray(config.scheme) && sameMembers(config.scheme, SCHEMES),
-  'schemes must include the existing Kilo links and the mobile OAuth callback'
+  useUts
+    ? Array.isArray(config.scheme) &&
+        config.scheme.length === 2 &&
+        config.scheme[0] === LEGACY_SCHEME &&
+        config.scheme[1] === UTS_CALLBACK_SCHEME
+    : config.scheme === LEGACY_SCHEME,
+  useUts
+    ? 'UTS builds must register both schemes, with Kilo links first'
+    : 'legacy builds must register only the Kilo link scheme'
 );
 
 // Rotation and resizing contract: all device orientations enabled (portrait +

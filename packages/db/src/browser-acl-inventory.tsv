@@ -94,13 +94,13 @@ apps/extension/tests/e2e/local-agents.test.ts	0842ba988ecfbc6585742e7589e7ed7d7f
 apps/extension/tests/e2e/real-download-launch.ts	294e9651f8b493452399be64e368bc1e83b4e979ba37c51f149a1814d36c87fa	none
 apps/extension/tests/e2e/remote-mcp-oauth-tool-call.test.ts	002a7ec829aafd5662f5c004bd6058a364168d9f58301f690492ff6845f92458	none
 apps/mobile/README.md	8ecda7446d614242c373fc2a914cf97b53cd78a0ac8ab320021c211b51613568	none
-apps/mobile/app.config.ts	2115e74d2c86cf88273e52f423cdf3a571c67629770b61b0304902e52d25974c	none
+apps/mobile/app.config.ts	25ad681037280abb64cb75abb823f052726e671722c999058ab2d1fa73817d74	none
 apps/mobile/modules/active-agents-live-update/android/src/main/java/com/kilocode/activeagentsliveupdate/ActiveAgentsLiveUpdateModule.kt	d08cc95cbfb29a13e997d865f67642c5d13b482ccab97c76dd04255c8319a09e	none
 apps/mobile/modules/active-agents-live-update/android/src/main/java/com/kilocode/activeagentsliveupdate/PromotionGate.kt	62c27d715049abe647e312e97fabae72f6a04348cc5d579bf9103e079f8ad8ef	none
 apps/mobile/modules/artifacts-provider/android/src/main/AndroidManifest.xml	72479b6288d06b8539307c2ddf3cb767691a9e262da78bceafb92bcd539ae280	none
 apps/mobile/modules/kilo-system-search/android/src/main/java/expo/modules/kilosystemsearch/KiloSystemSearchModule.kt	e39df33529f092df6114f05e34ec24ddbb82022acf62e01f09e575fe1cd5dd0c	none
 apps/mobile/plugins/withArtifactFileProvider.js	9f3081edecb71d56fecb0faef6a41f9a7e29de96f0b57cd94f77467db649481a	none
-apps/mobile/scripts/assert-expo-config.mjs	6ee85886c2297c1a2f3a99698a7065e0da827d533a18603b1a6cfa423e9537ba	none
+apps/mobile/scripts/assert-expo-config.mjs	b3ef48cd6055e1f89798a94581f0cf67700062a401cb565cab840de60529606a	none
 apps/mobile/src/app/(app)/code-reviewer/[scope]/[platform]/(edit)/repos.mounted.test.tsx	986c2be443876dc6d8edfd1a552994acf967409545db8f0657042fc9d6517da6	none
 apps/mobile/src/app/(app)/code-reviewer/[scope]/analytics.mounted.test.tsx	1c257672f92d3c8e6ff466148cdae22235d549766dfc4287004c91aceac615fd	none
 apps/mobile/src/app/(app)/code-reviewer/[scope]/analytics.tsx	0b4eba809bc29ce8804a47d6a8f1bf2c10ed9410d94b675cf37a8b24f73d4358	none

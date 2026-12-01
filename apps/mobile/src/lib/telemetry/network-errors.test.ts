@@ -1209,9 +1209,11 @@ describe('createNetworkErrorFetch status policy', () => {
     'cloudAgentNext.prepareSession',
     'organizations.cloudAgentNext.prepareSession',
     'cloudAgentNext.getSandboxStatus',
-  ])('records a business BAD_REQUEST on %s as a breadcrumb', async procedure => {
-    // No Zod context: the server decided, and the flow renders that decision
-    // (failed-send indicator, prepare form copy, sandbox unavailable line).
+  ])('still reports a business BAD_REQUEST on %s', async procedure => {
+    // No typed field separates this from a validation failure on every
+    // route — a worker-rethrown validation arrives with its Zod context
+    // nulled — so a rendered 400 stays reported rather than hiding a
+    // contract defect behind the flows that render their refusals.
     await respond(
       `https://example.com/api/trpc/${procedure}`,
       Response.json(
@@ -1226,16 +1228,13 @@ describe('createNetworkErrorFetch status policy', () => {
       )
     );
 
-    expect(events).toHaveLength(0);
-    expect(breadcrumbs.map(breadcrumb => breadcrumb.message)).toEqual([
-      `POST /api/trpc/${procedure} -> 400`,
+    expect(events.map(event => event.fingerprint)).toEqual([
+      ['network-error', 'trpc', procedure, 'http.400'],
     ]);
+    expect(breadcrumbs).toHaveLength(0);
   });
 
-  it('still reports a validation BAD_REQUEST on a handled procedure', async () => {
-    // The Zod context is the typed tell of a schema failure: the client sent
-    // input the server refuses by shape, which is a contract defect even
-    // though the same procedure's business refusal is rendered.
+  it('still reports a validation BAD_REQUEST carrying its Zod context', async () => {
     const procedure = 'cloudAgentNext.prepareSession';
     await respond(
       `https://example.com/api/trpc/${procedure}`,
@@ -1262,23 +1261,62 @@ describe('createNetworkErrorFetch status policy', () => {
     expect(breadcrumbs).toHaveLength(0);
   });
 
-  it('still reports a business BAD_REQUEST on a procedure nobody renders', async () => {
+  it('still reports a support-grant lookup failure on an allowlisted procedure', async () => {
+    // The lookup outage answers FORBIDDEN like an access decision, but its
+    // typed reason (`data.supportAccessReason`, copied by the server
+    // formatter) names it as neither: the server never learned the caller's
+    // access, so the refusal the screen renders is not the answer.
+    const procedure = 'organizations.reviewAgent.toggleReviewAgent';
     await respond(
-      'https://example.com/api/trpc/user.getMe',
+      `https://example.com/api/trpc/${procedure}`,
       Response.json(
         {
           error: {
-            message: 'not allowed',
-            code: -32_600,
-            data: { code: 'BAD_REQUEST', httpStatus: 400, path: 'user.getMe' },
+            message: 'denied',
+            code: -32_003,
+            data: {
+              code: 'FORBIDDEN',
+              httpStatus: 403,
+              path: procedure,
+              supportAccessReason: 'support_grant_lookup_failed',
+            },
           },
         },
-        { status: 400 }
+        { status: 403 }
       )
     );
 
-    expect(events).toHaveLength(1);
+    expect(events.map(event => event.fingerprint)).toEqual([
+      ['network-error', 'trpc', procedure, 'http.403'],
+    ]);
     expect(breadcrumbs).toHaveLength(0);
+  });
+
+  it('records another support-access refusal on an allowlisted procedure as a breadcrumb', async () => {
+    const procedure = 'organizations.reviewAgent.toggleReviewAgent';
+    await respond(
+      `https://example.com/api/trpc/${procedure}`,
+      Response.json(
+        {
+          error: {
+            message: 'denied',
+            code: -32_003,
+            data: {
+              code: 'FORBIDDEN',
+              httpStatus: 403,
+              path: procedure,
+              supportAccessReason: 'support_grant_required',
+            },
+          },
+        },
+        { status: 403 }
+      )
+    );
+
+    expect(events).toHaveLength(0);
+    expect(breadcrumbs.map(breadcrumb => breadcrumb.message)).toEqual([
+      `POST /api/trpc/${procedure} -> 403`,
+    ]);
   });
 
   it('records the device-auth poll’s 410 expired answer as a breadcrumb', async () => {
@@ -1296,8 +1334,10 @@ describe('createNetworkErrorFetch status policy', () => {
     ]);
   });
 
-  it('still reports a 410 from another path and a 500 from the device-auth poll', async () => {
+  it('still reports a 410 from another path, a GET 410, and a 500 from the device-auth poll', async () => {
     await respond('https://example.com/api/other', new Response('', { status: 410 }), false);
+    const getWrapped = createNetworkErrorFetch(resolvingFetch(new Response('', { status: 410 })));
+    await getWrapped('https://example.com/api/device-auth/token', { method: 'GET' });
     await respond(
       'https://example.com/api/device-auth/token',
       new Response('', { status: 500 }),
@@ -1306,6 +1346,7 @@ describe('createNetworkErrorFetch status policy', () => {
 
     expect(events.map(event => event.fingerprint)).toEqual([
       ['network-error', 'fetch', '/api/other', 'http.410'],
+      ['network-error', 'fetch', '/api/device-auth/token', 'http.410'],
       ['network-error', 'fetch', '/api/device-auth/token', 'http.500'],
     ]);
   });

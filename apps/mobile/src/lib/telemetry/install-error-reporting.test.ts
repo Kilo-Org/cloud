@@ -234,14 +234,20 @@ describe('installErrorReporting', () => {
   // KILO-APP-3VA: the MCP Streamable HTTP client opens an optional SSE stream
   // with a GET, and the server answers 405 to say it offers none. The SDK
   // returns on that status and carries on over POST, so the answer names no
-  // defect; reporting it filed an issue per discovery.
-  it('leaves the MCP SSE probe as a breadcrumb and files no issue', async () => {
+  // defect; reporting it filed an issue per discovery. The probe is known by
+  // the mark the client's own fetch puts on it, never by its URL.
+  it('leaves a marked MCP SSE probe as a breadcrumb and files no issue', async () => {
     const install = await loadInstallErrorReporting();
     install();
+    const { withMcpSseProbeMarking } = await import('./mcp-sse-probe');
+    const clientFetch = withMcpSseProbeMarking(globalThis.fetch);
 
     baseFetch.mockResolvedValue(new Response('', { status: 405 }));
 
-    const response = await globalThis.fetch('https://mcp.kiloapps.io/mcp', { method: 'GET' });
+    const response = await clientFetch('https://tools.example.com/connect', {
+      method: 'GET',
+      headers: { Accept: 'text/event-stream' },
+    });
 
     expect(response.status).toBe(405);
     expect(sentryMock.captureException).not.toHaveBeenCalled();
@@ -250,6 +256,35 @@ describe('installErrorReporting', () => {
     expect(sentryMock.addBreadcrumb).toHaveBeenCalledWith(
       expect.objectContaining({ category: 'network' })
     );
+  });
+
+  it('still reports a plain GET 405 to the same URL the probe used', async () => {
+    const install = await loadInstallErrorReporting();
+    install();
+
+    baseFetch.mockResolvedValue(new Response('', { status: 405 }));
+
+    await globalThis.fetch('https://tools.example.com/connect', { method: 'GET' });
+
+    expect(sentryMock.captureException).toHaveBeenCalledTimes(1);
+  });
+
+  it('still reports a marked fetch’s non-probe GET and failing POST', async () => {
+    const install = await loadInstallErrorReporting();
+    install();
+    const { withMcpSseProbeMarking } = await import('./mcp-sse-probe');
+    const clientFetch = withMcpSseProbeMarking(globalThis.fetch);
+
+    baseFetch.mockResolvedValue(new Response('', { status: 405 }));
+    await clientFetch('https://tools.example.com/connect', {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    });
+    expect(sentryMock.captureException).toHaveBeenCalledTimes(1);
+
+    baseFetch.mockResolvedValue(new Response('', { status: 503 }));
+    await clientFetch('https://tools.example.com/connect', { method: 'POST' });
+    expect(sentryMock.captureException).toHaveBeenCalledTimes(2);
   });
 
   it('still reports a failing POST to the MCP endpoint', async () => {
@@ -264,7 +299,7 @@ describe('installErrorReporting', () => {
     expect(sentryMock.captureException).toHaveBeenCalledTimes(1);
   });
 
-  // The rule is the SSE probe, not "a GET answered 405": another endpoint
+  // The rule is the marked probe, not "a GET answered 405": another endpoint
   // answering 405 means the app used a method it does not accept.
   it('still reports a 405 from another endpoint', async () => {
     const install = await loadInstallErrorReporting();
@@ -275,41 +310,6 @@ describe('installErrorReporting', () => {
     await globalThis.fetch('https://api.example.com/health');
 
     expect(sentryMock.captureException).toHaveBeenCalledTimes(1);
-  });
-
-  // A user-added remote MCP server gets the same protocol answer on its own
-  // URL (whatever path the person configured), and the SDK carries on over
-  // POST exactly as it does for the Kilo endpoint.
-  it('leaves a configured remote MCP server’s SSE probe as a breadcrumb', async () => {
-    const install = await loadInstallErrorReporting();
-    install();
-    const { registerRemoteMcpServerUrls } = await import('./install-error-reporting');
-    registerRemoteMcpServerUrls(() => ['https://tools.example.com/connect']);
-
-    baseFetch.mockResolvedValue(new Response('', { status: 405 }));
-
-    const response = await globalThis.fetch('https://tools.example.com/connect', {
-      method: 'GET',
-    });
-
-    expect(response.status).toBe(405);
-    expect(sentryMock.captureException).not.toHaveBeenCalled();
-    expect(sentryMock.addBreadcrumb).toHaveBeenCalledTimes(1);
-  });
-
-  it('still reports a failing POST and an unconfigured 405 beside a configured server', async () => {
-    const install = await loadInstallErrorReporting();
-    install();
-    const { registerRemoteMcpServerUrls } = await import('./install-error-reporting');
-    registerRemoteMcpServerUrls(() => ['https://tools.example.com/connect']);
-
-    baseFetch.mockResolvedValue(new Response('', { status: 405 }));
-    await globalThis.fetch('https://tools.example.com/other', { method: 'GET' });
-    expect(sentryMock.captureException).toHaveBeenCalledTimes(1);
-
-    baseFetch.mockResolvedValue(new Response('', { status: 503 }));
-    await globalThis.fetch('https://tools.example.com/connect', { method: 'POST' });
-    expect(sentryMock.captureException).toHaveBeenCalledTimes(2);
   });
 
   // The exclusion is scoped to the app's own sink: the control plane still

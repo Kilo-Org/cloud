@@ -71,6 +71,13 @@ export type TrpcErrorContext = {
    */
   accountBlocked?: boolean;
   /**
+   * The support-access refusal reason the server formatter copies from the
+   * error's cause (`data.supportAccessReason`). Read only to keep one value
+   * reported: a lookup failure is an outage answering `FORBIDDEN`, not an
+   * access decision, so it is never an expected answer.
+   */
+  supportAccessReason?: string;
+  /**
    * The input paths a `BAD_REQUEST` validation failure names, comma-separated,
    * never its messages: a Zod message can echo the input value back, while the
    * path only names the field. Capped by {@link MAX_INVALID_FIELD_PATHS} and
@@ -169,6 +176,10 @@ const TrpcErrorDataSchema = z.looseObject({
   // `packages/web-shared/src/lib/trpc/transport.ts`): the app answers it with
   // the blocked-account explanation, so it is a handled state, not a defect.
   accountBlocked: z.boolean().optional(),
+  // The support-access refusal reason (`data.supportAccessReason`, same
+  // formatter): only its lookup-failure value is read, to keep that outage
+  // reported (see {@link TrpcErrorContext.supportAccessReason}).
+  supportAccessReason: z.string().optional(),
 });
 
 const DirectTrpcErrorSchema = z.looseObject({
@@ -249,7 +260,6 @@ const HTTP_URL_PATTERN = /^https?:\/\//iu;
 const EXPECTED_HTTP_STATUSES: ReadonlySet<number> = new Set([401, 402, 404, 409, 429]);
 
 const FORBIDDEN_STATUS = 403;
-const BAD_REQUEST_STATUS = 400;
 
 /**
  * The procedures whose `FORBIDDEN` a screen already presents as the answer, so
@@ -266,10 +276,10 @@ const BAD_REQUEST_STATUS = 400;
  *   `FORBIDDEN` into a rendered permission state.
  * - `user.unlinkAuthProvider`: the login-methods screen maps the refusal to
  *   its own catalog copy and state.
- * Organization-scoped procedures not listed stay reported: their `FORBIDDEN`
- * also comes from the organization access middleware, including a transient
- * support-access lookup failure, so it still names a state worth reporting
- * unless the named caller already renders the refusal as its answer.
+ * Procedures not listed stay reported: their `FORBIDDEN` also comes from the
+ * organization access middleware, where it still names a state worth
+ * reporting. The one outage typed as a refusal — a failed support-grant
+ * lookup — is carved out for every procedure in {@link isExpectedStatus}.
  */
 const HANDLED_FORBIDDEN_PROCEDURES: ReadonlySet<string> = new Set([
   'cloudAgentNext.listRepositoryBranches',
@@ -284,52 +294,36 @@ const HANDLED_FORBIDDEN_PROCEDURES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * The procedures whose business `BAD_REQUEST` a caller already renders: the
- * cloud session send/prepare flows (the failed-send indicator and the
- * prepare form's inline failure copy) and the sandbox status row (its
- * unavailable line). A validation `BAD_REQUEST` from the same procedure is a
- * client/server contract defect, so it is never expected: the typed tell is
- * the Zod context ({@link TrpcErrorContext.invalidFields} /
- * {@link TrpcErrorContext.formErrorCount}) the server sends only for a schema
- * failure.
+ * The support-access reason that is an outage, not a decision: the grant
+ * lookup itself failed, so the server answered `FORBIDDEN` without knowing
+ * the caller's access. It stays reported on every procedure, allowlisted or
+ * not; the other reasons are answers a caller renders like any refusal.
  */
-const HANDLED_BAD_REQUEST_PROCEDURES: ReadonlySet<string> = new Set([
-  'cloudAgentNext.sendMessage',
-  'organizations.cloudAgentNext.sendMessage',
-  'cloudAgentNext.prepareSession',
-  'organizations.cloudAgentNext.prepareSession',
-  'cloudAgentNext.getSandboxStatus',
-  'organizations.cloudAgentNext.getSandboxStatus',
-]);
+const SUPPORT_LOOKUP_FAILED_REASON = 'support_grant_lookup_failed';
 
 /**
  * True when a status is an expected answer: one of
  * {@link EXPECTED_HTTP_STATUSES}, a 403 with no tRPC error code, a
- * `FORBIDDEN` from {@link HANDLED_FORBIDDEN_PROCEDURES}, a business
- * `BAD_REQUEST` (no Zod validation context) from
- * {@link HANDLED_BAD_REQUEST_PROCEDURES}, or a 403 whose body carries the
- * account-blocked marker (`data.accountBlocked`), which the app answers with
- * the blocked-account explanation — the same refusal the 401 path exempted
- * before the dedicated error shape landed. Production 403s come from the
- * edge firewall (OFAC-sanctioned regions, IP blocks), whose body is not a
- * tRPC error. A 403 from a tRPC procedure carries its code (`FORBIDDEN`) and
- * names app code, so it is still reported unless the caller renders the
- * refusal.
+ * `FORBIDDEN` from {@link HANDLED_FORBIDDEN_PROCEDURES}, or a 403 whose body
+ * carries the account-blocked marker (`data.accountBlocked`), which the app
+ * answers with the blocked-account explanation — the same refusal the 401
+ * path exempted before the dedicated error shape landed. Production 403s
+ * come from the edge firewall (OFAC-sanctioned regions, IP blocks), whose
+ * body is not a tRPC error. A 403 from a tRPC procedure carries its code
+ * (`FORBIDDEN`) and names app code, so it is still reported unless the
+ * caller renders the refusal. A `BAD_REQUEST` is never expected here: no
+ * typed field separates a business refusal from a validation failure on
+ * every route (a worker-rethrown validation arrives without its Zod
+ * context), so demoting one would hide contract defects.
  */
 function isExpectedStatus(status: number, trpc: TrpcErrorContext): boolean {
   if (EXPECTED_HTTP_STATUSES.has(status)) {
     return true;
   }
-  if (status === BAD_REQUEST_STATUS) {
-    return (
-      trpc.code === 'BAD_REQUEST' &&
-      trpc.path !== undefined &&
-      HANDLED_BAD_REQUEST_PROCEDURES.has(trpc.path) &&
-      trpc.invalidFields === undefined &&
-      trpc.formErrorCount === undefined
-    );
-  }
   if (status !== FORBIDDEN_STATUS) {
+    return false;
+  }
+  if (trpc.supportAccessReason === SUPPORT_LOOKUP_FAILED_REASON) {
     return false;
   }
   if (trpc.accountBlocked === true) {
@@ -408,6 +402,7 @@ export function readTrpcErrorContext(error: unknown): TrpcErrorContext {
         directData?.accountBlocked === true || shapedData?.accountBlocked === true
           ? true
           : undefined,
+      supportAccessReason: directData?.supportAccessReason ?? shapedData?.supportAccessReason,
       ...readValidationContext(directData?.zodError ?? shapedData?.zodError),
     };
   } catch {
@@ -867,7 +862,7 @@ function expectedByCaller(
  * The device-auth poll's expired answer: the endpoint answers 410 when the
  * code outlived its lifetime, and the poll renders that as its terminal
  * "code expired" state (`classifyPollResponse`), so the answer names no
- * defect. Scoped to the one path whose caller owns the status; a 410 from
+ * defect. Scoped to the poll's own request (its path and POST); a 410 from
  * anywhere else still reports.
  */
 const DEVICE_AUTH_TOKEN_PATH = '/api/device-auth/token';
@@ -897,7 +892,11 @@ function isExpectedResponse(
     return true;
   }
   const path = normalizeUrlPath(context.url);
-  if (status === DEVICE_AUTH_EXPIRED_STATUS && path === DEVICE_AUTH_TOKEN_PATH) {
+  if (
+    status === DEVICE_AUTH_EXPIRED_STATUS &&
+    path === DEVICE_AUTH_TOKEN_PATH &&
+    context.method === 'POST'
+  ) {
     return true;
   }
   return isAuthTerminalRoute(path) && classifyAuthResponse({ path, status }).kind === 'terminal';

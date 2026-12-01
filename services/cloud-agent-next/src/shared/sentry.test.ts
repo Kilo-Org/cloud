@@ -715,6 +715,26 @@ describe('Cloud Agent Sentry error facts', () => {
     }
   });
 
+  it('keeps and uses a valid RPC method when the rejection value is undefined', () => {
+    const event = eventWithContext({ component: 'session' }, 'Error', 'undefined');
+    const sanitized = sanitizeSentryEvent(
+      event,
+      {},
+      {
+        exception: undefined,
+        rpcMethod: 'rpcRejectsUndefined',
+        rpcOp: 'rpc',
+      }
+    );
+    expect(sanitized?.tags?.rpcMethod).toBe('rpcRejectsUndefined');
+    expect(sanitized?.contexts?.cloud_agent?.rpcMethod).toBe('rpcRejectsUndefined');
+    expect(sanitized?.fingerprint).toEqual(['{{ default }}', 'Error', 'rpc:rpcRejectsUndefined']);
+
+    expect(
+      sanitizeSentryEvent(event, {}, { rpcMethod: 'bad name!', rpcOp: 'rpc' })?.fingerprint
+    ).toBeUndefined();
+  });
+
   it('fingerprints by SQLSTATE or Cloudflare kind and operation', () => {
     const pg = sanitizeSentryEvent(
       eventWithContext({ component: 'worker', operation: 'send' }),

@@ -313,6 +313,14 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
     expect(JSON.stringify(events)).not.toContain('private-');
   });
 
+  it('preserves the method on an RPC rejection with undefined', async () => {
+    const stub = probes.SENTRY_SESSION_PROBE.getByName('workspace_undefined_rpc');
+    await expect(async () => await stub.rpcRejectsUndefined()).rejects.toThrow('undefined');
+    await captured(1);
+    expect(events[0]?.tags?.rpcMethod).toBe('rpcRejectsUndefined');
+    expect(events[0]?.fingerprint).toEqual(['{{ default }}', 'Error', 'rpc:rpcRejectsUndefined']);
+  });
+
   it.each([
     [
       'SENTRY_SESSION_PROBE',

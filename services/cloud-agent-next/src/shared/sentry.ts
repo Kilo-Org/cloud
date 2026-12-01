@@ -326,7 +326,8 @@ function deriveErrorFacts(
   { exception, rpcMethod, rpcOp }: SentryErrorFacts,
   contextOperation: string | undefined
 ): DerivedErrorFacts | undefined {
-  if (exception === undefined) return undefined;
+  const acceptedRpcMethod = rpcOp === 'rpc' ? boundedName(rpcMethod) : undefined;
+  if (exception === undefined && acceptedRpcMethod === undefined) return undefined;
   const chain = causeChain(exception);
   const top = chain[0];
   const errorClass = (top ? errorClassName(top) : undefined) ?? 'Error';
@@ -334,7 +335,6 @@ function deriveErrorFacts(
     .slice(1)
     .map(errorClassName)
     .filter((name): name is string => name !== undefined);
-  const acceptedRpcMethod = rpcOp === 'rpc' ? boundedName(rpcMethod) : undefined;
 
   let sqlState: string | undefined;
   let trpcCode: string | undefined;

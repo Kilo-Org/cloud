@@ -485,6 +485,165 @@ describe('organizations settings trpc router', () => {
         expect(result.settings.model_allow_list_version).toBe(1);
       });
 
+      it('keeps the obsolete provider keys through a settings write', async () => {
+        await mutateOrganizationSettings(allowListOrg.id, () => ({
+          provider_deny_list: ['legacy-provider'],
+          provider_policy_mode: 'allow',
+        }));
+        await storeCatalogSnapshot();
+        const caller = await createCallerForUser(owner.id);
+
+        await caller.organizations.settings.updateAllowLists({
+          organizationId: allowListOrg.id,
+          model_deny_list: ['openai/gpt-4o'],
+        });
+
+        const updatedOrg = await getOrganizationById(allowListOrg.id);
+        expect(updatedOrg?.settings).toMatchObject({
+          provider_deny_list: ['legacy-provider'],
+          provider_policy_mode: 'allow',
+        });
+      });
+
+      it('takes an allow list sent alone and derives the deny list', async () => {
+        await mutateOrganizationSettings(allowListOrg.id, () => ({
+          model_deny_list: ['not/in-catalog', 'openai/gpt-4o'],
+        }));
+        await storeCatalogSnapshot();
+        const caller = await createCallerForUser(owner.id);
+
+        const result = await caller.organizations.settings.updateAllowLists({
+          organizationId: allowListOrg.id,
+          model_allow_list: ['openai/gpt-4o:free', 'anthropic/claude-3-opus'],
+        });
+
+        expect(result.settings).toMatchObject({
+          model_deny_list: ['not/in-catalog', 'openai/gpt-4.1'],
+          model_allow_list: ['anthropic/claude-3-opus', 'openai/gpt-4o'],
+          model_allow_list_version: 1,
+        });
+      });
+
+      describe('with disable_new_models', () => {
+        const policySettings = {
+          disable_new_models: true,
+          model_deny_list: ['anthropic/claude-3-opus'],
+          model_allow_list: ['openai/gpt-4o'],
+          model_allow_list_version: 1 as const,
+        };
+
+        it('applies only the changes a form made', async () => {
+          await mutateOrganizationSettings(allowListOrg.id, () => policySettings);
+          await storeCatalogSnapshot();
+          const caller = await createCallerForUser(owner.id);
+
+          // openai/gpt-4.1 joined the catalog after the form loaded. The deny list is what older
+          // servers apply; this one takes the changes.
+          const result = await caller.organizations.settings.updateAllowLists({
+            organizationId: allowListOrg.id,
+            model_changes: { enable: ['anthropic/claude-3-opus'], disable: ['openai/gpt-4o'] },
+            model_deny_list: ['openai/gpt-4o'],
+          });
+
+          expect(result.settings).toMatchObject({
+            model_allow_list: ['anthropic/claude-3-opus'],
+            model_deny_list: ['openai/gpt-4o', 'openai/gpt-4.1'],
+            model_allow_list_version: 1,
+          });
+        });
+
+        it('does not let repeated saves from a stale form enable a model the policy disabled', async () => {
+          await mutateOrganizationSettings(allowListOrg.id, () => policySettings);
+          await storeCatalogSnapshot();
+          const caller = await createCallerForUser(owner.id);
+
+          // The form shows openai/gpt-4.1, new since it loaded, as enabled; the admin only changes
+          // providers, twice.
+          for (let save = 0; save < 2; save++) {
+            await caller.organizations.settings.updateAllowLists({
+              organizationId: allowListOrg.id,
+              provider_allow_list: ['openai'],
+            });
+            await caller.organizations.settings.updateAllowLists({
+              organizationId: allowListOrg.id,
+              model_changes: { enable: [], disable: [] },
+              model_deny_list: ['anthropic/claude-3-opus'],
+            });
+          }
+
+          expect((await getOrganizationById(allowListOrg.id))?.settings).toMatchObject({
+            model_allow_list: ['openai/gpt-4o'],
+            model_deny_list: ['anthropic/claude-3-opus', 'openai/gpt-4.1'],
+          });
+        });
+
+        it('enables only the models a deny list sent alone no longer denies', async () => {
+          await mutateOrganizationSettings(allowListOrg.id, () => ({
+            ...policySettings,
+            model_deny_list: ['anthropic/claude-3-opus', 'openai/gpt-4.1'],
+          }));
+          await storeCatalogSnapshot();
+          const caller = await createCallerForUser(owner.id);
+
+          const result = await caller.organizations.settings.updateAllowLists({
+            organizationId: allowListOrg.id,
+            model_deny_list: ['openai/gpt-4.1'],
+          });
+
+          expect(result.settings).toMatchObject({
+            model_allow_list: ['anthropic/claude-3-opus', 'openai/gpt-4o'],
+            model_deny_list: ['openai/gpt-4.1'],
+          });
+        });
+
+        it('clears a default model that is no longer on the allow list', async () => {
+          await mutateOrganizationSettings(allowListOrg.id, () => ({
+            ...policySettings,
+            default_model: 'openai/gpt-4o',
+          }));
+          await storeCatalogSnapshot();
+          mockedGetProviderSlugsForModel.mockResolvedValue(new Set(['openai']));
+          const caller = await createCallerForUser(owner.id);
+
+          const result = await caller.organizations.settings.updateAllowLists({
+            organizationId: allowListOrg.id,
+            model_allow_list: ['anthropic/claude-3-opus'],
+          });
+
+          expect(result.settings.model_allow_list).toEqual(['anthropic/claude-3-opus']);
+          expect(result.settings.default_model).toBeUndefined();
+        });
+      });
+
+      it('rejects a default model that is not on the allow list, even when it is not denied', async () => {
+        await mutateOrganizationSettings(allowListOrg.id, () => ({
+          model_allow_list: ['anthropic/claude-3-opus'],
+          model_allow_list_version: 1,
+        }));
+        mockedGetProviderSlugsForModel.mockResolvedValue(new Set(['openai']));
+        const caller = await createCallerForUser(owner.id);
+
+        await expect(
+          caller.organizations.settings.updateDefaultModel({
+            organizationId: allowListOrg.id,
+            default_model: 'openai/gpt-4o',
+          })
+        ).rejects.toThrow(
+          "Default model 'openai/gpt-4o' is not in the organization's allowed models list"
+        );
+      });
+
+      it('rejects an allow list sent alone when there is no snapshot', async () => {
+        const caller = await createCallerForUser(owner.id);
+
+        await expect(
+          caller.organizations.settings.updateAllowLists({
+            organizationId: allowListOrg.id,
+            model_allow_list: ['openai/gpt-4o'],
+          })
+        ).rejects.toThrow('Model and provider catalog has not been synchronized.');
+      });
+
       it('clears the allow list and its marker when there is no snapshot', async () => {
         await mutateOrganizationSettings(allowListOrg.id, () => ({
           model_allow_list: ['stale/model'],
@@ -1835,77 +1994,26 @@ describe('organizations settings trpc router', () => {
         });
       });
 
-      describe('model_allow_list', () => {
-        afterEach(async () => {
-          // eslint-disable-next-line drizzle/enforce-delete-with-where
-          await db.delete(modelsByProvider);
+      it('leaves the model lists alone in both directions', async () => {
+        const settings = {
+          model_deny_list: ['anthropic/claude-3-opus'],
+          model_allow_list: ['openai/gpt-4o'],
+          model_allow_list_version: 1 as const,
+        };
+        await mutateOrganizationSettings(testOrganization.id, () => settings);
+        const caller = await createCallerForUser(owner.id);
+
+        const on = await caller.organizations.settings.updateNewModelsPolicy({
+          organizationId: testOrganization.id,
+          disable_new_models: true,
+        });
+        const off = await caller.organizations.settings.updateNewModelsPolicy({
+          organizationId: testOrganization.id,
+          disable_new_models: false,
         });
 
-        it('recomputes the allow list from the current catalog when the policy is turned on', async () => {
-          await mutateOrganizationSettings(testOrganization.id, () => ({
-            model_deny_list: ['openai/gpt-4o:free'],
-            model_allow_list: ['stale/model'],
-            model_allow_list_version: 1,
-          }));
-          await db.insert(modelsByProvider).values({
-            data: buildCatalogSnapshot([
-              { slug: 'openai', models: ['openai/gpt-4o', 'openai/gpt-4.1'] },
-              { slug: 'anthropic', models: ['anthropic/claude-3-opus'] },
-            ]),
-          });
-          const caller = await createCallerForUser(owner.id);
-
-          const result = await caller.organizations.settings.updateNewModelsPolicy({
-            organizationId: testOrganization.id,
-            disable_new_models: true,
-          });
-
-          expect(result.settings).toMatchObject({
-            disable_new_models: true,
-            model_allow_list: ['anthropic/claude-3-opus', 'openai/gpt-4.1'],
-            model_allow_list_version: 1,
-          });
-        });
-
-        it('leaves the allow list alone when the policy is turned off or already on', async () => {
-          const settings = {
-            disable_new_models: true,
-            model_allow_list: ['kept/model'],
-            model_allow_list_version: 1 as const,
-          };
-          await mutateOrganizationSettings(testOrganization.id, () => settings);
-          await db.insert(modelsByProvider).values({
-            data: buildCatalogSnapshot([{ slug: 'openai', models: ['openai/gpt-4o'] }]),
-          });
-          const caller = await createCallerForUser(owner.id);
-
-          const again = await caller.organizations.settings.updateNewModelsPolicy({
-            organizationId: testOrganization.id,
-            disable_new_models: true,
-          });
-          const off = await caller.organizations.settings.updateNewModelsPolicy({
-            organizationId: testOrganization.id,
-            disable_new_models: false,
-          });
-
-          expect(again.settings).toEqual(settings);
-          expect(off.settings).toEqual({ ...settings, disable_new_models: false });
-        });
-
-        it('clears the allow list for the sync to initialize when there is no snapshot', async () => {
-          await mutateOrganizationSettings(testOrganization.id, () => ({
-            model_allow_list: ['stale/model'],
-            model_allow_list_version: 1,
-          }));
-          const caller = await createCallerForUser(owner.id);
-
-          const result = await caller.organizations.settings.updateNewModelsPolicy({
-            organizationId: testOrganization.id,
-            disable_new_models: true,
-          });
-
-          expect(result.settings).toEqual({ disable_new_models: true });
-        });
+        expect(on.settings).toEqual({ ...settings, disable_new_models: true });
+        expect(off.settings).toEqual({ ...settings, disable_new_models: false });
       });
 
       it('records a no-change audit log when the policy already has the requested value', async () => {

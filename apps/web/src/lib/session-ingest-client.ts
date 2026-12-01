@@ -23,6 +23,7 @@ import {
   type SharedTranscriptMessage,
 } from '@/lib/shared-session-transcript';
 import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
+import type { ControlPlaneProgress } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type { User } from '@kilocode/db/schema';
 import {
@@ -168,6 +169,8 @@ async function fetchSessionIngest(
         JSON.stringify({
           type: 'session_ingest_timeout',
           route: redactedRouteForLog(requestUrl),
+          stage: error.stage,
+          budget: 'control_plane_upstream',
           durationMs: Date.now() - startedAt,
           outcome: 'timeout',
         })
@@ -265,6 +268,8 @@ export type SessionMessagesPageOptions = {
   limit?: number;
   /** Opaque cursor returned by a previous page; requires a positive limit. */
   before?: string;
+  /** Server-only progress for the caller's existing outer deadline. */
+  progress?: ControlPlaneProgress;
 };
 
 export type SessionMessagesPageResult = {
@@ -310,6 +315,8 @@ export async function fetchSessionMessagesPage(
     audience: SESSION_INGEST_AUDIENCE,
     expiresIn: 60 * 60,
   });
+  const { progress } = options;
+  if (progress) progress.pendingPhase = 'session_ingest_history_headers';
   const response = await fetchSessionIngest(url, {
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -318,6 +325,7 @@ export async function fetchSessionMessagesPage(
     return null;
   }
 
+  if (progress) progress.pendingPhase = 'session_ingest_history_body';
   if (!response.ok) {
     const errorText = await response.text().catch(() => '');
     const error = new Error(

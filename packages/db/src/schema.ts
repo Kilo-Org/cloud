@@ -13551,6 +13551,7 @@ export const uts_auth_import_handoffs = web_uts_import_schema.table(
     user_id: text(),
     observation: jsonb(),
     settlement: jsonb(),
+    settlement_attempted_at: timestamp({ withTimezone: true, mode: 'string' }),
     expires_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
     cancelled: boolean().notNull().default(false),
     receipt_provider: text().$type<AuthProviderId>(),
@@ -13561,6 +13562,9 @@ export const uts_auth_import_handoffs = web_uts_import_schema.table(
   },
   table => [
     index('IDX_uts_auth_import_handoffs_expiry').on(table.expires_at),
+    index('IDX_uts_auth_import_handoffs_settlement_sweep')
+      .on(sql`coalesce(${table.settlement_attempted_at}, ${table.expires_at})`, table.id)
+      .where(sql`${table.settlement} IS NOT NULL`),
     index('IDX_uts_auth_import_handoffs_user').on(table.user_id),
     index('IDX_uts_auth_import_handoffs_method').on(
       table.receipt_provider,

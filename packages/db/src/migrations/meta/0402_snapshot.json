@@ -1,5 +1,5 @@
 {
-  "id": "b6da2a9d-ee2a-47d1-86a8-c4cb42029697",
+  "id": "64cad28c-4d4a-4618-a3c3-8a949a190de9",
   "prevId": "62810895-141e-47db-907d-3220b282edfb",
   "version": "7",
   "dialect": "postgresql",
@@ -44891,6 +44891,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "settlement_attempted_at": {
+          "name": "settlement_attempted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "expires_at": {
           "name": "expires_at",
           "type": "timestamp with time zone",
@@ -44947,6 +44953,28 @@
             }
           ],
           "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_uts_auth_import_handoffs_settlement_sweep": {
+          "name": "IDX_uts_auth_import_handoffs_settlement_sweep",
+          "columns": [
+            {
+              "expression": "coalesce(\"settlement_attempted_at\", \"expires_at\")",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"web_uts_import\".\"uts_auth_import_handoffs\".\"settlement\" IS NOT NULL",
           "concurrently": false,
           "method": "btree",
           "with": {}

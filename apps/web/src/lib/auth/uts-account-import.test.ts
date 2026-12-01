@@ -680,3 +680,112 @@ it.each([1, 33])(
     }
   }
 );
+
+it('rotates expired accepted receipts past a subsequently blocked owner without losing evidence', async () => {
+  const blocked = await insertTestUser({ google_user_email: `${randomUUID()}@example.test` });
+  const eligible = await insertTestUser({ google_user_email: `${randomUUID()}@example.test` });
+  const owners = [blocked.id, eligible.id];
+  const makeMethod = (userId: string, email: string) => {
+    const providerAccountId = randomUUID();
+    return {
+      provider: 'github' as const,
+      provider_account_id: providerAccountId,
+      kilo_user_id: userId,
+      email,
+      avatar_url: '',
+      uts_import_proof: {
+        provider: 'github',
+        providerAccountId,
+        subject: providerAccountId,
+        issuer: 'https://github.com/login/oauth',
+        clientId: 'local-github-registration',
+        verifiedEmail: email,
+        observedAt: new Date(Date.now() - 60_000).toISOString(),
+      },
+    };
+  };
+  const blockedMethod = makeMethod(blocked.id, blocked.google_user_email);
+  const eligibleMethod = makeMethod(eligible.id, eligible.google_user_email);
+  const ids = Array.from({ length: 33 }, () => randomUUID());
+  const receipts = inArray(uts_auth_import_handoffs.id, ids);
+  const ownerCorrections = inArray(uts_mailbox_proof_corrections.user_id, owners);
+  const readCorrections = () =>
+    db.select().from(uts_mailbox_proof_corrections).where(ownerCorrections);
+  const readBlockedEvidence = () =>
+    db
+      .select({
+        observation: uts_auth_import_handoffs.observation,
+        settlement: uts_auth_import_handoffs.settlement,
+        expiresAt: uts_auth_import_handoffs.expires_at,
+        receiptAt: uts_auth_import_handoffs.receipt_at,
+        holdUntil: uts_auth_import_handoffs.hold_until,
+        receiptOrder: uts_auth_import_handoffs.receipt_order,
+        cancelled: uts_auth_import_handoffs.cancelled,
+      })
+      .from(uts_auth_import_handoffs)
+      .where(eq(uts_auth_import_handoffs.user_id, blocked.id))
+      .orderBy(uts_auth_import_handoffs.id);
+  try {
+    await db.insert(user_auth_provider).values([blockedMethod, eligibleMethod]);
+    const expiry = Date.now() - 20_000;
+    const acceptedAt = new Date().toISOString();
+    await db.insert(uts_auth_import_handoffs).values(
+      ids.map((id, index) => {
+        const row = index < 32 ? blockedMethod : eligibleMethod;
+        const method = { provider: row.provider, provider_account_id: row.provider_account_id };
+        const expiresAt = new Date(expiry + index).toISOString();
+        return {
+          id,
+          user_id: row.kilo_user_id,
+          receipt_provider: row.provider,
+          receipt_method: row.provider_account_id,
+          receipt_at: expiresAt,
+          receipt_order: String(index + 1),
+          hold_until: expiresAt,
+          expires_at: expiresAt,
+          observation: row.uts_import_proof,
+          settlement: { userId: row.kilo_user_id, method, acceptedAt, enqueue: false },
+        };
+      })
+    );
+    const evidence = await readBlockedEvidence();
+    expect(evidence).toHaveLength(32);
+    await db
+      .update(kilocode_users)
+      .set({ blocked_at: acceptedAt })
+      .where(eq(kilocode_users.id, blocked.id));
+
+    await cleanupExpiredPendingAuthLinks();
+    await cleanupExpiredPendingAuthLinks();
+    expect(await readCorrections()).toMatchObject([
+      {
+        user_id: eligible.id,
+        provider_account_id: eligibleMethod.provider_account_id,
+        expected_verified_email: eligibleMethod.email,
+      },
+    ]);
+    expect(await readBlockedEvidence()).toEqual(evidence);
+
+    await db
+      .update(kilocode_users)
+      .set({ blocked_at: null })
+      .where(eq(kilocode_users.id, blocked.id));
+    await cleanupExpiredPendingAuthLinks();
+    const corrections = await readCorrections();
+    expect(corrections).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          user_id: blocked.id,
+          provider_account_id: blockedMethod.provider_account_id,
+          expected_verified_email: blockedMethod.email,
+        }),
+      ])
+    );
+    expect(corrections).toHaveLength(2);
+    expect(await readBlockedEvidence()).toHaveLength(0);
+  } finally {
+    await db.delete(uts_auth_import_handoffs).where(receipts);
+    await db.delete(user_auth_provider).where(inArray(user_auth_provider.kilo_user_id, owners));
+    await db.delete(kilocode_users).where(inArray(kilocode_users.id, owners));
+  }
+});

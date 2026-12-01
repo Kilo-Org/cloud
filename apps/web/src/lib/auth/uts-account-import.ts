@@ -2,7 +2,7 @@ import 'server-only';
 import type { Account } from 'next-auth';
 import { randomUUID } from 'node:crypto';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
-import { and, eq, gt, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   user_auth_provider,
@@ -550,12 +550,33 @@ async function settleHandoff(id: string, expired = false): Promise<void> {
 }
 
 export async function settleExpiredUtsAuthHandoffs(): Promise<void> {
-  const rows = await db
-    .select({ id: handoffs.id })
-    .from(handoffs)
-    .where(sql`${handoffs.expires_at} <= now() AND ${handoffs.settlement} IS NOT NULL`)
-    .orderBy(handoffs.expires_at)
-    .limit(32);
+  // Rotate the batch before acquiring owner locks, even if a receipt cannot settle.
+  const rows = await db.transaction(async tx => {
+    const attemptOrder = sql`coalesce(${handoffs.settlement_attempted_at}, ${handoffs.expires_at})`;
+    const batch = await tx
+      .select({ id: handoffs.id })
+      .from(handoffs)
+      .where(
+        and(
+          isNotNull(handoffs.settlement),
+          sql`${attemptOrder} <= now() AND ${handoffs.expires_at} <= now()`
+        )
+      )
+      .orderBy(attemptOrder, handoffs.id)
+      .limit(32)
+      .for('update', { skipLocked: true });
+    if (batch.length)
+      await tx
+        .update(handoffs)
+        .set({ settlement_attempted_at: sql`statement_timestamp()` })
+        .where(
+          inArray(
+            handoffs.id,
+            batch.map(({ id }) => id)
+          )
+        );
+    return batch;
+  });
   for (const { id } of rows) {
     await settleHandoff(id, true).catch(() =>
       warnExceptInTest('Could not settle an expired Web account import observation')

@@ -4,6 +4,8 @@ import { SsoAuthoritySchema } from './subjects';
 export const UTS_GUIDED_START_PATH = '/internal/accounts/guided/start';
 export const UTS_GUIDED_CLAIM_PATH = '/internal/accounts/guided/claim';
 export const UTS_GUIDED_LAUNCH_PATH = '/signin/guided/start';
+export const UTS_GUIDED_PREVIOUS_PATH = '/signin/guided/previous';
+export const UTS_GUIDED_RESUME_PATH = '/signin/guided/resume';
 export const UTS_GUIDED_WEB_PATH = '/users/move-account';
 export const UTS_GUIDED_WEB_RETURN_PATH = '/users/move-account/return';
 export const UTS_GUIDED_START_SCOPE = 'uts:accounts.guided.start';
@@ -20,7 +22,9 @@ export const UtsGuidedProviderSchema = z.enum([
 ]);
 export type UtsGuidedProvider = z.infer<typeof UtsGuidedProviderSchema>;
 
-export const GuidedClaimRequestSchema = z.strictObject({ intent_id: z.uuid() });
+const CredentialSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+const IntentSchema = z.strictObject({ intent_id: z.uuid() });
+export const GuidedClaimRequestSchema = IntentSchema.extend({ completion_token: CredentialSchema });
 const GuidedSsoAuthoritySchema = SsoAuthoritySchema.pick({
   app_organization_id: true,
   workos_organization_id: true,
@@ -28,11 +32,11 @@ const GuidedSsoAuthoritySchema = SsoAuthoritySchema.pick({
 export type GuidedSsoAuthority = z.infer<typeof GuidedSsoAuthoritySchema>;
 
 export const GuidedStartRequestSchema = z.discriminatedUnion('provider', [
-  GuidedClaimRequestSchema.extend({
+  IntentSchema.extend({
     provider: UtsGuidedProviderSchema.exclude(['workos']),
     expires_at: z.iso.datetime({ precision: 3 }),
   }),
-  GuidedClaimRequestSchema.extend({
+  IntentSchema.extend({
     provider: z.literal('workos'),
     expires_at: z.iso.datetime({ precision: 3 }),
     sso_authority: GuidedSsoAuthoritySchema,
@@ -43,7 +47,7 @@ const RegistrationSchema = z.string().min(1).max(512);
 
 export const GuidedStartAnswerSchema = z.strictObject({
   launch_url: z.url(),
-  launch_token: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  launch_token: CredentialSchema,
   registration: RegistrationSchema,
   workos_connection_id: SsoAuthoritySchema.shape.workos_connection_id.optional(),
 });
@@ -62,6 +66,6 @@ export type GuidedObservation = z.infer<typeof GuidedObservationSchema>;
 
 export const GuidedClaimAnswerSchema = z.discriminatedUnion('status', [
   GuidedObservationSchema.extend({ status: z.literal('verified') }),
-  z.strictObject({ status: z.enum(['denied', 'pending', 'unavailable']) }),
+  z.strictObject({ status: z.enum(['denied', 'invalid_receipt', 'pending', 'unavailable']) }),
 ]);
 export type GuidedClaimAnswer = z.infer<typeof GuidedClaimAnswerSchema>;

@@ -345,7 +345,8 @@ export async function handleEmailRequest(
       const back = await openReturnPath(hashKey, result.returnTo);
       return signedInRedirect(sessionToken, back.returnTo, back.cookies);
     }
-    if (result.outcome === 'migration_required') return guidedMigrationPage(methods.config);
+    if (result.outcome === 'migration_required')
+      return await guidedMigrationPage(methods, result.returnTo);
     logSignInOutcome('email_code', null, result.outcome);
     if (result.outcome === 'invalid_code') {
       const message =
@@ -417,7 +418,7 @@ export async function handleEmailRequest(
     ]);
   }
   if (result.outcome === 'migration_required') {
-    const response = guidedMigrationPage(methods.config);
+    const response = await guidedMigrationPage(methods, result.returnTo);
     response.headers.append(
       'Set-Cookie',
       `${emailCookieName(linkHash)}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`

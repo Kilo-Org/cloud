@@ -414,7 +414,15 @@ const GuidedProviderAttemptRowSchema = z.strictObject({
   workos_organization_id: z.string().nullable(),
   workos_connection_id: z.string().nullable(),
   sso_verified_domain: z.string().nullable(),
+  completion_hash: sha256.nullable(),
   claimed_at: timestamp.nullable(),
+});
+
+const GuidedSigninContinuationRowSchema = z.strictObject({
+  environment: z.string(),
+  binder_hash: sha256,
+  return_to: z.string(),
+  expires_at: timestamp,
 });
 
 export const AccountUserCodeFailureRowSchema = z.strictObject({
@@ -684,6 +692,7 @@ export const IDENTITY_STORE_TABLES = {
   webauthn_challenges: WebauthnChallengeRowSchema,
   sign_in_flows: SignInFlowRowSchema,
   guided_provider_attempts: GuidedProviderAttemptRowSchema,
+  guided_signin_continuations: GuidedSigninContinuationRowSchema,
   account_user_code_failures: AccountUserCodeFailureRowSchema,
   network_user_code_failures: NetworkUserCodeFailureRowSchema,
   network_email_code_failures: NetworkEmailCodeFailureRowSchema,

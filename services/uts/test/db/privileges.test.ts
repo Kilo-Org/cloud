@@ -67,6 +67,7 @@ const FUNCTION_WRITTEN_TABLES = [
 const FUNCTION_ONLY_TABLES = [
   'sign_in_flows',
   'guided_provider_attempts',
+  'guided_signin_continuations',
   'network_email_code_failures',
   'subject_operations',
   'subject_tombstones',
@@ -85,6 +86,7 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   dpop_proofs: 'jti',
   passkey_credentials: 'name',
   guided_provider_attempts: 'expires_at',
+  guided_signin_continuations: 'expires_at',
   step_ups: 'purpose',
   sign_in_methods: 'provider',
   email_code_limits: 'sent_in_hour',
@@ -763,6 +765,7 @@ describe('functions', () => {
       { routine: 'revoke_pat', grantee: 'uts_app' },
       { routine: 'revoke_refresh_token', grantee: 'uts_app' },
       { routine: 'revoke_web_device', grantee: 'uts_app' },
+      { routine: 'save_guided_signin_continuation', grantee: 'uts_app' },
       { routine: 'save_third_party_client', grantee: 'uts_app' },
       { routine: 'settle_code_attestation', grantee: 'uts_app' },
       { routine: 'settle_guided_provider_callback', grantee: 'uts_app' },
@@ -774,6 +777,7 @@ describe('functions', () => {
       { routine: 'sync_primary_email', grantee: 'uts_app' },
       { routine: 'sync_sso_organization', grantee: 'uts_app' },
       { routine: 'take_guided_provider_callback', grantee: 'uts_app' },
+      { routine: 'take_guided_signin_continuation', grantee: 'uts_app' },
       { routine: 'verify_email_code', grantee: 'uts_app' },
       { routine: 'withdraw_third_party_consent', grantee: 'uts_app' },
     ]);

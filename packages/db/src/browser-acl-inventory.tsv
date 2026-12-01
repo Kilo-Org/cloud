@@ -1438,7 +1438,7 @@ services/sts/test/worker/landing-policies.test.ts	19470ad4dd49abfcaf93404ab0d4f0
 services/sts/test/worker/lease.test.ts	d4a9c2f391bf828f48eb688dc6df0a12a807a24ab58296569383a8ebee793cf5	none
 services/sts/test/worker/migration-policy.test.ts	b8a784a207eb84b15a241486cfbbb030a6ef65a825156625518a3f69e9cb4231	none
 services/sts/test/worker/mint.test.ts	bdc0f8869537cf3f069e32e17e427f2317aaeaa30e1a65f5c014d70818c85432	none
-services/sts/test/worker/policy.test.ts	8407586085cd09883afea995819e57d8864a289fc9d40f8ab8999af43c30bb60	none
+services/sts/test/worker/policy.test.ts	ba9b8249a2c95ce7764cb95caa020dde1c0543af6cbc5d2e88613f8894b9c5b4	none
 services/sts/test/worker/refresher.test.ts	a6273e33866e60f60e89ca9ad3e614ed7ad2941927eaf0530ed0509b938db338	none
 services/sts/test/worker/replica-sweep.test.ts	f53205845bc33a89cae3ac7bf1bab3a40ff549e49021df18a315154328ad4d40	none
 services/sts/test/worker/uts-policy.test.ts	f9292123e8415219803aaf84cf881510d7486f03f375c83349d2738515b0c70b	none

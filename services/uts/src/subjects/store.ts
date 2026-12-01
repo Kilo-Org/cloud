@@ -227,7 +227,15 @@ const AppEventRowSchema = z.object({
 const CountSchema = z.object({ acknowledged: z.number().int().nonnegative() });
 
 /** The providers the bulk import statement admits without an additional-provider setting. */
-const BULK_BASE_PROVIDERS = new Set(['google', 'github', 'gitlab', 'discord', 'email']);
+const BULK_BASE_PROVIDERS: Readonly<Record<string, true>> = {
+  google: true,
+  github: true,
+  gitlab: true,
+  discord: true,
+  email: true,
+};
+
+const ReadinessRowSchema = z.object({ ready: z.boolean() });
 
 /** Every subject statement over one identity-store connection. */
 export function identityStoreSubjects(
@@ -274,21 +282,27 @@ export function identityStoreSubjects(
 
     async importAccount({ environment, workload, request, rpId, enforceSsoPolicy }) {
       // The bulk import statement admits only its baseline providers plus the configured
-      // additions (`0032_bulk_import_readiness.sql`). A scoped provider outside both keeps the
-      // statement's own `unsupported_provider` answer instead of a continuity refusal.
-      const governed =
-        additionalBulkProviders === undefined
-          ? request
-          : {
-              ...request,
-              verified_identities: request.verified_identities.filter(
-                identity =>
-                  identity.continuity !== undefined ||
-                  additionalBulkProviders.includes(identity.provider) ||
-                  BULK_BASE_PROVIDERS.has(identity.provider)
-              ),
-            };
-      const admission = continuity ? await continuity.admits(governed) : 'admitted';
+      // additions (`0032_bulk_import_readiness.sql`). Decide that before continuity probing, so a
+      // tagged provider outside the allowlist never reads sign-in secrets; the mutating importer
+      // runs only when this list agrees with the statement's own allowlist.
+      if (
+        additionalBulkProviders !== undefined &&
+        request.verified_identities.some(
+          identity =>
+            !Object.hasOwn(BULK_BASE_PROVIDERS, identity.provider) &&
+            !additionalBulkProviders.includes(identity.provider)
+        )
+      ) {
+        const readiness = await one(
+          'SELECT uts.bulk_import_ready($1, false) AS ready',
+          [environment],
+          ReadinessRowSchema
+        );
+        return readiness.ready
+          ? { outcome: 'refused', error: 'unsupported_provider' }
+          : { outcome: 'not_ready' };
+      }
+      const admission = continuity ? await continuity.admits(request) : 'admitted';
       if (admission === 'unavailable') return { outcome: 'unavailable' };
       if (admission === 'refused')
         return { outcome: 'refused', error: 'provider_continuity_mismatch' };

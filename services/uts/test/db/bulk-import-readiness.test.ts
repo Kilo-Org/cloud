@@ -494,3 +494,108 @@ it('keeps the GitLab legacy path on bulk until the registry names GitLab', async
     error: 'provider_continuity_mismatch',
   });
 });
+
+it('answers a tagged provider outside the bulk allowlist without probing secrets or writing', async () => {
+  const context: ExecutionContext = { waitUntil() {}, passThroughOnException() {}, props: {} };
+  const config: UtsConfig = {
+    environment: 'production',
+    endpoints: UTS_ENDPOINTS.production,
+    jurisdiction: 'eu',
+    relyingParty: { rpId: 'app.kilo.ai', origins: ['https://app.kilo.ai'] },
+    managerBaseUrl: null,
+    loginRotation: { status: 'off' },
+    guidedMigration: { webOrigin: 'https://app.kilo.ai' },
+  };
+  const version = `sha256:${createHash('sha256').update('reviewed-anthropic').digest('hex')}`;
+  const pair = {
+    sourceEnvironment: 'production' as const,
+    basis: 'same_registration' as const,
+    evidence: 'fixture-anthropic',
+    legacy: {
+      issuer: 'https://console.anthropic.com',
+      clientId: 'fixture-anthropic-web',
+      teamId: null,
+    },
+    uts: {
+      issuer: 'https://console.anthropic.com',
+      clientId: 'fixture-anthropic-uts',
+      teamId: null,
+    },
+    utsRegistrationVersion: version,
+  };
+  const env = {
+    IDENTITY_STORE: { connectionString: database.url('uts_app_a') },
+    UTS_AUTHORITY_SYNC_MODE: 'on',
+    UTS_CREDENTIAL_REMOVAL_SYNC_MODE: 'on',
+    UTS_AUTHORITY_HOLD_MODE: 'on',
+    UTS_WEB_AUTHORITY_CALLERS: 'on',
+    UTS_ACCOUNT_IMPORT_BULK_RECEIVER: 'on',
+    UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS: 'openai',
+    UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: JSON.stringify({ anthropic: pair }),
+    UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: JSON.stringify({ anthropic: version }),
+  } as Env;
+  let secretReads = 0;
+  const continuity = importContinuityFor(env, config, async () => {
+    secretReads += 1;
+    return { status: 'unavailable' };
+  });
+  const bulk = bulkReadinessDeps(env, config, context, continuity);
+  if (bulk === null) throw new Error('bulk receiver was not admitted');
+  const owner = await database.connectAsOwner();
+  const importTagged = async () => {
+    const id = randomUUID();
+    const email = `bulk-excluded-${id}@example.test`;
+    const result = await bulk.subjects.subjects(store =>
+      store.importAccount({
+        environment: 'production',
+        workload: 'web',
+        rpId: config.relyingParty.rpId,
+        request: {
+          app_user_id: id,
+          primary_email: email,
+          status: 'active',
+          verified_identities: [
+            {
+              provider: 'anthropic',
+              provider_subject: `anthropic-${id}`,
+              verified_email: null,
+              workos_connection_id: null,
+              linked_at: '2025-03-04T05:06:07.000Z',
+              continuity: pair,
+            },
+            {
+              provider: 'email',
+              provider_subject: email,
+              verified_email: email,
+              workos_connection_id: null,
+              linked_at: '2025-03-04T05:06:07.000Z',
+            },
+          ],
+          sso_authority: null,
+          passkeys: [],
+          source_version: 1,
+        },
+      })
+    );
+    const writes = await owner.query(
+      `SELECT (SELECT count(*)::int FROM uts.accounts WHERE id = $1) AS accounts,
+              (SELECT count(*)::int FROM uts.sign_in_methods WHERE account_id = $1) AS methods,
+              (SELECT count(*)::int FROM uts.audit_events WHERE account_id = $1) AS audits`,
+      [id]
+    );
+    expect(writes.rows).toEqual([{ accounts: 0, methods: 0, audits: 0 }]);
+    return result;
+  };
+
+  expect(await bulk.ready(true)).toBe(true);
+  expect(await importTagged()).toEqual({ outcome: 'refused', error: 'unsupported_provider' });
+  expect(secretReads).toBe(0);
+
+  await owner.query(
+    "UPDATE uts.web_authority_readiness SET fresh_until = clock_timestamp() - interval '1 second'"
+  );
+  expect(await importTagged()).toEqual({ outcome: 'not_ready' });
+  expect(secretReads).toBe(0);
+
+  await database.endConnections();
+});

@@ -98,14 +98,21 @@ test('store builds use public config and release tags use the scoped App key', (
   for (const [key, status] of [
     ['', 1],
     ['not-a-project-key', 1],
-    ['phc_fixture-project', 0],
+    ['phc_', 1],
+    ['phc_bad key', 1],
+    [`phc_${'a'.repeat(42)}`, 1],
+    [`phc_${'a'.repeat(42)}_`, 1],
+    [`phc_${'aA0'.repeat(14)}0`, 0],
   ]) {
     const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', requireKey.run], {
-      env: { VITE_POSTHOG_API_KEY: key },
+      env: { ...requireKey.env, VITE_POSTHOG_API_KEY: key },
       encoding: 'utf8',
     });
     assert.equal(result.status, status);
-    if (key) assert.doesNotMatch(result.stdout + result.stderr, new RegExp(key));
+    const output = result.stdout + result.stderr;
+    if (status === 0) assert.equal(output, '');
+    else assert.match(output, /^::error::/);
+    if (key) assert.equal(output.includes(key), false);
   }
 });
 

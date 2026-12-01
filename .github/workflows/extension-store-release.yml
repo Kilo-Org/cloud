@@ -94,18 +94,17 @@ jobs:
       # Store artifacts are the only builds real users run, so an empty key here
       # silently ships an extension that reports nothing. Never echoes the key.
       - name: Require PostHog key for store builds
+        env:
+          LC_ALL: C
         run: |
           if [ -z "${VITE_POSTHOG_API_KEY:-}" ]; then
             echo "::error::VITE_POSTHOG_API_KEY is empty. Store builds must ship extension analytics, or extension WAU cannot be measured. Set the Kilo-Org/cloud repository Actions variable, then press again."
             exit 1
           fi
-          case "$VITE_POSTHOG_API_KEY" in
-            phc_*) ;;
-            *)
-              echo "::error::VITE_POSTHOG_API_KEY is set but is not a PostHog project key (expected a phc_ prefix)."
-              exit 1
-              ;;
-          esac
+          if [[ ! "$VITE_POSTHOG_API_KEY" =~ ^phc_[A-Za-z0-9]{43}$ ]]; then
+            echo '::error::VITE_POSTHOG_API_KEY is not in the expected PostHog project key format.'
+            exit 1
+          fi
 
       - name: Verify (typecheck, lint, unit tests)
         run: pnpm --filter kilo-extension verify

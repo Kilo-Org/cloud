@@ -18,6 +18,7 @@ SKILL = '.kilo/skills/kilo-mcp/SKILL.md'
 ZIP_LIMIT = 2_000_000
 PAYLOAD_LIMIT = 4_000_000
 FILE_LIMITS = {CATALOG: 3_000_000, SKILL: 128_000}
+RESULT_FIELDS = {'pr', 'kind', 'baseRef', 'baseSha', 'headSha'}
 CREATE_COMMIT = '''
 mutation($input: CreateCommitOnBranchInput!) {
   createCommitOnBranch(input: $input) { commit { oid } }
@@ -94,12 +95,12 @@ def current_pr(pull, run, mode):
     base = pull.get('base') or {}
     branch = run['head_branch']
     return (
-        pull.get('state') == 'open' and base.get('ref') == 'main'
+        pull.get('state') == 'open' and bool(base.get('ref'))
         and (base.get('repo') or {}).get('id') == REPO_ID
         and (base.get('repo') or {}).get('default_branch') == 'main'
         and head.get('ref') == branch and head.get('sha') == run['head_sha']
         and (head.get('repo') or {}).get('id') == run['head_repository']['id']
-        and (mode == 'comment' or branch != 'main')
+        and (mode == 'comment' or branch not in {'main', base['ref']})
     )
 
 
@@ -127,15 +128,25 @@ def publish(event, mode, api=gh):
     ):
         raise ValueError('catalog artifact metadata did not match')
     result = read_result(api(f'{repo_path}/actions/artifacts/{artifact["id"]}/zip'))
+    if result.get('headSha') != run['head_sha'] or not re.fullmatch(r'[a-f0-9]{40}', result.get('baseSha') or ''):
+        raise ValueError('catalog result does not match the triggering head or identify a base')
     number = result['pr']
     pull = json.loads(api(f'{repo_path}/pulls/{number}'))
     if pull.get('number') != number or not current_pr(pull, run, mode):
         raise ValueError('current PR does not match the triggering run')
+    if (result.get('baseRef'), result['baseSha']) != (pull['base']['ref'], pull['base']['sha']):
+        print('Catalog publication skipped: base moved; the check will rerun on the current base.')
+        return
     associated = run.get('pull_requests') or []
     if mode == 'commit':
-        if not any(pr.get('number') == number for pr in associated) or result.get('kind') != 'drift':
-            raise ValueError('catalog commit must match a PR associated with the run')
-        if set(result) != {'pr', 'kind', 'files'}:
+        if not any(
+            pr.get('number') == number and pr.get('head', {}).get('sha') == result['headSha']
+            and pr.get('base', {}).get('ref') == result['baseRef']
+            and pr.get('base', {}).get('sha') == result['baseSha']
+            for pr in associated
+        ) or result.get('kind') != 'drift':
+            raise ValueError('catalog commit must match the exact PR base and head associated with the run')
+        if set(result) != RESULT_FIELDS | {'files'}:
             raise ValueError('unexpected fields in catalog commit result')
         branch = run['head_branch']
         state = json.loads(api(f'{repo_path}/branches/{quote(branch, safe="")}'))
@@ -152,7 +163,7 @@ def publish(event, mode, api=gh):
         return
     if associated and not any(pr.get('number') == number for pr in associated):
         raise ValueError('catalog comment must match the triggering PR')
-    if set(result) != {'pr', 'kind'}:
+    if set(result) != RESULT_FIELDS:
         raise ValueError('fork catalog result must not contain files')
     if result.get('kind') == 'drift':
         message = 'Apply the `catalog.patch` artifact from the catalog check and push the changes.'

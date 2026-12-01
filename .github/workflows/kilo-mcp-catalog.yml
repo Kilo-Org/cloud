@@ -89,7 +89,7 @@ jobs:
             exit 0
           fi
           if git diff --name-only "$base" HEAD \
-            | grep -Eq '^apps/web/src/|^packages/web-shared/src/|^services/kilo-mcp/|^services/cloud-agent-next/src/shared/|^packages/(app-shared|auto-routing-contracts|cloud-agent-profile|cloud-agent-sdk|kiloclaw-instance-tiers|kiloclaw-secret-catalog|organization-entitlement|session-ingest-contracts)/src/|^\.kilo/skills/|^\.github/workflows/kilo-mcp-catalog\.yml$|^\.github/workflows/kilo-mcp-catalog-publish\.yml$|^scripts/kilo-mcp-catalog\.test\.mjs$|^scripts/catalog-pr-publish(_test)?\.py$'; then
+            | grep -Eq '^apps/web/src/|^packages/web-shared/src/|^services/kilo-mcp/|^services/cloud-agent-next/src/shared/|^packages/(app-shared|auto-routing-contracts|cloud-agent-profile|cloud-agent-sdk|kiloclaw-instance-tiers|kiloclaw-secret-catalog|organization-entitlement|session-ingest-contracts)/src/|^\.kilo/skills/|^\.github/workflows/kilo-mcp-catalog\.yml$|^\.github/workflows/kilo-mcp-catalog-publish\.yml$|^scripts/kilo-mcp-catalog\.test\.mjs$|^scripts/kilo-mcp-catalog-runtime\.test\.mjs$|^scripts/catalog-pr-publish(_test)?\.py$'; then
             echo "catalog=true" >> "$GITHUB_OUTPUT"
           else
             echo "catalog=false" >> "$GITHUB_OUTPUT"
@@ -134,6 +134,10 @@ jobs:
         if: steps.catalog_changes.outputs.catalog == 'true'
         working-directory: apps/web
         run: cp .env.test .env
+
+      - name: Check failure before writing a catalog with a missing summary
+        if: steps.catalog_changes.outputs.catalog == 'true'
+        run: node --test scripts/kilo-mcp-catalog-runtime.test.mjs
 
       - name: Regenerate catalog.json
         id: dump
@@ -188,11 +192,19 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           RESULT_KIND: ${{ steps.dump.outcome == 'failure' && 'dump-failed' || 'drift' }}
           SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.id == github.event.repository.id }}
+          CATALOG_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          CATALOG_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CATALOG_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           mkdir -p "$RUNNER_TEMP/catalog-pr-result"
           node <<'NODE'
           const fs = require('node:fs');
-          const result = { pr: Number(process.env.PR_NUMBER), kind: process.env.RESULT_KIND };
+          const { execFileSync } = require('node:child_process');
+          const [baseSha, headSha] = execFileSync('git', ['rev-parse', 'HEAD^1', 'HEAD^2'], { encoding: 'utf8' }).trim().split('\n');
+          if (baseSha !== process.env.CATALOG_BASE_SHA || headSha !== process.env.CATALOG_HEAD_SHA) {
+            throw Error('Catalog checkout no longer matches the pull request base and head');
+          }
+          const result = { pr: Number(process.env.PR_NUMBER), kind: process.env.RESULT_KIND, baseRef: process.env.CATALOG_BASE_REF, baseSha, headSha };
           if (process.env.SAME_REPOSITORY === 'true') {
             result.files = {};
             for (const path of ['services/kilo-mcp/catalog.json', '.kilo/skills/kilo-mcp/SKILL.md']) {
@@ -269,7 +281,7 @@ jobs:
             exit 0
           fi
           if git diff --name-only "$before" HEAD \
-            | grep -Eq '^apps/web/src/|^packages/web-shared/src/|^services/kilo-mcp/|^services/cloud-agent-next/src/shared/|^packages/(app-shared|auto-routing-contracts|cloud-agent-profile|cloud-agent-sdk|kiloclaw-instance-tiers|kiloclaw-secret-catalog|organization-entitlement|session-ingest-contracts)/src/|^\.kilo/skills/|^\.github/workflows/kilo-mcp-catalog\.yml$|^\.github/workflows/kilo-mcp-catalog-publish\.yml$|^scripts/kilo-mcp-catalog\.test\.mjs$|^scripts/catalog-pr-publish(_test)?\.py$'; then
+            | grep -Eq '^apps/web/src/|^packages/web-shared/src/|^services/kilo-mcp/|^services/cloud-agent-next/src/shared/|^packages/(app-shared|auto-routing-contracts|cloud-agent-profile|cloud-agent-sdk|kiloclaw-instance-tiers|kiloclaw-secret-catalog|organization-entitlement|session-ingest-contracts)/src/|^\.kilo/skills/|^\.github/workflows/kilo-mcp-catalog\.yml$|^\.github/workflows/kilo-mcp-catalog-publish\.yml$|^scripts/kilo-mcp-catalog\.test\.mjs$|^scripts/kilo-mcp-catalog-runtime\.test\.mjs$|^scripts/catalog-pr-publish(_test)?\.py$'; then
             echo "catalog=true" >> "$GITHUB_OUTPUT"
           else
             echo "catalog=false" >> "$GITHUB_OUTPUT"

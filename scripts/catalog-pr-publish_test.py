@@ -26,18 +26,21 @@ def archive(result, filename='result.json', file_type=stat.S_IFREG):
 
 class CatalogPublisherTests(unittest.TestCase):
     def setUp(self):
+        base = {'ref': 'main', 'sha': 'b' * 40}
         self.event = {'action': 'completed', 'workflow_run': {
             'id': 10001, 'run_attempt': 2, 'event': 'pull_request', 'status': 'completed',
             'conclusion': 'failure', 'path': PUBLISHER['WORKFLOW_PATH'], 'workflow_id': 123,
             'repository': {'id': REPO_ID}, 'head_repository': {'id': REPO_ID},
-            'head_branch': 'topic/catalog', 'head_sha': SHA, 'pull_requests': [{'number': 42}],
+            'head_branch': 'topic/catalog', 'head_sha': SHA,
+            'pull_requests': [{'number': 42, 'base': copy.copy(base), 'head': {'sha': SHA}}],
         }}
         self.pull = {
             'number': 42, 'state': 'open',
-            'base': {'ref': 'main', 'repo': {'id': REPO_ID, 'default_branch': 'main'}},
+            'base': {**base, 'repo': {'id': REPO_ID, 'default_branch': 'main'}},
             'head': {'ref': 'topic/catalog', 'sha': SHA, 'repo': {'id': REPO_ID}},
         }
-        self.result = {'pr': 42, 'kind': 'drift', 'files': {CATALOG: '{}', SKILL: 'valid content'}}
+        self.result = {'pr': 42, 'kind': 'drift', 'baseRef': base['ref'], 'baseSha': base['sha'],
+                       'headSha': SHA, 'files': {CATALOG: '{}', SKILL: 'valid content'}}
         self.zip = None
         self.branch = {'protected': False, 'commit': {'sha': SHA}}
         self.workflow_id = 123
@@ -80,7 +83,7 @@ class CatalogPublisherTests(unittest.TestCase):
         self.event['workflow_run']['head_repository']['id'] = 114
         self.event['workflow_run']['pull_requests'] = []
         self.pull['head']['repo']['id'] = 114
-        self.result = {'pr': 42, 'kind': 'drift'}
+        del self.result['files']
 
     def test_commits_only_two_allowed_files_at_the_verified_exact_head(self):
         self.publish()
@@ -93,6 +96,31 @@ class CatalogPublisherTests(unittest.TestCase):
         })
         self.assertEqual([item['path'] for item in command['fileChanges']['additions']], [CATALOG, SKILL])
         self.assertNotIn('deletions', command['fileChanges'])
+
+    def test_stacked_pr_targets_its_validated_nondefault_base(self):
+        self.pull['base']['ref'] = 'topic/predecessor'
+        self.result['baseRef'] = 'topic/predecessor'
+        self.event['workflow_run']['pull_requests'][0]['base']['ref'] = 'topic/predecessor'
+        self.publish()
+        self.assertEqual(len(self.writes()), 1)
+
+    def test_changed_base_is_skipped_for_both_sha_and_ref(self):
+        for field, value in [('sha', 'c' * 40), ('ref', 'topic/new-parent')]:
+            with self.subTest(field=field):
+                base = self.pull['base']
+                old = base[field]
+                base[field] = value
+                self.publish()
+                base[field] = old
+                self.assertEqual(self.writes(), [])
+
+    def test_default_branch_cannot_be_the_catalog_write_target(self):
+        self.pull['base']['ref'] = 'other-branch'
+        self.pull['head']['ref'] = 'main'
+        self.event['workflow_run']['head_branch'] = 'main'
+        with self.assertRaisesRegex(ValueError, 'current PR'):
+            self.publish()
+        self.assertEqual(self.writes(), [])
 
     def test_fork_can_only_receive_a_fixed_comment_for_its_exact_run(self):
         self.use_fork()

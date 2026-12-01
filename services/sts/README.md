@@ -590,6 +590,7 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `web` | `security-sync`: `security-sync:manual-sync.enqueue`, `security-sync:dismiss-finding.enqueue`; `security-auto-analysis`: `security-auto-analysis:internal.call`; `model-eval-ingest`: `model-eval-ingest:internal.call`; `webhook-agent-ingest`: `webhook-agent-ingest:internal.call`; `session-sync`: `session-sync:internal.call`; `notifications`: `notifications:internal.call` | | production only (`environmentGrants`) |
 | `web` | `auto-routing`: `auto-routing:admin.read`, `auto-routing:admin.write`; `auto-routing-benchmark`: `auto-routing-benchmark:admin.read`, `auto-routing-benchmark:admin.write`, `auto-routing-benchmark:routing-tables.read` | | production only (`environmentGrants`) |
 | `web` | `kilo-chat`: `kilo-chat:messages.post-as-user` | | production only (`environmentGrants`) |
+| `web` | `cloud-agent-next`: `cloud-agent-next:session.prepare`, `cloud-agent-next:session.cleanup`, `cloud-agent-next:balance.bypass`, `cloud-agent-next:code-review-billing.read`, `cloud-agent-next:container-billing.read`, `cloud-agent-next:byoc-enrollment.read`, `cloud-agent-next:byoc-runtime-identity.read`, `cloud-agent-next:byoc-snapshot-build.start`, `cloud-agent-next:byoc-snapshot-build.cleanup`, `cloud-agent-next:streams.close`, `cloud-agent-next:widget-approval-key.read` | | production only (`environmentGrants`) |
 | `web` | `uts`: `uts:accounts.import`, `uts:accounts.read` (D151) | | production only (`environmentGrants`) |
 | `kilo-mcp` | `uts`: `uts:token-exchange` (registered, reserved) | none | only those its own policy lists, once its Worker config binds STS (below); until then STS refuses it |
 | `ai-gateway` | `usage-ingest`: `usage-ingest:usage.publish`; `o11y`: `o11y:api-metrics.write`; `ai-gateway-secure-proxy`: `ai-gateway-secure-proxy:request.forward` | none | custom staging, production |
@@ -607,7 +608,7 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `auto-routing-benchmark` | `web`: `web:auto-routing.pool-pins.write`, `web:usage.receipts.read`, `web:auto-routing.production-profile.read`, `web:usage.benchmark-grader.record` | in its file | production |
 | `auto-routing` | `web`: `web:usage.classifier.record`; `auto-routing-benchmark`: `auto-routing-benchmark:routing-tables.read` | in its file | production |
 | `cloud-agent-next` | `web`: `web:byoc-credentials.read`, `web:byoc-credentials.write`, `web:hosted-workspace-pull-requests.refresh`, `web:bot-session.callback`, `web:security-analysis.callback`, `web:code-review.agent-callback`; `webhook-agent-ingest`: `webhook-agent-ingest:execution.callback`; `security-auto-analysis`: `security-auto-analysis:analysis.callback`, `security-auto-analysis:remediation.callback` | in its file | production |
-| `kilo-code-review-worker` | `web`: `web:code-review.status-callback` | in its file | production |
+| `kilo-code-review-worker` | `web`: `web:code-review.status-callback`; `cloud-agent-next`: `cloud-agent-next:session.prepare`, `cloud-agent-next:session.update`, `cloud-agent-next:balance.bypass` | in its file | production |
 
 For the Web proof, staging grants `web` only the UTS feed read scope and the current client key.
 Production grants `web` the `uts` audience's two D151 account scopes (`uts:accounts.import` and
@@ -633,10 +634,19 @@ imported at `packages/web-shared/src/lib/organizations/organization-usage.ts:30`
 `packages/web-shared/src/lib/ai-gateway/processUsage.ts:853`). That edge has its own scope,
 `notifications:low-balance.dispatch`, granted to `ai-gateway` alone in production. `ai-gateway`
 holds no `notifications:internal.call` grant, and that is deliberate: that scope names only `web`.
-Cutover prerequisite: today the dispatch route checks only
-`X-Internal-Secret`; at cutover the receiver must accept `notifications:low-balance.dispatch` for
-kind `low_balance` only. Until the gateway sends the new token and the receiver accepts it, those
-pushes keep the legacy secret, and they stop if the Notifications receiver goes STS-only first.
+Cutover prerequisite: the dispatch route reads `X-Internal-Secret` only, and accepts
+`notifications:low-balance.dispatch` from `ai-gateway` for kind `low_balance` only once it
+carries a bearer for that scope (the receiver branch is in place; the gateway client still
+requests `notifications:internal.call` and sends the legacy secret in a gateway build). Until the
+gateway sends the new token, those pushes keep the legacy secret, and they stop if the
+Notifications receiver goes STS-only first.
+
+The Cloud Agent Next grants are the web app's and the Code Review Worker's actual call sites:
+`session.prepare` from both, `session.update` from the Code Review Worker alone (the web app's
+`updateSession` has no caller), `session.cleanup` and the individual `/internal/*` reads and
+actions from `web` alone. They are production grants because the Worker serves production only;
+its receivers stay legacy/native until each sender switches.
+
 `kilo-chat:messages.post-as-user` is the web app's one call to Kilo Chat's `/internal/*` routes
 (`POST /internal/v1/post-message-as-user`, from
 `apps/web/src/lib/kiloclaw/kilo-chat-internal-client.ts`). Two Workers reach Kilo Chat over RPC

@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, eq, gt, isNull } from 'drizzle-orm';
+import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { kilocode_users, uts_account_import_checkpoint as checkpoints } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { UtsImportScan } from './account-import-config';
@@ -12,7 +12,11 @@ export async function scanUtsAccounts(scan: UtsImportScan, deadline: AbortSignal
   const key = and(eq(checkpoints.mode, scan.mode), eq(checkpoints.scan, scan.scan));
   await db.insert(checkpoints).values({ mode: scan.mode, scan: scan.scan }).onConflictDoNothing();
   const [checkpoint] = await db
-    .select({ cursor: checkpoints.cursor, finished: checkpoints.finished })
+    .select({
+      cursor: checkpoints.cursor,
+      finished: checkpoints.finished,
+      refusalCounts: checkpoints.refusal_counts,
+    })
     .from(checkpoints)
     .where(key);
   if (!checkpoint) throw new Error('Missing UTS import checkpoint');
@@ -45,11 +49,23 @@ export async function scanUtsAccounts(scan: UtsImportScan, deadline: AbortSignal
   const finished = candidates === page.length && page.length < PAGE_SIZE;
   if (candidates === 0 && !finished) return { state: 'budget', ...empty } as const;
 
+  // The checkpoint is also the reconciliation source if a committed page never reaches the log.
+  const refusalCounts = checkpoint.refusalCounts;
+  for (const [reason, count] of Object.entries(refusals)) {
+    refusalCounts[reason] = (refusalCounts[reason] ?? 0) + count;
+  }
+
   return db.transaction(async tx => {
     // Concurrent scans can classify the same page, but only its winner can advance or admit it.
     const { rowCount } = await tx
       .update(checkpoints)
-      .set({ cursor, finished })
+      .set({
+        cursor,
+        finished,
+        candidate_count: sql`${checkpoints.candidate_count} + ${candidates}`,
+        eligible_count: sql`${checkpoints.eligible_count} + ${eligible.length}`,
+        refusal_counts: refusalCounts,
+      })
       .where(
         and(
           key,
@@ -61,6 +77,12 @@ export async function scanUtsAccounts(scan: UtsImportScan, deadline: AbortSignal
       );
     if (rowCount !== 1) return { state: 'contended', ...empty } as const;
     const queued = scan.mode === 'dry-run' ? 0 : await admitUtsImportPage(tx, eligible);
+    if (queued > 0) {
+      await tx
+        .update(checkpoints)
+        .set({ queued_count: sql`${checkpoints.queued_count} + ${queued}` })
+        .where(key);
+    }
     return {
       state: finished ? 'finished' : 'advanced',
       candidates,

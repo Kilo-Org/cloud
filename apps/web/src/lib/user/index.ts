@@ -2600,7 +2600,16 @@ type LinkAuthErrors = 'ACCOUNT-ALREADY-LINKED' | 'PROVIDER-ALREADY-LINKED' | 'LI
 /** `linkedAt` is when the link row was written, or null when the identical account was already linked. */
 export type LinkAuthProviderResult = Result<{ linkedAt: string | null }, LinkAuthErrors>;
 
-export type AuthProviderLinking = Omit<UserAuthProvider, 'created_at'>;
+export type AuthProviderLinking = Pick<
+  UserAuthProvider,
+  | 'kilo_user_id'
+  | 'provider'
+  | 'provider_account_id'
+  | 'email'
+  | 'avatar_url'
+  | 'display_name'
+  | 'hosted_domain'
+>;
 
 export async function linkAuthProviderToUser(
   authProviderData: AuthProviderLinking

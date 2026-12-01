@@ -73,7 +73,12 @@ function continuityProofFor(stored: unknown): ContinuityProof | null {
 function identityFor(
   row: Pick<
     typeof user_auth_provider.$inferSelect,
-    'provider' | 'provider_account_id' | 'email' | 'hosted_domain' | 'created_at'
+    | 'provider'
+    | 'provider_account_id'
+    | 'email'
+    | 'hosted_domain'
+    | 'created_at'
+    | 'uts_import_proof'
   >,
   storedProof: unknown,
   continuity: ContinuityContext
@@ -104,13 +109,28 @@ function identityFor(
   )
     return 'unsupported_provider';
   let subject = row.provider_account_id;
-  let verifiedEmail = verifiedProviderEmail(row);
+  let hostedDomain = row.hosted_domain;
+  let verifiedEmail: string | null = null;
+  if (provider === 'email' || row.uts_import_proof === null) {
+    verifiedEmail = verifiedProviderEmail(row);
+  } else {
+    // An observed refusal or a removed claim must not fall back to older mailbox evidence.
+    const proof = utsAuthMethodProofSchema.safeParse(row.uts_import_proof).data;
+    const verified = proof?.verifiedEmail ? getDeliveredEmailAddress(proof.verifiedEmail) : null;
+    if (
+      proof?.provider === provider &&
+      proof.providerAccountId === subject &&
+      proof.subject === subject &&
+      verified !== null &&
+      verified === getDeliveredEmailAddress(row.email)
+    ) {
+      verifiedEmail = verified;
+      hostedDomain = proof.googleHostedDomain ?? null;
+    }
+  }
   if (provider === 'google' && verifiedEmail !== null) {
-    // Only the provider row can carry this credential's hd claim. Legacy Web stores the personal
-    // account marker (or null) when the claim is absent.
-    const domain = row.hosted_domain;
     const hasHostedDomain =
-      !!domain && domain !== hosted_domain_specials.non_workspace_google_account;
+      !!hostedDomain && hostedDomain !== hosted_domain_specials.non_workspace_google_account;
     if (!googleEmailIsAuthoritative(verifiedEmail, hasHostedDomain)) verifiedEmail = null;
   }
   if (provider === 'email') {

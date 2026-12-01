@@ -90,10 +90,56 @@ it('advances independent bounded dry and real scans, and resumes using the commi
     state: 'finished',
   });
   expect(await db.select().from(outbox)).toHaveLength(103);
+  const totals = await db.select().from(checkpoints).where(eq(checkpoints.scan, 'fixture'));
+  expect(totals).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        mode: 'dry-run',
+        candidate_count: 103,
+        eligible_count: 102,
+        queued_count: 0,
+        refusal_counts: { unverified_primary_email: 1 },
+      }),
+      expect.objectContaining({
+        mode: 'all',
+        candidate_count: 104,
+        eligible_count: 103,
+        queued_count: 103,
+        refusal_counts: { unverified_primary_email: 1 },
+      }),
+    ])
+  );
   expect(await scanUtsAccounts({ ...real, scan: 'new-pass' }, deadline())).toMatchObject({
     candidates: 100,
     queued: 0,
   });
+});
+
+it('keeps dry-run totals when a committed page is never logged and the scan resumes', async () => {
+  const ids = Array.from(
+    { length: 101 },
+    (_, index) => `no-proof-${String(index).padStart(3, '0')}`
+  );
+  await seedAccounts(ids, false);
+  const scan = { mode: 'dry-run', scan: 'fixture' } as const;
+  // The scan commits before the route logs its returned delta. Discard that delta like a crash.
+  await scanUtsAccounts(scan, deadline());
+  const resumed = await scanUtsAccounts(scan, deadline());
+  expect(resumed).toMatchObject({
+    candidates: 1,
+    eligible: 0,
+    queued: 0,
+    refusals: { unverified_primary_email: 1 },
+  });
+  expect(await db.select().from(checkpoints)).toEqual([
+    expect.objectContaining({
+      finished: true,
+      candidate_count: 101,
+      eligible_count: 0,
+      queued_count: 0,
+      refusal_counts: { unverified_primary_email: 101 },
+    }),
+  ]);
 });
 
 it('rolls back the cursor if page admission fails', async () => {
@@ -104,11 +150,16 @@ it('rolls back the cursor if page admission fails', async () => {
   );
   try {
     await expect(scanUtsAccounts(scan, deadline())).rejects.toThrow();
-    expect(
-      await db
-        .select({ cursor: checkpoints.cursor, finished: checkpoints.finished })
-        .from(checkpoints)
-    ).toEqual([{ cursor: null, finished: false }]);
+    expect(await db.select().from(checkpoints)).toEqual([
+      expect.objectContaining({
+        cursor: null,
+        finished: false,
+        candidate_count: 0,
+        eligible_count: 0,
+        queued_count: 0,
+        refusal_counts: {},
+      }),
+    ]);
     expect(await db.select().from(outbox)).toHaveLength(0);
   } finally {
     await db.execute(sql`ALTER TABLE ${outbox} DROP CONSTRAINT reject_fixture_admission`);
@@ -221,7 +272,7 @@ it('stops the shared drainer on a throttled reply and honors the database-wide c
     claimed_count: 1,
     retry_count: 1,
     throttled_count: 1,
-    sender_failure_count: 1,
+    sender_failure_count: 0,
   });
   expect(await drainUtsAccounts(all, send, deadline())).toMatchObject({ claimed_count: 0 });
   expect(send).toHaveBeenCalledTimes(1);

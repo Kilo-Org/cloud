@@ -3,6 +3,10 @@ CREATE TABLE "uts_account_import_checkpoint" (
 	"scan" text NOT NULL,
 	"cursor" text,
 	"finished" boolean DEFAULT false NOT NULL,
+	"candidate_count" bigint DEFAULT 0 NOT NULL,
+	"eligible_count" bigint DEFAULT 0 NOT NULL,
+	"queued_count" bigint DEFAULT 0 NOT NULL,
+	"refusal_counts" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	CONSTRAINT "uts_account_import_checkpoint_mode_scan_pk" PRIMARY KEY("mode","scan"),
 	CONSTRAINT "uts_import_checkpoint_mode_check" CHECK ("uts_account_import_checkpoint"."mode" IN ('dry-run', 'canary', 'all'))
 );

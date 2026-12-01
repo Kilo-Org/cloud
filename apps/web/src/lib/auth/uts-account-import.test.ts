@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Account } from 'next-auth';
 import { eq } from 'drizzle-orm';
-import { kilocode_users, user_auth_provider } from '@kilocode/db/schema';
+import { kilocode_users, user_auth_provider, uts_account_import_outbox } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -71,10 +71,10 @@ it('records the authenticated GitHub subject and exact mailbox, never the token'
     observedAt: expect.any(String),
   });
   await expect(
-    observeUtsAuthMethod(github, account, githubProfile, async () => [
-      { ...primary, email: secondary },
+    observeUtsAuthMethod(github, account, { ...githubProfile, email: secondary }, async () => [
+      primary,
     ])
-  ).resolves.toMatchObject({ verifiedEmail: null });
+  ).resolves.toMatchObject({ verifiedEmail: mailbox });
   await expect(
     observeUtsAuthMethod(github, account, { id: 99 }, async () => [primary])
   ).resolves.toEqual({ observedAt: expect.any(String) });
@@ -83,19 +83,41 @@ it('records the authenticated GitHub subject and exact mailbox, never the token'
 it.each([
   [
     'google',
-    { sub: '9', email: mailbox, hd: 'example.test', email_verified: true },
+    {
+      sub: '9',
+      iss: 'https://accounts.google.com',
+      email: mailbox,
+      hd: 'example.test',
+      email_verified: true,
+    },
     mailbox,
     'example.test',
   ],
-  ['google', { sub: '9', email: mailbox, hd: '@@personal@@', email_verified: true }, mailbox, null],
-  ['google', { sub: '9', email: mailbox, email_verified: 'false' }, null, null],
+  [
+    'google',
+    {
+      sub: '9',
+      iss: 'https://accounts.google.com',
+      email: mailbox,
+      hd: '@@personal@@',
+      email_verified: true,
+    },
+    mailbox,
+    null,
+  ],
+  [
+    'google',
+    { sub: '9', iss: 'https://accounts.google.com', email: mailbox, email_verified: 'false' },
+    null,
+    null,
+  ],
   ['discord', { id: '9', email: mailbox, verified: true }, mailbox, undefined],
   ['discord', { id: '9', email: mailbox, verified: false }, null, undefined],
   ['gitlab', { id: 9, email: mailbox, email_verified: true }, null, undefined],
 ] as const)(
   'requires provider-specific mailbox evidence for %s',
   async (provider, profile, email, hd) => {
-    const method = { provider, provider_account_id: '9', google_user_email: mailbox };
+    const method = { provider, provider_account_id: '9' };
     const account: Account = { provider, providerAccountId: '9', type: 'oauth' };
     const unused = jest.fn(async () => undefined);
     const proof = await observeUtsAuthMethod(method, account, profile, unused);
@@ -106,6 +128,17 @@ it.each([
     expect(unused).not.toHaveBeenCalled();
   }
 );
+
+it('does not attest a Google mailbox from another OIDC issuer', async () => {
+  const account: Account = { provider: 'google', providerAccountId: '9', type: 'oauth' };
+  const result = await observeUtsAuthMethod(
+    { provider: 'google', provider_account_id: '9' },
+    account,
+    { sub: '9', iss: 'https://different.example.test', email: mailbox, email_verified: true },
+    async () => undefined
+  );
+  expect(result).toEqual({ observedAt: expect.any(String) });
+});
 
 it('does not fetch provider proof or run accepted work when the flags are absent', async () => {
   delete process.env.UTS_ACCOUNT_IMPORT_RECORD_PROOF;
@@ -133,6 +166,7 @@ it('persists only on the exact owner and method, clears stale mailbox proof and 
     observedAt: new Date(Date.now() - 60_000).toISOString(),
     verifiedEmail: mailbox,
   } as const;
+  const siblingProof = { ...old, providerAccountId: newSubject, subject: newSubject };
   await db.insert(user_auth_provider).values(
     [oldSubject, newSubject].map(subject => ({
       kilo_user_id: user.id,
@@ -140,6 +174,7 @@ it('persists only on the exact owner and method, clears stale mailbox proof and 
       provider_account_id: subject,
       email: mailbox,
       avatar_url: '',
+      uts_import_proof: subject === newSubject ? siblingProof : null,
     }))
   );
   const readProof = async () =>
@@ -163,9 +198,30 @@ it('persists only on the exact owner and method, clears stale mailbox proof and 
       where: eq(user_auth_provider.provider_account_id, newSubject),
       columns: { uts_import_proof: true },
     });
-    expect(sibling?.uts_import_proof).toBeNull();
+    expect(sibling?.uts_import_proof).toEqual(siblingProof);
   } finally {
     await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});
+
+it('can enqueue accepted sign-in without reading OAuth proof', async () => {
+  delete process.env.UTS_ACCOUNT_IMPORT_RECORD_PROOF;
+  process.env.UTS_ACCOUNT_IMPORT_LAZY = 'on';
+  const user = await insertTestUser();
+  const observation = jest.fn(async () => ({ observedAt: new Date().toISOString() }));
+  try {
+    await recordAcceptedUtsAccountImport(user.id, github, observation);
+    expect(observation).not.toHaveBeenCalled();
+    expect(
+      await db.query.uts_account_import_outbox.findFirst({
+        where: eq(uts_account_import_outbox.user_id, user.id),
+      })
+    ).toMatchObject({ status: 'pending' });
+  } finally {
+    await db
+      .delete(uts_account_import_outbox)
+      .where(eq(uts_account_import_outbox.user_id, user.id));
     await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
   }
 });

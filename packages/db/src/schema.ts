@@ -13548,6 +13548,10 @@ export const uts_account_import_checkpoint = pgTable(
     scan: text().notNull(),
     cursor: text(),
     finished: boolean().notNull().default(false),
+    candidate_count: bigint({ mode: 'number' }).notNull().default(0),
+    eligible_count: bigint({ mode: 'number' }).notNull().default(0),
+    queued_count: bigint({ mode: 'number' }).notNull().default(0),
+    refusal_counts: jsonb().$type<Record<string, number>>().notNull().default({}),
   },
   table => [
     primaryKey({ columns: [table.mode, table.scan] }),

@@ -626,7 +626,11 @@ test('SSO sign-in stays legacy and establishes no assignment of its own', async 
 
 test('a signup, device request, pending link or guided return stays as it was', async () => {
   process.env.UTS_BROWSER_SESSION_COHORT = 'all';
-  const signup = await start('google', 'signup-synthetic-state', '/users/after-sign-in?signup=true');
+  const signup = await start(
+    'google',
+    'signup-synthetic-state',
+    '/users/after-sign-in?signup=true'
+  );
   expect(signup.status).toBe(200);
   expect(assignmentCookie(signup)).toBeUndefined();
   const deviceReturn = `/users/after-sign-in?${new URLSearchParams({ callbackPath: '/device-auth?code=ABCD' })}`;

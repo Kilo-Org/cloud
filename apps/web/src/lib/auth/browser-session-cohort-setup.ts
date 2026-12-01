@@ -57,7 +57,8 @@ export async function browserSessionSetupChoice(): Promise<{
     const secret = await browserSessionCohortSecret();
     if (secret === null) return { path: '/api/auth/uts/cohort-start', allowed: false };
     const selected = await readBrowserAuthority(cookieHeader, secure);
-    if (selected.kind === 'unavailable') return { path: '/api/auth/uts/cohort-start', allowed: false };
+    if (selected.kind === 'unavailable')
+      return { path: '/api/auth/uts/cohort-start', allowed: false };
     const staff = (await currentBrowserStaffSubject(cookieHeader, secure, selected)) !== null;
     const holder = selected.kind === 'current' && selected.authority.family === 'uts';
     const assignment = evaluateBrowserSessionCohort({

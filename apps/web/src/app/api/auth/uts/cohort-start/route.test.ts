@@ -113,7 +113,9 @@ test('an unselected browser is refused, keeps its assignment and is not re-rolle
   const cookies = first.headers.getSetCookie();
   expect(cookies.some(value => value.startsWith('__Host-kilo-web-cohort='))).toBe(true);
   expect(cookies.some(value => value.startsWith('__Host-kilo-web-cohort-start-'))).toBe(false);
-  const assignment = cookies.find(value => value.startsWith('__Host-kilo-web-cohort='))?.split(';')[0];
+  const assignment = cookies
+    .find(value => value.startsWith('__Host-kilo-web-cohort='))
+    ?.split(';')[0];
   const second = await cohortStart(navigation('?callbackPath=%2F2', assignment ?? ''));
   expect(second.status).toBe(403);
   expect(

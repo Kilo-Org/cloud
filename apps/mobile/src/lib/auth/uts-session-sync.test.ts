@@ -70,15 +70,32 @@ describe('the Session Sync credential', () => {
     expect(token).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['staging', 'https://staging-app.kilo.ai', 'https://uts-staging.kiloapps.io'],
+    ['production', 'https://app.kilo.ai', 'https://uts.kiloapps.io'],
+  ])(
+    'keeps %s sign-in available from the issuer URN scope set',
+    async (environment, webBaseUrl, issuer) => {
+      await load({ dev: false, webBaseUrl, sessionSyncUrl: undefined });
+      // Each arm reloads its own registry, so the config module must load beside it.
+      const { mobileUtsConfig } = await import('./uts-config');
+      const config = mobileUtsConfig();
+      expect(config).toMatchObject({ environment, issuer });
+      expect(config.scopes).toEqual(
+        expect.arrayContaining(['event-service:events.subscribe', 'session-sync:grants.exchange'])
+      );
+    }
+  );
+
   it('is unavailable for an environment that registers no Session Sync origin', async () => {
-    const { mobileSessionSyncCredential } = await load({
+    const { mobileSessionSyncCredential, MobileUtsError } = await load({
       dev: false,
       webBaseUrl: 'https://staging-app.kilo.ai',
       sessionSyncUrl: 'https://staging-app.kilo.ai',
     });
-    await expect(mobileSessionSyncCredential(EPOCH)).rejects.toThrow(
-      'Mobile sign-in is unavailable for this API environment or scope set'
-    );
+    const refusal = await mobileSessionSyncCredential(EPOCH).catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(MobileUtsError);
+    expect((refusal as InstanceType<typeof MobileUtsError>).code).toBe('resource_not_available');
     expect(token).not.toHaveBeenCalled();
   });
 });

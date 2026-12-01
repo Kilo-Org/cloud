@@ -5,10 +5,10 @@ import {
   KILO_API_PROFILE_READ_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_MOBILE_CLIENT_ID,
+  resourceOfAudience,
   resourceOriginOf,
   UTS_ENDPOINTS,
   UTS_MAX_TOKENS_PER_CALL,
-  type UtsEnvironment,
   UtsEnvironmentSchema,
 } from '@kilocode/uts-contracts';
 import { WEB_BASE_URL } from '@/lib/config';
@@ -37,13 +37,22 @@ export const MOBILE_SCOPES: readonly string[] = [
 ];
 
 /**
- * Every scope this build asks for must name a service origin the selected environment
- * registers; the authorization endpoint refuses a resource that names no service there.
+ * Every scope this build asks for must be expressible as the exact RFC 8707 resource indicator
+ * `urn:kilo:service:<audience>`, which the issuer accepts in every environment. Sign-in and
+ * restore therefore do not depend on the selected environment registering the service's HTTPS
+ * origin: staging registers no Event Service or Session Sync origin, yet a staging grant still
+ * names those scopes and leaves them to the exchange-time check. A scope whose origin the
+ * environment does not register stays refused at exchange (`mobileAccessToken`).
  */
-function scopesRegisteredIn(environment: UtsEnvironment): boolean {
-  return MOBILE_SCOPES.every(
-    scope => resourceOriginOf(environment, audienceOfScope(scope)) !== null
-  );
+function scopesNameIssuerServices(): boolean {
+  return MOBILE_SCOPES.every(scope => {
+    try {
+      resourceOfAudience(audienceOfScope(scope));
+      return true;
+    } catch {
+      return false;
+    }
+  });
 }
 
 export function mobileUtsConfig() {
@@ -54,7 +63,7 @@ export function mobileUtsConfig() {
   );
   if (
     !environment ||
-    !scopesRegisteredIn(environment) ||
+    !scopesNameIssuerServices() ||
     MOBILE_SCOPES.length > UTS_MAX_TOKENS_PER_CALL
   ) {
     throw new Error('Mobile sign-in is unavailable for this API environment or scope set');

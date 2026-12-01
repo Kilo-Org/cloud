@@ -131,6 +131,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
       }
       const imported = await handleInternalRequest(request, pathname, {
         authoritySyncEnabled,
+        bulkImportEnabled: false,
         serviceTokens,
         canary,
         subjects,
@@ -328,6 +329,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
     {
       authoritySyncEnabled,
+      bulkImportEnabled: false,
       serviceTokens,
       canary,
       subjects,

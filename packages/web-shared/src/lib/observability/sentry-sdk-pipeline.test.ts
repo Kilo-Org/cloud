@@ -136,6 +136,30 @@ describe('initServerSentry through the real SDK pipeline', () => {
     ]);
   });
 
+  test('filters unlisted request header values during SDK collection', async () => {
+    let collectedHeaders: NonNullable<Event['request']>['headers'];
+
+    withIsolationScope(scope => {
+      scope.setSDKProcessingMetadata({
+        normalizedRequest: {
+          headers: { host: 'example.com', 'x-example': 'unlisted-value' },
+        },
+      });
+      scope.addEventProcessor(event => {
+        collectedHeaders = { ...event.request?.headers };
+        return event;
+      });
+      captureException(new Error('request failed'));
+    });
+
+    await flush(2000);
+
+    expect(collectedHeaders).toEqual({
+      host: 'example.com',
+      'x-example': '[Filtered]',
+    });
+  });
+
   test('drops a token nested in a callbackPath query value', async () => {
     const callbackPath = `/pages-auth?audience=pages&state=${FAKE_SECRET}`;
     const query = new URLSearchParams({ callbackPath, plan: 'pro' }).toString();
@@ -153,7 +177,6 @@ describe('initServerSentry through the real SDK pipeline', () => {
 
     const [event] = await sentEvents();
 
-    // The SDK query allow list filters every value before beforeSend runs.
     expect(event?.request).toEqual({
       url: 'https://app.kilo.sh/users/sign_in?callbackPath=[Filtered]&plan=[Filtered]',
       query_string: 'callbackPath=[Filtered]&plan=[Filtered]',

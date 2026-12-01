@@ -6,9 +6,8 @@ import { SENTRY_REQUEST_HEADER_ALLOWLIST } from '@kilocode/web-shared/lib/observ
 // the AI gateway carry credentials and personal data in those places, so the collection
 // baseline stays explicit instead of relying on the new defaults.
 //
-// Headers use allow lists, because a deny list misses every new name that carries a
-// credential. The SDK keeps a key when its name contains an allow term, so these lists
-// are a first layer: beforeSend applies the exact request header allowlist after them.
+// The SDK matches allowlist entries by substring. beforeSend checks exact
+// request header names.
 export const RESTRICTED_DATA_COLLECTION: NodeOptions['dataCollection'] = {
   userInfo: false,
   cookies: false,

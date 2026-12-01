@@ -109,6 +109,12 @@ BEGIN
     ELSIF EXISTS (SELECT 1 FROM uts.web_organization_authority_domains AS held
       WHERE held.domain = ANY(domains)) THEN
       RETURN QUERY SELECT 'refused', 'scope_conflict', NULL::text;
+    -- A reservation on a domain another organization still verifies would block that
+    -- organization's release sync, and the commit would refuse the same domain, so neither
+    -- could settle. Refuse before reserving; the caller retries after the release lands.
+    ELSIF EXISTS (SELECT 1 FROM uts.sso_domains AS live
+      WHERE live.domain = ANY(domains) AND live.org_id <> org AND live.status = 'verified') THEN
+      RETURN QUERY SELECT 'refused', 'domain_conflict', NULL::text;
     ELSIF effect->>'kind' = 'bootstrap' AND (
       EXISTS (SELECT 1 FROM uts.sso_domains WHERE org_id = org) OR
       EXISTS (SELECT 1 FROM uts.sso_connections WHERE org_id = org AND status = 'active')

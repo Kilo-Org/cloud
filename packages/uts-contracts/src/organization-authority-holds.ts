@@ -64,6 +64,7 @@ export const OrganizationAuthorityHoldAnswerSchema = z.union([
       'intent_conflict',
       'version_conflict',
       'scope_conflict',
+      'domain_conflict',
       'intent_unknown',
       'already_resolved',
       'effect_mismatch',

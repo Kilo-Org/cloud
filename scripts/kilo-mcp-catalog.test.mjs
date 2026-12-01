@@ -18,6 +18,7 @@ const mergeJobName = 'catalog-merge';
 const indexJobName = 'catalog-index';
 const stsIndexJobName = 'catalog-index-sts';
 const dumpCommand = 'pnpm --filter web script src/scripts/mcp-catalog/dump.ts';
+const prDumpCommand = `${dumpCommand} -- --require-committed-summaries`;
 const skillCommand = 'pnpm --filter web script src/scripts/mcp-catalog/skill.ts';
 const catalogScript =
   'env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL IS_SCRIPT=true ./node_modules/.bin/tsx --tsconfig tsconfig.scripts.json src/scripts/mcp-catalog/';
@@ -111,7 +112,6 @@ const kiloInstallCommand = [
   '',
 ].join('\n');
 const mintCommand = 'api/internal/mcp-catalog/token';
-const mintSecretEnv = '${{ secrets.MCP_CATALOG_TOKEN_SECRET }}';
 const mergeGate = "github.event_name == 'push' && github.ref == 'refs/heads/main'";
 const verifierGate = `\${{ !cancelled() && ${mergeGate} }}`;
 const forkCondition = 'github.event.pull_request.head.repo.fork == true';
@@ -503,24 +503,16 @@ function validate(workflow) {
     );
   }
 
-  // The PR job runs the real dump script with a short-lived benchmarking
-  // token mint (requirement 2), never a maintainer's personal credential, and
-  // keeps author edits through the dump's own keep-edit rule (requirement 5).
-  const prDump = findStep(pr, step => step.run === dumpCommand, 'PR job runs the real dump script');
-  const prMint = findStep(pr, step => step.id === 'mint', 'PR job mints a catalog token');
-  assert.equal(
-    prMint.env?.MCP_CATALOG_TOKEN_SECRET,
-    mintSecretEnv,
-    'PR mint reads the shared mint secret from the repo secret'
+  const prDump = findStep(
+    pr,
+    step => step.run === prDumpCommand,
+    'PR dump uses committed summaries'
   );
-  assert.match(prMint.run ?? '', new RegExp(mintCommand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-  assert.match(prMint.run ?? '', /KILO_API_KEY/, 'PR mint exports the short-lived Kilo API key');
   assert.doesNotMatch(
-    JSON.stringify(prDump.env ?? {}),
-    /MCP_CATALOG_KILO_AUTH|KILO_AUTH_CONTENT/,
-    'PR dump must not use the personal CLI credential'
+    JSON.stringify(pr),
+    /\bsecrets\s*(?:\.|\[)|id-token|sts-bundle|kilo_cli_|@kilocode\/cli|KILO_API_KEY|KILO_AUTH_CONTENT/,
+    'the PR job needs neither provider auth nor a CLI installation'
   );
-  assertKiloCliSteps(pr, changeGate, 'PR job', kiloCacheRestore);
   assertPnpmCacheSteps(pr, changeGate, 'PR job');
 
   // One install pass covers the wiring check and the dump. Splitting it back
@@ -570,24 +562,17 @@ function validate(workflow) {
     'PR skill regeneration must run after the dump, so it reads the refreshed catalog.json'
   );
 
-  // Fork PRs never receive the mint secret (GitHub withholds secrets from
-  // fork pull_request events), so a fork that adds a query cannot run the dump
-  // at all. Requirement 6 must still fire: the dump is continue-on-error on
-  // forks only, and a fork-conditioned follow-up step posts the self-service
-  // guidance and fails the job before drift detection could silently pass.
-  assert.equal(prDump.id, 'dump', 'PR dump exposes its outcome to later steps');
-  assert.equal(
-    prDump['continue-on-error'],
-    '${{ github.event.pull_request.head.repo.fork == true }}',
-    'PR dump tolerates failure only on fork PRs'
-  );
+  // Both forks and same-repo PRs must fail a failed dump, with a path to recover.
+  assert.equal(prDump.id, 'dump');
+  assert.equal(prDump['continue-on-error'], true);
   const dumpGuidance = findStep(
     pr,
-    step =>
-      (step.if ?? '').includes("steps.dump.outcome == 'failure'") &&
-      (step.if ?? '').includes(forkCondition),
-    'fork dump-failure guidance step'
+    step => step.name === 'Explain a failed catalog dump',
+    'dump-failure guidance step'
   );
+  assert.equal(dumpGuidance.if, `${changeGate} && steps.dump.outcome == 'failure'`);
+  assert.match(dumpGuidance.run ?? '', /if \[ "\$IS_FORK" = true \]; then/);
+  assert.equal(dumpGuidance.env?.IS_FORK, '${{ github.event.pull_request.head.repo.fork }}');
   assert.match(dumpGuidance.run ?? '', /gh pr comment/, 'guidance posts a PR comment');
   assert.match(dumpGuidance.run ?? '', /exit 1/, 'guidance fails the job');
   assert.match(
@@ -597,8 +582,10 @@ function validate(workflow) {
   );
   const drift = findStep(pr, step => step.id === 'drift', 'drift detection step');
   assert.ok(
-    pr.steps.indexOf(dumpGuidance) < pr.steps.indexOf(drift),
-    'dump-failure guidance must run before drift detection, or a failed fork dump could pass silently'
+    pr.steps.indexOf(prDump) < pr.steps.indexOf(dumpGuidance) &&
+      pr.steps.indexOf(dumpGuidance) < pr.steps.indexOf(prSkill) &&
+      pr.steps.indexOf(dumpGuidance) < pr.steps.indexOf(drift),
+    'fail a failed dump before regenerating or checking resulting artifacts'
   );
   assert.match(
     drift.run ?? '',
@@ -938,11 +925,7 @@ test('change detection covers every workspace a catalog source reads', () => {
 for (const [name, defect] of [
   [
     'dump step removed',
-    workflow => dropStep(workflow, prJobName, step => step.run === dumpCommand),
-  ],
-  [
-    'Kilo CLI install removed from the PR job',
-    workflow => dropStep(workflow, prJobName, step => step.run === kiloInstallCommand),
+    workflow => dropStep(workflow, prJobName, step => step.run === prDumpCommand),
   ],
   [
     'Kilo CLI install removed from the merge job',
@@ -953,11 +936,8 @@ for (const [name, defect] of [
     workflow => dropStep(workflow, prepareJobName, step => step.uses === kiloCacheSave),
   ],
   [
-    'Kilo CLI cache saved by the PR job',
-    workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item => item.uses === kiloCacheRestore);
-      step.uses = kiloCacheSave;
-    },
+    'PR job installs a Kilo CLI',
+    workflow => addStep(workflow, prJobName, { id: 'kilo_cli_version', run: kiloInstallCommand }),
   ],
   [
     'Kilo CLI cache written only by the PR job',
@@ -969,28 +949,28 @@ for (const [name, defect] of [
   [
     'Kilo CLI version resolution may stall the job',
     workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item => item.id === 'kilo_cli_version');
+      const step = workflow.jobs[prepareJobName].steps.find(item => item.id === 'kilo_cli_version');
       delete step['timeout-minutes'];
     },
   ],
   [
     'Kilo CLI cache key without the resolved version',
     workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item => kiloCacheAnyAction(item));
+      const step = workflow.jobs[prepareJobName].steps.find(item => kiloCacheAnyAction(item));
       step.with.key = '${{ runner.os }}-${{ runner.arch }}-kilo-cli';
     },
   ],
   [
     'Kilo CLI cache restore may fail the job',
     workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item => kiloCacheAnyAction(item));
+      const step = workflow.jobs[prepareJobName].steps.find(item => kiloCacheAnyAction(item));
       delete step['continue-on-error'];
     },
   ],
   [
     'Kilo CLI cache restored before the version is resolved',
     workflow => {
-      const steps = workflow.jobs[prJobName].steps;
+      const steps = workflow.jobs[prepareJobName].steps;
       const restoreIndex = steps.findIndex(item => kiloCacheAnyAction(item));
       const [restore] = steps.splice(restoreIndex, 1);
       steps.unshift(restore);
@@ -1075,16 +1055,16 @@ for (const [name, defect] of [
     },
   ],
   [
-    'dump step fatal on forks too',
+    'dump step fatal before guidance',
     workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item => item.run === dumpCommand);
+      const step = workflow.jobs[prJobName].steps.find(item => item.run === prDumpCommand);
       delete step['continue-on-error'];
     },
   ],
   [
     'dump step outcome not exposed',
     workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item => item.run === dumpCommand);
+      const step = workflow.jobs[prJobName].steps.find(item => item.run === prDumpCommand);
       delete step.id;
     },
   ],
@@ -1128,15 +1108,15 @@ for (const [name, defect] of [
   [
     'PR dump reverted to the personal credential',
     workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item => item.run === dumpCommand);
+      const step = workflow.jobs[prJobName].steps.find(item => item.run === prDumpCommand);
       step.env = { KILO_AUTH_CONTENT: '${{ secrets.MCP_CATALOG_KILO_AUTH }}' };
     },
   ],
   [
-    'PR mint secret changed',
+    'PR dump may generate summaries',
     workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item => item.id === 'mint');
-      step.env.MCP_CATALOG_TOKEN_SECRET = '${{ secrets.SOMETHING_ELSE }}';
+      const step = workflow.jobs[prJobName].steps.find(item => item.run === prDumpCommand);
+      step.run = dumpCommand;
     },
   ],
   [
@@ -1153,7 +1133,7 @@ for (const [name, defect] of [
   [
     'a post-detection step escapes the gate',
     workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item => item.run === dumpCommand);
+      const step = workflow.jobs[prJobName].steps.find(item => item.run === prDumpCommand);
       delete step.if;
     },
   ],
@@ -1230,7 +1210,7 @@ for (const [name, defect] of [
     workflow => {
       const steps = workflow.jobs[prJobName].steps;
       const skill = steps.find(step => step.run === skillCommand);
-      const dumpIndex = steps.findIndex(step => step.run === dumpCommand);
+      const dumpIndex = steps.findIndex(step => step.run === prDumpCommand);
       steps.splice(steps.indexOf(skill), 1);
       steps.splice(dumpIndex, 0, skill);
     },

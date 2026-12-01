@@ -15,15 +15,27 @@ import {
   getLowerDomainFromEmail,
 } from '@kilocode/web-shared/lib/email-address';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config';
+import { OPENAI_ISSUER } from '@kilocode/web-shared/lib/auth/openai/config';
 import { verifiedProviderEmail } from '@kilocode/web-shared/lib/user/verified-provider-email';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import {
+  isContinuityProvider,
+  resolveContinuityIdentity,
+  type ContinuityContext,
+  type ContinuityProof,
+  type ProviderContinuityRefusal,
+} from './account-import-provider-continuity';
+import { continuityContextFromEnv } from './account-import-provider-registration';
+import { utsAuthMethodProofSchema } from './auth-method-proof';
 
 type ImportedIdentity = AccountImportRequest['verified_identities'][number];
 
 type IdentityRefusal =
   | 'unsupported_provider'
   | 'workos_authority_unsynced'
-  | 'unverified_email_method';
+  | 'unverified_email_method'
+  | ProviderContinuityRefusal;
 export type AccountSnapshotRefusal =
   | { outcome: 'no_available_account'; reason: 'account_missing' | 'account_deleting' }
   | { outcome: 'unverified_primary_email'; reason: 'unverified_primary_email' }
@@ -39,15 +51,50 @@ export type AccountSnapshotRefusal =
         | 'unsupported_passkey';
     };
 
+/** The stored proof observation, or null when it is absent or no longer a valid assertion. */
+function continuityProofFor(stored: unknown): ContinuityProof | null {
+  const parsed = utsAuthMethodProofSchema.safeParse(stored);
+  if (!parsed.success || !isContinuityProvider(parsed.data.provider)) return null;
+  const proof = parsed.data;
+  return {
+    provider: proof.provider,
+    providerAccountId: proof.providerAccountId,
+    subject: proof.subject,
+    issuer: proof.issuer,
+    clientId: proof.clientId,
+    appleTeamId: proof.appleTeamId ?? null,
+    verifiedEmail: proof.verifiedEmail,
+    workosConnectionId: proof.workosConnectionId ?? null,
+    workosOrganizationId: proof.workosOrganizationId ?? null,
+    observedAt: proof.observedAt,
+  };
+}
+
 function identityFor(
   row: Pick<
     typeof user_auth_provider.$inferSelect,
     'provider' | 'provider_account_id' | 'email' | 'hosted_domain' | 'created_at'
-  >
+  >,
+  storedProof: unknown,
+  continuity: ContinuityContext
 ): ImportedIdentity | IdentityRefusal {
-  // Other providers may have pairwise subjects; a shared issuer alone is not continuity.
   const { provider } = row;
-  if (provider === 'workos') return 'workos_authority_unsynced';
+  if (isContinuityProvider(provider)) {
+    const decision = resolveContinuityIdentity(
+      {
+        provider,
+        providerAccountId: row.provider_account_id,
+        email: row.email,
+        createdAt: new Date(row.created_at).toISOString(),
+      },
+      continuityProofFor(storedProof),
+      continuity
+    );
+    if (decision.status === 'importable') return decision.identity;
+    if (decision.status === 'refused') return decision.reason;
+    return 'unsupported_provider';
+  }
+  // Other providers may have pairwise subjects; a shared issuer alone is not continuity.
   if (
     provider !== 'google' &&
     provider !== 'github' &&
@@ -137,15 +184,20 @@ export async function loadUtsAccountSnapshot(
           email: true,
           hosted_domain: true,
           created_at: true,
+          uts_import_proof: true,
         },
         limit: 33,
       });
       if (methods.length > 32) {
         return { outcome: 'unsupported_snapshot', reason: 'too_many_identities' } as const;
       }
+      const continuity = continuityContextFromEnv(process.env, {
+        openai: OPENAI_ISSUER,
+        claude: CLAUDE_OIDC_ISSUER,
+      });
       const identities: ImportedIdentity[] = [];
       for (const row of methods) {
-        const identity = identityFor(row);
+        const identity = identityFor(row, row.uts_import_proof, continuity);
         if (typeof identity === 'string') {
           return { outcome: 'unsupported_snapshot', reason: identity } as const;
         }

@@ -197,7 +197,7 @@ it.each(['workos', 'openai'] as const)(
       });
       expect(await loadUtsAccountSnapshot(user.id)).toEqual({
         outcome: 'unsupported_snapshot',
-        reason: provider === 'workos' ? 'workos_authority_unsynced' : 'unsupported_provider',
+        reason: 'provider_not_approved',
       });
     } finally {
       await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));

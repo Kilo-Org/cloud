@@ -30,6 +30,7 @@ import {
   callCatalogEndpoint,
   executeProtectedCall,
   MAX_RESULT_BYTES,
+  MCP_DELEGATED_READ_PATHS,
   requestProtectedCall,
 } from './call';
 import { createDefaultHandler } from './oauth/consent';
@@ -67,6 +68,16 @@ import {
 import { createSemanticCandidates } from './search-knn';
 import { getKiloMcpOAuthStoreStub, KiloMcpOAuthStore as OAuthStore } from './store/oauth-store';
 import {
+  mcpAuthorizationRoute,
+  readUtsRequest,
+  refreshUtsChallenge,
+  usesUts,
+  utsChallenge,
+  type McpUtsEnv,
+} from './uts/runtime';
+import { isUtsBearer } from './uts/bearer';
+import { SubjectRefreshRequired } from './uts/delegation';
+import {
   JsonRpcFailure,
   type Catalog,
   type ForwardedAuth,
@@ -93,6 +104,11 @@ import {
 
 /** The bundled catalog dumped by apps/web/src/scripts/mcp-catalog (s1). */
 const catalog = catalogJson as unknown as Catalog;
+const utsCatalog: Catalog = {};
+for (const path of Object.keys(MCP_DELEGATED_READ_PATHS)) {
+  const row = catalog[path];
+  if (row?.kind === 'query') utsCatalog[path] = row;
+}
 
 /** JSON-RPC 2.0 error codes (https://www.jsonrpc.org/specification). */
 const PARSE_ERROR = -32700;
@@ -597,7 +613,7 @@ async function runTool(
     // A connection without the opt-in, the live admin eligibility and a
     // sessionId never learns these tools exist: the same unknown-tool answer as
     // any unpublished name.
-    if (!canUseProtectedActions(auth)) {
+    if (auth.credential === 'uts' || !canUseProtectedActions(auth)) {
       throw unknownTool(name);
     }
     const parsed = callArgsSchema.safeParse(args);
@@ -623,7 +639,7 @@ async function runTool(
     };
   }
   if (name === 'submit_otp') {
-    if (!canUseProtectedActions(auth)) {
+    if (auth.credential === 'uts' || !canUseProtectedActions(auth)) {
       throw unknownTool(name);
     }
     const parsed = submitOtpArgsSchema.safeParse(args);
@@ -1062,6 +1078,7 @@ export function clientRegistrationCallback(
 export async function resolveExternalToken(
   input: ResolveExternalTokenInput<Env>
 ): Promise<ResolveExternalTokenResult | null> {
+  if (isUtsBearer(input.token)) return null;
   const identity = await verifyKiloSessionToken({
     webBaseUrl: input.env.WEB_BASE_URL,
     token: input.token,
@@ -1175,7 +1192,33 @@ export class KiloMcpOAuthStore extends OAuthStore {
   }
 }
 
-async function serve(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+async function serve(
+  request: Request,
+  env: Env & McpUtsEnv,
+  ctx: ExecutionContext
+): Promise<Response> {
+  const authorizationRoute = mcpAuthorizationRoute(request, env);
+  if (authorizationRoute !== null) return withCorsHeaders(authorizationRoute);
+  if (usesUts(env) && request.method !== 'OPTIONS' && new URL(request.url).pathname === '/mcp') {
+    const auth = await readUtsRequest(request, env, ctx);
+    if (auth instanceof Response) return withCorsHeaders(auth);
+    if (auth !== null) {
+      try {
+        return await createMcpHandler({ catalog: utsCatalog, webBaseUrl: env.WEB_BASE_URL })(
+          request,
+          auth
+        );
+      } catch (error) {
+        if (error instanceof SubjectRefreshRequired)
+          return withCorsHeaders(refreshUtsChallenge(env));
+        throw error;
+      }
+    }
+    const response = await fetchWithProvider(request, env, ctx);
+    return response.status === 401
+      ? withCorsHeaders(utsChallenge(request, env, response))
+      : response;
+  }
   if (!isTokenRequest(request)) return fetchWithProvider(request, env, ctx);
   const body = await readTokenBody(request);
   if (body.kind === 'too_large') return bodyTooLargeResponse(request);

@@ -72,7 +72,8 @@ export type GrantProps = {
  * Credentials forwarded to apps/web; derived entirely from the verified grant
  * props. apps/web resolves identity and org membership.
  */
-export type ForwardedAuth = {
+export type LegacyForwardedAuth = {
+  credential?: 'legacy';
   cloudAgentAuthority?: CloudAgentAuthority;
   /**
    * The raw `Authorization` header value to pass through: the Kilo API token
@@ -104,6 +105,32 @@ export type ForwardedAuth = {
    */
   sessionId?: string;
 };
+
+export type UtsGrantProps = {
+  credential: 'uts';
+  kiloUserId: string;
+  organizationId: string | null;
+  clientId: string;
+  subjectToken: string;
+  tokenId: string;
+  expiresAt: number;
+  sid: string;
+};
+
+export type UtsForwardedAuth = {
+  credential: 'uts';
+  authorization?: never;
+  cloudAgentAuthority?: never;
+  adminEnabled?: never;
+  adminEligible?: never;
+  sessionId?: never;
+  kiloUserId: string;
+  organizationId?: string;
+  clientId: string;
+  kiloApiAuthorization(): Promise<string>;
+};
+
+export type ForwardedAuth = LegacyForwardedAuth | UtsForwardedAuth;
 
 /** A search hit returned by the search tool. */
 export type SearchResult = {

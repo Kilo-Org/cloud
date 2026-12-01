@@ -1,6 +1,6 @@
 import {
   continuityContextFromEnv,
-  loadImportContinuity,
+  createUtsImportContinuityReader,
 } from './account-import-provider-registration';
 
 const issuers = {
@@ -14,8 +14,7 @@ const production = {
   VERCEL_TARGET_ENV: 'production',
 };
 
-it('does not ask UTS for readback when approval is absent or the deployment is not production', async () => {
-  const read = jest.fn();
+it('does not approve a provider outside production or without approval', () => {
   for (const env of [
     production,
     { ...production, VERCEL_ENV: 'preview', UTS_ACCOUNT_IMPORT_PROVIDERS: 'openai' },
@@ -23,12 +22,10 @@ it('does not ask UTS for readback when approval is absent or the deployment is n
   ]) {
     const context = continuityContextFromEnv({ ...env, OPENAI_CLIENT_ID: 'legacy' }, issuers);
     expect(context.approvedProviders.size).toBe(0);
-    expect(await loadImportContinuity(context, read)).toBe(context);
   }
-  expect(read).not.toHaveBeenCalled();
 });
 
-it('reads the legacy registration but ignores all old Web copies of UTS registration settings', async () => {
+it('reads the legacy registration but ignores all old Web copies of UTS registration settings', () => {
   const context = continuityContextFromEnv(
     {
       ...production,
@@ -55,8 +52,17 @@ it('reads the legacy registration but ignores all old Web copies of UTS registra
     },
     gitlab: { issuer: 'https://gitlab.com', clientId: 'gitlab-web', teamId: null },
   });
-  const reply = { openai: { status: 'mismatch' as const } };
-  const read = jest.fn().mockResolvedValueOnce(reply).mockResolvedValueOnce(null);
-  expect((await loadImportContinuity(context, read)).uts).toBe(reply);
-  expect((await loadImportContinuity(context, read)).uts).toBeNull();
+});
+
+it('lazily shares exactly one readback per invocation and forwards its deadline', async () => {
+  const temporary = { status: 'unavailable', retryAfterMs: 2000 } as const;
+  const healthy = { status: 'read', registrations: {} } as const;
+  const read = jest.fn().mockResolvedValueOnce(temporary).mockResolvedValueOnce(healthy);
+  const deadline = new AbortController().signal;
+  const once = createUtsImportContinuityReader(deadline, read);
+  expect(read).not.toHaveBeenCalled();
+  expect(await Promise.all([once(), once()])).toEqual([temporary, temporary]);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(read).toHaveBeenCalledWith(deadline);
+  expect(await createUtsImportContinuityReader(undefined, read)()).toEqual(healthy);
 });

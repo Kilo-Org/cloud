@@ -386,7 +386,13 @@ it.each(['staging', undefined] as const)(
         }),
         context(['openai'])
       )
-    ).toEqual({ status: 'refused', reason: 'proof_environment_mismatch' });
+    ).toEqual({
+      status: 'refused',
+      reason:
+        sourceEnvironment === undefined
+          ? 'mailbox_proof_refresh_required'
+          : 'proof_environment_mismatch',
+    });
   }
 );
 

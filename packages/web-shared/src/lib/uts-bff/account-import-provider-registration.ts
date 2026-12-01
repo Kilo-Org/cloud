@@ -1,10 +1,11 @@
-import type { AccountImportContinuity } from '@kilocode/uts-contracts';
+import type { AccountImportContinuityRead } from '@kilocode/uts-contracts';
 import {
   parseApprovedContinuityProviders,
   UTS_ACCOUNT_IMPORT_PROVIDERS_ENV,
   type ContinuityContext,
   type ContinuityRegistration,
 } from './account-import-provider-continuity';
+import { utsAccountOperator } from './account-operator';
 import { utsBrowserSessionServingEnvironment } from './browser-session-config';
 
 export type ContinuityIssuers = { openai: string; claude: string };
@@ -37,13 +38,15 @@ export function continuityContextFromEnv(
   if (approvedProviders.has('apple') && env.APPLE_TEAM_ID) {
     add('apple', 'https://appleid.apple.com', env.APPLE_CLIENT_ID, env.APPLE_TEAM_ID);
   }
-  return { approvedProviders, registrations, uts: null, sourceEnvironment };
+  return { approvedProviders, registrations, sourceEnvironment };
 }
 
-export async function loadImportContinuity(
-  context: ContinuityContext,
-  read: () => Promise<AccountImportContinuity | null>
-): Promise<ContinuityContext> {
-  if (Object.keys(context.registrations).length === 0) return context;
-  return { ...context, uts: await read() };
+export type UtsImportContinuityReader = () => Promise<AccountImportContinuityRead>;
+
+export function createUtsImportContinuityReader(
+  deadline?: AbortSignal,
+  read = utsAccountOperator.readImportContinuity
+): UtsImportContinuityReader {
+  let result: Promise<AccountImportContinuityRead> | undefined;
+  return () => (result ??= read(deadline));
 }

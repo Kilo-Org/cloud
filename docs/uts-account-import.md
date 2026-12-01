@@ -21,6 +21,8 @@ Pause dispatch first, then pause the scan or other producers. An in-flight send 
 
 An unresolved provider receipt defers export from the primary. If its observation deadline passes without a usable assertion, import cannot reuse that method’s older mailbox proof. When receipts overlap within the bounded provider window, a withdrawal wins over an affirmative assertion; a later unambiguous observation can restore eligibility. Neither action removes the sign-in method. Enable proof recording or lazy import only after paired mailbox correction is qualified for a previous proof that already reached UTS.
 
+An untagged or non-production callback does not prove the mailbox for a production import, even when provider continuity approvals are off. If no independent method verifies the same primary address, `mailbox_proof_refresh_required` keeps the account on Web until a fresh authenticated observation can admit it. A temporary registration readback outage does not advance the scan page or settle a queued import.
+
 An unresolved mailbox correction keeps that account from being sent again, even if another method proves its primary address or proof recording is paused. The correction or authoritative method removal must commit; age alone does not clear the hold.
 
 Each scan processes a bounded number of bounded pages within its work budget. Numeric cursors contain no raw Web account IDs; a user whose transaction commits after a cursor has passed it needs a new scan or a fresh signal. The queue and cursor are readable only on the Web primary, not with a replica lease. A live deletion challenge is counted as a temporary refusal, but a real scan queues it for a fresh eligibility check after the hold. No credentials are sent during the hold.

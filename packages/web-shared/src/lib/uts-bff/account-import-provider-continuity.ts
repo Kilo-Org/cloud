@@ -45,6 +45,8 @@ export const PROVIDER_CONTINUITY_REFUSALS = [
   'proof_mailbox_mismatch',
   'registration_mismatch',
   'uts_registration_unavailable',
+  'uts_registration_evidence_invalid',
+  'mailbox_proof_refresh_required',
   'uts_registration_mismatch',
   'proof_environment_mismatch',
   'subject_portability_unproven',
@@ -105,7 +107,7 @@ export type WorkosAuthority = {
 export type ContinuityContext = {
   approvedProviders: ReadonlySet<ContinuityProvider>;
   registrations: Partial<Record<ContinuityProvider, ContinuityRegistration>>;
-  uts: AccountImportContinuity | null;
+  uts?: AccountImportContinuity;
   sourceEnvironment: UtsEnvironment | null;
   workosAuthority?: WorkosAuthority;
 };
@@ -113,6 +115,7 @@ export type ContinuityContext = {
 export type ContinuityDecision =
   | { status: 'not_applicable' }
   | { status: 'importable'; identity: ImportedIdentity }
+  | { status: 'needs_registration'; identity: ImportedIdentity }
   | { status: 'refused'; reason: ProviderContinuityRefusal };
 
 export function isContinuityProvider(provider: string): provider is ContinuityProvider {
@@ -190,6 +193,7 @@ export function resolveContinuityIdentity(
   const registration = context.registrations[provider];
   if (!registration) return refuse('registration_unavailable');
   if (proof === null) return refuse('proof_missing');
+  if (proof.sourceEnvironment === undefined) return refuse('mailbox_proof_refresh_required');
   if (proof.sourceEnvironment !== 'production' || context.sourceEnvironment !== 'production') {
     return refuse('proof_environment_mismatch');
   }
@@ -220,30 +224,6 @@ export function resolveContinuityIdentity(
     }
   } else if (proof.appleTeamId !== null) {
     return refuse('proof_mismatch');
-  }
-
-  let continuity: ImportContinuityAttestation | undefined;
-  if (provider !== 'workos') {
-    if (context.uts === null || !registration.issuer) return refuse('uts_registration_unavailable');
-    const result = context.uts[provider === 'claude' ? 'anthropic' : provider];
-    if (result?.status === 'unavailable') return refuse('uts_registration_unavailable');
-    if (result?.status === 'mismatch') return refuse('uts_registration_mismatch');
-    if (result?.status !== 'attested') {
-      if (provider === 'gitlab') return refuse('gitlab_subject_parity_unproven');
-      if (provider === 'openai' || provider === 'anaconda')
-        return refuse('subject_portability_unproven');
-      return refuse('uts_registration_unavailable');
-    }
-    if (
-      result.pair.uts.issuer !== registration.issuer ||
-      !sameImportRegistration(result.pair.legacy, {
-        issuer: registration.issuer,
-        clientId: registration.clientId,
-        teamId: registration.teamId ?? null,
-      })
-    )
-      return refuse('uts_registration_mismatch');
-    continuity = result.pair;
   }
 
   let subject: string;
@@ -283,8 +263,34 @@ export function resolveContinuityIdentity(
       : verifiedMailbox(proof, row);
   if (!mailbox.ok) return refuse('proof_mailbox_mismatch');
 
+  let continuity: ImportContinuityAttestation | undefined;
+  if (provider !== 'workos' && context.uts !== undefined) {
+    const result = context.uts[provider === 'claude' ? 'anthropic' : provider];
+    if (result?.status === 'unavailable') return refuse('uts_registration_unavailable');
+    if (result?.status === 'invalid') return refuse('uts_registration_evidence_invalid');
+    if (result?.status === 'mismatch') return refuse('uts_registration_mismatch');
+    if (result?.status !== 'attested') {
+      if (provider === 'gitlab') return refuse('gitlab_subject_parity_unproven');
+      if (provider === 'openai' || provider === 'anaconda')
+        return refuse('subject_portability_unproven');
+      return refuse('uts_registration_evidence_invalid');
+    }
+    if (
+      !registration.issuer ||
+      result.pair.uts.issuer !== registration.issuer ||
+      !sameImportRegistration(result.pair.legacy, {
+        issuer: registration.issuer,
+        clientId: registration.clientId,
+        teamId: registration.teamId ?? null,
+      })
+    )
+      return refuse('uts_registration_mismatch');
+    continuity = result.pair;
+  }
+
   return {
-    status: 'importable',
+    status:
+      provider !== 'workos' && context.uts === undefined ? 'needs_registration' : 'importable',
     identity: {
       provider: provider === 'claude' ? 'anthropic' : provider,
       provider_subject: subject,

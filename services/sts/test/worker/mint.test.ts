@@ -1160,12 +1160,14 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
     ],
   };
   /**
-   * The phase 2 C1 grants of phase 4 scopes, production only: the web app's manual sync and finding
-   * dismissal enqueues at Security Sync.
+   * Production-only callers for Security Sync command admission and notification dispatch.
    */
   const PRODUCTION_GRANTED: Readonly<
     Record<string, readonly { audience: string; scope: string }[]>
-  > = { web: [STS_SECURITY_SYNC_MANUAL_SYNC, STS_SECURITY_SYNC_DISMISS_FINDING] };
+  > = {
+    web: [STS_SECURITY_SYNC_MANUAL_SYNC, STS_SECURITY_SYNC_DISMISS_FINDING],
+    'cloudflare-security-sync': [STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH],
+  };
   const shipped = STS_ENVIRONMENTS.flatMap(environment =>
     defaultMintAuthority.policies
       .forEnvironment(environment)
@@ -1305,17 +1307,16 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
   );
 
   it.each(STS_ENVIRONMENTS)(
-    'refuses Security Sync its own scopes and the web dispatch in %s: production knows the workload but grants no audience',
+    'limits Security Sync to Web notification dispatch in %s',
     async environment => {
-      // cloudflare-security-sync.yaml declares only production, with no audience or grant:
-      // production refuses each audience, and every other environment answers as for a name with
-      // no file.
-      const reason = environment === 'production' ? 'audience_not_allowed' : 'unknown_workload';
-      for (const entry of [
-        STS_SECURITY_SYNC_MANUAL_SYNC,
-        STS_SECURITY_SYNC_DISMISS_FINDING,
-        STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
-      ]) {
+      const refusals = [
+        [STS_SECURITY_SYNC_MANUAL_SYNC, 'audience_not_allowed'],
+        [STS_SECURITY_SYNC_DISMISS_FINDING, 'audience_not_allowed'],
+        [STS_USAGE_PUBLISH, 'audience_not_allowed'],
+        [STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE, 'scope_not_allowed'],
+      ] as const;
+      for (const [entry, productionReason] of refusals) {
+        const reason = environment === 'production' ? productionReason : 'unknown_workload';
         expect(await mintAsShipped(environment, 'cloudflare-security-sync', entry)).toEqual({
           status: 'ok',
           tokens: [{ status: 'denied', ...entry, reason }],
@@ -1334,6 +1335,7 @@ describe('phase 2 C1 grants under the shipped policies', () => {
     [STS_WEB_COMPUTE_BALANCE_ALERT, 'container-usage-meter'],
     [STS_WEB_SCIM_SYNC, 'cloudflare-scim-sync'],
     [STS_WEB_USER_DATA_EXPORT_READY, 'user-data-export'],
+    [STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH, 'cloudflare-security-sync'],
     [STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE, 'security-auto-analysis'],
     [STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE, 'auto-routing-benchmark'],
     [STS_WEB_USAGE_RECEIPTS_READ, 'auto-routing-benchmark'],

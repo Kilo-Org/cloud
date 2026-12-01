@@ -513,7 +513,7 @@ it('answers a tagged provider outside the bulk allowlist without probing secrets
     evidence: 'fixture-anthropic',
     legacy: {
       issuer: 'https://console.anthropic.com',
-      clientId: 'fixture-anthropic-web',
+      clientId: 'fixture-anthropic-uts',
       teamId: null,
     },
     uts: {
@@ -588,14 +588,18 @@ it('answers a tagged provider outside the bulk allowlist without probing secrets
   };
 
   expect(await bulk.ready(true)).toBe(true);
-  expect(await importTagged()).toEqual({ outcome: 'refused', error: 'unsupported_provider' });
-  expect(secretReads).toBe(0);
+  expect({ result: await importTagged(), secretReads }).toEqual({
+    result: { outcome: 'refused', error: 'unsupported_provider' },
+    secretReads: 0,
+  });
 
   await owner.query(
     "UPDATE uts.web_authority_readiness SET fresh_until = clock_timestamp() - interval '1 second'"
   );
-  expect(await importTagged()).toEqual({ outcome: 'not_ready' });
-  expect(secretReads).toBe(0);
+  expect({ result: await importTagged(), secretReads }).toEqual({
+    result: { outcome: 'not_ready' },
+    secretReads: 0,
+  });
 
   await database.endConnections();
 });

@@ -9,7 +9,7 @@ import {
 import { goneOrDeletingBlockedReasonSql } from '@kilocode/db/user-soft-delete';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import type { AccountImportAnswer } from '@kilocode/uts-contracts';
-import type { UtsImportScope } from './account-import-config';
+import { isUtsAccountImportScrubEnabled, type UtsImportScope } from './account-import-config';
 import { keyUtsImportSubjects, type UtsImportSubject } from './account-import-key';
 import type { SourceRefusal } from './account-import-source';
 
@@ -23,11 +23,12 @@ const signals = sql`${refused} OR (${pending} AND ${outbox.claim_id} IS NOT NULL
 
 /** An authenticated source signal. It never replaces or invalidates an active claim. */
 export async function enqueueUtsAccountImport(userId: string): Promise<void> {
+  if (!isUtsAccountImportScrubEnabled()) return;
   const subjects = await keyUtsImportSubjects([userId]);
   await db.transaction(tx => admitUtsImportPage(tx, subjects));
 }
 
-/** A savepoint lets account deletion commit even if the optional import relation is unavailable. */
+/** Isolate an absent import table without permitting erasure to skip an existing row. */
 export async function scrubUtsAccountImport(tx: DrizzleTransaction, userId: string): Promise<void> {
   try {
     await tx.transaction(async cleanup => {
@@ -45,8 +46,17 @@ export async function scrubUtsAccountImport(tx: DrizzleTransaction, userId: stri
         })
         .where(owner);
     });
-  } catch {
-    console.error(JSON.stringify({ event_name: 'web.uts_account_import.scrub_failed' }));
+  } catch (error) {
+    const cause =
+      typeof error === 'object' && error !== null && 'cause' in error ? error.cause : error;
+    if (typeof cause === 'object' && cause !== null && 'code' in cause && cause.code === '42P01') {
+      const { rows } = await tx.execute<{ absent: boolean }>(sql`
+        SELECT to_regclass('web_uts_import.uts_account_import_outbox') IS NULL AS absent
+      `);
+      if (rows[0]?.absent === true) return;
+    }
+    // Do not expose the driver query or its bound account ID.
+    throw new Error('UTS account import cleanup failed');
   }
 }
 

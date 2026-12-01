@@ -597,8 +597,8 @@ apps/web/src/lib/stytch.ts	0bdfd10c47b6821aa54a569ea06b7a86f7586e1015df924a1de5f
 apps/web/src/lib/usage-record-auth.test.ts	6053093209406c167fc8ca4b5164d02636db83e19c2cac26653d4d148e5336dd	none
 apps/web/src/lib/usage-record-auth.ts	871a651c205852e57cb09875116a3681389979b8b6a9f4c216095c4026dae8cf	none
 apps/web/src/lib/user/deletion-queue/deletion-identity-fence.test.ts	85c511d302473d311ebee60fd993a9fda6a6c7f6fb055ce5f3fad47dd0ad5504	none
-apps/web/src/lib/user/index.test.ts	8d928dcc43d7db678405a56c9598c83262de7e7bf9d515f56f7b78bf75904542	none
-apps/web/src/lib/user/index.ts	8169c212f9264b1f06f7b6b1094bee2d3c46181657aafd52eb85275142f77a07	none
+apps/web/src/lib/user/index.test.ts	cd7141601dfc6f2480336c6aac0372aacc744963b590f827920a9534ab1794e3	none
+apps/web/src/lib/user/index.ts	f21dd8935dab4988eda45989068805f741b422899b8514279af49889e75f5d69	none
 apps/web/src/lib/user/next-auth-options.test.ts	3a96b2767f628c9b5cd267147bc91b6fac1f492f2f0dd292f1d0e8d287aaf04f	none
 apps/web/src/lib/user/next-auth-options.ts	e9046bd5b32953d3b1cd6b0b50cd1b25ce5267ad10d44a389ba6e402f2e85888	none
 apps/web/src/lib/user/recompute-balances.test.ts	4f1dc5fca14de1b2d5cff92d7db67df4e8c8a75981dec2aec6634044afbc9f6e	none

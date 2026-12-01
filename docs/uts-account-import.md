@@ -4,7 +4,7 @@
 
 ## Controls
 
-Vercel registers a static once-per-minute `GET /api/cron/uts-account-import` schedule. The schedule itself does not follow runtime flags. When both controls are off, the invocation returns without reading secrets, accessing the database, or emitting a job event. Active runs require `CRON_SECRET`; they never take a user selector or mode from a request. The deployed route does no work outside the Vercel production deployment targeting production. It uses only the production UTS and STS endpoints.
+This revision does not register a Vercel schedule. Add the `GET /api/cron/uts-account-import` schedule only in the later activation change, with the approved flags. With scan and drain off, a direct invocation returns without reading secrets, accessing the database, or emitting a job event. Active runs require `CRON_SECRET`; they never take a user selector or mode from a request. The deployed route does no work outside the Vercel production deployment targeting production. It uses only the production UTS and STS endpoints.
 
 | Control | Off by default | Enabled behavior |
 |---|---|---|
@@ -13,12 +13,13 @@ Vercel registers a static once-per-minute `GET /api/cron/uts-account-import` sch
 | `UTS_ACCOUNT_IMPORT_CANARY_ID` | No cohort | Set the one approved account in secure runtime configuration; a missing or invalid pin disables the cron's canary configuration. Never log or commit the pin. |
 | `UTS_ACCOUNT_IMPORT_SCAN` | `initial` | Name a new scan explicitly to start from the beginning, including arrivals behind the old cursor. Use a non-sensitive label, at most 64 lowercase letters, digits, underscores or hyphens, starting with a letter or digit. Reusing a name resumes that mode's checkpoint, or leaves its finished scan stopped. Use a fresh name when the canary pin changes. |
 | `UTS_ACCOUNT_IMPORT_BULK_RECEIVER` | Unset or `off` | Reserved for the UTS readiness rollout. This revision does not lift the production pin. Neither a Web flag nor this receiver flag attests that lifecycle propagation is ready. |
+| `UTS_ACCOUNT_IMPORT_SCRUB` | Unset | Set to `on` before enabling the first producer. Keep it on through pauses and rollbacks while import rows can still hold account IDs. Without it, live admission and dispatch stay off; dry-run can still classify without writing queue rows. |
 
 Pause dispatch first, then pause the scan or other producers. An in-flight send may still settle. Existing rows and cursors survive; do not clear either to restart a run. Clear neither the completed nor the deletion fences for replay. An eligibility refusal leaves the entire account on Web and allows a new authenticated source signal. A conflict must be investigated; never retry it by changing an account's identity or dropping a method.
 
 Each scan processes a bounded number of bounded pages within its work budget. Numeric cursors contain no raw Web account IDs; a user whose transaction commits after a cursor has passed it needs a new scan or a fresh signal. The queue and cursor are readable only on the Web primary, not with a replica lease. A live deletion challenge is counted as a temporary refusal, but a real scan queues it for a fresh eligibility check after the hold. No credentials are sent during the hold.
 
-Confirmed deletion erases the raw queue ID only if a row exists and leaves a keyed fence, even after import is paused. Keep the Web deletion digest key stable during rollout. A cleanup failure rolls back only the scrub, not account deletion, and emits `web.uts_account_import.scrub_failed` with no account data. Investigate that event before rollout or resumption. Reconcile raw queue IDs belonging to confirmed-deleted Web accounts on the primary and clear those IDs while keeping their keyed fences. Never re-admit them.
+With scrub enabled, confirmed deletion erases the raw queue ID if a row exists and leaves a keyed fence, even after producers or the sender are paused. Only a genuinely absent import table permits deletion to continue without cleanup. A failure to erase an existing row rolls back account deletion so it can be retried without retaining the queue ID of an account marked deleted. Keep the Web deletion digest key and scrub flag stable during rollout.
 
 ## Release gates
 

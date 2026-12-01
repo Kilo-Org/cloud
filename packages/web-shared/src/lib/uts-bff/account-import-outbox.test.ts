@@ -24,6 +24,24 @@ import {
 const all = { mode: 'all' } as const;
 const deadline = () => AbortSignal.timeout(10_000);
 const fixtureUsers = new Set<string>();
+const originalScrub = process.env.UTS_ACCOUNT_IMPORT_SCRUB;
+
+beforeEach(() => {
+  process.env.UTS_ACCOUNT_IMPORT_SCRUB = 'on';
+});
+
+afterEach(() => {
+  if (originalScrub === undefined) delete process.env.UTS_ACCOUNT_IMPORT_SCRUB;
+  else process.env.UTS_ACCOUNT_IMPORT_SCRUB = originalScrub;
+});
+
+it('does not admit an authenticated enqueue before deletion scrubbing is enabled', async () => {
+  const id = 'scrub-off-enqueue';
+  await seedAccounts([id]);
+  delete process.env.UTS_ACCOUNT_IMPORT_SCRUB;
+  await enqueueUtsAccountImport(id);
+  expect(await db.select().from(outbox).where(eq(outbox.user_id, id))).toHaveLength(0);
+});
 
 async function seedAccounts(ids: string[], verified = true, database: DrizzleConnection = db) {
   for (const id of ids) fixtureUsers.add(id);

@@ -2,6 +2,7 @@ import './style.css';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
+import { isUtsTargetSelector } from '@/src/shared/uts-target-selector';
 import { App } from './app';
 
 const root = document.querySelector('#root');
@@ -20,8 +21,9 @@ const queryClient = new QueryClient({
 });
 
 // Keep the UTS account module and its dependencies out of the legacy bundle.
+// The default (no selector) keeps the legacy device-code sign-in exactly as before.
 let SidePanelApp = App;
-if (import.meta.env.VITE_EXTENSION_TOKEN_ISSUER === 'uts') {
+if (isUtsTargetSelector(import.meta.env.VITE_EXTENSION_UTS_TARGET)) {
   const { UtsApp } = await import('./uts-app');
   SidePanelApp = UtsApp;
 }

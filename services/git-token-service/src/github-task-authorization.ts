@@ -1,5 +1,5 @@
 import type { GitHubTaskDecision, GitHubTaskGrant } from '@kilocode/worker-utils/github-task-grant';
-import type { GetCloudAgentAuthForRepoSuccess } from './index.js';
+import type { GetCloudAgentAuthForRepoSuccess, GitHubCredentialSource } from './index.js';
 import type { GitHubTokenService } from './github-token-service.js';
 import { GitHubTaskResources } from './github-task-resources.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -9,7 +9,7 @@ type ResourceEnv = ConstructorParameters<typeof GitHubTaskResources>[1];
 export async function authorizeGitHubTaskCredential(
   env: ResourceEnv,
   tokens: Pick<GitHubTokenService, 'getToken' | 'getTokenForRepositoryIds'>,
-  auth: GetCloudAgentAuthForRepoSuccess,
+  auth: GetCloudAgentAuthForRepoSuccess & { credentialSource?: GitHubCredentialSource },
   grant: GitHubTaskGrant,
   decision: Extract<GitHubTaskDecision, { allowed: true }>,
   requestUrl: string,
@@ -38,7 +38,12 @@ export async function authorizeGitHubTaskCredential(
   ) {
     return null;
   }
-  if (auth.source === 'user') return resources.scopeUserToken(scope);
+  if (auth.source === 'user') {
+    // GitHub narrows only tokens that the App issued. The user chose to provide this token, and
+    // the task policy above still limits every request that uses it.
+    if (auth.credentialSource === 'provided_token') return auth.githubToken;
+    return resources.scopeUserToken(scope);
+  }
   if (scope.repositoryIds.length === 1) return auth.githubToken;
   return tokens.getTokenForRepositoryIds(auth.installationId, scope.repositoryIds, auth.appType);
 }

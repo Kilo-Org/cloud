@@ -4985,9 +4985,9 @@
     "topModels": "Modelet kryesore",
     "topFeatures": "Veçoritë kryesore",
     "emptyTitle": "Asnjë përdorim në këtë periudhë",
-    "unavailableTitle": "Përdorimi nuk është i disponueshëm",
-    "unavailableDescription": "Përdorimi nuk është konfiguruar për këtë hapësirë pune. Kontaktoni mbështetjen nëse prisni të shihni përdorim këtu.",
     "orgSelfNotice": "Po shihni përdorimin tuaj në këtë organizatë.",
+    "historyPartialNotice": "Përdorimi para {{date}} nuk është ende i disponueshëm, prandaj këto totale mund të jenë jo të plota.",
+    "historyNotBuiltNotice": "Historiku i përdorimit nuk është ende i disponueshëm.",
     "viewDetails": "Shiko detajet e përdorimit",
     "orgSelfEntryTitle": "Përdorimi juaj"
   },

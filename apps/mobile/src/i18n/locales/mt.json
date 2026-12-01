@@ -5267,9 +5267,9 @@
     "topModels": "Il-mudelli l-aktar użati",
     "topFeatures": "Il-funzjonijiet l-aktar użati",
     "emptyTitle": "L-ebda użu f'dan il-perjodu",
-    "unavailableTitle": "L-użu mhux disponibbli",
-    "unavailableDescription": "L-użu mhuwiex konfigurat għal dan il-workspace. Ikkuntattja l-appoġġ jekk tistenna li tara l-użu hawnhekk.",
     "orgSelfNotice": "Qed tara l-użu tiegħek stess f'din l-organizzazzjoni.",
+    "historyPartialNotice": "L-użu qabel {{date}} għadu mhux disponibbli, għalhekk dawn it-totali jistgħu ma jkunux kompluti.",
+    "historyNotBuiltNotice": "L-istorja tal-użu għadha mhix disponibbli.",
     "viewDetails": "Ara d-dettalji tal-użu",
     "orgSelfEntryTitle": "L-użu tiegħek"
   },

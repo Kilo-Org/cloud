@@ -9,7 +9,7 @@ import {
 import { goneOrDeletingBlockedReasonSql } from '@kilocode/db/user-soft-delete';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import type { AccountImportAnswer } from '@kilocode/uts-contracts';
-import type { UtsImportScope } from './account-import-config';
+import { isUtsAccountImportScrubEnabled, type UtsImportScope } from './account-import-config';
 import { keyUtsImportSubjects, type UtsImportSubject } from './account-import-key';
 import type { SourceRefusal } from './account-import-source';
 
@@ -23,22 +23,41 @@ const signals = sql`${refused} OR (${pending} AND ${outbox.claim_id} IS NOT NULL
 
 /** An authenticated source signal. It never replaces or invalidates an active claim. */
 export async function enqueueUtsAccountImport(userId: string): Promise<void> {
+  if (!isUtsAccountImportScrubEnabled()) return;
   const subjects = await keyUtsImportSubjects([userId]);
   await db.transaction(tx => admitUtsImportPage(tx, subjects));
 }
 
-/** Same transaction as the account scrub; no key read is needed to erase an existing ID. */
+/** Isolate an absent import table without permitting erasure to skip an existing row. */
 export async function scrubUtsAccountImport(tx: DrizzleTransaction, userId: string): Promise<void> {
-  await tx
-    .update(outbox)
-    .set({
-      user_id: null,
-      status: 'deleted',
-      claim_id: null,
-      signaled_during_claim: false,
-      last_outcome: 'account_deleted',
-    })
-    .where(eq(outbox.user_id, userId));
+  try {
+    await tx.transaction(async cleanup => {
+      const owner = eq(outbox.user_id, userId);
+      const [row] = await cleanup.select({ key: outbox.subject_key }).from(outbox).where(owner);
+      if (!row) return;
+      await cleanup
+        .update(outbox)
+        .set({
+          user_id: null,
+          status: 'deleted',
+          claim_id: null,
+          signaled_during_claim: false,
+          last_outcome: 'account_deleted',
+        })
+        .where(owner);
+    });
+  } catch (error) {
+    const cause =
+      typeof error === 'object' && error !== null && 'cause' in error ? error.cause : error;
+    if (typeof cause === 'object' && cause !== null && 'code' in cause && cause.code === '42P01') {
+      const { rows } = await tx.execute<{ absent: boolean }>(sql`
+        SELECT to_regclass('web_uts_import.uts_account_import_outbox') IS NULL AS absent
+      `);
+      if (rows[0]?.absent === true) return;
+    }
+    // Do not expose the driver query or its bound account ID.
+    throw new Error('UTS account import cleanup failed');
+  }
 }
 
 export async function admitUtsImportPage(
@@ -217,14 +236,10 @@ export async function settleUtsImport(
     const { rowCount } = await tx
       .update(drainState)
       .set({
-        next_dispatch_at: afterMs(cooldownMs),
+        next_dispatch_at: sql`GREATEST(${drainState.next_dispatch_at}, ${afterMs(cooldownMs)})`,
       })
-      .where(
-        and(
-          leaseFence(leaseId),
-          exists(tx.select({ id: outbox.user_id }).from(outbox).where(claimFence))
-        )
-      );
+      // A receiver pause belongs to the current lease, even if deletion cleared its row claim.
+      .where(leaseFence(leaseId));
     if (rowCount !== 1) return null;
 
     const readmit = settlement.status === 'refused' ? outbox.signaled_during_claim : sql`false`;

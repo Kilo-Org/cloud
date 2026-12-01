@@ -248,7 +248,7 @@
       "requestMethod": "GET"
     },
     "usage-hourly-rollup": {
-      "schedule": "7,22,37,52 * * * *",
+      "schedule": "2-59/5 * * * *",
       "path": "/api/cron/usage-hourly-rollup",
       "requestMethod": "GET"
     },
@@ -260,11 +260,6 @@
     "backfill-users": {
       "schedule": "20 2 * * *",
       "path": "/api/cron/backfill-users",
-      "requestMethod": "GET"
-    },
-    "uts-account-import": {
-      "schedule": "* * * * *",
-      "path": "/api/cron/uts-account-import",
       "requestMethod": "GET"
     },
     "recover-code-reviews": {

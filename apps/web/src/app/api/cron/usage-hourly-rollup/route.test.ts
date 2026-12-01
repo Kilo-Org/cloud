@@ -6,6 +6,9 @@ beforeEach(() => {
 jest.mock('@/lib/usage-hourly-rollup', () => ({
   buildUsageHourlyHours: jest.fn(),
 }));
+jest.mock('@/lib/cron-run-lock', () => ({
+  withCronRunLock: jest.fn(),
+}));
 const mockSentryLog = jest.fn();
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   sentryLogger: jest.fn(() => mockSentryLog),
@@ -15,11 +18,13 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 
 import type { UsageHourlyBuildSummary } from '@/lib/usage-hourly-rollup';
 import { buildUsageHourlyHours } from '@/lib/usage-hourly-rollup';
+import { withCronRunLock, type CronRunLockResult } from '@/lib/cron-run-lock';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { GET, maxDuration } from './route';
 
 const mockBuild = jest.mocked(buildUsageHourlyHours);
+const mockLock = jest.mocked(withCronRunLock);
 
 function request(secret: string): NextRequest {
   return new NextRequest('http://localhost:3000/api/cron/usage-hourly-rollup', {
@@ -34,6 +39,7 @@ function summary(overrides: Partial<UsageHourlyBuildSummary> = {}) {
         hourStart: '2026-11-10T08:00:00.000Z',
         rows: 42,
         skippedRows: 0,
+        salesDemoRows: 0,
         userlessRows: 0,
         durationMs: 2_500,
         slices: 12,
@@ -58,13 +64,63 @@ describe('GET /api/cron/usage-hourly-rollup', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockBuild.mockResolvedValue(summary());
+    mockLock.mockImplementation((async (
+      _name: string,
+      _ttlMs: number,
+      run: () => Promise<unknown>
+    ) => ({
+      locked: false,
+      value: await run(),
+    })) as unknown as typeof withCronRunLock);
   });
 
   test('rejects invalid cron authorization', async () => {
     const response = await GET(request('wrong-secret'));
 
     expect(response.status).toBe(401);
+    expect(mockLock).not.toHaveBeenCalled();
     expect(mockBuild).not.toHaveBeenCalled();
+  });
+
+  test('holds the run lock for longer than the function can run', async () => {
+    await GET(request('cron-secret'));
+
+    expect(mockLock).toHaveBeenCalledTimes(1);
+    const [name, ttlMs] = mockLock.mock.calls[0];
+    expect(name).toBe('usage-hourly-rollup');
+    expect(ttlMs).toBeGreaterThan(maxDuration * 1000);
+  });
+
+  test('skips the run with a 200 while a previous run holds the lock', async () => {
+    mockLock.mockResolvedValue({ locked: true } satisfies CronRunLockResult<never>);
+
+    const response = await GET(request('cron-secret'));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      success: true,
+      summary: { skipped: 'locked' },
+    });
+    expect(mockBuild).not.toHaveBeenCalled();
+    expect(loggedLine(jest.mocked(logExceptInTest))).toEqual({
+      type: 'usage_hourly_rollup',
+      skipped: 'locked',
+    });
+    expect(warnExceptInTest).not.toHaveBeenCalled();
+  });
+
+  test('logs a warning when the run stopped for lack of budget to start another hour', async () => {
+    mockBuild.mockResolvedValue(
+      summary({ remaining: ['2026-11-10T09:00:00.000Z'], stoppedBy: 'insufficient_budget' })
+    );
+
+    await GET(request('cron-secret'));
+
+    expect(loggedLine(jest.mocked(warnExceptInTest))).toMatchObject({
+      remainingCount: 1,
+      stoppedBy: 'insufficient_budget',
+    });
+    expect(logExceptInTest).not.toHaveBeenCalled();
   });
 
   test('builds on the primary within a deadline inside the function duration', async () => {

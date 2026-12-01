@@ -68,9 +68,16 @@ const CATALOG = {
         canonical_model_id: 'openai/gpt-6',
         limit: { context: 400_000, output: 128_000 },
         reasoning: true,
+        reasoning_options: [{ type: 'effort', values: ['none', 'low', 'medium', 'high', 'xhigh'] }],
         modalities: text,
       },
-      'gpt-6-mini': { id: 'gpt-6-mini', name: 'GPT-6 mini', limit: { context: 100_000 } },
+      'gpt-6-mini': {
+        id: 'gpt-6-mini',
+        name: 'GPT-6 mini',
+        limit: { context: 100_000 },
+        // Without the reasoning flag, the options cannot be stored.
+        reasoning_options: [{ type: 'effort', values: ['low', 'high'] }],
+      },
       'gpt-6-nano': { id: 'gpt-6-nano', limit: { context: 0, output: 0 } },
       'gpt-6.mini': { id: 'GPT-6.mini', name: 'Collides' },
     },
@@ -286,6 +293,21 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
       context_length: 200_000,
       max_completion_tokens: 32_000,
     });
+  });
+
+  test('keeps the reasoning options models.dev states for a reasoning model', async () => {
+    const proposal = await propose('openai');
+
+    expect(modelById(proposal.definition.models, 'gpt-6').reasoning_options).toEqual([
+      { type: 'effort', values: ['none', 'low', 'medium', 'high', 'xhigh'] },
+    ]);
+    expect(modelById(proposal.definition.models, 'gpt-6-mini')).not.toHaveProperty(
+      'reasoning_options'
+    );
+    expect(modelById(proposal.definition.models, 'gpt-6-nano')).not.toHaveProperty(
+      'reasoning_options'
+    );
+    toValidDefinition(proposal);
   });
 
   test('strips a trailing slash from the models.dev API root and sets the reasoning format', async () => {

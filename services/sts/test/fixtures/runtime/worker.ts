@@ -20,7 +20,7 @@ import { IdentityVerifier } from '../../../src/identity/verify';
 import { workloadPolicyHash } from '../../../src/policy';
 import { loadPolicies } from '../../../src/policy/load';
 import type { MintAuthority } from '../../../src/tokens/mint';
-import type { BuildBundleRequest, FillResult, VersionedWorkloadBundle } from '../../../src/types';
+import type { BuildBundleRequest, VersionedFillResult } from '../../../src/types';
 import { createProvider, providerFetch, signToken } from '../../worker/support';
 
 export { BundleDO, DenialDO, DeployTokenDO, LeaseDO } from '../../../src/index';
@@ -180,9 +180,7 @@ export class RefresherDO extends StsRefresherDO {
     return await slowCall(calls.webhook, () => super.webhookSecret());
   }
 
-  override async buildBundleV2({
-    workload,
-  }: BuildBundleRequest): Promise<FillResult<VersionedWorkloadBundle>> {
+  override async buildBundleV2({ workload }: BuildBundleRequest): Promise<VersionedFillResult> {
     await scheduler.wait(SLOW_FILL_MS);
     fillsBuilt += 1;
     return {

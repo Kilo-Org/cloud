@@ -56,15 +56,20 @@ async function post(
   };
 }
 
-async function postRevocation(route: string, body: unknown, scope = UTS_AUTHORITY_SCOPE) {
-  let answer = await post(route, body, { scope });
+async function postRevocation(
+  route: string,
+  body: unknown,
+  scope = UTS_AUTHORITY_SCOPE,
+  url = enabled
+) {
+  let answer = await post(route, body, { scope, url });
   for (
     let attempt = 0;
     answer.status === 503 && answer.retry === '2' && attempt < 6;
     attempt += 1
   ) {
     await delay(2_000);
-    answer = await post(route, body, { scope });
+    answer = await post(route, body, { scope, url });
   }
   return answer;
 }
@@ -245,15 +250,42 @@ try {
      FROM (VALUES ($2::bytea, 'email_code'::uts.auth_method), ($3::bytea, 'oauth'::uts.auth_method)) AS fixture(hash, method)`,
     [mailboxSubject, randomBytes(32), randomBytes(32)]
   );
-  const moved = await postRevocation(`${UTS_AUTHORITY_PATH_PREFIX}email`, {
+  for (const feed of [0, 1]) {
+    const paused = await fetch(new URL('/__dev/feed/stop', enabled), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ feed, seconds: 30 }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(paused.status, 200);
+    await paused.body?.cancel();
+  }
+  const move = {
     operation_id: randomUUID(),
     subject: mailboxSubject,
     actor: 'system:e2e',
     source_version: 5,
     primary_email: `${randomUUID()}@example.test`,
     move: { kind: 'unconfirmed' },
+  };
+  const emailPath = `${UTS_AUTHORITY_PATH_PREFIX}email`;
+  assert.deepEqual(await post(emailPath, move), {
+    status: 503,
+    retry: '2',
+    body: { error: 'temporarily_unavailable' },
   });
-  assert.equal(moved.status, 200);
+  const receipt = await admin.query<{ feed_entries: unknown }>(
+    'SELECT feed_entries FROM uts.subject_operations WHERE operation_id = $1',
+    [move.operation_id]
+  );
+  assert(Array.isArray(receipt.rows[0]?.feed_entries) && receipt.rows[0].feed_entries.length > 0);
+  // The disabled Worker has independent live feed objects; it can republish the frozen receipt.
+  assert.deepEqual(await postRevocation(emailPath, move, UTS_AUTHORITY_SCOPE, disabled), {
+    status: 200,
+    retry: null,
+    body: { outcome: 'already_applied', operation_id: move.operation_id, mailbox_action: 'confirm_with_existing_method' },
+  });
   const sessions = await admin.query(
     'SELECT status::text, amr::text AS method FROM uts.browser_sessions WHERE account_id = $1 ORDER BY method',
     [mailboxSubject]

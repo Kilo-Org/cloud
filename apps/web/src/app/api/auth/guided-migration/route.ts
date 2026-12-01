@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { isSameOrigin } from '@/lib/auth/same-origin';
 import { guidedMigrationEnvironment, MOVE_ACCOUNT_PATH } from '@/lib/auth/guided-migration-config';
@@ -23,10 +24,26 @@ export async function POST(request: Request) {
   } catch {
     // An unavailable authority or mail store cannot authorize the move.
   }
-  if (request.headers.get('accept') === 'application/json')
-    return NextResponse.json(result, { headers });
+  if (result.kind === 'launch') {
+    const launch = new URL(result.url);
+    const nonce = randomBytes(16).toString('base64');
+    return new Response(
+      `<!doctype html><html lang="en"><meta charset="utf-8"><title>Continue to sign-in</title>
+      <form id="reconnect" method="post" action="${launch.href}">
+        <input type="hidden" name="launch_token" value="${result.token}">
+        <button type="submit">Continue to sign-in</button>
+      </form><script nonce="${nonce}">document.getElementById('reconnect').requestSubmit()</script></html>`,
+      {
+        headers: {
+          ...headers,
+          'Content-Type': 'text/html; charset=utf-8',
+          'Referrer-Policy': 'origin',
+          'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; form-action ${launch.origin}; frame-ancestors 'none'; base-uri 'none'`,
+        },
+      }
+    );
+  }
   const target = new URL(MOVE_ACCOUNT_PATH, request.url);
-  if (result.kind !== 'view')
-    target.searchParams.set('result', result.kind === 'launch' ? 'failed' : result.kind);
+  if (result.kind !== 'view') target.searchParams.set('result', result.kind);
   return NextResponse.redirect(target, { status: 303, headers });
 }

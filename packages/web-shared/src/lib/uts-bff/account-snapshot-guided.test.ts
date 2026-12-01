@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { kilocode_users, user_auth_provider } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  organization_memberships,
+  organizations,
+  user_auth_provider,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { loadGuidedUtsAccountSnapshot, loadUtsAccountSnapshot } from './account-snapshot';
@@ -92,6 +97,84 @@ it('keeps the original app account and untouched methods with the verified new s
       outcome: 'no_available_account',
     });
   } finally {
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});
+
+it('requires the current company policy and direct membership for a WorkOS replacement', async () => {
+  const user = await insertTestUser({
+    google_user_email: 'company-guided@company-fixture.example.test',
+  });
+  const appOrganizationId = randomUUID();
+  const workos = { appOrganizationId, workosOrganizationId: 'org_owned_fixture' };
+  const lifted = {
+    replacements: [
+      {
+        provider: 'workos',
+        oldSubject: 'legacy-workos-fixture',
+        subject: 'new-workos-fixture',
+        workosConnectionId: 'conn_owned_fixture',
+      },
+    ],
+    confirmedPrimaryEmail: user.google_user_email,
+    workos,
+  } as const;
+  try {
+    await db
+      .insert(organizations)
+      .values({
+        id: appOrganizationId,
+        name: 'Owned company fixture',
+        sso_domain: 'company-fixture.example.test',
+      });
+    await db
+      .insert(user_auth_provider)
+      .values({
+        kilo_user_id: user.id,
+        provider: 'workos',
+        provider_account_id: 'legacy-workos-fixture',
+        email: user.google_user_email,
+        avatar_url: '',
+      });
+    await expect(loadGuidedUtsAccountSnapshot(user.id, lifted)).resolves.toEqual({
+      outcome: 'company',
+      status: 'misconfigured',
+    });
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: appOrganizationId, kilo_user_id: user.id, role: 'member' });
+    await expect(
+      loadGuidedUtsAccountSnapshot(user.id, {
+        ...lifted,
+        workos: { ...workos, appOrganizationId: randomUUID() },
+      })
+    ).resolves.toEqual({ outcome: 'company', status: 'required' });
+    await expect(loadGuidedUtsAccountSnapshot(user.id, lifted)).resolves.toMatchObject({
+      outcome: 'snapshot',
+      snapshot: {
+        app_user_id: user.id,
+        sso_authority: {
+          app_organization_id: appOrganizationId,
+          workos_organization_id: 'org_owned_fixture',
+          workos_connection_id: 'conn_owned_fixture',
+          role: 'member',
+        },
+        verified_identities: [
+          {
+            provider: 'workos',
+            provider_subject: 'new-workos-fixture',
+            legacy_provider_subject: 'legacy-workos-fixture',
+            verified_email: null,
+          },
+        ],
+      },
+    });
+  } finally {
+    await db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.organization_id, appOrganizationId));
+    await db.delete(organizations).where(eq(organizations.id, appOrganizationId));
     await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
     await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
   }

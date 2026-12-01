@@ -33,7 +33,10 @@ function baseProxy(request: NextRequestWithAuth) {
 
   const cspHeaderName = getContentSecurityPolicyHeaderName(getContentSecurityPolicyMode());
   const guided =
-    request.nextUrl.pathname === MOVE_ACCOUNT_PATH ? guidedMigrationEnvironment() : null;
+    request.nextUrl.pathname === MOVE_ACCOUNT_PATH ||
+    (request.method === 'POST' && request.nextUrl.pathname === '/api/auth/guided-migration')
+      ? guidedMigrationEnvironment()
+      : null;
   if (cspHeaderName) {
     response.headers.set(
       cspHeaderName,

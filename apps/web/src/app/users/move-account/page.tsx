@@ -8,7 +8,7 @@ import {
   PREVIOUS_SIGN_IN_PATH,
 } from '@/lib/auth/guided-migration-config';
 import { getGuidedMigrationScreen } from '@/lib/auth/guided-migration';
-import { ChooseMethodButton, ReconnectButton } from './actions';
+import { ChooseMethodButton } from './actions';
 import { Guidance } from './guidance';
 const providerNames = {
   anaconda: 'Anaconda',
@@ -30,9 +30,18 @@ function ActionLink({ href, children }: { href: string; children: ReactNode }) {
   );
 }
 
-function Action({ action, children }: { action: string; children: ReactNode }) {
+function Action({
+  action,
+  children,
+  selection,
+}: {
+  action: string;
+  children: ReactNode;
+  selection?: string;
+}) {
   return (
     <form action={endpoint} method="post" className="flex flex-col gap-3">
+      {selection && <input type="hidden" name="selection" value={selection} />}
       <Button type="submit" name="action" value={action}>
         {children}
       </Button>
@@ -178,7 +187,9 @@ export default async function MoveAccountPage({
             {screen.hasAttempt ? (
               <Action action="cancel">Try again</Action>
             ) : (
-              <ReconnectButton selection={screen.selection}>Continue with SSO</ReconnectButton>
+              <Action action="start" selection={screen.selection}>
+                Continue with SSO
+              </Action>
             )}
           </Guidance>
         );
@@ -204,7 +215,9 @@ export default async function MoveAccountPage({
           {screen.hasAttempt ? (
             <Action action="cancel">Try again</Action>
           ) : (
-            <ReconnectButton selection={screen.selection}>{action}</ReconnectButton>
+            <Action action="start" selection={screen.selection}>
+              {action}
+            </Action>
           )}
         </Guidance>
       );

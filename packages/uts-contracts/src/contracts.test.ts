@@ -6,7 +6,7 @@ import {
   jwtVerify,
   SignJWT,
 } from 'jose';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import {
   UTS_ENDPOINTS,
   UTS_JWKS_MAX_AGE_SECONDS,
@@ -53,6 +53,7 @@ import {
   UTS_FEED_READ_SCOPE,
   UTS_FEED_READER_ENTRYPOINT,
   UTS_FEED_READS_ENTRYPOINT,
+  type FeedFetch,
   type FeedReaderBinding,
   type RevocationListWire,
 } from './revocation';
@@ -457,6 +458,30 @@ describe('revocation feed shapes', () => {
     await expect(sources.feed.list('known', signal)).rejects.toThrow('stub list threw');
     await expect(sources.bootstrap(signal)).rejects.toThrow('stub bootstrap threw');
     await expect(sources.jwks(signal)).rejects.toThrow('stub jwks threw');
+  });
+
+  it('requires the caller to supply the authenticated HTTPS fetcher', () => {
+    expectTypeOf<typeof httpsFeedSources>().parameters.toEqualTypeOf<[string, FeedFetch]>();
+  });
+
+  it('refuses HTTPS feed reads without a fetcher and makes no anonymous request', async () => {
+    const fetch = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() => Promise.resolve(new Response('anonymous response')));
+    try {
+      // @ts-expect-error A JavaScript caller can omit the required fetcher.
+      const sources = httpsFeedSources('https://feed.example');
+      const signal = new AbortController().signal;
+      const outcomes = await Promise.allSettled([
+        sources.feed.head(signal),
+        sources.feed.list(THUMBPRINT, signal),
+        sources.bootstrap(signal),
+      ]);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(outcomes.map(outcome => outcome.status)).toEqual(['rejected', 'rejected', 'rejected']);
+    } finally {
+      fetch.mockRestore();
+    }
   });
 
   it('read the feed over HTTPS and refuse a non-200 answer', async () => {

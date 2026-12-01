@@ -16,6 +16,7 @@
     // STS bundle over the `STS` binding and never falls back; `development` (local dev sets it in
     // .dev.vars) reads the Secrets Store binding below. Any other value refuses every read.
     "WORKER_ENV": "production",
+    "USER_BEARER_ACCEPT": "legacy-and-uts",
   },
   "routes": [
     {
@@ -54,6 +55,12 @@
       "binding": "STS",
       "service": "sts",
       "entrypoint": "SecretsBroker",
+      "props": { "caller": "event-service" },
+    },
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
       "props": { "caller": "event-service" },
     },
   ],

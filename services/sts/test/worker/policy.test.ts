@@ -924,6 +924,54 @@ secrets: [APP_ONE_SECRET]
       );
     });
 
+    it('keeps explicit target grants separate and includes their assignment in the staging hash', async () => {
+      const source = vercel({
+        environments: '[production, staging]',
+        vercelEnvironments: '[production, preview, { customEnvironmentId: env_S1 }]',
+      });
+      const withGrants = (custom: string, preview: string) =>
+        loadPolicies({
+          'web.yaml': `${source}environmentGrants:
+  custom:env_S1:
+    secrets: [${custom}]
+  preview:
+    secrets: [${preview}]
+`,
+        });
+      const index = withGrants('APP_STAGING_KEY', 'APP_PREVIEW_KEY');
+      expect(index.get('staging', 'web', 'custom:env_S1')?.secrets).toEqual(['APP_STAGING_KEY']);
+      expect(index.get('staging', 'web', 'preview')?.secrets).toEqual(['APP_PREVIEW_KEY']);
+      expect(index.get('staging', 'web', 'custom:env_S2')).toBeNull();
+      expect(index.get('production', 'web', 'preview')).toBeNull();
+      expect(index.get('production', 'web')?.secrets).toEqual(['APP_ONE_SECRET']);
+      const swapped = withGrants('APP_PREVIEW_KEY', 'APP_STAGING_KEY');
+      expect(await swapped.hash('staging')).not.toBe(await index.hash('staging'));
+      expect(await swapped.hash('production')).toBe(await index.hash('production'));
+      expect(await swapped.workloadHash('staging', 'web')).toBe(
+        await index.workloadHash('staging', 'web')
+      );
+      expect(await swapped.workloadHash('staging', 'web', 'preview')).not.toBe(
+        await index.workloadHash('staging', 'web', 'preview')
+      );
+    });
+
+    it.each([
+      ['staging', '[APP_SECRET]', 'must name an exact deployment target'],
+      ['custom:env_Other', '[APP_SECRET]', 'does not name a listed Vercel target'],
+      ['preview', '[APP_SECRET]', 'does not name a listed Vercel target'],
+      ['custom:env_S1', '[]', 'grants nothing'],
+      ['custom:env_S1', '[APP_SECRET, APP_SECRET]', 'secrets contains a duplicate'],
+    ])('validates the %s grant against the identity and its own lists', (key, secrets, message) => {
+      const source = vercel({
+        environments: '[staging, production]',
+        vercelEnvironments: '[production, { customEnvironmentId: env_S1 }]',
+      });
+      expectThrow(
+        { 'web.yaml': `${source}environmentGrants:\n  ${key}:\n    secrets: ${secrets}\n` },
+        message
+      );
+    });
+
     it('derives the issuer from the team slug and refuses the team id form', () => {
       for (const issuer of ['https://oidc.vercel.com/team_Acme1', 'https://oidc.vercel.com/acme']) {
         expectThrow(
@@ -1024,7 +1072,7 @@ secrets: [APP_ONE_SECRET]
         },
         'Vercel environment custom:env_S1 may only read staging, which the policy does not grant'
       );
-      // A policy listing staging alone is served by both.
+      // Both can be listed on staging STS; each still requires its own grant.
       expect(() =>
         loadPolicies({
           'web.yaml': vercel({
@@ -1161,7 +1209,7 @@ secrets: [APP_TWO_SECRET]
     expect(policyFor('production', 'not-a-workload')).toBeNull();
   });
 
-  it('binds ai-gateway to kilocode-ai-gateway production, staging and previews, with no UTS feed, the internal key, database URLs and web scopes outside production, and Bouncer in production only', () => {
+  it('keeps the gateway production and custom staging grants separate', () => {
     const gateway = policyFor('production', 'ai-gateway');
     expect(gateway?.identity).toEqual({
       kind: 'vercel-oidc',
@@ -1360,6 +1408,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'community-contributions-dashboard:opencode.sync': 'CI',
     'github-relay:migration-proxy.read': 'staging-only relay',
     [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope]: 'ungranted relay mint proof',
+    'audit-relay:credential-issuance.publish': 'C4 receipt ingress; no mint grant until enrollment',
   };
   /** Registered C1 scopes that no policy grants yet, each with the reason and what grants it. */
   const CLOUD_AGENT_NEXT_UNGRANTED =
@@ -1747,7 +1796,7 @@ scopes: ['gateway:models.read']
     );
     expectEnvironmentThrow(
       `${allEnvironments}environmentGrants:\n  preview:\n    secrets: [APP_ONE_EXTRA]\n`,
-      'does not match the policy schema'
+      'does not name a listed Vercel target'
     );
     expectEnvironmentThrow(
       `${allEnvironments}environmentGrants:\n  development:\n    secrets: [APP_ONE_EXTRA]\n`,

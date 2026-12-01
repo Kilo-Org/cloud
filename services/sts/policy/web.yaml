@@ -1,7 +1,7 @@
 # The web app (Vercel project kilocode-app). Its STS canary route mints usage-ingest:sts.canary
 # with the function's own OIDC token, exchanged for the STS audience (decision D6c). Production
-# STS serves Vercel production; staging STS serves the custom environment staging and previews
-# (design 6.2), and the Vercel development environment is never accepted. Its /api/exa route
+# STS serves Vercel production; staging STS serves this project's custom staging environment.
+# The Vercel development environment is never accepted. Its /api/exa route
 # publishes Exa usage to usage-ingest's /exa-usage (usage-ingest:usage.publish); its security agent
 # writes API metrics to o11y (o11y:api-metrics.write), and its admin alerts router reads and
 # changes o11y's alerting configuration (o11y:alerting.read, o11y:alerting.write).
@@ -46,20 +46,26 @@ scopes:
 # (kilo-chat:messages.post-as-user) are a production grant, like every phase 2 C1 grant; another
 # environment gets them by adding its key.
 # INTERNAL_API_SECRET, staging and production only: the internal API secret read under
-# SECRETS_SOURCE=sts (packages/web-shared/src/lib/sts-secret-reader.ts). A preview reads it too
-# now that a preview runs on staging STS.
+# SECRETS_SOURCE=sts (packages/web-shared/src/lib/sts-secret-reader.ts).
 # The four database URLs, staging and production only (decision D67): POSTGRES_URL, the primary
 # (packages/db/src/database-url.ts), and the three read replica URLs of
 # packages/web-shared/src/lib/read-replicas.ts, which packages/web-shared/src/lib/drizzle.ts
 # connects with, for their read under SECRETS_SOURCE=sts; that reader change is in the
 # secrets-cutover PR. A granted name that comes back `missing` is a configuration error for the
 # reader to report: a missing EU replica keeps today's behaviour and never routes EU reads to the
-# primary. A preview reads them too now that a preview runs on staging STS.
+# primary.
 environmentGrants:
-  staging:
+  custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b:
     audiences:
+      - usage-ingest
+      - o11y
       - uts-feed
     scopes:
+      - usage-ingest:sts.canary
+      - usage-ingest:usage.publish
+      - o11y:api-metrics.write
+      - o11y:alerting.read
+      - o11y:alerting.write
       - uts-feed:revocation.read
     secrets:
       - INTERNAL_API_SECRET

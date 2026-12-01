@@ -16,6 +16,7 @@ import { identityStoreBinding } from './grants/binding';
 import { authorizationServerMetadata } from './metadata/authorization-server';
 import { protectedResourceMetadata } from './metadata/protected-resource';
 import { type HandoffChoice, handleOAuthRequest, oauthService } from './oauth/routes';
+import type { RecordMintCompletion } from './oauth/token-endpoint';
 import type { AddressWindows } from './pat/address-limit';
 import { identityStorePatLookup, lookupPatHash, patStoreBinding } from './pat/lookup';
 import { type PatProbeDeps, handlePatProbe } from './pat/probe';
@@ -61,6 +62,7 @@ export type MintOptions = {
   botTokenCallers: ServiceTokenVerifier;
   metadataFetcher: MetadataFetcher;
   stsCallers: StsCallerVerifier | null;
+  recordMintCompletion?: RecordMintCompletion;
 };
 
 /** The deployed options; the STS checks need the request's context (`deployedStsCallers`). */
@@ -219,6 +221,7 @@ export async function handleRequest(
     return webClientUnavailable();
   }
   const internal = await handleInternalRequest(request, pathname, {
+    authoritySyncEnabled: env.UTS_AUTHORITY_SYNC_MODE === 'on',
     serviceTokens: mint.serviceTokens,
     subjects: subjectDeps(env, ctx, config),
   });

@@ -393,8 +393,10 @@ identity:
   projectName: probe-web
   environments: [preview]
 secrets: []
-audiences: [runtime-target]
-scopes: ['runtime-target:probe.read']
+environmentGrants:
+  preview:
+    audiences: [runtime-target]
+    scopes: ['runtime-target:probe.read']
 `,
         },
         { scopeRegistry: RUNTIME_SCOPES }

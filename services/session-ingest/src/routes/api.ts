@@ -20,6 +20,7 @@ import {
 } from '@kilocode/session-ingest-contracts';
 
 import type { Env } from '../env';
+import type { KiloJwtAuthVariables } from '../middleware/kilo-jwt-auth';
 import {
   activeOrganizationJoinCondition,
   organizationMembershipJoinCondition,
@@ -60,10 +61,7 @@ import {
 
 export type ApiContext = {
   Bindings: Env;
-  Variables: {
-    user_id: string;
-    deletionAudience?: boolean;
-  };
+  Variables: KiloJwtAuthVariables;
 };
 
 export const api = new Hono<ApiContext>();
@@ -278,6 +276,7 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
   // This is intentionally minimal; we only need a working Hyperdrive -> Postgres path.
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const kiloUserId = c.get('user_id');
+  const personalOnly = c.get('userBearer') === 'uts';
 
   const result = await db.transaction(async tx => {
     if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
@@ -295,11 +294,29 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
       })
       .returning();
 
+    if (personalOnly && !createdRow) {
+      const [personal] = await tx
+        .select({ id: cli_sessions_v2.session_id })
+        .from(cli_sessions_v2)
+        .where(
+          and(
+            eq(cli_sessions_v2.session_id, body.sessionId),
+            eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+            isNull(cli_sessions_v2.organization_id)
+          )
+        )
+        .limit(1);
+      if (!personal) return { status: 'session_not_found' } as const;
+    }
+
     return { status: 'admitted', createdRow } as const;
   });
 
   if (result.status === 'not_admitted') {
     return c.json({ success: false, error: 'User account not found' }, 403);
+  }
+  if (result.status === 'session_not_found') {
+    return c.json({ success: false, error: 'session_not_found' }, 404);
   }
 
   const { createdRow } = result;
@@ -628,7 +645,10 @@ api.get('/session/:sessionId/export', async c => {
   }
 
   const kiloUserId = c.get('user_id');
-  const result = await getSessionExport(c.env, parsed.data, kiloUserId, upToMessageId);
+  const result = await getSessionExport(c.env, parsed.data, kiloUserId, {
+    upToMessageId,
+    personalOnly: c.get('userBearer') === 'uts',
+  });
 
   if (result.status !== 'ok') {
     return c.json({ success: false, error: result.status }, 404);
@@ -655,9 +675,11 @@ api.get('/session/:sessionId/diff', async c => {
   }
 
   const kiloUserId = c.get('user_id');
+  const personalOnly = c.get('userBearer') === 'uts';
   const session = await resolveAccessibleKiloSession(c.env, {
     kiloUserId,
     kiloSessionId: parsed.data,
+    ...(personalOnly && { personalOnly }),
   });
   if (!session) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
@@ -848,7 +870,9 @@ api.get('/session/:sessionId/messages', async c => {
       and(
         eq(cli_sessions_v2.session_id, inputParse.data.kiloSessionId),
         eq(cli_sessions_v2.kilo_user_id, kiloUserId),
-        personalOrInheritedOrganizationCondition(cli_sessions_v2.organization_id)
+        c.get('userBearer') === 'uts'
+          ? isNull(cli_sessions_v2.organization_id)
+          : personalOrInheritedOrganizationCondition(cli_sessions_v2.organization_id)
       )
     )
     .limit(1);
@@ -1010,9 +1034,11 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
 
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const kiloUserId = c.get('user_id');
+  const personalOnly = c.get('userBearer') === 'uts';
   const accessibleSession = await resolveAccessibleKiloSession(c.env, {
     kiloUserId,
     kiloSessionId: parsed.data,
+    ...(personalOnly && { personalOnly }),
   });
   if (!accessibleSession) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
@@ -1056,6 +1082,7 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
         sessionId: parsed.data,
         publicId,
         ...shareOptions.data,
+        ...(personalOnly && { personalOnly }),
       },
       { now: () => new Date(sharedAt) },
       requestContext(c)
@@ -1076,7 +1103,8 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
         .where(
           and(
             eq(cli_sessions_v2.session_id, parsed.data),
-            eq(cli_sessions_v2.kilo_user_id, kiloUserId)
+            eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+            personalOnly ? isNull(cli_sessions_v2.organization_id) : undefined
           )
         )
         .limit(1)
@@ -1152,9 +1180,11 @@ api.post('/session/:sessionId/unshare', async c => {
 
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const kiloUserId = c.get('user_id');
+  const personalOnly = c.get('userBearer') === 'uts';
   const accessibleSession = await resolveAccessibleKiloSession(c.env, {
     kiloUserId,
     kiloSessionId: parsed.data,
+    ...(personalOnly && { personalOnly }),
   });
 
   if (!accessibleSession) {
@@ -1168,7 +1198,8 @@ api.post('/session/:sessionId/unshare', async c => {
       .where(
         and(
           eq(cli_sessions_v2.session_id, parsed.data),
-          eq(cli_sessions_v2.kilo_user_id, kiloUserId)
+          eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+          personalOnly ? isNull(cli_sessions_v2.organization_id) : undefined
         )
       )
       .limit(1)

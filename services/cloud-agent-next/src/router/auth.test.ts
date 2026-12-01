@@ -6,6 +6,7 @@ import { z } from 'zod';
 import {
   cloudAgentAuthorityProcedure,
   cloudAgentManagedProcedure,
+  cloudAgentSessionReadProcedure,
   internalApiProtectedProcedure,
   protectedProcedure,
   publicProcedure,
@@ -240,7 +241,10 @@ describe('Cloud Agent management procedures', () => {
     expiresAt: Math.floor(Date.now() / 1000) + 3600,
   };
   const managementRouter = t.router({
-    getSession: cloudAgentManagedProcedure.input(z.unknown()).query(({ input }) => input),
+    getSession: cloudAgentSessionReadProcedure.input(z.unknown()).query(({ input }) => input),
+    getMessageResult: cloudAgentManagedProcedure.query(() => 'unreachable'),
+    start: protectedProcedure.mutation(() => 'unreachable'),
+    updateSession: internalApiProtectedProcedure.mutation(() => 'unreachable'),
     listChildSessions: cloudAgentAuthorityProcedure.input(z.unknown()).query(({ input }) => input),
   });
   const context = (withAuthority = true): TRPCContext => ({
@@ -250,7 +254,6 @@ describe('Cloud Agent management procedures', () => {
     authToken: 'verified-management-fixture',
     ...(withAuthority ? { cloudAgentAuthority: authority } : {}),
   });
-
   beforeEach(() => {
     assertCloudAgentManagementRequestMock.mockReset();
     assertCloudAgentManagementRequestMock.mockResolvedValue(undefined);
@@ -281,6 +284,23 @@ describe('Cloud Agent management procedures', () => {
         .getSession({ cloudAgentSessionId: 'workspace_child' })
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     expect(assertCloudAgentManagementRequestMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps the verified read identity out of ordinary, managed, and internal procedures', async () => {
+    const caller = managementRouter.createCaller({
+      ...context(false),
+      env: { INTERNAL_API_SECRET: 'internal-fixture' } as TRPCContext['env'],
+      request: new Request('https://worker.test/trpc/updateSession', {
+        headers: { 'x-internal-api-key': 'internal-fixture' },
+      }),
+      userId: '',
+      authToken: '',
+      utsSessionReaderUserId: 'owner',
+    });
+    await expect(caller.getSession('only this read')).resolves.toBe('only this read');
+    await expect(caller.getMessageResult()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(caller.start()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(caller.updateSession()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });
 
   it('rejects management-list callers without an authority', async () => {

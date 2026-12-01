@@ -1,11 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import {
-  createUtsUserGate,
-  userBearerAcceptance,
-  userBearerFamily,
-  type UserBearerDecision,
-  type UserBearerEnv,
-} from '../src/index';
+import * as runtime from '../src/index';
+import type { UserBearerDecision, UserBearerEnv } from '../src/index';
 import {
   FIXTURE_BLOCKED_SUBJECT,
   FIXTURE_CLIENT,
@@ -16,6 +11,8 @@ import {
   type FixtureClaims,
   type UtsFixture,
 } from '../src/testing';
+
+const { createUtsUserGate, userBearerAcceptance, userBearerFamily } = runtime;
 
 const AUDIENCE = 'example-service';
 const READ = `${AUDIENCE}:things.read`;
@@ -151,6 +148,20 @@ describe('modes route each family to one verifier', () => {
     expect(uts.headers.get('cache-control')).toBe('no-store');
     expect(uts.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
     expect(fixture.calls).toEqual({ head: 0, list: 0, bootstrap: 0, jwks: 0 });
+  });
+});
+
+describe('signed feed fixtures', () => {
+  it('keeps fixture controls out of the production entry point', () => {
+    expect(runtime).not.toHaveProperty('createUtsFixture');
+    expect(runtime).not.toHaveProperty('setHeadAgeSeconds');
+  });
+
+  it('refuses a cold token with a signed head beyond the grace period', async () => {
+    const { fixture, decide } = await setup();
+    fixture.setHeadAgeSeconds(601);
+    expect((await refusal(decide(await read(fixture)))).status).toBe(503);
+    expect(fixture.calls.bootstrap).toBe(1);
   });
 });
 

@@ -4,13 +4,23 @@ import {
   SESSION_INGEST_AUDIENCE,
   SESSION_INGEST_USER_DELETION_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { verifyKiloBearerOrInternalAssertionAgainstCurrentPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import {
+  findKiloUserPepper,
+  verifyKiloBearerOrInternalAssertionAgainstCurrentPepper,
+} from '@kilocode/worker-utils/kilo-token-auth';
 import {
   CloudAgentNextRuntimeAuthorizationClaimSchema,
   RUNTIME_PROXY_ATTESTATION_HEADER,
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
-import { decodeJwt } from 'jose';
+import { decodeJwt, decodeProtectedHeader } from 'jose';
+import {
+  createUtsUserGate,
+  userBearerAcceptance,
+  userBearerFamily,
+} from '@kilocode/worker-uts-auth';
+import { signerOfTokenKid } from '@kilocode/uts-contracts';
+import { PAT_PREFIX } from '@kilocode/verify';
 
 import type { Env } from '../env';
 import { readSessionIngestSecret } from '../secrets';
@@ -20,7 +30,39 @@ import { resolveConnectionTicket } from '../dos/connection-ticket';
 export type KiloJwtAuthVariables = {
   user_id: string;
   deletionAudience?: boolean;
+  utsRoute?: 'read' | 'write' | 'share';
+  userBearer?: 'uts';
 };
+
+type KiloJwtAuthEnv = { Bindings: Env; Variables: KiloJwtAuthVariables };
+
+const userGate = createUtsUserGate({
+  audience: SESSION_INGEST_AUDIENCE,
+  routes: {
+    read: { scope: 'session-ingest:sessions.read', requiresSession: true, org: 'forbidden' },
+    write: { scope: 'session-ingest:sessions.write', requiresSession: true, org: 'forbidden' },
+    share: { scope: 'session-ingest:sessions.share', requiresSession: true, org: 'forbidden' },
+  },
+});
+
+function userBearerEnv(env: Env) {
+  return { mode: env.USER_BEARER_ACCEPT, environment: env.WORKER_ENV, feed: env.UTS_FEED };
+}
+
+export function userBearerMetadata(env: Env): Response | null {
+  if (userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts !== true) return null;
+  const response = userGate.metadata(userBearerEnv(env));
+  return response.ok ? response : null;
+}
+
+export function selectUtsUserRoute(route: NonNullable<KiloJwtAuthVariables['utsRoute']>) {
+  const method = route === 'read' ? 'GET' : 'POST';
+  return createMiddleware<KiloJwtAuthEnv>((c, next) => {
+    const mode = c.env.USER_BEARER_ACCEPT;
+    if (mode && mode !== 'legacy-only' && c.req.raw.method === method) c.set('utsRoute', route);
+    return next();
+  });
+}
 
 const SESSION_LEAF_DELETE_PATH = /^\/api\/session\/[^/]+$/;
 const CLI_WEBSOCKET_PATH = '/api/user/cli';
@@ -44,14 +86,60 @@ function rejectCliWebsocket(reason: 'missing-token' | 'invalid-token'): Response
   return new Response(null, { status: 101, webSocket: pair[0] });
 }
 
-export const kiloJwtAuthMiddleware = createMiddleware<{
-  Bindings: Env;
-  Variables: KiloJwtAuthVariables;
-}>(async (c, next) => {
-  // One-use web ticket path. The /api/user/web websocket upgrade consumes an
-  // opaque ticket minted by POST /api/user/web-ticket. This branch runs before
-  // the JWT path so a missing ticket is not mistaken for a missing JWT, and so
-  // the Authorization header / ?token= query are never read on this path.
+function refuseUtsBearer(): Response {
+  return Response.json(
+    { success: false, error: 'Invalid or expired token' },
+    { status: 401, headers: { 'cache-control': 'no-store' } }
+  );
+}
+
+// STS and UTS share the EdDSA access-token header. Only invalidation has to
+// distinguish them here; the unverified key namespace can only cause refusal.
+function namesUtsCredential(token: string): boolean {
+  if (token.startsWith(PAT_PREFIX)) return true;
+  try {
+    const { kid } = decodeProtectedHeader(token);
+    return typeof kid === 'string' && signerOfTokenKid(kid) !== null;
+  } catch {
+    return false;
+  }
+}
+
+export const rejectUtsBearerOnInvalidation = createMiddleware<KiloJwtAuthEnv>(async (c, next) => {
+  const mode = c.env.USER_BEARER_ACCEPT;
+  if (!mode || mode === 'legacy-only') return next();
+
+  const token = extractBearerToken(c.req.header('Authorization'));
+  return token && namesUtsCredential(token) ? refuseUtsBearer() : next();
+});
+
+function isUtsFamily(token: string | null | undefined): boolean {
+  return !!token && userBearerFamily(token) === 'uts';
+}
+
+export const rejectUnscopedUtsBearer = createMiddleware<KiloJwtAuthEnv>(async (c, next) => {
+  const mode = c.env.USER_BEARER_ACCEPT;
+  if (!mode || mode === 'legacy-only' || c.get('utsRoute') !== undefined) return next();
+
+  const upgrade = c.req.header('Upgrade') === 'websocket';
+  const headerToken = extractBearerToken(c.req.header('Authorization'));
+  if (!isUtsFamily(headerToken)) {
+    const queryHasUtsBearer =
+      upgrade &&
+      (c.req.path === WEB_WEBSOCKET_PATH
+        ? c.req.queries('token')?.some(isUtsFamily)
+        : headerToken === null && isUtsFamily(c.req.query('token')));
+    if (!queryHasUtsBearer) return next();
+  }
+
+  if (upgrade && c.req.raw.method === 'GET' && c.req.path === CLI_WEBSOCKET_PATH) {
+    return rejectCliWebsocket('invalid-token');
+  }
+  return refuseUtsBearer();
+});
+
+export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, next) => {
+  // An admitted legacy web upgrade consumes only the one-use ticket, not a bearer.
   const websocketUpgrade = c.req.header('Upgrade') === 'websocket';
   if (websocketUpgrade && c.req.path === WEB_WEBSOCKET_PATH) {
     const ticket = c.req.query('ticket');
@@ -70,6 +158,37 @@ export const kiloJwtAuthMiddleware = createMiddleware<{
   }
 
   let token = extractBearerToken(c.req.header('Authorization'));
+  const route = c.get('utsRoute');
+  if (route !== undefined) {
+    const ctx = requestContext(c);
+    const decision = await userGate.decide(token, userBearerEnv(c.env), route, promise =>
+      ctx?.waitUntil(promise)
+    );
+    if (decision.kind === 'refused') {
+      console.warn({ event: 'session_ingest_user_bearer_refused', route, reason: decision.reason });
+      return decision.response;
+    }
+    if (decision.kind === 'uts') {
+      const userId = decision.caller.userId;
+      let account;
+      try {
+        account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
+      } catch {
+        return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+          'cache-control': 'no-store',
+          'retry-after': '5',
+        });
+      }
+      if (!account || account.blocked) {
+        return c.json({ success: false, error: 'Invalid or expired token' }, 401, {
+          'cache-control': 'no-store',
+        });
+      }
+      c.set('user_id', userId);
+      c.set('userBearer', 'uts');
+      return next();
+    }
+  }
   if (!token && websocketUpgrade) {
     token = c.req.query('token') ?? null;
   }

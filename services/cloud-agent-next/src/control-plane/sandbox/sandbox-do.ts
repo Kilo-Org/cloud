@@ -1493,7 +1493,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   /**
-   * Periodic and final archives use the same route. Only the allocation's
+   * Periodic and final archives use the same admission rule. Only the allocation's
    * stop state can give an archive a rate exemption.
    */
   async reserveLogUpload(

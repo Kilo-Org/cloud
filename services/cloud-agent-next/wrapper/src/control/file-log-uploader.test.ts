@@ -15,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import {
+  CONTROL_FINAL_LOG_ARCHIVE_NAME,
   CONTROL_LOG_ARCHIVE_NAME,
   CONTROL_LOG_MAX_ARCHIVE_BYTES,
 } from '../../../src/shared/control-diagnostics.js';
@@ -87,7 +88,10 @@ describe('control-plane file log archive', () => {
         port: 0,
         async fetch(request) {
           const url = new URL(request.url);
-          if (request.method === 'PUT' && url.pathname === `/logs/${CONTROL_LOG_ARCHIVE_NAME}`) {
+          if (
+            request.method === 'PUT' &&
+            url.pathname === `/logs/${CONTROL_FINAL_LOG_ARCHIVE_NAME}`
+          ) {
             body = Buffer.from(await request.arrayBuffer());
             return new Response(null, { status: 204 });
           }
@@ -261,7 +265,7 @@ describe('control-plane file log archive', () => {
     const request = requests.at(-1);
     expect(request).toBeDefined();
     if (!request) throw new Error('Expected a retained archive');
-    expect(request.url).toEndWith(`/${CONTROL_LOG_ARCHIVE_NAME}`);
+    expect(request.url).toEndWith(`/${CONTROL_FINAL_LOG_ARCHIVE_NAME}`);
     expect(request.init.method).toBe('PUT');
     expect(request.init.redirect).toBe('error');
     expect(request.body.byteLength).toBeLessThanOrEqual(CONTROL_LOG_MAX_ARCHIVE_BYTES);
@@ -615,12 +619,14 @@ describe('control-plane file log archive', () => {
       uploadGrant: 'synthetic-grant',
       wrapperLogPath: files.wrapperLogPath,
       homeRoots: [files.homeRoot],
-      fetch: async (_url, init) => {
+      fetch: async (url, init) => {
         if (++calls === 1) {
+          expect(url).toEndWith(`/${CONTROL_LOG_ARCHIVE_NAME}`);
           if (!init.signal) throw new Error('Missing abort signal');
           periodicStarted.resolve(init.signal);
           return new Promise<Response>(() => {});
         }
+        expect(url).toEndWith(`/${CONTROL_FINAL_LOG_ARCHIVE_NAME}`);
         finalBody = Buffer.from(await new Response(init.body).arrayBuffer());
         return new Response(null, { status: 204 });
       },

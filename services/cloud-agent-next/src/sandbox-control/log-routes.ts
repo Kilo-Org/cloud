@@ -5,6 +5,7 @@ import type { LogUploadKind } from '../control-plane/sandbox/sandbox-do.js';
 import type { HonoContext } from '../hono-context.js';
 import { logger } from '../logger.js';
 import {
+  CONTROL_FINAL_LOG_ARCHIVE_NAME,
   CONTROL_LOG_ARCHIVE_NAME,
   CONTROL_LOG_MAX_ARCHIVE_BYTES,
   CONTROL_LOG_MAX_BATCH_BYTES,
@@ -188,7 +189,7 @@ function bodyReadRejection(c: Context<HonoContext>, error: unknown): Response {
 }
 
 function registerAt(app: Hono<HonoContext>, base: string, identityPath: string): void {
-  app.put(`${base}${identityPath}/${CONTROL_LOG_ARCHIVE_NAME}`, async c => {
+  async function uploadArchive(c: Context<HonoContext>, archiveName: string): Promise<Response> {
     const startedAt = Date.now();
     const authorized = await authorizeLogUpload(c);
     if (authorized instanceof Response) return authorized;
@@ -219,7 +220,7 @@ function registerAt(app: Hono<HonoContext>, base: string, identityPath: string):
     const putStartedAt = Date.now();
     try {
       await c.env.R2_BUCKET.put(
-        `${archivePrefix(authorized.identity)}${CONTROL_LOG_ARCHIVE_NAME}`,
+        `${archivePrefix(authorized.identity)}${archiveName}`,
         body,
         { httpMetadata: { contentType: 'application/gzip' } }
       );
@@ -233,7 +234,11 @@ function registerAt(app: Hono<HonoContext>, base: string, identityPath: string):
       return reject(c, 503, 'Log storage unavailable', 'storage_unavailable');
     }
     return c.body(null, 204);
-  });
+  }
+
+  for (const archiveName of [CONTROL_LOG_ARCHIVE_NAME, CONTROL_FINAL_LOG_ARCHIVE_NAME]) {
+    app.put(`${base}${identityPath}/${archiveName}`, c => uploadArchive(c, archiveName));
+  }
 
   app.put(`${base}${identityPath}/:batchId`, async c => {
     const startedAt = Date.now();

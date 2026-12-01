@@ -477,10 +477,19 @@ export async function forwardResolvedScmCapability(
   );
   if (!result || 'rejected' in result) {
     if (capability.provider === 'github') await request.body?.cancel().catch(() => undefined);
-    if (!result) return unavailable();
-    return taskAuthorization && result.rejected !== 'source_unavailable'
-      ? new Response('GitHub request is outside the task policy', { status: 403 })
-      : unavailable();
+    if (!result || capability.provider !== 'github') return unavailable();
+    switch (result.rejected) {
+      case 'source_unavailable':
+      case 'capability_configuration_error':
+      case 'repository_permissions_unavailable':
+        return unavailable();
+      case 'container_mismatch':
+        return new Response('GitHub authorization denied', { status: 403 });
+      default:
+        return taskAuthorization
+          ? new Response('GitHub request is outside the task policy', { status: 403 })
+          : unavailable();
+    }
   }
   let response: Response;
   try {

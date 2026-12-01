@@ -233,19 +233,30 @@ export class GitHubTaskResources {
       .object({
         data: z.object({
           node: z.object({
-            __typename: z.enum(['PullRequest', 'Issue']),
-            repository: z.object({ databaseId: z.number().int().positive() }),
+            __typename: z.string().min(1),
+            repository: z.unknown().optional(),
           }),
         }),
       })
       .safeParse(value);
+    const node = parsed.success ? parsed.data.data.node : undefined;
     if (
-      !parsed.success ||
-      parsed.data.data.node.repository.databaseId !== grant.repository.id ||
-      (check.kind === 'repository-pull-request-node' &&
-        parsed.data.data.node.__typename !== 'PullRequest') ||
-      (check.kind === 'repository-issue-node' && parsed.data.data.node.__typename !== 'Issue')
+      node &&
+      ((node.__typename !== 'PullRequest' && node.__typename !== 'Issue') ||
+        (check.kind === 'repository-pull-request-node' && node.__typename !== 'PullRequest') ||
+        (check.kind === 'repository-issue-node' && node.__typename !== 'Issue'))
     )
+      throw new GitHubTaskResourceError('operation_not_allowed');
+    const repository = z
+      .object({ databaseId: z.number().int().positive() })
+      .safeParse(node?.repository);
+    if (!repository.success) {
+      const errors = z.object({ errors: z.array(z.unknown()).nonempty() }).safeParse(value);
+      throw new GitHubTaskResourceError(
+        errors.success ? 'source_unavailable' : 'operation_not_allowed'
+      );
+    }
+    if (repository.data.databaseId !== grant.repository.id)
       throw new GitHubTaskResourceError('operation_not_allowed');
   }
 

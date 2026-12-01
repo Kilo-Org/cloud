@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createControlPlaneCredential } from '../sandbox-control/managed-credential.js';
-import type { ResolvedScmCapability } from './authorization.js';
 import { forwardResolvedScmCapability } from './managed-forwarding.js';
 
 const logging = vi.hoisted(() => {
@@ -282,21 +281,88 @@ describe('forwardResolvedScmCapability', () => {
     expect(forward).not.toHaveBeenCalled();
   });
 
-  it.each(providers)('does not forward rejected $provider authority', async fixture => {
+  it.each([
+    { ...providers[0], status: 403, message: 'GitHub authorization denied' },
+    { ...providers[1], status: 502, message: 'GitLab authorization unavailable' },
+    { ...providers[2], status: 502, message: 'Bitbucket authorization unavailable' },
+  ])('does not forward $provider authority for a different container', async fixture => {
     const redeem = vi.fn().mockResolvedValue({ success: false, reason: 'container_mismatch' });
     const forward = vi.fn();
     vi.stubGlobal('fetch', forward);
-    const capability: ResolvedScmCapability = fixture;
     const response = await forwardResolvedScmCapability(
       new Request(fixture.url),
       { [fixture.method]: redeem },
-      capability,
+      fixture,
       'wrong-container'
     );
-    // A rejected GitHub request is outside the task policy; the other providers fail as unavailable.
-    expect(response.status).toBe(fixture.provider === 'github' ? 403 : 502);
+    expect(response.status).toBe(fixture.status);
+    expect(await response.text()).toBe(fixture.message);
     expect(redeem).toHaveBeenCalledOnce();
     expect(forward).not.toHaveBeenCalled();
+    expect(logging.withFields).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ failureStage: 'redemption-policy', reason: 'container_mismatch' })
+    );
+  });
+
+  it.each(['repository_mismatch', 'operation_not_allowed', 'invalid_capability'])(
+    'preserves the GitHub task policy rejection for %s',
+    async reason => {
+      const fixture = providers[0];
+      const redeem = vi.fn().mockResolvedValue({ success: false, reason });
+      const forward = vi.fn();
+      vi.stubGlobal('fetch', forward);
+
+      const response = await forwardResolvedScmCapability(
+        new Request(fixture.url),
+        { [fixture.method]: redeem },
+        fixture,
+        'trusted-container'
+      );
+
+      expect(response.status).toBe(403);
+      expect(await response.text()).toBe('GitHub request is outside the task policy');
+      expect(redeem).toHaveBeenCalledOnce();
+      expect(forward).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    'source_unavailable',
+    'capability_configuration_error',
+    'repository_permissions_unavailable',
+  ])('returns 502 for %s and forwards once redemption recovers', async reason => {
+    const fixture = providers[0];
+    const redeem = vi
+      .fn()
+      .mockResolvedValueOnce({ success: false, reason })
+      .mockResolvedValueOnce(fixture.result);
+    const tokenService = { [fixture.method]: redeem };
+    const upstream = new Response('forwarded');
+    const forward = vi.fn().mockResolvedValue(upstream);
+    vi.stubGlobal('fetch', forward);
+
+    const failure = await forwardResolvedScmCapability(
+      new Request(fixture.url),
+      tokenService,
+      fixture,
+      'trusted-container'
+    );
+    expect(failure.status).toBe(502);
+    expect(await failure.text()).toBe('GitHub authorization unavailable');
+    expect(forward).not.toHaveBeenCalled();
+    expect(logging.withFields).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ failureStage: 'redemption-policy', reason })
+    );
+
+    const recovered = await forwardResolvedScmCapability(
+      new Request(fixture.url),
+      tokenService,
+      fixture,
+      'trusted-container'
+    );
+    expect(recovered).toBe(upstream);
+    expect(redeem).toHaveBeenCalledTimes(2);
+    expect(forward).toHaveBeenCalledOnce();
   });
 
   it('forwards kgh2 GraphQL createCommitOnBranch bodies up to 6 MiB and rejects bodies above 6 MiB', async () => {

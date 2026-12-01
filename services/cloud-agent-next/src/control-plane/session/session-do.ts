@@ -5003,16 +5003,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       closed++;
     }
     closed += this.terminals.closeBrowserSockets(1000, 'session access revoked');
-    try {
-      await this.terminals.revoke();
-    } finally {
-      const peer = this.sandboxPeer();
-      if (peer !== null) {
-        // No route (an unregistered or already released sandbox) makes this a
-        // no-op. A failed release stays visible to the caller, which reports the
-        // failed revocation close instead of assuming the route is gone.
-        await (this.sandboxPeer() ?? peer).release({ sessionId: this.sessionId });
-      }
+    // Revoke the terminal lease and sockets now, but do not spend the caller's
+    // route retirement budget on serial PTY close acknowledgements.
+    this.ctx.waitUntil(
+      this.terminals.revoke().catch(() => {
+        logger.withFields({ sessionId: this.sessionId }).warn('Terminal revocation failed');
+      })
+    );
+    const peer = this.sandboxPeer();
+    if (peer !== null) {
+      await (this.sandboxPeer() ?? peer).release({ sessionId: this.sessionId });
     }
     return closed;
   }

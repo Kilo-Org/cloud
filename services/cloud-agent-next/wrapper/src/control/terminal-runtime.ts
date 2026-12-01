@@ -442,11 +442,13 @@ export function createControlTerminalRuntime(options: {
       // credential-refresh idle probe) is absent from the current lookup while
       // its server and PTYs are still live, so fall back to the retained
       // runtime. Skip only when both are gone (truly retired).
-      const kiloRuntime =
-        options.getKiloRuntime(terminal) ?? options.getRetainedKiloRuntime?.(terminal);
-      if (kiloRuntime) {
-        pending.push(kiloRuntime.kiloClient.deletePty(ptyId, terminal.directory));
-      }
+      pending.push(
+        (async () => {
+          const kiloRuntime =
+            options.getKiloRuntime(terminal) ?? options.getRetainedKiloRuntime?.(terminal);
+          await kiloRuntime?.kiloClient.deletePty(ptyId, terminal.directory);
+        })()
+      );
     }
 
     await Promise.allSettled(pending);

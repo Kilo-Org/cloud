@@ -240,7 +240,36 @@ describe('control-plane terminal adapter (B10)', () => {
     terminals.shutdown();
   });
 
-  it('detaches without reading the client of a restarting runtime', async () => {
+  it('deletes the PTY when a session is detached from a surviving shared runtime', async () => {
+    const client = fakeClient(serverUrl);
+    const deleted: string[] = [];
+    client.terminals.deletePty = async id => {
+      deleted.push(id);
+      return true;
+    };
+    const terminals = createControlPlaneTerminals({
+      controlUrl: serverUrl,
+      wrapperId: 'wrapper_test',
+      runtimes: fakeRuntimes(fakeRuntime(client)),
+    });
+    try {
+      terminals.rememberAttachedSession(session, session.directory);
+      const created = await terminals.handle({
+        type: 'terminal.create',
+        requestId: 'shared_detach',
+        session,
+        payload: { operationId: crypto.randomUUID() },
+      });
+      expect(created).toMatchObject({ ok: true, result: { pty: { id: ptyId } } });
+      await terminals.forgetSession(session.sessionId);
+      expect(deleted).toEqual([ptyId]);
+      expect(rootForSession(session.kiloSessionId)).toBeUndefined();
+    } finally {
+      terminals.shutdown();
+    }
+  });
+
+  it('detaches even when the restarting runtime client is unavailable', async () => {
     for (const detachDirectory of [false, true]) {
       const runtime = fakeRuntime(fakeClient(serverUrl));
       const terminals = createControlPlaneTerminals({

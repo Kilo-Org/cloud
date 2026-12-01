@@ -228,10 +228,37 @@ describe('trusted GitHub repository authority', () => {
     { __typename: 'Issue', repository: { databaseId: 303 } },
     { __typename: 'User' },
     null,
-  ])('denies opaque write targets outside the current repository', async node => {
+  ])('denies unverified write targets without a GraphQL error', async node => {
     responses.set('/graphql', { data: { node } });
     await expect(
       resources().verify(grant, [{ kind: 'repository-subject-node', nodeId: 'node' }])
+    ).rejects.toMatchObject({ reason: 'operation_not_allowed' });
+  });
+  it.each([
+    { errors: [{ type: 'RATE_LIMITED', message: 'Rate limit exceeded' }] },
+    { data: null, errors: [{ message: 'Service unavailable' }] },
+    { data: { node: null }, errors: [{ message: 'Node lookup failed' }] },
+    {
+      data: { node: { __typename: 'Issue', repository: null } },
+      errors: [{ message: 'Repository lookup failed' }],
+    },
+  ])('reports unavailable node data when GitHub returns GraphQL errors', async response => {
+    responses.set('/graphql', response);
+    await expect(
+      resources().verify(grant, [{ kind: 'repository-issue-node', nodeId: 'node' }])
+    ).rejects.toMatchObject({ reason: 'source_unavailable' });
+  });
+  it.each([
+    { __typename: 'Issue', repository: { databaseId: 202 } },
+    { __typename: 'PullRequest', repository: { databaseId: 101 } },
+    { __typename: 'User' },
+  ])('still denies a resolved $__typename target outside the issue scope', async node => {
+    responses.set('/graphql', {
+      data: { node },
+      errors: [{ message: 'Partial response' }],
+    });
+    await expect(
+      resources().verify(grant, [{ kind: 'repository-issue-node', nodeId: 'node' }])
     ).rejects.toMatchObject({ reason: 'operation_not_allowed' });
   });
   it('does not treat PR IDs as issue IDs', async () => {

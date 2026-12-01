@@ -1,4 +1,5 @@
 import { eq, inArray, sql } from 'drizzle-orm';
+import { setTimeout as sleep } from 'node:timers/promises';
 import {
   kilocode_users,
   user_auth_provider,
@@ -16,6 +17,7 @@ import {
   acquireUtsImportDrain,
   claimUtsImport,
   enqueueUtsAccountImport,
+  scrubUtsAccountImport,
   settleUtsImport,
 } from './account-import-outbox';
 
@@ -326,14 +328,26 @@ it('records a verified rescan on another connection before the stale refusal set
   expect(await claimUtsImport(lease, all)).toMatchObject({ userId: id, attempts: 1 });
 });
 
-it('retries an abandoned deletion challenge without sending while the challenge is live', async () => {
+it('queues a live deletion challenge during the scan and imports after it expires without a rescan', async () => {
   const id = 'unconfirmed-deletion';
   await seedAccounts([id]);
-  await enqueueUtsAccountImport(id);
   await db
     .update(kilocode_users)
     .set({ account_deletion_requested_at: new Date().toISOString() })
     .where(eq(kilocode_users.id, id));
+  const scan = { ...all, scan: 'fixture' };
+  expect(await scanUtsAccounts({ ...scan, mode: 'dry-run' }, deadline())).toMatchObject({
+    state: 'finished',
+    eligible: 0,
+    queued: 0,
+    refusals: { account_deletion_requested: 1 },
+  });
+  expect(await scanUtsAccounts(scan, deadline())).toMatchObject({
+    state: 'finished',
+    eligible: 0,
+    queued: 1,
+    refusals: { account_deletion_requested: 1 },
+  });
   const send = jest
     .fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>()
     .mockResolvedValue({ result: { outcome: 'imported' }, status: 200, retryAfterMs: 0 });
@@ -349,6 +363,10 @@ it('retries an abandoned deletion challenge without sending while the challenge 
   await makeDue(id);
   expect(await drainUtsAccounts(all, send, deadline())).toMatchObject({ completed_count: 1 });
   expect(send).toHaveBeenCalledTimes(1);
+  expect(await scanUtsAccounts(scan, deadline())).toMatchObject({
+    state: 'finished',
+    candidates: 0,
+  });
 });
 
 it('reloads current source versions after a delayed stale result', async () => {
@@ -446,6 +464,40 @@ it('stops the shared drainer on a throttled reply and honors the database-wide c
   expect(state.next_dispatch_at.getTime() - Date.now()).toBeGreaterThan(115_000);
   const [row] = await db.select().from(outbox).where(eq(outbox.user_id, 'throttle-a'));
   expect(row.available_at.getTime() - Date.now()).toBeGreaterThan(115_000);
+});
+
+it('preserves a receiver cooldown when deletion clears the in-flight claim', async () => {
+  const first = 'throttle-deleted';
+  const second = 'throttle-next';
+  await seedAccounts([first, second]);
+  await enqueueUtsAccountImport(first);
+  await enqueueUtsAccountImport(second);
+  const send = jest
+    .fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>()
+    .mockImplementation(async ({ app_user_id }) => {
+      expect(app_user_id).toBe(first);
+      await db.transaction(tx => scrubUtsAccountImport(tx, app_user_id));
+      return { result: { outcome: 'unavailable' }, status: 429, retryAfterMs: 120_000 };
+    });
+  expect(await drainUtsAccounts(all, send, deadline())).toMatchObject({
+    claimed_count: 1,
+    throttled_count: 1,
+  });
+  const [state] = await db.select().from(drainState);
+  expect(state.next_dispatch_at.getTime() - Date.now()).toBeGreaterThan(115_000);
+  await sleep(120);
+  expect(await drainUtsAccounts(all, send, deadline())).toMatchObject({ claimed_count: 0 });
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(
+    await db
+      .select({ userId: outbox.user_id, status: outbox.status, attempts: outbox.attempts })
+      .from(outbox)
+  ).toEqual(
+    expect.arrayContaining([
+      { userId: null, status: 'deleted', attempts: 1 },
+      { userId: second, status: 'pending', attempts: 0 },
+    ])
+  );
 });
 
 it('drains only the pinned account even when other outbox rows are due', async () => {

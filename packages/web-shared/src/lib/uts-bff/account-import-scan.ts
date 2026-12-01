@@ -39,21 +39,28 @@ export async function scanUtsAccounts(scan: UtsImportScan, deadline: AbortSignal
     )
     .orderBy(kilocode_users.user_numeric_id)
     .limit(PAGE_SIZE);
-  const eligible: string[] = [];
+  const admissionIds: string[] = [];
   const refusals: Partial<Record<SourceRefusal, number>> = {};
   let cursor = checkpoint.cursor;
   let candidates = 0;
+  let eligible = 0;
   for (const row of page) {
     if (deadline.aborted) break;
     const source = await classifyUtsImport(row.id);
-    if (source.outcome === 'snapshot') eligible.push(row.id);
-    else refusals[source.reason] = (refusals[source.reason] ?? 0) + 1;
+    if (source.outcome === 'snapshot') {
+      eligible++;
+      admissionIds.push(row.id);
+    } else {
+      refusals[source.reason] = (refusals[source.reason] ?? 0) + 1;
+      // Leave eligibility to the next fresh snapshot once the challenge has expired.
+      if (source.reason === 'account_deletion_requested') admissionIds.push(row.id);
+    }
     cursor = row.cursor;
     candidates++;
   }
   const finished = candidates === page.length && page.length < PAGE_SIZE;
   if (candidates === 0 && !finished) return { state: 'budget', ...empty } as const;
-  const subjects = scan.mode === 'dry-run' ? [] : await keyUtsImportSubjects(eligible);
+  const subjects = scan.mode === 'dry-run' ? [] : await keyUtsImportSubjects(admissionIds);
 
   // The checkpoint is also the reconciliation source if a committed page never reaches the log.
   const refusalCounts = checkpoint.refusalCounts;
@@ -69,7 +76,7 @@ export async function scanUtsAccounts(scan: UtsImportScan, deadline: AbortSignal
         cursor,
         finished,
         candidate_count: sql`${checkpoints.candidate_count} + ${candidates}`,
-        eligible_count: sql`${checkpoints.eligible_count} + ${eligible.length}`,
+        eligible_count: sql`${checkpoints.eligible_count} + ${eligible}`,
         refusal_counts: refusalCounts,
       })
       .where(
@@ -92,7 +99,7 @@ export async function scanUtsAccounts(scan: UtsImportScan, deadline: AbortSignal
     return {
       state: finished ? 'finished' : 'advanced',
       candidates,
-      eligible: eligible.length,
+      eligible,
       queued,
       refusals,
     } as const;

@@ -1430,7 +1430,7 @@ services/sts/test/repo/worker-configs.ts	26066d41e5830802017ad566e64e0b8f26e7c99
 services/sts/test/worker/attest.test.ts	10c6d640fdb3a24280982167a7ae1ada86fe6ef86ef6996703c9ef21f400068e	none
 services/sts/test/worker/bundle-do.test.ts	e64a57a241a209c4196d13bfc048519b1371faee7add40f9a154d916ae5958f4	none
 services/sts/test/worker/ci-cloud-policies.test.ts	3e8621030397c5f80ec5864c71c7c089fdf783f1b673837c7c57a58d74e61ade	none
-services/sts/test/worker/ci-deploy-kilocode-landing.test.ts	b067ec826032ed63eb5bf0bfc1196dbd5012c42eb2ac5b0d266324f370d73bfe	none
+services/sts/test/worker/ci-deploy-kilocode-landing.test.ts	49e2ca4ea730fc0f921b9a0c492bc8e99fc2a24e15adf001e469970aa470299a	none
 services/sts/test/worker/ci-kilocode-policies.test.ts	d97c9f01767ae5ff4fd41fde072ae3fe6204bf729de1af9feae8e1e5d3a67c41	none
 services/sts/test/worker/cloud-deploy-policy.test.ts	278762cafc553f02e782391f955f3a06b24b2fd00170cc465a24593caaf500db	none
 services/sts/test/worker/deploy-token.test.ts	71cc4a20110cada2923f52475f0cbca40e61fdefd969252d24d5583b6d4b7a8a	none

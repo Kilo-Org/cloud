@@ -195,7 +195,7 @@ const reportedTerminalFailures = new Set<string>();
 let reportedTerminalFailuresEpoch = -1;
 
 /** The bounded refusal classes the terminal reporter tells apart. */
-export type AuthRefusalClass =
+type AuthRefusalClass =
   | 'invalid_refresh_token'
   | 'session_revoked'
   | 'user_blocked'
@@ -228,17 +228,24 @@ function refusalClassOf(
       return undefined;
     }
     const parsed = RefreshRefusalBodySchema.safeParse(answer?.body);
-    // The schema admits exactly three refusal bodies; the switch names them
-    // instead of indexing a map with a server-controlled string.
-    switch (parsed.success ? parsed.data.error : undefined) {
-      case 'INVALID_REFRESH_TOKEN':
+    if (!parsed.success) {
+      return undefined;
+    }
+    // The schema admits exactly these three refusal bodies; the switch names
+    // them instead of indexing a map with a server-controlled string.
+    switch (parsed.data.error) {
+      case 'INVALID_REFRESH_TOKEN': {
         return 'invalid_refresh_token';
-      case 'SESSION_REVOKED':
+      }
+      case 'SESSION_REVOKED': {
         return 'session_revoked';
-      case 'USER_BLOCKED':
+      }
+      case 'USER_BLOCKED': {
         return 'user_blocked';
-      default:
+      }
+      default: {
         return undefined;
+      }
     }
   }
   if (status === 401) {

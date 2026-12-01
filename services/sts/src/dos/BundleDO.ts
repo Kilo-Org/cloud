@@ -32,9 +32,13 @@ import { policyIndex } from '../policy';
 import type { PolicyIndex } from '../policy/load';
 import type { Policy } from '../policy/schema';
 import {
+  BundleProvenanceSchema,
   BundleSecretsSchema,
   BundleTargetSchema,
   WorkloadBundleSchema,
+  legacyBundle,
+  restoreBundleProvenance,
+  type BundleProvenance,
   type BundleSecrets,
   type PutBundleResult,
   type WorkloadBundle,
@@ -43,15 +47,40 @@ import { getBundleStub, getRefresherStub } from './stubs';
 
 type BundleDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type BundleRow = typeof schema.bundle.$inferSelect;
+type BundleRevision = { row: BundleRow; sidecar: unknown };
 type BundleKeys = { sealKey: string; etagKey: string };
 
 /** KV storage key of the seal and ETag keys (see `crypto/key-store.ts`). */
 const BUNDLE_KEYS_NAME = 'bundle-keys';
+const BUNDLE_PROVENANCE_KEY = 'bundle-provenance-v1';
 
 const BundleKeysSchema = z.strictObject({
   sealKey: z.string().min(1),
   etagKey: z.string().min(1),
 });
+
+const BundleSidecarSchema = z.strictObject({
+  rowIv: z.string().min(1),
+  iv: z.string().min(1),
+  ciphertext: z.string().min(1),
+});
+
+const SealedProvenanceSchema = z.strictObject({
+  rowIv: z.string().min(1),
+  provenance: BundleProvenanceSchema,
+});
+
+function parseBundle(raw: WorkloadBundle, rawProvenance?: BundleProvenance): WorkloadBundle {
+  const bundle = WorkloadBundleSchema.parse(raw);
+  if (rawProvenance !== undefined) {
+    bundle.missing = restoreBundleProvenance(
+      bundle.secrets,
+      bundle.missing,
+      BundleProvenanceSchema.parse(rawProvenance)
+    );
+  }
+  return bundle;
+}
 
 type TargetValidator = { kind: 'not_modified'; sourceEtag: string; etag: string };
 
@@ -87,7 +116,7 @@ export class BundleDO extends DurableObject<Env> {
   readonly #audit: AuditLog;
   readonly #policies: PolicyIndex;
   #keys: Promise<BundleKeys> | null = null;
-  #pendingFill: Promise<BundleRow | null> | null = null;
+  #pendingFill: Promise<BundleRevision | null> | null = null;
   #refresherCheckedAt = 0;
   // One validation record per target's secret-policy hash; no plaintext is cached.
   #targetValidators?: Map<string, TargetValidator>;
@@ -153,8 +182,8 @@ export class BundleDO extends DurableObject<Env> {
     }
     this.#checkRefresher();
 
-    const row = this.#readBundle() ?? (await this.#fill(target.workload));
-    if (row === null) {
+    const revision = this.#readRevision() ?? (await this.#fill(target.workload));
+    if (revision === null) {
       return {
         status: 'unavailable',
         reason: 'manager_unreachable_no_copy',
@@ -162,7 +191,8 @@ export class BundleDO extends DurableObject<Env> {
       };
     }
 
-    const served = await this.#serve(row, policy, ifNoneMatch, vercelTarget);
+    const { row } = revision;
+    const served = await this.#serve(revision, policy, ifNoneMatch, vercelTarget);
     if (served === null) {
       return {
         status: 'unavailable',
@@ -178,15 +208,15 @@ export class BundleDO extends DurableObject<Env> {
       return { status: 'not_modified', etag, stale, fetchedAt: row.fetchedAt };
     }
 
-    const secrets = served.kind === 'stored' ? await this.#open(row) : served.secrets;
-    if (secrets === null) {
+    const contents = served.kind === 'stored' ? await this.#open(revision) : served;
+    if (contents === null) {
       return {
         status: 'unavailable',
         reason: 'internal',
         retryAfterSeconds: MANAGER_RETRY_AFTER_SECONDS,
       };
     }
-    const missing = served.kind === 'stored' ? row.missing : served.missing;
+    const { secrets, missing } = contents;
     try {
       await this.#audit.append(
         this.#stream(target.workload),
@@ -234,15 +264,15 @@ export class BundleDO extends DurableObject<Env> {
     };
   }
 
-  /** Called by the refresher. An unchanged ETag rewrites freshness and the stale flag only. */
-  async putBundle(raw: WorkloadBundle): Promise<PutBundleResult> {
-    const bundle = WorkloadBundleSchema.parse(raw);
+  /** Called by the refresher, including older versions that do not send provenance. */
+  async putBundle(raw: WorkloadBundle, provenance?: BundleProvenance): Promise<PutBundleResult> {
+    const bundle = parseBundle(raw, provenance);
     if (!this.ctx.id.equals(getBundleStub(this.env, this.#config, bundle.workload).id)) {
       // Addressed by a name that is not this workload's: refuse rather than store another bundle.
       return { status: 'mismatch' };
     }
-    const { row, changed } = await this.#writeBundle(bundle);
-    return { status: 'stored', changed, etag: row.etag };
+    const { revision, changed } = await this.#writeBundle(bundle);
+    return { status: 'stored', changed, etag: revision.row.etag };
   }
 
   async alarm(): Promise<void> {
@@ -290,7 +320,7 @@ export class BundleDO extends DurableObject<Env> {
   }
 
   /** Concurrent reads of an empty object share one fill. */
-  #fill(workload: string): Promise<BundleRow | null> {
+  #fill(workload: string): Promise<BundleRevision | null> {
     if (this.#pendingFill !== null) return this.#pendingFill;
     const pending = this.#performFill(workload).finally(() => {
       this.#pendingFill = null;
@@ -299,18 +329,25 @@ export class BundleDO extends DurableObject<Env> {
     return pending;
   }
 
-  async #performFill(workload: string): Promise<BundleRow | null> {
+  async #performFill(workload: string): Promise<BundleRevision | null> {
     try {
-      const result = await withDORetry(
+      const bundle = await withDORetry(
         () => getRefresherStub(this.env, this.#config),
-        async stub => await stub.buildBundle(workload),
+        async stub => {
+          const result = await stub.buildBundle(workload);
+          try {
+            return result.status === 'built' ? parseBundle(result.bundle, result.provenance) : null;
+          } finally {
+            (result as Partial<Disposable>)[Symbol.dispose]?.();
+          }
+        },
         'sts.bundle.fill'
       );
-      if (result.status !== 'built') return null;
-      return (await this.#writeBundle(result.bundle)).row;
+      if (bundle === null) return this.#readRevision();
+      return (await this.#writeBundle(bundle, true)).revision;
     } catch (error) {
       console.warn('sts: bundle fill failed', { workload, reason: errorName(error) });
-      return null;
+      return this.#readRevision();
     }
   }
 
@@ -319,11 +356,12 @@ export class BundleDO extends DurableObject<Env> {
    * grants and cannot deliver literal interpolation syntax accepted by an earlier resolver.
    */
   async #serve(
-    row: BundleRow,
+    revision: BundleRevision,
     policy: Policy,
     ifNoneMatch: string | undefined,
     vercelTarget?: string
   ): Promise<ServedBundle | null> {
+    const { row } = revision;
     const policyHash = await this.#policies.workloadHash(
       this.#config.environment,
       policy.workload,
@@ -333,12 +371,12 @@ export class BundleDO extends DurableObject<Env> {
     const cached = vercelTarget === undefined ? undefined : this.#targetValidators?.get(policyHash);
     const validator = cached?.sourceEtag === row.etag ? cached : undefined;
     if (validator !== undefined && ifNoneMatch === validator.etag) return validator;
-    const stored = await this.#open(row);
+    const stored = await this.#open(revision);
     if (stored === null) return null;
     const secrets: BundleSecrets = {};
     const missing: string[] = [];
     for (const name of policy.secrets) {
-      const secret = stored[name];
+      const secret = stored.secrets[name];
       const required = secret?.aliasTarget ?? secret?.sharedTarget;
       if (
         secret === undefined ||
@@ -364,7 +402,16 @@ export class BundleDO extends DurableObject<Env> {
     return this.#db.select().from(schema.bundle).where(eq(schema.bundle.id, 1)).get() ?? null;
   }
 
-  async #writeBundle(bundle: WorkloadBundle): Promise<{ row: BundleRow; changed: boolean }> {
+  #readRevision(): BundleRevision | null {
+    // Capture the sidecar with the SQL row, before policy hashing or decryption can yield.
+    const row = this.#readBundle();
+    return row === null ? null : { row, sidecar: this.ctx.storage.kv.get(BUNDLE_PROVENANCE_KEY) };
+  }
+
+  async #writeBundle(
+    bundle: WorkloadBundle,
+    onlyIfEmpty = false
+  ): Promise<{ revision: BundleRevision; changed: boolean }> {
     const keys = await this.#bundleKeys();
     const etag = await computeBundleEtag(
       keys.etagKey,
@@ -372,62 +419,91 @@ export class BundleDO extends DurableObject<Env> {
       bundle.secrets,
       bundle.missing
     );
-    const existing = this.#readBundle();
-    if (existing !== null && existing.etag === etag) {
-      this.#db
-        .update(schema.bundle)
-        .set({ fetchedAt: bundle.fetchedAt, stale: bundle.stale })
-        .where(eq(schema.bundle.id, 1))
-        .run();
-      return {
-        row: { ...existing, fetchedAt: bundle.fetchedAt, stale: bundle.stale },
-        changed: false,
-      };
-    }
-
-    const sealed = await sealJson(keys.sealKey, bundle.secrets);
-    const values: BundleRow = {
-      id: 1,
-      workload: bundle.workload,
-      environment: this.#config.environment,
-      etag,
-      policyHash: bundle.policyHash,
-      fetchedAt: bundle.fetchedAt,
-      stale: bundle.stale,
-      missing: bundle.missing,
-      iv: sealed.iv,
-      ciphertext: sealed.ciphertext,
+    const beforeSeal = this.#readRevision();
+    if (onlyIfEmpty && beforeSeal !== null) return { revision: beforeSeal, changed: false };
+    const legacy = legacyBundle(bundle);
+    const keepSealed = (existing: BundleRevision | null): boolean => {
+      if (existing === null || existing.row.etag !== etag) return false;
+      if (existing.sidecar === undefined) return legacy.provenance === undefined;
+      const sidecar = BundleSidecarSchema.safeParse(existing.sidecar);
+      if (!sidecar.success) return false;
+      // A same-ETag push must still replace an inline #13371 copy with a rollback-safe one.
+      return (sidecar.data.rowIv === existing.row.iv) === (legacy.provenance !== undefined);
     };
-    this.#db
-      .insert(schema.bundle)
-      .values(values)
-      .onConflictDoUpdate({
-        target: schema.bundle.id,
-        set: {
-          workload: values.workload,
-          environment: values.environment,
-          etag: values.etag,
-          policyHash: values.policyHash,
-          fetchedAt: values.fetchedAt,
-          stale: values.stale,
-          missing: values.missing,
-          iv: values.iv,
-          ciphertext: values.ciphertext,
-        },
-      })
-      .run();
-    return { row: values, changed: true };
+
+    const sealed = keepSealed(beforeSeal)
+      ? null
+      : await sealJson(keys.sealKey, legacy.bundle.secrets);
+    const sidecar =
+      sealed === null || legacy.provenance === undefined
+        ? undefined
+        : {
+            rowIv: sealed.iv,
+            ...(await sealJson(keys.sealKey, { rowIv: sealed.iv, provenance: legacy.provenance })),
+          };
+
+    return this.ctx.storage.transactionSync(() => {
+      const existing = sealed === null ? beforeSeal : this.#readRevision();
+      if (onlyIfEmpty && existing !== null) return { revision: existing, changed: false };
+      if (existing !== null && keepSealed(existing)) {
+        this.#db
+          .update(schema.bundle)
+          .set({ fetchedAt: bundle.fetchedAt, stale: bundle.stale })
+          .where(eq(schema.bundle.id, 1))
+          .run();
+        return {
+          revision: {
+            row: { ...existing.row, fetchedAt: bundle.fetchedAt, stale: bundle.stale },
+            sidecar: existing.sidecar,
+          },
+          changed: false,
+        };
+      }
+
+      if (sealed === null) throw new Error('a changed bundle must be sealed');
+      const row: BundleRow = {
+        id: 1,
+        workload: bundle.workload,
+        environment: this.#config.environment,
+        etag,
+        policyHash: bundle.policyHash,
+        fetchedAt: bundle.fetchedAt,
+        stale: bundle.stale,
+        missing: legacy.bundle.missing,
+        ...sealed,
+      };
+      this.#db
+        .insert(schema.bundle)
+        .values(row)
+        .onConflictDoUpdate({ target: schema.bundle.id, set: row })
+        .run();
+      const kv = this.ctx.storage.kv;
+      if (sidecar !== undefined) kv.put(BUNDLE_PROVENANCE_KEY, sidecar);
+      else if (existing?.sidecar !== undefined) kv.delete(BUNDLE_PROVENANCE_KEY);
+      return { revision: { row, sidecar }, changed: existing?.row.etag !== etag };
+    });
   }
 
-  async #open(row: BundleRow): Promise<BundleSecrets | null> {
+  async #open({
+    row,
+    sidecar: rawSidecar,
+  }: BundleRevision): Promise<Pick<WorkloadBundle, 'secrets' | 'missing'> | null> {
     try {
-      const parsed = BundleSecretsSchema.safeParse(
-        await openJson((await this.#bundleKeys()).sealKey, {
-          iv: row.iv,
-          ciphertext: row.ciphertext,
-        })
-      );
-      if (parsed.success) return parsed.data;
+      const { sealKey } = await this.#bundleKeys();
+      const secrets = BundleSecretsSchema.parse(await openJson(sealKey, row));
+      let missing = row.missing;
+      if (rawSidecar !== undefined) {
+        const sidecar = BundleSidecarSchema.parse(rawSidecar);
+        // A rollback writer can replace the sealed row without touching the sidecar key.
+        if (sidecar.rowIv === row.iv) {
+          const { rowIv, provenance } = SealedProvenanceSchema.parse(
+            await openJson(sealKey, sidecar)
+          );
+          if (rowIv !== row.iv) throw new Error('bundle provenance revision mismatch');
+          missing = restoreBundleProvenance(secrets, missing, provenance);
+        }
+      }
+      return { secrets, missing };
     } catch {
       // Reported below; the cause can carry no secret material.
     }

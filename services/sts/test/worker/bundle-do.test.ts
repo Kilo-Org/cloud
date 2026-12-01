@@ -1,13 +1,19 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { base64url } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createEncryptionKey, sealJson } from '../../src/crypto/aes';
+import { computeBundleEtag } from '../../src/bundle/etag';
+import { createEncryptionKey, openJson, sealJson } from '../../src/crypto/aes';
 import { sha256Base64Url } from '../../src/crypto/hash';
 import { BundleDO } from '../../src/dos/BundleDO';
 import { getBundleStub, getRefresherStub } from '../../src/dos/stubs';
 import { workloadPolicyHash } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
-import type { WorkloadBundle } from '../../src/types';
+import { legacyBundle, type WorkloadBundle } from '../../src/types';
+import {
+  compatPolicies,
+  LegacyBundleReceiverDO,
+  PinnedLegacyBundleSecretsSchema,
+} from '../fixtures/legacy-bundle';
 import { installManager, secret, stubOfflineNetwork } from './manager';
 import { resetBundleObject, resetRefresherObject } from './reset';
 import { config, env } from './test-env';
@@ -181,7 +187,7 @@ environmentGrants:
     });
   });
 
-  it('does not leak a staged reference to a Vercel target that grants only its local name', async () => {
+  it('normalizes a deployed inline alias at the same ETag and never restores it onto a rollback row', async () => {
     const index = loadPolicies({
       'fixture-alias.yaml': `
 workload: fixture-alias
@@ -208,7 +214,7 @@ environmentGrants:
     const stub = getBundleStub(env, config, 'fixture-alias');
     await runInDurableObject(stub, async (_instance, state) => {
       const object = new TargetBundleDO(state, env);
-      await object.putBundle({
+      const bundle: WorkloadBundle = {
         workload: 'fixture-alias',
         secrets: {
           APP_KEY: {
@@ -222,7 +228,21 @@ environmentGrants:
         fetchedAt: new Date().toISOString(),
         policyHash: await index.workloadHash('staging', 'fixture-alias'),
         stale: false,
-      });
+      };
+      const keys = { sealKey: createEncryptionKey(), etagKey: createEncryptionKey() };
+      const etag = await computeBundleEtag(keys.etagKey, bundle.policyHash, bundle.secrets, []);
+      const inline = await sealJson(keys.sealKey, bundle.secrets);
+      state.storage.kv.put('bundle-keys', keys);
+      state.storage.sql.exec(
+        `INSERT INTO bundle (id, workload, environment, etag, policy_hash, fetched_at, stale, missing, iv, ciphertext)
+         VALUES (1, ?, 'staging', ?, ?, ?, 0, '[]', ?, ?)`,
+        bundle.workload,
+        etag,
+        bundle.policyHash,
+        bundle.fetchedAt,
+        inline.iv,
+        inline.ciphertext
+      );
       const preview = await object.getBundle('fixture-alias', 'staging', {}, null, 'preview');
       if (preview.status !== 'ok') throw new Error('expected the approved preview bundle');
       expect(preview.secrets).toEqual({ APP_KEY: { value: 'canonical-fixture', version: 2 } });
@@ -234,6 +254,50 @@ environmentGrants:
         'custom:env_Stage1'
       );
       expect(custom).toMatchObject({ status: 'ok', secrets: {}, missing: ['APP_KEY'] });
+
+      const legacy = legacyBundle(bundle);
+      expect(await object.putBundle(legacy.bundle, legacy.provenance)).toEqual({
+        status: 'stored',
+        changed: false,
+        etag,
+      });
+      const row = state.storage.sql
+        .exec<{ iv: string; ciphertext: string }>('SELECT iv, ciphertext FROM bundle')
+        .one();
+      expect(row.iv).not.toBe(inline.iv);
+      expect(PinnedLegacyBundleSecretsSchema.parse(await openJson(keys.sealKey, row))).toEqual({});
+      const sidecar = state.storage.kv.get('bundle-provenance-v1');
+      expect(sidecar).toMatchObject({ rowIv: row.iv, ciphertext: expect.any(String) });
+      expect(JSON.stringify(sidecar)).not.toContain('canonical-fixture');
+      expect(
+        await object.getBundle(
+          'fixture-alias',
+          'staging',
+          { ifNoneMatch: preview.etag },
+          null,
+          'preview'
+        )
+      ).toMatchObject({ status: 'not_modified', etag: preview.etag });
+      expect(await object.getBundle('fixture-alias', 'staging', {}, null, 'preview')).toEqual(
+        preview
+      );
+
+      const rollback = new LegacyBundleReceiverDO(state, env);
+      expect(await rollback.readBundle('fixture-alias')).toMatchObject({
+        secrets: {},
+        missing: ['APP_KEY'],
+      });
+      expect(await rollback.putBundle(legacy.bundle)).toMatchObject({ changed: true });
+      expect(state.storage.kv.get('bundle-provenance-v1')).toEqual(sidecar);
+      expect(
+        await object.getBundle(
+          'fixture-alias',
+          'staging',
+          { ifNoneMatch: preview.etag },
+          null,
+          'preview'
+        )
+      ).toMatchObject({ status: 'ok', secrets: {}, missing: ['APP_KEY'] });
     });
   });
 
@@ -529,6 +593,70 @@ environmentGrants:
 });
 
 describe('empty bundle objects', () => {
+  it('serves a pinned old replica on cold fill and push without exposing alias-only values', async () => {
+    const compatEnv = { ...env, STS_REFRESHER_DO: env.COMPAT_REFRESHER_DO };
+    const replicas = env.LEGACY_PUSH_BUNDLE_DO;
+    const oldId = replicas.idFromName('staging:o11y');
+    await resetRefresherObject(getRefresherStub(compatEnv, config));
+    await resetBundleObject(replicas.get(oldId));
+    const manager = installManager({
+      secrets: [
+        secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', '${staging.shared.CANONICAL}'),
+        secret('/workloads/o11y', 'O11Y_SLACK_WEBHOOK_PAGE', 'plain-fixture'),
+        secret('/shared', 'CANONICAL', 'alias-only-fixture'),
+      ],
+    });
+    const safeSecrets = {
+      O11Y_SLACK_WEBHOOK_PAGE: { value: 'plain-fixture', version: 1 },
+    };
+
+    const oldSecrets = {
+      O11Y_SLACK_WEBHOOK_PAGE: {
+        ...safeSecrets.O11Y_SLACK_WEBHOOK_PAGE,
+        id: 'id:/workloads/o11y/O11Y_SLACK_WEBHOOK_PAGE',
+      },
+    };
+    expect(await replicas.get(oldId).readBundle('o11y')).toEqual({
+      secrets: oldSecrets,
+      etag: expect.any(String),
+      missing: ['O11Y_CF_AE_API_TOKEN'],
+    });
+    expect(manager.loginBodies).toHaveLength(1);
+
+    await resetBundleObject(replicas.get(oldId));
+    await getRefresherStub(compatEnv, config).refreshAll();
+    const pushedReplica = replicas.get(oldId);
+    const pushedRows = await runInDurableObject(pushedReplica, (_instance, state) =>
+      state.storage.sql.exec('SELECT id FROM bundle').toArray()
+    );
+    expect(pushedRows).toEqual([{ id: 1 }]);
+    expect(await pushedReplica.readBundle('o11y')).toEqual({
+      secrets: oldSecrets,
+      etag: expect.any(String),
+      missing: ['O11Y_CF_AE_API_TOKEN'],
+    });
+
+    class CurrentBundleDO extends BundleDO {
+      static override readonly policies = compatPolicies;
+    }
+    const current = getBundleStub(env, config, 'o11y');
+    const result = await runInDurableObject(current, (_instance, state) =>
+      new CurrentBundleDO(state, compatEnv).getBundle('o11y', 'staging', {})
+    );
+    expect(result).toMatchObject({
+      status: 'ok',
+      secrets: {
+        ...safeSecrets,
+        O11Y_CF_AE_API_TOKEN: { value: 'alias-only-fixture', version: 1 },
+      },
+      missing: [],
+    });
+    const { latest } = await auditRows(current);
+    expect(latest).toContain('ref:/shared/CANONICAL');
+    expect(latest).toContain('"own"');
+    expect(latest).not.toContain('alias-only-fixture');
+  });
+
   it('asks the refresher for an empty bundle and serves what it returns', async () => {
     installManager({
       secrets: [

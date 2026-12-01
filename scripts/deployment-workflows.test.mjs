@@ -3697,8 +3697,9 @@ test('only Vercel stage, promotion, decision, Worker deploy and MCP release may 
             ]
           : []),
         ...(name === 'production' ? [['kilo-mcp-release', 'write']] : []),
-        // Both database gates hold id-token so the opt-in proxy step can mint. Staging's
+        // Staging's database gate holds id-token so the opt-in proxy step can mint; its
         // switch is unset by default, so the token is never requested on the legacy path.
+        // Production keeps the direct credential path and mints nothing.
         ...(name === 'staging' ? [['db-gate', 'write']] : []),
       ].sort(),
       `${name} jobs with id-token`

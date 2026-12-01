@@ -459,9 +459,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI（使用 ChatGPT 登入）",
         "xiaomi": "Xiaomi（按用量付費）",
-        "zai": "Z.ai（按用量付費）",
-        "bedrockByok": "Amazon Bedrock（直接計費）",
-        "vertexByok": "Google Vertex AI（直接計費）"
+        "zai": "Z.ai（按用量付費）"
       },
       "modelMappings": "模型對應",
       "modelMappingsDescription": "將閘道模型對應到自訂的部署名稱。",

@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Մուտք գործել ChatGPT-ով)",
         "xiaomi": "Xiaomi (ըստ օգտագործման վճարում)",
-        "zai": "Z.ai (ըստ օգտագործման վճարում)",
-        "bedrockByok": "Amazon Bedrock (ուղղակի)",
-        "vertexByok": "Google Vertex AI (ուղղակի)"
+        "zai": "Z.ai (ըստ օգտագործման վճարում)"
       },
       "modelMappings": "Մոդելների համապատասխանեցումներ",
       "modelMappingsDescription": "Ուղղորդեք gateway մոդելը դեպի տեղակայման հատուկ անվանում։",

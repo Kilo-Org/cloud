@@ -1,5 +1,5 @@
-import { ModelsDevProviderSchema } from './models-dev';
-import { parseAwsBedrockModelsDevModels } from './bedrock-models';
+import { ModelsDevProviderSchema } from '@/lib/providers/direct-byok/models-dev';
+import { parseAwsBedrockModelsDevModels } from './private-provider-bedrock-models';
 
 describe('parseAwsBedrockModelsDevModels', () => {
   const mantle = (path: string) => ({

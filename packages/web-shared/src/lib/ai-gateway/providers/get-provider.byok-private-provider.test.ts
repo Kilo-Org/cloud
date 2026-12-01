@@ -368,6 +368,60 @@ describe('getProvider for a private provider model id', () => {
     });
   });
 
+  test.each([false, true])(
+    'serves a Vertex AI Claude model on its rawPredict URL (stream: %s)',
+    async stream => {
+      jest.mocked(getGoogleServiceAccountAccessToken).mockResolvedValueOnce('vertex-access-token');
+      const baseUrl = 'https://aiplatform.googleapis.com/v1/projects/acme/locations/global';
+      const user = await insertTestUser();
+      const organizationId = await organizationWithKeys(user, [
+        {
+          providerId: PRIVATE_PROVIDER_ID,
+          secret: SERVICE_ACCOUNT_CREDENTIALS,
+          privateProvider: privateProvider({
+            base_url: baseUrl,
+            request_format: 'vertex-anthropic',
+            api_kinds: ['messages'],
+            client_provider: 'anthropic',
+            models: [
+              {
+                id: 'claude',
+                internal_id: 'claude-sonnet-4-5@20250929',
+                context_length: 1000,
+                max_completion_tokens: 10,
+              },
+            ],
+          }),
+        },
+      ]);
+      const model = `${PRIVATE_PROVIDER_ID}/claude`;
+
+      const result = await getProvider(
+        getProviderInput({
+          requestedModel: model,
+          request: {
+            kind: 'messages',
+            body: { model, messages: [], max_tokens: 16, stream },
+          },
+          user,
+          organizationId,
+          isDirectByokProviderAllowed: async () => true,
+        })
+      );
+
+      expect(await onlyRoute(result)).toMatchObject({
+        provider: {
+          type: 'direct-byok',
+          apiUrl: `${baseUrl}/publishers/anthropic/models/claude-sonnet-4-5@20250929:${stream ? 'streamRawPredict' : 'rawPredict'}`,
+          disableUrlSuffix: true,
+          apiKey: 'vertex-access-token',
+          supportedChatApis: ['messages'],
+        },
+      });
+      jest.mocked(getGoogleServiceAccountAccessToken).mockClear();
+    }
+  );
+
   test('refuses a bespoke id of a catalog-mode private provider, naming the catalog id', async () => {
     const user = await insertTestUser();
     const organizationId = await organizationWithKeys(user, [

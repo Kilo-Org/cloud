@@ -59,10 +59,9 @@ jobs:
           filter: blob:none
           ref: ${{ inputs.source_sha }}
 
-      # The cheap gate, before any install. The inputs mirror the kilo-mcp row
-      # of deploy-workers.yml minus `packages`: kilo-mcp imports no workspace
-      # package. CHANGELOG.md is excluded, so a merged changelog PR never
-      # starts the next release.
+      # Check the bundle's inputs before installing. The Worker imports the auth
+      # packages through its manifest and the older authority helpers by path.
+      # A merged changelog alone never starts the next release.
       - name: Check for kilo-mcp changes since the last release
         id: check
         run: |
@@ -86,7 +85,12 @@ jobs:
             echo "No earlier kilo-mcp release: first release"
             exit 0
           fi
-          CHANGES=$(git diff --name-only "$PREVIOUS" HEAD -- services/kilo-mcp/ pnpm-lock.yaml pnpm-workspace.yaml patches ':(exclude)services/kilo-mcp/CHANGELOG.md')
+          CHANGES=$(git diff --name-only "$PREVIOUS" HEAD -- \
+            services/kilo-mcp/ packages/service-token-client/ packages/sts-contracts/ \
+            packages/uts-contracts/ packages/verify/ packages/session-ingest-contracts/ \
+            packages/worker-utils/ scripts/secrets-migration/batch-copy/ \
+            .github/workflows/kilo-mcp-release.yml .nvmrc package.json pnpm-lock.yaml \
+            pnpm-workspace.yaml patches ':(exclude)services/kilo-mcp/CHANGELOG.md')
           if [ -z "$CHANGES" ]; then
             echo "candidate=false" >> "$GITHUB_OUTPUT"
             echo "No kilo-mcp input changed since $PREVIOUS"
@@ -109,7 +113,7 @@ jobs:
       # The root package carries js-yaml for the SBOM script.
       - name: Install dependencies
         if: steps.check.outputs.candidate == 'true'
-        run: pnpm install --frozen-lockfile --filter kilocode-monorepo --filter kilo-mcp
+        run: pnpm install --frozen-lockfile --filter kilocode-monorepo --filter 'kilo-mcp...' --filter '@kilocode/worker-utils' --filter '@kilocode/session-ingest-contracts...'
 
       - name: Build the deployed bundle
         if: steps.check.outputs.candidate == 'true'

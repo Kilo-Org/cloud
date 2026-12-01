@@ -5079,9 +5079,9 @@
     "topModels": "Populārākie modeļi",
     "topFeatures": "Populārākās funkcijas",
     "emptyTitle": "Šajā periodā nav lietojuma",
-    "unavailableTitle": "Lietojums nav pieejams",
-    "unavailableDescription": "Šai darbvietai lietojums nav iestatīts. Ja sagaidāt, ka šeit būs redzams lietojums, sazinieties ar atbalsta dienestu.",
     "orgSelfNotice": "Jūs redzat savu lietojumu šajā organizācijā.",
+    "historyPartialNotice": "Lietojums pirms {{date}} vēl nav pieejams, tāpēc šīs kopsummas var būt nepilnīgas.",
+    "historyNotBuiltNotice": "Lietojuma vēsture vēl nav pieejama.",
     "viewDetails": "Skatīt lietojuma informāciju",
     "orgSelfEntryTitle": "Jūsu lietojums"
   },

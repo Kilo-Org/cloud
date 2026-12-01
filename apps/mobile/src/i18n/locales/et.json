@@ -4985,9 +4985,9 @@
     "topModels": "Enimkasutatud mudelid",
     "topFeatures": "Enimkasutatud funktsioonid",
     "emptyTitle": "Sel perioodil kasutust pole",
-    "unavailableTitle": "Kasutus pole saadaval",
-    "unavailableDescription": "Selle tööruumi jaoks pole kasutust seadistatud. Kui eeldad siin kasutust näha, võta ühendust toega.",
     "orgSelfNotice": "Näed oma kasutust selles organisatsioonis.",
+    "historyPartialNotice": "Kasutus enne kuupäeva {{date}} pole veel saadaval, seega võivad need kogusummad olla puudulikud.",
+    "historyNotBuiltNotice": "Kasutusajalugu pole veel saadaval.",
     "viewDetails": "Vaata kasutuse üksikasju",
     "orgSelfEntryTitle": "Sinu kasutus"
   },

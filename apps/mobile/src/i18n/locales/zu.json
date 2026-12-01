@@ -4985,9 +4985,9 @@
     "topModels": "Amamodeli aphezulu",
     "topFeatures": "Izici eziphezulu",
     "emptyTitle": "Akukho ukusetshenziswa kulesi sikhathi",
-    "unavailableTitle": "Ukusetshenziswa akutholakali",
-    "unavailableDescription": "Ukusetshenziswa akukasethwa kule ndawo yokusebenza. Xhumana nosekelo uma ulindele ukubona ukusetshenziswa lapha.",
     "orgSelfNotice": "Ubona ukusetshenziswa kwakho kule nhlangano.",
+    "historyPartialNotice": "Ukusetshenziswa ngaphambi kwe-{{date}} akutholakali okwamanje, ngakho lezi zibalo zingase zingaphelele.",
+    "historyNotBuiltNotice": "Umlando wokusetshenziswa awutholakali okwamanje.",
     "viewDetails": "Buka imininingwane yokusetshenziswa",
     "orgSelfEntryTitle": "Ukusetshenziswa kwakho"
   },

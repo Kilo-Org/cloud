@@ -4985,9 +4985,9 @@
     "topModels": "Nangungunang mga model",
     "topFeatures": "Nangungunang mga feature",
     "emptyTitle": "Walang paggamit sa panahong ito",
-    "unavailableTitle": "Hindi available ang paggamit",
-    "unavailableDescription": "Hindi pa naisasaayos ang paggamit para sa workspace na ito. Makipag-ugnayan sa suporta kung inaasahan mong may makikitang paggamit dito.",
     "orgSelfNotice": "Nakikita mo ang sarili mong paggamit sa organisasyong ito.",
+    "historyPartialNotice": "Ang paggamit bago ang {{date}} ay hindi pa available, kaya maaaring hindi kumpleto ang mga kabuuang ito.",
+    "historyNotBuiltNotice": "Ang kasaysayan ng paggamit ay hindi pa available.",
     "viewDetails": "Tingnan ang detalye ng paggamit",
     "orgSelfEntryTitle": "Paggamit mo"
   },

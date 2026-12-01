@@ -67,7 +67,7 @@ async function fetchDeniedModelIds(
     },
     body: JSON.stringify(request),
     signal: AbortSignal.timeout(DENIED_MODELS_ATTEMPT_TIMEOUT_MS),
-    redirect: env.AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH === 'sts' ? 'error' : undefined,
+    redirect: env.AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH === 'sts' ? 'manual' : undefined,
   });
   if (!res.ok) throw new DeniedModelsResponseError(res.status);
   return AutoRoutingDeniedModelsResponseSchema.parse(await res.json()).deniedModelIds;

@@ -61,11 +61,6 @@ type KiloMcpUts<ReaderEnv> = {
     env: ReaderEnv,
     waitUntil: WaitUntil
   ): UtsForwardedAuth | null;
-  /**
-   * The 401 a caller gets when a Kilo API call needs an exchange but its bearer has under 30 s
-   * left: `invalid_token` with the resource metadata, so the MCP client refreshes and retries.
-   */
-  refreshChallenge(this: void, env: ReaderEnv): Response;
 };
 
 const NO_STORE = { 'cache-control': 'no-store' };
@@ -256,11 +251,16 @@ export function createKiloMcpUts<ReaderEnv>(
           authorizer.authorization(props, async request => {
             const exchanged = await deployment.delegation(request);
             if (exchanged.status !== 'issued') return exchanged;
+            request.signal.throwIfAborted();
             const verified = await verifierFor(deployment, 'kilo-api', resource).verify(
               `Bearer ${exchanged.accessToken}`,
               { issuer: 'uts', scope: KILO_API_MCP_READ_SCOPE, requiresSession: true },
               { waitUntil }
             );
+            if (!verified.ok && verified.status === 503) {
+              const retryAfter = Number(verified.headers['retry-after']);
+              return { status: 'unavailable', retryAfterSeconds: retryAfter > 0 ? retryAfter : 5 };
+            }
             if (
               !verified.ok ||
               verified.credential !== 'access_token' ||
@@ -283,16 +283,6 @@ export function createKiloMcpUts<ReaderEnv>(
               : { status: 'failed' };
           }),
       };
-    },
-
-    refreshChallenge(env) {
-      const deployment = deploymentOf(env);
-      const resource =
-        deployment === null ? null : resourceOriginOf(deployment.environment, KILO_MCP_AUDIENCE);
-      if (resource === null) return misconfigured('no_resource_for_environment').response;
-      return refused(401, 'invalid_token', 'refresh', {
-        'www-authenticate': `Bearer error="invalid_token", resource_metadata="${resourceMetadataUrlOf(resource)}"`,
-      }).response;
     },
   };
 }

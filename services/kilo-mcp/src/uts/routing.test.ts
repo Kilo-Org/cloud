@@ -2,8 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { createMcpHandler } from '../index';
 import { fetchCatalogCall } from '../call';
 import type { CatalogRow, UtsForwardedAuth } from '../types';
-import { mcpAuthorizationRoute, type McpUtsEnv } from './runtime';
+import { mcpAuthorizationRoute, utsChallenge, type McpUtsEnv } from './runtime';
 import { createUtsTokenExchange } from './exchange';
+import { createKiloApiAuthorizer } from './delegation';
 
 const subject = 'test-user';
 const resource = 'http://localhost:8815/mcp';
@@ -91,6 +92,55 @@ describe('UTS MCP route authority', () => {
     expect(exchange).not.toHaveBeenCalled();
     expect(fetchImpl).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { status: 400, error: 'invalid_grant', expected: 401, challenge: 'invalid_token' },
+    { status: 400, error: 'invalid_scope', expected: 403, challenge: 'insufficient_scope' },
+    { status: 503, error: 'temporarily_unavailable', expected: 503, challenge: null },
+    { status: 429, error: 'slow_down', expected: 503, challenge: null },
+  ])(
+    'maps $error to an HTTP $expected response without calling Web',
+    async ({ status, error, expected, challenge }) => {
+      const exchange = createUtsTokenExchange({
+        environment: 'development',
+        callerToken: async () => ({ status: 'ok', token: 'service-token' }),
+        fetch: async () =>
+          Response.json(error === 'slow_down' ? { error, limit: 'subject' } : { error }, {
+            status,
+            headers: { 'retry-after': '7' },
+          }),
+      });
+      const subject = {
+        subjectToken: 'subject',
+        tokenId: 'token',
+        sid: 'sid',
+        expiresAt: Date.now() / 1000 + 600,
+      };
+      const authorizer = createKiloApiAuthorizer();
+      const path = 'models.preferred';
+      const fetchImpl = vi.fn<typeof fetch>();
+      const handler = createMcpHandler({ catalog: { [path]: row(path) }, webBaseUrl, fetchImpl });
+      const result = await handler(
+        rpc('tools/call', { name: 'call', arguments: { path } }),
+        caller(() => authorizer.authorization(subject, exchange))
+      );
+      expect(result.status).toBe(expected);
+      expect(result.headers.get('cache-control')).toBe('no-store');
+      expect(result.headers.get('access-control-expose-headers')).toContain('WWW-Authenticate');
+      expect(result.headers.get('access-control-expose-headers')).toContain('Retry-After');
+      expect(await result.json()).toEqual({ error: challenge ?? 'temporarily_unavailable' });
+      if (challenge === null) {
+        expect(result.headers.get('retry-after')).toBe('7');
+        expect(result.headers.get('www-authenticate')).toBeNull();
+      } else {
+        expect(result.headers.get('www-authenticate')).toContain(`error="${challenge}"`);
+        expect(result.headers.get('www-authenticate')).toContain(
+          `resource_metadata="http://localhost:8815${metadataPath}"`
+        );
+      }
+      expect(fetchImpl).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('authorization server switch', () => {
@@ -103,6 +153,23 @@ describe('authorization server switch', () => {
     UTS_FEED: { jwks: unavailable, head: unavailable, list: unavailable, bootstrap: unavailable },
     STS: { mintTokens: unavailable },
   };
+
+  it.each([false, true])(
+    'preserves a provider invalid-token signal only when present (%s)',
+    invalid => {
+      const env = { ...fixture, KILO_MCP_AUTHORIZATION_SERVER: 'uts' };
+      const previous = `Bearer realm="OAuth"${invalid ? ', error="invalid_token"' : ''}, scope="mcp"`;
+      const response = utsChallenge(
+        new Request(resource),
+        env,
+        new Response(null, { status: 401, headers: { 'www-authenticate': previous } })
+      );
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBe(
+        `Bearer ${invalid ? 'error="invalid_token", ' : ''}resource_metadata="http://localhost:8815${metadataPath}", scope="kilo-mcp:catalog.read"`
+      );
+    }
+  );
 
   it('leaves legacy discovery, registration and outstanding authorization to the provider', () => {
     const request = (path: string) => new Request(`http://localhost:8815${path}`);

@@ -2,7 +2,6 @@ import { JsonRpcFailure } from '../types';
 
 /** JSON-RPC codes, as in index.ts and call.ts. */
 const INTERNAL_ERROR = -32000;
-const UNAUTHORIZED = -32001;
 
 /**
  * The RFC 8693 actor exchange kilo-mcp runs before it calls the Kilo API for a UTS caller (design
@@ -20,8 +19,7 @@ export type KiloApiDelegationRequest = {
 export type KiloApiDelegationResult =
   /** A Kilo API access token and its lifetime in seconds (1 to 300, checked by the transport). */
   | { status: 'issued'; accessToken: string; expiresInSeconds: number }
-  /** UTS refused the subject: its grant, consent, client or account no longer allows the read. */
-  | { status: 'refused' }
+  | { status: 'invalid_grant' | 'insufficient_scope' }
   /**
    * UTS or STS is unavailable (503, or no answer), or UTS's `429 slow_down` names
    * `limit: "caller"` (this isolate's budget): the whole isolate waits.
@@ -70,26 +68,21 @@ export type DelegationSubject = {
   sid: string;
 };
 
-/**
- * Thrown when a Kilo API call needs a new exchange but the subject token has under 30 s left. The
- * API handler answers it with the standard 401 `invalid_token` challenge naming the resource
- * metadata, so the MCP client refreshes; it carries no token.
- */
-export class SubjectRefreshRequired extends Error {
-  constructor() {
-    super('subject token near expiry');
-    this.name = 'SubjectRefreshRequired';
+export type DelegationRefusal =
+  | { reason: 'invalid_grant' | 'insufficient_scope' }
+  | { reason: 'unavailable'; retryAfterSeconds: number };
+
+export class DelegationRefused extends Error {
+  constructor(readonly refusal: DelegationRefusal) {
+    super(`MCP delegation refused: ${refusal.reason}`);
+    this.name = 'DelegationRefused';
   }
 }
 
 type Held = { authorization: string; reuseUntil: number };
 
-function retryable(retryAfterSeconds: number): JsonRpcFailure {
-  return new JsonRpcFailure(
-    INTERNAL_ERROR,
-    'Could not get access to the Kilo API for this call. Retry the call.',
-    { retryable: true, retryAfterSeconds }
-  );
+function retryable(retryAfterSeconds: number): DelegationRefused {
+  return new DelegationRefused({ reason: 'unavailable', retryAfterSeconds });
 }
 
 /**
@@ -125,7 +118,7 @@ export function createKiloApiAuthorizer(): {
       if (cached !== undefined && cached.reuseUntil > now) return cached.authorization;
       held.delete(subject.tokenId);
       if (subject.expiresAt - now < MIN_SUBJECT_REMAINING_SECONDS) {
-        throw new SubjectRefreshRequired();
+        throw new DelegationRefused({ reason: 'invalid_grant' });
       }
       if (now < unavailableUntil) throw retryable(Math.ceil(unavailableUntil - now));
       const throttled = throttledUntil.get(subject.sid);
@@ -145,27 +138,37 @@ export function createKiloApiAuthorizer(): {
       const attempt = { startedAt: nowMs };
       inFlight.set(subject.tokenId, attempt);
 
+      const controller = new AbortController();
+      const unavailable: KiloApiDelegationResult = { status: 'unavailable', retryAfterSeconds: 5 };
+      const deadline = Promise.withResolvers<KiloApiDelegationResult>();
+      const timer = setTimeout(() => {
+        deadline.resolve(unavailable);
+        controller.abort();
+      }, DELEGATION_TIMEOUT_MS);
       let result: KiloApiDelegationResult;
       try {
-        result = await delegation({
-          subjectToken: subject.subjectToken,
-          signal: AbortSignal.timeout(DELEGATION_TIMEOUT_MS),
-        });
+        result = await Promise.race([
+          deadline.promise,
+          delegation({ subjectToken: subject.subjectToken, signal: controller.signal }),
+        ]);
       } catch {
-        // A transport error or timeout; its cause can carry the request, so it is dropped.
-        result = { status: 'unavailable', retryAfterSeconds: 5 };
+        result = unavailable;
+      } finally {
+        clearTimeout(timer);
       }
       if (inFlight.get(subject.tokenId) !== attempt) {
         throw retryable(BUSY_RETRY_AFTER_SECONDS);
       }
       inFlight.delete(subject.tokenId);
+      if (Date.now() - nowMs >= DELEGATION_TIMEOUT_MS) {
+        controller.abort();
+        result = unavailable;
+      }
 
       switch (result.status) {
-        case 'refused':
-          throw new JsonRpcFailure(
-            UNAUTHORIZED,
-            'Kilo refused this connection for the Kilo API. Refresh its access token; if that fails, reconnect the Kilo MCP server and sign in again.'
-          );
+        case 'invalid_grant':
+        case 'insufficient_scope':
+          throw new DelegationRefused({ reason: result.status });
         case 'unavailable':
         case 'throttled': {
           const wait = Math.min(

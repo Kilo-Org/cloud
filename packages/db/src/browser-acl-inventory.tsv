@@ -8,7 +8,7 @@
 .github/workflows/deploy-production.yml	27b4a8d594c4a61ada93d2ce1dc301cce3dbb70eb85e2dfa479a5b8b10d1adee	none
 .github/workflows/deploy-staging.yml	e2c4d983760df2a4f8f7fcbbe34d60bb74673512caeabf8b2b7c69add1a85cf8	none
 .github/workflows/deploy-workers.yml	9d2f6a92d6b82a71664f84bf123e3f2a9bfbc455381d294214e07628676fbb72	none
-.github/workflows/kilo-mcp-release.yml	50f03bb983cbffa07d21a2446d531a0927da3e5e992b7459a34c4789952a6e81	none
+.github/workflows/kilo-mcp-release.yml	beaf4d161faa3c81739cc84f82388fd2ebafb3e6d29a32378932c4c0d2f52253	none
 .plans/contributor-champion-credits.md	755e95413d89df1ce7c56cc44f2736534f19ddad1cd74422ac0e5503752c58e1	none
 .plans/kilo-pass-welcome-promo-card-fingerprint-guard.md	6f3360e4967af6a8eb35259e5c99db05317d24b4b41dac88ea95f155457c286a	none
 .plans/kiloclaw-billing-credits.md	fa0de605a4bc0a7fb39f203102b78906df5b0bf6f8163a19344587b6dac92cce	none
@@ -1227,7 +1227,7 @@ services/kilo-mcp/src/cloud-agent-authority.test.ts	8c5065192bde9a7758d5dd545921
 services/kilo-mcp/src/db/sqlite-schema.ts	4deb16d6f36e2a04bc7de396820593042960ae4b5dd883e359408d9efda295b3	none
 services/kilo-mcp/src/deployment-config.test.ts	6bfc90baa96e00f293c49ed46ce7b56e9cb5299f98d485f4d3b13b5890e98311	none
 services/kilo-mcp/src/index.test.ts	e07e56b15bcb461aa4f24ef6267c8d8d969f7f71fc6afdbb6d4ef932d8c46037	none
-services/kilo-mcp/src/index.ts	11f57df71b9a022a8e94f8b12e2b350d2097cbd1314fc1198537cc04122567d5	none
+services/kilo-mcp/src/index.ts	85cf876d9359e4c759870ef2dce2160cd2d7c975f5143e4a81e19b39a9f34bdf	none
 services/kilo-mcp/src/oauth/consent.test.ts	bc44abec3192c3ca05882feb701d92b1390dedff6062ffce1bf6abb13236b3df	none
 services/kilo-mcp/src/oauth/consent.ts	22968641a3f49e1345677c0eec4a9b4e739782a831e0bb6f792cab5c0851d0ab	none
 services/kilo-mcp/src/oauth/kilo-pairing.ts	3a45c7391e1002f5ddefe85423a65cfd1f0327f62c77d4f0931f7fd8cc5102ab	none
@@ -1245,10 +1245,11 @@ services/kilo-mcp/src/store/oauth-store.test.ts	29db388a660c261494f4c7b2c12d6333
 services/kilo-mcp/src/store/oauth-store.ts	d89b413bd6f84de69292057c3941c887d885d50929cb1a8aa43cef6e40942f8b	none
 services/kilo-mcp/src/store/protected-requests.test.ts	7794a0cc1220256454e17c1c418a56b97dba0d02a67e4ca44f8561f91a5de733	none
 services/kilo-mcp/src/types.ts	5c84016ae6130cffa3753c6ed483b33dffbdd2a2977a1af9e6f82fb91c7b1e8c	none
-services/kilo-mcp/src/uts/delegation.ts	2b57b43dab454a038a473882efe0e47d1814337cf2736dbcc50f00560fa4c00b	none
-services/kilo-mcp/src/uts/exchange.ts	95dace1b587e08f85baea087d5cbdedc7f67f5e3b4f3e32ff4a75053fe36067f	none
-services/kilo-mcp/src/uts/reader.ts	bb6ef0d9f411f07cac3d33732b1312515203fc95212a8feaa1a42506a532e9fa	none
-services/kilo-mcp/src/uts/routing.test.ts	9aa31478dbf12596b0e7873ebd4a44d34be7c496aee2dfe74bc5feee59c5bd0f	inert
+services/kilo-mcp/src/uts/delegation.ts	2bbfa2cedc75ec101f25d37e8daaf9ab33844b96f610f6b86d83a9439a657cbb	none
+services/kilo-mcp/src/uts/exchange.ts	a027c332afea9ee5587c619a06783b8ade30c5c890fd7d6ca3c2fdce7a3caee3	none
+services/kilo-mcp/src/uts/reader.ts	264a5807538c42097b36f678a01984c9c61c14e5e18202b2fe248c5f30de9da3	none
+services/kilo-mcp/src/uts/routing.test.ts	402824b12460e0b812f8bed515f911c346929e138377c335cd94ccfca1d9457c	inert
+services/kilo-mcp/src/uts/runtime.ts	af0ab5c5c028bcf61289c0f8276d1b5dd22676297737a17bc5c79089be0d44ca	none
 services/kilo-mcp/wrangler.jsonc	ec0ae6ba102e41b548927fda39eaff5e2f94b9742dfc4ff7cc78cb78722488ee	none
 services/kilo-ops/src/cf-access.middleware.ts	eb5ba4f8933a0986524cd83114bd1f200efb114b53098a4a7915700bd20887ba	none
 services/kilo-ops/src/secrets.ts	bc454680a7138d06d349b8abcbc83ae9e7fc76f3fd809970f74d4a0cd7683361	none

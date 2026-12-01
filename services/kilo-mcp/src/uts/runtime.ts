@@ -19,6 +19,7 @@ import { isUtsBearer } from './bearer';
 import { createKiloMcpUts, resourceMetadataUrlOf } from './reader';
 import { createUtsTokenExchange } from './exchange';
 import type { UtsForwardedAuth } from '../types';
+import type { DelegationRefusal } from './delegation';
 
 export type McpUtsEnv = {
   WEB_BASE_URL: string;
@@ -127,15 +128,33 @@ export function utsChallenge(request: Request, env: McpUtsEnv, response: Respons
   if (config === null) return Response.json({ error: 'server_error' }, { status: 503 });
   if (request.url !== config.resource) return new Response(null, { status: 404 });
   const headers = new Headers(response.headers);
+  const providerChallenge = headers.get('www-authenticate') ?? '';
+  const error = /(?:^Bearer\s+|,\s*)error="invalid_token"(?:\s*,|$)/i.test(providerChallenge)
+    ? 'error="invalid_token", '
+    : '';
   headers.set(
     'www-authenticate',
-    `Bearer resource_metadata="${resourceMetadataUrlOf(config.resource)}", scope="${KILO_MCP_CATALOG_READ_SCOPE}"`
+    `Bearer ${error}resource_metadata="${resourceMetadataUrlOf(config.resource)}", scope="${KILO_MCP_CATALOG_READ_SCOPE}"`
   );
   headers.set('cache-control', 'no-store');
   return new Response(response.body, { status: response.status, headers });
 }
 
-export const refreshUtsChallenge = reader.refreshChallenge;
+export function delegationRefusalResponse(request: Request, refusal: DelegationRefusal): Response {
+  const headers = new Headers({ 'cache-control': 'no-store' });
+  if (refusal.reason === 'unavailable') {
+    headers.set('retry-after', String(refusal.retryAfterSeconds));
+    return Response.json({ error: 'temporarily_unavailable' }, { status: 503, headers });
+  }
+  const refresh = refusal.reason === 'invalid_grant';
+  const error = refresh ? 'invalid_token' : 'insufficient_scope';
+  const scope = refresh ? '' : `, scope="${KILO_MCP_CATALOG_READ_SCOPE}"`;
+  headers.set(
+    'www-authenticate',
+    `Bearer error="${error}"${scope}, resource_metadata="${resourceMetadataUrlOf(request.url)}"`
+  );
+  return Response.json({ error }, { status: refresh ? 401 : 403, headers });
+}
 
 export function mcpAuthorizationRoute(request: Request, env: McpUtsEnv): Response | null {
   const mode = env.KILO_MCP_AUTHORIZATION_SERVER;

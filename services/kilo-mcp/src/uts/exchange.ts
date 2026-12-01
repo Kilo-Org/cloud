@@ -173,9 +173,9 @@ export function createUtsTokenExchange(options: UtsTokenExchangeOptions): KiloAp
         ? { status: 'throttled', retryAfterSeconds: wait }
         : { status: 'unavailable', retryAfterSeconds: wait };
     }
-    if (response.status === 400 && (error === 'invalid_grant' || error === 'invalid_scope')) {
-      return { status: 'refused' };
-    }
+    if (response.status === 400 && error === 'invalid_grant') return { status: 'invalid_grant' };
+    if (response.status === 400 && error === 'invalid_scope')
+      return { status: 'insufficient_scope' };
     return failed(response.status, error);
   };
 }

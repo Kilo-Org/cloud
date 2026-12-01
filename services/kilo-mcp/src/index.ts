@@ -70,13 +70,13 @@ import { getKiloMcpOAuthStoreStub, KiloMcpOAuthStore as OAuthStore } from './sto
 import {
   mcpAuthorizationRoute,
   readUtsRequest,
-  refreshUtsChallenge,
+  delegationRefusalResponse,
   usesUts,
   utsChallenge,
   type McpUtsEnv,
 } from './uts/runtime';
 import { isUtsBearer } from './uts/bearer';
-import { SubjectRefreshRequired } from './uts/delegation';
+import { DelegationRefused } from './uts/delegation';
 import {
   JsonRpcFailure,
   type Catalog,
@@ -142,7 +142,7 @@ const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept, Mcp-Session-Id',
-  'Access-Control-Expose-Headers': 'Mcp-Session-Id',
+  'Access-Control-Expose-Headers': 'Mcp-Session-Id, WWW-Authenticate, Retry-After',
 };
 
 function withCorsHeaders(response: Response): Response {
@@ -943,7 +943,14 @@ export function createMcpHandler(deps: McpHandlerDeps) {
         'Expected a JSON-RPC 2.0 request with a string "method".'
       );
     }
-    return handleRpcMessage(parsed.data, auth, deps);
+    try {
+      return await handleRpcMessage(parsed.data, auth, deps);
+    } catch (error) {
+      if (auth.credential === 'uts' && error instanceof DelegationRefused) {
+        return withCorsHeaders(delegationRefusalResponse(request, error.refusal));
+      }
+      throw error;
+    }
   };
 }
 
@@ -1203,16 +1210,7 @@ async function serve(
     const auth = await readUtsRequest(request, env, ctx);
     if (auth instanceof Response) return withCorsHeaders(auth);
     if (auth !== null) {
-      try {
-        return await createMcpHandler({ catalog: utsCatalog, webBaseUrl: env.WEB_BASE_URL })(
-          request,
-          auth
-        );
-      } catch (error) {
-        if (error instanceof SubjectRefreshRequired)
-          return withCorsHeaders(refreshUtsChallenge(env));
-        throw error;
-      }
+      return createMcpHandler({ catalog: utsCatalog, webBaseUrl: env.WEB_BASE_URL })(request, auth);
     }
     const response = await fetchWithProvider(request, env, ctx);
     return response.status === 401

@@ -1,0 +1,46 @@
+import { z } from 'zod';
+
+const nonempty = z.string().min(1).max(512);
+const observedAt = z.iso.datetime({ precision: 3 });
+
+export const utsAuthMethodProofSchema = z
+  .strictObject({
+    provider: z.enum([
+      'google',
+      'github',
+      'gitlab',
+      'discord',
+      'apple',
+      'openai',
+      'claude',
+      'anaconda',
+      'linkedin',
+      'workos',
+    ]),
+    providerAccountId: z.string().min(1).max(1024),
+    subject: nonempty,
+    issuer: z.url({ protocol: /^https$/ }).max(512),
+    clientId: nonempty,
+    verifiedEmail: z.email().max(320).nullable(),
+    googleHostedDomain: z.hostname().max(253).nullable().optional(),
+    appleTeamId: nonempty.optional(),
+    workosConnectionId: nonempty.optional(),
+    workosOrganizationId: nonempty.optional(),
+    observedAt,
+  })
+  .refine(
+    value =>
+      (value.provider === 'google') === (value.googleHostedDomain !== undefined) &&
+      (value.provider === 'apple') === (value.appleTeamId !== undefined) &&
+      (value.provider === 'workos') === (value.workosConnectionId !== undefined) &&
+      (value.provider === 'workos') === (value.workosOrganizationId !== undefined) &&
+      (value.provider !== 'workos' || value.verifiedEmail === null)
+  );
+
+// An accepted callback with invalid/missing facts must replace an older proof but must not
+// look like an untouched legacy row to readers. The method key is the owning row in both cases.
+export const utsAuthMethodObservationSchema = z.union([
+  utsAuthMethodProofSchema,
+  z.strictObject({ observedAt }),
+]);
+export type UtsAuthMethodObservation = z.infer<typeof utsAuthMethodObservationSchema>;

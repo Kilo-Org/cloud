@@ -15,6 +15,11 @@ import {
   type CreateOrUpdateUserArgs,
   type DifferentOAuthFailure,
 } from '@/lib/user';
+import { recordAcceptedUtsAccountImport } from '@/lib/auth/uts-account-import';
+import {
+  utsAuthMethodObservationSchema,
+  type UtsAuthMethodObservation,
+} from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { hashOpaqueSecret } from './secret-hash';
 
 const useSecureCookies = NEXTAUTH_URL?.startsWith('https://') ?? false;
@@ -82,6 +87,7 @@ export async function createPendingLink(params: {
   kiloUserId: string;
   kind: PendingAuthLink['kind'];
   identity: CreateOrUpdateUserArgs;
+  utsImportObservation?: UtsAuthMethodObservation;
   emailCodeAllowed: boolean;
   callbackPath?: string | null;
 }): Promise<{ secret: string; pendingLink: PendingAuthLink }> {
@@ -97,6 +103,7 @@ export async function createPendingLink(params: {
       provider_account_id: params.identity.provider_account_id,
       email: params.identity.google_user_email,
       avatar_url: params.identity.google_user_image_url,
+      uts_import_proof: params.utsImportObservation,
       display_name: params.identity.display_name ?? null,
       hosted_domain: params.identity.hosted_domain,
       email_code_allowed: params.emailCodeAllowed,
@@ -116,7 +123,8 @@ export async function createPendingLink(params: {
 export async function createPendingLinkForDifferentOAuth(
   identity: CreateOrUpdateUserArgs,
   failure: DifferentOAuthFailure,
-  callbackPath?: string | null
+  callbackPath?: string | null,
+  utsImportObservation?: UtsAuthMethodObservation
 ): Promise<{ secret: string; pendingLink: PendingAuthLink } | null> {
   if (failure.providerAlreadyPresent) return null;
   return createPendingLink({
@@ -124,6 +132,7 @@ export async function createPendingLinkForDifferentOAuth(
     kind: 'existing_account',
     identity,
     emailCodeAllowed: failure.accountHasVerifiedPrimaryAddress,
+    utsImportObservation,
     callbackPath: callbackPath ?? null,
   });
 }
@@ -301,6 +310,11 @@ async function completePendingLinkByHash(
         : 'LINKING-FAILED';
     return { status: 'failed', reason };
   }
+  await recordAcceptedUtsAccountImport(
+    row.kilo_user_id,
+    row,
+    utsAuthMethodObservationSchema.safeParse(claimed.uts_import_proof).data
+  );
   return { status: 'linked', provider: row.provider };
 }
 

@@ -2686,6 +2686,7 @@ export const user_auth_provider = pgTable(
 
     display_name: text(),
     hosted_domain: text(),
+    uts_import_proof: jsonb(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
   },
   table => [
@@ -2716,6 +2717,7 @@ export const pending_auth_links = pgTable(
     avatar_url: text().notNull(),
     display_name: text(),
     hosted_domain: text(),
+    uts_import_proof: jsonb(),
     email_code_allowed: boolean().notNull(),
     email_code_send_count: integer().default(0).notNull(),
     email_code_challenge_id: uuid(),

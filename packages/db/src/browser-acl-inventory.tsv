@@ -5,8 +5,8 @@
 # Percent-escape the first character of each marker within a path so it is not embedded in this file.
 .github/actions/sts-bundle/README.md	5c6f5281421ef5af6af48e685eb10f9e98d36aec7b93d7f50e2c44b12aedfa88	none
 .github/actions/sts-bundle/action.yml	c115e294cf060c64fdfffaaa82949126446120117c30dd406578ba9e6c7cff8e	none
-.github/workflows/deploy-production.yml	27b4a8d594c4a61ada93d2ce1dc301cce3dbb70eb85e2dfa479a5b8b10d1adee	none
-.github/workflows/deploy-staging.yml	e2c4d983760df2a4f8f7fcbbe34d60bb74673512caeabf8b2b7c69add1a85cf8	none
+.github/workflows/deploy-production.yml	1771bc3dc4e545ebf4414806f8e5b35f4b5781e9983a8314ab90be374633e3d5	none
+.github/workflows/deploy-staging.yml	e9b01394203db31bbbca02890807b7a5b26fd2d07e16624d26a85624565307b4	none
 .github/workflows/deploy-workers.yml	9d2f6a92d6b82a71664f84bf123e3f2a9bfbc455381d294214e07628676fbb72	none
 .github/workflows/kilo-mcp-release.yml	beaf4d161faa3c81739cc84f82388fd2ebafb3e6d29a32378932c4c0d2f52253	none
 .plans/contributor-champion-credits.md	755e95413d89df1ce7c56cc44f2736534f19ddad1cd74422ac0e5503752c58e1	none
@@ -27,7 +27,7 @@
 CONTEXT.md	3c4ffd489b9ecce72c6195199023eeddb6ce6c8f8add7a98ad028f2274468938	none
 CONTRIBUTING.md	c2220eaad01081012e3cdcf29766ff1b0c42689bf666cc5b4bdc641d102da632	none
 DEVELOPMENT.md	840d32734ead7ccbd6b68427a03e095390ecd1d5f07b718f52ba787699bfb0dc	none
-ENVIRONMENT.md	a694d1df6e5a85d037c31a45299d5d3692fcfcccd1d19fda755dd70250a46539	none
+ENVIRONMENT.md	a9d3dad6b03848bf822f5316c3e3ea0254eb1417badbe5612d5f140b89e81344	none
 apps/ai-gateway-secure-proxy/src/lib/credential-admission.ts	29611ebeba94d09d79ca1a5fa6ba733dae812a61310650df1480bb4846bdcd77	none
 apps/ai-gateway/AGENTS.md	eaf5a1e9ca52dc64a13146e902012b5ceafcca9e31fd62c23fe1cfca408233ba	none
 apps/ai-gateway/next.config.mjs	bbf8412063d3881bd7d7bb6fb507425ab6f515158a858b4e6a26dea2e4c6108a	none
@@ -428,7 +428,8 @@ apps/web/src/app/api/organizations/[id]/defaults/route.ts	bf8b4034a4a7c79c23398f
 apps/web/src/app/api/organizations/[id]/guardrails/mcp-connections/route.test.ts	a6757bc287cf45758cc684f6f112810639bc60dd21e7b2326c07fb214c0e5143	none
 apps/web/src/app/api/organizations/[id]/guardrails/route.test.ts	f98b45da0f604b28ecef72c2ec8152c19dc7602d233be967e8d3925a394a621d	none
 apps/web/src/app/api/organizations/[id]/policy/permission/route.test.ts	024df83c2b652a91bdaa12ab7f729f1e8931ea0ac0b4be5878211b856bce1c5f	none
-apps/web/src/app/api/pages-auth/exchange/route.ts	1cb78c3afa15c695b62a939f58d07b50f99db13d708b4ea459d0b509d85768f0	none
+apps/web/src/app/api/pages-auth/exchange/route.ts	8b0d6244811badfe9e31a11c10d6e539a0a78c491aad90ab11fa60c59a384b2d	none
+apps/web/src/app/api/pages-auth/organization-members/route.ts	9fad075e659614fa4250c643e1a765b926c138308a46810cd3e9e05aa34fbd26	none
 apps/web/src/app/claude/billing/callback/route.ts	4e937224fed481bfb775c215df6081f062956cb6e39b3e75f10584c6a83809ec	none
 apps/web/src/app/cloud-agent-fork/review-md/route.ts	92ce6241a0b7a446c03ab4547b1149f7a3378fbadc89533ab5d41bca16a1d840	none
 apps/web/src/app/openclaw-advisor/page.tsx	f4eb7b22e515123df82916b085c395d2577a133ef1e28291844ce20e7594a8e6	none
@@ -467,7 +468,7 @@ apps/web/src/lib/admin/support-access-service.ts	72abe7788992d4e8903071b887f2c5a
 apps/web/src/lib/auth/claude/sign-in-provider.test.ts	ee108ee050d36413579810c40178844d4897634a3c0f076212218ee9b41824be	none
 apps/web/src/lib/auth/claude/sign-in-provider.ts	5f935dd36ea5727ba2caf4a14d6d4ae6dbb92c696e09aef803696714dac1dc0f	none
 apps/web/src/lib/auth/cloud-agent-authority.test.ts	e550b558fd022d4a9d64708ba5d4b26830c63c0d055841360bbfe5dd48f2ba82	none
-apps/web/src/lib/auth/native-admission-google.ts	73a03b3b11a03d6b997e4a884e32a2cc0183b8372c008c1e971f7be3f76722f4	none
+apps/web/src/lib/auth/native-admission-google.ts	6f9677788a0c4bce94acab6587465d8509ad3b019faeddd8759b3dc509adde61	none
 apps/web/src/lib/auth/native-id-tokens.test.ts	41fd14eb9c52c81cf1513ff3bf1ac0b85e1123d96266f2b6dae84c1b6994b8e2	none
 apps/web/src/lib/auth/openai/browser-flow.test.ts	98975905b78cab0454f06e09d09978fd4180b6cd0e71f12881d88d08bb3ebe8f	none
 apps/web/src/lib/auth/passkey-management.test.ts	76c176520acb31f848daf7d39c93ee823a5feda5ede6bdcbb76bccfec3fe1d53	none
@@ -666,8 +667,8 @@ apps/web/src/routers/organizations/organization-code-reviews-router.test.ts	6574
 apps/web/src/routers/organizations/organization-funds-router.test.ts	7cc05bf042c382ade5e8c67451395b0878b28bafe21ff610970b41c7030944b5	none
 apps/web/src/routers/organizations/organization-guardrails-router.test.ts	70fd0f46ca6eb7de7354da56facba18fa21cf240beef4c1144e193eafe6eb63d	none
 apps/web/src/routers/organizations/organization-kilo-pass-router.ts	c41f65f6223245fc20f3158d336ca93c060e316adc3752756fc5570f0bcf05c1	none
-apps/web/src/routers/organizations/organization-members-router.test.ts	47b7fe31507afe82f0e200dda5d86a4b8b3925e5780a196c32d418aaca49cb49	none
-apps/web/src/routers/organizations/organization-members-router.ts	d2824e00e809cb96092d6a714ae68a0448dba95d415cc5fb66b795348dc23147	none
+apps/web/src/routers/organizations/organization-members-router.test.ts	c1ee4515b812a23d049887d35ed5a83c1f46c136f9ed3e67f3bbc510b37cfee7	none
+apps/web/src/routers/organizations/organization-members-router.ts	d46055035c483b89358c54b044dcda685e04dac7d31ab32cb8fb3992d795649e	none
 apps/web/src/routers/organizations/organization-settings-router.test.ts	abbc1000dcbaca2ac6b229a46294d72a46dcd638eb0f23728931c7182ba95838	none
 apps/web/src/routers/organizations/organization-settings-router.ts	ee4e923154addadbe307f255352cf1f9fbd94c692c7f683cb0d5d9a1d0ccc448	none
 apps/web/src/routers/organizations/organization-sso-router.test.ts	7ebbeaf8f29b3c65f34c24dcfbe8cc5ce0b1a4711d3dd1d6c419ee54b9567af5	none
@@ -918,7 +919,7 @@ patches/expo-share-intent@9.0.0.patch	f538865672438dd17f5213a728ec53af4158fdf93d
 patches/expo-speech-recognition@58.0.1.patch	02130142acc13fd4dbef9c1936578f8aca97fa76e36d2a0cab7a0efb86f5b620	none
 pnpm-workspace.yaml	0c0b774260e4e32c9723b555ae78d58fd6a94ba50507dd2d8c3f9336235462e0	none
 scripts/ci/r2-temp-credentials.sh	c9af6966f7711c087dce4d84d97ec20786705301145d4d258c9c70c13c177924	none
-scripts/deployment-workflows.test.mjs	95e98a803c13dfd646a54f3d078601331fd30ee95719463e80fd0d9b262de507	none
+scripts/deployment-workflows.test.mjs	695ee54250902a29c207c5b3b0ef9c950a9da55d5c86a7c518c059ee2597ae26	none
 scripts/kilo-app-release-notes.mjs	2852170aa8e363dc4fe7bb813504911451c0bae4b8c438a5a838aa55a842a1ef	none
 scripts/main-workflow-failure.test.mjs	6146d7b74797069695d56c8e9e2cd1c4f1f778887b71b3b93ef7b1e74ffd93a7	none
 scripts/secrets-migration/batch-copy/ci-copy-admission.mjs	226f385ba516679f72d6b02dcde38ab5297f01ae4bef5a920cb2d09f81610bfb	none
@@ -1217,7 +1218,7 @@ services/kilo-chat/src/__tests__/sandbox-read-routes.test.ts	e686ffc568db69a2ac0
 services/kilo-chat/src/auth-internal.ts	f30a3ab273860d5b16a7c7adf1b665f205d7f2545df41f698c6cf1ebbaf2a855	none
 services/kilo-chat/src/secrets.ts	a4e4c804b53e05501bfd6052b9207d5c71cce26e134d9f65848728f23cbcf59b	none
 services/kilo-chat/wrangler.jsonc	8dbef73ce1c4a12686facb93cdc78f18931478dc4cdfbba1fe291f56bc6e4560	none
-services/kilo-mcp/catalog.json	5ef4df6826ba8ede3b0eefc3cad8fbc82018d2419f278df414aacd87f6e4e9cb	none
+services/kilo-mcp/catalog.json	a51b06c28e893441a278ebf720f95067cc8be5596af2e927844590a68b87c972	none
 services/kilo-mcp/drizzle/0004_refresh_token_history.sql	7cd9740d54cb7041ee93c93b606891617b61ffd2c31d131b882a68afa3015cbc	none
 services/kilo-mcp/drizzle/0013_backfill_previous_refresh_token.sql	ca377ae5c5cbb9c0953bb3ae8c03819a270573f74dad5d5db4649678f9fc829a	none
 services/kilo-mcp/drizzle/meta/0004_snapshot.json	2e138c02fb3bc68186362c0ed60f64b6291d5ed5893858983857bebef70d1e3e	none
@@ -1297,7 +1298,7 @@ services/migration-proxy/test/worker/api.test.ts	e466f829eebef5cd80842ad985b76dc
 services/migration-proxy/wrangler.jsonc	4aedecb6bf371fbca7027630b4c606b9692c2103d661365f0a269e165f96947e	none
 services/model-eval-ingest/README.md	fd3a79263b96791632708418c1118ce5256e5197347fe4f6c8df7d364a9a83fa	none
 services/model-eval-ingest/src/secrets.ts	fdef2bb6f03cfe9bcafa2937c586194fffcadd00f85a45052b25239f50ff7fcf	none
-services/model-eval-ingest/wrangler.jsonc	05dc84dc316d8477c9b4c7a45ae0868fa86df94a0460bfe5f20085acef60ef2e	none
+services/model-eval-ingest/wrangler.jsonc	7fc5b3d757879e86e947c80e1b2c9e997614d0f35c107992fae8240704b7a35b	none
 services/notifications/src/__tests__/secret-guard-diagnostics.test.ts	62106438d6684bb237a0345c2c0d3b4d5c958a859b8cf8bb33020f1f6425f332	none
 services/notifications/src/__tests__/secrets-source.test.ts	0100e7317f04d3532a186089ed696ce6d13bc65ee1dba8d887f391b287733ac8	none
 services/notifications/src/lib/glanceable-snapshot-auth.ts	c71499b9bf374762645d5228448358f51f4d0190f303fe988a9d09a42f0963f1	none
@@ -1620,8 +1621,8 @@ services/webhook-agent-ingest/src/queue-consumer.test.ts	fc909eea7d02eaed87f3532
 services/webhook-agent-ingest/src/routes/callbacks.test.ts	2e26e03b8780f8b1d729f2a560408eed823378b53038eb08740348a24e34afde	none
 services/webhook-agent-ingest/src/secrets.test.ts	0f61f11b4e722562fec2fa057dc4da7d6adbbb8b99f6d724fd892253d2bcf3c5	none
 services/webhook-agent-ingest/src/secrets.ts	eba89fe108d124415336115bd28784ae35a8e6d6378848596f4438a16dda111b	none
-services/webhook-agent-ingest/src/util/auth.test.ts	7aee5ee485a3a42339d5d7a6693804bb0dbc82f65a03a8d0fe1db547990a8544	none
+services/webhook-agent-ingest/src/util/auth.test.ts	ec2bbc138f752614073b1cef51a1a3adc3f9de7ea7c8d7638970f9ea97e44f9c	none
 services/webhook-agent-ingest/src/util/callback-sts.ts	16608e73178349aadad4de59464b7fc5e9d667875ee96b80f67b4709330c69a1	none
-services/webhook-agent-ingest/wrangler.jsonc	68c7886f45985cc9d8b0444f71c93e365fe0be6c4fe6e1d7488ce283080b4a37	none
+services/webhook-agent-ingest/wrangler.jsonc	6ed640c0de74530046f69ad68c3ab38ce42a8f27f0aa81562e5327819a78d98a	none
 tools/i18n/check-catalogs.mjs	f7ad0c354eb750f241c85dd8133a9eeedd0ab3940fba65992e5d5639063f0c34	none
 tools/oxlint/anti-slop/LICENSE	10ed33bf340d6d63dc0633dfc917a346b369b6aa41fe20734aefc6a3fb75ba17	none

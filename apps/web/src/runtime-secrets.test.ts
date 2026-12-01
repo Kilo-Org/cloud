@@ -105,7 +105,12 @@ it.each(['lib/web-config.server.ts', '../../../packages/web-shared/src/lib/confi
     const path = resolve(__dirname, relativePath);
     const text = readFileSync(path, 'utf8');
     const identifiers = new Set(text.match(/\b[A-Z][A-Z0-9_]*\b/g) ?? []);
-    expect(WEB_PRODUCTION_SECRET_NAMES.filter(name => identifiers.has(name))).toEqual([]);
+    const productionCredentialNames = [
+      ...WEB_PRODUCTION_SECRET_NAMES,
+      'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY',
+      'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON',
+    ];
+    expect(productionCredentialNames.filter(name => identifiers.has(name))).toEqual([]);
   }
 );
 

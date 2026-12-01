@@ -82,7 +82,7 @@ function decideDelivery(
           reason: throttled ? 'throttled' : invariant ? 'unexpected_reply' : 'sender_unavailable',
           retryMs,
         },
-        senderFailure: true,
+        senderFailure: throttled ? undefined : true,
         throttle: throttled ? true : undefined,
         invariantFailure: invariant ? true : undefined,
         pauseMs: retryMs,

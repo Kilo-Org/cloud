@@ -75,6 +75,7 @@ const FUNCTION_ONLY_TABLES = [
   'credential_removal_fences',
   'guided_mailbox_import_proofs',
   'pending_mailbox_moves',
+  'unconfirmed_mailbox_receipts',
   'absent_membership_receipts',
   'authority_holds',
   'authority_hold_effects',

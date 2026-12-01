@@ -547,8 +547,6 @@ export const SubjectOperationRowSchema = z.strictObject({
   expires_at: timestamp,
   credential_target_ref: sha256.nullable(),
   credential_recovery_required: z.boolean(),
-  mailbox_action: z.enum(['confirm_with_existing_method', 'assisted_recovery']).nullable(),
-  mailbox_move_digest: sha256.nullable(),
 });
 
 export const SubjectTombstoneRowSchema = z.strictObject({
@@ -758,6 +756,14 @@ export const IDENTITY_STORE_TABLES = {
     account_id: z.string(),
     mailbox_fingerprint: sha256,
     email_version: z.bigint(),
+  }),
+  unconfirmed_mailbox_receipts: z.strictObject({
+    operation_id: uuid,
+    subject: z.string(),
+    effect_digest: sha256,
+    outcome: z.enum(['applied', 'already_applied', 'no_subject', 'refused']),
+    mailbox_action: z.enum(['confirm_with_existing_method', 'assisted_recovery']).nullable(),
+    expires_at: timestamp,
   }),
   absent_membership_receipts: z.strictObject({
     operation_id: uuid,

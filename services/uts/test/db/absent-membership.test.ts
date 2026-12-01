@@ -20,6 +20,7 @@ afterAll(() => db.drop());
 it('preserves the initial absence across import and exact replay until account erasure', async () => {
   const subject = `membership:${randomUUID()}`;
   const actor = 'system:test';
+  const primaryEmail = `${randomUUID()}@example.test`;
   const missing = {
     ...caller,
     subject,
@@ -37,7 +38,7 @@ it('preserves the initial absence across import and exact replay until account e
       rpId: 'localhost',
       request: {
         app_user_id: subject,
-        primary_email: `${randomUUID()}@example.test`,
+        primary_email: primaryEmail,
         source_version: 3,
         status: 'active',
         verified_identities: [
@@ -59,6 +60,60 @@ it('preserves the initial absence across import and exact replay until account e
   await expect(subjects.syncMembership({ ...missing, role: 'owner' })).rejects.toMatchObject({
     sqlState: '22023',
   });
+  const intent_id = randomUUID();
+  const emailId = randomUUID();
+  const held = await subjects.authorityHold({
+    ...caller,
+    action: 'prepare',
+    request: {
+      intent_id,
+      subject,
+      predecessor_version: 3,
+      mutation_digest: 'a'.repeat(64),
+      effects: [
+        {
+          kind: 'email',
+          body: {
+            operation_id: emailId,
+            subject,
+            actor,
+            source_version: 4,
+            primary_email: primaryEmail,
+          },
+        },
+      ],
+    },
+  });
+  if (held.outcome !== 'prepared') throw new Error('expected an email hold');
+  const ref = { intent_id, subject, batch_digest: held.batch_digest };
+  expect(await subjects.syncMembership(missing)).toEqual(absent);
+  expect(await subjects.authorityHold({ ...caller, action: 'status', request: ref })).toMatchObject(
+    { outcome: 'prepared', applied_count: 0 }
+  );
+  await expect(subjects.syncMembership({ ...missing, role: 'owner' })).rejects.toMatchObject({
+    sqlState: '22023',
+  });
+  await expect(
+    subjects.syncMembership({ ...missing, operationId: randomUUID() })
+  ).rejects.toMatchObject({ sqlState: '40001' });
+  expect(
+    await subjects.syncPrimaryEmail({
+      ...caller,
+      subject,
+      actor,
+      operationId: emailId,
+      primaryEmail,
+      sourceVersion: 4,
+      revokeEmailAccess: true,
+    })
+  ).toMatchObject({ outcome: 'already_applied' });
+  expect(await subjects.authorityHold({ ...caller, action: 'commit', request: ref })).toMatchObject(
+    { outcome: 'committed', applied_count: 1 }
+  );
+  expect(await subjects.syncMembership(missing)).toEqual(absent);
+  expect(await subjects.authorityHold({ ...caller, action: 'status', request: ref })).toMatchObject(
+    { outcome: 'committed', applied_count: 1 }
+  );
   const receipts = () =>
     owner.query('SELECT operation_id FROM uts.absent_membership_receipts WHERE subject = $1', [
       subject,
@@ -69,6 +124,31 @@ it('preserves the initial absence across import and exact replay until account e
       .rowCount
   ).toBe(0);
 
+  const deleteId = randomUUID();
+  const deleted = await subjects.authorityHold({
+    ...caller,
+    action: 'prepare',
+    request: {
+      intent_id: randomUUID(),
+      subject,
+      predecessor_version: 4,
+      mutation_digest: 'b'.repeat(64),
+      effects: [
+        {
+          kind: 'revoke',
+          body: {
+            operation_id: deleteId,
+            subject,
+            actor,
+            source_version: 5,
+            reason: 'account_deleted',
+          },
+        },
+      ],
+    },
+  });
+  expect(deleted).toMatchObject({ outcome: 'prepared' });
+
   expect(
     await subjects.applyOperation({
       ...caller,
@@ -76,11 +156,11 @@ it('preserves the initial absence across import and exact replay until account e
       actor,
       operation: 'revoke',
       reason: 'account_deleted',
-      sourceVersion: 4,
-      operationId: randomUUID(),
+      sourceVersion: 5,
+      operationId: deleteId,
     })
   ).toMatchObject({ outcome: 'applied' });
   expect((await receipts()).rowCount).toBe(0);
-  expect(await subjects.syncMembership({ ...missing, operationId: randomUUID() })).toEqual(absent);
+  await expect(subjects.syncMembership(missing)).rejects.toMatchObject({ sqlState: '40001' });
   expect((await receipts()).rowCount).toBe(0);
 });

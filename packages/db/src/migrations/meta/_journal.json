@@ -2787,6 +2787,13 @@
       "when": 1796079016427,
       "tag": "0397_numeric_ids_not_null",
       "breakpoints": true
+    },
+    {
+      "idx": 398,
+      "version": "7",
+      "when": 1796116175018,
+      "tag": "0398_usage_hourly",
+      "breakpoints": true
     }
   ]
 }

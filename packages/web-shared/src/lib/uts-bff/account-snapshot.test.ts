@@ -5,6 +5,7 @@ import {
   passkey_credentials,
   user_auth_provider,
   uts_auth_import_handoffs,
+  uts_mailbox_proof_corrections,
 } from '@kilocode/db/schema';
 import { AccountImportRequestSchema } from '@kilocode/uts-contracts';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
@@ -249,6 +250,8 @@ it('composes live OpenAI registration and production origin with the durable mai
     'VERCEL_TARGET_ENV',
     'UTS_ACCOUNT_IMPORT_PROVIDERS',
     'OPENAI_CLIENT_ID',
+    'UTS_ACCOUNT_IMPORT_RECORD_PROOF',
+    'UTS_ACCOUNT_IMPORT_LAZY',
   ] as const;
   const saved = names.map(name => [name, process.env[name]] as const);
   Object.assign(process.env, {
@@ -258,6 +261,8 @@ it('composes live OpenAI registration and production origin with the durable mai
     VERCEL_TARGET_ENV: 'production',
     UTS_ACCOUNT_IMPORT_PROVIDERS: 'openai',
     OPENAI_CLIENT_ID: 'oaiapp_fixture',
+    UTS_ACCOUNT_IMPORT_RECORD_PROOF: 'off',
+    UTS_ACCOUNT_IMPORT_LAZY: 'off',
   });
   const legacy = { issuer: proof.issuer, clientId: proof.clientId, teamId: null };
   const pair = {
@@ -344,6 +349,38 @@ it('composes live OpenAI registration and production origin with the durable mai
       email: user.google_user_email,
       avatar_url: '',
     });
+    expect(await loadUtsAccountSnapshot(user.id)).toMatchObject({
+      outcome: 'snapshot',
+      snapshot: {
+        verified_identities: expect.arrayContaining([
+          expect.objectContaining({
+            provider: 'openai',
+            provider_subject: subject,
+            verified_email: null,
+            continuity: pair,
+          }),
+        ]),
+      },
+    });
+
+    const correction = randomUUID();
+    await db.insert(uts_mailbox_proof_corrections).values({
+      id: correction,
+      user_id: user.id,
+      provider: 'openai',
+      provider_account_id: accountId,
+      expected_verified_email: user.google_user_email,
+      observed_at: sql`now()`,
+    });
+    for (const mode of ['manual', 'bulk'] as const) {
+      expect(await loadUtsAccountSnapshot(user.id, mode)).toEqual({
+        outcome: 'unsupported_snapshot',
+        reason: 'mailbox_proof_correction_pending',
+      });
+    }
+    await db
+      .delete(uts_mailbox_proof_corrections)
+      .where(eq(uts_mailbox_proof_corrections.id, correction));
     expect(await loadUtsAccountSnapshot(user.id)).toMatchObject({
       outcome: 'snapshot',
       snapshot: {

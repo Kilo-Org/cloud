@@ -10,12 +10,15 @@ import {
   type AuthorityKind,
   CredentialRemovalRequestSchema,
   EmailSyncRequestSchema,
+  type ImportReplayMode,
   MembershipSyncRequestSchema,
   type SubjectOperation,
   SubjectOperationRequestSchema,
   type SubjectOperationResult,
   SsoOrganizationSyncRequestSchema,
   type UtsEnvironment,
+  UTS_EXACT_IMPORT_REPLAY,
+  UTS_EXACT_MAILBOX_REPLAY,
   reasonAllowed,
 } from '@kilocode/uts-contracts';
 import { IdentityStoreError } from '../db/client';
@@ -128,7 +131,10 @@ export async function runAccountImport(
   deps: SubjectDeps,
   request: AccountImportRequest,
   workload: string,
-  enforceSsoPolicy = false
+  {
+    enforceSsoPolicy = false,
+    replayMode,
+  }: { enforceSsoPolicy?: boolean; replayMode?: ImportReplayMode } = {}
 ): Promise<ImportResult> {
   try {
     const row = await deps.subjects(store =>
@@ -138,6 +144,7 @@ export async function runAccountImport(
         request,
         rpId: deps.rpId,
         enforceSsoPolicy,
+        replayMode,
       })
     );
     switch (row.outcome) {
@@ -146,10 +153,34 @@ export async function runAccountImport(
       case 'imported':
       case 'already_imported':
         return { outcome: row.outcome, account_id: request.app_user_id };
+      case 'replayed_exact':
+        return replayMode === UTS_EXACT_IMPORT_REPLAY
+          ? {
+              outcome: 'already_imported',
+              account_id: request.app_user_id,
+              replay_attestation: replayMode,
+            }
+          : { outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS };
+      case 'imported_mailbox':
+      case 'replayed_mailbox':
+        if (replayMode !== UTS_EXACT_MAILBOX_REPLAY)
+          return { outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS };
+        return {
+          outcome: row.outcome === 'imported_mailbox' ? 'imported' : 'already_imported',
+          account_id: request.app_user_id,
+          replay_attestation: replayMode,
+        };
       default:
         return row;
     }
   } catch (error) {
+    if (
+      replayMode !== undefined &&
+      error instanceof IdentityStoreError &&
+      error.sqlState === '42883'
+    ) {
+      return { outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS };
+    }
     // A concurrent link can win after the pre-check. PostgreSQL rolls back the entire import.
     if (
       error instanceof IdentityStoreError &&

@@ -8,6 +8,7 @@ import {
   AuthorityHoldRefusalSchema,
   AuthorityHoldStateSchema,
   type CredentialRemovalRequest,
+  type ImportReplayMode,
   type SubjectOperation,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
@@ -53,10 +54,18 @@ export type ImportInput = Caller & {
   request: AccountImportRequest;
   rpId: string;
   enforceSsoPolicy?: boolean;
+  replayMode?: ImportReplayMode;
 };
 
 export type ImportRow =
-  | { outcome: 'imported' | 'already_imported' }
+  | {
+      outcome:
+        | 'imported'
+        | 'already_imported'
+        | 'replayed_exact'
+        | 'imported_mailbox'
+        | 'replayed_mailbox';
+    }
   | { outcome: 'retry_later'; error: 'sso_connection_unknown' }
   | { outcome: 'unavailable' }
   | { outcome: 'not_ready' }
@@ -156,7 +165,15 @@ const OperationRowSchema = z.discriminatedUnion('outcome', [
 ]);
 
 const ImportRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.enum(['imported', 'already_imported']) }),
+  z.object({
+    outcome: z.enum([
+      'imported',
+      'already_imported',
+      'replayed_exact',
+      'imported_mailbox',
+      'replayed_mailbox',
+    ]),
+  }),
   z.object({ outcome: z.literal('retry_later'), error: z.literal('sso_connection_unknown') }),
   z.object({ outcome: z.literal('not_ready') }),
   z.object({
@@ -280,7 +297,7 @@ export function identityStoreSubjects(
       }
     },
 
-    async importAccount({ environment, workload, request, rpId, enforceSsoPolicy }) {
+    async importAccount({ environment, workload, request, rpId, enforceSsoPolicy, replayMode }) {
       // The bulk import statement admits only its baseline providers plus the configured
       // additions (`0032_bulk_import_readiness.sql`). Decide that before continuity probing, so a
       // tagged provider outside the allowlist never reads sign-in secrets; the mutating importer
@@ -318,6 +335,14 @@ export function identityStoreSubjects(
         rpId,
         request.source_version,
       ];
+      if (replayMode !== undefined) {
+        values.push(enforceSsoPolicy ?? false, additionalBulkProviders ?? null, replayMode);
+        return await one(
+          'SELECT result.outcome, result.error FROM uts.import_account_attested($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) AS result',
+          values,
+          ImportRowSchema
+        );
+      }
       if (additionalBulkProviders !== undefined) {
         values.push(additionalBulkProviders);
         return await one(

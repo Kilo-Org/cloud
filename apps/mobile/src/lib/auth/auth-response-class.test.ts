@@ -313,11 +313,17 @@ describe('terminal failure reporting', () => {
     reportAuthTerminalFailure('/api/auth/native/token', 403);
     reportAuthTerminalFailure('/api/auth/native/token', 403, { code: 'SOMETHING_NEW' });
     reportAuthTerminalFailure('/api/auth/native/token', 403, { code: 'SOMETHING_NEW' });
+    // An inherited `Object` key is not a class: it must never become the tag
+    // value or spend the slot a second identical refusal would need.
+    reportAuthTerminalFailure('/api/auth/native/token', 403, { code: 'constructor' });
+    reportAuthTerminalFailure('/api/auth/native/token', 403, { code: 'constructor' });
 
     // A bodyless or unrecognized 403 names no bounded class: it keeps its
     // event instead of spending a slot another refusal may need.
-    expect(events).toHaveLength(4);
+    expect(events).toHaveLength(6);
     expect(events.map(event => event.tags?.['auth.refusal'])).toEqual([
+      undefined,
+      undefined,
       undefined,
       undefined,
       undefined,

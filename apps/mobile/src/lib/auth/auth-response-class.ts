@@ -206,20 +206,10 @@ export type AuthRefusalClass =
 /** What the answer itself names: its parsed body, its server error code, or both. */
 export type AuthRefusalAnswer = { readonly body?: unknown; readonly code?: string };
 
-const REFRESH_REFUSAL_CLASS: Readonly<Record<string, AuthRefusalClass>> = {
-  INVALID_REFRESH_TOKEN: 'invalid_refresh_token',
-  SESSION_REVOKED: 'session_revoked',
-  USER_BLOCKED: 'user_blocked',
-};
-
-// The 403 codes an attempt route writes for a refusal of the person rather than
-// of the attempt's credential: a blocked account, and a device that did not
-// pass admission. Both repeat identically on retry, so both are classified;
-// every other code stays unknown and keeps its event.
-const ATTEMPT_FORBIDDEN_CLASS: Readonly<Record<string, AuthRefusalClass>> = {
-  BLOCKED: 'attempt_blocked',
-  ADMISSION_REQUIRED: 'admission_required',
-};
+/** The 403 code an attempt route writes for a refused device admission. */
+const ADMISSION_REQUIRED_CODE = 'ADMISSION_REQUIRED';
+/** The 403 code the sign-in routes write for a blocked account. */
+const ATTEMPT_BLOCKED_CODE = 'BLOCKED';
 
 /**
  * The refusal class an answer names, or undefined when this process cannot
@@ -238,13 +228,29 @@ function refusalClassOf(
       return undefined;
     }
     const parsed = RefreshRefusalBodySchema.safeParse(answer?.body);
-    return parsed.success ? REFRESH_REFUSAL_CLASS[parsed.data.error] : undefined;
+    // The schema admits exactly three refusal bodies; the switch names them
+    // instead of indexing a map with a server-controlled string.
+    switch (parsed.success ? parsed.data.error : undefined) {
+      case 'INVALID_REFRESH_TOKEN':
+        return 'invalid_refresh_token';
+      case 'SESSION_REVOKED':
+        return 'session_revoked';
+      case 'USER_BLOCKED':
+        return 'user_blocked';
+      default:
+        return undefined;
+    }
   }
   if (status === 401) {
     return 'attempt_refused';
   }
-  if (status === 403 && answer?.code !== undefined) {
-    return ATTEMPT_FORBIDDEN_CLASS[answer.code];
+  // The code is server-controlled and may be any string (`constructor`,
+  // `toString`, …), so it is compared, never used as an object key.
+  if (status === 403 && answer?.code === ATTEMPT_BLOCKED_CODE) {
+    return 'attempt_blocked';
+  }
+  if (status === 403 && answer?.code === ADMISSION_REQUIRED_CODE) {
+    return 'admission_required';
   }
   return undefined;
 }

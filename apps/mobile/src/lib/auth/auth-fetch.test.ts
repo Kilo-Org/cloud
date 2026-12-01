@@ -209,6 +209,25 @@ describe('postAuth', () => {
     setTelemetrySink(null);
   });
 
+  it('keeps an unrecognized 403 code reported, never used as a class key', async () => {
+    const events: TelemetryEvent[] = [];
+    setTelemetrySink(event => {
+      events.push(event);
+    });
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ error: 'constructor' }, { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ error: 'constructor' }, { status: 403 }));
+
+    await postAuth('/api/auth/native/token', { provider: 'email' });
+    await postAuth('/api/auth/native/token', { provider: 'email' });
+
+    // The code is arbitrary server text: it names no class, so both refusals
+    // are reported and neither event claims one.
+    expect(events).toHaveLength(2);
+    expect(events.map(event => event.tags?.['auth.refusal'])).toEqual([undefined, undefined]);
+    setTelemetrySink(null);
+  });
+
   it('keeps a bodyless 403 reported, never claimed against another refusal', async () => {
     const events: TelemetryEvent[] = [];
     setTelemetrySink(event => {

@@ -131,12 +131,25 @@ AS $$
 DECLARE
   settled record;
   actual_email text;
+  actual_version bigint;
+  guards_current_mailbox boolean;
 BEGIN
-  IF EXISTS (
+  SELECT account.primary_email, account.email_version INTO actual_email, actual_version
+  FROM uts.accounts AS account WHERE account.id = p_subject;
+  IF actual_version > p_source_version OR EXISTS (
     SELECT 1 FROM uts.pending_mailbox_moves AS current_move WHERE current_move.subject = p_subject
       AND current_move.source_version >= p_source_version
   ) THEN
     RETURN QUERY SELECT 'already_applied'::text, NULL::text, '[]'::jsonb, NULL::text;
+    RETURN;
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM uts.accounts AS account WHERE account.primary_email = p_primary_email AND account.id <> p_subject
+  ) OR EXISTS (
+    SELECT 1 FROM uts.sign_in_methods AS method
+    WHERE method.provider = 'email' AND method.provider_subject = p_primary_email AND method.account_id <> p_subject
+  ) THEN
+    RETURN QUERY SELECT 'retry_later'::text, 'email_taken'::text, '[]'::jsonb, NULL::text;
     RETURN;
   END IF;
   SELECT * INTO settled FROM uts.sync_primary_email_unheld(p_environment, p_operation_id, p_subject,
@@ -144,7 +157,9 @@ BEGIN
   outcome := settled.outcome;
   error := settled.error;
   feed_entries := settled.feed_entries;
-  IF outcome = 'applied' THEN
+  guards_current_mailbox := outcome = 'applied'
+    OR (outcome = 'already_applied' AND actual_email IS NOT DISTINCT FROM p_primary_email);
+  IF guards_current_mailbox THEN
     SELECT account.primary_email INTO STRICT actual_email FROM uts.accounts AS account WHERE account.id = p_subject;
     IF NOT uts.has_usable_sign_in_method(p_subject, actual_email) THEN
       PERFORM uts.revoke_everything_of(p_subject, 'scim_mailbox_move', interval '70 minutes');
@@ -158,7 +173,7 @@ BEGIN
       error := 'credential_recovery_required';
     END IF;
   END IF;
-  IF outcome = 'applied' OR (outcome = 'refused' AND error = 'credential_recovery_required')
+  IF guards_current_mailbox OR (outcome = 'refused' AND error = 'credential_recovery_required')
     OR (outcome = 'no_subject' AND NOT EXISTS (
       SELECT 1 FROM uts.subject_tombstones AS tombstone
       WHERE tombstone.subject = p_subject AND tombstone.reason = 'account_deleted'
@@ -167,7 +182,8 @@ BEGIN
     VALUES (p_subject, p_primary_email, p_source_version)
     ON CONFLICT (subject) DO UPDATE SET primary_email = EXCLUDED.primary_email, source_version = EXCLUDED.source_version
     WHERE pending.source_version < EXCLUDED.source_version;
-    mailbox_action := CASE outcome WHEN 'applied' THEN 'confirm_with_existing_method' WHEN 'refused' THEN 'assisted_recovery' END;
+    mailbox_action := CASE WHEN outcome = 'refused' THEN 'assisted_recovery'
+      WHEN guards_current_mailbox THEN 'confirm_with_existing_method' END;
   END IF;
   RETURN NEXT;
 END
@@ -265,6 +281,13 @@ BEGIN
       ELSE
         SELECT * INTO result FROM uts.sync_primary_email_unheld(p_environment, op, subject_value,
           p_body ->> 'primary_email', actor, p_workload, version_value, p_revoke_email_access);
+        IF result.outcome = 'applied' AND EXISTS (
+          SELECT 1 FROM uts.accounts AS account WHERE account.id = subject_value
+            AND account.primary_email = requested_address AND account.email_version = version_value
+        ) THEN
+          DELETE FROM uts.pending_mailbox_moves AS pending WHERE pending.subject = subject_value
+            AND pending.primary_email = primary_address AND pending.source_version < version_value;
+        END IF;
       END IF;
       outcome := result.outcome;
       error := result.error;

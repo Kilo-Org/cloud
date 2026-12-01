@@ -37,8 +37,8 @@ async function lookupSso(appOrganizationId: string) {
 
 export async function GET(request: Request) {
   if (!webAuthorityEnabled()) return NextResponse.json({ enabled: false });
-  const secret = await readServerSecret('CRON_SECRET').catch(() => '');
-  if (!isCronAuthorizationValid(request.headers.get('authorization'), secret)) {
+  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+  if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
   try {

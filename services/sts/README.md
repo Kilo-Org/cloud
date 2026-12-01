@@ -1824,6 +1824,20 @@ repo-wide fallback.
   Write. The matrix deploys every Worker under one workload, so `ci-deploy-cloud` holds both for
   every job.
 
+**Deploy an existing production Worker version.** Use **Deploy a pinned Cloudflare Worker
+version** in GitHub Actions to roll back or roll forward to a version already uploaded to
+Cloudflare. Select `main`, choose the production Worker by its Cloudflare name, and supply the
+full version UUID and an incident or change reason (not a secret). Only `iscekic`, `eshurakov`,
+`intentionally-left-nil`, and `chrarnoldus` may start or rerun it. The `production` environment
+restricts deployments to `main`; there is no reviewer step. The job uses the normal Worker deploy
+policy, records the reason and Actions run URL in Cloudflare, and verifies the specified version
+is serving 100% of traffic. It does not build or upload a new version.
+
+A later normal deploy of that Worker redeploys the code and configuration from `main` and can
+replace the pin. For a lasting rollback, also revert the responsible code or configuration on
+`main`. This workflow does not roll back external state such as database or Durable Object
+migrations.
+
 **Calling it.** Cloud CI uses `scripts/ci/sts-deploy-token.sh mint` to wait up to 30 seconds for
 Cloudflare to verify the new account token as active before exposing it to deploy steps.
 Verification never retries minting. If it times out, the token ID remains available to the revoke
@@ -2122,10 +2136,13 @@ first; the production deploy policy (step 5) follows the staging proof.
    `Deploy services/sts` of `deploy-production.yml` (production), `deploy-staging.yml` (staging) and
    `deploy-workers.yml` (either), and posts to Slack (`DEPLOY_NOTIFY_SLACK_WEBHOOK_URL`) each
    deployment in the window (below) that is not a `wrangler deploy` (source
-   `wrangler`, `workers/triggered_by` `deployment`, as every CI deploy of STS records) inside a span
-   of a deploy job run on `main` of this repository, from a push, schedule, dispatch or workflow
-   event, for its environment (from 1 minute before the job started to 2 minutes after it ended). A
-   rollback, a secret change or a dashboard edit is reported even inside a job. A `wrangler deploy`
+   `wrangler`, `workers/triggered_by` `deployment`) inside a span of a deploy job run on `main` of
+   this repository, for its environment (from 1 minute before the job started to 2 minutes after it
+   ended), or a production pin from `worker-version-deploy.yml` with the exact Cloudflare deployment
+   ID and Actions run attempt recorded for that job. An in-progress pin within the watch overlap
+   gets one poll to publish its receipt. The next poll reports the deployment if it still cannot
+   match that receipt. A rollback, a secret change or a dashboard edit is reported even inside a
+   normal deploy job. A `wrangler deploy`
    with any other credential inside a span of a deploy job run on `main` is hidden: Cloudflare
    records no author for an API token, so nothing tells it apart. A run on another branch or from a
    fork makes no span. Outside a span it is reported. The window opens at the newest **automatic**
@@ -2249,23 +2266,20 @@ clients or Vercel instances: only GitHub deploy jobs with this grant mint.
 
 ### Unexpected STS deployment (runbook)
 
-The watch pages when `sts` or `sts-staging` gained a Cloudflare deployment that no `Deploy
-services/sts` job made (source `wrangler` and `workers/triggered_by` `deployment` inside a job
-span). A replaced Worker can read every bundle and the Cloudflare minting token, so this is the
-one STS page to treat as a possible leak.
+The watch pages when `sts` or `sts-staging` gained a Cloudflare deployment that no normal STS
+deploy job or authorized production pin accounts for. A replaced Worker can read every bundle and
+the Cloudflare minting token, so treat this page as a possible leak.
 
 1. **Compare before anything else.** Open the deployment's version and `created_on` and the
    `Deploy services/sts` job of that environment in the same watch run: the version must be the one
-   that job built, and the time inside its span. If either does not match, contact the STS incident
-   owner immediately; this page is not authority for containment.
-2. **Confirm it was unexpected.** Only three workflows may deploy STS: `deploy-production.yml` and
-   `deploy-staging.yml` (each calling `deploy-workers.yml`) and a `deploy-workers.yml` dispatch.
-   They deploy under the `ci-deploy-cloud` (production) or `ci-deploy-cloud-staging` (staging)
-   policy, with `DEPLOY_TOKEN_SOURCE` set to `sts`; a `wrangler deploy` with the stored token runs
-   the same job name, so compare the deployment's time with the job's span in the watch run. A
-   dashboard edit, a rollback and a secret change are never a deploy job. A later successful
-   deploy of the same script does not prove the earlier deployment was harmless: a replaced Worker
-   can read bundles before it is replaced, so compare each version and timestamp.
+   that job built, and the time inside its span. For a production pin, match the exact deployment
+   ID in the `Record STS deployment` step of the Actions attempt linked in Cloudflare. If they do
+   not match, contact the STS incident owner immediately; this page is not authority for containment.
+2. **Confirm it was unexpected.** STS deploys through `deploy-production.yml`,
+   `deploy-staging.yml`, a `deploy-workers.yml` dispatch, or `worker-version-deploy.yml` for a
+   production pin. A dashboard edit, a rollback outside the pinned workflow, and a secret change
+   are not CI deployments. A later successful deploy does not prove the earlier deployment was
+   harmless: a replaced Worker can read bundles before it is replaced.
 3. **Read what changed.** For the window, read the `ai.kilo.sts.*` audit rows and the Worker's
    version and secret bindings in the dashboard: what the replaced bundle could read, and whether
    a minted token was used. If rows for the window are missing, the audit stream is stalled (its
@@ -2289,7 +2303,7 @@ unchecked.
    that the workflow file parses, then dispatch the watch by hand; a manual dispatch completes one
    check but does not restore the schedule lane or advance the automatic watermark.
 2. **Cover the gap by hand while it is broken:** list the deployments of `sts` and `sts-staging` in
-   the Cloudflare dashboard and compare them with the `Deploy services/sts` jobs of the window.
+   the Cloudflare dashboard and compare them with the STS deploy and production pin jobs of the window.
 3. **Confirm the episode ended.** Only a successful **automatic** scheduled run resets it; a manual
    dispatch completes one check but does not restore the schedule or reset the episode. This health
    job then skips its `Notify Slack` step, and the next outage pages again. Re-running or

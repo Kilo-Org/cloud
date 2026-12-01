@@ -64,6 +64,7 @@ import { providerSignInAccess } from '../signin/providers/store';
 import { signInScript } from '../signin/script';
 import { handleSsoRequest } from '../signin/sso/routes';
 import { signInAccess } from '../signin/store';
+import { SIGNIN_STYLE_PATH, signInStyle } from '../signin/style';
 import { type TicketDeps, handleTicketIssue } from '../tickets/routes';
 import { ticketAccess } from '../tickets/store';
 import {
@@ -381,6 +382,8 @@ export async function handleOAuthRequest(
       return await handleIntrospect(request, deps);
     case UTS_SIGNIN_SCRIPT_PATH:
       return signInScript(request);
+    case SIGNIN_STYLE_PATH:
+      return signInStyle(request);
     case UTS_TICKETS_PATH:
       return await handleTicketIssue(request, deps.tickets);
   }

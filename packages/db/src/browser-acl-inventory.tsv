@@ -80,7 +80,7 @@ apps/extension/src/shared/remote-mcp-oauth.test.ts	37a6ebb7f73fec59c23cacb6074bb
 apps/extension/src/shared/remote-mcp-oauth.ts	93d72c7fcd282bde77e07cadab5034b781ee84611be99ddc8b6644b98f70ae0e	none
 apps/extension/src/shared/tab-debugger.test.ts	c70d670ba1ede1e345034c9a0dd718d71d1943ec2480c026b4099e9d2f0059ba	none
 apps/extension/src/shared/tab-debugger.ts	fd410591c43a62d74e0e67714cd401367489235f2e2201f3c144300d3944d8f7	none
-apps/extension/src/shared/uts-auth-wire.ts	ae238dd7c19ffe2cc811a3eea04fca01304004930c50a1bec5487c42175f0955	none
+apps/extension/src/shared/uts-auth-wire.ts	6ebf8b8f9bc778b9f858180aef9611e7f19996d9841b2f75fdfa58e786b6f88b	none
 apps/extension/src/shared/uts-session-store.ts	05452739e1e25e91d85d4c2441842530becf0125c7d7e8d42e746b3d51e79678	none
 apps/extension/src/shared/uts-session.test.ts	5becff8c9d1013bf1807d0d418eb0b1e0ea9a8030990b526099416c83642e8a5	none
 apps/extension/src/shared/uts-session.ts	c52e75a2980fb3213a0b5ba5ad0e8275da8144f47c3253c5d68d462ef4df926a	none
@@ -1565,7 +1565,7 @@ services/uts/test/db/attestation.test.ts	3a5eda6760ab6feff0c1fb72fa314ef5cf2c89c
 services/uts/test/db/audit-maintenance.test.ts	4e4e2e225b6ccf8f35ffd5d1891af7bbbdd3b937a493e0509a2994f7a2c393c4	none
 services/uts/test/db/audit-outbox.test.ts	a839559b238ab972d58cd3f1d18a3644d0b4f47449bf63466a1c5784335ab102	none
 services/uts/test/db/bot-token.test.ts	b8cc9a49bb2a248d4abf66880c3b3b10b1503005294222e2e319642402d39a0f	none
-services/uts/test/db/bulk-import-readiness.test.ts	f5fdcc6fdcf3499df1f5eb896ae910db7779a0c22c368753711b90392c2f1d6e	none
+services/uts/test/db/bulk-import-readiness.test.ts	fa79dc538d9e5d7e6dae68f22ac4dcced342736cb030e65422f8c485377977de	none
 services/uts/test/db/ci-token.test.ts	fd093faf0c7738ef19f7d8f46dbb8ebec0e6d6cdac9c396c27a46ff5d8606e3a	none
 services/uts/test/db/client.test.ts	2b32261e9010869cd09be1a9760c05ae150965001405bfcd6b6b5918cd384825	none
 services/uts/test/db/constraints.test.ts	4555245a18f7152038c8491b0366b0e00857e1b9a6a421d8945c4b55642f932c	none
@@ -1603,15 +1603,15 @@ services/uts/test/runtime/signin.test.ts	f34061b9596c72cc5d782b91989eb82f8e57eb3
 services/uts/test/runtime/support.ts	046f377507427eb637870c2c788f388b3c0fbf32aef866433511020a65fc8578	none
 services/uts/test/runtime/third-party.test.ts	d4d545487edbdea02b97db98d5640a03f38f9b15fa1e67623207ff80f1285a9e	none
 services/uts/test/runtime/web-client.test.ts	4bd01b3d150b34dc28a33e3b0cd8399a1969cc0ecbe39fb63827038aa0b6eb87	none
-services/uts/test/unit/access-token.test.ts	ade24549e3d8a83948ee9945caaff28688fe667260d89da401cb883b06045f53	none
+services/uts/test/unit/access-token.test.ts	f1fcd6f91be0d300bd321a645fbb56823e407a93051e142c315ecaae8df70468	none
 services/uts/test/unit/account-check.test.ts	8a60c5cc5c975a31a9d6fc1a35de877ffae8a74b752fb0509002c8f73f967250	none
 services/uts/test/unit/claims.test.ts	1566c5b5ed56ac3e69676bc8309c12f5d6e73b7e2fb41f7db9f71569a6240734	none
 services/uts/test/unit/client-metadata.test.ts	f5d5b7a4ddebedb7b593e4ffecf8eb19b41f441a02c329ef10ecd749f5abed45	none
 services/uts/test/unit/feed-entries.test.ts	57f692375000bd43536218327d1aa20f326cf3b3bc7b2cf6e20302ea2ae33205	none
 services/uts/test/unit/feed-ledger.test.ts	94440a953f6f3a47e303b41952fbaaff0b72721db35c54a04fbc38e074505f58	none
-services/uts/test/unit/oauth-params.test.ts	d32f2f24c38006af7fe68f6c7f94eb55eeb3c3fd378b773de729f35bdb948fb5	none
+services/uts/test/unit/oauth-params.test.ts	5ac642d089aaa076020dcca593618b39fb23a97dd6604873a3dc12fdc1ac8826	none
 services/uts/test/unit/security-view.test.ts	4b4af10cc4b20f920524b5f587974fe1b42a1d74e1ae1b609fd862e5e4fff371	none
-services/uts/test/unit/signer-choice.test.ts	fb462451dccfbb91fb636fd1c7cd40b56dfa8478867b8a80bb0b510a8bc3c487	none
+services/uts/test/unit/signer-choice.test.ts	2a1ccb670f76880994b2d14940905fa7719249b1c265f15b464c4cf76a992d5f	none
 services/uts/test/unit/signin-providers.test.ts	426a12c4f0122c43bd96c12d20f94217980dfee5ac64e3251265ffc5dc299c80	none
 services/uts/test/unit/subject-routes.test.ts	c7757bcc80658b1a2efc1d251f9b6a9ed72d321dd020f11f70de1546966428aa	none
 services/webhook-agent-ingest/README.md	7527592cb5a0b99e83e69a132e586b4869baff60f4bc969a3a797c9165f51f71	none

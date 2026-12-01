@@ -39,6 +39,7 @@ it('imports one exact Web subject and refuses email/provider collisions without 
     endpoints: UTS_ENDPOINTS.production,
     jurisdiction: 'eu',
     relyingParty: { rpId: 'app.kilo.ai', origins: ['https://app.kilo.ai'] },
+    extensionReleaseClient: false,
     managerBaseUrl: null,
     loginRotation: { status: 'off' },
   };

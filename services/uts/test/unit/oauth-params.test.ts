@@ -392,7 +392,11 @@ describe('clients', () => {
     const firefox =
       'https://0123456789abcdef0123456789abcdef01234567.extensions.allizom.org/kilo-account';
     const extensionRedirectUris = [chrome, firefox];
-    const config = { environment: 'development' as const, extensionRedirectUris };
+    const config = {
+      environment: 'development' as const,
+      extensionRedirectUris,
+      extensionReleaseClient: false,
+    };
     expect(identity.client).toMatchObject({ clientClass: 'desktop', deviceGrant: false });
     for (const redirect of extensionRedirectUris) {
       expect(isRegisteredRedirect(identity.client, redirect, config)).toBe(true);

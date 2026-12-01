@@ -106,17 +106,19 @@ describe('browser authorization', () => {
 
   it('refuses the released artifact identity on the local stack', async () => {
     const keys = await generateDeviceKey();
-    for (const release of KILO_EXTENSION_RELEASE_REDIRECT_URIS) {
-      const launchWebAuthFlow = vi.fn(matchingCallback);
-      await expect(
-        authorize(
-          { getRedirectURL: () => release, launchWebAuthFlow },
-          keys,
-          new AbortController().signal
-        )
-      ).rejects.toMatchObject({ reason: 'callback' });
-      expect(launchWebAuthFlow).not.toHaveBeenCalled();
-    }
+    await Promise.all(
+      KILO_EXTENSION_RELEASE_REDIRECT_URIS.map(async release => {
+        const launchWebAuthFlow = vi.fn(matchingCallback);
+        await expect(
+          authorize(
+            { getRedirectURL: () => release, launchWebAuthFlow },
+            keys,
+            new AbortController().signal
+          )
+        ).rejects.toMatchObject({ reason: 'callback' });
+        expect(launchWebAuthFlow).not.toHaveBeenCalled();
+      })
+    );
   });
 
   it('does not launch a browser window for an abandoned sign-in', async () => {

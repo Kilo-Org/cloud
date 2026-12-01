@@ -29,9 +29,8 @@ describe('released extension client registration', () => {
   });
 
   it('is on in production when configured', () => {
-    expect(configOf({ ...production, UTS_EXTENSION_RELEASE_CLIENT: 'on' }).extensionReleaseClient).toBe(
-      true
-    );
+    const enabled = configOf({ ...production, UTS_EXTENSION_RELEASE_CLIENT: 'on' });
+    expect(enabled.extensionReleaseClient).toBe(true);
   });
 
   it('refuses the switch outside production, where no separate identity exists', () => {

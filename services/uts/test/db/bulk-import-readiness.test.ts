@@ -31,6 +31,7 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
     endpoints: UTS_ENDPOINTS.production,
     jurisdiction: 'eu',
     relyingParty: { rpId: 'app.kilo.ai', origins: ['https://app.kilo.ai'] },
+    extensionReleaseClient: false,
     managerBaseUrl: null,
     loginRotation: { status: 'off' },
     guidedMigration: { webOrigin: 'https://app.kilo.ai' },

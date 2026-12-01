@@ -2,6 +2,11 @@ import { z } from 'zod';
 
 const nonempty = z.string().min(1).max(512);
 const observedAt = z.iso.datetime({ precision: 3 });
+const sourceEnvironment = z.enum(['production', 'staging', 'development']).optional();
+const receiptOrder = z
+  .string()
+  .regex(/^[1-9][0-9]{0,18}$/)
+  .optional();
 
 export const utsAuthMethodProofSchema = z
   .strictObject({
@@ -27,6 +32,8 @@ export const utsAuthMethodProofSchema = z
     workosConnectionId: nonempty.optional(),
     workosOrganizationId: nonempty.optional(),
     observedAt,
+    receiptOrder,
+    sourceEnvironment,
   })
   .refine(
     value =>
@@ -41,6 +48,6 @@ export const utsAuthMethodProofSchema = z
 // look like an untouched legacy row to readers. The method key is the owning row in both cases.
 export const utsAuthMethodObservationSchema = z.union([
   utsAuthMethodProofSchema,
-  z.strictObject({ observedAt }),
+  z.strictObject({ observedAt, receiptOrder, sourceEnvironment }),
 ]);
 export type UtsAuthMethodObservation = z.infer<typeof utsAuthMethodObservationSchema>;

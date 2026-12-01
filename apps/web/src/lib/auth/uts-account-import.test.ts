@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Account } from 'next-auth';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   user_auth_provider,
@@ -10,6 +10,7 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
+  discardUtsAuthHandoff,
   observeUtsAuthMethod,
   recordAcceptedUtsAccountImport,
   scheduleUtsAuthObservation,
@@ -34,6 +35,7 @@ const github = {
 const githubAccount = { provider: 'github', providerAccountId: '42', type: 'oauth' } as const;
 const githubProfile = { id: 42, email: mailbox };
 const receivedAt = '2026-01-01T00:00:00.000Z';
+const receipt = { observedAt: receivedAt };
 
 beforeEach(() => {
   jest.replaceProperty(process, 'env', {
@@ -73,7 +75,7 @@ it('records the authenticated GitHub subject and exact mailbox, never the token'
     account,
     githubProfile,
     async () => [primary],
-    receivedAt
+    receipt
   );
   expect(proof).toEqual({
     provider: 'github',
@@ -90,11 +92,11 @@ it('records the authenticated GitHub subject and exact mailbox, never the token'
       account,
       { ...githubProfile, email: secondary },
       async () => [primary],
-      receivedAt
+      receipt
     )
   ).resolves.toMatchObject({ verifiedEmail: mailbox });
   await expect(
-    observeUtsAuthMethod(github, account, { id: 99 }, async () => [primary], receivedAt)
+    observeUtsAuthMethod(github, account, { id: 99 }, async () => [primary], receipt)
   ).resolves.toEqual({ observedAt: expect.any(String) });
 });
 
@@ -138,7 +140,7 @@ it.each([
     const method = { provider, provider_account_id: '9' };
     const account: Account = { provider, providerAccountId: '9', type: 'oauth' };
     const unused = jest.fn(async () => undefined);
-    const proof = await observeUtsAuthMethod(method, account, profile, unused, receivedAt);
+    const proof = await observeUtsAuthMethod(method, account, profile, unused, receipt);
     expect(proof).toMatchObject({
       verifiedEmail: email,
       ...(hd !== undefined ? { googleHostedDomain: hd } : {}),
@@ -154,7 +156,7 @@ it('does not attest a Google mailbox from another OIDC issuer', async () => {
     account,
     { sub: '9', iss: 'https://different.example.test', email: mailbox, email_verified: true },
     async () => undefined,
-    receivedAt
+    receipt
   );
   expect(result).toEqual({ observedAt: expect.any(String) });
 });
@@ -164,7 +166,7 @@ it('does not fetch provider proof or run accepted work when the flags are absent
   const read = jest.fn(async () => [primary]);
   const observation = jest.fn(async () => undefined);
   await expect(
-    observeUtsAuthMethod(github, githubAccount, githubProfile, read, receivedAt)
+    observeUtsAuthMethod(github, githubAccount, githubProfile, read, receipt)
   ).resolves.toBeUndefined();
   await recordAcceptedUtsAccountImport('unused-user', github, observation);
   expect(read).not.toHaveBeenCalled();
@@ -183,6 +185,7 @@ it('persists only on the exact owner and method, clears stale mailbox proof and 
     clientId: 'local-github-registration',
     subject: oldSubject,
     observedAt: new Date(Date.now() - 60_000).toISOString(),
+    receiptOrder: '19',
     verifiedEmail: mailbox,
   } as const;
   const siblingProof = { ...old, providerAccountId: newSubject, subject: newSubject };
@@ -208,10 +211,15 @@ it('persists only on the exact owner and method, clears stale mailbox proof and 
     expect(await readProof()).toBeNull();
     await recordAcceptedUtsAccountImport(user.id, method, old);
     expect(await readProof()).toEqual(old);
-    const newer = { ...old, observedAt: new Date().toISOString(), verifiedEmail: secondary };
+    const newer = { ...old, receiptOrder: '20', verifiedEmail: secondary };
     await recordAcceptedUtsAccountImport(user.id, method, newer);
     expect(await readProof()).toEqual({ ...newer, verifiedEmail: null });
     await recordAcceptedUtsAccountImport(user.id, method, old);
+    expect(await readProof()).toEqual({ ...newer, verifiedEmail: null });
+    await recordAcceptedUtsAccountImport(user.id, method, {
+      ...old,
+      receiptOrder: newer.receiptOrder,
+    });
     expect(await readProof()).toEqual({ ...newer, verifiedEmail: null });
     const sibling = await db.query.user_auth_provider.findFirst({
       where: eq(user_auth_provider.provider_account_id, newSubject),
@@ -249,7 +257,7 @@ it('enqueues without reading OAuth proof only when the scrub gate is on', async 
   }
 });
 
-it('joins an accepted sign-in with a later provider observation before enqueueing', async () => {
+it('enqueues accepted sign-in independently and consumes a later observation after joining', async () => {
   process.env.UTS_ACCOUNT_IMPORT_LAZY = 'on';
   const user = await insertTestUser({ google_user_email: mailbox });
   const id = randomUUID();
@@ -266,9 +274,9 @@ it('joins an accepted sign-in with a later provider observation before enqueuein
     });
   try {
     await recordAcceptedUtsAccountImport(user.id, github, id);
-    expect(await queued()).toBeUndefined();
+    expect(await queued()).toMatchObject({ status: 'pending' });
     await scheduleUtsAuthObservation(id, user.id, () =>
-      observeUtsAuthMethod(github, githubAccount, githubProfile, async () => [primary], receivedAt)
+      observeUtsAuthMethod(github, githubAccount, githubProfile, async () => [primary], receipt)
     );
     expect(await queued()).toMatchObject({ status: 'pending' });
     expect(
@@ -281,6 +289,111 @@ it('joins an accepted sign-in with a later provider observation before enqueuein
         where: eq(uts_auth_import_handoffs.id, id),
       })
     ).toBeUndefined();
+  } finally {
+    await db.delete(uts_auth_import_handoffs).where(eq(uts_auth_import_handoffs.id, id));
+    await db
+      .delete(uts_account_import_outbox)
+      .where(eq(uts_account_import_outbox.user_id, user.id));
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});
+
+it('erases a refused staged observation and fences a provider response which completes afterward', async () => {
+  const user = await insertTestUser();
+  const staged = randomUUID();
+  const inFlight = randomUUID();
+  const read = () =>
+    observeUtsAuthMethod(github, githubAccount, githubProfile, async () => [primary], receipt);
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  try {
+    await scheduleUtsAuthObservation(staged, user.id, read);
+    const pending = scheduleUtsAuthObservation(inFlight, user.id, async () => {
+      started.resolve();
+      await release.promise;
+      return read();
+    });
+    await started.promise;
+    try {
+      await discardUtsAuthHandoff(staged);
+      await discardUtsAuthHandoff(inFlight);
+    } finally {
+      release.resolve();
+    }
+    await pending;
+    for (const id of [staged, inFlight]) {
+      expect(
+        await db.query.uts_auth_import_handoffs.findFirst({
+          where: eq(uts_auth_import_handoffs.id, id),
+        })
+      ).toMatchObject({ cancelled: true, observation: null, settlement: null, user_id: null });
+    }
+  } finally {
+    await db.delete(uts_auth_import_handoffs).where(eq(uts_auth_import_handoffs.id, staged));
+    await db.delete(uts_auth_import_handoffs).where(eq(uts_auth_import_handoffs.id, inFlight));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});
+
+it('does not stage proof for a known ordinarily blocked account', async () => {
+  const user = await insertTestUser({ blocked_reason: 'Fixture account access block' });
+  const id = randomUUID();
+  try {
+    await scheduleUtsAuthObservation(id, user.id, () =>
+      observeUtsAuthMethod(github, githubAccount, githubProfile, async () => [primary], receipt)
+    );
+    expect(
+      await db.query.uts_auth_import_handoffs.findFirst({
+        where: eq(uts_auth_import_handoffs.id, id),
+      })
+    ).toBeUndefined();
+  } finally {
+    await db.delete(uts_auth_import_handoffs).where(eq(uts_auth_import_handoffs.id, id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});
+
+it('keeps proof and accepted settlement available when their joined transaction fails', async () => {
+  process.env.UTS_ACCOUNT_IMPORT_LAZY = 'on';
+  const user = await insertTestUser({ google_user_email: mailbox });
+  const id = randomUUID();
+  await db.insert(user_auth_provider).values({
+    kilo_user_id: user.id,
+    provider: 'github',
+    provider_account_id: '42',
+    email: mailbox,
+    avatar_url: '',
+  });
+  const observe = () =>
+    scheduleUtsAuthObservation(id, user.id, () =>
+      observeUtsAuthMethod(github, githubAccount, githubProfile, async () => [primary], receipt)
+    );
+  const getHandoff = () =>
+    db.query.uts_auth_import_handoffs.findFirst({ where: eq(uts_auth_import_handoffs.id, id) });
+  try {
+    await recordAcceptedUtsAccountImport(user.id, github, id);
+    await db.execute(
+      sql`ALTER TABLE user_auth_provider ADD CONSTRAINT reject_uts_proof_fixture CHECK (uts_import_proof->>'subject' IS DISTINCT FROM '42') NOT VALID`
+    );
+    try {
+      await observe();
+      expect(await getHandoff()).toMatchObject({
+        observation: { subject: '42' },
+        settlement: { userId: user.id },
+      });
+      expect(
+        await db.query.uts_account_import_outbox.findFirst({
+          where: eq(uts_account_import_outbox.user_id, user.id),
+        })
+      ).toMatchObject({ status: 'pending' });
+    } finally {
+      await db.execute(
+        sql`ALTER TABLE user_auth_provider DROP CONSTRAINT reject_uts_proof_fixture`
+      );
+    }
+    await observe();
+    expect(await getHandoff()).toBeUndefined();
   } finally {
     await db.delete(uts_auth_import_handoffs).where(eq(uts_auth_import_handoffs.id, id));
     await db

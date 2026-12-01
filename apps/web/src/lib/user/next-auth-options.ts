@@ -748,17 +748,20 @@ function readImportObservation(
   account: Account,
   profile: Profile | undefined
 ) {
-  const receivedAt = utsAuthMethodReceipt(account);
-  return receivedAt === undefined
-    ? undefined
-    : () =>
-        observeUtsAuthMethod(
+  const receipt = utsAuthMethodReceipt(account);
+  if (!receipt) return undefined;
+  return async () => {
+    const received = await receipt;
+    return received === undefined
+      ? undefined
+      : observeUtsAuthMethod(
           method,
           account,
           profile,
           () => githubEmailsForCallback(account),
-          receivedAt
+          received
         );
+  };
 }
 
 /**
@@ -1723,8 +1726,31 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
             refuse('legacy_authority_unavailable');
             return `${SSO_SIGNIN_PATH}?error=SIGN-IN-UNFINISHED`;
           }
-          if (handoffId && readProof)
-            await scheduleUtsAuthObservation(handoffId, existingId ?? null, readProof);
+          if (handoffId && readProof) {
+            const authenticatedMethod = accountInfo;
+            await scheduleUtsAuthObservation(handoffId, existingId ?? null, async () => {
+              const owner = existingId
+                ? await findUserById(existingId)
+                : await findUserByEmail(authenticatedMethod.google_user_email);
+              if ((existingId && !owner) || (owner && isBlockedAccount(owner))) return;
+              if (await isEmailBlacklisted(authenticatedMethod.google_user_email)) return;
+              const domain = getLowerDomainFromEmail(
+                owner?.google_user_email ?? authenticatedMethod.google_user_email
+              );
+              if (
+                !domain ||
+                (!owner && (await isBlockedTLD(authenticatedMethod.google_user_email)))
+              )
+                return;
+              if (
+                domain !== 'gmail.com' &&
+                authenticatedMethod.provider !== 'workos' &&
+                (await resolveSsoAuthorityForDomain(domain)).status !== 'not_required'
+              )
+                return;
+              return readProof();
+            });
+          }
           decision = { outcome: 'deferred' };
           return continuation;
         }

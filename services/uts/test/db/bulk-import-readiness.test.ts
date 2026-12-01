@@ -321,7 +321,11 @@ it('reads one request-scoped registration for the admitted bulk receiver', async
     basis: 'public_oidc_subject' as const,
     evidence: 'fixture-openai',
     legacy: { issuer: 'https://auth.openai.com', clientId: 'fixture-openai-web', teamId: null },
-    uts: { issuer: 'https://auth.openai.com', clientId: vars.SIGNIN_OPENAI_CLIENT_ID, teamId: null },
+    uts: {
+      issuer: 'https://auth.openai.com',
+      clientId: vars.SIGNIN_OPENAI_CLIENT_ID,
+      teamId: null,
+    },
     utsRegistrationVersion: version,
   };
   const qualified = {

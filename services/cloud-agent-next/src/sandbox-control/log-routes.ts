@@ -1,6 +1,7 @@
 import { LogUploadReadError, readLogUploadBody } from '../log-upload-policy.js';
 import type { Hono, Context } from 'hono';
 import { DEFAULT_DO_RETRY_CONFIG } from '@kilocode/worker-utils';
+import type { LogUploadKind } from '../control-plane/sandbox/sandbox-do.js';
 import type { HonoContext } from '../hono-context.js';
 import { logger } from '../logger.js';
 import {
@@ -91,13 +92,14 @@ async function requireActiveAllocation(
 async function reserveUpload(
   c: Context<HonoContext>,
   identity: ControlLogIdentity,
-  bytes: number
+  bytes: number,
+  kind: LogUploadKind
 ): Promise<Response | undefined> {
   let reservation: unknown;
   try {
     reservation = await withDORetry(
       () => getSandboxControlStub(c.env, identity.sandboxId),
-      stub => stub.reserveLogUpload(identity, bytes),
+      stub => stub.reserveLogUpload(identity, bytes, kind),
       'reserveControlLogUpload',
       { ...DEFAULT_DO_RETRY_CONFIG, scope: { deadlineAt: Date.now() + 5_000 } }
     );
@@ -203,7 +205,7 @@ function registerAt(app: Hono<HonoContext>, base: string, identityPath: string):
       return reject(c, 413, 'Body too large', 'body_too_large');
     }
     const maxBytes = length ?? CONTROL_LOG_MAX_ARCHIVE_BYTES;
-    const quota = await reserveUpload(c, authorized.identity, Math.max(1, maxBytes));
+    const quota = await reserveUpload(c, authorized.identity, Math.max(1, maxBytes), 'archive');
     if (quota) return quota;
     let body: Uint8Array;
     try {
@@ -246,7 +248,7 @@ function registerAt(app: Hono<HonoContext>, base: string, identityPath: string):
     }
 
     const maxBytes = length ?? CONTROL_LOG_MAX_BATCH_BYTES;
-    const quota = await reserveUpload(c, authorized.identity, Math.max(1, maxBytes));
+    const quota = await reserveUpload(c, authorized.identity, Math.max(1, maxBytes), 'batch');
     if (quota) return quota;
     let parsed: unknown;
     try {

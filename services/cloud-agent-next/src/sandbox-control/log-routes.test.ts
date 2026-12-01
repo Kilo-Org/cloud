@@ -31,8 +31,9 @@ const secret = 'test-secret';
 const identity = {
   sandboxId: 'sandbox_logs',
   allocationId: 'allocation_logs',
-  wrapperInstanceId: '00000000-0000-4000-8000-000000000001',
+  wrapperInstanceId: crypto.randomUUID(),
 };
+const batchId = crypto.randomUUID();
 
 function fixture() {
   const isLogUploadAuthorized = vi.fn<() => Promise<boolean>>().mockResolvedValue(true);
@@ -154,8 +155,8 @@ describe('control log authorization failures', () => {
 
 describe('upload quota admission precedes buffering', () => {
   const endpoints = [
-    ['files.tar.gz', 'application/gzip'],
-    ['00000000-0000-4000-8000-000000000002', 'application/json'],
+    ['files.tar.gz', 'application/gzip', 'archive'],
+    [batchId, 'application/json', 'batch'],
   ] as const;
   const url = (suffix: string) =>
     `http://worker.test/sandbox-logs/${identity.sandboxId}/${identity.allocationId}/${identity.wrapperInstanceId}/${suffix}`;
@@ -208,7 +209,7 @@ describe('upload quota admission precedes buffering', () => {
       expect(f.put).not.toHaveBeenCalled();
     }
   );
-  it.each(endpoints)('charges a streamed overflow attempt for %s', async (suffix, type) => {
+  it.each(endpoints)('charges a streamed overflow attempt for %s', async (suffix, type, kind) => {
     const f = fixture();
     const body = new ReadableStream<Uint8Array>(
       {
@@ -228,7 +229,7 @@ describe('upload quota admission precedes buffering', () => {
     } as RequestInit);
     const response = await f.app.request(request, undefined, f.env);
     expect(response.status).toBe(413);
-    expect(f.reserveLogUpload).toHaveBeenCalledWith(identity, 1);
+    expect(f.reserveLogUpload).toHaveBeenCalledWith(identity, 1, kind);
     expect(f.put).not.toHaveBeenCalled();
   });
   it('charges a stalled upload before its read deadline', async () => {
@@ -243,7 +244,7 @@ describe('upload quota admission precedes buffering', () => {
     const pending = f.app.request(request, undefined, f.env);
     await vi.advanceTimersByTimeAsync(30_001);
     expect((await pending).status).toBe(408);
-    expect(f.reserveLogUpload).toHaveBeenCalledWith(identity, 1);
+    expect(f.reserveLogUpload).toHaveBeenCalledWith(identity, 1, 'archive');
     expect(f.put).not.toHaveBeenCalled();
   });
 });
@@ -262,17 +263,10 @@ describe('upload rejection reasons at the route owner', () => {
     });
 
   it.each([
-    [
-      'a wrong content type',
-      '00000000-0000-4000-8000-000000000002',
-      { 'Content-Type': 'text/plain' },
-      '{}',
-      415,
-      'content_type',
-    ],
+    ['a wrong content type', batchId, { 'Content-Type': 'text/plain' }, '{}', 415, 'content_type'],
     [
       'a compressed body',
-      '00000000-0000-4000-8000-000000000002',
+      batchId,
       { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' },
       '{}',
       415,
@@ -280,7 +274,7 @@ describe('upload rejection reasons at the route owner', () => {
     ],
     [
       'an invalid declared length',
-      '00000000-0000-4000-8000-000000000002',
+      batchId,
       { 'Content-Type': 'application/json', 'Content-Length': 'x' },
       undefined,
       400,
@@ -288,7 +282,7 @@ describe('upload rejection reasons at the route owner', () => {
     ],
     [
       'a malformed batch',
-      '00000000-0000-4000-8000-000000000002',
+      batchId,
       { 'Content-Type': 'application/json' },
       '{',
       400,
@@ -336,7 +330,7 @@ describe('upload rejection reasons at the route owner', () => {
   it('logs a streamed overflow as body_too_large without the body', async () => {
     const f = fixture();
     const response = await f.app.request(
-      new Request(url('00000000-0000-4000-8000-000000000002'), {
+      new Request(url(batchId), {
         method: 'PUT',
         headers: { Authorization: `Bearer ${grant}`, 'Content-Type': 'application/json' },
         body: stream([new Uint8Array(256 * 1024), new Uint8Array(1)]),

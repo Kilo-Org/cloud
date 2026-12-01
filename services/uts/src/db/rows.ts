@@ -525,6 +525,7 @@ export const CredentialRemovalFenceRowSchema = z.strictObject({
   target_ref: sha256,
   effective_ref: sha256.nullable(),
   source_version: z.bigint(),
+  legacy_class: z.enum(['passkey', 'sso']).nullable(),
 });
 
 export const AppAccountEventRowSchema = z.strictObject({

@@ -9,16 +9,6 @@ import { recordAuthEvent } from '@/lib/auth/auth-audit';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
-  browserCohortSubjectCookieName,
-  browserSessionCohortSecret,
-  browserSessionCohortStage,
-  browserSessionStaffSubject,
-  clearBrowserCohortSubjectBinding,
-  clearedBrowserCohortSubject,
-  readBrowserCohortSubject,
-  readBrowserCohortSubjectBinding,
-} from '@/lib/auth/browser-session-cohort';
-import {
   consumeBrowserContinuation,
   ownsBrowserReservation,
   publishBrowserAuthority,
@@ -26,20 +16,22 @@ import {
   readBrowserContinuation,
   releaseBrowserAuthority,
   type BrowserAuthority,
+  type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 
 const ROUTE = '/api/auth/uts/callback';
 
-/**
- * The subject a D136 cohort launch was issued for, recorded by `/api/auth/uts/start` in the
- * continued attempt. Only a fresh launch carries one; reauth and recovery never do.
- */
-function launchedSubject(facts: unknown): string | undefined {
+function callbackOperation(
+  continuation: BrowserContinuation,
+  ordinary: string,
+  bound: { subject: string; operation: string } | null
+) {
+  if (continuation.user_id != null) return null;
+  const facts = continuation.facts;
   if (typeof facts !== 'object' || facts === null || !('expected_subject' in facts)) {
-    return undefined;
+    return ordinary;
   }
-  const value = facts.expected_subject;
-  return typeof value === 'string' && value.length > 0 && value.length <= 512 ? value : undefined;
+  return bound !== null && facts.expected_subject === bound.subject ? bound.operation : null;
 }
 
 /**
@@ -52,18 +44,6 @@ export async function GET(request: NextRequest): Promise<Response> {
   if (setup === null) return browserSessionResponse({ status: 404 });
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
-  const callbackState = request.nextUrl.searchParams.get('state');
-  const subjectClear =
-    callbackState !== null &&
-    /^[A-Za-z0-9_-]{43}$/.test(callbackState) &&
-    cookieValues(cookieHeader, browserCohortSubjectCookieName(secure, callbackState)).length > 0
-      ? clearedBrowserCohortSubject(secure, callbackState)
-      : undefined;
-  // A nonterminal retry keeps the binding; a finished attempt clears it.
-  const terminal = async (cookies: readonly string[]): Promise<string[]> => {
-    if (callbackState !== null) await clearBrowserCohortSubjectBinding(callbackState);
-    return subjectClear === undefined ? [...cookies] : [...cookies, subjectClear];
-  };
   const attempt: { reservation?: { operation: string; authority: BrowserAuthority } } = {};
   const reserve = async (state: string, code: string, reauth?: true) => {
     const selected = await readBrowserAuthority(cookieHeader, secure);
@@ -80,77 +60,56 @@ export async function GET(request: NextRequest): Promise<Response> {
         ? authority.user_id
         : null;
     if (reauth && reauthSubject === null) return { kind: 'stale' as const };
-    const cohortSecret = await browserSessionCohortSecret();
-    const stateSubject =
-      cohortSecret === null
-        ? null
-        : readBrowserCohortSubject({ secure, secret: cohortSecret, cookieHeader, state });
-    const operation = createHash('sha256')
+    const ordinaryOperation = createHash('sha256')
       .update(state)
       .update('\0')
       .update(code)
       .update(reauth ? '\0reauth' : '')
       .digest('hex');
-    let expectedSubject: string | undefined;
-    if (!ownsBrowserReservation(authority, operation, 'issue')) {
+    // A bound issue claim can be resumed only for the same subject on the original generation.
+    // The authority transaction commits that claim together with consumption of the continuation.
+    const boundSubject = !reauth && selected.kind === 'current' ? authority.user_id : null;
+    const bound =
+      boundSubject === null
+        ? null
+        : { subject: boundSubject, operation: `${ordinaryOperation}\0cohort\0${boundSubject}` };
+    let operation = ordinaryOperation;
+    if (bound !== null && ownsBrowserReservation(authority, bound.operation, 'issue')) {
+      operation = bound.operation;
+    } else if (!ownsBrowserReservation(authority, ordinaryOperation, 'issue')) {
+      const onClaim = (row: BrowserContinuation) =>
+        callbackOperation(row, ordinaryOperation, bound);
       const consumed = await consumeBrowserContinuation(
         state,
         authority,
         'uts_start',
         'issue',
-        operation
+        reauth ? ordinaryOperation : { pending: ordinaryOperation, onClaim }
       );
       if (!consumed) {
-        return (await readBrowserContinuation(state, 'uts_start'))?.generation ===
-          authority.generation
+        const pending = await readBrowserContinuation(state, 'uts_start');
+        return pending?.generation === authority.generation &&
+          (reauth || (pending.binding_hash === authority.binding_hash && onClaim(pending) !== null))
           ? { kind: 'retry' as const }
           : { kind: 'stale' as const };
       }
-      if ((consumed.user_id ?? null) !== reauthSubject) {
-        await releaseBrowserAuthority(authority, operation);
-        return { kind: 'stale' as const };
+      if (reauth) {
+        if ((consumed.user_id ?? null) !== reauthSubject) {
+          await releaseBrowserAuthority(authority, ordinaryOperation);
+          return { kind: 'stale' as const };
+        }
+      } else {
+        const claimedOperation = onClaim(consumed);
+        if (claimedOperation === null) return { kind: 'stale' as const };
+        operation = claimedOperation;
       }
-      if (reauthSubject === null && consumed.generation === authority.generation) {
-        expectedSubject = launchedSubject(consumed.facts);
-      }
-    } else if (reauthSubject === null) {
-      // A retry or resume: the continued attempt was already consumed, and the signed per-state
-      // cookie still names the subject the launch was issued for.
-      const continued = await readBrowserContinuation(state, 'uts_start').catch(() => undefined);
-      if (continued?.generation === authority.generation) {
-        expectedSubject = launchedSubject(continued.facts);
-      }
-    }
-    const storedSubject =
-      reauthSubject === null ? await readBrowserCohortSubjectBinding(state) : null;
-    if (
-      reauthSubject === null &&
-      ((expectedSubject !== undefined &&
-        stateSubject !== null &&
-        stateSubject !== expectedSubject) ||
-        (expectedSubject !== undefined &&
-          storedSubject !== null &&
-          storedSubject !== expectedSubject) ||
-        (stateSubject !== null && storedSubject !== null && stateSubject !== storedSubject))
-    ) {
-      return { kind: 'stale' as const };
-    }
-    expectedSubject ??= stateSubject ?? storedSubject ?? undefined;
-    if (
-      reauthSubject === null &&
-      expectedSubject === undefined &&
-      browserSessionCohortStage() !== 'off' &&
-      (await browserSessionStaffSubject(selected.kind === 'current' ? authority.user_id : null)) !==
-        null
-    ) {
-      // A staff browser must never complete a fresh launch without its subject binding.
-      return { kind: 'stale' as const };
     }
     attempt.reservation = { operation, authority };
+    const expectedSubject = bound !== null && operation === bound.operation ? bound.subject : null;
     return {
       kind: 'ready' as const,
       ...(reauthSubject === null ? {} : { reauthSubject }),
-      ...(expectedSubject === undefined ? {} : { expectedSubject }),
+      ...(expectedSubject === null ? {} : { expectedSubject }),
       scoped: selected.kind === 'current' && authority.family === 'uts',
       priorCookieHeader:
         selected.kind === 'current'
@@ -203,7 +162,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       return browserSessionResponse({
         status: 303,
         location: outcome.location,
-        setCookies: await terminal([...setCookies, ...outcome.setCookies.slice(1, 2)]),
+        setCookies: [...setCookies, ...outcome.setCookies.slice(1, 2)],
       });
     }
     case 'retry':
@@ -223,7 +182,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       return browserSessionResponse({
         status: 400,
         text: 'This sign-in can no longer finish. Start the sign-in again.',
-        setCookies: await terminal(outcome.setCookies),
+        setCookies: [...outcome.setCookies],
       });
     case 'failed':
       if (claim !== undefined) {
@@ -244,7 +203,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       }).catch(() => warnExceptInTest('Could not schedule the UTS sign-in audit'));
       return browserSessionResponse({
         status: outcome.reason === 'account_refused' ? 403 : 400,
-        setCookies: await terminal(outcome.setCookies),
+        setCookies: [...outcome.setCookies],
         text:
           outcome.reason === 'account_refused'
             ? 'This account cannot sign in here.'

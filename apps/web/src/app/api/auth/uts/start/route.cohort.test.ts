@@ -2,9 +2,7 @@ import { NextRequest } from 'next/server';
 import {
   assignBrowserSessionCohort,
   browserCohortAttemptId,
-  browserCohortSubjectCookieName,
   mintBrowserCohortLaunch,
-  storeBrowserCohortSubjectBinding,
 } from '@/lib/auth/browser-session-cohort';
 import {
   readBrowserAuthority,
@@ -48,11 +46,6 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
 
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: jest.fn(),
-}));
-
-jest.mock('@/lib/auth/browser-session-cohort', () => ({
-  ...jest.requireActual('@/lib/auth/browser-session-cohort'),
-  storeBrowserCohortSubjectBinding: jest.fn(async () => {}),
 }));
 
 const authority = {
@@ -206,75 +199,80 @@ test('a valid attempt proof starts the launch once and records the selected prov
     },
     600
   );
-  expect(storeBrowserCohortSubjectBinding).not.toHaveBeenCalled();
 });
 
-test('a staff launch is bound to its subject and re-checks the staff policy', async () => {
-  process.env.UTS_BROWSER_SESSION_COHORT = 'staff';
-  const subject = '2ad2e1dd-0a2b-4d71-8d33-6e6fb2a1c6f0';
-  jest.mocked(findUserById).mockResolvedValue({ id: subject, is_admin: true } as never);
-  jest.mocked(readBrowserAuthority).mockResolvedValue({
-    kind: 'current',
-    authority: { ...authority, user_id: subject },
-    credential: 'credential-fixture',
-  });
-  const { id, cookie } = signedCohortCookie();
-  const launched = proof({ returnPath: '/profile', subject, cohortId: id, provider: 'github' });
-  const response = await start(
-    navigation(`?callbackPath=%2Fprofile&attempt=${launched.attempt}`, [cookie, launched.cookie])
-  );
-  expect(response.status).toBe(303);
-  expect(storeBrowserContinuation).toHaveBeenCalledWith(
-    'synthetic-state',
-    expect.objectContaining({ user_id: subject }),
-    {
-      kind: 'uts_start',
-      facts: expect.objectContaining({
-        launch_cohort_id: id,
-        expected_subject: subject,
-        selected_provider: 'github',
-      }),
-    },
-    600
-  );
-  const subjectCookie = response.headers
-    .getSetCookie()
-    .find(value => value.startsWith(`${browserCohortSubjectCookieName(true, 'synthetic-state')}=`));
-  expect(subjectCookie).toBeDefined();
-  expect(storeBrowserCohortSubjectBinding).toHaveBeenCalledWith('synthetic-state', subject);
+test.each(['staff', 'off'])(
+  'a selected staff launch remains subject-bound with stage %s',
+  async stage => {
+    process.env.UTS_BROWSER_SESSION_COHORT = stage;
+    const subject = '2ad2e1dd-0a2b-4d71-8d33-6e6fb2a1c6f0';
+    jest.mocked(findUserById).mockResolvedValue({ id: subject, is_admin: true } as never);
+    jest.mocked(readBrowserAuthority).mockResolvedValue({
+      kind: 'current',
+      authority: { ...authority, user_id: subject },
+      credential: 'credential-fixture',
+    });
+    const { id, cookie } = signedCohortCookie();
+    const launched = proof({ returnPath: '/profile', subject, cohortId: id, provider: 'github' });
+    const response = await start(
+      navigation(`?callbackPath=%2Fprofile&attempt=${launched.attempt}`, [cookie, launched.cookie])
+    );
+    expect(response.status).toBe(303);
+    expect(storeBrowserContinuation).toHaveBeenCalledWith(
+      'synthetic-state',
+      expect.objectContaining({ user_id: subject }),
+      {
+        kind: 'uts_start',
+        facts: expect.objectContaining({
+          launch_cohort_id: id,
+          expected_subject: subject,
+          selected_provider: 'github',
+        }),
+      },
+      600
+    );
+    jest.mocked(readBrowserAuthority).mockResolvedValue({
+      kind: 'current',
+      authority: { ...authority, user_id: 'someone-else' },
+      credential: 'credential-fixture',
+    });
+    expect(
+      (
+        await start(
+          navigation(`?callbackPath=%2Fprofile&attempt=${launched.attempt}`, [
+            cookie,
+            launched.cookie,
+          ])
+        )
+      ).status
+    ).toBe(403);
 
-  jest.mocked(readBrowserAuthority).mockResolvedValue({
-    kind: 'current',
-    authority: { ...authority, user_id: 'someone-else' },
-    credential: 'credential-fixture',
-  });
-  expect(
-    (
-      await start(
-        navigation(`?callbackPath=%2Fprofile&attempt=${launched.attempt}`, [
-          cookie,
-          launched.cookie,
-        ])
-      )
-    ).status
-  ).toBe(403);
+    jest.mocked(readBrowserAuthority).mockResolvedValue({
+      kind: 'current',
+      authority: { ...authority, user_id: subject },
+      credential: 'credential-fixture',
+    });
+    jest.mocked(findUserById).mockResolvedValue({ id: subject, is_admin: false } as never);
+    expect(
+      (
+        await start(
+          navigation(`?callbackPath=%2Fprofile&attempt=${launched.attempt}`, [
+            cookie,
+            launched.cookie,
+          ])
+        )
+      ).status
+    ).toBe(403);
+  }
+);
 
-  jest.mocked(readBrowserAuthority).mockResolvedValue({
-    kind: 'current',
-    authority: { ...authority, user_id: subject },
-    credential: 'credential-fixture',
-  });
-  jest.mocked(findUserById).mockResolvedValue({ id: subject, is_admin: false } as never);
-  expect(
-    (
-      await start(
-        navigation(`?callbackPath=%2Fprofile&attempt=${launched.attempt}`, [
-          cookie,
-          launched.cookie,
-        ])
-      )
-    ).status
-  ).toBe(403);
+test('during a freeze an attempted launch without its proof or key does not fall through', async () => {
+  const attempt = browserCohortAttemptId();
+  const request = navigation(`?callbackPath=%2Fprofile&attempt=${attempt}`);
+  expect((await start(request)).status).toBe(403);
+  delete process.env.UTS_BROWSER_COHORT_KEY;
+  expect((await start(request)).status).toBe(503);
+  expect(storeBrowserContinuation).not.toHaveBeenCalled();
 });
 
 test('reauth stays independent of the cohort and its proof', async () => {
@@ -286,8 +284,17 @@ test('reauth stays independent of the cohort and its proof', async () => {
     credential: 'credential-fixture',
   });
   const reauth = credentialSessionRef(authority.generation);
-  const response = await start(navigation(`?callbackPath=%2Fprofile&reauth=${reauth}`));
+  delete process.env.UTS_BROWSER_COHORT_KEY;
+  const response = await start(
+    navigation(`?callbackPath=%2Fprofile&reauth=${reauth}&attempt=unused`)
+  );
   expect(response.status).toBe(303);
+  expect(storeBrowserContinuation).toHaveBeenCalledWith(
+    'recovery-state',
+    expect.objectContaining({ user_id: subject }),
+    { kind: 'uts_start', user_id: subject },
+    600
+  );
 });
 
 test('a stage without the cohort key fails closed', async () => {

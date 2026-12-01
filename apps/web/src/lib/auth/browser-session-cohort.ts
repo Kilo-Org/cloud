@@ -7,7 +7,6 @@ import {
   utsBrowserSessionEnvironment,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 
 /**
  * D136 cohort routing for fresh browser sign-ins (design 5.5, rollout I1a).
@@ -24,9 +23,9 @@ import { getRedisClient } from '@kilocode/web-shared/lib/redis';
  *
  * Every chosen launch is one attempt: its proof cookie is named by a random attempt id and the
  * proof binds the browser id, the selected provider, the intended subject and the exact return
- * path. The expected subject is also kept per transaction state so a resumed or retried callback
- * still checks it. Freezing (setting the stage back to `off`) only stops new launches; it never
- * re-decides or interrupts an attempt that already started.
+ * path. The expected subject is kept in the server's continuation and verified on retries using
+ * the browser authority reservation. Freezing only stops new selections; it does not re-decide an
+ * attempt that has already been selected.
  */
 
 /** The Web-only key for cohort assignment and launch proofs; never the NextAuth token secret. */
@@ -37,7 +36,6 @@ export type BrowserSessionCohortRoute = 'uts' | 'legacy';
 
 const COHORT_COOKIE = 'kilo-web-cohort';
 const LAUNCH_COOKIE = 'kilo-web-cohort-start';
-const SUBJECT_COOKIE = 'kilo-web-cohort-subject';
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const CANARY_PERCENT = 10;
 const COHORT_LIFETIME_SECONDS = 180 * 24 * 60 * 60;
@@ -45,7 +43,6 @@ const ATTEMPT_LIFETIME_SECONDS = 600;
 const LAUNCH_VERSION = 1;
 const LAUNCH_LABEL = `kilo-web cohort launch v${LAUNCH_VERSION}.`;
 const COHORT_LABEL = 'kilo-web browser cohort v1:';
-const SUBJECT_LABEL = 'kilo-web cohort subject v1:';
 
 /**
  * The cohort signing key, or null when the deployment has not provisioned it. Callers fail closed
@@ -97,10 +94,6 @@ export function browserCohortCookieName(secure: boolean): string {
 
 export function browserCohortLaunchCookieName(secure: boolean, attempt: string): string {
   return hostCookie(secure, `${LAUNCH_COOKIE}-${attempt}`);
-}
-
-export function browserCohortSubjectCookieName(secure: boolean, state: string): string {
-  return hostCookie(secure, `${SUBJECT_COOKIE}-${state}`);
 }
 
 /** A random, attempt-specific id: two tabs never share a launch proof cookie name. */
@@ -248,9 +241,8 @@ function readSignedJson(secret: string, label: string, value: string): unknown {
 }
 
 /**
- * The launch proof cookie `/api/auth/uts/start` requires while a stage is on, named for this
- * attempt. It binds the browser id, the selected provider, the intended subject and the exact
- * return path, and expires in ten minutes.
+ * The launch proof cookie `/api/auth/uts/start` requires for a selected attempt, including after
+ * a freeze. It binds the browser id, provider, intended subject and return path for ten minutes.
  */
 export function mintBrowserCohortLaunch(input: {
   secure: boolean;
@@ -300,102 +292,6 @@ export function readBrowserCohortLaunch(input: {
     provider: parsed.data.p,
     returnPath: parsed.data.r,
   };
-}
-
-const subjectSchema = z.strictObject({
-  v: z.literal(LAUNCH_VERSION),
-  e: z.number().int().positive(),
-  st: z.string().regex(TOKEN_PATTERN),
-  s: z.uuid(),
-});
-
-/**
- * The expected subject of a fresh launch, kept per transaction state: a resumed or retried
- * callback still sees it after its continued attempt was consumed. Signed, so the browser cannot
- * substitute another account.
- */
-export function cohortSubjectCookie(input: {
-  secure: boolean;
-  secret: string;
-  state: string;
-  subject: string;
-  now?: number;
-}): string {
-  const value = signedJson(input.secret, SUBJECT_LABEL, {
-    v: LAUNCH_VERSION,
-    e: Math.floor((input.now ?? Date.now()) / 1000) + ATTEMPT_LIFETIME_SECONDS,
-    st: input.state,
-    s: input.subject,
-  } satisfies z.infer<typeof subjectSchema>);
-  return `${browserCohortSubjectCookieName(input.secure, input.state)}=${value}; Path=/; Max-Age=${ATTEMPT_LIFETIME_SECONDS}; HttpOnly; SameSite=Lax${input.secure ? '; Secure' : ''}`;
-}
-
-export function readBrowserCohortSubject(input: {
-  secure: boolean;
-  secret: string;
-  cookieHeader: string | null;
-  state: string;
-  now?: number;
-}): string | null {
-  const value = cookieValue(
-    input.cookieHeader,
-    browserCohortSubjectCookieName(input.secure, input.state)
-  );
-  if (value === null) return null;
-  const parsed = subjectSchema.safeParse(readSignedJson(input.secret, SUBJECT_LABEL, value));
-  if (
-    !parsed.success ||
-    parsed.data.e * 1000 <= (input.now ?? Date.now()) ||
-    parsed.data.st !== input.state
-  ) {
-    return null;
-  }
-  return parsed.data.s;
-}
-
-/** Expire a transaction's expected-subject cookie once its callback has an answer. */
-export function clearedBrowserCohortSubject(secure: boolean, state: string): string {
-  return `${browserCohortSubjectCookieName(secure, state)}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`;
-}
-
-const SUBJECT_BINDING_PREFIX = 'kilo-web:cohort-subject:';
-
-/**
- * The launched subject kept server-side for one transaction, so a resumed or retried callback sees
- * it after its continued attempt was consumed and regardless of any browser cookie. It expires with
- * the transaction and is never read from a client value.
- */
-export async function storeBrowserCohortSubjectBinding(
-  state: string,
-  subject: string
-): Promise<void> {
-  try {
-    const redis = await getRedisClient();
-    await redis.set(`${SUBJECT_BINDING_PREFIX}${state}`, subject, {
-      ex: ATTEMPT_LIFETIME_SECONDS,
-    });
-  } catch {
-    // The signed cookie and the continued attempt still carry the binding.
-  }
-}
-
-export async function readBrowserCohortSubjectBinding(state: string): Promise<string | null> {
-  try {
-    const redis = await getRedisClient();
-    const value = await redis.get<string>(`${SUBJECT_BINDING_PREFIX}${state}`);
-    return typeof value === 'string' && value.length > 0 && value.length <= 512 ? value : null;
-  } catch {
-    return null;
-  }
-}
-
-export async function clearBrowserCohortSubjectBinding(state: string): Promise<void> {
-  try {
-    const redis = await getRedisClient();
-    await redis.del(`${SUBJECT_BINDING_PREFIX}${state}`);
-  } catch {
-    // Expiry bounds a failed cleanup.
-  }
 }
 
 /**

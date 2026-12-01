@@ -1,40 +1,20 @@
 import { createHash } from 'node:crypto';
 import {
   assignBrowserSessionCohort,
-  clearBrowserCohortSubjectBinding,
   evaluateBrowserSessionCohort,
   browserCohortAttemptId,
   browserCohortBucket,
   browserCohortCookieName,
   browserCohortLaunchCookieName,
-  browserCohortSubjectCookieName,
   browserSessionCohortStage,
-  clearedBrowserCohortSubject,
-  cohortSubjectCookie,
   mintBrowserCohortLaunch,
   readBrowserCohortId,
   readBrowserCohortLaunch,
-  readBrowserCohortSubject,
-  readBrowserCohortSubjectBinding,
-  storeBrowserCohortSubjectBinding,
 } from './browser-session-cohort';
-
-const redisStore = new Map<string, string>();
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  getRedisClient: async () => ({
-    set: async (key: string, value: string) => {
-      redisStore.set(key, value);
-      return 'OK';
-    },
-    get: async (key: string) => redisStore.get(key) ?? null,
-    del: async (key: string) => (redisStore.delete(key) ? 1 : 0),
-  }),
-}));
 
 const SECRET = 'synthetic-cohort-secret';
 const SECURE = true;
 const cookieName = browserCohortCookieName(SECURE);
-const STATE = 's'.repeat(43);
 const SUBJECT = '2ad2e1dd-0a2b-4d71-8d33-6e6fb2a1c6f0';
 
 function stage(value?: string) {
@@ -230,46 +210,6 @@ test('two attempt proofs live side by side in one browser', () => {
   ).toMatchObject({ returnPath: '/two' });
 });
 
-test('the expected subject is signed per transaction state and clears', () => {
-  const minted = cohortSubjectCookie({
-    secure: SECURE,
-    secret: SECRET,
-    state: STATE,
-    subject: SUBJECT,
-  });
-  const header = minted.slice(0, minted.indexOf(';'));
-  expect(header.startsWith(`${browserCohortSubjectCookieName(SECURE, STATE)}=`)).toBe(true);
-  expect(
-    readBrowserCohortSubject({ secure: SECURE, secret: SECRET, cookieHeader: header, state: STATE })
-  ).toBe(SUBJECT);
-  expect(
-    readBrowserCohortSubject({
-      secure: SECURE,
-      secret: SECRET,
-      cookieHeader: header,
-      state: 't'.repeat(43),
-    })
-  ).toBeNull();
-  expect(
-    readBrowserCohortSubject({
-      secure: SECURE,
-      secret: SECRET,
-      cookieHeader: header,
-      state: STATE,
-      now: Date.now() + 601_000,
-    })
-  ).toBeNull();
-  expect(
-    readBrowserCohortSubject({
-      secure: SECURE,
-      secret: 'another-secret',
-      cookieHeader: header,
-      state: STATE,
-    })
-  ).toBeNull();
-  expect(clearedBrowserCohortSubject(SECURE, STATE)).toContain('Max-Age=0');
-});
-
 test('an established assignment is evaluated without drawing a new one', () => {
   const noAssignment = (stageValue: string, staff = false, holder = false) =>
     evaluateBrowserSessionCohort({
@@ -295,12 +235,4 @@ test('an established assignment is evaluated without drawing a new one', () => {
     holder: false,
   });
   expect(evaluated).toEqual({ cohort: assigned.cohort, id: assigned.id });
-});
-
-test('the launched subject binding lives server-side and clears', async () => {
-  await storeBrowserCohortSubjectBinding(STATE, SUBJECT);
-  expect(await readBrowserCohortSubjectBinding(STATE)).toBe(SUBJECT);
-  expect(await readBrowserCohortSubjectBinding('t'.repeat(43))).toBeNull();
-  await clearBrowserCohortSubjectBinding(STATE);
-  expect(await readBrowserCohortSubjectBinding(STATE)).toBeNull();
 });

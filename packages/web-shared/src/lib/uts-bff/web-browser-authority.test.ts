@@ -27,6 +27,7 @@ import {
   staleBrowserAuthorityCookies,
   storeBrowserContinuation,
   type BrowserAuthority,
+  type BrowserContinuation,
 } from './web-browser-authority';
 
 type InitialInsert = Pick<
@@ -723,6 +724,76 @@ test('proof loss rolls back the authority-first claim transaction', async () => 
   expect(operations).toEqual(['reserve authority', 'proof missing', 'rollback']);
   expect(held).toBe(false);
 });
+
+test.each([null, 'subject-bound-operation'])(
+  'settles a claimed continuation as %s inside the claim transaction',
+  async claimedOperation => {
+    const { row } = await bootstrap();
+    const continuation = {
+      binding_hash: row.binding_hash,
+      generation: row.generation,
+      kind: 'uts_start',
+      expires_at: new Date(now + 600_000).toISOString(),
+    } as BrowserContinuation;
+    const events: string[] = [];
+    const mockCommitClaim = jest.fn<(update: Partial<BrowserAuthority>) => void>();
+    const tx = {
+      update: () => ({
+        set: (update: Partial<BrowserAuthority>) => ({
+          where: () => {
+            if (update.reservation_action === 'issue') {
+              events.push('reserve');
+              return { returning: async () => [{ generation: row.generation }] };
+            }
+            events.push('bind');
+            mockCommitClaim(update);
+            return undefined;
+          },
+        }),
+      }),
+      delete: () => ({
+        where: () => ({
+          returning: async () => {
+            events.push('consume');
+            return [continuation];
+          },
+        }),
+      }),
+    };
+    jest.spyOn(db, 'transaction').mockImplementation((async (
+      work: (connection: typeof tx) => Promise<unknown>
+    ) => {
+      try {
+        const result = await work(tx);
+        events.push('commit');
+        return result;
+      } catch (error) {
+        events.push('rollback');
+        throw error;
+      }
+    }) as never);
+
+    const result = await consumeBrowserContinuation('state', row, 'uts_start', 'issue', {
+      pending: 'ordinary-operation',
+      onClaim: proof => {
+        expect(proof).toBe(continuation);
+        return claimedOperation;
+      },
+    });
+    if (claimedOperation === null) {
+      expect(result).toBeUndefined();
+      expect(events).toEqual(['reserve', 'consume', 'rollback']);
+      expect(mockCommitClaim).not.toHaveBeenCalled();
+    } else {
+      expect(result).toBe(continuation);
+      expect(events).toEqual(['reserve', 'consume', 'bind', 'commit']);
+      expect(mockCommitClaim).toHaveBeenCalledWith({
+        reservation_hash: createHash('sha256').update(claimedOperation).digest('hex'),
+        reservation_expires_at: continuation.expires_at,
+      });
+    }
+  }
+);
 
 test.each(['recovery first', 'recovery last'] as const)(
   '%s: recovery clears exactly observed predecessors and preserves a newer publication',

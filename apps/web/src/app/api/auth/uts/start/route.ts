@@ -22,21 +22,14 @@ import {
   browserSessionCohortSecret,
   browserSessionCohortStage,
   browserSessionStaffSubject,
-  cohortSubjectCookie,
   readBrowserCohortId,
   readBrowserCohortLaunch,
-  storeBrowserCohortSubjectBinding,
   type BrowserCohortLaunch,
 } from '@/lib/auth/browser-session-cohort';
 
 const ATTEMPT_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
-/**
- * While a cohort stage is on, a fresh launch carries the one attempt proof the sign-in flow minted
- * for it: the same signed browser id, the exact return path and, for a staff browser, the intended
- * subject. A direct or forged launch has none of these and is refused, so the stage cannot be
- * bypassed. Reauth and recovery launches are independent of the cohort and never take this route.
- */
+/** Verify the already-selected launch without re-evaluating its rollout stage. */
 async function cohortLaunch(
   request: NextRequest,
   secure: boolean,
@@ -94,7 +87,6 @@ export async function GET(request: NextRequest): Promise<Response> {
   const cookieHeader = request.headers.get('cookie');
   let expiryCookies: readonly string[] = [];
   let started: { location: string; setCookie: string } | undefined;
-  let subjectCookie: string | undefined;
   try {
     const selected = await readBrowserAuthority(cookieHeader, secure);
     if (reauth.length > 0 && selected.kind === 'unavailable') {
@@ -116,10 +108,12 @@ export async function GET(request: NextRequest): Promise<Response> {
         text: 'Your sign-in has changed. Reload the account page.',
       });
     }
-    const cohortStage = reauth.length === 0 ? browserSessionCohortStage() : 'off';
-    const cohortSecret = cohortStage === 'off' ? null : await browserSessionCohortSecret();
     let launch: BrowserCohortLaunch | null = null;
-    if (cohortStage !== 'off') {
+    if (
+      reauth.length === 0 &&
+      (request.nextUrl.searchParams.has('attempt') || browserSessionCohortStage() !== 'off')
+    ) {
+      const cohortSecret = await browserSessionCohortSecret();
       if (cohortSecret === null) {
         return browserSessionResponse({
           status: 503,
@@ -188,15 +182,6 @@ export async function GET(request: NextRequest): Promise<Response> {
           },
           600
         );
-        if (launch?.subject != null && cohortSecret !== null) {
-          subjectCookie = cohortSubjectCookie({
-            secure,
-            secret: cohortSecret,
-            state,
-            subject: launch.subject,
-          });
-          await storeBrowserCohortSubjectBinding(state, launch.subject);
-        }
         started = pending;
       }
     }
@@ -213,11 +198,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       : {
           status: 303,
           location: started.location,
-          setCookies: [
-            started.setCookie,
-            ...(subjectCookie === undefined ? [] : [subjectCookie]),
-            ...expiryCookies,
-          ],
+          setCookies: [started.setCookie, ...expiryCookies],
         }
   );
 }

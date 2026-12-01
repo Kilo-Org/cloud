@@ -769,17 +769,20 @@ export async function consumeBrowserContinuation(
   expected: BrowserAuthority,
   kind: BrowserContinuation['kind'],
   action: BrowserAuthorityAction | null,
-  operation = proof,
+  operation:
+    | string
+    | { pending: string; onClaim: (row: BrowserContinuation) => string | null } = proof,
   replaceOperation?: string
 ): Promise<BrowserContinuation | undefined> {
   // Match deletion's authority → continuation lock order; an absent proof rolls back the claim.
+  const pendingOperation = typeof operation === 'string' ? operation : operation.pending;
   return db
     .transaction(async tx => {
       if (
         !(await reserveBrowserAuthority(
           expected.binding_hash,
           expected.generation,
-          operation,
+          pendingOperation,
           action ?? 'issue',
           tx,
           undefined,
@@ -803,12 +806,19 @@ export async function consumeBrowserContinuation(
         )
         .returning();
       if (claimed === undefined) throw claimLost;
+      // Select the final operation under the same lock; refusal rolls back both writes.
+      const claimedOperation =
+        typeof operation === 'string' ? operation : operation.onClaim(claimed);
+      if (claimedOperation === null) throw claimLost;
       if (action === null) {
-        await releaseBrowserAuthority(expected, operation, tx);
+        await releaseBrowserAuthority(expected, pendingOperation, tx);
       } else {
         await tx
           .update(web_browser_authorities)
           .set({
+            ...(claimedOperation === pendingOperation
+              ? {}
+              : { reservation_hash: hash(claimedOperation) }),
             reservation_expires_at:
               kind === 'legacy_sign_in' ? deadline(ISSUE_LEASE_SECONDS) : claimed.expires_at,
             ...(kind === 'legacy_sign_in' &&
@@ -817,7 +827,7 @@ export async function consumeBrowserContinuation(
               ? ({ state: 'ended', family: null, user_id: null, credential_hash: null } as const)
               : {}),
           })
-          .where(ownedReservation(expected, operation));
+          .where(ownedReservation(expected, pendingOperation));
       }
       return claimed;
     })

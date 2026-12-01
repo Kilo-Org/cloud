@@ -403,7 +403,7 @@ apps/web/src/app/api/auth/passkey/management/sso/collect/route.ts	20e86162aaf2c0
 apps/web/src/app/api/auth/passkey/management/sso/start/route.ts	73ea14493c63c4bd712ad3f211a03d6dea096cb9d8d52ba6274d82b25edf5fc2	none
 apps/web/src/app/api/auth/passkey/register/route.test.ts	186dbb25260b56bd1a152b549a75f3949c78fa35f656badf5c69a4f96828ee8c	none
 apps/web/src/app/api/auth/passkey/register/route.ts	2408a13d86d18788026950fb63f2d577e19e617ae53839b01a49fcd187f58641	none
-apps/web/src/app/api/auth/uts/callback/route.authority.test.ts	03ef5084812b61555bbc79c0f0a5fd947c832989de60fd1472fdf958e17d6e83	none
+apps/web/src/app/api/auth/uts/callback/route.authority.test.ts	44737dde4dc9d96f71527faa1f3d6fc2908a4cb55de46b80dfd86b4f51b576a6	none
 apps/web/src/app/api/claw/openclaw-export/route.ts	84e487f8713575b5dde9cc20da83d17610d12f166bbd8f1d377d4e7f87a67782	none
 apps/web/src/app/api/cloud-agent/sessions/stream-ticket/route.ts	2e4cc0f7b2ca7483c239a0d20d132e57fba4366976e455912d54e0a764b0c451	none
 apps/web/src/app/api/code-indexing/delete/route.ts	074d521f21f4d09033c10f3df95ae67dc93517f0abb2a9247c0383205b33fa82	none
@@ -458,6 +458,7 @@ apps/web/src/lib/admin/admin-permissions.ts	d82bcf4a510de0040d6653d2f93851bdd7ed
 apps/web/src/lib/admin/platform-admin.ts	207c7d35ee019dc293bf1944b225033ceeda93d53ffb9afe8b29153b2b9da9f9	none
 apps/web/src/lib/admin/support-access-revocation.ts	728eaf6c8dda9a8c6e4674e81f812773ba042181a4b8ad81b629de4106a77ef2	none
 apps/web/src/lib/admin/support-access-service.ts	72abe7788992d4e8903071b887f2c5a948af49425b6cee380ad30d0987b9522a	none
+apps/web/src/lib/auth/browser-session-cohort.ts	571138403cf4e8f767f734cfba9a266924212b0f995d96dd6f5d0d8c95024f96	none
 apps/web/src/lib/auth/claude/sign-in-provider.test.ts	ee108ee050d36413579810c40178844d4897634a3c0f076212218ee9b41824be	none
 apps/web/src/lib/auth/claude/sign-in-provider.ts	5f935dd36ea5727ba2caf4a14d6d4ae6dbb92c696e09aef803696714dac1dc0f	none
 apps/web/src/lib/auth/cloud-agent-authority.test.ts	e550b558fd022d4a9d64708ba5d4b26830c63c0d055841360bbfe5dd48f2ba82	none
@@ -890,8 +891,8 @@ packages/web-shared/src/lib/trpc/transport.test.ts	a32a7313c4089cee2d6e2efebf94f
 packages/web-shared/src/lib/user/kilo-api-uts-transport.test.ts	2609d0910924df932dce82363ef47215c0c7ace0ed9f23a3822609438964a0a5	none
 packages/web-shared/src/lib/user/server.kilo-api-bearer.test.ts	20fecce9255a0b5fee18a0181d7494d9a4eee5ecaff2a29b3f379cd9afc9b444	none
 packages/web-shared/src/lib/user/server.ts	c37eb5bb574c059ef658dd35bc8629626cb0022deb71404aaa7a09da44b9caa8	none
-packages/web-shared/src/lib/uts-bff/browser-session.test.ts	e1bb7dbbf21c517e404cb2030c3898e15362b3742639bedfb6ff0992b496cdd8	none
-packages/web-shared/src/lib/uts-bff/browser-session.ts	b5ca859572927a147c884732752b70ad78e1a6886ea651503054321ae7a5756b	none
+packages/web-shared/src/lib/uts-bff/browser-session.test.ts	36e29eee22c288d81ee18fbe52cd50d633037bd3f9dfa281c43b0a3f0bd99420	none
+packages/web-shared/src/lib/uts-bff/browser-session.ts	b7fc087f71adb6cac5f919a625c3421193541ce0242aca5f2b11fe6ddd7d0967	none
 packages/web-shared/src/lib/uts-bff/kilo-web-client.ts	4853ebcb4800b291b9830868507eb3e245b999c7a3e0c8fbbe00897989fb8a97	none
 packages/web-shared/src/lib/uts-bff/kilo-web-key.test.ts	f6bb17ae75e9f2ac91a4a39998667106eb34d210d49dbd15a5964068e90550c2	none
 packages/web-shared/src/lib/uts-bff/kilo-web-key.ts	ab5b9fe8f82d8cfb57e1db34f3768e9e64d70ebaf944e74ed96e552059eeb46e	none

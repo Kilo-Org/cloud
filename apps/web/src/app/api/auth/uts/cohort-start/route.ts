@@ -5,6 +5,7 @@ import {
   safeReturnPath,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { isSameOriginNavigation } from '@/lib/auth/same-origin';
 import {
   assignBrowserSessionCohort,
@@ -52,6 +53,10 @@ export async function GET(request: NextRequest): Promise<Response> {
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
   try {
+    const { user } = await getUserFromSessionForCredentialIssuance();
+    if (user === null) {
+      return browserSessionResponse({ status: 401, text: 'Sign in to start credential setup.' });
+    }
     const secret = await browserSessionCohortSecret();
     if (secret === null) {
       return browserSessionResponse({ status: 503, text: 'A new sign-in is unavailable.' });
@@ -61,6 +66,12 @@ export async function GET(request: NextRequest): Promise<Response> {
       return browserSessionResponse({
         status: 503,
         text: 'Could not check your sign-in. Try again.',
+      });
+    }
+    if (selected.kind === 'current' && selected.authority.user_id !== user.id) {
+      return browserSessionResponse({
+        status: 409,
+        text: 'Your sign-in has changed. Reload the account page.',
       });
     }
     const staff =

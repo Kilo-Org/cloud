@@ -4,6 +4,7 @@ import {
   type BrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { readBrowserCohortLaunch } from '@/lib/auth/browser-session-cohort';
 import { GET as cohortStart } from './route';
 
@@ -32,6 +33,10 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
 
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: jest.fn(),
+}));
+
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  getUserFromSessionForCredentialIssuance: jest.fn(),
 }));
 
 const authority = {
@@ -64,6 +69,9 @@ beforeEach(() => {
   delete process.env.VERCEL_ENV;
   delete process.env.VERCEL_TARGET_ENV;
   jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'unbound' });
+  jest
+    .mocked(getUserFromSessionForCredentialIssuance)
+    .mockResolvedValue({ user: { id: SUBJECT } } as never);
 });
 
 afterEach(() => {
@@ -103,6 +111,16 @@ test('a selected browser gets one attempt-bound launch and the signed assignment
       attempt,
     })
   ).toMatchObject({ attempt, provider: null, returnPath: '/profile', subject: null });
+});
+
+test('an active stage does not mint launch proofs for signed-out browsers', async () => {
+  process.env.UTS_BROWSER_SESSION_COHORT = 'all';
+  jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValue({ user: null } as never);
+  const response = await cohortStart(navigation('?callbackPath=%2Fprofile'));
+  expect(response.status).toBe(401);
+  expect(response.headers.get('location')).toBeNull();
+  expect(response.headers.getSetCookie()).toEqual([]);
+  expect(readBrowserAuthority).not.toHaveBeenCalled();
 });
 
 test('an unselected browser is refused, keeps its assignment and is not re-rolled', async () => {

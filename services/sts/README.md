@@ -51,9 +51,9 @@ Worker.
   under the same version (a delete and recreate in Infisical) therefore reaches the workload.
 - A bundle whose `fetchedAt` is more than 8 minutes old (two refresh intervals) is served marked
   stale, whatever its flag says, so a copy whose pushes keep failing is never served as fresh.
-- A copy built under an older policy (for example during a manager outage right after a deploy) is
-  cut down to the current grants on read, with its ETag and `missing` list recomputed, so a removed
-  grant is never served.
+- A copy built under an older policy or resolver is projected on read, with its ETag and `missing`
+  list recomputed. STS leaves out removed grants and old values with literal `${` syntax, even
+  before the first refresh after an upgrade.
 - An empty object (a new workload) asks the refresher for its bundle and waits; concurrent reads
   share one fill, and the refresher merges concurrent fills into one login and one read pair. Each
   Infisical request has an 8-second timeout, so a fill fits the secrets client's 25-second
@@ -381,10 +381,11 @@ rotating the canonical row changes the dependent bundles without editing the ref
 | `ai.kilo.sts.manager.reference_refused` | `environment`, `path`, `secret`, manager row `version`, and `keptLastGood`. Does not record the refused value. |
 | `ai.kilo.sts.manager.duplicate_values` | `environment`, group `count`, `duplicateGroups` (`group-number:/path/NAME` per member), `resolvedReferences` (`/path/NAME -> /shared/TARGET` per reference), and `duplicateGroupsTruncated`/`resolvedReferencesTruncated` for the audit attribute limits. No values, hashes, or value lengths. |
 
-Existing callers see the same secret data until a reference is written. The first refresh with
-delivery provenance may change a bundle's ETag once even when all its values stay the same.
+Existing callers see the same secret data until a reference is written, except that literal `${`
+values are withheld. The resolver upgrade changes bundle ETags even if every value stays the same.
 If downgrading to an STS version without reference support, restore affected manager rows to
-plain values first. The older version needs a successful refresh to rebuild its caches.
+plain values first. The older version can still read the policy audit snapshot; it needs a
+successful refresh to rebuild its secret caches.
 
 ### Internal Durable Objects
 

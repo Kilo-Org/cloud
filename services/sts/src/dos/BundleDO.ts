@@ -315,9 +315,8 @@ export class BundleDO extends DurableObject<Env> {
   }
 
   /**
-   * A stored copy built under the current policy serves as is. One built under another policy, for
-   * example during a manager outage after a deploy, is cut down to the current grants first, so a
-   * removed grant is never served (design 4.4: STS refuses any read the policy does not list).
+   * The current policy and resolver version serve as is. Older copies are projected onto current
+   * grants and cannot deliver literal interpolation syntax accepted by an earlier resolver.
    */
   async #serve(
     row: BundleRow,
@@ -341,7 +340,11 @@ export class BundleDO extends DurableObject<Env> {
     for (const name of policy.secrets) {
       const secret = stored[name];
       const required = secret?.aliasTarget ?? secret?.sharedTarget;
-      if (secret === undefined || (required !== undefined && policy.aliases?.[name] !== required)) {
+      if (
+        secret === undefined ||
+        secret.value.includes('${') ||
+        (required !== undefined && policy.aliases?.[name] !== required)
+      ) {
         missing.push(name);
       } else {
         secrets[name] = secret;

@@ -2,6 +2,7 @@ import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { createEncryptionKey, sealJson } from '../../src/crypto/aes';
 import { BundleDO } from '../../src/dos/BundleDO';
 import { backoffDelayMs, RefresherDO } from '../../src/dos/RefresherDO';
@@ -953,6 +954,38 @@ describe('policy audit stream', () => {
     expect([...added].sort()).toEqual([...active].sort());
     expect(added.filter(workload => policies.registered().includes(workload))).toEqual([]);
     expect(event.data.attributes.removedWorkloads).toEqual([]);
+  });
+
+  it('writes an alias policy snapshot the pre-reference worker can read on downgrade', async () => {
+    const legacySnapshot = z.array(
+      z.strictObject({
+        workload: z.string(),
+        environments: z.array(z.string()),
+        identity: z.string(),
+        secrets: z.array(z.string()),
+        audiences: z.array(z.string()).default([]),
+        scopes: z.array(z.string()).default([]),
+        dynamic: z.array(z.string()).optional(),
+      })
+    );
+    const before = loadPolicies({ 'o11y.yaml': o11yAliasPolicy('CANONICAL') });
+    const after = loadPolicies({ 'o11y.yaml': o11yAliasPolicy('OTHER') });
+    installManager({ secrets: [] });
+    await withPolicy(before, refresher => refresher.refreshAll());
+    await withPolicy(after, refresher => refresher.refreshAll());
+
+    const persisted = await runInDurableObject(getRefresherStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ hash: string; snapshot: string }>('SELECT hash, snapshot FROM policy_state')
+        .one()
+    );
+    expect(legacySnapshot.parse(JSON.parse(persisted.snapshot))).toEqual([
+      { ...before.snapshot('staging')[0], audiences: [], scopes: [] },
+    ]);
+    expect(persisted.hash).toBe(await after.hash('staging'));
+    expect(persisted.hash).not.toBe(await before.hash('staging'));
+    const events = (await refresherEvents()).map(row => AuditEventSchema.parse(JSON.parse(row)));
+    expect(events.filter(event => event.type === 'ai.kilo.sts.policy.changed')).toHaveLength(2);
   });
 
   it('relays the refresher stream and advances its own watermark', async () => {

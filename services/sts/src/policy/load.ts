@@ -43,7 +43,6 @@ export type PolicySnapshotEntry = {
    * snapshot).
    */
   dynamic?: string[];
-  aliases?: string[];
 };
 
 function dynamicKey(entry: DynamicGrant): string {
@@ -81,6 +80,9 @@ export type PolicyIndex = {
   ): Promise<string>;
   registered(): readonly string[];
 };
+
+// Bundles sealed before strict interpolation handling must go through projection, not the fast path.
+const BUNDLE_POLICY_VERSION = 1;
 
 function sortedList(values: readonly string[] | undefined): string {
   return [...(values ?? [])].sort().join(',');
@@ -266,19 +268,15 @@ export function loadPolicies(
   const snapshotEntry = (
     policy: Policy,
     identity = canonicalIdentity(policy)
-  ): PolicySnapshotEntry => {
-    const aliases = sortedAliases(policy.aliases);
-    return {
-      workload: policy.workload,
-      environments: [...policy.environments].sort(),
-      identity,
-      secrets: [...policy.secrets].sort(),
-      ...(policy.audiences.length > 0 ? { audiences: [...policy.audiences].sort() } : {}),
-      ...(policy.scopes.length > 0 ? { scopes: [...policy.scopes].sort() } : {}),
-      ...(policy.dynamic.length > 0 ? { dynamic: policy.dynamic.map(dynamicKey).sort() } : {}),
-      ...(aliases === undefined ? {} : { aliases }),
-    };
-  };
+  ): PolicySnapshotEntry => ({
+    workload: policy.workload,
+    environments: [...policy.environments].sort(),
+    identity,
+    secrets: [...policy.secrets].sort(),
+    ...(policy.audiences.length > 0 ? { audiences: [...policy.audiences].sort() } : {}),
+    ...(policy.scopes.length > 0 ? { scopes: [...policy.scopes].sort() } : {}),
+    ...(policy.dynamic.length > 0 ? { dynamic: policy.dynamic.map(dynamicKey).sort() } : {}),
+  });
   const byWorkload = new Map(policies.map(policy => [policy.workload, policy]));
   const targetPolicies = new Map<string, Policy>();
   const stagingIdentities = new Map<string, string>();
@@ -295,7 +293,6 @@ export function loadPolicies(
         sortedList(applied.audiences),
         sortedList(applied.scopes),
         sortedList(applied.secrets),
-        ...(applied.aliases === undefined ? [] : [sortedAliases(applied.aliases)]),
       ]);
     }
     // Include the target assignment in the staging hash, even if the union is unchanged.
@@ -352,7 +349,22 @@ export function loadPolicies(
     hash: async environment => {
       const cached = policyHashes.get(environment);
       if (cached !== undefined) return cached;
-      const hash = await sha256Base64Url(JSON.stringify(viewOf(environment).entries));
+      const { entries, served } = viewOf(environment);
+      // The digest covers alias approvals, but the persisted audit snapshot keeps its old shape.
+      const aliases: Array<[string, string[]]> = [];
+      for (const policy of served) {
+        const pairs = sortedAliases(policy.aliases);
+        if (pairs !== undefined) aliases.push([policy.workload, pairs]);
+      }
+      if (environment === 'staging') {
+        for (const [key, policy] of targetPolicies) {
+          const pairs = sortedAliases(policy.aliases);
+          if (pairs !== undefined) aliases.push([key, pairs]);
+        }
+      }
+      const hash = await sha256Base64Url(
+        JSON.stringify(aliases.length === 0 ? entries : { entries, aliases })
+      );
       policyHashes.set(environment, hash);
       return hash;
     },
@@ -372,7 +384,12 @@ export function loadPolicies(
             : undefined;
       const secrets = [...(applied?.secrets ?? [])].sort();
       const hash = await sha256Base64Url(
-        JSON.stringify({ workload, secrets, aliases: sortedAliases(applied?.aliases) })
+        JSON.stringify({
+          bundlePolicyVersion: BUNDLE_POLICY_VERSION,
+          workload,
+          secrets,
+          aliases: sortedAliases(applied?.aliases),
+        })
       );
       workloadHashes.set(key, hash);
       return hash;

@@ -1009,6 +1009,24 @@ secrets: [APP_ONE_SECRET]
       );
     });
 
+    it('hashes Vercel alias assignments without changing the stored audit snapshot', async () => {
+      const source = vercel({
+        environments: '[staging]',
+        vercelEnvironments: '[preview, { customEnvironmentId: env_S1 }]',
+      });
+      const withGrant = (target: string) => {
+        const grants = ['preview', 'custom:env_S1'].map(name => {
+          const aliases = name === target ? '\n    aliases: { APP_ONE_SECRET: CANONICAL }' : '';
+          return `  ${name}:\n    secrets: [APP_ONE_SECRET]${aliases}\n`;
+        });
+        return loadPolicies({ 'web.yaml': `${source}environmentGrants:\n${grants.join('')}` });
+      };
+      const preview = withGrant('preview');
+      const custom = withGrant('custom:env_S1');
+      expect(preview.snapshot('staging')).toEqual(custom.snapshot('staging'));
+      expect(await preview.hash('staging')).not.toBe(await custom.hash('staging'));
+    });
+
     it('rejects conflicting aliases on the same manager row across staging targets', () => {
       expectThrow(
         {

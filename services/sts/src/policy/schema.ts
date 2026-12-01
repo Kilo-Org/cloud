@@ -646,7 +646,6 @@ export const PolicySnapshotEntrySchema = z.strictObject({
   scopes: z.array(z.string()).default([]),
   // Written only for a policy with lease grants, so a reader from before leases parses the rest.
   dynamic: z.array(z.string()).optional(),
-  aliases: z.array(z.string()).optional(),
 });
 
 export const PolicySnapshotSchema = z.array(PolicySnapshotEntrySchema);

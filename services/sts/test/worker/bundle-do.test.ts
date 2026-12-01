@@ -1,5 +1,8 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { base64url } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createEncryptionKey, sealJson } from '../../src/crypto/aes';
+import { sha256Base64Url } from '../../src/crypto/hash';
 import { BundleDO } from '../../src/dos/BundleDO';
 import { getBundleStub, getRefresherStub } from '../../src/dos/stubs';
 import { workloadPolicyHash } from '../../src/policy';
@@ -295,6 +298,67 @@ environmentGrants:
     );
     expect(stored.ciphertext).not.toContain('value-for-');
     expect(stored.etag).toBe(result.etag);
+  });
+
+  it('does not deliver or revalidate interpolation in a sealed bundle before its first refresh', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const secrets: WorkloadBundle['secrets'] = {
+      O11Y_CF_AE_API_TOKEN: { value: 'prefix-${LEGACY}', id: 'legacy-row', version: 2 },
+      O11Y_SLACK_WEBHOOK_PAGE: { value: 'plain-fixture', id: 'plain-row', version: 3 },
+    };
+    const workload = 'o11y';
+    const policyHash = await sha256Base64Url(
+      JSON.stringify({ workload, secrets: [...O11Y_GRANTS].sort() })
+    );
+    const missing = O11Y_GRANTS.filter(name => !Object.hasOwn(secrets, name)).sort();
+    const keys = { sealKey: createEncryptionKey(), etagKey: createEncryptionKey() };
+    const key = await crypto.subtle.importKey(
+      'raw',
+      base64url.decode(keys.etagKey),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+    const entries = Object.keys(secrets)
+      .sort()
+      .map(name => {
+        const row = secrets[name];
+        return [name, row.id, row.version, row.value];
+      });
+    const digest = await crypto.subtle.sign(
+      'HMAC',
+      key,
+      new TextEncoder().encode(JSON.stringify([policyHash, entries, missing]))
+    );
+    const oldEtag = `"${base64url.encode(new Uint8Array(digest))}"`;
+    const sealed = await sealJson(keys.sealKey, secrets);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put('bundle-keys', keys);
+      state.storage.sql.exec(
+        `INSERT INTO bundle (id, workload, environment, etag, policy_hash, fetched_at, stale, missing, iv, ciphertext)
+         VALUES (1, ?, 'staging', ?, ?, ?, 0, ?, ?, ?)`,
+        workload,
+        oldEtag,
+        policyHash,
+        new Date().toISOString(),
+        JSON.stringify(missing),
+        sealed.iv,
+        sealed.ciphertext
+      );
+    });
+
+    const result = await read(stub, oldEtag);
+    if (result.status !== 'ok') throw new Error(`expected a sanitized 200, got ${result.status}`);
+    expect(result.etag).not.toBe(oldEtag);
+    expect(result.missing).toContain('O11Y_CF_AE_API_TOKEN');
+    expect(result.secrets).toEqual({
+      O11Y_SLACK_WEBHOOK_PAGE: { value: 'plain-fixture', version: 3 },
+    });
+    expect(await read(stub)).toEqual(result);
+    expect(await read(stub, result.etag)).toMatchObject({
+      status: 'not_modified',
+      etag: result.etag,
+    });
   });
 
   it('returns 304 for a matching ETag, writes no audit row, and counts the revalidation', async () => {

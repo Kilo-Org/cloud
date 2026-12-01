@@ -57,6 +57,14 @@ BEGIN
   PERFORM uts.lock_subject(p_app_user_id);
 
   IF mailbox THEN
+    -- The mailbox attestation stands in for a provider mailbox proof; a snapshot that itself
+    -- claims a mailbox sign-in method must never reach the importer or mint the marker.
+    IF EXISTS (
+      SELECT 1 FROM jsonb_array_elements(p_identities) AS identity WHERE identity ->> 'provider' = 'email'
+    ) THEN
+      RETURN QUERY SELECT 'refused'::text, 'unverified_primary_email'::text;
+      RETURN;
+    END IF;
     requested_fingerprint := sha256(convert_to('guided-mailbox-import:' || p_app_user_id || ':' || p_primary_email, 'UTF8'));
     IF p_sso_authority IS NOT NULL OR EXISTS (
       SELECT 1 FROM jsonb_array_elements(p_identities) AS identity WHERE identity ->> 'provider' = 'workos'
@@ -127,8 +135,13 @@ BEGIN
   END IF;
   SELECT account.primary_email, account.email_version INTO current_account
   FROM uts.accounts AS account
-  WHERE account.id = p_app_user_id AND account.status = 'active' AND account.imported_at IS NOT NULL;
+  WHERE account.id = p_app_user_id AND account.status = 'active' AND account.imported_at IS NOT NULL
+  FOR UPDATE OF account;
   IF NOT FOUND OR p_status <> 'active' THEN
+    RETURN QUERY SELECT 'refused'::text, 'stale'::text;
+    RETURN;
+  END IF;
+  IF p_source_version < current_account.email_version THEN
     RETURN QUERY SELECT 'refused'::text, 'stale'::text;
     RETURN;
   END IF;
@@ -180,6 +193,14 @@ BEGIN
       RETURN;
     END IF;
     RETURN QUERY SELECT 'replayed_mailbox'::text, NULL::text;
+    RETURN;
+  END IF;
+
+  -- The importer already locked the requested domain. Locking a different current domain
+  -- here could deadlock against the sorted exclusive domain locks of an SSO policy sync,
+  -- so a cross-domain snapshot attests nothing instead of taking a second domain lock.
+  IF split_part(current_account.primary_email, '@', 2) <> split_part(p_primary_email, '@', 2) THEN
+    RETURN QUERY SELECT 'refused'::text, 'stale'::text;
     RETURN;
   END IF;
 

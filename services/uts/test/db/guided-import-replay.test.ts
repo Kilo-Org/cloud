@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   type AccountImportRequest,
@@ -86,6 +87,33 @@ function key(): AccountImportRequest['passkeys'][number] {
     name: 'Synthetic key',
     created_at: '2025-01-02T00:00:00Z',
   };
+}
+
+/** The advisory locks one session holds or waits for under the hash of `keyText`. */
+async function advisoryLocks(pid: number, keyText: string) {
+  return (
+    await owner.query<{ mode: string; granted: boolean }>(
+      `SELECT mode, granted FROM pg_locks
+       WHERE locktype = 'advisory' AND pid = $1
+         AND classid::bigint = ((hashtextextended($2, 0) >> 32) & 4294967295)
+         AND objid::bigint = (hashtextextended($2, 0) & 4294967295)`,
+      [pid, keyText]
+    )
+  ).rows;
+}
+
+/** Waits until `condition` holds, so a blocked statement is observed rather than guessed at. */
+async function waitFor(condition: () => Promise<boolean>, description: string): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    if (await condition()) return;
+    await sleep(20);
+  }
+  throw new Error(`never observed: ${description}`);
+}
+
+async function backendPid(client: pg.Client): Promise<number> {
+  return (await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0].pid;
 }
 
 describe('guided primary proof', () => {
@@ -256,5 +284,201 @@ describe('guided primary proof', () => {
         UTS_EXACT_IMPORT_REPLAY
       )
     ).toEqual(stale);
+  });
+
+  it('refuses a mailbox snapshot carrying an email identity before importing anything', async () => {
+    const emailIdentity = (request: AccountImportRequest) => ({
+      provider: 'email' as const,
+      provider_subject: request.primary_email,
+      verified_email: request.primary_email,
+      workos_connection_id: null,
+      linked_at: '2025-01-02T00:00:00Z',
+    });
+    const googleAndEmail = snapshot();
+    googleAndEmail.verified_identities.push(emailIdentity(googleAndEmail));
+    expect(await ingest(googleAndEmail, mailbox)).toEqual(unproved);
+    const passkeyAndEmail = snapshot({ passkeys: [key()] });
+    passkeyAndEmail.verified_identities = [emailIdentity(passkeyAndEmail)];
+    expect(await ingest(passkeyAndEmail, mailbox)).toEqual(unproved);
+    for (const request of [googleAndEmail, passkeyAndEmail]) {
+      expect(
+        (await owner.query('SELECT 1 FROM uts.accounts WHERE id = $1', [request.app_user_id]))
+          .rowCount
+      ).toBe(0);
+      expect(
+        (
+          await owner.query('SELECT 1 FROM uts.sign_in_methods WHERE account_id = $1', [
+            request.app_user_id,
+          ])
+        ).rowCount
+      ).toBe(0);
+      expect(await proofCount(request.app_user_id)).toBe(0);
+    }
+    // Without the replay header the same snapshot still imports as before.
+    expect(await ingest(googleAndEmail)).toEqual({ outcome: 'imported' });
+  });
+
+  it('refuses a mailbox replay older than the current email version and writes no marker', async () => {
+    const request = snapshot();
+    const [identity] = request.verified_identities;
+    expect(
+      await ingest({
+        ...request,
+        verified_identities: [{ ...identity, verified_email: request.primary_email }],
+      })
+    ).toEqual({ outcome: 'imported' });
+    expect(
+      (
+        await owner.query<{ email_version: string }>(
+          'SELECT email_version::text AS email_version FROM uts.accounts WHERE id = $1',
+          [request.app_user_id]
+        )
+      ).rows
+    ).toEqual([{ email_version: '5' }]);
+    expect(await ingest({ ...request, source_version: 4 }, mailbox)).toEqual(stale);
+    expect(await proofCount(request.app_user_id)).toBe(0);
+    expect(await ingest(request, mailbox)).toEqual({ outcome: 'replayed_mailbox' });
+  });
+
+  it('replays an exact snapshot within the current domain and refuses one across domains', async () => {
+    const domain = `${randomUUID()}.example.test`;
+    const request = snapshot({
+      primary_email: `first@${domain}`,
+      verified_identities: [
+        {
+          provider: 'google',
+          provider_subject: randomUUID(),
+          legacy_provider_subject: randomUUID(),
+          verified_email: null,
+          workos_connection_id: null,
+          linked_at: '2025-01-02T00:00:00Z',
+        },
+      ],
+    });
+    expect(await ingest(request, UTS_EXACT_IMPORT_REPLAY)).toEqual({ outcome: 'imported' });
+    expect(
+      await ingest({ ...request, primary_email: `second@${domain}` }, UTS_EXACT_IMPORT_REPLAY)
+    ).toEqual({ outcome: 'replayed_exact' });
+    expect(
+      await ingest(
+        { ...request, primary_email: `second@other.${domain}` },
+        UTS_EXACT_IMPORT_REPLAY
+      )
+    ).toEqual(stale);
+  });
+
+  it('never takes a second domain lock for a cross-domain exact replay racing an SSO policy sync', async () => {
+    const suffix = randomUUID();
+    const currentDomain = `a-${suffix}.example.test`;
+    const requestedDomain = `z-${suffix}.example.test`;
+    const requestedEmail = `user@${requestedDomain}`;
+    const request = snapshot({
+      primary_email: `user@${currentDomain}`,
+      verified_identities: [
+        {
+          provider: 'google',
+          provider_subject: randomUUID(),
+          legacy_provider_subject: randomUUID(),
+          verified_email: null,
+          workos_connection_id: null,
+          linked_at: '2025-01-02T00:00:00Z',
+        },
+      ],
+    });
+    expect(await ingest(request, UTS_EXACT_IMPORT_REPLAY)).toEqual({ outcome: 'imported' });
+
+    const replayPid = await backendPid(app);
+    const syncClient = await db.connect('uts_app_b');
+    const syncPid = await backendPid(syncClient);
+    const currentDomainHolder = await db.connectAsOwner();
+    const requestedAddressHolder = await db.connectAsOwner();
+    const track = <Value>(promise: Promise<Value>) => {
+      let settled = false;
+      const outcome = promise.then(
+        value => ({ status: 'fulfilled' as const, value }),
+        (reason: unknown) => ({ status: 'rejected' as const, reason })
+      );
+      void outcome.then(() => {
+        settled = true;
+      });
+      return { outcome, settled: () => settled };
+    };
+    const pending: Promise<unknown>[] = [];
+    try {
+      // Hold the current domain the way a policy sync that sorted it first would, then park
+      // the real sync behind it and the replay behind the requested address lock.
+      await currentDomainHolder.query('BEGIN');
+      await currentDomainHolder.query(
+        `SELECT pg_advisory_xact_lock(hashtextextended('uts.sso_domain:' || $1, 0))`,
+        [currentDomain]
+      );
+      const sync = track(
+        identityStoreSubjects(new IdentityStore(syncClient)).syncSsoOrganization({
+          environment,
+          workload,
+          operationId: randomUUID(),
+          actor: 'system:scim',
+          sourceVersion: 1,
+          orgId: randomUUID(),
+          workosOrganizationId: randomUUID(),
+          workosConnectionIds: [randomUUID()],
+          verifiedDomains: [requestedDomain, currentDomain],
+          enforcement: 'required',
+        })
+      );
+      pending.push(sync.outcome);
+      await waitFor(
+        async () =>
+          (await advisoryLocks(syncPid, `uts.sso_domain:${currentDomain}`)).some(
+            lock => !lock.granted
+          ),
+        'the policy sync waiting for the current domain'
+      );
+      await requestedAddressHolder.query('BEGIN');
+      await requestedAddressHolder.query(
+        `SELECT pg_advisory_xact_lock(hashtextextended('uts.primary_email:' || $1, 0))`,
+        [requestedEmail]
+      );
+      const replay = track(
+        ingest({ ...request, primary_email: requestedEmail }, UTS_EXACT_IMPORT_REPLAY)
+      );
+      pending.push(replay.outcome);
+      await waitFor(
+        async () =>
+          (await advisoryLocks(replayPid, `uts.primary_email:${requestedEmail}`)).some(
+            lock => !lock.granted
+          ),
+        'the replay waiting for the requested address'
+      );
+      // Observed lock order: subject, then the requested domain shared, then its address.
+      expect(await advisoryLocks(replayPid, `uts.sso_domain:${requestedDomain}`)).toEqual([
+        { mode: 'ShareLock', granted: true },
+      ]);
+      expect(await advisoryLocks(replayPid, `uts.sso_domain:${currentDomain}`)).toEqual([]);
+      await requestedAddressHolder.query('COMMIT');
+      // The replay must now finish while the current domain is still exclusively held: it
+      // attests nothing rather than queueing for a second domain behind the waiting sync.
+      let waitedForCurrentDomain = false;
+      await waitFor(async () => {
+        if (replay.settled()) return true;
+        waitedForCurrentDomain = (
+          await advisoryLocks(replayPid, `uts.sso_domain:${currentDomain}`)
+        ).some(lock => !lock.granted);
+        return waitedForCurrentDomain;
+      }, 'the replay settling or waiting for the current domain');
+      await currentDomainHolder.query('COMMIT');
+      const replayOutcome = await replay.outcome;
+      const syncOutcome = await sync.outcome;
+      expect(waitedForCurrentDomain).toBe(false);
+      expect(replayOutcome).toEqual({ status: 'fulfilled', value: stale });
+      expect(syncOutcome.status).toBe('fulfilled');
+      if (syncOutcome.status === 'fulfilled') {
+        expect(syncOutcome.value).toMatchObject({ outcome: 'applied' });
+      }
+    } finally {
+      await requestedAddressHolder.query('ROLLBACK').catch(() => {});
+      await currentDomainHolder.query('ROLLBACK').catch(() => {});
+      await Promise.allSettled(pending);
+    }
   });
 });

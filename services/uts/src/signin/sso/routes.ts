@@ -8,10 +8,11 @@ import {
   readForm,
   returnPathOf,
 } from '../flows';
+import { handleGuidedCallback } from '../guided-routes';
 import { isSameOriginPost } from '../requests';
 import { messagePage, unavailablePage } from '../pages';
 import { logMisconfigured } from '../providers/config';
-import { normalizeEmail, workosIdentity } from '../providers/exchange';
+import { normalizeEmail, workosAuthorizationUrl, workosIdentity } from '../providers/exchange';
 
 /**
  * WorkOS SSO (design 5.1, 5.2, 5.8).
@@ -63,17 +64,8 @@ export async function handleSsoRequest(
         ssoDomain: email.split('@')[1],
         answer: 'page',
       },
-      (values, connection) => {
-        // The start statement returns the connection of every SSO flow it stores.
-        if (connection === null) return null;
-        const url = new URL(sso.endpoints.authorization);
-        url.searchParams.set('response_type', 'code');
-        url.searchParams.set('client_id', sso.clientId);
-        url.searchParams.set('redirect_uri', redirectUri);
-        url.searchParams.set('state', values.state);
-        url.searchParams.set('connection', connection);
-        return url;
-      }
+      ({ state }, connection) =>
+        connection === null ? null : workosAuthorizationUrl(sso, redirectUri, state, connection)
     );
   }
 
@@ -81,6 +73,18 @@ export async function handleSsoRequest(
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
   }
   const params = new URL(request.url).searchParams;
+  if (methods.guided !== undefined) {
+    const guided = await handleGuidedCallback(
+      request,
+      methods,
+      'workos',
+      sso.clientId,
+      params,
+      code => workosIdentity(sso.endpoints.token, sso.clientId, sso.apiKey, code),
+      new URL(sso.endpoints.token).origin
+    );
+    if (guided !== null) return guided;
+  }
   const code = params.get('code');
   if (params.get('error') !== null || code === null) {
     return await cancelledFlowPage(params.get('state'), 'The single sign-on was not completed.');

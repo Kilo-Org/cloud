@@ -168,7 +168,8 @@ async function syncOf(
   deps: SubjectDeps,
   kind: AuthorityKind,
   body: unknown,
-  workload: string
+  workload: string,
+  revokeEmailAccess: boolean
 ): Promise<{ operationId: string; row: SyncRow } | null> {
   const caller = { environment: deps.environment, workload };
   switch (kind) {
@@ -191,6 +192,7 @@ async function syncOf(
           sourceVersion: request.source_version,
           subject: request.subject,
           primaryEmail: request.primary_email,
+          revokeEmailAccess,
         })
       );
       return { operationId: request.operation_id, row };
@@ -238,11 +240,12 @@ export async function runAuthoritySync(
   deps: SubjectDeps,
   kind: AuthorityKind,
   body: unknown,
-  workload: string
+  workload: string,
+  revokeEmailAccess = false
 ): Promise<AuthorityResult> {
   let synced;
   try {
-    synced = await syncOf(deps, kind, body, workload);
+    synced = await syncOf(deps, kind, body, workload, revokeEmailAccess);
   } catch (error) {
     const failure = storeFailure(error, `authority.${kind}`);
     return failure.kind === 'invalid_request'

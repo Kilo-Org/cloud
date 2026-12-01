@@ -558,6 +558,84 @@ describe('credential removal authority', () => {
     expect(await signInAs(request, retained)).toBe('signed_in');
   });
 
+  it.each(['removal', 'sign-in'] as const)(
+    'serializes passkey use when %s holds the account first',
+    async first => {
+      const key = passkey();
+      const request = importRequest({ passkeys: [key, passkey()] });
+      const subject = request.app_user_id;
+      expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+      const held = await owner.query<{ id: string }>(
+        'SELECT id FROM uts.passkey_credentials WHERE credential_id = $1',
+        [Buffer.from(key.credential_id, 'base64url')]
+      );
+      const challengeHash = randomBytes(32);
+      expect(
+        await signIn.createChallenge({
+          ceremony: 'sign_in',
+          challengeHash,
+          rpId: 'localhost',
+          sessionTokenHash: null,
+          newUserHandle: null,
+        })
+      ).toMatchObject({ outcome: 'created' });
+      const passkeyId = held.rows[0].id;
+      const tokenHash = randomBytes(32);
+      const remover = async (client: pg.Client) =>
+        (
+          await client.query<{ outcome: string }>(
+            `SELECT outcome FROM uts.sync_credential_removal('development', $1, $2, $3, 'system:test', 'web', 1)`,
+            [randomUUID(), subject, { kind: 'passkey', credential_id: key.credential_id }]
+          )
+        ).rows[0].outcome;
+      const complete = async (client: pg.Client) =>
+        (
+          await client.query<{ outcome: string }>(
+            `SELECT outcome FROM uts.complete_passkey_sign_in('development', $1, $2, 0, 1, false, $3, NULL, NULL, NULL, NULL, NULL)`,
+            [challengeHash, passkeyId, tokenHash]
+          )
+        ).rows[0].outcome;
+      const other = await db.connectAsOwner();
+      const otherPid = (await other.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
+        .rows[0].pid;
+      await owner.query('BEGIN');
+      let pending: Promise<string> | undefined;
+      try {
+        const holderPid = (await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
+          .rows[0].pid;
+        if (first === 'removal') {
+          await owner.query('SELECT 1 FROM uts.accounts WHERE id = $1 FOR UPDATE', [subject]);
+          pending = complete(other);
+        } else {
+          expect(await complete(owner)).toBe('signed_in');
+          pending = remover(other);
+        }
+        let waiting = false;
+        for (let attempt = 0; attempt < 200 && !waiting; attempt += 1) {
+          waiting = (
+            await owner.query<{ waiting: boolean }>(
+              'SELECT $1::integer = ANY(pg_blocking_pids($2)) AS waiting',
+              [holderPid, otherPid]
+            )
+          ).rows[0].waiting;
+        }
+        expect(waiting).toBe(true);
+        if (first === 'removal') expect(await remover(owner)).toBe('applied');
+        await owner.query('COMMIT');
+      } finally {
+        await owner.query('ROLLBACK');
+        await pending;
+      }
+      expect(await pending).toBe(first === 'removal' ? 'counter_conflict' : 'applied');
+      const sessions = await owner.query(
+        'SELECT status::text FROM uts.browser_sessions WHERE token_hash = $1',
+        [tokenHash]
+      );
+      expect(sessions.rows).toEqual(first === 'removal' ? [] : [{ status: 'revoked' }]);
+      expect(await accountRow(subject)).toMatchObject({ status: 'active' });
+    }
+  );
+
   it.each([true, false])(
     'retires email-origin sessions before a later removal (retains another method: %s)',
     async retains => {
@@ -580,6 +658,31 @@ describe('credential removal authority', () => {
             identity('google', request.verified_identities[0].provider_subject)
           )
         ).toBe('signed_in');
+      const device = await owner.query<{ id: string }>(
+        `INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform, auth_time, amr)
+         VALUES ($1, 'desktop', 'test device', 'linux', now(), '{email_code}') RETURNING id`,
+        [subject]
+      );
+      const tokenHash = randomBytes(32);
+      const jkt = randomBytes(32);
+      const grantId = randomUUID();
+      await owner.query(
+        `INSERT INTO uts.refresh_grants (id, account_id, device_session_id, client_id, client_class, token_hash,
+          dpop_jkt, allowed_scopes, idle_expires_at, expires_at)
+         VALUES ($1, $2, $3, 'kilo-cli', 'desktop', $4, $5, '{uts:pats.manage}', now() + interval '1 day', now() + interval '2 days')`,
+        [grantId, subject, device.rows[0].id, tokenHash, jkt]
+      );
+      const refresh = () =>
+        grants.refreshFirstParty({
+          environment,
+          grantId,
+          clientId: 'kilo-cli',
+          tokenHash,
+          proof: { jkt, jti: randomUUID() },
+          scopes: null,
+          resources: null,
+        });
+      expect((await refresh()).outcome).toBe('issued');
       const sync = {
         environment,
         workload,
@@ -588,6 +691,7 @@ describe('credential removal authority', () => {
         subject,
         primaryEmail: `new-${request.primary_email}`,
         sourceVersion: 2,
+        revokeEmailAccess: true,
       } as const;
       const answer = await subjects.syncPrimaryEmail(sync);
       expect(answer).toMatchObject(
@@ -599,6 +703,10 @@ describe('credential removal authority', () => {
       expect(answer.feedEntries).toContainEqual(
         expect.objectContaining({ kind: 'session', id: session.rows[0].id })
       );
+      expect(answer.feedEntries).toContainEqual(
+        expect.objectContaining({ kind: 'grant', id: grantId })
+      );
+      expect((await refresh()).outcome).toBe('invalid_grant');
       expect(await subjects.syncPrimaryEmail(sync)).toEqual({
         ...answer,
         outcome: retains ? 'already_applied' : 'refused',
@@ -606,6 +714,22 @@ describe('credential removal authority', () => {
       expect(await removal(subject, email, 1)).toMatchObject({
         outcome: retains ? 'already_applied' : 'refused',
       });
+      expect((await refresh()).outcome).toBe('invalid_grant');
+      expect(
+        (
+          await owner.query('SELECT status::text FROM uts.device_sessions WHERE id = $1', [
+            device.rows[0].id,
+          ])
+        ).rows
+      ).toEqual([{ status: 'revoked' }]);
+      expect(
+        (
+          await owner.query(
+            `SELECT 1 FROM uts.sign_in_methods WHERE account_id = $1 AND provider = 'email'`,
+            [subject]
+          )
+        ).rowCount
+      ).toBe(0);
       const rows = await owner.query(
         'SELECT status::text FROM uts.browser_sessions WHERE account_id = $1 ORDER BY status',
         [subject]
@@ -616,6 +740,37 @@ describe('credential removal authority', () => {
       expect(await accountRow(subject)).toMatchObject({ status: retains ? 'active' : 'blocked' });
     }
   );
+
+  it('leaves mailbox behavior unchanged when removal sync is off', async () => {
+    const request = importRequest();
+    const subject = request.app_user_id;
+    request.verified_identities = [imported(identity('email', request.primary_email))];
+    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+    await owner.query(
+      `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
+       VALUES ($1, $2, now(), '{email_code}', now() + interval '1 day', now() + interval '2 days')`,
+      [subject, randomBytes(32)]
+    );
+    const moved = await subjects.syncPrimaryEmail({
+      environment,
+      workload,
+      actor,
+      operationId: randomUUID(),
+      subject,
+      primaryEmail: `new-${request.primary_email}`,
+      sourceVersion: 2,
+      revokeEmailAccess: false,
+    });
+    expect(moved).toEqual({ outcome: 'applied', feedEntries: [] });
+    expect(await accountRow(subject)).toMatchObject({ status: 'active', revoked_before: null });
+    expect(
+      (
+        await owner.query('SELECT status::text FROM uts.browser_sessions WHERE account_id = $1', [
+          subject,
+        ])
+      ).rows
+    ).toEqual([{ status: 'active' }]);
+  });
 
   it('contains the last-method case even after an access unblock, and deletion stays terminal', async () => {
     const method = identity('google');

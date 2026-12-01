@@ -144,6 +144,7 @@ describe('parseByokPrivateProviderModelsResponse', () => {
         context_length: 1000000,
         max_completion_tokens: 131072,
         flags: ['reasoning', 'vision'],
+        guessed: ['reasoning'],
       },
       {
         id: 'deepseek/deepseek-v4',
@@ -152,6 +153,7 @@ describe('parseByokPrivateProviderModelsResponse', () => {
         context_length: 163840,
         max_completion_tokens: 32000,
         flags: ['reasoning'],
+        guessed: ['max_completion_tokens', 'reasoning'],
       },
     ]);
   });
@@ -165,6 +167,7 @@ describe('parseByokPrivateProviderModelsResponse', () => {
         context_length: 40960,
         max_completion_tokens: 16384,
         flags: ['reasoning'],
+        guessed: ['reasoning'],
       },
       {
         id: 'google/gemini-3-flash',
@@ -173,6 +176,7 @@ describe('parseByokPrivateProviderModelsResponse', () => {
         context_length: 1048576,
         max_completion_tokens: 65536,
         flags: ['reasoning', 'vision'],
+        guessed: ['reasoning'],
       },
     ]);
   });
@@ -186,6 +190,7 @@ describe('parseByokPrivateProviderModelsResponse', () => {
         context_length: 256000,
         max_completion_tokens: 32000,
         flags: ['reasoning'],
+        guessed: ['max_completion_tokens', 'reasoning'],
       },
       {
         id: 'mistral-medium-2508',
@@ -194,6 +199,7 @@ describe('parseByokPrivateProviderModelsResponse', () => {
         context_length: 131072,
         max_completion_tokens: 32000,
         flags: ['reasoning', 'vision'],
+        guessed: ['max_completion_tokens', 'reasoning'],
       },
     ]);
   });
@@ -207,6 +213,7 @@ describe('parseByokPrivateProviderModelsResponse', () => {
         context_length: 1000000,
         max_completion_tokens: 64000,
         flags: ['reasoning', 'vision'],
+        guessed: ['reasoning'],
       },
     ]);
   });
@@ -220,6 +227,7 @@ describe('parseByokPrivateProviderModelsResponse', () => {
         context_length: 1000000,
         max_completion_tokens: 128000,
         flags: ['reasoning', 'vision'],
+        guessed: ['reasoning'],
       },
     ]);
   });
@@ -233,6 +241,7 @@ describe('parseByokPrivateProviderModelsResponse', () => {
         context_length: 200000,
         max_completion_tokens: 32000,
         flags: ['reasoning'],
+        guessed: ['name', 'context_length', 'max_completion_tokens', 'vision', 'reasoning'],
       },
     ]);
   });
@@ -299,6 +308,41 @@ describe('parseByokPrivateProviderModelsResponse', () => {
     ]);
   });
 
+  test('marks a vision flag as read only where the entry states image input, either way', () => {
+    const guessedVision = (entry: object) =>
+      parseByokPrivateProviderModelsResponse({
+        data: [{ id: 'm', ...entry }],
+      })[0].guessed?.includes('vision');
+
+    expect(guessedVision({})).toBe(true);
+    expect(guessedVision({ modalities: { output: ['text'] } })).toBe(true);
+    expect(guessedVision({ capabilities: { completion_chat: true } })).toBe(true);
+    expect(guessedVision({ architecture: { input_modalities: ['text'] } })).toBe(false);
+    expect(guessedVision({ input_modalities: ['text', 'image'] })).toBe(false);
+    expect(guessedVision({ modalities: { input: ['text'] } })).toBe(false);
+    expect(guessedVision({ modalities: ['text'] })).toBe(false);
+    expect(guessedVision({ capabilities: { vision: false } })).toBe(false);
+    expect(guessedVision({ capabilities: { image_input: { supported: false } } })).toBe(false);
+  });
+
+  test('always marks the reasoning flag as a guess, and a missing name or limit', () => {
+    const [stated, bare] = parseByokPrivateProviderModelsResponse({
+      data: [
+        { id: 'a', name: 'A', context_length: 1000, max_tokens: 100, input_modalities: ['text'] },
+        { id: 'b' },
+      ],
+    });
+
+    expect(stated.guessed).toEqual(['reasoning']);
+    expect(bare.guessed).toEqual([
+      'name',
+      'context_length',
+      'max_completion_tokens',
+      'vision',
+      'reasoning',
+    ]);
+  });
+
   test('produces models the saved definition accepts', () => {
     const models = parseByokPrivateProviderModelsResponse({
       data: [{ id: 'huge', context_length: 1e300 }, { id: 'valid' }],
@@ -331,6 +375,7 @@ describe('parseByokPrivateProviderModelsResponse', () => {
         context_length: 8192,
         max_completion_tokens: 8192,
         flags: ['reasoning'],
+        guessed: ['name', 'vision', 'reasoning'],
       },
     ]);
   });

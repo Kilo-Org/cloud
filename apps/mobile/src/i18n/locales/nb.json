@@ -460,9 +460,7 @@
         "openai": "OpenAI-API",
         "openaiChatgpt": "OpenAI (Logg inn med ChatGPT)",
         "xiaomi": "Xiaomi (betal etter bruk)",
-        "zai": "Z.ai (betal etter bruk)",
-        "bedrockByok": "Amazon Bedrock (direkte)",
-        "vertexByok": "Google Vertex AI (direkte)"
+        "zai": "Z.ai (betal etter bruk)"
       },
       "modelMappings": "Modelltilordninger",
       "modelMappingsDescription": "Send en gateway-modell til et egendefinert deployment-navn.",

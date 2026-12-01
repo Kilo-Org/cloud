@@ -461,9 +461,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Se connecter avec ChatGPT)",
         "xiaomi": "Xiaomi (paiement à l’usage)",
-        "zai": "Z.ai (paiement à l’usage)",
-        "bedrockByok": "Amazon Bedrock (facturation directe)",
-        "vertexByok": "Google Vertex AI (facturation directe)"
+        "zai": "Z.ai (paiement à l’usage)"
       },
       "modelMappings": "Correspondances de modèles",
       "modelMappingsDescription": "Associez un modèle de la passerelle à un nom de déploiement personnalisé.",

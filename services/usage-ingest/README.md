@@ -772,10 +772,24 @@ that continue after that mean the DLQ is missing.
 ### Who receives it
 
 Whoever triages #kilo-o11y-alerts, who hands it to the DLQ replay owner:
-**`<replay owner, to be named>`**. On an alert, find the usage IDs from
-`usage_ingest_final_attempt_failed` in Workers Logs for `usage-ingest`, reconcile
-by stable usage ID, and replay only as described under [Queue policy](#queue-policy),
-within the DLQ's retention.
+**`<replay owner, to be named>`**. No owner has been named yet. Until one is, the triager owns
+the alert: they keep the DLQ intact and escalate to the usage-ingest maintainers. They do not
+replay on their own authority.
+
+On an alert, find the usage IDs from `usage_ingest_final_attempt_failed` in Workers Logs for
+`usage-ingest`. Recover them only as [Usage DLQ recovery](dlq-recovery.md) describes, within the
+DLQ's retention. In short:
+
+- Replay the original body unchanged. The writer identity is `core.id` with `core.kilo_user_id`
+  for LLM records, and `record.id` with `record.occurredAt` for tagged records.
+- Send each message to the source queue that currently processes its kind.
+- Send small batches, and confirm each one before sending more.
+- Remove an original only after the writer confirms it as `recorded` or `duplicate`, and a
+  read-only query on the primary finds its exact ledger row.
+- Leave anything unresolved in the DLQ.
+
+A successful push is not a recorded write. Afterwards, check the source DLQ, the destination
+queue and the destination's DLQ.
 
 ## STS canary
 

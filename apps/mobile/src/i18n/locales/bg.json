@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Влез с ChatGPT)",
         "xiaomi": "Xiaomi (плащане според използването)",
-        "zai": "Z.ai (плащане според използването)",
-        "bedrockByok": "Amazon Bedrock (директно)",
-        "vertexByok": "Google Vertex AI (директно)"
+        "zai": "Z.ai (плащане според използването)"
       },
       "modelMappings": "Съпоставяния на модели",
       "modelMappingsDescription": "Насочи gateway модел към персонализирано име на внедряване.",

@@ -816,8 +816,8 @@ packages/web-shared/src/lib/ai-gateway/claude-billing/byok-models.ts	29fb98e34c6
 packages/web-shared/src/lib/ai-gateway/claude-billing/%67rants.test.ts	6a9ddd5d67dd5971e43d9bb6f5f2e4067cb8743f36913487fb899b0b4289dabe	none
 packages/web-shared/src/lib/ai-gateway/claude-billing/payer-state.test.ts	a2c730f1eb9a1dbcb79bf388c66a80018680ecb935a10ef1b98324e2c0587253	none
 packages/web-shared/src/lib/ai-gateway/claude-billing/payer-state.ts	7468867017da400929674268f694ebd83ab411395df4523dae721c120efb203f	none
-packages/web-shared/src/lib/ai-gateway/claude-billing/routing.test.ts	66c06cdf4da87e9ec7b419941fa148e076fef8ddf085738f7db7d3248041a56d	none
-packages/web-shared/src/lib/ai-gateway/claude-billing/routing.ts	f5b84d036c58e70cad4259c77d9e3331c7836c0d44f2f933e514b7014aad5c91	none
+packages/web-shared/src/lib/ai-gateway/claude-billing/routing.test.ts	d2597bc270dadbeb238a4099cc261d0cfe3cc9a94b1ebc9ed368f5be3616f2fe	none
+packages/web-shared/src/lib/ai-gateway/claude-billing/routing.ts	7aaa482bcdb9f8c1857a05af1f56d6eb4721f9ec7988367257ade955cd6881b9	none
 packages/web-shared/src/lib/ai-gateway/claude-billing/store.ts	5ea50378d55a8226a842a5e59a95e5703e8de9ac47dec0d18ee238ede9485d5a	none
 packages/web-shared/src/lib/ai-gateway/custom-llm/country-deny-list.test.ts	e9f2d9136211b055710e00ed60b7fbb37b7067a67e6248e77d2ba99ebb6a6be7	none
 packages/web-shared/src/lib/ai-gateway/custom-llm/listAvailableCustomLlms.ts	d498b97fe263aa728794f36624b8ab2f9b5af8346e334de89f85f5c6192acab7	none
@@ -828,10 +828,10 @@ packages/web-shared/src/lib/ai-gateway/handlers/embedding-models.test.ts	b97782b
 packages/web-shared/src/lib/ai-gateway/handlers/embeddings.test.ts	f66dcdf6653d3a52e3a4c5adad35b06662848c1dd03dd5b617758e94b01bd5c6	none
 packages/web-shared/src/lib/ai-gateway/handlers/fim-completions.ts	65c892f0bcb7310689438e82a57b5fd9e8477117d836efcb5d62332c58d5f1b8	none
 packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-verifier.ts	3efa8f1237fcc0d5ce9f5bf28e473b04d32a695c28c37928b44728693a5fb5c8	none
-packages/web-shared/src/lib/ai-gateway/handlers/llm-proxy.test.ts	a72f40b047e5828f953481805c031939ec98737d0b5f3932bb30e6cb302ec565	none
+packages/web-shared/src/lib/ai-gateway/handlers/llm-proxy.test.ts	512fe2b107ff14b6330709f4380045d38be44b263b47d911c042c4c6603cb1b2	none
 packages/web-shared/src/lib/ai-gateway/handlers/models-by-provider-catalog-cache.test.ts	ab064c1c8b4ef8fdc676ce1f475f11bec8d1b8159429077b8d1a9938678d0684	none
 packages/web-shared/src/lib/ai-gateway/handlers/models-by-provider.test.ts	e4025b9205d85dadefdf69fc8e7a2efac77047e1453a42f45a9f35c70d1d07ec	none
-packages/web-shared/src/lib/ai-gateway/llm-proxy-helpers.ts	57fcecb69c1389903d885ad65fd54d34eaf75a50aa3d2c8b198a72605531094c	none
+packages/web-shared/src/lib/ai-gateway/llm-proxy-helpers.ts	52a699c44d35009e9b7492622915dc1bccc240949d38229cb68ca27b8778461b	none
 packages/web-shared/src/lib/ai-gateway/openai-chatgpt/refresh-terminal-race.test.ts	8569346b1cf60570895e6bb4d1ee63116f9a38fadf9d43f2e120eabbeb939f8b	none
 packages/web-shared/src/lib/ai-gateway/openai-chatgpt/refresh.test.ts	479d22ba23faa777af2a163cec7f75e377cba65ef576d8a171059a45958d20a5	none
 packages/web-shared/src/lib/ai-gateway/openai-chatgpt/refresh.ts	282cee79da60aa36dbe73175b4ebd25939a09359cfa5fcce679f6a4ffa7e8846	none

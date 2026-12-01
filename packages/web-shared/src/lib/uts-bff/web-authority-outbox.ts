@@ -6,6 +6,7 @@ import {
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import {
+  CredentialRemovalRequestSchema,
   EmailSyncRequestSchema,
   MembershipSyncRequestSchema,
   type OrgRoleSchema,
@@ -20,21 +21,12 @@ import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address
 import { z } from 'zod';
 
 const common = { operation_id: true, subject: true, source_version: true } as const;
-const credentialRemovalBody = z.strictObject({
-  credential: z.discriminatedUnion('kind', [
-    z.strictObject({
-      kind: z.literal('identity'),
-      provider: z.string().min(1),
-      provider_subject: z.string().min(1),
-    }),
-    z.strictObject({ kind: z.literal('passkey'), credential_id: z.string().min(1) }),
-  ]),
-});
 
 export const ssoAuthorityIntentSchema = z.strictObject({
   actor: OperationActorSchema,
   domain: z.string().nullable(),
   released: z.boolean(),
+  organizationDeleted: z.literal(true).optional(),
   workosOrganizationId: z.string().optional(),
 });
 
@@ -56,9 +48,7 @@ export const webAuthorityPayloads = {
   }),
   email: EmailSyncRequestSchema.omit(common),
   membership: MembershipSyncRequestSchema.omit(common),
-  'credential-removal': credentialRemovalBody.extend(
-    SubjectOperationRequestSchema.pick({ actor: true }).shape
-  ),
+  'credential-removal': CredentialRemovalRequestSchema.omit(common),
   'sso-organization': z.union([
     SsoOrganizationSyncRequestSchema.omit({
       operation_id: true,
@@ -181,7 +171,11 @@ async function enqueue(
   if (events.length === 0) return;
   const rows = events.map(event => ({
     ...event,
-    terminal: event.kind === 'revoke' && event.body.reason === 'account_deleted',
+    terminal:
+      (event.kind === 'revoke' && event.body.reason === 'account_deleted') ||
+      (event.kind === 'sso-organization' &&
+        'organizationDeleted' in event.body &&
+        event.body.organizationDeleted === true),
   }));
   // One ordered upsert serializes the committed versions even for same-millisecond writers.
   // The initial floor must exceed snapshots taken by deployments that used updated_at alone.
@@ -220,7 +214,7 @@ async function enqueue(
     // Deletion subsumes all prior operations and removes any queued email or credential data.
     await tx.execute(sql`
       DELETE FROM ${uts_web_authority_outbox} q USING ${uts_web_authority_versions} v
-      WHERE q.stream = 'user' AND v.stream = q.stream AND v.subject = q.subject
+      WHERE q.stream = ${stream} AND v.stream = q.stream AND v.subject = q.subject
         AND q.subject IN (${sql.join(
           terminalSubjects.map(subject => sql`${subject}`),
           sql`, `

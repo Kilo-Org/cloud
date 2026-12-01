@@ -185,7 +185,8 @@ export async function loadUtsAccountSnapshot(
         return { outcome: 'no_available_account', reason: 'account_deleting' } as const;
       }
       const authority = await readUserAuthorityVersion(tx, user.id);
-      if (authority?.deleted) return { outcome: 'no_available_account' } as const;
+      if (authority?.deleted)
+        return { outcome: 'no_available_account', reason: 'account_deleting' };
       const primaryEmail = getDeliveredEmailAddress(user.google_user_email);
       const domain = getLowerDomainFromEmail(primaryEmail);
       // A one-time import cannot reproduce the authority of an SSO-managed account.
@@ -223,6 +224,9 @@ export async function loadUtsAccountSnapshot(
         const identity = identityFor(row, row.uts_import_proof, continuity);
         if (typeof identity === 'string') {
           return { outcome: 'unsupported_snapshot', reason: identity } as const;
+        }
+        if (identity.provider_subject !== row.provider_account_id) {
+          identity.legacy_provider_subject = row.provider_account_id;
         }
         identities.push(identity);
       }

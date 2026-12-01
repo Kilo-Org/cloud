@@ -1402,6 +1402,7 @@ export async function markOrganizationAsDeleted(
         await enqueueSsoAuthority(tx, organizationId, {
           actor,
           domain: organization.domain,
+          organizationDeleted: true,
           released: true,
         });
       }

@@ -91,6 +91,7 @@ it('reads one snapshot from Web and preserves mailbox spelling, verified subject
         expect.objectContaining({
           provider: 'email',
           provider_subject: 'linked.mailbox@example.test',
+          legacy_provider_subject: 'Linked.Mailbox@Example.test',
           verified_email: 'linked.mailbox@example.test',
         }),
       ])

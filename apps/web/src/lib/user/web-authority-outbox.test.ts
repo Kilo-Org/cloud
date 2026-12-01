@@ -1,10 +1,19 @@
 import { afterEach, describe, expect, it } from '@jest/globals';
 import { eq, inArray, sql } from 'drizzle-orm';
-import { uts_web_authority_outbox, uts_web_authority_versions } from '@kilocode/db/schema';
+import {
+  organizations,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser as seedUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { enqueueUserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  enqueueSsoAuthority,
+  enqueueUserAuthority,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { drainWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
+import { markOrganizationAsDeleted } from '@kilocode/web-shared/lib/organizations/organizations';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { blockUser } from './block';
 
 const lookupSso = async () => null;
@@ -147,5 +156,43 @@ describe('Web lifecycle authority outbox', () => {
       })
     );
     await expect(db.select().from(uts_web_authority_outbox)).resolves.toEqual([]);
+  });
+
+  it('closes parent policy and both membership scopes when the parent is deleted', async () => {
+    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+    const user = await insertTestUser();
+    const parent = await createTestOrganization('Synthetic parent', user.id, 0);
+    const child = await createTestOrganization('Synthetic child', user.id, 0);
+    fixtureIds.push(parent.id, child.id);
+    const domain = 'parent.example.invalid';
+    await db.transaction(async tx => {
+      await tx
+        .update(organizations)
+        .set({ sso_domain: domain })
+        .where(eq(organizations.id, parent.id));
+      await tx
+        .update(organizations)
+        .set({ parent_organization_id: parent.id })
+        .where(eq(organizations.id, child.id));
+      await enqueueSsoAuthority(tx, parent.id, { actor, domain, released: false });
+    });
+    await markOrganizationAsDeleted(parent.id);
+    await db.transaction(tx =>
+      enqueueSsoAuthority(tx, parent.id, { actor, domain, released: false })
+    );
+    const rows = await db
+      .select()
+      .from(uts_web_authority_outbox)
+      .orderBy(uts_web_authority_outbox.source_version);
+    expect(rows.filter(row => row.stream === 'organization')).toEqual([
+      expect.objectContaining({
+        subject: parent.id,
+        body: expect.objectContaining({ domain, released: true, organizationDeleted: true }),
+      }),
+    ]);
+    expect(rows.filter(row => row.kind === 'membership').map(row => row.body)).toMatchObject([
+      { app_organization_id: parent.id, role: null },
+      { app_organization_id: child.id, role: null },
+    ]);
   });
 });

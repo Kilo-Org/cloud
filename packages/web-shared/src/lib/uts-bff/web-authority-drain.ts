@@ -29,8 +29,8 @@ import { z } from 'zod';
 const batchSize = 16;
 const claimedRow = z.object({
   operation_id: z.uuid(),
-  subject: SubjectSchema,
-  source_version: z.string().transform(Number).pipe(SourceVersionSchema),
+  subject: z.string(),
+  source_version: z.string().transform(Number),
   kind: z.string(),
   body: z.unknown(),
   attempts: z.number().int().positive(),
@@ -55,12 +55,6 @@ function knownKind(kind: string): kind is keyof typeof webAuthorityPayloads {
   return Object.hasOwn(webAuthorityPayloads, kind);
 }
 
-const removalRefusal = z.strictObject({
-  outcome: z.literal('refused'),
-  error: z.literal('credential_recovery_required'),
-  operation_id: z.uuid(),
-});
-
 export function createWebAuthoritySender({
   issuer,
   mint,
@@ -70,7 +64,13 @@ export function createWebAuthoritySender({
 }): (row: ClaimedRow) => Promise<Delivery> {
   return async row => {
     const { kind, operation_id, source_version } = row;
-    if (!knownKind(kind)) return { state: 'dead', reason: 'invalid_event' };
+    if (
+      !knownKind(kind) ||
+      !SourceVersionSchema.safeParse(source_version).success ||
+      !(kind === 'sso-organization' ? z.uuid() : SubjectSchema).safeParse(row.subject).success
+    ) {
+      return { state: 'dead', reason: 'invalid_event' };
+    }
     const payload = (kind === 'sso-organization' ? ssoBody : webAuthorityPayloads[kind]).safeParse(
       row.body
     );
@@ -129,7 +129,8 @@ export function createWebAuthoritySender({
       if (
         response.status === 409 &&
         kind === 'credential-removal' &&
-        removalRefusal.safeParse(body).data?.operation_id === operation_id
+        answer?.outcome === 'refused' &&
+        answer.error === 'credential_recovery_required'
       ) {
         return { state: 'dead', reason: 'credential_recovery_required' };
       }

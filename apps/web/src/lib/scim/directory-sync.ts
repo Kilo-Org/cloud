@@ -204,11 +204,11 @@ async function captureDirectoryDomain(
 
   await db.transaction(async tx => {
     const [organization] = await tx
-      .select({ ssoDomain: organizations.sso_domain })
+      .select({ ssoDomain: organizations.sso_domain, deletedAt: organizations.deleted_at })
       .from(organizations)
       .where(eq(organizations.id, organizationId))
       .for('update');
-    if (!organization) return;
+    if (!organization || organization.deletedAt) return;
 
     // An organization that already has a domain keeps it, whether or not the
     // event still lists it. `sso_domain` decides who must sign in through SSO

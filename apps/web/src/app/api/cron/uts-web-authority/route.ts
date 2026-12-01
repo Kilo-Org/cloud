@@ -15,6 +15,8 @@ async function lookupSso(appOrganizationId: string) {
       throw error;
     });
   if (!organization) return null;
+  if (organization.externalId !== appOrganizationId)
+    throw new Error('WorkOS organization mapping changed');
   const connections = await workos.sso.listConnections({
     organizationId: organization.id,
     limit: 100,

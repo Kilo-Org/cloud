@@ -8,7 +8,7 @@ jest.mock('@/lib/auth/passkey', () => ({
   readSignInTicket: jest.fn(),
   consumeSignInTicket: jest.fn(),
 }));
-jest.mock('@/lib/user/find-user-by-id', () => ({ findUserById: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({ findUserById: jest.fn() }));
 jest.mock('@/lib/user', () => ({
   createOrUpdateUser: jest.fn(),
   findUserBySignInCodeEmail: jest.fn(),
@@ -57,7 +57,7 @@ jest.mock('@sentry/nextjs', () => ({ captureMessage: jest.fn() }));
 
 import { POST } from './route';
 import { readSignInTicket } from '@/lib/auth/passkey';
-import { findUserById } from '@/lib/user/find-user-by-id';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
 import {
@@ -125,7 +125,7 @@ describe('POST /api/auth/native/token passkey branch issuance receipts', () => {
       google_user_email: 'user@example.com',
     } as never);
     mockBlocked.mockReturnValue(false);
-    mockEligibility.mockResolvedValue({ ok: true });
+    mockEligibility.mockResolvedValue({ ok: true, existingUser: true });
     mockPendingLink.mockResolvedValue(undefined);
     mockPair.mockResolvedValue({
       sessionId: 'session-1',

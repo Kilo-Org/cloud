@@ -1529,6 +1529,9 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:bot-token.mint': 'UTS',
     'uts:accounts.import': 'UTS',
     'uts:accounts.read': 'UTS',
+    'uts:accounts.guided.start': 'UTS guided reconnect; grant requires rollout approval',
+    'uts:accounts.guided.claim': 'UTS guided reconnect; grant requires rollout approval',
+    'uts:accounts.guided.resume': 'UTS guided reconnect; grant requires rollout approval',
     'ai-gateway-secure-proxy:request.forward': 'phase 4',
     'usage-ingest:usage.publish': 'phase 4',
     'web:usage.record': 'phase 4',
@@ -1688,6 +1691,19 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       .filter(policy => ACCOUNT_SCOPES.some(scope => policy.scopes.includes(scope)))
       .map(policy => policy.workload);
     expect(holders).toEqual(environment === 'production' ? ['web'] : []);
+  });
+
+  it.each(STS_ENVIRONMENTS)('registers but does not grant guided reconnect in %s', environment => {
+    const guided = [
+      'uts:accounts.guided.start',
+      'uts:accounts.guided.claim',
+      'uts:accounts.guided.resume',
+    ];
+    expect(STS_SCOPE_REGISTRY.uts.scopes).toEqual(expect.arrayContaining(guided));
+    const grants = policyIndex
+      .forEnvironment(environment)
+      .filter(policy => policy.scopes.some(scope => guided.includes(scope)));
+    expect(grants).toEqual([]);
   });
 
   it('keeps preview and the custom staging environment on staging, which grants neither', () => {

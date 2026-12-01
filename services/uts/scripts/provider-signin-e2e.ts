@@ -37,6 +37,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import {
   GuidedClaimAnswerSchema,
   GuidedStartAnswerSchema,
+  GuidedResumePrepareAnswerSchema,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_ENDPOINTS,
@@ -46,6 +47,8 @@ import {
   UTS_GUIDED_START_SCOPE,
   UTS_GUIDED_PREVIOUS_PATH,
   UTS_GUIDED_RESUME_PATH,
+  UTS_GUIDED_RESUME_PREPARE_PATH,
+  UTS_GUIDED_RESUME_SCOPE,
   UTS_GUIDED_WEB_PATH,
   UTS_GUIDED_WEB_RETURN_PATH,
   type AccountImportRequest,
@@ -82,6 +85,7 @@ const WORKOS = `http://127.0.0.1:${PORT + 5}`;
 const WEB = `http://localhost:${PORT + 2}`;
 const GUIDED = process.env.UTS_E2E_GUIDED === 'on';
 const CLI_REDIRECT = 'http://127.0.0.1:4100/callback';
+const EXTENSION_REDIRECT = 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/kilo-account';
 /** Scopes the registry gives the CLI. */
 const SCOPES = 'session-sync:grants.exchange event-service:events.subscribe';
 const SSO_DOMAIN = `e2e-${randomBytes(3).toString('hex')}.example.org`;
@@ -369,6 +373,7 @@ async function main() {
           SIGNIN_LINKEDIN_CLIENT_ID: 'e2e-linkedin',
           UTS_GUIDED_ACCOUNT_MIGRATION: 'on',
           UTS_GUIDED_WEB_ORIGIN: WEB,
+          UTS_EXTENSION_REDIRECT_URIS: EXTENSION_REDIRECT,
           UTS_AUTHORITY_SYNC_MODE: 'on',
         }
       : {}),
@@ -513,7 +518,7 @@ async function cliAuthorization(): Promise<CliAuthorization> {
  * loopback request first shows the confirm page (RFC 8252 section 8.6); its same-origin POST of
  * the same URL gives the code.
  */
-async function codeOf(authorizeUrl: string): Promise<string> {
+async function codeOf(authorizeUrl: string, redirect = CLI_REDIRECT): Promise<string> {
   const shown = await browse(authorizeUrl);
   const title = /<title>([^<]*)<\/title>/.exec(await shown.text())?.[1];
   check(shown.status === 200 && title === 'Continue to the app', 'the confirm page');
@@ -524,10 +529,14 @@ async function codeOf(authorizeUrl: string): Promise<string> {
   });
   const location = new URL(response.headers.get('Location') ?? '');
   check(
-    response.status === 302 && location.origin + location.pathname === CLI_REDIRECT,
+    response.status === 302 && location.origin + location.pathname === redirect,
     'code redirect'
   );
   check(location.searchParams.get('iss') === issuer, 'iss in the authorization response');
+  check(
+    location.searchParams.get('state') === new URL(authorizeUrl).searchParams.get('state'),
+    'exact client state in authorization response'
+  );
   return keep(location.searchParams.get('code') ?? '');
 }
 
@@ -595,7 +604,7 @@ async function runGuided(admin: pg.Client) {
       },
       body: JSON.stringify(body),
     });
-  const completionTokenOf = async (response: Response) => {
+  const completionTokenOf = async (response: Response, expectedFlow?: string) => {
     const html = await response.text();
     check(
       response.status === 200 &&
@@ -606,32 +615,56 @@ async function runGuided(admin: pg.Client) {
         !html.includes(providerEmail),
       'callback submits a form to the fixed Web origin without profile data'
     );
+    check(
+      expectedFlow === undefined
+        ? !html.includes('name="flow_id"')
+        : html.includes(`name="flow_id" value="${expectedFlow}"`),
+      'callback selects only the exact flow that launched it'
+    );
     const token = /name="completion_token" value="([A-Za-z0-9_-]{43})"/.exec(html)?.[1];
     if (token === undefined) throw new Error('no browser completion token');
     return keep(token);
   };
 
+  async function flowIdOf(response: Response) {
+    check(response.status === 409, `guided intake status ${response.status}`);
+    const href = /href="([^"]+)"[^>]*>Use previous sign-in<\/a>/.exec(await response.text())?.[1];
+    if (href === undefined) throw new Error('guidance has no Web link');
+    const target = new URL(href);
+    check(
+      target.origin === WEB &&
+        target.pathname === UTS_GUIDED_WEB_PATH &&
+        target.searchParams.size === 1,
+      'unknown sign-in gets fixed Web guidance and only a flow selector'
+    );
+    return z.uuid().parse(target.searchParams.get('flow'));
+  }
   const cli = await cliAuthorization();
-  const normalStart = await providerLink(cli.url, 'linkedin');
+  const other = new URL((await cliAuthorization()).url);
+  other.searchParams.set('client_id', 'kilo-extension');
+  other.searchParams.set('redirect_uri', EXTENSION_REDIRECT);
+  other.searchParams.set('resource', 'http://localhost:3000');
+  other.searchParams.set('scope', 'kilo-api:profile.read');
+  const otherUrl = other.toString();
   queued.push({ ...identity, email: legacyEmail });
-  const unknown = await providerSignIn(normalStart);
+  const flowId = await flowIdOf(await providerSignIn(await providerLink(cli.url, 'linkedin')));
+  queued.push({ ...identity, email: legacyEmail });
+  const otherFlow = await flowIdOf(await providerSignIn(await providerLink(otherUrl, 'linkedin')));
   check(
-    unknown.status === 409 && (await unknown.text()).includes(`${WEB}${UTS_GUIDED_WEB_PATH}`),
-    'unknown subject gets fixed Web guidance'
+    flowId !== otherFlow && !jar.has('__Host-uts_session'),
+    'same browser has two distinct sign-in flows and no session'
   );
-  check(!jar.has('__Host-uts_session'), 'unknown sign-in minted no browser session');
-  const originalBrowser = new Map(jar);
-  jar.clear();
-  const otherResume = await browse(
-    `${UTS_GUIDED_RESUME_PATH}?return_to=https://attacker.example.test`
-  );
+  const early = await browse(`${UTS_GUIDED_RESUME_PATH}?flow=${flowId}`, {
+    headers: { 'Sec-Fetch-Site': 'cross-site' },
+  });
   check(
-    otherResume.headers.get('Location') === '/signin/done',
-    'a different browser cannot take the continuation or set its own redirect'
+    early.status === 405 && early.headers.get('Set-Cookie') === null,
+    'cross-site GET cannot spend a pending browser continuation'
   );
 
   const startBody = {
     intent_id: intent,
+    flow_id: flowId,
     provider: 'linkedin',
     expires_at: new Date(Date.now() + 60_000).toISOString(),
   };
@@ -652,7 +685,11 @@ async function runGuided(admin: pg.Client) {
     launch.registration === 'e2e-linkedin' && new URL(launch.launch_url).search === '',
     'launch binds exact registration without query data'
   );
-  const launchForm = { launch_token: launch.launch_token };
+  const launchForm = { launch_token: launch.launch_token, flow_id: flowId };
+  check(
+    (await fetch(toWorker(launch.launch_url), formPost(launchForm, WEB))).status === 400,
+    'a copied launch form in another browser cannot advance the original flow'
+  );
   check(
     (await browse(launch.launch_url, formPost(launchForm, 'http://localhost:1'))).status === 403,
     'foreign Origin cannot launch'
@@ -680,15 +717,12 @@ async function runGuided(admin: pg.Client) {
     'other browser callback refused before token exchange'
   );
   const result = await browse(callback);
-  const completionToken = await completionTokenOf(result);
+  const completionToken = await completionTokenOf(result, flowId);
   check(!jar.has('__Host-uts_session'), 'reconnect minted no UTS session');
   const missing = await internal(UTS_GUIDED_CLAIM_PATH, UTS_GUIDED_CLAIM_SCOPE, {
     intent_id: intent,
   });
-  check(
-    missing.status === 400,
-    'original intent alone cannot claim browser B’s completed round trip'
-  );
+  check(missing.status === 400, 'the bare intent cannot claim a completed round trip');
   const wrong = await internal(UTS_GUIDED_CLAIM_PATH, UTS_GUIDED_CLAIM_SCOPE, {
     intent_id: intent,
     completion_token: b64(randomBytes(32)),
@@ -715,8 +749,9 @@ async function runGuided(admin: pg.Client) {
     completion_token: completionToken,
   });
   check(
-    GuidedClaimAnswerSchema.parse(await replay.json()).status === 'invalid_receipt',
-    'claim is one use'
+    JSON.stringify(GuidedClaimAnswerSchema.parse(await replay.json())) ===
+      JSON.stringify(observation),
+    'trusted Web safely retries an interrupted observation read with the exact receipt'
   );
   check((await browse(callback)).status === 400, 'callback replay refused');
 
@@ -753,24 +788,88 @@ async function runGuided(admin: pg.Client) {
     source_version: 1,
     sso_authority: null,
   };
+  const firstResume = { flow_id: flowId, intent_id: intent, resume_token: b64(randomBytes(32)) };
+  const secondResume = {
+    flow_id: otherFlow,
+    intent_id: randomUUID(),
+    resume_token: b64(randomBytes(32)),
+  };
+  const prepare = async (form: typeof firstResume, kind: 'provider' | 'mailbox') => {
+    const result = await internal(UTS_GUIDED_RESUME_PREPARE_PATH, UTS_GUIDED_RESUME_SCOPE, {
+      ...form,
+      kind,
+      app_user_id: appUserId,
+    });
+    return GuidedResumePrepareAnswerSchema.parse(await result.json()).status;
+  };
+  check(
+    (await prepare(firstResume, 'provider')) === 'denied',
+    'provider receipt cannot resume until exact import exists'
+  );
+  check(
+    (await prepare(secondResume, 'mailbox')) === 'denied',
+    'mailbox migration cannot resume until exact import exists'
+  );
   const imported = await internal(UTS_ACCOUNT_IMPORT_PATH, UTS_ACCOUNT_IMPORT_SCOPE, snapshot);
   check(imported.status === 200, `import status ${imported.status}`);
-  jar.clear();
-  for (const [name, value] of originalBrowser) jar.set(name, value);
-  const resumed = await browse(UTS_GUIDED_RESUME_PATH);
+  check(
+    (await prepare(firstResume, 'provider')) === 'prepared',
+    'exact provider import authorizes matching browser continuation'
+  );
+  check(
+    (await prepare(firstResume, 'provider')) === 'prepared',
+    'preparing exact receipt twice is idempotent'
+  );
+  check(
+    (await prepare(secondResume, 'mailbox')) === 'prepared',
+    'explicit mailbox-only completion prepares independently'
+  );
+  const crossPost = await browse(
+    UTS_GUIDED_RESUME_PATH,
+    formPost(firstResume, 'http://localhost:1')
+  );
+  check(crossPost.status === 403, 'foreign POST cannot spend valid Web completion');
+  const crossGet = await browse(`${UTS_GUIDED_RESUME_PATH}?flow=${flowId}`, {
+    headers: { 'Sec-Fetch-Site': 'cross-site' },
+  });
+  check(
+    crossGet.status === 405 && crossGet.headers.get('Set-Cookie') === null,
+    'cross-site GET cannot spend a completed flow'
+  );
+  const swapped = await browse(
+    UTS_GUIDED_RESUME_PATH,
+    formPost({ ...secondResume, flow_id: flowId }, WEB)
+  );
+  check(swapped.status === 400, 'two valid tabs cannot swap resume capabilities');
+  const resumed = await browse(UTS_GUIDED_RESUME_PATH, formPost(firstResume, WEB));
   const clientUrl = new URL(cli.url);
   check(
     resumed.status === 303 &&
       resumed.headers.get('Location') === `${clientUrl.pathname}${clientUrl.search}`,
     'the original browser resumes the exact client request'
   );
-  const noRepeat = await browse(UTS_GUIDED_RESUME_PATH);
-  check(noRepeat.headers.get('Location') === '/signin/done', 'the continuation is one use');
+  const noRepeat = await browse(UTS_GUIDED_RESUME_PATH, formPost(firstResume, WEB));
+  check(noRepeat.status === 400, 'the continuation is one use');
   queued.push(identity);
   const known = await providerSignIn(await providerLink(cli.url, 'linkedin'));
   check(known.status === 303, 'known exact imported subject signs in');
   const clientCode = await codeOf(cli.url);
   check(clientCode !== '', 'known migrated sign-in completed the initiating client request');
+  const resumedOther = await browse(UTS_GUIDED_RESUME_PATH, formPost(secondResume, WEB));
+  check(
+    resumedOther.status === 303 &&
+      resumedOther.headers.get('Location') === `${other.pathname}${other.search}`,
+    'the other valid tab resumes only its original extension request'
+  );
+  queued.push(identity);
+  check(
+    (await providerSignIn(await providerLink(otherUrl, 'linkedin'))).status === 303,
+    'known migrated subject signs in for the extension'
+  );
+  check(
+    (await codeOf(otherUrl, EXTENSION_REDIRECT)) !== '',
+    'second client completed its independent authorization'
+  );
   const rows = await accounts();
   check(
     rows.rowCount === 1 && rows.rows[0]?.id === appUserId,
@@ -781,7 +880,7 @@ async function runGuided(admin: pg.Client) {
     [appUserId]
   );
   check(
-    signed.rowCount === 1 && signed.rows[0]?.account_id === appUserId,
+    signed.rowCount === 2 && signed.rows.every(row => row.account_id === appUserId),
     'session belongs to exactly the original Web account'
   );
 
@@ -808,6 +907,7 @@ async function runGuided(admin: pg.Client) {
     const companyIntent = randomUUID();
     const requested = await internal(UTS_GUIDED_START_PATH, UTS_GUIDED_START_SCOPE, {
       ...startBody,
+      flow_id: undefined,
       provider: 'workos',
       intent_id: companyIntent,
       sso_authority: { app_organization_id: org, workos_organization_id: 'org_e2e' },
@@ -849,8 +949,16 @@ async function runGuided(admin: pg.Client) {
     );
   }
   const device = await browse(UTS_GUIDED_PREVIOUS_PATH, formPost({ return_to: '/device' }));
-  check(device.status === 409, 'device request has guided intake');
-  const resumeDevice = await browse(UTS_GUIDED_RESUME_PATH);
+  const deviceResume = {
+    flow_id: await flowIdOf(device),
+    intent_id: randomUUID(),
+    resume_token: b64(randomBytes(32)),
+  };
+  check(
+    (await prepare(deviceResume, 'mailbox')) === 'prepared',
+    'device flow has explicit completion'
+  );
+  const resumeDevice = await browse(UTS_GUIDED_RESUME_PATH, formPost(deviceResume, WEB));
   check(
     resumeDevice.headers.get('Location') === '/device',
     'device approval resumes on its own entry point'

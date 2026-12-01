@@ -1,16 +1,20 @@
 import {
   GuidedClaimRequestSchema,
+  GuidedLaunchFormSchema,
+  GuidedResumeFormSchema,
+  GuidedResumePrepareRequestSchema,
   GuidedStartRequestSchema,
   UTS_GUIDED_CLAIM_PATH,
   UTS_GUIDED_CLAIM_SCOPE,
   UTS_GUIDED_LAUNCH_PATH,
   UTS_GUIDED_PREVIOUS_PATH,
   UTS_GUIDED_RESUME_PATH,
+  UTS_GUIDED_RESUME_PREPARE_PATH,
+  UTS_GUIDED_RESUME_SCOPE,
   UTS_GUIDED_START_PATH,
   UTS_GUIDED_START_SCOPE,
   UTS_GUIDED_WEB_RETURN_PATH,
   UTS_SSO_CALLBACK_PATH,
-  UTS_SIGNED_IN_PATH,
   UtsGuidedProviderSchema,
   utsProviderCallbackPath,
   type GuidedObservation,
@@ -29,7 +33,7 @@ import {
   flowCookieName,
   flowSecrets,
   guidedMigrationPage,
-  GUIDED_CONTINUATION_COOKIE,
+  guidedContinuationCookieName,
   newFlow,
   readForm,
   redirectWithCookies,
@@ -93,12 +97,24 @@ export async function handleGuidedInternalRequest(
   serviceTokens: ServiceTokenVerifier,
   signInMethods: () => Promise<SignInMethods | null>
 ): Promise<Response | null> {
-  const start = pathname === UTS_GUIDED_START_PATH;
-  if (!start && pathname !== UTS_GUIDED_CLAIM_PATH) return null;
+  const kind =
+    pathname === UTS_GUIDED_START_PATH
+      ? 'start'
+      : pathname === UTS_GUIDED_CLAIM_PATH
+        ? 'claim'
+        : pathname === UTS_GUIDED_RESUME_PREPARE_PATH
+          ? 'resume'
+          : null;
+  if (kind === null) return null;
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
-  const scope = start ? UTS_GUIDED_START_SCOPE : UTS_GUIDED_CLAIM_SCOPE;
+  const scope =
+    kind === 'start'
+      ? UTS_GUIDED_START_SCOPE
+      : kind === 'claim'
+        ? UTS_GUIDED_CLAIM_SCOPE
+        : UTS_GUIDED_RESUME_SCOPE;
   const check = await serviceTokens(request.headers.get('Authorization'), scope);
   switch (check.status) {
     case 'missing':
@@ -117,15 +133,24 @@ export async function handleGuidedInternalRequest(
   }
   try {
     const body = await readRequest(request);
-    const parsed = start
-      ? { kind: 'start' as const, body: GuidedStartRequestSchema.safeParse(body) }
-      : { kind: 'claim' as const, body: GuidedClaimRequestSchema.safeParse(body) };
+    const parsed =
+      kind === 'start'
+        ? { kind: 'start' as const, body: GuidedStartRequestSchema.safeParse(body) }
+        : kind === 'claim'
+          ? { kind: 'claim' as const, body: GuidedClaimRequestSchema.safeParse(body) }
+          : { kind: 'resume' as const, body: GuidedResumePrepareRequestSchema.safeParse(body) };
     if (!parsed.body.success) return jsonResponse({ error: 'invalid_request' }, 400);
     const methods = await signInMethods();
     if (methods?.guided === undefined || !methods.config.guidedMigration?.webOrigin) {
       return unavailable();
     }
     const { guided, settings } = methods;
+    if (parsed.kind === 'resume') {
+      const { resume_token: token, ...input } = parsed.body.data;
+      const hash = await sha256(token);
+      const prepared = await guided(store => store.prepareResume(input, hash));
+      return jsonResponse({ status: prepared ? 'prepared' : 'denied' }, 200);
+    }
     if (parsed.kind === 'claim') {
       const { intent_id: intentId, completion_token: completionToken } = parsed.body.data;
       const completionHash = await sha256(completionToken);
@@ -156,7 +181,8 @@ export async function handleGuidedInternalRequest(
         registration,
         launchHash,
         input.expires_at,
-        input.provider === 'workos' ? input.sso_authority : undefined
+        input.provider === 'workos' ? input.sso_authority : undefined,
+        input.flow_id
       )
     );
     if (created === null) return jsonResponse({ status: 'denied' }, 409);
@@ -180,6 +206,13 @@ export async function handleGuidedInternalRequest(
 // A separate cookie namespace makes a guided callback incapable of authorizing a normal flow.
 const guidedCookieName = (stateHash: Uint8Array) => `${flowCookieName(stateHash)}_guided`;
 
+async function uniqueForm(request: Request): Promise<Record<string, string> | null> {
+  const encoded = await readForm(request);
+  if (encoded === null) return null;
+  const fields = Object.fromEntries(encoded);
+  return Object.keys(fields).length === encoded.size ? fields : null;
+}
+
 export async function handleGuidedContinuation(
   request: Request,
   pathname: string,
@@ -199,16 +232,28 @@ export async function handleGuidedContinuation(
     return await guidedMigrationPage(methods, returnPathOf(form.get('return_to')));
   }
   if (pathname !== UTS_GUIDED_RESUME_PATH) return null;
-  if (request.method !== 'GET') {
-    return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
+  if (request.method !== 'POST') {
+    return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
-  const binder = flowBinder(request, GUIDED_CONTINUATION_COOKIE);
-  if (binder === null) return redirectWithCookies(UTS_SIGNED_IN_PATH, []);
+  const webOrigin = methods.config.guidedMigration?.webOrigin;
+  if (!webOrigin || request.headers.get('Origin') !== webOrigin) {
+    return jsonResponse({ error: 'forbidden_origin' }, 403);
+  }
+  const body = GuidedResumeFormSchema.safeParse(await uniqueForm(request));
+  if (!body.success) return refusalPage('invalid_state', null);
+  const { flow_id: flowId, intent_id: intentId, resume_token: resumeToken } = body.data;
+  const cookie = guidedContinuationCookieName(flowId);
+  const binder = flowBinder(request, cookie);
+  if (binder === null) return refusalPage('invalid_state', null);
+  const limited = anonymousWriteRefusal(requestNetwork(request).clientIp, 'guided_sign_in_resume');
+  if (limited !== null) return limited;
   try {
     const hash = await sha256(binder);
-    const stored = await guided(store => store.takeContinuation(hash));
-    const cleared = `${GUIDED_CONTINUATION_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`;
-    if (stored === null) return redirectWithCookies(UTS_SIGNED_IN_PATH, [cleared]);
+    const resumeHash = await sha256(resumeToken);
+    const stored = await guided(store =>
+      store.takeContinuation(flowId, intentId, hash, resumeHash)
+    );
+    if (stored === null) return refusalPage('invalid_state', null);
     const allowed = returnPathOf(plainReturnPath(stored));
     const back =
       plainReturnPath(stored) !== allowed
@@ -216,7 +261,11 @@ export async function handleGuidedContinuation(
         : methods.email.status === 'on'
           ? await openReturnPath(methods.email.hashKey, stored)
           : continuedReturnPath(stored);
-    return redirectWithCookies(back.returnTo, [cleared, endSessionCookie(), ...back.cookies]);
+    return redirectWithCookies(back.returnTo, [
+      clearedFlowCookie(cookie),
+      endSessionCookie(),
+      ...back.cookies,
+    ]);
   } catch (error) {
     return unavailablePage(classifyFailure(error, 'guided_resume') === 'retryable');
   }
@@ -236,18 +285,20 @@ export async function handleGuidedLaunch(
   if (request.headers.get('Origin') !== webOrigin) {
     return jsonResponse({ error: 'forbidden_origin' }, 403);
   }
-  const form = await readForm(request);
-  const token = form?.get('launch_token');
-  if (form?.size !== 1 || typeof token !== 'string' || !isRandomCredential(token)) {
-    return refusalPage('invalid_state', null);
-  }
+  const body = GuidedLaunchFormSchema.safeParse(await uniqueForm(request));
+  if (!body.success) return refusalPage('invalid_state', null);
+  const { launch_token: token, flow_id: flowId } = body.data;
+  const flowBinderValue =
+    flowId === undefined ? null : flowBinder(request, guidedContinuationCookieName(flowId));
+  if (flowId !== undefined && flowBinderValue === null) return refusalPage('invalid_state', null);
   const limited = anonymousWriteRefusal(requestNetwork(request).clientIp, 'guided_sign_in_start');
   if (limited !== null) return limited;
   const flow = await newFlow();
   try {
     const launchHash = await sha256(token);
+    const flowBinderHash = flowBinderValue === null ? undefined : await sha256(flowBinderValue);
     const launch = await methods.guided(store =>
-      store.launch(launchHash, flow.stateHash, flow.binderHash)
+      store.launch(launchHash, flow.stateHash, flow.binderHash, flowId, flowBinderHash)
     );
     if (launch === null) return refusalPage('invalid_state', null);
     const issuer = methods.config.endpoints.issuer;
@@ -336,10 +387,10 @@ export async function handleGuidedCallback(
   if (!webOrigin) return withCleared(unavailablePage(true));
   try {
     const binderHash = await sha256(binder);
-    const intentId = await guided(store =>
+    const attempt = await guided(store =>
       store.takeCallback(guidedProvider.data, registration, stateHash, binderHash)
     );
-    if (intentId === null) return withCleared(refusalPage('invalid_state', null));
+    if (attempt === null) return withCleared(refusalPage('invalid_state', null));
     const code = params.get('code');
     let observation: GuidedCallbackObservation | null = null;
     if (code !== null && !params.has('error')) {
@@ -360,15 +411,19 @@ export async function handleGuidedCallback(
     }
     const completionToken = randomCredential();
     const completionHash = await sha256(completionToken);
-    if (!(await guided(store => store.settle(intentId, observation, completionHash)))) {
+    if (!(await guided(store => store.settle(attempt.intent_id, observation, completionHash)))) {
       return withCleared(refusalPage('invalid_state', null));
     }
     const target = `${webOrigin}${UTS_GUIDED_WEB_RETURN_PATH}`;
+    const flow =
+      attempt.flow_id === null
+        ? ''
+        : `<input type="hidden" name="flow_id" value="${escapeHtml(attempt.flow_id)}">`;
     const response = withCleared(
       page(
         'Returning to your account',
         'guided-return',
-        `<form id="guided-return" method="post" action="${escapeHtml(target)}"><input type="hidden" name="completion_token" value="${escapeHtml(completionToken)}"><button type="submit">Return to your account</button></form>`,
+        `<form id="guided-return" method="post" action="${escapeHtml(target)}">${flow}<input type="hidden" name="completion_token" value="${escapeHtml(completionToken)}"><button type="submit">Return to your account</button></form>`,
         200,
         webOrigin
       )

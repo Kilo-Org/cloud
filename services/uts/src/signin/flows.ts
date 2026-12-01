@@ -324,7 +324,7 @@ export function legacyNewAccountId(config: UtsConfig): string {
   return config.guidedMigration === undefined ? newAccountId() : '';
 }
 
-export const GUIDED_CONTINUATION_COOKIE = '__Host-uts_guided_resume';
+export const guidedContinuationCookieName = (flowId: string) => `__Host-uts_guided_${flowId}`;
 
 export async function guidedMigrationPage(
   methods: SignInMethods,
@@ -333,23 +333,22 @@ export async function guidedMigrationPage(
   const origin = methods.config.guidedMigration?.webOrigin;
   if (!origin || methods.guided === undefined) return unavailablePage(true);
   const binder = randomCredential();
+  const flowId = crypto.randomUUID();
   try {
     const hash = await sha256(binder);
-    await methods.guided(store => store.saveContinuation(hash, returnTo));
+    await methods.guided(store => store.saveContinuation(flowId, hash, returnTo));
   } catch (error) {
     return unavailablePage(classifyFailure(error, 'guided_save_continuation') === 'retryable');
   }
-  const target = escapeHtml(`${origin}${UTS_GUIDED_WEB_PATH}`);
+  const target = new URL(UTS_GUIDED_WEB_PATH, origin);
+  target.searchParams.set('flow', flowId);
   const response = page(
     'Finish moving your account',
     'guided-migration',
-    `<p>We're moving to a new sign-in system. Use your previous sign-in method once to move your account.</p><a class="button" href="${target}">Use previous sign-in</a>`,
+    `<p>We're moving to a new sign-in system. Use your previous sign-in method once to move your account.</p><a class="button" href="${escapeHtml(target.toString())}">Use previous sign-in</a>`,
     409
   );
-  response.headers.append(
-    'Set-Cookie',
-    `${GUIDED_CONTINUATION_COOKIE}=${binder}; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=Lax`
-  );
+  response.headers.append('Set-Cookie', flowCookie(guidedContinuationCookieName(flowId), binder));
   return response;
 }
 

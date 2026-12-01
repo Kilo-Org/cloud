@@ -161,6 +161,7 @@ it('imports OpenAI only after stripping the one exact issuer prefix', () => {
     identity: {
       provider: 'openai',
       provider_subject: 'openai-subject',
+      legacy_provider_subject: accountId,
       verified_email: 'fixture@example.test',
       workos_connection_id: null,
       linked_at: LINKED_AT,
@@ -181,10 +182,68 @@ it('treats an absent or unverified OpenAI mailbox as no mailbox rather than gues
     identity: {
       provider: 'openai',
       provider_subject: 'openai-subject',
+      legacy_provider_subject: accountId,
       verified_email: null,
       workos_connection_id: null,
       linked_at: LINKED_AT,
       continuity: uts.openai.pair,
+    },
+  });
+});
+
+it.each([
+  ['openai', 'openai', OPENAI_ISSUER],
+  ['claude', 'anthropic', CLAUDE_ISSUER],
+] as const)(
+  'exports the exact Web-stored %s key beside the normalized UTS subject',
+  (provider, exported, issuer) => {
+    const subject = `${provider}-subject`;
+    const accountId = `${issuer}#${subject}`;
+    const decision = resolveContinuityIdentity(
+      row(provider, accountId),
+      proof(provider, accountId, subject),
+      context([provider])
+    );
+    if (decision.status !== 'importable') throw new Error('expected an importable identity');
+    expect(decision.identity).toEqual({
+      provider: exported,
+      provider_subject: subject,
+      legacy_provider_subject: accountId,
+      verified_email: null,
+      workos_connection_id: null,
+      linked_at: LINKED_AT,
+      continuity: provider === 'claude' ? uts.anthropic.pair : uts.openai.pair,
+    });
+    expect(
+      AccountImportRequestSchema.safeParse({
+        app_user_id: `oauth/${provider}:fixture`,
+        primary_email: 'fixture@example.test',
+        status: 'active',
+        verified_identities: [decision.identity],
+        sso_authority: null,
+        passkeys: [],
+        source_version: 1,
+      }).success
+    ).toBe(true);
+  }
+);
+
+it('keeps the legacy key absent when the exported subject is the stored key', () => {
+  const subject = 'apple-subject';
+  const decision = resolveContinuityIdentity(
+    row('apple', subject),
+    proof('apple', subject),
+    context(['apple'])
+  );
+  expect(decision).toEqual({
+    status: 'importable',
+    identity: {
+      provider: 'apple',
+      provider_subject: subject,
+      verified_email: null,
+      workos_connection_id: null,
+      linked_at: LINKED_AT,
+      continuity: uts.apple.pair,
     },
   });
 });

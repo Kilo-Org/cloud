@@ -287,6 +287,7 @@ it('composes live OpenAI registration and production origin with the durable mai
           {
             provider: 'openai',
             provider_subject: subject,
+            legacy_provider_subject: accountId,
             verified_email: user.google_user_email,
             continuity: pair,
           },

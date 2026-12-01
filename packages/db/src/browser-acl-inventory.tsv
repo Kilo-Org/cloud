@@ -1585,7 +1585,7 @@ services/uts/test/db/provider-signin.test.ts	f87810bdedf173d75b86306625c31c1b20b
 services/uts/test/db/revocation-feed.test.ts	a9b4f3573ee7c713af44517a04f9640c768e940c33d8d2d57b8acddaf6269623	none
 services/uts/test/db/schema-drift.test.ts	5d3041b076c853933dfd865c34b22dc4e03d138e36c65cbed7fcb8d77272fc73	none
 services/uts/test/db/signin.test.ts	295afd6842fabc9f86f4486ee6348a726f7c919c1d0a083c072babba7233b014	none
-services/uts/test/db/subjects.test.ts	acb963dbc3bb67d17334426c58b8c65e7e34e75ebbf825b5d2c919d88f175acb	none
+services/uts/test/db/subjects.test.ts	8a0581ec57d6bf38109ea22c5b98609469bdecd7355a11541fc30e487b402b22	none
 services/uts/test/db/third-party.test.ts	079fe2e08d0c2005bec21d8ea5e56883a0766e0828cfc2b94fe2977ce36e181d	none
 services/uts/test/db/web-sessions.test.ts	07e7ce74e35f79e876c9d7ab7849473e24206bfd0d7f34b70a8e18556998e7b6	none
 services/uts/test/repo/scope-registry.test.ts	c09e80666890d916469a21d2aae535b7ffa7c2f8c1199b2746e5a8df04a1bd77	none

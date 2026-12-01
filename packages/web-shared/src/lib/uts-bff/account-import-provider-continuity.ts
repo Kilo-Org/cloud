@@ -294,6 +294,12 @@ export function resolveContinuityIdentity(
     identity: {
       provider: provider === 'claude' ? 'anthropic' : provider,
       provider_subject: subject,
+      // Web stores and removes credentials by the exact row key. When normalization changed
+      // the exported subject, keep that exact key so UTS stamps its provenance and matches
+      // the removal Web sends.
+      ...(subject === row.providerAccountId
+        ? {}
+        : { legacy_provider_subject: row.providerAccountId }),
       verified_email: mailbox.email,
       workos_connection_id: provider === 'workos' ? proof.workosConnectionId : null,
       linked_at: new Date(linkedAt).toISOString(),

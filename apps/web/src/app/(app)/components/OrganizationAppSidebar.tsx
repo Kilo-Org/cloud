@@ -219,7 +219,7 @@ export default function OrganizationAppSidebar({
     ...(currentOrg?.plan === 'enterprise'
       ? [
           {
-            title: 'Groups',
+            title: 'Groups / Policies',
             icon: UsersRound,
             url: `/organizations/${organizationId}/groups`,
           },

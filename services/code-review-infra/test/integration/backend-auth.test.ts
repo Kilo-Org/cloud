@@ -241,6 +241,42 @@ describe('a mode outside the set, and disabled', () => {
 
 describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
   const vars = { BACKEND_CREDENTIAL_ACCEPT: mode, STS_ENVIRONMENT: 'production' };
+  const LOCAL_STS = 'http://localhost:8825';
+
+  it('admits a local token against the local key set when the deployment names the local STS', async () => {
+    const urls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        urls.push(url);
+        if (url === `${LOCAL_STS}/.well-known/jwks.json`) return Response.json(signer.jwks);
+        return new Response('unexpected', { status: 599 });
+      })
+    );
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const { env: testEnv, reads } = makeEnv({
+      ...vars,
+      STS_ENVIRONMENT: 'staging',
+      STS_ISSUER: LOCAL_STS,
+    });
+    const response = await call(app, 'dispatch', testEnv, {
+      Authorization: `Bearer ${await token('dispatch', { iss: LOCAL_STS, env: 'staging' })}`,
+    });
+    expect(response.status).toBe(400);
+    // Cold it fetches the local key set, warm it reuses it; it never reaches the hosted issuer.
+    expect(urls.every(url => url.startsWith(`${LOCAL_STS}/`))).toBe(true);
+  });
+
+  it('refuses a local issuer in production', async () => {
+    const fetches = stubFetch();
+    const { env: testEnv } = makeEnv({ ...vars, STS_ISSUER: LOCAL_STS });
+    const response = await call(app, 'dispatch', testEnv, {
+      Authorization: `Bearer ${await token('dispatch', { iss: LOCAL_STS, env: 'production' })}`,
+    });
+    expect(response.status).toBe(500);
+    expect(fetches).toEqual([]);
+  });
 
   it.each(ROUTE_NAMES)(
     'admits a web token for %s and logs the sts admission with the verified caller',
@@ -361,7 +397,7 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
     expect(await response.json()).toMatchObject({ error: 'invalid_token' });
   });
 
-  it('answers 500 when STS_ENVIRONMENT is missing or has no deployment', async () => {
+  it('answers 500 when STS_ENVIRONMENT is missing or outside the set', async () => {
     stubFetch();
     vi.spyOn(console, 'error').mockImplementation(() => {});
     for (const environment of [undefined, 'prod', 'staging']) {
@@ -415,6 +451,26 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
     expect(challenge.headers.get('www-authenticate')).toContain(
       `resource_metadata="${METADATA_URL}"`
     );
+  });
+
+  it('names the local origin and issuer when the deployment names the local STS', async () => {
+    const { env: testEnv } = makeEnv({
+      ...vars,
+      STS_ENVIRONMENT: 'staging',
+      STS_ISSUER: 'http://localhost:8825',
+    });
+
+    const metadata = await app.request(
+      'https://attacker.example/.well-known/oauth-protected-resource',
+      {},
+      testEnv
+    );
+
+    expect(metadata.status).toBe(200);
+    expect(await metadata.json()).toMatchObject({
+      resource: 'http://localhost:8789',
+      authorization_servers: ['http://localhost:8825'],
+    });
   });
 });
 

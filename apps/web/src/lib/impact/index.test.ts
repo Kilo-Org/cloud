@@ -1,6 +1,7 @@
 process.env.NEXTAUTH_SECRET ||= 'test-nextauth-secret';
 
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 describe('impact', () => {
   beforeEach(() => {
@@ -11,6 +12,7 @@ describe('impact', () => {
   });
 
   afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = undefined;
     jest.useRealTimers();
     jest.restoreAllMocks();
   });
@@ -195,5 +197,53 @@ describe('impact', () => {
       body: expect.stringContaining('ActionId=1000.2000.3000'),
     });
     expect(fetchMock.mock.calls[0]?.[1]?.body).toContain('DispositionCode=REJECTED');
+  });
+
+  it('reads the exact selected auth token without supplying the environment token', async () => {
+    const read = jest.fn(async (_name: string, _fallback: string) => ' sts-impact-token ');
+    installServerSecretRead(
+      Object.assign(read, { fromSts: (name: string) => name === 'IMPACT_AUTH_TOKEN' })
+    );
+    const fetchMock = jest.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          Status: 'QUEUED',
+          QueuedUri: '/Advertisers/impact-account-sid/APISubmissions/A-reversal',
+        }),
+        { status: 200 }
+      )
+    );
+    global.fetch = fetchMock;
+
+    const { isImpactConfigured, reverseImpactAction } = await import('@/lib/impact');
+    expect(isImpactConfigured()).toBe(true);
+    expect(read).not.toHaveBeenCalled();
+    await reverseImpactAction({ actionId: '1000.2000.3000' });
+
+    expect(read).toHaveBeenCalledWith('IMPACT_AUTH_TOKEN', '');
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({
+      headers: expect.objectContaining({
+        Authorization:
+          'Basic ' + Buffer.from('impact-account-sid: sts-impact-token ').toString('base64'),
+      }),
+    });
+  });
+
+  it.each(['denied', 'blank'])('fails closed when the selected auth token is %s', async failure => {
+    const read = jest.fn(async (_name: string, _fallback: string) => {
+      if (failure === 'denied') throw new Error('provider diagnostics must not escape');
+      return ' \t';
+    });
+    installServerSecretRead(
+      Object.assign(read, { fromSts: (name: string) => name === 'IMPACT_AUTH_TOKEN' })
+    );
+    const fetchMock = jest.spyOn(globalThis, 'fetch');
+
+    const { reverseImpactAction } = await import('@/lib/impact');
+    await expect(reverseImpactAction({ actionId: '1000.2000.3000' })).rejects.toThrow(
+      /^Impact API auth token is unavailable$/
+    );
+    expect(read).toHaveBeenCalledWith('IMPACT_AUTH_TOKEN', '');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

@@ -25,7 +25,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
     return mockStsUrl;
   },
   BOUNCER_URL: 'https://bouncer.kiloapps.io',
-  INTERNAL_API_SECRET: 'env-only-secret',
 }));
 
 jest.mock('@vercel/functions', () => ({
@@ -60,7 +59,7 @@ const runtimeNames = [
   'BOUNCER_CLIENT_AUTH',
   'VERCEL_OIDC_TOKEN',
 ] as const;
-const savedRuntime = Object.fromEntries(runtimeNames.map(name => [name, process.env[name]]));
+const originalEnv = process.env;
 
 function setRuntime(values: Partial<Record<(typeof runtimeNames)[number], string>>): void {
   for (const name of runtimeNames) {
@@ -98,6 +97,7 @@ function stsCalls(): MintRequest[] {
 beforeEach(() => {
   mockStsUrl = STS_ISSUERS.production;
   mockExchangeHeld = true;
+  process.env = { ...originalEnv, INTERNAL_API_SECRET: 'env-only-secret' };
   setRuntime({
     VERCEL_ENV: 'production',
     VERCEL_TARGET_ENV: 'production',
@@ -140,7 +140,7 @@ afterEach(async () => {
   await drainBackgroundMints();
   global.fetch = realFetch;
   globalThis.__kilocodeBouncerAuth = undefined;
-  setRuntime(savedRuntime);
+  process.env = originalEnv;
   jest.clearAllMocks();
 });
 
@@ -414,7 +414,7 @@ describe('the installed Bouncer auth with the real transport', () => {
   });
 
   it.each([
-    ['a preview', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }, STS_ISSUERS.development],
+    ['a preview', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }, STS_ISSUERS.staging],
     ['staging', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }, STS_ISSUERS.staging],
   ])(
     'makes no STS or Bouncer call from %s deployment, even with its own STS_URL',
@@ -461,7 +461,7 @@ describe('createBouncerTransportFor', () => {
     [{ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' }, STS_ISSUERS.staging],
     [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }, STS_ISSUERS.staging],
     [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }, STS_ISSUERS.production],
-    [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }, STS_ISSUERS.development],
+    [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }, STS_ISSUERS.staging],
   ])('refuses %j with STS_URL %s', (runtime, stsUrl) => {
     connect.mockClear();
     expect(() => createBouncerTransportFor({ runtime, stsUrl, connect })).toThrow(
@@ -474,7 +474,7 @@ describe('createBouncerTransportFor', () => {
     expect(() =>
       createBouncerTransportFor({
         runtime: { VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'development' },
-        stsUrl: STS_ISSUERS.development,
+        stsUrl: STS_ISSUERS.staging,
         connect,
       })
     ).toThrow(BouncerStsConfigError);

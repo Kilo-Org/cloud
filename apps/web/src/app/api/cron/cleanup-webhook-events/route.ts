@@ -1,4 +1,6 @@
+import { isCronAuthorizationValid } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { captureException } from '@sentry/nextjs';
 import {
   buildScheduledJobFailureEvent,
@@ -8,7 +10,6 @@ import {
 } from '@kilocode/worker-utils/scheduled-job-observability';
 import { webhook_events } from '@kilocode/db/schema';
 import { asc, inArray, lt } from 'drizzle-orm';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   dropExpiredWebhookEventPartitions,
@@ -100,7 +101,8 @@ async function maintainPartitions() {
 }
 
 export async function GET(request: Request) {
-  if (!CRON_SECRET || request.headers.get('authorization') !== `Bearer ${CRON_SECRET}`) {
+  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+  if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 

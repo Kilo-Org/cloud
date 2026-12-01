@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPTతో సైన్ ఇన్ చేయండి)",
         "xiaomi": "Xiaomi (వాడినంత చెల్లింపు)",
-        "zai": "Z.ai (వాడినంత చెల్లింపు)",
-        "bedrockByok": "Amazon Bedrock (నేరుగా)",
-        "vertexByok": "Google Vertex AI (నేరుగా)"
+        "zai": "Z.ai (వాడినంత చెల్లింపు)"
       },
       "modelMappings": "మోడల్ మ్యాపింగ్‌లు",
       "modelMappingsDescription": "గేట్‌వే మోడల్‌ను అనుకూల డిప్లాయ్‌మెంట్ పేరుకు పంపండి.",
@@ -4987,9 +4985,9 @@
     "topModels": "అగ్ర మోడల్‌లు",
     "topFeatures": "అగ్ర ఫీచర్‌లు",
     "emptyTitle": "ఈ వ్యవధిలో వినియోగం లేదు",
-    "unavailableTitle": "వినియోగం అందుబాటులో లేదు",
-    "unavailableDescription": "ఈ వర్క్‌స్పేస్‌కు వినియోగం ఏర్పాటు చేయబడలేదు. ఇక్కడ వినియోగం కనిపించాలని మీరు ఆశిస్తే, సహాయ బృందాన్ని సంప్రదించండి.",
     "orgSelfNotice": "మీరు ఈ సంస్థలో మీ స్వంత వినియోగాన్ని చూస్తున్నారు.",
+    "historyPartialNotice": "{{date}} కంటే ముందు వినియోగం ఇంకా అందుబాటులో లేదు, కాబట్టి ఈ మొత్తాలు అసంపూర్ణంగా ఉండవచ్చు.",
+    "historyNotBuiltNotice": "వినియోగ చరిత్ర ఇంకా అందుబాటులో లేదు.",
     "viewDetails": "వినియోగ వివరాలను చూడండి",
     "orgSelfEntryTitle": "మీ వినియోగం"
   },

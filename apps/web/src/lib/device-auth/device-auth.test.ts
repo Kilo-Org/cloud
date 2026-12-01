@@ -15,7 +15,7 @@ import {
   isKiloCredentialExchangeEligible,
   verifyKiloTokenForPolicy,
 } from '@kilocode/worker-utils/kilo-token-policy';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   generateUserCode,
   generateDeviceCode,
@@ -957,7 +957,7 @@ describe('Device Auth', () => {
     });
 
     test('failed issuance after consume restores row and removes orphan session (supportsRefresh)', async () => {
-      mockedGenerateApiToken.mockImplementationOnce(() => {
+      mockedGenerateApiToken.mockImplementationOnce(async () => {
         throw new Error('issuance failed');
       });
 
@@ -1141,7 +1141,7 @@ describe('Device Auth', () => {
         },
       });
 
-      mockedGenerateApiToken.mockImplementationOnce(() => {
+      mockedGenerateApiToken.mockImplementationOnce(async () => {
         throw new Error('issuance failed');
       });
       await expect(
@@ -1195,7 +1195,7 @@ describe('Device Auth', () => {
       expect(result2.token).toBeDefined();
 
       // Now make the first request's issuance fail.
-      mockedGenerateApiToken.mockImplementationOnce(() => {
+      mockedGenerateApiToken.mockImplementationOnce(async () => {
         throw new Error('issuance failed');
       });
 
@@ -1271,7 +1271,7 @@ describe('Device Auth', () => {
         { deviceAuthRequestCode: pollSecret },
         { expiresIn: THIRTY_DAYS_SECONDS }
       );
-      const auth = await verifyKiloTokenForPolicy(result.token, NEXTAUTH_SECRET, {
+      const auth = await verifyKiloTokenForPolicy(result.token, getEnvVariable('NEXTAUTH_SECRET'), {
         audience: 'kilo-api',
         mode: 'allow-legacy',
       });
@@ -1399,7 +1399,7 @@ describe('Device Auth', () => {
     });
 
     test('failed token generation after consume restores row for re-redemption', async () => {
-      mockedGenerateApiToken.mockImplementation(() => {
+      mockedGenerateApiToken.mockImplementation(async () => {
         throw new Error('token generation failed');
       });
 

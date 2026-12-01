@@ -17,7 +17,6 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'security-notification-secret',
   NEXTAUTH_URL: 'https://app.example.test',
 }));
 
@@ -192,6 +191,17 @@ async function insertOrganizationNotification(params: {
 
   return { organization, recipient, notification };
 }
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'security-notification-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 describe('POST /api/internal/security-agent/notifications', () => {
   beforeEach(() => {

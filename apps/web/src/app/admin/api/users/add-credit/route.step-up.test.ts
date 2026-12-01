@@ -53,7 +53,13 @@ async function creditOperator() {
       public_key: 'unused-public-key',
     })
     .returning();
-  mockHeaders.mockResolvedValue(new Headers({ 'x-pathname': route, 'x-http-method': 'POST' }));
+  mockHeaders.mockResolvedValue(
+    new Headers({
+      'x-pathname': route,
+      'x-http-method': 'POST',
+      cookie: 'next-auth.session-token=test-session',
+    })
+  );
   mockGetServerSession.mockResolvedValue({
     kiloUserId: operator.id,
     webSessionPepper: pepper,

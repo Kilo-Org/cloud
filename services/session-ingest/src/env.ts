@@ -1,5 +1,6 @@
 import type { O11YBinding } from './o11y-binding.js';
 import type { NotificationsBinding } from './notifications-binding.js';
+import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 
 export type Env = Omit<
   Cloudflare.Env,
@@ -16,6 +17,10 @@ export type Env = Omit<
   SESSION_SHARE_TOKEN_MIN_IAT: string;
   SESSION_INGEST_CALLER_ACCEPT?: string;
   SESSION_INGEST_RPC_CALLER_ACCEPT?: string;
+  /** The scoped personal user API defaults to `legacy-only`. */
+  USER_BEARER_ACCEPT?: string;
+  WORKER_ENV?: string;
+  UTS_FEED?: UtsFeedBinding;
   /**
    * Which credentials `POST /internal/session-access/invalidate` accepts
    * (`session-access-invalidate-auth.ts`): unset or `legacy-only` (`X-Internal-Secret`),
@@ -24,4 +29,6 @@ export type Env = Omit<
   SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT?: string;
   /** The STS environment whose tokens that route accepts; read only in an STS mode. */
   STS_ENVIRONMENT?: string;
+  /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
+  STS_ISSUER?: string;
 };

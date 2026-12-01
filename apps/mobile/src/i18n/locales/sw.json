@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Ingia na ChatGPT)",
         "xiaomi": "Xiaomi (malipo kwa matumizi)",
-        "zai": "Z.ai (malipo kwa matumizi)",
-        "bedrockByok": "Amazon Bedrock (moja kwa moja)",
-        "vertexByok": "Google Vertex AI (moja kwa moja)"
+        "zai": "Z.ai (malipo kwa matumizi)"
       },
       "modelMappings": "Ulinganishaji wa modeli",
       "modelMappingsDescription": "Elekeza modeli ya gateway kwenye jina maalum la deployment.",
@@ -4985,9 +4983,9 @@
     "topModels": "Modeli zinazoongoza",
     "topFeatures": "Vipengele vinavyoongoza",
     "emptyTitle": "Hakuna matumizi katika kipindi hiki",
-    "unavailableTitle": "Matumizi hayapatikani",
-    "unavailableDescription": "Matumizi hayajawekwa kwa eneo hili la kazi. Wasiliana na timu ya usaidizi ikiwa unatarajia kuona matumizi hapa.",
     "orgSelfNotice": "Unaona matumizi yako mwenyewe katika shirika hili.",
+    "historyPartialNotice": "Matumizi kabla ya {{date}} bado hayapatikani, kwa hivyo jumla hizi zinaweza kuwa pungufu.",
+    "historyNotBuiltNotice": "Historia ya matumizi bado haipatikani.",
     "viewDetails": "Angalia maelezo ya matumizi",
     "orgSelfEntryTitle": "Matumizi yako"
   },

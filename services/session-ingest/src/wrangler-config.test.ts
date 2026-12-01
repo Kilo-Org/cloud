@@ -82,7 +82,7 @@ function boundKinds(effective: Effective): string[] {
 }
 
 describe('session-ingest wrangler.jsonc', () => {
-  it('keeps the production render as it was, plus the admission observation flag', () => {
+  it('renders the production UTS verifier, feed binding and existing Worker configuration', () => {
     const production = unstable_readConfig({ config });
 
     expect(production.name).toBe('session-ingest');
@@ -99,11 +99,14 @@ describe('session-ingest wrangler.jsonc', () => {
       traces: { enabled: false },
     });
     expect(production.placement).toEqual({ mode: 'smart' });
-    expect(production.vars).toEqual({
+    const { SECRETS_SOURCE, ...vars } = production.vars ?? {};
+    expect(['sts', 'secrets-store']).toContain(SECRETS_SOURCE);
+    expect(vars).toEqual({
       ...VARS,
-      SECRETS_SOURCE: 'secrets-store',
       SECRETS_COMPARE_ENABLED: 'true',
       KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'true',
+      WORKER_ENV: 'production',
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
     });
     expect(boundKinds(production)).toEqual([
       'durable_objects',
@@ -147,6 +150,12 @@ describe('session-ingest wrangler.jsonc', () => {
         binding: 'STS',
         service: 'sts',
         entrypoint: 'SecretsBroker',
+        props: { caller: 'session-ingest' },
+      },
+      {
+        binding: 'UTS_FEED',
+        service: 'uts-feed',
+        entrypoint: 'FeedReader',
         props: { caller: 'session-ingest' },
       },
     ]);

@@ -4,15 +4,12 @@ import {
   AuditBatchSchema,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
-import { canonicalJson } from './canonical';
-import { chainHash } from './chain';
 import { errorName } from './error-name';
 
-/** The slice of the R2 bucket binding the archive, checkpoint and verify code needs. */
+/** Object storage methods used by the archive and its legacy drain. */
 export type ArchiveBucket = Pick<R2Bucket, 'put' | 'get' | 'head' | 'list'>;
 
 export const ARCHIVE_PREFIX = 'streams/';
-export const CHECKPOINT_PREFIX = 'checkpoints/';
 export const DEAD_LETTER_PREFIX = 'dead-letter/';
 
 const HashSchema = z.string().regex(/^[0-9a-f]{64}$/);
@@ -24,27 +21,11 @@ export const ArchivedBatchSchema = z.strictObject({
 });
 export type ArchivedBatch = z.infer<typeof ArchivedBatchSchema>;
 
-/**
- * What an archive key holds. `corrupt` is an object that exists but does not decode to an
- * `ArchivedBatch`; an R2 I/O failure is thrown instead, because a retry can fix it. `bytes` is the
- * decompressed JSON size, which the verifier budgets a slice by.
- */
+/** Reads the legacy chain envelope for an already-owed Axiom copy only. */
 export type ArchivedRead =
   | { kind: 'ok'; object: ArchivedBatch; bytes: number }
   | { kind: 'missing' }
   | { kind: 'corrupt'; detail: string };
-
-/** The key already holds a different chain hash: a second writer, or a rewritten object. */
-export class ArchiveConflictError extends Error {
-  constructor(
-    readonly key: string,
-    readonly storedHash: string,
-    readonly expectedHash: string
-  ) {
-    super(`archive object ${key} holds hash ${storedHash}, expected ${expectedHash}`);
-    this.name = 'ArchiveConflictError';
-  }
-}
 
 export function archiveStreamPrefix(stream: string): string {
   return `${ARCHIVE_PREFIX}${stream}/`;
@@ -78,9 +59,12 @@ async function pipeThrough(
   return new Uint8Array(await new Response(source.pipeThrough(transform)).arrayBuffer());
 }
 
+export function gzipText(text: string): Promise<Uint8Array<ArrayBuffer>> {
+  return pipeThrough(new TextEncoder().encode(text), new CompressionStream('gzip'));
+}
+
 export function gzipJson(value: unknown): Promise<Uint8Array<ArrayBuffer>> {
-  const bytes = new TextEncoder().encode(JSON.stringify(value));
-  return pipeThrough(bytes, new CompressionStream('gzip'));
+  return gzipText(JSON.stringify(value));
 }
 
 /**
@@ -225,7 +209,7 @@ export const ARCHIVE_READ_MAX_INFLATED_BYTES = AUDIT_BATCH_MAX_DECOMPRESSED_BYTE
  * `ReadableStream<unknown>` because platform bodies are typed as that at the boundary; a chunk that
  * is not a `Uint8Array` is a contract violation and throws instead of being coerced.
  */
-async function readAtMost(
+export async function readAtMost(
   stream: ReadableStream<unknown>,
   limit: number
 ): Promise<Uint8Array<ArrayBuffer> | null> {
@@ -237,7 +221,7 @@ async function readAtMost(
     if (done) break;
     if (!(value instanceof Uint8Array)) {
       await reader.cancel();
-      throw new TypeError('archive body yielded a non-byte chunk');
+      throw new TypeError('body yielded a non-byte chunk');
     }
     total += value.byteLength;
     if (total > limit) {
@@ -292,63 +276,6 @@ export async function readArchivedObjectBounded(
     );
     if (!parsed.success) return { kind: 'corrupt', detail: 'schema' };
     return { kind: 'ok', object: parsed.data, bytes: inflated.byteLength };
-  } catch (error) {
-    return { kind: 'corrupt', detail: errorName(error) };
-  }
-}
-
-/**
- * Writes an object only if the key is free. `strictExisting` adds the checks a custody append
- * needs before it may adopt an existing object: the stored stream, range, predecessor and
- * contents must equal the object being written, the stored chain hash must recompute from them,
- * and the readback is size-bounded. The ordinary path keeps the single stored-hash comparison and
- * its unbounded read, so a successful put still costs no extra read.
- */
-export async function writeArchivedBatch(
-  bucket: ArchiveBucket,
-  object: ArchivedBatch,
-  strictExisting = false
-): Promise<'written' | 'existing'> {
-  const key = archiveObjectKey(object.batch.stream, object.batch.toSeq);
-  const outcome = await putImmutable(bucket, key, await gzipJson(object), 'application/gzip');
-  if (outcome === 'written') return outcome;
-
-  const stored = strictExisting
-    ? await readArchivedObjectBounded(bucket, key)
-    : await readArchivedObject(bucket, key);
-  if (stored.kind === 'missing') {
-    throw new Error(`archive object ${key} disappeared between write and read`);
-  }
-  if (stored.kind !== 'ok') throw new ArchiveConflictError(key, 'unreadable', object.hash);
-  const found = stored.object;
-  if (found.hash !== object.hash) throw new ArchiveConflictError(key, found.hash, object.hash);
-  if (strictExisting) {
-    const sameShape =
-      found.batch.stream === object.batch.stream &&
-      found.batch.fromSeq === object.batch.fromSeq &&
-      found.batch.toSeq === object.batch.toSeq &&
-      found.prevHash === object.prevHash &&
-      canonicalJson(found.batch) === canonicalJson(object.batch) &&
-      (await chainHash(found.prevHash, found.batch)) === found.hash;
-    if (!sameShape) throw new ArchiveConflictError(key, found.hash, object.hash);
-  }
-  return 'existing';
-}
-
-export async function readArchivedObject(
-  bucket: ArchiveBucket,
-  key: string
-): Promise<ArchivedRead> {
-  const object = await bucket.get(key);
-  if (!object) return { kind: 'missing' };
-  const compressed = new Uint8Array(await object.arrayBuffer());
-  try {
-    const json = await pipeThrough(compressed, new DecompressionStream('gzip'));
-    const parsed = ArchivedBatchSchema.safeParse(
-      JSON.parse(new TextDecoder().decode(json)) as unknown
-    );
-    if (!parsed.success) return { kind: 'corrupt', detail: 'schema' };
-    return { kind: 'ok', object: parsed.data, bytes: json.byteLength };
   } catch (error) {
     return { kind: 'corrupt', detail: errorName(error) };
   }

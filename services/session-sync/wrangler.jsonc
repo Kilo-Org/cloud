@@ -43,8 +43,9 @@
     // Where every runtime secret read goes: `secrets-store` (the Secrets Store bindings below) or
     // `sts` (the bundle over the `STS` binding). An absent value means `secrets-store`; any other
     // value refuses every read. The `sts` source never falls back to the legacy binding.
-    "SECRETS_SOURCE": "secrets-store",
+    "SECRETS_SOURCE": "sts",
     "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
+    "USER_BEARER_ACCEPT": "legacy-and-uts",
   },
   "services": [
     {
@@ -55,11 +56,17 @@
     // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
     // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
     // session-sync.yaml grants NEXTAUTH_SECRET, SESSION_SYNC_SECRET and INTERNAL_API_SECRET.
-    // Nothing reads it while SECRETS_SOURCE is `secrets-store`.
+    // The Secrets Store bindings remain available for rollback.
     {
       "binding": "STS",
       "service": "sts",
       "entrypoint": "SecretsBroker",
+      "props": { "caller": "session-sync" },
+    },
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
       "props": { "caller": "session-sync" },
     },
   ],
@@ -158,6 +165,12 @@
           "binding": "CLOUD_AGENT_SYNC_AUTH",
           "service": "cloud-agent-next-dev",
           "entrypoint": "SessionSyncAuthorization",
+        },
+        {
+          "binding": "UTS_FEED",
+          "service": "uts-feed-local",
+          "entrypoint": "FeedReader",
+          "props": { "caller": "session-sync-local" },
         },
       ],
       "vars": {

@@ -68,7 +68,7 @@ describe('POST /api/device-auth/tokens integration', () => {
       const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
       const authorization =
         kind === 'valid bearer'
-          ? `Bearer ${generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`
+          ? `Bearer ${await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`
           : '';
       mockHeaders.mockResolvedValue(
         new Headers({

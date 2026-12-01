@@ -1,4 +1,6 @@
 import { getWorkerDb } from '@kilocode/db/client';
+import { cli_sessions_v2 } from '@kilocode/db/schema';
+import { and, eq, isNull } from 'drizzle-orm';
 import { queryAccessibleKiloSessionWithSessionScope } from '@kilocode/worker-utils/cloud-agent-session-access';
 import type { Env } from '../env';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
@@ -14,12 +16,40 @@ type ResolveAccessibleKiloSessionParams = {
   kiloUserId: string;
   kiloSessionId: string;
   expectedCloudAgentSessionScopeId?: string;
+  personalOnly?: boolean;
 };
 
 export async function resolveAccessibleKiloSession(
   env: Env,
   params: ResolveAccessibleKiloSessionParams
 ): Promise<AccessibleKiloSession | null> {
+  if (params.personalOnly) {
+    // An upload can move a session into an organization after a cached personal admission.
+    const db = getWorkerDb(env.HYPERDRIVE.connectionString);
+    const [row] = await db
+      .select({
+        kiloSessionId: cli_sessions_v2.session_id,
+        organizationId: cli_sessions_v2.organization_id,
+        cloudAgentSessionScopeId: cli_sessions_v2.cloud_agent_session_scope_id,
+      })
+      .from(cli_sessions_v2)
+      .where(
+        and(
+          eq(cli_sessions_v2.session_id, params.kiloSessionId),
+          eq(cli_sessions_v2.kilo_user_id, params.kiloUserId),
+          isNull(cli_sessions_v2.organization_id),
+          params.expectedCloudAgentSessionScopeId === undefined
+            ? undefined
+            : eq(
+                cli_sessions_v2.cloud_agent_session_scope_id,
+                params.expectedCloudAgentSessionScopeId
+              )
+        )
+      )
+      .limit(1);
+    return row ?? null;
+  }
+
   try {
     const cached = await withDORetry(
       () => getSessionAccessCacheDO(env, { kiloUserId: params.kiloUserId }),

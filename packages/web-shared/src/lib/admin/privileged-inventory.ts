@@ -126,6 +126,7 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
   userDataExports: { read: 'support_read', write: 'support_write', target: 'user' },
   userDeletionQueue: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   users: sensitiveWrite,
+  utsAccount: sensitiveWrite,
   vercelModelIdOverrides: platform,
   webhookTriggers: platform,
 };
@@ -171,6 +172,13 @@ const trpcEntries: PrivilegedInventoryEntry[] = [
   ...Object.entries(adminAreaPolicies).map(([area, policy]) =>
     adminEntry(`trpc.admin.${area}`, `admin.${area}.*`, policy)
   ),
+  {
+    id: 'trpc.admin.utsAccount.checkAccount',
+    surface: 'trpc',
+    route: 'admin.utsAccount.checkAccount',
+    write: 'platform_read',
+    target: 'user',
+  },
   {
     id: 'trpc.stepUp.getStatus',
     surface: 'trpc',
@@ -1458,6 +1466,7 @@ const ACCOUNT_AREA_ID_FIELD = 'userId';
 export const TARGET_ID_FIELD_BY_ADMIN_PROCEDURE: Record<string, string | null> = {
   'admin.users.addNote': 'kilo_user_id',
   'admin.users.deleteNote': 'note_id',
+  'admin.utsAccount.importAccount': 'userId',
   'admin.internalBotUsers.create': 'organizationId',
   'admin.salesDemo.reset': 'organizationId',
   'admin.ossSponsorship.addExistingOrgToOss': 'organizationId',

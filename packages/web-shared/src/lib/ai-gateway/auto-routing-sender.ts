@@ -40,20 +40,21 @@ export type AutoRoutingSenderRoute =
 /**
  * Each receiver's origin in the STS environments it serves, its `RESOURCE_ORIGINS`
  * (`services/auto-routing/src/auth.ts`, `services/auto-routing-benchmark/src/auth.ts`): the only
- * places either app's sender sends an STS token.
+ * places either app's sender sends an STS token. Neither has a staging Vercel deployment, so
+ * staging STS serves only the local Worker on loopback.
  */
 const RECEIVER_ORIGINS = {
   'auto-routing': {
     production: 'https://auto-routing.kiloapps.io',
-    development: 'http://localhost:8810',
+    staging: 'http://localhost:8810',
   },
   'auto-routing-benchmark': {
     production: 'https://auto-routing-benchmark.kiloapps.io',
-    development: 'http://localhost:8814',
+    staging: 'http://localhost:8814',
   },
 } as const;
 
-/** The STS environments the receivers serve: neither has a staging deployment. */
+/** The STS environments the receivers serve. */
 export type AutoRoutingReceiverEnvironment = keyof (typeof RECEIVER_ORIGINS)['auto-routing'];
 
 /** Whether `url` is the route's receiver origin in `environment`. */

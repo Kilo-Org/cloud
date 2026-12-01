@@ -11,7 +11,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Avatar, AvatarImage, AvatarFallback } from '@radix-ui/react-avatar';
 import { ChevronsUpDown, FileDown, LogOut, Trash2, UserCog } from 'lucide-react';
-import { signOut } from 'next-auth/react';
+import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -62,13 +62,10 @@ export function SidebarUserFooterView({
   dataExportEnabled = false,
 }: SidebarUserFooterProps & { dataExportEnabled?: boolean }) {
   const router = useRouter();
+  const signOutBrowser = useBrowserSignOut();
 
   const handleLogout = async () => {
-    try {
-      await fetch('/api/auth/revoke-web-session', { method: 'POST' });
-    } finally {
-      await signOut({ callbackUrl: '/' });
-    }
+    await signOutBrowser({ callbackUrl: '/', revokeAllBrowsers: true });
   };
 
   return (

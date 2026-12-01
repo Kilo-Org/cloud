@@ -8,7 +8,7 @@ import type * as SessionIngestClient from './session-ingest-client';
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
-  generateBoundedInternalServiceToken: jest.fn().mockReturnValue('mock-jwt-token'),
+  generateBoundedInternalServiceToken: jest.fn().mockResolvedValue('mock-jwt-token'),
 }));
 jest.mock('@vercel/functions', () => ({
   getCache: jest.fn(() => ({})),
@@ -37,8 +37,8 @@ const TOKEN = 'sts-service-token';
 const USER_ID = 'usr_removed';
 const ORGANIZATION_ID = '11111111-1111-4111-8111-111111111111';
 
-type Runtime = Partial<Record<'VERCEL_ENV' | 'VERCEL_TARGET_ENV', string>>;
-const runtimeNames = ['VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
+type Runtime = Partial<Record<(typeof runtimeNames)[number], string>>;
+const runtimeNames = ['VERCEL_ENV', 'VERCEL_TARGET_ENV', 'INTERNAL_API_SECRET'] as const;
 const savedRuntime = Object.fromEntries(runtimeNames.map(name => [name, process.env[name]]));
 
 function setRuntime(values: Runtime): void {
@@ -56,10 +56,10 @@ async function loadClient(config: {
 }): Promise<typeof SessionIngestClient> {
   setRuntime(config.runtime ?? PRODUCTION);
   jest.resetModules();
+  process.env.INTERNAL_API_SECRET = SECRET;
   jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
     SESSION_INGEST_WORKER_URL: config.url ?? INGEST_URL,
     SESSION_INGEST_SENDER_AUTH: config.auth ?? '',
-    INTERNAL_API_SECRET: SECRET,
   }));
   const client = await import('./session-ingest-client');
   jest.dontMock('@kilocode/web-shared/lib/config.server');

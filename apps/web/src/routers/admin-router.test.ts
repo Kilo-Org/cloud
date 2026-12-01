@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, test, expect, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, test, expect, jest } from '@jest/globals';
 import { and, eq } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
@@ -19,7 +19,8 @@ import {
   createSoftDeletedBlockedReason,
 } from '@kilocode/db/user-soft-delete';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { client as stripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import type Stripe from 'stripe';
 import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import {
   deleteTransactionalEmailLogForUsers,
@@ -50,6 +51,11 @@ async function getBlockState(id: string) {
     },
   });
 }
+
+let stripeClient: Stripe;
+beforeAll(async () => {
+  stripeClient = await getStripeClient();
+});
 
 describe('admin.users.updateBlockStatus', () => {
   test('blocking a user rotates the api_token_pepper', async () => {
@@ -226,6 +232,18 @@ describe('admin action audit logging', () => {
         }),
       ])
     );
+  });
+
+  test('a timestamp-only block is unchanged in the manual block audit', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ blocked_at: '2025-01-01T00:00:00.000Z' });
+    const caller = await createSessionCallerForUser(admin.id);
+
+    await caller.admin.users.updateBlockStatus({ userId: user.id, blocked_reason: 'abuse' });
+
+    expect(await getAdminActionAudits(admin.id)).toMatchObject([
+      { action: 'user.block', target_id: user.id, metadata: { changed: false } },
+    ]);
   });
 
   test('bulk unblock records one audit row per unblocked user', async () => {

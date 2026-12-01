@@ -131,7 +131,7 @@ function claims(
   };
 }
 
-async function fixture(environment: 'production' | 'staging' | 'development'): Promise<{
+async function fixture(environment: 'production' | 'staging'): Promise<{
   verify: (claims: Record<string, string>) => Promise<VerifyOutcome>;
 }> {
   const github: TestProvider = await createProvider(GITHUB_ISSUER, STS_ISSUER);
@@ -159,8 +159,10 @@ describe('shipped Kilo-Org/kilocode policies', () => {
   it('load with exactly the requested identity and secrets, production only, bundles in /ci', () => {
     const shipped = policyIndex
       .all()
-      .filter(policy => policy.identity.kind === 'github-oidc')
-      .filter(policy => policy.workload.startsWith('ci-kilocode-'));
+      .filter(
+        policy =>
+          policy.identity.kind === 'github-oidc' && policy.identity.repositoryId === REPOSITORY_ID
+      );
     expect(shipped.map(policy => policy.workload).sort()).toEqual(
       EXPECTED.map(policy => policy.workload).sort()
     );
@@ -200,7 +202,6 @@ describe('shipped Kilo-Org/kilocode policies', () => {
             )
       );
       expect(policyIndex.get('staging', expected.workload)).toBeNull();
-      expect(policyIndex.get('development', expected.workload)).toBeNull();
       expect(bundleFolder(policy)).toEqual({ root: '/ci', path: `/ci/${expected.workload}` });
     }
   });
@@ -621,20 +622,15 @@ secrets: [APP_SECRET]
     });
   });
 
-  it.each(['staging', 'development'] as const)(
-    'serves none of them from %s STS',
-    async environment => {
-      const { verify } = await fixture(environment);
-      expect(
-        await verify(claims('release-keys', 'publish.yml', 'workflow_dispatch'))
-      ).toMatchObject({
-        status: 'denied',
-        reason: 'environment_mismatch',
-      });
-      expect(await verify(claims('automation', 'docs-sync.yml', 'schedule'))).toMatchObject({
-        status: 'denied',
-        reason: 'environment_mismatch',
-      });
-    }
-  );
+  it.each(['staging'] as const)('serves none of them from %s STS', async environment => {
+    const { verify } = await fixture(environment);
+    expect(await verify(claims('release-keys', 'publish.yml', 'workflow_dispatch'))).toMatchObject({
+      status: 'denied',
+      reason: 'environment_mismatch',
+    });
+    expect(await verify(claims('automation', 'docs-sync.yml', 'schedule'))).toMatchObject({
+      status: 'denied',
+      reason: 'environment_mismatch',
+    });
+  });
 });

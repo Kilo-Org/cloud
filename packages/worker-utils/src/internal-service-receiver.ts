@@ -52,7 +52,7 @@ export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
  * - `STS_ENVIRONMENT`, the one `env` claim and issuer STS tokens must carry;
  * - `STS_RESOURCE_ORIGIN`, this Worker's canonical origin: with the receiver's `resourcePath`, the
  *   RFC 9728 `resource` and the base of the challenge's metadata URL. Exactly an `https:` origin,
- *   or a loopback `http:` origin in `development`. Never the request's Host.
+ *   or an `http:` origin on a loopback host, whatever the environment. Never the request's Host.
  * The two STS settings are read only in an STS mode; missing or invalid, an STS request gets 500.
  */
 export type InternalReceiverEnv = {
@@ -120,9 +120,7 @@ function stsRouteConfig(env: InternalReceiverEnv): StsRouteConfig | { error: str
   }
   const allowed =
     url.protocol === 'https:' ||
-    (url.protocol === 'http:' &&
-      environment.data === 'development' &&
-      Object.hasOwn(LOOPBACK_HOSTS, url.hostname));
+    (url.protocol === 'http:' && Object.hasOwn(LOOPBACK_HOSTS, url.hostname));
   if (!allowed || url.origin !== configured) return { error: 'resource_origin' };
   return { environment: environment.data, origin: configured };
 }

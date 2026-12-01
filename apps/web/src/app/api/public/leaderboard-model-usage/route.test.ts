@@ -1,17 +1,10 @@
 import { cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { insertUsageHourly } from '@/tests/helpers/usage-hourly.helper';
 import { insertLeaderboardUsage, utcDaysAgo } from '@/tests/helpers/leaderboard-usage.helper';
 import { GET } from './route';
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
-
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: {
-    get: jest.fn(),
-    set: jest.fn(),
-  },
-}));
 
 // Without the in-process cache, every GET reads the rows the test inserted.
 jest.mock('@kilocode/web-shared/lib/cached-fetch', () => ({
@@ -35,8 +28,6 @@ const yesterday = utcDaysAgo(1);
 describe('GET /api/public/leaderboard-model-usage', () => {
   beforeEach(async () => {
     await cleanupDbForTest();
-    jest.mocked(redisClient.get).mockReset().mockResolvedValue(null);
-    jest.mocked(redisClient.set).mockReset().mockResolvedValue('OK');
     jest
       .mocked(resolveOpenRouterModelAlias)
       .mockReset()
@@ -69,8 +60,6 @@ describe('GET /api/public/leaderboard-model-usage', () => {
       { usageDate: utcDaysAgo(1), model: 'model', mode: 'code', tokens: 15 },
       { usageDate: utcDaysAgo(7), model: 'model', mode: 'code', tokens: 20 },
     ]);
-    expect(redisClient.get).not.toHaveBeenCalled();
-    expect(redisClient.set).not.toHaveBeenCalled();
   });
 
   test('sums the hours of each UTC day', async () => {
@@ -85,6 +74,22 @@ describe('GET /api/public/leaderboard-model-usage', () => {
     expect(await response.json()).toEqual([
       { usageDate: utcDaysAgo(1), model: 'model', mode: 'code', tokens: 16 },
       { usageDate: utcDaysAgo(2), model: 'model', mode: 'code', tokens: 15 },
+    ]);
+  });
+
+  test('sums usage that differs only in dimensions the leaderboard ignores', async () => {
+    const hour = `${utcDaysAgo(1)}T12:00:00.000Z`;
+    const model = { requestedModel: 'acme/model', model: 'acme/model', provider: 'openrouter' };
+    await insertUsageHourly({ hour, ...model, userNumericId: 1, feature: 'a', inputTokens: 3 });
+    await insertUsageHourly({ hour, ...model, userNumericId: 2, feature: 'b', inputTokens: 4 });
+    await insertUsageHourly({ hour, ...model, organizationNumericId: 9, inputTokens: 5 });
+    await insertLeaderboardUsage([{ hour_start: hour, model: 'acme/other', requested_model: 'acme/other', input_tokens: 100, output_tokens: 0 }]);
+
+    const response = await GET();
+
+    expect(await response.json()).toEqual([
+      { usageDate: utcDaysAgo(1), model: 'other', mode: 'code', tokens: 100 },
+      { usageDate: utcDaysAgo(1), model: 'model', mode: null, tokens: 12 },
     ]);
   });
 
@@ -239,7 +244,7 @@ describe('GET /api/public/leaderboard-model-usage', () => {
     ]);
   });
 
-  test('excludes private custom models and usage without input tokens', async () => {
+  test('excludes private models and usage without input tokens', async () => {
     await insertLeaderboardUsage([
       { provider: 'custom', requested_model: 'reflection/beam-free', input_tokens: 600 },
       { provider: 'custom', requested_model: 'stealth/glyph-cluster', input_tokens: 500 },
@@ -251,6 +256,21 @@ describe('GET /api/public/leaderboard-model-usage', () => {
       },
       { provider: 'custom', requested_model: 'private/model', input_tokens: 10_000 },
       { provider: 'custom-public', requested_model: 'acme/public-model', input_tokens: 300 },
+      {
+        provider: 'direct-byok',
+        requested_model: 'private-a1b2c3d4e5/acme/private-coder',
+        model: 'acme-internal-coder',
+        is_user_byok: true,
+        input_tokens: 10_000,
+      },
+      {
+        provider: 'direct-byok',
+        requested_model: 'acme/catalog-coder',
+        model: 'acme-internal-coder',
+        inference_provider: 'private-a1b2c3d4e5',
+        is_user_byok: true,
+        input_tokens: 200,
+      },
       { requested_model: 'acme/no-input', input_tokens: 0 },
     ]);
 
@@ -258,6 +278,6 @@ describe('GET /api/public/leaderboard-model-usage', () => {
 
     expect(
       ((await response.json()) as { model: string }[]).map(usage => usage.model).sort()
-    ).toEqual(['beam-free', 'glyph-cluster', 'public-model']);
+    ).toEqual(['catalog-coder', 'public-model']);
   });
 });

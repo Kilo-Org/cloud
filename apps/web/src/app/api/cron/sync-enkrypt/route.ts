@@ -1,4 +1,6 @@
+import { isCronAuthorizationValid } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type { NextRequest } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import {
@@ -10,7 +12,6 @@ import {
 import { EnkryptFailureCategorySchema, EnkryptSyncCountsSchema } from '@kilocode/db/schema-types';
 import type { EnkryptSyncCounts } from '@kilocode/db/schema-types';
 import * as z from 'zod';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { EnkryptSyncError } from '@/lib/model-stats/enkrypt-errors';
 import { syncEnkryptBenchmarks } from '@/lib/model-stats/sync-enkrypt';
 
@@ -40,8 +41,9 @@ function countMetadata(counts: EnkryptSyncCounts | undefined) {
 }
 
 export async function GET(request: NextRequest) {
+  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
   const authHeader = request.headers.get('authorization');
-  if (!CRON_SECRET || authHeader !== `Bearer ${CRON_SECRET}`) {
+  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 

@@ -7,11 +7,9 @@ let mockEventsToEmit: CloudAgentEvent[] | undefined;
 
 jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
   getEnvVariable: (name: string) =>
-    name === 'NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL' ? 'https://worker.example.com' : undefined,
-}));
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'test-secret',
+    name === 'NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL'
+      ? 'https://worker.example.com'
+      : process.env[name],
 }));
 
 jest.mock('@sentry/nextjs', () => ({
@@ -19,7 +17,7 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 jest.mock('@/lib/cloud-agent/stream-ticket', () => ({
-  signStreamTicket: jest.fn(() => ({ ticket: 'stream-ticket' })),
+  signStreamTicket: jest.fn(async () => ({ ticket: 'stream-ticket' })),
 }));
 
 jest.mock('./websocket-manager', () => ({
@@ -35,6 +33,17 @@ jest.mock('./websocket-manager', () => ({
 
 import { runSessionToCompletion, INSUFFICIENT_CREDITS_RESPONSE } from './run-session';
 import { STATUS_LOG_MAX_ENTRIES, STATUS_LOG_MAX_TOTAL_LENGTH } from './bounded-status-log';
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'test-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 describe('runSessionToCompletion', () => {
   beforeEach(() => {

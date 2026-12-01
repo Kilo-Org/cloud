@@ -13,9 +13,7 @@ export const usage: UsageRecordRequest = {
     provider: 'openrouter',
     model: 'synthetic-model',
     requested_model: 'synthetic-model',
-    cache_discount: null,
     has_error: false,
-    abuse_classification: 0,
     organization_id: null,
     inference_provider: null,
     project_id: null,
@@ -27,18 +25,13 @@ export const usage: UsageRecordRequest = {
     http_x_forwarded_for: null,
     http_x_vercel_ip_city: null,
     http_x_vercel_ip_country: null,
-    http_x_vercel_ip_latitude: null,
-    http_x_vercel_ip_longitude: null,
     http_x_vercel_ja4_digest: null,
     system_prompt_length: null,
     http_user_agent: 'synthetic-private-user-agent 🙂',
     max_tokens: null,
-    has_middle_out_transform: null,
     status_code: 200,
-    upstream_id: null,
     finish_reason: 'stop',
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     is_byok: null,
     is_user_byok: false,
@@ -63,5 +56,5 @@ export const usage: UsageRecordRequest = {
   posthog_distinct_id: null,
 };
 
-/** The usage as sent to the queue or the writer: with the retired metadata keys as null. */
+/** The usage as sent to the queue or the writer: with the retired usage keys filled in. */
 export const wireUsage = toUsageRecordWireBody(usage);

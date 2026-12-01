@@ -1,6 +1,8 @@
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
+import { Hono } from 'hono';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class DurableObject {
@@ -32,7 +34,9 @@ import { getUserConnectionDO } from './dos/UserConnectionDO';
 import {
   SESSION_ACCESS_INVALIDATE_SCOPE,
   SESSION_INGEST_STS_AUDIENCE,
+  createInvalidateAuth,
   invalidateCredentialAcceptance,
+  type InvalidateCredentialEnv,
 } from './session-access-invalidate-auth';
 import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token.test-fixture';
 
@@ -47,10 +51,12 @@ const BODY = JSON.stringify({
 });
 
 let signer: TestSigner;
+let prefixShapedStsSigner: TestSigner;
 let invalidateOrganization: Mock<(organizationId: string) => Promise<undefined>>;
 
 beforeAll(async () => {
   signer = await testSigner();
+  prefixShapedStsSigner = await testSigner('uts-token-'.padEnd(43, 'A'));
 });
 
 beforeEach(() => {
@@ -78,7 +84,9 @@ function stubFetch() {
     vi.fn(async (input: RequestInfo | URL) => {
       const url = input instanceof Request ? input.url : String(input);
       urls.push(url);
-      if (url === JWKS_URL) return Response.json(signer.jwks);
+      if (url === JWKS_URL) {
+        return Response.json({ keys: [...signer.jwks.keys, ...prefixShapedStsSigner.jwks.keys] });
+      }
       return new Response('unexpected', { status: 599 });
     })
   );
@@ -198,6 +206,61 @@ describe.each([undefined, '', 'legacy-only'])('mode %j (the default)', mode => {
     const response = await app.request(METADATA_URL, {}, env);
     expect(response.status).toBe(404);
     expect(fetches).toEqual([]);
+  });
+});
+
+describe('invalidation while the UTS user receiver is active', () => {
+  it('refuses a UTS bearer before invalidation credentials, even with a valid shared secret', async () => {
+    const fetches = stubFetch();
+    const { env: vars, reads } = makeEnv({
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      WORKER_ENV: 'production',
+    });
+    const fixture = await createUtsFixture('production');
+    const env = { ...vars, UTS_FEED: fixture.feed };
+    const minted = await fixture.mint({
+      aud: 'session-ingest',
+      scope: 'session-ingest:sessions.read',
+    });
+    const Authorization = `Bearer ${minted}`;
+
+    expect((await call(env, { Authorization })).status).toBe(401);
+    expect((await call(env, { Authorization, 'X-Internal-Secret': SECRET })).status).toBe(401);
+    expect(reads()).toBe(0);
+    expect(fetches).toEqual([]);
+    expect(fixture.calls).toEqual({ bootstrap: 0, jwks: 0, head: 0, list: 0 });
+    expect(invalidateOrganization).not.toHaveBeenCalled();
+
+    expect((await call(env, { 'X-Internal-Secret': SECRET })).status).toBe(204);
+    expect(reads()).toBe(1);
+  });
+
+  it('still admits a valid STS bearer in an STS mode', async () => {
+    stubFetch();
+    const { env, reads } = makeEnv({
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      STS_ENVIRONMENT: 'production',
+    });
+    const response = await call(env, { Authorization: `Bearer ${await token()}` });
+    expect(response.status).toBe(204);
+    expect(reads()).toBe(0);
+    expect(invalidateOrganization).toHaveBeenCalledOnce();
+  });
+
+  it('admits a signed STS bearer whose 43-character kid starts with the UTS prefix', async () => {
+    stubFetch();
+    const { env, reads } = makeEnv({
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      STS_ENVIRONMENT: 'production',
+    });
+    const response = await call(env, {
+      Authorization: `Bearer ${await token({}, 'web', prefixShapedStsSigner)}`,
+    });
+    expect(response.status).toBe(204);
+    expect(reads()).toBe(0);
+    expect(invalidateOrganization).toHaveBeenCalledOnce();
   });
 });
 
@@ -337,20 +400,34 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
       vi.fn(async () => new Response('down', { status: 502 }))
     );
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    // `development` gets its own verifier, so no key set held from another test serves it.
+    // A fresh guard holds its own verifier, so no key set held from another test serves it.
+    const guard = createInvalidateAuth<{ Bindings: InvalidateCredentialEnv }>(async (_c, next) => {
+      await next();
+    });
+    const fresh = new Hono<{ Bindings: InvalidateCredentialEnv }>();
+    fresh.post(ROUTE, guard, c => c.json({ ok: true }));
     const { env } = makeEnv({
       SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: mode,
-      STS_ENVIRONMENT: 'development',
+      STS_ENVIRONMENT: 'production',
     });
-    const response = await call(env, {
-      Authorization: `Bearer ${await token({ iss: STS_ISSUERS.development, env: 'development' })}`,
-    });
+    const response = await fresh.request(
+      ROUTE,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          Authorization: `Bearer ${await token()}`,
+        },
+        body: BODY,
+      },
+      env
+    );
     expect(response.status).toBe(503);
     expect(response.headers.get('retry-after')).not.toBeNull();
     expect(invalidateOrganization).not.toHaveBeenCalled();
   });
 
-  it('answers 500 when STS_ENVIRONMENT is missing or has no deployment', async () => {
+  it('answers 500 when STS_ENVIRONMENT is missing or outside the set', async () => {
     stubFetch();
     vi.spyOn(console, 'error').mockImplementation(() => {});
     for (const environment of [undefined, 'prod', 'staging']) {
@@ -386,6 +463,93 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
     expect(challenge.headers.get('www-authenticate')).toContain(
       `resource_metadata="${METADATA_URL}"`
     );
+  });
+
+  it('advertises both issuer families without reading either feed on a jointly configured origin', async () => {
+    const fetches = stubFetch();
+    const { env, reads } = makeEnv(vars);
+    const fixture = await createUtsFixture('production');
+    const metadata = await app.request(
+      METADATA_URL,
+      {},
+      {
+        ...env,
+        WORKER_ENV: 'production',
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        UTS_FEED: fixture.feed,
+      }
+    );
+    expect(metadata.status).toBe(200);
+    expect(await metadata.json()).toEqual({
+      resource: 'https://ingest.kilosessions.ai',
+      authorization_servers: [ISSUER, fixture.issuer],
+      bearer_methods_supported: ['header'],
+      scopes_supported: [
+        'session-ingest:session-access.invalidate',
+        'session-ingest:sessions.read',
+        'session-ingest:sessions.write',
+        'session-ingest:sessions.share',
+      ],
+    });
+    expect(reads()).toBe(0);
+    expect(fetches).toEqual([]);
+    expect(fixture.calls).toEqual({ bootstrap: 0, jwks: 0, head: 0, list: 0 });
+  });
+
+  it('names the local origin and issuer when the deployment names the local STS', async () => {
+    const { env } = makeEnv({
+      ...vars,
+      STS_ENVIRONMENT: 'staging',
+      STS_ISSUER: 'http://localhost:8825',
+    });
+    const metadata = await app.request(
+      'https://attacker.example/.well-known/oauth-protected-resource',
+      {},
+      env
+    );
+    expect(metadata.status).toBe(200);
+    expect(await metadata.json()).toMatchObject({
+      resource: 'http://localhost:8800',
+      authorization_servers: ['http://localhost:8825'],
+    });
+  });
+
+  it('serves the respective local STS and UTS documents when their resource origins differ', async () => {
+    const fetches = stubFetch();
+    const { env, reads } = makeEnv({
+      ...vars,
+      STS_ENVIRONMENT: 'staging',
+      STS_ISSUER: 'http://localhost:8825',
+    });
+    const fixture = await createUtsFixture('development');
+    const dualEnv = {
+      ...env,
+      WORKER_ENV: 'development',
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      UTS_FEED: fixture.feed,
+    };
+    const path = '/.well-known/oauth-protected-resource';
+    const sts = await app.request(`http://localhost:8800${path}`, {}, dualEnv);
+    const uts = await app.request(`http://localhost:8821${path}`, {}, dualEnv);
+    expect(sts.status).toBe(200);
+    expect(await sts.json()).toMatchObject({
+      resource: 'http://localhost:8800',
+      authorization_servers: ['http://localhost:8825'],
+      scopes_supported: ['session-ingest:session-access.invalidate'],
+    });
+    expect(uts.status).toBe(200);
+    expect(await uts.json()).toMatchObject({
+      resource: 'http://localhost:8821',
+      authorization_servers: [fixture.issuer],
+      scopes_supported: [
+        'session-ingest:sessions.read',
+        'session-ingest:sessions.write',
+        'session-ingest:sessions.share',
+      ],
+    });
+    expect(reads()).toBe(0);
+    expect(fetches).toEqual([]);
+    expect(fixture.calls).toEqual({ bootstrap: 0, jwks: 0, head: 0, list: 0 });
   });
 
   it('leaves the other internal routes on the shared secret', async () => {

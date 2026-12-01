@@ -20,12 +20,8 @@ permissions:
 # - RUNNER_LARGE_LABEL=blacksmith-8vcpu-ubuntu-2404
 jobs:
   changes:
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
-    # 10 not 5: the Blacksmith checkout's mirror refresh took ~400 s (3 x 120 s
-    # fetch attempts plus waits) in a slowdown, and that post step had no room in
-    # a 5 minute budget, so it cancelled this required gate and every check that
-    # needs it — which cancels the CI run that admits a production deploy.
-    # The actions/checkout below drops the mirror refresh.
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    # Allow for a cold partial clone and GitHub API paging.
     timeout-minutes: 10
     # dorny/paths-filter lists the pull request's changed files through the API.
     permissions:
@@ -88,8 +84,11 @@ jobs:
       # `github.event.before`, and no blobs up front: the diff is tree-only,
       # while the objects `scripts/affected-workspaces.mjs` reads come from the
       # public repository on demand.
-      # actions/checkout has no Blacksmith mirror to refresh.
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      # The pinned checkout skips its Git mirror when BLACKSMITH_VM_ID is
+      # empty. Scope that to checkout so other actions still see Blacksmith.
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           fetch-depth: 0
           filter: blob:none
@@ -177,6 +176,8 @@ jobs:
         if: steps.filter_resources.outputs.resources == 'true' || steps.filter_resources_retry.outputs.resources == 'true' || steps.resources_base.outputs.manifests == 'true'
         run: pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts
 
+      # The browser ACL inventory is checked by plugin-contract, not built or
+      # imported by any workspace. Product path filters exclude that file alone.
       - name: Detect changes
         id: filter
         continue-on-error: true
@@ -198,7 +199,7 @@ jobs:
               - 'apps/web/jest.config.ts'
               - 'apps/web/postcss.config.mjs'
               - 'apps/web/sentry.*'
-              - 'packages/db/**'
+              - 'packages/db/!(src/browser-acl-inventory.tsv)'
               - 'packages/encryption/**'
               - 'packages/trpc/**'
               - 'packages/web-shared/**'
@@ -217,7 +218,7 @@ jobs:
               - 'apps/ai-gateway/**'
               - 'apps/web/.env'
               - 'apps/web/.env.test'
-              - 'packages/**'
+              - 'packages/!(db/src/browser-acl-inventory.tsv)'
               - '.github/workflows/ci.yml'
               - 'package.json'
               - 'pnpm-lock.yaml'
@@ -244,7 +245,7 @@ jobs:
               - 'apps/web/jest.config.ts'
               - 'apps/web/postcss.config.mjs'
               - 'apps/web/sentry.*'
-              - 'packages/db/**'
+              - 'packages/db/!(src/browser-acl-inventory.tsv)'
               - 'packages/encryption/**'
               - 'packages/trpc/**'
               - 'packages/web-shared/**'
@@ -263,7 +264,7 @@ jobs:
               - 'apps/ai-gateway/**'
               - 'apps/web/.env'
               - 'apps/web/.env.test'
-              - 'packages/**'
+              - 'packages/!(db/src/browser-acl-inventory.tsv)'
               - '.github/workflows/ci.yml'
               - 'package.json'
               - 'pnpm-lock.yaml'
@@ -350,7 +351,7 @@ jobs:
           filters: |
             session_sync:
               - 'services/session-sync/**'
-              - 'packages/db/**'
+              - 'packages/db/!(src/browser-acl-inventory.tsv)'
               - 'packages/worker-utils/**'
               - '.github/workflows/ci.yml'
               - 'pnpm-lock.yaml'
@@ -362,7 +363,7 @@ jobs:
           filters: |
             session_sync:
               - 'services/session-sync/**'
-              - 'packages/db/**'
+              - 'packages/db/!(src/browser-acl-inventory.tsv)'
               - 'packages/worker-utils/**'
               - '.github/workflows/ci.yml'
               - 'pnpm-lock.yaml'
@@ -486,15 +487,17 @@ jobs:
               - 'services/*/wrangler.jsonc'
               - 'services/notifications/src/secrets.ts'
               - 'services/sts/policy/notifications.yaml'
+              - 'services/sts/policy/ci-kilo-mcp-release.yaml'
+              - 'services/sts/src/policy/registry.ts'
               - 'services/auto-routing/.dev.vars.example'
               - 'services/container-usage-meter/.dev.vars.example'
               - 'services/cloud-agent-next/test/e2e/**'
               - '.github/workflows/mobile-native-build.yml'
               - '.github/workflows/extension-store-release.yml'
               - '.github/workflows/kilo-mcp-release.yml'
-              - '.github/workflows/runtime-copy.yml'
+              - '.github/workflows/deploy-production.yml'
               - 'apps/extension/wxt.config.ts'
-              - 'packages/db/**'
+              - 'packages/db/!(src/browser-acl-inventory.tsv)'
               - 'packages/worker-utils/**'
               - 'packages/session-ingest-contracts/**'
               - 'package.json'
@@ -522,15 +525,17 @@ jobs:
               - 'services/*/wrangler.jsonc'
               - 'services/notifications/src/secrets.ts'
               - 'services/sts/policy/notifications.yaml'
+              - 'services/sts/policy/ci-kilo-mcp-release.yaml'
+              - 'services/sts/src/policy/registry.ts'
               - 'services/auto-routing/.dev.vars.example'
               - 'services/container-usage-meter/.dev.vars.example'
               - 'services/cloud-agent-next/test/e2e/**'
               - '.github/workflows/mobile-native-build.yml'
               - '.github/workflows/extension-store-release.yml'
               - '.github/workflows/kilo-mcp-release.yml'
-              - '.github/workflows/runtime-copy.yml'
+              - '.github/workflows/deploy-production.yml'
               - 'apps/extension/wxt.config.ts'
-              - 'packages/db/**'
+              - 'packages/db/!(src/browser-acl-inventory.tsv)'
               - 'packages/worker-utils/**'
               - 'packages/session-ingest-contracts/**'
               - 'package.json'
@@ -553,7 +558,7 @@ jobs:
             test_scripts_db:
               - 'services/session-ingest/**'
               - 'services/container-usage-meter/**'
-              - 'packages/db/**'
+              - 'packages/db/!(src/browser-acl-inventory.tsv)'
               - 'packages/encryption/**'
               - 'packages/app-shared/**'
               - 'packages/notifications/**'
@@ -574,7 +579,7 @@ jobs:
             test_scripts_db:
               - 'services/session-ingest/**'
               - 'services/container-usage-meter/**'
-              - 'packages/db/**'
+              - 'packages/db/!(src/browser-acl-inventory.tsv)'
               - 'packages/encryption/**'
               - 'packages/app-shared/**'
               - 'packages/notifications/**'
@@ -670,7 +675,7 @@ jobs:
   ci-wiring:
     needs: changes
     if: needs.changes.outputs.wiring == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -732,8 +737,6 @@ jobs:
           scripts/workflow-fingerprint.test.mjs
           scripts/main-workflow-failure.test.mjs
           scripts/production-deploy-failure.test.mjs
-          scripts/copy-secrets-to-infisical.test.mjs
-          scripts/copy-ci-secrets-oidc.test.mjs
           scripts/meta-janitor-approve.test.mjs
           scripts/mobile-sbom-workflow.test.mjs
           scripts/sts-deployment-watch.test.mjs
@@ -759,21 +762,18 @@ jobs:
   # carry an exact exception (scripts/verifier-inventory.test.mjs). All of them
   # read product files rather than the workflows, so a path filter that gates
   # them would have to name those product paths. This job therefore runs on
-  # every run, installs nothing (the inventory suite imports only Node
-  # built-ins), and the required `test` job needs it, so a drift still blocks
-  # the merge.
+  # every run alongside path detection. It installs nothing, and the required
+  # `test` job needs it, so a drift still blocks the merge.
   plugin-contract:
-    needs: changes
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
-    # 10 not 5: the Blacksmith checkout's mirror refresh took ~400 s (3 x 120 s
-    # fetch attempts plus waits) in a slowdown, and that post step had no room in
-    # a 5 minute budget, which cancelled this required check.
-    # The actions/checkout below drops the mirror refresh.
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    # Allow for a cold checkout and inventory scan.
     timeout-minutes: 10
     steps:
       # The checks read product files at this commit only.
-      # actions/checkout has no Blacksmith mirror to refresh.
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      # Keep the Blacksmith mirror refresh off this required check.
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           # Nothing here pushes, and the repository is public.
           persist-credentials: false
@@ -793,7 +793,7 @@ jobs:
         run: node --test scripts/verifier-inventory.test.mjs
 
       - name: Browser ACL inventory
-        run: node --test scripts/browser-acl-inventory.test.mjs
+        run: node --test scripts/browser-acl-inventory.test.mjs scripts/browser-acl-inventory-fix.test.mjs
 
   # One producer for the tRPC declarations. Both matrices used to run the
   # trpc-declarations action behind `matrix.group == 'trpc'`, so a cache miss
@@ -807,7 +807,7 @@ jobs:
     # job. The web and packages typecheck rows and the lint-rest row run in
     # jobs that need `changes` alone and never read packages/trpc/dist.
     if: contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') || contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc')
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -857,7 +857,7 @@ jobs:
     name: typecheck (${{ matrix.group }})
     # tsgo loads the whole web program, which outgrows the 8 GB of the default
     # 2 vCPU runner. The 4 vCPU runner has 16 GB.
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -901,7 +901,7 @@ jobs:
     name: typecheck (trpc)
     # tsgo loads the whole web program, which outgrows the 8 GB of the default
     # 2 vCPU runner. The 4 vCPU runner has 16 GB.
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -945,7 +945,7 @@ jobs:
   typecheck:
     needs: [changes, typecheck-groups, typecheck-trpc]
     if: ${{ !cancelled() }}
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
     steps:
       - name: Check typecheck results
@@ -968,7 +968,7 @@ jobs:
         group: ${{ fromJSON(needs.changes.outputs.lint_groups_non_trpc) }}
     name: lint (${{ matrix.group }})
     # Type-aware lint loads the same program as the typecheck groups.
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1006,7 +1006,7 @@ jobs:
     if: always() && needs.changes.result == 'success' && contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc')
     name: lint (trpc)
     # Type-aware lint loads the same program as the typecheck groups.
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1048,7 +1048,7 @@ jobs:
   lint:
     needs: [changes, lint-groups, lint-trpc]
     if: ${{ !cancelled() }}
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
     steps:
       - name: Check lint results
@@ -1065,7 +1065,7 @@ jobs:
   # kilo-app-ci.yml add no formatter job of their own). It reads no output of
   # `changes`, so it starts with the run and reports an independent result.
   format-check:
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1097,7 +1097,7 @@ jobs:
   drizzle-check:
     needs: changes
     if: fromJSON(needs.changes.outputs.affected).full || contains(fromJSON(needs.changes.outputs.affected).packages, '@kilocode/db')
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1134,7 +1134,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4]
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-24.04-8core' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 30
 
     services:
@@ -1221,7 +1221,7 @@ jobs:
     # The Postgres regressions ran on the large runner in the job this one
     # replaces. The builder cleanup test drives two claims against the same
     # rows, so keep the runner it was written for.
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-24.04-8core' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 30
 
     services:
@@ -1327,7 +1327,7 @@ jobs:
   dependency-cycle-check:
     needs: changes
     if: needs.changes.outputs.kilocode_backend == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1377,7 +1377,7 @@ jobs:
       - build-ai-gateway
       - build-ai-gateway-secure-proxy
     if: ${{ !cancelled() }}
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
     steps:
       - name: Check test results
@@ -1392,7 +1392,7 @@ jobs:
   build:
     needs: changes
     if: needs.changes.outputs.kilocode_backend == 'true'
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-24.04-8core' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 30
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1464,7 +1464,7 @@ jobs:
   build-ai-gateway:
     needs: changes
     if: needs.changes.outputs.ai_gateway == 'true' && (fromJSON(needs.changes.outputs.affected).full || contains(fromJSON(needs.changes.outputs.affected).packages, 'ai-gateway'))
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1527,7 +1527,7 @@ jobs:
   build-ai-gateway-secure-proxy:
     needs: changes
     if: needs.changes.outputs.ai_gateway_secure_proxy == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1572,7 +1572,7 @@ jobs:
         # its own part.
         part: ${{ fromJSON(needs.changes.outputs.cloud_agent_next_parts) }}
     name: cloud-agent-next (${{ matrix.part }})
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-24.04-8core' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 15
 
     env:
@@ -1695,7 +1695,7 @@ jobs:
   harness-sdk:
     needs: changes
     if: needs.changes.outputs.harness_sdk == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1744,9 +1744,8 @@ jobs:
   mobile-diagram-host:
     needs: changes
     if: needs.changes.outputs.mobile_diagram_host == 'true'
-    # Repo variables are not exposed to fork pull requests, and ubuntu-latest is
-    # now 26.04, where the pinned Playwright has no Chromium build.
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-24.04' }}
+    # The pinned Playwright has a Chromium build for Ubuntu 24.04.
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1796,7 +1795,7 @@ jobs:
   session-sync-postgres:
     needs: changes
     if: needs.changes.outputs.session_sync == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
 
     services:
@@ -1854,7 +1853,7 @@ jobs:
   uts-postgres:
     needs: changes
     if: needs.changes.outputs.uts == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
 
     services:
@@ -1917,6 +1916,25 @@ jobs:
       - name: Run UTS identity-store tests
         run: pnpm --filter cloudflare-uts test:postgres
 
+      - name: Exercise UTS issuance receipts over local HTTP
+        env:
+          UTS_PG_CONTAINER: ${{ job.services.postgres.id }}
+          UTS_MIGRATION_DATABASE_URL: postgres://uts_admin:uts-local-admin@127.0.0.1:5432/uts
+          UTS_E2E_ADMIN_URL: postgres://uts_admin:uts-local-admin@127.0.0.1:5432/uts
+          UTS_E2E_BASE_URL: http://127.0.0.1:9291/
+          UTS_E2E_INSPECTOR_PORT: '9292'
+          CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: postgres://uts_app_a:uts-fixture-app@127.0.0.1:5432/uts
+          CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: postgres://uts_pat_a:uts-fixture-pat@127.0.0.1:5432/uts
+          CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: postgres://uts_reader_a:uts-fixture-reader@127.0.0.1:5432/uts
+        run: |
+          pnpm --filter cloudflare-uts db:migrate
+          docker exec -i "$UTS_PG_CONTAINER" psql -qX -v ON_ERROR_STOP=1 -U postgres -d uts <<'SQL'
+          ALTER ROLE uts_app_a PASSWORD 'uts-fixture-app';
+          ALTER ROLE uts_pat_a PASSWORD 'uts-fixture-pat';
+          ALTER ROLE uts_reader_a PASSWORD 'uts-fixture-reader';
+          SQL
+          pnpm --filter cloudflare-uts test:issuance-receipts
+
   workspace-tests:
     needs: changes
     if: ${{ needs.changes.outputs.workspace_matrix != '[]' }}
@@ -1925,7 +1943,7 @@ jobs:
       matrix:
         workspace: ${{ fromJson(needs.changes.outputs.workspace_matrix) }}
     name: test (${{ matrix.workspace.name }})
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3

@@ -44,14 +44,14 @@ function parseGitHubBotLinkState(
   };
 }
 
-export function createGitHubBotLinkState(
+export async function createGitHubBotLinkState(
   userId: string,
   installationId: string,
   callbackPath = '/github/link',
   githubAppType?: 'standard' | 'lite',
   platformIntegrationId?: string
-): string {
-  return createSignedToken({
+): Promise<string> {
+  return await createSignedToken({
     userId,
     installationId,
     callbackPath,
@@ -60,8 +60,10 @@ export function createGitHubBotLinkState(
   });
 }
 
-export function verifyGitHubBotLinkState(state: string | null): VerifiedGitHubBotLinkState | null {
-  return verifySignedToken(state, {
+export async function verifyGitHubBotLinkState(
+  state: string | null
+): Promise<VerifiedGitHubBotLinkState | null> {
+  return await verifySignedToken(state, {
     ttlSeconds: STATE_TTL_SECONDS,
     parse: parseGitHubBotLinkState,
   });

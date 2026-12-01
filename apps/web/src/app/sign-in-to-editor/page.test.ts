@@ -54,7 +54,7 @@ describe('RedirectPage', () => {
       urlScheme: 'kilo',
       logoSrc: '/vscode.svg',
     });
-    mockGenerateApiToken.mockReturnValue('minted-token');
+    mockGenerateApiToken.mockResolvedValue('minted-token');
   });
 
   it('does not issue an API token when the session credential guard redirects', async () => {

@@ -1,14 +1,8 @@
+import { setImmediate } from 'node:timers/promises';
 import { NextRequest } from 'next/server';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 const mockCaptureException = jest.fn();
-let mockHealthSecret = 'test-monitor-secret';
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
-  get CODE_REVIEW_HEALTH_SECRET() {
-    return mockHealthSecret;
-  },
-}));
 
 jest.mock('@sentry/nextjs', () => ({
   captureException: (...args: unknown[]) => mockCaptureException(...args),
@@ -47,7 +41,7 @@ describe('GET /api/code-reviews/up', () => {
   beforeEach(async () => {
     await db.delete(cloud_agent_code_reviews).where(sql`true`);
     mockCaptureException.mockReset();
-    mockHealthSecret = 'test-monitor-secret';
+    process.env.CODE_REVIEW_HEALTH_SECRET = 'test-monitor-secret';
     clock += 61_000;
     jest.spyOn(Date, 'now').mockImplementation(() => clock);
   });
@@ -101,6 +95,20 @@ describe('GET /api/code-reviews/up', () => {
     await expect(response.json()).resolves.toEqual({ healthy: false });
   });
 
+  it('accepts the selected review probe key instead of the environment key', async () => {
+    installServerSecretRead(
+      Object.assign(async () => 'selected-review-key', {
+        fromSts: (name: string) => name === 'CODE_REVIEW_HEALTH_SECRET',
+      })
+    );
+    try {
+      expect((await GET(makeRequest())).status).toBe(401);
+      expect((await GET(makeRequest('selected-review-key'))).status).toBe(200);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
+  });
+
   it('returns healthy when no detectors trip', async () => {
     const response = await GET(makeRequest());
 
@@ -117,7 +125,7 @@ describe('GET /api/code-reviews/up', () => {
   });
 
   it('requires monitor configuration', async () => {
-    mockHealthSecret = '';
+    process.env.CODE_REVIEW_HEALTH_SECRET = '';
     const transactionSpy = jest.spyOn(db, 'transaction');
     const response = await GET(makeRequest());
 
@@ -173,6 +181,7 @@ describe('GET /api/code-reviews/up', () => {
     const first = GET(makeRequest());
     const second = GET(makeRequest());
     try {
+      await setImmediate();
       expect(transactionSpy).toHaveBeenCalledTimes(2);
     } finally {
       release();

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { RELAY_INTERVAL_MS, RELAY_MAX_BACKOFF_MS } from '../../src/audit/relay-schedule';
 import { getAuditRelayStub } from '../../src/dos/stubs';
 import type { UtsAuditRelayDO } from '../../src/dos/UtsAuditRelayDO';
+import type { Env } from '../../src/env';
 import { startRelays } from '../../src/scheduled';
 import { config, env } from './test-env';
 
@@ -26,6 +27,28 @@ describe('the cron starting the relays', () => {
     } finally {
       errors.mockRestore();
     }
+  });
+
+  it('retries a failed arm on a fresh stub without restarting successful shards', async () => {
+    const transient = Object.assign(new Error('lost response'), { retryable: true });
+    const initial = vi.fn(async () => {
+      throw transient;
+    });
+    const armed = vi.fn(async () => true);
+    const getByName = vi.fn((name: string) => ({
+      ensureStarted: name.endsWith(':0') && initial.mock.calls.length === 0 ? initial : armed,
+    }));
+    const target = {
+      ...env,
+      UTS_AUDIT_RELAY_DO: { getByName } as unknown as Env['UTS_AUDIT_RELAY_DO'],
+    };
+    await startRelays(target, config);
+    expect(getByName).toHaveBeenCalledTimes(9);
+    expect(getByName).toHaveBeenLastCalledWith('development:audit-relay:0', {
+      locationHint: 'weur',
+    });
+    expect(initial).toHaveBeenCalledTimes(1);
+    expect(armed).toHaveBeenCalledTimes(8);
   });
 
   it('logs nothing when every relay object starts', async () => {
@@ -63,14 +86,33 @@ describe('audit relay objects', () => {
     }
   });
 
+  it('does not arm a second alarm while a run is still in progress', async () => {
+    const stub = getAuditRelayStub(env, config, 5);
+    await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.deleteAlarm();
+      const resume = Promise.withResolvers<void>();
+      const get = state.storage.get.bind(state.storage);
+      const pending = vi.spyOn(state.storage, 'get').mockImplementationOnce(async (...args) => {
+        await resume.promise;
+        return await get(...args);
+      });
+      const run = instance.alarm();
+      try {
+        expect(await instance.ensureStarted()).toBe(true);
+        expect(await state.storage.getAlarm()).toBeNull();
+      } finally {
+        resume.resolve();
+        pending.mockRestore();
+        await run;
+      }
+      expect(await state.storage.getAlarm()).toBeGreaterThan(Date.now());
+    });
+  });
+
   it('refuse an object not created under an audit relay name', async () => {
-    const stub = env.UTS_AUDIT_RELAY_DO.get(
-      env.UTS_AUDIT_RELAY_DO.idFromName('development:audit-relay:9')
-    );
+    const stub = env.UTS_AUDIT_RELAY_DO.getByName('development:audit-relay:9');
     expect(await stub.ensureStarted()).toBe(false);
-    const other = env.UTS_AUDIT_RELAY_DO.get(
-      env.UTS_AUDIT_RELAY_DO.idFromName('staging:audit-relay:1')
-    );
+    const other = env.UTS_AUDIT_RELAY_DO.getByName('staging:audit-relay:1');
     expect(await other.ensureStarted()).toBe(false);
   });
 

@@ -14,11 +14,11 @@ import { sendUpstreamAttemptWithByokFailover } from '@kilocode/web-shared/lib/ai
 import type { SendUpstreamAttemptResult } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-attempt';
 import { debugSaveProxyRequest } from '@kilocode/web-shared/lib/debugUtils';
 import { setTag, startInactiveSpan } from '@sentry/nextjs';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { isOwnerByokModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/owner-byok-model-id';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import {
   findCustomLlm,
@@ -39,12 +39,15 @@ import { logUnrewrittenResponse } from '@kilocode/web-shared/lib/ai-gateway/rewr
 import { isAnonymousContext } from '@kilocode/web-shared/lib/anonymous';
 import { AUTO_DECISION_HEADER } from '@kilocode/auto-routing-contracts';
 import type { MicrodollarUsageContext } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
-import {
-  getMaxTokens,
-  hasMiddleOutTransform,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
+import { getMaxTokens } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
 import { redactProviderHints } from '@kilocode/auto-routing-contracts';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import {
+  byokOwner,
+  getStoredByokKeys,
+  NO_STORED_BYOK_KEYS,
+  type StoredByokKeys,
+} from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { getOrganizationGroupPolicyContext } from '@kilocode/web-shared/lib/organizations/organization-group-policy-context.server';
 import { evaluateEffectiveModelAccessPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import {
@@ -161,16 +164,19 @@ export async function handleLlmProxyRequest(
   // A benchmark case request is authenticated by its signed assignment and is bounded by the
   // Worker's per-case concurrency, so it is not subject to the per-account inference cap: its
   // bearer is not a user token and an IP-keyed allowance would count every case as one account.
+  const gatewayBearer = benchmark ? undefined : await resolveGatewayBearer(request.headers);
   if (!benchmark) {
     // Cap the account before this function starts any database work. Every WAF
     // rule in front of this route counts per IP, so an actor rotating addresses
     // buys one allowance per address; this one counts the account itself.
     //
-    // The cap has to sit above `getUserFromAuth`, not below it. Auth resolves the
-    // account with a read-replica query, so a cap placed after auth still spends a
-    // connection on every flooded request. The key comes from the signed token
-    // instead, which costs no query.
-    const accountRateLimited = await gatewayAccountRateLimitRejection(request, rawIpAddress);
+    // Account authorization reads the replica, so the cap must run before that
+    // query. A signed legacy bearer or a verified UTS subject keys the cap.
+    const accountRateLimited = await gatewayAccountRateLimitRejection(
+      request,
+      rawIpAddress,
+      gatewayBearer
+    );
     if (accountRateLimited) return accountRateLimited;
   }
 
@@ -182,10 +188,7 @@ export async function handleLlmProxyRequest(
   // this function runs.
   const callerPromise: Promise<GatewayCaller> = benchmark
     ? resolveBenchmarkCaller(benchmark.assignment)
-    : getUserFromAuth({
-        adminOnly: false,
-        expectedAudience: KILO_GATEWAY_AUDIENCE,
-      }).then(auth =>
+    : getGatewayUserFromAuth(request.headers, gatewayBearer).then(auth =>
         resolveGatewayCaller(auth, { allowAnonymous: true, ipAddress: rawIpAddress })
       );
   // Invalid requests return before anything awaits auth. Keep those paths from
@@ -244,6 +247,14 @@ export async function handleLlmProxyRequest(
   const organizationGroupPolicyPromise = organizationGroupContextPromise.then(
     context => context && evaluateEffectiveModelAccessPolicy(context)
   );
+  // Model resolution and provider selection both consult the caller's keys; read them once, lazily.
+  let storedByokKeys: Promise<StoredByokKeys> | undefined;
+  const loadStoredByokKeys = () =>
+    (storedByokKeys ??= callerPromise.then(caller =>
+      caller.kind === 'signed-in'
+        ? getStoredByokKeys(readDb, byokOwner(caller.user.id, caller.organizationId))
+        : NO_STORED_BYOK_KEYS
+    ));
   // Some early returns do not await organization policy. Keep those paths from
   // surfacing policy-context failures as unhandled rejections.
   void organizationGroupPolicyPromise.catch(() => {});
@@ -330,6 +341,7 @@ export async function handleLlmProxyRequest(
     callerPromise,
     balanceAndSettingsPromise,
     organizationGroupPolicyPromise,
+    loadStoredByokKeys,
   });
   // An unavailable router yields to the caller's auth failure and still owes classifier cost, so
   // it is answered after admission.
@@ -359,8 +371,12 @@ export async function handleLlmProxyRequest(
   const servedModelLowerCased = (
     await resolveOpenRouterModelAlias(effectiveModelIdLowerCased)
   ).toLowerCase();
-  // Anonymous callers cannot use private custom LLMs, so those are never publicly free.
-  const isPubliclyFreeModel = !isPrivateCustomLlm && isFreeModel(servedModelLowerCased);
+  // Anonymous callers cannot use private custom LLMs, so those are never publicly free, and
+  // neither are ids a BYOK key's owner pays for.
+  const isPubliclyFreeModel =
+    !isPrivateCustomLlm &&
+    isFreeModel(servedModelLowerCased) &&
+    !(await isOwnerByokModelId(effectiveModelIdLowerCased));
 
   // Bouncer takes a bare IP literal. Normalize once here and reuse the value for
   // the report-only decide call and the usage event, which share this request.
@@ -453,6 +469,7 @@ export async function handleLlmProxyRequest(
     markPayerRefusal: benchmark
       ? (reason: 'payment_refused' | 'payer_unavailable') => benchmarkRefusalResponse(reason, false)
       : undefined,
+    loadStoredByokKeys,
   });
   if (!providerPolicy.ok) return providerPolicy.response;
   const { route, failoverRoutes, isNonTrialEnterprise, dataRegion } = providerPolicy;
@@ -484,7 +501,6 @@ export async function handleLlmProxyRequest(
     custom_llm_pricing: route.customLlmPricing ?? customLlm?.definition.pricing ?? null,
     promptInfo,
     max_tokens: getMaxTokens(requestBodyParsed),
-    has_middle_out_transform: hasMiddleOutTransform(requestBodyParsed),
     reasoning_setting: extractReasoningSetting(requestBodyParsed.body),
     isStreaming: requestBodyParsed.body.stream === true,
     user_byok: !!route.userByok,

@@ -2,6 +2,7 @@ import { verifyAppleJwtWithJwks, AppleJwtClientError } from '@/lib/auth/apple-jw
 import { OAuth2Client } from 'google-auth-library';
 import type jwt from 'jsonwebtoken';
 import { createHash } from 'node:crypto';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 // The app-wide `jsonwebtoken` module augmentation (see types/next-auth.d.ts) adds
 // kiloUserId/version to JwtPayload for internal service tokens; irrelevant to Apple's
@@ -16,14 +17,10 @@ jest.mock('google-auth-library');
 // GOOGLE_IOS_CLIENT_ID is mutable (via the getter) so a test can simulate it being unset.
 const mockConfig = {
   GOOGLE_IOS_CLIENT_ID: 'ios-client-id',
-  GOOGLE_CLIENT_SECRET: 'web-client-secret',
   APPLE_APP_BUNDLE_ID: 'com.kilocode.kiloapp',
 };
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   GOOGLE_CLIENT_ID: 'web-client-id',
-  get GOOGLE_CLIENT_SECRET() {
-    return mockConfig.GOOGLE_CLIENT_SECRET;
-  },
   get GOOGLE_IOS_CLIENT_ID() {
     return mockConfig.GOOGLE_IOS_CLIENT_ID;
   },
@@ -37,9 +34,10 @@ jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
 jest.mock('@sentry/nextjs', () => ({
   captureMessage: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { set: jest.fn(), multi: jest.fn() },
-}));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = { set: jest.fn(), multi: jest.fn() };
+  return { redisClient, getRedisClient: async () => redisClient };
+});
 jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
   isReleaseToggleEnabled: jest.fn(async () => true),
 }));
@@ -52,7 +50,10 @@ import {
   NonceStoreUnavailableError,
 } from './native-id-tokens';
 import { GOOGLE_CLIENT_ID, GOOGLE_IOS_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import type { RedisClient } from '@kilocode/web-shared/lib/redis';
+const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
+  '@kilocode/web-shared/lib/redis'
+);
 import { isReleaseToggleEnabled } from '@kilocode/web-shared/lib/posthog-feature-flags';
 import { captureMessage } from '@sentry/nextjs';
 
@@ -804,13 +805,18 @@ describe('verifyNativeGoogleIdToken', () => {
 describe('exchangeNativeGoogleAuthCode', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockConfig.GOOGLE_CLIENT_SECRET = 'web-client-secret';
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      GOOGLE_CLIENT_SECRET: 'web-client-secret',
+    });
     jest.mocked(redisClient.set).mockResolvedValue('OK');
     // Every exchange fetches the certificates before it redeems the code, so
     // each case starts with a served set. A case that exercises the fault
     // overrides this with its own rejection.
     mockGetFederatedSignonCertsAsync.mockResolvedValue({ certs: { key: 'certificate' } });
   });
+
+  afterEach(() => jest.restoreAllMocks());
 
   it('exchanges a serverAuthCode and returns verified Google user data', async () => {
     mockGetToken.mockResolvedValue({
@@ -878,12 +884,12 @@ describe('exchangeNativeGoogleAuthCode', () => {
     );
   });
 
-  it('propagates network errors from getToken without wrapping (5xx path)', async () => {
-    const networkError = new Error('connect ECONNREFUSED');
-    // No response property → network/infra failure.
-    mockGetToken.mockRejectedValue(networkError);
+  it('keeps token-exchange network failures retryable without exposing request details', async () => {
+    mockGetToken.mockRejectedValue(new Error('network failed for web-client-secret'));
 
-    await expect(exchangeNativeGoogleAuthCode('auth-code')).rejects.toBe(networkError);
+    await expect(exchangeNativeGoogleAuthCode('auth-code')).rejects.toEqual(
+      new Error('Google authorization code exchange unavailable')
+    );
   });
 
   it('throws NativeIdTokenError when token response has no id_token', async () => {
@@ -951,12 +957,22 @@ describe('exchangeNativeGoogleAuthCode', () => {
     expect(mockGetToken).toHaveBeenCalledWith('auth-code');
   });
 
+  it('does not redeem the code when the selected Google credential is denied', async () => {
+    const prior = globalThis.__kilocodeServerSecretRead;
+    const denied = new Error('credential unavailable');
+    const read = jest.fn().mockRejectedValue(denied);
+    installServerSecretRead(read);
+    try {
+      await expect(exchangeNativeGoogleAuthCode('auth-code')).rejects.toBe(denied);
+      expect(read).toHaveBeenCalledWith('GOOGLE_CLIENT_SECRET', 'web-client-secret');
+      expect(mockGetToken).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = prior;
+    }
+  });
+
   it('throws a plain Error when credentials are not configured', async () => {
-    mockConfig.GOOGLE_CLIENT_SECRET = '';
-    // Reset the module-level mock to match (jest mocks persist across tests)
-    // Use a separate require approach — actually, the mockConfig is the source
-    // of truth for the getter.  The function reads GOOGLE_CLIENT_SECRET at
-    // call time, so this should work.
+    delete process.env.GOOGLE_CLIENT_SECRET;
     await expect(exchangeNativeGoogleAuthCode('auth-code')).rejects.toThrow(
       'GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET is not configured'
     );

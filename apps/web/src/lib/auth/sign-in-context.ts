@@ -4,7 +4,7 @@ import { isIP } from 'node:net';
 import { eq, sql, type SQL } from 'drizzle-orm';
 import * as z from 'zod';
 import { kilocode_users } from '@kilocode/db/schema';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { callerAddressOrNull } from '@/lib/auth/caller-address';
 import { getPostgresErrorCode } from '@/lib/db-errors';
@@ -161,12 +161,15 @@ export function deriveSignInContextKey(serverSecret: string): SignInContextKey {
   return { id, secret };
 }
 
-let currentKey: SignInContextKey | undefined;
+let currentKey: { source: string; key: SignInContextKey } | undefined;
 
-/** The digest key under the current session secret. */
-export function currentSignInContextKey(): SignInContextKey {
-  currentKey ??= deriveSignInContextKey(NEXTAUTH_SECRET);
-  return currentKey;
+/** The digest key under the current session secret, re-derived when the read secret changes. */
+export async function currentSignInContextKey(): Promise<SignInContextKey> {
+  const secret = await readNextAuthSecret();
+  if (currentKey?.source !== secret) {
+    currentKey = { source: secret, key: deriveSignInContextKey(secret) };
+  }
+  return currentKey.key;
 }
 
 /**
@@ -247,7 +250,7 @@ export async function recordSignInContext(params: {
   key?: SignInContextKey;
 }): Promise<SignInContextDecision> {
   const { userId, device, network } = params;
-  const key = params.key ?? currentSignInContextKey();
+  const key = params.key ?? (await currentSignInContextKey());
   const deviceKeyHash = hashSignInDevice(key, userId, device);
   const networkKeyHash = network === null ? null : hashSignInKey(key, userId, 'network', network);
   const now = params.now ?? new Date();
@@ -408,7 +411,7 @@ export async function pruneSignInContexts(params?: {
   now?: Date;
   key?: SignInContextKey;
 }): Promise<SignInContextPruneResult> {
-  const key = params?.key ?? currentSignInContextKey();
+  const key = params?.key ?? (await currentSignInContextKey());
   const now = params?.now ?? new Date();
   const cutoff = new Date(now.getTime() - SIGN_IN_CONTEXT_RETENTION_MS).toISOString();
 

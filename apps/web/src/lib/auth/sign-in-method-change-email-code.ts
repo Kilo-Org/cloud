@@ -3,7 +3,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { createHmac, randomInt, randomUUID, timingSafeEqual } from 'crypto';
 import { magic_link_tokens } from '@kilocode/db/schema';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import {
@@ -53,8 +53,8 @@ export type SignInMethodChangeCodeBinding = {
  * session. It is keyed by the server secret, so a database leak does not let
  * a person test codes offline.
  */
-function hashCode(binding: SignInMethodChangeCodeBinding, code: string): string {
-  return createHmac('sha256', NEXTAUTH_SECRET)
+async function hashCode(binding: SignInMethodChangeCodeBinding, code: string): Promise<string> {
+  return createHmac('sha256', await readNextAuthSecret())
     .update(
       [
         CODE_PURPOSE,
@@ -166,7 +166,7 @@ export async function createSignInMethodChangeCode(
       .set({ expires_at: sql`NOW()` })
       .where(and(emailFilter(normalizedEmail), sql`${magic_link_tokens.expires_at} > NOW()`));
     await tx.insert(magic_link_tokens).values({
-      token_hash: hashCode(binding, code),
+      token_hash: await hashCode(binding, code),
       email: normalizedEmail,
       expires_at: new Date(
         Date.now() + SIGN_IN_METHOD_CHANGE_CODE_EXPIRY_MINUTES * 60 * 1000
@@ -196,7 +196,7 @@ export async function consumeSignInMethodChangeCode(
   code: string,
   challengeId: string
 ): Promise<ConsumeSignInMethodChangeCodeResult> {
-  const tokenHash = hashCode(binding, code);
+  const tokenHash = await hashCode(binding, code);
   const normalizedEmail = normalizeEmail(binding.email);
 
   return db.transaction(async tx => {

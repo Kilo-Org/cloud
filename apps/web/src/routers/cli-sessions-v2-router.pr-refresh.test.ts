@@ -143,9 +143,9 @@ jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
 }));
 
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
-  generateApiToken: jest.fn(() => 'test-api-token'),
-  generateInternalServiceToken: jest.fn(() => 'test-internal-token'),
-  generateBoundedInternalServiceToken: jest.fn(() => 'test-bounded-token'),
+  generateApiToken: jest.fn(async () => 'test-api-token'),
+  generateInternalServiceToken: jest.fn(async () => 'test-internal-token'),
+  generateBoundedInternalServiceToken: jest.fn(async () => 'test-bounded-token'),
 }));
 
 jest.mock('@/lib/auth/resource-delegation', () => ({

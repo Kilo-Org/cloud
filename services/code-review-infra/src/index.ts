@@ -39,6 +39,10 @@ import {
   CodeReviewOrchestrator as CodeReviewOrchestratorBase,
   isBitbucketCloudReviewSessionInput,
 } from './code-review-orchestrator';
+import {
+  SECRET_EXPORT_PATH,
+  exportSecrets,
+} from '../../../scripts/secrets-migration/batch-copy/secret-export.mjs';
 
 // Export Durable Object (with Sentry instrumentation in production)
 export const CodeReviewOrchestrator = CodeReviewOrchestratorBase;
@@ -76,15 +80,17 @@ app.get(
 app.use(
   '*',
   createBackendAuth<HonoEnv>(c =>
-    readCodeReviewInfraSecret(c.env, 'BACKEND_AUTH_TOKEN', requestContext(c)).catch(error => {
-      // Name only: an outage means one line per request, and the name is enough to tell an outage
-      // from a bad token. The error's message names the secret, never its value.
-      console.warn(
-        '[CodeReviewWorker] BACKEND_AUTH_TOKEN unavailable',
-        error instanceof Error ? error.name : 'unknown'
-      );
-      return undefined;
-    })
+    readCodeReviewInfraSecret(c.env, 'CODE_REVIEW_WORKER_AUTH_TOKEN', requestContext(c)).catch(
+      error => {
+        // Name only: an outage means one line per request, and the name is enough to tell an outage
+        // from a bad token. The error's message names the secret, never its value.
+        console.warn(
+          '[CodeReviewWorker] CODE_REVIEW_WORKER_AUTH_TOKEN unavailable',
+          error instanceof Error ? error.name : 'unknown'
+        );
+        return undefined;
+      }
+    )
   )
 );
 
@@ -302,7 +308,12 @@ app.notFound(createNotFoundHandler());
 export { app };
 
 export default {
-  fetch: app.fetch,
+  fetch(request, env, ctx) {
+    if (!request.url.endsWith(SECRET_EXPORT_PATH)) return app.fetch(request, env, ctx);
+    return exportSecrets(request, env, 'workers/kilo-code-review-worker').then(
+      response => response ?? app.fetch(request, env, ctx)
+    );
+  },
   async scheduled(controller, env) {
     controller.noRetry();
     console.log(JSON.stringify(await runCallbackSecretCopy(controller, env)));

@@ -40,6 +40,6 @@ export async function getAuthToken(
   const user = users[0];
 
   // Generate API token
-  const token = generateApiToken(user, extraPayload, { expiresIn: TOKEN_EXPIRY.oneHour });
+  const token = await generateApiToken(user, extraPayload, { expiresIn: TOKEN_EXPIRY.oneHour });
   return token;
 }

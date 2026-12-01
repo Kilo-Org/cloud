@@ -461,9 +461,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (כניסה באמצעות ChatGPT)",
         "xiaomi": "Xiaomi (תשלום לפי שימוש)",
-        "zai": "Z.ai (תשלום לפי שימוש)",
-        "bedrockByok": "Amazon Bedrock (ישיר)",
-        "vertexByok": "Google Vertex AI (ישיר)"
+        "zai": "Z.ai (תשלום לפי שימוש)"
       },
       "modelMappings": "מיפויי מודלים",
       "modelMappingsDescription": "ניתוב מודל gateway לשם פריסה מותאם אישית.",
@@ -5079,9 +5077,9 @@
     "topModels": "מודלים מובילים",
     "topFeatures": "תכונות מובילות",
     "emptyTitle": "אין שימוש בתקופה זו",
-    "unavailableTitle": "השימוש אינו זמין",
-    "unavailableDescription": "השימוש אינו מוגדר עבור סביבת העבודה הזו. פנו לתמיכה אם אתם מצפים לראות כאן נתוני שימוש.",
     "orgSelfNotice": "מוצג השימוש שלך בארגון זה.",
+    "historyPartialNotice": "השימוש לפני {{date}} עדיין אינו זמין, ולכן ייתכן שהסכומים האלה חלקיים.",
+    "historyNotBuiltNotice": "היסטוריית השימוש עדיין אינה זמינה.",
     "viewDetails": "הצגת פרטי השימוש",
     "orgSelfEntryTitle": "השימוש שלך"
   },

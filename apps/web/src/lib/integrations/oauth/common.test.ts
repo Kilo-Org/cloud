@@ -10,9 +10,6 @@ import type * as CommonModule from './common';
 import type * as SignedToken from '@/lib/signed-token';
 import { shellUser } from '@/tests/helpers/shell-user.helper';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'synthetic-actor-signing-secret',
-}));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({ findUserById: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
@@ -60,8 +57,8 @@ function callbackRequest(cookie?: string): NextRequest {
   );
 }
 
-function flowCookie(webSessionPepper: string | null = null): string {
-  const token = createAppShellFlowToken({
+async function flowCookie(webSessionPepper: string | null = null): Promise<string> {
+  const token = await createAppShellFlowToken({
     session: bindAppShellSession(USER_ID, webSessionPepper),
     state: RAW_STATE,
   });
@@ -81,7 +78,7 @@ describe('resolveOAuthCallbackActor', () => {
     mockFindUserById.mockResolvedValue(shellUser(USER_ID));
 
     const actor = await resolveOAuthCallbackActor({
-      request: callbackRequest(flowCookie()),
+      request: callbackRequest(await flowCookie()),
       rawState: RAW_STATE,
       verified: VERIFIED,
     });
@@ -94,7 +91,7 @@ describe('resolveOAuthCallbackActor', () => {
 
     await expect(
       resolveOAuthCallbackActor({
-        request: callbackRequest(flowCookie('pepper-1')),
+        request: callbackRequest(await flowCookie('pepper-1')),
         rawState: RAW_STATE,
         verified: VERIFIED,
       })
@@ -109,7 +106,7 @@ describe('resolveOAuthCallbackActor', () => {
 
     await expect(
       resolveOAuthCallbackActor({
-        request: callbackRequest(flowCookie()),
+        request: callbackRequest(await flowCookie()),
         rawState: RAW_STATE,
         verified: VERIFIED,
       })
@@ -122,7 +119,7 @@ describe('resolveOAuthCallbackActor', () => {
 
     await expect(
       resolveOAuthCallbackActor({
-        request: callbackRequest(flowCookie()),
+        request: callbackRequest(await flowCookie()),
         rawState: RAW_STATE,
         verified: VERIFIED,
       })
@@ -150,7 +147,7 @@ describe('resolveOAuthCallbackActor', () => {
     // A shell session token, and a flow token minted before flows carried a
     // purpose, both share the signing key and the payload shape.
     for (const purpose of ['app-shell-session', undefined]) {
-      const token = createSignedToken({ purpose, ...session, stateHash });
+      const token = await createSignedToken({ purpose, ...session, stateHash });
       await expect(
         resolveOAuthCallbackActor({
           request: callbackRequest(`kilo_app_shell_flow=${token}`),

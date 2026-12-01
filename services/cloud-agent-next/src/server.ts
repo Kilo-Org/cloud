@@ -18,6 +18,7 @@ import { createNotFoundHandler } from '@kilocode/worker-utils';
 import { internalCallerMiddleware } from './internal-caller-auth.js';
 import { internalResourceMetadata, requireInternalApi } from './internal-route-auth.js';
 import { INTERNAL_RESOURCE_METADATA_PATH } from './internal-service-auth.js';
+import { RESOURCE_METADATA_PATH } from '@kilocode/worker-uts-auth';
 import { createWorkerErrorHandler } from './error-handler.js';
 import { createCallbackQueueConsumer } from './callbacks/index.js';
 import type { CallbackQueueJob } from './callbacks/types.js';
@@ -28,7 +29,7 @@ import {
 } from './telemetry/report-consumer.js';
 import { runCloudAgentOutcomeCollection } from './telemetry/outcome-aggregate.js';
 import { runCloudAgentOpenStockCollection } from './telemetry/open-stock.js';
-import { authMiddleware } from './middleware/auth.js';
+import { authMiddleware, sessionReaderResourceMetadata } from './middleware/auth.js';
 import { balanceMiddleware } from './middleware/balance.js';
 import { requestMethodAllowsBody } from './shared/http-proxy.js';
 import { projectSessionAccessHttpError, requireCurrentSessionAccess } from './session-access.js';
@@ -107,6 +108,10 @@ import {
   registerVercelEgressRoute,
 } from './egress/vercel-egress-route.js';
 import { isAllowedStreamWebSocketOrigin, isAllowedWebSocketOrigin } from './ws-origin.js';
+import {
+  SECRET_EXPORT_PATH,
+  exportSecrets,
+} from '../../../scripts/secrets-migration/batch-copy/secret-export.mjs';
 
 const app = new Hono<HonoContext>();
 
@@ -310,6 +315,8 @@ app.get(
   INTERNAL_RESOURCE_METADATA_PATH,
   (c: Context<HonoContext>) => internalResourceMetadata(c.env) ?? c.notFound()
 );
+
+app.get(RESOURCE_METADATA_PATH, sessionReaderResourceMetadata);
 
 app.get('/health', (c: Context<HonoContext>) => {
   return c.json({
@@ -1034,6 +1041,7 @@ app.use(
       userId: c.get('userId'),
       authToken: c.get('authToken'),
       cloudAgentAuthority: c.get('cloudAgentAuthority'),
+      utsSessionReaderUserId: c.get('utsSessionReaderUserId'),
       botId: c.get('botId'),
       validatedSessionAccess: c.get('validatedSessionAccess'),
       request: c.req.raw,
@@ -1081,26 +1089,33 @@ export const OUTCOME_AGGREGATE_CRON = '*/5 * * * *';
 // the collector floors `scheduledTime` to 5-minute buckets, so extra ticks only repeat a bucket.
 export const OUTCOME_AGGREGATE_CRONS = new Set([OUTCOME_AGGREGATE_CRON, '*/3 * * * *']);
 
+function serve(incoming: Request, env: Env, ctx: ExecutionContext): Response | Promise<Response> {
+  // The preview marker selects the physical sandbox DO's port path, so a client
+  // copy never passes ingress, whichever route later forwards the request.
+  const request = withoutPreviewMarkers(incoming);
+  const url = new URL(request.url);
+  if (matchPreviewHost(url.hostname, env.PREVIEW_HOST_SUFFIX) !== null) {
+    return handlePreviewRequest(request, env, undefined, ctx);
+  }
+  if (url.pathname === PREVIEW_OPEN_PATH) {
+    return handlePreviewOpen(request, env, ctx);
+  }
+  if (
+    url.pathname === '/terminal' &&
+    request.headers.get('Upgrade')?.toLowerCase() === 'websocket'
+  ) {
+    return handleTerminalWebSocket(request, env, ctx);
+  }
+
+  return app.fetch(request, env, ctx);
+}
+
 const worker = {
   fetch(incoming: Request, env: Env, ctx: ExecutionContext): Response | Promise<Response> {
-    // The preview marker selects the physical sandbox DO's port path, so a client
-    // copy never passes ingress, whichever route later forwards the request.
-    const request = withoutPreviewMarkers(incoming);
-    const url = new URL(request.url);
-    if (matchPreviewHost(url.hostname, env.PREVIEW_HOST_SUFFIX) !== null) {
-      return handlePreviewRequest(request, env, undefined, ctx);
-    }
-    if (url.pathname === PREVIEW_OPEN_PATH) {
-      return handlePreviewOpen(request, env, ctx);
-    }
-    if (
-      url.pathname === '/terminal' &&
-      request.headers.get('Upgrade')?.toLowerCase() === 'websocket'
-    ) {
-      return handleTerminalWebSocket(request, env, ctx);
-    }
-
-    return app.fetch(request, env, ctx);
+    if (!incoming.url.endsWith(SECRET_EXPORT_PATH)) return serve(incoming, env, ctx);
+    return exportSecrets(incoming, env, 'workers/cloud-agent-next').then(
+      response => response ?? serve(incoming, env, ctx)
+    );
   },
   async queue(batch: MessageBatch<unknown>, env: Env, ctx: ExecutionContext): Promise<void> {
     if (batch.queue.startsWith('cloud-agent-next-callback-queue')) {

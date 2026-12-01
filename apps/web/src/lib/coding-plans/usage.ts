@@ -8,11 +8,10 @@ import {
 import { getCodingPlanPrice, type CodingPlanProviderId } from '@/lib/coding-plans/pricing';
 import { getBytePlusUsage } from '@/lib/coding-plans/byteplus-usage';
 import { getMiniMaxUsage } from '@/lib/coding-plans/minimax-usage';
-import {
-  BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID,
-  BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY,
-} from '@kilocode/web-shared/lib/config.server';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID } from '@kilocode/web-shared/lib/config.server';
+import { serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { codingPlanUsageRedisKey, type RedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
@@ -90,7 +89,10 @@ function getEligibleUsageAdapter(subscription: UsageSubscription) {
     plan.providerId === 'byteplus-coding' &&
     (!subscription.hasUpstreamUsageId ||
       !BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID ||
-      !BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY)
+      !(
+        serverSecretFromSts('BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY') ||
+        getEnvVariable('BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY')
+      ))
   ) {
     return null;
   }
@@ -111,14 +113,15 @@ async function readCachedUsage(
   context: { subscriptionId: string; providerId: string }
 ): Promise<CodingPlanUsageSnapshot | null> {
   try {
-    const cached = await redisClient.get<string>(cacheKey);
+    const redis = await getRedisClient();
+    const cached = await redis.get<string>(cacheKey);
     if (cached === null) return null;
 
     const parsed = CodingPlanUsageSnapshotSchema.safeParse(JSON.parse(cached));
     if (parsed.success) return parsed.data;
 
     logWarning('Coding Plan usage cache entry was invalid', context);
-    await redisClient.del(cacheKey).catch(() => undefined);
+    await redis.del(cacheKey).catch(() => undefined);
   } catch (error) {
     logWarning('Coding Plan usage cache read failed', {
       ...context,
@@ -134,7 +137,8 @@ async function writeCachedUsage(
   context: { subscriptionId: string; providerId: string }
 ): Promise<void> {
   try {
-    await redisClient.set(cacheKey, JSON.stringify(usage), { ex: USAGE_CACHE_TTL_SECONDS });
+    const redis = await getRedisClient();
+    await redis.set(cacheKey, JSON.stringify(usage), { ex: USAGE_CACHE_TTL_SECONDS });
   } catch (error) {
     logWarning('Coding Plan usage cache write failed', {
       ...context,

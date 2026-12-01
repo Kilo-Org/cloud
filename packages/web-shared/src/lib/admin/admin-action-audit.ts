@@ -14,6 +14,7 @@ import {
   adminTierFor,
   authViaTokenFromHeaders,
   clientIpFromHeaders,
+  redactUtsCanaryActor,
   routeFromHeaders,
   type AdminAccessAttribution,
   type AdminAuditContext,
@@ -181,16 +182,17 @@ function storedMetadata(entry: AdminActionEntry): Record<string, unknown> | null
 }
 
 function eventAttribution(ctx: AdminActionContext): AdminActionEventAttribution {
+  const redactEmailAndIp = redactUtsCanaryActor(ctx.trpcPath);
   return {
     kiloUserId: ctx.user.id,
-    email: ctx.user.google_user_email,
+    email: redactEmailAndIp ? '[redacted]' : ctx.user.google_user_email,
     adminTier: adminTierFor(ctx.user),
     authVia: ctx.authViaToken ? 'token' : 'session',
     tokenSource: ctx.tokenSource ?? null,
     // A caller that names its own path (a tRPC procedure, or a route handler
     // that sets one) wins over the best-effort route from the request headers.
     route: ctx.trpcPath ?? ctx.auditRoute ?? null,
-    ip: ctx.ip ?? null,
+    ip: redactEmailAndIp ? null : (ctx.ip ?? null),
   };
 }
 

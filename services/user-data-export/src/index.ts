@@ -16,7 +16,7 @@ import {
   USER_DATA_EXPORT_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { logExportEvent, safeError } from './observability';
-import { readUserDataExportSecret } from './secrets';
+import { compareUserDataExportSecrets, readUserDataExportSecret } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   RESOURCE_METADATA_PATH,
@@ -116,12 +116,14 @@ async function authenticatedUserId(
 
   let userId: string | null;
   const acceptance = userBearerAcceptance(env.USER_BEARER_ACCEPT);
+  const legacyOnly = acceptance?.legacy === true && !acceptance.uts;
+  const compare = env.SECRETS_COMPARE_ENABLED === 'true' && ctx !== undefined;
   const route =
-    acceptance?.legacy === true && !acceptance.uts
-      ? null
-      : userDataExportUtsRouteName(request.method, new URL(request.url).pathname);
+    compare || !legacyOnly
+      ? userDataExportUtsRouteName(request.method, new URL(request.url).pathname)
+      : null;
   const decision =
-    route === null
+    legacyOnly || route === null
       ? ({ kind: 'legacy' } as const)
       : await gate.decide(token, userBearerEnv(env), route, promise => ctx?.waitUntil(promise));
   if (decision.kind === 'refused') return { status: 'refused', response: decision.response };
@@ -140,6 +142,20 @@ async function authenticatedUserId(
     'legacy_shared_secret',
     callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
   );
+  if (compare && route !== null) {
+    compareUserDataExportSecrets(env, ctx, {
+      route,
+      secret: 'INTERNAL_API_SECRET',
+      selected: internalApiSecret,
+    });
+    if (decision.kind === 'legacy') {
+      compareUserDataExportSecrets(env, ctx, {
+        route,
+        secret: 'NEXTAUTH_SECRET',
+        selected: nextAuthSecret,
+      });
+    }
+  }
   return { status: 'authenticated', userId };
 }
 
@@ -301,6 +317,9 @@ export default {
           expiration.expiresIn,
           { responseContentDisposition: DOWNLOAD_CONTENT_DISPOSITION }
         );
+        if (env.SECRETS_COMPARE_ENABLED === 'true') {
+          compareUserDataExportSecrets(env, ctx, { route: 'download_signing', selected: keyPair });
+        }
         logExportEvent('info', 'export_download_signed', {
           exportId: parsed.data.exportId,
           expiresInSeconds: expiration.expiresIn,

@@ -275,7 +275,7 @@ describe('client eval (real SQLite)', () => {
       model: 'auto-routing/grader',
       cost: 2100,
     });
-    expect(usage.metadata).not.toHaveProperty('user_prompt_prefix');
+    expect(usage.metadata).not.toHaveProperty('upstream_id');
   });
 
   it('grades a judged case once when parallel uploads race for it', async () => {

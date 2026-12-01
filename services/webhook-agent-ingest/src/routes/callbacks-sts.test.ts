@@ -358,6 +358,24 @@ describe.each(['legacy-and-sts', 'sts-only'])('execution callback under %s', mod
     expect(h.updateRequest).not.toHaveBeenCalled();
   });
 
+  it('answers 500 for an environment without an origin and no explicit local issuer', async () => {
+    // Staging has no deployment; only an explicit STS_ISSUER opens the loopback origin.
+    const h = await harness({
+      ...vars,
+      STS_ENVIRONMENT: 'staging',
+    });
+    const response = await post(h.env, { bearer: await stsToken(), capability: h.capability });
+    expect(response.status).toBe(500);
+    expect(h.updateRequest).not.toHaveBeenCalled();
+  });
+
+  it('answers 500 for an explicit local issuer in production', async () => {
+    const h = await harness({ ...vars, STS_ISSUER: 'http://localhost:8825' });
+    const response = await post(h.env, { bearer: await stsToken(), capability: h.capability });
+    expect(response.status).toBe(500);
+    expect(h.updateRequest).not.toHaveBeenCalled();
+  });
+
   it('never logs a bearer token, callback token, capability or capability hash', async () => {
     const warn = vi.spyOn(logger, 'warn');
     const error = vi.spyOn(logger, 'error');

@@ -1,4 +1,3 @@
-import { withDORetry } from '@kilocode/worker-utils';
 import {
   CLOUDFLARE_DEPLOY_MAX_TTL_SECONDS,
   CloudflareTokenIdSchema,
@@ -67,8 +66,8 @@ import * as schema from '../db/deploy-token-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { GithubRunSchema } from '../identity/verify';
 import { InfisicalClient } from '../infisical/client';
+import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { CloudflareDeployGrantSchema, type CloudflareDeployGrant } from '../policy/schema';
-import { getSignerStub } from './stubs';
 
 type DeployTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type DeployTokenRow = typeof schema.deployToken.$inferSelect;
@@ -322,13 +321,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     this.#db = drizzle(ctx.storage, { schema });
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     this.#stream = `sts:${config.environment}:deploy-tokens`;
-    this.#manager = new InfisicalClient(config.manager, () =>
-      withDORetry(
-        () => getSignerStub(env, config),
-        stub => stub.signManagerToken(),
-        'sts.signManagerToken'
-      )
-    );
+    this.#manager = new InfisicalClient(config.manager, () => signManagerAssertion(env, config));
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.#db, migrations);
       const hold = this.#db
@@ -450,7 +443,9 @@ export class DeployTokenDO extends DurableObject<Env> {
         workload: caller.workload,
         detail: credential.detail,
       });
-      return await this.#failCreation(slot);
+      // No Cloudflare call was made: this is not a creation, so it must not hold the slot the
+      // caller's run limit counts. A transient manager or signer error must not spend the last one.
+      return await this.#releaseCreation(slot);
     }
     const name = this.#tokenName(caller.workload, caller.run.runId, slot);
     const policies = deployTokenPolicies(accountId, grant);
@@ -940,6 +935,19 @@ export class DeployTokenDO extends DurableObject<Env> {
       };
     }
     return null;
+  }
+
+  /**
+   * Gives back the slot of a creation that stopped before any Cloudflare call. The row is removed
+   * so the attempt does not count against the workload's limits and another job can take the slot;
+   * no token exists at Cloudflare for it, so no deletion is owed.
+   */
+  async #releaseCreation(slot: number): Promise<DeployTokenMintResult> {
+    this.#db.delete(schema.deployToken).where(eq(schema.deployToken.slot, slot)).run();
+    return {
+      status: 'unavailable',
+      retryAfterSeconds: DEPLOY_TOKEN_RETRY_AFTER_SECONDS,
+    };
   }
 
   /** Ends a creation that gave nothing to the caller and made no known token. */
@@ -1820,8 +1828,6 @@ export class DeployTokenDO extends DurableObject<Env> {
     if (target === Number.POSITIVE_INFINITY) return;
     target = Math.max(target, now + 1_000);
     const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > target || current < now) {
-      await this.ctx.storage.setAlarm(target);
-    }
+    if (current === null || current > target) await this.ctx.storage.setAlarm(target);
   }
 }

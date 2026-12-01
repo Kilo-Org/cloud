@@ -11,7 +11,7 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -137,7 +137,10 @@ function expectDenied(response: Response, status: number) {
   expect(response.headers.get('Cache-Control')).toBe('private, no-store');
 }
 
-function signClaims(extra: Record<string, unknown>, secret = NEXTAUTH_SECRET): string {
+function signClaims(
+  extra: Record<string, unknown>,
+  secret = getEnvVariable('NEXTAUTH_SECRET')
+): string {
   return jwt.sign(
     {
       version: KILO_TOKEN_VERSION,
@@ -153,7 +156,7 @@ function signClaims(extra: Record<string, unknown>, secret = NEXTAUTH_SECRET): s
 }
 
 test('returns a disabled envelope and accepts only the exact opaque tag for the member', async () => {
-  const token = generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+  const token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
   const initial = await request({ token });
   expect(initial.status).toBe(200);
   expect(initial.headers.get('Cache-Control')).toBe('private, no-store');
@@ -192,11 +195,11 @@ test('does not match a validator from another account with an identical body or 
   await addMember(otherAccount, organizationId);
   await addMember(user, otherOrganization);
 
-  const token = generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+  const token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
   const original = await request({ token });
   const tag = requireTag(original);
   const otherUserResponse = await request({
-    token: generateApiToken(otherAccount, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
+    token: await generateApiToken(otherAccount, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
     tag,
   });
   expect(otherUserResponse.status).toBe(200);
@@ -214,13 +217,13 @@ test('honors legacy and modern account organization bindings independently of mu
   await addMember(user, otherOrganization);
   const tag = requireTag(
     await request({
-      token: generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
+      token: await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
     })
   );
   const humanClaims = { aud: 'kilo-api', tokenPurpose: 'human-api', credentialExchange: false };
 
   for (const token of [
-    generateOrganizationApiToken(user, organizationId, 'member').token,
+    (await generateOrganizationApiToken(user, organizationId, 'member')).token,
     signClaims({ ...humanClaims, organizationId }),
     signClaims(humanClaims),
   ]) {
@@ -232,7 +235,8 @@ test('honors legacy and modern account organization bindings independently of mu
     expect(response.status).toBe(304);
   }
 
-  const wrongOrgToken = generateOrganizationApiToken(user, otherOrganization, 'member').token;
+  const wrongOrgToken = (await generateOrganizationApiToken(user, otherOrganization, 'member'))
+    .token;
   await setPermissionPolicyFlag('not-an-allowlist');
   expectDenied(
     await request({
@@ -247,7 +251,7 @@ test('honors legacy and modern account organization bindings independently of mu
 test('refuses browser sessions, internal, delegated, and otherwise invalid credentials before matching a tag', async () => {
   const tag = requireTag(
     await request({
-      token: generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
+      token: await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
     })
   );
   const headers = { cookie: 'next-auth.session-token=session' };
@@ -267,10 +271,14 @@ test('refuses browser sessions, internal, delegated, and otherwise invalid crede
   );
   for (const token of [
     'anonymous',
-    generateInternalServiceToken(user.id),
-    generateApiToken(user, { internalApiUse: true }, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
-    generateApiToken(user, { tokenSource: 'cloud-agent' }, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
-    generateApiToken(user, { botId: 'bot' }, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
+    await generateInternalServiceToken(user.id),
+    await generateApiToken(user, { internalApiUse: true }, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
+    await generateApiToken(
+      user,
+      { tokenSource: 'cloud-agent' },
+      { expiresIn: TOKEN_EXPIRY.thirtyDays }
+    ),
+    await generateApiToken(user, { botId: 'bot' }, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
     signClaims({ aud: 'kilo-api', tokenPurpose: 'internal-service', credentialExchange: false }),
     signClaims({ aud: 'kilo-api', tokenPurpose: 'delegated-workload', credentialExchange: false }),
     signClaims({ aud: 'kilo-api', tokenPurpose: 'device-access', credentialExchange: false }),
@@ -314,40 +322,40 @@ test('does not grant policy access through inherited membership, platform admin,
   expectDenied(
     await request({
       id: child,
-      token: generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
+      token: await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
     }),
     403
   );
   expectDenied(
     await request({
-      token: generateApiToken(admin, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
+      token: await generateApiToken(admin, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
     }),
     403
   );
   expectDenied(
     await request({
-      token: generateApiToken(bot, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
+      token: await generateApiToken(bot, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
     }),
     401
   );
   expectDenied(
     await request({
       id: crypto.randomUUID(),
-      token: generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
+      token: await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
     }),
     404
   );
   expectDenied(
     await request({
       id: 'not-a-uuid',
-      token: generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
+      token: await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
     }),
     400
   );
 });
 
 test('conditional requests fail immediately after membership revocation, account blocking, or token rotation', async () => {
-  const token = generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+  const token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
   const tag = requireTag(await request({ token }));
   await db
     .delete(organization_memberships)
@@ -394,7 +402,7 @@ test('an active signed native device credential loses conditional access immedia
 });
 
 test('distinguishes enabled-empty and disabled at the same revision', async () => {
-  const token = generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+  const token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
   await setPermissionPolicyFlag([organizationId]);
   const enabled = await request({ token });
   expect(enabled.status).toBe(200);
@@ -410,7 +418,7 @@ test('distinguishes enabled-empty and disabled at the same revision', async () =
 
 test('ignores retired stored policy and does not renew a tag for its old representation', async () => {
   await setPermissionPolicyFlag([organizationId]);
-  const token = generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+  const token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
   const retired = { schema_version: 1, mode: 'allowlist', clients: [] };
   await db.insert(organization_group_policy_settings).values({
     organization_id: organizationId,
@@ -423,7 +431,7 @@ test('ignores retired stored policy and does not renew a tag for its old represe
   const revised = await initial.json();
   expect(revised).toMatchObject({ managed: true, revision: 5 });
   expect(revised.policy).toEqual({});
-  const digest = createHmac('sha256', NEXTAUTH_SECRET)
+  const digest = createHmac('sha256', getEnvVariable('NEXTAUTH_SECRET'))
     .update(JSON.stringify(['organization-permission-policy', user.id, organizationId]))
     .update(JSON.stringify({ ...revised, policy: { client_access: { layers: [retired] } } }))
     .digest('base64url');
@@ -435,7 +443,7 @@ test('ignores retired stored policy and does not renew a tag for its old represe
 
 test('serves only anonymous applicable policy layers and invalidates a tag after a same-revision policy change', async () => {
   await setPermissionPolicyFlag([organizationId]);
-  const token = generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+  const token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
   const memberLayer = { schema_version: 1, tools: { websearch: 'deny' } } as const;
   const otherLayer = { schema_version: 1, tools: { external_directory: 'ask' } } as const;
   const groupId = crypto.randomUUID();
@@ -470,7 +478,7 @@ test('serves only anonymous applicable policy layers and invalidates a tag after
 
 test('fails closed instead of renewing an authorized tag when stored policy or feature config is invalid', async () => {
   await setPermissionPolicyFlag([organizationId]);
-  const token = generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+  const token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
   const tag = requireTag(await request({ token }));
   const futurePolicy = [
     { type: 'client_access', data: { schema_version: 1, mode: 'allowlist', clients: [] } },

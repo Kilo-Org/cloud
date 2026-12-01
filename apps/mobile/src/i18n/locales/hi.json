@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT से साइन इन करें)",
         "xiaomi": "Xiaomi (उपयोग के अनुसार भुगतान)",
-        "zai": "Z.ai (उपयोग के अनुसार भुगतान)",
-        "bedrockByok": "Amazon Bedrock (सीधा)",
-        "vertexByok": "Google Vertex AI (सीधा)"
+        "zai": "Z.ai (उपयोग के अनुसार भुगतान)"
       },
       "modelMappings": "मॉडल मैपिंग",
       "modelMappingsDescription": "किसी गेटवे मॉडल को कस्टम डिप्लॉयमेंट नाम पर भेजें।",
@@ -4986,9 +4984,9 @@
     "topModels": "शीर्ष मॉडल",
     "topFeatures": "शीर्ष सुविधाएँ",
     "emptyTitle": "इस अवधि में कोई उपयोग नहीं",
-    "unavailableTitle": "उपयोग उपलब्ध नहीं है",
-    "unavailableDescription": "इस वर्कस्पेस के लिए उपयोग की व्यवस्था नहीं की गई है। अगर आपको लगता है कि यहाँ उपयोग दिखना चाहिए, तो सहायता टीम से संपर्क करें।",
     "orgSelfNotice": "आप इस संगठन में अपना उपयोग देख रहे हैं।",
+    "historyPartialNotice": "{{date}} से पहले का उपयोग अभी उपलब्ध नहीं है, इसलिए ये कुल योग अधूरे हो सकते हैं।",
+    "historyNotBuiltNotice": "उपयोग का इतिहास अभी उपलब्ध नहीं है।",
     "viewDetails": "उपयोग विवरण देखें",
     "orgSelfEntryTitle": "आपका उपयोग"
   },

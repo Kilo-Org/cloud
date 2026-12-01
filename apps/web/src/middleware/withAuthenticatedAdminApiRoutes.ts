@@ -2,6 +2,8 @@ import type { NextFetchEvent } from 'next/server';
 import type { MiddlewareFactory } from '@/middleware/types';
 import type { NextRequestWithAuth } from 'next-auth/middleware';
 import { withAuth } from 'next-auth/middleware';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { installWebRuntimeSecrets } from '@/runtime-secrets';
 
 /**
  * Each path below belongs to a handler that verifies admin access itself: it
@@ -61,7 +63,13 @@ export const withAuthenticatedAdminApiRoutes: MiddlewareFactory = nextMiddleware
       request.nextUrl.pathname.startsWith('/admin/api/') &&
       !hasOwnAdminCheck(request.nextUrl.pathname)
     ) {
+      installWebRuntimeSecrets();
+      const secret = await readServerSecret(
+        'NEXTAUTH_SECRET',
+        () => process.env.NEXTAUTH_SECRET ?? process.env.AUTH_SECRET ?? ''
+      );
       return withAuth(nextMiddleware, {
+        secret,
         callbacks: {
           authorized: ({ token }) => !!token?.isAdmin,
         },

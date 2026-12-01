@@ -24,10 +24,8 @@ import {
   type VerifiedKiloAuthContext,
 } from '@kilocode/worker-utils/kilo-token-policy';
 import type { RuntimeAdmission } from '@kilocode/worker-utils/runtime-authorization-contract';
-import {
-  isResourceTokenIssuanceEnabled,
-  NEXTAUTH_SECRET,
-} from '@kilocode/web-shared/lib/config.server';
+import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
@@ -166,7 +164,7 @@ type VerifiedBearer = Extract<VerifiedKiloAuthContext, { type: 'bearer' }>;
  * failure policy: some return false, some throw unauthorized(), some rethrow.
  */
 async function verifyApiBearer(bearer: string): Promise<VerifiedBearer> {
-  return await verifyKiloTokenForPolicy(bearer, NEXTAUTH_SECRET, {
+  return await verifyKiloTokenForPolicy(bearer, await readNextAuthSecret(), {
     audience: KILO_API_AUDIENCE,
     mode: 'allow-legacy',
   });
@@ -212,8 +210,10 @@ function clampLifetimeSeconds(args: {
   return expiresIn;
 }
 
-function signModernPayload(payload: ModernKiloTokenClaims): string {
-  return jwt.sign(payload, NEXTAUTH_SECRET, { algorithm: 'HS256' });
+async function signModernPayload(payload: ModernKiloTokenClaims): Promise<string> {
+  return jwt.sign(payload, await readNextAuthSecret(), {
+    algorithm: 'HS256',
+  });
 }
 
 function hasUnsafeLegacyClaims(claimNames: readonly string[]): boolean {
@@ -401,7 +401,7 @@ async function createModernControlToken(
       runtimeAdmission: authority.runtimeAdmission,
     },
   });
-  const token = signModernPayload(payload);
+  const token = await signModernPayload(payload);
   return {
     token,
     expiresAt: new Date((now + expiresIn) * 1000).toISOString(),
@@ -456,7 +456,7 @@ export async function createControlTokenForRequest(
         },
       });
       return {
-        token: signModernPayload(payload),
+        token: await signModernPayload(payload),
         expiresAt: new Date(verified.claims.exp * 1000).toISOString(),
         user: current,
       };
@@ -478,7 +478,7 @@ export async function createControlTokenForRequest(
       );
     }
     const expiresIn = options?.legacyExpiresIn ?? TOKEN_EXPIRY.thirtyDays;
-    const token = generateApiToken(
+    const token = await generateApiToken(
       authority.user,
       {
         ...options?.extra,
@@ -564,7 +564,7 @@ export async function createDelegatedResourceToken(
       credentialExchange: false,
     });
     return {
-      token: signModernPayload(payload),
+      token: await signModernPayload(payload),
       expiresAt: new Date((now + expiresIn) * 1000).toISOString(),
       user: authority.user,
     };
@@ -585,7 +585,7 @@ export async function createDelegatedResourceToken(
     },
   });
   return {
-    token: signModernPayload(payload),
+    token: await signModernPayload(payload),
     expiresAt: new Date((now + expiresIn) * 1000).toISOString(),
     user: authority.user,
     tokenSource: options?.tokenSource ?? authority.tokenSource,

@@ -8,13 +8,9 @@ import {
 import { createLocalJWKSet, decodeProtectedHeader, jwtVerify } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuditLog } from '../../src/audit/log';
-import { TOKEN_AUDIT_RETENTION_MS } from '../../src/constants';
+import { RELAY_RETRY_MS, TOKEN_AUDIT_RETENTION_MS } from '../../src/constants';
 import { getTokenSignerStub } from '../../src/dos/stubs';
-import {
-  TokenSignerDO,
-  type TokenSignRequest,
-  type TokenSignResult,
-} from '../../src/dos/TokenSignerDO';
+import { TokenSignerDO, type TokenSignRequest } from '../../src/dos/TokenSignerDO';
 import { handleRequest } from '../../src/http';
 import type { KeyRing } from '../../src/tokens/key-ring';
 import { stubOfflineNetwork } from './manager';
@@ -94,7 +90,7 @@ describe('token signer', () => {
         sub: 'service:probe',
         client_id: 'probe',
         req: 'probe',
-        env: 'development',
+        env: 'staging',
         scope: `aud-${index + 1}:read`,
         jti: issued.jti,
         exp: issued.expiresAt,
@@ -278,22 +274,38 @@ describe('token signer', () => {
   it('keeps a latest exp a mint records while a rotation is writing its audit rows', async () => {
     const [{ kid }] = (await signer().getJwks()).keys;
     const after = await runInDurableObject(signer(), async (instance, state) => {
+      const mintInAudit = Promise.withResolvers<void>();
+      const finishMint = Promise.withResolvers<void>();
+      const rotationInAudit = Promise.withResolvers<void>();
+      const finishRotation = Promise.withResolvers<void>();
       const append = AuditLog.prototype.append;
-      let minted: TokenSignResult | undefined;
-      // 24 days on, the next call publishes the next key.
-      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 24 * 24 * 60 * 60 * 1000);
-      // A mint that read the current key before the rotation records its exp in the rotation's
-      // first await.
+      const prepareAppend = AuditLog.prototype.prepareAppend;
       vi.spyOn(AuditLog.prototype, 'append').mockImplementationOnce(async function (
         this: AuditLog,
         ...args
       ) {
-        clock.mockRestore();
-        minted = await instance.mint(signRequest());
+        mintInAudit.resolve();
+        await finishMint.promise;
         return await append.apply(this, args);
       });
-      await instance.getJwks();
-      return { minted, keys: (await state.storage.get<KeyRing>('token-key-ring'))?.keys };
+      vi.spyOn(AuditLog.prototype, 'prepareAppend').mockImplementationOnce(async function (
+        this: AuditLog,
+        ...args
+      ) {
+        rotationInAudit.resolve();
+        await finishRotation.promise;
+        return await prepareAppend.apply(this, args);
+      });
+      const mint = instance.mint(signRequest());
+      await mintInAudit.promise;
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 24 * 24 * 60 * 60 * 1_000);
+      const rotation = instance.getJwks();
+      await rotationInAudit.promise;
+      finishMint.resolve();
+      const minted = await mint;
+      finishRotation.resolve();
+      await rotation;
+      return { minted, keys: state.storage.kv.get<KeyRing>('token-key-ring')?.keys };
     });
     if (after.minted?.status !== 'signed') throw new Error('expected the racing mint to sign');
     const [token] = after.minted.tokens;
@@ -302,6 +314,52 @@ describe('token signer', () => {
     expect(after.keys?.find(key => key.kid === kid)?.maxExp).toBe(
       Math.ceil(token.expiresAt / 60) * 60
     );
+  });
+
+  it('rolls back rotation audit rows if the ring transition cannot commit', async () => {
+    await signer().getJwks();
+    const prepareAppend = AuditLog.prototype.prepareAppend;
+    vi.spyOn(AuditLog.prototype, 'prepareAppend').mockImplementationOnce(async function (
+      this: AuditLog,
+      ...args
+    ) {
+      const append = await prepareAppend.apply(this, args);
+      return () => {
+        append();
+        throw new Error('rotation interrupted after audit insert');
+      };
+    });
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 24 * 24 * 60 * 60 * 1_000);
+    await runInDurableObject(signer(), async (instance, state) => {
+      await expect(instance.getJwks()).rejects.toThrow('rotation interrupted');
+      expect(state.storage.kv.get<KeyRing>('token-key-ring')?.keys).toHaveLength(1);
+    });
+    expect((await auditEvents()).map(event => event.data.attributes.change)).toEqual(['created']);
+
+    expect((await signer().getJwks()).keys).toHaveLength(2);
+    expect((await auditEvents()).map(event => event.data.attributes.change)).toEqual([
+      'created',
+      'published',
+    ]);
+  });
+
+  it('keeps the relay failure backoff when the alarm also rotates the ring', async () => {
+    await signer().getJwks();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const now = Date.now() + 24 * 24 * 60 * 60 * 1_000;
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    const alarm = await runInDurableObject(signer(), async (instance, state) => {
+      await state.storage.deleteAlarm();
+      vi.spyOn(AuditLog.prototype, 'relay').mockImplementationOnce(async () => {
+        // A read can arrive while the alarm is relaying the rotation event.
+        await instance.getJwks();
+        throw new Error('queue down');
+      });
+      await instance.alarm();
+      expect(state.storage.kv.get<KeyRing>('token-key-ring')?.keys).toHaveLength(2);
+      return await state.storage.getAlarm();
+    });
+    expect(alarm).toBe(now + RELAY_RETRY_MS);
   });
 });
 

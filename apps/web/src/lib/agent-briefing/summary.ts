@@ -10,7 +10,7 @@ import {
   microdollar_usage_metadata,
   type User,
 } from '@kilocode/db/schema';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 import { getOpenRouterModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
@@ -409,25 +409,27 @@ export async function estimateBriefingSummary(
     maxSpendMicrodollars,
     maxDurationSeconds,
   };
-  if (!NEXTAUTH_SECRET) throw new Error('Summary estimate signing is unavailable');
+  const signingSecret = await readServerSecret('NEXTAUTH_SECRET');
+  if (!/\S/.test(signingSecret)) throw new Error('Summary estimate signing is unavailable');
   return {
     model,
     estimatedCostMicrodollars,
     maximumCostMicrodollars: maxSpendMicrodollars,
     maxDurationSeconds,
-    estimateToken: jwt.sign(claims, NEXTAUTH_SECRET, { algorithm: 'HS256', expiresIn: 15 * 60 }),
+    estimateToken: jwt.sign(claims, signingSecret, { algorithm: 'HS256', expiresIn: 15 * 60 }),
     canGenerate: unavailableReason === null,
     unavailableReason,
   };
 }
-export function verifyBriefingEstimate(
+export async function verifyBriefingEstimate(
   token: string,
   expected: Omit<z.infer<typeof estimateClaimsSchema>, 'purpose'>
-) {
-  if (!NEXTAUTH_SECRET) throw new Error('Summary estimate signing is unavailable');
+): Promise<void> {
+  const signingSecret = await readServerSecret('NEXTAUTH_SECRET');
+  if (!/\S/.test(signingSecret)) throw new Error('Summary estimate signing is unavailable');
   try {
     const claims = estimateClaimsSchema.parse(
-      jwt.verify(token, NEXTAUTH_SECRET, { algorithms: ['HS256'] })
+      jwt.verify(token, signingSecret, { algorithms: ['HS256'] })
     );
     for (const key of Object.keys(expected) as (keyof typeof expected)[]) {
       if (claims[key] !== expected[key]) throw new Error('Estimate changed');
@@ -954,7 +956,7 @@ export async function runBriefingSummary(reportId: string): Promise<void> {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${generateApiToken(user, { internalApiUse: true }, { expiresIn: authorization.maxDurationSeconds + 60 })}`,
+            Authorization: `Bearer ${await generateApiToken(user, { internalApiUse: true }, { expiresIn: authorization.maxDurationSeconds + 60 })}`,
             'X-Kilo-Session': generationId,
             'X-Kilo-Request': generationId,
             [BRIEFING_SETTLEMENT_HEADER]: settlementToken,

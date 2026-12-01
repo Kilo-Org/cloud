@@ -30,6 +30,7 @@ import type {
 import type { SecretBinding } from './auth.js';
 import type { MintBinding } from '@kilocode/service-token-client';
 import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
+import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 import * as z from 'zod';
 import { Limits } from './schema.js';
 import { SESSION_ID_RE } from './shared/protocol.js';
@@ -502,6 +503,9 @@ export type Env = {
    * production with the top-level config and development with `env.dev`.
    */
   ENVIRONMENT?: string;
+  /** Only for GET /trpc/getSession. Unset is legacy-only; UTS needs the matching environment's feed. */
+  USER_BEARER_ACCEPT?: string;
+  UTS_FEED?: UtsFeedBinding;
   /**
    * Where every runtime secret read goes: `secrets-store` (the bindings below) or `sts` (the
    * bundle over the `STS` binding). Absent means `secrets-store`; see secrets.ts. Never read the
@@ -634,6 +638,8 @@ export type Env = {
   INTERNAL_ROUTES_CREDENTIAL_ACCEPT?: string;
   /** The one STS environment (`env` claim and issuer) service tokens must carry. */
   STS_ENVIRONMENT?: string;
+  /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
+  STS_ISSUER?: string;
   /** Worker base URL for building WebSocket ingest endpoint */
   WORKER_URL?: string;
   /** Sandbox control transport; local dev uses RPC for streaming backup restores */
@@ -703,6 +709,7 @@ export type ValidatedSessionAccess = AccessibleCloudAgentSession & {
 /** tRPC context passed to all procedures */
 export type TRPCContext = {
   cloudAgentAuthority?: CloudAgentAuthority;
+  utsSessionReaderUserId?: string;
   env: Env;
   /**
    * The invocation's context, so a secret read can hand a bundle revalidation to `waitUntil`

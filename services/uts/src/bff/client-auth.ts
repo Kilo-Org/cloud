@@ -1,10 +1,15 @@
 import {
+  BrowserRecoveryBindingSchema,
+  type BrowserRecoveryBinding,
   KILO_BRIDGE_KID_PREFIX,
   KILO_LEGACY_SESSION_MAX_LIFETIME_SECONDS,
   KILO_LEGACY_SESSION_TOKEN_TYP,
   KILO_WEB_ASSERTION_MAX_LIFETIME_SECONDS,
   KILO_WEB_CLIENT_ID,
   KILO_WEB_KID_PREFIX,
+  KILO_WEB_RECOVERY_REQUEST_TYP,
+  UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+  encodeBase64Url,
   KiloBridgeJwksSchema,
   KiloWebClientJwksSchema,
   UTS_CLIENT_ASSERTION_TYPE,
@@ -14,6 +19,8 @@ import { calculateJwkThumbprint, decodeProtectedHeader, importJWK, jwtVerify } f
 import { z } from 'zod';
 import type { Env } from '../env';
 import type { Params } from '../oauth/params';
+import { CodeChallengeSchema } from '../oauth/pkce';
+import { sha256 } from '../token/credentials';
 
 /**
  * `kilo-web` client authentication (design 5.1; RFC 7523 section 2.2, `private_key_jwt`): a JWT
@@ -208,7 +215,7 @@ export type ClientAuthentication =
   | { status: 'absent' }
   | { status: 'refused' }
   | { status: 'unavailable' }
-  | { status: 'authenticated'; assertion: JtiUse };
+  | { status: 'authenticated'; assertion: JtiUse; recovery?: BrowserRecoveryBinding };
 
 /**
  * Checks a request's `kilo-web` client assertion for the endpoint `audience`. A `client_id`, when
@@ -244,6 +251,7 @@ export async function authenticateWebClient(
       iat: Seconds,
       exp: Seconds,
       jti: JtiSchema,
+      recovery: BrowserRecoveryBindingSchema.optional(),
     })
     .safeParse(verified.claims);
   if (
@@ -257,7 +265,56 @@ export async function authenticateWebClient(
   ) {
     return { status: 'refused' };
   }
-  return { status: 'authenticated', assertion: jtiUse(verified, claims.data.jti) };
+  return {
+    status: 'authenticated',
+    assertion: jtiUse(verified, claims.data.jti),
+    ...(claims.data.recovery === undefined ? {} : { recovery: claims.data.recovery }),
+  };
+}
+
+/** A request object may be reused to resume its page, but cannot authenticate a token call. */
+export async function verifyBrowserRecoveryRequest(
+  request: string,
+  keys: ClientKeys,
+  authorizationUrl: string,
+  nowMs: number
+) {
+  if (request.length > 1536) return null;
+  const verified = await verifyJwt(
+    request,
+    keys,
+    KILO_WEB_RECOVERY_REQUEST_TYP,
+    Math.floor(nowMs / 1000)
+  );
+  if (verified === null) return null;
+  const claims = z
+    .strictObject({
+      iss: z.literal(KILO_WEB_CLIENT_ID),
+      sub: z.literal(KILO_WEB_CLIENT_ID),
+      aud: z.literal(authorizationUrl),
+      iat: Seconds,
+      exp: Seconds,
+      state: BrowserRecoveryBindingSchema.shape.state,
+      code_challenge: CodeChallengeSchema,
+      fresh_after: z.int().positive(),
+    })
+    .safeParse(verified.claims);
+  if (!claims.success) return null;
+  const { iat, exp, state, code_challenge, fresh_after } = claims.data;
+  if (
+    iat !== Math.floor(fresh_after / 1000) ||
+    exp !== iat + UTS_BROWSER_REAUTH_MAX_AGE_SECONDS ||
+    fresh_after <= nowMs - UTS_BROWSER_REAUTH_MAX_AGE_SECONDS * 1000 ||
+    fresh_after > nowMs + CLIENT_ASSERTION_SKEW_SECONDS * 1000
+  )
+    return null;
+  return { state, codeChallenge: code_challenge, freshAfterMs: fresh_after };
+}
+
+/** Store a binding to the entire request in the code's PKCE slot. A raw S256 exchange cannot
+ * redeem it, and a different signed request cannot supply a different fence for this code. */
+export async function browserRecoveryCodeChallenge(request: string) {
+  return encodeBase64Url(await sha256(`kilo-web-recovery-code:v1\0${request}`));
 }
 
 /** What the web app vouches for in a legacy bridge subject token, checked and typed. */

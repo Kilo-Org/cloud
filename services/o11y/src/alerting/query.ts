@@ -7,7 +7,7 @@
 
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
-import { readO11ySecret, type O11ySecretsEnv } from '../secrets';
+import { readO11yAnalyticsToken, type O11ySecretsEnv } from '../secrets';
 
 export type AeQueryEnv = O11ySecretsEnv & {
   O11Y_CF_ACCOUNT_ID: string;
@@ -58,7 +58,7 @@ async function queryAnalyticsEngine<T>(
   env: AeQueryEnv,
   ctx?: SecretsExecutionContext
 ): Promise<T[]> {
-  const apiToken = await readO11ySecret(env, 'O11Y_CF_AE_API_TOKEN', ctx);
+  const apiToken = await readO11yAnalyticsToken(env, ctx);
   const url = `https://api.cloudflare.com/client/v4/accounts/${env.O11Y_CF_ACCOUNT_ID}/analytics_engine/sql`;
 
   const response = await fetch(url, {

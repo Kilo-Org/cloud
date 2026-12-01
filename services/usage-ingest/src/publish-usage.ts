@@ -29,7 +29,6 @@ export type Env = Omit<
   | 'USAGE_INGEST_HEDGE_MODE'
   | 'USAGE_INGEST_HEDGE_DELAY_MS'
   | 'USAGE_INGEST_HEDGE_PERCENT'
-  | 'USAGE_INGEST_DEDICATED_TAGGED_QUEUE_ENABLED'
   | 'USAGE_WRITER_AUTH'
   // `StsEnv` (sts.ts) types the STS binding and vars, `StsCanaryEnv` (sts-canary.ts) the canary's.
   | 'STS'
@@ -43,11 +42,6 @@ export type Env = Omit<
     USAGE_INGEST_HEDGE_QUEUE?: Queue<UsageQueueMessage>;
     /** Enkrypt usage and Exa fallback usage; the name predates Exa joining it. */
     USAGE_INGEST_ENKRYPT_QUEUE: Queue<EnkryptUsageQueueMessage | ExaUsageQueueMessage>;
-    /**
-     * A Wrangler var per environment. Exactly `true` sends tagged usage to the dedicated queue;
-     * anything else, including absent, keeps the shared queue.
-     */
-    USAGE_INGEST_DEDICATED_TAGGED_QUEUE_ENABLED?: string;
     USAGE_INGEST_PARALLELISM?: string;
     USAGE_INGEST_HEDGE_MODE?: string;
     USAGE_INGEST_HEDGE_DELAY_MS?: string;
@@ -149,15 +143,18 @@ async function handlePublishUsage(
     return errorResponse('Invalid usage payload', 400);
   }
 
-  // The queued body, with the retired metadata keys, so a rolled-back consumer still accepts it.
-  const usage = toUsageRecordWireBody(result.data);
   try {
-    if (new TextEncoder().encode(JSON.stringify(usage)).byteLength > MAX_USAGE_BYTES) {
+    if (new TextEncoder().encode(JSON.stringify(result.data)).byteLength > MAX_USAGE_BYTES) {
       return errorResponse('Usage payload too large', 413);
     }
   } catch {
     return errorResponse('Usage payload too large', 413);
   }
+
+  // The queued body, with the retired usage keys, so a rolled-back consumer still accepts it.
+  // They are measured outside the limit: their fixed size fits the queue headroom, and counting
+  // them could reject a record that fit before the padding.
+  const usage = toUsageRecordWireBody(result.data);
 
   if (
     hedgeMode(env.USAGE_INGEST_HEDGE_MODE) === 'on' &&

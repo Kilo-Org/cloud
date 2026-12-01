@@ -102,20 +102,21 @@
   "vars": {
     "O11Y_CF_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
     "O11Y_API_BASE_URL": "https://api.kilo.ai",
+    // Keep this set in production. Unsetting it selects the staging-only analytics name.
+    // Production rollback: use worker-version-deploy.yml with o11y version
+    // 832be95f-c533-4559-932a-51f873bf7e35, which reads the canonical name.
+    "SECRETS_SOURCE": "sts",
   },
   /**
    * Alert deployment requirements:
-   * - O11Y_CF_AE_API_TOKEN needs account Analytics Read access.
-   * - O11Y_SLACK_WEBHOOK_TICKET must deliver to #kilo-o11y-alerts. The STS value does. Keep the
-   *   old Secrets Store webhook for a deliberate return to the legacy source only.
+   * - CF_ANALYTICS_ENGINE_TOKEN needs account Analytics Read access.
+   * - O11Y_SLACK_WEBHOOK_TICKET must deliver to #kilo-o11y-alerts.
    */
   /**
    * Secrets Store
    * https://developers.cloudflare.com/workers/configuration/secrets/#secrets-store
-   * Every secret read goes through STS. Keep these bindings and values for rollback until
-   * separately approved cleanup. Reverting this change restores the reader with
-   * SECRETS_SOURCE=sts. Setting it to secrets-store in the reverted reader restores the older
-   * ticket webhook and containers token.
+   * STS supplies every runtime secret. Leave the unused bindings in place until separately approved
+   * cleanup; they are not a rollback path for the production analytics lookup.
    * A store secret itself goes only once its last consumer reads it through STS (design C.5):
    * other Workers also bind O11Y_CF_AE_API_TOKEN, and the web app also reads
    * O11Y_KILO_GATEWAY_CLIENT_SECRET.

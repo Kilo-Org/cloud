@@ -1,7 +1,6 @@
 // Do not import `jest` from '@jest/globals': the SWC transform hoists these `jest.mock` calls only
 // with the global `jest`.
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'env-only-secret',
   BOUNCER_URL: 'https://bouncer.example.com',
   NOTIFICATIONS_WORKER_URL: 'https://notifications.example.com',
   AUTO_ROUTING_BENCHMARK_WORKER_URL: 'https://benchmark.example.com',
@@ -25,12 +24,14 @@ import {
 import { createWorkerAdminFetch } from './ai-gateway/worker-admin-fetch';
 import { recordUsageInPrimaryRegion } from './ai-gateway/usage-record-client';
 import { deliverCreditEventWireBody } from './bouncer/client';
-import { installInternalApiSecretRead } from './internal-api-secret';
+import { installServerSecretRead } from './server-secret';
 import { dispatchSpendAlertPush } from './notifications-worker-client';
 
 // Each shared sender keeps its own header and failure contract: an app (web or AI gateway)
 // installs its read; a process with nothing installed keeps its configured value whatever
 // SECRETS_SOURCE says.
+
+const originalEnv = process.env;
 
 const DELIVERED = 'sts-delivered-secret';
 const installedRead = jest.fn<Promise<string>, []>();
@@ -63,16 +64,17 @@ const usageRecord = {} as UsageRecordRequest;
 
 beforeEach(() => {
   jest.clearAllMocks();
+  process.env = { ...originalEnv, INTERNAL_API_SECRET: 'env-only-secret' };
   delete process.env.SECRETS_SOURCE;
   installedRead.mockResolvedValue(DELIVERED);
-  globalThis.__kilocodeInternalApiSecretRead = undefined;
+  globalThis.__kilocodeServerSecretRead = undefined;
   global.fetch = fetchMock as unknown as typeof fetch;
   fetchMock.mockImplementation(async () => Response.json({ perRecipient: [] }));
 });
 
 afterEach(() => {
-  delete process.env.SECRETS_SOURCE;
-  globalThis.__kilocodeInternalApiSecretRead = undefined;
+  process.env = originalEnv;
+  globalThis.__kilocodeServerSecretRead = undefined;
 });
 
 describe.each([
@@ -80,7 +82,7 @@ describe.each([
   ['an app with the installed read', true, DELIVERED],
 ])('in %s', (_name, installed, expected) => {
   beforeEach(() => {
-    if (installed) installInternalApiSecretRead(installedRead);
+    if (installed) installServerSecretRead(installedRead);
     else process.env.SECRETS_SOURCE = 'sts';
   });
 
@@ -109,7 +111,7 @@ describe.each([
 
 describe('when STS cannot deliver the secret', () => {
   beforeEach(() => {
-    installInternalApiSecretRead(installedRead);
+    installServerSecretRead(installedRead);
     installedRead.mockRejectedValue(denial());
   });
 
@@ -177,7 +179,7 @@ describe('when STS cannot deliver the secret', () => {
 });
 
 it('an empty delivered secret keeps the missing-configuration answer', async () => {
-  installInternalApiSecretRead(installedRead);
+  installServerSecretRead(installedRead);
   installedRead.mockResolvedValue('');
   await expect(deliverCreditEventWireBody({ eventId: 'e-1' })).resolves.toEqual({
     delivered: false,

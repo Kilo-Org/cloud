@@ -145,7 +145,7 @@ export async function testStoredSubstackCredential(): Promise<
 
   let material: string;
   try {
-    material = decryptDeletionCredential(credential.encrypted_material);
+    material = await decryptDeletionCredential(credential.encrypted_material);
   } catch (error) {
     if (error instanceof DeletionCryptoError) {
       return { status: 'error', errorCode: 'credential_invalid' };
@@ -203,7 +203,7 @@ export async function replaceSubstackCredential(params: {
   }
 
   const material = serializeSubstackCredential({ cookie: parsed.credential.cookie, totpSecret });
-  const encrypted = encryptDeletionCredential(material);
+  const encrypted = await encryptDeletionCredential(material);
   await db
     .insert(user_deletion_provider_credentials)
     .values({
@@ -229,7 +229,7 @@ export async function persistRefreshedSubstackCookie(params: {
     cookie: params.cookie,
     totpSecret: params.totpSecret,
   });
-  const encrypted = encryptDeletionCredential(material);
+  const encrypted = await encryptDeletionCredential(material);
   const updated = await db
     .update(user_deletion_provider_credentials)
     .set({ encrypted_material: encrypted, updated_at: sql`now()` })
@@ -276,7 +276,7 @@ export async function getSubstackCredentialMeta(): Promise<{
 
   let totpConfigured = false;
   try {
-    const parsed = parseSubstackCredential(decryptDeletionCredential(row.encrypted_material));
+    const parsed = parseSubstackCredential(await decryptDeletionCredential(row.encrypted_material));
     totpConfigured = parsed.ok
       ? parsed.credential.totpSecret !== null
       : parsed.reason === 'invalid_totp';

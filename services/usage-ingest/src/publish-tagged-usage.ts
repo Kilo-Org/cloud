@@ -54,9 +54,9 @@ async function readTaggedBody(
 }
 
 /**
- * Sends once, to the dedicated tagged queue when the cutover switch is exactly `true`, otherwise
- * to the shared source queue. Tagged usage is never hedged, and a failed send, including a missing
- * dedicated binding, never falls back to the other queue or a direct write.
+ * Sends once, always to the dedicated tagged queue. Tagged usage is never hedged, and a failed
+ * send, including a missing dedicated binding, never falls back to the shared queue or a direct
+ * write.
  */
 async function enqueueTaggedUsage(
   env: Env,
@@ -78,10 +78,7 @@ async function enqueueTaggedUsage(
   const sendStartedAt = performance.now();
   let response: unknown;
   try {
-    const queue =
-      env.USAGE_INGEST_DEDICATED_TAGGED_QUEUE_ENABLED === 'true'
-        ? env.USAGE_INGEST_ENKRYPT_QUEUE
-        : env.USAGE_INGEST_QUEUE;
+    const queue = env.USAGE_INGEST_ENKRYPT_QUEUE;
     response = await queue.send(message, { contentType: 'json' });
   } catch (error) {
     // The send may still have enqueued. The 503 lets the producer resend the same usage id,

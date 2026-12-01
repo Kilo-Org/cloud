@@ -12,7 +12,9 @@ export {
 } from './environment-setup-run-data';
 import {
   pgTable,
+  pgSchema,
   pgView,
+  pgSequence,
   bigint,
   index,
   uuid,
@@ -492,6 +494,10 @@ export type NewCreditCampaign = typeof credit_campaigns.$inferInsert;
  * list of `toClientUser()` in apps/web/src/lib/user/client-user.ts so it never
  * reaches a browser.
  */
+export const kilocode_users_user_numeric_id_seq = pgSequence('kilocode_users_user_numeric_id_seq', {
+  maxValue: 2147483647,
+});
+
 export const kilocode_users = pgTable(
   'kilocode_users',
   {
@@ -583,9 +589,18 @@ export const kilocode_users = pgTable(
 
     /** Anthropic `uprof_…` user profile that attributes this user's personal Claude traffic. */
     anthropic_user_profile_id: text(),
+
+    /**
+     * Compact integer surrogate for `id`, intended to eventually replace the text
+     * `kilo_user_id` column in `microdollar_usage`. Assigned by the column default.
+     */
+    user_numeric_id: integer()
+      .notNull()
+      .default(sql`nextval('kilocode_users_user_numeric_id_seq')`),
   },
   table => [
     unique('UQ_b1afacbcf43f2c7c4cb9f7e7faa').on(table.google_user_email),
+    uniqueIndex('UQ_kilocode_users_user_numeric_id').on(table.user_numeric_id).concurrently(),
     index('IDX_kilocode_users_anthropic_user_profile_id')
       .on(table.anthropic_user_profile_id)
       .where(sql`${table.anthropic_user_profile_id} IS NOT NULL`)
@@ -2797,9 +2812,17 @@ export const microdollar_usage = pgTable(
     provider: text(),
     model: text(),
     requested_model: text(),
+    /**
+     * OBSOLETE: OpenRouter's cache discount, only ever known from its generation lookup. Nothing
+     * reads or writes it. Drop it in a later migration.
+     */
     cache_discount: bigint({ mode: 'number' }),
     has_error: boolean().default(false).notNull(),
-    // Abuse classification: positive = abuse, negative = not abuse, 0 = not yet classified
+    /**
+     * OBSOLETE: the abuse classification (positive = abuse, negative = not abuse, 0 = not yet
+     * classified). Nothing has set it since early 2026, and nothing reads or writes it; new rows
+     * get the default 0. Drop it in a later migration, together with its indexes.
+     */
     abuse_classification: smallint().default(0).notNull().$type<AbuseClassification>(),
     organization_id: uuid(),
     inference_provider: text(),
@@ -2904,73 +2927,69 @@ export const microdollar_usage_daily_repairs = pgTable(
 
 export type MicrodollarUsageDailyRepair = typeof microdollar_usage_daily_repairs.$inferSelect;
 
-// Obsolete: replaced by `leaderboard_usage_hourly`. Nothing reads or writes this
-// table any more; drop it in a later migration.
-export const leaderboard_usage_daily = pgTable(
-  'leaderboard_usage_daily',
+// One row per UTC hour of `microdollar_usage` joined with its metadata, grouped by user,
+// organization and the dimensions below. Replaces Snowflake MICRODOLLAR_USAGE_HOURLY. A busy
+// hour holds roughly 80k rows, about 40-45M rows a month.
+//
+// Monthly range partitions on `hour`, named `usage_hourly_YYYY_MM`, are created by the migration
+// and kept ahead by the `usage-partition-maintenance` cron; Drizzle cannot express partitioning.
+//
+// Dimension ids are logical references to `usage_model`, `usage_provider`, `usage_project`,
+// `auto_model`, `feature` and `mode`. There are no foreign keys: they would add a lookup to every
+// inserted row of a table that is rebuilt hourly, and the lookup rows are never deleted.
+//
+// No primary key or unique index over the dimensions. The rollup replaces each hour (delete, then
+// insert) under an advisory lock instead.
+export const usage_hourly = pgTable(
+  'usage_hourly',
   {
-    id: uuid()
-      .notNull()
-      .default(sql`pg_catalog.gen_random_uuid()`)
-      .primaryKey(),
-    usage_date: date({ mode: 'string' }).notNull(),
-    provider: text(),
-    requested_model: text(),
-    model: text(),
-    inference_provider: text(),
-    mode: text(),
-    // Usage without a metadata row, or with a NULL flag, counts as not BYOK.
-    is_user_byok: boolean().notNull(),
+    hour: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
     input_tokens: bigint({ mode: 'number' }).notNull(),
     output_tokens: bigint({ mode: 'number' }).notNull(),
+    cache_write_tokens: bigint({ mode: 'number' }).notNull(),
     cache_hit_tokens: bigint({ mode: 'number' }).notNull(),
     cost_microdollars: bigint({ mode: 'number' }).notNull(),
-    request_count: bigint({ mode: 'number' }).notNull(),
-    error_count: bigint({ mode: 'number' }).notNull(),
-  },
-  table => [index('IDX_leaderboard_usage_daily_usage_date').on(table.usage_date)]
-);
-
-export type LeaderboardUsageDaily = typeof leaderboard_usage_daily.$inferSelect;
-
-// Global per-hour usage rollup behind the public leaderboard routes, with no
-// user or organization dimension. Each UTC hour is built whole from recent
-// usage by the `leaderboard-usage-hourly-rollup` cron. Leaderboard filters are
-// applied when reading, so the stored dimensions stay unfiltered.
-export const leaderboard_usage_hourly = pgTable(
-  'leaderboard_usage_hourly',
-  {
-    id: uuid()
-      .notNull()
-      .default(sql`pg_catalog.gen_random_uuid()`)
-      .primaryKey(),
-    hour_start: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
-    provider: text(),
-    requested_model: text(),
-    model: text(),
-    inference_provider: text(),
-    mode: text(),
-    // Usage without a metadata row, or with a NULL flag, counts as not BYOK.
+    market_cost_microdollars: bigint({ mode: 'number' }).notNull(),
+    latency_ms_sum: bigint({ mode: 'number' }).notNull(),
+    generation_time_ms_sum: bigint({ mode: 'number' }).notNull(),
+    // NULL is usage without an account: anonymous `anon:` usage, or a user missing from
+    // `kilocode_users`. User- and organization-scoped reads never match it; global reads count it.
+    user_numeric_id: integer(),
+    // NULL is personal usage.
+    organization_numeric_id: integer(),
+    model_id: integer(),
+    requested_model_id: integer(),
+    auto_model_id: integer(),
+    provider_id: integer(),
+    inference_provider_id: integer(),
+    feature_id: integer(),
+    mode_id: integer(),
+    project_id: integer(),
+    request_count: integer().notNull(),
+    error_count: integer().notNull(),
+    cancelled_count: integer().notNull(),
+    latency_count: integer().notNull(),
+    generation_time_count: integer().notNull(),
     is_user_byok: boolean().notNull(),
-    input_tokens: bigint({ mode: 'number' }).notNull(),
-    output_tokens: bigint({ mode: 'number' }).notNull(),
-    cache_hit_tokens: bigint({ mode: 'number' }).notNull(),
-    cost_microdollars: bigint({ mode: 'number' }).notNull(),
-    request_count: bigint({ mode: 'number' }).notNull(),
-    error_count: bigint({ mode: 'number' }).notNull(),
+    is_free: boolean().notNull(),
   },
-  // No unique index over the dimensions: they are unbounded text, and one value
-  // too wide for a B-tree entry would fail the hour's write and drop its day.
-  // The rollup merges each hour in memory and replaces it under a lock instead.
-  table => [index('IDX_leaderboard_usage_hourly_hour_start').on(table.hour_start)]
+  table => [
+    // Each hour's rows are inserted together, so a BRIN index on `hour` stays tight and tiny.
+    // It serves rebuild deletes and global reads by time range.
+    index('IDX_usage_hourly_hour').using('brin', table.hour),
+    index('IDX_usage_hourly_user_numeric_id_hour').on(table.user_numeric_id, table.hour),
+    index('IDX_usage_hourly_organization_numeric_id_hour')
+      .on(table.organization_numeric_id, table.hour)
+      .where(sql`${table.organization_numeric_id} IS NOT NULL`),
+  ]
 );
 
-export type LeaderboardUsageHourly = typeof leaderboard_usage_hourly.$inferSelect;
+export type UsageHourly = typeof usage_hourly.$inferSelect;
 
-// One row per UTC hour built into `leaderboard_usage_hourly`, including hours
-// with no usage, so readers can tell a complete day from a partly built one.
-export const leaderboard_usage_hours = pgTable('leaderboard_usage_hours', {
-  hour_start: timestamp({ withTimezone: true, mode: 'string' }).primaryKey(),
+// One row per UTC hour built into `usage_hourly`, including hours with no usage, so readers can
+// tell a complete hour from one that was never built.
+export const usage_hourly_hours = pgTable('usage_hourly_hours', {
+  hour: timestamp({ withTimezone: true, mode: 'string' }).primaryKey(),
   rows: integer().notNull(),
   built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 });
@@ -2985,20 +3004,27 @@ export const microdollar_usage_metadata = pgTable(
     http_ip_id: integer().references(() => http_ip.http_ip_id),
     vercel_ip_city_id: integer().references(() => vercel_ip_city.vercel_ip_city_id),
     vercel_ip_country_id: integer().references(() => vercel_ip_country.vercel_ip_country_id),
+    /** OBSOLETE: nothing reads or writes it. Drop it in a later migration. */
     vercel_ip_latitude: real(),
+    /** OBSOLETE: nothing reads or writes it. Drop it in a later migration. */
     vercel_ip_longitude: real(),
     ja4_digest_id: integer().references(() => ja4_digest.ja4_digest_id),
-    user_prompt_prefix: text(),
-    system_prompt_prefix_id: integer().references(
-      () => system_prompt_prefix.system_prompt_prefix_id
-    ),
     system_prompt_length: integer(),
     max_tokens: bigint({ mode: 'number' }),
+    /** OBSOLETE: nothing reads or writes it. Drop it in a later migration. */
     has_middle_out_transform: boolean(),
     status_code: smallint(),
+    /**
+     * OBSOLETE: the serving provider's own request id. Nothing reads or writes it; for Vercel it is
+     * also in the archived AI provider metadata. Drop it in a later migration.
+     */
     upstream_id: text(),
     finish_reason_id: integer(),
     latency: real(),
+    /**
+     * OBSOLETE: OpenRouter's moderation latency, only ever known from its generation lookup.
+     * Nothing reads or writes it. Drop it in a later migration.
+     */
     moderation_latency: real(),
     generation_time: real(),
     is_byok: boolean(),
@@ -3020,8 +3046,6 @@ export const microdollar_usage_metadata = pgTable(
     // and PDF parsing, excluding OpenRouter's BYOK fee. Null when not reported separately.
     non_inference_cost: bigint({ mode: 'number' }),
     is_free: boolean(),
-    abuse_delay: integer(),
-    abuse_downgraded_from: text(),
     system_prompt_kind_id: integer(),
   },
   table => [
@@ -3107,17 +3131,6 @@ export const vercel_ip_city = pgTable(
     uniqueIndex('UQ_vercel_ip_city').on(table.vercel_ip_city), // TODO include columns in migration!
   ]
 );
-export const system_prompt_prefix = pgTable(
-  'system_prompt_prefix',
-  {
-    system_prompt_prefix_id: serial().notNull().primaryKey(),
-    system_prompt_prefix: text().notNull(),
-  },
-  table => [
-    uniqueIndex('UQ_system_prompt_prefix').on(table.system_prompt_prefix), // TODO include columns in migration!
-  ]
-);
-
 export const ja4_digest = pgTable(
   'ja4_digest',
   {
@@ -3193,6 +3206,35 @@ export const auto_model = pgTable(
   table => [uniqueIndex('UQ_auto_model').on(table.auto_model)]
 );
 
+// Dictionaries for `usage_hourly`. The rollup truncates values to 256 characters before inserting
+// them, so the unique index entry cannot outgrow a B-tree page.
+export const usage_model = pgTable(
+  'usage_model',
+  {
+    usage_model_id: serial().notNull().primaryKey(),
+    usage_model: text().notNull(),
+  },
+  table => [uniqueIndex('UQ_usage_model').on(table.usage_model)]
+);
+
+export const usage_provider = pgTable(
+  'usage_provider',
+  {
+    usage_provider_id: serial().notNull().primaryKey(),
+    usage_provider: text().notNull(),
+  },
+  table => [uniqueIndex('UQ_usage_provider').on(table.usage_provider)]
+);
+
+export const usage_project = pgTable(
+  'usage_project',
+  {
+    usage_project_id: serial().notNull().primaryKey(),
+    usage_project: text().notNull(),
+  },
+  table => [uniqueIndex('UQ_usage_project').on(table.usage_project)]
+);
+
 export const reasoning_setting = pgTable(
   'reasoning_setting',
   {
@@ -3224,28 +3266,33 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   http_x_forwarded_for: text(),
   http_x_vercel_ip_city: text(),
   http_x_vercel_ip_country: text(),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   http_x_vercel_ip_latitude: real(),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   http_x_vercel_ip_longitude: real(),
   http_x_vercel_ja4_digest: text(),
   provider: text(),
   model: text(),
   requested_model: text(),
-  user_prompt_prefix: text(),
-  system_prompt_prefix: text(),
   system_prompt_length: integer(),
   http_user_agent: text(),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   cache_discount: bigint({ mode: 'number' }),
   max_tokens: bigint({ mode: 'number' }),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   has_middle_out_transform: boolean(),
   has_error: boolean().notNull(),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   abuse_classification: smallint().notNull().$type<AbuseClassification>(),
   organization_id: uuid(),
   inference_provider: text(),
   project_id: text(),
   status_code: smallint(),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   upstream_id: text(),
   finish_reason: text(),
   latency: real(),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   moderation_latency: real(),
   generation_time: real(),
   is_byok: boolean(),
@@ -3264,8 +3311,6 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   market_cost: bigint({ mode: 'number' }),
   non_inference_cost: bigint({ mode: 'number' }),
   is_free: boolean(),
-  abuse_delay: integer(),
-  abuse_downgraded_from: text(),
   system_prompt_kind: text(),
 }).as(sql`
   SELECT
@@ -3287,8 +3332,6 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
     mu.provider,
     mu.model,
     mu.requested_model,
-    meta.user_prompt_prefix,
-    spp.system_prompt_prefix,
     meta.system_prompt_length,
     ua.http_user_agent,
     mu.cache_discount,
@@ -3321,8 +3364,6 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
     meta.market_cost,
     meta.non_inference_cost,
     meta.is_free,
-    meta.abuse_delay,
-    meta.abuse_downgraded_from,
     spk.system_prompt_kind
   FROM ${microdollar_usage} mu
   LEFT JOIN ${microdollar_usage_metadata} meta ON mu.id = meta.id
@@ -3330,7 +3371,6 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   LEFT JOIN ${vercel_ip_city} city ON meta.vercel_ip_city_id = city.vercel_ip_city_id
   LEFT JOIN ${vercel_ip_country} country ON meta.vercel_ip_country_id = country.vercel_ip_country_id
   LEFT JOIN ${ja4_digest} ja4 ON meta.ja4_digest_id = ja4.ja4_digest_id
-  LEFT JOIN ${system_prompt_prefix} spp ON meta.system_prompt_prefix_id = spp.system_prompt_prefix_id
   LEFT JOIN ${http_user_agent} ua ON meta.http_user_agent_id = ua.http_user_agent_id
   LEFT JOIN ${finish_reason} frfr ON meta.finish_reason_id = frfr.finish_reason_id
   LEFT JOIN ${editor_name} edit ON meta.editor_name_id = edit.editor_name_id
@@ -3500,6 +3540,11 @@ const idPrimaryKeyColumn = uuid()
   .primaryKey()
   .notNull();
 
+export const organizations_organization_numeric_id_seq = pgSequence(
+  'organizations_organization_numeric_id_seq',
+  { maxValue: 2147483647 }
+);
+
 export const organizations = pgTable(
   'organizations',
   {
@@ -3552,8 +3597,18 @@ export const organizations = pgTable(
      * traffic. A sub-organization shares its parent's profile.
      */
     anthropic_user_profile_id: text(),
+    /**
+     * Compact integer surrogate for `id`, intended to eventually replace the uuid
+     * `organization_id` column in `microdollar_usage`. Assigned by the column default.
+     */
+    organization_numeric_id: integer()
+      .notNull()
+      .default(sql`nextval('organizations_organization_numeric_id_seq')`),
   },
   table => [
+    uniqueIndex('UQ_organizations_organization_numeric_id')
+      .on(table.organization_numeric_id)
+      .concurrently(),
     index('IDX_organizations_anthropic_user_profile_id')
       .on(table.anthropic_user_profile_id)
       .where(sql`${table.anthropic_user_profile_id} IS NOT NULL`)
@@ -3564,6 +3619,10 @@ export const organizations = pgTable(
       sql`${table.parent_organization_id} IS NULL OR ${table.parent_organization_id} <> ${table.id}`
     ),
     index('IDX_organizations_sso_domain').on(table.sso_domain),
+    index('IDX_organizations_live_normalized_sso_domain')
+      .on(sql`lower(${table.sso_domain})`)
+      .where(sql`${table.deleted_at} IS NULL AND ${table.sso_domain} IS NOT NULL`)
+      .concurrently(),
     index('IDX_organizations_parent_organization_id').on(table.parent_organization_id),
     index('IDX_organizations_next_credit_expiration_at')
       .on(table.next_credit_expiration_at)
@@ -13408,3 +13467,73 @@ export const support_access_grant_events = pgTable(
 
 export type SupportAccessGrantEvent = typeof support_access_grant_events.$inferSelect;
 export type NewSupportAccessGrantEvent = typeof support_access_grant_events.$inferInsert;
+
+// Replica lease setup grants access only to public relations; import work is primary-only.
+export const web_uts_import_schema = pgSchema('web_uts_import');
+
+export const uts_account_import_outbox = web_uts_import_schema.table(
+  'uts_account_import_outbox',
+  {
+    subject_key: text().primaryKey(),
+    user_id: text().unique(),
+    status: text({ enum: ['pending', 'completed', 'deleted', 'refused', 'conflict'] })
+      .notNull()
+      .default('pending'),
+    enqueued_at: timestamp({ withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    available_at: timestamp({ withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    claim_id: uuid(),
+    signaled_during_claim: boolean().notNull().default(false),
+    attempts: integer().notNull().default(0),
+    last_outcome: text(),
+  },
+  table => [
+    check(
+      'uts_import_outbox_status_check',
+      sql`${table.status} IN ('pending', 'completed', 'deleted', 'refused', 'conflict')`
+    ),
+    check(
+      'uts_import_outbox_deleted_id_check',
+      sql`(${table.status} = 'deleted') = (${table.user_id} IS NULL)`
+    ),
+    check(
+      'uts_import_outbox_claim_check',
+      sql`(${table.status} = 'pending' OR ${table.claim_id} IS NULL)
+          AND (NOT ${table.signaled_during_claim} OR ${table.claim_id} IS NOT NULL)`
+    ),
+    index('uts_import_outbox_due_idx')
+      .on(table.available_at, table.subject_key)
+      .where(sql`${table.status} = 'pending'`),
+    index('uts_import_outbox_oldest_idx')
+      .on(table.enqueued_at)
+      .where(sql`${table.status} = 'pending'`),
+  ]
+);
+
+export const uts_account_import_checkpoint = web_uts_import_schema.table(
+  'uts_account_import_checkpoint',
+  {
+    mode: text({ enum: ['dry-run', 'canary', 'all'] }).notNull(),
+    scan: text().notNull(),
+    cursor: integer(),
+    finished: boolean().notNull().default(false),
+    candidate_count: bigint({ mode: 'number' }).notNull().default(0),
+    eligible_count: bigint({ mode: 'number' }).notNull().default(0),
+    queued_count: bigint({ mode: 'number' }).notNull().default(0),
+    refusal_counts: jsonb().$type<Record<string, number>>().notNull().default({}),
+  },
+  table => [
+    primaryKey({ columns: [table.mode, table.scan] }),
+    check('uts_import_checkpoint_mode_check', sql`${table.mode} IN ('dry-run', 'canary', 'all')`),
+  ]
+);
+
+export const uts_account_import_drain_state = web_uts_import_schema.table(
+  'uts_account_import_drain_state',
+  {
+    singleton: boolean().primaryKey().default(true),
+    lease_id: uuid(),
+    lease_expires_at: timestamp({ withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    next_dispatch_at: timestamp({ withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  table => [check('uts_import_drain_state_singleton_check', sql`${table.singleton}`)]
+);

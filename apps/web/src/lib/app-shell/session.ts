@@ -62,18 +62,18 @@ export function parseAppShellSession(payload: Record<string, unknown>): AppShell
   return { userId, webSessionBinding: binding };
 }
 
-export function createAppShellSessionToken(session: AppShellSession): string {
-  return createSignedToken({ purpose: APP_SHELL_SESSION_PURPOSE, ...session });
+export async function createAppShellSessionToken(session: AppShellSession): Promise<string> {
+  return await createSignedToken({ purpose: APP_SHELL_SESSION_PURPOSE, ...session });
 }
 
 /**
  * The shell session a token names, or null when it is missing, forged, stale
  * or not a shell session token.
  */
-export function verifyAppShellSessionToken(
+export async function verifyAppShellSessionToken(
   token: string | null | undefined
-): AppShellSession | null {
-  return verifySignedToken(token ?? null, {
+): Promise<AppShellSession | null> {
+  return await verifySignedToken(token ?? null, {
     ttlSeconds: APP_SHELL_SESSION_TTL_SECONDS,
     parse: payload =>
       payload.purpose === APP_SHELL_SESSION_PURPOSE ? parseAppShellSession(payload) : null,
@@ -132,7 +132,7 @@ export async function loadAppShellUser(session: AppShellSession): Promise<AppShe
 /** The shell session named by the request's cookies, when it is valid. */
 export async function readAppShellSession(): Promise<AppShellSession | null> {
   const store = await cookies();
-  return verifyAppShellSessionToken(store.get(APP_SHELL_SESSION_COOKIE)?.value);
+  return await verifyAppShellSessionToken(store.get(APP_SHELL_SESSION_COOKIE)?.value);
 }
 
 /**

@@ -13,6 +13,7 @@ export const CLOUD_WORKFLOW_FILES = [
   'cloud-agent-e2e.yml',
   'cloud-agent-runtime-publish.yml',
   'cloud-agent-sentry-sourcemaps.yml',
+  'decide-vercel-apps.yml',
   'codeql.yml',
   'deploy-ai-gateway-secure-proxy.yml',
   'deploy-production.yml',

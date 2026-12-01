@@ -3,6 +3,7 @@ import { kilocode_users, user_deletion_steps } from '@kilocode/db/schema';
 import { UserDeletionStepKey, type UserDeletionTaskProgress } from '@kilocode/db/schema-types';
 import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { writeDeletionActivity } from '@/lib/user/deletion-queue/deletion-audit';
 import {
@@ -11,6 +12,7 @@ import {
   USER_DELETION_POSTHOG_MAX_VERIFY_ATTEMPTS,
 } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import {
+  DeletionCryptoError,
   decryptDeletionResourceIds,
   encryptDeletionResourceIds,
 } from '@/lib/user/deletion-queue/deletion-crypto';
@@ -140,12 +142,13 @@ function classifyPosthogResponse(response: Response): DeletionHandlerOutcome {
   return classifyResponse(response);
 }
 
-function decryptCheckpoint(progress: UserDeletionTaskProgress): string[] | null {
+async function decryptCheckpoint(progress: UserDeletionTaskProgress): Promise<string[] | null> {
   if (!progress.encrypted_resource_ids) return null;
   try {
-    return decryptDeletionResourceIds(progress.encrypted_resource_ids);
-  } catch {
-    return null;
+    return await decryptDeletionResourceIds(progress.encrypted_resource_ids);
+  } catch (error) {
+    if (error instanceof DeletionCryptoError) return null;
+    throw error;
   }
 }
 
@@ -364,7 +367,7 @@ export const handlePosthog: DeletionHandler = async ({ request, step, context })
     identity = { kind: 'email', value: emailOrOutcome };
   }
 
-  const apiKey = getEnvVariable('POSTHOG_PERSONAL_API_KEY').trim();
+  const apiKey = (await readServerSecret('POSTHOG_PERSONAL_API_KEY').catch(() => '')).trim();
   const environmentId = getEnvVariable('POSTHOG_ENVIRONMENT_ID').trim();
   if (!apiKey || !environmentId) return posthogManual();
 
@@ -373,7 +376,7 @@ export const handlePosthog: DeletionHandler = async ({ request, step, context })
   let progress = step.progress_json;
 
   if (progress.provider_ref && progress.provider_ref !== 'reserved') {
-    const personIds = decryptCheckpoint(progress);
+    const personIds = await decryptCheckpoint(progress);
     if (!personIds) {
       return { kind: 'needs_attention', errorCode: 'posthog_checkpoint_invalid' };
     }
@@ -390,7 +393,7 @@ export const handlePosthog: DeletionHandler = async ({ request, step, context })
 
   let personIds: string[] = [];
   if (progress.encrypted_resource_ids) {
-    const decrypted = decryptCheckpoint(progress);
+    const decrypted = await decryptCheckpoint(progress);
     if (!decrypted) {
       return { kind: 'needs_attention', errorCode: 'posthog_checkpoint_invalid' };
     }
@@ -424,7 +427,11 @@ export const handlePosthog: DeletionHandler = async ({ request, step, context })
     lookup.persons
   );
   for (const userId of extraUserIds) {
-    await recordPosthogActivity(request.id, 'posthog_shared_identity', hmacResourceRef(userId));
+    await recordPosthogActivity(
+      request.id,
+      'posthog_shared_identity',
+      await hmacResourceRef(userId)
+    );
   }
 
   personIds = [...new Set(lookup.persons.map(person => person.uuid))];
@@ -435,7 +442,7 @@ export const handlePosthog: DeletionHandler = async ({ request, step, context })
   progress = {
     ...progress,
     provider_ref: 'reserved',
-    encrypted_resource_ids: encryptDeletionResourceIds(personIds),
+    encrypted_resource_ids: await encryptDeletionResourceIds(personIds),
     checkpoint_at: progress.checkpoint_at ?? new Date().toISOString(),
   };
   await saveProgress(request.id, progress);
@@ -487,7 +494,7 @@ export const handlePosthog: DeletionHandler = async ({ request, step, context })
   progress = {
     ...progress,
     provider_ref: providerRef,
-    encrypted_resource_ids: encryptDeletionResourceIds(personIds),
+    encrypted_resource_ids: await encryptDeletionResourceIds(personIds),
     checkpoint_at: checkpointAt,
   };
   await saveProgress(request.id, progress);

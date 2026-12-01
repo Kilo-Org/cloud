@@ -4,7 +4,14 @@ import { setImmediate as nextMacrotask } from 'node:timers/promises';
 
 const cookieStore = new Map<string, { name: string; value: string }>();
 jest.mock('next/headers', () => ({
-  headers: async () => new Headers({ 'x-forwarded-for': '203.0.113.7' }),
+  headers: async () => {
+    const headers = new Headers({ 'x-forwarded-for': '203.0.113.7' });
+    const cookie = [...cookieStore.values()]
+      .map(({ name, value }) => `${name}=${value}`)
+      .join('; ');
+    if (cookie) headers.set('cookie', cookie);
+    return headers;
+  },
   cookies: async () => ({
     get: (name: string) => cookieStore.get(name),
     set: (name: string, value: string) => cookieStore.set(name, { name, value }),
@@ -47,11 +54,12 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/eligibility', () =
 }));
 import jwt from 'jsonwebtoken';
 import { encode, type JWT } from 'next-auth/jwt';
+import type { NextAuthOptions } from 'next-auth';
 import { NextRequest } from 'next/server';
-import { authOptions, nextAuthHttpHandler } from '@/lib/user/next-auth-options';
+import { nextAuthHttpHandler, readAuthOptions } from '@/lib/user/next-auth-options';
 import { createOrUpdateUser, getUserAuthProviders, linkAccountToExistingUser } from '@/lib/user';
 import type * as UserModule from '@/lib/user';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { getAccountLinkingSession } from '@/lib/account-linking-session';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
@@ -80,7 +88,12 @@ const mockResolveSsoAuthorityForDomain = jest.mocked(resolveSsoAuthorityForDomai
 const mockGetUserOrgMemberships = jest.mocked(getUserOrgMemberships);
 const mockGetOrganizationById = jest.mocked(getOrganizationById);
 
-const signIn = authOptions.callbacks!.signIn!;
+let authOptions: NextAuthOptions;
+beforeAll(async () => {
+  authOptions = await readAuthOptions();
+});
+const signIn: NonNullable<NonNullable<NextAuthOptions['callbacks']>['signIn']> = params =>
+  authOptions.callbacks!.signIn!(params);
 
 /** The organization a shared-services linking session targets. */
 const SHARED_SERVICES_ORGANIZATION_ID = '00000000-0000-4000-8000-000000000002';
@@ -88,7 +101,7 @@ const SHARED_SERVICES_ORGANIZATION_ID = '00000000-0000-4000-8000-000000000002';
 function setValidTurnstileCookie() {
   cookieStore.set('turnstile_jwt', {
     name: 'turnstile_jwt',
-    value: jwt.sign({ guid: randomUUID(), ip: '203.0.113.7' }, NEXTAUTH_SECRET, {
+    value: jwt.sign({ guid: randomUUID(), ip: '203.0.113.7' }, getEnvVariable('NEXTAUTH_SECRET'), {
       algorithm: 'HS256',
       expiresIn: '5m',
     }),
@@ -100,7 +113,7 @@ async function setSessionCookie(userId: string, claims: Partial<JWT> = {}) {
   cookieStore.set('next-auth.session-token', {
     name: 'next-auth.session-token',
     value: await encode({
-      secret: NEXTAUTH_SECRET,
+      secret: getEnvVariable('NEXTAUTH_SECRET'),
       token: { kiloUserId: userId, sub: randomUUID(), ...claims },
     }),
   });
@@ -1110,7 +1123,9 @@ describe('the NextAuth callback for an account link', () => {
   /** Posts the fake-login credentials callback with a valid CSRF pair. */
   async function postFakeLoginCallback(email: string): Promise<Response> {
     const csrfToken = randomUUID();
-    const csrfHash = createHash('sha256').update(`${csrfToken}${NEXTAUTH_SECRET}`).digest('hex');
+    const csrfHash = createHash('sha256')
+      .update(`${csrfToken}${getEnvVariable('NEXTAUTH_SECRET')}`)
+      .digest('hex');
     cookieStore.set('next-auth.csrf-token', {
       name: 'next-auth.csrf-token',
       value: `${csrfToken}|${csrfHash}`,
@@ -1197,7 +1212,7 @@ describe('sign-in audit rows', () => {
   });
 
   async function rowsForEmail(email: string) {
-    const hash = authAuditEmailHash(email);
+    const hash = await authAuditEmailHash(email);
     if (hash === null) throw new Error('the test environment has no email hash key');
     return db.select().from(auth_audit_logs).where(eq(auth_audit_logs.subject_email_hash, hash));
   }
@@ -1283,7 +1298,8 @@ describe('sign-in audit rows', () => {
   it('records a magic link that authorize refuses as the log line only, since it names no account', async () => {
     // A Credentials provider keeps its configured id and authorize under
     // `options`; next-auth's provider type does not expose that authorize.
-    const provider = authOptions.providers.find(
+    const emailOptions = await readAuthOptions('email');
+    const provider = emailOptions.providers.find(
       candidate =>
         'options' in candidate &&
         typeof candidate.options === 'object' &&

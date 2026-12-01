@@ -3,7 +3,8 @@ import { sql, eq, and, isNull, type SQL } from 'drizzle-orm';
 import { magic_link_tokens } from '@kilocode/db/schema';
 import * as z from 'zod';
 import 'server-only';
-import { NEXTAUTH_SECRET, NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
+import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { randomBytes, randomInt, randomUUID, createHash, createHmac } from 'crypto';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import { captureMessage } from '@sentry/nextjs';
@@ -13,8 +14,10 @@ export const SIGN_IN_CODE_MAX_ATTEMPTS = 5;
 // Reservations expire on their own after two minutes — no cleanup job is needed.
 const SIGN_IN_CODE_RESERVATION_MINUTES = 2;
 
-function hashSignInCode(email: string, code: string): string {
-  return createHmac('sha256', NEXTAUTH_SECRET).update(`${email}:${code}`).digest('hex');
+async function hashSignInCode(email: string, code: string): Promise<string> {
+  return createHmac('sha256', await readNextAuthSecret())
+    .update(`${email}:${code}`)
+    .digest('hex');
 }
 
 /**
@@ -123,6 +126,8 @@ export async function createMagicLinkToken(
   email: string,
   expiresInMinutes: number = 30
 ): Promise<MagicLinkTokenWithPlaintext> {
+  // Don't issue a link when its sign-in callback cannot mint a browser session.
+  await readNextAuthSecret();
   const plaintext_token = randomBytes(32).toString('hex');
   const token_hash = hashMagicLinkToken(plaintext_token);
   const expires_at = new Date(Date.now() + expiresInMinutes * 60 * 1000).toISOString();
@@ -191,7 +196,7 @@ export async function createSignInCode(
 ): Promise<{ code: string; challengeId: string }> {
   const codeEmail = getDeliveredEmailAddress(email);
   const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
-  const token_hash = hashSignInCode(codeEmail, code);
+  const token_hash = await hashSignInCode(codeEmail, code);
   const challengeId = randomUUID();
   const expires_at = new Date(Date.now() + SIGN_IN_CODE_EXPIRY_MINUTES * 60 * 1000).toISOString();
 
@@ -232,6 +237,7 @@ export async function reserveSignInCode(
   const codeEmail = getDeliveredEmailAddress(email);
   const attemptsKey = challengeId ? 'attempts' : 'legacy_attempts';
   const attemptsColumn = magic_link_tokens[attemptsKey];
+  const token_hash = await hashSignInCode(codeEmail, code);
 
   return db.transaction(async tx => {
     await lockSignInCodeEmail(tx, codeEmail);
@@ -253,7 +259,6 @@ export async function reserveSignInCode(
       return 'invalid';
     }
 
-    const token_hash = hashSignInCode(codeEmail, code);
     const isCandidateCode = row.token_hash === token_hash;
 
     // A wrong guess is refused once the allowance is spent, whichever mode
@@ -335,13 +340,14 @@ async function settleSignInCode({
   requireLiveReservation: boolean;
 }): Promise<boolean> {
   const codeEmail = getDeliveredEmailAddress(email);
+  const tokenHash = await hashSignInCode(codeEmail, code);
   const settled = await db
     .update(magic_link_tokens)
     .set({ consumed_at: sql`NOW()`, reserved_until: null })
     .where(
       signInCodeWhere({
         codeEmail,
-        tokenHash: hashSignInCode(codeEmail, code),
+        tokenHash,
         challengeId,
         clauses: requireLiveReservation ? [sql`${magic_link_tokens.reserved_until} > NOW()`] : [],
       })
@@ -373,7 +379,7 @@ export async function releaseSignInCode(
   challengeId?: string
 ): Promise<void> {
   const codeEmail = getDeliveredEmailAddress(email);
-  const token_hash = hashSignInCode(codeEmail, code);
+  const token_hash = await hashSignInCode(codeEmail, code);
 
   await db
     .update(magic_link_tokens)
@@ -396,9 +402,8 @@ export async function consumeSignInCode(
 
 export async function deleteSignInCode(email: string, code: string): Promise<void> {
   const codeEmail = getDeliveredEmailAddress(email);
-  await db
-    .delete(magic_link_tokens)
-    .where(signInCodeWhere({ codeEmail, tokenHash: hashSignInCode(codeEmail, code) }));
+  const tokenHash = await hashSignInCode(codeEmail, code);
+  await db.delete(magic_link_tokens).where(signInCodeWhere({ codeEmail, tokenHash }));
 }
 
 export function getMagicLinkUrl(
@@ -406,9 +411,9 @@ export function getMagicLinkUrl(
   callbackUrl?: string
 ): string {
   const url = new URL(`${NEXTAUTH_URL}/auth/verify-magic-link`);
-  url.searchParams.set('token', plaintext_token);
   if (callbackUrl) {
     url.searchParams.set('callbackUrl', callbackUrl);
   }
+  url.hash = new URLSearchParams({ token: plaintext_token }).toString();
   return url.toString();
 }

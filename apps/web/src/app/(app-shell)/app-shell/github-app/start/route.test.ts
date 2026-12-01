@@ -7,9 +7,6 @@ import type * as AppShellFlowModule from '@/lib/integrations/oauth/app-shell-flo
 import type * as StartRouteModule from './route';
 import { shellUser } from '@/tests/helpers/shell-user.helper';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'synthetic-install-start-signing-secret',
-}));
 jest.mock('@/lib/app-shell/session', () => ({
   ...jest.requireActual<typeof SessionModule>('@/lib/app-shell/session'),
   requireAppShellUser: jest.fn(),
@@ -85,7 +82,7 @@ describe('GET /app-shell/github-app/start', () => {
     const callback = new NextRequest('http://localhost:3000/api/integrations/github/callback', {
       headers: { cookie: `${APP_SHELL_FLOW_COOKIE}=${flowCookie}` },
     });
-    expect(verifyAppShellFlowToken(callback, 'install-state')).toEqual(
+    expect(await verifyAppShellFlowToken(callback, 'install-state')).toEqual(
       bindAppShellSession('user-1', 'pepper-1')
     );
   });

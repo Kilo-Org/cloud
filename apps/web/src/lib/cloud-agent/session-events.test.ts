@@ -6,7 +6,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 }));
 
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
-  generateBoundedInternalServiceToken: jest.fn().mockReturnValue('mock-jwt-token'),
+  generateBoundedInternalServiceToken: jest.fn().mockResolvedValue('mock-jwt-token'),
 }));
 
 const mockFetch = jest.fn();
@@ -17,7 +17,7 @@ const mockGenerateBoundedInternalServiceToken = jest.mocked(generateBoundedInter
 describe('notifyCliSessionRenamed', () => {
   beforeEach(() => {
     mockFetch.mockReset();
-    mockGenerateBoundedInternalServiceToken.mockReset().mockReturnValue('mock-jwt-token');
+    mockGenerateBoundedInternalServiceToken.mockReset().mockResolvedValue('mock-jwt-token');
   });
 
   it('returns delivered on success', async () => {

@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { STS_CREDENTIAL_ISSUANCE_PUBLISH, isRegisteredStsScope } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
 import { z } from 'zod';
@@ -34,7 +35,7 @@ import {
 const readWorkerConfig = (root: string, path: string) =>
   parseWorkerConfig(path, experimental_readRawConfig({ config: join(root, path) }).rawConfig);
 
-const ALL_ENVIRONMENTS = ['development', 'staging', 'production'];
+const ALL_ENVIRONMENTS = ['staging', 'production'];
 const PATH = 'services/consumer/wrangler.jsonc';
 
 const shippedPolicies = () =>
@@ -65,7 +66,7 @@ const stsFixture = () =>
       },
       local: {
         name: 'sts-local',
-        vars: { STS_ENVIRONMENT: 'development' },
+        vars: { STS_ENVIRONMENT: 'staging' },
         queues: { producers: [{ binding: 'AUDIT_QUEUE', queue: 'kilo-audit-local' }] },
       },
     },
@@ -129,6 +130,17 @@ describe('repository Worker configs', () => {
 
   it('reach STS only through SecretsBroker as their own Worker, and never reach the relay', () => {
     expect(workerConfigProblems(repoConfigs(), shippedPolicies())).toEqual([]);
+  });
+
+  it('registers the credential issuance transport scope but ships no mint grant for it', () => {
+    const { audience, scope } = STS_CREDENTIAL_ISSUANCE_PUBLISH;
+    expect(isRegisteredStsScope(audience, scope)).toBe(true);
+    const granted = shippedPolicies().filter(policy =>
+      [policy, ...Object.values(policy.environmentGrants)].some(
+        grant => grant?.audiences.includes(audience) || grant?.scopes.includes(scope)
+      )
+    );
+    expect(granted.map(policy => policy.workload)).toEqual([]);
   });
 
   it('agree with the deployment lists the check relies on', () => {
@@ -561,6 +573,10 @@ describe('worker config rules', () => {
     expect(stsVarProblems([sts({ ...vars, STS_ISSUER: 'https://sts.kiloapps.io' })])).toEqual([
       'services/sts/wrangler.jsonc (top level): STS_ISSUER is https://sts.kiloapps.io, expected https://sts-staging.kiloapps.io',
     ]);
+    // Only the local block names the loopback issuer; a deployed block never does.
+    expect(stsVarProblems([sts({ ...vars, STS_ISSUER: 'http://localhost:8825' })])).toEqual([
+      'services/sts/wrangler.jsonc (top level): STS_ISSUER is http://localhost:8825, expected https://sts-staging.kiloapps.io',
+    ]);
   });
 
   it('refuses an STS block that sweeps a replica it has no Hyperdrive binding for', () => {
@@ -775,7 +791,50 @@ describe('worker config rules', () => {
     expect(internalWorkerProblems(configs)).toEqual([]);
   });
 
-  it('accepts the UTS mint Worker binding STS as uts in staging and production, and only there', () => {
+  it('checks exact, unshared C4 send and dead-letter grants', () => {
+    const web = 'kilo-audit-credential-issuance-web';
+    const uts = 'kilo-audit-credential-issuance-uts';
+    const binding = 'CREDENTIAL_ISSUANCE_WEB_QUEUE';
+    const relay = (queue: string, deadLetter: string, producer = web) =>
+      consumer(
+        {
+          name: 'audit-relay',
+          queues: {
+            producers: [{ binding, queue: producer }],
+            consumers: [{ queue, dead_letter_queue: deadLetter }, { queue: `${queue}-dlq` }],
+          },
+        },
+        'services/audit-relay/wrangler.jsonc'
+      );
+    const diagnostics = (config: WorkerConfig) => workerConfigProblems([config], shippedPolicies());
+    expect(diagnostics(relay(web, `${web}-dlq`))).toEqual([]);
+    expect(diagnostics(relay(web, `${uts}-dlq`))).toContain(
+      `services/audit-relay/wrangler.jsonc (top level): ${web} must use only its own C4 dead-letter queue`
+    );
+    expect(diagnostics(relay(web, `${web}-dlq`, `${web}-staging`))).toContain(
+      `services/audit-relay/wrangler.jsonc (top level): ${binding} produces to ${web}-staging; only audit-relay-staging may`
+    );
+    expect(diagnostics(relay(web, `${web}-dlq`, 'unrelated-queue'))).toContain(
+      `services/audit-relay/wrangler.jsonc (top level): ${binding} produces to unrelated-queue; no Worker may`
+    );
+    expect(
+      diagnostics(
+        consumer({
+          queues: {
+            producers: [
+              { binding, queue: web },
+              { binding, queue: uts },
+            ],
+          },
+        })
+      )
+    ).toEqual([
+      `${PATH} (top level): ${binding} produces to ${web}; only audit-relay may`,
+      `${PATH} (top level): ${binding} produces to ${uts}; no Worker may`,
+    ]);
+  });
+
+  it('accepts the UTS mint Worker binding STS as uts in staging and production', () => {
     const utsBinding = (service: string) => ({
       binding: 'STS',
       service,
@@ -799,10 +858,12 @@ describe('worker config rules', () => {
         },
       });
     expect(workerConfigProblems([uts()], shippedPolicies())).toEqual([]);
+    // sts-local serves staging, so the uts policy now admits a local block that binds it; the
+    // deployment-name rule still refuses a local block in the deployable uts config.
     const withLocal = uts({ local: { services: [utsBinding('sts-local')] } });
-    expect(workerConfigProblems([withLocal], shippedPolicies())).toContain(
-      'services/uts/wrangler.jsonc (env.local): policy uts does not list development, which sts-local serves'
-    );
+    expect(workerConfigProblems([withLocal], shippedPolicies())).toEqual([
+      'services/uts/wrangler.jsonc (env.local) deploys as uts-local, which only the uts-local config deploys',
+    ]);
   });
 
   it('refuses a producer on an audit queue outside its own producer and environment', () => {
@@ -1134,14 +1195,14 @@ describe('deployment lists', () => {
       vars: { STS_ENVIRONMENT: 'production' },
       env: {
         staging: { name: 'sts-staging', vars: { STS_ENVIRONMENT: stagingEnvironment } },
-        local: { name: 'sts-local', vars: { STS_ENVIRONMENT: 'development' } },
+        local: { name: 'sts-local', vars: { STS_ENVIRONMENT: 'staging' } },
       },
     });
 
   it('requires the STS config to deploy exactly the listed names and environments', () => {
     expect(internalWorkerProblems([stsConfig('staging')])).toEqual([]);
     expect(internalWorkerProblems([stsConfig('production')])).toEqual([
-      'services/sts/wrangler.jsonc deploys sts-local=development, sts-staging=production, sts=production; STS_DEPLOYMENTS lists sts-local=development, sts-staging=staging, sts=production',
+      'services/sts/wrangler.jsonc deploys sts-local=staging, sts-staging=production, sts=production; STS_DEPLOYMENTS lists sts-local=staging, sts-staging=staging, sts=production',
     ]);
     expect(internalWorkerProblems([])).toEqual(['expected one config named sts, found 0']);
   });
@@ -1169,6 +1230,7 @@ describe('deployment lists', () => {
       workerBindingPolicy('consumer'),
       workerBindingPolicy('other'),
       workerBindingPolicy('absent'),
+      workerBindingPolicy('bouncer', ['production']),
       workerBindingPolicy('bouncer-watch', ['production']),
       fly,
     ];
@@ -1178,6 +1240,7 @@ describe('deployment lists', () => {
       `policy absent has no config here that binds STS as absent; ${hint}`,
     ]);
     expect(workerBindingPolicyProblems([bound], [workerBindingPolicy('consumer')])).toEqual([
+      'EXTERNAL_WORKLOADS lists bouncer (Kilo-Org/bouncer), which has no worker-binding policy',
       'EXTERNAL_WORKLOADS lists bouncer-watch (Kilo-Org/bouncer), which has no worker-binding policy',
     ]);
   });

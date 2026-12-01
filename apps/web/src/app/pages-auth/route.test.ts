@@ -4,13 +4,6 @@ import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import { verifyPagesAuthCode } from '@/lib/pages-auth/pages-auth-code';
 import { GET } from './route';
 
-// Production is configured; the dev deployment has no secret.
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'synthetic-pages-auth-route-secret',
-  PAGES_AUTH_SECRET: 'p'.repeat(40),
-  PAGES_DEV_AUTH_SECRET: '',
-}));
-
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromSessionForCredentialIssuanceOrRedirect: jest.fn(),
 }));
@@ -28,9 +21,16 @@ const queryOf = (audience: string, state: string) =>
 
 describe('GET /pages-auth', () => {
   beforeEach(() => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      PAGES_AUTH_SECRET: 'p'.repeat(40),
+      PAGES_DEV_AUTH_SECRET: '',
+    });
     jest.clearAllMocks();
     mockedGetUser.mockResolvedValue({ id: 'user-1' } as never);
   });
+
+  afterEach(() => jest.restoreAllMocks());
 
   test('sends a signed-in person to the fixed callback with a code for them', async () => {
     const response = await enter(queryOf(PAGES, STATE));
@@ -44,7 +44,7 @@ describe('GET /pages-auth', () => {
     expect(location.pathname).toBe('/api/auth/kilo/callback');
     expect([...location.searchParams.keys()].sort()).toEqual(['code', 'state']);
     expect(location.searchParams.get('state')).toBe(STATE);
-    expect(verifyPagesAuthCode(location.searchParams.get('code'))).toEqual({
+    expect(await verifyPagesAuthCode(location.searchParams.get('code'))).toEqual({
       userId: 'user-1',
       audience: PAGES,
       state: STATE,

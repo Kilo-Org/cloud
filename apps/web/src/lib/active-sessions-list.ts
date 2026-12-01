@@ -3,7 +3,11 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { timestampToIso } from '@kilocode/app-shared/utils';
 import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
-import { fetchWithinBudget, readJsonWithinBudget } from '@/lib/bounded-service-fetch';
+import {
+  ServiceFetchTimeoutError,
+  fetchWithinBudget,
+  readJsonWithinBudget,
+} from '@/lib/bounded-service-fetch';
 import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -483,7 +487,7 @@ export async function listActiveSessions({
     // An unconfigured source cannot have live CLI rows at all, so the empty
     // heartbeat part is complete; the cloud merge below still runs.
   } else {
-    const token = generateBoundedInternalServiceToken(userId, {
+    const token = await generateBoundedInternalServiceToken(userId, {
       audience: SESSION_INGEST_AUDIENCE,
       expiresIn: 60 * 60,
     });
@@ -529,6 +533,13 @@ export async function listActiveSessions({
         parsed = activeSessionsResponseSchema.parse(raw);
       }
     } catch (error) {
+      if (error instanceof ServiceFetchTimeoutError) {
+        console.warn({
+          event: 'active_sessions_list_timeout',
+          stage: error.stage,
+          budget: 'session_ingest_active_sessions_read',
+        });
+      }
       if (requireCompleteSnapshot) {
         throw new TRPCError({
           code: 'INTERNAL_SERVER_ERROR',
@@ -536,7 +547,9 @@ export async function listActiveSessions({
           cause: error,
         });
       }
-      console.warn('[active-sessions] error:', error);
+      if (!(error instanceof ServiceFetchTimeoutError)) {
+        console.warn('[active-sessions] error:', error);
+      }
       // Same reason as the non-OK branch above: an unreachable worker must not
       // read as "nothing runs", with or without the cloud merge.
       upstreamReadFailed = true;

@@ -177,6 +177,20 @@ test('the staging workflow stages both apps', () =>
     }
   }));
 
+test('a CLI installer-only change stages both apps', () =>
+  withFixture(({ write, commit, decide }) => {
+    const path = '.github/workflows/install-vercel-cli.yml';
+    write(path, 'VERCEL_VERSION: 59.5.0\n');
+    const before = commit('original CLI pin');
+    write(path, 'VERCEL_VERSION: 59.5.1\n');
+    commit('update only the CLI pin');
+    for (const role of ['app', 'ai_gateway']) {
+      const decision = decide(role, before);
+      assert.equal(decision.deploy, true, role);
+      assert.match(decision.reason, /install-vercel-cli\.yml/, role);
+    }
+  }));
+
 test('a Markdown page under apps/web stages the web app', () =>
   withFixture(({ write, commit, base, decide }) => {
     write('apps/web/src/app/page.md', '# route\n');

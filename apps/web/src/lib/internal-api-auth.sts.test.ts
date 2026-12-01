@@ -1,9 +1,14 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import { NextRequest } from 'next/server';
 import { SignJWT, exportJWK, generateKeyPair, type CryptoKey as JoseKey } from 'jose';
-import { JWKS_PATH, STS_ISSUERS, STS_USAGE_RECORD } from '@kilocode/sts-contracts';
+import {
+  JWKS_PATH,
+  LOCAL_STS_ISSUER,
+  STS_ISSUERS,
+  STS_USAGE_RECORD,
+} from '@kilocode/sts-contracts';
 import { ENKRYPT_USAGE_WRITE_PATH, EXA_USAGE_WRITE_PATH } from '@kilocode/usage-contracts';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
@@ -65,8 +70,8 @@ jest.mock('@kilocode/sts-contracts', () => {
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
-  // STS_ISSUERS.development: outside Vercel this process's STS environment is development.
-  STS_URL: 'http://localhost:8825',
+  // STS_ISSUERS.staging: outside Vercel this process's STS environment is staging.
+  STS_URL: 'https://sts-staging.kiloapps.io',
 }));
 
 jest.mock('@kilocode/web-shared/lib/notifications-worker-client', () => ({
@@ -84,7 +89,8 @@ const KID = 'internal-service-test';
 const ORIGIN = new URL(APP_URL).origin;
 // The STS resource `/api/internal`, never the origin document that describes the UTS `kilo-api`.
 const CHALLENGE = `resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/api/internal"`;
-const JWKS_URL = `${STS_ISSUERS.development}${JWKS_PATH}`;
+// A local run may name either the staging issuer or the loopback `sts-local` issuer.
+const JWKS_URLS = [STS_ISSUERS.staging, LOCAL_STS_ISSUER].map(issuer => `${issuer}${JWKS_PATH}`);
 const SWITCHES = [
   'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH',
   'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH',
@@ -119,7 +125,7 @@ beforeAll(async () => {
   jwks = { keys: [{ ...(await exportJWK(pair.publicKey)), kid: KID, alg: 'EdDSA' }] };
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
-    if (url !== JWKS_URL) return nativeFetch(input, init);
+    if (!JWKS_URLS.includes(url)) return nativeFetch(input, init);
     keySetFetches.push(url);
     return keySetUp ? Response.json(jwks) : new Response(null, { status: 503 });
   }) as typeof fetch;
@@ -160,11 +166,11 @@ async function token(options: TokenOptions): Promise<string> {
   return await new SignJWT({
     client_id: options.workload,
     req: options.workload,
-    env: options.env ?? 'development',
+    env: options.env ?? 'staging',
     scope: options.scope,
   })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: KID })
-    .setIssuer(options.issuer ?? STS_ISSUERS.development)
+    .setIssuer(options.issuer ?? STS_ISSUERS.staging)
     .setSubject(`service:${options.workload}`)
     .setAudience(options.audience ?? 'web')
     .setJti(crypto.randomUUID())
@@ -178,7 +184,9 @@ async function bearer(options: TokenOptions): Promise<Record<string, string>> {
 }
 
 const SCIM = { workload: 'cloudflare-scim-sync', scope: 'web:scim.sync' };
-const secret = { 'x-internal-api-key': INTERNAL_API_SECRET };
+const internalApiSecret = getEnvVariable('INTERNAL_API_SECRET');
+
+const secret = { 'x-internal-api-key': internalApiSecret };
 
 /** Runs the shared receiver with the standard secret check as the legacy check, counting calls. */
 async function authorize(
@@ -258,7 +266,7 @@ describe('dual', () => {
     const apiKey = await authorize('scim_sync', secret);
     expect(apiKey.result).toEqual({ credential: 'legacy' });
     const internalSecret = await authorize('scim_sync', {
-      'x-internal-secret': INTERNAL_API_SECRET,
+      'x-internal-secret': internalApiSecret,
     });
     expect(internalSecret.result).toEqual({ credential: 'legacy' });
     const wrong = await authorize('scim_sync', { 'x-internal-api-key': 'wrong' });
@@ -284,7 +292,7 @@ describe('dual', () => {
       'insufficient_scope',
     ],
     ['another environment', { ...SCIM, env: 'production' }, 401, 'invalid_token'],
-    ['another issuer', { ...SCIM, issuer: STS_ISSUERS.staging }, 401, 'invalid_token'],
+    ['another issuer', { ...SCIM, issuer: STS_ISSUERS.production }, 401, 'invalid_token'],
     [
       'an expired token',
       { ...SCIM, issuedAt: Math.floor(Date.now() / 1000) - 1_000 },
@@ -317,7 +325,7 @@ describe('dual', () => {
     for (const authorization of [await bearer(SCIM), { authorization: 'Bearer not-a-token' }]) {
       const outcome = await authorize('scim_sync', {
         ...authorization,
-        [header]: INTERNAL_API_SECRET,
+        [header]: internalApiSecret,
       });
       await expectRefused(outcome, 400, { error: 'invalid_request' });
       expect(outcome.legacyCalls).toBe(0);
@@ -349,7 +357,7 @@ describe('sts', () => {
 
   it.each([
     ['the correct secret', secret],
-    ['x-internal-secret', { 'x-internal-secret': INTERNAL_API_SECRET }],
+    ['x-internal-secret', { 'x-internal-secret': internalApiSecret }],
     ['no credential', {}],
   ])(
     'refuses %s with 401 and the challenge, never running the legacy check',
@@ -755,7 +763,7 @@ describe('the /api/internal protected-resource metadata', () => {
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({
       resource: `${ORIGIN}/api/internal`,
-      authorization_servers: [STS_ISSUERS.development],
+      authorization_servers: [STS_ISSUERS.staging],
       scopes_supported: [
         'web:scim.sync',
         'web:security-notifications.dispatch',
@@ -805,5 +813,50 @@ describe('the /api/internal protected-resource metadata', () => {
     expect(challenge).not.toContain(`"${ORIGIN}/.well-known/oauth-protected-resource"`);
     // The UTS document is unpublished while UTS is not accepted, whatever the STS edges do.
     expect((await utsResourceMetadata()).status).toBe(404);
+  });
+});
+
+describe('a local run naming the loopback issuer sts-local serves', () => {
+  const config = jest.requireMock<{ STS_URL: string }>('@kilocode/web-shared/lib/config.server');
+  let savedStsUrl: string;
+
+  beforeEach(() => {
+    savedStsUrl = config.STS_URL;
+    config.STS_URL = LOCAL_STS_ISSUER;
+    process.env.SCIM_SYNC_RECEIVER_AUTH = 'sts';
+  });
+
+  afterEach(() => {
+    config.STS_URL = savedStsUrl;
+  });
+
+  it('accepts a token the local issuer signed, fetching its key set from loopback', async () => {
+    const before = keySetFetches.length;
+
+    const outcome = await authorize(
+      'scim_sync',
+      await bearer({ ...SCIM, issuer: LOCAL_STS_ISSUER }),
+      'scim_user'
+    );
+
+    expect(outcome.result).toEqual({ credential: 'sts', scope: 'web:scim.sync' });
+    expect(keySetFetches.slice(before)).toEqual([`${LOCAL_STS_ISSUER}${JWKS_PATH}`]);
+  });
+
+  it('refuses a token of the hosted staging issuer once the local issuer is named', async () => {
+    const outcome = await authorize('scim_sync', await bearer(SCIM));
+
+    await expectRefused(outcome, 401, { error: 'invalid_token' });
+    expect(outcome.legacyCalls).toBe(0);
+  });
+
+  it('names the local issuer in the protected-resource metadata', async () => {
+    process.env.SCIM_SYNC_RECEIVER_AUTH = 'dual';
+
+    const document = (await (await internalResourceMetadata()).json()) as {
+      authorization_servers: string[];
+    };
+
+    expect(document.authorization_servers).toEqual([LOCAL_STS_ISSUER]);
   });
 });

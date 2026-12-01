@@ -19,6 +19,11 @@ import {
 const INVALID_PARAMS = -32602;
 const INTERNAL_ERROR = -32000;
 
+export const MCP_DELEGATED_READ_PATHS = {
+  'models.preferred': true,
+  'models.providerNames': true,
+};
+
 /**
  * The one refusal a scoped grant gets for a denied call: a bad authority
  * binding, an expired grant, a procedure or payload outside the grant, and a
@@ -369,6 +374,15 @@ export async function fetchCatalogCall(options: {
   fetchImpl?: typeof fetch;
 }): Promise<unknown> {
   const { row, input, auth, webBaseUrl } = options;
+  if (
+    auth.credential === 'uts' &&
+    (row.kind !== 'query' ||
+      !Object.hasOwn(MCP_DELEGATED_READ_PATHS, row.path) ||
+      isGuardedRow(row) ||
+      input !== undefined)
+  ) {
+    throw new JsonRpcFailure(-32001, 'This connection cannot call that procedure.');
+  }
   assertScopedCall(auth, row.path, input, row.kind);
   const path = row.path;
   const sendInput = input !== undefined && input !== null;
@@ -378,7 +392,8 @@ export async function fetchCatalogCall(options: {
   }
   const headers: Record<string, string> = {
     Accept: 'application/json',
-    Authorization: auth.authorization,
+    Authorization:
+      auth.credential === 'uts' ? await auth.kiloApiAuthorization() : auth.authorization,
   };
   if (auth.organizationId) {
     headers[ORGANIZATION_ID_HEADER] = auth.organizationId;
@@ -396,7 +411,7 @@ export async function fetchCatalogCall(options: {
           headers: { ...headers, 'Content-Type': 'application/json' },
           body: JSON.stringify(sendInput ? input : {}),
         }
-      : { method: 'GET', headers };
+      : { method: 'GET', headers, ...(auth.credential === 'uts' ? { redirect: 'manual' } : {}) };
 
   let response: Response;
   try {

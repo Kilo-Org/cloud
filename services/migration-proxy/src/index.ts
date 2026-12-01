@@ -1,3 +1,4 @@
+import { withDORetry } from '@kilocode/worker-utils';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import {
   MAX_REQUEST_BYTES,
@@ -37,10 +38,7 @@ const RUN_PATH =
  */
 function runObject(env: Env, config: ProxyConfig) {
   // workerd implements no jurisdictions, so only the local stack addresses the plain namespace.
-  const namespace =
-    config.environment === 'development'
-      ? env.MIGRATION_RUN_DO
-      : env.MIGRATION_RUN_DO.jurisdiction('eu');
+  const namespace = config.local ? env.MIGRATION_RUN_DO : env.MIGRATION_RUN_DO.jurisdiction('eu');
   return namespace.getByName('runs');
 }
 
@@ -91,6 +89,7 @@ async function authenticate(
   config: ProxyConfig
 ): Promise<{ attested: Attested } | { response: Response }> {
   const token = bearer(request);
+  // The dedupe window is relative to execution time, so a replay can record another denial.
   const record = (reason: string, attested: Attested | null) =>
     runObject(env, config).recordDenial({
       reason,
@@ -129,6 +128,7 @@ async function postRun(request: Request, env: Env, config: ProxyConfig): Promise
   if (!runRequest.success) return invalidRequestResponse(400);
   const auth = await authenticate(request, env, config);
   if ('response' in auth) return auth.response;
+  // Replaying createRun can start a new run if the original already failed retryably.
   return createResponse(
     await runObject(env, config).createRun({ attested: auth.attested, sha: runRequest.data.sha })
   );
@@ -137,7 +137,11 @@ async function postRun(request: Request, env: Env, config: ProxyConfig): Promise
 async function getRun(request: Request, env: Env, config: ProxyConfig, id: string) {
   const auth = await authenticate(request, env, config);
   if ('response' in auth) return auth.response;
-  const run = await runObject(env, config).getRun(id);
+  const run = await withDORetry(
+    () => runObject(env, config),
+    stub => stub.getRun(id),
+    'getRun'
+  );
   return run === null ? notFoundResponse() : Response.json(run);
 }
 
@@ -161,6 +165,10 @@ export default {
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
     const loaded = readConfig(env);
     if (!loaded.ok) return;
-    await runObject(env, loaded.config).wake();
+    await withDORetry(
+      () => runObject(env, loaded.config),
+      stub => stub.wake(),
+      'wake'
+    );
   },
 } satisfies ExportedHandler<Env>;

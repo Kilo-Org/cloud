@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { NextRequest } from 'next/server';
 import { privilegedGuardTiers } from '@kilocode/web-shared/lib/admin/privileged-inventory';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { rootRouter } from '@/routers/root-router';
 import type { NextFetchEvent } from 'next/server';
 import type { JWT } from 'next-auth/jwt';
@@ -17,10 +18,22 @@ import {
 } from './withAuthenticatedAdminApiRoutes';
 
 jest.mock('next-auth/middleware', () => ({ withAuth: mockWithAuth }));
+const mockInstallWebRuntimeSecrets = jest.fn();
+jest.mock('@/runtime-secrets', () => ({
+  installWebRuntimeSecrets: () => mockInstallWebRuntimeSecrets(),
+}));
+let mockOptions: NextAuthMiddlewareOptions | undefined;
 
 // The mounted router carries every module its routers import, and those modules
 // construct clients at load time that this suite never exercises.
-jest.mock('@kilocode/web-shared/lib/redis', () => ({ redisClient: {} }));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = {};
+  return {
+    redisClient,
+    getRedisClient: async () => redisClient,
+    getDeferredRedisClient: async () => redisClient,
+  };
+});
 jest.mock('@kilocode/web-shared/lib/posthog', () => ({
   __esModule: true,
   default: () => ({
@@ -43,6 +56,7 @@ function mockWithAuth(
   nextMiddleware: NextMiddlewareWithAuth,
   options?: NextAuthMiddlewareOptions
 ): NextMiddlewareWithAuth {
+  mockOptions = options;
   return async (request, event) => {
     const authorized = await options?.callbacks?.authorized?.({
       token: request.nextauth.token,
@@ -112,6 +126,59 @@ const MIDDLEWARE_CHECKED_PATHS = [
   '/admin/api/enrichment-data/upsert-v2',
   '/admin/api/abuse/blacklisted-domains',
 ];
+
+test('uses NextAuth’s legacy AUTH_SECRET fallback without a selected reader', async () => {
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env,
+    NEXTAUTH_SECRET: undefined,
+    AUTH_SECRET: 'legacy-proxy-secret',
+  });
+  try {
+    await callMiddleware('/admin/api/users-export', 'admin');
+    expect(mockOptions?.secret).toBe('legacy-proxy-secret');
+  } finally {
+    env.restore();
+  }
+});
+
+test('installs runtime secrets before authenticating a protected proxy route', async () => {
+  const priorRead = globalThis.__kilocodeServerSecretRead;
+  const read = jest.fn(async (name: string) => {
+    expect(name).toBe('NEXTAUTH_SECRET');
+    return 'selected-proxy-secret';
+  });
+  mockInstallWebRuntimeSecrets.mockImplementationOnce(() =>
+    installServerSecretRead(Object.assign(read, { fromSts: () => true }))
+  );
+  try {
+    await callMiddleware('/admin/api/users-export', 'admin');
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith('NEXTAUTH_SECRET', '');
+    expect(mockOptions?.secret).toBe('selected-proxy-secret');
+  } finally {
+    globalThis.__kilocodeServerSecretRead = priorRead;
+  }
+});
+
+test('a missing selected signer prevents the protected middleware from running', async () => {
+  const priorRead = globalThis.__kilocodeServerSecretRead;
+  const missing = new Error('Selected signer is missing');
+  mockOptions = undefined;
+  installServerSecretRead(
+    Object.assign(
+      async () => {
+        throw missing;
+      },
+      { fromSts: () => true }
+    )
+  );
+  try {
+    await expect(callMiddleware('/admin/api/users-export', 'admin')).rejects.toBe(missing);
+    expect(mockOptions).toBeUndefined();
+  } finally {
+    globalThis.__kilocodeServerSecretRead = priorRead;
+  }
+});
 
 const APP_ROOT = path.resolve(__dirname, '../app');
 const ADMIN_API_ROOT = path.join(APP_ROOT, 'admin/api');

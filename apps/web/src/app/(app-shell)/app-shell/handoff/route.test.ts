@@ -5,9 +5,6 @@ import type * as HandoffRouteModule from './route';
 import { NextRequest } from 'next/server';
 import { shellUser } from '@/tests/helpers/shell-user.helper';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: '[REDACTED by s1-secret-redact]',
-}));
 jest.mock('@/lib/app-shell/handoff-token', () => ({
   consumeAppShellHandoff: jest.fn(),
 }));
@@ -65,7 +62,7 @@ describe('GET /app-shell/handoff', () => {
     expect(cookie?.path).toBe('/app-shell');
     expect(cookie?.httpOnly).toBe(true);
     expect(cookie?.sameSite).toBe('lax');
-    expect(verifyAppShellSessionToken(cookie?.value)).toEqual(session);
+    expect(await verifyAppShellSessionToken(cookie?.value)).toEqual(session);
   });
 
   test('redirects on the origin the browser requested, not the bind host', async () => {

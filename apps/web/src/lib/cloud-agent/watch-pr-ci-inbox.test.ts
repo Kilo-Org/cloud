@@ -1,4 +1,4 @@
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import { emptyWatchPrProjection, type WatchPrCiEvent } from './watch-pr-events';
 import {
   readWatchPrCiEvents,
@@ -6,9 +6,14 @@ import {
   retainWatchPrCiEvent,
 } from './watch-pr-ci-inbox';
 
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { eval: jest.fn(), zrange: jest.fn() },
-}));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = { eval: jest.fn(), zrange: jest.fn() };
+  return { redisClient, getRedisClient: async () => redisClient };
+});
+
+const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
+  '@kilocode/web-shared/lib/redis'
+);
 
 const now = Date.parse('2026-10-15T12:00:00Z');
 const event: WatchPrCiEvent = {

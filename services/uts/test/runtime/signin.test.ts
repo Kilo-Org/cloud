@@ -3,6 +3,8 @@ import {
   TicketRedemptionSchema,
   TicketResponseSchema,
   TokenResponseSchema,
+  UTS_DEVICE_SIGN_OUT_PATH,
+  UTS_SCOPE_REGISTRY,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { describe, expect, it } from 'vitest';
@@ -17,7 +19,7 @@ import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/pass
 import type { BrowserSession, DeviceCodeRead, DeviceExchangeResult } from '../../src/signin/store';
 import type { ConsentStep } from '../../src/third-party/consent';
 import { TICKET_REDEEMERS, handleTicketIssue, redeemTicket } from '../../src/tickets/routes';
-import { firstPartyRefreshToken, randomCredential } from '../../src/token/credentials';
+import { firstPartyRefreshToken, randomCredential, sha256 } from '../../src/token/credentials';
 import { signerAccess } from '../../src/token/mint';
 import {
   dpopKey,
@@ -26,6 +28,7 @@ import {
   fakeGrants,
   formRequest,
   oauthDeps,
+  recordingPublisher,
   storeFailure,
   testScopes,
 } from './oauth-support';
@@ -70,6 +73,16 @@ function withCookie(url: string): Request {
   return new Request(url, { headers: { Cookie: `__Host-uts_session=${COOKIE}` } });
 }
 
+const personalCliScopes = Object.entries(UTS_SCOPE_REGISTRY)
+  .filter(
+    ([, entry]) =>
+      entry.issuance === 'grant' &&
+      entry.allowedClients.includes('kilo-cli') &&
+      !entry.requiresOrgClaim
+  )
+  .map(([scope]) => scope)
+  .sort();
+
 describe('sign-in hand-off', () => {
   const authorizeUrl = `${config.endpoints.issuer}/authorize`;
 
@@ -88,14 +101,72 @@ describe('sign-in hand-off', () => {
     expect(store.calls).toEqual([]);
   });
 
+  it('preserves every authorized scope in an email sign-in continuation or refuses it explicitly', async () => {
+    const store = fakeSignIn();
+    const handoff = signInHandoff(
+      {
+        ...store.deps,
+        methods: {
+          ...store.deps.methods,
+          email: {
+            status: 'on',
+            hashKey: new Uint8Array(32),
+            delivery: { kind: 'recording', mailer: async () => 'sent' },
+          },
+        },
+      },
+      null
+    );
+    expect(personalCliScopes.length).toBeGreaterThan(8);
+    const cli = { ...pending(), scopes: personalCliScopes };
+    const query = new URLSearchParams({
+      client_id: 'kilo-cli',
+      redirect_uri: cli.redirectUri,
+      response_type: 'code',
+      code_challenge: Buffer.alloc(32, 1).toString('base64url'),
+      code_challenge_method: 'S256',
+      dpop_jkt: Buffer.alloc(32, 2).toString('base64url'),
+      scope: personalCliScopes.join(' '),
+    });
+    const url = new URL(authorizeUrl);
+    url.search = query.toString();
+    const continued = await handoff(new Request(url), cli);
+    if (continued.status !== 'interaction') throw new Error('expected the sign-in page');
+    const path = `${url.pathname}${url.search}`;
+    expect(continued.response.status).toBe(200);
+    expect(await continued.response.text()).toContain(
+      `name="return_to" value="${path.replaceAll('&', '&amp;')}"`
+    );
+
+    // The authorization state is under its character cap but too long when URL-encoded.
+    url.searchParams.set('state', 'é'.repeat(900));
+    const refused = await handoff(new Request(url), cli);
+    if (refused.status !== 'interaction') throw new Error('expected the refusal page');
+    expect(refused.response.status).toBe(400);
+    const body = await refused.response.text();
+    expect(body).toContain('Sign-in request too long');
+    expect(body).not.toContain('name="return_to"');
+    expect(store.calls).toEqual([]);
+  });
+
   it('shows a first-party loopback request the confirm page on GET, then approves its same-origin POST for the session, whatever its sign-in age (RFC 8252 section 8.6)', async () => {
     const live = session(60);
     const store = fakeSignIn({ readSession: async () => live });
     const handoff = signInHandoff(store.deps, null);
-    const cli = { ...pending(), orgHint: '0e6b1f0c-8d6d-4a51-9d63-1f7a4d2b9c11' };
+    const cli = {
+      ...pending(),
+      scopes: personalCliScopes,
+      orgHint: '0e6b1f0c-8d6d-4a51-9d63-1f7a4d2b9c11',
+    };
     const shown = await handoff(withCookie(authorizeUrl), cli);
     if (shown.status !== 'interaction') throw new Error('expected the confirm page, not a code');
-    expect(await shown.response.text()).toContain('id="confirm-app"');
+    const body = await shown.response.text();
+    const confirmButton = body.indexOf('id="confirm-app"');
+    expect(confirmButton).toBeGreaterThan(0);
+    const beforeConfirm = body.slice(0, confirmButton);
+    for (const scope of cli.scopes) {
+      expect(beforeConfirm).toContain(`<li><code>${scope}</code></li>`);
+    }
     // `form-action` names the loopback origin itself, not every `http:` target.
     expect(shown.response.headers.get('Content-Security-Policy')).toContain(
       "form-action 'self' http://127.0.0.1:4100;"
@@ -161,6 +232,40 @@ describe('sign-in hand-off', () => {
       },
     });
   });
+
+  it.each(['oauth', 'email_code', 'passkey'] as const)(
+    'prompts for browser recovery despite an already-recent issuer account and accepts a new %s sign-in on the same URL',
+    async method => {
+      const cutoff = Date.now() - 1_000;
+      const url = `${authorizeUrl}?max_age=600&fresh_after=${cutoff}`;
+      let live: BrowserSession = {
+        ...session(0),
+        accountId: 'oauth/other-account',
+        authTime: new Date(cutoff - 1),
+      };
+      const handoff = signInHandoff(fakeSignIn({ readSession: async () => live }).deps, null);
+      const web: PendingAuthorization = {
+        ...pending(),
+        client: { kind: 'confidential_web', clientId: 'kilo-web', name: 'Kilo web app' },
+        redirectUri: 'https://app.kilo.ai/api/auth/uts/callback',
+        scopes: ['uts:browser-session.read'],
+        audiences: ['uts'],
+        freshAfterMs: cutoff,
+      };
+      const input = withCookie(url);
+      const shown = await handoff(input, web);
+      if (shown.status !== 'interaction') throw new Error('expected an interactive sign-in');
+      const html = await shown.response.text();
+      expect(html).toContain('Sign in with a passkey');
+      expect(html).not.toContain(live.accountId);
+
+      live = { ...session(0), amr: [method], authTime: new Date(cutoff + 1) };
+      expect(await handoff(withCookie(url), web)).toMatchObject({
+        status: 'approved',
+        approval: { accountId: live.accountId, amr: [method] },
+      });
+    }
+  );
 
   it('denies a third-party client when no consent screen is wired, and runs no statement', async () => {
     const store = fakeSignIn();
@@ -424,6 +529,38 @@ describe('device authorization', () => {
     expect(store.calls).toEqual([]);
   });
 
+  it('stores more than eight registered personal scopes but refuses unknown, org and oversized sets', async () => {
+    const store = fakeSignIn({
+      createDeviceCode: async () => ({
+        outcome: 'created',
+        expiresAt: new Date(Date.now() + 600_000),
+        interval: 5,
+      }),
+    });
+    const scopes = personalCliScopes;
+    expect(scopes.length).toBeGreaterThan(8);
+    const deps = deviceDeps(store.deps);
+    for (const refused of [
+      'gateway:unknown.read',
+      'kilo-api:organizations.write',
+      Array.from({ length: 33 }, (_, index) => `gateway:permission${index}`).join(' '),
+    ]) {
+      const response = await handleDeviceAuthorization(
+        request({ client_id: 'kilo-cli', scope: refused }),
+        deps
+      );
+      expect(await errorOf(response)).toBe('invalid_scope');
+    }
+    expect(store.calls).toEqual([]);
+    const response = await handleDeviceAuthorization(
+      request({ client_id: 'kilo-cli', scope: scopes.join(' ') }),
+      deps
+    );
+    expect(response.status).toBe(200);
+    expect(store.calls).toHaveLength(1);
+    expect(store.calls[0].input[0]).toMatchObject({ scopes });
+  });
+
   it('draws another user code when one is taken, and gives up after three', async () => {
     const store = fakeSignIn({ createDeviceCode: async () => ({ outcome: 'user_code_taken' }) });
     const response = await handleDeviceAuthorization(
@@ -478,6 +615,7 @@ describe('device verification page', () => {
     `${config.endpoints.issuer}/device${code === undefined ? '' : `?user_code=${code}`}`;
   const pendingDevice: DeviceCodeRead = {
     outcome: 'pending',
+    accountEmail: 'issuer-account@example.test',
     clientId: 'kilo-cli',
     scopes: ['gateway:models.read'],
     createdAt: new Date('2026-11-26T10:00:00Z'),
@@ -485,6 +623,25 @@ describe('device verification page', () => {
     userAgent: '<script>alert(1)</script>',
     country: 'DE',
     city: 'Berlin',
+  };
+  const approvalPageHtml = async (cookie: string) => {
+    const store = fakeSignIn({ readDeviceCode: async () => pendingDevice });
+    const page = await handleDevicePage(
+      pageForm('/device', { user_code: 'BCDF-GHJK' }, { cookie }),
+      deviceDeps(store.deps)
+    );
+    return await page.text();
+  };
+  const approvalSessionOf = async (cookie: string) => {
+    const binding = /data-approval-session="([^"]+)"/.exec(await approvalPageHtml(cookie))?.[1];
+    if (binding === undefined) throw new Error('expected an approval session');
+    return binding;
+  };
+  const signOutFormOf = async (cookie: string): Promise<Record<string, string>> => {
+    const binding = /name="approval_session" value="([^"]+)"/.exec(
+      await approvalPageHtml(cookie)
+    )?.[1];
+    return binding === undefined ? {} : { approval_session: binding };
   };
   const EntryInputSchema = z.object({
     userCodeHash: z.instanceof(Uint8Array),
@@ -653,6 +810,10 @@ describe('device verification page', () => {
     // A user without a passkey goes to the empty entry page: a typed code passes on the sign-in.
     expect(html).toContain('No passkey? <a id="type-code" href="/device">Type the code');
     expect(html).toContain('Kilo CLI');
+    expect(html).toContain('Signed in as <strong>issuer-account@example.test</strong>');
+    expect(html).toContain('<form method="post" action="/device/sign-out">');
+    expect(html).toContain('<button type="submit">Not you? Sign out</button>');
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(html).toContain('Berlin, DE');
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(html).not.toContain('<script>alert');
@@ -734,7 +895,112 @@ describe('device verification page', () => {
     expect((await post(deviceDeps(failing.deps))).status).toBe(503);
   });
 
+  it('ends the issuer session, publishes its revocation and redirects to the plain device page', async () => {
+    const now = Date.now();
+    const entries = [
+      {
+        kind: 'session' as const,
+        id: crypto.randomUUID(),
+        revokedBefore: null,
+        revokedAt: now,
+        expiresAt: now + 60_000,
+      },
+    ];
+    const store = fakeSignIn({ endSession: async () => entries });
+    const { publish, batches } = recordingPublisher();
+    const deps = oauthDeps(fakeGrants().access, { signIn: store.deps, publish });
+    const response = await handleOAuthRequest(
+      pageForm(UTS_DEVICE_SIGN_OUT_PATH, await signOutFormOf(COOKIE), { cookie: COOKIE }),
+      UTS_DEVICE_SIGN_OUT_PATH,
+      deps
+    );
+    expect(response?.status).toBe(303);
+    expect(response?.headers.get('Location')).toBe(pageUrl());
+    expect(response?.headers.get('Cache-Control')).toBe('no-store');
+    expect(response?.headers.get('Set-Cookie')).toBe(
+      '__Host-uts_session=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax'
+    );
+    expect(store.calls).toEqual([
+      { method: 'endSession', input: [config.environment, await sha256(COOKIE)] },
+    ]);
+    expect(batches).toEqual([entries]);
+  });
+
+  it('does not sign out a different issuer session from a stale approval page', async () => {
+    const store = fakeSignIn({ endSession: async () => [] });
+    const { publish, batches } = recordingPublisher();
+    const response = await handleOAuthRequest(
+      pageForm(UTS_DEVICE_SIGN_OUT_PATH, await signOutFormOf(COOKIE), {
+        cookie: randomCredential(),
+      }),
+      UTS_DEVICE_SIGN_OUT_PATH,
+      oauthDeps(fakeGrants().access, { signIn: store.deps, publish })
+    );
+    expect({
+      status: response?.status,
+      location: response?.headers.get('Location'),
+      setCookie: response?.headers.get('Set-Cookie'),
+      calls: store.calls.map(call => call.method),
+      published: batches.length,
+    }).toEqual({ status: 303, location: pageUrl(), setCookie: null, calls: [], published: 0 });
+  });
+
+  it('does not sign out on a GET or a cross-origin POST', async () => {
+    const store = fakeSignIn();
+    const { publish, batches } = recordingPublisher();
+    const deps = oauthDeps(fakeGrants().access, { signIn: store.deps, publish });
+    const get = await handleOAuthRequest(
+      withCookie(`${config.endpoints.issuer}${UTS_DEVICE_SIGN_OUT_PATH}`),
+      UTS_DEVICE_SIGN_OUT_PATH,
+      deps
+    );
+    expect(get?.status).toBe(405);
+    const crossOrigin = await handleOAuthRequest(
+      pageForm(UTS_DEVICE_SIGN_OUT_PATH, {}, { cookie: COOKIE, origin: 'https://other.example' }),
+      UTS_DEVICE_SIGN_OUT_PATH,
+      deps
+    );
+    expect(crossOrigin?.status).toBe(403);
+    expect(crossOrigin?.headers.get('Set-Cookie')).toBeNull();
+    expect(store.calls).toEqual([]);
+    expect(batches).toEqual([]);
+  });
+
+  it('does not clear the cookie when sign-out publication fails, so the user can retry', async () => {
+    const store = fakeSignIn({ endSession: async () => [] });
+    const { publish } = recordingPublisher('unpublished');
+    const response = await handleOAuthRequest(
+      pageForm(UTS_DEVICE_SIGN_OUT_PATH, await signOutFormOf(COOKIE), { cookie: COOKIE }),
+      UTS_DEVICE_SIGN_OUT_PATH,
+      oauthDeps(fakeGrants().access, { signIn: store.deps, publish })
+    );
+    expect(response?.status).toBe(503);
+    expect(response?.headers.get('Set-Cookie')).toBeNull();
+  });
+
+  it('refuses a decision from an approval page showing a different session', async () => {
+    const binding = await approvalSessionOf(COOKIE);
+    const store = fakeSignIn();
+    const response = await handleDeviceDecision(
+      pageJson(
+        '/device/decision',
+        {
+          user_code: 'BCDF-GHJK',
+          source: 'typed',
+          approval_session: binding,
+          approve: true,
+        },
+        { cookie: randomCredential() }
+      ),
+      deviceDeps(store.deps)
+    );
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'session_changed' });
+    expect(store.calls).toEqual([]);
+  });
+
   it('answers each decision outcome with its status, and passes the code source on', async () => {
+    const binding = await approvalSessionOf(COOKIE);
     for (const [outcome, status] of [
       ['approved', 200],
       ['denied', 200],
@@ -747,7 +1013,7 @@ describe('device verification page', () => {
       const response = await handleDeviceDecision(
         pageJson(
           '/device/decision',
-          { user_code: 'BCDF-GHJK', source: 'link', approve: true },
+          { user_code: 'BCDF-GHJK', source: 'link', approval_session: binding, approve: true },
           { cookie: COOKIE }
         ),
         deviceDeps(store.deps)
@@ -759,7 +1025,7 @@ describe('device verification page', () => {
     const refused = await handleDeviceDecision(
       pageJson(
         '/device/decision',
-        { user_code: 'BCDF-GHJK', source: 'typed', approve: true },
+        { user_code: 'BCDF-GHJK', source: 'typed', approval_session: binding, approve: true },
         { cookie: COOKIE, origin: 'https://evil.example' }
       ),
       deviceDeps(crossOrigin.deps)
@@ -767,7 +1033,11 @@ describe('device verification page', () => {
     expect(refused.status).toBe(403);
     const sourceless = fakeSignIn();
     const invalid = await handleDeviceDecision(
-      pageJson('/device/decision', { user_code: 'BCDF-GHJK', approve: true }, { cookie: COOKIE }),
+      pageJson(
+        '/device/decision',
+        { user_code: 'BCDF-GHJK', approval_session: binding, approve: true },
+        { cookie: COOKIE }
+      ),
       deviceDeps(sourceless.deps)
     );
     expect(invalid.status).toBe(400);

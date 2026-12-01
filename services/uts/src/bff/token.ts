@@ -1,5 +1,8 @@
 import {
   UTS_ACCESS_TOKEN_TOKEN_TYPE,
+  UTS_AUTHORIZE_PATH,
+  UTS_BROWSER_RECOVERY_GRANT_TYPE,
+  UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_GRANT_TYPES,
   UTS_JWT_TOKEN_TYPE,
@@ -25,8 +28,12 @@ import {
 import { tokenResponseBody } from '../token/mint';
 import {
   type JtiUse,
+  type ClientAuthentication,
+  type ClientKeys,
   type LegacySessionClaims,
   authenticateWebClient,
+  browserRecoveryCodeChallenge,
+  verifyBrowserRecoveryRequest,
   verifyLegacySessionToken,
 } from './client-auth';
 import type { Minted } from '../grants/store';
@@ -93,7 +100,8 @@ async function exchangeWebCode(
   request: Request,
   params: Params,
   deps: WebClientDeps,
-  assertion: JtiUse
+  auth: Extract<ClientAuthentication, { status: 'authenticated' }>,
+  keys: ClientKeys
 ): Promise<Response> {
   const code = required(params, 'code');
   if (code instanceof Response) return code;
@@ -112,6 +120,30 @@ async function exchangeWebCode(
   if (stepUpRequested !== null) return stepUpRequested;
   if (!isRandomCredential(code)) return grantError('invalid_grant');
 
+  let codeChallenge = await s256Challenge(verifier);
+  let recovery: { subject: string; freshAfter: Date } | undefined;
+  const requestObject = params.one(UTS_BROWSER_RECOVERY_REQUEST_PARAM);
+  if (auth.recovery !== undefined) {
+    if (requestObject.status !== 'present') return grantError('invalid_grant');
+    const proof = await verifyBrowserRecoveryRequest(
+      requestObject.value,
+      keys,
+      `${deps.config.endpoints.issuer}${UTS_AUTHORIZE_PATH}`,
+      deps.now()
+    );
+    if (
+      proof === null ||
+      proof.state !== auth.recovery.state ||
+      proof.codeChallenge !== codeChallenge
+    ) {
+      return grantError('invalid_grant');
+    }
+    codeChallenge = await browserRecoveryCodeChallenge(requestObject.value);
+    recovery = { subject: auth.recovery.subject, freshAfter: new Date(proof.freshAfterMs) };
+  } else if (requestObject.status !== 'absent') {
+    return grantError('invalid_grant');
+  }
+
   const handle = await browserSessionHandleOfExchange(code, verifier);
   const result = await deps.sessions(async sessions =>
     sessions.exchangeCode({
@@ -119,8 +151,9 @@ async function exchangeWebCode(
       codeHash: await sha256(code),
       clientId: WEB_CLIENT.clientId,
       redirectUri,
-      codeChallenge: await s256Challenge(verifier),
-      assertion,
+      codeChallenge,
+      assertion: auth.assertion,
+      ...(recovery === undefined ? {} : { recovery }),
       handleHash: await sha256(handle),
       ...selection,
     })
@@ -248,14 +281,27 @@ export async function handleWebClientToken(
     if (auth.status === 'refused') return invalidClient();
     switch (grantType) {
       case UTS_GRANT_TYPES.authorizationCode:
-        return await exchangeWebCode(request, params, deps, auth.assertion);
+        if (
+          auth.recovery !== undefined ||
+          params.one(UTS_BROWSER_RECOVERY_REQUEST_PARAM).status !== 'absent'
+        )
+          return grantError('invalid_grant');
+        return await exchangeWebCode(request, params, deps, auth, keys.keys);
+      case UTS_BROWSER_RECOVERY_GRANT_TYPE:
+        if (auth.recovery === undefined) return grantError('invalid_grant');
+        return await exchangeWebCode(request, params, deps, auth, keys.keys);
       case UTS_GRANT_TYPES.tokenExchange:
+        if (
+          auth.recovery !== undefined ||
+          params.one(UTS_BROWSER_RECOVERY_REQUEST_PARAM).status !== 'absent'
+        )
+          return invalidClient();
         return await bridgeLegacySession(request, params, deps, auth.assertion);
       default:
         return oauthError(
           'unauthorized_client',
           400,
-          'the web client uses the code and legacy-session exchanges only'
+          'the web client uses the code, browser recovery and legacy-session exchanges only'
         );
     }
   } catch (error) {

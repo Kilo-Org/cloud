@@ -151,12 +151,12 @@ function buildTerminalUrl(params: {
   return `/terminal?${search.toString()}`;
 }
 
-function createTerminalTicket(params: {
+async function createTerminalTicket(params: {
   userId: string;
   cloudAgentSessionId: string;
   ptyId: string;
 }) {
-  const signed = signStreamTicket({
+  const signed = await signStreamTicket({
     purpose: 'terminal',
     userId: params.userId,
     cloudAgentSessionId: params.cloudAgentSessionId,
@@ -682,7 +682,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
         const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
         const client = createCloudAgentNextClient(authToken);
         const result = await client.createTerminal(input);
-        const terminalTicket = createTerminalTicket({
+        const terminalTicket = await createTerminalTicket({
           userId: ctx.user.id,
           cloudAgentSessionId: input.cloudAgentSessionId,
           ptyId: result.pty.id,
@@ -723,7 +723,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
         await assertUserOwnsSession(ctx.user.id, target.cloudAgentSessionId);
       }
 
-      const { ticket, expiresAt } = signPreviewTicket({
+      const { ticket, expiresAt } = await signPreviewTicket({
         userId: ctx.user.id,
         port: input.port,
         ...target,
@@ -795,7 +795,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       await assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
 
-      return createTerminalTicket({
+      return await createTerminalTicket({
         userId: ctx.user.id,
         cloudAgentSessionId: input.cloudAgentSessionId,
         ptyId: input.ptyId,
@@ -953,7 +953,11 @@ export const cloudAgentNextRouter = createTRPCRouter({
       await assertUserOwnsSession(ctx.user.id, input.sessionId);
       const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
       const client = createCloudAgentNextClient(authToken);
-      return await client.answerQuestion(input);
+      try {
+        return await client.answerQuestion(input);
+      } catch (error) {
+        rethrowCloudAgentError(error);
+      }
     }),
 
   rejectQuestion: baseProcedure
@@ -963,7 +967,11 @@ export const cloudAgentNextRouter = createTRPCRouter({
       await assertUserOwnsSession(ctx.user.id, input.sessionId);
       const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
       const client = createCloudAgentNextClient(authToken);
-      return await client.rejectQuestion(input);
+      try {
+        return await client.rejectQuestion(input);
+      } catch (error) {
+        rethrowCloudAgentError(error);
+      }
     }),
 
   answerPermission: baseProcedure
@@ -1078,9 +1086,13 @@ export const cloudAgentNextRouter = createTRPCRouter({
           message: 'Session not found or access denied',
         });
       });
-      return await createCloudAgentNextClient(
-        await createCloudAgentControlToken(ctx.user, ctx.headersList)
-      ).getSandboxStatus(input.cloudAgentSessionId);
+      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+      const client = createCloudAgentNextClient(authToken);
+      return await withControlPlaneReadBudget({
+        clock: ctx,
+        message: 'Sandbox status is temporarily unavailable. Try again.',
+        read: () => client.getSandboxStatus(input.cloudAgentSessionId),
+      });
     }),
 
   /**

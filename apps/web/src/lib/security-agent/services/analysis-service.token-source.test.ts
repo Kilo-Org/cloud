@@ -17,14 +17,18 @@ import {
 
 const shared = { enabled: true };
 const tokenSecret = 'security-agent-token-source-test-secret';
+const originalEnv = process.env;
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'security-agent-token-source-test-secret',
   isResourceTokenIssuanceEnabled: () => shared.enabled,
 }));
-jest.mock('@/lib/web-config.server', () => ({
-  CALLBACK_TOKEN_SECRET: 'test-callback-token-secret',
-}));
+beforeEach(() => {
+  process.env = { ...originalEnv, NEXTAUTH_SECRET: tokenSecret };
+  process.env.CALLBACK_TOKEN_SECRET = 'test-callback-token-secret';
+});
+afterEach(() => {
+  process.env = originalEnv;
+});
 
 const mockGetSecurityFindingById = jest.fn<typeof securityFindingsModule.getSecurityFindingById>();
 const mockUpdateAnalysisStatus = jest.fn<typeof securityAnalysisModule.updateAnalysisStatus>();
@@ -48,9 +52,14 @@ const mockCreateCloudAgentNextClient = jest.fn<
   cleanupSession: mockCleanupSession,
 }));
 
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { get: jest.fn(async () => null) },
-}));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = { get: jest.fn(async () => null) };
+  return {
+    redisClient,
+    getRedisClient: async () => redisClient,
+    getDeferredRedisClient: async () => redisClient,
+  };
+});
 
 jest.mock('../db/security-findings', () => ({
   getSecurityFindingById: mockGetSecurityFindingById,

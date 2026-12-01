@@ -6,6 +6,7 @@
  * version upload bundles it.
  */
 export { DevUtsFeedDO as UtsFeedDO } from './dev-feed';
+export { CredentialIssuanceFixtureOutbox } from './dev-issuance-receipts';
 export { UtsAuditRelayDO } from './dos/UtsAuditRelayDO';
 export { UtsKeySetDO } from './dos/UtsKeySetDO';
 export { UtsLoginRotationDO } from './dos/UtsLoginRotationDO';
@@ -17,11 +18,10 @@ export { SignerKeys } from './signer-keys';
 export { SubjectRevocation } from './subjects/entrypoint';
 export { TicketRedeemer } from './tickets/redeemer';
 
-import { handleDevRequest } from './dev';
-import type { Env } from './env';
+import { type DevEnv, handleDevRequest } from './dev';
 import { scheduled } from './scheduled';
 
 export default {
   fetch: handleDevRequest,
   scheduled,
-} satisfies ExportedHandler<Env>;
+} satisfies ExportedHandler<DevEnv>;

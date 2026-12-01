@@ -28,11 +28,10 @@ jest.mock('@sentry/nextjs', () => ({
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   SESSION_INGEST_WORKER_URL: 'https://ingest.test.example.com',
-  INTERNAL_API_SECRET: 'internal-secret',
 }));
 
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
-  generateBoundedInternalServiceToken: jest.fn().mockReturnValue('mock-jwt-token'),
+  generateBoundedInternalServiceToken: jest.fn().mockResolvedValue('mock-jwt-token'),
 }));
 
 const mockFetch = jest.fn();
@@ -61,11 +60,22 @@ function makeSnapshot(
   };
 }
 
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'internal-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
+
 describe('fetchSessionSnapshot', () => {
   beforeEach(() => {
     mockFetch.mockReset();
     mockCaptureException.mockReset();
-    mockGenerateBoundedInternalServiceToken.mockReset().mockReturnValue('mock-jwt-token');
+    mockGenerateBoundedInternalServiceToken.mockReset().mockResolvedValue('mock-jwt-token');
   });
 
   it('returns parsed snapshot with session model metadata on 200 response', async () => {
@@ -188,7 +198,7 @@ describe('fetchSessionSnapshot', () => {
   });
 
   it('uses the generated token in the Authorization header', async () => {
-    mockGenerateBoundedInternalServiceToken.mockReturnValue('custom-test-token');
+    mockGenerateBoundedInternalServiceToken.mockResolvedValue('custom-test-token');
 
     mockFetch.mockResolvedValue({
       ok: true,
@@ -211,7 +221,7 @@ describe('deleteSession', () => {
   beforeEach(() => {
     mockFetch.mockReset();
     mockCaptureException.mockReset();
-    mockGenerateBoundedInternalServiceToken.mockReset().mockReturnValue('mock-jwt-token');
+    mockGenerateBoundedInternalServiceToken.mockReset().mockResolvedValue('mock-jwt-token');
   });
 
   it('resolves successfully on 200', async () => {
@@ -336,7 +346,7 @@ describe('shareSession', () => {
   beforeEach(() => {
     mockFetch.mockReset();
     mockCaptureException.mockReset();
-    mockGenerateBoundedInternalServiceToken.mockReset().mockReturnValue('mock-jwt-token');
+    mockGenerateBoundedInternalServiceToken.mockReset().mockResolvedValue('mock-jwt-token');
   });
 
   it.each([
@@ -501,7 +511,7 @@ describe('unshareSession', () => {
   beforeEach(() => {
     mockFetch.mockReset();
     mockCaptureException.mockReset();
-    mockGenerateBoundedInternalServiceToken.mockReset().mockReturnValue('mock-jwt-token');
+    mockGenerateBoundedInternalServiceToken.mockReset().mockResolvedValue('mock-jwt-token');
   });
 
   it('resolves on success', async () => {
@@ -914,7 +924,7 @@ describe('invalidateOrganizationSessionAccess', () => {
 describe('fetchSessionMessages', () => {
   beforeEach(() => {
     mockFetch.mockReset();
-    mockGenerateBoundedInternalServiceToken.mockReset().mockReturnValue('mock-jwt-token');
+    mockGenerateBoundedInternalServiceToken.mockReset().mockResolvedValue('mock-jwt-token');
   });
 
   const fakeUser = { id: 'user_123' } as Parameters<typeof fetchSessionMessages>[1];
@@ -945,7 +955,7 @@ describe('fetchSessionMessages', () => {
 describe('fetchSessionMessagesPage', () => {
   beforeEach(() => {
     mockFetch.mockReset();
-    mockGenerateBoundedInternalServiceToken.mockReset().mockReturnValue('mock-jwt-token');
+    mockGenerateBoundedInternalServiceToken.mockReset().mockResolvedValue('mock-jwt-token');
   });
 
   const validSessionId = 'ses_12345678901234567890123456';
@@ -1118,7 +1128,7 @@ describe('bounded upstream budget', () => {
     jest.useFakeTimers();
     mockFetch.mockReset();
     mockCaptureException.mockReset();
-    mockGenerateBoundedInternalServiceToken.mockReset().mockReturnValue('mock-jwt-token');
+    mockGenerateBoundedInternalServiceToken.mockReset().mockResolvedValue('mock-jwt-token');
   });
 
   afterEach(() => {
@@ -1189,6 +1199,8 @@ describe('bounded upstream budget', () => {
     expect(JSON.parse(line)).toEqual({
       type: 'session_ingest_timeout',
       route: '/api/session/:sessionId/messages',
+      stage: 'fetch_headers',
+      budget: 'control_plane_upstream',
       durationMs: expect.any(Number),
       outcome: 'timeout',
     });
@@ -1213,7 +1225,7 @@ describe('redacted route label', () => {
     jest.useFakeTimers();
     mockFetch.mockReset();
     mockCaptureException.mockReset();
-    mockGenerateBoundedInternalServiceToken.mockReset().mockReturnValue('mock-jwt-token');
+    mockGenerateBoundedInternalServiceToken.mockReset().mockResolvedValue('mock-jwt-token');
     configServer.SESSION_INGEST_WORKER_URL = defaultWorkerUrl;
   });
 

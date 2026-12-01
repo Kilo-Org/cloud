@@ -20,10 +20,9 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
   USAGE_INGEST_URL: 'https://ingest.synthetic.invalid/usage',
-  USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publish-secret',
 }));
 
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { db, isUSRegion } from '@kilocode/web-shared/lib/drizzle';
 import {
   MICRODOLLARS_PER_ENKRYPT_CREDIT,
@@ -34,6 +33,8 @@ import {
   organizationMicrodollarsUsed,
 } from '@kilocode/web-shared/tests/helpers/enkrypt-usage.helper';
 import { POST as writeEnkryptUsageRoute } from '@/app/api/internal/enkrypt-usage/record/route';
+
+const internalApiSecret = getEnvVariable('INTERNAL_API_SECRET');
 
 const INGEST_URL = 'https://ingest.synthetic.invalid/enkrypt-usage';
 const WRITER_ORIGIN = 'https://app.synthetic.invalid';
@@ -89,6 +90,10 @@ async function routeFetch(input: string | URL | Request, init?: RequestInit): Pr
 }
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publish-secret',
+  });
   queued.length = 0;
   requestedUrls.length = 0;
   jest.spyOn(globalThis, 'fetch').mockImplementation(routeFetch);
@@ -142,7 +147,7 @@ describe('Enkrypt usage from the gateway through the usage queue', () => {
         },
         {
           USAGE_WRITER_URL: `${WRITER_ORIGIN}/api/internal/usage/record`,
-          USAGE_WRITER_SECRET: INTERNAL_API_SECRET,
+          USAGE_WRITER_SECRET: internalApiSecret,
         }
       );
 

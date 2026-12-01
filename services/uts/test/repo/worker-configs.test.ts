@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import { UTS_MINT_DEPLOYMENTS, type UtsEnvironment, utsScopeEntry } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -668,7 +668,7 @@ describe('the UTS configs themselves', () => {
     }
   });
 
-  it('leave the HTTPS feed off in production, and on in staging and the local block with their own STS issuers', () => {
+  it('leave the HTTPS feed off in production, and on in staging and the local block, each naming its own STS issuer', () => {
     const feed = configAt(FEED_CONFIG).config;
     const varsOf = (vars: Record<string, unknown> | undefined) => ({
       enabled: vars?.FEED_HTTPS_ENABLED,
@@ -681,7 +681,7 @@ describe('the UTS configs themselves', () => {
     });
     expect(varsOf(feed.env?.local?.vars)).toEqual({
       enabled: 'true',
-      sts: STS_ISSUERS.development,
+      sts: LOCAL_STS_ISSUER,
     });
   });
 
@@ -777,6 +777,15 @@ describe('the UTS configs themselves', () => {
     }
   });
 
+  it('enable the authority gate in production only, for the single-account canary', () => {
+    const raw = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
+    const VarsSchema = z.object({ vars: z.record(z.string(), z.unknown()).optional() });
+    const varsOf = (block: unknown) => VarsSchema.parse(block).vars ?? {};
+    expect(varsOf(raw).UTS_AUTHORITY_SYNC_MODE).toBe('on');
+    const staging = z.object({ env: z.object({ staging: z.unknown() }) }).parse(raw).env.staging;
+    expect(varsOf(staging).UTS_AUTHORITY_SYNC_MODE).toBeUndefined();
+  });
+
   it('fail a feed switch that is not exactly true, and an STS issuer of another environment', () => {
     const edited = (top: Record<string, unknown>, staging: Record<string, unknown>) =>
       configWith(FEED_CONFIG, raw => {
@@ -807,6 +816,30 @@ describe('the UTS configs themselves', () => {
         )
       )
     ).toEqual([expect.stringContaining(`${FEED_CONFIG} (env.staging): STS_URL`)]);
+  });
+
+  it('lets the local block name the loopback stand-in its end-to-end runs serve', () => {
+    const withLocal = configWith(FEED_CONFIG, raw => {
+      const env = z.record(z.string(), z.record(z.string(), z.unknown())).parse(raw.env);
+      const local = z.record(z.string(), z.unknown()).parse(env.local);
+      const vars = z.record(z.string(), z.unknown()).parse(local.vars);
+      return {
+        ...raw,
+        env: { ...env, local: { ...local, vars: { ...vars, STS_URL: 'http://localhost:8825' } } },
+      };
+    });
+    expect(utsConfigProblems(withLocal)).toEqual([]);
+  });
+
+  it('configures Apple credentials for production with its sign-in switch off', () => {
+    const mint = configAt(MINT_CONFIG).config;
+    expect(mint.vars).toMatchObject({
+      SIGNIN_APPLE_ENABLED: 'false',
+      SIGNIN_APPLE_CLIENT_ID: 'ai.kilo.web',
+      SIGNIN_APPLE_TEAM_ID: expect.any(String),
+      SIGNIN_APPLE_KEY_ID: expect.any(String),
+    });
+    expect(mint.env?.staging?.vars?.SIGNIN_APPLE_ENABLED).toBeUndefined();
   });
 
   it('leave the home-widget exchange off in every mint block, and fail a malformed or production switch', () => {

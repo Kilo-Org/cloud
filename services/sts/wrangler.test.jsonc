@@ -2,7 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   // Test configuration for vitest-pool-workers. Every value is local and synthetic.
   "name": "sts-test",
-  "main": "src/index.ts",
+  "main": "test/fixtures/worker.ts",
   "compatibility_date": "2026-06-10",
   "compatibility_flags": ["nodejs_compat"],
   "rules": [
@@ -18,12 +18,12 @@
     },
   ],
   "vars": {
-    "STS_ENVIRONMENT": "development",
+    "STS_ENVIRONMENT": "staging",
     "STS_ISSUER": "https://sts.sts-test.invalid",
     "MANAGER_BASE_URL": "https://manager.sts-test.invalid",
     "MANAGER_PROJECT_ID": "test-project-id",
     "MANAGER_PROJECT_SLUG": "test-project",
-    "MANAGER_ENVIRONMENT_SLUG": "development",
+    "MANAGER_ENVIRONMENT_SLUG": "staging",
     "MANAGER_IDENTITY_ID": "test-identity-id",
     "DO_JURISDICTION": "none",
     "TOKEN_SIGNING_KIDS_REVOKED": "",
@@ -45,6 +45,8 @@
       { "name": "STS_TOKEN_KEY_SET_DO", "class_name": "TokenKeySetDO" },
       { "name": "STS_LEASE_DO", "class_name": "LeaseDO" },
       { "name": "STS_DEPLOY_TOKEN_DO", "class_name": "DeployTokenDO" },
+      { "name": "LEGACY_PUSH_BUNDLE_DO", "class_name": "LegacyBundleReceiverDO" },
+      { "name": "COMPAT_REFRESHER_DO", "class_name": "CompatRefresherDO" },
     ],
   },
   "migrations": [
@@ -54,5 +56,6 @@
     { "tag": "v4", "new_sqlite_classes": ["LeaseDO"] },
     { "tag": "v5", "new_sqlite_classes": ["DeployTokenDO"] },
     { "tag": "v6", "new_sqlite_classes": ["TokenKeySetDO"] },
+    { "tag": "v7", "new_sqlite_classes": ["LegacyBundleReceiverDO", "CompatRefresherDO"] },
   ],
 }

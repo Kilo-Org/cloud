@@ -20,7 +20,7 @@ import { IdentityVerifier } from '../../../src/identity/verify';
 import { workloadPolicyHash } from '../../../src/policy';
 import { loadPolicies } from '../../../src/policy/load';
 import type { MintAuthority } from '../../../src/tokens/mint';
-import type { FillResult } from '../../../src/types';
+import type { BuildBundleRequest, VersionedFillResult } from '../../../src/types';
 import { createProvider, providerFetch, signToken } from '../../worker/support';
 
 export { BundleDO, DenialDO, DeployTokenDO, LeaseDO } from '../../../src/index';
@@ -72,7 +72,7 @@ const RUNTIME_AUTHORITY: MintAuthority = {
     {
       'sts-runtime-probe.yaml': `
 workload: sts-runtime-probe
-environments: [development]
+environments: [staging]
 identity:
   kind: worker-binding
 secrets: []
@@ -104,7 +104,7 @@ const FLY_ISSUER = 'https://oidc.fly.io/acme';
 
 const FLY_POLICY = `
 workload: fly-app
-environments: [development]
+environments: [staging]
 identity:
   kind: fly-oidc
   org: acme
@@ -180,7 +180,7 @@ export class RefresherDO extends StsRefresherDO {
     return await slowCall(calls.webhook, () => super.webhookSecret());
   }
 
-  override async buildBundle(workload: string): Promise<FillResult> {
+  override async buildBundleV2({ workload }: BuildBundleRequest): Promise<VersionedFillResult> {
     await scheduler.wait(SLOW_FILL_MS);
     fillsBuilt += 1;
     return {
@@ -190,7 +190,8 @@ export class RefresherDO extends StsRefresherDO {
         secrets: { AUDIT_RELAY_AXIOM_TOKEN: { value: 'axiom-token', version: 3, id: 'id-axiom' } },
         missing: ['AUDIT_RELAY_SLACK_WEBHOOK_PAGE'],
         fetchedAt: new Date().toISOString(),
-        policyHash: await workloadPolicyHash('development', workload),
+        generation: 0,
+        policyHash: await workloadPolicyHash('staging', workload),
         stale: false,
       },
     };
@@ -204,7 +205,7 @@ async function readBundle(env: ProbeEnv): Promise<Response> {
     secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 7, id: 'id-ae' } },
     missing: [],
     fetchedAt: new Date().toISOString(),
-    policyHash: await workloadPolicyHash('development', 'o11y'),
+    policyHash: await workloadPolicyHash('staging', 'o11y'),
     stale: false,
   });
   // A caller that never disposes what it received, then keeps working past the broker's timer.
@@ -258,7 +259,7 @@ async function buildIdentity(issuer: string, issuedAt: number): Promise<void> {
   identity = {
     verifier: new IdentityVerifier({
       policies: loadPolicies({ 'fly-app.yaml': FLY_POLICY }).all(),
-      environment: 'development',
+      environment: 'staging',
       audience: issuer,
       fetch: async (input: RequestInfo | URL, init?: RequestInit) =>
         await slowCall(calls.identity, () => local.fetch(input, init)),
@@ -384,7 +385,7 @@ async function probeVercelMint(env: ProbeEnv, fault: string | null): Promise<Res
         {
           'probe-web.yaml': `
 workload: probe-web
-environments: [development]
+environments: [staging]
 identity:
   kind: vercel-oidc
   teamSlug: runtime-team
@@ -393,8 +394,10 @@ identity:
   projectName: probe-web
   environments: [preview]
 secrets: []
-audiences: [runtime-target]
-scopes: ['runtime-target:probe.read']
+environmentGrants:
+  preview:
+    audiences: [runtime-target]
+    scopes: ['runtime-target:probe.read']
 `,
         },
         { scopeRegistry: RUNTIME_SCOPES }

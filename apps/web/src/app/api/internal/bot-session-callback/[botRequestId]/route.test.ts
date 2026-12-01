@@ -34,12 +34,9 @@ jest.mock('next/server', () => ({
   ...jest.requireActual('next/server'),
   after: (callback: () => Promise<void> | void) => afterCallbacks.push(callback),
 }));
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: '',
-}));
-jest.mock('@/lib/web-config.server', () => ({
-  CALLBACK_TOKEN_SECRET: 'callback-secret',
-}));
+beforeEach(() => {
+  process.env.CALLBACK_TOKEN_SECRET = BOT_CALLBACK_SECRET;
+});
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
     select: () => ({
@@ -89,19 +86,18 @@ jest.mock('@/lib/bot/platform-helpers', () => ({
   PlatformIntegrationNotFoundError: class PlatformIntegrationNotFoundError extends Error {},
   getPlatformIntegrationById: (...args: unknown[]) => mockGetPlatformIntegration(...args),
 }));
-jest.mock('@/lib/bot', () => ({
-  bot: {
+jest.mock('@/lib/bot', () => {
+  const bot = {
     initialize: (...args: unknown[]) => mockBotInitialize(...args),
     thread: jest.fn(() => ({ id: 'thread' })),
-  },
-}));
+  };
+  return { getBot: async () => bot, bot };
+});
 jest.mock('@/lib/bot/platforms', () => ({
-  botPlatforms: {
-    require: () => ({
-      withAuthContext: async ({ fn }: { fn: () => Promise<unknown> }) => fn(),
-      startProcessingIndicator: (...args: unknown[]) => mockStartProcessingIndicator(...args),
-    }),
-  },
+  getBotPlatform: async () => ({
+    withAuthContext: async ({ fn }: { fn: () => Promise<unknown> }) => fn(),
+    startProcessingIndicator: (...args: unknown[]) => mockStartProcessingIndicator(...args),
+  }),
 }));
 jest.mock('@/lib/bot/agent-runner', () => ({ runBotAgent: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({ findUserById: jest.fn() }));
@@ -119,7 +115,7 @@ import type * as RequestLogging from '@/lib/bot/request-logging';
 import { runBotAgent } from '@/lib/bot/agent-runner';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { captureException } from '@sentry/nextjs';
-import { bot } from '@/lib/bot';
+import type { PlatformBot } from '@/lib/bot';
 import { MAX_ITERATIONS } from '@/lib/bot/constants';
 
 beforeEach(() => {
@@ -187,6 +183,7 @@ describe('completed callback continuation', () => {
     consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
     jest.mocked(captureException).mockClear();
     mockGetPlatformIntegration.mockResolvedValue({ id: platformIntegrationId, platform: 'github' });
+    const bot = jest.requireMock<{ bot: PlatformBot<'github'> }>('@/lib/bot').bot;
     jest.mocked(bot.thread).mockReturnValue({
       id: 'thread',
       post: mockPost,

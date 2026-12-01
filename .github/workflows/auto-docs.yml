@@ -25,12 +25,17 @@ concurrency:
 
 jobs:
   call-valtown:
-    # Guard: this workflow forwards merged PR metadata to an external webhook
-    # and only makes sense for the canonical repo. A fork with Actions enabled
-    # would otherwise attempt the same job and fail on missing repo secrets.
-    if: github.repository == 'Kilo-Org/cloud'
-    runs-on: ubuntu-latest
+    # Only trusted main can read the webhook; this workflow stays disabled in GitHub.
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
+    environment:
+      name: production
+      deployment: false
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
 
     steps:
       - name: Determine PR number and check branch prefix or title
@@ -76,12 +81,31 @@ jobs:
           echo "should_send=true" >> "$GITHUB_OUTPUT"
           echo "Found PR #$PR_NUMBER with branch: $HEAD_BRANCH, title: $PR_TITLE"
 
+      - name: Checkout the STS action
+        if: steps.pr.outputs.should_send == 'true' && vars.AUTO_DOCS_SECRET_SOURCE == 'sts'
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/sts-bundle
+
+      - name: Read the docs webhook from STS
+        id: sts
+        if: steps.pr.outputs.should_send == 'true' && vars.AUTO_DOCS_SECRET_SOURCE == 'sts'
+        uses: ./.github/actions/sts-bundle
+        with:
+          workload: ci-auto-docs
+          secrets: |
+            DOC_WEBHOOK_URL
+            DOC_WEBHOOK_SECRET
+
       - name: Build and send webhook payload
         if: steps.pr.outputs.should_send == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          DOC_WEBHOOK_URL: ${{ secrets.DOC_WEBHOOK_URL }}
-          DOC_WEBHOOK_SECRET: ${{ secrets.DOC_WEBHOOK_SECRET }}
+          DOC_WEBHOOK_URL: ${{ steps.sts.outputs.DOC_WEBHOOK_URL || (vars.AUTO_DOCS_SECRET_SOURCE != 'sts' && secrets.DOC_WEBHOOK_URL) || '' }}
+          DOC_WEBHOOK_SECRET: ${{ steps.sts.outputs.DOC_WEBHOOK_SECRET || (vars.AUTO_DOCS_SECRET_SOURCE != 'sts' && secrets.DOC_WEBHOOK_SECRET) || '' }}
         run: |
           set -euo pipefail
           trap 'rm -f pr.json /tmp/gh_err.txt' EXIT
@@ -124,7 +148,7 @@ jobs:
           echo "Payload created:"
           echo "$PAYLOAD" | jq .
 
-          curl --fail-with-body -sS --connect-timeout 10 --max-time 30 -X POST "$DOC_WEBHOOK_URL" \
+          curl --fail -sS --connect-timeout 10 --max-time 30 -o /dev/null -X POST "$DOC_WEBHOOK_URL" \
             -H "Content-Type: application/json" \
             -H "X-Docs-Webhook-Secret: $DOC_WEBHOOK_SECRET" \
             --data-binary "$PAYLOAD"

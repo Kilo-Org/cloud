@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { getProfileOrganizations } from '@kilocode/web-shared/lib/organizations/organizations';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
@@ -13,8 +13,10 @@ import {
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
+import { PAGES_DEV_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { isPagesAuthClient } from '@/lib/pages-auth/pages-auth-clients';
 import { PAGES_AUTH_STATE_PATTERN, verifyPagesAuthCode } from '@/lib/pages-auth/pages-auth-code';
+import { verifyPagesDevUtsToken } from '@/lib/pages-auth/pages-auth-uts';
 import { getUserAuthProviders } from '@/lib/user';
 import { hasVerifiedPrimaryAddress } from '@/lib/user/verified-address';
 
@@ -67,7 +69,7 @@ function parseExchange(body: unknown): Exchange | null {
 /** The user a Pages token names, or null when it is not a valid, unexpired token for `audience`. */
 async function userIdFromPagesToken(token: string, audience: string): Promise<string | null> {
   try {
-    const verified = await verifyKiloTokenForPolicy(token, NEXTAUTH_SECRET, {
+    const verified = await verifyKiloTokenForPolicy(token, await readNextAuthSecret(), {
       audience,
       mode: 'required',
     });
@@ -95,9 +97,8 @@ async function userIdFromPagesToken(token: string, audience: string): Promise<st
  * `pages-dev`) and its secret as a bearer credential, plus one of:
  * - the code its callback received and the `state` it started the sign-in with
  *   (browser flow), or
- * - a token minted for it at `POST /api/auth/resource-token` (a client with no
- *   browser session, such as the CLI). The token is bound to the deployment by
- *   its audience, so one minted for `pages-dev` is refused for `pages`.
+ * - a legacy agent token minted for it at `POST /api/auth/resource-token`, or a scoped UTS access
+ *   token for `pages-dev` when enabled. A token is only valid for its own deployment.
  *
  * The answer is identity only, and no Kilo token is issued:
  *
@@ -112,15 +113,14 @@ async function userIdFromPagesToken(token: string, audience: string): Promise<st
  *
  * A caller that is not a configured deployment gets 401 before the code or
  * token is checked. A code that is forged, stale, or minted for another
- * deployment or another `state` gets 400 `invalid_code`; a token that is
- * forged, expired or for another audience gets 400 `invalid_token`. A body
- * with both or neither of `code` and `token` gets 400 `invalid_request`.
+ * deployment or another `state` gets 400 `invalid_code`. Legacy token refusals are 400
+ * `invalid_token`; the UTS exchange keeps the verifier's error response. A body with both or
+ * neither of `code` and `token` gets 400 `invalid_request`.
  *
  * The account is read again, since the code was minted up to a minute ago and a
  * token up to five: one that no longer exists, is blocked, or is on a
- * blacklisted email domain gets 403. This call carries no web session, so it
- * cannot tell that the session which minted the code has since ended. A token
- * carries no pepper, so a pepper rotation is not seen for up to five minutes.
+ * blacklisted email domain gets 403. UTS tokens also require a live session as seen in the UTS
+ * revocation feed. Sign-in codes and legacy tokens do not carry a UTS session.
  */
 export const POST = withRestTiming('/api/pages-auth/exchange', async (request: Request) => {
   const body: unknown = await request.json().catch(() => null);
@@ -129,17 +129,23 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
   const { audience } = exchange;
 
   const secret = extractBearerToken(request.headers.get('authorization'));
-  if (!isPagesAuthClient(audience, secret)) return refuse(401, 'invalid_client');
+  if (!(await isPagesAuthClient(audience, secret))) return refuse(401, 'invalid_client');
 
   let userId: string;
   if (exchange.kind === 'code') {
-    const grant = verifyPagesAuthCode(exchange.code);
+    const grant = await verifyPagesAuthCode(exchange.code);
     if (!grant || grant.audience !== audience || grant.state !== exchange.state) {
       return refuse(400, 'invalid_code');
     }
     userId = grant.userId;
   } else {
-    const tokenUserId = await userIdFromPagesToken(exchange.token, audience);
+    const uts =
+      audience === PAGES_DEV_AUDIENCE && process.env.PAGES_DEV_UTS_AUTH === 'true'
+        ? await verifyPagesDevUtsToken(exchange.token)
+        : null;
+    if (uts?.kind === 'refused') return uts.response;
+    const tokenUserId =
+      uts?.kind === 'user' ? uts.userId : await userIdFromPagesToken(exchange.token, audience);
     if (!tokenUserId) return refuse(400, 'invalid_token');
     userId = tokenUserId;
   }

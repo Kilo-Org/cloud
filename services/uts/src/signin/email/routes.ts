@@ -11,7 +11,8 @@ import {
   type SignInMethods,
   flowBinder,
   logSignInOutcome,
-  newAccountId,
+  guidedMigrationPage,
+  legacyNewAccountId,
   readForm,
   refusalPage,
   returnPathOf,
@@ -133,12 +134,17 @@ function codeEntryPage(
   const form = withCode
     ? `<form method="post" action="${UTS_EMAIL_CODE_PATH}">
 <input type="hidden" name="email" value="${escapeHtml(email)}">
+<div class="field">
 <label for="email-code">Code</label>
-<input id="email-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>
+<input id="email-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required${message === null ? '' : ' aria-invalid="true" aria-describedby="email-code-error"'}>
+</div>
 <button type="submit">Sign in</button>
 </form>`
     : '';
-  const note = message === null ? '' : `<p>${escapeHtml(message)}</p>\n`;
+  const note =
+    message === null
+      ? ''
+      : `<p id="email-code-error" class="notice notice-error" role="alert">${escapeHtml(message)}</p>\n`;
   return page(
     'Check your email',
     'email-code',
@@ -179,7 +185,7 @@ function linkConfirmPage(
   const address = escapeHtml(maskedAddress(email));
   const text = sameBrowser
     ? `<p>Sign in as ${address}?</p>`
-    : `<p>This sign-in link was requested in another browser. Sign in as ${address} only if you asked for it yourself; if you did not, close this page.</p>`;
+    : `<p class="notice notice-warning">This sign-in link was requested in another browser. Sign in as ${address} only if you asked for it yourself; if you did not, close this page.</p>`;
   return page(
     'Sign in to Kilo',
     'email-link',
@@ -329,7 +335,7 @@ export async function handleEmailRequest(
           codeHash,
           sessionTokenHash,
           network,
-          newAccountId: newAccountId(),
+          newAccountId: legacyNewAccountId(methods.config),
         })
       );
     } catch (error) {
@@ -339,6 +345,8 @@ export async function handleEmailRequest(
       const back = await openReturnPath(hashKey, result.returnTo);
       return signedInRedirect(sessionToken, back.returnTo, back.cookies);
     }
+    if (result.outcome === 'migration_required')
+      return await guidedMigrationPage(methods, result.returnTo);
     logSignInOutcome('email_code', null, result.outcome);
     if (result.outcome === 'invalid_code') {
       const message =
@@ -396,7 +404,7 @@ export async function handleEmailRequest(
         otherBrowser: form.get('other_browser') === 'confirmed',
         sessionTokenHash,
         network,
-        newAccountId: newAccountId(),
+        newAccountId: legacyNewAccountId(methods.config),
       })
     );
   } catch (error) {
@@ -408,6 +416,14 @@ export async function handleEmailRequest(
       `${emailCookieName(linkHash)}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`,
       ...back.cookies,
     ]);
+  }
+  if (result.outcome === 'migration_required') {
+    const response = await guidedMigrationPage(methods, result.returnTo);
+    response.headers.append(
+      'Set-Cookie',
+      `${emailCookieName(linkHash)}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`
+    );
+    return response;
   }
   logSignInOutcome('email_link', null, result.outcome);
   if (result.outcome === 'confirm_other_browser') {

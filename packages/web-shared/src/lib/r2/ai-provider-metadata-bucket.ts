@@ -7,6 +7,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { createR2Client } from '@kilocode/web-shared/lib/r2/create-client';
+import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { after } from 'next/server';
 
@@ -18,11 +19,17 @@ export type AiProviderMetadataBucket = {
 
 type ArchiveLogContext = Record<string, string>;
 
-let client: S3Client | undefined;
+let lastClient: { accessKeyId: string; secretAccessKey: string; client: S3Client } | undefined;
 
 function getClient({ accessKeyId, secretAccessKey }: AiProviderMetadataBucket): S3Client {
-  client ??= createR2Client({ accessKeyId, secretAccessKey });
-  return client;
+  if (lastClient?.accessKeyId !== accessKeyId || lastClient.secretAccessKey !== secretAccessKey) {
+    lastClient = {
+      accessKeyId,
+      secretAccessKey,
+      client: createR2Client({ accessKeyId, secretAccessKey }),
+    };
+  }
+  return lastClient.client;
 }
 
 /** The object holding the metadata of one `microdollar_usage` row. */
@@ -30,39 +37,74 @@ export function aiProviderMetadataKey(usageId: string): string {
   return `${usageId}.json`;
 }
 
-/** The shared AI provider metadata bucket, or undefined when any of its settings is missing. */
-export function getAiProviderMetadataBucket(
-  logSource: string
-): AiProviderMetadataBucket | undefined {
+/**
+ * The bucket name when capture is configured, or undefined. A request uses this to decide whether
+ * to capture at all, synchronously as it always did: STS supplying the secret access key counts as
+ * configured. The key itself is read only when an object is written or read.
+ */
+export function aiProviderMetadataBucketName(logSource: string): string | undefined {
   const accountId = getEnvVariable('R2_ACCOUNT_ID');
   const bucket = getEnvVariable('R2_AI_PROVIDER_METADATA_BUCKET_NAME');
   const accessKeyId = getEnvVariable('R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID');
-  const secretAccessKey = getEnvVariable('R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY');
-  if (!accountId || !bucket || !accessKeyId || !secretAccessKey) {
+  const secretAccessKeyConfigured =
+    serverSecretFromSts('R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY') ||
+    Boolean(getEnvVariable('R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY'));
+  if (!accountId || !bucket || !accessKeyId || !secretAccessKeyConfigured) {
     console.debug(`[${logSource}] capture disabled: missing configuration`, {
       accountConfigured: Boolean(accountId),
       bucketConfigured: Boolean(bucket),
+      accessKeyIdConfigured: Boolean(accessKeyId),
+      secretAccessKeyConfigured,
+    });
+    return undefined;
+  }
+  return bucket;
+}
+
+/**
+ * The credentials, or undefined when the secret access key is unset. A missing key has always
+ * switched capture off without an error.
+ */
+async function readBucketCredentials(
+  logSource: string
+): Promise<Pick<AiProviderMetadataBucket, 'accessKeyId' | 'secretAccessKey'> | undefined> {
+  const accessKeyId = getEnvVariable('R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID');
+  const secretAccessKey = await readServerSecret('R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY');
+  if (!accessKeyId || !secretAccessKey) {
+    console.debug(`[${logSource}] capture disabled: missing configuration`, {
       accessKeyIdConfigured: Boolean(accessKeyId),
       secretAccessKeyConfigured: Boolean(secretAccessKey),
     });
     return undefined;
   }
-  return { bucket, accessKeyId, secretAccessKey };
+  return { accessKeyId, secretAccessKey };
+}
+
+/** The shared AI provider metadata bucket, or undefined when any of its settings is missing. */
+export async function getAiProviderMetadataBucket(
+  logSource: string
+): Promise<AiProviderMetadataBucket | undefined> {
+  const bucket = aiProviderMetadataBucketName(logSource);
+  if (!bucket) return undefined;
+  const credentials = await readBucketCredentials(logSource);
+  return credentials && { bucket, ...credentials };
 }
 
 /**
- * Uploads one JSON object after the response. `body` runs at upload time, so it can include what
- * the response observed after scheduling. Failures are reported without the object, the raw error,
- * or credentials, and never reach the caller.
+ * Uploads one JSON object after the response. The secret access key is read at upload time, and a
+ * missing key skips the upload as missing configuration always did. `body` runs at upload time, so
+ * it can include what the response observed after scheduling. Failures, a failed key read
+ * included, are reported without the object, the raw error, or credentials, and never reach the
+ * caller.
  */
 export function scheduleAiProviderMetadataArchive({
-  target: { bucket, accessKeyId, secretAccessKey },
+  bucket,
   logSource,
   logContext,
   key,
   body,
 }: {
-  target: AiProviderMetadataBucket;
+  bucket: string;
   logSource: string;
   logContext: ArchiveLogContext;
   key: string;
@@ -87,8 +129,10 @@ export function scheduleAiProviderMetadataArchive({
     console.debug(`[${logSource}] scheduling archive`, { ...logContext, bucket });
     after(async () => {
       try {
+        const credentials = await readBucketCredentials(logSource);
+        if (!credentials) return;
         const serializedBody = await body();
-        await getClient({ bucket, accessKeyId, secretAccessKey }).send(
+        await getClient({ bucket, ...credentials }).send(
           new PutObjectCommand({
             Bucket: bucket,
             Key: key,
@@ -115,7 +159,7 @@ export async function readAiProviderMetadata(
   usageId: string,
   logSource: string
 ): Promise<AiProviderMetadataObject> {
-  const target = getAiProviderMetadataBucket(logSource);
+  const target = await getAiProviderMetadataBucket(logSource);
   if (!target) return { status: 'not-configured' };
   try {
     const result = await getClient(target).send(

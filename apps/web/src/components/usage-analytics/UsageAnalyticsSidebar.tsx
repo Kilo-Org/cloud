@@ -11,6 +11,7 @@ import {
 } from '@/components/ui/select';
 import { X } from 'lucide-react';
 import { FilterGeneratorPopover } from './FilterGeneratorPopover';
+import { formatUtcDateTime } from './format';
 import { ORG_SCOPE_ALL_ORGS, ORG_SCOPE_SELF } from './useUsageDashboardState';
 import {
   COST_SOURCE_LABELS,
@@ -25,7 +26,7 @@ import {
   type MetricKey,
   type PeriodOption,
 } from './types';
-import type { DateRange, PersonalScope, UsageFilters } from './hooks';
+import { type DateRange, type PersonalScope, type UsageCoverage, type UsageFilters } from './hooks';
 
 type ActiveFilter = {
   dimension: Dimension;
@@ -98,6 +99,8 @@ type UsageAnalyticsSidebarProps = {
   // Period
   period: PeriodOption;
   onPeriodChange: (value: PeriodOption) => void;
+  /** Built usage history; undefined while loading, null when nothing is built. */
+  coverage: UsageCoverage | null | undefined;
 
   // Granularity
   granularity: Granularity;
@@ -144,6 +147,7 @@ export function UsageAnalyticsSidebar({
   isOrgWideView,
   period,
   onPeriodChange,
+  coverage,
   granularity,
   onGranularityChange,
   granularityOptions,
@@ -244,6 +248,7 @@ export function UsageAnalyticsSidebar({
               ))}
             </SelectContent>
           </Select>
+          {coverage !== undefined && <CoverageNote coverage={coverage} />}
         </Section>
 
         <Section title="Granularity">
@@ -377,6 +382,19 @@ export function UsageAnalyticsSidebar({
         </Section>
       </div>
     </aside>
+  );
+}
+
+function CoverageNote({ coverage }: { coverage: UsageCoverage | null }) {
+  if (!coverage) {
+    return <p className="text-muted-foreground text-xs">No usage history is available yet.</p>;
+  }
+  const start = formatUtcDateTime(coverage.startDate);
+  const end = formatUtcDateTime(coverage.endDate);
+  return (
+    <p className="text-muted-foreground text-xs">
+      Usage history covers {start} to {end} UTC and updates hourly, about 3 hours behind.
+    </p>
   );
 }
 

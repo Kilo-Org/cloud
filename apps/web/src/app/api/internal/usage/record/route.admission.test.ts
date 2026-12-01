@@ -6,9 +6,6 @@ import { saveUsageRelatedDataLocally } from '@kilocode/web-shared/lib/ai-gateway
 import { queueWriterAdmission } from '@kilocode/web-shared/lib/ai-gateway/usage-writer-admission';
 import { POST } from './route';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'synthetic-route-secret',
-}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/processUsage', () => ({
   saveUsageRelatedDataLocally: jest.fn(),
 }));
@@ -36,7 +33,6 @@ const payload = UsageRecordRequestSchema.parse({
     cache_write_tokens: 0,
     cache_hit_tokens: 0,
     has_error: false,
-    abuse_classification: 0,
   },
   metadata: {
     ...Object.fromEntries(
@@ -73,6 +69,17 @@ function request(source?: string, secret = 'synthetic-route-secret', body: unkno
     body: JSON.stringify(body),
   });
 }
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'synthetic-route-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 beforeEach(() => {
   persist.mockReset().mockResolvedValue(recorded);
@@ -363,10 +370,8 @@ it('emits redacted bounded admission diagnostics and preserves writes when loggi
   expect(admission.map(line => line.outcome)).toEqual(['admitted', 'rejected']);
   expect(Object.keys(admission[0]).sort()).toEqual([
     'active',
-    'active_non_llm',
     'event',
     'limit',
-    'non_llm_limit',
     'outcome',
     'pool',
     'pool_max',

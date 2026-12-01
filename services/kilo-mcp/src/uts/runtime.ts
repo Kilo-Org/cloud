@@ -1,0 +1,175 @@
+import {
+  createWorkerServiceTokens,
+  ServiceTokenError,
+  type MintBinding,
+  type ServiceTokens,
+} from '@kilocode/service-token-client';
+import {
+  KILO_MCP_AUDIENCE,
+  KILO_MCP_CATALOG_READ_SCOPE,
+  UTS_ENDPOINTS,
+  UTS_TOKEN_EXCHANGE_STS_SCOPE,
+  UtsEnvironmentSchema,
+  feedReaderSources,
+  resourceOriginOf,
+  utsScopeEntry,
+  type FeedReaderBinding,
+} from '@kilocode/uts-contracts';
+import { isUtsBearer } from './bearer';
+import { createKiloMcpUts, resourceMetadataUrlOf } from './reader';
+import { createUtsTokenExchange } from './exchange';
+import type { UtsForwardedAuth } from '../types';
+import type { DelegationRefusal } from './delegation';
+
+export type McpUtsEnv = {
+  WEB_BASE_URL: string;
+  KILO_MCP_AUTHORIZATION_SERVER?: string;
+  WORKER_ENV?: string;
+  UTS_FEED?: FeedReaderBinding;
+  STS?: MintBinding;
+};
+
+export function usesUts(env: McpUtsEnv): boolean {
+  return env.KILO_MCP_AUTHORIZATION_SERVER === 'uts';
+}
+
+function configuration(env: McpUtsEnv) {
+  const parsed = UtsEnvironmentSchema.safeParse(env.WORKER_ENV);
+  if (!parsed.success || !env.UTS_FEED || !env.STS) return null;
+  const environment = parsed.data;
+  const resource = resourceOriginOf(environment, KILO_MCP_AUDIENCE);
+  if (resource === null || env.WEB_BASE_URL !== resourceOriginOf(environment, 'kilo-api')) {
+    return null;
+  }
+  return {
+    environment,
+    resource,
+    issuer: UTS_ENDPOINTS[environment].issuer,
+    feed: env.UTS_FEED,
+    sts: env.STS,
+  };
+}
+
+const serviceTokens = new WeakMap<MintBinding, ServiceTokens>();
+const reader = createKiloMcpUts((env: McpUtsEnv, waitUntil) => {
+  const config = configuration(env);
+  if (config === null) return null;
+  const sources = feedReaderSources(config.feed);
+  return {
+    environment: config.environment,
+    issuer: config.issuer,
+    scopeRegistry: utsScopeEntry,
+    sources: { jwks: sources.jwks, revocation: sources.feed, bootstrap: sources.bootstrap },
+    delegation: createUtsTokenExchange({
+      environment: config.environment,
+      async callerToken(signal) {
+        let tokens = serviceTokens.get(config.sts);
+        if (tokens === undefined) {
+          tokens = createWorkerServiceTokens(config.sts);
+          serviceTokens.set(config.sts, tokens);
+        }
+        try {
+          const token = await tokens.get(
+            { audience: 'uts', scope: UTS_TOKEN_EXCHANGE_STS_SCOPE },
+            waitUntil ? { waitUntil } : undefined
+          );
+          signal.throwIfAborted();
+          return { status: 'ok', token };
+        } catch (error) {
+          if (error instanceof ServiceTokenError && error.reason === 'denied') {
+            return { status: 'denied' };
+          }
+          return {
+            status: 'unavailable',
+            retryAfterSeconds:
+              error instanceof ServiceTokenError ? (error.retryAfterSeconds ?? 5) : 5,
+          };
+        }
+      },
+    }),
+  };
+});
+
+export function utsMetadata(request: Request, env: McpUtsEnv): Response {
+  const config = configuration(env);
+  if (config === null) return Response.json({ error: 'server_error' }, { status: 503 });
+  if (request.url !== resourceMetadataUrlOf(config.resource)) {
+    return new Response(null, { status: 404 });
+  }
+  return Response.json(
+    {
+      resource: config.resource,
+      authorization_servers: [config.issuer],
+      scopes_supported: [KILO_MCP_CATALOG_READ_SCOPE],
+      bearer_methods_supported: ['header'],
+    },
+    { headers: { 'cache-control': 'no-store' } }
+  );
+}
+
+export async function readUtsRequest(
+  request: Request,
+  env: McpUtsEnv,
+  ctx: ExecutionContext
+): Promise<UtsForwardedAuth | Response | null> {
+  const bearer = /^Bearer (\S+)$/i.exec(request.headers.get('authorization') ?? '')?.[1];
+  if (!bearer || !isUtsBearer(bearer)) return null;
+  if (!usesUts(env)) return new Response(null, { status: 401 });
+  const result = await reader.read(bearer, request, env, promise => ctx.waitUntil(promise));
+  if (result.kind === 'refused') return result.response;
+  return (
+    reader.forwardedAuth(result.props, env, promise => ctx.waitUntil(promise)) ??
+    new Response(null, { status: 503 })
+  );
+}
+
+export function utsChallenge(request: Request, env: McpUtsEnv, response: Response): Response {
+  const config = configuration(env);
+  if (config === null) return Response.json({ error: 'server_error' }, { status: 503 });
+  if (request.url !== config.resource) return new Response(null, { status: 404 });
+  const headers = new Headers(response.headers);
+  const providerChallenge = headers.get('www-authenticate') ?? '';
+  const error = /(?:^Bearer\s+|,\s*)error="invalid_token"(?:\s*,|$)/i.test(providerChallenge)
+    ? 'error="invalid_token", '
+    : '';
+  headers.set(
+    'www-authenticate',
+    `Bearer ${error}resource_metadata="${resourceMetadataUrlOf(config.resource)}", scope="${KILO_MCP_CATALOG_READ_SCOPE}"`
+  );
+  headers.set('cache-control', 'no-store');
+  return new Response(response.body, { status: response.status, headers });
+}
+
+export function delegationRefusalResponse(request: Request, refusal: DelegationRefusal): Response {
+  const headers = new Headers({ 'cache-control': 'no-store' });
+  if (refusal.reason === 'unavailable') {
+    headers.set('retry-after', String(refusal.retryAfterSeconds));
+    return Response.json({ error: 'temporarily_unavailable' }, { status: 503, headers });
+  }
+  const refresh = refusal.reason === 'invalid_grant';
+  const error = refresh ? 'invalid_token' : 'insufficient_scope';
+  const scope = refresh ? '' : `, scope="${KILO_MCP_CATALOG_READ_SCOPE}"`;
+  headers.set(
+    'www-authenticate',
+    `Bearer error="${error}"${scope}, resource_metadata="${resourceMetadataUrlOf(request.url)}"`
+  );
+  return Response.json({ error }, { status: refresh ? 401 : 403, headers });
+}
+
+export function mcpAuthorizationRoute(request: Request, env: McpUtsEnv): Response | null {
+  const mode = env.KILO_MCP_AUTHORIZATION_SERVER;
+  if (mode === undefined || mode === 'legacy') return null;
+  if (mode !== 'uts') return Response.json({ error: 'server_error' }, { status: 503 });
+  const { pathname } = new URL(request.url);
+  if (pathname === '/.well-known/oauth-protected-resource/mcp' && request.method === 'GET') {
+    return utsMetadata(request, env);
+  }
+  if (
+    pathname === '/register' ||
+    pathname === '/authorize' ||
+    pathname === '/.well-known/oauth-protected-resource'
+  ) {
+    return new Response(null, { status: 404 });
+  }
+  return null;
+}

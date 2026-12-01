@@ -2,7 +2,6 @@
 // with the global `jest`.
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
-  INTERNAL_API_SECRET: 'env-internal-secret',
   // Read at each call, so a test sets the switch through `mockSenderAuth`.
   get WEB_INTERNAL_SENDER_AUTH() {
     return mockSenderAuth.value;
@@ -33,7 +32,7 @@ import type { EnkryptUsageWriteInput, UsageRecordRequest } from '@kilocode/usage
 import { getAuthoritativeClaudeBillingState } from './ai-gateway/claude-billing/payer-state';
 import { recordEnkryptUsageInPrimaryRegion } from './ai-gateway/enkrypt-guardrail/usage-primary-region';
 import { ATTEMPT_TIMEOUT_MS, recordUsageInPrimaryRegion } from './ai-gateway/usage-record-client';
-import { installInternalApiSecretRead } from './internal-api-secret';
+import { installServerSecretRead } from './server-secret';
 import { stsServiceToken, stsServiceTokenIfHeld } from './sts-service-tokens';
 import {
   REGION_HANDOFF_TOKEN_WAIT_MS,
@@ -86,14 +85,14 @@ beforeEach(() => {
   heldToken.mockReset();
   fetchMock.mockReset();
   secretRead.mockReset().mockResolvedValue('installed-internal-secret');
-  installInternalApiSecretRead(secretRead);
+  installServerSecretRead(secretRead);
   globalThis.fetch = fetchMock as unknown as typeof fetch;
   // As `apps/ai-gateway/next.config.mjs` inlines it; a `kilocode-app` test deletes it.
   process.env.KILO_STS_WORKLOAD = 'ai-gateway';
 });
 
 afterEach(() => {
-  globalThis.__kilocodeInternalApiSecretRead = undefined;
+  globalThis.__kilocodeServerSecretRead = undefined;
   globalThis.fetch = nativeFetch;
   delete process.env.KILO_STS_WORKLOAD;
   delete process.env.VERCEL_ENV;
@@ -149,11 +148,8 @@ describe('webInternalSenderCredential', () => {
         tokenWait: 1_000,
       })
     ).resolves.toEqual({ kind: 'ready', header: 'authorization', value: 'Bearer sts-token' });
-    // Outside Vercel the deployment's STS environment is development.
-    expect(mintedToken).toHaveBeenCalledWith(
-      'development',
-      STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ
-    );
+    // Outside Vercel the deployment's STS environment is staging.
+    expect(mintedToken).toHaveBeenCalledWith('staging', STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ);
     expect(secretRead).not.toHaveBeenCalled();
   });
 
@@ -187,7 +183,7 @@ describe('webInternalSenderCredential', () => {
         tokenWait: 'held',
       })
     ).resolves.toEqual({ kind: 'ready', header: 'authorization', value: 'Bearer held-token' });
-    expect(heldToken).toHaveBeenCalledWith('development', STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ);
+    expect(heldToken).toHaveBeenCalledWith('staging', STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ);
     expect(mintedToken).not.toHaveBeenCalled();
   });
 
@@ -323,7 +319,7 @@ describe('the US-region senders under WEB_INTERNAL_SENDER_AUTH=sts', () => {
       posthog_distinct_id: null,
     } as unknown as UsageRecordRequest);
     expect(outcome.kind).toBe('ok');
-    expect(mintedToken).toHaveBeenCalledWith('development', STS_WEB_USAGE_RECORD_REGION_HANDOFF);
+    expect(mintedToken).toHaveBeenCalledWith('staging', STS_WEB_USAGE_RECORD_REGION_HANDOFF);
     expect(sentHeaders().get('authorization')).toBe('Bearer sts-handoff-token');
     expect(sentHeaders().has('x-internal-api-key')).toBe(false);
     expect(sentHeaders().get('x-usage-write-source')).toBe('region_handoff');
@@ -381,7 +377,7 @@ describe('the US-region senders under WEB_INTERNAL_SENDER_AUTH=sts', () => {
     expect(fetchMock.mock.calls[0]?.[0]).toEqual(
       new URL('https://app.example.com/api/internal/enkrypt-usage/record')
     );
-    expect(mintedToken).toHaveBeenCalledWith('development', STS_WEB_USAGE_RECORD_REGION_HANDOFF);
+    expect(mintedToken).toHaveBeenCalledWith('staging', STS_WEB_USAGE_RECORD_REGION_HANDOFF);
     expect(sentHeaders().get('authorization')).toBe('Bearer sts-handoff-token');
     expect(sentHeaders().has('x-internal-api-key')).toBe(false);
     expect(secretRead).not.toHaveBeenCalled();
@@ -440,7 +436,7 @@ describe('the US-region senders under WEB_INTERNAL_SENDER_AUTH=sts', () => {
     expect(fetchMock.mock.calls[0]?.[0]).toBe(
       'https://app.example.com/api/internal/claude-billing/payer-state'
     );
-    expect(heldToken).toHaveBeenCalledWith('development', STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ);
+    expect(heldToken).toHaveBeenCalledWith('staging', STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ);
     expect(mintedToken).not.toHaveBeenCalled();
     expect(sentHeaders().get('authorization')).toBe('Bearer sts-payer-state-token');
     expect(sentHeaders().has('x-internal-api-key')).toBe(false);

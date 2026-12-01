@@ -1,122 +1,53 @@
-import { withDORetry } from '@kilocode/worker-utils';
-import { checkpointHour, checkpointKey, createHourlyCheckpoint } from './checkpoint';
-import {
-  getVerifierDOStub,
-  type CheckpointPage,
-  type StartPassResult,
-  type VerifierDO,
-  type VerifyPassKind,
-} from './dos/VerifierDO';
+import { withDORetry } from './do-retry';
+import { getVerifierCoordinatorStub, getVerifierDOStub } from './dos/VerifierDO';
 import type { Env } from './env';
-import { NEXT_STEP_CHECKPOINT, pageOperator } from './page';
+import { ARCHIVE_PREFIX } from './relay/archive';
 import { errorName } from './relay/error-name';
-import { CRONS } from './schedule';
 
+const STREAMS_PER_PAGE = 128;
+const MAX_PAGES = 8;
+const CONCURRENT_STREAMS = 8;
+
+/** Only the hourly cron scans. Queue deliveries do not register streams or inspect their order. */
 export async function handleScheduled(controller: ScheduledController, env: Env): Promise<void> {
-  switch (controller.cron) {
-    case CRONS.hourlyCheckpoint: {
-      // A routine invocation signs its own scheduled hour. Outcome ordering below does not fence
-      // archive writes: an old invocation still attempts its scheduled key.
-      const hourKey = checkpointKey(checkpointHour(new Date(controller.scheduledTime)));
-      try {
-        const result = await createHourlyCheckpoint(env, controller.scheduledTime);
-        console.log(JSON.stringify({ event: 'audit_relay.checkpoint', ...result }));
-        // A fresh checkpoint re-arms the failure episode so a later new miss pages again. A stale
-        // success is ignored by the verifier's outcome order, so this never clears newer state.
-        try {
-          await withDORetry<DurableObjectStub<VerifierDO>, void>(
-            () => getVerifierDOStub(env),
-            stub => stub.noteCheckpointSuccess(controller.scheduledTime),
-            'noteCheckpointSuccess'
-          );
-        } catch (error) {
-          console.error(
-            JSON.stringify({
-              event: 'audit_relay.checkpoint_episode_failed',
-              error: errorName(error),
-            })
-          );
-        }
-      } catch (error) {
-        // A checkpoint that silently stops is the failure verification cannot see on its own. The
-        // verifier admits the run: the first miss pages with the next step, repeats stay quiet.
-        console.error(
-          JSON.stringify({ event: 'audit_relay.checkpoint_failed', error: errorName(error) })
-        );
-        try {
-          // The verifier claims the run's one page before any external I/O; the post happens here,
-          // and only the matching token may record its result, so a newer success always wins over
-          // a late answer.
-          const admission = await withDORetry<
-            DurableObjectStub<VerifierDO>,
-            { page: CheckpointPage | null }
-          >(
-            () => getVerifierDOStub(env),
-            stub =>
-              stub.noteCheckpointFailure({
-                hourKey,
+  if (controller.cron !== '0 * * * *') return;
+  const coordinator = () => getVerifierCoordinatorStub(env);
+  let cursor = await withDORetry(coordinator, stub => stub.readSweepCursor(), 'readSweepCursor');
+  let checked = 0;
+  let failures = 0;
+  for (let chunk = 0; chunk < MAX_PAGES; chunk += 1) {
+    const page = await env.AUDIT_ARCHIVE.list({
+      prefix: ARCHIVE_PREFIX,
+      delimiter: '/',
+      limit: STREAMS_PER_PAGE,
+      cursor,
+    });
+    const prefixes = page.delimitedPrefixes;
+    for (let offset = 0; offset < prefixes.length; offset += CONCURRENT_STREAMS) {
+      await Promise.all(
+        prefixes.slice(offset, offset + CONCURRENT_STREAMS).map(async prefix => {
+          const stream = prefix.slice(ARCHIVE_PREFIX.length, -1);
+          if (!stream) return;
+          try {
+            // A page can reach Slack before its cooldown marker is stored.
+            await getVerifierDOStub(env, stream).check(stream);
+            checked += 1;
+          } catch (error) {
+            failures += 1;
+            console.error(
+              JSON.stringify({
+                event: 'audit_relay.hole_check_failed',
+                stream,
                 error: errorName(error),
-                at: controller.scheduledTime,
-              }),
-            'noteCheckpointFailure'
-          );
-          const page = admission.page;
-          let paged = false;
-          if (page !== null) {
-            paged = await pageOperator(env, page.message, NEXT_STEP_CHECKPOINT, {
-              anchor: 'on-call-runbook-verification',
-            });
-            try {
-              await withDORetry<DurableObjectStub<VerifierDO>, void>(
-                () => getVerifierDOStub(env),
-                stub => stub.finalizeCheckpointPage({ token: page.token, delivered: paged }),
-                'finalizeCheckpointPage'
-              );
-            } catch (finalizeError) {
-              console.error(
-                JSON.stringify({
-                  event: 'audit_relay.checkpoint_episode_failed',
-                  error: errorName(finalizeError),
-                })
-              );
-            }
+              })
+            );
           }
-          console.log(
-            JSON.stringify({
-              event: 'audit_relay.checkpoint_failure_admitted',
-              hourKey,
-              paged,
-            })
-          );
-        } catch (episodeError) {
-          console.error(
-            JSON.stringify({
-              event: 'audit_relay.checkpoint_episode_failed',
-              error: errorName(episodeError),
-            })
-          );
-        }
-        throw error;
-      }
-      return;
+        })
+      );
     }
-    case CRONS.dailyVerification:
-      await startVerification(env, 'daily');
-      return;
-    case CRONS.monthlyVerification:
-      await startVerification(env, 'full');
-      return;
-    default:
-      console.error(JSON.stringify({ event: 'audit_relay.unknown_cron', cron: controller.cron }));
+    cursor = page.truncated ? page.cursor : undefined;
+    if (cursor === undefined) break;
   }
-}
-
-/** Starts a pass; the verifier then walks it in alarm-driven slices and pages on a failure. */
-async function startVerification(env: Env, kind: VerifyPassKind): Promise<void> {
-  const result = await withDORetry<DurableObjectStub<VerifierDO>, StartPassResult>(
-    () => getVerifierDOStub(env),
-    stub => stub.startPass(kind),
-    'startPass'
-  );
-  console.log(JSON.stringify({ event: 'audit_relay.verification_start', ...result }));
+  await withDORetry(coordinator, stub => stub.writeSweepCursor(cursor), 'writeSweepCursor');
+  console.log(JSON.stringify({ event: 'audit_relay.hole_sweep', checked, failures }));
 }

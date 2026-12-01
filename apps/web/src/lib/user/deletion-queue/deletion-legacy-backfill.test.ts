@@ -38,18 +38,21 @@ import {
   insertTestUserAndGoogleAuth,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 
+process.env.INTERNAL_API_SECRET = 'backfill-test-secret';
+
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
-  INTERNAL_API_SECRET: 'backfill-test-secret',
   KILOCLAW_API_URL: 'https://claw.test',
   SESSION_INGEST_WORKER_URL: 'https://ingest.test',
 }));
 jest.mock('@/lib/web-config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@/lib/web-config.server'),
   SESSION_SYNC_WORKER_URL: 'https://sync.test',
-  USER_DELETION_AUDIT_HMAC_KEY: Buffer.alloc(32, 1).toString('base64'),
-  USER_DELETION_ENCRYPTION_KEY: Buffer.alloc(32, 2).toString('base64'),
 }));
+beforeEach(() => {
+  process.env.USER_DELETION_AUDIT_HMAC_KEY = Buffer.alloc(32, 1).toString('base64');
+  process.env.USER_DELETION_ENCRYPTION_KEY = Buffer.alloc(32, 2).toString('base64');
+});
 jest.mock('@/lib/r2/cli-sessions', () => ({ deleteBlobs: jest.fn(async () => undefined) }));
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   sendAccountDeletionCompletedEmail: jest.fn(),
@@ -203,7 +206,7 @@ describe('historical GDPR user-ID backfill', () => {
       .values({
         user_id: match === 'user' ? user.id : null,
         target_email: user.google_user_email,
-        target_email_hmac: hmacDeletionEmail(
+        target_email_hmac: await hmacDeletionEmail(
           match === 'email' ? user.google_user_email.toLowerCase() : 'original@example.com'
         ),
         cloud_subject_resolution:
@@ -256,10 +259,13 @@ describe('historical GDPR user-ID backfill', () => {
   it.each(['matched', 'absent'] as const)(
     'runs all six real tasks with %s PostHog identity without notifications and retains an exact, case-sensitive completion receipt',
     async posthogMatch => {
+      const isNotApplicable = (stepKey: Step) =>
+        stepKey === Step.UsagePromptPrefixes ||
+        (stepKey === Step.Posthog && posthogMatch === 'absent');
       await db.insert(user_deletion_requests).values({
         status: RequestStatus.Completed,
         completed_at: new Date().toISOString(),
-        target_email_hmac: hmacDeletionEmail(user.google_user_email.toLowerCase()),
+        target_email_hmac: await hmacDeletionEmail(user.google_user_email.toLowerCase()),
         cloud_subject_resolution: Resolution.AuthoritativeAbsence,
         catalog_version: 1,
       });
@@ -288,7 +294,6 @@ describe('historical GDPR user-ID backfill', () => {
       await db.insert(microdollar_usage_metadata).values({
         id: usage.id,
         message_id: 'backfill-message',
-        user_prompt_prefix: 'private user prompt',
       });
       jest.spyOn(KiloClawInternalClient.prototype, 'destroy').mockResolvedValue({ ok: true });
       const posthogBase = 'https://posthog.test/api/environments/backfill-test';
@@ -417,10 +422,7 @@ describe('historical GDPR user-ID backfill', () => {
         expect(outcome).toMatchObject({
           kind: 'applied',
           effectiveOutcome: {
-            kind:
-              stepKey === Step.Posthog && posthogMatch === 'absent'
-                ? 'not_applicable'
-                : 'succeeded',
+            kind: isNotApplicable(stepKey) ? 'not_applicable' : 'succeeded',
           },
         });
       }
@@ -438,9 +440,7 @@ describe('historical GDPR user-ID backfill', () => {
       expect([...statuses.keys()].sort()).toEqual([...userIdSteps].sort());
       for (const stepKey of userIdSteps) {
         expect(statuses.get(stepKey)).toBe(
-          stepKey === Step.Posthog && posthogMatch === 'absent'
-            ? StepStatus.NotApplicable
-            : StepStatus.Succeeded
+          isNotApplicable(stepKey) ? StepStatus.NotApplicable : StepStatus.Succeeded
         );
       }
       expect(await db.select().from(cliSessions)).toEqual([]);
@@ -448,8 +448,13 @@ describe('historical GDPR user-ID backfill', () => {
       expect(await db.select().from(user_auth_provider)).toEqual([]);
       const [instance] = await db.select().from(kiloclaw_instances);
       expect(instance).toMatchObject({ user_id: user.id, destroyed_at: expect.any(String) });
-      const [metadata] = await db.select().from(microdollar_usage_metadata);
-      expect(metadata).toMatchObject({ id: usage.id, user_prompt_prefix: null });
+      const [metadata] = await db
+        .select({
+          id: microdollar_usage_metadata.id,
+          message_id: microdollar_usage_metadata.message_id,
+        })
+        .from(microdollar_usage_metadata);
+      expect(metadata).toEqual({ id: usage.id, message_id: 'backfill-message' });
       expect(await db.select().from(microdollar_usage)).toEqual([usage]);
       expect(await findUserById(user.id)).toMatchObject({
         blocked_reason: user.blocked_reason,

@@ -5,7 +5,7 @@ import {
   GRANT_MSG_ALREADY_APPLIED,
   grantCreditForCategory,
 } from '@kilocode/web-shared/lib/promotionalCredits';
-import { promoCreditCategoriesByKey } from '@kilocode/web-shared/lib/promoCreditCategories';
+import { getPromoCreditCategory } from '@kilocode/web-shared/lib/promoCreditCategories';
 import type { AddCreditRequest } from '@/types/admin';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, isNull } from 'drizzle-orm';
@@ -111,7 +111,7 @@ export const POST = auditedAdminRoute(
           // A replay of an idempotent category writes nothing, so the expiry rule
           // does not apply to it. These are the terms of the partial unique index
           // that makes the grant insert conflict.
-          const category = promoCreditCategoriesByKey.get(credit_category);
+          const category = await getPromoCreditCategory(credit_category);
           if (category?.is_idempotent) {
             const [existing] = await db
               .select({ id: credit_transactions.id })
@@ -170,7 +170,7 @@ export const POST = auditedAdminRoute(
       created_by_kilo_user_id: operator.id,
     };
     if (options.amount_usd !== undefined && options.amount_usd < 0) {
-      const category = promoCreditCategoriesByKey.get(credit_category);
+      const category = await getPromoCreditCategory(credit_category);
       if (!category) return warnAndCreateErrorResponse(`Category ${credit_category} not found`);
       // Only operator-facing debit categories; system ledger categories such as credits_expired are written by their own flows.
       if (!category.expect_negative_amount || !category.adminUI_label) {

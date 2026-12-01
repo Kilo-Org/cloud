@@ -13,6 +13,7 @@ import {
   publicProcedure,
   internalApiProtectedProcedure,
   cloudAgentManagedProcedure,
+  cloudAgentSessionReadProcedure,
 } from '../auth.js';
 import {
   sessionIdSchema,
@@ -415,22 +416,26 @@ export function createSessionManagementHandlers() {
      * - Excludes: githubToken, gitToken, envVars values, setupCommands, mcpServers configs
      * - Includes: counts of envVars, setupCommands, mcpServers for debugging
      */
-    getSession: cloudAgentManagedProcedure
+    getSession: cloudAgentSessionReadProcedure
       .input(GetSessionInput)
       .output(GetSessionOutput)
       .query(async ({ input, ctx }) => {
         return withLogTags({ source: 'getSession' }, async () => {
           const sessionId = input.cloudAgentSessionId as SessionId;
-          const { userId, env } = ctx;
+          const { env, cloudAgentAuthority } = ctx;
+          const utsUserId = cloudAgentAuthority ? undefined : ctx.utsSessionReaderUserId;
+          const userId = utsUserId ?? ctx.userId;
 
           logger.setTags({ userId, sessionId });
           const sessionAccess = await requireCurrentSessionAccess({
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
-            ...(ctx.cloudAgentAuthority
-              ? { expectedOrganizationId: ctx.cloudAgentAuthority.organizationId }
-              : {}),
+            ...(cloudAgentAuthority
+              ? { expectedOrganizationId: cloudAgentAuthority.organizationId }
+              : utsUserId !== undefined
+                ? { expectedOrganizationId: null }
+                : {}),
           });
 
           // Get DO stub keyed by userId:sessionId for user isolation. The getter

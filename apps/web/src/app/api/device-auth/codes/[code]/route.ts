@@ -11,7 +11,7 @@ import { verifyDeviceAuthViewerToken } from '@/lib/device-auth/device-auth-viewe
 import { checkRateLimit } from '@vercel/firewall';
 import crypto from 'node:crypto';
 import * as Sentry from '@sentry/nextjs';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import {
   auditAuthRoute,
@@ -87,13 +87,19 @@ async function pollLegacy(attempt: AuthAuditAttempt, context?: RouteContext): Pr
 
 const DEVICE_AUTH_DENY_RATE_LIMIT_ID = 'device-auth-deny';
 
-function getDenyRateLimitKey(userId: string): string {
-  return crypto.createHmac('sha256', NEXTAUTH_SECRET).update(userId).digest('base64url');
+async function getDenyRateLimitKey(userId: string): Promise<string> {
+  return crypto
+    .createHmac('sha256', await readNextAuthSecret())
+    .update(userId)
+    .digest('base64url');
 }
 
 /** The device presents the poll secret as the code, so the secret never becomes a rate-limit key in the clear. */
-function getDeviceCancelRateLimitKey(code: string): string {
-  return crypto.createHmac('sha256', NEXTAUTH_SECRET).update(code).digest('base64url');
+async function getDeviceCancelRateLimitKey(code: string): Promise<string> {
+  return crypto
+    .createHmac('sha256', await readNextAuthSecret())
+    .update(code)
+    .digest('base64url');
 }
 
 /**
@@ -127,7 +133,7 @@ async function cancelFromDevice(
 ): Promise<Response> {
   const { rateLimited } = await checkRateLimit(DEVICE_AUTH_DENY_RATE_LIMIT_ID, {
     request,
-    rateLimitKey: getDeviceCancelRateLimitKey(code),
+    rateLimitKey: await getDeviceCancelRateLimitKey(code),
   });
 
   if (rateLimited) {
@@ -173,7 +179,7 @@ async function denyFromViewer(
   // Rate limit deny attempts
   const { rateLimited } = await checkRateLimit(DEVICE_AUTH_DENY_RATE_LIMIT_ID, {
     request,
-    rateLimitKey: getDenyRateLimitKey(user.id),
+    rateLimitKey: await getDenyRateLimitKey(user.id),
   });
 
   if (rateLimited) {
@@ -185,7 +191,7 @@ async function denyFromViewer(
   }
 
   // Verify viewer token
-  const verified = verifyDeviceAuthViewerToken(viewerToken);
+  const verified = await verifyDeviceAuthViewerToken(viewerToken);
 
   if (!verified) {
     attempt.failureReason = 'invalid_viewer_token';

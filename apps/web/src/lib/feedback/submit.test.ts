@@ -1,4 +1,13 @@
 import { submitUserFeedback } from './submit';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+
+const mockTasks: Promise<unknown>[] = [];
+
+jest.mock('@vercel/functions', () => ({
+  waitUntil: (task: Promise<unknown>) => {
+    mockTasks.push(task);
+  },
+}));
 
 const mockValues = jest.fn();
 const mockTransaction = {
@@ -18,14 +27,15 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   },
 }));
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  SLACK_USER_FEEDBACK_WEBHOOK_URL: 'https://hooks.slack.invalid/feedback',
-}));
-
 describe('feedback Slack notification', () => {
   let fetchMock: jest.SpiedFunction<typeof fetch>;
 
   beforeEach(() => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      SLACK_USER_FEEDBACK_WEBHOOK_URL: 'https://hooks.slack.invalid/feedback',
+    });
+    mockTasks.length = 0;
     mockValues.mockReturnValue({ returning: async () => [{ id: 'feedback-id' }] });
     fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response());
   });
@@ -57,6 +67,7 @@ describe('feedback Slack notification', () => {
       source: input.source,
       context_json: {},
     });
+    await Promise.all(mockTasks);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledWith(
       'https://hooks.slack.invalid/feedback',
@@ -94,6 +105,7 @@ describe('feedback Slack notification', () => {
   it('keeps defaults and an empty-feedback placeholder', async () => {
     await submitUserFeedback({ userId: 'oauth/feedback-user' });
 
+    await Promise.all(mockTasks);
     expect(fetchMock).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({
@@ -109,9 +121,30 @@ describe('feedback Slack notification', () => {
     await expect(submitUserFeedback({ userId: 'oauth/feedback-user' })).resolves.toEqual({
       id: 'feedback-id',
     });
-    expect(consoleMock).toHaveBeenCalledWith(
-      '[UserFeedback] Failed to post to Slack webhook',
-      expect.any(Error)
+    await Promise.all(mockTasks);
+    expect(consoleMock).toHaveBeenCalledWith('[UserFeedback] Failed to post to Slack webhook');
+  });
+
+  it('saves feedback but never posts with the environment webhook after a failed enrolled read', async () => {
+    const originalReader = globalThis.__kilocodeServerSecretRead;
+    const consoleMock = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const read = jest.fn(async () => {
+      throw new Error('credential unavailable');
+    });
+    installServerSecretRead(
+      Object.assign(read, { fromSts: (key: string) => key === 'SLACK_USER_FEEDBACK_WEBHOOK_URL' })
     );
+
+    try {
+      await expect(submitUserFeedback({ userId: 'oauth/feedback-user' })).resolves.toEqual({
+        id: 'feedback-id',
+      });
+      await Promise.all(mockTasks);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(consoleMock).toHaveBeenCalledWith('[UserFeedback] Failed to post to Slack webhook');
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalReader;
+    }
   });
 });

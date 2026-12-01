@@ -41,6 +41,7 @@ import {
   getUserFromSession,
   sessionAuthOptions,
   getUserFromBearerForCredentialExchange,
+  getUserFromAccountBearer,
   getUserFromSessionForCredentialIssuance,
   getUserFromSessionForCredentialIssuanceOrRedirect,
   getUserFromSessionForStepUp,
@@ -77,13 +78,15 @@ import {
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { KILO_TOKEN_ADMISSION_OBSERVATION_FLAG } from '@kilocode/worker-utils/kilo-token-admission-observation';
 import { gatewayRateLimitKey } from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
+import { resolveGatewayCaller } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   KILO_TOKEN_MAX_LIFETIME_SECONDS,
   KILO_TOKEN_VERSION,
   signKiloToken,
 } from '@kilocode/worker-utils/kilo-token';
 import { buildModernKiloTokenPayload } from '@kilocode/worker-utils/kilo-token-policy';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   DEVICE_SESSION_CACHE_TTL_MS,
   resetDeviceSessionCacheForTest,
@@ -104,7 +107,10 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-function signPolicyClaims(claims: Record<string, unknown>, secret = NEXTAUTH_SECRET): string {
+function signPolicyClaims(
+  claims: Record<string, unknown>,
+  secret = getEnvVariable('NEXTAUTH_SECRET')
+): string {
   return jwt.sign(claims, secret, { algorithm: 'HS256' });
 }
 
@@ -511,6 +517,41 @@ describe('getUserFromAuth', () => {
     expect(result.credentialsRejected).toBe(true);
   });
 
+  test('returns 503 instead of anonymous access when a bearer signer is unavailable', async () => {
+    const token = signPolicyClaims({
+      version: KILO_TOKEN_VERSION,
+      kiloUserId: 'signer-unavailable-fixture',
+      apiTokenPepper: 'fixture-pepper',
+      env: process.env.NODE_ENV,
+      aud: KILO_GATEWAY_AUDIENCE,
+    });
+    mockHeaders.mockResolvedValue(new Headers({ authorization: `Bearer ${token}` }));
+    const read = jest
+      .fn<Promise<string>, [string, string]>()
+      .mockRejectedValue(new Error('STS denied'));
+    installServerSecretRead(read);
+    try {
+      const auth = await getUserFromAuth({
+        adminOnly: false,
+        expectedAudience: KILO_GATEWAY_AUDIENCE,
+      });
+      const caller = resolveGatewayCaller(auth, { allowAnonymous: true, ipAddress: '192.0.2.1' });
+
+      expect(read).toHaveBeenCalledWith('NEXTAUTH_SECRET', getEnvVariable('NEXTAUTH_SECRET'));
+      expect(caller.kind).toBe('rejected');
+      if (caller.kind !== 'rejected') return;
+      expect(caller.response).toBe(auth.authFailedResponse);
+      expect(caller.response.status).toBe(503);
+      await expect(caller.response.json()).resolves.toEqual({
+        success: false,
+        error: 'Token verification unavailable',
+      });
+      expect(mockGetServerSession).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
+  });
+
   test('does not flag a request that presented no credential', async () => {
     mockHeaders.mockResolvedValue(new Headers());
     mockGetServerSession.mockResolvedValue(null);
@@ -523,7 +564,7 @@ describe('getUserFromAuth', () => {
   });
 
   test('returns 401 when the session read throws on malformed cookies', async () => {
-    mockHeaders.mockResolvedValue(new Headers());
+    mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=test-session' }));
     mockGetServerSession.mockRejectedValue(new TypeError('argument name is invalid'));
 
     const result = await getUserFromAuth({ adminOnly: false });
@@ -1137,7 +1178,7 @@ describe('getUserFromAuth', () => {
       web_session_pepper: 'web-session-pepper',
     });
     // No Authorization header: auth must come from the web session.
-    mockHeaders.mockResolvedValue(new Headers());
+    mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=test-session' }));
     mockGetServerSession.mockResolvedValue({
       kiloUserId: user.id,
       webSessionPepper: 'web-session-pepper',
@@ -1221,11 +1262,18 @@ describe('getUserFromAuth', () => {
 });
 
 describe('getUserFromSession', () => {
+  beforeEach(() => {
+    mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=test-session' }));
+  });
+
   test('returns the session user id for a valid session', async () => {
     mockGetServerSession.mockResolvedValue({ kiloUserId: 'session-user-id' });
 
     await expect(getUserFromSession()).resolves.toEqual({ id: 'session-user-id' });
-    expect(mockGetServerSession).toHaveBeenCalledWith(sessionAuthOptions);
+    expect(mockGetServerSession).toHaveBeenCalledWith({
+      ...sessionAuthOptions,
+      secret: getEnvVariable('NEXTAUTH_SECRET'),
+    });
   });
 
   test('returns null when the session read throws on malformed cookies', async () => {
@@ -1332,7 +1380,7 @@ describe('credential issuance authentication guards', () => {
 
   test('uses the genuine session and primary database user', async () => {
     const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
-    mockHeaders.mockResolvedValue(new Headers());
+    mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=test-session' }));
     mockGetServerSession.mockResolvedValue({
       kiloUserId: user.id,
       webSessionPepper: 'current-web-session-pepper',
@@ -1342,12 +1390,15 @@ describe('credential issuance authentication guards', () => {
     const result = await getUserFromSessionForCredentialIssuance();
 
     expect(result.user?.id).toBe(user.id);
-    expect(mockGetServerSession).toHaveBeenCalledWith(sessionAuthOptions);
+    expect(mockGetServerSession).toHaveBeenCalledWith({
+      ...sessionAuthOptions,
+      secret: getEnvVariable('NEXTAUTH_SECRET'),
+    });
   });
 
   test('threads the server-only webSessionId and pepper from the session claim', async () => {
     const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
-    mockHeaders.mockResolvedValue(new Headers());
+    mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=test-session' }));
     mockGetServerSession.mockResolvedValue({
       kiloUserId: user.id,
       webSessionPepper: 'current-web-session-pepper',
@@ -1359,6 +1410,46 @@ describe('credential issuance authentication guards', () => {
     expect(result.user?.id).toBe(user.id);
     expect(result.webSessionId).toBe('per-session-id');
     expect(result.webSessionPepper).toBe('current-web-session-pepper');
+  });
+
+  test('returns the presented token expiry, not the renewed session expiry, when requested', async () => {
+    const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
+    mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=test-session' }));
+    const exp = Math.floor(Date.now() / 1000) + 60;
+    mockGetServerSession.mockImplementationOnce(async (opts: typeof sessionAuthOptions) =>
+      opts.callbacks.session({
+        session: {
+          user: { id: user.id, name: user.google_user_name, email: user.google_user_email },
+          expires: new Date((exp + 3600) * 1000).toISOString(),
+          kiloUserId: user.id,
+          isNewUser: false,
+          isAdmin: false,
+        },
+        token: {
+          sub: user.id,
+          kiloUserId: user.id,
+          webSessionId: 'per-session-id',
+          webSessionPepper: 'current-web-session-pepper',
+          exp,
+          iat: exp - 60,
+          isAdmin: false,
+          version: KILO_TOKEN_VERSION,
+        },
+        user: { id: user.id, email: user.google_user_email, emailVerified: null },
+        trigger: 'update',
+        newSession: {},
+      })
+    );
+
+    await expect(
+      getUserFromSessionForCredentialIssuance({ includeVerifiedExpiry: true })
+    ).resolves.toMatchObject({
+      user: { id: user.id },
+      webSessionId: 'per-session-id',
+      webSessionPepper: 'current-web-session-pepper',
+      verifiedExpiresAt: new Date(exp * 1000).toISOString(),
+    });
+    expect(mockGetServerSession).toHaveBeenCalledTimes(1);
   });
 
   test('a bearer credential carries no webSessionId', async () => {
@@ -1376,7 +1467,7 @@ describe('credential issuance authentication guards', () => {
   });
 
   test('returns 401 when the session read throws on malformed cookies', async () => {
-    mockHeaders.mockResolvedValue(new Headers());
+    mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=test-session' }));
     mockGetServerSession.mockRejectedValue(new TypeError('argument name is invalid'));
 
     const result = await getUserFromSessionForCredentialIssuance();
@@ -1387,7 +1478,7 @@ describe('credential issuance authentication guards', () => {
 
   test('rejects a revoked web session', async () => {
     const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
-    mockHeaders.mockResolvedValue(new Headers());
+    mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=test-session' }));
     mockGetServerSession.mockResolvedValue({
       kiloUserId: user.id,
       webSessionPepper: 'revoked-web-session-pepper',
@@ -1401,7 +1492,7 @@ describe('credential issuance authentication guards', () => {
 
   test('does not authorize blocked users for credential issuance', async () => {
     const user = await insertTestUser({ blocked_reason: 'blocked for test' });
-    mockHeaders.mockResolvedValue(new Headers());
+    mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=test-session' }));
     mockGetServerSession.mockResolvedValue({ kiloUserId: user.id, webSessionPepper: null });
 
     const result = await getUserFromSessionForCredentialIssuance();
@@ -1416,7 +1507,7 @@ describe('credential issuance authentication guards', () => {
       blocked_reason: null,
       blocked_at: '2026-01-15T12:00:00.000Z',
     });
-    mockHeaders.mockResolvedValue(new Headers());
+    mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=test-session' }));
     mockGetServerSession.mockResolvedValue({ kiloUserId: user.id, webSessionPepper: null });
 
     const result = await getUserFromSessionForCredentialIssuance();
@@ -1450,7 +1541,9 @@ describe('credential issuance authentication guards', () => {
 
   test('redirects blocked sessions to the blocked account page', async () => {
     const user = await insertTestUser({ blocked_reason: 'blocked for test' });
-    mockHeaders.mockResolvedValue(new Headers({ 'x-pathname': '/profile' }));
+    mockHeaders.mockResolvedValue(
+      new Headers({ 'x-pathname': '/profile', cookie: 'next-auth.session-token=test-session' })
+    );
     mockGetServerSession.mockResolvedValue({ kiloUserId: user.id, webSessionPepper: null });
 
     await expect(getUserFromSessionForCredentialIssuanceOrRedirect()).rejects.toThrow(
@@ -1464,7 +1557,9 @@ describe('credential issuance authentication guards', () => {
       blocked_reason: null,
       blocked_at: '2026-01-15T12:00:00.000Z',
     });
-    mockHeaders.mockResolvedValue(new Headers({ 'x-pathname': '/profile' }));
+    mockHeaders.mockResolvedValue(
+      new Headers({ 'x-pathname': '/profile', cookie: 'next-auth.session-token=test-session' })
+    );
     mockGetServerSession.mockResolvedValue({ kiloUserId: user.id, webSessionPepper: null });
 
     await expect(getUserFromSessionForCredentialIssuanceOrRedirect()).rejects.toThrow(
@@ -1513,6 +1608,23 @@ describe('credential issuance authentication guards', () => {
 });
 
 describe('credential exchange bearer authentication guard', () => {
+  test('rejects both bearer paths when the selected signer is unavailable', async () => {
+    const headers = new Headers({ authorization: 'Bearer fixture-token' });
+    const read = jest.fn<Promise<string>, [string, string]>(async () => {
+      throw new Error('STS unavailable');
+    });
+    installServerSecretRead(read);
+    try {
+      const exchange = await getUserFromBearerForCredentialExchange(headers, { legacy: 'deny' });
+      const account = await getUserFromAccountBearer(headers);
+      expect(exchange.authFailedResponse?.status).toBe(503);
+      expect(account.authFailedResponse?.status).toBe(503);
+      expect(read).toHaveBeenCalledWith('NEXTAUTH_SECRET', getEnvVariable('NEXTAUTH_SECRET'));
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
+  });
+
   async function createModernToken(user: User, pepper = user.api_token_pepper) {
     const now = Math.floor(Date.now() / 1000);
     return signPolicyClaims(
@@ -1608,7 +1720,7 @@ describe('credential exchange bearer authentication guard', () => {
       const { token } = await signKiloToken({
         userId: user.id,
         pepper: user.api_token_pepper,
-        secret: NEXTAUTH_SECRET,
+        secret: getEnvVariable('NEXTAUTH_SECRET'),
         expiresInSeconds,
         env: process.env.NODE_ENV,
       });
@@ -1874,7 +1986,9 @@ describe('credential exchange bearer authentication guard', () => {
     }
     const token = jwt.sign(
       claims,
-      invalidity === 'invalid signature' ? 'wrong-test-signing-secret' : NEXTAUTH_SECRET,
+      invalidity === 'invalid signature'
+        ? 'wrong-test-signing-secret'
+        : getEnvVariable('NEXTAUTH_SECRET'),
       { algorithm: 'HS256', noTimestamp: invalidity === 'missing issuance' }
     );
 
@@ -1990,7 +2104,12 @@ describe('binary step-up enforcement (REST)', () => {
       is_admin: true,
       web_session_pepper: 'step-up-session-pepper',
     });
-    mockHeaders.mockResolvedValue(new Headers({ 'x-pathname': '/admin/api/private-users' }));
+    mockHeaders.mockResolvedValue(
+      new Headers({
+        'x-pathname': '/admin/api/private-users',
+        cookie: 'next-auth.session-token=test-session',
+      })
+    );
     mockGetServerSession.mockResolvedValue({
       kiloUserId: admin.id,
       webSessionPepper: 'step-up-session-pepper',
@@ -2108,7 +2227,13 @@ describe('binary step-up enforcement (REST)', () => {
     await sessionAdmin();
     // `proxy.ts` forwards the page request's path and method, so a page render
     // is an admin read.
-    mockHeaders.mockResolvedValue(new Headers({ 'x-pathname': '/admin', 'x-http-method': 'GET' }));
+    mockHeaders.mockResolvedValue(
+      new Headers({
+        cookie: 'next-auth.session-token=test-session',
+        'x-pathname': '/admin',
+        'x-http-method': 'GET',
+      })
+    );
     evaluateStepUp.mockResolvedValueOnce({
       state: { status: 'required' },
       proof: null,
@@ -2209,6 +2334,7 @@ describe('admin network allowlist (REST)', () => {
         'x-pathname': '/admin/api/users',
         'x-vercel-forwarded-for': clientAddress,
         'x-forwarded-for': '203.0.113.7',
+        cookie: 'next-auth.session-token=test-session',
       })
     );
     mockGetServerSession.mockResolvedValue({
@@ -2416,7 +2542,12 @@ describe('step-up refusal telemetry (REST)', () => {
       is_admin: true,
       web_session_pepper: 'step-up-audit-session-pepper',
     });
-    mockHeaders.mockResolvedValue(new Headers({ 'x-pathname': '/admin/api/safety-identifiers' }));
+    mockHeaders.mockResolvedValue(
+      new Headers({
+        'x-pathname': '/admin/api/safety-identifiers',
+        cookie: 'next-auth.session-token=test-session',
+      })
+    );
     mockGetServerSession.mockResolvedValue({
       kiloUserId: admin.id,
       webSessionPepper: 'step-up-audit-session-pepper',
@@ -2734,7 +2865,7 @@ describe('gateway admission observation at the real call sites', () => {
   async function gatewayRequest(token: string) {
     const requestHeaders = new Headers({ authorization: `Bearer ${token}` });
     mockHeaders.mockResolvedValue(requestHeaders);
-    const accountKey = gatewayRateLimitKey(requestHeaders, ADDRESS);
+    const accountKey = await gatewayRateLimitKey(requestHeaders, ADDRESS);
     const linesAfterKey = admissionLines().length;
     const auth = await getUserFromAuth({
       adminOnly: false,

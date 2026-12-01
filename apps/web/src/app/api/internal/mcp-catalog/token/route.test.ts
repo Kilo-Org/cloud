@@ -5,9 +5,9 @@ import {
   DEFAULT_BENCHMARK_USER_ID,
 } from '@kilocode/auto-routing-contracts';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  MCP_CATALOG_TOKEN_SECRET: 'catalog-secret',
-}));
+beforeEach(() => {
+  process.env.MCP_CATALOG_TOKEN_SECRET = 'catalog-secret';
+});
 
 const mockRows: unknown[] = [];
 const mockMembershipRows: unknown[] = [];
@@ -28,7 +28,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 }));
 
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
-  generateApiToken: jest.fn(() => 'minted-token'),
+  generateApiToken: jest.fn(async () => 'minted-token'),
 }));
 
 const mockGetBenchmarkConfig = jest.fn();

@@ -35,6 +35,12 @@ export const STS_USAGE_PUBLISH = {
   scope: 'usage-ingest:usage.publish',
 } as const;
 
+/** Web publishes completion receipts through the audit relay's dedicated HTTPS ingress. */
+export const STS_CREDENTIAL_ISSUANCE_PUBLISH = {
+  audience: 'audit-relay',
+  scope: 'audit-relay:credential-issuance.publish',
+} as const;
+
 /** Usage Ingest's queue consumer records usage at the web app's private record routes. */
 export const STS_USAGE_RECORD = { audience: 'web', scope: 'web:usage.record' } as const;
 
@@ -656,13 +662,49 @@ export const STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC = {
 } as const;
 
 /**
+ * The web app imports one explicitly approved app account into UTS
+ * (`POST /internal/accounts/import`, `packages/uts-contracts` `UTS_ACCOUNT_IMPORT_SCOPE`). Only
+ * the production `web` workload is granted it (D151); UTS checks the workload again.
+ */
+export const STS_UTS_ACCOUNTS_IMPORT = {
+  audience: 'uts',
+  scope: 'uts:accounts.import',
+} as const;
+
+/**
+ * The web app asks UTS whether one app account exists (`POST /internal/accounts/check`), the
+ * read beside the import. Only the production `web` workload is granted it (D151).
+ */
+export const STS_UTS_ACCOUNTS_READ = {
+  audience: 'uts',
+  scope: 'uts:accounts.read',
+} as const;
+
+export const STS_UTS_ACCOUNTS_GUIDED_START = {
+  audience: 'uts',
+  scope: 'uts:accounts.guided.start',
+} as const;
+
+export const STS_UTS_ACCOUNTS_GUIDED_CLAIM = {
+  audience: 'uts',
+  scope: 'uts:accounts.guided.claim',
+} as const;
+
+export const STS_UTS_ACCOUNTS_GUIDED_RESUME = {
+  audience: 'uts',
+  scope: 'uts:accounts.guided.resume',
+} as const;
+
+/**
  * The pilot pair (decision D6c): usage-ingest's canary calls the web app and the web app calls
  * usage-ingest back, each with a token of the other's canary scope. `canary` holds only the
  * reserved denied probe. The UTS scopes are those UTS and its feed accept from a service: the web
  * app reads the revocation feed and ends or revokes a subject's sessions and credentials;
- * `uts:token-exchange` authenticates kilo-mcp's RFC 8693 exchange. The service-only scopes of
- * phase 4 are the Secure Proxy forward (`STS_SECURE_PROXY_FORWARD`), the usage publish to Usage
- * Ingest (`STS_USAGE_PUBLISH`), the usage record at the web app (`STS_USAGE_RECORD`), O11y's
+ * `uts:token-exchange` authenticates kilo-mcp's RFC 8693 exchange; `uts:accounts.import` and
+ * `uts:accounts.read` are the web app's one-account import and its existence read (D151). The
+ * service-only scopes of phase 4 are the Secure Proxy forward (`STS_SECURE_PROXY_FORWARD`), the
+ * usage publish to Usage Ingest (`STS_USAGE_PUBLISH`), the usage record at the web app
+ * (`STS_USAGE_RECORD`), O11y's
  * API-metrics write and alerting read and write (`STS_O11Y_*`), Security Sync's manual sync and
  * finding dismissal (`STS_SECURITY_SYNC_*`), the web app's security notification dispatch
  * (`STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH`), the Bouncer scopes (`STS_BOUNCER_*`) and the
@@ -710,6 +752,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
     ],
   },
   'usage-ingest': { scopes: ['usage-ingest:sts.canary', STS_USAGE_PUBLISH.scope] },
+  [STS_CREDENTIAL_ISSUANCE_PUBLISH.audience]: { scopes: [STS_CREDENTIAL_ISSUANCE_PUBLISH.scope] },
   [STS_DENIED_PROBE.audience]: { scopes: [STS_DENIED_PROBE.scope] },
   'uts-feed': { scopes: ['uts-feed:revocation.read'] },
   uts: {
@@ -718,6 +761,12 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       'uts:browser-sessions.end',
       'uts:api-credentials.revoke',
       'uts:token-exchange',
+      'uts:bot-token.mint',
+      STS_UTS_ACCOUNTS_IMPORT.scope,
+      STS_UTS_ACCOUNTS_READ.scope,
+      STS_UTS_ACCOUNTS_GUIDED_START.scope,
+      STS_UTS_ACCOUNTS_GUIDED_CLAIM.scope,
+      STS_UTS_ACCOUNTS_GUIDED_RESUME.scope,
     ],
   },
   [STS_SECURE_PROXY_FORWARD.audience]: { scopes: [STS_SECURE_PROXY_FORWARD.scope] },

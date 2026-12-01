@@ -23,7 +23,11 @@ const GATEWAY_INFERENCE_RATE_LIMIT_ID = 'gateway-inference';
  * its own key by editing the claim. A token that fails validation counts as the
  * address, which matches how the route bills a failed auth.
  */
-export function gatewayRateLimitKey(headers: Headers, ipAddress: string | undefined): string {
+export async function gatewayRateLimitKey(
+  headers: Headers,
+  ipAddress: string | undefined,
+  secret?: string
+): Promise<string> {
   if (!headers.get('authorization')) {
     return getAnonymousUserId(ipAddress ?? '');
   }
@@ -32,7 +36,8 @@ export function gatewayRateLimitKey(headers: Headers, ipAddress: string | undefi
   // cloud-agent tokens. Counting is not authorization and the signature is
   // verified either way, so those tokens count as their own account here rather
   // than collapsing onto a shared egress address.
-  const validated = validateAuthorizationHeader(headers, {
+  const validated = await validateAuthorizationHeader(headers, {
+    secret,
     expectedAudience: KILO_GATEWAY_AUDIENCE,
     runtimeProxyAttestationVerified: true,
   });

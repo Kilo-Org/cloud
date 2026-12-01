@@ -1,4 +1,10 @@
-import { AUDIT_CHECKPOINT_KEYS_PATH, readPublicKeys } from './checkpoint';
+import { withDORetry } from './do-retry';
+import {
+  CREDENTIAL_ISSUANCE_METADATA_PATH,
+  CREDENTIAL_ISSUANCE_PATH,
+  handleCredentialIssuanceIngress,
+} from './credential-issuance-ingress';
+import { getSignerDOStub } from './dos/SignerDO';
 import type { Env } from './env';
 import { handleQueue } from './queue';
 import { handleScheduled } from './scheduled';
@@ -9,13 +15,23 @@ export { StreamDO } from './dos/StreamDO';
 export { VerifierDO } from './dos/VerifierDO';
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     if (
-      (request.method === 'GET' || request.method === 'HEAD') &&
-      url.pathname === AUDIT_CHECKPOINT_KEYS_PATH
+      (request.method === 'POST' && url.pathname === CREDENTIAL_ISSUANCE_PATH) ||
+      (request.method === 'GET' && url.pathname === CREDENTIAL_ISSUANCE_METADATA_PATH)
     ) {
-      const keys = await readPublicKeys(env);
+      return handleCredentialIssuanceIngress(request, env, ctx);
+    }
+    if (
+      (request.method === 'GET' || request.method === 'HEAD') &&
+      url.pathname === '/.well-known/audit-checkpoint-keys.json'
+    ) {
+      const keys = await withDORetry(
+        () => getSignerDOStub(env),
+        stub => stub.publicKeys(),
+        'publicKeys'
+      );
       return Response.json({ keys }, { headers: { 'cache-control': 'public, max-age=60' } });
     }
     return new Response('Not Found', { status: 404 });

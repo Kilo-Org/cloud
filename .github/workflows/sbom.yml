@@ -29,7 +29,7 @@ jobs:
     # workflow_dispatch. Only the canonical repo needs the weekly SBOM
     # regeneration.
     if: github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     name: Source dependency SBOM
     steps:

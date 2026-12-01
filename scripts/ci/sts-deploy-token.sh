@@ -2,8 +2,7 @@
 # Gets a Cloudflare deploy token from STS for this GitHub Actions job, or revokes it. The token
 # lasts the policy's ttlSeconds, at most 1 hour (services/sts/README.md, "Cloudflare deploy
 # tokens"). It never prints a token: `mint` masks the token in the job log before anything else
-# touches it and hands it on only as the step output `token`. Ported from Kilo-Org/bouncer's
-# scripts/ci/sts-deploy-token.sh; the one change is STS_ENVIRONMENT.
+# touches it and hands it on only as the step output `token`, after Cloudflare verifies it active.
 #
 #   sts-deploy-token.sh mint          writes the step outputs `token_id`, then `token`
 #   sts-deploy-token.sh revoke <id>   revokes the token with that id
@@ -13,12 +12,11 @@
 # audience and the host every request goes to.
 #
 # Each call exchanges a fresh GitHub OIDC token (the job needs `permissions: id-token: write`).
-# Any refusal, malformed answer or unreachable STS fails the call with the reason; nothing retries,
-# because every mint request counts against the policy's limits. Needs bash, curl and jq.
+# By default mint is one attempt. The runtime publisher uses STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT=1
+# to wait for a confirmed active-slot refusal to clear. Needs bash, curl and jq.
 #
-# Every request goes over HTTPS to that STS. Only the local tests set STS_DEPLOY_TOKEN_TEST=1,
-# which lets STS_URL point at a stub and allows plain HTTP; the script refuses it inside GitHub
-# Actions. The OIDC audience never changes.
+# Requests go over HTTPS. Only local tests can point STS and Cloudflare at the same HTTP stub;
+# the script refuses test mode inside GitHub Actions. The OIDC audience never changes.
 set -euo pipefail
 
 case ${STS_ENVIRONMENT:-} in
@@ -31,12 +29,19 @@ case ${STS_ENVIRONMENT:-} in
 esac
 readonly MINT_PATH=/v1/ci/cloudflare-deploy-token
 readonly REVOKE_PATH=/v1/ci/cloudflare-deploy-token/revoke
+# Both Kilo STS environments mint in this account (services/sts/wrangler.jsonc).
+readonly VERIFY_PATH=/accounts/e115e769bcdd4c3d66af59d3332cb394/tokens/verify
 # Cloudflare's token id, for bash. The jq patterns end in \z: their $ also matches before a
 # final newline.
 readonly TOKEN_ID_PATTERN='^[0-9a-f]{32}$'
 readonly TOKEN_ID_JQ='^[0-9a-f]{32}\z'
 # One line of printable ASCII: a newline would end the mask early and inject a step output.
 readonly TOKEN_JQ='^[!-~]+\z'
+readonly ACTIVE_SLOT_WAIT_SECONDS=600
+readonly ACTIVE_SLOT_POLL_SECONDS=30
+readonly OIDC_TIMEOUT_SECONDS=30
+readonly STS_POST_TIMEOUT_SECONDS=60
+readonly MINT_ATTEMPT_SECONDS=$((OIDC_TIMEOUT_SECONDS + STS_POST_TIMEOUT_SECONDS))
 
 fail() {
   printf '::error::%s\n' "$1"
@@ -50,9 +55,13 @@ usage() {
 if [[ ${STS_DEPLOY_TOKEN_TEST:-} == 1 ]]; then
   [[ ${GITHUB_ACTIONS:-} != true ]] || fail "STS_DEPLOY_TOKEN_TEST is for local tests only"
   [[ -n ${STS_URL:-} ]] || fail "STS_DEPLOY_TOKEN_TEST needs STS_URL"
+  readonly CLOUDFLARE_API_URL=$STS_URL
+  readonly VERIFY_TIMEOUT_SECONDS=${STS_DEPLOY_TOKEN_TEST_VERIFY_TIMEOUT:-30}
   readonly PROTOCOLS='=http,https'
 else
   STS_URL=$AUDIENCE
+  readonly CLOUDFLARE_API_URL=https://api.cloudflare.com/client/v4
+  readonly VERIFY_TIMEOUT_SECONDS=30
   readonly PROTOCOLS='=https'
 fi
 readonly STS_URL
@@ -70,9 +79,9 @@ fetch_oidc() {
     fail "No GitHub OIDC token: the job needs permissions: id-token: write"
   fi
   local answer
-  # Every bearer goes to curl on stdin, so no token appears in a process's arguments.
+  # Pass the bearer via stdin and ignore any runner curl config.
   answer=$(printf 'Authorization: Bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" |
-    curl -sS --fail --proto "$PROTOCOLS" --connect-timeout 10 --max-time 30 -H @- -G \
+    curl -q -sS --fail --proto "$PROTOCOLS" --connect-timeout 10 --max-time "$1" -H @- -G \
       --data-urlencode "audience=$AUDIENCE" "$ACTIONS_ID_TOKEN_REQUEST_URL") ||
     fail "GitHub did not issue an OIDC token"
   answer=$(printf '%s' "$answer" | single_json)
@@ -84,10 +93,17 @@ fetch_oidc() {
 
 # POSTs the JSON body $2 to the STS path $1 with a fresh OIDC token. Sets HTTP_STATUS and BODY.
 sts_post() {
-  fetch_oidc
+  local deadline=${3:-} oidc_timeout=$OIDC_TIMEOUT_SECONDS post_timeout=$STS_POST_TIMEOUT_SECONDS
+  if [[ -n $deadline ]]; then
+    oidc_timeout=$(time_left "$deadline" "$oidc_timeout")
+  fi
+  fetch_oidc "$oidc_timeout"
+  if [[ -n $deadline ]]; then
+    post_timeout=$(time_left "$deadline" "$post_timeout")
+  fi
   local response
   response=$(printf 'Authorization: Bearer %s\n' "$OIDC" |
-    curl -sS --proto "$PROTOCOLS" --connect-timeout 10 --max-time 60 -H @- \
+    curl -q -sS --proto "$PROTOCOLS" --connect-timeout 10 --max-time "$post_timeout" -H @- \
       -H 'content-type: application/json' --data "$2" -w '\n%{http_code}' "$STS_URL$1") ||
     fail "STS is unreachable (curl exit $?)"
   HTTP_STATUS=${response##*$'\n'}
@@ -107,9 +123,61 @@ refuse() {
   fail "$1 (HTTP $HTTP_STATUS: ${detail:-malformed answer})"
 }
 
+wait_for_active_token() {
+  local token=$1 token_id=$2 deadline=$((SECONDS + VERIFY_TIMEOUT_SECONDS))
+  local remaining request_timeout response status=unreachable
+  while (( (remaining = deadline - SECONDS) > 0 )); do
+    request_timeout=$(( remaining < 5 ? remaining : 5 ))
+    if response=$(printf 'Authorization: Bearer %s\n' "$token" |
+      curl -q -s --proto "$PROTOCOLS" --max-time "$request_timeout" -H @- \
+        -w '\n%{http_code}' "$CLOUDFLARE_API_URL$VERIFY_PATH"); then
+      status=${response##*$'\n'}
+      if [[ $status == 200 ]] && printf '%s' "${response%$'\n'*}" | single_json |
+        jq -e --arg id "$token_id" \
+          '.success == true and .result.id == $id and .result.status == "active"' >/dev/null 2>&1; then
+        return
+      fi
+    else
+      status=unreachable
+    fi
+    (( SECONDS < deadline )) && sleep 1
+  done
+  fail "Cloudflare did not verify deploy token $token_id as active within ${VERIFY_TIMEOUT_SECONDS}s (last HTTP status: $status)"
+}
+
+time_left() {
+  local remaining=$(( $1 - SECONDS )) limit=$2
+  (( remaining > 0 )) || fail 'STS deploy token wait deadline reached'
+  printf '%s' "$((remaining < limit ? remaining : limit))"
+}
+
+mint_with_active_slot_wait() {
+  if [[ ${STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT:-} != 1 ]]; then
+    sts_post "$MINT_PATH" '{}'
+    return
+  fi
+  local deadline=$((SECONDS + ACTIVE_SLOT_WAIT_SECONDS))
+  while (( deadline - SECONDS >= MINT_ATTEMPT_SECONDS )); do
+    sts_post "$MINT_PATH" '{}' "$deadline"
+    if [[ $HTTP_STATUS != 429 ]] || ! jq -e '
+      type == "object" and .status == "limited" and .reason == "too_many_active"
+      and .tokenId == null and .token == null
+      and (.retryAfterSeconds | type == "number" and . > 0 and floor == .)
+    ' <<<"$BODY" >/dev/null; then
+      return
+    fi
+    if (( deadline - SECONDS < ACTIVE_SLOT_POLL_SECONDS + MINT_ATTEMPT_SECONDS )); then
+      return
+    fi
+    # Retry-After is the holder's expiry and does not account for an earlier revoke.
+    printf 'STS deploy token slot is busy; checking again in %s s\n' "$ACTIVE_SLOT_POLL_SECONDS"
+    sleep "$ACTIVE_SLOT_POLL_SECONDS"
+  done
+}
+
 mint() {
   [[ -n ${GITHUB_OUTPUT:-} ]] || fail "GITHUB_OUTPUT is not set"
-  sts_post "$MINT_PATH" '{}'
+  mint_with_active_slot_wait
   local token token_id
   # Any one-line token is masked first, whatever the rest of the answer: a minted token whose id
   # is unusable cannot be revoked and stays valid until STS deletes it at its expiry.
@@ -121,15 +189,15 @@ mint() {
   elif [[ -n $token ]]; then
     printf '::add-mask::%s\n' "$token"
   fi
-  if [[ $HTTP_STATUS != 200 || -z $token ]] || ! printf '%s' "$BODY" | jq -e \
-    --arg id "$TOKEN_ID_JQ" '.status == "ok" and (.tokenId | type == "string" and test($id))' \
-    >/dev/null 2>&1; then
+  token_id=$(printf '%s' "$BODY" | jq -r --arg id "$TOKEN_ID_JQ" \
+    'select(.status == "ok").tokenId | select(type == "string" and test($id))' 2>/dev/null) || token_id=""
+  if [[ $HTTP_STATUS != 200 || ! $token_id =~ $TOKEN_ID_PATTERN ]]; then
     refuse "STS issued no deploy token"
   fi
-  token_id=$(printf '%s' "$BODY" | jq -r .tokenId)
-  [[ $token_id =~ $TOKEN_ID_PATTERN ]] || refuse "STS issued no deploy token"
-  # The id first: if writing the token fails, the revoke step still finds the id.
+  # Keep the id available to revoke even if the bearer is unusable or cannot be verified.
   printf 'token_id=%s\n' "$token_id" >>"$GITHUB_OUTPUT"
+  [[ -n $token ]] || refuse "STS issued no deploy token"
+  wait_for_active_token "$token" "$token_id"
   printf 'token=%s\n' "$token" >>"$GITHUB_OUTPUT"
   printf 'STS issued deploy token %s\n' "$token_id"
 }

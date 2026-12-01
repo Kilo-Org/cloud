@@ -2080,7 +2080,9 @@ export const adminKiloclawInstancesRouter = createTRPCRouter({
         }
       }
 
-      const token = generateApiToken(row.user, undefined, { expiresIn: TOKEN_EXPIRY.fiveMinutes });
+      const token = await generateApiToken(row.user, undefined, {
+        expiresIn: TOKEN_EXPIRY.fiveMinutes,
+      });
       const client = new KiloClawUserClient(token);
       const fallbackMessage = 'Failed to restart machine';
       try {
@@ -2272,7 +2274,7 @@ export const adminKiloclawInstancesRouter = createTRPCRouter({
           await pushPinToWorker(target.user_id, target.instance_id, null);
         }
 
-        const token = generateApiToken(target.ownerUserRecord, undefined, {
+        const token = await generateApiToken(target.ownerUserRecord, undefined, {
           expiresIn: TOKEN_EXPIRY.fiveMinutes,
         });
         const client = new KiloClawUserClient(token);

@@ -30,7 +30,7 @@ export async function GET() {
       );
     }
 
-    const token = generateApiToken(user, undefined, {
+    const token = await generateApiToken(user, undefined, {
       expiresIn: TOKEN_EXPIRY.fiveMinutes,
     });
     const client = new KiloClawUserClient(token);

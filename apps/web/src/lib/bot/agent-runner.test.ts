@@ -67,13 +67,11 @@ jest.mock('@ai-sdk/openai-compatible', () => ({
   createOpenAICompatible: () => ({ chatModel: jest.fn() }),
 }));
 jest.mock('@/lib/bot/platforms', () => ({
-  botPlatforms: {
-    requireByAdapter: () => ({
-      documentationUrl: 'https://kilo.ai/docs',
-      getConversationContext: () => mockGetConversationContext(),
-      getRequesterInfo: async () => ({ displayName: 'Requester', platform: 'github' }),
-    }),
-  },
+  getBotPlatform: async () => ({
+    documentationUrl: 'https://kilo.ai/docs',
+    getConversationContext: () => mockGetConversationContext(),
+    getRequesterInfo: async () => ({ displayName: 'Requester', platform: 'github' }),
+  }),
 }));
 jest.mock('@/lib/bot/organization-model', () => ({
   resolveOrganizationBotModel: jest.fn(
@@ -144,13 +142,15 @@ jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
 jest.mock('@/lib/integrations/github/runtime-authorization', () => ({
   assertGitHubInstallationRuntimeAuthorized: jest.fn(),
 }));
-jest.mock('@/lib/web-config.server', () => ({ CALLBACK_TOKEN_SECRET: 'callback-secret' }));
+beforeEach(() => {
+  process.env.CALLBACK_TOKEN_SECRET = 'callback-secret';
+});
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   APP_URL: 'https://app.example.test',
 }));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
-  generateApiToken: () => 'auth-token',
-  generateCloudAgentWorkflowToken: () => 'workflow-token',
+  generateApiToken: async () => 'auth-token',
+  generateCloudAgentWorkflowToken: async () => 'workflow-token',
   TOKEN_EXPIRY: { oneHour: 3600 },
 }));
 jest.mock('@/lib/auth/cloud-agent-workflow-user', () => ({

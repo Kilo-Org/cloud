@@ -33,7 +33,7 @@ jest.mock('@kilocode/service-token-client', () => {
   };
 });
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
-  generateBoundedInternalServiceToken: jest.fn(() => 'bounded-token'),
+  generateBoundedInternalServiceToken: jest.fn(async () => 'bounded-token'),
 }));
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 
@@ -385,7 +385,12 @@ const EDGES: Edge[] = [
   },
 ];
 
-const runtimeNames = ['VERCEL_ENV', 'VERCEL_TARGET_ENV', 'KILO_STS_WORKLOAD'] as const;
+const runtimeNames = [
+  'VERCEL_ENV',
+  'VERCEL_TARGET_ENV',
+  'KILO_STS_WORKLOAD',
+  'INTERNAL_API_SECRET',
+] as const;
 const savedRuntime = Object.fromEntries(runtimeNames.map(name => [name, process.env[name]]));
 
 function setRuntime(values: Partial<Record<(typeof runtimeNames)[number], string>>): void {
@@ -403,12 +408,12 @@ async function load(
   secret = SECRET
 ): Promise<() => Promise<unknown>> {
   jest.resetModules();
+  process.env.INTERNAL_API_SECRET = secret;
   const switches = Object.fromEntries(EDGES.map(({ variable }) => [variable, auth]));
   jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
     ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
     ...URLS,
     ...switches,
-    INTERNAL_API_SECRET: secret,
   }));
   jest.doMock('@/lib/web-config.server', () => ({ SESSION_SYNC_WORKER_URL }));
   const call = await edge.load();
@@ -437,7 +442,7 @@ let consoleError: jest.SpyInstance;
 beforeEach(() => {
   mockMint.mockReset();
   mockMint.mockImplementation(async request => issued(request));
-  globalThis.__kilocodeInternalApiSecretRead = undefined;
+  globalThis.__kilocodeServerSecretRead = undefined;
   setRuntime(PRODUCTION);
   mockFetch = jest.spyOn(globalThis, 'fetch');
   consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});

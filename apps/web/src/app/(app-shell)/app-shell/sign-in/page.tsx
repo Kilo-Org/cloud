@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 import { allow_fake_login } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { throwIfSessionCheckUnavailable } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { SignInForm } from '@/components/auth/SignInForm';
 import { validateReturnPath } from '@/lib/integrations/validate-return-path';
 import { APP_SHELL_PREFIX } from '@/lib/app-shell/shell-paths';
@@ -53,7 +54,9 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
     );
   }
 
-  const { user } = await getUserFromAuth({ adminOnly: false, DANGEROUS_allowBlockedUsers: true });
+  const auth = await getUserFromAuth({ adminOnly: false, DANGEROUS_allowBlockedUsers: true });
+  throwIfSessionCheckUnavailable(auth);
+  const { user } = auth;
   if (user) redirect(callbackPath);
 
   return (

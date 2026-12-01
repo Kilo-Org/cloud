@@ -36,7 +36,6 @@ const mockBitbucketCredentialEncryptionConfig = {
 };
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'bitbucket-callback-test-secret',
   get BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID() {
     return mockBitbucketCredentialEncryptionConfig.keyId;
   },
@@ -74,8 +73,8 @@ let adminWithoutRole: User;
 let adminWithOwnerRole: User;
 let nonMember: User;
 
-function connectAs(actor: User, ownerKind: 'org' | 'user'): Promise<Response> {
-  const state = createOAuthState(
+async function connectAs(actor: User, ownerKind: 'org' | 'user'): Promise<Response> {
+  const state = await createOAuthState(
     ownerKind === 'org' ? `org_${organization.id}` : `user_${actor.id}`,
     actor.id,
     undefined,

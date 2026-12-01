@@ -4,6 +4,7 @@ import { useTRPC } from '@/lib/trpc/utils';
 const GATEWAY_NAMES = {
   vercel: 'Vercel AI Gateway',
   openrouter: 'OpenRouter',
+  direct: 'Direct provider connection',
 } as const;
 
 export function GatewayAvailabilityList({

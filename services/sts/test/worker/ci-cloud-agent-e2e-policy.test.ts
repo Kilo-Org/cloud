@@ -39,7 +39,7 @@ function claims(
   };
 }
 
-async function fixture(environment: 'production' | 'staging' | 'development'): Promise<{
+async function fixture(environment: 'production' | 'staging'): Promise<{
   verify: (claims: Record<string, string>) => Promise<VerifyOutcome>;
 }> {
   const github: TestProvider = await createProvider(GITHUB_ISSUER, STS_ISSUER);
@@ -80,7 +80,6 @@ describe('shipped ci-cloud-agent-e2e policy', () => {
     expect(policy.environmentGrants).toEqual({});
     expect(bundleFolder(policy)).toEqual({ root: '/ci', path: `/ci/${WORKLOAD}` });
     expect(policyIndex.get('staging', WORKLOAD)).toBeNull();
-    expect(policyIndex.get('development', WORKLOAD)).toBeNull();
   });
 
   it('serves only the two Access names, from /ci/ci-cloud-agent-e2e', () => {
@@ -111,7 +110,7 @@ describe('shipped ci-cloud-agent-e2e policy', () => {
       ],
       refused: [],
     };
-    const { secrets, missing } = resolveWorkloadSecrets(own, policy.secrets, ci, shared);
+    const { secrets, missing } = resolveWorkloadSecrets(own, policy.secrets, ci, shared, undefined);
     expect(missing).toEqual([]);
     expect(Object.keys(secrets).sort()).toEqual(SECRETS);
     expect(secrets.E2E_ACCESS_CLIENT_ID?.value).toBe('synthetic-id');
@@ -226,8 +225,8 @@ describe('shipped ci-cloud-agent-e2e policy', () => {
     }
   });
 
-  it.each(['staging', 'development'] as const)('is not served from %s STS', async environment => {
-    const { verify } = await fixture(environment);
+  it('is not served from staging STS', async () => {
+    const { verify } = await fixture('staging');
     expect(await verify(claims())).toMatchObject({
       status: 'denied',
       reason: 'environment_mismatch',

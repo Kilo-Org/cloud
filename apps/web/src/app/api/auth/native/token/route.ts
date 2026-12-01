@@ -218,14 +218,14 @@ async function checkExistingProviderAccount(
  * refresh pair. The response shape stays the same, and the credential carries
  * the device session resolved by the caller.
  */
-function legacyTokenResponse(params: {
+async function legacyTokenResponse(params: {
   user: User;
   deviceSessionId: string;
   created: boolean;
   pendingLink?: PendingLinkResult;
 }) {
   captureMessage('native_token_legacy_long_lived_count: 1');
-  const token = generateApiToken(
+  const token = await generateApiToken(
     params.user,
     { deviceSessionId: params.deviceSessionId },
     { expiresIn: TOKEN_EXPIRY.thirtyDays }
@@ -505,7 +505,7 @@ async function runNativeTokenExchange(
       const pendingLink = await resolvePendingLinkForUser(data.pendingLinkToken, user.id);
       await checkNativeSignIn(request, user, 'passkey', admissionVerification);
 
-      return legacyTokenResponse({
+      return await legacyTokenResponse({
         user,
         deviceSessionId: sessionId,
         created: false,
@@ -796,7 +796,7 @@ async function runNativeTokenExchange(
         );
       }
 
-      return legacyTokenResponse({
+      return await legacyTokenResponse({
         user: result.user,
         deviceSessionId: preparedSessionId,
         created: result.isNew,
@@ -951,7 +951,7 @@ async function runNativeTokenExchange(
       userAgent: request.headers.get('user-agent') ?? undefined,
     });
     await checkNativeSignIn(request, result.user, data.provider, admissionVerification);
-    return legacyTokenResponse({
+    return await legacyTokenResponse({
       user: result.user,
       deviceSessionId: sessionId,
       created: result.isNew,

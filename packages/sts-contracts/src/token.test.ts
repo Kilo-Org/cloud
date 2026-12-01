@@ -251,6 +251,7 @@ describe('STS scope registry', () => {
         ],
       },
       'usage-ingest': { scopes: ['usage-ingest:sts.canary', 'usage-ingest:usage.publish'] },
+      'audit-relay': { scopes: ['audit-relay:credential-issuance.publish'] },
       canary: { scopes: ['canary:denied-probe'] },
       'uts-feed': { scopes: ['uts-feed:revocation.read'] },
       uts: {
@@ -259,6 +260,12 @@ describe('STS scope registry', () => {
           'uts:browser-sessions.end',
           'uts:api-credentials.revoke',
           'uts:token-exchange',
+          'uts:bot-token.mint',
+          'uts:accounts.import',
+          'uts:accounts.read',
+          'uts:accounts.guided.start',
+          'uts:accounts.guided.claim',
+          'uts:accounts.guided.resume',
         ],
       },
       'ai-gateway-secure-proxy': { scopes: ['ai-gateway-secure-proxy:request.forward'] },
@@ -667,7 +674,6 @@ describe('signing keys', () => {
 describe('issuers', () => {
   it('match STS_ISSUER of each wrangler environment', () => {
     expect(STS_ISSUERS).toEqual({
-      development: 'http://localhost:8825',
       staging: 'https://sts-staging.kiloapps.io',
       production: 'https://sts.kiloapps.io',
     });

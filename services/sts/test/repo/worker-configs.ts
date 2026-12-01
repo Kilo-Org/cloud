@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { EnvVarsSchema } from '../../src/env';
 import type { Policy } from '../../src/policy/schema';
@@ -14,7 +14,7 @@ export const STS_DEPLOYMENTS: ReadonlyMap<string, StsEnvironment> = new Map<stri
   [
     ['sts', 'production'],
     ['sts-staging', 'staging'],
-    ['sts-local', 'development'],
+    ['sts-local', 'staging'],
   ]
 );
 
@@ -88,6 +88,23 @@ export const AUDIT_QUEUE_DEAD_LETTERS: readonly Grant[] = [
   ['audit-relay-local', 'kilo-audit-migration-proxy-local-dlq'],
 ];
 
+// No UTS sender is enrolled yet. The only producer binding is the authenticated relay's Web ingress.
+const C4_PREFIX = 'kilo-audit-credential-issuance-';
+const C4_WEB_BINDING = 'CREDENTIAL_ISSUANCE_WEB_QUEUE';
+const C4_WEB_PRODUCERS: readonly Grant[] = AUDIT_RELAY_DEPLOYMENTS.map(worker => [
+  worker,
+  `${C4_PREFIX}web${worker.slice('audit-relay'.length)}`,
+]);
+const C4_PRIMARY_CONSUMERS: readonly Grant[] = C4_WEB_PRODUCERS.flatMap(([worker, web]) => [
+  [worker, web],
+  [worker, `${C4_PREFIX}uts${worker.slice('audit-relay'.length)}`],
+]);
+const C4_DEAD_LETTERS: readonly Grant[] = C4_PRIMARY_CONSUMERS.map(([worker, queue]) => [
+  worker,
+  `${queue}-dlq`,
+]);
+const C4_CONSUMERS = [...C4_PRIMARY_CONSUMERS, ...C4_DEAD_LETTERS];
+
 /**
  * Each relay deployment binds only its own environment's archive bucket. A foreign writer could
  * pre-write an archive key, which the 400-day object lock then keeps: a permanent stream stall or
@@ -150,6 +167,7 @@ const DEPLOYMENT_OWNERS: ReadonlyMap<string, string> = new Map<string, string>([
  * its own top-level name, read that workload's bundle.
  */
 export const EXTERNAL_WORKLOADS: ReadonlyMap<string, string> = new Map([
+  ['bouncer', 'Kilo-Org/bouncer'],
   // watch/wrangler.jsonc there is to bind `sts` from its top-level (production) block once
   // bouncer's step 2 lands.
   ['bouncer-watch', 'Kilo-Org/bouncer'],
@@ -933,6 +951,12 @@ function auditQueueProblems(block: Block): string[] {
   const { producers = [], consumers = [] } = block.bindings.queues ?? {};
   const problems: string[] = [];
   for (const { binding, queue } of producers) {
+    if (binding === C4_WEB_BINDING || queue.startsWith(C4_PREFIX)) {
+      const what = `${block.where}: ${binding} produces to ${queue}`;
+      if (binding !== C4_WEB_BINDING) problems.push(`${what}; must bind as ${C4_WEB_BINDING}`);
+      problems.push(...grantProblem(C4_WEB_PRODUCERS, worker, queue, what));
+      continue;
+    }
     if (!isAuditQueue(queue)) continue;
     problems.push(
       ...grantProblem(
@@ -944,6 +968,16 @@ function auditQueueProblems(block: Block): string[] {
     );
   }
   for (const { queue, dead_letter_queue: deadLetter } of consumers) {
+    if (queue.startsWith(C4_PREFIX) || deadLetter?.startsWith(C4_PREFIX)) {
+      problems.push(
+        ...grantProblem(C4_CONSUMERS, worker, queue, `${block.where} consumes ${queue}`)
+      );
+      const expected = queue.endsWith('-dlq') ? undefined : `${queue}-dlq`;
+      if (deadLetter !== expected || !queue.startsWith(C4_PREFIX)) {
+        problems.push(`${block.where}: ${queue} must use only its own C4 dead-letter queue`);
+      }
+      continue;
+    }
     if (isAuditQueue(queue)) {
       problems.push(
         ...grantProblem(AUDIT_QUEUE_CONSUMERS, worker, queue, `${block.where} consumes ${queue}`)
@@ -1206,8 +1240,9 @@ export function internalWorkerProblems(configs: readonly WorkerConfig[]): string
  * Problems with the vars of each STS deployment block: Wrangler inherits no vars into an env
  * block, and `readConfig` refuses every request when one is missing or malformed (a bad kid in
  * `TOKEN_SIGNING_KIDS_REVOKED`, say), so each block must pass `EnvVarsSchema` on its own, and its
- * `STS_ISSUER` must be the issuer verifiers expect for its environment (`STS_ISSUERS`). Each
- * replica `LEASE_REPLICA_SWEEP_BINDINGS` names must be a Hyperdrive binding of the same block.
+ * `STS_ISSUER` must be the issuer verifiers expect for its environment (`STS_ISSUERS`), or the
+ * local block's own loopback issuer, which only a local run serves. Each replica
+ * `LEASE_REPLICA_SWEEP_BINDINGS` names must be a Hyperdrive binding of the same block.
  */
 export function stsVarProblems(configs: readonly WorkerConfig[]): string[] {
   const problems: string[] = [];
@@ -1218,7 +1253,8 @@ export function stsVarProblems(configs: readonly WorkerConfig[]): string[] {
         problems.push(`${block.where}: vars do not pass EnvVarsSchema: ${vars.error.message}`);
         continue;
       }
-      const expected = STS_ISSUERS[vars.data.STS_ENVIRONMENT];
+      const expected =
+        block.env === 'local' ? LOCAL_STS_ISSUER : STS_ISSUERS[vars.data.STS_ENVIRONMENT];
       if (vars.data.STS_ISSUER !== expected) {
         problems.push(
           `${block.where}: STS_ISSUER is ${vars.data.STS_ISSUER}, expected ${expected}`

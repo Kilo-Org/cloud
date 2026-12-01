@@ -2,6 +2,7 @@
 // without a request context.
 const mockCookieStore = new Map<string, string>();
 jest.mock('next/headers', () => ({
+  headers: async () => new Headers(),
   cookies: async () => ({
     set: (name: string, value: string) => mockCookieStore.set(name, value),
     get: (name: string) =>
@@ -9,15 +10,31 @@ jest.mock('next/headers', () => ({
     delete: (name: string) => mockCookieStore.delete(name),
   }),
 }));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
+  browserSessionSetup: () => ({ appOrigin: 'https://app.example.test' }),
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
+  registerOpenAiConnectIntent: jest.fn(async () => null),
+}));
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  getUserFromSessionForCredentialIssuance: async () => ({
+    user: { id: 'user-1' },
+    webSessionId: 'web-session-1',
+    webSessionPepper: null,
+  }),
+}));
 
 import { describe, expect, it } from '@jest/globals';
 import jwt from 'jsonwebtoken';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
+import { registerOpenAiConnectIntent } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
   createAccountLinkingSession,
   getAccountLinkingSession,
   isLinkingWebSession,
+  peekAccountLinkingSession,
 } from './account-linking-session';
 
 const ORGANIZATION_ID = '00000000-0000-4000-8000-000000000001';
@@ -26,7 +43,7 @@ const WEB_SESSION_ID = 'web-session-1';
 const WEB_SESSION_ID_HASH = hashWebSessionId(WEB_SESSION_ID);
 
 function storeCustomToken(claims: Record<string, unknown>): void {
-  const token = jwt.sign(claims, NEXTAUTH_SECRET, {
+  const token = jwt.sign(claims, getEnvVariable('NEXTAUTH_SECRET'), {
     algorithm: 'HS256',
     expiresIn: 60 * 15,
   });
@@ -65,6 +82,50 @@ describe('account linking session', () => {
       organizationId: ORGANIZATION_ID,
       chatGptScope: 'shared_services',
     });
+  });
+
+  it('peeks a signed connect intent without consuming it and refuses a different linking cookie', async () => {
+    const register = jest.mocked(registerOpenAiConnectIntent);
+    register.mockClear();
+    await createAccountLinkingSession({
+      existingUserId: 'user-1',
+      webSessionId: WEB_SESSION_ID,
+      targetProvider: 'openai',
+      openAiIntent: 'connect',
+    });
+    const original = await peekAccountLinkingSession();
+    if (!original?.session.openAiIntentId) throw new Error('Expected a signed connect intent ID');
+    expect(original.session.openAiIntent).toBe('connect');
+    expect(register).toHaveBeenCalledWith({
+      intentId: original.session.openAiIntentId,
+      userId: 'user-1',
+      secure: true,
+      cookieHeader: null,
+      lifetimeSeconds: 900,
+      unboundSession: {
+        family: 'nextauth',
+        userId: 'user-1',
+        webSessionId: WEB_SESSION_ID,
+        webSessionPepper: null,
+      },
+    });
+    expect(mockCookieStore.has(COOKIE_NAME)).toBe(true);
+
+    await createAccountLinkingSession({
+      existingUserId: 'user-1',
+      webSessionId: WEB_SESSION_ID,
+      targetProvider: 'openai',
+      openAiIntent: 'link',
+    });
+    await expect(getAccountLinkingSession(original.fingerprint)).resolves.toBeNull();
+    expect(mockCookieStore.has(COOKIE_NAME)).toBe(true);
+    const current = await peekAccountLinkingSession();
+    if (current === null) throw new Error('Expected the newer signed link intent');
+    await expect(getAccountLinkingSession(current.fingerprint)).resolves.toMatchObject({
+      openAiIntent: 'link',
+    });
+    expect(register).toHaveBeenCalledTimes(1);
+    expect(mockCookieStore.has(COOKIE_NAME)).toBe(false);
   });
 
   it('carries an organization member link without the shared-services scope', async () => {
@@ -135,7 +196,10 @@ describe('account linking session', () => {
       targetProvider: 'openai',
     });
 
-    const claims = jwt.verify(mockCookieStore.get(COOKIE_NAME) ?? '', NEXTAUTH_SECRET);
+    const claims = jwt.verify(
+      mockCookieStore.get(COOKIE_NAME) ?? '',
+      getEnvVariable('NEXTAUTH_SECRET')
+    );
 
     expect(claims).toMatchObject({ tokenPurpose: 'account-linking' });
   });

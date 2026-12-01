@@ -1,5 +1,4 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
-import { randomBytes } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 
 import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
@@ -27,6 +26,7 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   TEST_BYOK_DATA_KEY,
+  isFakeByokKmsRequest,
   testByokEnvelope,
   useFakeByokKms,
 } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
@@ -363,36 +363,37 @@ describe('coding plans', () => {
     ]);
   });
 
-  it('makes every KMS request without holding the user row lock', async () => {
+  it('makes both KMS requests before locking the user row on the uncontended purchase path', async () => {
     const user = await createUserWithBalance(COST_MICRODOLLARS);
     await seedInventoryKey('lock-key', BYTEPLUS_PLAN_ID, BYTEPLUS_PROVIDER_ID);
-    const userRowLockedDuringKms: boolean[] = [];
-    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
-      try {
-        await db.execute(sql`
-          SELECT id FROM kilocode_users WHERE id = ${user.id} FOR UPDATE NOWAIT
-        `);
-        userRowLockedDuringKms.push(false);
-      } catch {
-        userRowLockedDuringKms.push(true);
+    const checkedRequests: string[] = [];
+    const probeErrors: unknown[] = [];
+    const kmsFetch = global.fetch;
+    const fetch = jest.spyOn(global, 'fetch').mockImplementation(async (input, init) => {
+      if (isFakeByokKmsRequest(input)) {
+        try {
+          await db.execute(sql`
+            SELECT id FROM kilocode_users WHERE id = ${user.id} FOR UPDATE NOWAIT
+          `);
+          checkedRequests.push(new URL(String(input)).pathname);
+        } catch (error) {
+          probeErrors.push(error);
+        }
       }
-      // The inventory credential is opened before the transaction, from the candidate row
-      // the claim then prefers.
-      if (!String(input).endsWith('/data-key')) {
-        return Response.json({ data_key: TEST_BYOK_DATA_KEY });
-      }
-      return Response.json({
-        data_key: randomBytes(32).toString('base64'),
-        wrapped_dek: 'wrapped',
-        kms_key_id: 'alias/test',
-        kms_key_version: '1',
-      });
-    }) as unknown as typeof fetch;
+      return kmsFetch(input, init);
+    });
+    // Keep the preflight budget open regardless of runner scheduling. The contended
+    // path, which can decrypt under the lock, has its own test.
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now());
+    try {
+      await subscribeToCodingPlan(user.id, BYTEPLUS_PLAN_ID, 'lock-activation');
+    } finally {
+      clock.mockRestore();
+      fetch.mockRestore();
+    }
 
-    await subscribeToCodingPlan(user.id, BYTEPLUS_PLAN_ID, 'lock-activation');
-
-    expect(userRowLockedDuringKms.length).toBeGreaterThanOrEqual(2);
-    expect(userRowLockedDuringKms.every(locked => !locked)).toBe(true);
+    expect(probeErrors).toEqual([]);
+    expect(checkedRequests).toEqual(['/data-key', '/decrypt']);
   });
 
   it('fails the purchase before charging or claiming credentials when KMS is unavailable', async () => {
@@ -998,7 +999,10 @@ describe('coding plans', () => {
       .where(eq(coding_plan_key_inventory.id, subscription.key_inventory_id!));
     const unchangedApiKey =
       selectedCredential.fingerprint ===
-      codingPlanCredentialFingerprint('replace-unchanged-original-key')
+      codingPlanCredentialFingerprint(
+        process.env.BYOK_ENCRYPTION_KEY ?? '',
+        'replace-unchanged-original-key'
+      )
         ? 'replace-unchanged-original-key'
         : 'replace-duplicate-existing-key';
     const duplicateApiKey =

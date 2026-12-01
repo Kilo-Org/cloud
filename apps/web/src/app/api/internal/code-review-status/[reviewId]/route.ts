@@ -61,7 +61,7 @@ import {
   reviewOwnerScope,
 } from '@/lib/code-reviews/provider-integration';
 import { captureException, captureMessage } from '@sentry/nextjs';
-import { CALLBACK_TOKEN_SECRET } from '@/lib/web-config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { verifyCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { appendPreviousReviewSummaryHistory } from '@/lib/code-reviews/summary/history';
@@ -1159,11 +1159,14 @@ export async function POST(
     const { reviewId } = await params;
     const callbackAttemptId = req.nextUrl.searchParams.get('attemptId') ?? '';
     const callbackToken = req.headers.get('X-Callback-Token');
+    const callbackSecret = callbackToken
+      ? await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => '')
+      : '';
     const validCallbackToken =
-      !!CALLBACK_TOKEN_SECRET &&
+      !!callbackSecret &&
       (await verifyCallbackToken({
         token: callbackToken,
-        secret: CALLBACK_TOKEN_SECRET,
+        secret: callbackSecret,
         scope: 'code-review-status-callback',
         resourceParts: [reviewId, callbackAttemptId],
         observation: { receiver: 'web', caller: req.headers.get('x-kilo-caller') },

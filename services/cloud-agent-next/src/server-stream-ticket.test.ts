@@ -63,7 +63,8 @@ vi.mock('./telemetry/report-consumer.js', () => ({
   removeExpiredCloudAgentReportData: removeExpiredCloudAgentReportDataMock,
 }));
 
-vi.mock('./middleware/auth.js', () => ({
+vi.mock(import('./middleware/auth.js'), async importOriginal => ({
+  ...(await importOriginal()),
   authMiddleware: vi.fn(),
 }));
 

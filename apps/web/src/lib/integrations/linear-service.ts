@@ -9,7 +9,8 @@ import { TRPCError } from '@trpc/server';
 import type { Owner } from '@/lib/integrations/core/types';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { getPlatformOAuthCallbackUrl } from '@/lib/integrations/oauth/urls';
-import { LINEAR_CLIENT_ID, LINEAR_CLIENT_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { LINEAR_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
 import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
 import { resolveOrganizationBotModel } from '@/lib/bot/organization-model';
@@ -66,11 +67,11 @@ export async function revokeLinearToken(
     captureMessage('Failed to revoke Linear token', {
       level: 'warning',
       tags: { source: 'linear_oauth', op: 'revoke_token' },
-      extra: { status: response.status, statusText: response.statusText, tokenTypeHint },
+      extra: { status: response.status, tokenTypeHint },
     });
     return false;
-  } catch (error) {
-    captureException(error, {
+  } catch {
+    captureException(new Error('Linear token revocation request failed'), {
       level: 'warning',
       tags: { source: 'linear_oauth', op: 'revoke_token' },
     });
@@ -171,14 +172,17 @@ export type LinearOAuthTokenResponse = {
  *    by a different owner never has its installation replaced.
  */
 export async function exchangeLinearOAuthCode(code: string): Promise<LinearOAuthTokenResponse> {
-  if (!LINEAR_CLIENT_ID || !LINEAR_CLIENT_SECRET) {
+  const clientSecret = await readServerSecret('LINEAR_CLIENT_SECRET').catch(() => {
+    throw new Error('Linear OAuth credentials unavailable');
+  });
+  if (!LINEAR_CLIENT_ID || !clientSecret) {
     throw new Error('LINEAR_CLIENT_ID / LINEAR_CLIENT_SECRET are not configured');
   }
 
   const body = new URLSearchParams({
     code,
     client_id: LINEAR_CLIENT_ID,
-    client_secret: LINEAR_CLIENT_SECRET,
+    client_secret: clientSecret,
     redirect_uri: LINEAR_REDIRECT_URI,
     grant_type: 'authorization_code',
   });
@@ -187,28 +191,36 @@ export async function exchangeLinearOAuthCode(code: string): Promise<LinearOAuth
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: body.toString(),
+  }).catch(() => {
+    throw new Error('Linear token exchange request failed');
   });
 
   if (!response.ok) {
-    throw new Error(`Linear token exchange failed: ${response.status} ${response.statusText}`);
+    throw new Error(`Linear token exchange failed: HTTP ${response.status}`);
   }
 
-  const payload = (await response.json()) as {
-    access_token?: unknown;
-    refresh_token?: unknown;
-    expires_in?: unknown;
-    scope?: unknown;
-  };
+  const payload: unknown = await response.json().catch(() => {
+    throw new Error('Linear token exchange returned invalid JSON');
+  });
 
-  if (typeof payload.access_token !== 'string' || payload.access_token.length === 0) {
+  if (
+    typeof payload !== 'object' ||
+    payload === null ||
+    !('access_token' in payload) ||
+    typeof payload.access_token !== 'string' ||
+    payload.access_token.length === 0
+  ) {
     throw new Error('Linear token exchange returned no access_token');
   }
-
   return {
     accessToken: payload.access_token,
-    refreshToken: typeof payload.refresh_token === 'string' ? payload.refresh_token : null,
-    expiresIn: typeof payload.expires_in === 'number' ? payload.expires_in : null,
-    scope: typeof payload.scope === 'string' ? payload.scope : null,
+    refreshToken:
+      'refresh_token' in payload && typeof payload.refresh_token === 'string'
+        ? payload.refresh_token
+        : null,
+    expiresIn:
+      'expires_in' in payload && typeof payload.expires_in === 'number' ? payload.expires_in : null,
+    scope: 'scope' in payload && typeof payload.scope === 'string' ? payload.scope : null,
   };
 }
 
@@ -226,20 +238,22 @@ export type LinearOAuthIdentity = {
  * tokens; `organizationId` comes from `viewer { organization { id } }`, the
  * same lookup the Chat SDK Linear adapter uses to key an installation.
  *
- * `LinearClient` wraps the GraphQL request / response handling and
- * throws `LinearGraphQLError` for both HTTP and GraphQL-level failures,
- * so errors propagate to the caller with a useful message.
+ * SDK errors can contain the authenticated request, so report only the failed operation.
  */
 export async function fetchLinearOAuthIdentity(accessToken: string): Promise<LinearOAuthIdentity> {
-  const viewer = await new LinearClient({ accessToken }).viewer;
-  const organization = await viewer.organization;
+  try {
+    const viewer = await new LinearClient({ accessToken }).viewer;
+    const organization = await viewer.organization;
 
-  return {
-    viewerId: viewer.id,
-    viewerName: viewer.displayName ?? viewer.name ?? null,
-    organizationId: organization.id,
-    organizationName: organization.name ?? organization.urlKey ?? null,
-  };
+    return {
+      viewerId: viewer.id,
+      viewerName: viewer.displayName ?? viewer.name ?? null,
+      organizationId: organization.id,
+      organizationName: organization.name ?? organization.urlKey ?? null,
+    };
+  } catch {
+    throw new Error('Linear OAuth identity lookup failed');
+  }
 }
 
 export async function getInstallation(

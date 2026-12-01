@@ -1,10 +1,14 @@
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import {
   UTS_ACCOUNT_AUDIENCE,
+  UTS_ACCOUNT_CHECK_SCOPE,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_APP_EVENTS_SCOPE,
   UTS_AUTHORITY_SCOPE,
   UTS_BOT_TOKEN_MINT_SCOPE,
+  UTS_GUIDED_CLAIM_SCOPE,
+  UTS_GUIDED_RESUME_SCOPE,
+  UTS_GUIDED_START_SCOPE,
   UTS_INTERNAL_WORKLOADS,
   UTS_SUBJECT_OPERATIONS,
   UTS_TOKEN_EXCHANGE_ACTOR,
@@ -25,7 +29,9 @@ import type { ServiceTokenVerifier } from './subjects/service-tokens';
 
 /**
  * The STS workloads each environment admits as callers of the mint Worker (design 6.1). Production
- * admits none until its callers are reviewed; a verified token from any other workload is refused.
+ * admits none through this list until its callers are reviewed; a verified token from any other
+ * workload is refused. Its two identity-import scopes admit the web app through the narrow
+ * per-scope list below.
  */
 export const STS_CALLER_WORKLOADS: Readonly<
   Record<UtsEnvironment, { exchange: readonly string[]; internal: readonly string[] }>
@@ -35,13 +41,64 @@ export const STS_CALLER_WORKLOADS: Readonly<
   development: { exchange: [UTS_TOKEN_EXCHANGE_ACTOR], internal: [...UTS_INTERNAL_WORKLOADS] },
 };
 
+/**
+ * The one workload production admits on a scope of its empty internal allow-list: the web app,
+ * and only on the identity import and the read-only account check. Every other `/internal/` route
+ * stays closed there, and production offers no exchange.
+ */
+const PRODUCTION_WEB_WORKLOAD = 'web';
+const PRODUCTION_WEB_SCOPES: ReadonlySet<string> = new Set([
+  UTS_ACCOUNT_IMPORT_SCOPE,
+  UTS_ACCOUNT_CHECK_SCOPE,
+]);
+
+/**
+ * Whether an environment admits `workload` for a route: its internal allow-list, or in production
+ * the web app on exactly one of the two identity-import scopes. Production also requires the
+ * token's one scope to be exactly the route's (`verify` already enforces it), so a token minted
+ * for another scope never opens these routes.
+ */
+function internalAdmission(
+  environment: UtsEnvironment,
+  workload: string,
+  routeScope: string,
+  tokenScope: string
+): boolean {
+  if (
+    routeScope === UTS_GUIDED_START_SCOPE ||
+    routeScope === UTS_GUIDED_CLAIM_SCOPE ||
+    routeScope === UTS_GUIDED_RESUME_SCOPE
+  ) {
+    return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
+  }
+  if (STS_CALLER_WORKLOADS[environment].internal.includes(workload)) return true;
+  return (
+    environment === 'production' &&
+    workload === PRODUCTION_WEB_WORKLOAD &&
+    tokenScope === routeScope &&
+    PRODUCTION_WEB_SCOPES.has(routeScope)
+  );
+}
+
+/**
+ * The STS environment a UTS environment verifies and admits STS tokens for: a local development
+ * deployment reads staging's STS, so it shares staging's issuer, key set and `env` claims.
+ */
+function stsEnvironmentOf(environment: UtsEnvironment): StsEnvironment {
+  return environment === 'development' ? 'staging' : environment;
+}
+
 /** The STS scopes of audience `uts`: the broker exchange and every `/internal/` route. */
 const UTS_STS_SCOPES = [
   ...new Set([
     UTS_TOKEN_EXCHANGE_STS_SCOPE,
     ...Object.values(UTS_SUBJECT_OPERATIONS).map(operation => operation.scope),
     UTS_ACCOUNT_IMPORT_SCOPE,
+    UTS_ACCOUNT_CHECK_SCOPE,
     UTS_AUTHORITY_SCOPE,
+    UTS_GUIDED_START_SCOPE,
+    UTS_GUIDED_CLAIM_SCOPE,
+    UTS_GUIDED_RESUME_SCOPE,
     UTS_APP_EVENTS_SCOPE,
     UTS_BOT_TOKEN_MINT_SCOPE,
   ]),
@@ -57,14 +114,15 @@ const RetryAfterSchema = z.coerce.number().int().positive();
 let held: { key: string; verifier: Verifier<false> } | null = null;
 
 function verifierFor(config: UtsConfig, jwks: (issuer: string) => JwksSource): Verifier<false> {
-  const issuer = STS_ISSUERS[config.environment];
-  const key = `${config.environment}|${issuer}`;
+  const environment = stsEnvironmentOf(config.environment);
+  const issuer = STS_ISSUERS[environment];
+  const key = `${environment}|${issuer}`;
   if (held?.key !== key) {
     held = {
       key,
       verifier: createVerifier({
         audience: UTS_ACCOUNT_AUDIENCE,
-        environment: config.environment,
+        environment,
         resourceMetadataUrl: `${config.endpoints.issuer}/.well-known/oauth-protected-resource`,
         sts: {
           issuer,
@@ -129,7 +187,9 @@ export function deployedStsCallers(
 } {
   const workloads = STS_CALLER_WORKLOADS[config.environment];
   const serviceTokenCheck =
-    (admits: (workload: string) => boolean): ServiceTokenVerifier =>
+    (
+      admits: (workload: string, routeScope: string, tokenScope: string) => boolean
+    ): ServiceTokenVerifier =>
     async (authorization, scope) => {
       if (authorization === null) return { status: 'missing' };
       const result = await verifyBearer(config, ctx, jwks, authorization, scope);
@@ -141,13 +201,20 @@ export function deployedStsCallers(
         return { status: result.status === 403 ? 'insufficient_scope' : 'invalid' };
       }
       if (result.caller.kind !== 'service') return { status: 'workload_refused', workload: null };
-      if (!admits(result.caller.workload)) {
+      // An STS verifier always answers an access token; read the token's one scope, which verify
+      // already required to equal the route's, for the production admission below.
+      if (
+        result.credential !== 'access_token' ||
+        !admits(result.caller.workload, scope, result.claims.scope)
+      ) {
         return { status: 'workload_refused', workload: result.caller.workload };
       }
       return { status: 'verified', workload: result.caller.workload };
     };
   return {
-    serviceTokens: serviceTokenCheck(workload => workloads.internal.includes(workload)),
+    serviceTokens: serviceTokenCheck((workload, routeScope, tokenScope) =>
+      internalAdmission(config.environment, workload, routeScope, tokenScope)
+    ),
     botTokenCallers: serviceTokenCheck(() => true),
     // An environment that admits no exchange caller does not offer the exchange
     // (`unsupported_grant_type`, and no `token-exchange` in its metadata).

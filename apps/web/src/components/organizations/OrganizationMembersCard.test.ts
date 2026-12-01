@@ -34,8 +34,8 @@ jest.mock('@/lib/trpc/utils', () => ({
   }),
 }));
 
-jest.mock('next-auth/react', () => ({
-  useSession: () => ({ data: { user: { id: 'viewer', email: 'viewer@example.com' } } }),
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => ({ id: 'viewer', email: 'viewer@example.com' }),
 }));
 
 jest.mock('@/lib/organizations/use-organization-read-only', () => ({

@@ -32,6 +32,9 @@ import {
 } from '@/lib/integrations/platforms/github/pr-observations';
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
+import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
+import { CONTROL_PLANE_PROCEDURE_BUDGET_MS } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
+import { rootRouter } from '@/routers/root-router';
 import {
   getPrLinkVerificationKey,
   parseGitHubOwnerRepo,
@@ -43,7 +46,10 @@ import type {
   fetchSessionMessagesPage as FetchSessionMessagesPageType,
 } from '@/lib/session-ingest-client';
 import { notifyCliSessionRenamed } from '@/lib/cloud-agent/session-events';
-import { ServiceFetchTimeoutError } from '@/lib/bounded-service-fetch';
+import {
+  CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+  ServiceFetchTimeoutError,
+} from '@/lib/bounded-service-fetch';
 import { captureException } from '@sentry/nextjs';
 
 function enableSupportAccess(enabled: boolean) {
@@ -85,8 +91,8 @@ jest.mock('@/lib/auth/kilo-token-signing', () => {
   const actual: Record<string, unknown> = jest.requireActual('@/lib/auth/kilo-token-signing');
   return {
     ...actual,
-    generateApiToken: jest.fn(() => 'test-api-token'),
-    generateInternalServiceToken: jest.fn(() => 'test-internal-token'),
+    generateApiToken: jest.fn(async () => 'test-api-token'),
+    generateInternalServiceToken: jest.fn(async () => 'test-internal-token'),
   };
 });
 
@@ -879,6 +885,86 @@ describe('cli-sessions-v2-router', () => {
       expect(fetchSessionMessagesPage).toHaveBeenCalledWith(sessionId, regularUser.id, {
         limit: 50,
       });
+    });
+
+    it('attributes a stalled history body to the existing outer deadline', async () => {
+      const startedBodyRead = Promise.withResolvers<void>();
+      const finishBody = Promise.withResolvers<void>();
+      const body = new ReadableStream<Uint8Array>(
+        {
+          async pull(controller) {
+            startedBodyRead.resolve();
+            await finishBody.promise;
+            controller.enqueue(
+              new TextEncoder().encode(
+                JSON.stringify({ success: true, kiloSessionId: sessionId, history: null })
+              )
+            );
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 }
+      );
+      const { fetchSessionMessagesPage: readPage } = jest.requireActual<{
+        fetchSessionMessagesPage: typeof FetchSessionMessagesPageType;
+      }>('@/lib/session-ingest-client');
+      fetchSessionMessagesPage.mockImplementationOnce(readPage);
+      const upstream = jest.spyOn(global, 'fetch').mockResolvedValue(new Response(body));
+      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      const path = 'cliSessionsV2.getSessionMessagesPage';
+      const url = new URL(`http://localhost/api/trpc/${path}`);
+      url.searchParams.set('input', JSON.stringify({ session_id: sessionId }));
+      const headersList = new Headers({
+        'x-kilo-client': 'mobile',
+        'x-kilo-app-platform': 'ios',
+        'x-kilo-app-version': '99.0.0',
+      });
+
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+      try {
+        const pending = fetchRequestHandler({
+          endpoint: '/api/trpc',
+          req: new Request(url, { headers: headersList }),
+          router: rootRouter,
+          createContext: () => ({ user: regularUser, headersList }),
+        });
+        let settled = false;
+        const observed = pending.then(response => {
+          settled = true;
+          return response;
+        });
+        const earlyResponse = await Promise.race([startedBodyRead.promise, observed]);
+        if (earlyResponse)
+          throw new Error(`HTTP ${earlyResponse.status} before the history body read`);
+        await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+        expect(settled).toBe(false);
+        await jest.advanceTimersByTimeAsync(
+          CONTROL_PLANE_PROCEDURE_BUDGET_MS - CONTROL_PLANE_UPSTREAM_BUDGET_MS
+        );
+
+        const response = await pending;
+        expect(response.status).toBe(500);
+        expect(await response.json()).toMatchObject({
+          error: {
+            message: 'Control-plane request timed out',
+            data: { code: 'INTERNAL_SERVER_ERROR' },
+          },
+        });
+        const deadline = log.mock.calls.find(
+          ([line]) => typeof line === 'string' && line.includes('"budget":"mobile_control_plane"')
+        );
+        expect(JSON.parse(String(deadline?.[0] ?? 'null'))).toMatchObject({
+          path,
+          stage: 'procedure',
+          budget: 'mobile_control_plane',
+          pendingPhase: 'session_ingest_history_body',
+        });
+      } finally {
+        finishBody.resolve();
+        jest.useRealTimers();
+        upstream.mockRestore();
+        log.mockRestore();
+      }
     });
 
     it('projects the parent session id so a client needs no second session read', async () => {

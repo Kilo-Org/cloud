@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { cookies } from 'next/headers';
 import { EncryptJWT, jwtDecrypt } from 'jose';
 import { z } from 'zod';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { ClaudeBillingOwnerSchema } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/payer-state';
 
 /**
@@ -31,10 +31,12 @@ const pendingSchema = z.object({
 
 export type ClaudeBillingPending = z.infer<typeof pendingSchema>;
 
-function encryptionKey(): Uint8Array {
+async function encryptionKey(): Promise<Uint8Array> {
   // A dedicated key derived from the session secret: the cookie is never a
   // session token, so it cannot be replayed as one.
-  return createHash('sha256').update(`claude-billing-pending:${NEXTAUTH_SECRET}`).digest();
+  return createHash('sha256')
+    .update(`claude-billing-pending:${await readNextAuthSecret()}`)
+    .digest();
 }
 
 async function sealJwt(pending: ClaudeBillingPending): Promise<string> {
@@ -43,7 +45,7 @@ async function sealJwt(pending: ClaudeBillingPending): Promise<string> {
     .setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
     .setIssuedAt(now)
     .setExpirationTime(now + PENDING_LIFETIME_SECONDS)
-    .encrypt(encryptionKey());
+    .encrypt(await encryptionKey());
 }
 
 export async function saveClaudeBillingPending(pending: ClaudeBillingPending): Promise<void> {
@@ -59,7 +61,7 @@ export async function saveClaudeBillingPending(pending: ClaudeBillingPending): P
 
 async function readSealedJwt(value: string): Promise<ClaudeBillingPending | null> {
   try {
-    const { payload } = await jwtDecrypt(value, encryptionKey());
+    const { payload } = await jwtDecrypt(value, await encryptionKey());
     const parsed = pendingSchema.safeParse(payload.pending);
     return parsed.success ? parsed.data : null;
   } catch {

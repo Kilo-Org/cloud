@@ -1,5 +1,5 @@
 import { decryptWithSymmetricKey, encryptWithSymmetricKey } from '@kilocode/encryption';
-import { USER_DELETION_ENCRYPTION_KEY } from '@/lib/web-config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 export class DeletionCryptoError extends Error {
   constructor(message: string) {
@@ -8,22 +8,35 @@ export class DeletionCryptoError extends Error {
   }
 }
 
-function encryptionKey(raw = USER_DELETION_ENCRYPTION_KEY): string {
+async function encryptionKey(): Promise<string> {
+  const raw = await readServerSecret('USER_DELETION_ENCRYPTION_KEY').catch(() => {
+    throw new Error('Deletion encryption credential unavailable');
+  });
   if (!raw.trim()) {
     throw new DeletionCryptoError('USER_DELETION_ENCRYPTION_KEY is not configured');
   }
   return raw.trim();
 }
 
-export function encryptDeletionResourceIds(ids: readonly string[], key = encryptionKey()): string {
+export async function encryptDeletionResourceIds(ids: readonly string[]): Promise<string> {
   if (ids.length === 0 || ids.length > 10) {
     throw new DeletionCryptoError('Deletion effect checkpoints may encrypt 1-10 resource IDs');
   }
-  return encryptWithSymmetricKey(JSON.stringify(ids), key);
+  return encryptWithSymmetricKey(JSON.stringify(ids), await encryptionKey());
 }
 
-export function decryptDeletionResourceIds(ciphertext: string, key = encryptionKey()): string[] {
-  const parsed: unknown = JSON.parse(decryptWithSymmetricKey(ciphertext, key));
+/**
+ * A malformed checkpoint throws `DeletionCryptoError`; a failed key read rejects with its own
+ * error, so a caller that tolerates a bad checkpoint does not also swallow an unreadable key.
+ */
+export async function decryptDeletionResourceIds(ciphertext: string): Promise<string[]> {
+  const key = await encryptionKey();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(decryptWithSymmetricKey(ciphertext, key));
+  } catch {
+    throw new DeletionCryptoError('Encrypted deletion resource IDs are malformed');
+  }
   if (
     !Array.isArray(parsed) ||
     parsed.length === 0 ||
@@ -35,15 +48,15 @@ export function decryptDeletionResourceIds(ciphertext: string, key = encryptionK
   return parsed;
 }
 
-export function encryptDeletionCredential(material: string, key = encryptionKey()): string {
+export async function encryptDeletionCredential(material: string): Promise<string> {
   if (!material) {
     throw new DeletionCryptoError('Cannot encrypt empty provider credential');
   }
-  return encryptWithSymmetricKey(material, key);
+  return encryptWithSymmetricKey(material, await encryptionKey());
 }
 
-export function decryptDeletionCredential(ciphertext: string, key = encryptionKey()): string {
-  const material = decryptWithSymmetricKey(ciphertext, key);
+export async function decryptDeletionCredential(ciphertext: string): Promise<string> {
+  const material = decryptWithSymmetricKey(ciphertext, await encryptionKey());
   if (!material) {
     throw new DeletionCryptoError('Decrypted provider credential is empty');
   }

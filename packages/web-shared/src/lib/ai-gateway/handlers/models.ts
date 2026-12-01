@@ -2,10 +2,9 @@ import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { getGatewayCatalogAuth } from './gateway-bearer';
 import {
-  getDirectByokCatalogModelIds,
+  getDirectByokCatalogServing,
   getDirectByokModelsForUser,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { organizationMemberCatalog, usableCustomRouters } from './organization-catalog';
@@ -45,18 +44,6 @@ async function modelResponse(
   );
 }
 
-async function tryGetUserFromAuth() {
-  try {
-    return await getUserFromAuth({
-      adminOnly: false,
-      expectedAudience: KILO_GATEWAY_AUDIENCE,
-    });
-  } catch (e) {
-    console.error('[tryGetUserFromAuth] failed to get user from auth', e);
-    return { user: null, organizationId: null };
-  }
-}
-
 /**
  * The personal catalog for a signed-in caller: the enhanced model list with the
  * auto-routing entries, that caller's BYOK availability and their usable custom
@@ -81,11 +68,11 @@ export async function getPersonalModelList(params: {
   }
   const models = await addAutoRoutingModels(data.data);
 
-  const [byokModels, enabledByokProviderIds, directByokCatalogModelIds, customRouters] =
+  const [byokModels, enabledByokProviderIds, directByokCatalogServing, customRouters] =
     await Promise.all([
       getDirectByokModelsForUser(user.id),
       getUserByokProviderIds(readDb, user.id),
-      getDirectByokCatalogModelIds({ type: 'user', id: user.id }),
+      getDirectByokCatalogServing({ type: 'user', id: user.id }),
       usableCustomRouters({ userId: user.id, organizationId: null, endpoint }),
     ]);
   const modelsWithByokAvailability = await tagClaudeBillingByokModels(
@@ -94,7 +81,7 @@ export async function getPersonalModelList(params: {
       { kiloUserId: user.id, organizationId: null },
       addDirectByokCatalogAvailability(
         await addUserByokAvailability(models, enabledByokProviderIds),
-        directByokCatalogModelIds
+        directByokCatalogServing
       )
     )
   );
@@ -116,7 +103,8 @@ export async function getPersonalModelList(params: {
 export async function handleModelsRequest(
   request: Request
 ): Promise<NextResponse<{ error: string; message?: string } | OpenRouterModelsResponse>> {
-  const auth = await tryGetUserFromAuth();
+  const auth = await getGatewayCatalogAuth(request.headers);
+  if (auth?.authFailedResponse) return auth.authFailedResponse;
   const countryCode = requestCountryCode(request.headers);
   try {
     if (auth?.organizationId && auth.user) {

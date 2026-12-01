@@ -1,9 +1,10 @@
 name: STS deployment watch health
 
 # Posts to Slack when the STS deployment watch (sts-deployment-watch.yml) has had no automatic
-# scheduled success on main for 45 minutes, or when this check fails, once per episode. It uses
-# only the job's GitHub token, so it keeps working when the watch's Cloudflare token is revoked or
-# rolled, its schedule stops, or its workflow breaks. The script and the checkout-failure fallback
+# scheduled success on main for 45 minutes, or when this check fails, once per episode. Its GitHub
+# token and GitHub-hosted webhook do not depend on STS or the watch's Cloudflare token, so it keeps
+# working when the token is revoked or rolled, the schedule stops, or the workflow breaks.
+# The script and the checkout-failure fallback
 # both read and write the same `sts-health-receipt` line, tied to the automatic scheduled success
 # id: `paged` needs that attempt's delivered Slack step success, `quiet` needs verification. A
 # healthy run writes an `armed` reset receipt, which re-arms the next episode; the concurrency group
@@ -24,17 +25,15 @@ concurrency:
 jobs:
   health:
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
-    # 10 not 5: the Blacksmith checkout's mirror refresh took ~400 s (3 x 120 s
-    # fetch attempts plus waits) in a slowdown, and that post step had no room in
-    # a 5 minute budget, which cancelled the health check and its Slack alert.
-    # The actions/checkout below drops the mirror refresh.
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     steps:
       # The check reads this commit's script only.
-      # actions/checkout has no Blacksmith mirror to refresh.
+      # Direct checkout leaves out the Blacksmith mirror's post step.
       - name: Checkout code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           # Nothing here pushes, and the repository is public.
           persist-credentials: false

@@ -48,8 +48,9 @@ import { z } from 'zod';
 import { isLoopbackHost } from './connection';
 import { startFakeSts } from './fake-sts';
 
-const feedUrl = z.url().parse(process.env.UTS_E2E_FEED_URL);
-const feedOffUrl = z.url().optional().parse(process.env.UTS_E2E_FEED_OFF_URL);
+const loopbackHttpUrl = z.url({ protocol: /^http$/ }).refine(url => isLoopbackHost(new URL(url)));
+const feedUrl = loopbackHttpUrl.parse(process.env.UTS_E2E_FEED_URL);
+const feedOffUrl = loopbackHttpUrl.optional().parse(process.env.UTS_E2E_FEED_OFF_URL);
 const adminUrl = z.url().parse(process.env.UTS_E2E_ADMIN_URL);
 if (!isLoopbackHost(new URL(adminUrl))) throw new Error('the end-to-end run uses a local database');
 const sts = await startFakeSts(z.coerce.number().int().parse(process.env.UTS_E2E_STS_PORT));
@@ -64,11 +65,15 @@ function log(step: string, detail: unknown, ok = true) {
   console.log(`${ok ? 'PASS' : 'FAIL'} ${step.padEnd(58)} ${JSON.stringify(detail)}`);
 }
 
-const url = (path: string) => new URL(path.replace(/^\//, ''), feedUrl).toString();
+const url = (path: string) => new URL(path, feedUrl).toString();
 
 async function get(path: string, headers: Record<string, string> = {}) {
   const started = performance.now();
-  const response = await fetch(url(path), { headers });
+  const response = await fetch(url(path), {
+    headers,
+    redirect: 'error',
+    signal: AbortSignal.timeout(6000),
+  });
   const body = new Uint8Array(await response.arrayBuffer());
   return { response, body, ms: Math.round(performance.now() - started) };
 }
@@ -125,7 +130,7 @@ async function refusals() {
     ['a workload the environment does not admit (o11y)', { workload: 'o11y' }, 403],
     ['another audience (uts)', { audience: 'uts' }, 403],
     ['another scope', { scope: 'uts-feed:revocation.write' }, 403],
-    ['another environment (staging)', { environment: 'staging' }, 401],
+    ['another environment (production)', { environment: 'production' }, 401],
     ['an expired token', { expired: true }, 401],
     ['a key the STS key set does not hold', { foreignKey: true }, 401],
   ] as const;
@@ -239,7 +244,7 @@ async function library(admin: pg.Client) {
   const verifier = createVerifier({
     audience: KILO_API_AUDIENCE,
     environment: 'development',
-    resourceMetadataUrl: `${feedUrl}.well-known/oauth-protected-resource`,
+    resourceMetadataUrl: url('/.well-known/oauth-protected-resource'),
     uts: {
       issuer: UTS_ENDPOINTS.development.issuer,
       jwks: httpJwksSource(new URL(feedUrl).origin),
@@ -321,8 +326,8 @@ async function library(admin: pg.Client) {
 async function verifyCost() {
   const verifier = createVerifier({
     audience: UTS_FEED_AUDIENCE,
-    environment: 'development',
-    resourceMetadataUrl: `${feedUrl}.well-known/oauth-protected-resource`,
+    environment: 'staging',
+    resourceMetadataUrl: url('/.well-known/oauth-protected-resource'),
     sts: {
       issuer: sts.issuer,
       jwks: httpJwksSource(sts.issuer),
@@ -348,8 +353,12 @@ async function verifyCost() {
 }
 
 async function switchedOff(offUrl: string) {
-  for (const path of ['revocation/head', 'revocation/bootstrap']) {
-    const response = await fetch(new URL(path, offUrl), { headers: await bearer() });
+  for (const path of ['/revocation/head', '/revocation/bootstrap']) {
+    const response = await fetch(new URL(path, offUrl), {
+      headers: await bearer(),
+      redirect: 'error',
+      signal: AbortSignal.timeout(6000),
+    });
     await response.body?.cancel();
     log(
       `switch off: ${path} answers 503 with Retry-After`,
@@ -366,9 +375,7 @@ async function main() {
   const web = await bearer();
   let ready = false;
   for (let attempt = 0; attempt < 120 && !ready; attempt += 1) {
-    const answer = await fetch(url('/revocation/head'), { headers: web });
-    await answer.body?.cancel();
-    ready = answer.status === 200;
+    ready = (await get('/revocation/head', web)).response.status === 200;
     if (!ready) await sleep(500);
   }
   log('feed serves a head to an admitted workload', { ready }, ready);

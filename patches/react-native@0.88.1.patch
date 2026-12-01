@@ -362,17 +362,3 @@ diff --git a/React/Fabric/Mounting/ComponentViews/Switch/RCTSwitchComponentView.
    static_cast<const SwitchEventEmitter &>(*_eventEmitter)
        .onChange(SwitchEventEmitter::OnChange{.value = static_cast<bool>(sender.on)});
  }
-diff --git a/ReactAndroid/src/main/java/com/facebook/react/animated/NativeAnimatedNodesManager.kt b/ReactAndroid/src/main/java/com/facebook/react/animated/NativeAnimatedNodesManager.kt
---- a/ReactAndroid/src/main/java/com/facebook/react/animated/NativeAnimatedNodesManager.kt
-+++ b/ReactAndroid/src/main/java/com/facebook/react/animated/NativeAnimatedNodesManager.kt
-@@ -151,8 +151,8 @@ public class NativeAnimatedNodesManager : EventDispatcherListener {
- 
-   @UiThread
-   public fun stopListeningToAnimatedNodeValue(tag: Int) {
--    val node = animatedNodes.get(tag)
--    if (node == null || node !is ValueAnimatedNode) {
-+    val node = animatedNodes.get(tag) ?: return
-+    if (node !is ValueAnimatedNode) {
-       throw JSApplicationIllegalArgumentException(
-           ("startListeningToAnimatedNodeValue: Animated node [${tag}] does not exist, or is not a 'value' node"),
-       )

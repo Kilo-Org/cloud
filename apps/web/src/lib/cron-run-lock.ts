@@ -4,6 +4,19 @@ import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { cronRunLockRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
+// Takes the lock, or confirms this run already holds it. The Upstash client retries a
+// request whose connection dropped, and a retry of a `SET NX` that was already applied
+// would otherwise read as another run holding the lock.
+const ACQUIRE_SCRIPT = `
+if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2]) then
+  return 1
+end
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return 1
+end
+return 0
+`;
+
 // Deletes the lock only while this run still owns it, so a run that outlived its TTL
 // cannot release the lock a later run holds.
 const RELEASE_SCRIPT = `
@@ -20,8 +33,8 @@ type Acquisition = 'acquired' | 'locked' | 'unavailable';
 async function acquire(name: string, token: string, ttlMs: number): Promise<Acquisition> {
   try {
     const redis = await getRedisClient();
-    const result = await redis.set(cronRunLockRedisKey(name), token, { nx: true, px: ttlMs });
-    return result === 'OK' ? 'acquired' : 'locked';
+    const result = await redis.eval(ACQUIRE_SCRIPT, [cronRunLockRedisKey(name)], [token, ttlMs]);
+    return Number(result) === 1 ? 'acquired' : 'locked';
   } catch {
     warnExceptInTest(JSON.stringify({ type: 'cron_run_lock_unavailable', name, stage: 'acquire' }));
     return 'unavailable';

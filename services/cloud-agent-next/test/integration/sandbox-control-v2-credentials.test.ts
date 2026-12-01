@@ -2194,6 +2194,48 @@ describe('SandboxControlV2 credentials (B3)', () => {
     expect((await readRouteRow(stub, SESSION))?.state).toBe('failed');
   });
 
+  it('renews expired legacy GitHub credentials when the app and author change', async () => {
+    const provider = createFakeProvider();
+    const broker = createFakeCredentialBroker();
+    const original = broker.issueGitHubSessionCapability.bind(broker);
+    const initialAuthor = { name: 'Initial Git Author', email: 'initial@example.com' };
+    const renewedAuthor = { name: 'Renewed Git Author', email: 'renewed@example.com' };
+    let appType: 'standard' | 'lite' = 'standard';
+    let gitAuthor = initialAuthor;
+    broker.issueGitHubSessionCapability = async params => ({
+      ...(await original(params)),
+      appType,
+      gitAuthor,
+    });
+    const stub = await setup(provider, broker);
+    const source = credentialsSource(SESSION);
+    delete source.githubAuthorization;
+    const { wrapper } = await prepareWarmRoute(stub, provider, prepareInput(SESSION, source));
+    const before = sessionCredentialGrantSchema.parse(
+      JSON.parse((await readRouteRow(stub, SESSION))?.grant ?? '{}')
+    );
+    expect(before.scm).toMatchObject({ githubAppType: 'standard', author: initialAuthor });
+
+    appType = 'lite';
+    gitAuthor = renewedAuthor;
+    await setGrantExpiry(stub, SESSION, Date.now() - 1);
+    expect(
+      await stub.deliver({ sessionId: SESSION, messages: [promptPayload('legacy-github-renewal')] })
+    ).toBe('sent');
+    expect((await wrapper.next())?.type).toBe('session.credentials');
+    expect((await wrapper.next())?.type).toBe('session.prompt');
+    const renewed = sessionCredentialGrantSchema.parse(
+      JSON.parse((await readRouteRow(stub, SESSION))?.grant ?? '{}')
+    );
+    expect(renewed.scm).toMatchObject({
+      alias: before.scm?.alias,
+      githubAppType: 'lite',
+      author: renewedAuthor,
+    });
+    expect(renewed.scm?.capability?.credential).toMatch(/^kgh2\./);
+    expect(renewed.scm?.githubTaskGrant).toBeUndefined();
+  });
+
   it('re-issues below one hour with fresh tokens and sends session.credentials before prompts', async () => {
     const provider = createFakeProvider();
     const broker = createFakeCredentialBroker();

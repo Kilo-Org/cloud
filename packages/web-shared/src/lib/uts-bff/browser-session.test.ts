@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, test } from '@jest/globals';
+import { jwtVerify } from 'jose';
 import {
   createFakeUts,
   generateKiloWebTestKey,
@@ -18,6 +19,7 @@ import {
   readBrowserSession,
   retiredNextAuthSessionCookies,
   safeReturnPath,
+  startBrowserRecovery,
   startBrowserSignIn,
   touchBrowserSession,
   type BrowserSessionSetup,
@@ -53,8 +55,17 @@ function parseSetCookie(header: string) {
 
 type Pending = { cookieHeader: string; state: string; verifier: string };
 
-function start(returnTo: string | null = '/profile', reauth = false): Pending & { location: URL } {
-  const { location, setCookie } = startBrowserSignIn(setup, returnTo, reauth);
+function start(returnTo: string | null = '/profile') {
+  return pendingOf(startBrowserSignIn(setup, returnTo));
+}
+
+function pendingOf({
+  location,
+  setCookie,
+}: {
+  location: string;
+  setCookie: string;
+}): Pending & { location: URL } {
   const { name, value } = parseSetCookie(setCookie);
   const transaction = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as {
     state: string;
@@ -225,11 +236,25 @@ describe('startBrowserSignIn', () => {
 describe('completeBrowserSignIn', () => {
   test('a recent-sign-in callback cannot replace the session with another account', async () => {
     const prior = await signIn();
-    const pending = start('/profile', true);
-    expect(pending.location.searchParams.get('max_age')).toBe('600');
-    expect(pending.location.searchParams.get('fresh_after')).toMatch(/^\d{13}$/);
+    const signed = await startBrowserRecovery(setup, '/profile');
+    if (signed === null) throw new Error('expected a signed recovery start');
+    const pending = pendingOf(signed);
+    const proof = pending.location.searchParams.get('recovery_request');
+    if (proof === null) throw new Error('expected a recovery request object');
+    const checked = await jwtVerify(proof, key.publicKey, {
+      audience: `${uts.issuer}/authorize`,
+      issuer: 'kilo-web',
+    });
+    expect(checked.protectedHeader.typ).toBe('kilo-web-recovery+jwt');
+    expect(checked.payload).toMatchObject({
+      sub: 'kilo-web',
+      state: pending.state,
+      code_challenge: pending.location.searchParams.get('code_challenge'),
+      fresh_after: expect.any(Number),
+    });
+    expect(pending.location.searchParams.has('fresh_after')).toBe(false);
     expect(pending.location.searchParams.has('login_hint')).toBe(false);
-    expect(pending.location.toString()).not.toContain(SUBJECT);
+    expect(JSON.stringify(checked.payload)).not.toContain(SUBJECT);
     const outcome = await completeBrowserSignIn(
       setup,
       callbackRequest({

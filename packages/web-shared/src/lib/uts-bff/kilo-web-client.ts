@@ -5,6 +5,10 @@ import {
   BrowserSessionReadSchema,
   BrowserSessionTokenSchema,
   SessionHandleSchema,
+  UTS_AUTHORIZE_PATH,
+  UTS_BROWSER_RECOVERY_GRANT_TYPE,
+  UTS_BROWSER_RECOVERY_REQUEST_PARAM,
+  type BrowserRecoveryBinding,
   UTS_BROWSER_SESSION_END_PATH,
   UTS_BROWSER_SESSION_READ_PATH,
   UTS_BROWSER_SESSION_READ_SCOPE,
@@ -17,6 +21,8 @@ import {
 import { z } from 'zod';
 import {
   signClientAssertion,
+  signBrowserRecoveryRequest,
+  type KiloWebSigningKey,
   type KiloWebSigningKeyAnswer,
   type KiloWebSigningKeyProvider,
 } from '@kilocode/web-shared/lib/uts-bff/kilo-web-key';
@@ -85,10 +91,16 @@ type AccountTokenTarget =
   | { scope: typeof UTS_BOT_KEYS_MANAGE_SCOPE; org: string };
 
 export type KiloWebClient = {
+  signRecoveryRequest(input: {
+    state: string;
+    codeChallenge: string;
+    freshAfterMs: number;
+  }): Promise<KiloWebOutcome<string>>;
   exchangeCode(input: {
     code: string;
     codeVerifier: string;
     redirectUri: string;
+    recovery?: BrowserRecoveryBinding & { request: string };
   }): Promise<KiloWebOutcome<{ handle: string; session: BrowserSession }>>;
   /** The live session a handle names. It moves no clock. */
   readSession(handle: string): Promise<KiloWebOutcome<BrowserSession>>;
@@ -154,13 +166,7 @@ export function createKiloWebClient(config: {
 }): KiloWebClient {
   const fetchImpl = config.fetch ?? fetch;
 
-  async function call<T>(
-    path: string,
-    fields: Record<string, string>,
-    schema: z.ZodType<T>
-  ): Promise<KiloWebOutcome<T>> {
-    // One budget covers the key read, signing, the request and the body.
-    const signal = AbortSignal.timeout(CALL_BUDGET_MS);
+  async function readSigningKey(signal: AbortSignal): Promise<KiloWebOutcome<KiloWebSigningKey>> {
     const expired = Promise.withResolvers<'timeout'>();
     signal.addEventListener('abort', () => expired.resolve('timeout'), { once: true });
     let key: KiloWebSigningKeyAnswer | 'timeout';
@@ -178,10 +184,23 @@ export function createKiloWebClient(config: {
     if (key.status === 'invalid') {
       return { kind: 'failed', reason: 'client_key_invalid', error: null, httpStatus: null };
     }
+    return { kind: 'ok', value: key.key };
+  }
+
+  async function call<T>(
+    path: string,
+    fields: Record<string, string>,
+    schema: z.ZodType<T>,
+    recovery?: BrowserRecoveryBinding
+  ): Promise<KiloWebOutcome<T>> {
+    // One budget covers the key read, signing, the request and the body.
+    const signal = AbortSignal.timeout(CALL_BUDGET_MS);
+    const key = await readSigningKey(signal);
+    if (key.kind !== 'ok') return key;
     const url = `${config.issuer}${path}`;
     let assertion: string;
     try {
-      assertion = await signClientAssertion(key.key, url);
+      assertion = await signClientAssertion(key.value, url, recovery);
     } catch {
       return { kind: 'failed', reason: 'client_key_invalid', error: null, httpStatus: null };
     }
@@ -285,16 +304,38 @@ export function createKiloWebClient(config: {
   }
 
   return {
-    async exchangeCode({ code, codeVerifier, redirectUri }) {
+    async signRecoveryRequest(input) {
+      const key = await readSigningKey(AbortSignal.timeout(CALL_BUDGET_MS));
+      if (key.kind !== 'ok') return key;
+      try {
+        return {
+          kind: 'ok',
+          value: await signBrowserRecoveryRequest(
+            key.value,
+            `${config.issuer}${UTS_AUTHORIZE_PATH}`,
+            input
+          ),
+        };
+      } catch {
+        return { kind: 'failed', reason: 'client_key_invalid', error: null, httpStatus: null };
+      }
+    },
+
+    async exchangeCode({ code, codeVerifier, redirectUri, recovery }) {
       const answer = await call(
         UTS_TOKEN_PATH,
         {
-          grant_type: 'authorization_code',
+          grant_type:
+            recovery === undefined ? 'authorization_code' : UTS_BROWSER_RECOVERY_GRANT_TYPE,
           code,
           redirect_uri: redirectUri,
           code_verifier: codeVerifier,
+          ...(recovery === undefined
+            ? {}
+            : { [UTS_BROWSER_RECOVERY_REQUEST_PARAM]: recovery.request }),
         },
-        BrowserSessionGrantSchema
+        BrowserSessionGrantSchema,
+        recovery === undefined ? undefined : { state: recovery.state, subject: recovery.subject }
       );
       if (answer.kind !== 'ok') return answer;
       if (!isUsableSession(answer.value)) return malformed();

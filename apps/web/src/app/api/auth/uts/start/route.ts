@@ -4,6 +4,7 @@ import {
   browserSessionSetup,
   isAppOriginRequest,
   isAppOriginSubmission,
+  startBrowserRecovery,
   startBrowserSignIn,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isSameOriginNavigation } from '@/lib/auth/same-origin';
@@ -96,7 +97,13 @@ export async function GET(request: NextRequest): Promise<Response> {
       const pending =
         reauth.length === 0
           ? startBrowserSignIn(setup, returnTo.length === 1 ? returnTo[0] : null)
-          : startBrowserSignIn(setup, returnTo.length === 1 ? returnTo[0] : null, true);
+          : await startBrowserRecovery(setup, returnTo.length === 1 ? returnTo[0] : null);
+      if (pending === null) {
+        return browserSessionResponse({
+          status: 503,
+          text: 'A new sign-in is unavailable. Your current session has not ended.',
+        });
+      }
       const state = new URL(pending.location).searchParams.get('state');
       if (state !== null) {
         await storeBrowserContinuation(

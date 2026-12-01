@@ -3,7 +3,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import {
   KILO_WEB_CLIENT_ID,
   UTS_AUTHORIZE_PATH,
-  UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+  UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_ENDPOINTS,
   firstPartyClient,
@@ -239,7 +239,11 @@ const TransactionSchema = z.strictObject({
   verifier: RandomValueSchema,
   return_to: z.string(),
   exp: z.int().positive(),
-  reauth: z.int().positive().optional(),
+  recovery_request: z
+    .string()
+    .max(1536)
+    .regex(/^[A-Za-z0-9_.-]+$/)
+    .optional(),
 });
 type Transaction = z.infer<typeof TransactionSchema>;
 
@@ -311,12 +315,7 @@ function transactionCookieName(setup: BrowserSessionSetup, state: string): strin
   return `${setup.cookies.transaction}-${state}`;
 }
 
-/** Redirect to the UTS authorization endpoint with a new transaction cookie. */
-export function startBrowserSignIn(
-  setup: BrowserSessionSetup,
-  returnTo: string | null,
-  reauth = false
-): { location: string; setCookie: string } {
+function prepareBrowserSignIn(setup: BrowserSessionSetup, returnTo: string | null) {
   const startedAt = Date.now();
   const transaction: Transaction = {
     v: 1,
@@ -324,8 +323,8 @@ export function startBrowserSignIn(
     verifier: randomValue(),
     return_to: (returnTo === null ? null : safeReturnPath(returnTo)) ?? '/',
     exp: Math.floor(startedAt / 1000) + TRANSACTION_LIFETIME_SECONDS,
-    ...(reauth ? { reauth: startedAt } : {}),
   };
+  const codeChallenge = createHash('sha256').update(transaction.verifier).digest('base64url');
   const query = new URLSearchParams({
     response_type: 'code',
     client_id: KILO_WEB_CLIENT_ID,
@@ -333,13 +332,17 @@ export function startBrowserSignIn(
     scope: UTS_BROWSER_SESSION_READ_SCOPE,
     resource: setup.issuer,
     state: transaction.state,
-    code_challenge: createHash('sha256').update(transaction.verifier).digest('base64url'),
+    code_challenge: codeChallenge,
     code_challenge_method: 'S256',
   });
-  if (reauth) {
-    query.set('max_age', String(UTS_BROWSER_REAUTH_MAX_AGE_SECONDS));
-    query.set('fresh_after', String(startedAt));
-  }
+  return { transaction, query, codeChallenge, startedAt };
+}
+
+function browserSignInRedirect(
+  setup: BrowserSessionSetup,
+  transaction: Transaction,
+  query: URLSearchParams
+) {
   return {
     location: `${setup.issuer}${UTS_AUTHORIZE_PATH}?${query}`,
     setCookie: cookie(
@@ -349,6 +352,25 @@ export function startBrowserSignIn(
       TRANSACTION_LIFETIME_SECONDS
     ),
   };
+}
+
+/** Redirect to the UTS authorization endpoint with a new transaction cookie. */
+export function startBrowserSignIn(setup: BrowserSessionSetup, returnTo: string | null) {
+  const { transaction, query } = prepareBrowserSignIn(setup, returnTo);
+  return browserSignInRedirect(setup, transaction, query);
+}
+
+/** Recovery fails before setting any transaction cookie if the BFF cannot sign its request. */
+export async function startBrowserRecovery(setup: BrowserSessionSetup, returnTo: string | null) {
+  const { transaction, query, codeChallenge, startedAt } = prepareBrowserSignIn(setup, returnTo);
+  const signed = await setup.client.signRecoveryRequest({
+    state: transaction.state,
+    codeChallenge,
+    freshAfterMs: startedAt,
+  });
+  if (signed.kind !== 'ok') return null;
+  query.set(UTS_BROWSER_RECOVERY_REQUEST_PARAM, signed.value);
+  return browserSignInRedirect(setup, { ...transaction, recovery_request: signed.value }, query);
 }
 
 /**
@@ -534,40 +556,33 @@ export async function completeBrowserSignIn(
     return restart('malformed_callback');
   }
 
+  const recoveryRequest = transaction.recovery_request;
   const reservation =
     reserve === undefined
       ? undefined
-      : await reserve(state, code, transaction.reauth === undefined ? undefined : true);
+      : await reserve(state, code, recoveryRequest === undefined ? undefined : true);
   if (reservation?.kind === 'retry') return retry('browser_authority_unavailable', null);
   if (reservation?.kind === 'stale') return restart('stale_authority');
-  if (transaction.reauth !== undefined && reservation?.reauthSubject === undefined)
+  const reauthSubject = reservation?.reauthSubject;
+  if ((recoveryRequest === undefined) !== (reauthSubject === undefined))
     return restart('stale_authority');
 
   const exchange = await setup.client.exchangeCode({
     code,
     codeVerifier: transaction.verifier,
     redirectUri: setup.redirectUri,
+    ...(recoveryRequest === undefined || reauthSubject === undefined
+      ? {}
+      : { recovery: { request: recoveryRequest, subject: reauthSubject, state } }),
   });
   if (exchange.kind === 'retryable') {
     return retry(exchange.reason, exchange.retryAfterSeconds);
   }
   if (exchange.kind !== 'ok') {
-    return {
-      kind: 'failed',
-      reason: 'exchange_failed',
-      code: failureCode(exchange),
-      setCookies: [clearTransaction],
-    };
-  }
-  const { handle, session } = exchange.value;
-  if (transaction.reauth !== undefined) {
-    const now = Math.floor(Date.now() / 1000);
     if (
-      session.subject !== reservation?.reauthSubject ||
-      // UTS enforces millisecond freshness; the BFF's signed-in response has second precision.
-      session.auth_time < Math.floor(transaction.reauth / 1000) ||
-      session.auth_time <= now - UTS_BROWSER_REAUTH_MAX_AGE_SECONDS ||
-      session.auth_time > now
+      reauthSubject !== undefined &&
+      exchange.kind === 'failed' &&
+      exchange.error === 'invalid_grant'
     ) {
       return {
         kind: 'failed',
@@ -576,6 +591,21 @@ export async function completeBrowserSignIn(
         setCookies: [clearTransaction],
       };
     }
+    return {
+      kind: 'failed',
+      reason: 'exchange_failed',
+      code: failureCode(exchange),
+      setCookies: [clearTransaction],
+    };
+  }
+  const { handle, session } = exchange.value;
+  if (reauthSubject !== undefined && session.subject !== reauthSubject) {
+    return {
+      kind: 'failed',
+      reason: 'account_refused',
+      code: 'reauth_not_confirmed',
+      setCookies: [clearTransaction],
+    };
   }
 
   let admission: BrowserSessionAdmission;

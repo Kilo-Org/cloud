@@ -5,7 +5,12 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { JtiUse } from '../../src/bff/client-auth';
-import { type WebSessionStore, identityStoreWebSessions } from '../../src/bff/store';
+import { browserRecoveryCodeChallenge } from '../../src/bff/client-auth';
+import {
+  type WebCodeInput,
+  type WebSessionStore,
+  identityStoreWebSessions,
+} from '../../src/bff/store';
 import { IdentityStore } from '../../src/db/client';
 import { type GrantStore, identityStoreGrants } from '../../src/grants/store';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
@@ -78,10 +83,14 @@ async function sessionRow(id: string) {
 
 type WebCode = { code: string; verifier: string; challenge: string };
 
-async function issueWebCode(accountId: string, browserSessionId: string): Promise<WebCode> {
+async function issueWebCode(
+  accountId: string,
+  browserSessionId: string,
+  options: { authTime?: Date; codeChallenge?: string } = {}
+): Promise<WebCode> {
   const code = token();
   const verifier = token();
-  const challenge = sha256(verifier).toString('base64url');
+  const challenge = options.codeChallenge ?? sha256(verifier).toString('base64url');
   const outcome = await grants.issueCode({
     environment,
     codeHash: sha256(code),
@@ -93,7 +102,7 @@ async function issueWebCode(accountId: string, browserSessionId: string): Promis
     scopes: [SCOPE],
     orgId: null,
     codeChallenge: challenge,
-    authTime: new Date(Date.now() - 120_000),
+    authTime: options.authTime ?? new Date(Date.now() - 120_000),
     amr: ['oauth'],
   });
   expect(outcome).toEqual({ outcome: 'issued', orgRole: null });
@@ -103,18 +112,24 @@ async function issueWebCode(accountId: string, browserSessionId: string): Promis
 function exchange(
   code: WebCode,
   handle: string,
-  overrides: { jti?: string; redirect?: string } = {}
+  overrides: {
+    jti?: string;
+    redirect?: string;
+    challenge?: string;
+    recovery?: WebCodeInput['recovery'];
+  } = {}
 ) {
   return sessions.exchangeCode({
     environment,
     codeHash: sha256(code.code),
     clientId: 'kilo-web',
     redirectUri: overrides.redirect ?? REDIRECT,
-    codeChallenge: code.challenge,
+    codeChallenge: overrides.challenge ?? code.challenge,
     assertion: assertion(overrides.jti),
     handleHash: sha256(handle),
     scopes: null,
     resources: null,
+    ...(overrides.recovery === undefined ? {} : { recovery: overrides.recovery }),
   });
 }
 
@@ -167,6 +182,82 @@ async function grantStatus(grantId: string): Promise<string> {
 }
 
 describe('kilo-web code exchange', () => {
+  it('leaves the code and old handle unchanged on a recovery binding or same-second freshness refusal', async () => {
+    const prior = await webSession();
+    const freshAfter = new Date(Math.floor(Date.now() / 1000) * 1000 - 1_000 + 500);
+    const after = new Date(freshAfter.getTime() + 1);
+    const before = new Date(freshAfter.getTime() - 1);
+    const setSessionTime = (time: Date) =>
+      owner.query('UPDATE uts.browser_sessions SET auth_time = $1 WHERE id = $2', [
+        time,
+        prior.sessionId,
+      ]);
+    await setSessionTime(after);
+    const challenge = await browserRecoveryCodeChallenge('first-signed-request');
+    const pending = await issueWebCode(prior.accountId, prior.sessionId, {
+      authTime: after,
+      codeChallenge: challenge,
+    });
+    const recovery = { subject: prior.accountId, freshAfter };
+    const replacement = token();
+    const handleBefore = await sessionRow(prior.sessionId);
+    const issuanceBefore = (await auditRows(prior.accountId)).filter(
+      row => row.type === 'ai.kilo.uts.token.issued'
+    );
+    async function expectUnchanged(candidate: WebCode) {
+      const codeState = await owner.query(
+        'SELECT status, consumed_at FROM uts.authorization_codes WHERE code_hash = $1',
+        [sha256(candidate.code)]
+      );
+      expect(codeState.rows).toEqual([{ status: 'issued', consumed_at: null }]);
+      expect(await sessionRow(prior.sessionId)).toEqual(handleBefore);
+      expect(await sessions.read(handleInput(prior.handle))).toMatchObject({ outcome: 'active' });
+      expect(
+        (await auditRows(prior.accountId)).filter(row => row.type === 'ai.kilo.uts.token.issued')
+      ).toEqual(issuanceBefore);
+    }
+
+    expect(
+      await exchange(pending, replacement, {
+        challenge: sha256(pending.verifier).toString('base64url'),
+      })
+    ).toEqual({ outcome: 'invalid_grant' });
+    await expectUnchanged(pending);
+    expect(
+      await exchange(pending, replacement, {
+        recovery,
+        challenge: await browserRecoveryCodeChallenge('different-signed-request'),
+      })
+    ).toEqual({ outcome: 'invalid_grant' });
+    await expectUnchanged(pending);
+    expect(
+      await exchange(pending, replacement, {
+        recovery: { ...recovery, subject: 'another-account' },
+      })
+    ).toEqual({ outcome: 'invalid_grant' });
+    await expectUnchanged(pending);
+
+    await setSessionTime(before);
+    const stale = await issueWebCode(prior.accountId, prior.sessionId, {
+      authTime: before,
+      codeChallenge: challenge,
+    });
+    expect(Math.floor(before.getTime() / 1000)).toBe(Math.floor(freshAfter.getTime() / 1000));
+    expect(await exchange(stale, replacement, { recovery })).toEqual({ outcome: 'invalid_grant' });
+    await expectUnchanged(stale);
+    expect(await exchange(pending, replacement, { recovery })).toEqual({
+      outcome: 'invalid_grant',
+    });
+    await expectUnchanged(pending);
+
+    await setSessionTime(after);
+    expect(await exchange(pending, replacement, { recovery })).toMatchObject({
+      outcome: 'issued',
+      subjectId: prior.accountId,
+    });
+    expect(await sessions.read(handleInput(replacement))).toMatchObject({ outcome: 'active' });
+  });
+
   it('puts a handle on the browser session the code names and audits the tokens', async () => {
     const accountId = await insertAccount(owner);
     const sessionId = await insertBrowserSession(owner, accountId);

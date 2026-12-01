@@ -552,8 +552,8 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     verified_identities: [
       {
         provider: 'openai',
-        provider_subject: 'public-openai',
-        legacy_provider_subject: 'https://auth.openai.com#public-openai',
+        provider_subject: 'public-openai-replay',
+        legacy_provider_subject: 'https://auth.openai.com#public-openai-replay',
         verified_email: null,
         workos_connection_id: null,
         linked_at: '2025-03-04T05:06:07.000Z',
@@ -604,7 +604,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
   expect(
     await operator.importAccount(mailboxSnapshot(ordinaryId, 'guided.ordinary@example.test'))
   ).toEqual(denied);
-  expect(await operator.checkAccount(ordinaryId)).toBeNull();
+  expect(await operator.checkAccount(ordinaryId)).toEqual({ exists: false });
 
   // The authorized exact mailbox replay reaches SQL 0035 without an email method.
   const mailboxId = randomUUID();
@@ -626,7 +626,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
         [mailboxId]
       )
     ).rows
-  ).toEqual([{ provider: 'openai', provider_subject: 'public-openai' }]);
+  ).toEqual([{ provider: 'openai', provider_subject: 'public-openai-replay' }]);
   expect(
     (
       await owner.query('SELECT 1 FROM uts.guided_mailbox_import_proofs WHERE account_id = $1', [
@@ -651,7 +651,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
   );
   expect(staleResponse?.status).toBe(409);
   expect(await staleResponse?.json()).toEqual(denied);
-  expect(await operator.checkAccount(staleId)).toBeNull();
+  expect(await operator.checkAccount(staleId)).toEqual({ exists: false });
 
   // Only the exact mailbox mode replaces the mailbox predicate; the exact alias mode does not.
   continuity = makeContinuity(qualified);

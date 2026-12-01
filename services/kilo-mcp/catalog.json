@@ -32477,6 +32477,33 @@
             "type": "string"
           }
         },
+        "model_changes": {
+          "type": "object",
+          "properties": {
+            "enable": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "disable": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "enable",
+            "disable"
+          ]
+        },
+        "model_allow_list": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "model_deny_list": {
           "type": "array",
           "items": {
@@ -32494,9 +32521,11 @@
       "updateallowlists",
       "organizationid",
       "provider_allow_list",
+      "model_changes",
+      "model_allow_list",
       "model_deny_list"
     ],
-    "searchBlob": "organizations.settings.updateAllowLists Set which model providers are allowed and which models are blocked for an organization. Use to restrict model access for enterprise plans. organizations settings updateallowlists organizationid provider_allow_list model_deny_list organizationId provider_allow_list model_deny_list"
+    "searchBlob": "organizations.settings.updateAllowLists Set which model providers are allowed and which models are blocked for an organization. Use to restrict model access for enterprise plans. organizations settings updateallowlists organizationid provider_allow_list model_changes model_allow_list model_deny_list organizationId provider_allow_list model_changes model_allow_list model_deny_list"
   },
   "organizations.settings.updateDataCollection": {
     "path": "organizations.settings.updateDataCollection",

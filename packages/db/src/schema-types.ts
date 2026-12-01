@@ -1869,14 +1869,28 @@ const OrganizationSettingsSchema = z.object({
   // both. See `evaluateEffectiveModelAccessPolicy` in
   // `packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.server.ts`.
   provider_allow_list: z.array(z.string()).optional(),
+  // Obsolete: the provider deny list that `provider_allow_list` replaced in #2826; nothing reads it.
+  // Kept in the schema so that settings writes, which parse through this schema, do not drop the
+  // values organizations still carry.
+  provider_deny_list: z.array(z.string()).optional(),
+  // Obsolete: the migration marker #2826 used to trust `provider_allow_list`, removed in #2861;
+  // nothing reads it. Kept for the same reason as `provider_deny_list`.
+  provider_policy_mode: z.literal('allow').optional(),
 
+  // Obsolete: replaced by `model_allow_list`, which is authoritative. Writers still keep it derived
+  // from that list (the catalog models the organization has seen that are not on it, plus older
+  // entries outside the catalog) for the forms, audit diffs and older mobile builds, and use it to
+  // tell disabled models from ones the organization has not seen yet. No access decision reads it
+  // once `model_allow_list` is initialized, and new code must not depend on it; it is removed once
+  // older clients no longer send it and the "seen" record has a replacement. See `apps/web/src/lib/organizations/model-allow-list.ts`.
   model_deny_list: z.array(z.string()).optional(),
 
-  // Populated ahead of switching enforcement from `model_deny_list` to an allow list, and
-  // not read for access decisions yet. For an enterprise organization it holds the sorted,
-  // normalized ids of the current models catalog minus `model_deny_list`, independent of
-  // `provider_allow_list`. Trusted only when `model_allow_list_version` is set; otherwise it is
-  // not initialized yet. See `apps/web/src/lib/organizations/model-allow-list.ts`.
+  // The sorted, normalized ids of the current models catalog an enterprise organization may use,
+  // independent of `provider_allow_list`. It is authoritative: model access is enforced from it,
+  // whatever `disable_new_models` says. Trusted only when `model_allow_list_version` is set;
+  // otherwise it is not initialized yet and `model_deny_list` applies. See
+  // `packages/web-shared/src/lib/organizations/organization-model-allow-list.ts` and
+  // `apps/web/src/lib/organizations/model-allow-list.ts`.
   model_allow_list: z.array(z.string()).optional(),
   // Marker for `model_allow_list`. The key was used before, with different semantics, by a
   // feature removed in April 2026, so some organizations still carry stale values. Every writer
@@ -1939,10 +1953,10 @@ const OrganizationSettingsSchema = z.object({
   // lets members of that domain link sign-in methods other than SSO. Absent
   // means members can not link them.
   allow_non_sso_sign_in_methods: z.boolean().optional(),
-  // Enterprise-only advanced policy, independent of `gateway_settings`. When true, the provider
-  // sync adds models that become newly available to the organization to `model_deny_list`, so
-  // they stay out of `model_allow_list`, and records them in the audit log. See
-  // `apps/web/src/lib/organizations/auto-model-change-log.ts`.
+  // Enterprise-only advanced policy, independent of `gateway_settings`. Models new to the catalog
+  // are added to `model_allow_list` unless this is true; then they are put on `model_deny_list`
+  // instead, and the ones that become available to the organization are recorded in the audit log.
+  // See `apps/web/src/lib/organizations/auto-model-change-log.ts`.
   disable_new_models: z.boolean().optional(),
 });
 

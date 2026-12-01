@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './app';
+import { UtsApp } from './uts-app';
 
 const root = document.querySelector('#root');
 
@@ -19,10 +20,12 @@ const queryClient = new QueryClient({
   },
 });
 
+const SidePanelApp = import.meta.env.VITE_EXTENSION_TOKEN_ISSUER === 'uts' ? UtsApp : App;
+
 createRoot(root).render(
   <React.StrictMode>
     <QueryClientProvider client={queryClient}>
-      <App />
+      <SidePanelApp />
     </QueryClientProvider>
   </React.StrictMode>
 );

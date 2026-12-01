@@ -98,6 +98,7 @@ export default defineConfig({
       'packages/app-shared/src/**',
       'packages/cloud-agent-sdk/src/**',
       'packages/session-ingest-contracts/src/**',
+      'packages/uts-contracts/src/**',
     ],
     sourcesRoot: '../..',
   },

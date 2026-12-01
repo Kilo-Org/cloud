@@ -86,10 +86,11 @@ export type UtsScopeEntry = {
   consentText: string | null;
 };
 
-/** The web BFF, the CLI and the mobile app; `clients.ts` registers all three. */
+/** The first-party clients registered in `clients.ts`. */
 const BFF = 'kilo-web';
 const CLI = 'kilo-cli';
 const MOBILE = 'kilo-mobile';
+const EXTENSION = 'kilo-extension';
 
 /** Scopes that hand out a one-shot capability (an export, a disconnect) live 5 minutes. */
 const SHORT_LIFETIME_SECONDS = 300;
@@ -235,7 +236,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_API_PROFILE_READ_SCOPE]: {
     audience: KILO_API_AUDIENCE,
     maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
-    allowedClients: [CLI],
+    allowedClients: [CLI, EXTENSION],
     subjects: { kind: 'any_user' },
     thirdPartySafe: false,
     stepUp: false,

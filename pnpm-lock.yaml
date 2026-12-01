@@ -448,6 +448,9 @@ importers:
       '@kilocode/trpc':
         specifier: workspace:*
         version: link:../../packages/trpc
+      '@kilocode/uts-contracts':
+        specifier: workspace:*
+        version: link:../../packages/uts-contracts
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
         version: 1.32.2(@cfworker/json-schema@4.1.6)(zod@4.6.7)

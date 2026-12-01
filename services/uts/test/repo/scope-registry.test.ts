@@ -110,12 +110,12 @@ describe('the UTS scope registry', () => {
     ).toBe(UTS_PROBE_READ_SCOPE);
   });
 
-  it('lists the Kilo API profile scope for the CLI and for PATs, and a PAT may carry it', () => {
+  it('lists the Kilo API profile scope for the CLI and browser extension, and a PAT may carry it', () => {
     const entry = utsScopeEntry(KILO_API_PROFILE_READ_SCOPE);
     expect(entry).toEqual({
       audience: 'kilo-api',
       maxLifetimeSeconds: 600,
-      allowedClients: ['kilo-cli'],
+      allowedClients: ['kilo-cli', 'kilo-extension'],
       subjects: { kind: 'any_user' },
       thirdPartySafe: false,
       stepUp: false,
@@ -130,6 +130,14 @@ describe('the UTS scope registry', () => {
     });
     expect(scopeRegistryProblems({ [KILO_API_PROFILE_READ_SCOPE]: entry ?? base })).toEqual([]);
     expect(credentialScopeCheck(KILO_API_PROFILE_READ_SCOPE, null)).toEqual({ status: 'allowed' });
+  });
+
+  it('lets the browser extension request only the profile scope', () => {
+    expect(
+      Object.entries(UTS_SCOPE_REGISTRY)
+        .filter(([, entry]) => entry.allowedClients.includes('kilo-extension'))
+        .map(([scope]) => scope)
+    ).toEqual([KILO_API_PROFILE_READ_SCOPE]);
   });
 
   it('lists the one AI gateway scope for the CLI and the mobile app, 10 minutes, PAT-eligible', () => {
@@ -739,6 +747,15 @@ describe('first-party clients', () => {
     [
       'a desktop client on a private-use URI',
       { clientClass: 'desktop', attestation: 'none', clientId: 'kilo-cli' },
+    ],
+    [
+      'a non-extension public client with an HTTPS redirect',
+      {
+        clientClass: 'desktop',
+        attestation: 'none',
+        clientId: 'kilo-cli',
+        redirect: { kind: 'https' },
+      },
     ],
   ] as const)('refuse %s', (_name, overrides) => {
     expect(firstPartyClientProblems([native({})])).toEqual([]);

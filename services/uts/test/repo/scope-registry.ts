@@ -1,4 +1,5 @@
 import {
+  KILO_EXTENSION_CLIENT_ID,
   THIRD_PARTY_CLIENTS,
   UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
   UTS_CREDENTIAL_SCOPES,
@@ -140,9 +141,9 @@ const PRIVATE_USE_REDIRECT = /^[a-z][a-z0-9-]*(\.[a-z0-9-]+)+:\/[a-z0-9_-]+(\/[a
 /**
  * The rules every first-party client follows (design 5.5, 5.9), one message per broken rule:
  * - client ids are unique;
- * - a public native client receives its code on a loopback path (desktop, RFC 8252 section 7.3)
- *   or one private-use-scheme URI with a reverse-domain scheme (mobile, RFC 8252 section 7.1), and
- *   a mobile client needs device attestation (design 5.5);
+ * - the public extension client receives its code on a browser-owned HTTPS redirect;
+ * - other public native clients use a loopback path (desktop, RFC 8252 section 7.3) or one
+ *   reverse-domain-private-use URI (mobile, section 7.1); a mobile client needs attestation;
  * - a confidential web client authenticates with a private-key JWT, and every environment lists at
  *   least one redirect URI: an exact URL with a path and no query or fragment, HTTPS in staging and
  *   production, and HTTPS or a loopback origin in development.
@@ -156,7 +157,11 @@ export function firstPartyClientProblems(clients: readonly UtsFirstPartyClient[]
     const problem = (text: string) => problems.push(`${client.clientId}: ${text}`);
     if (client.kind === 'public_native') {
       const { redirect } = client;
-      if (client.clientClass === 'desktop') {
+      if (client.clientId === KILO_EXTENSION_CLIENT_ID) {
+        if (client.clientClass !== 'desktop' || redirect.kind !== 'https') {
+          problem('the browser extension uses HTTPS redirects and desktop grant lifetimes');
+        }
+      } else if (client.clientClass === 'desktop') {
         if (redirect.kind !== 'loopback' || !/^\/[a-z0-9/_-]*$/.test(redirect.path)) {
           problem('a desktop client receives its code on a loopback path');
         }

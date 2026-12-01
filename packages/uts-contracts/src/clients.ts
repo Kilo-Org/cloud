@@ -5,8 +5,8 @@ import { KILO_API_AUDIENCE } from './scopes';
 /**
  * UTS first-party clients (design 5.5, 5.9): pre-registered with a fixed client id. A public
  * native client authenticates with PKCE and a DPoP-bound grant and receives its code on a loopback
- * address (desktop, RFC 8252 section 7.3) or one private-use-scheme URI (mobile, RFC 8252 section
- * 7.1). A confidential web client is a backend (the web BFF) that authenticates to the token
+ * address (desktop), a private-use-scheme URI (mobile), or a browser-owned HTTPS URI (extension).
+ * A confidential web client is a backend (the web BFF) that authenticates to the token
  * endpoint with a private-key JWT (RFC 7523, `private_key_jwt`) and receives its code on exact
  * HTTPS redirect URIs, one set per environment. The scope registry's `allowedClients` names these
  * ids; the authorization endpoint serves a client once it moves to UTS.
@@ -18,7 +18,10 @@ export type UtsFirstPartyClient =
       name: string;
       /** Sets the refresh grant's lifetimes (design 5.3). */
       clientClass: 'desktop' | 'mobile';
-      redirect: { kind: 'loopback'; path: string } | { kind: 'private_use_scheme'; uri: string };
+      redirect:
+        | { kind: 'loopback'; path: string }
+        | { kind: 'private_use_scheme'; uri: string }
+        | { kind: 'https' };
       /**
        * `required`: design 5.5 asks the client for device attestation (`attestation.ts`), so the
        * authorization endpoint serves it only where the environment's attestation config is
@@ -43,6 +46,19 @@ export const KILO_WEB_CLIENT_ID = 'kilo-web';
 
 /** The mobile app, which signs in through the system browser (design 5.5). */
 export const KILO_MOBILE_CLIENT_ID = 'kilo-mobile';
+
+export const KILO_EXTENSION_CLIENT_ID = 'kilo-extension';
+export const KILO_EXTENSION_CALLBACK_PATH = 'kilo-account';
+
+const extensionRedirect = new RegExp(
+  `^https://(?:[a-p]{32}\\.chromiumapp\\.org|[a-f0-9]{40}\\.extensions\\.allizom\\.org)/${KILO_EXTENSION_CALLBACK_PATH}$`,
+  'u'
+);
+
+/** The browser-owned callback shape. Admission also requires an exact registered URI. */
+export function isKiloExtensionRedirect(uri: string): boolean {
+  return extensionRedirect.test(uri) && URL.parse(uri)?.href === uri;
+}
 
 /** Where the web BFF receives the authorization code, on its own origin. */
 export const KILO_WEB_CALLBACK_PATH = '/api/auth/uts/callback';
@@ -80,6 +96,14 @@ export const UTS_FIRST_PARTY_CLIENTS: readonly UtsFirstPartyClient[] = [
     clientClass: 'mobile',
     redirect: { kind: 'private_use_scheme', uri: 'com.kilocode.kiloapp:/oauth/callback' },
     attestation: 'required',
+  },
+  {
+    kind: 'public_native',
+    clientId: KILO_EXTENSION_CLIENT_ID,
+    name: 'Kilo browser extension',
+    clientClass: 'desktop',
+    redirect: { kind: 'https' },
+    attestation: 'none',
   },
 ];
 

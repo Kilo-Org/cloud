@@ -382,6 +382,32 @@ describe('clients', () => {
     expect(allowed('http://127.0.0.1:4100/callback')).toBe(false);
   });
 
+  it('admits only enrolled extension callbacks and only in development', () => {
+    const identity = identifyClient('kilo-extension');
+    if (identity.kind !== 'first_party') throw new Error('kilo-extension is first-party');
+    const chrome = 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/kilo-account';
+    const firefox =
+      'https://0123456789abcdef0123456789abcdef01234567.extensions.allizom.org/kilo-account';
+    const extensionRedirectUris = [chrome, firefox];
+    const config = { environment: 'development' as const, extensionRedirectUris };
+    expect(identity.client).toMatchObject({ clientClass: 'desktop', deviceGrant: false });
+    for (const redirect of extensionRedirectUris) {
+      expect(isRegisteredRedirect(identity.client, redirect, config)).toBe(true);
+      expect(isRegisteredRedirect(identity.client, redirect)).toBe(false);
+      expect(
+        isRegisteredRedirect(identity.client, redirect, { ...config, environment: 'staging' })
+      ).toBe(false);
+      expect(
+        isRegisteredRedirect(identity.client, redirect, { ...config, environment: 'production' })
+      ).toBe(false);
+      expect(isRegisteredRedirect(identity.client, `${redirect}/`, config)).toBe(false);
+      expect(isRegisteredRedirect(identity.client, `${redirect}?x=1`, config)).toBe(false);
+    }
+    expect(isRegisteredRedirect(identity.client, chrome.replace('abcd', 'bbbb'), config)).toBe(
+      false
+    );
+  });
+
   it('serve the mobile app, which needs device attestation, only where the policy allows it', () => {
     const mobile = identifyClient('kilo-mobile');
     const cli = identifyClient('kilo-cli');

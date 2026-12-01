@@ -43,7 +43,12 @@ export function bundleDeliveredEvent(input: {
   workload: WorkloadName;
   etag: string;
   stale: boolean;
-  secrets: { name: SecretName; version: number }[];
+  secrets: {
+    name: SecretName;
+    version: number;
+    source?: 'own' | 'shared';
+    sharedTarget?: SecretName;
+  }[];
   missing: SecretName[];
   /** The GitHub run a CI caller's verified token names; per-run claims appear on no refusal row. */
   run: GithubRun | null;
@@ -68,6 +73,11 @@ export function bundleDeliveredEvent(input: {
         secretCount: input.secrets.length,
         secrets: input.secrets.map(secret => `${secret.name}:${secret.version}`),
         missing: [...input.missing],
+        sources: input.secrets.map(secret =>
+          secret.sharedTarget === undefined
+            ? (secret.source ?? 'unknown')
+            : `ref:/shared/${secret.sharedTarget}`
+        ),
         ...runAttributes(input.run),
       },
     },
@@ -119,8 +129,8 @@ export function bundleDeniedEvent(input: {
 }
 
 /**
- * The manager returned a value in secret-reference syntax. STS kept the last good copy of that
- * one secret (or none) and records the name and version only (design 4.2).
+ * The manager returned a reference STS could not resolve. STS kept the last good copy of that one
+ * secret (or none) and records the name and version only (design 4.2).
  */
 export function managerReferenceRefusedEvent(input: {
   environment: StsEnvironment;
@@ -140,7 +150,7 @@ export function managerReferenceRefusedEvent(input: {
       classUid: OCSF_CLASS.apiActivity,
       activityId: OCSF_API_ACTIVITY.read,
       outcome: 'failure',
-      outcomeDetail: 'secret value uses reference syntax',
+      outcomeDetail: 'secret reference refused',
       actor: { kind: 'system', id: `sts:${input.environment}` },
       attributes: {
         environment: input.environment,
@@ -148,6 +158,39 @@ export function managerReferenceRefusedEvent(input: {
         secret: input.name.slice(0, 512),
         version: input.version,
         keptLastGood: input.keptLastGood,
+      },
+    },
+  });
+}
+
+export function managerDuplicateValuesEvent(input: {
+  environment: StsEnvironment;
+  groups: string[][];
+  resolvedReferences: string[];
+}): AuditEvent {
+  const members = input.groups.flatMap((group, index) => group.map(row => `${index + 1}:${row}`));
+  const membersTruncated = members.length > 256 || members.some(row => row.length > 256);
+  const referencesTruncated =
+    input.resolvedReferences.length > 256 || input.resolvedReferences.some(row => row.length > 256);
+  return AuditEventSchema.parse({
+    specversion: '1.0',
+    id: crypto.randomUUID(),
+    source: stsSource(input.environment),
+    type: 'ai.kilo.sts.manager.duplicate_values',
+    time: new Date().toISOString(),
+    datacontenttype: 'application/json',
+    data: {
+      classUid: OCSF_CLASS.apiActivity,
+      activityId: OCSF_API_ACTIVITY.read,
+      outcome: 'success',
+      actor: { kind: 'system', id: `sts:${input.environment}` },
+      attributes: {
+        environment: input.environment,
+        count: input.groups.length,
+        duplicateGroups: members.slice(0, 256).map(row => row.slice(0, 256)),
+        duplicateGroupsTruncated: membersTruncated,
+        resolvedReferences: input.resolvedReferences.slice(0, 256).map(row => row.slice(0, 256)),
+        resolvedReferencesTruncated: referencesTruncated,
       },
     },
   });
@@ -186,6 +229,8 @@ export function policyChangedEvent(input: {
   previousPolicyHash: string | null;
   previous: PolicySnapshotEntry[];
   current: PolicySnapshotEntry[];
+  previousAliases: readonly string[] | null;
+  currentAliases: readonly string[];
 }): AuditEvent {
   const workloads = diff(
     new Set(input.previous.map(entry => entry.workload)),
@@ -198,6 +243,11 @@ export function policyChangedEvent(input: {
   );
   const scopes = diff(grantKeys(input.previous, 'scopes'), grantKeys(input.current, 'scopes'));
   const dynamic = diff(grantKeys(input.previous, 'dynamic'), grantKeys(input.current, 'dynamic'));
+  const aliases = diff(new Set(input.previousAliases ?? []), new Set(input.currentAliases));
+  const aliasesTruncated =
+    aliases.truncated ||
+    aliases.added.some(entry => entry.length > 256) ||
+    aliases.removed.some(entry => entry.length > 256);
 
   return AuditEventSchema.parse({
     specversion: '1.0',
@@ -220,6 +270,10 @@ export function policyChangedEvent(input: {
         removedWorkloads: workloads.removed,
         addedSecrets: secrets.added,
         removedSecrets: secrets.removed,
+        addedAliases: aliases.added.map(entry => entry.slice(0, 256)),
+        removedAliases: aliases.removed.map(entry => entry.slice(0, 256)),
+        aliasesTruncated,
+        aliasBaselineUnknown: input.previousAliases === null,
         addedAudiences: audiences.added,
         removedAudiences: audiences.removed,
         addedScopes: scopes.added,

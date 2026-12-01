@@ -52,9 +52,9 @@ Each object:
 
 - generates its own Ed25519 keys and keeps them in its KV storage, one record, never in SQL rows
   (a trace would record bound SQL values);
-- exposes only its RPC methods `publicKeys`, `sign`, `signMany` and `removeKid` and the platform's
+- exposes only `publicKeys`, `sign`, `signMany`, `signCommittedBatch`, `removeKid` and the platform's
   `alarm`. Workers RPC serves every public method of the class, so every other member is
-  `#`-private, and no RPC method returns or accepts a private key (`test/runtime/signer.test.ts`
+  `#`-private, and no RPC method returns or accepts a signing key (`test/runtime/signer.test.ts`
   calls the other members through a stub and expects each call to fail);
 - refuses to create keys under any other name or in any other jurisdiction than its environment's,
   and refuses stored keys in any object but that signer's object of its environment: the id must
@@ -67,8 +67,10 @@ Each object:
   at or before now, or an `exp` more than 1 hour ahead, the longest UTS token lifetime.
   `src/keys/claims.ts` is the signer's admission check; the published claim contract is phase 2's
   `AccessTokenClaimsSchema` (`@kilocode/sts-contracts`), and every claim set the signer accepts
-  also passes it. A mint signs its 1 to 8 tokens in one `signMany(claims[])` call: each claim set
+  also passes it. A mint signs its 1 to 8 tokens as one batch: each claim set
   passes the same check, one refused set refuses the batch, and all tokens carry the same `kid`;
+  if removal finishes while a signature is in flight, that signature is discarded and the mint
+  gets a transient failure. A key retired by ordinary rotation is still accepted while published;
 - rotates by alarm: a key signs for 30 days. Each rotation creates the next key at once, to sign
   30 days later, so every signer always publishes a current and a next key, and the next key is
   published at least 7 days before it signs (a new object publishes its first two keys at once, the
@@ -948,6 +950,13 @@ organization a request names against the subject itself.
   `private_key_jwt` and exact HTTPS redirect URIs with a path (a loopback origin in development
   only), each desktop client to a loopback path, and each mobile client to one reverse-domain
   private-use URI and attestation.
+
+For Web key recovery, apply migration `0028_web_recovery_exchange.sql` before deploying the
+mint Worker, then deploy the Web BFF before enabling the profile or org issuer selectors. The BFF
+signs the recovery request and binds it to OAuth state and PKCE; its exact start time must be met
+by the same account's issuer sign-in before the recovery exchange can change a browser handle.
+Ordinary browser sign-in does not use the new procedure. Recovery uses a separate token grant,
+so an older mint Worker rejects it before exchange rather than issuing a browser handle.
 
 ## Sign-in providers, SSO and email
 
@@ -2295,6 +2304,11 @@ tombstone keeps that evidence until the family ends, so a client that returns we
 token a thief replaced still revokes the thief's chain (`test/db/oauth-grants.test.ts`,
 "third-party reuse detection"). First-party grants do not rotate; their DPoP key is the sender
 constraint.
+
+The mint still calls `signMany`. It can switch third-party exchanges and refreshes to retrying
+the same committed issuance only after the release that adds `signCommittedBatch` is live on
+all signers and is the rollback floor. A client that loses the HTTP response still needs to
+authorize again.
 
 ### Hot-path index probes
 

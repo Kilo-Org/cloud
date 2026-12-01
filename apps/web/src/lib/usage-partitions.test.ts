@@ -4,6 +4,7 @@ import {
   provisionComputeUsageChargePartitions,
   provisionEnkryptUsagePartitions,
   provisionExaUsageLogPartitions,
+  provisionUsageHourlyPartitions,
 } from '@/lib/usage-partitions';
 import { sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
@@ -272,4 +273,81 @@ describe('Enkrypt usage partitions', () => {
       ).rejects.toBe(rollback);
     }
   );
+});
+
+describe('hourly usage partitions', () => {
+  test.each([
+    { now: new Date('2026-11-30T23:59:00Z'), months: ['2026-11', '2026-12', '2027-01', '2027-02'] },
+    { now: new Date('2026-12-31T23:59:00Z'), months: ['2026-12', '2027-01', '2027-02', '2027-03'] },
+    {
+      now: new Date('2026-11-30T23:30:00-01:00'),
+      months: ['2026-12', '2027-01', '2027-02', '2027-03'],
+    },
+  ])('provisions complete UTC months from $now', async ({ now, months }) => {
+    const statements: string[] = [];
+    const dialect = new PgDialect();
+    const fakeDb = {
+      execute: async (query: SQL) => {
+        statements.push(dialect.sqlToQuery(query).sql);
+        return { rows: [] };
+      },
+    };
+
+    const result = await provisionUsageHourlyPartitions(fakeDb as never, now);
+    const names = months.slice(0, 3).map(month => `usage_hourly_${month.replace('-', '_')}`);
+
+    expect(result).toEqual({ created: names, errors: [] });
+    expect(statements).toEqual(
+      names.map(
+        (name, index) =>
+          `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."usage_hourly" FOR VALUES FROM ('${months[index]}-01T00:00:00.000Z') TO ('${months[index + 1]}-01T00:00:00.000Z')`
+      )
+    );
+  });
+
+  test('reports a failed month and continues provisioning later months', async () => {
+    const error = new Error('permission denied');
+    const fakeDb = {
+      execute: jest
+        .fn()
+        .mockResolvedValueOnce({ rows: [] })
+        .mockRejectedValueOnce(error)
+        .mockResolvedValue({ rows: [] }),
+    };
+
+    await expect(
+      provisionUsageHourlyPartitions(fakeDb as never, new Date('2026-11-15T12:00:00Z'))
+    ).resolves.toEqual({
+      created: ['usage_hourly_2026_11', 'usage_hourly_2027_01'],
+      errors: [{ name: 'usage_hourly_2026_12', error }],
+    });
+  });
+
+  test('is idempotent against the migrated database and routes rows by hour', async () => {
+    const now = new Date('2026-11-15T12:00:00Z');
+    const rollback = new Error('rollback hourly usage partitions');
+    await expect(
+      db.transaction(async tx => {
+        const result = await provisionUsageHourlyPartitions(tx, now);
+        expect(result.errors).toEqual([]);
+        await tx.execute(sql`SET LOCAL TIME ZONE 'UTC'`);
+        await tx.execute(sql`
+          INSERT INTO usage_hourly (
+            hour, input_tokens, output_tokens, cache_write_tokens, cache_hit_tokens,
+            cost_microdollars, market_cost_microdollars, latency_ms_sum, generation_time_ms_sum,
+            user_numeric_id, request_count, error_count, cancelled_count, latency_count,
+            generation_time_count, is_user_byok, is_free
+          ) VALUES (
+            '2026-12-31 23:00:00+00', 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, false, false
+          )
+        `);
+        const routed = await tx.execute(sql`
+          SELECT tableoid::regclass::text AS partition FROM usage_hourly
+          WHERE hour = '2026-12-31 23:00:00+00'
+        `);
+        expect(routed.rows).toEqual([{ partition: 'usage_hourly_2026_12' }]);
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  });
 });

@@ -183,17 +183,13 @@ export class MigrationRunDO extends DurableObject<Env> {
   private prunedAt = 0;
   /** Consecutive failed audit relays; the retry backs off from 5 s to 5 minutes. */
   private relayFailures = 0;
+  private containerTimeoutRestored = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.db = drizzle(ctx.storage);
     this.audit = new AuditLog(this.db, env.AUDIT_QUEUE);
-    void ctx.blockConcurrencyWhile(async () => {
-      await migrate(this.db, migrations);
-      // A restarted object re-applies the container's timeout before any alarm or request.
-      const container = ctx.container;
-      if (container?.running === true) await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
-    });
+    void ctx.blockConcurrencyWhile(() => migrate(this.db, migrations));
   }
 
   // ---- RPC ----
@@ -247,6 +243,12 @@ export class MigrationRunDO extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    // Restore the timeout before this instance touches a surviving container, not before RPCs.
+    if (!this.containerTimeoutRestored) {
+      const container = this.ctx.container;
+      if (container?.running === true) await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
+      this.containerTimeoutRestored = true;
+    }
     const now = Date.now();
     const config = readConfig(this.env);
     const stream = config.ok ? migrationProxyAuditStream(config.config.environment) : null;

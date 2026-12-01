@@ -2780,6 +2780,20 @@
       "when": 1796070574693,
       "tag": "0396_numeric_id_defaults",
       "breakpoints": true
+    },
+    {
+      "idx": 397,
+      "version": "7",
+      "when": 1796079016427,
+      "tag": "0397_numeric_ids_not_null",
+      "breakpoints": true
+    },
+    {
+      "idx": 398,
+      "version": "7",
+      "when": 1796116175018,
+      "tag": "0398_usage_hourly",
+      "breakpoints": true
     }
   ]
 }

@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import { DEFAULT_DO_RETRY_CONFIG, withDORetry } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { withIdentityStore } from './db/client';
 import type { Env } from './env';
@@ -186,7 +187,8 @@ export class CredentialIssuanceFixtureOutbox extends DurableObject<Env> {
 
 export function issuanceFixtureOutbox(env: IssuanceFixtureEnv) {
   if (env.CREDENTIAL_ISSUANCE_RECEIPTS !== 'true') return null;
-  return env.CREDENTIAL_ISSUANCE_FIXTURE_OUTBOX?.getByName('credential-issuance') ?? null;
+  const namespace = env.CREDENTIAL_ISSUANCE_FIXTURE_OUTBOX;
+  return namespace === undefined ? null : () => namespace.getByName('credential-issuance');
 }
 
 function event(time: string, attributes: ReceiptAttributes): Receipt {
@@ -213,8 +215,8 @@ export function recordFixtureMint(
 ): RecordMintCompletion | undefined {
   if (env.CREDENTIAL_ISSUANCE_RECEIPTS !== 'true') return undefined;
   return async observation => {
-    const outbox = issuanceFixtureOutbox(env);
-    if (outbox === null) throw new Error('missing fixture outbox');
+    const getOutbox = issuanceFixtureOutbox(env);
+    if (getOutbox === null) throw new Error('missing fixture outbox');
     const { flow } = observation;
     // This callback starts synchronously at response preparation. Stamp a code completion
     // before the audit read can reorder its arrival at the Durable Object.
@@ -294,17 +296,24 @@ export function recordFixtureMint(
         }
       }
     }
-    const status = await outbox.append({ events, code });
+    // Allocate receipt and attempt IDs once; replaying this exact batch cannot insert them twice.
+    const status = await withDORetry(
+      getOutbox,
+      stub => stub.append({ events, code }),
+      'uts.dev.issuance.append'
+    );
     if (status === 'pending' && code !== undefined) {
       const { key } = code;
       ctx.waitUntil(
         (async () => {
           // Give in-flight attempts a chance to settle; uncovered attempts will still have no outcome.
           await scheduler.wait(1000);
-          const settled = await Promise.race([
-            outbox.hasCountedRefresh(key).catch(() => false),
-            scheduler.wait(250).then(() => false),
-          ]);
+          const settled = await withDORetry(
+            getOutbox,
+            stub => stub.hasCountedRefresh(key),
+            'uts.dev.issuance.hasCountedRefresh',
+            { ...DEFAULT_DO_RETRY_CONFIG, scope: { deadlineAt: Date.now() + 250 } }
+          ).catch(() => false);
           if (!settled)
             console.error(
               JSON.stringify({

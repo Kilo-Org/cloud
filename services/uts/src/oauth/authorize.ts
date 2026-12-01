@@ -1,11 +1,20 @@
 import {
+  KILO_EXTENSION_CLIENT_ID,
   type OAuthErrorCode,
+  UTS_AUTHORIZE_PATH,
+  UTS_BROWSER_RECOVERY_REQUEST_PARAM,
+  UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_MAX_TOKENS_PER_CALL,
   audienceOfScope,
   firstPartyClient,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { AttestationService } from '../attest/gate';
+import {
+  browserRecoveryCodeChallenge,
+  verifyBrowserRecoveryRequest,
+  type ClientKeys,
+} from '../bff/client-auth';
 import type { WebClientDeps } from '../bff/deps';
 import { webClientUnavailable } from '../bff/responses';
 import type { AUTH_METHODS } from '../db/enums';
@@ -94,6 +103,8 @@ export type PendingAuthorization = {
   audiences: readonly string[];
   /** The organization the client asked for (`org`), which the user may change. */
   orgHint: string | null;
+  /** A confidential Web recovery must establish a sign-in after this Unix millisecond. */
+  freshAfterMs?: number;
 };
 
 type ApprovalSubject = {
@@ -167,8 +178,9 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   const identity = identifyClient(clientIdParam.value);
   const webClient = firstPartyClient(clientIdParam.value);
   let client: AuthorizingClient;
+  let webKeys: ClientKeys | undefined;
   if (identity.kind === 'first_party') {
-    if (!isRegisteredRedirect(identity.client, redirectUri)) {
+    if (!isRegisteredRedirect(identity.client, redirectUri, deps.config)) {
       return directError('invalid_request', 'redirect_uri is not registered for this client');
     }
     if (!clientServedIn(identity.client, deps.attestation.kind)) {
@@ -216,7 +228,9 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     if (!isRegisteredWebRedirect(webClient, deps.config.environment, redirectUri)) {
       return directError('invalid_request', 'redirect_uri is not registered for this client');
     }
-    if ((await deps.web.keys()).status !== 'ready') return webClientUnavailable();
+    const keySet = await deps.web.keys();
+    if (keySet.status !== 'ready') return webClientUnavailable();
+    webKeys = keySet.keys;
     client = { kind: 'confidential_web', clientId: webClient.clientId, name: webClient.name };
   } else {
     return directError('invalid_client', 'unknown client', 401);
@@ -316,6 +330,42 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   if (orgParam.status === 'repeated' || (orgParam.status === 'present' && orgHint === null)) {
     return refuse('invalid_request', 'org must be one organization id');
   }
+  if (client.clientId === KILO_EXTENSION_CLIENT_ID && orgHint !== null) {
+    return refuse('invalid_request', 'extension authorization is personal only');
+  }
+
+  let recoveryRequest: string | undefined;
+  let freshAfterMs: number | undefined;
+  if (webKeys !== undefined) {
+    if (
+      params.one('max_age').status !== 'absent' ||
+      params.one('fresh_after').status !== 'absent'
+    ) {
+      return refuse('invalid_request', 'browser recovery requires a signed request');
+    }
+    const requestObject = params.one(UTS_BROWSER_RECOVERY_REQUEST_PARAM);
+    if (requestObject.status !== 'absent') {
+      if (
+        requestObject.status !== 'present' ||
+        scopes.length !== 1 ||
+        scopes[0] !== UTS_BROWSER_SESSION_READ_SCOPE ||
+        orgHint !== null
+      ) {
+        return refuse('invalid_request', 'invalid browser recovery request');
+      }
+      const proof = await verifyBrowserRecoveryRequest(
+        requestObject.value,
+        webKeys,
+        `${deps.config.endpoints.issuer}${UTS_AUTHORIZE_PATH}`,
+        Date.now()
+      );
+      if (proof === null || proof.state !== state || proof.codeChallenge !== challenge.value) {
+        return refuse('invalid_request', 'invalid browser recovery request');
+      }
+      recoveryRequest = requestObject.value;
+      freshAfterMs = proof.freshAfterMs;
+    }
+  }
 
   const decision = await deps.handoff(request, {
     client,
@@ -323,10 +373,20 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     scopes,
     audiences,
     orgHint,
+    ...(freshAfterMs === undefined ? {} : { freshAfterMs }),
   });
   if (decision.status === 'interaction') return decision.response;
   if (decision.status === 'denied') return fail('access_denied', 'the user denied the request');
   const { approval } = decision;
+  if (
+    freshAfterMs !== undefined &&
+    (approval.authTime.getTime() <= freshAfterMs || approval.orgId !== null)
+  ) {
+    return fail('access_denied', 'a fresh browser sign-in is required');
+  }
+  if (client.clientId === KILO_EXTENSION_CLIENT_ID && approval.orgId !== null) {
+    return fail('access_denied', 'extension authorization is personal only');
+  }
   // Without an organization no organization scope can pass, so no code is stored for it.
   if (approval.orgId === null && orgScopeRefusal(scopes, null, null, deps.scopes) !== null) {
     return fail('invalid_scope', 'a requested scope needs an organization');
@@ -362,7 +422,10 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
         audiences,
         scopes,
         orgId: approval.orgId,
-        codeChallenge: challenge.value,
+        codeChallenge:
+          recoveryRequest === undefined
+            ? challenge.value
+            : await browserRecoveryCodeChallenge(recoveryRequest),
         authTime: approval.authTime,
         amr: approval.amr,
       })

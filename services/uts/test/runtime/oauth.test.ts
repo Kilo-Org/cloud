@@ -401,7 +401,9 @@ describe('token endpoint: refresh_token', () => {
       );
       expect(after.status).toBe(400);
       expect(await errorOf(after)).toBe('invalid_scope');
-      expect(stored.calls).toHaveLength(1);
+      expect(stored.calls.map(({ method }) => method)).toEqual(
+        firstPartyClient ? ['refreshFirstParty'] : ['refreshThirdParty']
+      );
       expect(signed).toBe(false);
     }
   );
@@ -503,6 +505,7 @@ describe('token endpoint: refresh_token', () => {
     expect(body.refresh_token).not.toBe(presented);
     const { claims } = await verifiedClaims(body.access_token, 'mcp');
     expect(claims).toMatchObject({ sid: familyId, client_id: THIRD_PARTY });
+    expect(grants.calls.map(({ method }) => method)).toEqual(['refreshThirdParty']);
   });
 
   it('answers 503 for a retryable store failure or a signer that does not answer', async () => {
@@ -796,6 +799,61 @@ describe('authorization endpoint', () => {
       expect(response.status).toBe(status);
       expect(await errorOf(response)).toBe(error);
     }
+  });
+
+  it('only issues extension codes for an enrolled callback and the personal profile scope', async () => {
+    const redirect = 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/kilo-account';
+    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+    const deps = oauthDeps(grants.access, { handoff: approve });
+    const enabled = { ...deps, config: { ...config, extensionRedirectUris: [redirect] } };
+    const inputs = {
+      ...base,
+      client_id: 'kilo-extension',
+      redirect_uri: redirect,
+      resource: 'http://localhost:3000',
+      scope: 'kilo-api:profile.read',
+    };
+    const disabled = await call(authorizeUrl(inputs), deps);
+    expect(disabled.status).toBe(400);
+    expect(disabled.headers.get('Location')).toBeNull();
+
+    const wrongCallback = await call(
+      authorizeUrl({ ...inputs, redirect_uri: `${redirect}/elsewhere` }),
+      enabled
+    );
+    expect(wrongCallback.status).toBe(400);
+    expect(wrongCallback.headers.get('Location')).toBeNull();
+
+    const wrongScope = redirectOf(
+      await call(authorizeUrl({ ...inputs, scope: 'kilo-api:organizations.read' }), enabled)
+    );
+    expect(wrongScope.searchParams.get('error')).toBe('invalid_scope');
+    const wrongAudience = redirectOf(
+      await call(authorizeUrl({ ...inputs, resource: 'http://localhost:3010' }), enabled)
+    );
+    expect(wrongAudience.searchParams.get('error')).toBe('invalid_target');
+    const wrongTenant = redirectOf(
+      await call(authorizeUrl({ ...inputs, org: crypto.randomUUID() }), enabled)
+    );
+    expect(wrongTenant.searchParams.get('error')).toBe('invalid_request');
+    expect(grants.calls).toEqual([]);
+
+    const approved = redirectOf(await call(authorizeUrl(inputs), enabled));
+    expect(`${approved.origin}${approved.pathname}`).toBe(redirect);
+    expect(approved.searchParams.get('state')).toBe(inputs.state);
+    expect(approved.searchParams.get('iss')).toBe(config.endpoints.issuer);
+    expect(approved.searchParams.get('code')).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+    expect(grants.calls).toMatchObject([
+      {
+        method: 'issueCode',
+        input: {
+          client: { kind: 'first_party', clientId: 'kilo-extension' },
+          scopes: ['kilo-api:profile.read'],
+          audiences: ['kilo-api'],
+          orgId: null,
+        },
+      },
+    ]);
   });
 
   it.each([

@@ -22,6 +22,14 @@ describe('the login rotation switch', () => {
     await loginRotationStep({ ...env, UTS_LOGIN_ROTATION_DO: untouchable }, config);
   });
 
+  it('refuses phase reads from a different environment', async () => {
+    const other = env.UTS_LOGIN_ROTATION_DO.getByName('staging:login-rotation');
+    await expect(Promise.resolve(other.phase())).rejects.toThrow('was not created by its name');
+    await expect(getLoginRotationStub(env, config).phase()).resolves.toMatchObject({
+      switchedAt: {},
+    });
+  });
+
   it('reports a misconfigured environment that turned it on without its bindings', () => {
     const on: Env = { ...env, LOGIN_ROTATION: 'on' };
     expect(rotationSettings(on, readConfig(on))).toEqual({

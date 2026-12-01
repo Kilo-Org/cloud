@@ -41,7 +41,7 @@ it.each([
               sequence,
               receipt: {
                 specversion: '1.0',
-                id: crypto.randomUUID(),
+                id: attemptId,
                 source: 'kilo:credential-issuance:development',
                 type: 'ai.kilo.user_credential.issued',
                 time,
@@ -71,6 +71,8 @@ it.each([
       const retryEpoch = sameEpoch ? epoch : crypto.randomUUID();
       expect(append('code_retry', retryId, 2, retryEpoch)).toBe('pending');
       expect(outbox.read()).toEqual([]);
+      expect(append('code_retry', retryId, 2, retryEpoch)).toBe('pending');
+      expect(append('initial', initialId, 1, epoch)).toBe(sameEpoch ? 'settled' : 'pending');
       expect(append('initial', initialId, 1, epoch)).toBe(sameEpoch ? 'settled' : 'pending');
       expect(outbox.read().map(receipt => receipt.data.attributes.retry)).toEqual(labels);
     });

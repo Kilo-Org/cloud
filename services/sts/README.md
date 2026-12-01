@@ -47,13 +47,13 @@ Worker.
   append refuses the read. An event too large to travel in a queue message on its own is refused at
   append time, so the read fails closed and the relay never has to skip a row.
 - The ETag is an HMAC-SHA256, under a second key that only the bundle object holds, over the
-  workload's policy hash and every secret's manager id, version and value. A value replaced under
-  the same version (a delete and recreate in Infisical) therefore reaches the workload.
+  workload's policy hash and every secret's manager id, version, value and source. A value replaced
+  under the same version (a delete and recreate in Infisical) therefore reaches the workload.
 - A bundle whose `fetchedAt` is more than 8 minutes old (two refresh intervals) is served marked
   stale, whatever its flag says, so a copy whose pushes keep failing is never served as fresh.
-- A copy built under an older policy (for example during a manager outage right after a deploy) is
-  cut down to the current grants on read, with its ETag and `missing` list recomputed, so a removed
-  grant is never served.
+- A copy built under an older policy or resolver is projected on read, with its ETag and `missing`
+  list recomputed. STS leaves out removed grants and old values with literal `${` syntax, even
+  before the first refresh after an upgrade.
 - An empty object (a new workload) asks the refresher for its bundle and waits; concurrent reads
   share one fill, and the refresher merges concurrent fills into one login and one read pair. Each
   Infisical request has an 8-second timeout, so a fill fits the secrets client's 25-second
@@ -317,6 +317,8 @@ One `RefresherDO` per environment reads the manager's folders together: `GET /ap
 `recursive=true`, `expandSecretReferences=false` and
 `includeImports=false` (https://infisical.com/docs/api-reference/endpoints/secrets/list). It
 revalidates each folder with its ETag, so an unchanged folder costs a 304.
+An unchanged folder still uses the current refresh's `/shared` copy to resolve its references;
+rotating the canonical row changes the dependent bundles without editing the reference rows.
 
 - **Resolution.** A workload's policy names secrets. Each name resolves from the workload's own
   folder first, then `/shared`; secrets in deeper folders are never served. The own folder is
@@ -325,9 +327,10 @@ revalidates each folder with its ETag, so an unchanged folder costs a 304.
 - **`/ci`.** The refresher reads `/ci` as a third folder, in the same read and with the same rules,
   only in an environment where at least one GitHub policy applies; elsewhere it makes no `/ci` call.
   A `/ci` read that fails holds back nothing else: `/workloads` and `/shared` are stored and every
-  other bundle is rebuilt as usual, while each CI bundle keeps the last `/ci` copy, marked stale, or
-  stays empty if `/ci` was never read. STS logs `sts: /ci read failed` and retries at the next
-  regular refresh, with no backoff. The refresher records the failure
+  other bundle is rebuilt as usual, while CI keeps the last successful `/ci` and `/shared`
+  pair, marked stale. An empty CI bundle object fills from that same pair or stays unavailable
+  if there is none. STS logs `sts: /ci read failed` and retries at the next regular refresh,
+  with no backoff. The refresher records the failure
   (`refresher_state.ci_failed_at`), so until then a fill of an empty CI bundle object makes no
   manager read while `/workloads` and `/shared` are current: a refused `/ci` costs at most one read
   per refresh interval, not one per CI request. The read drops every entry in `/ci/minting` and
@@ -337,10 +340,25 @@ revalidates each folder with its ETag, so an unchanged folder costs a 304.
 - **Missing folder.** Infisical answers a folder that does not exist with 404 and error
   `SecretPathNotFound`; STS reads that as an empty folder, not an outage. Only a transport error, a
   timeout, 429, 5xx, a refused login or a malformed response counts as unreachable.
-- **References.** The `kilo` project uses no secret references. A value that starts with `${` is
-  refused: STS keeps the last good copy of that one secret (or leaves it missing), logs
-  `sts: manager value refused`, appends one `ai.kilo.sts.manager.reference_refused` audit event per
-  refused version (names and versions only), and updates every other secret.
+- **References.** To give a shared value a different name, first approve the exact local-to-shared
+  pair in the workload's [policy](#policy). Set the workload or CI row to exactly
+  `${<environment>.shared.<NAME>}`, using `MANAGER_ENVIRONMENT_SLUG`. STS resolves it from a plain
+  row in root `/shared` and serves the target's value, id (internally), and version under the local
+  name. STS treats any value containing `${` anywhere as a reference candidate. Do not store `${`
+  as literal text in a secret. STS refuses references in `/shared`, to another environment or
+  folder (including `/ci/minting`), to a missing or reference-valued target, and local, partial or
+  multiple references. A refused row keeps only its last good value if still authorized. A pair
+  the policy does not approve, including a removed approval, makes the name missing even in a
+  cached bundle and never falls back to a same-name `/shared` row. STS logs and audits refusals
+  once per refused row version while it stays refused and updates every other secret.
+- **Duplicate values.** After a complete refresh, STS compares nonempty plain manager values
+  across the folders it read, including subfolders. It excludes references, retained last-good
+  values and `/ci/minting`. The reviewed allowlist (`src/bundle/duplicate-values.ts`) is empty;
+  add only approved pairs of full row paths. STS logs `sts: manager duplicate values` with
+  `environment` and `count` on every complete refresh. Alert when the maximum count over the last
+  15 minutes is greater than zero for an environment. The count is the number of duplicate groups,
+  not rows. The first complete refresh after startup and subsequent changes in duplicate membership
+  or reference mappings append an audit event.
 - **Cadence.** Every 4 minutes. A signed `secrets.modified` webhook opens a 30-second merge window;
   the refresh runs at the window's end and never sooner than 30 seconds after the last refresh. A
   policy change after a deploy refreshes within about 5 seconds.
@@ -354,6 +372,28 @@ revalidates each folder with its ETag, so an unchanged folder costs a 304.
   calls the refresher's `ensureStarted`, so the first refresh and the deploy's policy-change event
   happen within 5 minutes of a deploy, before any read. Each bundle object also asks the refresher,
   in the background and at most once a minute, to confirm its alarm; the read never waits on it.
+
+### Bundle and refresher audit events
+
+| Event | Attributes |
+|---|---|
+| `ai.kilo.sts.bundle.delivered` | `secrets` stays `NAME:version`; the new `sources` array uses the same order (`own`, `shared`, `ref:/shared/<NAME>`, or `unknown` for a previously sealed bundle without provenance). A reference reports the target's version. |
+| `ai.kilo.sts.manager.reference_refused` | `environment`, `path`, `secret`, manager row `version`, and `keptLastGood`. Does not record the refused value. |
+| `ai.kilo.sts.manager.duplicate_values` | `environment`, group `count`, `duplicateGroups` (`group-number:/path/NAME` per member), `resolvedReferences` (`/path/NAME -> /shared/TARGET` per reference), and `duplicateGroupsTruncated`/`resolvedReferencesTruncated` for the audit attribute limits. No values, hashes, or value lengths. |
+| `ai.kilo.sts.policy.changed` | `addedAliases` and `removedAliases` list approved names as `environment:workload:LOCAL->SHARED` (Vercel staging includes the deployment target before `LOCAL`). A retarget appears in both lists. `aliasesTruncated` flags audit size limits. If the old approvals are unavailable, `aliasBaselineUnknown` is true and the event lists the current approvals as additions without inferring removals. |
+
+Existing callers see the same secret data until a reference is written, except that literal `${`
+values are withheld. The resolver upgrade changes bundle ETags even if every value stays the same.
+Before downgrading to an STS version without reference support:
+
+1. Restore all affected manager rows to their intended plain values.
+2. Run a successful refresh on the currently deployed, compatibility-aware version.
+3. Verify with the rollback version's readers that the refresher snapshots and every affected
+   `BundleDO` replica can be opened and return the intended plain values. A pre-alias refresher
+   cannot record a per-workload block on a same-name `/shared` value, so an absent local alias can
+   resolve to a different secret. A successful refresher read alone does not prove replicas were
+   updated.
+4. Roll back only after those checks pass. Do not rely on a refresh after rollback.
 
 ### Internal Durable Objects
 
@@ -487,8 +527,28 @@ environmentGrants:
     secrets: [UTS_KILO_WEB_CLIENT_KEY]
 ```
 
-The `ai.kilo.sts.policy.changed` event lists added and removed `workload:audience` and
-`workload:scope` grants next to the workload and secret changes.
+Approve a shared reference with `aliases` inside the environment's grant. The key is the local
+secret name and must already be in that environment's effective `secrets` list. The value is the
+different name of the plain root `/shared` row; it need not be granted as a separate secret. Each
+local name has at most one target. Aliases are not accepted at the top level. Vercel staging uses
+the verified target's approvals only; two targets cannot approve different destinations for one
+local row in their shared manager environment.
+
+```yaml
+secrets: [APPLICATION_KEY]
+environmentGrants:
+  production:
+    aliases:
+      APPLICATION_KEY: CANONICAL_APPLICATION_KEY
+```
+
+An alias is a grant of the shared value and must be reviewed before any matching reference is
+written. Removing approval blocks delivery immediately, including from older bundles and retained
+manager copies.
+
+The `ai.kilo.sts.policy.changed` event records additions and removals of alias approvals alongside
+the existing workload, secret, token and dynamic changes. The last audited alias approvals are
+stored separately so an older worker can still read the policy snapshot after a downgrade.
 
 Adding a file also means adding it to `src/policy/registry.ts`; the typed import map in
 `src/policy/index.ts` makes the two disagree at typecheck, and `test/repo/policy-files.test.ts`

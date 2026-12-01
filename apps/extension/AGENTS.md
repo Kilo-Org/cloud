@@ -40,6 +40,9 @@ runtime via `import.meta.env`:
 - `VITE_CLOUD_AGENT_WS_URL` — WebSocket URL for Cloud Agent Next streaming. Read by `src/shared/cloud-agent-config.ts`.
 - `VITE_SESSION_INGEST_WS_URL` — WebSocket URL for session ingest. Read by `src/shared/cloud-agent-config.ts`.
 - `VITE_POSTHOG_API_KEY` — PostHog public project API key. Absent → analytics disabled. Read by `src/shared/analytics.ts`.
+- `VITE_EXTENSION_TOKEN_ISSUER=uts` opts into local Kilo account sign-in with the user token service. Unset (or any other value) leaves device-code sign-in unchanged. The local build can read the personal profile; it does not activate chat, Agents, or MCP connections.
+
+For a local UTS run, obtain `browser.identity.getRedirectURL('kilo-account')` from each installed opt-in test extension (Chrome uses `chrome.identity`). Firefox opt-in builds use a distinct add-on ID and storage origin; do not enroll the released add-on’s callback. Enroll the exact test callbacks as a comma-separated `UTS_EXTENSION_REDIRECT_URIS` on the development UTS Worker. The opt-in build uses the local UTS and Web origins and never falls back to the legacy account.
 
 Analytics E2E specs need the key at BUILD time: targeted manual runs must rebuild with `VITE_POSTHOG_API_KEY=e2e-test-key pnpm --filter kilo-extension build` first (the `e2e:build:chrome` script does this itself, and `e2e:chrome` runs it; without the key analytics is compiled out and every event wait fails). `e2e:chrome:shard` runs the suite against the bundle already in `.output/chrome-mv3` and never rebuilds, so run `e2e:build:chrome` before a shard run.
 

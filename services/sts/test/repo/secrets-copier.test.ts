@@ -114,9 +114,13 @@ async function proveWorker<N extends string>(worker: {
 
   const { config } = readWorkerConfig(worker.configPath);
   const storeEntries = config.secrets_store_secrets ?? [];
-  // The binding a reader looks up is either a Secrets Store binding in this manifest or a plain
-  // Worker secret; both kinds appear among the policy names, so this candidate set covers it.
-  const candidates = [...new Set([...policy.secrets, ...storeEntries.map(entry => entry.binding)])];
+  const candidates = [
+    ...new Set([
+      ...policy.secrets,
+      ...storeEntries.map(entry => entry.binding),
+      ...worker.names.map(name => worker.plainBindings?.[name] ?? name),
+    ]),
+  ];
 
   const rows: CopierRow[] = [];
   for (const name of worker.names) {
@@ -201,7 +205,6 @@ describe('the secrets copier table for the Workers that read STS', () => {
           'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
           'CODE_REVIEW_WORKER_AUTH_TOKEN',
         ],
-        additionalGrants: ['CALLBACK_TOKEN_SECRET', 'BACKEND_AUTH_TOKEN'],
         plainBindings: {
           CODE_REVIEW_CALLBACK_TOKEN_SECRET: 'CALLBACK_TOKEN_SECRET',
           CODE_REVIEW_WORKER_AUTH_TOKEN: 'BACKEND_AUTH_TOKEN',

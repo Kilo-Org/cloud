@@ -15,6 +15,7 @@ import {
   provisionComputeUsageChargePartitions,
   provisionEnkryptUsagePartitions,
   provisionExaUsageLogPartitions,
+  provisionUsageHourlyPartitions,
 } from '@/lib/usage-partitions';
 import { provisionWebhookEventPartitions } from '@/lib/integrations/db/webhook-event-partitions';
 import { existsSync, writeFileSync, mkdirSync } from 'fs';
@@ -93,6 +94,14 @@ beforeAll(async () => {
       const [{ name, error }] = enkryptPartitionErrors;
       throw new Error(
         `Failed to create Enkrypt usage partition ${name}: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+
+    const { errors: usageHourlyPartitionErrors } = await provisionUsageHourlyPartitions(testDb);
+    if (usageHourlyPartitionErrors.length > 0) {
+      const [{ name, error }] = usageHourlyPartitionErrors;
+      throw new Error(
+        `Failed to create hourly usage partition ${name}: ${error instanceof Error ? error.message : String(error)}`
       );
     }
 

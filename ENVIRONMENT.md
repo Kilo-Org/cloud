@@ -18,6 +18,13 @@ This document lists all environment variables used in the Kilo Code cloud monore
 
 Manage shared web env var additions and rotations with `pnpm web:env set <VARIABLE>`. The helper coordinates tracked root and `apps/web` dotenv defaults, the `kilocode-app` and `kilocode-ai-gateway` Vercel deployments, and 1Password storage for sensitive Production values. `pnpm web:env copy` fills a new project from an existing one. See `DEVELOPMENT.md` for the full workflow.
 
+### Personal access tokens and organization bot keys
+
+- `PROFILE_PAT_ISSUER` - `uts` enables personal inference token creation and management for UTS browser sessions. Set to `manage` to stop creating tokens while keeping list and revoke available. Unset or `legacy` keeps the existing profile API key flow. The UTS modes keep a separately labeled legacy key for older Kilo clients. [SERVER]
+- `ORG_BOT_KEY_ISSUER` - `uts` enables org-owned inference key creation and management for owners and admins signed in via UTS. Set to `manage` to stop issuing keys without disabling list, keep, or revoke. Unset or `legacy` leaves the bot key panel and routes off. The organization member token route is unchanged. [SERVER]
+
+Before enabling issuance, qualify the UTS browser sign-in and the matching inference credential reader, including revocation. When stopping issuance after activation, leave the reader and `manage` mode available for existing credentials.
+
 ### Admin MFA step-up
 
 - `ADMIN_STEP_UP_ENABLED` - Switch for the passkey step-up proof on staff actions. The literal string `true` (not `TRUE`) requires a proof on admin tRPC procedures, `adminOnly` REST routes, admin pages, and staff actions inside endpoints that also serve ordinary users (such as acting on an organization without a membership). Unset or any other value turns off only that proof: every staff action still re-reads the current admin role and block state, requires a browser session (an API token or other bearer credential never gets staff authority), and checks `ADMIN_ALLOWED_NETWORKS`. The support-access writes `admin.supportAccess.request`, `approve` and `emergencyIssue` require a fresh proof bound to their organization whatever this value is, and fail closed without it. The bootstrap requests `stepUp.getStatus` and `POST /api/auth/step-up` (passkey options and verify) need no earlier proof, but still check the role, network and session. Ordinary user and organization-member permissions do not change. [SERVER]

@@ -1,3 +1,8 @@
+import {
+  DEFAULT_DO_RETRY_CONFIG,
+  isDurableObjectRetryDeadline,
+  withDORetry,
+} from '@kilocode/worker-utils';
 import { base64urlToBytes, bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import {
   ACCESS_TOKEN_ALGORITHM,
@@ -29,7 +34,6 @@ import {
 } from '../constants';
 import * as schema from '../db/token-signer-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
-import { callWithDeadline } from '../rpc';
 import {
   advanceKeyRing,
   keyRingDueAt,
@@ -42,7 +46,7 @@ import {
   type TokenJwk,
   type TokenKey,
 } from '../tokens/key-ring';
-import { getTokenKeySetStub, getTokenSignerStub } from './stubs';
+import { getTokenKeySetStub, getTokenSignerId } from './stubs';
 
 /** KV storage key of the key ring (see `crypto/key-store.ts`). */
 const KEY_RING_NAME = 'token-key-ring';
@@ -123,10 +127,9 @@ export class TokenSignerDO extends DurableObject<Env> {
   #ring: KeyRing = { keys: [] };
   /** Non-extractable signing keys by kid, imported once per instance. */
   readonly #signingKeys = new Map<string, CryptoKey>();
-  /** The alarm time this instance last read or set (null: none); undefined until first read. */
-  #alarmAt: number | null | undefined = undefined;
-  /** The ring changed since the key-set object was last told; the next call (or alarm) tells it. */
-  #keySetChanged = false;
+  #advancing: Promise<void> | null = null;
+  #needsAlarm = true;
+  #servicingAlarm = false;
   /** The note of the latest change, while it is in flight; `getJwks` answers only after it. */
   #notifying: Promise<void> | null = null;
 
@@ -134,27 +137,27 @@ export class TokenSignerDO extends DurableObject<Env> {
     super(ctx, env);
     const config = readConfig(env);
     this.#config = config;
-    const shard = Array.from({ length: TOKEN_SIGNER_SHARDS }, (_, index) => index).find(index =>
-      ctx.id.equals(getTokenSignerStub(env, config, index).id)
-    );
+    let shard = 0;
+    while (shard < TOKEN_SIGNER_SHARDS && !ctx.id.equals(getTokenSignerId(env, config, shard))) {
+      shard += 1;
+    }
     // Addressed by a name that is no shard of this environment: every call fails.
-    if (shard === undefined) throw new Error('token signer addressed by an unknown name');
+    if (shard === TOKEN_SIGNER_SHARDS) throw new Error('token signer addressed by an unknown name');
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE, {
       retentionMs: TOKEN_AUDIT_RETENTION_MS,
       pruneIntervalMs: TOKEN_AUDIT_PRUNE_INTERVAL_MS,
     });
     this.#stream = `sts:${config.environment}:tokens:${shard}`;
     this.#shard = shard;
+    const stored: unknown = ctx.storage.kv.get(KEY_RING_NAME);
+    if (stored !== undefined) {
+      const { ring, cleaned } = readStoredKeyRing(stored);
+      // Stored with a retired key's private key by an earlier build: remove it from storage now.
+      if (cleaned) ctx.storage.kv.put(KEY_RING_NAME, ring);
+      this.#ring = ring;
+    }
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(drizzle(ctx.storage, { schema }), migrations);
-      const stored: unknown = await ctx.storage.get(KEY_RING_NAME);
-      if (stored !== undefined) {
-        const { ring, cleaned } = readStoredKeyRing(stored);
-        this.#ring = ring;
-        // Stored with a retired key's private key by an earlier build: remove it from storage now.
-        if (cleaned) await ctx.storage.put(KEY_RING_NAME, ring);
-      }
-      await this.#advance(Date.now());
     });
   }
 
@@ -164,16 +167,19 @@ export class TokenSignerDO extends DurableObject<Env> {
       // Meant for another environment: refuse rather than sign for it.
       return { status: 'unavailable' };
     }
-    await this.#advanceIfDue(Date.now());
+    await this.#advanceIfDue();
 
     const issuedAt = Math.floor(Date.now() / 1000);
     const lifetimeCap = issuedAt + SERVICE_TOKEN_LIFETIME_SECONDS;
     const expiresAt =
       input.attestationExp === null ? lifetimeCap : Math.min(lifetimeCap, input.attestationExp);
-    if (expiresAt - issuedAt < MIN_TOKEN_LIFETIME_SECONDS)
+    if (expiresAt - issuedAt < MIN_TOKEN_LIFETIME_SECONDS) {
+      if (this.#needsAlarm && !this.#servicingAlarm) await this.#scheduleAlarm(Date.now(), false);
       return { status: 'attestation_expiring' };
+    }
 
     const key = this.#currentKey();
+    if (this.#needsAlarm && !this.#servicingAlarm) await this.#scheduleAlarm(Date.now(), false);
     const signingKey = await this.#signingKey(key);
     const tokens = await Promise.all(
       input.request.tokens.map(async ({ audience, scope }): Promise<IssuedToken> => {
@@ -217,9 +223,13 @@ export class TokenSignerDO extends DurableObject<Env> {
       });
       return { status: 'unavailable' };
     }
+    // A mint suspended through this key's removal must not return a token without a public key.
+    if (!this.#ring.keys.some(candidate => candidate.kid === key.kid)) {
+      return { status: 'unavailable' };
+    }
     // In the same output gate as the audit row: the retired key stays published past this exp.
     if (recordSignedExp(this.#ring, key.kid, expiresAt)) {
-      void this.ctx.storage.put(KEY_RING_NAME, this.#ring);
+      this.ctx.storage.kv.put(KEY_RING_NAME, this.#ring);
     }
     await this.#scheduleRelay();
     return { status: 'signed', tokens };
@@ -231,26 +241,30 @@ export class TokenSignerDO extends DurableObject<Env> {
    * sees an answer that holds it (its build-race check relies on that order).
    */
   async getJwks(): Promise<TokenJwks> {
-    await this.#advanceIfDue(Date.now());
-    await this.#notifying;
+    await this.#advanceIfDue();
+    if (this.#needsAlarm && !this.#servicingAlarm) await this.#scheduleAlarm(Date.now(), false);
+    while (this.#notifying !== null) await this.#notifying;
     return { keys: publishedKeys(this.#ring) };
   }
 
   async alarm(): Promise<void> {
-    // A fired alarm is no longer stored.
-    this.#alarmAt = null;
-    const now = Date.now();
-    await this.#advanceIfDue(now);
     let relayFailed = false;
+    this.#servicingAlarm = true;
     try {
-      await this.#audit.relay(this.#stream);
-    } catch (error) {
-      relayFailed = true;
-      console.warn('sts: token audit relay failed; rows stay for the next alarm', {
-        reason: errorName(error),
-      });
+      const now = Date.now();
+      await this.#advanceIfDue();
+      try {
+        await this.#audit.relay(this.#stream);
+      } catch (error) {
+        relayFailed = true;
+        console.warn('sts: token audit relay failed; rows stay for the next alarm', {
+          reason: errorName(error),
+        });
+      }
+      this.#audit.pruneIfDue(now);
+    } finally {
+      this.#servicingAlarm = false;
     }
-    this.#audit.pruneIfDue(now);
     await this.#scheduleAlarm(Date.now(), relayFailed);
   }
 
@@ -271,21 +285,25 @@ export class TokenSignerDO extends DurableObject<Env> {
       false,
       ['sign']
     );
-    this.#signingKeys.set(key.kid, imported);
+    if (this.#currentKey().kid === key.kid) this.#signingKeys.set(key.kid, imported);
     return imported;
   }
 
-  /**
-   * Rotation and emergency removal run one at a time, and only when something is due. A change
-   * (here or at start) is told to the key-set object in the background, after the block, so a
-   * mint never waits for it; `getJwks` does (see there).
-   */
-  async #advanceIfDue(now: number): Promise<void> {
-    if (keyRingDueAt(this.#ring, this.#config.revokedTokenKids, now) <= now) {
-      await this.ctx.blockConcurrencyWhile(() => this.#advance(Date.now()));
+  /** Only callers that need the ring wait for its local transition; no request-wide gate. */
+  async #advanceIfDue(): Promise<void> {
+    for (;;) {
+      if (this.#advancing === null) {
+        const now = Date.now();
+        if (keyRingDueAt(this.#ring, this.#config.revokedTokenKids, now) > now) return;
+        this.#advancing = this.#advance(now).finally(() => {
+          this.#advancing = null;
+        });
+      }
+      await this.#advancing;
     }
-    if (!this.#keySetChanged) return;
-    this.#keySetChanged = false;
+  }
+
+  #startKeySetNotification(): void {
     const notifying = this.#notifyKeySet().finally(() => {
       if (this.#notifying === notifying) this.#notifying = null;
     });
@@ -300,93 +318,98 @@ export class TokenSignerDO extends DurableObject<Env> {
    * build.
    */
   async #notifyKeySet(): Promise<void> {
-    const outcome = await callWithDeadline(async () => {
-      await getTokenKeySetStub(this.env, this.#config).invalidate(this.#shard);
-      return {};
-    }, TOKEN_KEY_SET_NOTIFY_DEADLINE_MS);
-    if (outcome.status !== 'answered') {
+    try {
+      // Repeated invalidation only marks documents stale; it cannot publish or extend a key.
+      await withDORetry(
+        () => getTokenKeySetStub(this.env, this.#config),
+        stub => stub.invalidate(this.#shard),
+        'sts.invalidateTokenKeySet',
+        {
+          ...DEFAULT_DO_RETRY_CONFIG,
+          scope: { deadlineAt: Date.now() + TOKEN_KEY_SET_NOTIFY_DEADLINE_MS },
+        }
+      );
+    } catch (error) {
+      const deadline = isDurableObjectRetryDeadline(error);
       console.warn(
         'sts: token key set not told of a ring change; its document expires on its own',
         {
-          outcome: outcome.status,
-          reason: outcome.status === 'failed' ? errorName(outcome.error) : 'none',
+          outcome: deadline ? 'deadline' : 'failed',
+          reason: deadline ? 'none' : errorName(error),
         }
       );
     }
   }
 
-  /**
-   * Applies the changes due at `now`, appends one audit event per change, then stores the ring;
-   * the in-memory ring changes only after both, so a failure leaves the stored ring in force.
-   */
+  /** Commits the resulting ring and its audit rows together, then notifies outside storage. */
   async #advance(now: number): Promise<void> {
     const result = await advanceKeyRing(this.#ring, {
       now,
       revokedKids: this.#config.revokedTokenKids,
       generate: generateTokenKey,
     });
-    if (result.changes.length > 0 || result.revocations.length > 0) {
-      const { environment } = this.#config;
-      for (const revocation of result.revocations) {
-        await this.#audit.append(this.#stream, tokenKeyRevokedEvent({ environment, revocation }));
-        console.warn('sts: token-signing key removed in an emergency', { ...revocation });
-      }
-      for (const change of result.changes) {
-        await this.#audit.append(this.#stream, tokenKeyRotatedEvent({ environment, change }));
-      }
-      // A mint already past its key read may have raised a key's latest exp during the awaits
-      // above; keep that value, or the retired key could leave the key set before its last token.
-      keepLatestSignedExp(result.ring, this.#ring);
-      await this.ctx.storage.put(KEY_RING_NAME, result.ring);
-      this.#ring = result.ring;
-      this.#keySetChanged = true;
-      // A retired key keeps no private key, so its imported signing key goes too.
-      for (const kid of this.#signingKeys.keys()) {
-        if (!result.ring.keys.some(key => key.kid === kid && key.pkcs8 !== null)) {
-          this.#signingKeys.delete(kid);
-        }
+    if (result.changes.length === 0 && result.revocations.length === 0) return;
+    const { environment } = this.#config;
+    const append = await this.#audit.prepareAppend(this.#stream, [
+      ...result.revocations.map(revocation => tokenKeyRevokedEvent({ environment, revocation })),
+      ...result.changes.map(change => tokenKeyRotatedEvent({ environment, change })),
+    ]);
+    // A mint already past its key read can record a later exp during preparation. If that was
+    // a removal candidate, rebuild the transition from the updated ring before committing it.
+    if (
+      result.changes.some(
+        change =>
+          change.change === 'removed' &&
+          this.#ring.keys.some(key => key.kid === change.kid && key.maxExp > change.lastTokenExp)
+      )
+    ) {
+      return;
+    }
+    keepLatestSignedExp(result.ring, this.#ring);
+    this.ctx.storage.transactionSync(() => {
+      append();
+      this.ctx.storage.kv.put(KEY_RING_NAME, result.ring);
+    });
+    this.#ring = result.ring;
+    this.#needsAlarm = true;
+    for (const kid of this.#signingKeys.keys()) {
+      if (!result.ring.keys.some(key => key.kid === kid && key.pkcs8 !== null)) {
+        this.#signingKeys.delete(kid);
       }
     }
-    await this.#scheduleAlarm(now, false);
+    for (const revocation of result.revocations) {
+      console.warn('sts: token-signing key removed in an emergency', { ...revocation });
+    }
+    this.#startKeySetNotification();
   }
 
-  async #readAlarm(): Promise<number | null> {
-    if (this.#alarmAt === undefined) this.#alarmAt = await this.ctx.storage.getAlarm();
-    return this.#alarmAt;
+  async #scheduleAt(target: number): Promise<void> {
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current > target) await this.ctx.storage.setAlarm(target);
   }
 
-  async #writeAlarm(at: number): Promise<void> {
-    await this.ctx.storage.setAlarm(at);
-    this.#alarmAt = at;
-  }
-
-  /** Sets the relay alarm unless one is due soon; the kept alarm time spares a storage read. */
+  /** Sets the relay alarm unless one is already due sooner. */
   async #scheduleRelay(): Promise<void> {
+    // The running alarm will check the audit rows and choose the next wake with its relay result.
+    if (this.#servicingAlarm) return;
     try {
-      const now = Date.now();
-      const alarm = await this.#readAlarm();
-      if (alarm === null || alarm > now + RELAY_DELAY_MS || alarm < now) {
-        await this.#writeAlarm(now + RELAY_DELAY_MS);
-      }
+      await this.#scheduleAt(Date.now() + RELAY_DELAY_MS);
     } catch (error) {
       // The row is committed; the next mint or alarm relays it.
-      this.#alarmAt = undefined;
       console.warn('sts: relay alarm could not be set', { reason: errorName(error) });
     }
   }
 
   /** The earliest of: the next ring change, a relay of unsent rows, the next prune. */
   async #scheduleAlarm(now: number, relayFailed: boolean): Promise<void> {
-    let target = keyRingDueAt(this.#ring, this.#config.revokedTokenKids, now);
+    const ring = this.#ring;
+    let target = keyRingDueAt(ring, this.#config.revokedTokenKids, now);
     if (this.#audit.hasUnrelayed()) {
       target = Math.min(target, now + (relayFailed ? RELAY_RETRY_MS : RELAY_DELAY_MS));
     } else if (this.#audit.hasRows()) {
       target = Math.min(target, Math.max(now + 1_000, this.#audit.nextPruneAt()));
     }
-    target = Math.max(target, now + 1_000);
-    const current = await this.#readAlarm();
-    if (current === null || current > target || current < now) {
-      await this.#writeAlarm(target);
-    }
+    await this.#scheduleAt(Math.max(target, now + 1_000));
+    if (this.#ring === ring) this.#needsAlarm = false;
   }
 }

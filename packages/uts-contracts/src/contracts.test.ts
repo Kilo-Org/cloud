@@ -6,7 +6,7 @@ import {
   jwtVerify,
   SignJWT,
 } from 'jose';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import {
   UTS_ENDPOINTS,
   UTS_JWKS_MAX_AGE_SECONDS,
@@ -26,12 +26,17 @@ import {
 } from './jwks';
 import { AuthorizationServerMetadataSchema } from './metadata';
 import {
+  AccountCheckAnswerSchema,
+  AccountCheckRequestSchema,
   AccountImportRequestSchema,
+  aaguidOrNull,
   AppUserCreatedEventSchema,
   reasonAllowed,
   SsoDomainSchema,
   SsoOrganizationSyncRequestSchema,
   SubjectOperationRequestSchema,
+  UTS_ACCOUNT_CHECK_PATH,
+  UTS_ACCOUNT_CHECK_SCOPE,
   UTS_CREATED_ACCOUNT_ID,
   UTS_SUBJECT_OPERATIONS,
 } from './subjects';
@@ -53,6 +58,7 @@ import {
   UTS_FEED_READ_SCOPE,
   UTS_FEED_READER_ENTRYPOINT,
   UTS_FEED_READS_ENTRYPOINT,
+  type FeedFetch,
   type FeedReaderBinding,
   type RevocationListWire,
 } from './revocation';
@@ -459,6 +465,30 @@ describe('revocation feed shapes', () => {
     await expect(sources.jwks(signal)).rejects.toThrow('stub jwks threw');
   });
 
+  it('requires the caller to supply the authenticated HTTPS fetcher', () => {
+    expectTypeOf<typeof httpsFeedSources>().parameters.toEqualTypeOf<[string, FeedFetch]>();
+  });
+
+  it('refuses HTTPS feed reads without a fetcher and makes no anonymous request', async () => {
+    const fetch = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() => Promise.resolve(new Response('anonymous response')));
+    try {
+      // @ts-expect-error A JavaScript caller can omit the required fetcher.
+      const sources = httpsFeedSources('https://feed.example');
+      const signal = new AbortController().signal;
+      const outcomes = await Promise.allSettled([
+        sources.feed.head(signal),
+        sources.feed.list(THUMBPRINT, signal),
+        sources.bootstrap(signal),
+      ]);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(outcomes.map(outcome => outcome.status)).toEqual(['rejected', 'rejected', 'rejected']);
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
   it('read the feed over HTTPS and refuse a non-200 answer', async () => {
     const bytes = new TextEncoder().encode(JSON.stringify(list));
     const requested: string[] = [];
@@ -669,6 +699,56 @@ describe('subject operation contracts', () => {
     ).toBe(false);
   });
 
+  it('keep passkey AAGUID metadata only when it is a strict RFC 9562 UUID', () => {
+    const passkey = {
+      credential_id: 'a'.repeat(22),
+      public_key: 'cHVibGljLWtleQ',
+      sign_count: 3,
+      transports: ['internal'],
+      backup_eligible: true,
+      backed_up: true,
+      aaguid: '2e5f3c1a-9b8d-4e6f-8a7b-1c2d3e4f5a6b' as string | null,
+      name: 'Passkey',
+      user_handle: 'd'.repeat(22),
+      created_at: '2025-01-01T00:00:00Z',
+    };
+    const request = {
+      app_user_id: 'oauth/google:1',
+      primary_email: 'user@example.com',
+      status: 'active',
+      verified_identities: [
+        {
+          provider: 'google',
+          provider_subject: '1',
+          verified_email: 'user@example.com',
+          workos_connection_id: null,
+          linked_at: '2025-01-01T00:00:00Z',
+        },
+      ],
+      sso_authority: null,
+      passkeys: [passkey],
+      source_version: 1,
+    };
+    // Web stores this metadata as text; enrollment and import both keep only strict RFC values.
+    expect(aaguidOrNull('11111111-1111-1111-1111-111111111111')).toBeNull();
+    expect(aaguidOrNull(passkey.aaguid)).toBe(passkey.aaguid);
+    expect(aaguidOrNull(null)).toBeNull();
+    expect(AccountImportRequestSchema.safeParse(request).success).toBe(true);
+    expect(
+      AccountImportRequestSchema.safeParse({ ...request, passkeys: [{ ...passkey, aaguid: null }] })
+        .success
+    ).toBe(true);
+    // A malformed string never travels: it is nulled while building the snapshot, and an import
+    // body that still carries one is refused rather than stored.
+    expect(aaguidOrNull('not-a-uuid')).toBeNull();
+    expect(
+      AccountImportRequestSchema.safeParse({
+        ...request,
+        passkeys: [{ ...passkey, aaguid: 'not-a-uuid' }],
+      }).success
+    ).toBe(false);
+  });
+
   it('refuse an SSO organization sync that names a connection or a domain twice, or a bad domain', () => {
     const sync = {
       operation_id: '00000000-0000-4000-8000-000000000003',
@@ -808,6 +888,42 @@ describe('the home-widget exchange', () => {
     ];
     for (const body of refused) {
       expect(HomeWidgetGrantResponseSchema.safeParse(body).success).toBe(false);
+    }
+  });
+});
+
+describe('the account check contract', () => {
+  it('names the route and its scope exactly', () => {
+    expect(UTS_ACCOUNT_CHECK_PATH).toBe('/internal/accounts/check');
+    expect(UTS_ACCOUNT_CHECK_SCOPE).toBe('uts:accounts.read');
+  });
+
+  it('takes one app user id and nothing else', () => {
+    expect(AccountCheckRequestSchema.parse({ app_user_id: 'oauth/google:1' })).toEqual({
+      app_user_id: 'oauth/google:1',
+    });
+    for (const body of [
+      {},
+      { app_user_id: '' },
+      { app_user_id: 'x'.repeat(256) },
+      { app_user_id: 'oauth/google:1', extra: true },
+      { app_user_id: 7 },
+      { app_user_id: null },
+    ]) {
+      expect(AccountCheckRequestSchema.safeParse(body).success).toBe(false);
+    }
+  });
+
+  it('answers exactly one boolean, never the id', () => {
+    expect(AccountCheckAnswerSchema.parse({ exists: true })).toEqual({ exists: true });
+    expect(AccountCheckAnswerSchema.parse({ exists: false })).toEqual({ exists: false });
+    for (const body of [
+      {},
+      { exists: 'true' },
+      { exists: 1 },
+      { exists: true, app_user_id: 'x' },
+    ]) {
+      expect(AccountCheckAnswerSchema.safeParse(body).success).toBe(false);
     }
   });
 });

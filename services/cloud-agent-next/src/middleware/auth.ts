@@ -1,5 +1,8 @@
 import { createMiddleware } from 'hono/factory';
 import type { Context, Next } from 'hono';
+import { extractBearerToken } from '@kilocode/worker-utils';
+import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import { createUtsUserGate, type UserBearerEnv } from '@kilocode/worker-uts-auth';
 import type { HonoContext } from '../hono-context.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
 import { requestContext } from '../request-context.js';
@@ -9,14 +12,49 @@ import { buildTrpcErrorResponse } from '../trpc-error.js';
 import { extractProcedureName } from '../balance-validation.js';
 import { isCloudAgentManagementPath } from '../cloud-agent-child-management.js';
 
+const SESSION_READER_PATH = '/trpc/getSession';
+const sessionReaderGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: {
+    getSession: {
+      scope: 'cloud-agent-next:sessions.read',
+      requiresSession: true,
+      org: 'forbidden',
+    },
+  },
+});
+
+function sessionReaderEnv(env: HonoContext['Bindings']): UserBearerEnv {
+  return { mode: env.USER_BEARER_ACCEPT, environment: env.ENVIRONMENT, feed: env.UTS_FEED };
+}
+
+export function sessionReaderResourceMetadata(c: Context<HonoContext>) {
+  const response = sessionReaderGate.metadata(sessionReaderEnv(c.env));
+  return response.status === 404 ? c.notFound() : response;
+}
+
+function sessionReaderRefusal(refusal: Response): Response {
+  const { status } = refusal;
+  const message =
+    status === 503
+      ? 'Authentication is temporarily unavailable'
+      : status === 500
+        ? 'Authentication is misconfigured'
+        : status === 403
+          ? 'Session access denied'
+          : 'Invalid or expired token';
+  const response = buildTrpcErrorResponse(status, message, 'getSession');
+  for (const header of ['cache-control', 'www-authenticate', 'retry-after']) {
+    const value = refusal.headers.get(header);
+    if (value !== null) response.headers.set(header, value);
+  }
+  return response;
+}
+
 export const authMiddleware = createMiddleware<HonoContext>(
   async (c: Context<HonoContext>, next: Next) => {
     const authHeader = c.req.header('authorization');
-    const nextAuthSecret = await readCloudAgentNextSecret(
-      c.env,
-      'NEXTAUTH_SECRET',
-      requestContext(c)
-    ).catch(() => null);
+    const executionCtx = requestContext(c);
     const pathname = new URL(c.req.url).pathname;
     const procedureName = extractProcedureName(pathname);
     const cloudAgentAuthorityAllowed =
@@ -24,6 +62,43 @@ export const authMiddleware = createMiddleware<HonoContext>(
       (procedureName !== null && isCloudAgentManagementPath(procedureName));
     let result: Awaited<ReturnType<typeof validateKiloToken>>;
     try {
+      const mode = c.env.USER_BEARER_ACCEPT;
+      // The exact single read path matches tRPC's procedure, but never a mixed batch.
+      if (
+        mode &&
+        mode !== 'legacy-only' &&
+        c.req.method === 'GET' &&
+        pathname === SESSION_READER_PATH
+      ) {
+        const decision = await sessionReaderGate.decide(
+          extractBearerToken(authHeader ?? null),
+          sessionReaderEnv(c.env),
+          'getSession',
+          promise => executionCtx?.waitUntil(promise)
+        );
+        if (decision.kind === 'refused') {
+          logger
+            .withFields({ reason: decision.reason })
+            .warn('Session reader authentication refused');
+          return sessionReaderRefusal(decision.response);
+        }
+        if (decision.kind === 'uts') {
+          // Keep the current app account check even while a block propagates to the UTS feed.
+          const { userId } = decision.caller;
+          const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
+          if (!account || account.blocked) {
+            return buildTrpcErrorResponse(401, 'Invalid or expired token', 'getSession');
+          }
+          c.set('utsSessionReaderUserId', userId);
+          return next();
+        }
+      }
+
+      const nextAuthSecret = await readCloudAgentNextSecret(
+        c.env,
+        'NEXTAUTH_SECRET',
+        executionCtx
+      ).catch(() => null);
       result = await validateKiloToken(authHeader ?? null, {
         secret: nextAuthSecret,
         connectionString: c.env.HYPERDRIVE.connectionString,

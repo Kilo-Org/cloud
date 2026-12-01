@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { withDORetry } from '@kilocode/worker-utils';
+import { withDORetry } from '../do-retry';
 import type { Env } from '../env';
 import { pageArchiveHole } from '../page';
 import { archiveObjectKey, archiveSequenceOf, archiveStreamPrefix } from '../relay/archive';
@@ -11,14 +11,20 @@ const STATE = 'sequence_holes';
 const LEGACY_FLOOR = 'legacy_floor';
 const LAST_PAGE = 'last_hole_page';
 const SWEEP_CURSOR = 'sequence_sweep_cursor';
+const COORDINATOR_NAME = 'verifier';
 const DAY_MS = 24 * 60 * 60_000;
+
+/** The per-stream object name, shared by the stub helper and the `check` identity guard. */
+function verifierName(stream: string): string {
+  return `holes:${stream}`;
+}
 
 /** The class name preserves storage; there is no checkpoint verification or signing. */
 export class VerifierDO extends DurableObject<Env> {
   private checking: Promise<void> | undefined;
 
   async check(stream: string): Promise<void> {
-    if (!this.ctx.id.equals(this.env.AUDIT_VERIFIER.idFromName(`holes:${stream}`))) {
+    if (!this.ctx.id.equals(this.env.AUDIT_VERIFIER.idFromName(verifierName(stream)))) {
       throw new Error('wrong stream object');
     }
     this.checking ??= this.checkOnce(stream).finally(() => {
@@ -131,4 +137,19 @@ export class VerifierDO extends DurableObject<Env> {
   async alarm(): Promise<void> {
     await this.ctx.storage.deleteAlarm();
   }
+}
+
+/** The one hole-check object of `stream`; the name is the identity `check` guards on. */
+export function getVerifierDOStub(
+  env: Pick<Env, 'AUDIT_VERIFIER'>,
+  stream: string
+): DurableObjectStub<VerifierDO> {
+  return env.AUDIT_VERIFIER.getByName(verifierName(stream));
+}
+
+/** The one coordinator object holding the hourly sweep cursor; it never runs `check`. */
+export function getVerifierCoordinatorStub(
+  env: Pick<Env, 'AUDIT_VERIFIER'>
+): DurableObjectStub<VerifierDO> {
+  return env.AUDIT_VERIFIER.getByName(COORDINATOR_NAME);
 }

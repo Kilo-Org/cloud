@@ -2,12 +2,16 @@ import { describe, expect, test } from '@jest/globals';
 import jwt from 'jsonwebtoken';
 
 const shared = { enabled: true, family: '' };
+const originalEnv = process.env;
 beforeEach(() => {
+  process.env = { ...originalEnv, NEXTAUTH_SECRET: 'service-control-test-secret' };
   shared.enabled = true;
   shared.family = '';
 });
+afterEach(() => {
+  process.env = originalEnv;
+});
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'service-control-test-secret',
   isResourceTokenIssuanceEnabled: (family: string) =>
     shared.enabled && (!shared.family || shared.family === family),
 }));

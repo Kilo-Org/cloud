@@ -38,7 +38,7 @@ describe('deletion crypto', () => {
     );
   });
 
-  it('propagates a failed key read instead of reporting a malformed checkpoint', async () => {
+  it('redacts a failed key read without reporting a malformed checkpoint', async () => {
     installKeyRead(KEY);
     const ids = await encryptDeletionResourceIds(['person-1']);
     const readFailure = new Error('STS unavailable');
@@ -48,10 +48,14 @@ describe('deletion crypto', () => {
 
     const error = await decryptDeletionResourceIds(ids).catch((caught: unknown) => caught);
 
-    expect(error).toBe(readFailure);
+    expect(error).toEqual(new Error('Deletion encryption credential unavailable'));
     expect(error).not.toBeInstanceOf(DeletionCryptoError);
-    await expect(encryptDeletionResourceIds(['person-1'])).rejects.toBe(readFailure);
-    await expect(encryptDeletionCredential('material')).rejects.toBe(readFailure);
+    await expect(encryptDeletionResourceIds(['person-1'])).rejects.toThrow(
+      'Deletion encryption credential unavailable'
+    );
+    await expect(encryptDeletionCredential('material')).rejects.toThrow(
+      'Deletion encryption credential unavailable'
+    );
   });
 
   it('rejects when the key is empty', async () => {

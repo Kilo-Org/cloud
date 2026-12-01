@@ -2766,6 +2766,41 @@
       "when": 1796042895127,
       "tag": "0394_drop_retired_usage_metadata_columns",
       "breakpoints": true
+    },
+    {
+      "idx": 395,
+      "version": "7",
+      "when": 1796070568727,
+      "tag": "0395_numeric_ids",
+      "breakpoints": true
+    },
+    {
+      "idx": 396,
+      "version": "7",
+      "when": 1796070574693,
+      "tag": "0396_numeric_id_defaults",
+      "breakpoints": true
+    },
+    {
+      "idx": 397,
+      "version": "7",
+      "when": 1796079016427,
+      "tag": "0397_numeric_ids_not_null",
+      "breakpoints": true
+    },
+    {
+      "idx": 398,
+      "version": "7",
+      "when": 1796116175018,
+      "tag": "0398_usage_hourly",
+      "breakpoints": true
+    },
+    {
+      "idx": 399,
+      "version": "7",
+      "when": 1796118521272,
+      "tag": "0399_usage_hourly_partitions_from_2025_04",
+      "breakpoints": true
     }
   ]
 }

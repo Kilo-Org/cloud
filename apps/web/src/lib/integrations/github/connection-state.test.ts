@@ -5,9 +5,6 @@ import {
   createGitHubConnectionOAuthState,
 } from './connection-state';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'connection-state-test-secret',
-}));
 jest.mock('@kilocode/web-shared/lib/redis', () => {
   const redisClient = { set: jest.fn(), getdel: jest.fn() };
   return { redisClient, getRedisClient: async () => redisClient };

@@ -1,6 +1,5 @@
 import { timingSafeEqual } from '@kilocode/encryption';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-import { CODE_REVIEW_HEALTH_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { captureException } from '@sentry/nextjs';
 import { NextResponse } from 'next/server';
@@ -93,9 +92,7 @@ export async function GET(
 ): Promise<NextResponse<CodeReviewHealthResponse | UnauthorizedResponse>> {
   const token = extractBearerToken(request.headers.get('authorization'));
   const headers = { 'Cache-Control': 'no-store' };
-  const secret = token
-    ? await readServerSecret('CODE_REVIEW_HEALTH_SECRET', CODE_REVIEW_HEALTH_SECRET).catch(() => '')
-    : '';
+  const secret = token ? await readServerSecret('CODE_REVIEW_HEALTH_SECRET').catch(() => '') : '';
   if (!token || !secret || !timingSafeEqual(token, secret)) {
     return NextResponse.json({ healthy: false }, { status: 401, headers });
   }

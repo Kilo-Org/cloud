@@ -482,6 +482,20 @@ function removeUpstreamEnkrypt(response: unknown): unknown {
   };
 }
 
+function reportOpenRouterCatalogueResponseFailure(
+  subject: OpenRouterCatalogueSubject,
+  endpoint: string,
+  status: number,
+  reason: 'request returned an unsuccessful status' | 'response body could not be read as JSON'
+): Error {
+  const error = new Error(`OpenRouter ${subject} ${reason} (HTTP ${status})`);
+  captureException(error, {
+    tags: { endpoint, source: 'openrouter_api' },
+    extra: { status },
+  });
+  return error;
+}
+
 /**
  * Reads one OpenRouter catalogue: fetch, sanitize, validate and report.
  * Callers own the URL, the headers and the cache policy; the metadata cache readers use this
@@ -492,21 +506,33 @@ async function fetchOpenRouterModels(
   init: Parameters<typeof fetch>[1],
   { subject, endpoint }: { subject: OpenRouterCatalogueSubject; endpoint: string }
 ): Promise<OpenRouterModelsResponse> {
-  const response = await fetch(url, init);
-
-  if (!response.ok) {
-    const errorMessage = `Failed to fetch OpenRouter ${subject}: ${response.status} ${response.statusText}`;
-    captureException(new Error(errorMessage), {
-      tags: { endpoint, source: 'openrouter_api' },
-      extra: {
-        status: response.status,
-        statusText: response.statusText,
-      },
-    });
-    throw new Error(`Failed to fetch ${subject} from OpenRouter API`);
+  let response: Response;
+  try {
+    response = await fetch(url, init);
+  } catch {
+    throw new Error(`OpenRouter ${subject} request failed`);
   }
 
-  const raw: unknown = await response.json();
+  if (!response.ok) {
+    throw reportOpenRouterCatalogueResponseFailure(
+      subject,
+      endpoint,
+      response.status,
+      'request returned an unsuccessful status'
+    );
+  }
+
+  let raw: unknown;
+  try {
+    raw = await response.json();
+  } catch {
+    throw reportOpenRouterCatalogueResponseFailure(
+      subject,
+      endpoint,
+      response.status,
+      'response body could not be read as JSON'
+    );
+  }
 
   try {
     return parseOpenRouterCatalogue(raw, url, subject);

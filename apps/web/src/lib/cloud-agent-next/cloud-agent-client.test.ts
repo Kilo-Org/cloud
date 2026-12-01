@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type * as TrpcClientModule from '@trpc/client';
 import type * as CloudAgentClientModule from './cloud-agent-client';
 import {
@@ -36,11 +36,9 @@ import type * as SentryModule from '@sentry/nextjs';
 import type { SandboxStatusSnapshot } from '@/routers/cloud-agent-next-schemas';
 
 jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
-  getEnvVariable: jest.fn(() => 'http://cloud-agent-next'),
-}));
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'test-secret',
+  getEnvVariable: jest.fn((name: string) =>
+    name === 'CLOUD_AGENT_NEXT_API_URL' ? 'http://cloud-agent-next' : (process.env[name] ?? '')
+  ),
 }));
 
 jest.mock('@trpc/client', () => ({
@@ -89,6 +87,17 @@ const {
   createSkippedBalanceCheckCloudAgentNextClient: mockCreateSkippedBalanceCheckCloudAgentNextClient,
   createCloudAgentNextClientForModel,
 } = clientModule;
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'test-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 beforeEach(() => {
   mockCreateCloudAgentNextClient.mockClear();

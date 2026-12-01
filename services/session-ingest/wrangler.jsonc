@@ -38,6 +38,8 @@
     // and a redeploy.
     "SECRETS_COMPARE_ENABLED": "true",
     "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
+    "WORKER_ENV": "production",
+    "USER_BEARER_ACCEPT": "legacy-and-uts",
     // SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT is unset, which means `legacy-only`:
     // POST /internal/session-access/invalidate accepts only X-Internal-Secret, exactly as before
     // (src/session-access-invalidate-auth.ts). Accepting STS tokens needs the
@@ -146,6 +148,12 @@
       "binding": "STS",
       "service": "sts",
       "entrypoint": "SecretsBroker",
+      "props": { "caller": "session-ingest" },
+    },
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
       "props": { "caller": "session-ingest" },
     },
   ],

@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, test } from '@jest/globals';
 import { encode } from 'next-auth/jwt';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { browserSessionPepperBinding } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createDeletionInProgressBlockedReason } from '@kilocode/db/user-soft-delete';
@@ -143,7 +143,10 @@ test('scoped legacy identity, pepper, and provenance come from primary authority
     isNewUser: true,
   };
   const present = async (extras: Record<string, unknown> = {}) => {
-    const credential = await encode({ secret: NEXTAUTH_SECRET, token: { ...claims, ...extras } });
+    const credential = await encode({
+      secret: getEnvVariable('NEXTAUTH_SECRET'),
+      token: { ...claims, ...extras },
+    });
     mockReadBrowserAuthority.mockResolvedValue({
       kind: 'current',
       authority: original,

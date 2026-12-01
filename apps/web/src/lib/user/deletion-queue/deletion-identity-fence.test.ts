@@ -12,17 +12,9 @@ import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { captureException } from '@sentry/nextjs';
-import type * as WebConfig from '@/lib/web-config.server';
 
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
-}));
-
-jest.mock('@/lib/web-config.server', () => ({
-  ...jest.requireActual<typeof WebConfig>('@/lib/web-config.server'),
-  get USER_DELETION_AUDIT_HMAC_KEY() {
-    return process.env.USER_DELETION_AUDIT_HMAC_KEY ?? '';
-  },
 }));
 
 describe('deletion identity fence', () => {

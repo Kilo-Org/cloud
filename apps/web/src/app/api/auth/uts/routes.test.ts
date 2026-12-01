@@ -17,7 +17,7 @@ import { NextRequest } from 'next/server';
 import { RequestCookies } from 'next/dist/server/web/spec-extension/cookies';
 import type { ReadonlyRequestCookies } from 'next/dist/server/web/spec-extension/adapters/request-cookies';
 import { encode } from 'next-auth/jwt';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   createBrowserBinding,
@@ -394,7 +394,7 @@ describe('UTS browser session routes', () => {
         kiloUserId: user.id,
         webSessionPepper: await readWebSessionPepper(user.id),
       },
-      secret: NEXTAUTH_SECRET,
+      secret: getEnvVariable('NEXTAUTH_SECRET'),
     });
     browserSends(`next-auth.session-token=${token}`);
     const live = await session();

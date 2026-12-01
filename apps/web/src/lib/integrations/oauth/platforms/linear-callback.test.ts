@@ -8,9 +8,6 @@ import { consumeProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-a
 import { createOAuthState } from '@/lib/integrations/oauth-state';
 import { handleLinearOAuthCallback } from './linear-callback';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'linear-callback-test-secret',
-}));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: jest.fn(),
 }));

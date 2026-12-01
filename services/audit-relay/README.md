@@ -8,7 +8,7 @@ The relay copies audit batches from Cloudflare Queues into a locked R2 archive a
 2. Conditionally create `streams/<stream>/batches/<first>-<last>-<sha256>.gz` in R2. The sequence fields are fixed-width decimal; the hash identifies the canonical batch content. A batch that arrives twice has one archive object. Existing objects are not rewritten, and batches do not wait for preceding sequences.
 3. Send each original event to Axiom with its CloudEvent `id` and `_time` from the event timestamp. Normally ack only once Axiom confirms all events in the batch.
 
-There is no Durable Object call on the delivery path. Cloudflare scales queue consumers independently, and each invocation works on at most eight messages concurrently. The dead-letter queue runs the same writer. R2 or Axiom failures leave messages unacked for the queue's normal retry policy. Invalid envelopes or cross-producer messages go to create-only `dead-letter/unknown/` custody instead of either sink; those messages are acked only after the raw bytes are proven retained. None of these delivery paths pages.
+There is no Durable Object call on the delivery path. Cloudflare scales queue consumers independently, and each invocation works on at most eight messages concurrently. The dead-letter queue runs the same writer. R2 or Axiom failures leave messages unacked for the queue's normal retry policy. Invalid envelopes or cross-producer messages go to create-only `dead-letter/unknown/` custody instead of either sink; those messages are acked only after custody is confirmed. Legacy messages retain their raw bytes, but C4 refusals retain only metadata. None of these delivery paths pages.
 
 On the last DLQ delivery, if the R2 write still fails the relay leaves the message unacked and writes no fallback copy. Queues drops it at its retry limit. If R2 retention is confirmed and only Axiom fails, the relay logs `audit_relay.dead_letter_axiom_owed` and acks: R2 is the source of record for any later, separately approved Axiom re-ingest.
 
@@ -69,6 +69,30 @@ Removing the legacy drain class or bindings is a separate change. Before doing s
 After deployment, watch backlog depth and oldest-message age on the primary queues and DLQs. Local load proof uses simulated R2 and Axiom and does not establish production headroom.
 
 Once direct writes begin, roll forward rather than rollback to the old ordered consumer: it would not see batches already acknowledged into the new archive keys.
+
+## Credential issuance receipts
+
+The relay accepts `ai.kilo.user_credential.issued` only from its dedicated C4 queues. It checks the exact producer and deployment, source, stream, system actor, and bounded receipt labels. Web can submit an encoded audit batch to `POST /v1/credential-issuance/batches` using `Content-Type: application/gzip` and a Web STS service token for audience `audit-relay` and scope `audit-relay:credential-issuance.publish`. HTTP 202 proves only queue acceptance. The sender keeps its durable outbox rows pending until acceptance, with the same event UUIDs on retry. Web ingress rebuilds the queue message after validation, and R2 stores only the validated receipts' canonical JSON in gzip. A refused C4 delivery retains only refusal metadata, including when a malformed batch carries a C4 marker on a legacy queue.
+
+| Relay deployment | Queue name stem (append `-web` or `-uts` before the suffix) | Suffix | Receipt environment |
+|---|---|---|---|
+| Production | `kilo-audit-credential-issuance` | — | `production` |
+| Staging | `kilo-audit-credential-issuance` | `-staging` | `staging` |
+| Local | `kilo-audit-credential-issuance` | `-local` | `development` |
+
+Each queue has its own `-dlq`. The stream is `credential-issuance:<environment>:<producer>`; the event source is `kilo:credential-issuance:<environment>`. Neither the STS nor the existing UTS audit queue carries these receipts. The relay alone binds `CREDENTIAL_ISSUANCE_WEB_QUEUE`; no UTS sender is enrolled here.
+
+`CREDENTIAL_ISSUANCE_RECEIPTS` defaults to `false` in every manifest environment. Hosted queues and sender grants are not configured by this change. To enroll a producer in a separate reviewed rollout, provision the exact primary queue and DLQ first. Add that pair as consumers to its relay environment, with the same settings as that environment's existing UTS audit queue and DLQ. For Web only, add `CREDENTIAL_ISSUANCE_WEB_QUEUE` pointing to the Web primary and grant the publish scope only to the exact Web workload and attested Vercel environment (not generic preview); verify denial before enabling ingress. For UTS, authorize only its exact named deployment to send to its own primary. Keep the existing archive and hot-copy bindings pinned.
+
+Reconcile the outbox high-water mark and exact sequence coverage in R2, and the event UUID sets after hot-copy deduplication. A replay of the same batch is one immutable archive object; the hot copy is at-least-once and must be deduplicated on the original event `id`. A hole scan alone cannot prove a missing tail. On rollback, pause the affected outbox enrollment and close Web admission if affected; keep the existing consumers, DLQs and archive intact to drain accepted receipts.
+
+## Production paging rollback
+
+Use the [pinned Worker deployment workflow](../../.github/workflows/worker-version-deploy.yml)
+with `audit-relay` version `20965d66-3279-4c01-82a0-4883ead86290`. It uses `SECRETS_SOURCE=sts`
+and reads the canonical paging name. Do not unset `SECRETS_SOURCE` or deploy an older version
+that reads the staging-only paging name. This does not replace the archive and custody
+constraints above.
 
 ## Configuration and local checks
 

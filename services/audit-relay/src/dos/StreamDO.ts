@@ -226,8 +226,14 @@ export class StreamDO extends DurableObject<Env> {
         }
         await this.noteStream(stream);
       }
-      if (await this.hasLegacyWork()) await this.ctx.storage.setAlarm(Date.now());
-      else await this.noteDrainedIfDone(stream);
+      if (await this.hasLegacyWork()) {
+        // A retry of this wake must not replace a failed delivery's scheduled backoff.
+        if ((await this.ctx.storage.getAlarm()) === null) {
+          await this.ctx.storage.setAlarm(Date.now());
+        }
+      } else {
+        await this.noteDrainedIfDone(stream);
+      }
     });
   }
 
@@ -660,5 +666,5 @@ export function getStreamDOStub(
   env: Pick<Env, 'AUDIT_STREAM'>,
   stream: string
 ): DurableObjectStub<StreamDO> {
-  return env.AUDIT_STREAM.get(env.AUDIT_STREAM.idFromName(stream));
+  return env.AUDIT_STREAM.getByName(stream);
 }

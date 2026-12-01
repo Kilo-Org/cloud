@@ -2,8 +2,7 @@ import 'server-only';
 import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { createHmac, randomInt, randomUUID, timingSafeEqual } from 'crypto';
 import { magic_link_tokens } from '@kilocode/db/schema';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { PASSKEY_ENROLLMENT_CODE_LENGTH } from '@/lib/auth/passkey-enrollment-codes';
 
@@ -85,7 +84,7 @@ export class PasskeyEnrollmentCodeRefusedError extends Error {
  * secret, so a database leak does not let a person test codes offline.
  */
 async function hashCode(binding: PasskeyEnrollmentCodeBinding, code: string): Promise<string> {
-  return createHmac('sha256', await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET))
+  return createHmac('sha256', await readNextAuthSecret())
     .update(JSON.stringify([CODE_PURPOSE, binding.userId, binding.webSessionId, code]))
     .digest('hex');
 }

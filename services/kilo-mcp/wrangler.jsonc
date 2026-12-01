@@ -76,6 +76,8 @@
 
   "vars": {
     "WEB_BASE_URL": "https://app.kilo.ai",
+    "WORKER_ENV": "production",
+    "KILO_MCP_AUTHORIZATION_SERVER": "legacy",
     // Server-side PostHog capture key (src/analytics.ts). It is a worker var,
     // never a client bundle, and it is deliberately absent from the `env.dev`
     // vars below so local/dev runs do not send (the web non-production
@@ -100,6 +102,8 @@
       "triggers": { "crons": [] },
       "vars": {
         "WEB_BASE_URL": "http://localhost:3000",
+        "WORKER_ENV": "development",
+        "KILO_MCP_AUTHORIZATION_SERVER": "legacy",
       },
       // Workers AI and Vectorize have no local emulation in `wrangler dev`:
       // the binding table reports them "not supported" and every search

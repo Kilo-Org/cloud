@@ -295,6 +295,18 @@ describe('replica sweep', () => {
     expect(alarm).toBeLessThanOrEqual(Date.now() + 1_000);
   });
 
+  it('leaves a due alarm in place when another caller ensures sweeping', async () => {
+    fakeSweeps();
+    await withObject(sweepEnv, async (object, state) => {
+      // Keep the runtime's timer in the future while the lease object's clock says it is due.
+      const due = Date.now() + 10_000;
+      await state.storage.setAlarm(due);
+      vi.spyOn(Date, 'now').mockReturnValue(due + 1);
+      await object.ensureSweeping();
+      expect(await state.storage.getAlarm()).toBe(due);
+    });
+  });
+
   it('sweeps first, timed from when the alarm fired, while an owed revocation hangs and then throws, and still schedules the next alarm', async () => {
     const sweeps = fakeSweeps();
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});

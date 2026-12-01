@@ -1,4 +1,5 @@
-import { withDORetry } from '@kilocode/worker-utils';
+import { withDORetry } from './do-retry';
+import { getVerifierCoordinatorStub, getVerifierDOStub } from './dos/VerifierDO';
 import type { Env } from './env';
 import { ARCHIVE_PREFIX } from './relay/archive';
 import { errorName } from './relay/error-name';
@@ -10,7 +11,7 @@ const CONCURRENT_STREAMS = 8;
 /** Only the hourly cron scans. Queue deliveries do not register streams or inspect their order. */
 export async function handleScheduled(controller: ScheduledController, env: Env): Promise<void> {
   if (controller.cron !== '0 * * * *') return;
-  const coordinator = () => env.AUDIT_VERIFIER.get(env.AUDIT_VERIFIER.idFromName('verifier'));
+  const coordinator = () => getVerifierCoordinatorStub(env);
   let cursor = await withDORetry(coordinator, stub => stub.readSweepCursor(), 'readSweepCursor');
   let checked = 0;
   let failures = 0;
@@ -28,11 +29,8 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
           const stream = prefix.slice(ARCHIVE_PREFIX.length, -1);
           if (!stream) return;
           try {
-            await withDORetry(
-              () => env.AUDIT_VERIFIER.get(env.AUDIT_VERIFIER.idFromName(`holes:${stream}`)),
-              stub => stub.check(stream),
-              'checkArchiveHoles'
-            );
+            // A page can reach Slack before its cooldown marker is stored.
+            await getVerifierDOStub(env, stream).check(stream);
             checked += 1;
           } catch (error) {
             failures += 1;

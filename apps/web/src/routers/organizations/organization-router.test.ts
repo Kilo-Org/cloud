@@ -610,6 +610,7 @@ describe('organizations trpc router', () => {
         );
         expect(ownerResult).toHaveProperty('stripe_customer_id', 'cus_dto_org');
         expect(ownerResult).not.toHaveProperty('anthropic_user_profile_id');
+        expect(ownerResult).not.toHaveProperty('organization_numeric_id');
 
         const ownerActive = ownerResult.members.find(
           m => m.status === 'active' && m.id === member.id
@@ -802,6 +803,8 @@ describe('organizations trpc router', () => {
           free_trial_end_at: null,
           settings: expect.objectContaining({ suppress_trial_messaging: true }),
         });
+        expect(result.organization).not.toHaveProperty('organization_numeric_id');
+        expect(result.organization).not.toHaveProperty('anthropic_user_profile_id');
 
         const memberships = await db
           .select({ id: organization_memberships.id })

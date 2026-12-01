@@ -29,6 +29,7 @@ import {
   getUserOrganizationsWithSeats,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
+import { toClientOrganization } from '@/lib/organizations/client-organization';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getStripeInvoices, getStripeInvoicesPage } from '@/lib/stripe';
 import {
@@ -62,7 +63,6 @@ import {
   getCreditTransactionsForOrganizationPage,
 } from '@kilocode/web-shared/lib/creditTransactions';
 import { getCreditBlocks } from '@/lib/getCreditBlocks';
-import { getPromoCreditCategoriesByKey } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { ORGANIZATION_CREDIT_ACTOR } from '@kilocode/db/credit-expiration';
 import { processOrganizationExpirations } from '@kilocode/web-shared/lib/creditExpiration';
 import { credit_transactions } from '@kilocode/db/schema';
@@ -257,7 +257,7 @@ export const organizationsRouter = createTRPCRouter({
       message: `Organization ${org.name} created`,
     });
 
-    return { organization: org };
+    return { organization: toClientOrganization(org) };
   }),
 
   getOnboardingChecklist: organizationBillingProcedure
@@ -423,9 +423,7 @@ export const organizationsRouter = createTRPCRouter({
               configurationError: ssoPolicy.status === 'misconfigured',
             };
 
-      // The Anthropic user profile id is internal to the AI gateway; no role gets it.
-      const { anthropic_user_profile_id: _anthropicUserProfileId, ...publicOrganization } =
-        organization;
+      const publicOrganization = toClientOrganization(organization);
 
       if (callerRole === 'member') {
         const { stripe_customer_id: _stripeCustomerId, ...memberOrganization } = publicOrganization;
@@ -469,7 +467,7 @@ export const organizationsRouter = createTRPCRouter({
         input.organizationId,
         ctx.user.id
       );
-      return { organization };
+      return { organization: toClientOrganization(organization) };
     }),
 
   // Child organizations parented by this organization. Restricted to roles
@@ -657,8 +655,7 @@ export const organizationsRouter = createTRPCRouter({
         microdollars_used: org.microdollars_used,
         total_microdollars_acquired: org.total_microdollars_acquired,
       },
-      ORGANIZATION_CREDIT_ACTOR,
-      await getPromoCreditCategoriesByKey()
+      ORGANIZATION_CREDIT_ACTOR
     );
   }),
 

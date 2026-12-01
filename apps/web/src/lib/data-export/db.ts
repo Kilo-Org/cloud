@@ -121,10 +121,7 @@ function loadDataExportUrl(): Promise<DataExportUrlResult> {
   }
 
   // Assigned before the await so concurrent first uses share one read.
-  urlRead ??= readServerSecret(
-    'DATA_EXPORT_POSTGRES_URL',
-    getEnvVariable('DATA_EXPORT_POSTGRES_URL')
-  ).then(
+  urlRead ??= readServerSecret('DATA_EXPORT_POSTGRES_URL').then(
     raw => {
       const result = parseDataExportDatabaseUrl(raw);
       // State settles before the log, so a throwing logger cannot poison the shared read.

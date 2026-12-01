@@ -98,7 +98,14 @@ function deps(stub: Stub = {}): InternalDeps & {
     subjects: work => work(store),
     publish,
   };
-  return { serviceTokens: tokens, subjects, published, ssoSyncs };
+  return {
+    authoritySyncEnabled: true,
+    serviceTokens: tokens,
+    canary: { environment: 'development', appUserId: null },
+    subjects,
+    published,
+    ssoSyncs,
+  };
 }
 
 function post(path: string, body: unknown, bearer: string | null) {
@@ -138,6 +145,43 @@ describe('admission', () => {
     expect(await handleInternalRequest(request, '/internal/subjects/unknown', deps())).toBeNull();
     const get = new Request(`${ISSUER}/internal/subjects/revoke`);
     expect((await call(get, deps())).status).toBe(405);
+  });
+
+  it('pauses only import and authority sync without verifying credentials or reading the body', async () => {
+    const routeDeps = { ...deps(), authoritySyncEnabled: false, serviceTokens: vi.fn(tokens) };
+    for (const path of [
+      '/internal/accounts/import',
+      '/internal/authority/email',
+      '/internal/authority/membership',
+      '/internal/authority/sso-organization',
+    ]) {
+      const request = post(path, {}, 'web uts:accounts.import');
+      expect(await call(request, routeDeps)).toEqual({
+        status: 503,
+        retryAfter: '60',
+        body: { error: 'temporarily_unavailable' },
+      });
+      expect(request.bodyUsed).toBe(false);
+    }
+    expect(routeDeps.serviceTokens).not.toHaveBeenCalled();
+    expect(routeDeps.published).toEqual([]);
+    expect(routeDeps.ssoSyncs).toEqual([]);
+
+    expect(
+      (await call(post('/internal/subjects/revoke', operationBody(), REVOKE), routeDeps)).status
+    ).toBe(200);
+    const events = 'web uts:app-events.read';
+    expect(
+      (await call(post('/internal/app-events/read', { limit: 1 }, events), routeDeps)).status
+    ).toBe(200);
+    expect(
+      (
+        await call(
+          post('/internal/app-events/ack', { event_ids: [randomUUID()] }, events),
+          routeDeps
+        )
+      ).status
+    ).toBe(200);
   });
 
   it('answers 503 with Retry-After on every route while the STS check cannot run, and writes nothing', async () => {
@@ -206,6 +250,8 @@ describe('admission', () => {
   it('answers 503 while the identity store is not bound', async () => {
     const answer = await call(post('/internal/subjects/revoke', operationBody(), REVOKE), {
       serviceTokens: tokens,
+      authoritySyncEnabled: false,
+      canary: { environment: 'development', appUserId: null },
       subjects: null,
     });
     expect(answer).toMatchObject({ status: 503, retryAfter: '60' });
@@ -328,6 +374,93 @@ describe('import, authority sync and app events', () => {
         )
       ).status
     ).toBe(400);
+
+    // Production admits only the one configured app user id, after the body checks and before any
+    // store work; an absent id fails closed.
+    const canaryId = 'oauth/google:canary';
+    const canaryDeps: InternalDeps = {
+      ...deps(),
+      canary: { environment: 'production', appUserId: canaryId },
+    };
+    const unopened: InternalDeps = {
+      ...canaryDeps,
+      subjects: {
+        ...(canaryDeps.subjects as SubjectDeps),
+        subjects: () => {
+          throw new Error('the store must not open for a refused import');
+        },
+      },
+    };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const outsider = await call(
+        post(
+          '/internal/accounts/import',
+          { ...importBody, app_user_id: 'oauth/google:other' },
+          'web uts:accounts.import'
+        ),
+        unopened
+      );
+      expect(outsider).toEqual({
+        status: 403,
+        retryAfter: null,
+        body: { error: 'account_not_allowed' },
+      });
+      expect(JSON.stringify(outsider.body)).not.toContain('oauth/google');
+      expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+        { event: 'uts.account_canary.refused', scope: 'uts:accounts.import' },
+      ]);
+      expect(warn.mock.calls.map(([line]) => String(line)).join('\n')).not.toContain(
+        'oauth/google'
+      );
+
+      expect(
+        (
+          await call(
+            post(
+              '/internal/accounts/import',
+              { ...importBody, app_user_id: `uts_${'e'.repeat(26)}` },
+              'web uts:accounts.import'
+            ),
+            unopened
+          )
+        ).status
+      ).toBe(400);
+
+      expect(
+        (
+          await call(post('/internal/accounts/import', importBody, 'web uts:accounts.import'), {
+            ...unopened,
+            canary: { environment: 'production', appUserId: null },
+          })
+        ).status
+      ).toBe(403);
+
+      expect(
+        await call(
+          post(
+            '/internal/accounts/import',
+            { ...importBody, app_user_id: canaryId },
+            'web uts:accounts.import'
+          ),
+          canaryDeps
+        )
+      ).toMatchObject({ status: 200, body: { outcome: 'imported' } });
+
+      // Outside production the import admits any account id, as before.
+      expect(
+        await call(
+          post(
+            '/internal/accounts/import',
+            { ...importBody, app_user_id: 'oauth/google:other' },
+            'web uts:accounts.import'
+          ),
+          { ...canaryDeps, canary: { environment: 'development', appUserId: null } }
+        )
+      ).toMatchObject({ status: 200, body: { outcome: 'imported' } });
+    } finally {
+      warn.mockRestore();
+    }
 
     const sync = 'web uts:authority.sync';
     const common = { operation_id: randomUUID(), actor: 'system:scim', source_version: 4 };

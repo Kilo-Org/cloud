@@ -1,11 +1,9 @@
 import crypto from 'node:crypto';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { createSignedToken, verifySignedToken, verifySignedTokenDetailed } from './signed-token';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'synthetic-signed-token-secret',
-}));
+const ENV_SIGNER = '  synthetic-signed-token-secret  ';
+const originalEnv = process.env;
 
 const NOW = new Date('2026-03-01T12:00:00.000Z');
 const NOW_SECONDS = Math.floor(NOW.getTime() / 1000);
@@ -25,7 +23,7 @@ function encode(payload: Record<string, unknown> | string): string {
   );
 }
 
-function sign(encoded: string, secret = NEXTAUTH_SECRET): string {
+function sign(encoded: string, secret = ENV_SIGNER): string {
   return `${encoded}.${crypto.createHmac('sha256', secret).update(encoded).digest('base64url')}`;
 }
 
@@ -35,10 +33,12 @@ function decodePayload(token: string): Record<string, unknown> {
 }
 
 beforeEach(() => {
+  process.env = { ...originalEnv, NEXTAUTH_SECRET: ENV_SIGNER };
   jest.useFakeTimers({ now: NOW });
 });
 
 afterEach(() => {
+  process.env = originalEnv;
   jest.useRealTimers();
 });
 
@@ -81,7 +81,9 @@ describe('createSignedToken', () => {
       installServerSecretRead(async () => {
         throw missing;
       });
-      await expect(createSignedToken(payload)).rejects.toBe(missing);
+      await expect(createSignedToken(payload)).rejects.toThrow(
+        /^The Web token signer is not configured$/
+      );
       await expect(verifySignedTokenDetailed(fromEnv, options)).resolves.toEqual({
         status: 'invalid',
         reason: 'signature_invalid',
@@ -100,6 +102,7 @@ describe('createSignedToken', () => {
       await expect(createSignedToken(payload)).rejects.toMatchObject({
         name: 'SecretUnavailableError',
         reason: 'missing',
+        retryable: false,
       });
       await expect(verifySignedTokenDetailed(sign(raw, ''), options)).resolves.toEqual({
         status: 'invalid',

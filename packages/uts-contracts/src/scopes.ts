@@ -86,10 +86,11 @@ export type UtsScopeEntry = {
   consentText: string | null;
 };
 
-/** The web BFF, the CLI and the mobile app; `clients.ts` registers all three. */
+/** The first-party clients registered in `clients.ts`. */
 const BFF = 'kilo-web';
 const CLI = 'kilo-cli';
 const MOBILE = 'kilo-mobile';
+const EXTENSION = 'kilo-extension';
 
 /** Scopes that hand out a one-shot capability (an export, a disconnect) live 5 minutes. */
 const SHORT_LIFETIME_SECONDS = 300;
@@ -235,7 +236,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_API_PROFILE_READ_SCOPE]: {
     audience: KILO_API_AUDIENCE,
     maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
-    allowedClients: [CLI],
+    allowedClients: [CLI, MOBILE, EXTENSION],
     subjects: { kind: 'any_user' },
     thirdPartySafe: false,
     stepUp: false,
@@ -248,12 +249,12 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     delegatesTo: [],
     consentText: null,
   },
-  // The CLI's Kilo API routes (phase 4 caller map). Each route keeps its own authorization and
+  // The Kilo API routes (phase 4 caller map). Each route keeps its own authorization and
   // resource checks; there is no generic write scope.
   'kilo-api:notifications.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
     requiresSession: false,
   }),
-  'kilo-api:organizations.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
+  'kilo-api:organizations.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, MOBILE], {
     requiresSession: false,
   }),
   'kilo-api:auto-routing.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {

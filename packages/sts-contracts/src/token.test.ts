@@ -251,6 +251,7 @@ describe('STS scope registry', () => {
         ],
       },
       'usage-ingest': { scopes: ['usage-ingest:sts.canary', 'usage-ingest:usage.publish'] },
+      'audit-relay': { scopes: ['audit-relay:credential-issuance.publish'] },
       canary: { scopes: ['canary:denied-probe'] },
       'uts-feed': { scopes: ['uts-feed:revocation.read'] },
       uts: {
@@ -260,6 +261,8 @@ describe('STS scope registry', () => {
           'uts:api-credentials.revoke',
           'uts:token-exchange',
           'uts:bot-token.mint',
+          'uts:accounts.import',
+          'uts:accounts.read',
         ],
       },
       'ai-gateway-secure-proxy': { scopes: ['ai-gateway-secure-proxy:request.forward'] },

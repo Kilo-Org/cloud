@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { googleEmailIsAuthoritative } from '@kilocode/uts-contracts';
 import {
   type JWTPayload,
   type JWTVerifyGetKey,
@@ -266,7 +267,8 @@ export function oidcEmailProven(
 ): boolean {
   const verified = claims.email_verified === true || claims.email_verified === 'true';
   if (email === null || !verified) return false;
-  if (spec.emailProof === 'google') return email.endsWith('@gmail.com') || claims.hd !== undefined;
+  if (spec.emailProof === 'google')
+    return googleEmailIsAuthoritative(email, claims.hd !== undefined);
   return true;
 }
 

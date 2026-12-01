@@ -6,15 +6,19 @@ import {
   pagesAuthCallbackUrl,
 } from './pages-auth-clients';
 
-// Production is configured; the dev deployment has no secret.
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  PAGES_AUTH_SECRET: 'p'.repeat(40),
-  PAGES_DEV_AUTH_SECRET: '',
-}));
-
 const PAGES = 'pages';
 const PAGES_DEV = 'pages-dev';
 const SECRET = 'p'.repeat(40);
+
+beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    PAGES_AUTH_SECRET: SECRET,
+    PAGES_DEV_AUTH_SECRET: '',
+  });
+});
+
+afterEach(() => jest.restoreAllMocks());
 
 describe('pages-auth-clients', () => {
   test('a configured deployment may sign people in', async () => {
@@ -33,8 +37,11 @@ describe('pages-auth-clients', () => {
   test('uses the selected dev credential without changing the Pages production credential', async () => {
     const original = globalThis.__kilocodeServerSecretRead;
     const selected = 'd'.repeat(40);
-    installServerSecretRead(async (name, env) =>
-      name === 'PAGES_DEV_AUTH_SECRET' ? selected : env
+    installServerSecretRead(
+      Object.assign(
+        async (name: string, env: string) => (name === 'PAGES_DEV_AUTH_SECRET' ? selected : env),
+        { fromSts: (name: string) => name === 'PAGES_DEV_AUTH_SECRET' }
+      )
     );
     try {
       await expect(isPagesAuthClient(PAGES_DEV, selected)).resolves.toBe(true);

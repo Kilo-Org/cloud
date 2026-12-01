@@ -140,12 +140,12 @@ export class UtsFeedDO extends DurableObject<Env> {
     const parsed = FeedEntriesSchema.safeParse(entries);
     if (!parsed.success) return { status: 'refused', reason: 'invalid_entries' };
     const now = Date.now();
-    if (this.#ledger.take(parsed.data, now)) {
-      const wanted = this.#ledger.backfillWantedAt(now);
+    this.#ledger.take(parsed.data, now);
+    // A retry may find the entries already merged after the previous alarm write failed.
+    const wanted = this.#ledger.backfillWantedAt(now);
+    if (wanted !== null) {
       const scheduled = await this.ctx.storage.getAlarm();
-      if (wanted !== null && (scheduled === null || scheduled > wanted)) {
-        await this.ctx.storage.setAlarm(wanted);
-      }
+      if (scheduled === null || scheduled > wanted) await this.ctx.storage.setAlarm(wanted);
     }
     return { status: 'stored', vouching: this.#ledger.vouches(now) };
   }
@@ -245,16 +245,7 @@ export class UtsFeedDO extends DurableObject<Env> {
       }
       const state = await bootstrapState(id.index, now, () => generateFeedKey(id.index));
       await this.#commit(id.index, state);
-      // Where the object landed, which never changes (design 5.7 proof run).
-      console.log(
-        JSON.stringify({
-          event: 'uts.feed.bootstrapped',
-          feed: id.index,
-          jurisdiction: this.#config.jurisdiction,
-          colo: this.#config.jurisdiction === 'none' ? null : await dataCenter(),
-          kids: publishedKeys(state).map(key => key.kid),
-        })
-      );
+      this.ctx.waitUntil(this.#logBootstrap(id.index, state));
     }
     // The first run starts at once, so a restarted object backfills before its first head. An
     // alarm set an hour out while the store was unbound also moves to now, so the deploy that
@@ -263,6 +254,18 @@ export class UtsFeedDO extends DurableObject<Env> {
     if (alarm === null || alarm > now + feedAlarmIntervalMs(identityStoreBinding(this.env))) {
       await this.ctx.storage.setAlarm(now);
     }
+  }
+
+  async #logBootstrap(feed: number, state: SignerState): Promise<void> {
+    console.log(
+      JSON.stringify({
+        event: 'uts.feed.bootstrapped',
+        feed,
+        jurisdiction: this.#config.jurisdiction,
+        colo: this.#config.jurisdiction === 'none' ? null : await dataCenter(),
+        kids: publishedKeys(state).map(key => key.kid),
+      })
+    );
   }
 
   #refuse(refused: { status: 'refused'; reason: string }): void {

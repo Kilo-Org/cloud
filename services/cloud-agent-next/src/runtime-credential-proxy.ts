@@ -1,4 +1,5 @@
 import jwt from 'jsonwebtoken';
+import { decodeProtectedHeader } from 'jose';
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import { readCloudAgentNextSecret, type CloudAgentNextSecretsEnv } from './secrets.js';
@@ -168,6 +169,13 @@ export async function verifyRuntimeCredentialProxyHandle(
   value: string,
   ctx?: SecretsExecutionContext
 ): Promise<RuntimeProxyHandleClaims | null> {
+  if (value.length > 4096) return null;
+  try {
+    // Only reject by the unauthenticated header; a runtime handle still needs signature verification.
+    if (decodeProtectedHeader(value).alg !== 'HS256') return null;
+  } catch {
+    return null;
+  }
   return verifyRuntimeCredentialProxyHandleWithSecret(
     await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null),
     value

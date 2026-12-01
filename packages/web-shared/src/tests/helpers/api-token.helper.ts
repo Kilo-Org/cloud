@@ -1,7 +1,7 @@
 import type { User } from '@kilocode/db/schema';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
 import jwt from 'jsonwebtoken';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import type { JWTTokenExtraPayload } from '@kilocode/web-shared/lib/tokens';
 
 /*
@@ -24,7 +24,7 @@ export function signTestApiToken(
       version: KILO_TOKEN_VERSION,
       ...extraPayload,
     },
-    NEXTAUTH_SECRET,
+    getEnvVariable('NEXTAUTH_SECRET'),
     { algorithm: 'HS256', expiresIn: options.expiresIn }
   );
 }
@@ -40,7 +40,7 @@ export function signTestInternalServiceToken(
       version: KILO_TOKEN_VERSION,
       ...(options?.organizationId ? { organizationId: options.organizationId } : {}),
     },
-    NEXTAUTH_SECRET,
+    getEnvVariable('NEXTAUTH_SECRET'),
     {
       algorithm: 'HS256',
       expiresIn: options?.expiresIn ?? 60 * 60,

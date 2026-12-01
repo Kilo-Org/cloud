@@ -23,22 +23,13 @@ export const DEFAULT_DO_RETRY_CONFIG: DORetryConfig = {
   maxBackoffMs: 5000,
 };
 
-type RetryableError = Error & { retryable?: boolean };
-
-/**
- * Check if an error is retryable based on Cloudflare's .retryable property.
- *
- * Per Cloudflare docs: JavaScript Errors with .retryable set to true are
- * suggested to be retried for idempotent operations.
- *
- * We only check the documented .retryable property, not error message strings,
- * as message formats are undocumented and could change.
- *
- * Note: errors with .overloaded === true are NOT retried — only .retryable matters.
- */
 function isRetryableError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  return (error as RetryableError).retryable === true;
+  return (
+    error instanceof Error &&
+    'retryable' in error &&
+    error.retryable === true &&
+    !('overloaded' in error && error.overloaded === true)
+  );
 }
 
 /**
@@ -131,7 +122,7 @@ type DORetryLogger = {
 };
 
 /**
- * Execute a Durable Object operation with retry logic.
+ * Execute an idempotent Durable Object operation with retry logic.
  *
  * Creates a fresh stub for each retry attempt as recommended by Cloudflare,
  * since certain errors can break the stub.
@@ -147,7 +138,7 @@ type DORetryLogger = {
  * @example
  * ```typescript
  * const metadata = await withDORetry(
- *   () => env.MY_DO.get(env.MY_DO.idFromName(key)),
+ *   () => env.MY_DO.getByName(key),
  *   (stub) => stub.getMetadata(),
  *   'getMetadata'
  * );

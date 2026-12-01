@@ -234,6 +234,18 @@ describe('admin action audit logging', () => {
     );
   });
 
+  test('a timestamp-only block is unchanged in the manual block audit', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ blocked_at: '2025-01-01T00:00:00.000Z' });
+    const caller = await createSessionCallerForUser(admin.id);
+
+    await caller.admin.users.updateBlockStatus({ userId: user.id, blocked_reason: 'abuse' });
+
+    expect(await getAdminActionAudits(admin.id)).toMatchObject([
+      { action: 'user.block', target_id: user.id, metadata: { changed: false } },
+    ]);
+  });
+
   test('bulk unblock records one audit row per unblocked user', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const blockedAt = '2026-01-15T12:00:00.000Z';

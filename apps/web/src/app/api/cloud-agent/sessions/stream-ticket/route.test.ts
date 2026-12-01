@@ -3,7 +3,7 @@ process.env.NEXTAUTH_SECRET ||= 'test-nextauth-secret';
 import jwt from 'jsonwebtoken';
 import { NextResponse } from 'next/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -62,7 +62,7 @@ function postTicket(body: unknown): Promise<Response> {
 }
 
 function claimsOf(body: { ticket: string }): StreamTicketClaims {
-  return jwt.verify(body.ticket, NEXTAUTH_SECRET, {
+  return jwt.verify(body.ticket, getEnvVariable('NEXTAUTH_SECRET'), {
     audience: 'cloud-agent-stream',
   }) as unknown as StreamTicketClaims;
 }

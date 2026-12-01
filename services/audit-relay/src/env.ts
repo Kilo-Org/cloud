@@ -17,4 +17,6 @@ export type Env = SecretsEnv & {
   AXIOM_DATASET: string;
   AXIOM_URL: string;
   AUDIT_ENVIRONMENT: AuditEnvironment;
+  CREDENTIAL_ISSUANCE_RECEIPTS?: string;
+  CREDENTIAL_ISSUANCE_WEB_QUEUE?: Pick<Queue<Uint8Array>, 'send'>;
 };

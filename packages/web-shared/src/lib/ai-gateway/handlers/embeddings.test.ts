@@ -367,7 +367,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
   });
 
   it('rate limits the account before reading the body or authenticating', async () => {
-    jest.mocked(gatewayRateLimitKey).mockReturnValue('account-key');
+    jest.mocked(gatewayRateLimitKey).mockResolvedValue('account-key');
     jest.mocked(isGatewayAccountRateLimited).mockResolvedValue(true);
     const request = makeRequest();
 

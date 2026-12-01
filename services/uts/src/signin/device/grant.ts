@@ -40,7 +40,7 @@ const PENDING_ERRORS = {
  * token while the device code's 10 minutes last.
  */
 export function deviceCodeGrant(
-  tokenDeps: Pick<TokenDeps, 'config' | 'sign' | 'scopes'>,
+  tokenDeps: Pick<TokenDeps, 'config' | 'sign' | 'scopes' | 'recordMintCompletion'>,
   signIn: SignInAccess
 ): DeviceCodeGrant {
   return async (request: Request, params: Params): Promise<Response> => {
@@ -83,10 +83,8 @@ export function deviceCodeGrant(
           mintClient,
           grantId,
           { ...result, orgRole: null },
-          {
-            token: refreshToken,
-            expiresAt: result.refreshExpiresAt,
-          }
+          { token: refreshToken, expiresAt: result.refreshExpiresAt },
+          'device_code'
         );
       case 'authorization_pending':
       case 'slow_down':

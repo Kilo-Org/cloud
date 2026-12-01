@@ -66,8 +66,8 @@ export const protectedProcedure = t.procedure.use(opts => {
  * current canonical parent authorization, and the target child's lineage before
  * the handler runs.
  */
-export const cloudAgentManagedProcedure = t.procedure.use(
-  async ({ ctx, next, path, getRawInput }) => {
+function managedProcedure(utsPath?: 'getSession') {
+  return t.procedure.use(async ({ ctx, next, path, getRawInput }) => {
     if (ctx.cloudAgentAuthority) {
       await assertCloudAgentManagementRequest({
         env: ctx.env,
@@ -77,15 +77,21 @@ export const cloudAgentManagedProcedure = t.procedure.use(
         path,
         rawInput: await getRawInput(),
       });
-    } else if (!ctx.userId || !ctx.authToken) {
+    } else if (
+      !(path === utsPath && ctx.utsSessionReaderUserId) &&
+      (!ctx.userId || !ctx.authToken)
+    ) {
       throw new TRPCError({
         code: 'UNAUTHORIZED',
         message: 'Authentication required',
       });
     }
     return next({ ctx });
-  }
-);
+  });
+}
+
+export const cloudAgentManagedProcedure = managedProcedure();
+export const cloudAgentSessionReadProcedure = managedProcedure('getSession');
 
 export const cloudAgentAuthorityProcedure = t.procedure.use(
   async ({ ctx, next, path, getRawInput }) => {

@@ -5,10 +5,6 @@ import {
 import { createSignedToken } from '@/lib/signed-token';
 import { createPagesAuthCode, verifyPagesAuthCode } from './pages-auth-code';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'synthetic-pages-auth-code-secret',
-}));
-
 const NOW = new Date('2026-03-01T12:00:00.000Z');
 const grant = {
   userId: 'user-1',

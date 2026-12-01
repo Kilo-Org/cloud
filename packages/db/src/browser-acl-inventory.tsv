@@ -589,7 +589,7 @@ apps/web/src/lib/security-agent/db/security-audit-report.test.ts	2e000137edd6b6c
 apps/web/src/lib/security-agent/router/audit-report-staff-guard.test.ts	29a53a5b538a176289ced22d0e0f14f1662f4abe42c89ec6cac8ba20d540fc49	none
 apps/web/src/lib/security-agent/router/shared-handlers.ts	a3a3fc56f30b4fed383d17bd72aa74c459e8838f6cc672c83721252b20c470e8	none
 apps/web/src/lib/security-agent/services/audit-log-service.ts	62eabbb52205fb3af00a9172df96f8ae4079279a43cc62aac6c3f4a5cb176a06	none
-apps/web/src/lib/session-ingest-client.ts	58ea9b426cb2dd7050c3006720b3828a090d21faf3a3d74f6ea9583f71505e67	none
+apps/web/src/lib/session-ingest-client.ts	ec95be78d9c90dd4ccb36a48a3e34bb8c31bdb5e0e044895d16155e8ad60a4b9	none
 apps/web/src/lib/signup-source.test.ts	3a2b4b3206985ecd85716d2dcc8d79e2a51f9217ad7dcfbe539c07e337d890a4	none
 apps/web/src/lib/signup-source.ts	932299bb2ae98c6bda64f38def8053a20f54f9ef923beb92d7c2ae0e17301068	none
 apps/web/src/lib/slack-bot/model-allow-list.test.ts	f47eccb19269c6e7de7fe2d2a0c38bbe013fc9c546a80442e1468590be1e9265	none
@@ -612,7 +612,7 @@ apps/web/src/lib/user/recompute-balances.ts	17cd0558d3be8535740600ebffc0c2df7742
 apps/web/src/lib/user/server-signin-callback.test.ts	92499f0846036c09881a920de38e34f121d87339b5473e0658198a3f047be677	none
 apps/web/src/lib/user/server.integration.test.ts	c4d387bffe383ee0b88196f4733cbcd6e0fc0ccb36c4d4c7b57e83efa4a3c631	none
 apps/web/src/routers/__snapshots__/privileged-inventory.test.ts.snap	cff9787632e5ae56d394c61f3c98e8ae438e9207e0d04b3ebf275a2895d1c42c	none
-apps/web/src/routers/active-sessions-router.ts	5bfd578991e03bf1edb478cec4e5157dcc1a288ed2c0b9ed4af3017344815cb3	none
+apps/web/src/routers/active-sessions-router.ts	46e485420abe9c2aa3d2ffaa9608e7cf257f9d508557d8528ec3c5fc3747d7af	none
 apps/web/src/routers/admin-kiloclaw-instances-router.test.ts	26fc7fac3084492665ce93538e037047436abb911d27f52a4ea8bdba6f4f8a8d	none
 apps/web/src/routers/admin-kiloclaw-instances-router.ts	2fbbfabf162db5f9d7e99a92613c9ba77e70c6f29bf262e3f5a4b56e09ae38cd	none
 apps/web/src/routers/admin-kiloclaw-user-router.test.ts	f9e3ea5935cd8d5f5dbfb17050d0eaa74def057d6b1330ef880acef69dafde8a	none
@@ -892,7 +892,7 @@ packages/web-shared/src/lib/sts-secret-read-failure.ts	79160eadfcd754d58435956fe
 packages/web-shared/src/lib/sts-secret-reader.test.ts	a855d20f3cd568c41e86ea85bff4258cb23a45d3287a4981c7a613bb069d554c	none
 packages/web-shared/src/lib/sts-secret-transport.test.ts	2623098e6790d651562ea77b32905205abc515ed296db4488b6899c5d0fbc018	none
 packages/web-shared/src/lib/trpc/init.test.ts	dffb6fd39173effe6a3a894f9bcb7315acbbcadd36262650d98034877faf08c8	none
-packages/web-shared/src/lib/trpc/init.ts	2ed23926e29b68b756e6a03c6aad976517d04fe551935e0ef66188244de10c5e	none
+packages/web-shared/src/lib/trpc/init.ts	659644c6482c8ce33fca7bdcc97b83a70268178ff4bafe08911c15293490496d	none
 packages/web-shared/src/lib/trpc/transport.test.ts	a32a7313c4089cee2d6e2efebf94f5be4e67c9e424d86242bfefcd41940bb4a7	none
 packages/web-shared/src/lib/user/kilo-api-uts-transport.test.ts	2609d0910924df932dce82363ef47215c0c7ace0ed9f23a3822609438964a0a5	none
 packages/web-shared/src/lib/user/server.kilo-api-bearer.test.ts	20fecce9255a0b5fee18a0181d7494d9a4eee5ecaff2a29b3f379cd9afc9b444	none

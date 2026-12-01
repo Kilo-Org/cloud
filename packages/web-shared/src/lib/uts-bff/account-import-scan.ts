@@ -3,10 +3,13 @@ import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { kilocode_users, uts_account_import_checkpoint as checkpoints } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { UtsImportScan } from './account-import-config';
+import { keyUtsImportSubjects } from './account-import-key';
 import { admitUtsImportPage } from './account-import-outbox';
 import { classifyUtsImport, type SourceRefusal } from './account-import-source';
 
 const PAGE_SIZE = 100;
+const MAX_PAGES_PER_TICK = 10;
+type ScanState = 'finished' | 'advanced' | 'contended' | 'budget';
 
 export async function scanUtsAccounts(scan: UtsImportScan, deadline: AbortSignal) {
   const key = and(eq(checkpoints.mode, scan.mode), eq(checkpoints.scan, scan.scan));
@@ -24,30 +27,33 @@ export async function scanUtsAccounts(scan: UtsImportScan, deadline: AbortSignal
   if (checkpoint.finished) return { state: 'finished', ...empty } as const;
 
   const page = await db
-    .select({ id: kilocode_users.id })
+    .select({ id: kilocode_users.id, cursor: kilocode_users.user_numeric_id })
     .from(kilocode_users)
     .where(
       and(
-        checkpoint.cursor === null ? undefined : gt(kilocode_users.id, checkpoint.cursor),
+        checkpoint.cursor === null
+          ? undefined
+          : gt(kilocode_users.user_numeric_id, checkpoint.cursor),
         scan.mode === 'canary' ? eq(kilocode_users.id, scan.userId) : undefined
       )
     )
-    .orderBy(kilocode_users.id)
+    .orderBy(kilocode_users.user_numeric_id)
     .limit(PAGE_SIZE);
   const eligible: string[] = [];
   const refusals: Partial<Record<SourceRefusal, number>> = {};
   let cursor = checkpoint.cursor;
   let candidates = 0;
-  for (const { id } of page) {
+  for (const row of page) {
     if (deadline.aborted) break;
-    const source = await classifyUtsImport(id);
-    if (source.outcome === 'snapshot') eligible.push(id);
+    const source = await classifyUtsImport(row.id);
+    if (source.outcome === 'snapshot') eligible.push(row.id);
     else refusals[source.reason] = (refusals[source.reason] ?? 0) + 1;
-    cursor = id;
+    cursor = row.cursor;
     candidates++;
   }
   const finished = candidates === page.length && page.length < PAGE_SIZE;
   if (candidates === 0 && !finished) return { state: 'budget', ...empty } as const;
+  const subjects = scan.mode === 'dry-run' ? [] : await keyUtsImportSubjects(eligible);
 
   // The checkpoint is also the reconciliation source if a committed page never reaches the log.
   const refusalCounts = checkpoint.refusalCounts;
@@ -76,7 +82,7 @@ export async function scanUtsAccounts(scan: UtsImportScan, deadline: AbortSignal
         )
       );
     if (rowCount !== 1) return { state: 'contended', ...empty } as const;
-    const queued = scan.mode === 'dry-run' ? 0 : await admitUtsImportPage(tx, eligible);
+    const queued = await admitUtsImportPage(tx, subjects);
     if (queued > 0) {
       await tx
         .update(checkpoints)
@@ -91,4 +97,26 @@ export async function scanUtsAccounts(scan: UtsImportScan, deadline: AbortSignal
       refusals,
     } as const;
   });
+}
+
+export async function scanUtsAccountPages(scan: UtsImportScan, deadline: AbortSignal) {
+  const refusals: Record<string, number> = {};
+  let state: ScanState = 'budget';
+  let pages = 0;
+  let candidates = 0;
+  let eligible = 0;
+  let queued = 0;
+  while (!deadline.aborted && pages < MAX_PAGES_PER_TICK) {
+    const page = await scanUtsAccounts(scan, deadline);
+    state = page.state;
+    if (page.candidates > 0) pages++;
+    candidates += page.candidates;
+    eligible += page.eligible;
+    queued += page.queued;
+    for (const [reason, count] of Object.entries(page.refusals)) {
+      refusals[reason] = (refusals[reason] ?? 0) + count;
+    }
+    if (state !== 'advanced') break;
+  }
+  return { state, pages, candidates, eligible, queued, refusals };
 }

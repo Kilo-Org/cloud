@@ -1,9 +1,12 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { shareClaudeBillingConnection } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
+import { enqueueUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import {
   payment_methods,
   kilocode_users,
+  uts_account_import_outbox,
+  uts_auth_import_handoffs,
   user_affiliate_attributions,
   user_affiliate_events,
   user_auth_provider,
@@ -4979,24 +4982,31 @@ describe('User', () => {
       expect(await db.select().from(deleted_user_email_tombstones)).toEqual([tombstone]);
     });
 
-    it('deletes auth providers and their import proof', async () => {
+    it('deletes auth providers and their stored and staged import proof', async () => {
       const user = await insertTestUser();
+      const proof = {
+        provider: 'google',
+        providerAccountId: `google-${user.id}`,
+        subject: `google-${user.id}`,
+        issuer: 'https://accounts.google.com',
+        clientId: 'local-google-registration',
+        verifiedEmail: user.google_user_email,
+        googleHostedDomain: null,
+        observedAt: new Date().toISOString(),
+      };
       await db.insert(user_auth_provider).values({
         kilo_user_id: user.id,
         provider: 'google',
         provider_account_id: `google-${user.id}`,
         email: user.google_user_email,
         avatar_url: user.google_user_image_url,
-        uts_import_proof: {
-          provider: 'google',
-          providerAccountId: `google-${user.id}`,
-          subject: `google-${user.id}`,
-          issuer: 'https://accounts.google.com',
-          clientId: 'local-google-registration',
-          verifiedEmail: user.google_user_email,
-          googleHostedDomain: null,
-          observedAt: new Date().toISOString(),
-        },
+        uts_import_proof: proof,
+      });
+      await db.insert(uts_auth_import_handoffs).values({
+        id: randomUUID(),
+        user_id: user.id,
+        observation: proof,
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
       });
 
       await softDeleteUser(user.id);
@@ -5006,6 +5016,11 @@ describe('User', () => {
         .from(user_auth_provider)
         .where(eq(user_auth_provider.kilo_user_id, user.id));
       expect(providers).toHaveLength(0);
+      expect(
+        await db.query.uts_auth_import_handoffs.findFirst({
+          where: eq(uts_auth_import_handoffs.user_id, user.id),
+        })
+      ).toBeUndefined();
     });
 
     it('should delete passkey credentials, passkey challenges and sign-in tickets for the user', async () => {
@@ -5640,6 +5655,36 @@ describe('User', () => {
         .from(bouncer_usage_event_outbox)
         .where(eq(bouncer_usage_event_outbox.user_id, user2.id));
       expect(remainingForOtherUser).toHaveLength(1);
+    });
+
+    it('scrubs the raw UTS import ID without reopening the deletion fence', async () => {
+      const user = await insertTestUser({ id: `oauth/deletion-fixture-${randomUUID()}` });
+      await enqueueUtsAccountImport(user.id);
+      const [queued] = await db
+        .select()
+        .from(uts_account_import_outbox)
+        .where(eq(uts_account_import_outbox.user_id, user.id));
+      if (!queued) throw new Error('Missing import fixture');
+      const sameFence = eq(uts_account_import_outbox.subject_key, queued.subject_key);
+      try {
+        await softDeleteUser(user.id);
+        await enqueueUtsAccountImport(user.id);
+        const [deleted] = await db.select().from(uts_account_import_outbox).where(sameFence);
+        expect(deleted).toMatchObject({
+          subject_key: queued.subject_key,
+          user_id: null,
+          status: 'deleted',
+          claim_id: null,
+        });
+        expect(
+          await db
+            .select()
+            .from(uts_account_import_outbox)
+            .where(eq(uts_account_import_outbox.user_id, user.id))
+        ).toHaveLength(0);
+      } finally {
+        await db.delete(uts_account_import_outbox).where(sameFence);
+      }
     });
 
     it('should anonymize organization audit logs', async () => {

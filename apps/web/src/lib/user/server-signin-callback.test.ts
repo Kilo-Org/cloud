@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { createHash, randomUUID } from 'crypto';
-import { setImmediate as nextMacrotask } from 'node:timers/promises';
+import { setImmediate as nextMacrotask, setTimeout as delay } from 'node:timers/promises';
 
 const cookieStore = new Map<string, { name: string; value: string }>();
 jest.mock('next/headers', () => ({
@@ -22,6 +22,10 @@ jest.mock('next/headers', () => ({
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ...(jest.requireActual('@kilocode/web-shared/lib/constants') as object),
   allow_fake_login: true,
+}));
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  ...(jest.requireActual('@kilocode/web-shared/lib/config.server') as object),
+  GOOGLE_CLIENT_ID: 'local-google-registration',
 }));
 jest.mock('@/lib/user', () => ({
   ...(jest.requireActual('@/lib/user') as object),
@@ -1235,6 +1239,71 @@ describe('sign-in audit rows', () => {
       session: undefined,
     } as never);
   }
+
+  it('records provider receipt order even when an older Workspace callback stalls in settlement', async () => {
+    process.env.UTS_ACCOUNT_IMPORT_RECORD_PROOF = 'on';
+    process.env.UTS_ACCOUNT_IMPORT_LAZY = 'off';
+    const user = await insertTestUser({ google_user_email: 'google-recorder@example.test' });
+    const subject = randomUUID();
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: user.id,
+      provider: 'google',
+      provider_account_id: subject,
+      email: user.google_user_email,
+      avatar_url: '',
+      hosted_domain: 'example.test',
+    });
+    const callback = (hd?: string): SignInParams => {
+      const claims = {
+        sub: subject,
+        iss: 'https://accounts.google.com',
+        email: user.google_user_email,
+        email_verified: true,
+        hd,
+      };
+      return {
+        user: { id: subject, email: claims.email, name: 'Google fixture', image: '' },
+        account: { provider: 'google', providerAccountId: subject, type: 'oauth' },
+        profile: claims,
+      };
+    };
+    const stalled = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const settled = { success: true, user, isNew: false } as const;
+    mockCreateOrUpdateUser
+      .mockImplementationOnce(async () => {
+        stalled.resolve();
+        await release.promise;
+        return settled;
+      })
+      .mockResolvedValueOnce(settled);
+    const older = callback('example.test');
+    const newer = callback();
+    setValidTurnstileCookie();
+    const olderResult = signIn(older);
+    try {
+      await stalled.promise;
+      await delay(5);
+      setValidTurnstileCookie();
+      await expect(signIn(newer)).resolves.toBe(true);
+      await issueSession(newer);
+    } finally {
+      release.resolve();
+    }
+    await expect(olderResult).resolves.toBe(true);
+    await issueSession(older);
+    expect(
+      await db.query.user_auth_provider.findFirst({
+        where: eq(user_auth_provider.provider_account_id, subject),
+      })
+    ).toMatchObject({
+      uts_import_proof: {
+        provider: 'google',
+        googleHostedDomain: null,
+        verifiedEmail: user.google_user_email,
+      },
+    });
+  });
 
   it('records a sign-in once its session is issued, with the account and only a hash of the email', async () => {
     const { account, callback } = await insertAccountWithGoogleIdentity();

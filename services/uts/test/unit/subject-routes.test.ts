@@ -263,6 +263,7 @@ describe('admission', () => {
     const answer = await call(post('/internal/subjects/revoke', operationBody(), REVOKE), {
       serviceTokens: tokens,
       authoritySyncEnabled: false,
+      bulkImportEnabled: false,
       canary: { environment: 'development', appUserId: null },
       subjects: null,
     });
@@ -532,7 +533,7 @@ describe('import, authority sync and app events', () => {
       ).toMatchObject({ status: 200, body: { outcome: 'imported' } });
 
       const bulkDeps: InternalDeps = {
-        ...canaryDeps,
+        ...unopened,
         bulkImportEnabled: true,
         canary: { environment: 'production', appUserId: null },
       };
@@ -541,7 +542,21 @@ describe('import, authority sync and app events', () => {
           post('/internal/accounts/import', importBody, 'web uts:accounts.import'),
           bulkDeps
         )
-      ).toMatchObject({ status: 200, body: { outcome: 'imported', account_id: 'oauth/google:1' } });
+      ).toEqual({
+        status: 503,
+        retryAfter: '60',
+        body: { error: 'bulk_import_not_ready' },
+      });
+      expect(
+        await call(
+          post(
+            '/internal/accounts/import',
+            { ...importBody, app_user_id: canaryId },
+            'web uts:accounts.import'
+          ),
+          { ...canaryDeps, bulkImportEnabled: true }
+        )
+      ).toMatchObject({ status: 200, body: { outcome: 'imported' } });
       expect(
         await call(post('/internal/accounts/import', importBody, 'web uts:accounts.import'), {
           ...bulkDeps,

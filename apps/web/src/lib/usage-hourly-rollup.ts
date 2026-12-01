@@ -4,6 +4,7 @@ import { usage_hourly, usage_hourly_hours } from '@kilocode/db/schema';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { HOUR_SETTLE_MS } from '@/lib/leaderboard-usage-hourly-rollup';
+import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 
 /**
  * The first hour built into `usage_hourly`. Hours before it are never built.
@@ -60,7 +61,7 @@ type Measures = {
 
 type UsageHourlyRow = UsageHourlyKey & Measures;
 
-type SliceAggregateRow = UsageHourlyKey & { unmapped: boolean } & {
+type SliceAggregateRow = UsageHourlyKey & { unmapped: boolean; sales_demo: boolean } & {
   [K in keyof Measures]: string;
 };
 
@@ -110,7 +111,10 @@ async function aggregateSlice(
   // such as anonymous `anon:` usage, is kept with a NULL user so global totals
   // stay complete. Usage whose organization is not in `organizations` comes
   // back with `unmapped` set and is only counted, not stored, so it never turns
-  // into personal usage.
+  // into personal usage. Usage of a sales demo organization, deleted or not,
+  // comes back with `sales_demo` set and is only counted too: it is synthetic,
+  // and the daily demo reset deletes and re-seeds it, which an hour that is
+  // built once cannot follow.
   return await db.transaction(async tx => {
     await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${SLICE_STATEMENT_TIMEOUT_MS}'`));
     await tx.execute(sql.raw(`SET LOCAL work_mem = '${SLICE_WORK_MEM}'`));
@@ -155,6 +159,7 @@ async function aggregateSlice(
         u.user_numeric_id,
         o.organization_numeric_id,
         (slice.organization_id IS NOT NULL AND o.organization_numeric_id IS NULL) AS unmapped,
+        ${isSalesDemoSettings(sql.raw('o.settings'))} AS sales_demo,
         slice.model,
         slice.requested_model,
         slice.auto_model_id,
@@ -204,18 +209,24 @@ function keyOf(row: UsageHourlyKey): string {
 }
 
 /**
- * Merges a slice into `rows` and returns the number of usage rows it skipped
- * and the number it kept without a user.
+ * Merges a slice into `rows` and returns the number of usage rows it skipped,
+ * the number it left out as sales demo usage, and the number it kept without a
+ * user.
  */
 function mergeSlice(
   rows: Map<string, UsageHourlyRow>,
   aggregates: SliceAggregateRow[]
-): { skipped: number; userless: number } {
+): { skipped: number; salesDemo: number; userless: number } {
   let skipped = 0;
+  let salesDemo = 0;
   let userless = 0;
   for (const aggregate of aggregates) {
     if (aggregate.unmapped) {
       skipped += Number(aggregate.request_count);
+      continue;
+    }
+    if (aggregate.sales_demo) {
+      salesDemo += Number(aggregate.request_count);
       continue;
     }
     if (aggregate.user_numeric_id === null) userless += Number(aggregate.request_count);
@@ -244,7 +255,7 @@ function mergeSlice(
       });
     }
   }
-  return { skipped, userless };
+  return { skipped, salesDemo, userless };
 }
 
 type Tx = Parameters<Parameters<DrizzleDatabase['transaction']>[0]>[0];
@@ -299,6 +310,8 @@ export type UsageHourlyHourBuild = {
   rows: number;
   /** Usage rows left out because their organization is not in `organizations`. */
   skippedRows: number;
+  /** Usage rows left out because their organization is a sales demo. */
+  salesDemoRows: number;
   /** Usage rows kept with a NULL user, such as anonymous usage. */
   userlessRows: number;
   durationMs: number;
@@ -333,6 +346,7 @@ export async function rebuildUsageHourlyHour(
   const hourStartMs = Date.parse(hourStart);
   const rows = new Map<string, UsageHourlyRow>();
   let skippedRows = 0;
+  let salesDemoRows = 0;
   let userlessRows = 0;
   let slices = 0;
   let slowestSliceMs = 0;
@@ -363,6 +377,7 @@ export async function rebuildUsageHourlyHour(
       slices++;
       const merged = mergeSlice(rows, aggregates);
       skippedRows += merged.skipped;
+      salesDemoRows += merged.salesDemo;
       userlessRows += merged.userless;
     }
 
@@ -447,6 +462,7 @@ export async function rebuildUsageHourlyHour(
     const build = {
       rows: merged.length,
       skippedRows,
+      salesDemoRows,
       userlessRows,
       durationMs: Date.now() - startedAt,
       slices,

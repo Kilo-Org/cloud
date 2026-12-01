@@ -2,7 +2,6 @@
 // with the global `jest`.
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
-  INTERNAL_API_SECRET: 'env-internal-secret',
   // Read at each call, so a test sets the switch through `mockSenderAuth`.
   get WEB_INTERNAL_SENDER_AUTH() {
     return mockSenderAuth.value;

@@ -9,6 +9,7 @@ import {
   UTS_BOT_KEYS_MANAGE_SCOPE,
   UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_CREDENTIAL_SCOPES,
+  UTS_ENDPOINTS,
   UTS_FIRST_PARTY_CLIENTS,
   UTS_ORG_ROLES,
   UTS_PATS_MANAGE_SCOPE,
@@ -17,7 +18,9 @@ import {
   UTS_SECURITY_READ_SCOPE,
   type UtsFirstPartyClient,
   type UtsScopeEntry,
+  audienceOfResource,
   firstPartyClient,
+  protectedResourceMetadataFor,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { readFileSync } from 'node:fs';
@@ -26,6 +29,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { ORG_ROLES } from '../../src/db/enums';
 import { identifyClient } from '../../src/oauth/clients';
+import { audiencesOfResources, targetMismatch } from '../../src/oauth/params';
 import {
   DEVELOPMENT_FIXTURE_SCOPES,
   developmentScopes,
@@ -106,12 +110,12 @@ describe('the UTS scope registry', () => {
     ).toBe(UTS_PROBE_READ_SCOPE);
   });
 
-  it('lists the Kilo API profile scope for the CLI and for PATs, and a PAT may carry it', () => {
+  it('lists the Kilo API profile scope for CLI, mobile, browser extension and PATs', () => {
     const entry = utsScopeEntry(KILO_API_PROFILE_READ_SCOPE);
     expect(entry).toEqual({
       audience: 'kilo-api',
       maxLifetimeSeconds: 600,
-      allowedClients: ['kilo-cli'],
+      allowedClients: ['kilo-cli', 'kilo-mobile', 'kilo-extension'],
       subjects: { kind: 'any_user' },
       thirdPartySafe: false,
       stepUp: false,
@@ -126,6 +130,31 @@ describe('the UTS scope registry', () => {
     });
     expect(scopeRegistryProblems({ [KILO_API_PROFILE_READ_SCOPE]: entry ?? base })).toEqual([]);
     expect(credentialScopeCheck(KILO_API_PROFILE_READ_SCOPE, null)).toEqual({ status: 'allowed' });
+  });
+
+  it('lets the browser extension request only the profile scope', () => {
+    expect(
+      Object.entries(UTS_SCOPE_REGISTRY)
+        .filter(([, entry]) => entry.allowedClients.includes('kilo-extension'))
+        .map(([scope]) => scope)
+    ).toEqual([KILO_API_PROFILE_READ_SCOPE]);
+  });
+
+  it('lets mobile bootstrap its account without granting unrelated Kilo API actions', () => {
+    const mobile = { kind: 'first_party', clientId: 'kilo-mobile' } as const;
+    const webApiScopes = Object.keys(UTS_SCOPE_REGISTRY).filter(scope =>
+      scope.startsWith('kilo-api:')
+    );
+    expect(
+      webApiScopes.filter(scope => clientScopeRefusal([scope], mobile, utsScopeEntry) === null)
+    ).toEqual([
+      KILO_API_PROFILE_READ_SCOPE,
+      'kilo-api:organizations.read',
+      'kilo-api:home-widget.use',
+    ]);
+    expect(credentialScopeCheck('kilo-api:organizations.read', null)).toEqual({
+      status: 'not_pat_eligible',
+    });
   });
 
   it('lists the one AI gateway scope for the CLI and the mobile app, 10 minutes, PAT-eligible', () => {
@@ -287,12 +316,13 @@ describe('the UTS scope registry', () => {
     ['kilo-api:feedback.write', true, false],
     ['kilo-api:credits.redeem', true, false],
   ] as const)(
-    'lists %s for the CLI only, session %s, org members %s, 10 minutes, and no PAT carries it',
+    'lists %s with session %s, org members %s, 10 minutes, and no PAT carries it',
     (scope, requiresSession, orgMembers) => {
       expect(utsScopeEntry(scope)).toEqual({
         audience: 'kilo-api',
         maxLifetimeSeconds: 600,
-        allowedClients: ['kilo-cli'],
+        allowedClients:
+          scope === 'kilo-api:organizations.read' ? ['kilo-cli', 'kilo-mobile'] : ['kilo-cli'],
         subjects: orgMembers ? { kind: 'org_member', roles: 'any' } : { kind: 'any_user' },
         thirdPartySafe: false,
         stepUp: false,
@@ -492,6 +522,159 @@ describe('the UTS scope registry', () => {
   });
 });
 
+describe('Wave 1 resource and grant closure', () => {
+  const workerGrantScopes = {
+    'cloud-agent-next': ['cloud-agent-next:sessions.read'],
+    'event-service': ['event-service:events.subscribe'],
+    'kilo-chat': ['kilo-chat:chat.use'],
+    'session-ingest': [
+      'session-ingest:live.connect',
+      'session-ingest:sessions.read',
+      'session-ingest:sessions.share',
+      'session-ingest:sessions.write',
+    ],
+    'session-sync': ['session-sync:grants.exchange'],
+  } as const;
+
+  function grantScopesForAudience(
+    registry: Readonly<Record<string, UtsScopeEntry>>,
+    audience: string
+  ) {
+    return Object.entries(registry)
+      .filter(([, entry]) => entry.audience === audience && entry.issuance === 'grant')
+      .map(([scope]) => scope)
+      .sort();
+  }
+
+  it.each(Object.entries(workerGrantScopes))(
+    'pins every grant scope for %s',
+    (audience, scopes) => {
+      expect(grantScopesForAudience(UTS_SCOPE_REGISTRY, audience)).toEqual(scopes);
+    }
+  );
+
+  it('detects a policy-valid grant outside the pinned Worker inventory', () => {
+    const allowed = 'session-sync:grants.exchange';
+    const unexpected = 'session-sync:grants.inspect';
+    const registry = { ...UTS_SCOPE_REGISTRY, [unexpected]: UTS_SCOPE_REGISTRY[allowed] };
+    expect(scopeRegistryProblems(registry)).toEqual([]);
+    expect(grantScopesForAudience(registry, 'session-sync')).not.toEqual(
+      workerGrantScopes['session-sync']
+    );
+  });
+
+  it.each([
+    ['kilo-api', KILO_API_PROFILE_READ_SCOPE, 'kilo-cli', 'https://app.kilo.ai', 3000],
+    [
+      'kilo-gateway',
+      KILO_GATEWAY_INFERENCE_SCOPE,
+      'kilo-mobile',
+      'https://ai-gateway.kilo.ai',
+      3010,
+    ],
+    [
+      'event-service',
+      'event-service:events.subscribe',
+      'kilo-cli',
+      'https://events.kiloapps.io',
+      8809,
+    ],
+    ['kilo-chat', 'kilo-chat:chat.use', 'kilo-web', 'https://chat.kiloapps.io', 8808],
+    [
+      'session-sync',
+      'session-sync:grants.exchange',
+      'kilo-mobile',
+      'https://session-sync.kiloapps.io',
+      8817,
+    ],
+    [
+      'cloud-agent-next',
+      'cloud-agent-next:sessions.read',
+      'kilo-web',
+      'https://cloud-agent-next.kilosessions.ai',
+      8794,
+    ],
+    [
+      'session-ingest',
+      'session-ingest:sessions.read',
+      'kilo-cli',
+      'https://ingest.kilosessions.ai',
+      8821,
+    ],
+    [
+      'session-ingest',
+      'session-ingest:sessions.write',
+      'kilo-cli',
+      'https://ingest.kilosessions.ai',
+      8821,
+    ],
+    [
+      'session-ingest',
+      'session-ingest:sessions.share',
+      'kilo-web',
+      'https://ingest.kilosessions.ai',
+      8821,
+    ],
+    [
+      'session-ingest',
+      'session-ingest:live.connect',
+      'kilo-cli',
+      'https://ingest.kilosessions.ai',
+      8821,
+    ],
+  ] as const)(
+    'uses the exact %s resource for %s and %s',
+    (audience, scope, clientId, production, port) => {
+      const client = {
+        kind: clientId === 'kilo-web' ? 'confidential_web' : 'first_party',
+        clientId,
+      } as const;
+      expect(clientScopeRefusal([scope], client, utsScopeEntry)).toBeNull();
+      expect(utsScopeEntry(scope)).toMatchObject({
+        audience,
+        maxLifetimeSeconds: 600,
+        delegable: false,
+      });
+
+      const development = `http://localhost:${port}`;
+      for (const [environment, resource, foreignResource] of [
+        ['production', production, development],
+        ['development', development, production],
+      ] as const) {
+        const metadata = protectedResourceMetadataFor(environment, audience, 'Kilo');
+        expect(metadata?.resource).toBe(resource);
+        expect(metadata?.authorization_servers).toEqual([UTS_ENDPOINTS[environment].issuer]);
+        expect(metadata?.scopes_supported).toContain(scope);
+        expect(audiencesOfResources([resource], environment)).toEqual([audience]);
+        expect(audienceOfResource(foreignResource, environment)).toBeNull();
+        expect(audienceOfResource(`${resource}/`, environment)).toBeNull();
+        expect(targetMismatch([scope], [audience])).toBe(false);
+        expect(targetMismatch([scope], [UTS_ACCOUNT_AUDIENCE])).toBe(true);
+      }
+    }
+  );
+
+  it.each([
+    'cloud-agent-next:sessions.prepare',
+    'session-ingest:sessions.delete',
+    'uts:accounts.import',
+    'uts:accounts.read',
+    'uts:authority.sync',
+  ])('does not register %s as a user grant or long-lived credential', scope => {
+    expect(utsScopeEntry(scope)).toBeNull();
+    expect(credentialScopeCheck(scope, null)).toEqual({ status: 'unknown_scope' });
+    for (const { clientId, kind } of UTS_FIRST_PARTY_CLIENTS) {
+      expect(
+        clientScopeRefusal(
+          [scope],
+          { clientId, kind: kind === 'confidential_web' ? kind : 'first_party' },
+          utsScopeEntry
+        )
+      ).toBe(scope);
+    }
+  });
+});
+
 describe('first-party clients', () => {
   it('follow every rule', () => {
     expect(firstPartyClientProblems(UTS_FIRST_PARTY_CLIENTS)).toEqual([]);
@@ -582,6 +765,15 @@ describe('first-party clients', () => {
     [
       'a desktop client on a private-use URI',
       { clientClass: 'desktop', attestation: 'none', clientId: 'kilo-cli' },
+    ],
+    [
+      'a non-extension public client with an HTTPS redirect',
+      {
+        clientClass: 'desktop',
+        attestation: 'none',
+        clientId: 'kilo-cli',
+        redirect: { kind: 'https' },
+      },
     ],
   ] as const)('refuse %s', (_name, overrides) => {
     expect(firstPartyClientProblems([native({})])).toEqual([]);

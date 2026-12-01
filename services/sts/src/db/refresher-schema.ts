@@ -4,12 +4,15 @@ import type { PolicySnapshotEntry } from '../policy/load';
 
 export { auditEvent, auditPrune, auditWatermark } from './audit-tables';
 
+export const CI_SHARED_SNAPSHOT = 'ci-shared';
+export type SnapshotFolder = ManagerFolder | typeof CI_SHARED_SNAPSHOT;
+
 /**
- * The last successful read of each manager folder, sealed with the refresher's seal key. Both rows are
- * written in one refresh, so they always come from the same read pair.
+ * Sealed manager folder copies. `ci-shared` is the `/shared` copy paired with the last successful
+ * `/ci` read, kept separately so a CI failure cannot mix generations.
  */
 export const managerFolder = sqliteTable('manager_folder', {
-  folder: text('folder').$type<ManagerFolder>().primaryKey(),
+  folder: text('folder').$type<SnapshotFolder>().primaryKey(),
   etag: text('etag'),
   fetchedAt: integer('fetched_at').notNull(),
   iv: text('iv').notNull(),

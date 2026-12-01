@@ -12,7 +12,14 @@ const REQUEST_HEADERS = {
   'x-vercel-ip-country': 'US',
 };
 jest.mock('next/headers', () => ({
-  headers: async () => new Headers(REQUEST_HEADERS),
+  headers: async () => {
+    const headers = new Headers(REQUEST_HEADERS);
+    const cookie = [...cookieStore.values()]
+      .map(({ name, value }) => `${name}=${value}`)
+      .join('; ');
+    if (cookie) headers.set('cookie', cookie);
+    return headers;
+  },
   cookies: async () => ({
     get: (name: string) => cookieStore.get(name),
     set: (name: string, value: string) => cookieStore.set(name, { name, value }),
@@ -49,7 +56,7 @@ import {
 } from '@kilocode/db/schema';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   sendNewSignInMethodEmail,
   sendSignInMethodChangeCodeEmail,
@@ -101,7 +108,7 @@ async function setSessionCookie(user: User, claims: Partial<JWT> = {}) {
   cookieStore.set('next-auth.session-token', {
     name: 'next-auth.session-token',
     value: await encode({
-      secret: NEXTAUTH_SECRET,
+      secret: getEnvVariable('NEXTAUTH_SECRET'),
       token: {
         kiloUserId: user.id,
         sub: randomUUID(),

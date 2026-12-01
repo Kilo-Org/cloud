@@ -1,6 +1,8 @@
 import { createExecutionContext } from 'cloudflare:test';
 import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import {
+  UTS_ACCOUNT_CHECK_SCOPE,
+  UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_APP_EVENTS_SCOPE,
   UTS_AUTHORITY_SCOPE,
   UTS_BOT_TOKEN_MINT_SCOPE,
@@ -108,6 +110,48 @@ describe('deployed STS callers', () => {
     expect(await serviceTokens(`Bearer ${forged}`, UTS_AUTHORITY_SCOPE)).toEqual({
       status: 'invalid',
     });
+  });
+
+  it('admits the web app in production on exactly the import and read scopes', async () => {
+    for (const scope of [UTS_ACCOUNT_IMPORT_SCOPE, UTS_ACCOUNT_CHECK_SCOPE]) {
+      const token = await stsToken('web', scope, { environment: 'production' });
+      expect(await callers('production').serviceTokens(`Bearer ${token}`, scope)).toEqual({
+        status: 'verified',
+        workload: 'web',
+      });
+      resetStsCallerVerifier();
+    }
+  });
+
+  it('keeps production closed on every other internal scope, for another workload, and on the exchange', async () => {
+    const { serviceTokens, stsCallers } = callers('production');
+    for (const scope of [UTS_AUTHORITY_SCOPE, UTS_APP_EVENTS_SCOPE, 'uts:subjects.revoke']) {
+      const token = await stsToken('web', scope, { environment: 'production' });
+      expect(await serviceTokens(`Bearer ${token}`, scope)).toEqual({
+        status: 'workload_refused',
+        workload: 'web',
+      });
+      resetStsCallerVerifier();
+    }
+    for (const scope of [UTS_ACCOUNT_IMPORT_SCOPE, UTS_ACCOUNT_CHECK_SCOPE]) {
+      const intruder = await stsToken('cloud-agent', scope, { environment: 'production' });
+      expect(await serviceTokens(`Bearer ${intruder}`, scope)).toEqual({
+        status: 'workload_refused',
+        workload: 'cloud-agent',
+      });
+      resetStsCallerVerifier();
+    }
+    // Production still admits no exchange caller, so it offers no exchange.
+    expect(stsCallers).toBeNull();
+  });
+
+  it('requires the token scope to be exactly the production route scope', async () => {
+    const importToken = await stsToken('web', UTS_ACCOUNT_IMPORT_SCOPE, {
+      environment: 'production',
+    });
+    expect(
+      await callers('production').serviceTokens(`Bearer ${importToken}`, UTS_ACCOUNT_CHECK_SCOPE)
+    ).toEqual({ status: 'insufficient_scope' });
   });
 
   it('refuses a workload the environment does not list, and every caller in production, by workload', async () => {

@@ -20,5 +20,5 @@ export class SignerDO extends DurableObject<Env> {
 }
 
 export function getSignerDOStub(env: Pick<Env, 'AUDIT_SIGNER'>): DurableObjectStub<SignerDO> {
-  return env.AUDIT_SIGNER.get(env.AUDIT_SIGNER.idFromName('checkpoint-signer'));
+  return env.AUDIT_SIGNER.getByName('checkpoint-signer');
 }

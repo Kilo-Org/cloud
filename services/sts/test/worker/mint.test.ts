@@ -1,6 +1,7 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import {
   STS_AUTO_ROUTING_ADMIN_READ,
+  STS_BUNDLE_HTTP_PATH,
   STS_AUTO_ROUTING_ADMIN_WRITE,
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ,
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE,
@@ -35,6 +36,8 @@ import {
   STS_SESSION_SYNC_INTERNAL_CALL,
   STS_USAGE_PUBLISH,
   STS_USAGE_RECORD,
+  STS_UTS_ACCOUNTS_IMPORT,
+  STS_UTS_ACCOUNTS_READ,
   STS_O11Y_ALERTING_READ,
   STS_O11Y_ALERTING_WRITE,
   STS_O11Y_API_METRICS_WRITE,
@@ -62,6 +65,7 @@ import {
   STS_WEB_USAGE_RECORD_REGION_HANDOFF,
   STS_WEB_USER_DATA_EXPORT_READY,
   isStsDeniedProbe,
+  type BundleResult,
   type MintRequest,
   type MintResult,
 } from '@kilocode/sts-contracts';
@@ -70,9 +74,10 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { clearDenialBuffers, recordDenial } from '../../src/audit/denials';
 import { SecretsBroker, serveWorkerMint } from '../../src/broker';
 import { TOKEN_SIGNER_RETRY_AFTER_SECONDS, TOKEN_SIGNER_SHARDS } from '../../src/constants';
-import { getDenialStub, getTokenSignerStub } from '../../src/dos/stubs';
+import { getBundleStub, getDenialStub, getTokenSignerStub } from '../../src/dos/stubs';
 import type { TokenSignerDO } from '../../src/dos/TokenSignerDO';
 import { handleRequest, mintResponse } from '../../src/http';
+import { workloadPolicyHash } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
 import {
   defaultMintAuthority,
@@ -163,10 +168,15 @@ identity:
   teamId: team_Acme1
   projectId: prj_Web1
   projectName: acme-web
-  environments: [preview]
+  environments: [preview, { customEnvironmentId: env_Staging1 }]
 secrets: []
-audiences: [aud-2]
-scopes: ['aud-2:read']
+environmentGrants:
+  preview:
+    audiences: [aud-2]
+    scopes: ['aud-2:read']
+  custom:env_Staging1:
+    audiences: [aud-1]
+    scopes: ['aud-1:read']
 `,
     },
     { scopeRegistry: scopes }
@@ -246,9 +256,9 @@ describe('worker-binding mint', () => {
   it('issues a batch of 8 in one signer call with one audit row', async () => {
     const signerCalls = vi.fn();
     const namespace = env.STS_TOKEN_SIGNER_DO;
-    const get = namespace.get.bind(namespace);
-    const spy = vi.spyOn(namespace, 'get').mockImplementation(id => {
-      const real = get(id);
+    const getByName = namespace.getByName.bind(namespace);
+    const spy = vi.spyOn(namespace, 'getByName').mockImplementation(name => {
+      const real = getByName(name);
       return {
         id: real.id,
         mint: async (...args: Parameters<TokenSignerDO['mint']>) => {
@@ -410,11 +420,10 @@ describe('worker-binding mint', () => {
     async outcome => {
       const log = vi.spyOn(console, 'error').mockImplementation(() => {});
       const namespace = env.STS_TOKEN_SIGNER_DO;
-      const get = namespace.get.bind(namespace);
-      vi.spyOn(namespace, 'get').mockImplementation(
-        id =>
+      vi.spyOn(namespace, 'getByName').mockImplementation(
+        name =>
           ({
-            id: get(id).id,
+            id: namespace.idFromName(name),
             mint: async () => {
               if (outcome === 'failed') throw new TypeError('signer RPC rejected');
               return outcome === 'unavailable'
@@ -483,6 +492,36 @@ describe('HTTP mint', () => {
       authority
     );
   }
+
+  it('uses only the scopes granted to the verified Vercel target', async () => {
+    const request = JSON.stringify({ tokens: entries(2) });
+    const preview = await post(request, await signToken(vercel, VERCEL_CLAIMS));
+    expect(preview.status).toBe(200);
+    expect(await preview.json()).toMatchObject({
+      status: 'ok',
+      tokens: [
+        { status: 'denied', audience: 'aud-1', reason: 'audience_not_allowed' },
+        { status: 'issued', audience: 'aud-2' },
+      ],
+    });
+    const custom = await post(
+      request,
+      await signToken(vercel, {
+        ...VERCEL_CLAIMS,
+        sub: 'owner:acme:project:acme-web:environment:staging',
+        environment: 'staging',
+        custom_environment_id: 'env_Staging1',
+      })
+    );
+    expect(custom.status).toBe(200);
+    expect(await custom.json()).toMatchObject({
+      status: 'ok',
+      tokens: [
+        { status: 'issued', audience: 'aud-1' },
+        { status: 'denied', audience: 'aud-2', reason: 'audience_not_allowed' },
+      ],
+    });
+  });
 
   it('caps the token at the attestation exp', async () => {
     const issuedAt = Math.floor(Date.now() / 1000);
@@ -606,18 +645,26 @@ beforeAll(async () => {
   kilocode = await createProvider('https://oidc.vercel.com/kilocode', config.issuer);
 });
 
-/** An exchanged preview function token of a project of team kilocode. */
-async function kilocodePreviewToken(project: string, projectId: string): Promise<string> {
+const WEB_PROJECT_ID = 'prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR';
+const WEB_STAGING_ID = 'env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b';
+
+async function kilocodeToken(
+  project: string,
+  projectId: string,
+  customEnvironmentId?: string
+): Promise<string> {
+  const environment = customEnvironmentId === undefined ? 'preview' : 'staging';
   const issuedAt = Math.floor(Date.now() / 1000);
   return await signToken(
     kilocode,
     {
-      sub: `owner:kilocode:project:${project}:environment:preview`,
+      sub: `owner:kilocode:project:${project}:environment:${environment}`,
       owner: 'kilocode',
       owner_id: 'team_ItxRShuUkJaEd9GmXMEEgunb',
       project,
       project_id: projectId,
-      environment: 'preview',
+      environment,
+      ...(customEnvironmentId === undefined ? {} : { custom_environment_id: customEnvironmentId }),
       act: { iat: issuedAt - 60, aud: 'https://vercel.com/kilocode' },
     },
     { issuedAt, expiresAt: issuedAt + 3600 }
@@ -681,13 +728,21 @@ describe('UTS grants of the shipped web policy', () => {
     );
     expect(denied).toEqual({
       status: 'ok',
-      tokens: [{ status: 'denied', ...entry, reason: 'audience_not_allowed' }],
+      tokens: [
+        {
+          status: 'denied',
+          ...entry,
+          // Production holds the uts audience for the D151 account scopes alone, so these are
+          // refused as scopes rather than as an audience.
+          reason: entry.audience === 'uts' ? 'scope_not_allowed' : 'audience_not_allowed',
+        },
+      ],
     });
   });
 
-  it('issues a kilocode-app preview function the UTS feed over HTTP', async () => {
+  it('issues a custom-staging web function the UTS feed over HTTP', async () => {
     const response = await postShipped(
-      await kilocodePreviewToken('kilocode-app', 'prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR'),
+      await kilocodeToken('kilocode-app', WEB_PROJECT_ID, WEB_STAGING_ID),
       { tokens: [UTS_GRANTS[0]] }
     );
     expect(response.status).toBe(200);
@@ -702,15 +757,171 @@ describe('UTS grants of the shipped web policy', () => {
       scope: 'uts-feed:revocation.read',
     });
   });
+
+  it('requires the web deployment target on the mint and bundle routes', async () => {
+    const stub = getBundleStub(env, config, 'web');
+    await stub.putBundle({
+      workload: 'web',
+      secrets: {
+        UTS_KILO_WEB_CLIENT_KEY: { value: 'fixture-value', version: 1, id: 'fixture-id' },
+      },
+      missing: [],
+      policyHash: await workloadPolicyHash('staging', 'web'),
+      fetchedAt: new Date().toISOString(),
+      stale: false,
+    });
+    const preview = await kilocodeToken('kilocode-app', WEB_PROJECT_ID);
+    const mint = await postShipped(preview, { tokens: [UTS_GRANTS[0]] });
+    expect(mint.status).toBe(401);
+    expect(await mint.json()).toEqual({ status: 'identity_rejected' });
+    expect(await issuedRows()).toEqual([]);
+    const ctx = { waitUntil, passThroughOnException: () => undefined, props: {} };
+    const bundle = (token: string) =>
+      handleRequest(
+        new Request(`${config.issuer}${STS_BUNDLE_HTTP_PATH}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}` },
+          body: '{}',
+        }),
+        env,
+        ctx as unknown as ExecutionContext,
+        defaultMintAuthority
+      );
+    const denied = await bundle(preview);
+    expect(denied.status).toBe(401);
+    expect(await denied.json()).toEqual({ status: 'denied', reason: 'identity_rejected' });
+    const granted = await bundle(
+      await kilocodeToken('kilocode-app', WEB_PROJECT_ID, WEB_STAGING_ID)
+    );
+    expect(granted.status).toBe(200);
+    expect(await granted.json<BundleResult>()).toMatchObject({
+      status: 'ok',
+      secrets: { UTS_KILO_WEB_CLIENT_KEY: { version: 1 } },
+    });
+  });
+});
+
+describe('UTS account grants of the shipped web policy (D151)', () => {
+  const ACCOUNT_GRANTS = [STS_UTS_ACCOUNTS_IMPORT, STS_UTS_ACCOUNTS_READ];
+  const web: MintCaller = {
+    channel: 'http',
+    workload: 'web',
+    identity: 'vercel',
+    attestationExp: null,
+    claims: { provider: 'vercel' },
+  };
+
+  async function mint(
+    environment: (typeof STS_ENVIRONMENTS)[number],
+    caller: MintCaller,
+    entry: { audience: string; scope: string }
+  ) {
+    return await serveMint(
+      env,
+      { ...config, environment },
+      { caller, request: { tokens: [entry] }, waitUntil, authority: defaultMintAuthority }
+    );
+  }
+
+  it.each(ACCOUNT_GRANTS)('lets web mint $scope in production', async entry => {
+    // The policy admits the token, so the mint reaches the token signer. The test Worker's signers
+    // belong to staging and refuse a production request, so the answer is `unavailable`, never a
+    // denial.
+    expect(await mint('production', web, entry)).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+    });
+    expect(await issuedRows()).toEqual([]);
+    expect(await flushedDenials()).toEqual([]);
+  });
+
+  it.each(ACCOUNT_GRANTS)('denies web $scope in staging', async entry => {
+    expect(await mint('staging', web, entry)).toEqual({
+      status: 'ok',
+      tokens: [{ status: 'denied', ...entry, reason: 'audience_not_allowed' }],
+    });
+  });
+
+  it('denies the account scopes to the other workload holding the uts audience', async () => {
+    // bouncer-watch holds the uts audience for its bot-token mint alone.
+    const watch: MintCaller = {
+      channel: 'http',
+      workload: 'bouncer-watch',
+      identity: 'worker-binding',
+      attestationExp: null,
+      claims: {},
+    };
+    for (const entry of ACCOUNT_GRANTS) {
+      expect(await mint('production', watch, entry)).toEqual({
+        status: 'ok',
+        tokens: [{ status: 'denied', ...entry, reason: 'scope_not_allowed' }],
+      });
+    }
+  });
+
+  it.each(ACCOUNT_GRANTS)(
+    'denies a kilocode-app preview function $scope over HTTP',
+    async entry => {
+      // A preview function has no deployment target, and the mint route refuses it before policy.
+      const response = await postShipped(await kilocodeToken('kilocode-app', WEB_PROJECT_ID), {
+        tokens: [entry],
+      });
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ status: 'identity_rejected' });
+      expect(await issuedRows()).toEqual([]);
+    }
+  );
+
+  it('refuses one request naming the same audience twice, so no token carries two scopes', async () => {
+    const response = await postShipped(
+      await kilocodeToken('kilocode-app', WEB_PROJECT_ID, WEB_STAGING_ID),
+      { tokens: ACCOUNT_GRANTS }
+    );
+    // Both entries name the same audience, which the request schema refuses whole.
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ status: 'invalid_request' });
+  });
+
+  it('hands each account scope to the signer as its own one-scope token', async () => {
+    const signed: Array<Parameters<TokenSignerDO['mint']>[0]> = [];
+    const spy = vi.spyOn(env.STS_TOKEN_SIGNER_DO, 'getByName').mockImplementation(
+      name =>
+        ({
+          id: env.STS_TOKEN_SIGNER_DO.idFromName(name),
+          mint: async (request: Parameters<TokenSignerDO['mint']>[0]) => {
+            signed.push(request);
+            return { status: 'unavailable' };
+          },
+        }) as unknown as DurableObjectStub<TokenSignerDO>
+    );
+    try {
+      // Both scopes share the uts audience, so each is its own mint request.
+      for (const entry of ACCOUNT_GRANTS) {
+        await mint('production', web, entry);
+      }
+    } finally {
+      spy.mockRestore();
+    }
+    expect(signed).toEqual(
+      ACCOUNT_GRANTS.map(entry =>
+        expect.objectContaining({
+          environment: 'production',
+          workload: 'web',
+          request: { tokens: [{ audience: entry.audience, scope: entry.scope }] },
+        })
+      )
+    );
+  });
 });
 
 describe('UTS feed grant of the shipped ai-gateway policy', () => {
   const FEED = { audience: 'uts-feed', scope: 'uts-feed:revocation.read' };
   const GATEWAY_PROJECT_ID = 'prj_cFtsRYRBCm4qa8D35LC2j183FohC';
+  const GATEWAY_STAGING_ID = 'env_t9p3Xr8paMqpucgHbz0gg1Xrd4PV';
 
-  it('denies a kilocode-ai-gateway preview function the UTS feed over HTTP', async () => {
+  it('denies a kilocode-ai-gateway custom-staging function the UTS feed over HTTP', async () => {
     const response = await postShipped(
-      await kilocodePreviewToken('kilocode-ai-gateway', GATEWAY_PROJECT_ID),
+      await kilocodeToken('kilocode-ai-gateway', GATEWAY_PROJECT_ID, GATEWAY_STAGING_ID),
       { tokens: [FEED] }
     );
     expect(response.status).toBe(200);
@@ -722,7 +933,11 @@ describe('UTS feed grant of the shipped ai-gateway policy', () => {
   });
 
   it('denies it every other audience and scope', async () => {
-    const token = await kilocodePreviewToken('kilocode-ai-gateway', GATEWAY_PROJECT_ID);
+    const token = await kilocodeToken(
+      'kilocode-ai-gateway',
+      GATEWAY_PROJECT_ID,
+      GATEWAY_STAGING_ID
+    );
     // One token per audience in a call, so the second uts and uts-feed entries go in a second call.
     const calls = [
       [
@@ -784,7 +999,7 @@ describe('UTS feed grant of the shipped ai-gateway policy', () => {
 
   it('refuses a kilocode-ai-gateway token from another project id', async () => {
     const otherProjectId = 'prj_cFtsRYRBCm4qa8D35LC2j183FohD';
-    const token = await kilocodePreviewToken('kilocode-ai-gateway', otherProjectId);
+    const token = await kilocodeToken('kilocode-ai-gateway', otherProjectId, GATEWAY_STAGING_ID);
     const response = await postShipped(token, { tokens: [FEED] });
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ status: 'identity_rejected' });
@@ -1003,10 +1218,10 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
       // environment, so this records what the policy decision hands the signer instead of signing.
       const signed: Array<Parameters<TokenSignerDO['mint']>[0]> = [];
       const namespace = env.STS_TOKEN_SIGNER_DO;
-      const spy = vi.spyOn(namespace, 'get').mockImplementation(
-        id =>
+      const spy = vi.spyOn(namespace, 'getByName').mockImplementation(
+        name =>
           ({
-            id,
+            id: namespace.idFromName(name),
             mint: async (request: Parameters<TokenSignerDO['mint']>[0]) => {
               signed.push(request);
               return { status: 'unavailable' };
@@ -1251,10 +1466,10 @@ describe('phase 2 C1 grants under the shipped policies', () => {
   it('hands the migration proxy its GitHub relay read only in staging', async () => {
     const entry = STS_GITHUB_RELAY_MIGRATION_PROXY_READ;
     const signed: Array<Parameters<TokenSignerDO['mint']>[0]> = [];
-    const spy = vi.spyOn(env.STS_TOKEN_SIGNER_DO, 'get').mockImplementation(
-      id =>
+    const spy = vi.spyOn(env.STS_TOKEN_SIGNER_DO, 'getByName').mockImplementation(
+      name =>
         ({
-          id,
+          id: env.STS_TOKEN_SIGNER_DO.idFromName(name),
           mint: async (request: Parameters<TokenSignerDO['mint']>[0]) => {
             signed.push(request);
             return { status: 'unavailable' };

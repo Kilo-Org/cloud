@@ -98,7 +98,7 @@ import type * as FindUserById from '@kilocode/web-shared/lib/user/find-user-by-i
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import jwt from 'jsonwebtoken';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
 
 let fixture: UtsFixture;
@@ -593,7 +593,7 @@ describe('a selected UTS browser session beside a valid NextAuth session', () =>
   }
 
   test('the NextAuth fixture alone authenticates the request', async () => {
-    const response = await cookieBatch({}, 'theme=dark');
+    const response = await cookieBatch({}, 'theme=dark; next-auth.session-token=test-session');
 
     expect(response.status).toBe(200);
     expect(await response.text()).toContain(user.id);
@@ -807,7 +807,7 @@ describe('a legacy token with an audience the route does not accept', () => {
         version: KILO_TOKEN_VERSION,
         aud,
       },
-      NEXTAUTH_SECRET,
+      getEnvVariable('NEXTAUTH_SECRET'),
       { algorithm: 'HS256', expiresIn: 3600 }
     );
   }

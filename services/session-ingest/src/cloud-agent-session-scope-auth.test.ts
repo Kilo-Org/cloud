@@ -1,13 +1,14 @@
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { kiloJwtAuthMiddleware } from './middleware/kilo-jwt-auth';
+import * as jwtAuth from './middleware/kilo-jwt-auth';
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class DurableObject {},
   WorkerEntrypoint: class WorkerEntrypoint {},
 }));
 
-vi.mock('./middleware/kilo-jwt-auth', () => ({
+vi.mock('./middleware/kilo-jwt-auth', async importOriginal => ({
+  ...(await importOriginal<typeof jwtAuth>()),
   kiloJwtAuthMiddleware: vi.fn(
     async (
       c: {
@@ -129,7 +130,7 @@ describe('Cloud Agent session scope internal authentication', () => {
         { props: { caller: 'web' } } as never
       );
       expect(response.status).toBe(401);
-      expect(kiloJwtAuthMiddleware).not.toHaveBeenCalled();
+      expect(jwtAuth.kiloJwtAuthMiddleware).not.toHaveBeenCalled();
     }
   );
 
@@ -141,7 +142,7 @@ describe('Cloud Agent session scope internal authentication', () => {
       { INTERNAL_API_SECRET_PROD: { get } } as never
     );
     expect(response.status).toBe(401);
-    expect(kiloJwtAuthMiddleware).toHaveBeenCalledOnce();
+    expect(jwtAuth.kiloJwtAuthMiddleware).toHaveBeenCalledOnce();
     expect(get).not.toHaveBeenCalled();
   });
 

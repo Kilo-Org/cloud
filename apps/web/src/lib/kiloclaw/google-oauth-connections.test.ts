@@ -8,8 +8,13 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   GOOGLE_WORKSPACE_OAUTH_CLIENT_ID: 'test-client-id',
-  GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 9).toString('base64'),
 }));
+
+beforeEach(() => {
+  process.env.GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 9).toString(
+    'base64'
+  );
+});
 
 jest.mock('@kilocode/web-shared/lib/encryption', () => ({
   encryptWithSymmetricKey: jest.fn((value: string) => `enc:${value}`),

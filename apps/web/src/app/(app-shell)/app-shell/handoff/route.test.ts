@@ -5,9 +5,6 @@ import type * as HandoffRouteModule from './route';
 import { NextRequest } from 'next/server';
 import { shellUser } from '@/tests/helpers/shell-user.helper';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: '[REDACTED by s1-secret-redact]',
-}));
 jest.mock('@/lib/app-shell/handoff-token', () => ({
   consumeAppShellHandoff: jest.fn(),
 }));

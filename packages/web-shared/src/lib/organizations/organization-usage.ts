@@ -1,9 +1,5 @@
-import type {
-  MicrodollarUsage,
-  Organization,
-  OrganizationUserLimitType,
-  User,
-} from '@kilocode/db/schema';
+import type { Organization, OrganizationUserLimitType, User } from '@kilocode/db/schema';
+import type { CoreUsage } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type { OrganizationPlan } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   organization_user_limits,
@@ -325,7 +321,7 @@ export function scheduleOrganizationUsageAutoTopUp(result: OrganizationUsageMuta
   }
 }
 
-export async function ingestOrganizationTokenUsage(usage: MicrodollarUsage): Promise<void> {
+export async function ingestOrganizationTokenUsage(usage: CoreUsage): Promise<void> {
   if (!usage.organization_id) return;
   const result = await db.transaction(tx => mutateOrganizationUsage(tx, usage));
   scheduleOrganizationLowBalanceAlert(usage.organization_id, result);

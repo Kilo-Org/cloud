@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { usage } from './usage.test-fixture';
+import { toUsageRecordWireBody } from '@kilocode/usage-contracts';
+import { usage, wireUsage } from './usage.test-fixture';
 import { enkryptRecord } from './enkrypt-usage.test-fixture';
 import { exaRecord } from './exa-usage.test-fixture';
 import {
@@ -228,8 +229,16 @@ describe('usage writer client', () => {
         'x-internal-api-key': config.secret,
         'x-vercel-protection-bypass': config.protectionBypass,
       },
-      body: JSON.stringify(event),
+      body: JSON.stringify(toUsageRecordWireBody(event)),
       signal: expect.any(AbortSignal),
+    });
+    const sent = JSON.parse(fetchMock.mock.calls[0][1]?.body as string);
+    expect(sent.metadata).toMatchObject({
+      http_x_vercel_ip_latitude: null,
+      http_x_vercel_ip_longitude: null,
+      has_middle_out_transform: null,
+      upstream_id: null,
+      moderation_latency: null,
     });
     pending.resolve(Response.json({ status: 'recorded', result }));
     expect(await outcome).toEqual({ kind: 'recorded', result });
@@ -251,7 +260,7 @@ describe('usage writer client', () => {
         authorization: `Bearer ${serviceToken}`,
         'x-vercel-protection-bypass': config.protectionBypass,
       },
-      body: JSON.stringify(usage),
+      body: JSON.stringify(wireUsage),
       signal: expect.any(AbortSignal),
     });
     const headers = fetchMock.mock.calls[0]?.[1]?.headers;
@@ -281,7 +290,7 @@ describe('usage writer client', () => {
         'x-usage-write-source': 'queue',
         'x-vercel-protection-bypass': config.protectionBypass,
       },
-      body: JSON.stringify(usage),
+      body: JSON.stringify(wireUsage),
       signal: expect.any(AbortSignal),
     });
   });

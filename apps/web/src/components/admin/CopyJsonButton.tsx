@@ -1,9 +1,8 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import type { MicrodollarUsage } from '@kilocode/db/schema';
 
-export const CopyJsonButton: React.FC<{ rawData: MicrodollarUsage }> = ({ rawData }) => {
+export const CopyJsonButton: React.FC<{ rawData: object }> = ({ rawData }) => {
   const [copied, setCopied] = useState(false);
 
   // Reset copied state after 2 seconds

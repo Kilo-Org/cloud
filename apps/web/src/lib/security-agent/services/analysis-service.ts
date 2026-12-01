@@ -38,7 +38,6 @@ import { maybeAutoDismissAnalysis } from './auto-dismiss-service';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { CALLBACK_TOKEN_SECRET } from '@/lib/web-config.server';
 import { extractLastAssistantText } from '@/lib/cloud-agent-next/session-result';
 
 import {
@@ -469,8 +468,10 @@ export async function startSecurityAnalysis(params: {
     const client = createCloudAgentNextClient(cloudAgentToken);
 
     const callbackUrl = `${APP_URL}/api/internal/security-analysis-callback/${findingId}`;
+    const callbackSecret = await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => '');
+    if (!callbackSecret) throw new Error('Security analysis callback credential unavailable');
     const callbackToken = await deriveCallbackToken({
-      secret: await readServerSecret('CALLBACK_TOKEN_SECRET', CALLBACK_TOKEN_SECRET),
+      secret: callbackSecret,
       scope: 'security-analysis-callback',
       resourceParts: [findingId],
     });

@@ -1,6 +1,6 @@
 import {
   type AccountImportAnswer,
-  AccountImportRequestSchema,
+  type AccountImportRequest,
   type AppUserCreatedEvent,
   type AuthorityAnswer,
   type AuthorityKind,
@@ -120,12 +120,9 @@ export const SSO_SYNC_RETRY_SECONDS = 60;
 
 export async function runAccountImport(
   deps: SubjectDeps,
-  body: unknown,
+  request: AccountImportRequest,
   workload: string
 ): Promise<ImportResult> {
-  const parsed = AccountImportRequestSchema.safeParse(body);
-  if (!parsed.success) return { outcome: 'invalid_request' };
-  const request = parsed.data;
   try {
     const row = await deps.subjects(store =>
       store.importAccount({ environment: deps.environment, workload, request, rpId: deps.rpId })
@@ -138,6 +135,15 @@ export async function runAccountImport(
         return row;
     }
   } catch (error) {
+    // A concurrent link can win after the pre-check. PostgreSQL rolls back the entire import.
+    if (
+      error instanceof IdentityStoreError &&
+      error.sqlState === '23505' &&
+      error.table === 'sign_in_methods' &&
+      error.constraint === 'sign_in_methods_provider_subject_key'
+    ) {
+      return { outcome: 'refused', error: 'identity_taken' };
+    }
     const failure = storeFailure(error, 'accounts.import');
     return failure.kind === 'invalid_request'
       ? { outcome: 'invalid_request' }

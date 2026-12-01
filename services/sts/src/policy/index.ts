@@ -166,10 +166,12 @@ export const policyIndex: PolicyIndex = {
   all: () => load().all(),
   forEnvironment: environment => load().forEnvironment(environment),
   has: workload => load().has(workload),
-  get: (environment, workload) => load().get(environment, workload),
+  get: (environment, workload, vercelTarget) => load().get(environment, workload, vercelTarget),
   snapshot: environment => load().snapshot(environment),
+  aliasApprovals: environment => load().aliasApprovals(environment),
   hash: environment => load().hash(environment),
-  workloadHash: (environment, workload) => load().workloadHash(environment, workload),
+  workloadHash: (environment, workload, vercelTarget) =>
+    load().workloadHash(environment, workload, vercelTarget),
   registered: () => load().registered(),
 };
 

@@ -300,37 +300,15 @@ const EXCEPTIONS = {
     reason: sharedWeb,
     signals: { primitive: 1 },
   },
-  'packages/web-shared/src/lib/ai-gateway/handlers/embedding-models.ts': {
-    reason: sharedWeb,
-    signals: { 'helper-call': 1, 'helper-import': 1 },
+  'packages/web-shared/src/lib/ai-gateway/handlers/gateway-bearer.ts': {
+    reason: `${sharedWeb}: selects the Gateway bearer family and calls the legacy verifier`,
+    signals: { 'helper-call': 3, 'auth-library-import': 1, 'helper-import': 1 },
+    pins: ["'jsonwebtoken'", "'@kilocode/web-shared/lib/user/server'"],
   },
-  'packages/web-shared/src/lib/ai-gateway/handlers/fim-completions.ts': {
-    reason: sharedWeb,
-    signals: { 'helper-call': 1, 'helper-import': 1 },
-  },
-  'packages/web-shared/src/lib/ai-gateway/handlers/llm-proxy.ts': {
-    reason: sharedWeb,
-    signals: { 'helper-call': 1, 'helper-import': 1 },
-  },
-  'packages/web-shared/src/lib/ai-gateway/handlers/model-validation.ts': {
-    reason: sharedWeb,
-    signals: { 'helper-call': 1, 'helper-import': 1 },
-  },
-  'packages/web-shared/src/lib/ai-gateway/handlers/models-by-provider.ts': {
-    reason: sharedWeb,
-    signals: { 'helper-call': 1, 'helper-import': 1 },
-  },
-  'packages/web-shared/src/lib/ai-gateway/handlers/models.ts': {
-    reason: sharedWeb,
-    signals: { 'helper-call': 1, 'helper-import': 1 },
-  },
-  'packages/web-shared/src/lib/ai-gateway/handlers/transcription-models.ts': {
-    reason: sharedWeb,
-    signals: { 'helper-call': 1, 'helper-import': 1 },
-  },
-  'packages/web-shared/src/lib/ai-gateway/handlers/usage-endpoint-pipeline.ts': {
-    reason: sharedWeb,
-    signals: { 'helper-call': 1, 'helper-import': 1 },
+  'packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-verifier.ts': {
+    reason: `${sharedWeb}: constructs the scoped kilo-gateway UTS bearer verifier`,
+    signals: { 'verify-library': 1 },
+    pins: ["'@kilocode/verify'"],
   },
   'packages/web-shared/src/lib/ai-gateway/typesafe/handler.ts': {
     reason: sharedWeb,
@@ -373,6 +351,11 @@ const EXCEPTIONS = {
       'function sameValue(received: string, expected: string): boolean {',
       "if (!sameValue(state, transaction.state)) return restart('state_mismatch');",
     ],
+  },
+  'packages/web-shared/src/lib/uts-bff/credential-management.ts': {
+    reason: `${sharedWeb}: the BFF checks the format and checksum of a newly issued outbound PAT before disclosing it; it does not admit an inbound bearer`,
+    signals: { 'verify-library': 1 },
+    pins: ["import { parsePat } from '@kilocode/verify';", 'parsePat(parsed.data.token).ok'],
   },
   'packages/web-shared/src/lib/uts-bff/kilo-web-key.ts': {
     reason: `${sharedWeb}: the kilo-web BFF proves its own configured signing key by verifying a fixed probe with that key's public half; no inbound token`,
@@ -425,6 +408,16 @@ const EXCEPTIONS = {
       'Shared Worker user-route gate over the phase 2 library for UTS user tokens only (UTS issuer, no STS issuer, no PAT port); each Worker that adopts it is a listed surface',
     signals: { 'verify-library': 1 },
     pins: ["'@kilocode/verify'", 'issuer: UTS_ENDPOINTS[configured.environment].issuer'],
+  },
+  'services/audit-relay/src/credential-issuance-ingress.ts': {
+    reason: 'C4 receipt ingress: STS service tokens only, for the Web workload; no user verifier',
+    signals: { 'verify-library': 1 },
+    pins: [
+      "'@kilocode/verify'",
+      'const { audience, scope } = STS_CREDENTIAL_ISSUANCE_PUBLISH;',
+      "{ issuer: 'sts', scope }",
+      "result.caller.kind !== 'service' || result.caller.workload !== 'web'",
+    ],
   },
   'services/code-review-infra/src/backend-auth.ts': {
     reason:

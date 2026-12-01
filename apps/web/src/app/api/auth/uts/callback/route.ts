@@ -31,7 +31,7 @@ export async function GET(request: NextRequest): Promise<Response> {
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
   const attempt: { reservation?: { operation: string; authority: BrowserAuthority } } = {};
-  const reserve = async (state: string, code: string) => {
+  const reserve = async (state: string, code: string, reauth?: true) => {
     const selected = await readBrowserAuthority(cookieHeader, secure);
     if (selected.kind === 'unavailable') return { kind: 'retry' as const };
     if (
@@ -41,18 +41,40 @@ export async function GET(request: NextRequest): Promise<Response> {
     )
       return { kind: 'stale' as const };
     const { authority } = selected;
-    const operation = createHash('sha256').update(state).update('\0').update(code).digest('hex');
-    if (
-      !ownsBrowserReservation(authority, operation, 'issue') &&
-      !(await consumeBrowserContinuation(state, authority, 'uts_start', 'issue', operation))
-    )
-      return (await readBrowserContinuation(state, 'uts_start'))?.generation ===
-        authority.generation
-        ? { kind: 'retry' as const }
-        : { kind: 'stale' as const };
+    const reauthSubject =
+      reauth && selected.kind === 'current' && authority.family === 'uts'
+        ? authority.user_id
+        : null;
+    if (reauth && reauthSubject === null) return { kind: 'stale' as const };
+    const operation = createHash('sha256')
+      .update(state)
+      .update('\0')
+      .update(code)
+      .update(reauth ? '\0reauth' : '')
+      .digest('hex');
+    if (!ownsBrowserReservation(authority, operation, 'issue')) {
+      const consumed = await consumeBrowserContinuation(
+        state,
+        authority,
+        'uts_start',
+        'issue',
+        operation
+      );
+      if (!consumed) {
+        return (await readBrowserContinuation(state, 'uts_start'))?.generation ===
+          authority.generation
+          ? { kind: 'retry' as const }
+          : { kind: 'stale' as const };
+      }
+      if ((consumed.user_id ?? null) !== reauthSubject) {
+        await releaseBrowserAuthority(authority, operation);
+        return { kind: 'stale' as const };
+      }
+    }
     attempt.reservation = { operation, authority };
     return {
       kind: 'ready' as const,
+      ...(reauthSubject === null ? {} : { reauthSubject }),
       scoped: selected.kind === 'current' && authority.family === 'uts',
       priorCookieHeader:
         selected.kind === 'current'

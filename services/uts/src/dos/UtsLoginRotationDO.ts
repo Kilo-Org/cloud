@@ -94,6 +94,7 @@ export class UtsLoginRotationDO extends DurableObject<Env> {
 
   /** The current phase without any password; for operators and the local end-to-end run. */
   async phase(): Promise<{ phase: string; switchedAt: Record<string, number> }> {
+    if (this.#refusal !== null) throw new Error(this.#refusal);
     const stored = await this.#store().load();
     return { phase: stored.state.job.phase, switchedAt: { ...stored.state.switchedAt } };
   }

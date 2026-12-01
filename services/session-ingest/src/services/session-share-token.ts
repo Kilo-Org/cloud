@@ -1,5 +1,5 @@
 import { jwtVerify, SignJWT } from 'jose';
-import { and, eq, isNotNull } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull } from 'drizzle-orm';
 import { getWorkerDb } from '@kilocode/db/client';
 import {
   cli_sessions_v2,
@@ -58,6 +58,7 @@ const currentSessionShareTokenPayloadSchema = z
     include_new_messages: z.boolean(),
     exp: integerSecondsSchema.optional(),
     shared_at: integerMillisecondsSchema,
+    personal_only: z.literal(true).optional(),
   })
   .strict()
   .refine(
@@ -134,7 +135,11 @@ async function getSessionShareSecret(
 
 export async function signSessionShareToken(
   env: SessionShareTokenEnv,
-  params: { sessionId: string; publicId: string } & Partial<SessionShareOptions>,
+  params: {
+    sessionId: string;
+    publicId: string;
+    personalOnly?: true;
+  } & Partial<SessionShareOptions>,
   options: SessionShareTokenOptions = {},
   ctx?: SecretsExecutionContext
 ): Promise<string> {
@@ -155,6 +160,7 @@ export async function signSessionShareToken(
     jti: params.publicId,
     shared_at: nowMs,
     ...shareOptions,
+    ...(params.personalOnly && { personal_only: true }),
     ...(expiresAt === null ? {} : { exp: expiresAt }),
   });
 
@@ -243,7 +249,9 @@ export async function resolveSessionShareToken(
         eq(cli_sessions_v2.session_id, payload.sub),
         isNotNull(cli_sessions_v2.public_id),
         eq(cli_sessions_v2.public_id, payload.jti),
-        personalOrInheritedOrganizationCondition(cli_sessions_v2.organization_id)
+        payload.version === SESSION_SHARE_TOKEN_VERSION && payload.personal_only
+          ? isNull(cli_sessions_v2.organization_id)
+          : personalOrInheritedOrganizationCondition(cli_sessions_v2.organization_id)
       )
     )
     .limit(1);

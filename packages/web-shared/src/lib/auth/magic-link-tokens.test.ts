@@ -14,7 +14,8 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { sql, eq, and, isNull } from 'drizzle-orm';
 import { magic_link_tokens } from '@kilocode/db/schema';
-import { createHash } from 'crypto';
+import { createHash, createHmac } from 'crypto';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 
 /**
  * Reserve then immediately commit a sign-in code — the no-settlement shape the
@@ -71,22 +72,61 @@ describe('Magic Link Tokens', () => {
     }
   );
 
+  it('stores a sign-in code HMAC using the exact selected signer bytes', async () => {
+    const priorRead = globalThis.__kilocodeServerSecretRead;
+    const selected = ' selected sign-in code signer fixture ';
+    installServerSecretRead(
+      Object.assign(
+        async (name: string, env: string) => (name === 'NEXTAUTH_SECRET' ? selected : env),
+        { fromSts: (name: string) => name === 'NEXTAUTH_SECRET' }
+      )
+    );
+    try {
+      const { code, challengeId } = await createSignInCode(testEmail);
+      const tokenHash = createHmac('sha256', selected).update(`${testEmail}:${code}`).digest('hex');
+      expect(
+        await db.select().from(magic_link_tokens).where(eq(magic_link_tokens.email, testEmail))
+      ).toEqual([expect.objectContaining({ challenge_id: challengeId, token_hash: tokenHash })]);
+      await expect(verifyAndConsumeSignInCode(testEmail, code, challengeId)).resolves.toBe('ok');
+    } finally {
+      globalThis.__kilocodeServerSecretRead = priorRead;
+    }
+  });
+
   describe('createMagicLinkToken', () => {
-    it.each(['', ' \t '])(
-      'does not mint or store a token for a blank selected signer (%j)',
-      async value => {
+    it.each([
+      ['', 'missing'],
+      [' \t ', 'missing'],
+      ['denied', 'denied'],
+    ])(
+      'does not mint or store a token for an unusable selected signer (%j)',
+      async (value, reason) => {
         const priorRead = globalThis.__kilocodeServerSecretRead;
         try {
           installServerSecretRead(
             Object.assign(
-              async (name: string, env: string) => (name === 'NEXTAUTH_SECRET' ? value : env),
+              async (name: string, env: string) => {
+                if (name !== 'NEXTAUTH_SECRET') return env;
+                if (value === 'denied') {
+                  throw new SecretUnavailableError('denied', {
+                    cause: new Error('private provider diagnostics'),
+                  });
+                }
+                return value;
+              },
               { fromSts: (name: string) => name === 'NEXTAUTH_SECRET' }
             )
           );
-          await expect(createMagicLinkToken(testEmail)).rejects.toMatchObject({
-            name: 'SecretUnavailableError',
-            reason: 'missing',
-          });
+          const attempts = [createMagicLinkToken(testEmail), createSignInCode(testEmail)];
+          await Promise.all(
+            attempts.map(async attempt => {
+              await expect(attempt).rejects.toMatchObject({
+                name: 'SecretUnavailableError',
+                reason,
+              });
+              await expect(attempt).rejects.not.toHaveProperty('cause');
+            })
+          );
           expect(
             await db.select().from(magic_link_tokens).where(eq(magic_link_tokens.email, testEmail))
           ).toEqual([]);

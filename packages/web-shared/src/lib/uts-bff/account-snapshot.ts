@@ -1,0 +1,181 @@
+import 'server-only';
+import { createHash } from 'node:crypto';
+import { eq } from 'drizzle-orm';
+import { kilocode_users, passkey_credentials, user_auth_provider } from '@kilocode/db/schema';
+import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
+import {
+  aaguidOrNull,
+  googleEmailIsAuthoritative,
+  type AccountImportRequest,
+} from '@kilocode/uts-contracts';
+import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  getDeliveredEmailAddress,
+  getLowerDomainFromEmail,
+} from '@kilocode/web-shared/lib/email-address';
+import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { verifiedProviderEmail } from '@kilocode/web-shared/lib/user/verified-provider-email';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+
+type ImportedIdentity = AccountImportRequest['verified_identities'][number];
+
+function identityFor(
+  row: Pick<
+    typeof user_auth_provider.$inferSelect,
+    'provider' | 'provider_account_id' | 'email' | 'hosted_domain' | 'created_at'
+  >
+): ImportedIdentity | null {
+  // Only subjects that name the same identity across the two client registrations are portable.
+  // Other provider subjects may be pairwise; a shared issuer alone is not enough to copy them.
+  const { provider } = row;
+  if (
+    provider !== 'google' &&
+    provider !== 'github' &&
+    provider !== 'gitlab' &&
+    provider !== 'discord' &&
+    provider !== 'email'
+  )
+    return null;
+  let subject = row.provider_account_id;
+  let verifiedEmail = verifiedProviderEmail(row);
+  if (provider === 'google' && verifiedEmail !== null) {
+    // Only the provider row can carry this credential's hd claim. Legacy Web stores the personal
+    // account marker (or null) when the claim is absent.
+    const domain = row.hosted_domain;
+    const hasHostedDomain =
+      !!domain && domain !== hosted_domain_specials.non_workspace_google_account;
+    if (!googleEmailIsAuthoritative(verifiedEmail, hasHostedDomain)) verifiedEmail = null;
+  }
+  if (provider === 'email') {
+    subject = getDeliveredEmailAddress(subject);
+    if (verifiedEmail !== subject) return null;
+  }
+  return {
+    provider,
+    provider_subject: subject,
+    verified_email: verifiedEmail,
+    workos_connection_id: null,
+    linked_at: new Date(row.created_at).toISOString(),
+  };
+}
+
+export function isUtsAccountCanary(
+  userId: string,
+  env: Readonly<Record<string, string | undefined>> = process.env
+): boolean {
+  return (
+    env.VERCEL_ENV === 'production' &&
+    env.VERCEL_TARGET_ENV === 'production' &&
+    env.UTS_ACCOUNT_IMPORT_CANARY_ID === userId
+  );
+}
+
+/** Read the account and its credentials together, without holding a Web DB transaction over HTTP. */
+export async function loadUtsAccountSnapshot(userId: string) {
+  return db.transaction(
+    async tx => {
+      const user = await tx.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, userId),
+        columns: {
+          id: true,
+          google_user_email: true,
+          updated_at: true,
+          blocked_reason: true,
+          blocked_at: true,
+          account_deletion_requested_at: true,
+        },
+      });
+      if (
+        !user ||
+        user.account_deletion_requested_at ||
+        isGoneOrDeletingBlockedReason(user.blocked_reason)
+      ) {
+        return { outcome: 'no_available_account' } as const;
+      }
+      const primaryEmail = getDeliveredEmailAddress(user.google_user_email);
+      const domain = getLowerDomainFromEmail(primaryEmail);
+      // A one-time import cannot reproduce the authority of an SSO-managed account.
+      if (
+        domain === null ||
+        (await resolveSsoAuthorityForDomain(domain, tx)).status !== 'not_required'
+      ) {
+        return { outcome: 'unsupported_snapshot' } as const;
+      }
+      const methods = await tx.query.user_auth_provider.findMany({
+        where: eq(user_auth_provider.kilo_user_id, userId),
+        columns: {
+          provider: true,
+          provider_account_id: true,
+          email: true,
+          hosted_domain: true,
+          created_at: true,
+        },
+        limit: 33,
+      });
+      if (methods.length > 32) return { outcome: 'unsupported_snapshot' } as const;
+      const identities: ImportedIdentity[] = [];
+      for (const row of methods) {
+        const identity = identityFor(row);
+        if (identity === null) return { outcome: 'unsupported_snapshot' } as const;
+        identities.push(identity);
+      }
+      // UTS may attach a newly verified identity using primary_email. Never seed that link
+      // with an address Web only received as unverified profile data.
+      if (!identities.some(identity => identity.verified_email === primaryEmail)) {
+        return { outcome: 'unverified_primary_email' } as const;
+      }
+      const credentials = await tx.query.passkey_credentials.findMany({
+        where: eq(passkey_credentials.kilo_user_id, userId),
+        columns: {
+          credential_id: true,
+          public_key: true,
+          sign_count: true,
+          transports: true,
+          device_type: true,
+          backed_up: true,
+          aaguid: true,
+          name: true,
+          created_at: true,
+        },
+        limit: 17,
+      });
+      if (credentials.length > 16) {
+        return { outcome: 'unsupported_snapshot' } as const;
+      }
+      const passkeys: AccountImportRequest['passkeys'] = [];
+      // This is the WebAuthn user handle used to enroll the legacy credential.
+      const userHandle =
+        credentials.length === 0 ? '' : createHash('sha256').update(user.id).digest('base64url');
+      for (const credential of credentials) {
+        if (credential.device_type !== 'singleDevice' && credential.device_type !== 'multiDevice') {
+          return { outcome: 'unsupported_snapshot' } as const;
+        }
+        passkeys.push({
+          credential_id: credential.credential_id,
+          public_key: credential.public_key,
+          sign_count: credential.sign_count,
+          transports: credential.transports ?? [],
+          backup_eligible: credential.device_type === 'multiDevice',
+          backed_up: credential.backed_up,
+          // Web stores this metadata as text; keep only what enrollment would record.
+          aaguid: aaguidOrNull(credential.aaguid),
+          name: credential.name ?? 'Passkey',
+          user_handle: userHandle,
+          created_at: new Date(credential.created_at).toISOString(),
+        });
+      }
+      const snapshot = {
+        app_user_id: user.id,
+        primary_email: primaryEmail,
+        status: isBlockedAccount(user) ? 'blocked' : 'active',
+        verified_identities: identities,
+        sso_authority: null,
+        passkeys,
+        source_version: Date.parse(user.updated_at),
+      } satisfies AccountImportRequest;
+      return { outcome: 'snapshot', snapshot } as const;
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' }
+  );
+}

@@ -1,6 +1,5 @@
 import { decryptWithSymmetricKey, encryptWithSymmetricKey } from '@kilocode/encryption';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { USER_DELETION_ENCRYPTION_KEY } from '@/lib/web-config.server';
 
 export class DeletionCryptoError extends Error {
   constructor(message: string) {
@@ -10,7 +9,9 @@ export class DeletionCryptoError extends Error {
 }
 
 async function encryptionKey(): Promise<string> {
-  const raw = await readServerSecret('USER_DELETION_ENCRYPTION_KEY', USER_DELETION_ENCRYPTION_KEY);
+  const raw = await readServerSecret('USER_DELETION_ENCRYPTION_KEY').catch(() => {
+    throw new Error('Deletion encryption credential unavailable');
+  });
   if (!raw.trim()) {
     throw new DeletionCryptoError('USER_DELETION_ENCRYPTION_KEY is not configured');
   }

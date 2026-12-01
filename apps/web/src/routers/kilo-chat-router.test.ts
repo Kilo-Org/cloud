@@ -1,7 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { createCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { JWT_TOKEN_VERSION } from '@kilocode/web-shared/lib/tokens';
 import type { User } from '@kilocode/db/schema';
 
@@ -21,7 +21,7 @@ describe('kiloChat router - getToken', () => {
     const result = await caller.kiloChat.getToken();
     const after = Date.now();
 
-    const payload = jwt.verify(result.token, NEXTAUTH_SECRET, {
+    const payload = jwt.verify(result.token, getEnvVariable('NEXTAUTH_SECRET'), {
       algorithms: ['HS256'],
     }) as jwt.JwtPayload & { kiloUserId: string; tokenSource: string; version: number };
 

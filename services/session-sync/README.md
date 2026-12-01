@@ -101,8 +101,9 @@ organization target its `org` must equal `organizationID`, so a personal token n
 organization and an organization-bound token never reaches a personal target or another
 organization. The revocation feed, read through the `UTS_FEED` binding (`FeedReader`), replaces
 the pepper and device-session reads. The IP and account limits, the account, block and
-membership checks, the grant lifetime and the grant secret stay the same. No environment binds
-`UTS_FEED` yet; it joins with the activation change.
+membership checks, the grant lifetime and the grant secret stay the same. The local Worker binds
+`FeedReader` on `uts-feed-local` as `session-sync-local`. Production has no feed binding in this
+configuration; the exchange defaults to `legacy-only` everywhere.
 
 Registration supplies `{version, sourceID}`.
 The creator identity comes from the grant, not the registration body.
@@ -949,10 +950,15 @@ Before rendering, an operator must obtain and review all of the following:
    existing production deployment or production routes. Its SQLite namespace is
    created by the eventual separately authorized deployment's `v1` and `v2` migrations;
    the renderer does not bind another Worker's Durable Objects.
+6. To include the optional UTS feed binding, verify that `uts-feed-staging` in the same
+   Cloudflare account exposes `FeedReader` and reads only the staging issuer and feed data.
+   Record that evidence and set `verification.utsFeedIsolated` to `true`. Omit it or set it to
+   `false` to render staging without the binding. The renderer leaves `USER_BEARER_ACCEPT`
+   unset either way; activation also needs a registered, verified staging resource origin.
 
 Store a nonsecret resource manifest outside tracked source, for example
-`.wrangler/staging-resources.json`. Its required shape is below. The null IDs and
-false assertions are intentionally **rejected**, not deployable placeholders:
+`.wrangler/staging-resources.json`. The null IDs and false required assertions below are
+intentionally **rejected**, not deployable placeholders. `utsFeedIsolated` is optional:
 
 ```json
 {
@@ -966,6 +972,7 @@ false assertions are intentionally **rejected**, not deployable placeholders:
     "hyperdriveCachingDisabled": false,
     "r2DedicatedAndPrivate": false,
     "independentSigningSecrets": false,
+    "utsFeedIsolated": false,
     "evidence": ""
   }
 }

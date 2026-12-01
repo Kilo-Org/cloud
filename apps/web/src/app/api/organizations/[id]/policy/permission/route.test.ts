@@ -11,7 +11,7 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -137,7 +137,10 @@ function expectDenied(response: Response, status: number) {
   expect(response.headers.get('Cache-Control')).toBe('private, no-store');
 }
 
-function signClaims(extra: Record<string, unknown>, secret = NEXTAUTH_SECRET): string {
+function signClaims(
+  extra: Record<string, unknown>,
+  secret = getEnvVariable('NEXTAUTH_SECRET')
+): string {
   return jwt.sign(
     {
       version: KILO_TOKEN_VERSION,
@@ -428,7 +431,7 @@ test('ignores retired stored policy and does not renew a tag for its old represe
   const revised = await initial.json();
   expect(revised).toMatchObject({ managed: true, revision: 5 });
   expect(revised.policy).toEqual({});
-  const digest = createHmac('sha256', NEXTAUTH_SECRET)
+  const digest = createHmac('sha256', getEnvVariable('NEXTAUTH_SECRET'))
     .update(JSON.stringify(['organization-permission-policy', user.id, organizationId]))
     .update(JSON.stringify({ ...revised, policy: { client_access: { layers: [retired] } } }))
     .digest('base64url');

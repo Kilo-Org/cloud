@@ -2,11 +2,6 @@
 // global `jest` that the SWC transform needs in order to hoist these
 // `jest.mock` calls, and the mocks then silently fail to apply. The rest of the
 // repository follows the same convention: import the assertion helpers only.
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
-  INTERNAL_API_SECRET: 'test-internal-secret',
-}));
-
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/constants'),
   APP_URL: 'https://app.example.com',
@@ -41,7 +36,7 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
 }));
 
-import { beforeEach, describe, expect, test } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import type * as SentryNextjs from '@sentry/nextjs';
 
 import {
@@ -84,8 +79,16 @@ const recorded = {
 };
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    INTERNAL_API_SECRET: 'test-internal-secret',
+  });
   mockFetch.mockReset();
   mockedCaptureException.mockClear();
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
 });
 
 describe('recordUsageInPrimaryRegion', () => {
@@ -107,7 +110,13 @@ describe('recordUsageInPrimaryRegion', () => {
     const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
     expect(url).toBe('https://app.example.com/api/internal/usage/record');
     expect(init.method).toBe('POST');
-    expect(init.body).toBe(JSON.stringify(payload));
+    expect(JSON.parse(init.body as string).metadata).toMatchObject({
+      http_x_vercel_ip_latitude: null,
+      http_x_vercel_ip_longitude: null,
+      has_middle_out_transform: null,
+      upstream_id: null,
+      moderation_latency: null,
+    });
     expect((init.headers as Record<string, string>)['x-usage-write-source']).toBe('region_handoff');
     expect((init.headers as Record<string, string>)['x-internal-api-key']).toBe(
       'test-internal-secret'

@@ -1,4 +1,5 @@
 import {
+  isKiloExtensionRedirect,
   UTS_ENDPOINTS,
   UtsEnvironmentSchema,
   type UtsEndpoints,
@@ -39,6 +40,11 @@ const OriginSchema = z.string().refine(value => {
 const EnvVarsSchema = z
   .object({
     UTS_ENVIRONMENT: UtsEnvironmentSchema,
+    UTS_EXTENSION_REDIRECT_URIS: z
+      .string()
+      .transform(value => value.split(','))
+      .pipe(z.array(z.string().refine(isKiloExtensionRedirect)).min(1).max(2))
+      .optional(),
     DO_JURISDICTION: z.enum(['eu', 'none']),
     PAT_LOOKUP_CONNECTIONS: z
       .string()
@@ -62,6 +68,11 @@ const EnvVarsSchema = z
   .refine(
     vars => (vars.UTS_ENVIRONMENT === 'development') === (vars.DO_JURISDICTION === 'none'),
     'production and staging pin Durable Objects to the eu jurisdiction; only development runs unscoped'
+  )
+  .refine(
+    vars =>
+      vars.UTS_ENVIRONMENT === 'development' || vars.UTS_EXTENSION_REDIRECT_URIS === undefined,
+    'only development may enroll browser extension redirects'
   )
   .refine(
     vars => vars.UTS_ENVIRONMENT === 'development' || vars.PAT_LOOKUP_CONNECTIONS !== undefined,
@@ -106,6 +117,7 @@ export type UtsConfig = {
   endpoints: UtsEndpoints;
   jurisdiction: 'eu' | 'none';
   relyingParty: RelyingParty;
+  extensionRedirectUris?: readonly string[];
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
   managerBaseUrl: string | null;
   /** The identity-store login rotation switch (src/rotation/config.ts); off unless `LOGIN_ROTATION=on`. */
@@ -123,6 +135,8 @@ export type UtsConfig = {
 export type Env = {
   UTS_ENVIRONMENT: string;
   DO_JURISDICTION: string;
+  /** Exact browser-owned callbacks from the installed local proof extensions. */
+  UTS_EXTENSION_REDIRECT_URIS?: string;
   /** Required in staging and production (`EnvVarsSchema`). */
   PAT_LOOKUP_CONNECTIONS?: string;
   UTS_SIGNER_DO: DurableObjectNamespace<UtsSignerDO>;
@@ -142,6 +156,13 @@ export type Env = {
   UTS_LOGIN_ROTATION_DO: DurableObjectNamespace<UtsLoginRotationDO>;
   /** `on` runs the login rotation job from the cron; absent or `off` keeps it off. */
   LOGIN_ROTATION?: string;
+  /** `on` admits account import and authority sync; every other value leaves them paused. */
+  UTS_AUTHORITY_SYNC_MODE?: string;
+  /**
+   * The one app user id the production account import and read endpoints admit, the same
+   * `UTS_ACCOUNT_IMPORT_CANARY_ID` Web uses. Absent in production refuses both endpoints.
+   */
+  UTS_ACCOUNT_IMPORT_CANARY_ID?: string;
   /** Development only: origin of a stand-in Cloudflare API for the local end-to-end run. */
   CLOUDFLARE_API_BASE_URL?: string;
   /** Development only: the rotation period in seconds. */
@@ -217,6 +238,9 @@ export function readConfig(env: Env): UtsConfig {
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
     jurisdiction: vars.DO_JURISDICTION,
     relyingParty: { rpId: vars.WEBAUTHN_RP_ID, origins: vars.WEBAUTHN_ORIGINS },
+    ...(vars.UTS_EXTENSION_REDIRECT_URIS === undefined
+      ? {}
+      : { extensionRedirectUris: vars.UTS_EXTENSION_REDIRECT_URIS }),
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
     loginRotation:
       vars.LOGIN_ROTATION === 'on'

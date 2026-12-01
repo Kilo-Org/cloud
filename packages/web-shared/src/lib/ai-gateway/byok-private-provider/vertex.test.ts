@@ -22,7 +22,13 @@ describe('getGcpVertexRawPredictUrl', () => {
     );
   });
 
-  it.each(['../other', 'model/path', 'Model', 'model?x=1'])('rejects the model id %s', modelId => {
+  it('puts the path before a query of the base URL', () => {
+    expect(
+      getGcpVertexRawPredictUrl(`${BASE_URL}?alt=sse`, 'anthropic', 'claude-sonnet-4-6@default', true)
+    ).toBe(`${BASE_URL}/publishers/anthropic/models/claude-sonnet-4-6@default:streamRawPredict?alt=sse`);
+  });
+
+  it.each(['../other', '..', '.hidden', 'model/path', 'Model', 'model?x=1'])('rejects the model id %s', modelId => {
     expect(() => getGcpVertexRawPredictUrl(BASE_URL, 'anthropic', modelId, false)).toThrow(
       'Invalid Vertex AI model id'
     );

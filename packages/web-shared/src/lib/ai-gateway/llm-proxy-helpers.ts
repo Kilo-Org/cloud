@@ -1275,10 +1275,8 @@ function parseMistralFimUsageFromString(
     cacheWriteTokens: 0,
     cost_mUsd: 0,
     is_byok: null,
-    upstream_id: null,
     finish_reason: null,
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: null,
     cancelled: null,
@@ -1365,10 +1363,8 @@ async function parseMistralFimUsageFromStream(
     cacheWriteTokens: 0,
     cost_mUsd: 0,
     is_byok: null,
-    upstream_id: null,
     finish_reason: null,
     latency: timing.latency,
-    moderation_latency: null,
     generation_time: timing.generation_time,
     streamed: null,
     cancelled: null,
@@ -1415,7 +1411,6 @@ export function countAndStoreFimUsage(
 
     if (usageContext.is_free || usageContext.user_byok) {
       usageStats.cost_mUsd = 0;
-      usageStats.cacheDiscount_mUsd = 0;
     }
 
     return logMicrodollarUsageAndReportToBouncer(usageStats, usageContext);
@@ -1502,10 +1497,8 @@ function extractEmbeddingUsage(
     responseContent: '',
     hasError,
     inference_provider: json.provider ?? null,
-    upstream_id: null,
     finish_reason: null,
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: false,
     cancelled: false,
@@ -1574,10 +1567,8 @@ function extractTranscriptionUsage(
     responseContent: json.text ?? '',
     hasError: statusCode >= 400 || json.error != null || typeof json.text !== 'string',
     inference_provider: null,
-    upstream_id: null,
     finish_reason: null,
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: false,
     cancelled: false,

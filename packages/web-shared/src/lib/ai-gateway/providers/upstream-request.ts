@@ -39,6 +39,7 @@ import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers
 import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { untilAborted } from '@kilocode/web-shared/lib/until-aborted';
+import { CHAT_API_PATHS } from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
 
 type UpstreamFetchFailureFamily =
   | 'request_timeout'
@@ -104,11 +105,7 @@ export class UpstreamTimeoutError extends Error {
 
 // fetchWithBackoff reserves the next delay before retrying, so 75s yields about one minute.
 const GENERATION_FETCH_MAX_DELAY_MS = 75 * 1000;
-export const CHAT_API_PATHS = {
-  chat_completions: '/chat/completions',
-  responses: '/responses',
-  messages: '/messages',
-} as const satisfies Record<GatewayChatApiKind, string>;
+export { CHAT_API_PATHS };
 
 function appendQueryString(apiUrl: string, search: string): string {
   if (!search) return apiUrl;
@@ -505,6 +502,7 @@ async function sendUpstreamFetch({
         typeof provider.apiKey === 'string'
           ? providerApiKeyHeaderValue(provider.apiKey, format)
           : await untilAborted(resolveProviderApiKey(provider.apiKey, format), combinedSignal);
+      combinedSignal.throwIfAborted();
       headers.set(provider.apiKeyHeader ?? 'Authorization', value);
     }
   } catch {
@@ -530,7 +528,6 @@ async function sendUpstreamFetch({
 
   try {
     const targetUrl = resolveUrl();
-
     let outgoing: { url: string; headers: Headers; body: string | FormData };
     let credentialMode: 'legacy' | 'sts' | null = null;
     if (provider.secureProxy) {
@@ -671,6 +668,8 @@ async function sendUpstreamFetch({
     // No response body to bound; a later fallback attempt must not be blamed
     // for this attempt's budget.
     budgetSignal.removeEventListener('abort', onBudgetExceeded);
+    const reportedErrorMessage =
+      provider.type === 'openrouter' ? 'OpenRouter upstream request failed' : requestErrorMessage;
     // A refused connection is the gateway's own decision, not a provider fault,
     // so it is reported apart from the upstream fetch failures. The client
     // answer stays the generic upstream failure response.
@@ -685,7 +684,8 @@ async function sendUpstreamFetch({
           ...(vercelRequestId && { vercelRequestId }),
         };
         errorExceptInTest('AI gateway upstream connection refused', metadata);
-        captureException(unverified, {
+        const reportedError = reportedErrorMessage ? new Error(reportedErrorMessage) : unverified;
+        captureException(reportedError, {
           level: 'error',
           tags: {
             source: 'ai-gateway-upstream-connection',
@@ -715,14 +715,14 @@ async function sendUpstreamFetch({
     try {
       const cause = error instanceof Error ? error.cause : undefined;
       const errorName = getErrorName(error);
-      const errorMessage = requestErrorMessage ?? getErrorMessage(error);
+      const errorMessage = reportedErrorMessage ?? getErrorMessage(error);
       const causeCode = getCauseCode(cause);
       const causeName = getCauseName(cause);
-      const causeMessage = requestErrorMessage === undefined ? getCauseMessage(cause) : undefined;
+      const causeMessage = reportedErrorMessage === undefined ? getCauseMessage(cause) : undefined;
       failureFamily = abortedByClient
         ? 'abort'
         : classifyUpstreamFetchFailure({ errorName, causeCode, causeName });
-      const reportedName = requestErrorMessage === undefined ? errorName : 'Error';
+      const reportedName = reportedErrorMessage === undefined ? errorName : 'Error';
       const failureMetadata = {
         providerId: provider.type,
         targetHost: getProviderTargetHost(apiUrl),
@@ -734,7 +734,7 @@ async function sendUpstreamFetch({
         errorName: reportedName,
         errorMessage,
         ...(vercelRequestId && { vercelRequestId }),
-        ...(requestErrorMessage === undefined && {
+        ...(reportedErrorMessage === undefined && {
           ...(causeCode && { causeCode }),
           ...(causeName && { causeName }),
           ...(causeMessage && { causeMessage }),

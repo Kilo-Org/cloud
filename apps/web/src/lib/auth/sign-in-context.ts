@@ -4,8 +4,7 @@ import { isIP } from 'node:net';
 import { eq, sql, type SQL } from 'drizzle-orm';
 import * as z from 'zod';
 import { kilocode_users } from '@kilocode/db/schema';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { callerAddressOrNull } from '@/lib/auth/caller-address';
 import { getPostgresErrorCode } from '@/lib/db-errors';
@@ -166,7 +165,7 @@ let currentKey: { source: string; key: SignInContextKey } | undefined;
 
 /** The digest key under the current session secret, re-derived when the read secret changes. */
 export async function currentSignInContextKey(): Promise<SignInContextKey> {
-  const secret = await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET);
+  const secret = await readNextAuthSecret();
   if (currentKey?.source !== secret) {
     currentKey = { source: secret, key: deriveSignInContextKey(secret) };
   }

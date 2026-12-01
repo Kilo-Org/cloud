@@ -1,10 +1,20 @@
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'internal-test-secret',
   KILOCLAW_API_URL: 'https://claw.test',
 }));
 
 import { KiloClawApiError } from './kiloclaw-internal-client';
 import { KiloClawUserClient } from './kiloclaw-user-client';
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'internal-test-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 describe('KiloClawUserClient restart failures', () => {
   let fetchSpy: jest.SpiedFunction<typeof fetch>;

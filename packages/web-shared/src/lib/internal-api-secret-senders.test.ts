@@ -1,7 +1,6 @@
 // Do not import `jest` from '@jest/globals': the SWC transform hoists these `jest.mock` calls only
 // with the global `jest`.
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'env-only-secret',
   BOUNCER_URL: 'https://bouncer.example.com',
   NOTIFICATIONS_WORKER_URL: 'https://notifications.example.com',
   AUTO_ROUTING_BENCHMARK_WORKER_URL: 'https://benchmark.example.com',
@@ -31,6 +30,8 @@ import { dispatchSpendAlertPush } from './notifications-worker-client';
 // Each shared sender keeps its own header and failure contract: an app (web or AI gateway)
 // installs its read; a process with nothing installed keeps its configured value whatever
 // SECRETS_SOURCE says.
+
+const originalEnv = process.env;
 
 const DELIVERED = 'sts-delivered-secret';
 const installedRead = jest.fn<Promise<string>, []>();
@@ -63,6 +64,7 @@ const usageRecord = {} as UsageRecordRequest;
 
 beforeEach(() => {
   jest.clearAllMocks();
+  process.env = { ...originalEnv, INTERNAL_API_SECRET: 'env-only-secret' };
   delete process.env.SECRETS_SOURCE;
   installedRead.mockResolvedValue(DELIVERED);
   globalThis.__kilocodeServerSecretRead = undefined;
@@ -71,7 +73,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  delete process.env.SECRETS_SOURCE;
+  process.env = originalEnv;
   globalThis.__kilocodeServerSecretRead = undefined;
 });
 

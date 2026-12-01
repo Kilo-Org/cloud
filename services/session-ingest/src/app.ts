@@ -8,7 +8,14 @@ import { requestContext } from './request-context';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
 
-import { kiloJwtAuthMiddleware } from './middleware/kilo-jwt-auth';
+import {
+  kiloJwtAuthMiddleware,
+  rejectUnscopedUtsBearer,
+  rejectUtsBearerOnInvalidation,
+  selectUtsUserRoute,
+  userBearerMetadata,
+  type KiloJwtAuthVariables,
+} from './middleware/kilo-jwt-auth';
 import { api } from './routes/api';
 import { cloudAgentSessionScopeApi } from './routes/cloud-agent-session-scope';
 import { getSessionIngestDO } from './dos/SessionIngestDO';
@@ -59,7 +66,7 @@ async function hasValidInternalSecret(
 
 type AppEnv = {
   Bindings: Env;
-  Variables: { user_id: string; deletionAudience?: boolean };
+  Variables: KiloJwtAuthVariables;
 };
 
 const requireValidInternalSecret = createMiddleware<AppEnv>(async (c, next) => {
@@ -99,19 +106,58 @@ const requireSessionAccessInvalidate = createInvalidateAuth<AppEnv>(requireValid
 
 export const app = new Hono<AppEnv>();
 
-// The RFC 9728 document the invalidation route's STS challenge names, served only while an STS
-// mode is configured; otherwise the ordinary 404.
-app.get(
-  RESOURCE_METADATA_PATH,
-  async (c, next) => protectedResourceMetadata(c.env) ?? (await next())
-);
+const resourceMetadataSchema = z.object({
+  resource: z.string(),
+  authorization_servers: z.array(z.string()),
+  bearer_methods_supported: z.array(z.literal('header')),
+  scopes_supported: z.array(z.string()),
+});
 
-// Protect all /api routes with Kilo user API JWT auth.
-app.use('/api/*', kiloJwtAuthMiddleware);
+app.get(RESOURCE_METADATA_PATH, async (c, next) => {
+  const sts = protectedResourceMetadata(c.env);
+  const uts = userBearerMetadata(c.env);
+  if (!sts || !uts) return sts ?? uts ?? (await next());
+
+  const legacy = resourceMetadataSchema.parse(await sts.clone().json());
+  const user = resourceMetadataSchema.parse(await uts.clone().json());
+  // Different local resources each serve their own RFC 9728 document. Neither
+  // document derives its resource from the request URL.
+  if (legacy.resource !== user.resource) {
+    return new URL(c.req.url).origin === user.resource ? uts : sts;
+  }
+  return c.json(
+    {
+      ...legacy,
+      authorization_servers: [...legacy.authorization_servers, ...user.authorization_servers],
+      scopes_supported: [...legacy.scopes_supported, ...user.scopes_supported],
+    },
+    200,
+    { 'cache-control': 'public, max-age=300' }
+  );
+});
+
+// Opt in by method and path. Unlisted endpoints keep accepting only their existing credentials.
+app.on('POST', '/api/session', selectUtsUserRoute('write'));
+app.on(
+  'GET',
+  [
+    '/api/session/:sessionId/export',
+    '/api/session/:sessionId/diff',
+    '/api/session/:sessionId/messages',
+  ],
+  selectUtsUserRoute('read')
+);
+app.on(
+  'POST',
+  ['/api/session/:sessionId/share', '/api/session/:sessionId/unshare'],
+  selectUtsUserRoute('share')
+);
+app.use('/api/*', rejectUnscopedUtsBearer, kiloJwtAuthMiddleware);
 app.route('/api', api);
 
 // Scoped session routes are internet-reachable. The caller credential authenticates the
 // proxy; the JWT identifies the owning user.
+app.use('/internal/cloud-agent/v1/*', rejectUnscopedUtsBearer);
 app.use(
   '/internal/cloud-agent/v1/*',
   createMiddleware<AppEnv>((c, next) =>
@@ -195,32 +241,42 @@ app.get('/session/:shareToken/metadata', async c => {
   );
 });
 
-app.post('/internal/session-access/invalidate', requireSessionAccessInvalidate, async c => {
-  const parsed = invalidateSessionAccessSchema.safeParse(await c.req.json().catch(() => null));
-  if (!parsed.success) {
-    return c.json({ success: false, error: 'Invalid request', issues: parsed.error.issues }, 400);
+app.post(
+  '/internal/session-access/invalidate',
+  rejectUtsBearerOnInvalidation,
+  requireSessionAccessInvalidate,
+  async c => {
+    const parsed = invalidateSessionAccessSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ success: false, error: 'Invalid request', issues: parsed.error.issues }, 400);
+    }
+
+    await withDORetry(
+      () => getSessionAccessCacheDO(c.env, { kiloUserId: parsed.data.kiloUserId }),
+      sessionCache => sessionCache.invalidateOrganization(parsed.data.organizationId),
+      'SessionAccessCacheDO.invalidateOrganization'
+    );
+
+    await getUserConnectionDO(c.env, { kiloUserId: parsed.data.kiloUserId }).closeViewerSockets();
+
+    return c.body(null, 204);
   }
+);
 
-  await withDORetry(
-    () => getSessionAccessCacheDO(c.env, { kiloUserId: parsed.data.kiloUserId }),
-    sessionCache => sessionCache.invalidateOrganization(parsed.data.organizationId),
-    'SessionAccessCacheDO.invalidateOrganization'
-  );
+app.get(
+  '/internal/session/:sessionId/export',
+  rejectUnscopedUtsBearer,
+  requireCloudAgentCaller,
+  async c => {
+    const kiloUserId = c.req.header('X-Kilo-User-Id');
+    if (!kiloUserId) return c.json({ success: false, error: 'Missing X-Kilo-User-Id' }, 400);
 
-  await getUserConnectionDO(c.env, { kiloUserId: parsed.data.kiloUserId }).closeViewerSockets();
+    const parsed = sessionIdSchema.safeParse(c.req.param('sessionId'));
+    if (!parsed.success) return c.json({ success: false, error: 'Invalid sessionId' }, 400);
 
-  return c.body(null, 204);
-});
+    const result = await getSessionExport(c.env, parsed.data, kiloUserId);
+    if (result.status !== 'ok') return c.json({ success: false, error: 'Session not found' }, 404);
 
-app.get('/internal/session/:sessionId/export', requireCloudAgentCaller, async c => {
-  const kiloUserId = c.req.header('X-Kilo-User-Id');
-  if (!kiloUserId) return c.json({ success: false, error: 'Missing X-Kilo-User-Id' }, 400);
-
-  const parsed = sessionIdSchema.safeParse(c.req.param('sessionId'));
-  if (!parsed.success) return c.json({ success: false, error: 'Invalid sessionId' }, 400);
-
-  const result = await getSessionExport(c.env, parsed.data, kiloUserId);
-  if (result.status !== 'ok') return c.json({ success: false, error: 'Session not found' }, 404);
-
-  return c.body(result.stream, 200, { 'content-type': 'application/json; charset=utf-8' });
-});
+    return c.body(result.stream, 200, { 'content-type': 'application/json; charset=utf-8' });
+  }
+);

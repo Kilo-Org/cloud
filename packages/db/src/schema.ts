@@ -13,6 +13,7 @@ export {
 import {
   pgTable,
   pgView,
+  pgSequence,
   bigint,
   index,
   uuid,
@@ -492,6 +493,10 @@ export type NewCreditCampaign = typeof credit_campaigns.$inferInsert;
  * list of `toClientUser()` in apps/web/src/lib/user/client-user.ts so it never
  * reaches a browser.
  */
+export const kilocode_users_user_numeric_id_seq = pgSequence('kilocode_users_user_numeric_id_seq', {
+  maxValue: 2147483647,
+});
+
 export const kilocode_users = pgTable(
   'kilocode_users',
   {
@@ -583,9 +588,18 @@ export const kilocode_users = pgTable(
 
     /** Anthropic `uprof_…` user profile that attributes this user's personal Claude traffic. */
     anthropic_user_profile_id: text(),
+
+    /**
+     * Compact integer surrogate for `id`, intended to eventually replace the text
+     * `kilo_user_id` column in `microdollar_usage`. Assigned by the column default.
+     */
+    user_numeric_id: integer()
+      .notNull()
+      .default(sql`nextval('kilocode_users_user_numeric_id_seq')`),
   },
   table => [
     unique('UQ_b1afacbcf43f2c7c4cb9f7e7faa').on(table.google_user_email),
+    uniqueIndex('UQ_kilocode_users_user_numeric_id').on(table.user_numeric_id).concurrently(),
     index('IDX_kilocode_users_anthropic_user_profile_id')
       .on(table.anthropic_user_profile_id)
       .where(sql`${table.anthropic_user_profile_id} IS NOT NULL`)
@@ -2797,9 +2811,17 @@ export const microdollar_usage = pgTable(
     provider: text(),
     model: text(),
     requested_model: text(),
+    /**
+     * OBSOLETE: OpenRouter's cache discount, only ever known from its generation lookup. Nothing
+     * reads or writes it. Drop it in a later migration.
+     */
     cache_discount: bigint({ mode: 'number' }),
     has_error: boolean().default(false).notNull(),
-    // Abuse classification: positive = abuse, negative = not abuse, 0 = not yet classified
+    /**
+     * OBSOLETE: the abuse classification (positive = abuse, negative = not abuse, 0 = not yet
+     * classified). Nothing has set it since early 2026, and nothing reads or writes it; new rows
+     * get the default 0. Drop it in a later migration, together with its indexes.
+     */
     abuse_classification: smallint().default(0).notNull().$type<AbuseClassification>(),
     organization_id: uuid(),
     inference_provider: text(),
@@ -2946,6 +2968,73 @@ export const leaderboard_usage_hours = pgTable('leaderboard_usage_hours', {
   built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 });
 
+// One row per UTC hour of `microdollar_usage` joined with its metadata, grouped by user,
+// organization and the dimensions below. Replaces Snowflake MICRODOLLAR_USAGE_HOURLY. A busy
+// hour holds roughly 80k rows, about 40-45M rows a month.
+//
+// Monthly range partitions on `hour`, named `usage_hourly_YYYY_MM`, are created by the migration
+// and kept ahead by the `usage-partition-maintenance` cron; Drizzle cannot express partitioning.
+//
+// Dimension ids are logical references to `usage_model`, `usage_provider`, `usage_project`,
+// `auto_model`, `feature` and `mode`. There are no foreign keys: they would add a lookup to every
+// inserted row of a table that is rebuilt hourly, and the lookup rows are never deleted.
+//
+// No primary key or unique index over the dimensions. The rollup replaces each hour (delete, then
+// insert) under an advisory lock instead, as `leaderboard_usage_hourly` does.
+export const usage_hourly = pgTable(
+  'usage_hourly',
+  {
+    hour: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    input_tokens: bigint({ mode: 'number' }).notNull(),
+    output_tokens: bigint({ mode: 'number' }).notNull(),
+    cache_write_tokens: bigint({ mode: 'number' }).notNull(),
+    cache_hit_tokens: bigint({ mode: 'number' }).notNull(),
+    cost_microdollars: bigint({ mode: 'number' }).notNull(),
+    market_cost_microdollars: bigint({ mode: 'number' }).notNull(),
+    latency_ms_sum: bigint({ mode: 'number' }).notNull(),
+    generation_time_ms_sum: bigint({ mode: 'number' }).notNull(),
+    // NULL is usage without an account: anonymous `anon:` usage, or a user missing from
+    // `kilocode_users`. User- and organization-scoped reads never match it; global reads count it.
+    user_numeric_id: integer(),
+    // NULL is personal usage.
+    organization_numeric_id: integer(),
+    model_id: integer(),
+    requested_model_id: integer(),
+    auto_model_id: integer(),
+    provider_id: integer(),
+    inference_provider_id: integer(),
+    feature_id: integer(),
+    mode_id: integer(),
+    project_id: integer(),
+    request_count: integer().notNull(),
+    error_count: integer().notNull(),
+    cancelled_count: integer().notNull(),
+    latency_count: integer().notNull(),
+    generation_time_count: integer().notNull(),
+    is_user_byok: boolean().notNull(),
+    is_free: boolean().notNull(),
+  },
+  table => [
+    // Each hour's rows are inserted together, so a BRIN index on `hour` stays tight and tiny.
+    // It serves rebuild deletes and global reads by time range.
+    index('IDX_usage_hourly_hour').using('brin', table.hour),
+    index('IDX_usage_hourly_user_numeric_id_hour').on(table.user_numeric_id, table.hour),
+    index('IDX_usage_hourly_organization_numeric_id_hour')
+      .on(table.organization_numeric_id, table.hour)
+      .where(sql`${table.organization_numeric_id} IS NOT NULL`),
+  ]
+);
+
+export type UsageHourly = typeof usage_hourly.$inferSelect;
+
+// One row per UTC hour built into `usage_hourly`, including hours with no usage, so readers can
+// tell a complete hour from one that was never built.
+export const usage_hourly_hours = pgTable('usage_hourly_hours', {
+  hour: timestamp({ withTimezone: true, mode: 'string' }).primaryKey(),
+  rows: integer().notNull(),
+  built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+});
+
 export const microdollar_usage_metadata = pgTable(
   'microdollar_usage_metadata',
   {
@@ -2956,16 +3045,27 @@ export const microdollar_usage_metadata = pgTable(
     http_ip_id: integer().references(() => http_ip.http_ip_id),
     vercel_ip_city_id: integer().references(() => vercel_ip_city.vercel_ip_city_id),
     vercel_ip_country_id: integer().references(() => vercel_ip_country.vercel_ip_country_id),
+    /** OBSOLETE: nothing reads or writes it. Drop it in a later migration. */
     vercel_ip_latitude: real(),
+    /** OBSOLETE: nothing reads or writes it. Drop it in a later migration. */
     vercel_ip_longitude: real(),
     ja4_digest_id: integer().references(() => ja4_digest.ja4_digest_id),
     system_prompt_length: integer(),
     max_tokens: bigint({ mode: 'number' }),
+    /** OBSOLETE: nothing reads or writes it. Drop it in a later migration. */
     has_middle_out_transform: boolean(),
     status_code: smallint(),
+    /**
+     * OBSOLETE: the serving provider's own request id. Nothing reads or writes it; for Vercel it is
+     * also in the archived AI provider metadata. Drop it in a later migration.
+     */
     upstream_id: text(),
     finish_reason_id: integer(),
     latency: real(),
+    /**
+     * OBSOLETE: OpenRouter's moderation latency, only ever known from its generation lookup.
+     * Nothing reads or writes it. Drop it in a later migration.
+     */
     moderation_latency: real(),
     generation_time: real(),
     is_byok: boolean(),
@@ -3147,6 +3247,35 @@ export const auto_model = pgTable(
   table => [uniqueIndex('UQ_auto_model').on(table.auto_model)]
 );
 
+// Dictionaries for `usage_hourly`. The rollup truncates values to 256 characters before inserting
+// them, so the unique index entry cannot outgrow a B-tree page.
+export const usage_model = pgTable(
+  'usage_model',
+  {
+    usage_model_id: serial().notNull().primaryKey(),
+    usage_model: text().notNull(),
+  },
+  table => [uniqueIndex('UQ_usage_model').on(table.usage_model)]
+);
+
+export const usage_provider = pgTable(
+  'usage_provider',
+  {
+    usage_provider_id: serial().notNull().primaryKey(),
+    usage_provider: text().notNull(),
+  },
+  table => [uniqueIndex('UQ_usage_provider').on(table.usage_provider)]
+);
+
+export const usage_project = pgTable(
+  'usage_project',
+  {
+    usage_project_id: serial().notNull().primaryKey(),
+    usage_project: text().notNull(),
+  },
+  table => [uniqueIndex('UQ_usage_project').on(table.usage_project)]
+);
+
 export const reasoning_setting = pgTable(
   'reasoning_setting',
   {
@@ -3178,7 +3307,9 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   http_x_forwarded_for: text(),
   http_x_vercel_ip_city: text(),
   http_x_vercel_ip_country: text(),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   http_x_vercel_ip_latitude: real(),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   http_x_vercel_ip_longitude: real(),
   http_x_vercel_ja4_digest: text(),
   provider: text(),
@@ -3186,18 +3317,23 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   requested_model: text(),
   system_prompt_length: integer(),
   http_user_agent: text(),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   cache_discount: bigint({ mode: 'number' }),
   max_tokens: bigint({ mode: 'number' }),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   has_middle_out_transform: boolean(),
   has_error: boolean().notNull(),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   abuse_classification: smallint().notNull().$type<AbuseClassification>(),
   organization_id: uuid(),
   inference_provider: text(),
   project_id: text(),
   status_code: smallint(),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   upstream_id: text(),
   finish_reason: text(),
   latency: real(),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   moderation_latency: real(),
   generation_time: real(),
   is_byok: boolean(),
@@ -3445,6 +3581,11 @@ const idPrimaryKeyColumn = uuid()
   .primaryKey()
   .notNull();
 
+export const organizations_organization_numeric_id_seq = pgSequence(
+  'organizations_organization_numeric_id_seq',
+  { maxValue: 2147483647 }
+);
+
 export const organizations = pgTable(
   'organizations',
   {
@@ -3497,8 +3638,18 @@ export const organizations = pgTable(
      * traffic. A sub-organization shares its parent's profile.
      */
     anthropic_user_profile_id: text(),
+    /**
+     * Compact integer surrogate for `id`, intended to eventually replace the uuid
+     * `organization_id` column in `microdollar_usage`. Assigned by the column default.
+     */
+    organization_numeric_id: integer()
+      .notNull()
+      .default(sql`nextval('organizations_organization_numeric_id_seq')`),
   },
   table => [
+    uniqueIndex('UQ_organizations_organization_numeric_id')
+      .on(table.organization_numeric_id)
+      .concurrently(),
     index('IDX_organizations_anthropic_user_profile_id')
       .on(table.anthropic_user_profile_id)
       .where(sql`${table.anthropic_user_profile_id} IS NOT NULL`)

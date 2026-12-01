@@ -61,26 +61,39 @@ function dynamicKey(entry: DynamicGrant): string {
 }
 
 /**
- * The loaded policies. Every per-environment read (`get`, `forEnvironment`, `snapshot`, `hash`,
- * `workloadHash`) answers with each policy's base grants plus that environment's own; `all` returns
- * the files as written, for identity matching only. A registration is in none of these: STS
- * answers for a registered name exactly as for a name with no file. `registered` lists the
- * registered names, for the repository checks only.
+ * The loaded policies. The refresher uses the environment-wide view; Vercel staging requests use
+ * the narrower view for the verified deployment target. `all` returns the files as written, for
+ * identity matching only. A registration is absent from every read except `registered`.
  */
 export type PolicyIndex = {
   all(): Policy[];
   forEnvironment(environment: StsEnvironment): Policy[];
   has(workload: string): boolean;
-  get(environment: StsEnvironment, workload: string): Policy | null;
+  get(environment: StsEnvironment, workload: string, vercelTarget?: string): Policy | null;
   snapshot(environment: StsEnvironment): PolicySnapshotEntry[];
+  aliasApprovals(environment: StsEnvironment): readonly string[];
   hash(environment: StsEnvironment): Promise<string>;
-  /** Hash of one workload's secret grants; a bundle built under another hash is out of date. */
-  workloadHash(environment: StsEnvironment, workload: string): Promise<string>;
+  /** Hash of the secret grants for a workload or one of its Vercel targets. */
+  workloadHash(
+    environment: StsEnvironment,
+    workload: string,
+    vercelTarget?: string
+  ): Promise<string>;
   registered(): readonly string[];
 };
 
+// Bundles sealed before strict interpolation handling must go through projection, not the fast path.
+const BUNDLE_POLICY_VERSION = 1;
+
 function sortedList(values: readonly string[] | undefined): string {
   return [...(values ?? [])].sort().join(',');
+}
+
+function sortedAliases(aliases: Policy['aliases']): string[] | undefined {
+  if (aliases === undefined || Object.keys(aliases).length === 0) return undefined;
+  return Object.entries(aliases)
+    .map(([name, target]) => `${name}:${target}`)
+    .sort();
 }
 
 function canonicalIdentity(policy: Policy): string {
@@ -253,22 +266,49 @@ export function loadPolicies(
     }
   }
 
-  const snapshotEntry = (policy: Policy): PolicySnapshotEntry => ({
+  const snapshotEntry = (
+    policy: Policy,
+    identity = canonicalIdentity(policy)
+  ): PolicySnapshotEntry => ({
     workload: policy.workload,
     environments: [...policy.environments].sort(),
-    identity: canonicalIdentity(policy),
+    identity,
     secrets: [...policy.secrets].sort(),
     ...(policy.audiences.length > 0 ? { audiences: [...policy.audiences].sort() } : {}),
     ...(policy.scopes.length > 0 ? { scopes: [...policy.scopes].sort() } : {}),
     ...(policy.dynamic.length > 0 ? { dynamic: policy.dynamic.map(dynamicKey).sort() } : {}),
   });
   const byWorkload = new Map(policies.map(policy => [policy.workload, policy]));
+  const targetPolicies = new Map<string, Policy>();
+  const stagingIdentities = new Map<string, string>();
+  for (const policy of policies) {
+    if (policy.identity.kind !== 'vercel-oidc' || !policy.environments.includes('staging'))
+      continue;
+    const grants = [];
+    for (const key of Object.keys(policy.environmentGrants).sort()) {
+      if (key === 'production') continue;
+      const applied = effectivePolicy(policy, 'staging', key);
+      targetPolicies.set(`${policy.workload}|${key}`, applied);
+      grants.push([
+        key,
+        sortedList(applied.audiences),
+        sortedList(applied.scopes),
+        sortedList(applied.secrets),
+      ]);
+    }
+    // Include the target assignment in the staging hash, even if the union is unchanged.
+    stagingIdentities.set(
+      policy.workload,
+      `${canonicalIdentity(policy)}|target-grants:${JSON.stringify(grants)}`
+    );
+  }
 
   // Each environment's view is built once, on first use, so no request allocates a merged policy.
   type EnvironmentView = {
     served: Policy[];
     servedByWorkload: Map<string, Policy>;
     entries: PolicySnapshotEntry[];
+    aliases?: string[];
   };
   const views = new Map<StsEnvironment, EnvironmentView>();
   const viewOf = (environment: StsEnvironment): EnvironmentView => {
@@ -279,12 +319,39 @@ export function loadPolicies(
     const view = {
       served,
       servedByWorkload: new Map(served.map(policy => [policy.workload, policy])),
-      // Every policy, as the version before environment grants wrote it, so a deploy that adds
-      // none changes no stored snapshot.
-      entries: applied.map(snapshotEntry),
+      // Keep the stored snapshot shape readable across STS versions.
+      entries: applied.map(policy =>
+        snapshotEntry(
+          policy,
+          environment === 'staging' ? stagingIdentities.get(policy.workload) : undefined
+        )
+      ),
     };
     views.set(environment, view);
     return view;
+  };
+
+  const aliasApprovals = (environment: StsEnvironment): readonly string[] => {
+    const view = viewOf(environment);
+    if (view.aliases !== undefined) return view.aliases;
+    const aliases: string[] = [];
+    for (const policy of view.served) {
+      // The staging union serves the refresher, but grants nothing to a Vercel caller by itself.
+      if (environment === 'staging' && policy.identity.kind === 'vercel-oidc') continue;
+      for (const [name, target] of Object.entries(policy.aliases ?? {})) {
+        aliases.push(`${environment}:${policy.workload}:${name}->${target}`);
+      }
+    }
+    if (environment === 'staging') {
+      for (const [key, policy] of targetPolicies) {
+        const vercelTarget = key.slice(policy.workload.length + 1);
+        for (const [name, target] of Object.entries(policy.aliases ?? {})) {
+          aliases.push(`${environment}:${policy.workload}:${vercelTarget}:${name}->${target}`);
+        }
+      }
+    }
+    view.aliases = aliases.sort();
+    return view.aliases;
   };
 
   // Hashes are kept as strings, never promises, so no request awaits a digest another request
@@ -295,22 +362,51 @@ export function loadPolicies(
     all: () => policies,
     forEnvironment: environment => viewOf(environment).served,
     has: workload => byWorkload.has(workload),
-    get: (environment, workload) => viewOf(environment).servedByWorkload.get(workload) ?? null,
+    get: (environment, workload, vercelTarget) => {
+      if (vercelTarget !== undefined) {
+        return environment === 'staging'
+          ? (targetPolicies.get(`${workload}|${vercelTarget}`) ?? null)
+          : null;
+      }
+      return viewOf(environment).servedByWorkload.get(workload) ?? null;
+    },
     snapshot: environment => viewOf(environment).entries,
+    aliasApprovals,
     hash: async environment => {
       const cached = policyHashes.get(environment);
       if (cached !== undefined) return cached;
-      const hash = await sha256Base64Url(JSON.stringify(viewOf(environment).entries));
+      const { entries } = viewOf(environment);
+      // The digest covers alias approvals, but the persisted audit snapshot keeps its old shape.
+      const aliases = aliasApprovals(environment);
+      const hash = await sha256Base64Url(
+        JSON.stringify(aliases.length === 0 ? entries : { entries, aliases })
+      );
       policyHashes.set(environment, hash);
       return hash;
     },
-    workloadHash: async (environment, workload) => {
-      const key = `${environment}|${workload}`;
+    workloadHash: async (environment, workload, vercelTarget) => {
+      const key =
+        vercelTarget === undefined
+          ? `${environment}|${workload}`
+          : `${environment}|${workload}|${vercelTarget}`;
       const cached = workloadHashes.get(key);
       if (cached !== undefined) return cached;
       const policy = byWorkload.get(workload);
-      const secrets = [...(policy ? effectivePolicy(policy, environment).secrets : [])].sort();
-      const hash = await sha256Base64Url(JSON.stringify({ workload, secrets }));
+      const applied =
+        vercelTarget === undefined
+          ? policy && effectivePolicy(policy, environment)
+          : environment === 'staging'
+            ? targetPolicies.get(`${workload}|${vercelTarget}`)
+            : undefined;
+      const secrets = [...(applied?.secrets ?? [])].sort();
+      const hash = await sha256Base64Url(
+        JSON.stringify({
+          bundlePolicyVersion: BUNDLE_POLICY_VERSION,
+          workload,
+          secrets,
+          aliases: sortedAliases(applied?.aliases),
+        })
+      );
       workloadHashes.set(key, hash);
       return hash;
     },

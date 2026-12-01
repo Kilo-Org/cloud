@@ -41,7 +41,8 @@
     "AXIOM_DATASET": "kilo-audit",
     "AXIOM_URL": "https://api.axiom.co",
     "AUDIT_ENVIRONMENT": "production",
-    // Selects the canonical paging key only. Unset restores the original STS lookup.
+    "CREDENTIAL_ISSUANCE_RECEIPTS": "false",
+    // Keep this set in production. Unsetting it selects the staging-only paging name; see README.md.
     "SECRETS_SOURCE": "sts",
   },
   // Production prerequisites: README.md (queues, DLQ, EU R2 bucket with 400-day lock rules).
@@ -157,6 +158,7 @@
         "AXIOM_DATASET": "kilo-audit-staging",
         "AXIOM_URL": "https://api.axiom.co",
         "AUDIT_ENVIRONMENT": "staging",
+        "CREDENTIAL_ISSUANCE_RECEIPTS": "false",
       },
       "queues": {
         "consumers": [
@@ -249,8 +251,15 @@
         "AXIOM_DATASET": "kilo-audit-local",
         "AXIOM_URL": "https://api.axiom.co",
         "AUDIT_ENVIRONMENT": "local",
+        "CREDENTIAL_ISSUANCE_RECEIPTS": "false",
       },
       "queues": {
+        "producers": [
+          {
+            "binding": "CREDENTIAL_ISSUANCE_WEB_QUEUE",
+            "queue": "kilo-audit-credential-issuance-web-local",
+          },
+        ],
         "consumers": [
           {
             "queue": "kilo-audit-local",
@@ -293,6 +302,36 @@
           },
           {
             "queue": "kilo-audit-migration-proxy-local-dlq",
+            "max_batch_size": 100,
+            "max_batch_timeout": 30,
+            "max_retries": 100,
+            "retry_delay": 900,
+          },
+          {
+            "queue": "kilo-audit-credential-issuance-web-local",
+            "max_batch_size": 10,
+            "max_batch_timeout": 1,
+            "max_retries": 3,
+            "retry_delay": 10,
+            "dead_letter_queue": "kilo-audit-credential-issuance-web-local-dlq",
+          },
+          {
+            "queue": "kilo-audit-credential-issuance-web-local-dlq",
+            "max_batch_size": 100,
+            "max_batch_timeout": 30,
+            "max_retries": 100,
+            "retry_delay": 900,
+          },
+          {
+            "queue": "kilo-audit-credential-issuance-uts-local",
+            "max_batch_size": 10,
+            "max_batch_timeout": 1,
+            "max_retries": 3,
+            "retry_delay": 10,
+            "dead_letter_queue": "kilo-audit-credential-issuance-uts-local-dlq",
+          },
+          {
+            "queue": "kilo-audit-credential-issuance-uts-local-dlq",
             "max_batch_size": 100,
             "max_batch_timeout": 30,
             "max_retries": 100,

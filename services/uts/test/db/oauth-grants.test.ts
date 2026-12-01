@@ -916,7 +916,7 @@ describe('first-party refresh', () => {
     expect(await refresh(orgGrant)).toEqual({ outcome: 'invalid_grant' });
   });
 
-  it('refuses to mint more than 8 tokens in one call', async () => {
+  it('mints a bounded subset and retains the full authorized grant for later refresh', async () => {
     const accountId = await insertAccount(owner);
     // A code names at most 8 audiences, so the 9 scopes share one.
     const scopes = Array.from({ length: 9 }, (_, index) => `gateway:permission${index}`);
@@ -925,10 +925,18 @@ describe('first-party refresh', () => {
       outcome: 'invalid_scope',
       feedEntries: [],
     });
-    const result = await grants.exchangeCode(
-      exchangeInput(fixture, { scopes: scopes.slice(0, 8) })
-    );
-    expect(result).toMatchObject({ outcome: 'issued' });
+    const input = exchangeInput(fixture, { scopes: scopes.slice(0, 8) });
+    const result = await grants.exchangeCode(input);
+    expect(result).toMatchObject({ outcome: 'issued', scopes: scopes.slice(0, 8) });
+    const grant = { ...input, jkt: fixture.jkt };
+    expect(await refresh(grant)).toEqual({ outcome: 'invalid_scope' });
+    expect(await refresh(grant, { scopes: scopes.slice(8) })).toMatchObject({
+      outcome: 'issued',
+      scopes: scopes.slice(8),
+    });
+    expect(await refresh(grant, { scopes: ['gateway:not-authorized'] })).toEqual({
+      outcome: 'invalid_scope',
+    });
   });
 });
 

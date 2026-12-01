@@ -9,7 +9,7 @@ import { ImpactReferralProduct } from '@kilocode/db/schema-types';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { eq, and, count, sql, isNull, isNotNull, inArray } from 'drizzle-orm';
 import { captureMessage } from '@sentry/nextjs';
-import { grantCreditForCategory } from '@kilocode/web-shared/lib/promotionalCredits';
+import { grantCreditForCategoryConfig } from '@kilocode/web-shared/lib/promotionalCredits';
 import {
   getPromoCreditCategoriesByKey,
   referralRedeemingBonus,
@@ -100,8 +100,8 @@ export async function processReferralTopUp(redeemingKiloUserId: string) {
     return;
   }
 
-  const promoCreditCategoriesByKey = await getPromoCreditCategoriesByKey();
-  const redeemingPromo = promoCreditCategoriesByKey.get(redeemingReferralPromoCode);
+  const categories = await getPromoCreditCategoriesByKey();
+  const redeemingPromo = categories.get(redeemingReferralPromoCode);
   if (!redeemingPromo || !redeemingPromo.amount_usd) {
     warnInSentry(
       `No promo found for redeeming referral promo found with key ${redeemingReferralPromoCode}`
@@ -109,7 +109,7 @@ export async function processReferralTopUp(redeemingKiloUserId: string) {
     return;
   }
 
-  const referringPromo = promoCreditCategoriesByKey.get(referringReferralPromoCode);
+  const referringPromo = categories.get(referringReferralPromoCode);
   if (!referringPromo || !referringPromo.amount_usd) {
     warnInSentry(
       `No promo found for referring referral promo found with key ${referringReferralPromoCode}`
@@ -138,17 +138,25 @@ export async function processReferralTopUp(redeemingKiloUserId: string) {
     return;
   }
 
-  await grantCreditForCategory(redeemingUser, {
-    ...redeemingPromo,
-    description: `Referral bonus for redeeming code ${code}`,
-    counts_as_selfservice: false,
-  });
+  await grantCreditForCategoryConfig(
+    { user: redeemingUser, organization: null },
+    {
+      ...redeemingPromo,
+      description: `Referral bonus for redeeming code ${code}`,
+      counts_as_selfservice: false,
+    },
+    redeemingPromo
+  );
 
-  await grantCreditForCategory(referringUser, {
-    ...referringPromo,
-    description: `Referral bonus for referring user ${redeemingKiloUserId} with code ${code}`,
-    counts_as_selfservice: false,
-  });
+  await grantCreditForCategoryConfig(
+    { user: referringUser, organization: null },
+    {
+      ...referringPromo,
+      description: `Referral bonus for referring user ${redeemingKiloUserId} with code ${code}`,
+      counts_as_selfservice: false,
+    },
+    referringPromo
+  );
 }
 
 async function validateReferralForRedemption(kiloUserId: string) {

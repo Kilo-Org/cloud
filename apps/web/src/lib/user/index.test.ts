@@ -221,7 +221,6 @@ import type * as EmailModule from '@kilocode/web-shared/lib/email';
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
   BOUNCER_URL: 'https://bouncer.example.com',
-  INTERNAL_API_SECRET: 'test-internal-secret',
 }));
 
 jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
@@ -324,6 +323,17 @@ function chatGptConnectionColumns(accessToken: string) {
     status: 'connected',
   });
 }
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'test-internal-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 describe('User', () => {
   // Shared cleanup for all tests in this suite to prevent data pollution
@@ -1054,6 +1064,34 @@ describe('User', () => {
       if (!signedIn.success) return;
       expect(signedIn.isNew).toBe(false);
       expect(verifyAdmission).not.toHaveBeenCalled();
+    });
+
+    it('assigns distinct numeric ids to new users from the column default', async () => {
+      const createUser = async (email: string) => {
+        const result = await createOrUpdateUser(
+          {
+            google_user_email: email,
+            google_user_name: 'Numeric Id User',
+            google_user_image_url: '',
+            hosted_domain: null,
+            provider: 'email',
+            provider_account_id: email,
+          },
+          undefined,
+          true,
+          new Headers({ 'x-forwarded-for': '203.0.113.71' })
+        );
+        expect(result.success).toBe(true);
+        if (!result.success) throw new Error('Expected user creation to succeed');
+        return result.user;
+      };
+
+      const first = await createUser('numeric-id-first@example.com');
+      const second = await createUser('numeric-id-second@example.com');
+
+      expect(first.user_numeric_id).toEqual(expect.any(Number));
+      expect(second.user_numeric_id).toEqual(expect.any(Number));
+      expect(first.user_numeric_id).not.toBe(second.user_numeric_id);
     });
 
     describe('while email signups are disabled', () => {

@@ -20,7 +20,7 @@ import { IdentityVerifier } from '../../../src/identity/verify';
 import { workloadPolicyHash } from '../../../src/policy';
 import { loadPolicies } from '../../../src/policy/load';
 import type { MintAuthority } from '../../../src/tokens/mint';
-import type { FillResult } from '../../../src/types';
+import type { BuildBundleRequest, VersionedFillResult } from '../../../src/types';
 import { createProvider, providerFetch, signToken } from '../../worker/support';
 
 export { BundleDO, DenialDO, DeployTokenDO, LeaseDO } from '../../../src/index';
@@ -180,7 +180,7 @@ export class RefresherDO extends StsRefresherDO {
     return await slowCall(calls.webhook, () => super.webhookSecret());
   }
 
-  override async buildBundle(workload: string): Promise<FillResult> {
+  override async buildBundleV2({ workload }: BuildBundleRequest): Promise<VersionedFillResult> {
     await scheduler.wait(SLOW_FILL_MS);
     fillsBuilt += 1;
     return {
@@ -190,6 +190,7 @@ export class RefresherDO extends StsRefresherDO {
         secrets: { AUDIT_RELAY_AXIOM_TOKEN: { value: 'axiom-token', version: 3, id: 'id-axiom' } },
         missing: ['AUDIT_RELAY_SLACK_WEBHOOK_PAGE'],
         fetchedAt: new Date().toISOString(),
+        generation: 0,
         policyHash: await workloadPolicyHash('staging', workload),
         stale: false,
       },
@@ -393,8 +394,10 @@ identity:
   projectName: probe-web
   environments: [preview]
 secrets: []
-audiences: [runtime-target]
-scopes: ['runtime-target:probe.read']
+environmentGrants:
+  preview:
+    audiences: [runtime-target]
+    scopes: ['runtime-target:probe.read']
 `,
         },
         { scopeRegistry: RUNTIME_SCOPES }

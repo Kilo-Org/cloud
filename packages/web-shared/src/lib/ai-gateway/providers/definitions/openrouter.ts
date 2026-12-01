@@ -5,6 +5,7 @@ import {
   withApiKey,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 
+// Routing and display metadata are synchronous; only live transports resolve the platform key.
 export const OPENROUTER = defineGatewayProvider({
   type: 'openrouter',
   apiUrl: 'https://openrouter.ai/api/v1',

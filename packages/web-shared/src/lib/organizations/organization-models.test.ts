@@ -252,6 +252,7 @@ function organization(): Organization {
     directory_idp_id: null,
     external_org_id: null,
     anthropic_user_profile_id: null,
+    organization_numeric_id: 1,
   };
 }
 

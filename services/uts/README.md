@@ -52,9 +52,9 @@ Each object:
 
 - generates its own Ed25519 keys and keeps them in its KV storage, one record, never in SQL rows
   (a trace would record bound SQL values);
-- exposes only its RPC methods `publicKeys`, `sign`, `signMany` and `removeKid` and the platform's
+- exposes only `publicKeys`, `sign`, `signMany`, `signCommittedBatch`, `removeKid` and the platform's
   `alarm`. Workers RPC serves every public method of the class, so every other member is
-  `#`-private, and no RPC method returns or accepts a private key (`test/runtime/signer.test.ts`
+  `#`-private, and no RPC method returns or accepts a signing key (`test/runtime/signer.test.ts`
   calls the other members through a stub and expects each call to fail);
 - refuses to create keys under any other name or in any other jurisdiction than its environment's,
   and refuses stored keys in any object but that signer's object of its environment: the id must
@@ -67,8 +67,10 @@ Each object:
   at or before now, or an `exp` more than 1 hour ahead, the longest UTS token lifetime.
   `src/keys/claims.ts` is the signer's admission check; the published claim contract is phase 2's
   `AccessTokenClaimsSchema` (`@kilocode/sts-contracts`), and every claim set the signer accepts
-  also passes it. A mint signs its 1 to 8 tokens in one `signMany(claims[])` call: each claim set
+  also passes it. A mint signs its 1 to 8 tokens as one batch: each claim set
   passes the same check, one refused set refuses the batch, and all tokens carry the same `kid`;
+  if removal finishes while a signature is in flight, that signature is discarded and the mint
+  gets a transient failure. A key retired by ordinary rotation is still accepted while published;
 - rotates by alarm: a key signs for 30 days. Each rotation creates the next key at once, to sign
   30 days later, so every signer always publishes a current and a next key, and the next key is
   published at least 7 days before it signs (a new object publishes its first two keys at once, the
@@ -325,6 +327,14 @@ audit row. It mints only scopes the registry allows `kilo-cli`.
 | `POST /token` token exchange, refresh-token subject | The home-widget exchange (below): `kilo-mobile` exchanges its grant, with a DPoP proof of its key, for a widget grant that holds only `kilo-api:home-widget.use` | `uts.exchange_home_widget_grant` |
 | `POST /revoke` | RFC 7009; revokes the grant or family, writes the feed entry; a token issued to another client answers 200 like an unknown token and writes a denied row (at most one per grant per minute); an access token is `unsupported_token_type` | `uts.revoke_refresh_token` |
 | `POST /introspect` | RFC 7662 for refresh credentials, to their own client (first party with a DPoP proof); `active: false` for anything else | `uts.introspect_refresh_token` (no audit row) |
+
+A registered public first-party client may authorize up to 32 of its registered scopes through
+`/authorize` or `/device_authorization`. The browser authorization still holds at most eight
+audiences. A device authorization has no organization selector, so it refuses scopes that require
+an organization. Third-party and confidential Web authorizations keep their eight-scope cap.
+A client with a grant of more than eight scopes must select a subset of at most eight in each code
+exchange, device poll or refresh. Omitting both `scope` and `resource` for a larger grant returns
+`invalid_scope`. Issuing a subset leaves the grant's approved scope set intact.
 
 Each call verifies at most one DPoP proof before the grant read. The grant statement records the
 proof's `jti` in `uts.dpop_proofs` under the RFC 7638 thumbprint of the proof's key (primary key
@@ -941,6 +951,13 @@ organization a request names against the subject itself.
   only), each desktop client to a loopback path, and each mobile client to one reverse-domain
   private-use URI and attestation.
 
+For Web key recovery, apply migration `0028_web_recovery_exchange.sql` before deploying the
+mint Worker, then deploy the Web BFF before enabling the profile or org issuer selectors. The BFF
+signs the recovery request and binds it to OAuth state and PKCE; its exact start time must be met
+by the same account's issuer sign-in before the recovery exchange can change a browser handle.
+Ordinary browser sign-in does not use the new procedure. Recovery uses a separate token grant,
+so an older mint Worker rejects it before exchange rather than issuing a browser handle.
+
 ## Sign-in providers, SSO and email
 
 The sign-in page of an authorization request (and of `/device`, `/signin/passkeys` and
@@ -971,7 +988,9 @@ for the related-origin check.
 | `POST /signin/email/link` `step=review` | The confirmation page (the masked address; another browser must confirm); reads only | one `SELECT` of `uts.email_codes` by link hash |
 | `POST /signin/email/link` `step=confirm` | Signs in with the link, once | `uts.complete_email_link` |
 | `GET /device` | `verification_uri_complete` is `/device#user_code=XXXX-XXXX`: the script keeps the code in the tab's `sessionStorage` (10 minutes) and fills the entry field from it, before and after a sign-in, so each tab keeps its own code. `?flow=<32 hex>` names a continuation: a `__Host-uts_device_<id>` cookie (10 minutes, `HttpOnly`, `Secure`, `SameSite=Lax`) whose code this response hands to the tab, and ends; the script drops the id from the address bar only once the code is handed over, so a reload after a 503 still finds it, and on a page without the handoff it leaves no query but one well-formed id (a 503 that came before the query link's 303 keeps no `user_code`). A link of the query form (`?user_code=`, issued before the fragment form) gets a 303 that starts a continuation only when `Sec-Fetch-Site` is `none` or `same-origin`, else a 303 to the empty `/device`. A provider, SSO or email sign-in whose stored return path is of that query form finishes with a continuation instead | `uts.read_browser_session` |
-| `POST /device` | Looks the posted code up (and counts a wrong one); the page it answers ends the tab's code | `uts.read_device_code` |
+| `POST /device` | Looks up the code (and counts a wrong one). The approval page shows the signed-in account's primary email, offers **Not you? Sign out**, and clears the tab's stored code | `uts.read_device_code` |
+| `POST /device/decision` | Approves or denies the device sign-in only if the same browser session is still signed in | `uts.decide_device_code` |
+| `POST /device/sign-out` | Ends the issuer session shown on the approval page if it is still current. Returns to `/device` so the user can re-enter the code | `uts.end_issuer_browser_session` |
 | `GET /signin/assets/signin.js` | The pages' one script. Pages load it as `?v=<hash of the script>`; that version is cached as immutable for a year, any other `v` is answered with `no-store` | none |
 
 Every provider callback makes one SQL statement, after the provider calls. A flow's `state` and
@@ -1348,14 +1367,18 @@ proof names one). The web app calls `POST <issuer>/internal/...` with an STS tok
 - `/internal/subjects/end-device-sessions`: `uts:device-sessions.end`;
 - `/internal/subjects/revoke-api-credentials`: `uts:api-credentials.revoke`;
 - `/internal/accounts/import`: `uts:accounts.import`;
+- `/internal/accounts/check`: `uts:accounts.read`, one `{ app_user_id }` answered `{ exists }` from
+  the read replica's `uts_read.accounts` view, never cached and never echoing the id;
 - `/internal/authority/email`, `/membership`, `/sso-organization`: `uts:authority.sync`;
 - `/internal/app-events/read` and `/ack`: `uts:app-events.read`.
 
-The token check is a port (`src/subjects/service-tokens.ts`). The deployed entry has none until
-the mint Worker carries `@kilocode/verify`, so every `/internal/` route answers
-`503 temporarily_unavailable` with `Retry-After: 60` and writes nothing; so does every route while
-`IDENTITY_STORE` is unbound. The development entry takes a stand-in bearer,
-`uts-dev-sts:<workload>:<scope>`, for the local run only.
+Production admits the web app on exactly the two identity-import scopes above
+(`uts:accounts.import`, `uts:accounts.read`); every other `/internal/` route stays closed there,
+and production offers no exchange.
+
+The deployed token check uses `@kilocode/verify`. A missing identity-store binding or unavailable
+dependency is not a negative account check. The local development entry also accepts a stand-in
+bearer, `uts-dev-sts:<workload>:<scope>`, for local testing only.
 
 **Operations** (`@kilocode/uts-contracts` `UTS_SUBJECT_OPERATIONS`). The body is
 `{ operation_id, subject, reason, actor, source_version }`; `actor` is `user:<id>` or `admin:<id>`
@@ -1411,6 +1434,35 @@ source version. Every check runs before the first write: `imported` or `already_
 with `deleted`, `stale`, `identity_taken`, `email_taken`, `passkey_taken` or
 `sso_authority_mismatch` (also for a WorkOS identity without an SSO tie, on a connection of
 another organization, or on an inactive connection).
+
+**Single-account canary.** The Web admin user page shows **UTS account canary** to a superadmin
+only for the exact app user id in the production-only `UTS_ACCOUNT_IMPORT_CANARY_ID` setting.
+Production UTS independently requires the same setting to admit either account route; absent or
+mismatched pins refuse the request before accessing the identity store. Leave both pins unset and
+`UTS_AUTHORITY_SYNC_MODE` off until START. Configure only the preapproved id in both production
+deployments without committing its value, and enable the UTS authority gate in a separate config
+change. Check the account, confirm the exact target, and choose **Import this account** once.
+
+Web reads the account, linked identities and passkeys in one snapshot. It refuses accounts
+pending deletion, SSO-managed accounts and unsupported credential snapshots, including any
+account without a linked identity that verified the exact primary mailbox. Google proves a mailbox
+only for Gmail or when the linked credential carries a hosted-domain claim. Only Google, GitHub,
+GitLab, Discord and verified email identities have a known common subject format for this canary;
+an account with any other identity is refused, not partially imported.
+It uses the Web user's `updated_at` in epoch milliseconds as the source version. No sync scope
+or background sender is granted; do not use this canary for a broader rollout or to reconcile a
+concurrent account change.
+
+After an `imported` result, check again for the exact id before testing sign-in. Replica lag can
+briefly report `exists: false`; let it catch up instead of treating `false` as permission to import
+again. Stop on `email_taken` or `identity_taken`: an existing native UTS account is not merged,
+renamed, or reassigned. On an unknown write outcome use the read check before trying again.
+
+To stop new imports, turn off `UTS_AUTHORITY_SYNC_MODE` and remove both canary pins. This does not
+undo an import already committed or revoke a canary token. Revoke any canary credentials and
+review an existing imported account separately; do not delete or merge a conflicting account as
+part of rollback. The STS grants and UTS caller admission can be reverted independently to close
+the service paths as well.
 
 **Authority sync.** `email` moves the primary email forward by version (the audit row names no
 address) and deletes the subject's `email` sign-in methods of other addresses; an address another
@@ -2252,6 +2304,11 @@ tombstone keeps that evidence until the family ends, so a client that returns we
 token a thief replaced still revokes the thief's chain (`test/db/oauth-grants.test.ts`,
 "third-party reuse detection"). First-party grants do not rotate; their DPoP key is the sender
 constraint.
+
+The mint still calls `signMany`. It can switch third-party exchanges and refreshes to retrying
+the same committed issuance only after the release that adds `signCommittedBatch` is live on
+all signers and is the rollback floor. A client that loses the HTTP response still needs to
+authorize again.
 
 ### Hot-path index probes
 

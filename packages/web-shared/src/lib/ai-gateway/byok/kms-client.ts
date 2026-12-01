@@ -38,14 +38,11 @@ const CreatedDataKeySchema = z.object({
 
 const RetrievedDataKeySchema = z.object({ data_key: z.string().min(1) });
 
-export async function getByokKmsClientConfig(): Promise<ByokKmsClientConfig> {
+async function getByokKmsClientConfig(): Promise<ByokKmsClientConfig> {
   const url = getEnvVariable('BYOK_KMS_SERVICE_URL');
   if (!url) throw new Error('BYOK_KMS_SERVICE_URL is required');
 
-  const token = await readServerSecret(
-    'BYOK_KMS_SERVICE_TOKEN',
-    getEnvVariable('BYOK_KMS_SERVICE_TOKEN')
-  );
+  const token = await readServerSecret('BYOK_KMS_SERVICE_TOKEN').catch(() => '');
   if (!token)
     throw new Error('BYOK_KMS_SERVICE_TOKEN is required when BYOK_KMS_SERVICE_URL is set');
 

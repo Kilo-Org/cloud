@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { STS_CREDENTIAL_ISSUANCE_PUBLISH, isRegisteredStsScope } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
 import { z } from 'zod';
@@ -129,6 +130,17 @@ describe('repository Worker configs', () => {
 
   it('reach STS only through SecretsBroker as their own Worker, and never reach the relay', () => {
     expect(workerConfigProblems(repoConfigs(), shippedPolicies())).toEqual([]);
+  });
+
+  it('registers the credential issuance transport scope but ships no mint grant for it', () => {
+    const { audience, scope } = STS_CREDENTIAL_ISSUANCE_PUBLISH;
+    expect(isRegisteredStsScope(audience, scope)).toBe(true);
+    const granted = shippedPolicies().filter(policy =>
+      [policy, ...Object.values(policy.environmentGrants)].some(
+        grant => grant?.audiences.includes(audience) || grant?.scopes.includes(scope)
+      )
+    );
+    expect(granted.map(policy => policy.workload)).toEqual([]);
   });
 
   it('agree with the deployment lists the check relies on', () => {
@@ -777,6 +789,49 @@ describe('worker config rules', () => {
     const configs = [stsFixture(), relay, relayTest];
     expect(workerConfigProblems(configs, shippedPolicies())).toEqual([]);
     expect(internalWorkerProblems(configs)).toEqual([]);
+  });
+
+  it('checks exact, unshared C4 send and dead-letter grants', () => {
+    const web = 'kilo-audit-credential-issuance-web';
+    const uts = 'kilo-audit-credential-issuance-uts';
+    const binding = 'CREDENTIAL_ISSUANCE_WEB_QUEUE';
+    const relay = (queue: string, deadLetter: string, producer = web) =>
+      consumer(
+        {
+          name: 'audit-relay',
+          queues: {
+            producers: [{ binding, queue: producer }],
+            consumers: [{ queue, dead_letter_queue: deadLetter }, { queue: `${queue}-dlq` }],
+          },
+        },
+        'services/audit-relay/wrangler.jsonc'
+      );
+    const diagnostics = (config: WorkerConfig) => workerConfigProblems([config], shippedPolicies());
+    expect(diagnostics(relay(web, `${web}-dlq`))).toEqual([]);
+    expect(diagnostics(relay(web, `${uts}-dlq`))).toContain(
+      `services/audit-relay/wrangler.jsonc (top level): ${web} must use only its own C4 dead-letter queue`
+    );
+    expect(diagnostics(relay(web, `${web}-dlq`, `${web}-staging`))).toContain(
+      `services/audit-relay/wrangler.jsonc (top level): ${binding} produces to ${web}-staging; only audit-relay-staging may`
+    );
+    expect(diagnostics(relay(web, `${web}-dlq`, 'unrelated-queue'))).toContain(
+      `services/audit-relay/wrangler.jsonc (top level): ${binding} produces to unrelated-queue; no Worker may`
+    );
+    expect(
+      diagnostics(
+        consumer({
+          queues: {
+            producers: [
+              { binding, queue: web },
+              { binding, queue: uts },
+            ],
+          },
+        })
+      )
+    ).toEqual([
+      `${PATH} (top level): ${binding} produces to ${web}; only audit-relay may`,
+      `${PATH} (top level): ${binding} produces to ${uts}; no Worker may`,
+    ]);
   });
 
   it('accepts the UTS mint Worker binding STS as uts in staging and production', () => {

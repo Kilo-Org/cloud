@@ -1,6 +1,5 @@
 import 'server-only';
 import crypto from 'node:crypto';
-import { PAGES_AUTH_SECRET, PAGES_DEV_AUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   PAGES_AUDIENCE,
@@ -48,10 +47,9 @@ const PAGES_AUTH_CLIENTS: readonly Omit<PagesAuthClient, 'secret'>[] = [
 async function findPagesAuthClient(audience: string): Promise<PagesAuthClient | null> {
   const client = PAGES_AUTH_CLIENTS.find(candidate => candidate.audience === audience);
   if (!client) return null;
-  const secret =
-    audience === PAGES_DEV_AUDIENCE
-      ? await readServerSecret('PAGES_DEV_AUTH_SECRET', PAGES_DEV_AUTH_SECRET)
-      : PAGES_AUTH_SECRET;
+  const secret = await readServerSecret(
+    audience === PAGES_DEV_AUDIENCE ? 'PAGES_DEV_AUTH_SECRET' : 'PAGES_AUTH_SECRET'
+  );
   return secret.length >= MIN_SECRET_LENGTH ? { ...client, secret } : null;
 }
 

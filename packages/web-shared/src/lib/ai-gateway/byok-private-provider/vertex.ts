@@ -1,5 +1,6 @@
 import type * as z from 'zod';
-import { DirectByokModelEndpointSchema } from '@kilocode/db/schema-types';
+import { DirectByokModelEndpointSchema, VERTEX_MODEL_ID_PATTERN } from '@kilocode/db/schema-types';
+import { appendByokPrivateProviderApiPath } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
 import { dropThinkingBlocksOnPrefixMismatch } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/thinking-block-binding';
 import type { TransformRequestContext } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
@@ -19,7 +20,6 @@ export const GcpVertexEndpointSchema = DirectByokModelEndpointSchema.extract([
 
 export type GcpVertexEndpoint = z.infer<typeof GcpVertexEndpointSchema>;
 
-const MODEL_ID_PATTERN = /^[a-z0-9._@-]+$/;
 const VERTEX_ANTHROPIC_VERSION = 'vertex-2023-10-16';
 // Mistral's API rejects any other request or message field with a 422.
 const MISTRAL_REQUEST_FIELDS = new Set([
@@ -82,7 +82,7 @@ export function toMistralChatCompletionsBody(body: object) {
 /**
  * The `rawPredict` URL of a Claude (`anthropic`) or Mistral (`mistralai`) model under a Vertex AI
  * `…/locations/<location>` base URL, which puts the model in the path and the streaming mode in
- * the method.
+ * the method. The model id must stay one path segment, and the path goes before any query.
  */
 export function getGcpVertexRawPredictUrl(
   baseUrl: string,
@@ -90,8 +90,11 @@ export function getGcpVertexRawPredictUrl(
   modelId: string,
   stream: boolean
 ) {
-  if (!MODEL_ID_PATTERN.test(modelId)) throw new Error('Invalid Vertex AI model id');
-  return `${baseUrl}/publishers/${publisher}/models/${modelId}:${stream ? 'streamRawPredict' : 'rawPredict'}`;
+  if (!VERTEX_MODEL_ID_PATTERN.test(modelId)) throw new Error('Invalid Vertex AI model id');
+  return appendByokPrivateProviderApiPath(
+    baseUrl,
+    `/publishers/${publisher}/models/${modelId}:${stream ? 'streamRawPredict' : 'rawPredict'}`
+  );
 }
 
 /** Rewrites an Anthropic Messages request for Vertex AI's `rawPredict`. */

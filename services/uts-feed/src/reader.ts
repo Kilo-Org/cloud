@@ -33,20 +33,23 @@ export async function readerJwks(env: Env, ctx: ExecutionContext): Promise<FeedR
   };
 }
 
-/**
- * A caller names itself with its deployed Worker name, as STS names a workload. `test/repo`
- * (services/uts) requires every binding of this entrypoint to carry its own deployed name, so a
- * reader cannot pose as another.
- */
+// Repository checks tie this prop to the deployed name; it is not a platform attestation.
 const CallerPropsSchema = z.strictObject({ caller: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/) });
+const PRODUCTION_READERS: Record<string, true> = {
+  'cloud-agent-next': true,
+  'event-service': true,
+  'kilo-chat': true,
+  'session-ingest': true,
+  'session-sync': true,
+};
 
 const UNAVAILABLE = { status: 'unavailable', retryAfterSeconds: FEED_RETRY_AFTER_SECONDS } as const;
 
 /**
  * The named entrypoint Worker verifiers bind for the revocation feed and the bootstrap
  * (`UTS_FEED_READER_ENTRYPOINT`), the transport of `feedReaderSources` in
- * `@kilocode/uts-contracts`. Each method answers plain data; a binding without a valid
- * `props.caller` is refused. Any failure to read answers `unavailable` with the 5-second wait, as
+ * `@kilocode/uts-contracts`. Every caller must name itself; production restricts that name to
+ * the receiver list above. Any failure to read answers `unavailable` with the 5-second wait, as
  * the HTTPS routes answer 503 (design 7: a missing feed blocks only requests that need it).
  */
 export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBinding {
@@ -54,8 +57,14 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
     const props = CallerPropsSchema.safeParse(this.ctx.props);
     if (!props.success) {
       console.warn(JSON.stringify({ event: 'uts_feed.reader.refused', method }));
+      return false;
     }
-    return props.success;
+    const { caller } = props.data;
+    if (this.env.UTS_ENVIRONMENT !== 'production' || Object.hasOwn(PRODUCTION_READERS, caller)) {
+      return true;
+    }
+    console.warn(JSON.stringify({ event: 'uts_feed.reader.refused', method, caller }));
+    return false;
   }
 
   async jwks(): Promise<FeedReaderJwks> {

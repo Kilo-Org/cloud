@@ -2060,13 +2060,11 @@ test('the kilo-app CI consumers install the app closure', () => {
 test('the extension matrix row defers to extension CI outside the merge queue', () => {
   const gate = "matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group'";
   const steps = ciJobs['workspace-tests'].steps;
-  for (const name of ['Install dependencies', 'Run tests']) {
-    assert.equal(
-      steps.find(step => step.name === name).if,
-      gate,
-      `workspace-tests: ${name} must run for the extension only in the merge queue`
-    );
-  }
+  assert.equal(steps.find(step => step.name === 'Install dependencies').if, gate);
+  assert.equal(
+    steps.find(step => step.name === 'Run tests').if,
+    `matrix.workspace.name != 'cloudflare-sts' && (${gate})`
+  );
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   assert.doesNotMatch(
     matrix.run,
@@ -2093,6 +2091,37 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   );
   for (const command of ['pnpm run typecheck', 'pnpm run lint']) {
     assert.ok(commands.includes(command), `the retained job keeps ${command}`);
+  }
+});
+
+test('both STS suite partitions are in the required test fan-in', () => {
+  const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
+  assert.match(
+    matrix.run,
+    /if \.name == "cloudflare-sts" then \. \+ \{suite:"mint"\}, \. \+ \{suite:"rest"\} else \. end/
+  );
+  const workspace = ciJobs['workspace-tests'];
+  assert.deepEqual(workspace.strategy.matrix, {
+    workspace: '${{ fromJson(needs.changes.outputs.workspace_matrix) }}',
+  });
+  assert.ok(ciJobs.test.needs.includes('workspace-tests'));
+
+  const { scripts } = JSON.parse(
+    readFileSync(new URL('../services/sts/package.json', import.meta.url), 'utf8')
+  );
+  assert.equal(scripts.test, 'pnpm run test:workers && pnpm run test:node');
+  const workerTest = 'pnpm --filter cloudflare-sts run test:workers';
+  const mint = 'test/worker/mint.test.ts';
+  for (const [suite, run] of [
+    ['mint', `${workerTest} ${mint}`],
+    ['rest', `${workerTest} --exclude ${mint}\npnpm --filter cloudflare-sts run test:node`],
+  ]) {
+    const step = workspace.steps.find(
+      step =>
+        step.if ===
+        `matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == '${suite}'`
+    );
+    assert.equal(step?.run?.trim(), run);
   }
 });
 

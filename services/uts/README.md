@@ -976,7 +976,10 @@ restore automatic account creation.
 
 For reconnects, Web authenticates the account before it requests a guided attempt. Only the Web
 workload can use the `uts:accounts.guided.start` and `uts:accounts.guided.claim` actions. The
-browser returns to Web without a launch credential, provider subject, or account identifier.
+callback sends a one-use receipt in a POST body to Web; Web needs both that browser's receipt and
+the authenticated session that started the attempt. No receipt or provider subject is sent in a
+URL. On return, the original browser can resume its pending sign-in through UTS; the continuation
+stays at the issuer and Web does not select the client's redirect.
 WorkOS reconnects require a single synced active connection for the same organization and a
 verified company domain; Web checks that the account is still a member before import.
 

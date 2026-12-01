@@ -44,6 +44,8 @@ import {
   UTS_GUIDED_CLAIM_SCOPE,
   UTS_GUIDED_START_PATH,
   UTS_GUIDED_START_SCOPE,
+  UTS_GUIDED_PREVIOUS_PATH,
+  UTS_GUIDED_RESUME_PATH,
   UTS_GUIDED_WEB_PATH,
   UTS_GUIDED_WEB_RETURN_PATH,
   type AccountImportRequest,
@@ -593,14 +595,39 @@ async function runGuided(admin: pg.Client) {
       },
       body: JSON.stringify(body),
     });
+  const completionTokenOf = async (response: Response) => {
+    const html = await response.text();
+    check(
+      response.status === 200 &&
+        response.headers.get('Location') === null &&
+        html.includes(`action="${WEB}${UTS_GUIDED_WEB_RETURN_PATH}"`) &&
+        !html.includes(subject) &&
+        !html.includes(providerEmail),
+      'callback submits a form to the fixed Web origin without profile data'
+    );
+    const token = /name="completion_token" value="([A-Za-z0-9_-]{43})"/.exec(html)?.[1];
+    if (token === undefined) throw new Error('no browser completion token');
+    return keep(token);
+  };
 
+  const cli = await cliAuthorization();
+  const normalStart = await providerLink(cli.url, 'linkedin');
   queued.push({ ...identity, email: legacyEmail });
-  const unknown = await providerSignIn('/signin/oauth/linkedin/start');
+  const unknown = await providerSignIn(normalStart);
   check(
     unknown.status === 409 && (await unknown.text()).includes(`${WEB}${UTS_GUIDED_WEB_PATH}`),
     'unknown subject gets fixed Web guidance'
   );
-  check(jar.size === 0, 'unknown sign-in minted no browser session');
+  check(!jar.has('__Host-uts_session'), 'unknown sign-in minted no browser session');
+  const originalBrowser = new Map(jar);
+  jar.clear();
+  const otherResume = await browse(
+    `${UTS_GUIDED_RESUME_PATH}?return_to=https://attacker.example.test`
+  );
+  check(
+    otherResume.headers.get('Location') === '/signin/done',
+    'a different browser cannot take the continuation or set its own redirect'
+  );
 
   const startBody = {
     intent_id: intent,
@@ -652,14 +679,26 @@ async function runGuided(admin: pg.Client) {
     'other browser callback refused before token exchange'
   );
   const result = await browse(callback);
+  const completionToken = await completionTokenOf(result);
+  check(!jar.has('__Host-uts_session'), 'reconnect minted no UTS session');
+  const missing = await internal(UTS_GUIDED_CLAIM_PATH, UTS_GUIDED_CLAIM_SCOPE, {
+    intent_id: intent,
+  });
   check(
-    result.status === 303 &&
-      result.headers.get('Location') === `${WEB}${UTS_GUIDED_WEB_RETURN_PATH}`,
-    'callback returns without credentials or identity data'
+    missing.status === 400,
+    'original intent alone cannot claim browser B’s completed round trip'
   );
-  check(jar.size === 0, 'reconnect minted no UTS session');
+  const wrong = await internal(UTS_GUIDED_CLAIM_PATH, UTS_GUIDED_CLAIM_SCOPE, {
+    intent_id: intent,
+    completion_token: b64(randomBytes(32)),
+  });
+  check(
+    GuidedClaimAnswerSchema.parse(await wrong.json()).status === 'invalid_receipt',
+    'another browser receipt is refused'
+  );
   const claimed = await internal(UTS_GUIDED_CLAIM_PATH, UTS_GUIDED_CLAIM_SCOPE, {
     intent_id: intent,
+    completion_token: completionToken,
   });
   check(claimed.status === 200, `guided claim status ${claimed.status}`);
   const observation = GuidedClaimAnswerSchema.parse(await claimed.json());
@@ -672,8 +711,12 @@ async function runGuided(admin: pg.Client) {
   );
   const replay = await internal(UTS_GUIDED_CLAIM_PATH, UTS_GUIDED_CLAIM_SCOPE, {
     intent_id: intent,
+    completion_token: completionToken,
   });
-  check(GuidedClaimAnswerSchema.parse(await replay.json()).status === 'denied', 'claim is one use');
+  check(
+    GuidedClaimAnswerSchema.parse(await replay.json()).status === 'invalid_receipt',
+    'claim is one use'
+  );
   check((await browse(callback)).status === 400, 'callback replay refused');
 
   const accounts = () =>
@@ -711,9 +754,22 @@ async function runGuided(admin: pg.Client) {
   };
   const imported = await internal(UTS_ACCOUNT_IMPORT_PATH, UTS_ACCOUNT_IMPORT_SCOPE, snapshot);
   check(imported.status === 200, `import status ${imported.status}`);
+  jar.clear();
+  for (const [name, value] of originalBrowser) jar.set(name, value);
+  const resumed = await browse(UTS_GUIDED_RESUME_PATH);
+  const clientUrl = new URL(cli.url);
+  check(
+    resumed.status === 303 &&
+      resumed.headers.get('Location') === `${clientUrl.pathname}${clientUrl.search}`,
+    'the original browser resumes the exact client request'
+  );
+  const noRepeat = await browse(UTS_GUIDED_RESUME_PATH);
+  check(noRepeat.headers.get('Location') === '/signin/done', 'the continuation is one use');
   queued.push(identity);
-  const known = await providerSignIn('/signin/oauth/linkedin/start');
+  const known = await providerSignIn(await providerLink(cli.url, 'linkedin'));
   check(known.status === 303, 'known exact imported subject signs in');
+  const clientCode = await codeOf(cli.url);
+  check(clientCode !== '', 'known migrated sign-in completed the initiating client request');
   const rows = await accounts();
   check(
     rows.rowCount === 1 && rows.rows[0]?.id === appUserId,
@@ -772,13 +828,10 @@ async function runGuided(admin: pg.Client) {
       verified: true,
     });
     const callback = await providerSignIn(target);
-    check(
-      callback.status === 303 &&
-        callback.headers.get('Location') === `${WEB}${UTS_GUIDED_WEB_RETURN_PATH}`,
-      'company result returns without exposing authority or profile'
-    );
+    const completionToken = await completionTokenOf(callback);
     const claimedCompany = await internal(UTS_GUIDED_CLAIM_PATH, UTS_GUIDED_CLAIM_SCOPE, {
       intent_id: companyIntent,
+      completion_token: completionToken,
     });
     const company = GuidedClaimAnswerSchema.parse(await claimedCompany.json());
     if (!compatible) {
@@ -794,6 +847,30 @@ async function runGuided(admin: pg.Client) {
       'exact WorkOS profile is proved, not independent mailbox control'
     );
   }
+  const device = await browse(UTS_GUIDED_PREVIOUS_PATH, formPost({ return_to: '/device' }));
+  check(device.status === 409, 'device request has guided intake');
+  const resumeDevice = await browse(UTS_GUIDED_RESUME_PATH);
+  check(
+    resumeDevice.headers.get('Location') === '/device',
+    'device approval resumes on its own entry point'
+  );
+  pinnedAddress = '203.0.113.250';
+  let limited: Response | null = null;
+  for (let index = 0; index <= 10; index += 1) {
+    const response = await browse(
+      launch.launch_url,
+      formPost({ launch_token: b64(randomBytes(32)) }, WEB)
+    );
+    if (response.status === 429) {
+      limited = response;
+      break;
+    }
+  }
+  check(
+    limited?.headers.has('Retry-After') === true,
+    'well-shaped anonymous launch attempts meet a write budget'
+  );
+  pinnedAddress = null;
   console.log('guided provider HTTP proof: all checks passed');
 }
 

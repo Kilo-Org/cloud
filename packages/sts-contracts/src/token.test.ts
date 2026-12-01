@@ -263,6 +263,8 @@ describe('STS scope registry', () => {
           'uts:bot-token.mint',
           'uts:accounts.import',
           'uts:accounts.read',
+          'uts:accounts.guided.start',
+          'uts:accounts.guided.claim',
         ],
       },
       'ai-gateway-secure-proxy': { scopes: ['ai-gateway-secure-proxy:request.forward'] },

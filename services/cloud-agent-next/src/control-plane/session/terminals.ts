@@ -28,6 +28,7 @@ import type {
   ControlPlaneControlSession,
   ControlPlaneTerminalInput,
 } from '../../shared/control-plane-protocol.js';
+import type { AllocationKind } from '../sandbox/allocation.js';
 import { isTerminalSessionEligible } from '../../terminal/access.js';
 import { createTerminalAuthorization } from '../../terminal/authorization.js';
 import { createTerminalRevocations } from '../../terminal/revocations.js';
@@ -86,6 +87,16 @@ export type ControlPlaneTerminalsDeps = {
   isRouteReady: () => boolean;
   /** Passive sandbox snapshot used to distinguish an asleep sandbox from a starting one. */
   getSandboxStatus: () => Promise<SandboxStatusSnapshot>;
+  /**
+   * The Sandbox DO's raw logical allocation state, or null when it cannot be
+   * read. Only `stopped` ends every stale record; a connected replacement
+   * wrapper ends only its predecessor's records.
+   */
+  getAllocationState: () => Promise<{
+    kind: AllocationKind;
+    wrapperId: string | null;
+    unconfirmedProviderRef?: string | null;
+  } | null>;
   checkAccess: (metadata: SessionMetadata) => Promise<'allowed' | 'denied' | 'unavailable'>;
   scheduleAuthorization: () => Promise<void>;
   /** Forwards one terminal request to the Sandbox DO (spec §10). */
@@ -665,17 +676,64 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
     return candidates.length ? Math.min(...candidates) : null;
   }
 
+  /**
+   * Ends running records that no live allocation can serve: every record once
+   * the allocation is stopped, or a replaced wrapper's records while the
+   * allocation stays connected. It closes exactly the matching sockets so an
+   * unexpired lease cannot keep forwarding on a stale socket. The candidate
+   * snapshot is taken before the cross-DO read, so a terminal created during the
+   * read survives. Disconnect, stopping and an unreadable state are never a stop.
+   */
+  async function reconcileStaleTerminals(): Promise<void> {
+    const rows = await deps.state.storage.list<unknown>({ prefix: TERMINAL_PREFIX });
+    const candidates: SandboxTerminalRecord[] = [];
+    for (const raw of rows.values()) {
+      const parsed = terminalRecordSchema.safeParse(raw);
+      if (parsed.success && parsed.data.state === 'running') candidates.push(parsed.data);
+    }
+    if (candidates.length === 0) return;
+    let allocation: { kind: AllocationKind; wrapperId: string | null } | null;
+    try {
+      allocation = await deps.getAllocationState();
+    } catch {
+      return;
+    }
+    if (allocation === null) return;
+    const kind = allocation.kind;
+    const currentWrapperId = kind === 'connected' ? allocation.wrapperId : null;
+    if (kind !== 'stopped' && currentWrapperId === null) return;
+    const isStale = (record: SandboxTerminalRecord) =>
+      kind === 'stopped' || record.wrapperId !== currentWrapperId;
+    for (const candidate of candidates) {
+      if (!isStale(candidate)) continue;
+      const current = await readRecord(candidate.ptyId);
+      if (!current || !sameTerminalIdentity(current, candidate) || current.state !== 'running') {
+        continue;
+      }
+      // Do not end a record the connected wrapper created during the read.
+      if (!isStale(current)) continue;
+      bridge.closeTerminalRuntime(candidate.ptyId, candidate.wrapperId, 1000, 'PTY session ended');
+      await markEnded(candidate);
+    }
+  }
+
+  async function hasRunningRecord(): Promise<boolean> {
+    const rows = await deps.state.storage.list<unknown>({ prefix: TERMINAL_PREFIX });
+    for (const raw of rows.values()) {
+      const record = terminalRecordSchema.safeParse(raw);
+      if (record.success && record.data.state === 'running') return true;
+    }
+    return false;
+  }
+
   async function maintainAuthorization(): Promise<void> {
+    // Reconcile before scheduling: a stopped sandbox or a replaced wrapper must
+    // not keep the authorization alarm alive, and a live record keeps its check.
+    await reconcileStaleTerminals();
     await revocations.drain();
+    if (!(await hasRunningRecord())) return;
     if ((await authorization.nextCheckAt()) === null) {
-      const rows = await deps.state.storage.list<unknown>({ prefix: TERMINAL_PREFIX });
-      if (
-        [...rows.values()].some(raw => {
-          const record = terminalRecordSchema.safeParse(raw);
-          return record.success && record.data.state === 'running';
-        })
-      )
-        await authorization.ensure();
+      await authorization.ensure();
       return;
     }
     await authorization.maintain();
@@ -699,6 +757,7 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
     closeAll: bridge.closeAll,
     closeBrowserSockets: bridge.closeBrowserSockets,
     closeRuntime: bridge.closeRuntime,
+    closeTerminalRuntime: bridge.closeTerminalRuntime,
     closeTerminal: bridge.closeTerminal,
   };
 }

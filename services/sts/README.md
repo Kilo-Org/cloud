@@ -47,8 +47,8 @@ Worker.
   append refuses the read. An event too large to travel in a queue message on its own is refused at
   append time, so the read fails closed and the relay never has to skip a row.
 - The ETag is an HMAC-SHA256, under a second key that only the bundle object holds, over the
-  workload's policy hash and every secret's manager id, version and value. A value replaced under
-  the same version (a delete and recreate in Infisical) therefore reaches the workload.
+  workload's policy hash and every secret's manager id, version, value and source. A value replaced
+  under the same version (a delete and recreate in Infisical) therefore reaches the workload.
 - A bundle whose `fetchedAt` is more than 8 minutes old (two refresh intervals) is served marked
   stale, whatever its flag says, so a copy whose pushes keep failing is never served as fresh.
 - A copy built under an older policy (for example during a manager outage right after a deploy) is
@@ -317,6 +317,8 @@ One `RefresherDO` per environment reads the manager's folders together: `GET /ap
 `recursive=true`, `expandSecretReferences=false` and
 `includeImports=false` (https://infisical.com/docs/api-reference/endpoints/secrets/list). It
 revalidates each folder with its ETag, so an unchanged folder costs a 304.
+An unchanged folder still uses the current refresh's `/shared` copy to resolve its references;
+rotating the canonical row changes the dependent bundles without editing the reference rows.
 
 - **Resolution.** A workload's policy names secrets. Each name resolves from the workload's own
   folder first, then `/shared`; secrets in deeper folders are never served. The own folder is
@@ -337,10 +339,21 @@ revalidates each folder with its ETag, so an unchanged folder costs a 304.
 - **Missing folder.** Infisical answers a folder that does not exist with 404 and error
   `SecretPathNotFound`; STS reads that as an empty folder, not an outage. Only a transport error, a
   timeout, 429, 5xx, a refused login or a malformed response counts as unreachable.
-- **References.** The `kilo` project uses no secret references. A value that starts with `${` is
-  refused: STS keeps the last good copy of that one secret (or leaves it missing), logs
-  `sts: manager value refused`, appends one `ai.kilo.sts.manager.reference_refused` audit event per
-  refused version (names and versions only), and updates every other secret.
+- **References.** To give a shared value a different name, set the workload or CI row to exactly
+  `${<environment>.shared.<NAME>}`, using `MANAGER_ENVIRONMENT_SLUG`. STS resolves it locally from
+  a plain row in root `/shared`. It serves the target's value, id (internally), and version under
+  the granted name. A reference in `/shared`, to another environment or folder, to a missing or
+  reference-valued target, or embedded in other text is refused. STS also refuses local references
+  and multiple references in one value. It keeps the last good copy of that one name (or leaves
+  it missing), reports `sts: manager value refused` once per refused row version while it stays
+  refused, and updates every other secret. Do not point a reference at `/ci/minting`.
+- **Duplicate values.** After a complete refresh, STS compares nonempty plain manager values
+  across the folders it read, including subfolders. It excludes references, retained last-good
+  values and `/ci/minting`. The reviewed allowlist (`src/bundle/duplicate-values.ts`) is empty;
+  add only approved pairs of full row paths. The first complete refresh after startup and any
+  change in duplicate membership or reference mappings append an audit event and log
+  `sts: manager duplicate values` with `environment` and `count`. Alert when the latest count
+  for the environment is greater than zero. The count is the number of duplicate groups, not rows.
 - **Cadence.** Every 4 minutes. A signed `secrets.modified` webhook opens a 30-second merge window;
   the refresh runs at the window's end and never sooner than 30 seconds after the last refresh. A
   policy change after a deploy refreshes within about 5 seconds.
@@ -354,6 +367,19 @@ revalidates each folder with its ETag, so an unchanged folder costs a 304.
   calls the refresher's `ensureStarted`, so the first refresh and the deploy's policy-change event
   happen within 5 minutes of a deploy, before any read. Each bundle object also asks the refresher,
   in the background and at most once a minute, to confirm its alarm; the read never waits on it.
+
+### Bundle and refresher audit events
+
+| Event | Attributes |
+| --- | --- |
+| `ai.kilo.sts.bundle.delivered` | `secrets` stays `NAME:version`; the new `sources` array uses the same order (`own`, `shared`, `ref:/shared/<NAME>`, or `unknown` for a previously sealed bundle without provenance). A reference reports the target's version. |
+| `ai.kilo.sts.manager.reference_refused` | `environment`, `path`, `secret`, manager row `version`, and `keptLastGood`. Does not record the refused value. |
+| `ai.kilo.sts.manager.duplicate_values` | `environment`, group `count`, `duplicateGroups` (`group-number:/path/NAME` per member), `resolvedReferences` (`/path/NAME -> /shared/TARGET` per reference), and `duplicateGroupsTruncated`/`resolvedReferencesTruncated` for the audit attribute limits. No values, hashes, or value lengths. |
+
+Existing callers see the same secret data until a reference is written. The first refresh with
+delivery provenance may change a bundle's ETag once even when all its values stay the same.
+If downgrading to an STS version without reference support, restore affected manager rows to
+plain values first. The older version needs a successful refresh to rebuild its caches.
 
 ### Internal Durable Objects
 

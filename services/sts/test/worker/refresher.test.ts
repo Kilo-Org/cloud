@@ -1,4 +1,5 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { AuditEventSchema } from '@kilocode/sts-contracts';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import o11yPolicy from '../../policy/o11y.yaml';
@@ -242,6 +243,128 @@ describe('manager reads', () => {
     expect(logged).toHaveLength(1);
     expect(JSON.stringify(logged)).not.toContain('OTHER_TOKEN');
   });
+
+  it.each([
+    ['another environment', '${production.shared.CANONICAL}'],
+    ['another workload', '${staging.workloads.audit-relay.CANONICAL}'],
+    ['a shared subfolder', '${staging.shared.nested.CANONICAL}'],
+    ['a minting folder', '${staging.ci.minting.CANONICAL}'],
+    ['a name found only under minting', '${staging.shared.MINT_ONLY}'],
+    ['a local name', '${CANONICAL}'],
+    ['an invalid secret name', '${staging.shared.canonical}'],
+    ['a missing target', '${staging.shared.ABSENT}'],
+    ['an embedded interpolation', 'prefix-${staging.shared.CANONICAL}'],
+    ['a trailing suffix', '${staging.shared.CANONICAL}-suffix'],
+    ['a trailing newline', '${staging.shared.CANONICAL}\n'],
+    ['a second reference', '${staging.shared.CANONICAL}${staging.shared.CANONICAL}'],
+  ])(
+    'refuses %s without falling through to the shared secret of the same name',
+    async (_label, value) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const name = 'O11Y_CF_AE_API_TOKEN';
+      installManager({
+        secrets: [
+          secret('/workloads/o11y', name, value),
+          secret('/shared', name, 'must-not-fall-through'),
+          secret('/shared', 'CANONICAL', 'canonical-fixture'),
+          secret('/shared/nested', 'CANONICAL', 'nested-fixture'),
+          secret('/ci/minting', 'CANONICAL', 'minting-fixture'),
+          secret('/ci/minting/nested', 'MINT_ONLY', 'minting-only-fixture'),
+        ],
+      });
+      await getRefresherStub(env, config).refreshAll();
+
+      const bundle = await o11yBundle();
+      expect(bundle.secrets).not.toHaveProperty(name);
+      expect(bundle.missing).toContain(name);
+      const events = (await refresherEvents()).map(row => AuditEventSchema.parse(JSON.parse(row)));
+      expect(
+        events.filter(event => event.type === 'ai.kilo.sts.manager.reference_refused')
+      ).toMatchObject([
+        {
+          data: {
+            attributes: { path: '/workloads/o11y', secret: name, version: 1, keptLastGood: false },
+          },
+        },
+      ]);
+    }
+  );
+
+  it('refuses a reference in /shared and will not resolve aliases from its last-good value', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const alias = secret(
+      '/workloads/o11y',
+      'O11Y_CF_AE_API_TOKEN',
+      '${staging.shared.O11Y_SLACK_WEBHOOK_TICKET}'
+    );
+    const canonical = secret('/shared', 'O11Y_SLACK_WEBHOOK_TICKET', 'ticket-fixture');
+    const other = secret('/shared', 'OTHER', 'other-fixture');
+    const manager = installManager({ secrets: [canonical, other] });
+    const refresher = getRefresherStub(env, config);
+    await refresher.refreshAll();
+
+    manager.setSecrets([
+      alias,
+      { ...canonical, value: '${staging.shared.OTHER}', version: 2 },
+      { ...other, name: 'O11Y_SLACK_WEBHOOK_PAGE', version: 2 },
+      other,
+    ]);
+    await refresher.refreshAll();
+
+    const bundle = await o11yBundle();
+    expect(bundle.secrets).toEqual({
+      O11Y_SLACK_WEBHOOK_TICKET: { value: canonical.value, version: 1 },
+      O11Y_SLACK_WEBHOOK_PAGE: { value: other.value, version: 2 },
+    });
+    expect(bundle.missing).toContain(alias.name);
+    const events = (await refresherEvents()).map(row => AuditEventSchema.parse(JSON.parse(row)));
+    expect(
+      events.filter(event => event.type === 'ai.kilo.sts.manager.reference_refused')
+    ).toMatchObject([
+      { data: { attributes: { path: '/shared', secret: canonical.name, keptLastGood: true } } },
+      {
+        data: { attributes: { path: '/workloads/o11y', secret: alias.name, keptLastGood: false } },
+      },
+    ]);
+  });
+
+  it('keeps a resolved alias last-good when its target disappears and recovers on 304', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const canonical = secret('/shared', 'CANONICAL', 'first-fixture', { version: 7 });
+    const alias = secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', '${staging.shared.CANONICAL}');
+    const other = secret('/shared', 'O11Y_SLACK_WEBHOOK_TICKET', 'ticket-fixture');
+    const manager = installManager({ secrets: [canonical, alias, other] });
+    const refresher = getRefresherStub(env, config);
+    await refresher.refreshAll();
+
+    manager.setFolderSecrets('/shared', [{ ...other, version: 2 }]);
+    await refresher.refreshAll();
+    await refresher.refreshAll();
+    const lastGood = await o11yBundle();
+    expect(lastGood.secrets).toEqual({
+      [alias.name]: { value: canonical.value, version: 7 },
+      [other.name]: { value: other.value, version: 2 },
+    });
+    const events = (await refresherEvents()).map(row => AuditEventSchema.parse(JSON.parse(row)));
+    expect(
+      events.filter(event => event.type === 'ai.kilo.sts.manager.reference_refused')
+    ).toMatchObject([
+      { data: { attributes: { secret: alias.name, version: 1, keptLastGood: true } } },
+    ]);
+
+    manager.setFolderSecrets('/shared', [{ ...canonical, value: 'recovered-fixture', version: 8 }]);
+    await refresher.refreshAll();
+    expect((await o11yBundle()).secrets[alias.name]).toEqual({
+      value: 'recovered-fixture',
+      version: 8,
+    });
+    expect(
+      manager.reads
+        .filter(read => read.folder === '/workloads')
+        .slice(1)
+        .every(read => read.notModified)
+    ).toBe(true);
+  });
 });
 
 describe('manager failures', () => {
@@ -324,13 +447,183 @@ secrets: [CI_RELEASE_KEY]
     );
   }
 
-  function ciBundleRow(): Promise<{ stale: number; fetched_at: string }> {
+  function ciBundleRow(): Promise<{ stale: number; fetched_at: string; etag: string }> {
     return runInDurableObject(getBundleStub(env, config, 'ci-release'), (_instance, state) =>
       state.storage.sql
-        .exec<{ stale: number; fetched_at: string }>('SELECT stale, fetched_at FROM bundle')
+        .exec<{ stale: number; fetched_at: string; etag: string }>(
+          'SELECT stale, fetched_at, etag FROM bundle'
+        )
         .one()
     );
   }
+
+  it('uses the canonical id and version and rotates both dependent bundles on 304', async () => {
+    const alias = 'O11Y_CF_AE_API_TOKEN';
+    const ref = '${staging.shared.CANONICAL}';
+    const canonical = secret('/shared', 'CANONICAL', 'first-fixture', {
+      version: 6,
+      id: 'canonical-id',
+    });
+    const manager = installManager({
+      secrets: [
+        canonical,
+        secret('/workloads/o11y', alias, ref, { version: 3, id: 'alias-id' }),
+        secret('/ci/ci-release', 'CI_RELEASE_KEY', ref),
+        secret('/workloads/o11y', 'O11Y_KILO_GATEWAY_CLIENT_SECRET', 'own-fixture'),
+        secret('/shared', 'O11Y_SLACK_WEBHOOK_TICKET', 'shared-fixture'),
+      ],
+    });
+    const built = await withCiPolicy(async refresher => {
+      await refresher.refreshAll();
+      return await refresher.buildBundle('o11y');
+    });
+    if (built.status !== 'built') throw new Error('expected a built workload bundle');
+    expect(built.bundle.secrets[alias]).toEqual({
+      value: canonical.value,
+      version: 6,
+      id: 'canonical-id',
+      sharedTarget: 'CANONICAL',
+      source: 'own',
+    });
+    const first = await o11yBundle();
+    const firstCiEtag = (await ciBundleRow()).etag;
+    const delivery = await runInDurableObject(
+      getBundleStub(env, config, 'o11y'),
+      (_instance, state) => {
+        const row = state.storage.sql
+          .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq DESC LIMIT 1')
+          .one();
+        return AuditEventSchema.parse(JSON.parse(row.event));
+      }
+    );
+    const { secrets, sources } = delivery.data.attributes;
+    if (!Array.isArray(secrets) || !Array.isArray(sources)) {
+      throw new Error('expected delivery versions and sources');
+    }
+    expect(Object.fromEntries(secrets.map((entry, i) => [entry, sources[i]]))).toEqual({
+      [`${alias}:6`]: 'ref:/shared/CANONICAL',
+      'O11Y_KILO_GATEWAY_CLIENT_SECRET:1': 'own',
+      'O11Y_SLACK_WEBHOOK_TICKET:1': 'shared',
+    });
+    expect(JSON.stringify(delivery)).not.toMatch(
+      /first-fixture|own-fixture|shared-fixture|canonical-id/
+    );
+
+    manager.setFolderSecrets('/shared', [
+      { ...canonical, value: 'second-fixture', version: 7 },
+      secret('/shared', 'O11Y_SLACK_WEBHOOK_TICKET', 'shared-fixture'),
+    ]);
+    const ci = await withCiPolicy(async refresher => {
+      await refresher.refreshAll();
+      return await refresher.buildBundle('ci-release');
+    });
+
+    expect(
+      manager.reads
+        .slice(3)
+        .filter(read => read.notModified)
+        .map(read => read.folder)
+        .sort()
+    ).toEqual(['/ci', '/workloads']);
+    const next = await o11yBundle();
+    expect(next.etag).not.toBe(first.etag);
+    expect(next.secrets[alias]).toEqual({ value: 'second-fixture', version: 7 });
+    expect((await ciBundleRow()).etag).not.toBe(firstCiEtag);
+    if (ci.status !== 'built') throw new Error('expected a built CI bundle');
+    expect(ci.bundle.secrets.CI_RELEASE_KEY).toEqual({
+      value: 'second-fixture',
+      version: 7,
+      id: 'canonical-id',
+      sharedTarget: 'CANONICAL',
+      source: 'own',
+    });
+  });
+
+  it('reports duplicate memberships and reference mappings without including any values', async () => {
+    const logs = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const value = 'synthetic-equal-value';
+    const rows = [
+      secret('/shared', 'CANONICAL', value),
+      secret('/workloads/o11y/nested', 'DUPLICATE', value),
+      secret('/ci/ci-release', 'CI_RELEASE_KEY', value),
+      secret('/ci/ci-release/nested', 'OTHER_DUPLICATE', 'synthetic-other-value'),
+      secret('/shared/nested', 'OTHER_DUPLICATE', 'synthetic-other-value'),
+      secret('/ci/minting', 'MINT_ROOT', value),
+      secret('/ci/minting/nested', 'MINT_CHILD', value),
+      secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', '${staging.shared.CANONICAL}'),
+      secret('/ci/ci-release', 'CI_ALIAS', '${staging.shared.CANONICAL}'),
+      secret('/workloads/o11y', 'EMPTY_A', ''),
+      secret('/shared', 'EMPTY_B', ''),
+    ];
+    const manager = installManager({ secrets: rows });
+    const reports = async () =>
+      (await refresherEvents())
+        .map(row => AuditEventSchema.parse(JSON.parse(row)))
+        .filter(event => event.type === 'ai.kilo.sts.manager.duplicate_values');
+
+    await withCiPolicy(async refresher => {
+      await refresher.refreshAll();
+      await refresher.refreshAll();
+      manager.setSecrets(
+        rows.map(row => (row.value === value ? { ...row, value: 'synthetic-joint-rotation' } : row))
+      );
+      await refresher.refreshAll();
+    });
+
+    const initial = await reports();
+    expect(initial.map(event => event.data.attributes)).toEqual([
+      {
+        count: 2,
+        environment: 'staging',
+        duplicateGroups: [
+          '1:/ci/ci-release/CI_RELEASE_KEY',
+          '1:/shared/CANONICAL',
+          '1:/workloads/o11y/nested/DUPLICATE',
+          '2:/ci/ci-release/nested/OTHER_DUPLICATE',
+          '2:/shared/nested/OTHER_DUPLICATE',
+        ],
+        duplicateGroupsTruncated: false,
+        resolvedReferences: [
+          '/ci/ci-release/CI_ALIAS -> /shared/CANONICAL',
+          '/workloads/o11y/O11Y_CF_AE_API_TOKEN -> /shared/CANONICAL',
+        ],
+        resolvedReferencesTruncated: false,
+      },
+    ]);
+    expect(logs.mock.calls.filter(call => call[0] === 'sts: manager duplicate values')).toEqual([
+      ['sts: manager duplicate values', { environment: 'staging', count: 2 }],
+    ]);
+    expect(JSON.stringify(initial)).not.toMatch(/synthetic-|MINT_|EMPTY_/);
+  });
+
+  it('reports changed membership even at the same count and excludes refused rows’ last-good values', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const first = secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'synthetic-duplicate');
+    const canonical = secret('/shared', 'CANONICAL', first.value);
+    const manager = installManager({ secrets: [first, canonical] });
+    const refresher = getRefresherStub(env, config);
+    await refresher.refreshAll();
+    const refused = { ...first, value: '${staging.shared.MISSING}', version: 2 };
+    manager.setFolderSecrets('/workloads', [
+      refused,
+      secret('/workloads/o11y/nested', 'DUPLICATE', first.value),
+    ]);
+    await refresher.refreshAll();
+    manager.setFolderSecrets('/workloads', [refused]);
+    await refresher.refreshAll();
+    await refresher.refreshAll();
+
+    const reports = (await refresherEvents())
+      .map(row => AuditEventSchema.parse(JSON.parse(row)))
+      .filter(event => event.type === 'ai.kilo.sts.manager.duplicate_values');
+    expect(reports.map(event => event.data.attributes.count)).toEqual([1, 1, 0]);
+    expect(reports.map(event => event.data.attributes.duplicateGroups)).toEqual([
+      ['1:/shared/CANONICAL', '1:/workloads/o11y/O11Y_CF_AE_API_TOKEN'],
+      ['1:/shared/CANONICAL', '1:/workloads/o11y/nested/DUPLICATE'],
+      [],
+    ]);
+    expect((await o11yBundle()).secrets[first.name]).toEqual({ value: first.value, version: 1 });
+  });
 
   it('keeps refreshing /workloads and /shared while /ci reads fail, and marks CI bundles stale', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -354,7 +647,7 @@ secrets: [CI_RELEASE_KEY]
     const o11y = await o11yBundle();
     expect(o11y.stale).toBe(false);
     expect(o11y.secrets.O11Y_CF_AE_API_TOKEN).toEqual({ value: 'rotated-token', version: 2 });
-    expect(await ciBundleRow()).toEqual({ stale: 1, fetched_at: firstCopy.fetched_at });
+    expect(await ciBundleRow()).toEqual({ ...firstCopy, stale: 1 });
     expect(warn).toHaveBeenCalledWith(
       'sts: /ci read failed; CI bundles keep their last copy, marked stale',
       expect.objectContaining({ environment: 'staging' })

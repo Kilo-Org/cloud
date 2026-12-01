@@ -6,12 +6,18 @@ import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlit
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
 import migrations from '../../drizzle.refresher/migrations';
-import { managerReferenceRefusedEvent, policyChangedEvent } from '../audit/events';
+import {
+  managerDuplicateValuesEvent,
+  managerReferenceRefusedEvent,
+  policyChangedEvent,
+} from '../audit/events';
 import { AuditLog } from '../audit/log';
+import { scanDuplicateValues } from '../bundle/duplicate-values';
 import {
   acceptFolderRead,
   FolderCopySchema,
   resolveWorkloadSecrets,
+  sharedReferenceTargets,
   type FolderCopy,
   type RefusedReference,
 } from '../bundle/resolve';
@@ -25,11 +31,11 @@ import {
   SNAPSHOT_FILL_MAX_AGE_MS,
   WEBHOOK_MERGE_WINDOW_MS,
 } from '../constants';
-import { createEncryptionKey, openJson, sealJson } from '../crypto/aes';
+import { createEncryptionKey, openJson, sealJson, type SealedPayload } from '../crypto/aes';
 import { loadOrCreateKey } from '../crypto/key-store';
 import * as schema from '../db/refresher-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
-import { InfisicalClient, type ManagerFolder } from '../infisical/client';
+import { InfisicalClient, type ManagerEntry, type ManagerFolder } from '../infisical/client';
 import { policyIndex } from '../policy';
 import type { PolicyIndex, PolicySnapshotEntry } from '../policy/load';
 import { PolicySnapshotSchema, bundleFolder, type Policy } from '../policy/schema';
@@ -78,10 +84,9 @@ type FolderOutcome =
   | { status: 'unchanged'; copy: FolderCopy }
   | {
       status: 'changed';
-      copy: FolderCopy;
+      entries: ManagerEntry[];
       etag: string | null;
       hidden: number;
-      newlyRefused: Array<RefusedReference & { keptLastGood: boolean }>;
     }
   | { status: 'unreachable'; detail: string; retryAfterMs: number | null };
 
@@ -113,7 +118,7 @@ function errorName(error: unknown): string {
  * after a failure of `/workloads` or `/shared`. A failed `/ci` read leaves CI bundles on their last
  * copy, marked stale, and holds back nothing else. Each read rebuilds every workload's bundle from
  * policy and pushes it to that workload's object. Concurrent reads, including the logins they need,
- * merge into one. It also owns the policy-change and refused-reference audit events. A stub can
+ * merge into one. It also owns the policy-change, reference and duplicate-value audit events. A stub can
  * call every prototype method, so everything but `ensureStarted`, `webhookSecret`,
  * `requestWebhookRefresh`, `buildBundle`, `refreshAll` and `alarm` is ECMAScript-private: no
  * caller reaches the folder seal key or the manager's folders.
@@ -130,6 +135,7 @@ export class RefresherDO extends DurableObject<Env> {
   readonly #policies: PolicyIndex;
   #pendingRead: Promise<ReadOutcome> | null = null;
   #sealKey: Promise<string> | null = null;
+  #lastInventory: string | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -272,7 +278,7 @@ export class RefresherDO extends DurableObject<Env> {
     const readsCi = this.#policies
       .forEnvironment(this.#config.environment)
       .some(policy => bundleFolder(policy).root === '/ci');
-    return readsCi ? ['/workloads', '/shared', '/ci'] : ['/workloads', '/shared'];
+    return readsCi ? ['/shared', '/workloads', '/ci'] : ['/shared', '/workloads'];
   }
 
   async #performRead(): Promise<ReadOutcome> {
@@ -294,35 +300,59 @@ export class RefresherDO extends DurableObject<Env> {
 
     const key = await this.#snapshotKey();
     const copies = new Map<ManagerFolder, FolderCopy>();
+    let targets: ReadonlyMap<string, ManagerEntry> | undefined;
+    const refusals: Array<RefusedReference & { keptLastGood: boolean }> = [];
+    const writes: { folder: ManagerFolder; etag: string | null; sealed: SealedPayload | null }[] =
+      [];
     for (const [folder, outcome] of reads) {
-      copies.set(folder, outcome.copy);
-      if (outcome.status === 'unchanged') {
-        this.#db
-          .update(schema.managerFolder)
-          .set({ fetchedAt: startedAt })
-          .where(eq(schema.managerFolder.folder, folder))
-          .run();
-        continue;
-      }
-      const sealed = await sealJson(key, outcome.copy);
-      this.#db
-        .insert(schema.managerFolder)
-        .values({ folder, etag: outcome.etag, fetchedAt: startedAt, ...sealed })
-        .onConflictDoUpdate({
-          target: schema.managerFolder.folder,
-          set: { etag: outcome.etag, fetchedAt: startedAt, ...sealed },
-        })
-        .run();
-      if (outcome.hidden > 0) {
+      const previous = stored.get(folder) ?? null;
+      const { copy, newlyRefused } = acceptFolderRead(
+        outcome.status === 'changed' ? outcome.entries : outcome.copy,
+        previous?.copy ?? null,
+        this.#config.manager.environmentSlug,
+        targets
+      );
+      copies.set(folder, copy);
+      if (folder === '/shared') targets = sharedReferenceTargets(copy);
+      for (const reference of newlyRefused) refusals.push(reference);
+      if (outcome.status === 'changed' && outcome.hidden > 0) {
         console.warn('sts: manager hid secret values from the STS identity', {
           environment: this.#config.environment,
           folder,
           hidden: outcome.hidden,
         });
       }
-      await this.#reportRefused(outcome.newlyRefused);
+      writes.push({
+        folder,
+        etag: outcome.status === 'changed' ? outcome.etag : (previous?.etag ?? null),
+        sealed:
+          outcome.status === 'unchanged' && copy === outcome.copy
+            ? null
+            : await sealJson(key, copy),
+      });
     }
-    this.#recordSuccess(startedAt);
+    // A fill opening stored copies must see the canonical and dependent rows from the same pass.
+    this.ctx.storage.transactionSync(() => {
+      for (const { folder, etag, sealed } of writes) {
+        if (sealed === null) {
+          this.#db
+            .update(schema.managerFolder)
+            .set({ fetchedAt: startedAt })
+            .where(eq(schema.managerFolder.folder, folder))
+            .run();
+        } else {
+          this.#db
+            .insert(schema.managerFolder)
+            .values({ folder, etag, fetchedAt: startedAt, ...sealed })
+            .onConflictDoUpdate({
+              target: schema.managerFolder.folder,
+              set: { etag, fetchedAt: startedAt, ...sealed },
+            })
+            .run();
+        }
+      }
+      this.#recordSuccess(startedAt);
+    });
 
     let ci: DatedCopy | null = null;
     const ciCopy = copies.get('/ci');
@@ -343,6 +373,8 @@ export class RefresherDO extends DurableObject<Env> {
         .where(eq(schema.refresherState.id, 1))
         .run();
     }
+    await this.#reportRefused(refusals);
+    if (ciFailure === null) await this.#reportDuplicateValues(copies.values());
     return {
       status: 'ok',
       view: {
@@ -364,29 +396,16 @@ export class RefresherDO extends DurableObject<Env> {
 
   async #readFolder(folder: ManagerFolder, stored: StoredFolder | null): Promise<FolderOutcome> {
     const previous = stored?.copy ?? null;
-    let read = await this.#client.readFolder(
-      folder,
-      previous === null ? null : (stored?.etag ?? null)
-    );
-    if (read.status === 'not_modified') {
-      if (previous !== null) return { status: 'unchanged', copy: previous };
-      read = await this.#client.readFolder(folder, null);
-      if (read.status === 'not_modified') {
-        return {
-          status: 'unreachable',
-          detail: 'manager answered 304 to an unconditional read',
-          retryAfterMs: null,
-        };
-      }
+    const etag = previous?.references === undefined ? null : (stored?.etag ?? null);
+    const read = await this.#client.readFolder(folder, etag);
+    if (read.status !== 'not_modified') {
+      return read.status === 'fresh' ? { ...read, status: 'changed' } : read;
     }
-    if (read.status === 'unreachable') return read;
-    const accepted = acceptFolderRead(read.entries, previous);
+    if (etag !== null && previous !== null) return { status: 'unchanged', copy: previous };
     return {
-      status: 'changed',
-      copy: accepted.copy,
-      etag: read.etag,
-      hidden: read.hidden,
-      newlyRefused: accepted.newlyRefused,
+      status: 'unreachable',
+      detail: 'manager answered 304 to an unconditional read',
+      retryAfterMs: null,
     };
   }
 
@@ -410,6 +429,23 @@ export class RefresherDO extends DurableObject<Env> {
       } catch (error) {
         console.error('sts: refused-reference audit append failed', { reason: errorName(error) });
       }
+    }
+  }
+
+  async #reportDuplicateValues(copies: Iterable<FolderCopy>): Promise<void> {
+    const inventory = scanDuplicateValues(copies);
+    const signature = JSON.stringify(inventory);
+    if (signature === this.#lastInventory) return;
+    const environment = this.#config.environment;
+    console.info('sts: manager duplicate values', { environment, count: inventory.groups.length });
+    try {
+      await this.#audit.append(
+        this.#stream,
+        managerDuplicateValuesEvent({ environment, ...inventory })
+      );
+      this.#lastInventory = signature;
+    } catch (error) {
+      console.error('sts: duplicate-value audit append failed', { reason: errorName(error) });
     }
   }
 

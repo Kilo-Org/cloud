@@ -198,6 +198,8 @@ export class BundleDO extends DurableObject<Env> {
           secrets: Object.entries(secrets).map(([name, secret]) => ({
             name,
             version: secret.version,
+            sharedTarget: secret.sharedTarget,
+            source: secret.source,
           })),
           missing,
           run: parsedRun.data,

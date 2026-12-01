@@ -6,7 +6,10 @@ import {
 import { z } from 'zod';
 
 /** A bundle's secrets as STS stores them: the manager id rides along for change detection. */
-export type BundleSecrets = Record<string, { value: string; version: number; id: string }>;
+export type BundleSecrets = Record<
+  string,
+  { value: string; version: number; id: string; sharedTarget?: string; source?: 'own' | 'shared' }
+>;
 
 export const BundleSecretsSchema: z.ZodType<BundleSecrets> = z.record(
   SecretNameSchema,
@@ -14,6 +17,8 @@ export const BundleSecretsSchema: z.ZodType<BundleSecrets> = z.record(
     value: z.string(),
     version: z.number().int().nonnegative(),
     id: z.string().min(1),
+    sharedTarget: SecretNameSchema.optional(),
+    source: z.enum(['own', 'shared']).optional(),
   })
 );
 

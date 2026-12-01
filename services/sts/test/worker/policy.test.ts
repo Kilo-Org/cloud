@@ -885,8 +885,18 @@ secrets: [KILOCODE_MAINTAINER_APP_KEY]
       );
       expect(resolved).toEqual({
         secrets: {
-          APP_ONE_SECRET: { value: 'ci-value', version: 1, id: '/ci/ci-release/APP_ONE_SECRET' },
-          SHARED_ONE: { value: 'shared-value', version: 1, id: '/shared/SHARED_ONE' },
+          APP_ONE_SECRET: {
+            value: 'ci-value',
+            version: 1,
+            id: '/ci/ci-release/APP_ONE_SECRET',
+            source: 'own',
+          },
+          SHARED_ONE: {
+            value: 'shared-value',
+            version: 1,
+            id: '/shared/SHARED_ONE',
+            source: 'shared',
+          },
         },
         missing: ['NESTED_ONE'],
       });

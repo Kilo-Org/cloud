@@ -4,6 +4,7 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import {
   RuntimeAuthorizationRevokedError,
   sealRuntimeAuthorization,
+  type RuntimeAuthorization,
 } from '@kilocode/worker-utils/runtime-authorization';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -79,29 +80,26 @@ function messageId(): string {
   return `msg_${hex}${suffix}`;
 }
 
-async function sealFor(
-  sessionId: string,
-  secret: string,
-  id = crypto.randomUUID()
-): Promise<string> {
+function authorizationFor(sessionId: string, id = crypto.randomUUID()): RuntimeAuthorization {
   const now = Date.now();
-  return sealRuntimeAuthorization(
-    {
-      version: 1,
-      id,
-      resourceKind: 'cloud-agent-next',
-      resourceId: sessionId,
-      userId: USER_ID,
-      authorizationUserId: USER_ID,
-      organizationId: ORG_ID,
-      issuedAt: new Date(now).toISOString(),
-      delegationExpiresAt: new Date(now + 60 * 60_000).toISOString(),
-      state: 'active',
-      bindings: { userPepperDigest: 'null', authorizationPepperDigest: 'null' },
-      source: { admissionSource: 'user' },
-    },
-    secret
-  );
+  return {
+    version: 1,
+    id,
+    resourceKind: 'cloud-agent-next',
+    resourceId: sessionId,
+    userId: USER_ID,
+    authorizationUserId: USER_ID,
+    organizationId: ORG_ID,
+    issuedAt: new Date(now).toISOString(),
+    delegationExpiresAt: new Date(now + 60 * 60_000).toISOString(),
+    state: 'active',
+    bindings: { userPepperDigest: 'null', authorizationPepperDigest: 'null' },
+    source: { admissionSource: 'user' },
+  };
+}
+
+function sealFor(sessionId: string, secret: string, id?: string): Promise<string> {
+  return sealRuntimeAuthorization(authorizationFor(sessionId, id), secret);
 }
 
 function metadata(input: {
@@ -1223,7 +1221,12 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         const expected =
           (changed ?? false) === (egressAudit ?? false)
             ? { success: true }
-            : { success: false, code: 'BAD_REQUEST', failureBoundary: 'registration' };
+            : {
+                success: false,
+                code: 'BAD_REQUEST',
+                failureBoundary: 'registration',
+                rejectionReason: 'intent_mismatch',
+              };
         for (const replay of [
           { metadata: changedMetadata, sandboxSelection: changedSelection },
           { metadata: registered, sandboxSelection: changedSelection },
@@ -1832,6 +1835,107 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       error: 'Invalid session metadata',
       failureBoundary: 'registration',
     });
+  });
+
+  it('distinguishes input, builder validation, credential upgrade and configuration rejections', async () => {
+    const sessionId = newSessionId();
+    const sessionStub = sessions.getByName(sessionId);
+    const registered = metadata({
+      sessionId,
+      kiloSessionId: kiloSessionId(),
+      sandboxId: await generateSandboxId(sessionId),
+    });
+    const input = {
+      metadata: registered,
+      sandboxSelection: { provider: 'cloudflare-containers' as const },
+    };
+    await expect(
+      sessionStub.registerSessionFromMetadata({ ...input, runtimeAuthorizationSeal: '' })
+    ).resolves.toMatchObject({
+      success: false,
+      code: 'BAD_REQUEST',
+      rejectionReason: 'invalid_input',
+    });
+    await expect(
+      sessionStub.registerSessionFromMetadata({
+        ...input,
+        sandboxSelection: { provider: 'cloudflare' },
+      })
+    ).resolves.toMatchObject({
+      success: false,
+      code: 'BAD_REQUEST',
+      rejectionReason: 'builder_validation_failed',
+    });
+    await expect(
+      sessionStub.registerSessionFromMetadata({
+        ...input,
+        metadata: { ...registered, auth: { ...registered.auth, kilocodeToken: 'legacy-token' } },
+      })
+    ).resolves.toMatchObject({
+      success: false,
+      code: 'BAD_REQUEST',
+      rejectionReason: 'credential_upgrade_required',
+    });
+    const workerUrl = await runInDurableObject(sessionStub, instance => {
+      const original = instance.env.WORKER_URL;
+      instance.env.WORKER_URL = '';
+      return original;
+    });
+    try {
+      await expect(sessionStub.registerSessionFromMetadata(input)).resolves.toMatchObject({
+        success: false,
+        code: 'BAD_REQUEST',
+        rejectionReason: 'builder_configuration_failed',
+      });
+      expect(await sessionStub.getMetadata()).toBeNull();
+    } finally {
+      await runInDurableObject(sessionStub, instance => {
+        instance.env.WORKER_URL = workerUrl;
+      });
+    }
+  });
+
+  it('distinguishes the four runtime authorization rejections without changing RPC codes', async () => {
+    const sessionId = newSessionId();
+    const stub = sessions.getByName(sessionId);
+    const input = {
+      metadata: metadata({
+        sessionId,
+        kiloSessionId: kiloSessionId(),
+        sandboxId: await generateSandboxId(sessionId),
+      }),
+      sandboxSelection: { provider: 'cloudflare-containers' as const },
+      runtimeAuthorizationSeal: 'invalid-seal',
+    };
+    const secret = 'test-nextauth-secret';
+    const authorization = authorizationFor(sessionId);
+    const revokedSeal = await sealRuntimeAuthorization(
+      { ...authorization, state: 'revoked' },
+      secret
+    );
+    for (const [nextAuthSecret, seal, code, rejectionReason] of [
+      ['', input.runtimeAuthorizationSeal, 'INTERNAL', 'authorization_unavailable'],
+      [secret, input.runtimeAuthorizationSeal, 'BAD_REQUEST', 'authorization_invalid'],
+      [secret, revokedSeal, 'BAD_REQUEST', 'authorization_revoked'],
+    ]) {
+      await runInDurableObject(stub, instance => {
+        instance.env.NEXTAUTH_SECRET = nextAuthSecret;
+      });
+      await expect(
+        stub.registerSessionFromMetadata({ ...input, runtimeAuthorizationSeal: seal })
+      ).resolves.toMatchObject({ success: false, code, rejectionReason });
+    }
+    await runInDurableObject(stub, (_instance, state) =>
+      state.storage.put('runtime_authorization', authorization)
+    );
+    await evictAllDurableObjects();
+    const reloaded = sessions.getByName(sessionId);
+    await expect(reloaded.registerSessionFromMetadata(input)).resolves.toMatchObject({
+      success: false,
+      code: 'BAD_REQUEST',
+      rejectionReason: 'authorization_already_installed',
+    });
+    expect(await reloaded.getMetadata()).toBeNull();
   });
 
   it('stores a runtime authorization seal and resolves unknown handles to null (H4)', async () => {

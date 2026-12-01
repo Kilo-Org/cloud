@@ -256,6 +256,7 @@ export async function handleRequest(
         ? bulkReadinessDeps(env, config, ctx)
         : null,
     importSsoPolicyEnabled: env.UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE === 'on',
+    guidedReplayEnabled: config.guidedMigration !== undefined,
     serviceTokens: mint.serviceTokens,
     canary,
     subjects: subjectDeps(env, ctx, config),

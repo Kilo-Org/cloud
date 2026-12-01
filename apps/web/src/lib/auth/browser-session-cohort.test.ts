@@ -76,8 +76,10 @@ test('an assignment is a signed id and a forged or edited value is refused', () 
   const value = assigned.setCookie?.split(';')[0]?.split('=')[1] ?? '';
   expect(readBrowserCohortId(cookie(cookieName, value), SECURE, SECRET)).toBe(assigned.id);
   expect(readBrowserCohortId(cookie(cookieName, value), SECURE, 'another-secret')).toBeNull();
-  const [id, mac] = value.split('.');
-  expect(readBrowserCohortId(cookie(cookieName, `${idInBucket(true)}.${mac}`), SECURE, SECRET)).toBeNull();
+  const [, mac] = value.split('.');
+  expect(
+    readBrowserCohortId(cookie(cookieName, `${idInBucket(true)}.${mac}`), SECURE, SECRET)
+  ).toBeNull();
   expect(readBrowserCohortId(cookie(cookieName, idInBucket(true)), SECURE, SECRET)).toBeNull();
 });
 

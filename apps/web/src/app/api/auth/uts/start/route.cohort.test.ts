@@ -2,7 +2,6 @@ import { NextRequest } from 'next/server';
 import {
   assignBrowserSessionCohort,
   browserCohortAttemptId,
-  browserCohortCookieName,
   browserCohortSubjectCookieName,
   mintBrowserCohortLaunch,
 } from '@/lib/auth/browser-session-cohort';

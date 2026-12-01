@@ -27,7 +27,6 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
   browserCohortBucket,
   browserCohortCookieName,
-  browserCohortLaunchCookieName,
   readBrowserCohortLaunch,
 } from './browser-session-cohort';
 import { MOVE_ACCOUNT_PATH } from './guided-migration-config';

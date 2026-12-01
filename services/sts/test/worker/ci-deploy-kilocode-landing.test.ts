@@ -1,5 +1,6 @@
 import { runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import shippedPolicy from '../../policy/ci-deploy-kilocode-landing.yaml';
 import { resolveWorkloadSecrets, type FolderCopy } from '../../src/bundle/resolve';
 import { BundleDO } from '../../src/dos/BundleDO';
 import { RefresherDO } from '../../src/dos/RefresherDO';
@@ -53,22 +54,11 @@ function verifier(environment: 'production' | 'staging' = 'production') {
   });
 }
 
-/** The shipped policy's shape in the staging test environment, so a bundle object can serve it. */
-const STAGING_POLICY = `
-workload: ${WORKLOAD}
-environments: [staging]
-identity:
-  kind: github-oidc
-  repository: ${REPOSITORY}
-  repositoryId: '1033243276'
-  repositoryOwnerId: '201822503'
-  environment: ${ENVIRONMENT}
-  refs: [refs/heads/main]
-  jobWorkflowRefs: [${WORKFLOW}]
-  events: [workflow_dispatch]
-secrets: [${TOKEN}]
-localOnlySecrets: [${TOKEN}]
-`;
+/** The shipped policy itself, moved to the staging test environment so a bundle object can serve it. */
+const STAGING_POLICY = shippedPolicy.replace(
+  'environments: [production]',
+  'environments: [staging]'
+);
 
 async function bundleWith(policies: PolicyIndex) {
   class PolicyRefresherDO extends RefresherDO {

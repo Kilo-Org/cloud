@@ -1064,6 +1064,10 @@ test('Vercel callers pass rollback secrets only to the selected legacy arm', () 
     VERCEL_TOKEN: 'VERCEL_TOKEN',
     AXIOM_ANNOTATION_TOKEN: 'AXIOM_ANNOTATION_TOKEN',
   };
+  const sources = ['', 'secret', 'sts'];
+  const combinations = sources.flatMap(production =>
+    sources.flatMap(staging => sources.map(decision => ({ production, staging, decision })))
+  );
   for (const [document, id, selector, mapping] of [
     [production, 'decide-apps', 'decision', decision],
     [staging, 'decide-apps', 'decision', decision],
@@ -1090,11 +1094,12 @@ test('Vercel callers pass rollback secrets only to the selected legacy arm', () 
   ]) {
     const job = document.jobs[id];
     assert.deepEqual(Object.keys(job.secrets).sort(), Object.keys(mapping).sort(), id);
-    for (const source of ['', 'secret', 'sts']) {
+    for (const selection of combinations) {
+      const source = selection[selector];
       const vars = {
-        VERCEL_CI_SECRET_SOURCE: selector === 'production' ? source : 'sts',
-        VERCEL_CI_SECRET_SOURCE_STAGING: selector === 'staging' ? source : 'sts',
-        VERCEL_DECISION_SECRET_SOURCE: selector === 'decision' ? source : 'sts',
+        VERCEL_CI_SECRET_SOURCE: selection.production,
+        VERCEL_CI_SECRET_SOURCE_STAGING: selection.staging,
+        VERCEL_DECISION_SECRET_SOURCE: selection.decision,
       };
       for (const ref of ['refs/heads/main', 'refs/heads/feature']) {
         const selected = source === 'sts' && (selector === 'decision' || ref === 'refs/heads/main');
@@ -3429,6 +3434,21 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     const axiomRead = promoteSteps.find(step => step.id === 'sts_axiom');
     const annotated = contextFor({ productionSource: 'sts' });
     const unannotated = contextFor({ productionSource: 'sts', annotationDataset: '' });
+    const verifyPromotionRead = condition => {
+      assert.equal(evaluate(condition, annotated), true);
+      assert.equal(evaluate(condition, unannotated), true);
+      assert.equal(evaluate(condition, contextFor({ productionSource: 'secret' })), false);
+      assert.equal(evaluate(condition, contextFor({ productionSource: '' })), false);
+      assert.equal(
+        evaluate(condition, contextFor({ productionSource: 'sts', ref: 'refs/heads/feature' })),
+        false
+      );
+    };
+    verifyPromotionRead(tokenRead.if);
+    assert.throws(
+      () => verifyPromotionRead("github.ref == 'refs/heads/main'"),
+      assert.AssertionError
+    );
     assert.equal(envValue(promote.jobs.promote.environment, annotated), 'production');
     assert.equal(
       envValue(promote.jobs.promote.environment, unannotated),

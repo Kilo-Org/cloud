@@ -15,6 +15,7 @@ const dispatchCore = vi.mocked(dispatchInternalPushCore);
 
 const DISPATCH_PATH = '/internal/v1/dispatch';
 const METADATA_PATH = '/.well-known/oauth-protected-resource/internal';
+const ORIGIN = 'http://127.0.0.1:8765';
 const ISSUER = STS_ISSUERS.production;
 const JWKS_URL = `${ISSUER}/.well-known/jwks.json`;
 const LOW_BALANCE_SCOPE = 'notifications:low-balance.dispatch';
@@ -23,7 +24,7 @@ const LEGACY_SECRET = 'legacy-internal-value';
 const STS_MODE = {
   INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
   STS_ENVIRONMENT: 'production',
-  STS_RESOURCE_ORIGIN: 'https://notifications.kiloapps.io',
+  STS_RESOURCE_ORIGIN: ORIGIN,
 };
 /** The gateway contract's own switch; absent by default, as production has it today. */
 const LOW_BALANCE_DUAL = { LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: 'legacy-and-sts' };
@@ -71,7 +72,7 @@ async function bearer(workload: string, scope: string, overrides: Record<string,
   });
 }
 
-function stsEnv(vars: Record<string, string> = {}) {
+function stsEnv(vars: Record<string, string | undefined> = {}) {
   return { ...env, WORKER_ENV: 'development', ...STS_MODE, ...vars };
 }
 
@@ -79,7 +80,7 @@ async function send(
   serviceEnv: object,
   init: { body: unknown; credentials?: Record<string, string> }
 ) {
-  const request = new Request(`https://notifications.kiloapps.io${DISPATCH_PATH}`, {
+  const request = new Request(`${ORIGIN}${DISPATCH_PATH}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...init.credentials },
     body: JSON.stringify(init.body),
@@ -92,7 +93,7 @@ async function send(
 }
 
 async function metadata(serviceEnv: object) {
-  const request = new Request(`https://notifications.kiloapps.io${METADATA_PATH}`);
+  const request = new Request(`${ORIGIN}${METADATA_PATH}`);
   const ctx = createExecutionContext();
   const response = await new NotificationsService(ctx, serviceEnv as never).fetch(request);
   const body: unknown = await response.json().catch(() => null);
@@ -101,7 +102,7 @@ async function metadata(serviceEnv: object) {
 }
 
 describe('POST /internal/v1/dispatch with the gateway switch dormant', () => {
-  it.each([undefined, '', 'legacy-only', 'sts-only'])(
+  it.each([undefined, '', 'legacy-only', 'sts-only', 'LEGACY-AND-STS'])(
     'refuses the gateway scope while %s enables no contract for it',
     async value => {
       const vars = value === undefined ? {} : { LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: value };
@@ -116,17 +117,39 @@ describe('POST /internal/v1/dispatch with the gateway switch dormant', () => {
         body: { error: 'insufficient_scope', scope: INTERNAL_CALL_SCOPE },
       });
       expect(dispatchCore).not.toHaveBeenCalled();
+      expect(await metadata(stsEnv(vars))).toMatchObject({
+        status: 200,
+        body: { resource: `${ORIGIN}/internal`, scopes_supported: [INTERNAL_CALL_SCOPE] },
+      });
     }
   );
 
-  it('does not advertise the gateway scope in discovery', async () => {
-    const result = await metadata(stsEnv());
+  it('defaults to the legacy credential and publishes no STS discovery when both selectors are absent', async () => {
+    const defaults = stsEnv({ INTERNAL_CREDENTIAL_ACCEPT: undefined });
+    expect(await metadata(defaults)).toMatchObject({ status: 404 });
 
-    expect(result.status).toBe(200);
-    expect(result.body).toMatchObject({
-      resource: 'https://notifications.kiloapps.io/internal',
-      scopes_supported: [INTERNAL_CALL_SCOPE],
-    });
+    vi.spyOn(env.INTERNAL_API_SECRET, 'get').mockResolvedValue(LEGACY_SECRET);
+    for (const [workload, scope] of [
+      ['ai-gateway', LOW_BALANCE_SCOPE],
+      ['web', INTERNAL_CALL_SCOPE],
+    ] as const) {
+      expect(
+        await send(defaults, {
+          body: LOW_BALANCE_BODY,
+          credentials: { authorization: `Bearer ${await bearer(workload, scope)}` },
+        })
+      ).toMatchObject({ status: 401 });
+    }
+    expect(dispatchCore).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+
+    expect(
+      await send(defaults, {
+        body: LOW_BALANCE_BODY,
+        credentials: { 'X-Internal-Secret': LEGACY_SECRET },
+      })
+    ).toMatchObject({ status: 200 });
+    expect(dispatchCore).toHaveBeenCalledOnce();
   });
 
   it("keeps the web app's every-kind STS dispatch and the legacy secret", async () => {
@@ -172,6 +195,104 @@ describe('POST /internal/v1/dispatch with the gateway switch dual', () => {
     });
     expect(dispatchCore).toHaveBeenCalledOnce();
     expect(dispatchCore.mock.calls[0]?.[0]).toMatchObject({ kind: 'low_balance' });
+  });
+
+  it.each(['legacy-only', 'disabled'])(
+    'keeps Gateway admission and discovery with Web %s',
+    async mode => {
+      const vars = stsEnv({ ...LOW_BALANCE_DUAL, INTERNAL_CREDENTIAL_ACCEPT: mode });
+      const readLegacy = vi.spyOn(env.INTERNAL_API_SECRET, 'get').mockResolvedValue(LEGACY_SECRET);
+      const gatewayBearer = `bEaReR  ${await bearer('ai-gateway', LOW_BALANCE_SCOPE)}`;
+      const webBearer = `Bearer ${await bearer('web', INTERNAL_CALL_SCOPE)}`;
+
+      expect(
+        await send(vars, { body: LOW_BALANCE_BODY, credentials: { authorization: gatewayBearer } })
+      ).toMatchObject({ status: 200 });
+      expect(readLegacy).not.toHaveBeenCalled();
+
+      expect(
+        await send(vars, { body: LOW_BALANCE_BODY, credentials: { authorization: webBearer } })
+      ).toMatchObject({ status: 401 });
+      expect(
+        await send(vars, {
+          body: LOW_BALANCE_BODY,
+          credentials: { 'X-Internal-Secret': LEGACY_SECRET },
+        })
+      ).toMatchObject({ status: mode === 'legacy-only' ? 200 : 401 });
+      expect(dispatchCore).toHaveBeenCalledTimes(mode === 'legacy-only' ? 2 : 1);
+
+      expect(await metadata(vars)).toMatchObject({
+        status: 200,
+        body: { resource: `${ORIGIN}/internal`, scopes_supported: [LOW_BALANCE_SCOPE] },
+      });
+    }
+  );
+
+  it('refuses the Gateway scope signed by a key outside the trusted JWKS', async () => {
+    const vars = stsEnv({ ...LOW_BALANCE_DUAL, INTERNAL_CREDENTIAL_ACCEPT: 'legacy-only' });
+    const untrustedSigner = await testSigner(signer.kid);
+    const token = await signToken(
+      untrustedSigner,
+      serviceClaims({
+        issuer: ISSUER,
+        workload: 'ai-gateway',
+        audience: 'notifications',
+        scope: LOW_BALANCE_SCOPE,
+      })
+    );
+
+    expect(
+      await send(vars, {
+        body: LOW_BALANCE_BODY,
+        credentials: { authorization: `Bearer ${token}` },
+      })
+    ).toMatchObject({ status: 401, body: { error: 'invalid_token' } });
+    expect(dispatchCore).not.toHaveBeenCalled();
+  });
+
+  it('refuses a wrong audience and mixed credentials without trying the Web legacy secret', async () => {
+    const vars = stsEnv({ ...LOW_BALANCE_DUAL, INTERNAL_CREDENTIAL_ACCEPT: 'legacy-only' });
+    const readLegacy = vi.spyOn(env.INTERNAL_API_SECRET, 'get').mockResolvedValue(LEGACY_SECRET);
+    const wrongAudience = await bearer('ai-gateway', LOW_BALANCE_SCOPE, { aud: 'ai-gateway' });
+
+    expect(
+      await send(vars, {
+        body: LOW_BALANCE_BODY,
+        credentials: { authorization: `Bearer ${wrongAudience}` },
+      })
+    ).toEqual({ status: 403, body: { error: 'insufficient_scope', scope: LOW_BALANCE_SCOPE } });
+    expect(
+      await send(vars, {
+        body: LOW_BALANCE_BODY,
+        credentials: {
+          authorization: `Bearer ${wrongAudience}`,
+          'X-Internal-Secret': LEGACY_SECRET,
+        },
+      })
+    ).toEqual({ status: 400, body: { error: 'invalid_request' } });
+    expect(readLegacy).not.toHaveBeenCalled();
+    expect(dispatchCore).not.toHaveBeenCalled();
+  });
+
+  it('does not select the Gateway contract from an over-limit signed bearer', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const token = await bearer('ai-gateway', LOW_BALANCE_SCOPE, { padding: 'x'.repeat(8_192) });
+    const result = await send(dual(), {
+      body: LOW_BALANCE_BODY,
+      credentials: { authorization: `Bearer ${token}` },
+    });
+
+    expect(result.status).toBe(401);
+    expect(warn.mock.calls.map(call => String(call[0]))).toContain(
+      JSON.stringify({
+        event: 'internal_receiver_sts_refused',
+        receiver: 'notifications',
+        route: 'dispatch',
+        status: 401,
+        reason: 'credential_too_long',
+      })
+    );
+    expect(dispatchCore).not.toHaveBeenCalled();
   });
 
   it('keeps the web app on notifications:internal.call for every dispatch kind', async () => {
@@ -268,7 +389,7 @@ describe('POST /internal/v1/dispatch with the gateway switch dual', () => {
 
     expect(result.status).toBe(200);
     expect(result.body).toMatchObject({
-      resource: 'https://notifications.kiloapps.io/internal',
+      resource: `${ORIGIN}/internal`,
       scopes_supported: [INTERNAL_CALL_SCOPE, LOW_BALANCE_SCOPE],
     });
   });

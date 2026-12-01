@@ -2,6 +2,8 @@ import { STS_ISSUERS, StsEnvironmentSchema, type StsEnvironment } from '@kilocod
 import { createVerifier, failureResponse, httpJwksSource, type Verifier } from '@kilocode/verify';
 import { observeInternalAuth, type InternalAuthSink } from './internal-auth-observation';
 
+export { peekBearerScope } from '@kilocode/verify';
+
 /**
  * The receiving side of a web -> Worker internal route (design 6.5, decision D59): the shared
  * internal API secret moves to an STS service token, one route at a time, behind the receiver's

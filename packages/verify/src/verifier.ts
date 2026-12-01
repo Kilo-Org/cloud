@@ -13,6 +13,7 @@ import {
   type Actor,
   type StsScopeRegistry,
 } from '@kilocode/sts-contracts';
+import { decodeJwt } from 'jose';
 import { z } from 'zod';
 import { createBootstrap, type Bootstrap, type UtsBootstrapSource } from './bootstrap';
 import { createFailures, type FailureReason, type VerifyFailure } from './failure';
@@ -258,6 +259,19 @@ const ConfigSchema = z.object({
 export const MAX_AUTHORIZATION_LENGTH = 8_192;
 
 const BEARER = /^Bearer +([^\s]+) *$/i;
+
+/** A bounded, unverified routing hint. Never use it to authorize a caller. */
+export function peekBearerScope(authorization: string | null): string | null {
+  if (authorization === null || authorization.length > MAX_AUTHORIZATION_LENGTH) return null;
+  const token = BEARER.exec(authorization)?.[1];
+  if (token === undefined) return null;
+  try {
+    const { scope } = decodeJwt(token);
+    return typeof scope === 'string' ? scope : null;
+  } catch {
+    return null;
+  }
+}
 
 const LOWERCASE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 

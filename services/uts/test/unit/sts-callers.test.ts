@@ -7,6 +7,9 @@ import {
   UTS_AUTHORITY_SCOPE,
   UTS_BOT_TOKEN_MINT_SCOPE,
   UTS_ENDPOINTS,
+  UTS_GUIDED_CLAIM_SCOPE,
+  UTS_GUIDED_RESUME_SCOPE,
+  UTS_GUIDED_START_SCOPE,
   UTS_TOKEN_EXCHANGE_ACTOR,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
   type UtsEnvironment,
@@ -122,6 +125,35 @@ describe('deployed STS callers', () => {
       resetStsCallerVerifier();
     }
   });
+
+  it.each(['staging', 'production'] as const)(
+    'requires the exact Web workload and action on guided routes in %s',
+    async environment => {
+      const { serviceTokens } = callers(environment);
+      const start = await stsToken('web', UTS_GUIDED_START_SCOPE, { environment });
+      const claim = await stsToken('web', UTS_GUIDED_CLAIM_SCOPE, { environment });
+      const resume = await stsToken('web', UTS_GUIDED_RESUME_SCOPE, { environment });
+      const unrelated = await stsToken('cloud-agent', UTS_GUIDED_CLAIM_SCOPE, { environment });
+      expect(await serviceTokens(`Bearer ${start}`, UTS_GUIDED_START_SCOPE)).toMatchObject({
+        status: 'verified',
+      });
+      expect(await serviceTokens(`Bearer ${claim}`, UTS_GUIDED_CLAIM_SCOPE)).toMatchObject({
+        status: 'verified',
+      });
+      expect(await serviceTokens(`Bearer ${resume}`, UTS_GUIDED_RESUME_SCOPE)).toMatchObject({
+        status: 'verified',
+      });
+      expect(await serviceTokens(`Bearer ${claim}`, UTS_GUIDED_RESUME_SCOPE)).toMatchObject({
+        status: 'insufficient_scope',
+      });
+      expect(await serviceTokens(`Bearer ${start}`, UTS_GUIDED_CLAIM_SCOPE)).toMatchObject({
+        status: 'insufficient_scope',
+      });
+      expect(await serviceTokens(`Bearer ${unrelated}`, UTS_GUIDED_CLAIM_SCOPE)).toMatchObject({
+        status: 'workload_refused',
+      });
+    }
+  );
 
   it('keeps production closed on every other internal scope, for another workload, and on the exchange', async () => {
     const { serviceTokens, stsCallers } = callers('production');

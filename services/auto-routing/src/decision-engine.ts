@@ -2,6 +2,7 @@ import {
   rankCandidates,
   taxonomyRouteKey,
   DEFAULT_AUTO_ROUTING_MODE,
+  MAX_ROUTING_RECORD_CANDIDATES,
   isVirtualAutoModelId,
   type AutoRoutingDecision,
   type AutoRoutingMode,
@@ -282,9 +283,6 @@ export function isLowConfidence(
   );
 }
 
-// Bounds the candidate list a decision reports; the engine itself ranks every candidate.
-export const MAX_REPORTED_SELECTION_CANDIDATES = 10;
-
 /** What the fresh pick of one engine run chose from, as the engine saw it. */
 export type DecisionSelection = {
   effectiveMode: AutoRoutingMode;
@@ -388,7 +386,7 @@ export function computeDecision(
             ? 'no_candidate_meets_threshold'
             : null,
       freshPick: pairOf(pickedSelection),
-      candidates: selectionCandidates.slice(0, MAX_REPORTED_SELECTION_CANDIDATES).map(c => ({
+      candidates: selectionCandidates.slice(0, MAX_ROUTING_RECORD_CANDIDATES).map(c => ({
         model: c.model,
         variant: candidateVariant(c),
         accuracy: c.accuracy,

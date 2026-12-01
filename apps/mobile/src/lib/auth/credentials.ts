@@ -15,6 +15,7 @@ import {
 import { deleteStoredValue, writeStoredValue } from '@/lib/auth/secure-store-value';
 import { isSignOutTeardownActive, setActiveToken } from '@/lib/auth/token-owner';
 import { sendRefreshRequest } from '@/lib/auth/refresh-request';
+import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { chainSave } from '@/lib/hooks/save-chain';
 import { isProtectedDataAvailable } from '@/lib/protected-data';
 import { AUTH_TOKEN_KEY, REFRESH_TOKEN_KEY, TOKEN_EXPIRES_AT_KEY } from '@/lib/storage-keys';
@@ -304,6 +305,9 @@ export async function persistSignInCredentialsAtEpoch(
 }
 
 export async function performRefresh(): Promise<RefreshOutcome> {
+  if (MOBILE_USES_UTS) {
+    return { kind: 'unreadable' };
+  }
   if (refreshPromise) {
     const outcome = await refreshPromise;
     return outcome;

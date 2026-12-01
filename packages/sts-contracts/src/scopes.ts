@@ -338,6 +338,18 @@ export const STS_CODE_REVIEW_RETRY_FRESH = {
   scope: 'code-review:review.retry-fresh',
 } as const;
 
+/** The web app dispatches a user data export; the user assertion is verified separately. */
+export const STS_USER_DATA_EXPORT_DISPATCH = {
+  audience: 'user-data-export',
+  scope: 'user-data-export:internal.dispatch',
+} as const;
+
+/** The web app requests a download URL for a user data export. */
+export const STS_USER_DATA_EXPORT_DOWNLOAD = {
+  audience: 'user-data-export',
+  scope: 'user-data-export:internal.download',
+} as const;
+
 /**
  * The web app invalidates a user's session access at Session Ingest's service-only
  * `POST /internal/session-access/invalidate`. Only the `web` workload may send it. UTS's user
@@ -680,6 +692,21 @@ export const STS_UTS_ACCOUNTS_READ = {
   scope: 'uts:accounts.read',
 } as const;
 
+export const STS_UTS_ACCOUNTS_GUIDED_START = {
+  audience: 'uts',
+  scope: 'uts:accounts.guided.start',
+} as const;
+
+export const STS_UTS_ACCOUNTS_GUIDED_CLAIM = {
+  audience: 'uts',
+  scope: 'uts:accounts.guided.claim',
+} as const;
+
+export const STS_UTS_ACCOUNTS_GUIDED_RESUME = {
+  audience: 'uts',
+  scope: 'uts:accounts.guided.resume',
+} as const;
+
 /**
  * The pilot pair (decision D6c): usage-ingest's canary calls the web app and the web app calls
  * usage-ingest back, each with a token of the other's canary scope. `canary` holds only the
@@ -749,6 +776,9 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       'uts:bot-token.mint',
       STS_UTS_ACCOUNTS_IMPORT.scope,
       STS_UTS_ACCOUNTS_READ.scope,
+      STS_UTS_ACCOUNTS_GUIDED_START.scope,
+      STS_UTS_ACCOUNTS_GUIDED_CLAIM.scope,
+      STS_UTS_ACCOUNTS_GUIDED_RESUME.scope,
     ],
   },
   [STS_SECURE_PROXY_FORWARD.audience]: { scopes: [STS_SECURE_PROXY_FORWARD.scope] },
@@ -796,6 +826,9 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_CODE_REVIEW_CANCEL.scope,
       STS_CODE_REVIEW_RETRY_FRESH.scope,
     ],
+  },
+  'user-data-export': {
+    scopes: [STS_USER_DATA_EXPORT_DISPATCH.scope, STS_USER_DATA_EXPORT_DOWNLOAD.scope],
   },
   'session-ingest': {
     scopes: [STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE.scope],

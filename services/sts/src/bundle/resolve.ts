@@ -170,15 +170,16 @@ export function acceptFolderRead(
 
 /**
  * Resolves each name a workload's policy grants: its own folder first (`/workloads/<workload>`, or
- * `/ci/<workload>` for a GitHub policy), then `/shared` (design 4.2). Secrets in deeper folders are
- * never served. `own` is the copy of the root folder that holds `ownPath`.
+ * `/ci/<workload>` for a GitHub policy), then `/shared` unless the grant is local-only. Secrets in
+ * deeper folders are never served. `own` is the copy of the root folder that holds `ownPath`.
  */
 export function resolveWorkloadSecrets(
   ownPath: string,
   names: readonly string[],
   own: FolderCopy,
   shared: FolderCopy,
-  aliases: SecretAliases | undefined
+  aliases: SecretAliases | undefined,
+  localOnlySecrets?: readonly string[]
 ): { secrets: BundleSecrets; missing: string[] } {
   const ownEntries = new Map<string, ServedEntry | null>();
   const requiredTargets = new Map<string, string>();
@@ -202,11 +203,13 @@ export function resolveWorkloadSecrets(
   const missing: string[] = [];
   for (const name of names) {
     const local = ownEntries.get(name);
-    const entry = local === undefined ? common.get(name) : local;
+    const localOnly = localOnlySecrets?.includes(name) === true;
+    const entry = local === undefined && !localOnly ? common.get(name) : local;
     const required = requiredTargets.get(name) ?? entry?.sharedTarget;
     if (
       entry === undefined ||
       entry === null ||
+      (localOnly && entry.sharedTarget !== undefined) ||
       entry.value.includes(REFERENCE_PREFIX) ||
       (required !== undefined && aliases?.[name] !== required) ||
       (entry.sharedTarget !== undefined && aliases?.[name] !== entry.sharedTarget)

@@ -1,7 +1,13 @@
 import 'server-only';
 import { createHash } from 'node:crypto';
-import { eq } from 'drizzle-orm';
-import { kilocode_users, passkey_credentials, user_auth_provider } from '@kilocode/db/schema';
+import { and, eq, isNotNull, sql } from 'drizzle-orm';
+import {
+  kilocode_users,
+  passkey_credentials,
+  user_auth_provider,
+  uts_auth_import_handoffs as proofHolds,
+  uts_mailbox_proof_corrections,
+} from '@kilocode/db/schema';
 import {
   isSoftDeletedBlockedReason,
   isDeletionInProgressBlockedReason,
@@ -20,6 +26,7 @@ import {
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { verifiedProviderEmail } from '@kilocode/web-shared/lib/user/verified-provider-email';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { MAILBOX_OBSERVATION_WINDOW_MS, utsAuthMethodProofSchema } from './auth-method-proof';
 
 type ImportedIdentity = AccountImportRequest['verified_identities'][number];
 
@@ -47,6 +54,8 @@ export type AccountSnapshotRefusal =
         | 'invalid_primary_email'
         | 'sso_domain_required'
         | 'sso_policy_misconfigured'
+        | 'mailbox_proof_pending'
+        | 'mailbox_proof_correction_pending'
         | 'too_many_identities'
         | 'too_many_passkeys'
         | 'unsupported_passkey';
@@ -55,7 +64,12 @@ export type AccountSnapshotRefusal =
 function identityFor(
   row: Pick<
     typeof user_auth_provider.$inferSelect,
-    'provider' | 'provider_account_id' | 'email' | 'hosted_domain' | 'created_at'
+    | 'provider'
+    | 'provider_account_id'
+    | 'email'
+    | 'hosted_domain'
+    | 'created_at'
+    | 'uts_import_proof'
   >
 ): ImportedIdentity | IdentityRefusal {
   // Other providers may have pairwise subjects; a shared issuer alone is not continuity.
@@ -70,13 +84,28 @@ function identityFor(
   )
     return 'unsupported_provider';
   let subject = row.provider_account_id;
-  let verifiedEmail = verifiedProviderEmail(row);
+  let hostedDomain = row.hosted_domain;
+  let verifiedEmail: string | null = null;
+  if (provider === 'email' || row.uts_import_proof === null) {
+    verifiedEmail = verifiedProviderEmail(row);
+  } else {
+    // An observed refusal or a removed claim must not fall back to older mailbox evidence.
+    const proof = utsAuthMethodProofSchema.safeParse(row.uts_import_proof).data;
+    const verified = proof?.verifiedEmail ? getDeliveredEmailAddress(proof.verifiedEmail) : null;
+    if (
+      proof?.provider === provider &&
+      proof.providerAccountId === subject &&
+      proof.subject === subject &&
+      verified !== null &&
+      verified === getDeliveredEmailAddress(row.email)
+    ) {
+      verifiedEmail = verified;
+      hostedDomain = proof.googleHostedDomain ?? null;
+    }
+  }
   if (provider === 'google' && verifiedEmail !== null) {
-    // Only the provider row can carry this credential's hd claim. Legacy Web stores the personal
-    // account marker (or null) when the claim is absent.
-    const domain = row.hosted_domain;
     const hasHostedDomain =
-      !!domain && domain !== hosted_domain_specials.non_workspace_google_account;
+      !!hostedDomain && hostedDomain !== hosted_domain_specials.non_workspace_google_account;
     if (!googleEmailIsAuthoritative(verifiedEmail, hasHostedDomain)) verifiedEmail = null;
   }
   if (provider === 'email') {
@@ -139,6 +168,17 @@ export async function loadUtsAccountSnapshot(
       ) {
         return { outcome: 'no_available_account', reason: 'account_deletion_requested' } as const;
       }
+      // Receipt cleanup and disabling producers do not retire an accepted correction obligation.
+      const correction = await tx.query.uts_mailbox_proof_corrections.findFirst({
+        where: eq(uts_mailbox_proof_corrections.user_id, userId),
+        columns: { id: true },
+      });
+      if (correction) {
+        return {
+          outcome: 'unsupported_snapshot',
+          reason: 'mailbox_proof_correction_pending',
+        } as const;
+      }
       const primaryEmail = getDeliveredEmailAddress(user.google_user_email);
       const domain = getLowerDomainFromEmail(primaryEmail);
       // A one-time import cannot reproduce the authority of an SSO-managed account.
@@ -160,17 +200,50 @@ export async function loadUtsAccountSnapshot(
           email: true,
           hosted_domain: true,
           created_at: true,
+          uts_import_proof: true,
         },
         limit: 33,
       });
       if (methods.length > 32) {
         return { outcome: 'unsupported_snapshot', reason: 'too_many_identities' } as const;
       }
+      const holds = await tx
+        .select({
+          provider: proofHolds.receipt_provider,
+          method: proofHolds.receipt_method,
+          pending: sql<boolean>`bool_or(${proofHolds.hold_until} > now())`,
+          observedAt: sql<string>`max(${proofHolds.receipt_at})::text`,
+        })
+        .from(proofHolds)
+        .where(
+          and(
+            eq(proofHolds.user_id, userId),
+            eq(proofHolds.cancelled, false),
+            isNotNull(proofHolds.receipt_at)
+          )
+        )
+        .groupBy(proofHolds.receipt_provider, proofHolds.receipt_method);
+      if (holds.some(hold => hold.pending)) {
+        return { outcome: 'unsupported_snapshot', reason: 'mailbox_proof_pending' } as const;
+      }
       const identities: ImportedIdentity[] = [];
       for (const row of methods) {
         const identity = identityFor(row);
         if (typeof identity === 'string') {
           return { outcome: 'unsupported_snapshot', reason: identity } as const;
+        }
+        const hold = holds.find(
+          candidate =>
+            candidate.provider === row.provider && candidate.method === row.provider_account_id
+        );
+        const proof = hold && utsAuthMethodProofSchema.safeParse(row.uts_import_proof).data;
+        if (
+          hold &&
+          (!proof ||
+            Date.parse(proof.observedAt) <=
+              Date.parse(hold.observedAt) + MAILBOX_OBSERVATION_WINDOW_MS)
+        ) {
+          identity.verified_email = null;
         }
         identities.push(identity);
       }

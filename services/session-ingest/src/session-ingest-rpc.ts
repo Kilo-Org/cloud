@@ -1017,7 +1017,8 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         organizationId: cli_sessions_v2.organization_id,
         name: cloud_agent_worktrees.name,
         gitUrl: canonicalGitUrl,
-        gitBranch: sql<
+        worktreeGitBranch: cloud_agent_worktrees.git_branch,
+        rootSessionGitBranch: sql<
           string | null
         >`(array_agg(${cli_sessions_v2.git_branch} order by ${cli_sessions_v2.created_at}, ${cli_sessions_v2.session_id}) filter (where ${cli_sessions_v2.git_branch} is not null))[1]`,
         profileId: sql<
@@ -1056,6 +1057,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         cli_sessions_v2.kilo_user_id,
         cli_sessions_v2.organization_id,
         cloud_agent_worktrees.name,
+        cloud_agent_worktrees.git_branch,
         cloud_agent_worktrees.created_at,
         cloud_agent_worktrees.updated_at,
         cloud_agent_worktrees.deletion_started_at
@@ -1089,7 +1091,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         name: row.name,
         repositoryProvider: repositoryProvider(row.gitUrl),
         gitUrl: safeGitUrl(row.gitUrl),
-        gitBranch: safeGitBranch(row.gitBranch),
+        gitBranch: safeGitBranch(row.worktreeGitBranch) ?? safeGitBranch(row.rootSessionGitBranch),
         profileId: row.profileId,
         deletionState: row.deletionStartedAt === null ? 'active' : 'deleting',
         created: databaseTimestampToMilliseconds(row.createdAt),

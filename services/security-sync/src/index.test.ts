@@ -1,4 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fileURLToPath } from 'node:url';
+import { unstable_readConfig } from 'wrangler';
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { generateKeyPairSync, sign } from 'node:crypto';
 import type { BundleBinding } from '@kilocode/secrets-client';
 import {
   createOrFindSecurityAgentCommandByOperationKey,
@@ -1751,7 +1755,7 @@ type RouteVars = {
 
 /** A fresh STS binding per call: the reader keeps one bundle per binding for the isolate. */
 function routeEnv(
-  vars: RouteVars,
+  vars: RouteVars | Record<string, unknown>,
   bundle: BundleResult = bundleWith({ INTERNAL_API_SECRET: BUNDLE_KEY })
 ) {
   const getBundle = vi.fn<BundleBinding['getBundle']>(async () => bundle);
@@ -1777,6 +1781,107 @@ function routeRequest(path: string, key?: string): Request {
     body: 'not-json',
   });
 }
+
+const wranglerConfig = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href);
+const productionOrigin = 'https://security-sync.kilosessions.ai';
+
+describe('production command receiver configuration', () => {
+  it('advertises only the Web command scopes and keeps dev legacy-only', async () => {
+    const { vars } = unstable_readConfig({ config: wranglerConfig });
+    expect(vars).toMatchObject({
+      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      STS_ENVIRONMENT: 'production',
+      STS_RESOURCE_ORIGIN: productionOrigin,
+      SECRETS_SOURCE: 'sts',
+    });
+    const { env, getBundle, storeGet } = routeEnv(vars);
+    const request = new Request(`${productionOrigin}/.well-known/oauth-protected-resource`);
+    const metadata = await worker.fetch(request, env);
+    expect(metadata.status).toBe(200);
+    await expect(metadata.json()).resolves.toEqual({
+      resource: productionOrigin,
+      authorization_servers: [STS_ISSUERS.production],
+      bearer_methods_supported: ['header'],
+      scopes_supported: [
+        'security-sync:manual-sync.enqueue',
+        'security-sync:dismiss-finding.enqueue',
+      ],
+    });
+    expect(getBundle).not.toHaveBeenCalled();
+    expect(storeGet).not.toHaveBeenCalled();
+
+    const dev = unstable_readConfig({ config: wranglerConfig, env: 'dev' });
+    expect(dev.vars).not.toHaveProperty('INTERNAL_CREDENTIAL_ACCEPT');
+    expect(dev.vars).not.toHaveProperty('STS_ENVIRONMENT');
+    expect(dev.vars).not.toHaveProperty('STS_RESOURCE_ORIGIN');
+    expect((await worker.fetch(request, routeEnv(dev.vars).env)).status).toBe(404);
+  });
+
+  it('admits both credential families separately on both production command routes', async () => {
+    const { vars } = unstable_readConfig({ config: wranglerConfig });
+    const issuer = STS_ISSUERS.production;
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+    const kid = 'security-sync-test';
+    const jwk = { ...publicKey.export({ format: 'jwk' }), kid, alg: 'EdDSA', use: 'sig' };
+    const fetchJwks = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      expect(input).toBe(`${issuer}/.well-known/jwks.json`);
+      return Response.json({ keys: [jwk] });
+    });
+    try {
+      for (const [path, scope] of [
+        ['/internal/manual-sync', 'security-sync:manual-sync.enqueue'],
+        ['/internal/dismiss-finding', 'security-sync:dismiss-finding.enqueue'],
+      ] as const) {
+        const { env, getBundle, storeGet } = routeEnv(vars);
+        const now = Math.floor(Date.now() / 1000);
+        const header = Buffer.from(JSON.stringify({ typ: 'at+jwt', kid, alg: 'EdDSA' }));
+        const claims = Buffer.from(
+          JSON.stringify({
+            iss: issuer,
+            aud: 'security-sync',
+            scope,
+            sub: 'service:web',
+            client_id: 'web',
+            req: 'web',
+            iat: now,
+            exp: now + 300,
+            jti: crypto.randomUUID(),
+            env: 'production',
+          })
+        );
+        const unsigned = `${header.toString('base64url')}.${claims.toString('base64url')}`;
+        const token = `${unsigned}.${sign(null, Buffer.from(unsigned), privateKey).toString('base64url')}`;
+        const mixed = routeRequest(path, BUNDLE_KEY);
+        mixed.headers.set('authorization', `Bearer ${token}`);
+        const refusal = await worker.fetch(mixed, env);
+        expect(refusal.status).toBe(400);
+        await expect(refusal.json()).resolves.toEqual({ error: 'invalid_request' });
+
+        const signed = routeRequest(path);
+        signed.headers.set('authorization', `Bearer ${token}`);
+        const admitted = await worker.fetch(signed, env);
+        expect(admitted.status).toBe(400);
+        await expect(admitted.json()).resolves.toEqual({
+          success: false,
+          error: 'Invalid JSON body',
+        });
+        expect(getBundle).not.toHaveBeenCalled();
+
+        const legacy = await worker.fetch(routeRequest(path, BUNDLE_KEY), env);
+        expect(legacy.status).toBe(400);
+        await expect(legacy.json()).resolves.toEqual({
+          success: false,
+          error: 'Invalid JSON body',
+        });
+        expect(getBundle).toHaveBeenCalledOnce();
+        expect(storeGet).not.toHaveBeenCalled();
+        expect(getWorkerDb).not.toHaveBeenCalled();
+      }
+    } finally {
+      fetchJwks.mockRestore();
+    }
+  });
+});
 
 describe.each(['/internal/manual-sync', '/internal/dismiss-finding'])(
   'internal route secrets source (%s)',

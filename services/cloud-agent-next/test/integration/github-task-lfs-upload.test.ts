@@ -3,8 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { githubLfsUploadUrl } from '@kilocode/worker-utils/github-task-lfs';
 import { forwardGitHubTaskLfs } from '../../src/github-task-lfs.js';
 
-const batchUrl =
-  'https://github.com/example-org/cloud-agent-security-test-a.git/info/lfs/objects/batch';
+const batchUrl = 'https://github.com/example-org/example-task-repo-a.git/info/lfs/objects/batch';
 const storageUrl = 'https://github-cloud.s3.amazonaws.com/synthetic-object';
 const verifyUrl = batchUrl.replace('objects/batch', 'verify');
 const authorization = 'Basic synthetic-github-credential';

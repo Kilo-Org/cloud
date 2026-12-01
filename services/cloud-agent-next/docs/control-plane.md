@@ -1929,8 +1929,10 @@ binding, and trusted container identity. It cannot route an alias through a Sand
 The tables describe broker admission, not successful upstream operations. Upstream token permissions
 remain decisive. No inspected validator enforces task-branch names or parses receive-pack bodies.
 
-A workspace selects its GitHub policy once. New workspace metadata records
-`workspace.githubAuthorization: "task"`. An absent field retains legacy authorization.
+A workspace selects its GitHub policy once. A new workspace records
+`workspace.githubAuthorization: "task"` when its launch repository or a V2 environment repository
+is on GitHub. Existing legacy workspaces, hosted workspaces, AWS workspaces, and workspaces
+without a GitHub repository stay on legacy authorization. An absent field selects that policy.
 Sibling chats copy their workspace policy. Renewal, reconnect and cold restore keep it.
 No existing workspace is upgraded or recreated. Renewal and sibling attachments keep credential aliases.
 
@@ -1945,7 +1947,8 @@ read task grants. Legacy support has no time cutoff.
 | GitHub `kgh3` | Container-bound task capability. HTTPS on `api.github.com` and `github.com`; default port only. A signed task grant identifies the scope and task repository. Allowed Git, archive, LFS, REST and GraphQL requests pass policy checks. Writes target the task repository. The broker does not restrict branch names or parse receive-pack commands. |
 | GitHub task operations | Named same-owner repository reads require trusted resolution. Other-owner private reads are denied; verified public reads pass. Owner repository discovery exposes metadata through repository-scoped credentials. `GET /user` and GraphQL `viewer` identity reads pass. Requests to `uploads.github.com` and the npm registry are denied. Redirects require separate admission. |
 | GitHub task credential selection | Installation and GitHub App user credentials retain identity pins and renewal checks. Request credentials select the task repository and explicitly requested same-owner repositories by ID. Owner discovery retains those repository limits. Trusted lookups may use installation-wide credentials. User-source failure never falls back to installation authority. Repository selection does not narrow App permissions. |
-| Legacy GitHub `kgh2` | Existing workspaces retain container-bound capabilities through issuance, renewal and restore. The original repository REST, GraphQL, Git/LFS, upload and owner-package policy stays active. For `POST https://api.github.com/graphql`, the broker forwards JSON bodies up to 6 MiB (`MAX_GITHUB_LEGACY_GRAPHQL_BYTES`) to `git-token-service`; other routes keep streaming bodies. Credential-source and identity checks still apply. Legacy provided credentials remain supported; new task issuance rejects them. Unbound `kgh1` capabilities still fail closed. |
+| GitHub provided credentials | Both legacy and task issuance accept provided tokens. Task redemption forwards the token unchanged because GitHub cannot narrow it. Task request policy still limits each request. |
+| Legacy GitHub `kgh2` | Legacy workspaces retain container-bound capabilities through issuance, renewal and restore. The original repository REST, GraphQL, Git/LFS, upload and owner-package policy stays active. For `POST https://api.github.com/graphql`, the broker forwards JSON bodies up to 6 MiB (`MAX_GITHUB_LEGACY_GRAPHQL_BYTES`) to `git-token-service`; other routes keep streaming bodies. Task-only renewal identity checks do not apply. Unbound `kgh1` capabilities still fail closed. |
 | GitLab `kgl2` | Exact configured HTTPS origin and base path, including configured non-default ports. Project REST accepts the encoded project path; numeric selectors require the matching project-source capability. Matching REST subpaths have no method restriction. |
 | GitLab Git/LFS | Enumerated refs, upload/receive-pack, batch, locks, verify, and unlock paths. Modern validation does not constrain their methods or queries. Legacy unbound capabilities no longer redeem. |
 | Bitbucket `kbb1` | Exact Git/API origins and repository path boundaries. No method/body policy. Encoded slashes remain valid in query data, not paths. Credential-source and repository identity fences remain unchanged. |

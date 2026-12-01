@@ -674,7 +674,7 @@ describe('handleManagedScmOutbound', () => {
 
   it('checks current broker authorization again before each LFS object download', async () => {
     const oid = 'a'.repeat(64);
-    const url = 'https://github.com/example-org/cloud-agent-security-test-a.git/info/lfs/objects/batch';
+    const url = 'https://github.com/example-org/example-task-repo-a.git/info/lfs/objects/batch';
     const redeem = vi
       .fn()
       .mockResolvedValueOnce({ success: true, authorization: REDEEMED_GIT_AUTHORIZATION })
@@ -1478,17 +1478,14 @@ describe('handleManagedScmOutbound control-plane aliases', () => {
       })
     );
     const response = await handleOutbound(
-      new Request(
-        'https://github.com/example-org/cloud-agent-security-test-a.git/info/lfs/objects/batch',
-        {
-          method: 'POST',
-          headers: {
-            Authorization: basicCredential(credential),
-            'Content-Type': 'application/vnd.git-lfs+json',
-          },
-          body: JSON.stringify({ operation: 'download', objects: [{ oid, size: 17 }] }),
-        }
-      ),
+      new Request('https://github.com/example-org/example-task-repo-a.git/info/lfs/objects/batch', {
+        method: 'POST',
+        headers: {
+          Authorization: basicCredential(credential),
+          'Content-Type': 'application/vnd.git-lfs+json',
+        },
+        body: JSON.stringify({ operation: 'download', objects: [{ oid, size: 17 }] }),
+      }),
       env
     );
     expect(response.status).toBe(200);

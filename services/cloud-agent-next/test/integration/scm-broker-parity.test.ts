@@ -519,9 +519,8 @@ async function gzipBytes(bytes: Uint8Array): Promise<Uint8Array> {
  */
 describe('managed GitHub task forwarding', () => {
   const capability = `${GITHUB_TASK_CAPABILITY_PREFIX}${'a'.repeat(48)}`;
-  const uploadPackUrl =
-    'https://github.com/example-org/cloud-agent-security-test-a.git/git-upload-pack';
-  const apiUrl = 'https://api.github.com/repos/example-org/cloud-agent-security-test-a/pulls';
+  const uploadPackUrl = 'https://github.com/example-org/example-task-repo-a.git/git-upload-pack';
+  const apiUrl = 'https://api.github.com/repos/example-org/example-task-repo-a/pulls';
 
   function redeem() {
     return vi.fn(async () => ({

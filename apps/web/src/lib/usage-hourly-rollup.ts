@@ -6,11 +6,11 @@ import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/uti
 import { HOUR_SETTLE_MS } from '@/lib/leaderboard-usage-hourly-rollup';
 
 /**
- * The first hour built into `usage_hourly`. Hours before it are never built; to
- * backfill earlier months, move this back and make sure their `usage_hourly`
- * partitions exist.
+ * The first hour built into `usage_hourly`. Hours before it are never built.
+ * Migration 0399 created the `usage_hourly` partitions from 2025-04; to
+ * backfill earlier months, move this back and make sure their partitions exist.
  */
-export const USAGE_HOURLY_START = '2026-11-01T00:00:00.000Z';
+export const USAGE_HOURLY_START = '2025-04-01T00:00:00.000Z';
 
 const HOUR_MS = 60 * 60 * 1000;
 const INSERT_BATCH_SIZE = 1_000;
@@ -488,7 +488,9 @@ export type UsageHourlyBuildSummary = {
 /**
  * Builds the eligible hours that are not recorded in `usage_hourly_hours` yet,
  * newest first, stopping at `deadline`, even partway through an hour.
- * Newest first means a backlog of missed hours never delays the latest hour.
+ * Newest first means a backlog of missed hours, or of unbuilt months during the
+ * backfill, never delays the latest hour. It also finishes whole months newest
+ * first, which is how the usage dashboard's coverage grows.
  * Each hour is built once and written whole, so readers never see a partly
  * built hour. Neither a failed hour nor one that runs out of `HOUR_BUDGET_MS`
  * stops the run, so one bad hour cannot keep the other hours from being built.

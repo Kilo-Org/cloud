@@ -3,7 +3,11 @@ import { createHash } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { kilocode_users, passkey_credentials, user_auth_provider } from '@kilocode/db/schema';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
-import { googleEmailIsAuthoritative, type AccountImportRequest } from '@kilocode/uts-contracts';
+import {
+  aaguidOrNull,
+  googleEmailIsAuthoritative,
+  type AccountImportRequest,
+} from '@kilocode/uts-contracts';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -154,7 +158,8 @@ export async function loadUtsAccountSnapshot(userId: string) {
           transports: credential.transports ?? [],
           backup_eligible: credential.device_type === 'multiDevice',
           backed_up: credential.backed_up,
-          aaguid: credential.aaguid,
+          // Web stores this metadata as text; keep only what enrollment would record.
+          aaguid: aaguidOrNull(credential.aaguid),
           name: credential.name ?? 'Passkey',
           user_handle: userHandle,
           created_at: new Date(credential.created_at).toISOString(),

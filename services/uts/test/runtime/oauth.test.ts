@@ -4,6 +4,7 @@ import {
   IntrospectionResponseSchema,
   TokenResponseSchema,
   UtsAccessTokenClaimsSchema,
+  UTS_SCOPE_REGISTRY,
   type UtsOrgRole,
   signerOfTokenKid,
 } from '@kilocode/uts-contracts';
@@ -45,6 +46,7 @@ import {
   recordingPublisher,
   unexpectedStore,
   storeFailure,
+  testScopes,
 } from './oauth-support';
 import { config, env, noSignInMethods } from './test-env';
 
@@ -622,6 +624,7 @@ describe('token endpoint: request shape', () => {
             signIn: unexpectedStore,
             methods: noSignInMethods,
             userCodeSecret: 'A'.repeat(43),
+            scopes: testScopes,
           },
         },
       })
@@ -727,6 +730,57 @@ describe('authorization endpoint', () => {
     expect(issued.codeChallenge).toBe(base.code_challenge);
   });
 
+  it('persists all registered CLI scopes for a personal grant, even when more than eight', async () => {
+    const scopes = Object.entries(UTS_SCOPE_REGISTRY)
+      .filter(
+        ([, entry]) =>
+          entry.issuance === 'grant' &&
+          entry.allowedClients.includes('kilo-cli') &&
+          !entry.requiresOrgClaim
+      )
+      .map(([scope]) => scope)
+      .sort();
+    expect(scopes.length).toBeGreaterThan(8);
+    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+    const response = await call(
+      authorizeUrl({ ...base, scope: scopes.join(' ') }),
+      oauthDeps(grants.access, { handoff: approve })
+    );
+    expect(redirectOf(response).searchParams.get('code')).not.toBeNull();
+    expect(grants.calls).toEqual([
+      { method: 'issueCode', input: expect.objectContaining({ scopes }) },
+    ]);
+  });
+
+  it('accepts the public grant limit and refuses an otherwise valid scope beyond it', async () => {
+    const policy = testScopes('gateway:models.read');
+    if (policy === null) throw new Error('missing fixture scope');
+    const scopes = Array.from({ length: 33 }, (_, index) => `gateway:permission${index}`);
+    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+    const deps = oauthDeps(grants.access, { handoff: approve, scopes: () => policy });
+    const refused = await call(authorizeUrl({ ...base, scope: scopes.join(' ') }), deps);
+    expect(redirectOf(refused).searchParams.get('error')).toBe('invalid_scope');
+    expect(grants.calls).toEqual([]);
+    const accepted = await call(authorizeUrl({ ...base, scope: scopes.slice(1).join(' ') }), deps);
+    expect(redirectOf(accepted).searchParams.get('code')).not.toBeNull();
+    expect(grants.calls).toHaveLength(1);
+  });
+
+  it('refuses nine registered audiences before handing off to sign-in', async () => {
+    const policy = testScopes('gateway:models.read');
+    if (policy === null) throw new Error('missing fixture scope');
+    const scopes = Array.from({ length: 9 }, (_, index) => `service${index}:read`);
+    const grants = fakeGrants();
+    const response = await call(
+      authorizeUrl({ ...base, scope: scopes.join(' ') }),
+      oauthDeps(grants.access, {
+        scopes: scope => ({ ...policy, audience: scope.split(':')[0] }),
+      })
+    );
+    expect(redirectOf(response).searchParams.get('error')).toBe('invalid_target');
+    expect(grants.calls).toEqual([]);
+  });
+
   it('shows an error without redirecting for a bad client or redirect URI', async () => {
     const deps = oauthDeps(fakeGrants().access, {
       handoff: approve,
@@ -806,11 +860,6 @@ describe('authorization endpoint', () => {
     ['another response type', { response_type: 'token' }, 'unsupported_response_type'],
     ['a plain PKCE method', { code_challenge_method: 'plain' }, 'invalid_request'],
     ['no scope', { scope: '' }, 'invalid_scope'],
-    [
-      'nine scopes, so nine audiences',
-      { scope: Array.from({ length: 9 }, (_, index) => `service${index}:read`).join(' ') },
-      'invalid_scope',
-    ],
     [
       'nine resources',
       {
@@ -969,6 +1018,27 @@ describe('authorization endpoint', () => {
     expect(lookupFailure.status).toBe(503);
     expect(lookupFailure.headers.get('Retry-After')).not.toBeNull();
     expect(lookupFailure.headers.get('Location')).toBeNull();
+  });
+
+  it('does not increase the third-party authorization cap for otherwise valid scopes', async () => {
+    const policy = testScopes('gateway:models.read');
+    if (policy === null) throw new Error('missing fixture scope');
+    const scopes = Array.from({ length: 9 }, (_, index) => `gateway:permission${index}`);
+    const grants = fakeGrants();
+    const response = await call(
+      authorizeUrl({
+        ...base,
+        client_id: THIRD_PARTY,
+        redirect_uri: 'https://client.example.com/callback',
+        dpop_jkt: '',
+        scope: scopes.join(' '),
+      }),
+      oauthDeps(grants.access, { clients: knownClient, scopes: () => policy })
+    );
+    expect(response.status).toBe(400);
+    expect(response.headers.get('Location')).toBeNull();
+    expect(await errorOf(response)).toBe('invalid_scope');
+    expect(grants.calls).toEqual([]);
   });
 
   it.each([

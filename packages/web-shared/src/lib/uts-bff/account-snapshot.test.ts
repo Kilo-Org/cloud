@@ -114,6 +114,66 @@ it('reads one snapshot from Web and preserves mailbox spelling, verified subject
   }
 });
 
+it('drops AAGUID metadata the strict parser rejects and keeps the rest of the passkey', async () => {
+  const user = await insertTestUserAndGoogleAuth({
+    google_user_email: 'aaguid.fixture@example.test',
+    normalized_email: 'aaguidfixture@example.test',
+    hosted_domain: 'example.test',
+  });
+  const passkeys = [
+    // Web stores AAGUID metadata as text, so a value with a non-RFC variant nibble can exist.
+    { name: 'Nonstandard variant', aaguid: '11111111-1111-1111-1111-111111111111', signCount: 4 },
+    { name: 'Malformed value', aaguid: 'not-a-uuid', signCount: 5 },
+    {
+      name: 'RFC UUID',
+      aaguid: '2e5f3c1a-9b8d-4e6f-8a7b-1c2d3e4f5a6b',
+      signCount: 6,
+    },
+  ].map(passkey => ({
+    ...passkey,
+    credentialId: randomBytes(32).toString('base64url'),
+    publicKey: randomBytes(64).toString('base64url'),
+  }));
+  try {
+    await db.insert(passkey_credentials).values(
+      passkeys.map(passkey => ({
+        kilo_user_id: user.id,
+        credential_id: passkey.credentialId,
+        public_key: passkey.publicKey,
+        sign_count: passkey.signCount,
+        transports: ['internal'],
+        device_type: 'multiDevice' as const,
+        backed_up: true,
+        aaguid: passkey.aaguid,
+        name: passkey.name,
+      }))
+    );
+    const source = await loadUtsAccountSnapshot(user.id);
+    expect(source.outcome).toBe('snapshot');
+    if (source.outcome !== 'snapshot') throw new Error('The fixture account was not read');
+    const snapshot = AccountImportRequestSchema.parse(source.snapshot);
+    const userHandle = createHash('sha256').update(user.id).digest('base64url');
+    for (const passkey of passkeys) {
+      expect(snapshot.passkeys).toContainEqual({
+        credential_id: passkey.credentialId,
+        public_key: passkey.publicKey,
+        sign_count: passkey.signCount,
+        transports: ['internal'],
+        backup_eligible: true,
+        backed_up: true,
+        aaguid: passkey.name === 'RFC UUID' ? passkey.aaguid : null,
+        name: passkey.name,
+        user_handle: userHandle,
+        created_at: expect.any(String),
+      });
+    }
+  } finally {
+    await db.delete(passkey_credentials).where(eq(passkey_credentials.kilo_user_id, user.id));
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});
+
 it.each(['workos', 'openai'] as const)(
   'refuses accounts pending deletion or with an unsupported %s identity',
   async provider => {

@@ -240,7 +240,7 @@ export function oauthService(
           ? {
               status: 'served',
               grant: deviceCodeGrant(service.deps, signInStore),
-              pages: { ...signIn, userCodeSecret: secret.secret },
+              pages: { ...signIn, userCodeSecret: secret.secret, scopes },
             }
           : { status: secret.status },
       attestation: attestationService(

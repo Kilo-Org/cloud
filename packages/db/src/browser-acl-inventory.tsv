@@ -467,7 +467,7 @@ apps/web/src/lib/auth/openai/browser-flow.test.ts	98975905b78cab0454f06e09d09978
 apps/web/src/lib/auth/passkey-management.test.ts	76c176520acb31f848daf7d39c93ee823a5feda5ede6bdcbb76bccfec3fe1d53	none
 apps/web/src/lib/auth/passkey-management.ts	2d60fd7269b98be0b74065bdce8cd492aea3a77f11d2723a9adf75a2da40a96f	none
 apps/web/src/lib/auth/passkey.test.ts	9310c5ed340d5502faa205f19abea3bae481926a90d3c3954b6fac467be0d909	none
-apps/web/src/lib/auth/passkey.ts	4ca4b93524fd5c34ad66baca86ef515c24948bdf3df0e24a6750199a9171ecc9	none
+apps/web/src/lib/auth/passkey.ts	a1257e680a335b7da5891d1735e083b7dd0e55a55eb8eca4127dffbc4862e0bc	none
 apps/web/src/lib/auth/resource-delegation.ts	3861139e48ebd7689dcf32bbbb87e3ef0bf36948da3bb74e61f98b8b383f6cc0	none
 apps/web/src/lib/auth/web-sign-in-device.ts	cc9cd3ce89a052a5a998669dd633e9871a10967351cb9243db95f13df660dc1b	none
 apps/web/src/lib/auto-routing-pool-validation.ts	16d41e967713f19e20c6c0985cf872032b60c0e1002764c93b69ae296ddc0512	none
@@ -563,7 +563,7 @@ apps/web/src/lib/organizations/model-restrictions.ts	0a9df2c9cba6c9f2d6c8d4df25e
 apps/web/src/lib/organizations/organization-auth.test.ts	6e755882d570b570eca51a4821ce00b1e156c26c91f058106a77d909f3f715c9	none
 apps/web/src/lib/organizations/organization-auth.ts	39f49ba59806a015fd0387118adc9c0b074dc23e1ac5bdab844da20e35fd3c67	none
 apps/web/src/lib/organizations/organization-billing.ts	8e23de7c64a1fc95bd4fef0138d2cc00e7cc0ab8246414f85d2f7c4b03f673ee	none
-apps/web/src/lib/organizations/organization-member-removal.ts	9b9963261960c57485eb9ffb76c9f68c5ecf542237f2d9ab7196a3b4ff377822	none
+apps/web/src/lib/organizations/organization-member-removal.ts	060b32541054f8a7c72c46b242142c23075d0d0c5328f75e582f9d5cda5a3c06	none
 apps/web/src/lib/organizations/organization-promotions.test.ts	52276442068386c70edb349e95ad44b84720385d6c2b8eff6252920308d4eae2	none
 apps/web/src/lib/organizations/organization-seats.ts	87de3fded9ccfa55c9868e5eef3bea35ec229148dc23429f0f9f3f84347ffd12	none
 apps/web/src/lib/organizations/organization-subscription-event.test.ts	88e093e6d5e448369192df27cc3a8b164158c9b92b5344785402c6e68f95ef25	none
@@ -578,7 +578,7 @@ apps/web/src/lib/recomputeOrganizationBalances.test.ts	baa5efd85ee6839c9094e3209
 apps/web/src/lib/recomputeOrganizationBalances.ts	f7afd43a9796938c0ccf56572bb11f977e77723dfbf81d33d96cbbd5981fa05c	none
 apps/web/src/lib/referral.ts	edffa64f1830f3f1486733b40f0707c8c436ca6517618804dfb0f41aaac91988	none
 apps/web/src/lib/referrals.test.ts	415c9d74aa5f6699a61197e9c542f5ae34d70b4dcd7e97375fd129b673faa1f8	none
-apps/web/src/lib/scim/directory-sync.ts	958fa1227599b2b2822be4822c68fd4b80d0204127d407192057cbd526c3bdeb	none
+apps/web/src/lib/scim/directory-sync.ts	9147f3411aa2e99dd3f432c3790b3aa7174c96ac42d2c35539c585d8b14f7b76	none
 apps/web/src/lib/security-agent/db/security-audit-report.test.ts	2e000137edd6b6c81680e874f62b318af81ea0e67876522c984cc3a840a6797b	none
 apps/web/src/lib/security-agent/router/audit-report-staff-guard.test.ts	29a53a5b538a176289ced22d0e0f14f1662f4abe42c89ec6cac8ba20d540fc49	none
 apps/web/src/lib/security-agent/router/shared-handlers.ts	a3a3fc56f30b4fed383d17bd72aa74c459e8838f6cc672c83721252b20c470e8	none
@@ -597,8 +597,8 @@ apps/web/src/lib/stytch.ts	0bdfd10c47b6821aa54a569ea06b7a86f7586e1015df924a1de5f
 apps/web/src/lib/usage-record-auth.test.ts	6053093209406c167fc8ca4b5164d02636db83e19c2cac26653d4d148e5336dd	none
 apps/web/src/lib/usage-record-auth.ts	871a651c205852e57cb09875116a3681389979b8b6a9f4c216095c4026dae8cf	none
 apps/web/src/lib/user/deletion-queue/deletion-identity-fence.test.ts	85c511d302473d311ebee60fd993a9fda6a6c7f6fb055ce5f3fad47dd0ad5504	none
-apps/web/src/lib/user/index.test.ts	06a7c8cac1cfd12a1d8e8136a88fbfdaa447f29717ca98416fcc04ef84c3822b	none
-apps/web/src/lib/user/index.ts	e2be2932150b37b49bc3af1c774e8986fc2257001123260c08063bcc46a8a154	none
+apps/web/src/lib/user/index.test.ts	99792921b329d97523327bc3e782eb7df7ac2fb787aea788e9ef014101ceb84b	none
+apps/web/src/lib/user/index.ts	a176d265f3459c11619ea601f2affcab10f0eda4fd65d74cdbce5d9c7e13e807	none
 apps/web/src/lib/user/next-auth-options.test.ts	3a96b2767f628c9b5cd267147bc91b6fac1f492f2f0dd292f1d0e8d287aaf04f	none
 apps/web/src/lib/user/next-auth-options.ts	53cf90132c8e71a9ed013968464a80042493b895791d66e6616f622e754efd85	none
 apps/web/src/lib/user/recompute-balances.test.ts	4f1dc5fca14de1b2d5cff92d7db67df4e8c8a75981dec2aec6634044afbc9f6e	none
@@ -612,7 +612,7 @@ apps/web/src/routers/admin-kiloclaw-instances-router.ts	2fbbfabf162db5f9d7e99a92
 apps/web/src/routers/admin-kiloclaw-user-router.test.ts	f9e3ea5935cd8d5f5dbfb17050d0eaa74def057d6b1330ef880acef69dafde8a	none
 apps/web/src/routers/admin-platform-admins.test.ts	9ca8dfadb8987e9d2fda7aa674c2e9e004b80ebefc6d51e6e5a06cfcb21f3155	none
 apps/web/src/routers/admin-reset-to-magic-link.test.ts	6a6d2b8a09244c940c86f1d47562972e5e7ae067639e991c89fa60d0cde62fd9	none
-apps/web/src/routers/admin-router.ts	ad5c96d64079c3845cce5a19ea02bbbcd9b1d4791d18941f846887b074e9af19	none
+apps/web/src/routers/admin-router.ts	72a2a388dec0ab5e846286e83627140eb408d085de74663db9f175c88e7c3fcb	none
 apps/web/src/routers/admin/admin-support-access-router.ts	a1dee8deb9cf2695b946ee0aca86ee4a923c2cf0d0b8fdda8a36c526a6c51bf7	none
 apps/web/src/routers/admin/blacklist-domains-router.test.ts	d9bd981818fb0df70b5f9e84a326b93f76894c77d35d909b145b645f01574759	none
 apps/web/src/routers/admin/bulk-user-credits-router.test.ts	69b124623a70988fa1273788102d814ce143d4f9cb67938d82a0076ab8049d32	none
@@ -626,7 +626,7 @@ apps/web/src/routers/admin/extend-claw-trial-router.test.ts	9817a9bae7e78169cb21
 apps/web/src/routers/admin/extend-claw-trial-router.ts	352ab16a02e04224f1beecd1ced926d733797bb9ada22030cc75b4c6fd771e4f	none
 apps/web/src/routers/admin/impact-referrals-router.test.ts	7341165ab10725155a1e118088a7f3ba9365e5eaf99f372fd5e1ce792bbcf6d7	none
 apps/web/src/routers/admin/impact-referrals-router.ts	040bc07c90ccc310b71d733700fc5ced56e3d01f6f27bc7923ee65a0824d1833	none
-apps/web/src/routers/admin/oss-sponsorship-router.ts	687b3a5236f5c9fac53426b8a747e0ab36115b5be77f641faeb27e5cdcc8a7f1	none
+apps/web/src/routers/admin/oss-sponsorship-router.ts	1a82056a4a218f3719931c52f8a28c25f76c526ad636e796057447dda381fefa	none
 apps/web/src/routers/admin/sales-demo-router.test.ts	945eabb4ec7b9c0d8b8d1248d42b90635e61fd56de858151c795e158c53d6fa6	none
 apps/web/src/routers/admin/support-access-router.test.ts	896c3a59e171e48614d75a8c091a45cc5892f5e3d9a84a8aa6141033036827b1	none
 apps/web/src/routers/admin/user-deletion-queue-router.test.ts	20f0f3e59be601dcbbc68fa699a50e42b9cf728927f2a25385c48c2edcd1d548	none
@@ -665,7 +665,7 @@ apps/web/src/routers/organizations/organization-members-router.ts	d2824e00e809cb
 apps/web/src/routers/organizations/organization-settings-router.test.ts	f9f1fc87995fb383e960eb2f517d7e57c26eec34abc3a9a9ebe85007563916ec	none
 apps/web/src/routers/organizations/organization-settings-router.ts	37decbd4a3ad864d1c8515db1c99d6eff760faf1c8b408a06a77053c5877d420	none
 apps/web/src/routers/organizations/organization-sso-router.test.ts	7ebbeaf8f29b3c65f34c24dcfbe8cc5ce0b1a4711d3dd1d6c419ee54b9567af5	none
-apps/web/src/routers/organizations/organization-sso-router.ts	976fb7e88ce9b32f25948956f4e7dc2de29124d620faf36c02c5493972c0dfc9	none
+apps/web/src/routers/organizations/organization-sso-router.ts	0113e7f8242a8ee72c4004935f91ec9e6a2718fc9c47ac3fb48f9663b889521b	none
 apps/web/src/routers/organizations/organization-sub-organizations-router.test.ts	95f51bb2e05bd8a6d606b525d3b46584d418ffcddc57ecdcbb5720099bc85fd7	none
 apps/web/src/routers/organizations/organization-support-access.test.ts	3a10efd37165964813cdf55cf43fb78a77383f2b62107563ea36a49933ccb83b	none
 apps/web/src/routers/organizations/organization-vercel-compute-router.ts	9c900c68b24949965f075c30bb4addc8be20a30349c9d936a66e60e37ceca38c	none
@@ -676,7 +676,7 @@ apps/web/src/routers/user-exports-router.test.ts	777ea65ab401f20e160fb409e5f3a1e
 apps/web/src/routers/user-exports-router.ts	c59114324b0fba501b146ab8688c629a40129238b5b31d32c4feeeeefe698b37	none
 apps/web/src/routers/user-router-auth-audit.test.ts	7e85b0a3d9fb0426d80ab50b125e59e07855e500404bacd6934e826a4b312c83	none
 apps/web/src/routers/user-router.test.ts	b56f5947057afcfd254064846df90ef4cc342de166f0e17f66eacc965423b552	none
-apps/web/src/routers/user-router.ts	41efbe61d4bc6e708401cf5463b0f08c95933eceb748f757c36ff1993ad978c4	none
+apps/web/src/routers/user-router.ts	ca434371bf41b19a2152154f8b779038b2a1d5d3e4e513756188a6d0bffd2374	none
 apps/web/src/routers/workspace-folders-router.scoped.test.ts	9b1d3296703965cc427aa0519f6fe07b535326a8aafec3cb151d05446d6d9c1e	none
 apps/web/src/routers/workspace-folders-router.test.ts	5b085cbe9fcbd26c35bb0bf2df5412b33cd6d0f50a457ede6fb48fcb0f7787be	none
 apps/web/src/scripts/d2025-07-15_fix-failed-top-ups.ts	5ac8674e68ce44abc917515d0ee812020e781ccd897868300fc0ab50592ff029	none
@@ -756,7 +756,7 @@ packages/db/src/migrations/0338_support_access_%67rants.sql	25affea5b172627689e2
 packages/db/src/migrations/0353_claude_billing_connection_%67rants.sql	a9623d8a1a7503cc43420f51bcab4df4a40561473e00cf1b187790c8921ebbba	none
 packages/db/src/schema-types.ts	30f3058ab7b6c7f093ecf62cabb6f9aa36ce684cfdbda8bebfcf3e9ab2a79f7a	none
 packages/db/src/schema.test.ts	9d0467205de9fd79e221528e7deb15c9375f6176a810fe99b78fff82d3355fb9	none
-packages/db/src/schema.ts	b4917620a92e1f41686477171d5ec6a6d0b801617eb381f8c93286e2883230af	none
+packages/db/src/schema.ts	9727c0831a2f671ed02e4e9f97f057873d16fc61da5f6bdbdda97de051a2a6f9	none
 packages/harness-sdk/src/plugins/remote-mcp/remote-mcp-oauth-fixture.ts	d7c2df2c2c6e6ee76724fe58a4e1404a22cfbb4f2fb383cfc5e38a241128e99f	none
 packages/harness-sdk/src/plugins/store/expo.ts	a9f407b67f4bb70b5061dd4e508c8c8ff8043eccf56efcfc27bc0c475e95f76f	none
 packages/secrets-client/src/client.ts	077d627240f95749723ba0974dcc82b3c57b605f3103d7265bd1373e5517f4d2	none
@@ -895,6 +895,7 @@ packages/web-shared/src/lib/uts-bff/browser-session.ts	b5ca859572927a147c8847327
 packages/web-shared/src/lib/uts-bff/kilo-web-client.ts	4853ebcb4800b291b9830868507eb3e245b999c7a3e0c8fbbe00897989fb8a97	none
 packages/web-shared/src/lib/uts-bff/kilo-web-key.test.ts	f6bb17ae75e9f2ac91a4a39998667106eb34d210d49dbd15a5964068e90550c2	none
 packages/web-shared/src/lib/uts-bff/kilo-web-key.ts	ab5b9fe8f82d8cfb57e1db34f3768e9e64d70ebaf944e74ed96e552059eeb46e	none
+packages/web-shared/src/lib/uts-bff/web-authority-drain.ts	679f9d7c4325e0acca2464dfc903b6a73190abac1ee55955cf4d83541870b8af	none
 packages/web-shared/src/routers/organizations/utils.test.ts	2785d575d421db24b8338e96f557cb8e6d1fb1b35b6dafc0990db302ea613d5b	none
 packages/web-shared/src/routers/organizations/utils.ts	f934356d9c13ed01c6304779bda421f9c57941ac9afb4f2fd05de644582ee7dc	none
 packages/web-shared/src/tests/helpers/custom-llm.helper.ts	90498c8ca43a2d9b3c739d76abb285bdc9bfee704487bcca63dacdbe5928bd1c	none

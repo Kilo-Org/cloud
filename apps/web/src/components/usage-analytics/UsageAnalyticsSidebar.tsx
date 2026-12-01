@@ -11,6 +11,7 @@ import {
 } from '@/components/ui/select';
 import { X } from 'lucide-react';
 import { FilterGeneratorPopover } from './FilterGeneratorPopover';
+import { formatUtcDateTime } from './format';
 import { ORG_SCOPE_ALL_ORGS, ORG_SCOPE_SELF } from './useUsageDashboardState';
 import {
   COST_SOURCE_LABELS,
@@ -25,14 +26,7 @@ import {
   type MetricKey,
   type PeriodOption,
 } from './types';
-import {
-  periodToDateRange,
-  rangeCoverage,
-  type DateRange,
-  type PersonalScope,
-  type UsageCoverage,
-  type UsageFilters,
-} from './hooks';
+import { type DateRange, type PersonalScope, type UsageCoverage, type UsageFilters } from './hooks';
 
 type ActiveFilter = {
   dimension: Dimension;
@@ -178,8 +172,6 @@ export function UsageAnalyticsSidebar({
   const showOrgScopeSelector = isOrgContext && canViewAllOrgUsers && !!pageOrganizationId;
   const pageOrgLabel = pageOrganizationName ?? 'Organization';
 
-  const periodCoverage = (p: PeriodOption) => rangeCoverage(periodToDateRange(p), coverage ?? null);
-
   const groupByOptions: (Dimension | 'none')[] = useMemo(() => {
     const opts: (Dimension | 'none')[] = [
       'none',
@@ -250,15 +242,13 @@ export function UsageAnalyticsSidebar({
             </SelectTrigger>
             <SelectContent>
               {(Object.keys(PERIOD_LABELS) as PeriodOption[]).map(p => (
-                <SelectItem key={p} value={p} disabled={periodCoverage(p) === 'none'}>
+                <SelectItem key={p} value={p}>
                   {PERIOD_LABELS[p]}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
-          {coverage !== undefined && (
-            <CoverageNote coverage={coverage} periodCoverage={periodCoverage(period)} />
-          )}
+          {coverage !== undefined && <CoverageNote coverage={coverage} />}
         </Section>
 
         <Section title="Granularity">
@@ -395,33 +385,15 @@ export function UsageAnalyticsSidebar({
   );
 }
 
-const coverageDateTimeFormat = new Intl.DateTimeFormat(undefined, {
-  timeZone: 'UTC',
-  month: 'short',
-  day: 'numeric',
-  year: 'numeric',
-  hour: '2-digit',
-  minute: '2-digit',
-  hourCycle: 'h23',
-});
-
-function CoverageNote({
-  coverage,
-  periodCoverage,
-}: {
-  coverage: UsageCoverage | null;
-  periodCoverage: ReturnType<typeof rangeCoverage>;
-}) {
+function CoverageNote({ coverage }: { coverage: UsageCoverage | null }) {
   if (!coverage) {
     return <p className="text-muted-foreground text-xs">No usage history is available yet.</p>;
   }
-  const start = coverageDateTimeFormat.format(new Date(coverage.startDate));
-  const end = coverageDateTimeFormat.format(new Date(coverage.endDate));
+  const start = formatUtcDateTime(coverage.startDate);
+  const end = formatUtcDateTime(coverage.endDate);
   return (
     <p className="text-muted-foreground text-xs">
       Usage history covers {start} to {end} UTC and updates hourly, about 3 hours behind.
-      {periodCoverage === 'partial' &&
-        ' This period starts earlier, so its earlier dates show no usage.'}
     </p>
   );
 }

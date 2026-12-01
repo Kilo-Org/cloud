@@ -40,6 +40,7 @@ import {
   BreakdownOutputSchema,
   BenchmarkChargesInputSchema,
   BenchmarkChargesOutputSchema,
+  CoverageInputSchema,
   CoverageOutputSchema,
   MAX_BENCHMARK_MODELS_PER_POOL,
   MAX_SCOPE_ORGANIZATION_IDS,
@@ -63,6 +64,7 @@ export {
   BreakdownDimensionSchema,
   BreakdownOutputSchema,
   CostSourceSchema,
+  CoverageInputSchema,
   CoverageOutputSchema,
   DimensionSchema,
   GranularitySchema,
@@ -143,6 +145,28 @@ async function ensureScopeAccess(ctx: TRPCContext, filters: UsageAnalyticsFilter
 // ---------------------------------------------------------------------------
 // Query execution
 // ---------------------------------------------------------------------------
+
+/**
+ * Whether the account or the earliest of the organizations was created before
+ * `coverageStart`, so part of its usage is likely not built yet. With no
+ * coverage at all, any existing scope is missing all of its history.
+ */
+async function scopeExistedBefore(
+  scope: { userId: string } | { organizationIds: string[] },
+  coverageStart: string | null
+): Promise<boolean> {
+  const createdBefore =
+    coverageStart === null ? sql`true` : sql`min(created_at) < ${coverageStart}::timestamptz`;
+  const result =
+    'userId' in scope
+      ? await readDb.execute<{ existed: boolean | null }>(
+          sql`SELECT ${createdBefore} AND count(*) > 0 AS existed FROM kilocode_users WHERE id = ${scope.userId}`
+        )
+      : await readDb.execute<{ existed: boolean | null }>(
+          sql`SELECT ${createdBefore} AND count(*) > 0 AS existed FROM organizations WHERE id = ANY(${sql.param(scope.organizationIds)}::uuid[])`
+        );
+  return result.rows[0]?.existed === true;
+}
 
 /**
  * Authorizes the request, then returns the `usage_hourly` window it reads:
@@ -351,10 +375,30 @@ export const usageAnalyticsRouter = createTRPCRouter({
    * history as zero usage.
    */
   getCoverage: baseProcedure
+    .input(CoverageInputSchema)
     .output(CoverageOutputSchema)
-    .query(async (): Promise<CoverageOutput> => {
+    .query(async ({ input, ctx }): Promise<CoverageOutput> => {
+      const organizationIds =
+        input?.organizationIds && input.organizationIds.length > 0
+          ? input.organizationIds
+          : input?.organizationId
+            ? [input.organizationId]
+            : null;
+      if (input?.organizationIds && input.organizationIds.length > 0) {
+        await ensureOrganizationsAccess(ctx, input.organizationIds, ORGANIZATION_BILLING_ROLES);
+      } else if (input?.organizationId) {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+      }
+
       const coverage = await getUsageCoverage();
-      return { startDate: coverage?.startDate ?? null, endDate: coverage?.endDate ?? null };
+      return {
+        startDate: coverage?.startDate ?? null,
+        endDate: coverage?.endDate ?? null,
+        historyIncomplete: await scopeExistedBefore(
+          organizationIds ? { organizationIds } : { userId: ctx.user.id },
+          coverage?.startDate ?? null
+        ),
+      };
     }),
 
   getSummary: baseProcedure

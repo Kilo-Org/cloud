@@ -39,6 +39,7 @@ import {
   defaultGranularityForPeriod,
   granularityOptionsForPeriod,
   periodToDateRange,
+  rangeStartsBeforeCoverage,
   useUsageCoverage,
   useResolveOrgUsers,
   useBenchmarkCharges,
@@ -71,6 +72,7 @@ import { RecommendationsView } from './RecommendationsView';
 import { UsageViewNavigation } from './UsageViewNavigation';
 import { SpendAlertsPanel } from '@/components/spend-alerts/SpendAlertsPanel';
 import { ComputeUsageSection } from './ComputeUsageSection';
+import { UsageHistoryNotice } from './UsageHistoryNotice';
 import { BenchmarkChargesCard } from './BenchmarkChargesCard';
 import { projectDisplayLabel } from './project-labels';
 
@@ -225,7 +227,6 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
 
   const dateRange = useMemo(() => periodToDateRange(period), [period]);
   const granularityOptions = useMemo(() => granularityOptionsForPeriod(period), [period]);
-  const { data: coverage } = useUsageCoverage();
 
   const handlePeriodChange = useCallback(
     (newPeriod: PeriodOption) => {
@@ -291,6 +292,15 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     for (const child of childOrganizations) ids.add(child.organizationId);
     return Array.from(ids);
   }, [isAllOrgsScope, organizationId, childOrganizations]);
+
+  const { data: coverageState } = useUsageCoverage({
+    organizationId: effectiveOrgId,
+    organizationIds: effectiveOrganizationIds,
+  });
+  const showHistoryNotice =
+    coverageState !== undefined &&
+    coverageState.historyIncomplete &&
+    rangeStartsBeforeCoverage(dateRange, coverageState.coverage);
 
   const effectivePersonalScope: 'personal-only' | 'include-orgs' =
     isOrgContext || personalView === PERSONAL_VIEW_ALL_USAGE ? 'include-orgs' : 'personal-only';
@@ -754,7 +764,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
       isOrgWideView={isOrgWideView}
       period={period}
       onPeriodChange={handlePeriodChange}
-      coverage={coverage}
+      coverage={coverageState?.coverage}
       granularity={granularity}
       onGranularityChange={(v: Granularity) => setState({ granularity: v })}
       granularityOptions={granularityOptions}
@@ -857,6 +867,9 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
               </div>
             ) : (
               <>
+                {showHistoryNotice && coverageState && (
+                  <UsageHistoryNotice coverage={coverageState.coverage} />
+                )}
                 <UsageWarning />
 
                 {/* Spend-alert settings belong to this spend view's owner and

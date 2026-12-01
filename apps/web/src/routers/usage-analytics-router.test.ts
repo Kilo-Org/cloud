@@ -96,13 +96,14 @@ describe('getCoverage', () => {
     await expect(callerFor().getCoverage()).resolves.toEqual({
       startDate: BUILT_FROM,
       endDate: BUILT_UNTIL,
+      historyIncomplete: false,
     });
   });
 
   test('starts after the latest missing hour', async () => {
     await db.execute(sql`DELETE FROM usage_hourly_hours WHERE hour = '2026-11-20T05:00:00Z'`);
 
-    await expect(callerFor().getCoverage()).resolves.toEqual({
+    await expect(callerFor().getCoverage()).resolves.toMatchObject({
       startDate: '2026-11-20T06:00:00.000Z',
       endDate: BUILT_UNTIL,
     });
@@ -111,7 +112,63 @@ describe('getCoverage', () => {
   test('is null before any hour is built', async () => {
     await db.delete(usage_hourly_hours).where(sql`true`);
 
-    await expect(callerFor().getCoverage()).resolves.toEqual({ startDate: null, endDate: null });
+    await expect(callerFor().getCoverage()).resolves.toEqual({
+      startDate: null,
+      endDate: null,
+      historyIncomplete: true,
+    });
+  });
+
+  test('flags an account created before coverage starts', async () => {
+    await expect(callerFor().getCoverage()).resolves.toMatchObject({ historyIncomplete: false });
+
+    await db.execute(
+      sql`UPDATE kilocode_users SET created_at = '2026-10-15T00:00:00Z' WHERE id = ${user.id}`
+    );
+    await expect(callerFor().getCoverage()).resolves.toMatchObject({ historyIncomplete: true });
+  });
+
+  test('flags an organization created before coverage starts, for its members', async () => {
+    const org = await createTestOrganization('History org', other.id, 0);
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: org.id, kilo_user_id: user.id, role: 'member' });
+    await expect(callerFor().getCoverage({ organizationId: org.id })).resolves.toMatchObject({
+      historyIncomplete: false,
+    });
+
+    await db.execute(
+      sql`UPDATE organizations SET created_at = '2026-10-15T00:00:00Z' WHERE id = ${org.id}`
+    );
+    await expect(callerFor().getCoverage({ organizationId: org.id })).resolves.toMatchObject({
+      historyIncomplete: true,
+    });
+  });
+
+  test('uses the earliest organization of an aggregate', async () => {
+    const parent = await createTestOrganization('History parent', user.id, 0);
+    const child = await createTestOrganization('History child', user.id, 0);
+    await db.execute(
+      sql`UPDATE organizations SET created_at = '2026-10-15T00:00:00Z' WHERE id = ${child.id}`
+    );
+
+    await expect(
+      callerFor().getCoverage({ organizationIds: [parent.id, child.id] })
+    ).resolves.toMatchObject({ historyIncomplete: true });
+  });
+
+  test('requires access to the organizations it checks', async () => {
+    const org = await createTestOrganization('Other org', other.id, 0);
+    await expect(callerFor().getCoverage({ organizationId: org.id })).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: org.id, kilo_user_id: user.id, role: 'member' });
+    await expect(callerFor().getCoverage({ organizationIds: [org.id] })).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
   });
 
   test('is cached for a few minutes', async () => {

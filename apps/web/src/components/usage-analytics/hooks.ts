@@ -54,29 +54,53 @@ export function periodToDateRange(period: PeriodOption): DateRange {
 export type UsageCoverage = DateRange;
 
 /**
- * Whether usage history covers a window: `none` when the window ends before
- * history starts, `partial` when it starts before history starts. A window
- * whose recent end is not built yet still counts as covered, because the
- * missing hours are only delayed. Without coverage, nothing is ruled out.
+ * Whether a window starts before built usage history does, so part of it is
+ * not shown. A window whose recent end is not built yet does not count,
+ * because those hours are only delayed. With no history built at all, every
+ * window does.
  */
-export function rangeCoverage(
+export function rangeStartsBeforeCoverage(
   range: DateRange,
   coverage: UsageCoverage | null
-): 'covered' | 'partial' | 'none' {
-  if (!coverage) return 'covered';
-  const coverageStart = Date.parse(coverage.startDate);
-  if (Date.parse(range.endDate) <= coverageStart) return 'none';
-  return Date.parse(range.startDate) < coverageStart ? 'partial' : 'covered';
+): boolean {
+  if (!coverage) return true;
+  return Date.parse(range.startDate) < Date.parse(coverage.startDate);
 }
 
-export function useUsageCoverage() {
+export type UsageCoverageState = {
+  coverage: UsageCoverage | null;
+  /** The scope existed before coverage starts, so earlier usage is likely not built yet. */
+  historyIncomplete: boolean;
+};
+
+/**
+ * Built usage history for the dashboard's scope: the caller's account, one
+ * organization, or the "All Organizations" aggregate.
+ */
+export function useUsageCoverage(scope: {
+  organizationId: string | null;
+  organizationIds: string[] | null;
+}) {
   const trpc = useTRPC();
+  const organizationIds =
+    scope.organizationIds && scope.organizationIds.length > 0 ? scope.organizationIds : undefined;
   return useQuery({
-    ...trpc.usageAnalytics.getCoverage.queryOptions(),
+    ...trpc.usageAnalytics.getCoverage.queryOptions(
+      organizationIds
+        ? { organizationIds }
+        : scope.organizationId
+          ? { organizationId: scope.organizationId }
+          : undefined
+    ),
     // The server caches coverage for 5 minutes and new hours land every 15.
     staleTime: 5 * 60 * 1000,
-    select: (data): UsageCoverage | null =>
-      data.startDate && data.endDate ? { startDate: data.startDate, endDate: data.endDate } : null,
+    select: (data): UsageCoverageState => ({
+      coverage:
+        data.startDate && data.endDate
+          ? { startDate: data.startDate, endDate: data.endDate }
+          : null,
+      historyIncomplete: data.historyIncomplete,
+    }),
   });
 }
 

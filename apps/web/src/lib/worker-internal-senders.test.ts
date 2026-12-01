@@ -446,7 +446,7 @@ beforeEach(() => {
   mockMint.mockImplementation(async request => issued(request));
   globalThis.__kilocodeServerSecretRead = undefined;
   setRuntime(PRODUCTION);
-  mockFetch = jest.spyOn(globalThis, 'fetch');
+  mockFetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fetch'));
   consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
   jest.spyOn(console, 'warn').mockImplementation(() => {});
 });

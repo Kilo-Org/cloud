@@ -14,6 +14,7 @@ import {
   decodeBase64Url,
   encodeBase64Url,
   isKiloExtensionRedirect,
+  isKiloExtensionReleaseRedirect,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -105,7 +106,9 @@ export async function authorize(identity: IdentityApi, keys: DeviceKeys, signal:
     throw new UtsAuthError('issuer');
   }
   const redirect = identity.getRedirectURL(KILO_EXTENSION_CALLBACK_PATH);
-  if (!isKiloExtensionRedirect(redirect)) {
+  // This arm authenticates against the development issuer, which admits only the enrolled opt-in
+  // identity. A released build's callback belongs to a hosted environment; never enroll it here.
+  if (!isKiloExtensionRedirect(redirect) || isKiloExtensionReleaseRedirect(redirect)) {
     throw new UtsAuthError('callback');
   }
   const state = nonce();

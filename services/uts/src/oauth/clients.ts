@@ -1,5 +1,5 @@
 import type { UtsEnvironment, UtsFirstPartyClient } from '@kilocode/uts-contracts';
-import { KILO_EXTENSION_CLIENT_ID } from '@kilocode/uts-contracts';
+import { KILO_EXTENSION_CLIENT_ID, isKiloExtensionReleaseRedirect } from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../env';
 import type { AttestationPolicy } from '../attest/config';
 import { matchesPrivateUseRedirect } from '../signin/native/redirect';
@@ -168,7 +168,7 @@ function isLoopbackRedirect(path: string, redirectUri: string): boolean {
 export function isRegisteredRedirect(
   client: FirstPartyClient,
   redirectUri: string,
-  config?: Pick<UtsConfig, 'environment' | 'extensionRedirectUris'>
+  config?: Pick<UtsConfig, 'environment' | 'extensionRedirectUris' | 'extensionReleaseClient'>
 ): boolean {
   switch (client.redirect.kind) {
     case 'loopback':
@@ -176,10 +176,19 @@ export function isRegisteredRedirect(
     case 'private_use_scheme':
       return matchesPrivateUseRedirect(client.redirect.uri, redirectUri);
     case 'https':
+      if (client.clientId !== KILO_EXTENSION_CLIENT_ID || config === undefined) return false;
+      // A development run proves the local opt-in build's own identity; the released builds are
+      // registered only where that environment pins them, behind the default-off switch.
+      if (config.environment === 'development') {
+        return (
+          config.extensionRedirectUris?.includes(redirectUri) === true &&
+          !isKiloExtensionReleaseRedirect(redirectUri)
+        );
+      }
       return (
-        client.clientId === KILO_EXTENSION_CLIENT_ID &&
-        config?.environment === 'development' &&
-        (config.extensionRedirectUris?.includes(redirectUri) ?? false)
+        config.environment === 'production' &&
+        config.extensionReleaseClient === true &&
+        isKiloExtensionReleaseRedirect(redirectUri)
       );
   }
 }

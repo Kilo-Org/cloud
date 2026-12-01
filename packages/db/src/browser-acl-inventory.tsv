@@ -467,7 +467,7 @@ apps/web/src/lib/auth/openai/browser-flow.test.ts	98975905b78cab0454f06e09d09978
 apps/web/src/lib/auth/passkey-management.test.ts	76c176520acb31f848daf7d39c93ee823a5feda5ede6bdcbb76bccfec3fe1d53	none
 apps/web/src/lib/auth/passkey-management.ts	2d60fd7269b98be0b74065bdce8cd492aea3a77f11d2723a9adf75a2da40a96f	none
 apps/web/src/lib/auth/passkey.test.ts	9310c5ed340d5502faa205f19abea3bae481926a90d3c3954b6fac467be0d909	none
-apps/web/src/lib/auth/passkey.ts	4ca4b93524fd5c34ad66baca86ef515c24948bdf3df0e24a6750199a9171ecc9	none
+apps/web/src/lib/auth/passkey.ts	8ee83cdd0d01920e5ff08abe944d32dc80b8eb962af9aea10ee4138f8b75d8a9	none
 apps/web/src/lib/auth/resource-delegation.ts	3861139e48ebd7689dcf32bbbb87e3ef0bf36948da3bb74e61f98b8b383f6cc0	none
 apps/web/src/lib/auth/web-sign-in-device.ts	cc9cd3ce89a052a5a998669dd633e9871a10967351cb9243db95f13df660dc1b	none
 apps/web/src/lib/auto-routing-pool-validation.ts	16d41e967713f19e20c6c0985cf872032b60c0e1002764c93b69ae296ddc0512	none

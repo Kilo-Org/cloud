@@ -240,6 +240,7 @@ export async function getGuidedMigrationScreen(flowId?: string): Promise<GuidedM
         account.status === 'required' && context.provider !== 'workos' ? 'company' : 'company-help',
     };
   if (account.outcome === 'passkey_review') return { kind: 'passkey' };
+  if (flow?.importing || flow?.attempt?.state.phase === 'claiming') return { kind: 'settling' };
   if (
     active(account) &&
     account.current.company &&
@@ -264,7 +265,6 @@ export async function getGuidedMigrationScreen(flowId?: string): Promise<GuidedM
       provider: flow.replacements.at(-1)?.provider,
       destination: flow.destination,
     };
-  if (flow?.importing || flow?.attempt?.state.phase === 'claiming') return { kind: 'settling' };
   const pending = account.outcome === 'guided' ? account.pending : [];
   const selected = pending[0];
   if (!flow?.confirmed && (selected || flow?.replacements.length || account.current.needsMailbox)) {
@@ -556,7 +556,10 @@ export async function handleGuidedMigrationAction(
         attempt:
           observation?.status === 'denied' || observation?.status === 'verified'
             ? undefined
-            : attempt,
+            : {
+                ...attempt,
+                state: { ...attempt.state, phase: 'launched', completionToken: undefined },
+              },
       });
       return { kind: 'failed' };
     }
@@ -590,7 +593,7 @@ export async function handleGuidedMigrationAction(
       (!strongest(fresh, afterClaim.current, flow) && !companyFirst)
     )
       return { kind: 'failed' };
-    if (!(await save(flow))) return { kind: 'failed' };
+    if (!(await save(flow))) return { kind: 'settling' };
     if (
       afterClaim.outcome === 'guided' ||
       !flow.confirmed ||

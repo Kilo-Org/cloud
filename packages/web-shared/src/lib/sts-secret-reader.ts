@@ -110,18 +110,25 @@ export function createSelectedSecretRead(options: {
 
 /**
  * Installs the read for the app's runtime names; called once from the Node instrumentation,
- * which Next.js awaits before route handlers. Installing loads nothing; additional
- * names are production-only.
+ * which Next.js awaits before route handlers. Installing loads nothing; production names are
+ * enrolled on the exact production target only, and custom-staging names on the staging custom
+ * environment (`VERCEL_ENV=preview`, `VERCEL_TARGET_ENV=staging`) only.
  */
 export function installSelectedSecretRead(
   productionNames: readonly string[] = [],
-  { requireCompleteBundle = false }: { requireCompleteBundle?: boolean } = {}
+  {
+    requireCompleteBundle = false,
+    customStagingNames = [],
+  }: { requireCompleteBundle?: boolean; customStagingNames?: readonly string[] } = {}
 ): void {
   // The build can collect route modules, but it has no function request identity.
   if (process.env.NEXT_PHASE === 'phase-production-build') return;
   const names = new Set(['INTERNAL_API_SECRET']);
   if (process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production') {
     for (const name of productionNames) names.add(name);
+  } else if (process.env.VERCEL_ENV === 'preview' && process.env.VERCEL_TARGET_ENV === 'staging') {
+    // The staging custom environment reads staging STS; no other preview or development target does.
+    for (const name of customStagingNames) names.add(name);
   }
   installServerSecretRead(
     createSelectedSecretRead({

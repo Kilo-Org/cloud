@@ -131,6 +131,39 @@ it('enrolls additional names only on the production target, leaving all other re
   }
 });
 
+it('enrolls custom-staging names only on the exact staging custom environment', async () => {
+  const savedEnv = process.env;
+  try {
+    process.env = { ...savedEnv, VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
+    installSelectedSecretRead(['MISTRAL_API_KEY'], {
+      customStagingNames: ['UTS_BROWSER_COHORT_KEY'],
+    });
+    process.env.SECRETS_SOURCE = 'sts';
+    await expect(readServerSecret('UTS_BROWSER_COHORT_KEY', 'env-key')).resolves.toBe(DELIVERED);
+    expect(mockReadSts).toHaveBeenCalledWith('UTS_BROWSER_COHORT_KEY');
+    await expect(readServerSecret('MISTRAL_API_KEY', 'env-key')).resolves.toBe('env-key');
+
+    process.env.VERCEL_ENV = 'preview';
+    process.env.VERCEL_TARGET_ENV = 'preview';
+    installSelectedSecretRead(['MISTRAL_API_KEY'], {
+      customStagingNames: ['UTS_BROWSER_COHORT_KEY'],
+    });
+    await expect(readServerSecret('UTS_BROWSER_COHORT_KEY', 'env-key')).resolves.toBe('env-key');
+    expect(mockReadSts).toHaveBeenCalledTimes(1);
+
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    installSelectedSecretRead(['MISTRAL_API_KEY'], {
+      customStagingNames: ['UTS_BROWSER_COHORT_KEY'],
+    });
+    await expect(readServerSecret('UTS_BROWSER_COHORT_KEY', 'env-key')).resolves.toBe('env-key');
+    await expect(readServerSecret('MISTRAL_API_KEY', 'env-key')).resolves.toBe(DELIVERED);
+    expect(mockReadSts).toHaveBeenCalledTimes(2);
+  } finally {
+    process.env = savedEnv;
+  }
+});
+
 describe('lazyStsSecretReader', () => {
   it('shares one load between concurrent first reads', async () => {
     const load = jest.fn(async () => mockReadSts);

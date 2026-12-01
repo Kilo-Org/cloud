@@ -5,13 +5,18 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { UtsImportScan } from './account-import-config';
 import { keyUtsImportSubjects } from './account-import-key';
 import { admitUtsImportPage } from './account-import-outbox';
+import { createUtsImportContinuityReader } from './account-import-provider-registration';
 import { classifyUtsImport, type SourceRefusal } from './account-import-source';
 
 const PAGE_SIZE = 100;
 const MAX_PAGES_PER_TICK = 10;
-type ScanState = 'finished' | 'advanced' | 'contended' | 'budget';
+type ScanState = 'finished' | 'advanced' | 'contended' | 'budget' | 'registration_unavailable';
 
-export async function scanUtsAccounts(scan: UtsImportScan, deadline: AbortSignal) {
+export async function scanUtsAccounts(
+  scan: UtsImportScan,
+  deadline: AbortSignal,
+  readContinuity = createUtsImportContinuityReader(deadline)
+) {
   const key = and(eq(checkpoints.mode, scan.mode), eq(checkpoints.scan, scan.scan));
   await db.insert(checkpoints).values({ mode: scan.mode, scan: scan.scan }).onConflictDoNothing();
   const [checkpoint] = await db
@@ -46,14 +51,27 @@ export async function scanUtsAccounts(scan: UtsImportScan, deadline: AbortSignal
   let eligible = 0;
   for (const row of page) {
     if (deadline.aborted) break;
-    const source = await classifyUtsImport(row.id);
+    const source = await classifyUtsImport(row.id, readContinuity);
+    if (source.outcome === 'temporarily_unavailable') {
+      return {
+        ...empty,
+        state: 'registration_unavailable',
+        refusals: { [source.reason]: 1 },
+      } as const;
+    }
     if (source.outcome === 'snapshot') {
       eligible++;
       admissionIds.push(row.id);
     } else {
       refusals[source.reason] = (refusals[source.reason] ?? 0) + 1;
       // Leave eligibility to the next fresh snapshot once the challenge has expired.
-      if (source.reason === 'account_deletion_requested') admissionIds.push(row.id);
+      if (
+        source.reason === 'account_deletion_requested' ||
+        source.reason === 'mailbox_proof_pending' ||
+        source.reason === 'mailbox_proof_correction_pending' ||
+        source.reason === 'mailbox_proof_refresh_required'
+      )
+        admissionIds.push(row.id);
     }
     cursor = row.cursor;
     candidates++;
@@ -107,6 +125,7 @@ export async function scanUtsAccounts(scan: UtsImportScan, deadline: AbortSignal
 }
 
 export async function scanUtsAccountPages(scan: UtsImportScan, deadline: AbortSignal) {
+  const readContinuity = createUtsImportContinuityReader(deadline);
   const refusals: Record<string, number> = {};
   let state: ScanState = 'budget';
   let pages = 0;
@@ -114,7 +133,7 @@ export async function scanUtsAccountPages(scan: UtsImportScan, deadline: AbortSi
   let eligible = 0;
   let queued = 0;
   while (!deadline.aborted && pages < MAX_PAGES_PER_TICK) {
-    const page = await scanUtsAccounts(scan, deadline);
+    const page = await scanUtsAccounts(scan, deadline, readContinuity);
     state = page.state;
     if (page.candidates > 0) pages++;
     candidates += page.candidates;

@@ -598,7 +598,7 @@ apps/web/src/lib/usage-record-auth.test.ts	6053093209406c167fc8ca4b5164d02636db8
 apps/web/src/lib/usage-record-auth.ts	871a651c205852e57cb09875116a3681389979b8b6a9f4c216095c4026dae8cf	none
 apps/web/src/lib/user/deletion-queue/deletion-identity-fence.test.ts	85c511d302473d311ebee60fd993a9fda6a6c7f6fb055ce5f3fad47dd0ad5504	none
 apps/web/src/lib/user/index.test.ts	e2797e6004ee01f4951ced418bd3fcbfe7f4aa35f7376868d897cc2bce87a68f	none
-apps/web/src/lib/user/index.ts	af71ee3d583a63095b39050389dd5c748eee662a0d5a583be40bab18c8ed89f6	none
+apps/web/src/lib/user/index.ts	af71ee3d583a63095b39050389dd5c748eee662a0d5a583fe40bab18c8ed89f6	none
 apps/web/src/lib/user/next-auth-options.test.ts	3a96b2767f628c9b5cd267147bc91b6fac1f492f2f0dd292f1d0e8d287aaf04f	none
 apps/web/src/lib/user/next-auth-options.ts	929032513f0b95c31dd10c3082732f617be7979cda2bb05aa5ae62627fe2229d	none
 apps/web/src/lib/user/recompute-balances.test.ts	4f1dc5fca14de1b2d5cff92d7db67df4e8c8a75981dec2aec6634044afbc9f6e	none

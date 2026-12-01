@@ -4985,8 +4985,6 @@
     "topModels": "Leggyakoribb modellek",
     "topFeatures": "Leggyakoribb funkciók",
     "emptyTitle": "Nincs használat ebben az időszakban",
-    "unavailableTitle": "A használat nem érhető el",
-    "unavailableDescription": "Ehhez a munkaterülethez nincs beállítva a használat. Ha itt használati adatokat vár, forduljon az ügyfélszolgálathoz.",
     "orgSelfNotice": "A saját használatodat látod ebben a szervezetben.",
     "viewDetails": "Használati részletek megtekintése",
     "orgSelfEntryTitle": "Saját használatod"

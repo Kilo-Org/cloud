@@ -4985,8 +4985,6 @@
     "topModels": "Mest brugte modeller",
     "topFeatures": "Mest brugte funktioner",
     "emptyTitle": "Intet forbrug i denne periode",
-    "unavailableTitle": "Forbrug er ikke tilgængeligt",
-    "unavailableDescription": "Forbrug er ikke sat op for dette arbejdsområde. Kontakt support, hvis du forventer at se forbrug her.",
     "orgSelfNotice": "Du ser dit eget forbrug i denne organisation.",
     "viewDetails": "Se forbrugsdetaljer",
     "orgSelfEntryTitle": "Dit forbrug"

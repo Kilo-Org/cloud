@@ -4985,8 +4985,6 @@
     "topModels": "Mest använda modeller",
     "topFeatures": "Mest använda funktioner",
     "emptyTitle": "Ingen användning under perioden",
-    "unavailableTitle": "Användning är inte tillgänglig",
-    "unavailableDescription": "Användning är inte konfigurerad för den här arbetsytan. Kontakta supporten om du förväntar dig att se användning här.",
     "orgSelfNotice": "Du ser din egen användning i den här organisationen.",
     "viewDetails": "Visa användningsdetaljer",
     "orgSelfEntryTitle": "Din användning"

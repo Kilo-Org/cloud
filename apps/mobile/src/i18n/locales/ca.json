@@ -5079,8 +5079,6 @@
     "topModels": "Models més usats",
     "topFeatures": "Funcions més usades",
     "emptyTitle": "Cap ús en aquest període",
-    "unavailableTitle": "Ús no disponible",
-    "unavailableDescription": "L'ús no està configurat per a aquest espai de treball. Contacta amb el servei d'assistència si esperes veure l'ús aquí.",
     "orgSelfNotice": "Estàs veient el teu propi ús en aquesta organització.",
     "viewDetails": "Mostra els detalls d'ús",
     "orgSelfEntryTitle": "El teu ús"

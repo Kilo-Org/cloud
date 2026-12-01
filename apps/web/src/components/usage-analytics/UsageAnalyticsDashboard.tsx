@@ -39,6 +39,7 @@ import {
   defaultGranularityForPeriod,
   granularityOptionsForPeriod,
   periodToDateRange,
+  useUsageCoverage,
   useResolveOrgUsers,
   useBenchmarkCharges,
   useUsageBreakdown,
@@ -224,6 +225,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
 
   const dateRange = useMemo(() => periodToDateRange(period), [period]);
   const granularityOptions = useMemo(() => granularityOptionsForPeriod(period), [period]);
+  const { data: coverage } = useUsageCoverage();
 
   const handlePeriodChange = useCallback(
     (newPeriod: PeriodOption) => {
@@ -378,7 +380,6 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     data: summary,
     isLoading: summaryLoading,
     isError: summaryError,
-    error: summaryFailure,
     refetch: refetchSummary,
   } = useUsageSummary({
     ...commonArgs,
@@ -463,7 +464,6 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     data: tableData,
     isLoading: tableLoading,
     isError: tableError,
-    error: tableFailure,
     refetch: refetchTable,
   } = useUsageTable({
     ...commonArgs,
@@ -539,10 +539,6 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     hasActiveFilters: activeFilters.length > 0,
     summary,
     tableRowCount: tableData?.rows.length,
-    // The two queries a workspace cannot show usage without decide whether a
-    // failure is the terminal "no usage source" state or an ordinary one.
-    summaryError: summaryFailure,
-    tableError: tableFailure,
     queries: [
       usageQueryOutcome({
         isLoading: summaryLoading,
@@ -758,6 +754,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
       isOrgWideView={isOrgWideView}
       period={period}
       onPeriodChange={handlePeriodChange}
+      coverage={coverage}
       granularity={granularity}
       onGranularityChange={(v: Granularity) => setState({ granularity: v })}
       granularityOptions={granularityOptions}
@@ -890,8 +887,6 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
 
                 {usageDashboardState === 'error' ? (
                   <UsageDataErrorState onRetry={retryUsageQueries} />
-                ) : usageDashboardState === 'unavailable' ? (
-                  <UsageDataErrorState variant="unavailable" />
                 ) : usageDashboardState === 'pending' ? (
                   <UsageDataPendingState />
                 ) : (

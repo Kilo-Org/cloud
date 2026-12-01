@@ -25,7 +25,14 @@ import {
   type MetricKey,
   type PeriodOption,
 } from './types';
-import type { DateRange, PersonalScope, UsageFilters } from './hooks';
+import {
+  periodToDateRange,
+  rangeCoverage,
+  type DateRange,
+  type PersonalScope,
+  type UsageCoverage,
+  type UsageFilters,
+} from './hooks';
 
 type ActiveFilter = {
   dimension: Dimension;
@@ -98,6 +105,8 @@ type UsageAnalyticsSidebarProps = {
   // Period
   period: PeriodOption;
   onPeriodChange: (value: PeriodOption) => void;
+  /** Built usage history; undefined while loading, null when nothing is built. */
+  coverage: UsageCoverage | null | undefined;
 
   // Granularity
   granularity: Granularity;
@@ -144,6 +153,7 @@ export function UsageAnalyticsSidebar({
   isOrgWideView,
   period,
   onPeriodChange,
+  coverage,
   granularity,
   onGranularityChange,
   granularityOptions,
@@ -167,6 +177,8 @@ export function UsageAnalyticsSidebar({
   // page and only when the caller may view org-wide usage.
   const showOrgScopeSelector = isOrgContext && canViewAllOrgUsers && !!pageOrganizationId;
   const pageOrgLabel = pageOrganizationName ?? 'Organization';
+
+  const periodCoverage = (p: PeriodOption) => rangeCoverage(periodToDateRange(p), coverage ?? null);
 
   const groupByOptions: (Dimension | 'none')[] = useMemo(() => {
     const opts: (Dimension | 'none')[] = [
@@ -238,12 +250,15 @@ export function UsageAnalyticsSidebar({
             </SelectTrigger>
             <SelectContent>
               {(Object.keys(PERIOD_LABELS) as PeriodOption[]).map(p => (
-                <SelectItem key={p} value={p}>
+                <SelectItem key={p} value={p} disabled={periodCoverage(p) === 'none'}>
                   {PERIOD_LABELS[p]}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
+          {coverage !== undefined && (
+            <CoverageNote coverage={coverage} periodCoverage={periodCoverage(period)} />
+          )}
         </Section>
 
         <Section title="Granularity">
@@ -377,6 +392,44 @@ export function UsageAnalyticsSidebar({
         </Section>
       </div>
     </aside>
+  );
+}
+
+const coverageDateFormat = new Intl.DateTimeFormat(undefined, {
+  timeZone: 'UTC',
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+});
+
+const coverageDateTimeFormat = new Intl.DateTimeFormat(undefined, {
+  timeZone: 'UTC',
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
+function CoverageNote({
+  coverage,
+  periodCoverage,
+}: {
+  coverage: UsageCoverage | null;
+  periodCoverage: ReturnType<typeof rangeCoverage>;
+}) {
+  if (!coverage) {
+    return <p className="text-muted-foreground text-xs">No usage history is available yet.</p>;
+  }
+  const start = coverageDateFormat.format(new Date(coverage.startDate));
+  const end = coverageDateTimeFormat.format(new Date(coverage.endDate));
+  return (
+    <p className="text-muted-foreground text-xs">
+      Usage history covers {start} to {end} UTC and updates hourly, about 3 hours behind.
+      {periodCoverage === 'partial' &&
+        ' This period starts earlier, so its earlier dates show no usage.'}
+    </p>
   );
 }
 

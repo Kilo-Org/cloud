@@ -10,11 +10,11 @@ export type DateRange = {
 };
 
 /**
- * Snowflake date-granularity buckets are aligned to UTC calendar days. The
- * server slices `startDate`/`endDate` to `YYYY-MM-DD` for the daily/monthly
- * tiers, so snapping boundaries to UTC midnight keeps the filter window
- * consistent with the buckets the UI will display. Using local midnight would
- * let a negative-offset viewer's "today" span two UTC days.
+ * Day buckets are aligned to UTC calendar days, and the server widens day and
+ * month windows to whole UTC days and months, so snapping boundaries to UTC
+ * midnight keeps the filter window consistent with the buckets the UI will
+ * display. Using local midnight would let a negative-offset viewer's "today"
+ * span two UTC days.
  */
 export function periodToDateRange(period: PeriodOption): DateRange {
   const now = new Date();
@@ -48,6 +48,36 @@ export function periodToDateRange(period: PeriodOption): DateRange {
       break;
   }
   return { startDate: start.toISOString(), endDate: end };
+}
+
+/** The window of built usage history, which the server clamps every query to. */
+export type UsageCoverage = DateRange;
+
+/**
+ * Whether usage history covers a window: `none` when the window ends before
+ * history starts, `partial` when it starts before history starts. A window
+ * whose recent end is not built yet still counts as covered, because the
+ * missing hours are only delayed. Without coverage, nothing is ruled out.
+ */
+export function rangeCoverage(
+  range: DateRange,
+  coverage: UsageCoverage | null
+): 'covered' | 'partial' | 'none' {
+  if (!coverage) return 'covered';
+  const coverageStart = Date.parse(coverage.startDate);
+  if (Date.parse(range.endDate) <= coverageStart) return 'none';
+  return Date.parse(range.startDate) < coverageStart ? 'partial' : 'covered';
+}
+
+export function useUsageCoverage() {
+  const trpc = useTRPC();
+  return useQuery({
+    ...trpc.usageAnalytics.getCoverage.queryOptions(),
+    // The server caches coverage for 5 minutes and new hours land every 15.
+    staleTime: 5 * 60 * 1000,
+    select: (data): UsageCoverage | null =>
+      data.startDate && data.endDate ? { startDate: data.startDate, endDate: data.endDate } : null,
+  });
 }
 
 /**

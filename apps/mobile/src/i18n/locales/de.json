@@ -4985,8 +4985,6 @@
     "topModels": "Top-Modelle",
     "topFeatures": "Top-Funktionen",
     "emptyTitle": "Keine Nutzung in diesem Zeitraum",
-    "unavailableTitle": "Nutzung nicht verfügbar",
-    "unavailableDescription": "Die Nutzungserfassung ist für diesen Workspace nicht eingerichtet. Wende dich an den Kundendienst, wenn du hier Nutzungsdaten erwartest.",
     "orgSelfNotice": "Du siehst deine eigene Nutzung in dieser Organisation.",
     "viewDetails": "Nutzungsdetails anzeigen",
     "orgSelfEntryTitle": "Deine Nutzung"

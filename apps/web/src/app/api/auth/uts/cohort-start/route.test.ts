@@ -105,13 +105,20 @@ test('a selected browser gets one attempt-bound launch and the signed assignment
   ).toMatchObject({ attempt, provider: null, returnPath: '/profile', subject: null });
 });
 
-test('an unselected browser is refused rather than given an unproved launch', async () => {
+test('an unselected browser is refused, keeps its assignment and is not re-rolled', async () => {
   process.env.UTS_BROWSER_SESSION_COHORT = 'staff';
   const forged = `__Host-kilo-web-cohort=${'a'.repeat(43)}`;
-  expect((await cohortStart(navigation('?callbackPath=%2F1', forged))).status).toBe(403);
+  const first = await cohortStart(navigation('?callbackPath=%2F1', forged));
+  expect(first.status).toBe(403);
+  const cookies = first.headers.getSetCookie();
+  expect(cookies.some(value => value.startsWith('__Host-kilo-web-cohort='))).toBe(true);
+  expect(cookies.some(value => value.startsWith('__Host-kilo-web-cohort-start-'))).toBe(false);
+  const assignment = cookies.find(value => value.startsWith('__Host-kilo-web-cohort='))?.split(';')[0];
+  const second = await cohortStart(navigation('?callbackPath=%2F2', assignment ?? ''));
+  expect(second.status).toBe(403);
   expect(
-    (await cohortStart(navigation('?callbackPath=%2F2', forged))).headers.getSetCookie()
-  ).toEqual([]);
+    second.headers.getSetCookie().some(value => value.startsWith('__Host-kilo-web-cohort='))
+  ).toBe(false);
 });
 
 test('a verified staff browser is launched for its own subject', async () => {

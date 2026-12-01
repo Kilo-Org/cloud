@@ -7,6 +7,7 @@ import {
   utsBrowserSessionEnvironment,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 
 /**
  * D136 cohort routing for fresh browser sign-ins (design 5.5, rollout I1a).
@@ -142,10 +143,50 @@ export type BrowserCohortAssignment = {
   setCookie?: string;
 };
 
+function decideCohort(
+  stage: BrowserSessionCohortStage,
+  bucket: number,
+  staff: boolean,
+  holder: boolean
+): BrowserSessionCohortRoute {
+  if (holder || staff || stage === 'all') return 'uts';
+  if (stage === 'canary' && bucket < CANARY_PERCENT) return 'uts';
+  return 'legacy';
+}
+
 /**
- * Choose the route for one fresh sign-in, before any new issuance. `staff` is a verified identity
- * fact, and `holder` marks a browser that already holds an admitted UTS session or a recovery, which
- * always keeps UTS even while new assignments are frozen.
+ * The route this browser's already established assignment selects, without assigning anything. A
+ * page that shows a setup call to action reads this, so a browser with no established id is never
+ * given a fresh random draw on each render; only `all` (and a verified staff browser or an admitted
+ * holder) selects UTS without one.
+ */
+export function evaluateBrowserSessionCohort(input: {
+  stage: BrowserSessionCohortStage;
+  secure: boolean;
+  cookieHeader: string | null;
+  secret: string;
+  staff: boolean;
+  holder: boolean;
+}): BrowserCohortAssignment {
+  if (input.stage === 'off') return { cohort: 'legacy', id: null };
+  const id = readBrowserCohortId(input.cookieHeader, input.secure, input.secret);
+  if (id === null) {
+    return {
+      cohort: decideCohort(input.stage, 100, input.staff, input.holder),
+      id: null,
+    };
+  }
+  return {
+    cohort: decideCohort(input.stage, browserCohortBucket(id), input.staff, input.holder),
+    id,
+  };
+}
+
+/**
+ * Choose the route for one fresh sign-in, before any new issuance, and keep the browser's stable id
+ * (assigning one on the first eligible request). `staff` is a verified identity fact, and `holder`
+ * marks a browser that already holds an admitted UTS session or a recovery, which always keeps UTS
+ * even while new assignments are frozen.
  */
 export function assignBrowserSessionCohort(input: {
   stage: BrowserSessionCohortStage;
@@ -157,17 +198,13 @@ export function assignBrowserSessionCohort(input: {
 }): BrowserCohortAssignment {
   if (input.stage === 'off') return { cohort: 'legacy', id: null };
   const existing = readBrowserCohortId(input.cookieHeader, input.secure, input.secret);
-  const id = existing ?? randomBytes(32).toString('base64url');
-  const assignment = (cohort: BrowserSessionCohortRoute): BrowserCohortAssignment => ({
-    cohort,
+  if (existing !== null) return evaluateBrowserSessionCohort(input);
+  const id = randomBytes(32).toString('base64url');
+  return {
+    cohort: decideCohort(input.stage, browserCohortBucket(id), input.staff, input.holder),
     id,
-    ...(existing === null ? { setCookie: cohortCookie(input.secure, input.secret, id) } : {}),
-  });
-  if (input.holder || input.staff || input.stage === 'all') return assignment('uts');
-  if (input.stage === 'canary' && browserCohortBucket(id) < CANARY_PERCENT) {
-    return assignment('uts');
-  }
-  return assignment('legacy');
+    setCookie: cohortCookie(input.secure, input.secret, id),
+  };
 }
 
 const launchSchema = z.strictObject({
@@ -319,6 +356,44 @@ export function readBrowserCohortSubject(input: {
 /** Expire a transaction's expected-subject cookie once its callback has an answer. */
 export function clearedBrowserCohortSubject(secure: boolean, state: string): string {
   return `${browserCohortSubjectCookieName(secure, state)}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`;
+}
+
+const SUBJECT_BINDING_PREFIX = 'kilo-web:cohort-subject:';
+
+/**
+ * The launched subject kept server-side for one transaction, so a resumed or retried callback sees
+ * it after its continued attempt was consumed and regardless of any browser cookie. It expires with
+ * the transaction and is never read from a client value.
+ */
+export async function storeBrowserCohortSubjectBinding(
+  state: string,
+  subject: string
+): Promise<void> {
+  try {
+    const redis = await getRedisClient();
+    await redis.set(`${SUBJECT_BINDING_PREFIX}${state}`, subject, 'EX', ATTEMPT_LIFETIME_SECONDS);
+  } catch {
+    // The signed cookie and the continued attempt still carry the binding.
+  }
+}
+
+export async function readBrowserCohortSubjectBinding(state: string): Promise<string | null> {
+  try {
+    const redis = await getRedisClient();
+    const value = await redis.get<string>(`${SUBJECT_BINDING_PREFIX}${state}`);
+    return typeof value === 'string' && value.length > 0 && value.length <= 512 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function clearBrowserCohortSubjectBinding(state: string): Promise<void> {
+  try {
+    const redis = await getRedisClient();
+    await redis.del(`${SUBJECT_BINDING_PREFIX}${state}`);
+  } catch {
+    // Expiry bounds a failed cleanup.
+  }
 }
 
 /**

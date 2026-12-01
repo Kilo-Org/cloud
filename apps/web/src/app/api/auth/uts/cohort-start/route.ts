@@ -76,7 +76,11 @@ export async function GET(request: NextRequest): Promise<Response> {
       holder: selected.kind === 'current' && selected.authority.family === 'uts',
     });
     if (assignment.cohort !== 'uts' || assignment.id === null) {
-      return browserSessionResponse({ status: 403, text: 'A new sign-in is unavailable.' });
+      return browserSessionResponse({
+        status: 403,
+        text: 'A new sign-in is unavailable.',
+        setCookies: assignment.setCookie === undefined ? [] : [assignment.setCookie],
+      });
     }
     const attempt = browserCohortAttemptId();
     const launch = mintBrowserCohortLaunch({

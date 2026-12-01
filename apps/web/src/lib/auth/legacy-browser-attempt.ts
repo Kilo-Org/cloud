@@ -49,11 +49,8 @@ import { authAuditRequestFromCurrentRequest, recordAuthEvent } from '@/lib/auth/
 import { runAfterResponse } from '@/lib/after-response';
 import {
   assignBrowserSessionCohort,
-  browserCohortAttemptId,
   browserSessionCohortSecret,
   browserSessionCohortStage,
-  browserSessionStaffSubject,
-  mintBrowserCohortLaunch,
 } from '@/lib/auth/browser-session-cohort';
 import { isGuidedLegacyReturn } from '@/lib/auth/guided-migration-config';
 import { PENDING_LINK_COOKIE } from '@/lib/auth/pending-link';
@@ -95,11 +92,10 @@ const oauthStartSchema = z.strictObject({
   mode: z.enum(['issue', 'reauth']),
   openAiLink: openAiLinkSchema.optional(),
   /**
-   * The D136 route chosen before this attempt started, and the verified stable assignment that
-   * chose it. Absent when no cohort stage is on, so a deployment with the switch off stores
-   * exactly the facts it stored before.
+   * The D136 stable assignment this browser carried when the attempt started. Absent when no
+   * cohort stage is on, so a deployment with the switch off stores exactly the facts it stored
+   * before.
    */
-  cohort: z.enum(['uts', 'legacy']).optional(),
   cohortId: z.string().min(1).max(128).optional(),
 });
 /**
@@ -505,8 +501,12 @@ async function runLegacyBrowserAttempt(
           }
         }
       }
-      let cohort: OAuthStart['cohort'];
+      // The cohort only establishes this browser's stable assignment on an ordinary sign-in; a
+      // provider-specific click keeps its own flow, because the generic UTS launch cannot honour
+      // the selected method yet. The signed assignment goes out now, so the next attempt (and an
+      // account-page setup call to action) reads the same bucket instead of drawing a new one.
       let cohortId: OAuthStart['cohortId'];
+      let assignmentCookie: string | undefined;
       if (mode === 'issue' && !openai) {
         const stage = browserSessionCohortStage();
         const returned = URL.parse(returnPath, setup.appOrigin)?.searchParams;
@@ -525,44 +525,18 @@ async function runLegacyBrowserAttempt(
           !pendingLink &&
           !isGuidedLegacyReturn(returnPath)
         ) {
-          // Staff is a verified identity fact from the server-bound authority, never the typed
-          // email. Everything else is a stable, server-signed browser bucket.
-          const staff = await browserSessionStaffSubject(
-            selected.kind === 'current' ? authority.user_id : null
-          );
+          // Only the stable, server-signed browser bucket is established here; the route this
+          // browser's assignment selects is decided where a generic launch starts.
           const assignment = assignBrowserSessionCohort({
             stage,
             secure,
             cookieHeader,
             secret,
-            staff: staff !== null,
+            staff: false,
             holder: selected.kind === 'current' && authority.family === 'uts',
           });
-          if (assignment.cohort === 'uts' && assignment.id !== null) {
-            const attempt = browserCohortAttemptId();
-            const launch = mintBrowserCohortLaunch({
-              secure,
-              secret,
-              attempt,
-              cohortId: assignment.id,
-              subject: staff,
-              provider: oauth.data,
-              returnPath,
-            });
-            const routed = withCookies(
-              Response.json({
-                url: `/api/auth/uts/start?${new URLSearchParams({ callbackPath: returnPath, attempt })}`,
-              }),
-              [...(assignment.setCookie === undefined ? [] : [assignment.setCookie]), launch]
-            );
-            // A settled recovery owns this response's cookies; keep the routing cookies with it.
-            if (settlement.recovered !== undefined) {
-              settlement.recovered.handoff = { response: routed };
-            }
-            return routed;
-          }
-          cohort = 'legacy';
           cohortId = assignment.id ?? undefined;
+          assignmentCookie = assignment.setCookie;
         }
       }
       const started: OAuthStart = {
@@ -571,10 +545,11 @@ async function runLegacyBrowserAttempt(
         returnPath,
         mode,
         ...(openAiLink ? { openAiLink } : {}),
-        ...(cohort === undefined ? {} : { cohort }),
         ...(cohortId === undefined ? {} : { cohortId }),
       };
-      const response = await handle(started, secure);
+      const handled = await handle(started, secure);
+      const response =
+        assignmentCookie === undefined ? handled : withCookies(handled, [assignmentCookie]);
       const openAiCookies = openai ? response.headers.getSetCookie() : undefined;
       if (openAiCookies?.some(value => nextAuthSessionCookieWrite(value) === 'issue'))
         return unavailable();
@@ -648,8 +623,6 @@ async function runLegacyBrowserAttempt(
       const facts = oauthStartSchema.safeParse(row.facts);
       if (!facts.success || facts.data.provider !== oauth.data || facts.data.mode !== mode)
         return unavailable();
-      // An attempt the cohort started through UTS never completes on the legacy callback.
-      if (facts.data.cohort === 'uts') return unavailable();
       if (facts.data.openAiLink && !openai) return unavailable();
       oauthAttempt = facts.data;
       for (const kind of ['state', 'pkce', 'nonce', 'return']) {

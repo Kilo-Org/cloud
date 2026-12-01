@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import {
   assignBrowserSessionCohort,
+  clearBrowserCohortSubjectBinding,
+  evaluateBrowserSessionCohort,
   browserCohortAttemptId,
   browserCohortBucket,
   browserCohortCookieName,
@@ -13,7 +15,21 @@ import {
   readBrowserCohortId,
   readBrowserCohortLaunch,
   readBrowserCohortSubject,
+  readBrowserCohortSubjectBinding,
+  storeBrowserCohortSubjectBinding,
 } from './browser-session-cohort';
+
+const redisStore = new Map<string, string>();
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  getRedisClient: async () => ({
+    set: async (key: string, value: string) => {
+      redisStore.set(key, value);
+      return 'OK';
+    },
+    get: async (key: string) => redisStore.get(key) ?? null,
+    del: async (key: string) => (redisStore.delete(key) ? 1 : 0),
+  }),
+}));
 
 const SECRET = 'synthetic-cohort-secret';
 const SECURE = true;
@@ -252,4 +268,39 @@ test('the expected subject is signed per transaction state and clears', () => {
     })
   ).toBeNull();
   expect(clearedBrowserCohortSubject(SECURE, STATE)).toContain('Max-Age=0');
+});
+
+test('an established assignment is evaluated without drawing a new one', () => {
+  const noAssignment = (stageValue: string, staff = false, holder = false) =>
+    evaluateBrowserSessionCohort({
+      stage: stage(stageValue),
+      secure: SECURE,
+      cookieHeader: null,
+      secret: SECRET,
+      staff,
+      holder,
+    });
+  expect(noAssignment('canary')).toEqual({ cohort: 'legacy', id: null });
+  expect(noAssignment('all')).toEqual({ cohort: 'uts', id: null });
+  expect(noAssignment('staff', true)).toEqual({ cohort: 'uts', id: null });
+  expect(noAssignment('staff', false, true)).toEqual({ cohort: 'uts', id: null });
+  const assigned = assign('canary', null);
+  const value = assigned.setCookie?.split(';')[0]?.split('=')[1] ?? '';
+  const evaluated = evaluateBrowserSessionCohort({
+    stage: stage('canary'),
+    secure: SECURE,
+    cookieHeader: cookie(cookieName, value),
+    secret: SECRET,
+    staff: false,
+    holder: false,
+  });
+  expect(evaluated).toEqual({ cohort: assigned.cohort, id: assigned.id });
+});
+
+test('the launched subject binding lives server-side and clears', async () => {
+  await storeBrowserCohortSubjectBinding(STATE, SUBJECT);
+  expect(await readBrowserCohortSubjectBinding(STATE)).toBe(SUBJECT);
+  expect(await readBrowserCohortSubjectBinding('t'.repeat(43))).toBeNull();
+  await clearBrowserCohortSubjectBinding(STATE);
+  expect(await readBrowserCohortSubjectBinding(STATE)).toBeNull();
 });

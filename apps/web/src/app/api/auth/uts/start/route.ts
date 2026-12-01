@@ -25,6 +25,7 @@ import {
   cohortSubjectCookie,
   readBrowserCohortId,
   readBrowserCohortLaunch,
+  storeBrowserCohortSubjectBinding,
   type BrowserCohortLaunch,
 } from '@/lib/auth/browser-session-cohort';
 
@@ -194,6 +195,7 @@ export async function GET(request: NextRequest): Promise<Response> {
             state,
             subject: launch.subject,
           });
+          await storeBrowserCohortSubjectBinding(state, launch.subject);
         }
         started = pending;
       }

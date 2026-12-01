@@ -13,8 +13,10 @@ import {
   browserSessionCohortSecret,
   browserSessionCohortStage,
   browserSessionStaffSubject,
+  clearBrowserCohortSubjectBinding,
   clearedBrowserCohortSubject,
   readBrowserCohortSubject,
+  readBrowserCohortSubjectBinding,
 } from '@/lib/auth/browser-session-cohort';
 import {
   consumeBrowserContinuation,
@@ -57,8 +59,11 @@ export async function GET(request: NextRequest): Promise<Response> {
     cookieValues(cookieHeader, browserCohortSubjectCookieName(secure, callbackState)).length > 0
       ? clearedBrowserCohortSubject(secure, callbackState)
       : undefined;
-  const withCookies = (cookies: readonly string[]) =>
-    subjectClear === undefined ? [...cookies] : [...cookies, subjectClear];
+  // A nonterminal retry keeps the binding; a finished attempt clears it.
+  const terminal = async (cookies: readonly string[]): Promise<string[]> => {
+    if (callbackState !== null) await clearBrowserCohortSubjectBinding(callbackState);
+    return subjectClear === undefined ? [...cookies] : [...cookies, subjectClear];
+  };
   const attempt: { reservation?: { operation: string; authority: BrowserAuthority } } = {};
   const reserve = async (state: string, code: string, reauth?: true) => {
     const selected = await readBrowserAuthority(cookieHeader, secure);
@@ -191,7 +196,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       return browserSessionResponse({
         status: 303,
         location: outcome.location,
-        setCookies: withCookies([...setCookies, ...outcome.setCookies.slice(1, 2)]),
+        setCookies: await terminal([...setCookies, ...outcome.setCookies.slice(1, 2)]),
       });
     }
     case 'retry':
@@ -199,7 +204,7 @@ export async function GET(request: NextRequest): Promise<Response> {
         status: 503,
         text: 'The sign-in could not finish yet. Reload this page to try again.',
         retryAfterSeconds: outcome.retryAfterSeconds,
-        setCookies: withCookies(outcome.setCookies),
+        setCookies: [...outcome.setCookies],
       });
     case 'restart':
       await recordAuthEvent(audit, {
@@ -211,7 +216,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       return browserSessionResponse({
         status: 400,
         text: 'This sign-in can no longer finish. Start the sign-in again.',
-        setCookies: withCookies(outcome.setCookies),
+        setCookies: await terminal(outcome.setCookies),
       });
     case 'failed':
       if (claim !== undefined) {
@@ -232,7 +237,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       }).catch(() => warnExceptInTest('Could not schedule the UTS sign-in audit'));
       return browserSessionResponse({
         status: outcome.reason === 'account_refused' ? 403 : 400,
-        setCookies: withCookies(outcome.setCookies),
+        setCookies: await terminal(outcome.setCookies),
         text:
           outcome.reason === 'account_refused'
             ? 'This account cannot sign in here.'

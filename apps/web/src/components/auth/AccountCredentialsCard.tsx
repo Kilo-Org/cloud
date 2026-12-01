@@ -50,14 +50,15 @@ async function credentialRefusal(response: Response) {
 export function credentialSignInPath(
   reauth: boolean,
   sessionRef: string | null,
-  pathname: string
+  pathname: string,
+  freshSetupPath = '/api/auth/uts/start'
 ): string {
   const params = new URLSearchParams({ callbackPath: pathname });
   if (reauth && sessionRef !== null) {
     params.set('reauth', sessionRef);
     return `/api/auth/uts/start?${params}`;
   }
-  return `/api/auth/uts/cohort-start?${params}`;
+  return `${freshSetupPath}?${params}`;
 }
 
 export function AccountCredentialsCard({
@@ -66,6 +67,7 @@ export function AccountCredentialsCard({
   sessionRef,
   canSignIn,
   utsSetupAllowed = true,
+  freshSetupPath = '/api/auth/uts/start',
 }: {
   orgId?: string;
   allowCreate: boolean;
@@ -73,6 +75,8 @@ export function AccountCredentialsCard({
   canSignIn: boolean;
   /** False when the cohort has not selected this browser for a fresh UTS setup. */
   utsSetupAllowed?: boolean;
+  /** The fresh setup link: the original direct start while no cohort stage is on. */
+  freshSetupPath?: string;
 }) {
   const organization = orgId !== undefined;
   const fieldId = useId();
@@ -250,7 +254,7 @@ export function AccountCredentialsCard({
   }
 
   function startSignIn(reauth: boolean) {
-    location.assign(credentialSignInPath(reauth, sessionRef, location.pathname));
+    location.assign(credentialSignInPath(reauth, sessionRef, location.pathname, freshSetupPath));
   }
 
   return (

@@ -14,8 +14,16 @@ import {
   type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 
+const mockBindingRead = jest.fn();
+const mockBindingClear = jest.fn();
+
 jest.mock('@/lib/auth/auth-audit', () => ({
   recordAuthEvent: jest.fn(),
+}));
+jest.mock('@/lib/auth/browser-session-cohort', () => ({
+  ...jest.requireActual('@/lib/auth/browser-session-cohort'),
+  readBrowserCohortSubjectBinding: (...args: [string]) => mockBindingRead(...args),
+  clearBrowserCohortSubjectBinding: (...args: [string]) => mockBindingClear(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
@@ -70,6 +78,9 @@ const launchedSubject = '2ad2e1dd-0a2b-4d71-8d33-6e6fb2a1c6f0';
 beforeEach(() => {
   jest.resetAllMocks();
   process.env.UTS_BROWSER_COHORT_KEY = cohortSecret;
+  delete process.env.UTS_BROWSER_SESSION_COHORT;
+  mockBindingRead.mockReset().mockResolvedValue(null);
+  mockBindingClear.mockReset().mockResolvedValue(undefined);
   lastReservation = undefined;
   jest.mocked(recordAuthEvent).mockResolvedValue(undefined);
   issuer = 'retry';
@@ -194,7 +205,7 @@ test.each(['signed_in', 'failed'] as const)('issuer %s audit carries outcome onl
   );
 });
 
-test('a launched subject is carried to the reservation and cleared after the answer', async () => {
+test('a launched subject is carried to the reservation', async () => {
   proof = { ...startProof, facts: { expected_subject: launchedSubject } } as BrowserContinuation;
   const cookie = cohortSubjectCookie({
     secure: true,
@@ -202,11 +213,8 @@ test('a launched subject is carried to the reservation and cleared after the ans
     state,
     subject: launchedSubject,
   }).split(';')[0];
-  const response = await callback(code, cookie ?? '');
+  await callback(code, cookie ?? '');
   expect(lastReservation).toMatchObject({ kind: 'ready', expectedSubject: launchedSubject });
-  expect(
-    response.headers.getSetCookie().some(value => value.includes('kilo-web-cohort-subject'))
-  ).toBe(true);
 });
 
 test('a binding without its signed subject cookie is stale before any exchange', async () => {
@@ -233,4 +241,57 @@ test('a resumed callback with its continued attempt consumed keeps the subject',
   };
   await callback(code, cookie ?? '');
   expect(lastReservation).toMatchObject({ kind: 'ready', expectedSubject: launchedSubject });
+});
+
+test('a retry keeps the signed subject binding instead of clearing it', async () => {
+  proof = { ...startProof, facts: { expected_subject: launchedSubject } } as BrowserContinuation;
+  const cookie = cohortSubjectCookie({
+    secure: true,
+    secret: cohortSecret,
+    state,
+    subject: launchedSubject,
+  }).split(';')[0];
+  const response = await callback(code, cookie ?? '');
+  expect(response.status).toBe(503);
+  expect(
+    response.headers.getSetCookie().some(value => value.includes('kilo-web-cohort-subject'))
+  ).toBe(false);
+  expect(mockBindingClear).not.toHaveBeenCalled();
+  expect(lastReservation).toMatchObject({ expectedSubject: launchedSubject });
+});
+
+test('the binding is enforced after the cohort is frozen', async () => {
+  process.env.UTS_BROWSER_SESSION_COHORT = 'all';
+  proof = { ...startProof, facts: { expected_subject: launchedSubject } } as BrowserContinuation;
+  const cookie = cohortSubjectCookie({
+    secure: true,
+    secret: cohortSecret,
+    state,
+    subject: launchedSubject,
+  }).split(';')[0];
+  await callback(code, cookie ?? '');
+  expect(lastReservation).toMatchObject({ expectedSubject: launchedSubject });
+
+  delete process.env.UTS_BROWSER_SESSION_COHORT;
+  proof = undefined;
+  mockBindingRead.mockResolvedValue(launchedSubject);
+  await callback(code, cookie ?? '');
+  expect(lastReservation).toMatchObject({ expectedSubject: launchedSubject });
+});
+
+test('a terminal answer clears the subject cookie and the server-side binding', async () => {
+  issuer = 'terminal';
+  proof = { ...startProof, facts: { expected_subject: launchedSubject } } as BrowserContinuation;
+  const cookie = cohortSubjectCookie({
+    secure: true,
+    secret: cohortSecret,
+    state,
+    subject: launchedSubject,
+  }).split(';')[0];
+  const response = await callback(code, cookie ?? '');
+  expect(response.status).toBe(400);
+  expect(
+    response.headers.getSetCookie().some(value => value.includes('kilo-web-cohort-subject'))
+  ).toBe(true);
+  expect(mockBindingClear).toHaveBeenCalledWith(state);
 });

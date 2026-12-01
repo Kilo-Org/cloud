@@ -8,7 +8,7 @@ import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 import { credentialIssuer } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import { getCredentialCardReference } from '@kilocode/web-shared/lib/uts-bff/credential-management';
 import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { browserSessionCohortSetupAllowed } from '@/lib/auth/browser-session-cohort-setup';
+import { browserSessionSetupChoice } from '@/lib/auth/browser-session-cohort-setup';
 
 async function BotKeys({
   organizationId,
@@ -23,14 +23,15 @@ async function BotKeys({
   });
   if (!access.success) return null;
   const sessionRef = await getCredentialCardReference(access.data.user.id);
-  const utsSetupAllowed = await browserSessionCohortSetupAllowed();
+  const utsSetup = await browserSessionSetupChoice();
   return (
     <AccountCredentialsCard
       orgId={organizationId}
       key={sessionRef ?? 'sign-in'}
       sessionRef={sessionRef}
       canSignIn={utsBrowserSessionEnvironment() !== null}
-      utsSetupAllowed={utsSetupAllowed}
+      utsSetupAllowed={utsSetup.allowed}
+      freshSetupPath={utsSetup.path}
       allowCreate={allowCreate}
     />
   );

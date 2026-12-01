@@ -4,6 +4,7 @@ import {
   browserCohortAttemptId,
   browserCohortSubjectCookieName,
   mintBrowserCohortLaunch,
+  storeBrowserCohortSubjectBinding,
 } from '@/lib/auth/browser-session-cohort';
 import {
   readBrowserAuthority,
@@ -47,6 +48,11 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
 
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: jest.fn(),
+}));
+
+jest.mock('@/lib/auth/browser-session-cohort', () => ({
+  ...jest.requireActual('@/lib/auth/browser-session-cohort'),
+  storeBrowserCohortSubjectBinding: jest.fn(async () => {}),
 }));
 
 const authority = {
@@ -200,6 +206,7 @@ test('a valid attempt proof starts the launch once and records the selected prov
     },
     600
   );
+  expect(storeBrowserCohortSubjectBinding).not.toHaveBeenCalled();
 });
 
 test('a staff launch is bound to its subject and re-checks the staff policy', async () => {
@@ -234,6 +241,7 @@ test('a staff launch is bound to its subject and re-checks the staff policy', as
     .getSetCookie()
     .find(value => value.startsWith(`${browserCohortSubjectCookieName(true, 'synthetic-state')}=`));
   expect(subjectCookie).toBeDefined();
+  expect(storeBrowserCohortSubjectBinding).toHaveBeenCalledWith('synthetic-state', subject);
 
   jest.mocked(readBrowserAuthority).mockResolvedValue({
     kind: 'current',

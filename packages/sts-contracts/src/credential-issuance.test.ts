@@ -129,5 +129,9 @@ describe('Web credential issuance labels', () => {
   it('refuses a receipt that claims another producer or an unsupported version', () => {
     expect(() => receipt({ ...labels({}), producer: 'uts' })).toThrow();
     expect(() => labels({ version: 'local' })).toThrow();
+    expect(() => labels({ family: 'uts' })).toThrow();
+    expect(() =>
+      labels({ route: 'native_exchange', flow: 'native_exchange', family: 'uts' })
+    ).toThrow();
   });
 });

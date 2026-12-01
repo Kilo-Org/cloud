@@ -525,6 +525,18 @@ it('admits encoded C4.5/C4.6 device and native Web receipts and refuses cross-ar
     'invalid_credential_issuance_receipt'
   );
 
+  const wrongFamily: AuditEvent = {
+    ...published[0],
+    data: {
+      ...published[0].data,
+      attributes: { ...published[0].data.attributes, family: 'uts' },
+    },
+  };
+  expect(isCredentialIssuanceReceipt(wrongFamily, 'web')).toBe(false);
+  expect(streamRefusal({ ...decoded, events: [wrongFamily] }, WEB_QUEUE, 'local')).toBe(
+    'invalid_credential_issuance_receipt'
+  );
+
   const utsWithWebRoute: AuditEvent = {
     ...published[0],
     data: {

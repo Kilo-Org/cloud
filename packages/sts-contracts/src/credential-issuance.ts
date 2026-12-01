@@ -4,7 +4,7 @@ import { AuditEventSchema, type AuditEvent } from './audit';
 /**
  * The C4 completion receipt (`docs/token-issuance-policy.md`, "C4 completed issuance evidence"):
  * one event per returned credential kind, once a successful response has been prepared. The relay
- * consumes it from its dedicated `credential-issuance:<environment>:<producer>` streams; every
+ * consumes it from its dedicated `credential-issuance:<environment>:<producer>` streams. Every
  * producer builds its labels from server-owned facts only, never from a credential, subject, client
  * header or signed claim.
  */
@@ -51,7 +51,7 @@ const DeviceCodeLabels = z.strictObject({
   producer: z.literal('web'),
   route: z.literal('device_auth_token'),
   version: WebVersion,
-  family: Family,
+  family: z.literal('legacy'),
   kind: Kind,
   flow: z.literal('device_code'),
   change: z.literal('created'),
@@ -59,13 +59,13 @@ const DeviceCodeLabels = z.strictObject({
 
 /**
  * The legacy CLI poll (`GET /api/device-auth/codes/[code]`) redeems the same one-time request and
- * returns only the 30-day access token; it never returns a refresh credential.
+ * returns only the 30-day access token and never a refresh credential.
  */
 const DeviceCodesLabels = z.strictObject({
   producer: z.literal('web'),
   route: z.literal('device_auth_codes'),
   version: WebVersion,
-  family: Family,
+  family: z.literal('legacy'),
   kind: z.literal('access'),
   flow: z.literal('device_code'),
   change: z.literal('created'),
@@ -76,7 +76,7 @@ const NativeSignInLabels = z.strictObject({
   producer: z.literal('web'),
   route: z.literal('native_token'),
   version: WebVersion,
-  family: Family,
+  family: z.literal('legacy'),
   kind: Kind,
   flow: z.literal('native_sign_in'),
   change: z.literal('created'),
@@ -90,7 +90,7 @@ const NativeExchangeLabels = z.strictObject({
   producer: z.literal('web'),
   route: z.literal('native_exchange'),
   version: WebVersion,
-  family: Family,
+  family: z.literal('legacy'),
   kind: Kind,
   flow: z.literal('native_exchange'),
   change: z.literal('created'),
@@ -98,14 +98,14 @@ const NativeExchangeLabels = z.strictObject({
 
 /**
  * A rotation extends the session's validity with a new access token and, when the store returns
- * one, a new refresh credential. Reuse of an existing refresh grant is not by itself issuance.
+ * one, a new refresh credential. Reuse of an existing refresh credential is not by itself issuance.
  */
 const NativeRefreshLabels = z
   .strictObject({
     producer: z.literal('web'),
     route: z.literal('native_refresh'),
     version: WebVersion,
-    family: Family,
+    family: z.literal('legacy'),
     kind: Kind,
     flow: z.literal('refresh_token'),
     change: Change,
@@ -149,7 +149,7 @@ const WebCredentialIssuanceReceiptSchema = AuditEventSchema.extend({
 
 /**
  * Builds one validated Web receipt. The caller supplies the server-owned labels and the response
- * preparation time; the receipt `id` is independent of the credential so a delivery retry reuses
+ * preparation time. The receipt `id` is independent of the credential, so a delivery retry reuses
  * it. Throws on a label combination the contract does not define.
  */
 export function webCredentialIssuanceReceipt(input: {

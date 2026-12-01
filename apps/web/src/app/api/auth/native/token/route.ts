@@ -488,7 +488,8 @@ async function runNativeTokenExchange(
         const pendingLink = await resolvePendingLinkForUser(data.pendingLinkToken, user.id);
         await checkNativeSignIn(request, user, 'passkey', admissionVerification);
 
-        return NextResponse.json(
+        // The ticket redemption and the session pair committed before this response exists.
+        const response = NextResponse.json(
           {
             token: credentials.token,
             refreshToken: credentials.refreshToken,
@@ -498,6 +499,11 @@ async function runNativeTokenExchange(
           },
           { status: 200 }
         );
+        const record = credentialIssuanceRecorder();
+        if (record) {
+          await record({ route: 'native_token', returnedRefresh: true });
+        }
+        return response;
       }
 
       const session = await createDeviceSession({

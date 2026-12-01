@@ -1,13 +1,15 @@
-import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   desktop_poll_token_provenance as provenance,
   device_auth_requests,
+  kilocode_users,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { eq, inArray } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { decodeJwt } from 'jose';
+import { createPendingLink } from '@/lib/auth/pending-link';
 import {
   approveDeviceAuthRequest,
   cleanupExpiredDeviceAuthRequests,
@@ -114,6 +116,98 @@ describe('desktop poll token provenance', () => {
     expect(await evidenceFor(token)).toBeUndefined();
   });
 
+  test.each(['off', 'on'] as const)(
+    'does not refuse or restore a successful poll when recording is %s and inserts fail',
+    async flag => {
+      process.env.UTS_DESKTOP_BRIDGE_PROVENANCE = flag;
+      const { request } = await approvedPairing(client);
+      const warning = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      await db.execute(sql`
+        CREATE FUNCTION web_desktop_auth.reject_provenance_fixture() RETURNS trigger
+        LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'provenance write refused by fixture'; END $$;
+        CREATE TRIGGER reject_provenance_fixture BEFORE INSERT ON ${provenance}
+        FOR EACH ROW EXECUTE FUNCTION web_desktop_auth.reject_provenance_fixture();
+      `);
+      try {
+        const poll = await pollDeviceAuthRequest(request.code);
+        expect(poll.status).toBe('approved');
+        expect((await pollDeviceAuthRequest(request.code)).status).toBe('expired');
+        expect(await evidenceFor(requireToken(poll))).toBeUndefined();
+        expect(warning.mock.calls).toEqual(
+          flag === 'on'
+            ? [
+                [
+                  JSON.stringify({
+                    event: 'desktop_poll_token_provenance_failed',
+                    operation: 'record',
+                    count: 1,
+                  }),
+                ],
+              ]
+            : []
+        );
+      } finally {
+        warning.mockRestore();
+        await db.execute(sql`DROP FUNCTION web_desktop_auth.reject_provenance_fixture() CASCADE`);
+      }
+    }
+  );
+
+  test('a confirmed CLI poll preserves the pending link response and records nothing', async () => {
+    const user = await insertTestUser();
+    const { secret } = await createPendingLink({
+      kiloUserId: user.id,
+      kind: 'explicit_link',
+      identity: {
+        google_user_email: user.google_user_email,
+        google_user_name: 'Test User',
+        google_user_image_url: '',
+        hosted_domain: '@@github@@',
+        provider: 'github',
+        provider_account_id: crypto.randomUUID(),
+        display_name: null,
+      },
+      emailCodeAllowed: false,
+    });
+    const request = await createDeviceAuthRequest({
+      requestingClient: client,
+      pendingLinkToken: secret,
+    });
+    await approveDeviceAuthRequest(request.userCode, user.id, {
+      confirmedClientId: client.clientId,
+      addPendingLink: true,
+    });
+    const poll = await pollDeviceAuthRequest(request.code);
+    expect({
+      status: poll.status,
+      confirmed: poll.clientConfirmed,
+      pendingLink: poll.pendingLink,
+    }).toEqual({
+      status: 'approved',
+      confirmed: true,
+      pendingLink: { status: 'linked', provider: 'github' },
+    });
+    expect(await evidenceFor(requireToken(poll))).toBeUndefined();
+  });
+
+  test.each([
+    ['bot', { is_bot: true }],
+    ['personal disabled', { personal_account_disabled: true }],
+    ['deletion requested', { account_deletion_requested_at: new Date().toISOString() }],
+  ] as const)(
+    'a confirmed %s account keeps the poll response without recording',
+    async (_label, fields) => {
+      const { user, request } = await approvedPairing(client);
+      await db.update(kilocode_users).set(fields).where(eq(kilocode_users.id, user.id));
+      const poll = await pollDeviceAuthRequest(request.code);
+      expect({ status: poll.status, confirmed: poll.clientConfirmed }).toEqual({
+        status: 'approved',
+        confirmed: true,
+      });
+      expect(await evidenceFor(requireToken(poll))).toBeUndefined();
+    }
+  );
+
   test.each([
     ['user-agent only', undefined],
     [
@@ -164,5 +258,28 @@ describe('desktop poll token provenance', () => {
       .from(provenance)
       .where(inArray(provenance.credential_hash, [expired, live]));
     expect(rows).toEqual([{ hash: live }]);
+  });
+
+  test('one sweep deletes at most one batch, starting with the oldest expired records', async () => {
+    const prefix = `${crypto.randomUUID()}-`;
+    const batch = 1_000;
+    await db.execute(sql`
+      INSERT INTO ${provenance} (credential_hash, expires_at)
+      SELECT ${prefix} || ordinal, '1970-01-01T00:00:00Z'::timestamptz + ordinal * interval '1 second'
+      FROM generate_series(1, ${batch + 1}) AS ordinal
+    `);
+    await cleanupExpiredDesktopPollTokenProvenance();
+    const survivors = await db
+      .select({ hash: provenance.credential_hash })
+      .from(provenance)
+      .where(sql`${provenance.credential_hash} LIKE ${`${prefix}%`}`);
+    expect(survivors).toEqual([{ hash: `${prefix}${batch + 1}` }]);
+    await cleanupExpiredDesktopPollTokenProvenance();
+    expect(
+      await db
+        .select()
+        .from(provenance)
+        .where(eq(provenance.credential_hash, `${prefix}${batch + 1}`))
+    ).toHaveLength(0);
   });
 });

@@ -828,6 +828,7 @@ export async function pollDeviceAuthRequest(code: string): Promise<{
   clientConfirmed?: boolean;
   pendingLink?: PendingLinkResult;
 }> {
+  let recordProvenance = false;
   const outcome = await redeemApprovedRequest<{
     token: string;
     userId: string;
@@ -841,20 +842,20 @@ export async function pollDeviceAuthRequest(code: string): Promise<{
         { deviceAuthRequestCode: request.code },
         { expiresIn: TOKEN_EXPIRY.thirtyDays }
       );
-      if (
+      recordProvenance =
         process.env.UTS_DESKTOP_BRIDGE_PROVENANCE === 'on' &&
         !user.is_bot &&
         !user.personal_account_disabled &&
-        user.account_deletion_requested_at === null
-      ) {
-        await recordDesktopPollTokenProvenance(request, token);
-      }
+        user.account_deletion_requested_at === null;
       return { token, userId: user.id, userEmail: user.google_user_email };
     },
   });
 
   switch (outcome.outcome) {
     case 'redeemed':
+      if (recordProvenance) {
+        await recordDesktopPollTokenProvenance(outcome.request, outcome.credentials.token);
+      }
       return {
         status: 'approved',
         requestId: outcome.request.id,

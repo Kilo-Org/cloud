@@ -27,7 +27,7 @@
 CONTEXT.md	3c4ffd489b9ecce72c6195199023eeddb6ce6c8f8add7a98ad028f2274468938	none
 CONTRIBUTING.md	c2220eaad01081012e3cdcf29766ff1b0c42689bf666cc5b4bdc641d102da632	none
 DEVELOPMENT.md	840d32734ead7ccbd6b68427a03e095390ecd1d5f07b718f52ba787699bfb0dc	none
-ENVIRONMENT.md	401299d7d54d6e2dc807c9ed660f7732d2d569ede6d59b4cdaca8c1ab188e534	none
+ENVIRONMENT.md	a9d3dad6b03848bf822f5316c3e3ea0254eb1417badbe5612d5f140b89e81344	none
 apps/ai-gateway-secure-proxy/src/lib/credential-admission.ts	29611ebeba94d09d79ca1a5fa6ba733dae812a61310650df1480bb4846bdcd77	none
 apps/ai-gateway/AGENTS.md	eaf5a1e9ca52dc64a13146e902012b5ceafcca9e31fd62c23fe1cfca408233ba	none
 apps/ai-gateway/next.config.mjs	bbf8412063d3881bd7d7bb6fb507425ab6f515158a858b4e6a26dea2e4c6108a	none
@@ -428,7 +428,7 @@ apps/web/src/app/api/organizations/[id]/defaults/route.ts	bf8b4034a4a7c79c23398f
 apps/web/src/app/api/organizations/[id]/guardrails/mcp-connections/route.test.ts	a6757bc287cf45758cc684f6f112810639bc60dd21e7b2326c07fb214c0e5143	none
 apps/web/src/app/api/organizations/[id]/guardrails/route.test.ts	f98b45da0f604b28ecef72c2ec8152c19dc7602d233be967e8d3925a394a621d	none
 apps/web/src/app/api/organizations/[id]/policy/permission/route.test.ts	024df83c2b652a91bdaa12ab7f729f1e8931ea0ac0b4be5878211b856bce1c5f	none
-apps/web/src/app/api/pages-auth/exchange/route.ts	2e83e3f1afd02769c7ca5bda08ab0e46b7855dc4a820c56ae4c7170ee47bc33c	none
+apps/web/src/app/api/pages-auth/exchange/route.ts	8b0d6244811badfe9e31a11c10d6e539a0a78c491aad90ab11fa60c59a384b2d	none
 apps/web/src/app/api/pages-auth/organization-members/route.ts	9fad075e659614fa4250c643e1a765b926c138308a46810cd3e9e05aa34fbd26	none
 apps/web/src/app/claude/billing/callback/route.ts	4e937224fed481bfb775c215df6081f062956cb6e39b3e75f10584c6a83809ec	none
 apps/web/src/app/cloud-agent-fork/review-md/route.ts	92ce6241a0b7a446c03ab4547b1149f7a3378fbadc89533ab5d41bca16a1d840	none
@@ -470,7 +470,7 @@ apps/web/src/lib/auth/claude/sign-in-provider.ts	5f935dd36ea5727ba2caf4a14d6d4ae
 apps/web/src/lib/auth/cloud-agent-authority.test.ts	e550b558fd022d4a9d64708ba5d4b26830c63c0d055841360bbfe5dd48f2ba82	none
 apps/web/src/lib/auth/native-admission-google.ts	73a03b3b11a03d6b997e4a884e32a2cc0183b8372c008c1e971f7be3f76722f4	none
 apps/web/src/lib/auth/native-id-tokens.test.ts	41fd14eb9c52c81cf1513ff3bf1ac0b85e1123d96266f2b6dae84c1b6994b8e2	none
-apps/web/src/lib/auth/openai/browser-flow.test.ts	6fa643f93a9fb83025a3d697be4520b60f91db7aa84f6124c9486e115685cdcf	none
+apps/web/src/lib/auth/openai/browser-flow.test.ts	98975905b78cab0454f06e09d09978fd4180b6cd0e71f12881d88d08bb3ebe8f	none
 apps/web/src/lib/auth/passkey-management.test.ts	76c176520acb31f848daf7d39c93ee823a5feda5ede6bdcbb76bccfec3fe1d53	none
 apps/web/src/lib/auth/passkey-management.ts	2d60fd7269b98be0b74065bdce8cd492aea3a77f11d2723a9adf75a2da40a96f	none
 apps/web/src/lib/auth/passkey.test.ts	9310c5ed340d5502faa205f19abea3bae481926a90d3c3954b6fac467be0d909	none
@@ -604,13 +604,13 @@ apps/web/src/lib/stytch.ts	0bdfd10c47b6821aa54a569ea06b7a86f7586e1015df924a1de5f
 apps/web/src/lib/usage-record-auth.test.ts	6053093209406c167fc8ca4b5164d02636db83e19c2cac26653d4d148e5336dd	none
 apps/web/src/lib/usage-record-auth.ts	871a651c205852e57cb09875116a3681389979b8b6a9f4c216095c4026dae8cf	none
 apps/web/src/lib/user/deletion-queue/deletion-identity-fence.test.ts	85c511d302473d311ebee60fd993a9fda6a6c7f6fb055ce5f3fad47dd0ad5504	none
-apps/web/src/lib/user/index.test.ts	cd7141601dfc6f2480336c6aac0372aacc744963b590f827920a9534ab1794e3	none
-apps/web/src/lib/user/index.ts	f21dd8935dab4988eda45989068805f741b422899b8514279af49889e75f5d69	none
+apps/web/src/lib/user/index.test.ts	f982dd30af20f064f722d45293b463c9a3d2beb5be27fcd28db521115ad765e2	none
+apps/web/src/lib/user/index.ts	68e1cce5adac3f1ac5d10ec71a8be23c0f5391a7a9aa67d765469b1c1a005ad8	none
 apps/web/src/lib/user/next-auth-options.test.ts	3a96b2767f628c9b5cd267147bc91b6fac1f492f2f0dd292f1d0e8d287aaf04f	none
-apps/web/src/lib/user/next-auth-options.ts	e9046bd5b32953d3b1cd6b0b50cd1b25ce5267ad10d44a389ba6e402f2e85888	none
+apps/web/src/lib/user/next-auth-options.ts	51678049493b1218b8e3f8e4ad51a38c58eafa17ee06eac914e47dbf2c71a5cc	none
 apps/web/src/lib/user/recompute-balances.test.ts	4f1dc5fca14de1b2d5cff92d7db67df4e8c8a75981dec2aec6634044afbc9f6e	none
 apps/web/src/lib/user/recompute-balances.ts	17cd0558d3be8535740600ebffc0c2df7742388280cc75e987e131b1e0b9b2d8	none
-apps/web/src/lib/user/server-signin-callback.test.ts	92499f0846036c09881a920de38e34f121d87339b5473e0658198a3f047be677	none
+apps/web/src/lib/user/server-signin-callback.test.ts	abaf3a88f3b763240e56d6acc2ce3b3804c34c16d650b94c32a8d5010514c560	none
 apps/web/src/lib/user/server.integration.test.ts	c4d387bffe383ee0b88196f4733cbcd6e0fc0ccb36c4d4c7b57e83efa4a3c631	none
 apps/web/src/routers/__snapshots__/privileged-inventory.test.ts.snap	cff9787632e5ae56d394c61f3c98e8ae438e9207e0d04b3ebf275a2895d1c42c	none
 apps/web/src/routers/active-sessions-router.ts	46e485420abe9c2aa3d2ffaa9608e7cf257f9d508557d8528ec3c5fc3747d7af	none
@@ -763,7 +763,7 @@ packages/db/src/migrations/0338_support_access_%67rants.sql	25affea5b172627689e2
 packages/db/src/migrations/0353_claude_billing_connection_%67rants.sql	a9623d8a1a7503cc43420f51bcab4df4a40561473e00cf1b187790c8921ebbba	none
 packages/db/src/schema-types.ts	25b13177ae2d6b6791fb0f08c10911334414b5e45f3799a1f1f5a02aa5b0cb88	none
 packages/db/src/schema.test.ts	9d0467205de9fd79e221528e7deb15c9375f6176a810fe99b78fff82d3355fb9	none
-packages/db/src/schema.ts	f141cf28405f2b512baede740b389b3d20f447c56853383daec31d6e47a1998e	none
+packages/db/src/schema.ts	4cfb9e2353f2853308a84deb2c5cda35259faf3a8e90553b5012e81fcfe9c6f8	none
 packages/harness-sdk/src/plugins/remote-mcp/remote-mcp-oauth-fixture.ts	d7c2df2c2c6e6ee76724fe58a4e1404a22cfbb4f2fb383cfc5e38a241128e99f	none
 packages/harness-sdk/src/plugins/store/expo.ts	a9f407b67f4bb70b5061dd4e508c8c8ff8043eccf56efcfc27bc0c475e95f76f	none
 packages/secrets-client/src/client.ts	077d627240f95749723ba0974dcc82b3c57b605f3103d7265bd1373e5517f4d2	none
@@ -778,8 +778,8 @@ packages/sts-contracts/src/lease.test.ts	9652a9fb6333998690d340a260bddc13c730f03
 packages/sts-contracts/src/lease.ts	61f35f4fb3430eb37e75e255294a59c666ae5a198b1e10e79242dd1137c3a0d5	none
 packages/sts-contracts/src/migration.test.ts	b257e704f1f71933cc875d3b2080145c7391c4c4cd686feb1e0047ac8a77b4aa	none
 packages/sts-contracts/src/migration.ts	4f1e89981f0330d2227c06ef44e53dcf8aa4418d78bffb4b133850aba873bf77	none
-packages/sts-contracts/src/scopes.ts	24e3af4b069c7a85f886fa28a6d4724443a2411799f937a83e6e0d662a25591d	none
-packages/sts-contracts/src/token.test.ts	bbe3cb2ed5b68a515777ae447e871809e4559ba14cc42c069a0fa7d00ea88e24	none
+packages/sts-contracts/src/scopes.ts	b6a139eaf44bf261f07f86dcb9ae2a368532cde77f147bf6861f0e4c7eebadaa	none
+packages/sts-contracts/src/token.test.ts	b81d1b4fa502123be2d229ca85a9a58cf2e428335dad78fbe915f6d84b8e83e0	none
 packages/uts-contracts/src/account.ts	cde391e0f728fcdf0017cb0d75c1d0ff101d8e546bf1237df50a118a06cbff3a	none
 packages/uts-contracts/src/attestation.ts	14874a3022eff8a0900f5b494d3391c54e4bb2b74dd366c9e9b1a26c652a6f6e	none
 packages/uts-contracts/src/bot-token.ts	112fd3f3884616d62a074d5dc7dc10761a8d96696a9208610b5479c70fe4bda6	none
@@ -888,7 +888,7 @@ packages/web-shared/src/lib/service-fees/checkout.test.ts	be9f32dc4f718cb692523c
 packages/web-shared/src/lib/service-fees/checkout.ts	66d098ce11a68a3f532717d11ad80e62da2c19456852588d7a783311dadc7e5a	none
 packages/web-shared/src/lib/service-fees/drizzle-store.test.ts	7a01d17c5b71333f34a6a04bec2b8f56a6330322c7ccf72cb0cada7049c2a1cb	none
 packages/web-shared/src/lib/service-fees/organization-exemptions.test.ts	816ec007d92685f11a76d274f94a90f043677986426c6bc3e47664c5be4ce1bb	none
-packages/web-shared/src/lib/service-sender-auth.ts	714614d167f1e641c2e91b35b17e558fca2804c996d4eee7661876e8df5d28de	none
+packages/web-shared/src/lib/service-sender-auth.ts	10e44b7fd38378cca08ae6a45761e971808a29ff54f0086e32a6456fdac79519	none
 packages/web-shared/src/lib/sts-secret-read-failure.ts	79160eadfcd754d58435956fe50bb34a797c3edb3300a2e474c4a4b48739f0d1	none
 packages/web-shared/src/lib/sts-secret-reader.test.ts	a855d20f3cd568c41e86ea85bff4258cb23a45d3287a4981c7a613bb069d554c	none
 packages/web-shared/src/lib/sts-secret-transport.test.ts	2623098e6790d651562ea77b32905205abc515ed296db4488b6899c5d0fbc018	none
@@ -911,7 +911,7 @@ packages/worker-utils/package.json	5329a838b4448c81bf75e40e8108876325b7f801653f7
 packages/worker-utils/src/cloud-agent-authority.test.ts	2f5afa685f4b41c46f35e079806f1d19076738ef24a675404c2a2b791bd31130	none
 packages/worker-utils/src/github-task-%67rant.ts	a366dd3088ae06982905f0f4660b3a24807c082eb362817e7faf8ec7c121f537	none
 packages/worker-utils/src/github-task-lfs.ts	9f899eaa3d93fb56a4fa73757feb1ffe40803df3847811d1a5474cd3fed1e8ee	none
-packages/worker-utils/src/internal-service-receiver.ts	b67c3d289667159245b2a813b797ded22c39e9e84479efca5467ea460cff9730	none
+packages/worker-utils/src/internal-service-receiver.ts	cd9d2f03216ff78f520317ef00b390052d1ee7a0bb33a2815c4c2880680ee61c	none
 packages/worker-utils/src/scm-capability-contract.ts	b2d9629d3ee38cdbda51f7e033da2911e5061cd7b551b6380887e71ce91b2f05	none
 packages/worker-utils/src/web-internal-credential.ts	67dd32a8ff07af4fd59adccf68200db2b407541fcd15b88f78bc62fae72663a7	none
 packages/worker-uts-auth/src/testing.ts	337acc0572902a77c4a11a7c04af36f6b8167ab1f1a83d9a91175e364f4aeab3	none
@@ -1388,7 +1388,7 @@ services/sts/policy/migration-proxy.yaml	6cedc8726bfdfee685c29810c31f29822445173
 services/sts/policy/o11y.yaml	a9279ebc703bf66b233ff6247ccf6dfb044f13df33168e2bd40f1c7342082bd7	none
 services/sts/policy/pages-dev.yaml	ae0dc29344407fc9016feb7b80074cca027afb6f58d860c38804bbc4582cb8bb	none
 services/sts/policy/uts.yaml	ca4a1a1bba0cd38ea5d6dfb52ea662ebf51e69437079c588dcf3281a5daea988	none
-services/sts/policy/web.yaml	dcf1f6f10cc96e79d3a00f4e67a29fffec0e8f304e78633845c881b67ed81768	none
+services/sts/policy/web.yaml	e669e4f6519ab6d1d1925af1f0e30aac45ce8dddf9237f46bb432d22f28010d6	none
 services/sts/sql/leases/browser-acl-matrix.sql	0c56ce71a956a2a3aa7f558a904b3b1bece17236413326e7bab419c5e1c1343a	inert
 services/sts/sql/leases/check-browser-acl.sh	221cce7f9babd93865cfd9f39aa38246c2320c7eeb74ccf077ceb36c078f563b	inert
 services/sts/sql/leases/check.sh	a2abc3237a9503363e40ccff75eb0d873ed42785364fcd4769972a21e9664111	inert
@@ -1439,7 +1439,7 @@ services/sts/test/worker/landing-policies.test.ts	19470ad4dd49abfcaf93404ab0d4f0
 services/sts/test/worker/lease.test.ts	d4a9c2f391bf828f48eb688dc6df0a12a807a24ab58296569383a8ebee793cf5	none
 services/sts/test/worker/migration-policy.test.ts	b8a784a207eb84b15a241486cfbbb030a6ef65a825156625518a3f69e9cb4231	none
 services/sts/test/worker/mint.test.ts	bdc0f8869537cf3f069e32e17e427f2317aaeaa30e1a65f5c014d70818c85432	none
-services/sts/test/worker/policy.test.ts	8407586085cd09883afea995819e57d8864a289fc9d40f8ab8999af43c30bb60	none
+services/sts/test/worker/policy.test.ts	8d169fdbc4597779a387ae594fdd3296a9cc54eba2c53c92fa8a0fafb36bf8b6	none
 services/sts/test/worker/refresher.test.ts	a6273e33866e60f60e89ca9ad3e614ed7ad2941927eaf0530ed0509b938db338	none
 services/sts/test/worker/replica-sweep.test.ts	f53205845bc33a89cae3ac7bf1bab3a40ff549e49021df18a315154328ad4d40	none
 services/sts/test/worker/uts-policy.test.ts	f9292123e8415219803aaf84cf881510d7486f03f375c83349d2738515b0c70b	none
@@ -1449,7 +1449,7 @@ services/usage-ingest/README.md	0a4a90a9ca54d61b588e3b4ca2c1e0ffa3a1b1dda900d055
 services/user-data-export/src/secrets.ts	c74f9e780358aa1ea966a7ea5df7c8cb410e2db0d07c1f4c97739104f9d7c313	none
 services/user-data-export/src/source-adapters.test.ts	676fcc35dd8c1ae26c130a6f08112ce059b278246245f3d326caeae5991fc423	none
 services/user-data-export/src/source-adapters.ts	243a2989e80b9d7fe4a47f533e8ecca4df71d17ab844f554c539f29f66ad05f0	none
-services/user-data-export/wrangler.jsonc	e2556b5f35fd11cf5adab1c1dc0e546cb995024b0075475e35fbb83d6bfa8caf	none
+services/user-data-export/wrangler.jsonc	c83b8daa136b80280d8937a5a008d1c5ae85a9e486372d04afcc3384bdafce79	none
 services/uts-feed/README.md	789ee4e6a1352625445a9f588d9a4306243d55989ad5d873ca634a85fda291ec	none
 services/uts/README.md	48d1443f663faee7caa3ca2423f26f500eaf2b1bee84461973fc95f9f1091723	none
 services/uts/migrations/0000_roles.sql	33779ebbb67568b5e341bb3d5081fe0958b7995a042f7472b61fa04ca9550e00	none

@@ -687,15 +687,14 @@ const MAX_SNAPSHOT_ROWS_BYTES = 256 * 1024;
 type SessionMessageRow = typeof controlPlaneMessages.$inferSelect;
 
 /**
- * One bounded transport pass. `unansweredSince` carries the open window of
- * unanswered recovery passes into the pass that the alarm consumes.
+ * A bounded transport pass. The alarm pass owns the durable obligation it runs.
  * `outcome` is `answered` once a Sandbox RPC returns, and `unanswered` once
  * the pass asks for another recovery pass; `unanswered` is final.
  */
 type TransportPass = {
   deadlineAt: number;
   scheduleRecovery: boolean;
-  unansweredSince?: number;
+  recovery?: TransportRecovery;
   outcome?: 'answered' | 'unanswered';
 };
 
@@ -2914,10 +2913,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       }
       const recovery = this.transportRecovery;
       if (recovery !== null && recovery.dueAt <= now) {
-        // Read the window start before clearing it, or every pass restarts it.
-        await this.clearTransportRecovery();
-        const pass: TransportPass = { ...this.transportPass(), unansweredSince: recovery.since };
+        // A reset during the Sandbox RPC must retry this obligation with the same window.
+        const pass: TransportPass = { ...this.transportPass(), recovery };
         await this.recoverQueued(pass);
+        if (this.transportRecovery === recovery) await this.clearTransportRecovery();
         if (recovery.since !== undefined && pass.outcome === 'answered') {
           logControlDiagnostic('session_transport_recovery', {
             sessionId: this.sessionId,
@@ -4471,14 +4470,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    */
   private async scheduleTransportRecovery(pass: TransportPass): Promise<void> {
     pass.outcome = 'unanswered';
+    const current = this.transportRecovery;
     if (
       !pass.scheduleRecovery ||
-      this.transportRecovery?.since !== undefined ||
+      (current?.since !== undefined && current !== pass.recovery) ||
       !this.messages.some(message => message.state === 'queued')
     )
       return;
     const now = Date.now();
-    const since = pass.unansweredSince ?? now;
+    const since = pass.recovery?.since ?? now;
     const next = nextTransportRecovery(since, now, this.sessionTimers());
     logControlDiagnostic(
       'session_transport_recovery',

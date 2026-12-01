@@ -253,8 +253,9 @@ duplicate delivery. Accepted messages are never replayed and terminal messages r
 
 Exhausted transport retries preserve queued intent and schedule at most one durable Session-level
 deadline, folded into the existing alarm. The stored obligation is the due time and `since`, the
-start of the current window of unanswered passes. The alarm reads `since`, consumes the deadline
-and runs one bounded recovery pass. It reads the passive `status(sessionId).view`, then prepares
+start of the current window of unanswered passes. The alarm runs one bounded recovery pass and keeps
+the obligation until the pass replaces or clears it. A reset during the pass preserves `since`.
+The pass reads the passive `status(sessionId).view`, then prepares
 unknown/old failed work or delivers ready work. A returned ready view after `not_ready` does not
 recursively deliver. A pass that the Sandbox does not answer (no peer, or an RPC that misses the
 pass deadline) arms the next pass of the same window: 15 s after the window opens, then 30 s, then
@@ -2781,13 +2782,16 @@ counts.
 8. **Stop during a turn.** Messages `cancelled` at once; Kilo aborted; the sandbox and the other
    routes keep running; the next message works on the warm route.
 9. **Setup command fails.** Queued message fails with a visible reason; after fixing the setup the
-   next message prepares again. Exhausted prepare/deliver transport retries recover through one
-   scheduled pass without another send. A hung RPC releases admission and Stop within their transport
-   bounds; late completions cannot revive cancelled messages. If attempt B starts but its prepare
-   response is lost, B progress/ready is adopted from passive authority and stale A ready/failed cannot
-   settle B's work. Reconstruction retains recovery/backstop deadlines; Stop, cancellation and deletion
-   clear queued recovery without dispatch or duplicate reports/callbacks. Persistent transport loss
-   exhausts the one pass without polling preparation or replaying accepted work.
+    next message prepares again. Exhausted prepare/deliver RPC retries schedule bounded recovery
+    passes without another send: after 15 s, then 30 s, then 60 s between passes. The first unanswered
+    pass at least 90 s after the window opened fails queued work as `sandbox_unreachable` without
+    replaying accepted work. While work stays queued and no recovery pass is due, a passive status
+    check after 60 s recovers lost route notifications. A hung RPC releases admission and Stop within
+    their transport bounds; late completions cannot revive cancelled messages. If attempt B starts
+    but its prepare response is lost, B progress/ready is adopted from passive authority and stale A
+    ready/failed cannot settle B's work. A reset during a recovery pass preserves its window and the
+    original backstop deadlines. Stop, cancellation and deletion clear queued recovery without
+    dispatch or duplicate reports/callbacks.
 10. **Socket drop, wrapper returns within 90 seconds.** The turn completes; no message fails.
 11. **Socket down for 90 seconds.** The sandbox stops; accepted messages fail (`connection_lost`);
     the next message creates a new sandbox in the same chat with restored history.

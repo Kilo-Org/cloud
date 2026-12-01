@@ -1034,7 +1034,6 @@ describe('SandboxSessionV2 bounded transport recovery', () => {
         state: 'failed',
         attemptId: peer.attemptId,
         reason: 'workspace_setup_failed',
-        subtype: 'git_authentication_failed',
       },
     ];
     await recover(stub, peer);
@@ -1042,15 +1041,53 @@ describe('SandboxSessionV2 bounded transport recovery', () => {
       state: 'failed',
       reason: 'workspace_setup_failed',
     });
-    expect(await stub.getMessageResult('m1')).toMatchObject({
+    const result = await stub.getMessageResult('m1');
+    expect(result).toMatchObject({
       type: 'found',
       result: {
         status: 'failed',
-        failure: { code: 'workspace_setup_failed', subtype: 'git_authentication_failed' },
+        failure: { code: 'workspace_setup_failed' },
       },
     });
+    expect(result).not.toHaveProperty('result.failure.subtype');
     expect(await recoveryAt(stub)).toBeUndefined();
     expect(peer.prepareCalls).toHaveLength(1);
+  });
+
+  it('preserves an overdue recovery window across a reset during status', async () => {
+    const { stub, peer, sessionId } = await setup();
+    peer.prepareError = unreachable();
+    await stub.send(prompt('m1'));
+    const now = Date.now();
+    const overdue = { dueAt: now - 1, since: now - 100_000 };
+    await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.put(RECOVERY_KEY, overdue);
+      Object.assign(instance, { transportRecovery: overdue });
+    });
+
+    const status = peer.status.bind(peer);
+    await expect(
+      runInDurableObject(stub, async (instance, state) => {
+        peer.status = async () => {
+          await state.storage.sync();
+          state.abort('Interrupted recovery pass');
+          throw new Error('Durable Object abort unexpectedly returned');
+        };
+        await instance.alarm();
+      })
+    ).rejects.toThrow('Interrupted recovery pass');
+
+    const revived = sessions.getByName(sessionId);
+    expect(await storedRecovery(revived)).toEqual(overdue);
+    peer.status = status;
+    peer.statusError = unreachable();
+    await installPeer(revived, peer);
+    await runInDurableObject(revived, instance => instance.alarm());
+    expect((await rows(revived))[0]).toMatchObject({
+      state: 'failed',
+      reason: 'sandbox_unreachable',
+    });
+    expect(await storedRecovery(revived)).toBeUndefined();
   });
 
   it.each(['error', 'held'] as const)(
@@ -1280,20 +1317,21 @@ describe('SandboxSessionV2 queued status check', () => {
       state: 'failed',
       attemptId: peer.attemptId,
       reason: 'workspace_setup_failed',
-      subtype: 'git_authentication_failed',
     };
     await recover(stub, peer);
     expect((await rows(stub))[0]).toMatchObject({
       state: 'failed',
       reason: 'workspace_setup_failed',
     });
-    expect(await stub.getMessageResult('m1')).toMatchObject({
+    const result = await stub.getMessageResult('m1');
+    expect(result).toMatchObject({
       type: 'found',
       result: {
         status: 'failed',
-        failure: { code: 'workspace_setup_failed', subtype: 'git_authentication_failed' },
+        failure: { code: 'workspace_setup_failed' },
       },
     });
+    expect(result).not.toHaveProperty('result.failure.subtype');
     expect(await recoveryAt(stub)).toBeUndefined();
     expect(peer.prepareCalls).toHaveLength(1);
   });

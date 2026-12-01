@@ -106,6 +106,14 @@ const EXPECTED: Expected[] = [
     events: ['schedule', 'workflow_dispatch'],
     secrets: ['KILOCODE_OPENCODE_WATCH_SLACK_WEBHOOK'],
   },
+  {
+    workload: 'ci-kilocode-smoke',
+    environment: 'automation',
+    ref: MAIN,
+    workflows: ['smoke-test.yml'],
+    events: ['workflow_dispatch'],
+    secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+  },
 ];
 
 const pinned = (file: string, ref = MAIN) => `${WORKFLOWS}/${file}@${ref}`;

@@ -24,6 +24,7 @@ export const POLICY_FILES = [
   'ci-kilocode-app-key-v2.yaml',
   'ci-kilocode-landing-review.yaml',
   'ci-kilocode-scan-notify.yaml',
+  'ci-kilocode-smoke.yaml',
   'ci-kilocode-community.yaml',
   'ci-kilocode-notify.yaml',
   'ci-kilocode-opencode-watch.yaml',

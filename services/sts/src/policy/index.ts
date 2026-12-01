@@ -32,6 +32,7 @@ import ciKilocodeOpencodeWatchPolicy from '../../policy/ci-kilocode-opencode-wat
 import ciKilocodeReleaseJetbrainsPolicy from '../../policy/ci-kilocode-release-jetbrains.yaml';
 import ciKilocodeReleasePolicy from '../../policy/ci-kilocode-release.yaml';
 import ciKilocodeScanNotifyPolicy from '../../policy/ci-kilocode-scan-notify.yaml';
+import ciKilocodeSmokePolicy from '../../policy/ci-kilocode-smoke.yaml';
 import ciVercelDecisionPolicy from '../../policy/ci-vercel-decision.yaml';
 import ciVercelPromoteSecureProxyPolicy from '../../policy/ci-vercel-promote-secure-proxy.yaml';
 import ciVercelPromotePolicy from '../../policy/ci-vercel-promote.yaml';
@@ -118,6 +119,7 @@ const sources: Record<PolicyFile, string> = {
   'ci-kilocode-release-jetbrains.yaml': ciKilocodeReleaseJetbrainsPolicy,
   'ci-kilocode-release.yaml': ciKilocodeReleasePolicy,
   'ci-kilocode-scan-notify.yaml': ciKilocodeScanNotifyPolicy,
+  'ci-kilocode-smoke.yaml': ciKilocodeSmokePolicy,
   'cloud-agent-next.yaml': cloudAgentNextPolicy,
   'cloudflare-gmail-push.yaml': cloudflareGmailPushPolicy,
   'cloudflare-scim-sync.yaml': cloudflareScimSyncPolicy,

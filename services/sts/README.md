@@ -731,8 +731,9 @@ deploy token; their bundles are `/ci/<workload>`:
 | `ci-kilocode-community` | `automation` | `community-sweep.yml` | `schedule`, `workflow_dispatch` |
 | `ci-kilocode-notify` | `automation` | `outdated-kilo-deps.yml`, `stale-alerts-report.yml`, `stale-bot-pr-notify.yml`, `v2-upstream-release-notify.yml` | `schedule`, `workflow_dispatch` |
 | `ci-kilocode-opencode-watch` | `automation` | `watch-opencode-releases.yml` | `schedule`, `workflow_dispatch` |
+| `ci-kilocode-smoke` | `automation` | `smoke-test.yml` (its `bench-checkout` job) | `workflow_dispatch` |
 
-`Kilo-Org/kilocode` predates GitHub's immutable subjects and cannot opt in yet, so its eight
+`Kilo-Org/kilocode` predates GitHub's immutable subjects and cannot opt in yet, so its nine
 policies set `legacySubject: true` (see "Legacy subject" below). Only `ci-kilocode-app-key-v2`
 admits the `v2` branch (manager ruling M76): it accepts `refs/heads/v2` alone, with
 `kilo-v2.yml@refs/heads/v2` as its one workflow file and `push` as its one event, and grants only
@@ -744,7 +745,12 @@ These kilocode-side rules hold these policies to what they name:
 
 - None of these workflow files may gain an `on: workflow_call` trigger. A called workflow's jobs
   carry its own `job_workflow_ref` with the caller's `ref` and `event_name`, so any workflow on
-  `main` that called it with a listed event would get the bundle.
+  `main` that called it with a listed event would get the bundle. `smoke-test.yml` is the one
+  exception: it is deliberately reusable (called by `publish.yml` and dispatched by hand), and the
+  policy pins its own file, so the bundle only reaches its `bench-checkout` job. That job mints a
+  Kilo Maintainer installation token scoped to `Kilo-Org/kilo-bench` with `contents: read`, uses it
+  in one checkout step and uploads the tree as an artifact; the `smoke-test` job that runs
+  kilo-bench's scripts has no `id-token` permission and never sees the bundle or the token.
 - The GitHub environments `automation`, `release-keys` and `release-jetbrains` admit deployments
   from `main` only, except `automation`, which admits `main` and `v2` (a deployment branch policy;
   `automation` read back on 2026-11-27). STS trusts the `environment` claim; the branch rule is

@@ -1,0 +1,23 @@
+# kilocode's pre-publish smoke test checks out the private Kilo-Org/kilo-bench with a Kilo Maintainer
+# app installation token scoped to that one repository with contents:read. Only the workflow's
+# `bench-checkout` job reads the bundle: the token feeds one checkout step and the tree leaves as an
+# artifact, so the eval job that runs kilo-bench's scripts holds no OIDC permission and never sees
+# the bundle or the token. smoke-test.yml is reusable, so its jobs carry its own
+# `job_workflow_ref` whatever caller invoked it (publish.yml or a manual dispatch); this policy pins
+# that file at `refs/heads/main`, the `automation` environment whose branch policy admits `main` and
+# `v2`, and `workflow_dispatch` alone.
+# legacySubject: Kilo-Org/kilocode still issues the default subject (npm/cli#9969); see
+# GITHUB_LEGACY_SUBJECT_REPOSITORY in src/policy/schema.ts for why and how to upgrade.
+workload: ci-kilocode-smoke
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilocode
+  repositoryId: '946087422'
+  repositoryOwnerId: '201822503'
+  legacySubject: true
+  environment: automation
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/kilocode/.github/workflows/smoke-test.yml@refs/heads/main]
+  events: [workflow_dispatch]
+secrets: [KILOCODE_MAINTAINER_APP_KEY]

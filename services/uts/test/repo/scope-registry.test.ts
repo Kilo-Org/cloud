@@ -632,6 +632,7 @@ describe('Wave 1 resource and grant closure', () => {
     'cloud-agent-next:sessions.prepare',
     'session-ingest:sessions.delete',
     'uts:accounts.import',
+    'uts:accounts.read',
     'uts:authority.sync',
   ])('does not register %s as a user grant or long-lived credential', scope => {
     expect(utsScopeEntry(scope)).toBeNull();

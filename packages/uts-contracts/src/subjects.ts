@@ -273,6 +273,22 @@ export const UTS_AUTHORITY_SCOPE = 'uts:authority.sync';
 export const UTS_ACCOUNT_IMPORT_SCOPE = 'uts:accounts.import';
 export const UTS_APP_EVENTS_SCOPE = 'uts:app-events.read';
 
+/**
+ * `POST /internal/accounts/check`, scope `uts:accounts.read`: whether UTS holds an account with
+ * exactly the given id. It reads the read replica's `uts_read.accounts` view, so it reports what
+ * the replica has applied; a replica that cannot answer fails the route (503/500) rather than
+ * answering `exists: false`.
+ */
+export const UTS_ACCOUNT_CHECK_PATH = '/internal/accounts/check';
+export const UTS_ACCOUNT_CHECK_SCOPE = 'uts:accounts.read';
+
+export const AccountCheckRequestSchema = z.strictObject({ app_user_id: SubjectSchema });
+export type AccountCheckRequest = z.infer<typeof AccountCheckRequestSchema>;
+
+/** The one boolean the route answers: the id is never echoed. */
+export const AccountCheckAnswerSchema = z.strictObject({ exists: z.boolean() });
+export type AccountCheckAnswer = z.infer<typeof AccountCheckAnswerSchema>;
+
 const AuthorityCommon = {
   operation_id: z.uuid(),
   actor: OperationActorSchema,

@@ -36,6 +36,8 @@ import {
   STS_SESSION_SYNC_INTERNAL_CALL,
   STS_USAGE_PUBLISH,
   STS_USAGE_RECORD,
+  STS_UTS_ACCOUNTS_IMPORT,
+  STS_UTS_ACCOUNTS_READ,
   STS_O11Y_ALERTING_READ,
   STS_O11Y_ALERTING_WRITE,
   STS_O11Y_API_METRICS_WRITE,
@@ -727,7 +729,15 @@ describe('UTS grants of the shipped web policy', () => {
     );
     expect(denied).toEqual({
       status: 'ok',
-      tokens: [{ status: 'denied', ...entry, reason: 'audience_not_allowed' }],
+      tokens: [
+        {
+          status: 'denied',
+          ...entry,
+          // Production holds the uts audience for the D151 account scopes alone, so these are
+          // refused as scopes rather than as an audience.
+          reason: entry.audience === 'uts' ? 'scope_not_allowed' : 'audience_not_allowed',
+        },
+      ],
     });
   });
 
@@ -789,6 +799,119 @@ describe('UTS grants of the shipped web policy', () => {
       status: 'ok',
       secrets: { UTS_KILO_WEB_CLIENT_KEY: { version: 1 } },
     });
+  });
+});
+
+describe('UTS account grants of the shipped web policy (D151)', () => {
+  const ACCOUNT_GRANTS = [STS_UTS_ACCOUNTS_IMPORT, STS_UTS_ACCOUNTS_READ];
+  const web: MintCaller = {
+    channel: 'http',
+    workload: 'web',
+    identity: 'vercel',
+    attestationExp: null,
+    claims: { provider: 'vercel' },
+  };
+
+  async function mint(
+    environment: (typeof STS_ENVIRONMENTS)[number],
+    caller: MintCaller,
+    entry: { audience: string; scope: string }
+  ) {
+    return await serveMint(
+      env,
+      { ...config, environment },
+      { caller, request: { tokens: [entry] }, waitUntil, authority: defaultMintAuthority }
+    );
+  }
+
+  it.each(ACCOUNT_GRANTS)('lets web mint $scope in production', async entry => {
+    // The policy admits the token, so the mint reaches the token signer. The test Worker's signers
+    // belong to staging and refuse a production request, so the answer is `unavailable`, never a
+    // denial.
+    expect(await mint('production', web, entry)).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+    });
+    expect(await issuedRows()).toEqual([]);
+    expect(await flushedDenials()).toEqual([]);
+  });
+
+  it.each(ACCOUNT_GRANTS)('denies web $scope in staging', async entry => {
+    expect(await mint('staging', web, entry)).toEqual({
+      status: 'ok',
+      tokens: [{ status: 'denied', ...entry, reason: 'audience_not_allowed' }],
+    });
+  });
+
+  it('denies the account scopes to the other workload holding the uts audience', async () => {
+    // bouncer-watch holds the uts audience for its bot-token mint alone.
+    const watch: MintCaller = {
+      channel: 'http',
+      workload: 'bouncer-watch',
+      identity: 'worker-binding',
+      attestationExp: null,
+      claims: {},
+    };
+    for (const entry of ACCOUNT_GRANTS) {
+      expect(await mint('production', watch, entry)).toEqual({
+        status: 'ok',
+        tokens: [{ status: 'denied', ...entry, reason: 'scope_not_allowed' }],
+      });
+    }
+  });
+
+  it.each(ACCOUNT_GRANTS)(
+    'denies a kilocode-app preview function $scope over HTTP',
+    async entry => {
+      // A preview function has no deployment target, and the mint route refuses it before policy.
+      const response = await postShipped(await kilocodeToken('kilocode-app', WEB_PROJECT_ID), {
+        tokens: [entry],
+      });
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ status: 'identity_rejected' });
+      expect(await issuedRows()).toEqual([]);
+    }
+  );
+
+  it('refuses one request naming the same audience twice, so no token carries two scopes', async () => {
+    const response = await postShipped(
+      await kilocodeToken('kilocode-app', WEB_PROJECT_ID, WEB_STAGING_ID),
+      { tokens: ACCOUNT_GRANTS }
+    );
+    // Both entries name the same audience, which the request schema refuses whole.
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ status: 'invalid_request' });
+  });
+
+  it('hands each account scope to the signer as its own one-scope token', async () => {
+    const signed: Array<Parameters<TokenSignerDO['mint']>[0]> = [];
+    const spy = vi.spyOn(env.STS_TOKEN_SIGNER_DO, 'get').mockImplementation(
+      id =>
+        ({
+          id,
+          mint: async (request: Parameters<TokenSignerDO['mint']>[0]) => {
+            signed.push(request);
+            return { status: 'unavailable' };
+          },
+        }) as unknown as DurableObjectStub<TokenSignerDO>
+    );
+    try {
+      // Both scopes share the uts audience, so each is its own mint request.
+      for (const entry of ACCOUNT_GRANTS) {
+        await mint('production', web, entry);
+      }
+    } finally {
+      spy.mockRestore();
+    }
+    expect(signed).toEqual(
+      ACCOUNT_GRANTS.map(entry =>
+        expect.objectContaining({
+          environment: 'production',
+          workload: 'web',
+          request: { tokens: [{ audience: entry.audience, scope: entry.scope }] },
+        })
+      )
+    );
   });
 });
 

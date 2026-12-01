@@ -26,12 +26,16 @@ import {
 } from './jwks';
 import { AuthorizationServerMetadataSchema } from './metadata';
 import {
+  AccountCheckAnswerSchema,
+  AccountCheckRequestSchema,
   AccountImportRequestSchema,
   AppUserCreatedEventSchema,
   reasonAllowed,
   SsoDomainSchema,
   SsoOrganizationSyncRequestSchema,
   SubjectOperationRequestSchema,
+  UTS_ACCOUNT_CHECK_PATH,
+  UTS_ACCOUNT_CHECK_SCOPE,
   UTS_CREATED_ACCOUNT_ID,
   UTS_SUBJECT_OPERATIONS,
 } from './subjects';
@@ -833,6 +837,42 @@ describe('the home-widget exchange', () => {
     ];
     for (const body of refused) {
       expect(HomeWidgetGrantResponseSchema.safeParse(body).success).toBe(false);
+    }
+  });
+});
+
+describe('the account check contract', () => {
+  it('names the route and its scope exactly', () => {
+    expect(UTS_ACCOUNT_CHECK_PATH).toBe('/internal/accounts/check');
+    expect(UTS_ACCOUNT_CHECK_SCOPE).toBe('uts:accounts.read');
+  });
+
+  it('takes one app user id and nothing else', () => {
+    expect(AccountCheckRequestSchema.parse({ app_user_id: 'oauth/google:1' })).toEqual({
+      app_user_id: 'oauth/google:1',
+    });
+    for (const body of [
+      {},
+      { app_user_id: '' },
+      { app_user_id: 'x'.repeat(256) },
+      { app_user_id: 'oauth/google:1', extra: true },
+      { app_user_id: 7 },
+      { app_user_id: null },
+    ]) {
+      expect(AccountCheckRequestSchema.safeParse(body).success).toBe(false);
+    }
+  });
+
+  it('answers exactly one boolean, never the id', () => {
+    expect(AccountCheckAnswerSchema.parse({ exists: true })).toEqual({ exists: true });
+    expect(AccountCheckAnswerSchema.parse({ exists: false })).toEqual({ exists: false });
+    for (const body of [
+      {},
+      { exists: 'true' },
+      { exists: 1 },
+      { exists: true, app_user_id: 'x' },
+    ]) {
+      expect(AccountCheckAnswerSchema.safeParse(body).success).toBe(false);
     }
   });
 });

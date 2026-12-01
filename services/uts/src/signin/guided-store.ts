@@ -2,6 +2,7 @@ import {
   GuidedClaimAnswerSchema,
   UtsGuidedProviderSchema,
   type GuidedClaimAnswer,
+  type GuidedResumePrepareRequest,
   type GuidedSsoAuthority,
   type UtsEnvironment,
   type UtsGuidedProvider,
@@ -30,27 +31,39 @@ type GuidedSignInStore = {
     registration: string,
     launchHash: Uint8Array,
     expiresAt: string,
-    authority?: GuidedSsoAuthority
+    authority?: GuidedSsoAuthority,
+    flowId?: string
   ): Promise<{ workos_connection_id: string | null } | null>;
   launch(
     launchHash: Uint8Array,
     stateHash: Uint8Array,
-    binderHash: Uint8Array
+    binderHash: Uint8Array,
+    flowId?: string,
+    flowBinderHash?: Uint8Array
   ): Promise<GuidedLaunch | null>;
   takeCallback(
     provider: UtsGuidedProvider,
     registration: string,
     stateHash: Uint8Array,
     binderHash: Uint8Array
-  ): Promise<string | null>;
+  ): Promise<{ intent_id: string; flow_id: string | null } | null>;
   settle(
     intentId: string,
     observation: GuidedCallbackObservation | null,
     completionHash: Uint8Array
   ): Promise<boolean>;
   claim(intentId: string, completionHash: Uint8Array): Promise<GuidedClaimAnswer>;
-  saveContinuation(binderHash: Uint8Array, returnTo: string): Promise<void>;
-  takeContinuation(binderHash: Uint8Array): Promise<string | null>;
+  saveContinuation(flowId: string, binderHash: Uint8Array, returnTo: string): Promise<void>;
+  prepareResume(
+    input: Omit<GuidedResumePrepareRequest, 'resume_token'>,
+    resumeHash: Uint8Array
+  ): Promise<boolean>;
+  takeContinuation(
+    flowId: string,
+    intentId: string,
+    binderHash: Uint8Array,
+    resumeHash: Uint8Array
+  ): Promise<string | null>;
 };
 
 export function identityStoreGuidedSignIn(
@@ -58,10 +71,10 @@ export function identityStoreGuidedSignIn(
   environment: UtsEnvironment
 ): GuidedSignInStore {
   return {
-    async begin(intentId, provider, registration, launchHash, expiresAt, authority) {
+    async begin(intentId, provider, registration, launchHash, expiresAt, authority, flowId) {
       const result = await store.maybeOne(
         {
-          text: 'SELECT * FROM uts.begin_guided_provider_attempt($1, $2, $3, $4, $5, $6, $7, $8)',
+          text: 'SELECT * FROM uts.begin_guided_provider_attempt($1, $2, $3, $4, $5, $6, $7, $8, $9)',
           values: [
             environment,
             intentId,
@@ -71,6 +84,7 @@ export function identityStoreGuidedSignIn(
             expiresAt,
             authority?.app_organization_id ?? null,
             authority?.workos_organization_id ?? null,
+            flowId ?? null,
           ],
         },
         z.object({ created: z.boolean(), workos_connection_id: z.string().nullable() })
@@ -79,11 +93,18 @@ export function identityStoreGuidedSignIn(
         ? { workos_connection_id: result.workos_connection_id }
         : null;
     },
-    async launch(launchHash, stateHash, binderHash) {
+    async launch(launchHash, stateHash, binderHash, flowId, flowBinderHash) {
       return await store.maybeOne(
         {
-          text: 'SELECT * FROM uts.launch_guided_provider_attempt($1, $2, $3, $4)',
-          values: [environment, launchHash, stateHash, binderHash],
+          text: 'SELECT * FROM uts.launch_guided_provider_attempt($1, $2, $3, $4, $5, $6)',
+          values: [
+            environment,
+            launchHash,
+            stateHash,
+            binderHash,
+            flowId ?? null,
+            flowBinderHash ?? null,
+          ],
         },
         z.object({
           provider: UtsGuidedProviderSchema,
@@ -93,14 +114,13 @@ export function identityStoreGuidedSignIn(
       );
     },
     async takeCallback(provider, registration, stateHash, binderHash) {
-      const result = await store.maybeOne(
+      return await store.maybeOne(
         {
           text: 'SELECT * FROM uts.take_guided_provider_callback($1, $2, $3, $4, $5)',
           values: [environment, provider, registration, stateHash, binderHash],
         },
-        z.object({ intent_id: z.uuid() })
+        z.object({ intent_id: z.uuid(), flow_id: z.uuid().nullable() })
       );
-      return result?.intent_id ?? null;
     },
     async settle(intentId, observation, completionHash) {
       const result = await store.maybeOne(
@@ -147,20 +167,37 @@ export function identityStoreGuidedSignIn(
         ...(workos_organization_id === null ? {} : { workos_organization_id }),
       });
     },
-    async saveContinuation(binderHash, returnTo) {
+    async saveContinuation(flowId, binderHash, returnTo) {
       await store.maybeOne(
         {
-          text: 'SELECT uts.save_guided_signin_continuation($1, $2, $3)',
-          values: [environment, binderHash, returnTo],
+          text: 'SELECT uts.save_guided_signin_continuation($1, $2, $3, $4)',
+          values: [environment, flowId, binderHash, returnTo],
         },
         z.object({})
       );
     },
-    async takeContinuation(binderHash) {
+    async prepareResume(input, resumeHash) {
+      const result = await store.maybeOne(
+        {
+          text: 'SELECT * FROM uts.prepare_guided_signin_resume($1, $2, $3, $4, $5, $6)',
+          values: [
+            environment,
+            input.flow_id,
+            input.intent_id,
+            input.app_user_id,
+            resumeHash,
+            input.kind,
+          ],
+        },
+        z.object({ prepared: z.boolean() })
+      );
+      return result?.prepared === true;
+    },
+    async takeContinuation(flowId, intentId, binderHash, resumeHash) {
       const row = await store.maybeOne(
         {
-          text: 'SELECT * FROM uts.take_guided_signin_continuation($1, $2)',
-          values: [environment, binderHash],
+          text: 'SELECT * FROM uts.take_guided_signin_continuation($1, $2, $3, $4, $5)',
+          values: [environment, flowId, intentId, binderHash, resumeHash],
         },
         z.object({ return_to: z.string() })
       );

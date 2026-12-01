@@ -204,8 +204,13 @@ export function signInPage(choices: SignInChoices): Response {
     `<div class="stack" data-passkey>
 <p>Use a passkey saved for your Kilo account.</p>
 <button type="button" id="passkey-sign-in"${passkeyStyle}>Sign in with a passkey</button>
-${choices.guidedPreviousSignIn ? `<form id="previous-sign-in" method="post" action="/signin/guided/previous" hidden><input type="hidden" name="return_to" value="${returnTo}"><button type="submit" class="button-outline">Use previous sign-in</button></form>\n` : ''}</div>`,
+</div>`,
   ];
+  if (choices.guidedPreviousSignIn) {
+    parts.push(
+      `<form id="previous-sign-in" method="post" action="/signin/guided/previous"><input type="hidden" name="return_to" value="${returnTo}"><button type="submit" class="button-outline">Use previous sign-in</button></form>`
+    );
+  }
   if (choices.providers.length > 0) {
     parts.push(
       `<ul class="providers" role="list">${choices.providers

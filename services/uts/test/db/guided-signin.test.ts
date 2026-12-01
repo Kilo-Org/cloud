@@ -10,7 +10,7 @@ beforeAll(async () => {
 });
 afterAll(() => db.drop());
 
-it('binds launch and callback once and gives one verified result only to the same environment and intent', async () => {
+it('binds launch and callback once and can safely retry the exact receipt', async () => {
   const first = await db.connect('uts_app_a');
   const app = identityStoreGuidedSignIn(new IdentityStore(first), 'development');
   const second = identityStoreGuidedSignIn(
@@ -40,7 +40,10 @@ it('binds launch and callback once and gives one verified result only to the sam
   expect(await app.takeCallback('linkedin', 'other-app', state, binder)).toBeNull();
   expect(await app.takeCallback('linkedin', 'replacement-app', state, randomBytes(32))).toBeNull();
   expect(await app.claim(intent, receipt)).toEqual({ status: 'pending' });
-  expect(await app.takeCallback('linkedin', 'replacement-app', state, binder)).toBe(intent);
+  expect(await app.takeCallback('linkedin', 'replacement-app', state, binder)).toEqual({
+    intent_id: intent,
+    flow_id: null,
+  });
   expect(await app.takeCallback('linkedin', 'replacement-app', state, binder)).toBeNull();
 
   const observation = {
@@ -56,8 +59,8 @@ it('binds launch and callback once and gives one verified result only to the sam
   expect(await app.claim(randomUUID(), receipt)).toEqual({ status: 'invalid_receipt' });
   expect(await app.claim(intent, randomBytes(32))).toEqual({ status: 'invalid_receipt' });
   const claims = await Promise.all([app.claim(intent, receipt), second.claim(intent, receipt)]);
-  expect(claims).toContainEqual({ status: 'invalid_receipt' });
-  expect(claims).toContainEqual({
+  expect(claims[0]).toEqual(claims[1]);
+  expect(claims[0]).toEqual({
     status: 'verified',
     provider: 'linkedin',
     registration: 'replacement-app',
@@ -69,15 +72,6 @@ it('binds launch and callback once and gives one verified result only to the sam
   expect(await sqlStateOf(() => first.query('SELECT * FROM uts.guided_provider_attempts'))).toBe(
     '42501'
   );
-  const owner = await db.connectAsOwner();
-  expect(
-    (
-      await owner.query(
-        'SELECT subject, issuer, verified_email FROM uts.guided_provider_attempts WHERE intent_id = $1',
-        [intent]
-      )
-    ).rows
-  ).toEqual([{ subject: null, issuer: null, verified_email: null }]);
 });
 
 it('refuses expired attempts and purges them without exposing an observation', async () => {
@@ -165,7 +159,10 @@ it('only proves a WorkOS profile in the pinned active organization, connection a
     expect(await app.launch(launch, state, binder)).toMatchObject({
       workos_connection_id: connection,
     });
-    expect(await app.takeCallback('workos', 'sso-client', state, binder)).toBe(intent);
+    expect(await app.takeCallback('workos', 'sso-client', state, binder)).toEqual({
+      intent_id: intent,
+      flow_id: null,
+    });
     const receipt = randomBytes(32);
     expect(await app.settle(intent, profileObservation, receipt)).toBe(true);
     return { intent, receipt };
@@ -194,15 +191,56 @@ it('only proves a WorkOS profile in the pinned active organization, connection a
   expect(await app.claim(disqualified.intent, disqualified.receipt)).toEqual({ status: 'denied' });
 });
 
-it('returns the continuation only to the original browser once', async () => {
+it('requires a completed imported account and resumes only its exact tab and intent once', async () => {
+  const owner = await db.connectAsOwner();
   const login = await db.connect('uts_app_a');
   const app = identityStoreGuidedSignIn(new IdentityStore(login), 'development');
   const foreign = identityStoreGuidedSignIn(new IdentityStore(login), 'staging');
-  const hash = randomBytes(32);
-  const returnTo = '/authorize?client_id=kilo-cli&state=original';
-  await app.saveContinuation(hash, returnTo);
-  expect(await app.takeContinuation(randomBytes(32))).toBeNull();
-  expect(await foreign.takeContinuation(hash)).toBeNull();
-  expect(await app.takeContinuation(hash)).toBe(returnTo);
-  expect(await app.takeContinuation(hash)).toBeNull();
+  const appUserId = randomUUID();
+  const first = {
+    flow_id: randomUUID(),
+    intent_id: randomUUID(),
+    app_user_id: appUserId,
+    kind: 'mailbox' as const,
+  };
+  const second = { ...first, flow_id: randomUUID(), intent_id: randomUUID() };
+  const firstBinder = randomBytes(32);
+  const secondBinder = randomBytes(32);
+  const firstResume = randomBytes(32);
+  const secondResume = randomBytes(32);
+  const firstPath = '/authorize?client_id=kilo-cli&state=original';
+  const secondPath = '/authorize?client_id=kilo-extension&state=other';
+  await app.saveContinuation(first.flow_id, firstBinder, firstPath);
+  await app.saveContinuation(second.flow_id, secondBinder, secondPath);
+  expect(await app.prepareResume(first, firstResume)).toBe(false);
+  expect(
+    await app.takeContinuation(first.flow_id, first.intent_id, firstBinder, firstResume)
+  ).toBeNull();
+  await owner.query(
+    `INSERT INTO uts.accounts (id, primary_email, imported_at) VALUES ($1, $2, now())`,
+    [appUserId, `${appUserId}@guided.example.test`]
+  );
+  expect(await app.prepareResume({ ...first, kind: 'provider' }, firstResume)).toBe(false);
+  expect(await app.prepareResume(first, firstResume)).toBe(true);
+  expect(await app.prepareResume(first, firstResume)).toBe(true);
+  expect(await app.prepareResume(first, secondResume)).toBe(false);
+  expect(await app.prepareResume(second, secondResume)).toBe(true);
+  expect(
+    await app.takeContinuation(first.flow_id, first.intent_id, secondBinder, firstResume)
+  ).toBeNull();
+  expect(
+    await app.takeContinuation(first.flow_id, second.intent_id, firstBinder, secondResume)
+  ).toBeNull();
+  expect(
+    await foreign.takeContinuation(first.flow_id, first.intent_id, firstBinder, firstResume)
+  ).toBeNull();
+  expect(await app.takeContinuation(first.flow_id, first.intent_id, firstBinder, firstResume)).toBe(
+    firstPath
+  );
+  expect(
+    await app.takeContinuation(first.flow_id, first.intent_id, firstBinder, firstResume)
+  ).toBeNull();
+  expect(
+    await app.takeContinuation(second.flow_id, second.intent_id, secondBinder, secondResume)
+  ).toBe(secondPath);
 });

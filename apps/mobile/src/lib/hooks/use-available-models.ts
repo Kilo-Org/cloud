@@ -9,7 +9,11 @@ import { useTranslation } from 'react-i18next';
 import * as z from 'zod';
 
 import { API_BASE_URL } from '@/lib/config';
+import { buildAuthHeaders } from '@/lib/auth/auth-header';
 import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
+import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
+import { fetchPersonalGatewayModels } from '@/lib/auth/uts-gateway';
+import { MobileUtsError } from '@/lib/auth/uts-protocol';
 import { i18n } from '@/i18n';
 import { collator } from '@/lib/intl-cache';
 import { formatShortModelDisplayName } from '@/lib/model-display-name';
@@ -253,16 +257,22 @@ export async function fetchModels(
   organizationId: string | undefined,
   audience: OrganizationModelAudience
 ): Promise<ModelResponse> {
-  const token = await getAuthTokenForRequest();
-  const url = organizationId
-    ? `${API_BASE_URL}${organizationModelsPath(organizationId, audience)}`
-    : `${API_BASE_URL}/api/openrouter/models`;
-  const response = await fetch(url, {
-    headers: {
-      Accept: 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-  });
+  if (MOBILE_USES_UTS && organizationId) {
+    throw new MobileUtsError('route_not_available');
+  }
+  const response = MOBILE_USES_UTS
+    ? await fetchPersonalGatewayModels()
+    : await fetch(
+        organizationId
+          ? `${API_BASE_URL}${organizationModelsPath(organizationId, audience)}`
+          : `${API_BASE_URL}/api/openrouter/models`,
+        {
+          headers: {
+            Accept: 'application/json',
+            ...buildAuthHeaders(await getAuthTokenForRequest()),
+          },
+        }
+      );
   if (!response.ok) {
     throw new ModelCatalogFetchError({
       endpoint: 'models',
@@ -277,6 +287,9 @@ export async function fetchModels(
 }
 
 export async function fetchOrgDefaults(organizationId: string): Promise<{ defaultModel: string }> {
+  if (MOBILE_USES_UTS) {
+    throw new MobileUtsError('route_not_available');
+  }
   const token = await getAuthTokenForRequest();
   const response = await fetch(`${API_BASE_URL}/api/organizations/${organizationId}/defaults`, {
     headers: {

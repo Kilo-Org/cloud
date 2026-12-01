@@ -26,7 +26,7 @@ import {
 // source.
 const BUNDLE_IDENTIFIER = 'com.kilocode.kiloapp';
 const ANDROID_PACKAGE = 'com.kilocode.kiloapp';
-const SCHEME = 'kiloapp';
+const SCHEMES = ['kiloapp', 'com.kilocode.kiloapp'];
 // The one host this app claims on the web. The universal-link claim, the
 // passkey relying-party claim and the Expo Head origin below derive from it, so
 // the three forms cannot name different hosts.
@@ -266,7 +266,10 @@ check(
   `ios.bundleIdentifier must be "${BUNDLE_IDENTIFIER}"`
 );
 check(config.android?.package === ANDROID_PACKAGE, `android.package must be "${ANDROID_PACKAGE}"`);
-check(config.scheme === SCHEME, `scheme must be "${SCHEME}"`);
+check(
+  Array.isArray(config.scheme) && sameMembers(config.scheme, SCHEMES),
+  'schemes must include the existing Kilo links and the mobile OAuth callback'
+);
 
 // Rotation and resizing contract: all device orientations enabled (portrait +
 // both landscapes on iOS, all orientations on Android) and continuous window

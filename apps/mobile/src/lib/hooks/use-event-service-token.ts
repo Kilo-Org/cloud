@@ -2,6 +2,11 @@ import { useCallback } from 'react';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
 import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
+import { EVENT_SCOPE } from '@/lib/auth/uts-config';
+import { mobileAccessToken } from '@/lib/auth/uts-session';
+import { EVENT_SERVICE_URL } from '@/lib/config';
 import { parseTimestamp } from '@/lib/utils';
 import { trpcClient } from '@/lib/trpc';
 
@@ -24,6 +29,10 @@ export function clearEventServiceTokenCache(): void {
 export function useEventServiceTokenGetter(): () => Promise<string> {
   const getTokenResponse = useEventServiceTokenResponseGetter();
   return useCallback(async () => {
+    if (MOBILE_USES_UTS) {
+      const origin = EVENT_SERVICE_URL.replace(/^ws(?=s?:)/, 'http');
+      return mobileAccessToken(EVENT_SCOPE, origin, currentAuthEpoch());
+    }
     const response = await getTokenResponse();
     return response.token;
   }, [getTokenResponse]);

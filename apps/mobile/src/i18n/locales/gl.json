@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Iniciar sesión con ChatGPT)",
         "xiaomi": "Xiaomi (pago por uso)",
-        "zai": "Z.ai (pago por uso)",
-        "bedrockByok": "Amazon Bedrock (directo)",
-        "vertexByok": "Google Vertex AI (directo)"
+        "zai": "Z.ai (pago por uso)"
       },
       "modelMappings": "Correspondencias de modelos",
       "modelMappingsDescription": "Envía un modelo da pasarela a un nome de despregamento personalizado.",

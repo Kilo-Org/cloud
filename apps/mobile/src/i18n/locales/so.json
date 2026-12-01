@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Ku soo gal ChatGPT)",
         "xiaomi": "Xiaomi (bixi inta aad isticmaalayso)",
-        "zai": "Z.ai (bixi inta aad isticmaalayso)",
-        "bedrockByok": "Amazon Bedrock (tooska ah)",
-        "vertexByok": "Google Vertex AI (tooska ah)"
+        "zai": "Z.ai (bixi inta aad isticmaalayso)"
       },
       "modelMappings": "Isku-xidhka moodellada",
       "modelMappingsDescription": "U dir moodel gateway ah magac deployment oo gaar ah.",

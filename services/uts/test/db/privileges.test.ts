@@ -69,6 +69,7 @@ const FUNCTION_ONLY_TABLES = [
   'network_email_code_failures',
   'subject_operations',
   'subject_tombstones',
+  'credential_removal_fences',
   'app_account_events',
   // Migration 0017: only the attestation claim and settle functions reach them.
   'app_attest_keys',
@@ -715,6 +716,7 @@ describe('functions', () => {
       { routine: 'finish_notice', grantee: 'uts_app' },
       { routine: 'grant_third_party_consent', grantee: 'uts_app' },
       { routine: 'import_account', grantee: 'uts_app' },
+      { routine: 'import_account_guarded', grantee: 'uts_app' },
       { routine: 'introspect_refresh_token', grantee: 'uts_app' },
       { routine: 'is_audit_event', grantee: 'uts_app' },
       { routine: 'is_scope', grantee: 'uts_app' },
@@ -761,6 +763,7 @@ describe('functions', () => {
       { routine: 'sso_app_organization', grantee: 'uts_app' },
       { routine: 'start_email_sign_in', grantee: 'uts_app' },
       { routine: 'start_sign_in_flow', grantee: 'uts_app' },
+      { routine: 'sync_credential_removal', grantee: 'uts_app' },
       { routine: 'sync_org_membership', grantee: 'uts_app' },
       { routine: 'sync_primary_email', grantee: 'uts_app' },
       { routine: 'sync_sso_organization', grantee: 'uts_app' },

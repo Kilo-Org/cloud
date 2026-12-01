@@ -147,6 +147,7 @@ export const SUBJECT_OPERATIONS = [
   'email_sync',
   'membership_sync',
   'sso_organization_sync',
+  'credential_removal_sync',
 ] as const;
 
 /** Where a code's attestation stands (migration 0017). */

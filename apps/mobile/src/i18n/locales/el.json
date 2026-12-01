@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Σύνδεση με ChatGPT)",
         "xiaomi": "Xiaomi (χρέωση ανά χρήση)",
-        "zai": "Z.ai (χρέωση ανά χρήση)",
-        "bedrockByok": "Amazon Bedrock (απευθείας)",
-        "vertexByok": "Google Vertex AI (απευθείας)"
+        "zai": "Z.ai (χρέωση ανά χρήση)"
       },
       "modelMappings": "Αντιστοιχίσεις μοντέλων",
       "modelMappingsDescription": "Δρομολόγησε ένα μοντέλο του gateway σε ένα προσαρμοσμένο όνομα deployment.",

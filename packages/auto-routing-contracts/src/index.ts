@@ -1,6 +1,7 @@
 import * as z from 'zod';
 import { NormalizedClassifierInputSchema } from './input';
 import { OwnerIdentityShape } from './owner';
+import { OptionalAutoRoutingRecordSchema } from './routing-record';
 import {
   ReasoningEffortSchema,
   refineVariantExclusivity,
@@ -172,6 +173,8 @@ export const AutoRoutingDecisionSchema = z
     // True only when a pinned alias entry served its live alias target because the pinned concrete
     // target left the catalog. The gateway refuses a bare alias for a pinned entry without it.
     servingFallback: z.literal(true).optional(),
+    // Auto Efficient and Frontier context not carried elsewhere (see AutoRoutingRecordSchema).
+    routing: OptionalAutoRoutingRecordSchema,
   })
   .superRefine((decision, ctx) => {
     refineVariantExclusivity(decision, ctx, 'Decision');
@@ -288,6 +291,7 @@ export {
 
 export * from './reasoning';
 export * from './reasoning-variants';
+export * from './routing-record';
 export * from './taxonomy';
 export * from './routing-table';
 export * from './policy-settings';

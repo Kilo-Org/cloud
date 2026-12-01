@@ -3631,6 +3631,41 @@ export const ByokPrivateProviderBaseUrlSchema = z
   // Nothing substitutes URL templates such as `{model}`; the URL is used verbatim.
   .refine(url => !/[{}]/.test(url), 'must not contain { or }');
 
+/**
+ * How requests reach the upstream.
+ * - `standard`: the base URL plus `/chat/completions`, `/messages` or `/responses`, with the
+ *   upstream model id as `model` in the body.
+ * - `vertex-anthropic` and `vertex-mistral`: Google Vertex AI's Claude and Mistral models. The
+ *   base URL is the `…/v1/projects/<project>/locations/<location>` root, and requests go to
+ *   `<base URL>/publishers/<anthropic|mistralai>/models/<upstream model id>:rawPredict`, or
+ *   `:streamRawPredict` when streaming, in Anthropic Messages or Mistral Chat Completions format.
+ *   The format decides the API, and the reasoning format and prompt cache key do not apply.
+ */
+export const ByokPrivateProviderRequestFormatSchema = z.enum([
+  'standard',
+  'vertex-anthropic',
+  'vertex-mistral',
+]);
+
+export type ByokPrivateProviderRequestFormat = z.infer<
+  typeof ByokPrivateProviderRequestFormatSchema
+>;
+
+/** The one gateway API each request format other than `standard` speaks. */
+export const BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS = {
+  'vertex-anthropic': 'messages',
+  'vertex-mistral': 'chat_completions',
+} as const satisfies Record<
+  Exclude<ByokPrivateProviderRequestFormat, 'standard'>,
+  CustomLlmApiKind
+>;
+
+/**
+ * A Vertex AI model id, which becomes one path segment of the request URL, so it can never add a
+ * segment, a query or a fragment, or be a dot segment.
+ */
+export const VERTEX_MODEL_ID_PATTERN = /^[a-z0-9][a-z0-9._@-]*$/;
+
 /** Settings that the private provider sets for every model and a model may override. */
 const ByokPrivateModelOverridesSchema = z.object({
   /**
@@ -3638,6 +3673,8 @@ const ByokPrivateModelOverridesSchema = z.object({
    * Amazon Bedrock's mantle and runtime endpoints. The saved credentials are sent there too.
    */
   base_url: ByokPrivateProviderBaseUrlSchema.optional(),
+  /** Unset follows the private provider; a private provider without one uses `standard`. */
+  request_format: ByokPrivateProviderRequestFormatSchema.optional(),
   api_kinds: z.array(CustomLlmApiKindSchema).min(1).optional(),
   client_provider: CustomLlmProviderSchema.optional(),
   reasoning_format: ByokPrivateProviderReasoningFormatSchema.optional(),
@@ -3700,6 +3737,7 @@ export const ByokPrivateProviderDefinitionSchema = z
   .object({
     name: z.string().trim().min(1).max(100),
     base_url: ByokPrivateProviderBaseUrlSchema,
+    request_format: ByokPrivateModelOverridesSchema.shape.request_format,
     /** Gateway APIs the upstream serves. */
     api_kinds: z.array(CustomLlmApiKindSchema).min(1),
     /** The API clients use: `anthropic` Messages, `openai` Responses, `openrouter` Chat Completions. */
@@ -3735,9 +3773,48 @@ export const ByokPrivateProviderDefinitionSchema = z
           message: `The supported APIs must include ${clientApiKind}, the API clients use`,
         });
       }
+      const requestFormat = model.request_format ?? definition.request_format ?? 'standard';
+      if (requestFormat === 'standard') continue;
+      const formatApiKind = BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS[requestFormat];
+      if (apiKinds.length !== 1 || apiKinds[0] !== formatApiKind) {
+        ctx.addIssue({
+          code: 'custom',
+          path: model.api_kinds || model.request_format ? ['models', index] : ['api_kinds'],
+          message: `The ${requestFormat} request format supports ${formatApiKind} only`,
+        });
+      }
+      if (!VERTEX_MODEL_ID_PATTERN.test(model.internal_id)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['models', index, 'internal_id'],
+          message:
+            'Vertex AI model IDs may only contain lowercase letters, digits, and . _ @ -, starting with a letter or digit',
+        });
+      }
+      // The request format fixes the URL, the body and the response handling, so these would do nothing.
+      for (const field of [
+        'reasoning_format',
+        'send_prompt_cache_key',
+        'disable_url_suffix',
+      ] as const) {
+        if (model[field] === undefined) continue;
+        ctx.addIssue({
+          code: 'custom',
+          path: ['models', index, field],
+          message: `The ${requestFormat} request format does not use this setting`,
+        });
+      }
     }
   })
   .superRefine((definition, ctx) => {
+    const requestFormat = definition.request_format ?? 'standard';
+    if (requestFormat !== 'standard' && definition.disable_url_suffix !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['disable_url_suffix'],
+        message: `The ${requestFormat} request format does not use this setting`,
+      });
+    }
     let extraBodyBytes = definition.extra_body ? jsonByteLength(definition.extra_body) : 0;
     for (const [index, model] of definition.models.entries()) {
       if (model.extra_body) extraBodyBytes += jsonByteLength(model.extra_body);

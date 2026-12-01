@@ -576,7 +576,11 @@ describe('auto routing worker', () => {
       })
     );
     await expect(response.json()).resolves.toMatchObject({
-      decision: { model: 'anthropic/claude-opus-4.6', tableVersion: 'frontier-table' },
+      decision: {
+        model: 'anthropic/claude-opus-4.6',
+        tableVersion: 'frontier-table',
+        routing: { labelSource: 'fresh', switched: null },
+      },
     });
     await drainBackgroundTasks();
     const decisionLogs = log.mock.calls
@@ -893,6 +897,41 @@ describe('auto routing worker', () => {
         reasoningEffort: null,
         sticky: false,
         switchReason: null,
+        routing: {
+          labelSource: 'fresh',
+          switched: null,
+          mode: {
+            configured: 'cost_per_accuracy',
+            source: 'default',
+            effective: 'cost_per_accuracy',
+            override: null,
+          },
+          freshPick: { model: 'google/gemini-2.5-flash-lite', variant: null },
+          candidates: [
+            {
+              model: 'google/gemini-2.5-flash-lite',
+              variant: null,
+              accuracy: 0.9,
+              avgCostUsd: 0.002,
+              estimatedRequestCostUsd: null,
+            },
+            {
+              model: 'google/gemini-2.5-flash',
+              variant: null,
+              accuracy: 0.85,
+              avgCostUsd: 0.002,
+              estimatedRequestCostUsd: null,
+            },
+            {
+              model: 'anthropic/claude-sonnet-4.6',
+              variant: null,
+              accuracy: 0.8,
+              avgCostUsd: 0.005,
+              estimatedRequestCostUsd: null,
+            },
+          ],
+          candidateCount: 3,
+        },
       },
       classifierResult: {
         classification: mockClassification,
@@ -1191,6 +1230,7 @@ describe('auto routing worker', () => {
         tableVersion: 'bench-run-1',
         reasoningEffort: null,
         sticky: false,
+        routing: { labelSource: 'cached', switched: null },
       },
       classifierResult: { classification: mockClassification },
     });
@@ -1200,7 +1240,7 @@ describe('auto routing worker', () => {
     // remembered for session stickiness.
     expect(cachePutEntry).toHaveBeenCalledTimes(1);
     expect(cachePutEntry).toHaveBeenCalledWith('sticky', {
-      model: expect.any(String),
+      model: 'google/gemini-2.5-flash-lite',
       variant: null,
       routeKey: 'implementation/feature_development',
     });
@@ -1528,7 +1568,11 @@ describe('auto routing worker', () => {
           await vi.waitFor(() => expect(response).toBeDefined());
           await expect((await pending).json()).resolves.toMatchObject({
             cost: 0,
-            decision: { model: 'google/gemini-2.5-flash-lite' },
+            decision: {
+              model: 'google/gemini-2.5-flash-lite',
+              // Read before the background classifier settles; its result can never reach it.
+              routing: { labelSource: 'sticky', switched: false },
+            },
             classifierResult: null,
           });
           expect(classifyNormalizedInput).toHaveBeenCalledTimes(1);
@@ -1646,7 +1690,10 @@ describe('auto routing worker', () => {
     const first = await decideRequest(mirrorPayload());
     await expect(first.json()).resolves.toMatchObject({
       cost: 0,
-      decision: { model: 'google/gemini-2.5-flash-lite' },
+      decision: {
+        model: 'google/gemini-2.5-flash-lite',
+        routing: { labelSource: 'fresh', switched: null },
+      },
       classifierResult: { classification: mockClassification },
     });
     await drainBackgroundTasks();
@@ -1670,6 +1717,7 @@ describe('auto routing worker', () => {
           taskType: 'implementation',
           subtaskType: 'feature_development',
           sticky: false,
+          routing: { labelSource: 'sticky', switched: false },
         },
         classifierResult: null,
       });
@@ -1716,6 +1764,8 @@ describe('auto routing worker', () => {
           taskType: 'planning_design',
           subtaskType: 'system_design',
           sticky: false,
+          switchReason: null,
+          routing: { labelSource: 'sticky', switched: false },
         },
         classifierResult: null,
       });
@@ -1726,10 +1776,95 @@ describe('auto routing worker', () => {
     }
     await expect((await decideRequest(secondPayload)).json()).resolves.toMatchObject({
       cost: 0,
-      decision: { model: 'anthropic/claude-sonnet-4.6' },
+      decision: {
+        model: 'anthropic/claude-sonnet-4.6',
+        switchReason: null,
+        routing: { labelSource: 'cached', switched: false },
+      },
       classifierResult: { classification: { taskType: 'planning_design' } },
     });
   });
+
+  it.each([
+    ['org', 'best_accuracy', 'cheapest', 'org'],
+    ['user', null, 'cheapest', 'user'],
+    ['platform default', null, null, 'default'],
+  ] as const)('reports a mode set by the %s', async (_, orgMode, userMode, source) => {
+    modeConfigGet.mockImplementation((key: string) => ({
+      getMode: vi.fn(async () =>
+        key === 'org:org-1' ? orgMode : key === 'user:user-1' ? userMode : null
+      ),
+    }));
+    const configured = orgMode ?? userMode ?? 'cost_per_accuracy';
+    const body = (await (
+      await decideRequest(mirrorPayload({ organizationId: 'org-1' }))
+    ).json()) as { decision: { routing: { mode: unknown } } };
+    expect(body.decision.routing.mode).toEqual({
+      configured,
+      source,
+      effective: configured,
+      override: null,
+    });
+  });
+
+  it.each(['efficient', 'frontier'] as const)(
+    'reports a %s cached keep with its classification and an immediate sticky keep without one',
+    async router => {
+      const sticky = {
+        model: 'google/gemini-2.5-flash-lite',
+        variant: null,
+        routeKey: 'implementation/feature_development',
+      };
+      cacheReadConversationState.mockResolvedValueOnce(
+        conversationState(mockClassification, sticky)
+      );
+      await expect((await decideRequest(mirrorPayload({ router }))).json()).resolves.toMatchObject({
+        decision: { model: sticky.model, routing: { labelSource: 'cached', switched: false } },
+        classifierResult: { classification: mockClassification },
+      });
+
+      const store = mockStoredConversation();
+      store.set('sticky', sticky);
+      classifyNormalizedInput.mockRejectedValue(new Error('classifier unavailable'));
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const unseen = { ...normalizedInput, userPromptPrefix: 'A prompt with no stored label.' };
+      await expect(
+        (await decideRequest(mirrorPayload({ router, input: unseen }))).json()
+      ).resolves.toMatchObject({
+        decision: {
+          model: sticky.model,
+          routing: {
+            labelSource: 'sticky',
+            switched: false,
+            mode: { configured: 'cost_per_accuracy', source: 'default' },
+            freshPick: { model: expect.any(String) },
+            candidateCount: expect.any(Number),
+          },
+        },
+        classifierResult: null,
+      });
+      await drainBackgroundTasks();
+    }
+  );
+
+  it.each(['efficient', 'frontier'] as const)(
+    'reports a %s switch with the reason from the same engine comparison',
+    async router => {
+      const store = mockStoredConversation();
+      store.set('sticky', { model: 'retired/model', variant: null, routeKey: null });
+      const response = await decideRequest(mirrorPayload({ router }));
+      const body = (await response.json()) as {
+        decision: { model: string; switchReason: unknown; routing: Record<string, unknown> };
+      };
+      expect(body.decision.model).not.toBe('retired/model');
+      expect(body.decision.switchReason).toBe('threshold');
+      expect(body.decision.routing).toMatchObject({
+        labelSource: 'fresh',
+        switched: true,
+        freshPick: { model: body.decision.model },
+      });
+    }
+  );
 
   it.each(['sync', 'background', 'billed-failure'] as const)(
     'posts one classifier usage event on the %s path without another session turn',

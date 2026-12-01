@@ -460,9 +460,7 @@
         "openai": "OpenAI-API",
         "openaiChatgpt": "OpenAI (Mit ChatGPT anmelden)",
         "xiaomi": "Xiaomi (Nutzungsbasierte Abrechnung)",
-        "zai": "Z.ai (Nutzungsbasierte Abrechnung)",
-        "bedrockByok": "Amazon Bedrock (direkt)",
-        "vertexByok": "Google Vertex AI (direkt)"
+        "zai": "Z.ai (Nutzungsbasierte Abrechnung)"
       },
       "modelMappings": "Modellzuordnungen",
       "modelMappingsDescription": "Leite ein Gateway-Modell an einen benutzerdefinierten Deployment-Namen weiter.",

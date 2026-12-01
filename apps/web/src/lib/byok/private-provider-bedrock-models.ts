@@ -1,13 +1,13 @@
 import { isClaudeModel } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/claude-model';
 import { isGrokModel } from '@kilocode/web-shared/lib/ai-gateway/providers/xai';
-import type { AwsBedrockEndpoint } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/bedrock-byok';
+import type { AwsBedrockEndpoint } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/bedrock';
 import {
   isUsableModelsDevModel,
   toRawModel,
   type ModelsDevModel,
   type ModelsDevProvider,
   type RawModel,
-} from './models-dev';
+} from '@/lib/providers/direct-byok/models-dev';
 
 const BEDROCK_INFERENCE_PROFILE_PREFIX = /^(global|us|us-gov|eu|apac|au|jp|in|ca)\./;
 const BEDROCK_MANTLE_SDK = '@ai-sdk/amazon-bedrock/mantle';

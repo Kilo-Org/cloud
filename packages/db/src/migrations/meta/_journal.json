@@ -2812,15 +2812,22 @@
     {
       "idx": 401,
       "version": "7",
-      "when": 1796134359317,
-      "tag": "0401_uts_auth_method_proof",
+      "when": 1796133581887,
+      "tag": "0401_drop_leaderboard_hourly_tables",
       "breakpoints": true
     },
     {
       "idx": 402,
       "version": "7",
-      "when": 1796134546732,
-      "tag": "0402_uts_auth_pending_handoff",
+      "when": 1796140328731,
+      "tag": "0402_uts_auth_method_proof",
+      "breakpoints": true
+    },
+    {
+      "idx": 403,
+      "version": "7",
+      "when": 1796140344426,
+      "tag": "0403_uts_auth_pending_handoff",
       "breakpoints": true
     }
   ]

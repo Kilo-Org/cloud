@@ -1,12 +1,12 @@
 import { isGrokModel } from '@kilocode/web-shared/lib/ai-gateway/providers/xai';
-import type { GcpVertexEndpoint } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/vertex-byok';
+import type { GcpVertexEndpoint } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/vertex';
 import {
   isUsableModelsDevModel,
   toRawModel,
   type ModelsDevModel,
   type ModelsDevProvider,
   type RawModel,
-} from './models-dev';
+} from '@/lib/providers/direct-byok/models-dev';
 
 const VERTEX_ANTHROPIC_SDK = '@ai-sdk/google-vertex/anthropic';
 const VERTEX_MISTRAL_SDK = '@ai-sdk/mistral';

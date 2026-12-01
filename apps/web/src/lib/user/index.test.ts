@@ -5687,6 +5687,63 @@ describe('User', () => {
       }
     });
 
+    it('completes deletion when the optional UTS import relation does not exist', async () => {
+      const user = await insertTestUser();
+      await db.execute(
+        sql`ALTER TABLE ${uts_account_import_outbox} RENAME TO uts_import_outbox_fixture`
+      );
+      const report = jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        await softDeleteUser(user.id);
+        const [deleted] = await db
+          .select()
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, user.id));
+        expect(deleted.google_user_name).toBe('Deleted User');
+        expect(report).toHaveBeenCalledWith(
+          JSON.stringify({ event_name: 'web.uts_account_import.scrub_failed' })
+        );
+        expect(JSON.stringify(report.mock.calls)).not.toContain(user.id);
+      } finally {
+        report.mockRestore();
+        await db.execute(
+          sql`ALTER TABLE web_uts_import.uts_import_outbox_fixture RENAME TO uts_account_import_outbox`
+        );
+      }
+    });
+
+    it('skips the import update without a row and isolates a failed update when a row exists', async () => {
+      const unqueued = await insertTestUser();
+      const queued = await insertTestUser();
+      await enqueueUtsAccountImport(queued.id);
+      await db.execute(sql`
+        CREATE FUNCTION web_uts_import.reject_scrub_fixture() RETURNS trigger LANGUAGE plpgsql AS
+        $$ BEGIN RAISE EXCEPTION 'fixture refuses all updates'; END $$;
+        CREATE TRIGGER reject_scrub_fixture BEFORE UPDATE ON ${uts_account_import_outbox}
+        FOR EACH STATEMENT EXECUTE FUNCTION web_uts_import.reject_scrub_fixture();
+      `);
+      const report = jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        await softDeleteUser(unqueued.id);
+        expect(report).not.toHaveBeenCalled();
+        await softDeleteUser(queued.id);
+        expect(report).toHaveBeenCalledTimes(1);
+        const deleted = await db
+          .select({ name: kilocode_users.google_user_name })
+          .from(kilocode_users)
+          .where(inArray(kilocode_users.id, [unqueued.id, queued.id]));
+        expect(deleted).toEqual([{ name: 'Deleted User' }, { name: 'Deleted User' }]);
+      } finally {
+        report.mockRestore();
+        await db.execute(
+          sql`DROP TRIGGER reject_scrub_fixture ON ${uts_account_import_outbox}; DROP FUNCTION web_uts_import.reject_scrub_fixture()`
+        );
+        await db
+          .delete(uts_account_import_outbox)
+          .where(eq(uts_account_import_outbox.user_id, queued.id));
+      }
+    });
+
     it('should anonymize organization audit logs', async () => {
       const user = await insertTestUser();
       // A second member, so the suite can prove a row about someone else keeps

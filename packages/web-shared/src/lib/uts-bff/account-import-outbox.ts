@@ -27,18 +27,27 @@ export async function enqueueUtsAccountImport(userId: string): Promise<void> {
   await db.transaction(tx => admitUtsImportPage(tx, subjects));
 }
 
-/** Same transaction as the account scrub; no key read is needed to erase an existing ID. */
+/** A savepoint lets account deletion commit even if the optional import relation is unavailable. */
 export async function scrubUtsAccountImport(tx: DrizzleTransaction, userId: string): Promise<void> {
-  await tx
-    .update(outbox)
-    .set({
-      user_id: null,
-      status: 'deleted',
-      claim_id: null,
-      signaled_during_claim: false,
-      last_outcome: 'account_deleted',
-    })
-    .where(eq(outbox.user_id, userId));
+  try {
+    await tx.transaction(async cleanup => {
+      const owner = eq(outbox.user_id, userId);
+      const [row] = await cleanup.select({ key: outbox.subject_key }).from(outbox).where(owner);
+      if (!row) return;
+      await cleanup
+        .update(outbox)
+        .set({
+          user_id: null,
+          status: 'deleted',
+          claim_id: null,
+          signaled_during_claim: false,
+          last_outcome: 'account_deleted',
+        })
+        .where(owner);
+    });
+  } catch {
+    console.error(JSON.stringify({ event_name: 'web.uts_account_import.scrub_failed' }));
+  }
 }
 
 export async function admitUtsImportPage(
@@ -217,14 +226,10 @@ export async function settleUtsImport(
     const { rowCount } = await tx
       .update(drainState)
       .set({
-        next_dispatch_at: afterMs(cooldownMs),
+        next_dispatch_at: sql`GREATEST(${drainState.next_dispatch_at}, ${afterMs(cooldownMs)})`,
       })
-      .where(
-        and(
-          leaseFence(leaseId),
-          exists(tx.select({ id: outbox.user_id }).from(outbox).where(claimFence))
-        )
-      );
+      // A receiver pause belongs to the current lease, even if deletion cleared its row claim.
+      .where(leaseFence(leaseId));
     if (rowCount !== 1) return null;
 
     const readmit = settlement.status === 'refused' ? outbox.signaled_during_claim : sql`false`;

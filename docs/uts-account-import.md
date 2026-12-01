@@ -4,7 +4,7 @@
 
 ## Controls
 
-The scheduled Web route is `GET /api/cron/uts-account-import`. When both controls are off, it returns without reading secrets, opening the database, or emitting a job event. Active runs require `CRON_SECRET`; they never take a user selector or mode from a request. The deployed route does no work outside the Vercel production deployment targeting production. It uses only the production UTS and STS endpoints.
+Vercel registers a static once-per-minute `GET /api/cron/uts-account-import` schedule. The schedule itself does not follow runtime flags. When both controls are off, the invocation returns without reading secrets, accessing the database, or emitting a job event. Active runs require `CRON_SECRET`; they never take a user selector or mode from a request. The deployed route does no work outside the Vercel production deployment targeting production. It uses only the production UTS and STS endpoints.
 
 | Control | Off by default | Enabled behavior |
 |---|---|---|
@@ -18,7 +18,9 @@ The scheduled Web route is `GET /api/cron/uts-account-import`. When both control
 
 Pause dispatch first, then pause the scan or other producers. An in-flight send may still settle. Existing rows and cursors survive; do not clear either to restart a run. Clear neither the completed nor the deletion fences for replay. An eligibility refusal leaves the entire account on Web and allows a new authenticated source signal. A conflict must be investigated; never retry it by changing an account's identity or dropping a method.
 
-Each scan processes a bounded number of bounded pages within its work budget. Numeric cursors contain no raw Web account IDs; a user whose transaction commits after a cursor has passed it needs a new scan or a fresh signal. The queue and cursor are readable only from the Web primary, not with a replica lease. Confirmed deletion erases the raw queue ID in the same transaction as account anonymization and leaves only a keyed fence. Keep the Web deletion digest key stable during rollout. A live deletion challenge defers the account without deleting its queue entry; no credentials are sent while deletion is in progress.
+Each scan processes a bounded number of bounded pages within its work budget. Numeric cursors contain no raw Web account IDs; a user whose transaction commits after a cursor has passed it needs a new scan or a fresh signal. The queue and cursor are readable only on the Web primary, not with a replica lease. A live deletion challenge is counted as a temporary refusal, but a real scan queues it for a fresh eligibility check after the hold. No credentials are sent during the hold.
+
+Confirmed deletion erases the raw queue ID only if a row exists and leaves a keyed fence, even after import is paused. Keep the Web deletion digest key stable during rollout. A cleanup failure rolls back only the scrub, not account deletion, and emits `web.uts_account_import.scrub_failed` with no account data. Investigate that event before rollout or resumption. Reconcile raw queue IDs belonging to confirmed-deleted Web accounts on the primary and clear those IDs while keeping their keyed fences. Never re-admit them.
 
 ## Release gates
 

@@ -881,11 +881,13 @@ describe('browserSessionResponse', () => {
 
 describe('cohort launch subject', () => {
   type Reserve = NonNullable<Parameters<typeof completeBrowserSignIn>[3]>;
-  const ready = (expectedSubject?: string): Reserve => async () => ({
-    kind: 'ready',
-    priorCookieHeader: null,
-    ...(expectedSubject === undefined ? {} : { expectedSubject }),
-  });
+  const ready =
+    (expectedSubject?: string): Reserve =>
+    async () => ({
+      kind: 'ready',
+      priorCookieHeader: null,
+      ...(expectedSubject === undefined ? {} : { expectedSubject }),
+    });
 
   async function attempt(subject: string, reserve: Reserve) {
     const pending = start();

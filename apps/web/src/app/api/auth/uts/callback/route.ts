@@ -116,7 +116,11 @@ export async function GET(request: NextRequest): Promise<Response> {
         expectedSubject = launchedSubject(continued.facts);
       }
     }
-    if (reauthSubject === null && expectedSubject !== undefined && stateSubject !== expectedSubject) {
+    if (
+      reauthSubject === null &&
+      expectedSubject !== undefined &&
+      stateSubject !== expectedSubject
+    ) {
       return { kind: 'stale' as const };
     }
     expectedSubject ??= stateSubject ?? undefined;
@@ -124,9 +128,8 @@ export async function GET(request: NextRequest): Promise<Response> {
       reauthSubject === null &&
       expectedSubject === undefined &&
       browserSessionCohortStage() !== 'off' &&
-      (await browserSessionStaffSubject(
-        selected.kind === 'current' ? authority.user_id : null
-      )) !== null
+      (await browserSessionStaffSubject(selected.kind === 'current' ? authority.user_id : null)) !==
+        null
     ) {
       // A staff browser must never complete a fresh launch without its subject binding.
       return { kind: 'stale' as const };

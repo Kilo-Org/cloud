@@ -204,9 +204,9 @@ test('a launched subject is carried to the reservation and cleared after the ans
   }).split(';')[0];
   const response = await callback(code, cookie ?? '');
   expect(lastReservation).toMatchObject({ kind: 'ready', expectedSubject: launchedSubject });
-  expect(response.headers.getSetCookie().some(value => value.includes('kilo-web-cohort-subject'))).toBe(
-    true
-  );
+  expect(
+    response.headers.getSetCookie().some(value => value.includes('kilo-web-cohort-subject'))
+  ).toBe(true);
 });
 
 test('a binding without its signed subject cookie is stale before any exchange', async () => {

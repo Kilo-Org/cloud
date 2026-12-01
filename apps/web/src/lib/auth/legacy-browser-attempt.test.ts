@@ -599,7 +599,8 @@ const cohortCookie = (inside = true) => {
 };
 const launchCookie = (response: Response) =>
   response.headers.getSetCookie().find(value => value.startsWith('__Host-kilo-web-cohort-start-'));
-const attemptOf = (cookie: string) => cookie.split('=')[0]?.replace('__Host-kilo-web-cohort-start-', '') ?? '';
+const attemptOf = (cookie: string) =>
+  cookie.split('=')[0]?.replace('__Host-kilo-web-cohort-start-', '') ?? '';
 
 test('a cohort stage starts an eligible OAuth sign-in through UTS once, with a bound proof', async () => {
   process.env.UTS_BROWSER_SESSION_COHORT = 'all';

@@ -31,7 +31,7 @@ function stage(value?: string) {
 function idInBucket(canary: boolean): string {
   for (let counter = 0; ; counter += 1) {
     const id = createHash('sha256').update(`browser-${counter}`).digest('base64url');
-    if ((browserCohortBucket(id) < 10) === canary) return id;
+    if (browserCohortBucket(id) < 10 === canary) return id;
   }
 }
 
@@ -132,7 +132,12 @@ test('each launch proof is one attempt and binds id, provider, subject and retur
   const header = minted.slice(0, minted.indexOf(';'));
   expect(header.startsWith(`${browserCohortLaunchCookieName(SECURE, first)}=`)).toBe(true);
   expect(
-    readBrowserCohortLaunch({ secure: SECURE, secret: SECRET, cookieHeader: header, attempt: first })
+    readBrowserCohortLaunch({
+      secure: SECURE,
+      secret: SECRET,
+      cookieHeader: header,
+      attempt: first,
+    })
   ).toEqual({
     attempt: first,
     cohortId,
@@ -192,7 +197,12 @@ test('two attempt proofs live side by side in one browser', () => {
     }).split(';')[0] ?? '';
   const header = `${mint(first, '/one')}; ${mint(second, '/two')}`;
   expect(
-    readBrowserCohortLaunch({ secure: SECURE, secret: SECRET, cookieHeader: header, attempt: first })
+    readBrowserCohortLaunch({
+      secure: SECURE,
+      secret: SECRET,
+      cookieHeader: header,
+      attempt: first,
+    })
   ).toMatchObject({ returnPath: '/one' });
   expect(
     readBrowserCohortLaunch({
@@ -205,7 +215,12 @@ test('two attempt proofs live side by side in one browser', () => {
 });
 
 test('the expected subject is signed per transaction state and clears', () => {
-  const minted = cohortSubjectCookie({ secure: SECURE, secret: SECRET, state: STATE, subject: SUBJECT });
+  const minted = cohortSubjectCookie({
+    secure: SECURE,
+    secret: SECRET,
+    state: STATE,
+    subject: SUBJECT,
+  });
   const header = minted.slice(0, minted.indexOf(';'));
   expect(header.startsWith(`${browserCohortSubjectCookieName(SECURE, STATE)}=`)).toBe(true);
   expect(

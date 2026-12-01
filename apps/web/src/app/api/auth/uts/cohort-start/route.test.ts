@@ -1,5 +1,8 @@
 import { NextRequest } from 'next/server';
-import { readBrowserAuthority, type BrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import {
+  readBrowserAuthority,
+  type BrowserAuthority,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { readBrowserCohortLaunch } from '@/lib/auth/browser-session-cohort';
 import { GET as cohortStart } from './route';
@@ -72,7 +75,9 @@ afterEach(() => {
 test('with no stage it forwards to the start route unchanged', async () => {
   const response = await cohortStart(navigation('?callbackPath=%2Fprofile'));
   expect(response.status).toBe(303);
-  expect(response.headers.get('location')).toBe(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`);
+  expect(response.headers.get('location')).toBe(
+    `${APP}/api/auth/uts/start?callbackPath=%2Fprofile`
+  );
   expect(response.headers.getSetCookie()).toEqual([]);
 });
 
@@ -86,7 +91,9 @@ test('a selected browser gets one attempt-bound launch and the signed assignment
   expect(attempt).toHaveLength(43);
   const cookies = response.headers.getSetCookie();
   expect(cookies.some(value => value.startsWith('__Host-kilo-web-cohort='))).toBe(true);
-  const launch = cookies.find(value => value.startsWith(`__Host-kilo-web-cohort-start-${attempt}=`));
+  const launch = cookies.find(value =>
+    value.startsWith(`__Host-kilo-web-cohort-start-${attempt}=`)
+  );
   expect(launch).toBeDefined();
   expect(
     readBrowserCohortLaunch({
@@ -133,9 +140,9 @@ test('a verified staff browser is launched for its own subject', async () => {
 
 test('reauth, ambiguous paths and a missing cohort key are refused', async () => {
   process.env.UTS_BROWSER_SESSION_COHORT = 'all';
-  expect(
-    (await cohortStart(navigation('?callbackPath=%2Fprofile&reauth=reference'))).status
-  ).toBe(403);
+  expect((await cohortStart(navigation('?callbackPath=%2Fprofile&reauth=reference'))).status).toBe(
+    403
+  );
   expect(
     (await cohortStart(navigation('?callbackPath=%2Fprofile&callbackPath=%2Fprivate'))).status
   ).toBe(400);

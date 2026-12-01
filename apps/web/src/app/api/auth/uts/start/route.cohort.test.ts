@@ -181,7 +181,12 @@ test('a proof for another browser, path, attempt or duplicated path is refused',
 test('a valid attempt proof starts the launch once and records the selected provider', async () => {
   process.env.UTS_BROWSER_SESSION_COHORT = 'all';
   const { id, cookie } = signedCohortCookie();
-  const launched = proof({ returnPath: '/profile', subject: null, cohortId: id, provider: 'google' });
+  const launched = proof({
+    returnPath: '/profile',
+    subject: null,
+    cohortId: id,
+    provider: 'google',
+  });
   const response = await start(
     navigation(`?callbackPath=%2Fprofile&attempt=${launched.attempt}`, [cookie, launched.cookie])
   );

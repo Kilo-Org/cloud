@@ -122,10 +122,12 @@ export function readBrowserCohortId(
 
 /** Stable bucket 0–99 for a browser id; the same id always lands in the same bucket. */
 export function browserCohortBucket(id: string): number {
-  return createHash('sha256')
-    .update(`kilo-web browser cohort bucket v1:${id}`)
-    .digest()
-    .readUInt32BE(0) % 100;
+  return (
+    createHash('sha256')
+      .update(`kilo-web browser cohort bucket v1:${id}`)
+      .digest()
+      .readUInt32BE(0) % 100
+  );
 }
 
 function cohortCookie(secure: boolean, secret: string, id: string): string {
@@ -298,7 +300,10 @@ export function readBrowserCohortSubject(input: {
   state: string;
   now?: number;
 }): string | null {
-  const value = cookieValue(input.cookieHeader, browserCohortSubjectCookieName(input.secure, input.state));
+  const value = cookieValue(
+    input.cookieHeader,
+    browserCohortSubjectCookieName(input.secure, input.state)
+  );
   if (value === null) return null;
   const parsed = subjectSchema.safeParse(readSignedJson(input.secret, SUBJECT_LABEL, value));
   if (

@@ -16,6 +16,7 @@ import { z } from 'zod';
 
 import { end as endLiveUpdate, setWidgetSnapshot } from '@/glanceable-android/live-update';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { isExpectedAuthFailure } from '@/lib/auth/trpc-unauthorized';
 import { isSignOutTeardownActive } from '@/lib/auth/token-owner';
 import { API_BASE_URL } from '@/lib/config';
@@ -186,7 +187,7 @@ export async function syncHomeWidgetRefresh(context: {
   userId: string;
   organizationId: string | null;
 }): Promise<void> {
-  if (HomeWidgetRefresh === null || isGlanceableFixtureHeld()) {
+  if (MOBILE_USES_UTS || HomeWidgetRefresh === null || isGlanceableFixtureHeld()) {
     return;
   }
   if (clearPromise !== null) {

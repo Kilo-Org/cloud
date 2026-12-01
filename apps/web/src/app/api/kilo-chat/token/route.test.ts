@@ -4,10 +4,10 @@ const mockAuth = jest.fn();
 const mockIssue = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromAuth: mockAuth,
+  getUserFromAuth: (...args: unknown[]) => mockAuth(...args),
 }));
 jest.mock('@/lib/kilo-chat/token', () => ({
-  issueKiloChatToken: mockIssue,
+  issueKiloChatToken: (...args: unknown[]) => mockIssue(...args),
 }));
 jest.mock('next/headers', () => ({
   headers: async () => new Headers({ cookie: 'kilo-web-session=handle.none' }),

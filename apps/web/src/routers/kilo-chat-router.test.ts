@@ -9,7 +9,7 @@ const mockBrowserSessionSetup = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
-  browserSessionSetup: mockBrowserSessionSetup,
+  browserSessionSetup: (...args: unknown[]) => mockBrowserSessionSetup(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),

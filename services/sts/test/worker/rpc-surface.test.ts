@@ -40,7 +40,7 @@ type Surface = {
 const surfaces: Record<string, Surface> = {
   BundleDO: {
     prototype: BundleDO.prototype,
-    rpc: ['alarm', 'getBundle', 'putBundle'],
+    rpc: ['alarm', 'bundleProtocolVersion', 'getBundle', 'putBundle', 'putBundleV2'],
     stub: () => getBundleStub(env, config, 'o11y'),
     internal: [['bundleKeys', []]],
   },
@@ -49,6 +49,8 @@ const surfaces: Record<string, Surface> = {
     rpc: [
       'alarm',
       'buildBundle',
+      'buildBundleV2',
+      'bundleProtocolVersion',
       'ensureStarted',
       'refreshAll',
       'requestWebhookRefresh',
@@ -63,7 +65,7 @@ const surfaces: Record<string, Surface> = {
   },
   SignerDO: {
     prototype: SignerDO.prototype,
-    rpc: ['getJwks', 'signManagerToken'],
+    rpc: ['getJwks', 'signManagerAssertion', 'signManagerToken'],
     stub: () => getSignerStub(env, config),
     internal: [
       ['requireSigning', []],

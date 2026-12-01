@@ -321,23 +321,42 @@ environmentGrants:
       secrets: { O11Y_CF_AE_API_TOKEN: { id: 'ae', value: 'newer', version: 3 } },
     };
     await runInDurableObject(stub, async object => {
-      expect(await object.putBundle({ ...baseline, generation: 1 })).toMatchObject({
+      expect(await object.putBundleV2({ ...baseline, generation: 1 })).toMatchObject({
         status: 'stored',
       });
       const encrypt = crypto.subtle.encrypt.bind(crypto.subtle);
       vi.spyOn(crypto.subtle, 'encrypt').mockImplementationOnce(async (...args) => {
-        expect(await object.putBundle(newer)).toMatchObject({ status: 'stored', changed: true });
+        expect(await object.putBundleV2(newer)).toMatchObject({ status: 'stored', changed: true });
         return await encrypt(...args);
       });
 
-      expect(await object.putBundle(older)).toEqual({ status: 'superseded' });
-      expect(await object.putBundle(baseline)).toEqual({ status: 'superseded' });
+      expect(await object.putBundleV2(older)).toEqual({ status: 'superseded' });
       expect(await object.getBundle('o11y', 'staging', {})).toMatchObject({
         status: 'ok',
         fetchedAt: newer.fetchedAt,
         stale: false,
         secrets: { O11Y_CF_AE_API_TOKEN: { value: 'newer', version: 3 } },
       });
+    });
+  });
+
+  it('accepts an old sender’s generation-less push without clearing the v2 fence', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const old = await workloadBundle({ O11Y_CF_AE_API_TOKEN: { value: 'legacy', version: 2 } });
+    const fenced = {
+      ...(await workloadBundle({ O11Y_CF_AE_API_TOKEN: { value: 'fenced', version: 1 } })),
+      generation: 3,
+    };
+    expect(await stub.putBundleV2(fenced)).toMatchObject({ status: 'stored' });
+    // Same freshness timestamp is legal, e.g. a failed refresh or a stale /ci copy.
+    expect(await stub.putBundle({ ...old, fetchedAt: fenced.fetchedAt })).toMatchObject({
+      status: 'stored',
+      changed: true,
+    });
+    expect(await stub.putBundleV2(fenced)).toEqual({ status: 'superseded' });
+    expect(await read(stub)).toMatchObject({
+      status: 'ok',
+      secrets: { O11Y_CF_AE_API_TOKEN: { value: 'legacy', version: 2 } },
     });
   });
 
@@ -468,13 +487,14 @@ describe('empty bundle objects', () => {
     ]);
   });
 
-  it.each(['before dispatch', 'after commit'] as const)(
-    'recovers a retryable fill RPC failure %s in the same cold read',
+  it.each(['before dispatch', 'after commit', 'followed by rollback'] as const)(
+    'handles retryable v2 fill failures: %s',
     async failure => {
       const manager = installManager({
         secrets: [secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'ae-token')],
       });
       const attempts: Array<{ stub: DurableObjectStub<RefresherDO>; fillId: number }> = [];
+      const legacy = vi.fn();
       const namespace = new Proxy(env.STS_REFRESHER_DO, {
         get(target, property) {
           if (property !== 'getByName') return Reflect.get(target, property);
@@ -483,12 +503,20 @@ describe('empty bundle objects', () => {
             return new Proxy(stub, {
               get(target, property) {
                 if (property === 'ensureStarted') return async () => {};
-                if (property !== 'buildBundle') return Reflect.get(target, property);
+                if (property === 'buildBundle') return legacy;
+                if (property !== 'buildBundleV2') return Reflect.get(target, property);
                 return async (request: BuildBundleRequest) => {
                   attempts.push({ stub, fillId: request.fillId });
-                  if (attempts.length !== 1) return await target.buildBundle(request);
-                  if (failure === 'after commit') {
-                    const result = await target.buildBundle(request);
+                  if (attempts.length !== 1) {
+                    if (failure === 'followed by rollback') {
+                      throw new TypeError(
+                        'The RPC receiver does not implement the method "buildBundleV2".'
+                      );
+                    }
+                    return await target.buildBundleV2(request);
+                  }
+                  if (failure !== 'before dispatch') {
+                    const result = await target.buildBundleV2(request);
                     expect(result.status).toBe('built');
                     (result as Partial<Disposable>)[Symbol.dispose]?.();
                   }
@@ -509,24 +537,71 @@ describe('empty bundle objects', () => {
         )
       );
 
-      expect(result).toMatchObject({
-        status: 'ok',
-        stale: false,
-        secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1 } },
-      });
+      if (failure === 'followed by rollback') {
+        expect(result).toMatchObject({ status: 'unavailable' });
+      } else {
+        expect(result).toMatchObject({
+          status: 'ok',
+          stale: false,
+          secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1 } },
+        });
+      }
       expect(Date.now() - startedAt).toBeLessThan(BUNDLE_OBJECT_DEADLINE_MS);
       expect(attempts).toHaveLength(2);
       expect(attempts[0]?.fillId).toBe(attempts[1]?.fillId);
       expect(attempts[0]?.stub).not.toBe(attempts[1]?.stub);
+      expect(legacy).not.toHaveBeenCalled();
       expect(manager.loginBodies).toHaveLength(1);
       expect(manager.reads.map(entry => entry.folder).sort()).toEqual([
         '/ci',
         '/shared',
         '/workloads',
       ]);
-      expect((await auditRows(stub)).count).toBe(1);
+      expect((await auditRows(stub)).count).toBe(failure === 'followed by rollback' ? 0 : 1);
     }
   );
+
+  it('does not replay a legacy fill after a retryable lost reply', async () => {
+    const manager = installManager({
+      secrets: [secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'ae-token')],
+    });
+    const legacyCalls: string[] = [];
+    const namespace = new Proxy(env.STS_REFRESHER_DO, {
+      get(target, property) {
+        if (property !== 'getByName') return Reflect.get(target, property);
+        return (name: string) =>
+          new Proxy(target.getByName(name), {
+            get(stub, method) {
+              if (method === 'ensureStarted') return async () => {};
+              if (method === 'bundleProtocolVersion') {
+                return async () => {
+                  throw new TypeError(
+                    'The RPC receiver does not implement the method "bundleProtocolVersion".'
+                  );
+                };
+              }
+              if (method !== 'buildBundle') return Reflect.get(stub, method);
+              return async (workload: string) => {
+                legacyCalls.push(workload);
+                const result = await stub.buildBundle(workload);
+                expect(result.status).toBe('built');
+                (result as Partial<Disposable>)[Symbol.dispose]?.();
+                throw Object.assign(new Error('legacy fill reply lost'), { retryable: true });
+              };
+            },
+          });
+      },
+    });
+    const stub = getBundleStub(env, config, 'o11y');
+    const result = await runInDurableObject(stub, (_object, state) =>
+      new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace }).getBundle('o11y', 'staging', {})
+    );
+    expect(result).toMatchObject({ status: 'unavailable' });
+    expect(legacyCalls).toEqual(['o11y']);
+    expect(manager.loginBodies).toHaveLength(1);
+    expect(manager.reads).toHaveLength(3);
+    expect((await auditRows(stub)).count).toBe(0);
+  });
 
   it('merges concurrent fills into one login and one read pair', async () => {
     const manager = installManager({

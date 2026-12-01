@@ -6,7 +6,12 @@ import type { BundleDO } from '../../src/dos/BundleDO';
 import { backoffDelayMs, RefresherDO } from '../../src/dos/RefresherDO';
 import { getBundleStub, getRefresherStub, getSignerStub } from '../../src/dos/stubs';
 import { loadPolicies } from '../../src/policy/load';
-import type { FillResult, WorkloadBundle } from '../../src/types';
+import {
+  WorkloadBundleSchema,
+  type FillResult,
+  type VersionedWorkloadBundle,
+  type WorkloadBundle,
+} from '../../src/types';
 import { installManager, secret, stubOfflineNetwork, type MockSecret } from './manager';
 import { resetBundleObject, resetRefresherObject } from './reset';
 import { config, env } from './test-env';
@@ -66,8 +71,8 @@ async function o11yBundle() {
 }
 
 let fillId = 0;
-function buildBundle(refresher: Pick<RefresherDO, 'buildBundle'>, workload: string) {
-  return refresher.buildBundle({ workload, fillId: ++fillId });
+function buildBundle(refresher: Pick<RefresherDO, 'buildBundleV2'>, workload: string) {
+  return refresher.buildBundleV2({ workload, fillId: ++fillId });
 }
 
 describe('manager login', () => {
@@ -183,6 +188,20 @@ describe('manager reads', () => {
     expect(built.bundle.stale).toBe(false);
   });
 
+  it('accepts old string fill callers and returns the legacy bundle shape', async () => {
+    const manager = installManager({ secrets: MANAGER });
+    const refresher = getRefresherStub(env, config);
+    const result = await refresher.buildBundle('o11y');
+    if (result.status !== 'built') throw new Error(`expected built, got ${result.status}`);
+    expect(WorkloadBundleSchema.parse(result.bundle)).toMatchObject({
+      workload: 'o11y',
+      secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1 } },
+    });
+    expect(result.bundle).not.toHaveProperty('generation');
+    expect(manager.loginBodies).toHaveLength(1);
+    expect(manager.reads).toHaveLength(3);
+  });
+
   it('does not replay manager work for a claimed fill after an interrupted commit and reset', async () => {
     const manager = installManager({ secrets: MANAGER });
     const refresher = getRefresherStub(env, config);
@@ -191,7 +210,7 @@ describe('manager reads', () => {
         WHEN NEW.folder = '/shared' BEGIN SELECT RAISE(ABORT, 'snapshot interrupted'); END`);
     });
     const request = { workload: 'o11y', fillId: ++fillId };
-    await expect(Promise.resolve(refresher.buildBundle(request))).rejects.toThrow(
+    await expect(Promise.resolve(refresher.buildBundleV2(request))).rejects.toThrow(
       'snapshot interrupted'
     );
     const snapshot = await runInDurableObject(getRefresherStub(env, config), (_instance, state) => {
@@ -209,7 +228,7 @@ describe('manager reads', () => {
     ).catch(() => undefined);
 
     const restarted = getRefresherStub(env, config);
-    expect(await restarted.buildBundle(request)).toEqual({ status: 'unavailable' });
+    expect(await restarted.buildBundleV2(request)).toEqual({ status: 'unavailable' });
     expect(manager.loginBodies).toHaveLength(1);
     expect(manager.reads).toHaveLength(3);
 
@@ -217,57 +236,135 @@ describe('manager reads', () => {
     expect(manager.reads).toHaveLength(6);
   });
 
-  it('retries a lost replica push reply without replacing a newer committed push', async () => {
-    const manager = installManager({ secrets: MANAGER });
-    const attempts: Array<{ stub: DurableObjectStub<BundleDO>; bundle: WorkloadBundle }> = [];
-    await runInDurableObject(getRefresherStub(env, config), async (_instance, state) => {
-      const namespace = new Proxy(env.STS_BUNDLE_DO, {
-        get(target, property) {
-          if (property !== 'getByName') return Reflect.get(target, property);
-          return (name: string) => {
-            const stub = target.getByName(name);
-            if (name !== 'staging:o11y') return stub;
-            return new Proxy(stub, {
-              get(target, property) {
-                if (property !== 'putBundle') return Reflect.get(target, property);
-                return async (bundle: WorkloadBundle) => {
-                  attempts.push({ stub, bundle });
-                  const attempt = attempts.length;
-                  if (attempt === 2) {
-                    manager.setSecrets([
-                      ...MANAGER.filter(entry => entry.name !== 'O11Y_CF_AE_API_TOKEN'),
-                      secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'rotated', { version: 2 }),
-                    ]);
-                    await refresher.refreshAll();
+  it.each(['newer push', 'rollback'] as const)(
+    'preserves a committed replica after a lost v2 push reply (%s)',
+    async afterLostReply => {
+      const manager = installManager({ secrets: MANAGER });
+      const attempts: Array<{
+        stub: DurableObjectStub<BundleDO>;
+        bundle: VersionedWorkloadBundle;
+      }> = [];
+      const legacy = vi.fn();
+      await runInDurableObject(getRefresherStub(env, config), async (_instance, state) => {
+        const namespace = new Proxy(env.STS_BUNDLE_DO, {
+          get(target, property) {
+            if (property !== 'getByName') return Reflect.get(target, property);
+            return (name: string) => {
+              const stub = target.getByName(name);
+              if (name !== 'staging:o11y') return stub;
+              return new Proxy(stub, {
+                get(target, property) {
+                  if (property === 'putBundle') return legacy;
+                  if (property !== 'putBundleV2') return Reflect.get(target, property);
+                  return async (bundle: VersionedWorkloadBundle) => {
+                    attempts.push({ stub, bundle });
+                    const attempt = attempts.length;
+                    if (attempt === 2) {
+                      if (afterLostReply === 'rollback') {
+                        throw new TypeError(
+                          'The RPC receiver does not implement the method "putBundleV2".'
+                        );
+                      }
+                      manager.setSecrets([
+                        ...MANAGER.filter(entry => entry.name !== 'O11Y_CF_AE_API_TOKEN'),
+                        secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'rotated', {
+                          version: 2,
+                        }),
+                      ]);
+                      await refresher.refreshAll();
+                    }
+                    const result = await target.putBundleV2(bundle);
+                    if (attempt === 1) {
+                      expect(result.status).toBe('stored');
+                      (result as Partial<Disposable>)[Symbol.dispose]?.();
+                      throw Object.assign(new Error('replica reply lost'), { retryable: true });
+                    }
+                    if (attempt === 2) expect(result.status).toBe('superseded');
+                    if (attempt === 3) expect(result.status).toBe('stored');
+                    return result;
+                  };
+                },
+              });
+            };
+          },
+        });
+        const refresher = new RefresherDO(state, { ...env, STS_BUNDLE_DO: namespace });
+        await refresher.refreshAll();
+      });
+
+      expect(legacy).not.toHaveBeenCalled();
+      expect(attempts).toHaveLength(afterLostReply === 'rollback' ? 2 : 3);
+      expect(attempts[0]?.stub).not.toBe(attempts[1]?.stub);
+      expect(attempts[1]?.bundle).toEqual(attempts[0]?.bundle);
+      if (afterLostReply === 'newer push') {
+        expect(attempts[2]?.bundle.generation).toBeGreaterThan(attempts[1]?.bundle.generation ?? 0);
+        expect((await o11yBundle()).secrets.O11Y_CF_AE_API_TOKEN).toEqual({
+          value: 'rotated',
+          version: 2,
+        });
+      } else {
+        expect((await o11yBundle()).secrets.O11Y_CF_AE_API_TOKEN).toEqual({
+          value: 'ae-token',
+          version: 1,
+        });
+      }
+    }
+  );
+
+  it.each(['accepted', 'lost reply'] as const)(
+    'sends one generation-less push to an old replica (%s)',
+    async outcome => {
+      installManager({ secrets: MANAGER });
+      const legacyCalls: WorkloadBundle[] = [];
+      const versioned = vi.fn();
+      await runInDurableObject(getRefresherStub(env, config), async (_instance, state) => {
+        const namespace = new Proxy(env.STS_BUNDLE_DO, {
+          get(target, property) {
+            if (property !== 'getByName') return Reflect.get(target, property);
+            return (name: string) => {
+              const stub = target.getByName(name);
+              if (name !== 'staging:o11y') return stub;
+              return new Proxy(stub, {
+                get(stub, method) {
+                  if (method === 'bundleProtocolVersion') {
+                    return async () => {
+                      throw new TypeError(
+                        'The RPC receiver does not implement the method "bundleProtocolVersion".'
+                      );
+                    };
                   }
-                  const result = await target.putBundle(bundle);
-                  if (attempt === 1) {
+                  if (method === 'putBundleV2') return versioned;
+                  if (method !== 'putBundle') return Reflect.get(stub, method);
+                  return async (bundle: WorkloadBundle) => {
+                    legacyCalls.push(bundle);
+                    const result = await stub.putBundle(WorkloadBundleSchema.parse(bundle));
+                    if (outcome === 'accepted') return result;
                     expect(result.status).toBe('stored');
                     (result as Partial<Disposable>)[Symbol.dispose]?.();
-                    throw Object.assign(new Error('replica reply lost'), { retryable: true });
-                  }
-                  if (attempt === 2) expect(result.status).toBe('superseded');
-                  if (attempt === 3) expect(result.status).toBe('stored');
-                  return result;
-                };
-              },
-            });
-          };
-        },
+                    throw Object.assign(new Error('legacy push reply lost'), { retryable: true });
+                  };
+                },
+              });
+            };
+          },
+        });
+        await new RefresherDO(state, { ...env, STS_BUNDLE_DO: namespace }).refreshAll();
       });
-      const refresher = new RefresherDO(state, { ...env, STS_BUNDLE_DO: namespace });
-      await refresher.refreshAll();
-    });
 
-    expect(attempts).toHaveLength(3);
-    expect(attempts[0]?.stub).not.toBe(attempts[1]?.stub);
-    expect(attempts[1]?.bundle).toEqual(attempts[0]?.bundle);
-    expect(attempts[2]?.bundle.generation).toBeGreaterThan(attempts[1]?.bundle.generation ?? 0);
-    expect((await o11yBundle()).secrets.O11Y_CF_AE_API_TOKEN).toEqual({
-      value: 'rotated',
-      version: 2,
-    });
-  });
+      expect(versioned).not.toHaveBeenCalled();
+      expect(legacyCalls).toHaveLength(1);
+      expect(legacyCalls[0]).not.toHaveProperty('generation');
+      const stored = await runInDurableObject(
+        getBundleStub(env, config, 'o11y'),
+        (_instance, state) => state.storage.sql.exec('SELECT workload FROM bundle').toArray()
+      );
+      expect(stored).toEqual([{ workload: 'o11y' }]);
+      expect((await o11yBundle()).secrets.O11Y_CF_AE_API_TOKEN).toEqual({
+        value: 'ae-token',
+        version: 1,
+      });
+    }
+  );
 
   it('treats a folder the manager does not have as empty, not unreachable', async () => {
     const manager = installManager({ secrets: MANAGER });
@@ -333,6 +430,74 @@ describe('manager reads', () => {
     );
     expect(logged).toHaveLength(1);
     expect(JSON.stringify(logged)).not.toContain('OTHER_TOKEN');
+  });
+
+  it('commits both folders’ refusal events and snapshot together after an interrupted audit insert', async () => {
+    const manager = installManager({ secrets: MANAGER });
+    const refresher = getRefresherStub(env, config);
+    await refresher.refreshAll();
+    const snapshot = () =>
+      runInDurableObject(getRefresherStub(env, config), (_instance, state) => ({
+        folders: state.storage.sql
+          .exec<{ folder: string; etag: string }>(
+            'SELECT folder, etag FROM manager_folder ORDER BY folder'
+          )
+          .toArray(),
+        generation: state.storage.kv.get<number>('manager-generation'),
+        refusals: state.storage.sql
+          .exec<{ path: string; secret: string }>(`SELECT
+          json_extract(event, '$.data.attributes.path') AS path,
+          json_extract(event, '$.data.attributes.secret') AS secret
+          FROM audit_event WHERE json_extract(event, '$.type') = 'ai.kilo.sts.manager.reference_refused'
+          ORDER BY path`)
+          .toArray(),
+      }));
+    const before = await snapshot();
+    const changed = MANAGER.map(entry => {
+      const refused =
+        (entry.path === '/workloads/o11y' && entry.name === 'O11Y_CF_AE_API_TOKEN') ||
+        (entry.path === '/shared' && entry.name === 'O11Y_SLACK_WEBHOOK_TICKET');
+      return refused ? { ...entry, value: '${shared.OTHER_TOKEN}', version: 2 } : entry;
+    });
+    manager.setSecrets(changed);
+    await runInDurableObject(refresher, (_instance, state) => {
+      state.storage.sql.exec(`CREATE TRIGGER interrupt_second_refusal BEFORE INSERT ON audit_event
+        WHEN json_extract(NEW.event, '$.type') = 'ai.kilo.sts.manager.reference_refused'
+          AND json_extract(NEW.event, '$.data.attributes.path') = '/shared'
+        BEGIN SELECT RAISE(ABORT, 'second refusal interrupted'); END`);
+    });
+    try {
+      await expect(Promise.resolve(refresher.refreshAll())).rejects.toThrow(
+        'second refusal interrupted'
+      );
+      expect(await snapshot()).toEqual(before);
+    } finally {
+      await runInDurableObject(getRefresherStub(env, config), (_instance, state) => {
+        state.storage.sql.exec('DROP TRIGGER interrupt_second_refusal');
+      });
+    }
+    await runInDurableObject(getRefresherStub(env, config), (_instance, state) =>
+      state.abort('restart after interrupted refusal audit')
+    ).catch(() => undefined);
+
+    const restarted = getRefresherStub(env, config);
+    await restarted.refreshAll();
+    const committed = await snapshot();
+    expect(committed.generation).toBeGreaterThan(before.generation ?? 0);
+    expect(committed.folders).toEqual([
+      { folder: '/ci', etag: '"ci-2"' },
+      { folder: '/shared', etag: '"shared-2"' },
+      { folder: '/workloads', etag: '"workloads-2"' },
+    ]);
+    expect(committed.refusals).toEqual([
+      { path: '/shared', secret: 'O11Y_SLACK_WEBHOOK_TICKET' },
+      { path: '/workloads/o11y', secret: 'O11Y_CF_AE_API_TOKEN' },
+    ]);
+
+    // Force changed replies again with the same refused versions, not a 304 short-circuit.
+    manager.setSecrets([...changed]);
+    await restarted.refreshAll();
+    expect((await snapshot()).refusals).toEqual(committed.refusals);
   });
 });
 

@@ -35,9 +35,14 @@ import type { Policy } from '../policy/schema';
 import {
   BundleSecretsSchema,
   BundleTargetSchema,
+  supportsBundleProtocolV2,
+  VersionedWorkloadBundleSchema,
   WorkloadBundleSchema,
+  type BuildBundleRequest,
   type BundleSecrets,
+  type FillResult,
   type PutBundleResult,
+  type VersionedWorkloadBundle,
   type WorkloadBundle,
 } from '../types';
 import { getBundleId, getRefresherStub } from './stubs';
@@ -239,14 +244,26 @@ export class BundleDO extends DurableObject<Env> {
     };
   }
 
+  async bundleProtocolVersion(): Promise<2> {
+    return 2;
+  }
+
   /** Called by the refresher. An unchanged ETag rewrites freshness and the stale flag only. */
   async putBundle(raw: WorkloadBundle): Promise<PutBundleResult> {
-    const bundle = WorkloadBundleSchema.parse(raw);
+    return await this.#putBundle(WorkloadBundleSchema.parse(raw));
+  }
+
+  async putBundleV2(raw: VersionedWorkloadBundle): Promise<PutBundleResult> {
+    const bundle = VersionedWorkloadBundleSchema.parse(raw);
+    return await this.#putBundle(bundle, bundle.generation);
+  }
+
+  async #putBundle(bundle: WorkloadBundle, generation?: number): Promise<PutBundleResult> {
     if (!this.ctx.id.equals(getBundleId(this.env, this.#config, bundle.workload))) {
       // Addressed by a name that is not this workload's: refuse rather than store another bundle.
       return { status: 'mismatch' };
     }
-    const result = await this.#writeBundle(bundle);
+    const result = await this.#writeBundle(bundle, generation);
     if (result.status === 'superseded') return { status: 'superseded' };
     return { status: 'stored', changed: result.changed, etag: result.row.etag };
   }
@@ -308,28 +325,41 @@ export class BundleDO extends DurableObject<Env> {
   async #performFill(workload: string): Promise<BundleRow | null> {
     const now = Date.now();
     try {
-      const kv = this.ctx.storage.kv;
-      const fillId = Math.max(now, (kv.get<number>(FILL_ID_KEY) ?? 0) + 1);
-      kv.put(FILL_ID_KEY, fillId);
+      const deadlineAt = now + BUNDLE_OBJECT_DEADLINE_MS;
+      const getStub = () => getRefresherStub(this.env, this.#config);
+      const versioned = await supportsBundleProtocolV2(getStub, deadlineAt);
+      let request: BuildBundleRequest | undefined;
+      if (versioned) {
+        const kv = this.ctx.storage.kv;
+        const fillId = Math.max(now, (kv.get<number>(FILL_ID_KEY) ?? 0) + 1);
+        kv.put(FILL_ID_KEY, fillId);
+        request = { workload, fillId };
+      }
       const bundle = await withDORetry(
-        () => getRefresherStub(this.env, this.#config),
+        getStub,
         async stub => {
-          const result = await stub.buildBundle({ workload, fillId });
+          const result: FillResult<WorkloadBundle & { generation?: number }> = request
+            ? await stub.buildBundleV2(request)
+            : await stub.buildBundle(workload);
           try {
             return result.status === 'built' ? result.bundle : null;
           } finally {
             (result as Partial<Disposable>)[Symbol.dispose]?.();
           }
         },
-        'sts.buildBundle',
+        request ? 'sts.buildBundleV2' : 'sts.buildBundle',
         {
           ...DEFAULT_DO_RETRY_CONFIG,
-          maxAttempts: 2,
-          scope: { deadlineAt: now + BUNDLE_OBJECT_DEADLINE_MS },
+          maxAttempts: request ? 2 : 1,
+          scope: { deadlineAt },
         }
       );
       if (bundle === null) return this.#readBundle();
-      return (await this.#writeBundle(bundle)).row;
+      const generation = versioned
+        ? VersionedWorkloadBundleSchema.shape.generation.parse(bundle.generation)
+        : undefined;
+      // A legacy fill has no ordering token; never replace a push that landed while it ran.
+      return (await this.#writeBundle(bundle, generation, !versioned)).row;
     } catch (error) {
       console.warn('sts: bundle fill failed', { workload, reason: errorName(error) });
       return this.#readBundle();
@@ -379,7 +409,11 @@ export class BundleDO extends DurableObject<Env> {
     return this.#db.select().from(schema.bundle).where(eq(schema.bundle.id, 1)).get() ?? null;
   }
 
-  async #writeBundle(bundle: WorkloadBundle): Promise<BundleWrite> {
+  async #writeBundle(
+    bundle: WorkloadBundle,
+    generation?: number,
+    onlyIfEmpty = false
+  ): Promise<BundleWrite> {
     const keys = await this.#bundleKeys();
     const etag = await computeBundleEtag(
       keys.etagKey,
@@ -389,13 +423,9 @@ export class BundleDO extends DurableObject<Env> {
     );
     const beforeSeal = this.#readBundle();
     const kv = this.ctx.storage.kv;
-    const superseded = () => {
-      const generation = kv.get<number>(BUNDLE_GENERATION_KEY);
-      return (
-        generation !== undefined &&
-        (bundle.generation === undefined || bundle.generation <= generation)
-      );
-    };
+    const superseded = () =>
+      onlyIfEmpty ||
+      (generation !== undefined && generation <= (kv.get<number>(BUNDLE_GENERATION_KEY) ?? -1));
     if (beforeSeal !== null && superseded()) return { status: 'superseded', row: beforeSeal };
     const sealed = beforeSeal?.etag === etag ? null : await sealJson(keys.sealKey, bundle.secrets);
 
@@ -403,7 +433,8 @@ export class BundleDO extends DurableObject<Env> {
     return this.ctx.storage.transactionSync(() => {
       const existing = sealed === null ? beforeSeal : this.#readBundle();
       if (existing !== null && superseded()) return { status: 'superseded', row: existing };
-      if (bundle.generation !== undefined) kv.put(BUNDLE_GENERATION_KEY, bundle.generation);
+      // Legacy pushes can advance the copy, but cannot reopen the v2 replay window.
+      if (generation !== undefined) kv.put(BUNDLE_GENERATION_KEY, generation);
 
       if (existing?.etag === etag) {
         this.#db

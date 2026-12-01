@@ -15,6 +15,7 @@ import type {
   ExchangeCodeInput,
   FirstPartyRefreshInput,
   IntrospectInput,
+  IntrospectResult,
   IssueCodeInput,
 } from '../../src/grants/store';
 import { handleRequest } from '../../src/http';
@@ -302,6 +303,18 @@ describe('token endpoint: refresh_token', () => {
     expect((await verifiedClaims(body.access_token, 'gateway')).claims.sid).toBe(grant.grantId);
   });
 
+  function activeThirdParty(grantId: string): IntrospectResult {
+    return {
+      outcome: 'active',
+      kind: 'third_party',
+      grantId,
+      subjectId: 'oauth/runtime-user',
+      scopes: ['mcp:tools.read'],
+      issuedAt: new Date(),
+      expiresAt: new Date(Date.now() + 86_400_000),
+    };
+  }
+
   it('signs a token for a role-limited organization scope only for an allowed role in the org', async () => {
     const request = async (orgId: string | null, orgRole: UtsOrgRole | null) => {
       const grant = await firstParty();
@@ -385,6 +398,7 @@ describe('token endpoint: refresh_token', () => {
       // A grant that holds such a scope (the registry changed after it was created) signs nothing.
       const stored = fakeGrants({
         refreshFirstParty: async () => issued,
+        introspect: async () => activeThirdParty(issued.familyId),
         refreshThirdParty: async () => issued,
       });
       let signed = false;
@@ -399,7 +413,9 @@ describe('token endpoint: refresh_token', () => {
       );
       expect(after.status).toBe(400);
       expect(await errorOf(after)).toBe('invalid_scope');
-      expect(stored.calls).toHaveLength(1);
+      expect(stored.calls.map(({ method }) => method)).toEqual(
+        firstPartyClient ? ['refreshFirstParty'] : ['introspect', 'refreshThirdParty']
+      );
       expect(signed).toBe(false);
     }
   );
@@ -447,6 +463,7 @@ describe('token endpoint: refresh_token', () => {
 
     const family = grantEntry();
     const reuse = fakeGrants({
+      introspect: async () => ({ outcome: 'inactive' }),
       refreshThirdParty: async () => ({ outcome: 'reuse_detected', feedEntries: [family] }),
     });
     for (const outcome of ['published', 'unpublished'] as const) {
@@ -481,6 +498,7 @@ describe('token endpoint: refresh_token', () => {
     const presented = randomCredential();
     const familyId = crypto.randomUUID();
     const grants = fakeGrants({
+      introspect: async () => activeThirdParty(familyId),
       refreshThirdParty: async () => ({
         outcome: 'issued',
         familyId,
@@ -505,6 +523,7 @@ describe('token endpoint: refresh_token', () => {
 
   it('answers 503 for a retryable store failure or a signer that does not answer', async () => {
     const failing = fakeGrants({
+      introspect: async () => ({ outcome: 'inactive' }),
       refreshThirdParty: async () => {
         throw storeFailure('retryable');
       },
@@ -520,10 +539,12 @@ describe('token endpoint: refresh_token', () => {
     expect(stored.headers.get('Retry-After')).toBe('2');
     expect(await errorOf(stored)).toBe('temporarily_unavailable');
 
+    const familyId = crypto.randomUUID();
     const issued = fakeGrants({
+      introspect: async () => activeThirdParty(familyId),
       refreshThirdParty: async () => ({
         outcome: 'issued',
-        familyId: crypto.randomUUID(),
+        familyId,
         refreshExpiresAt: new Date(Date.now() + 1000),
         ...minted(),
       }),
@@ -543,15 +564,18 @@ describe('token endpoint: refresh_token', () => {
         client_id: THIRD_PARTY,
       });
     const failing = fakeGrants({
+      introspect: async () => ({ outcome: 'inactive' }),
       refreshThirdParty: async () => {
         throw storeFailure('permanent');
       },
     });
     expect((await call(thirdParty(), oauthDeps(failing.access))).status).toBe(500);
+    const familyId = crypto.randomUUID();
     const issued = fakeGrants({
+      introspect: async () => activeThirdParty(familyId),
       refreshThirdParty: async () => ({
         outcome: 'issued',
-        familyId: crypto.randomUUID(),
+        familyId,
         refreshExpiresAt: new Date(Date.now() + 1000),
         ...minted(),
       }),

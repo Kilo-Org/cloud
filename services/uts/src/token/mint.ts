@@ -7,7 +7,11 @@ import {
   audienceOfScope,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { DEFAULT_DO_RETRY_CONFIG, withDORetry } from '@kilocode/worker-utils';
+import {
+  DEFAULT_DO_RETRY_CONFIG,
+  isMissingDurableObjectMethod,
+  withDORetry,
+} from '@kilocode/worker-utils';
 import { SIGNING_CONTINUATION_MS } from '../dos/signing-continuations';
 import { getSignerStub } from '../dos/stubs';
 import type { SignManyResult } from '../dos/UtsSignerDO';
@@ -70,57 +74,97 @@ export type SignOutcome =
   | { status: 'unavailable' }
   | { status: 'misconfigured' };
 
+export type SignBatch = (claims: readonly UtsAccessTokenClaims[]) => Promise<SignOutcome>;
+
 export type SignerAccess = (
   grantId: string,
-  claims: readonly UtsAccessTokenClaims[],
-  continuation?: 'committed_issuance'
+  claims: readonly UtsAccessTokenClaims[]
 ) => Promise<SignOutcome>;
 
-/**
- * A committed one-shot issuance may continue after a transport failure, with the same claims and
- * an ephemeral key that opens its encrypted signer receipt. Nothing else replays an ambiguous RPC.
- */
+export type PrepareCommittedSigning = (
+  grantId: string
+) => Promise<
+  { status: 'ready'; signBatch: SignBatch } | { status: 'unavailable' | 'misconfigured' }
+>;
+
 export function signerAccess(env: Env, config: UtsConfig): SignerAccess {
-  return async (grantId, claims, continuation) => {
-    const signer = await signerForGrant(grantId);
-    let result: SignManyResult;
-    try {
-      if (continuation === 'committed_issuance') {
-        const key = crypto.getRandomValues(new Uint8Array(32));
-        const expiresAt = Date.now() + SIGNING_CONTINUATION_MS;
-        result = await withDORetry(
-          () => getSignerStub(env, config, signer),
-          async stub => {
-            const reply = await stub.signCommittedBatch(claims, { key, expiresAt });
-            try {
-              return { ...reply };
-            } finally {
-              reply[Symbol.dispose]?.();
-            }
-          },
-          'uts.mint.continue_issuance',
-          {
-            ...DEFAULT_DO_RETRY_CONFIG,
-            maxAttempts: 2,
-            scope: { deadlineAt: expiresAt },
-          }
-        );
-      } else {
-        result = await getSignerStub(env, config, signer).signMany(claims);
-      }
-    } catch (error) {
-      console.error(
-        JSON.stringify({ event: 'uts.mint.sign_failed', signer, error: String(error) })
-      );
-      return { status: 'unavailable' };
+  return async (grantId, claims) =>
+    signOnShard(env, config, await signerForGrant(grantId), claims, 'legacy');
+}
+
+/** Choose the protocol on the target signer before a one-shot grant consumes its input. */
+export function prepareCommittedSigning(
+  env: Env,
+  config: UtsConfig,
+  override: SignerAccess | null = null
+): PrepareCommittedSigning {
+  return async grantId => {
+    if (override !== null) {
+      return { status: 'ready', signBatch: claims => override(grantId, claims) };
     }
-    if (result.status === 'signed') return { status: 'signed', tokens: result.tokens };
-    if (result.status === 'unavailable') return result;
-    console.error(
-      JSON.stringify({ event: 'uts.mint.sign_refused', signer, reason: result.reason })
-    );
-    return { status: 'misconfigured' };
+    const signer = await signerForGrant(grantId);
+    let protocol: 'committed' | 'legacy';
+    try {
+      const status = await getSignerStub(env, config, signer).committedSigningStatus();
+      if (status !== 'supported') return { status: 'misconfigured' };
+      protocol = 'committed';
+    } catch (error) {
+      if (!isMissingDurableObjectMethod(error, 'committedSigningStatus')) {
+        console.error(
+          JSON.stringify({ event: 'uts.mint.sign_probe_failed', signer, error: String(error) })
+        );
+        return { status: 'unavailable' };
+      }
+      protocol = 'legacy';
+    }
+    return {
+      status: 'ready',
+      signBatch: claims => signOnShard(env, config, signer, claims, protocol),
+    };
   };
+}
+
+async function signOnShard(
+  env: Env,
+  config: UtsConfig,
+  signer: number,
+  claims: readonly UtsAccessTokenClaims[],
+  protocol: 'legacy' | 'committed'
+): Promise<SignOutcome> {
+  let result: SignManyResult;
+  try {
+    if (protocol === 'committed') {
+      const key = crypto.getRandomValues(new Uint8Array(32));
+      const expiresAt = Date.now() + SIGNING_CONTINUATION_MS;
+      // A lost reply may have committed a receipt. Even after a rollback, retry only this RPC.
+      result = await withDORetry(
+        () => getSignerStub(env, config, signer),
+        async stub => {
+          const reply = await stub.signCommittedBatch(claims, { key, expiresAt });
+          try {
+            return { ...reply };
+          } finally {
+            reply[Symbol.dispose]?.();
+          }
+        },
+        'uts.mint.continue_issuance',
+        {
+          ...DEFAULT_DO_RETRY_CONFIG,
+          maxAttempts: 2,
+          scope: { deadlineAt: expiresAt },
+        }
+      );
+    } else {
+      result = await getSignerStub(env, config, signer).signMany(claims);
+    }
+  } catch (error) {
+    console.error(JSON.stringify({ event: 'uts.mint.sign_failed', signer, error: String(error) }));
+    return { status: 'unavailable' };
+  }
+  if (result.status === 'signed') return { status: 'signed', tokens: result.tokens };
+  if (result.status === 'unavailable') return result;
+  console.error(JSON.stringify({ event: 'uts.mint.sign_refused', signer, reason: result.reason }));
+  return { status: 'misconfigured' };
 }
 
 /**

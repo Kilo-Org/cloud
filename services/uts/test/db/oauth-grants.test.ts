@@ -25,7 +25,7 @@ import {
 import { handleToken, type TokenDeps } from '../../src/oauth/token-endpoint';
 import type { FeedPublish } from '../../src/revocation/publish';
 import { developmentScopes } from '../../src/scopes/development-fixtures';
-import { signerAccess } from '../../src/token/mint';
+import { prepareCommittedSigning, signerAccess } from '../../src/token/mint';
 import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
 
 /**
@@ -232,7 +232,7 @@ function refreshThirdParty(clientId: string, presented: string, next = token()) 
 }
 
 it.each(['authorization_code', 'refresh_token'] as const)(
-  'completes a committed third-party %s despite one retryable signer failure',
+  'keeps the third-party %s reusable after a probe failure and continues after a signing failure',
   async grantType => {
     const accountId = await insertAccount(owner);
     const scope = 'fixture:read';
@@ -287,12 +287,21 @@ it.each(['authorization_code', 'refresh_token'] as const)(
       expect(continuation.key).toHaveLength(32);
       throw Object.assign(new Error('signer reset before reply'), { retryable: true });
     });
-    const getByName = vi.fn(() => ({ signCommittedBatch }));
+    const committedSigningStatus = vi.fn(async () => 'supported' as const);
+    committedSigningStatus.mockRejectedValueOnce(
+      Object.assign(new Error('capability probe failed'), { retryable: true })
+    );
+    committedSigningStatus.mockImplementationOnce(async () => {
+      expect((await auditRows(accountId)).filter(row => row.type === auditType)).toEqual([]);
+      return 'supported';
+    });
+    const getByName = vi.fn(() => ({ committedSigningStatus, signCommittedBatch }));
     const fakeEnv = { UTS_SIGNER_DO: { getByName } } as unknown as Env;
     const deps: TokenDeps = {
       config,
       grants: work => work(grants),
       sign: signerAccess(fakeEnv, config),
+      prepareCommittedSigning: prepareCommittedSigning(fakeEnv, config),
       scopes: developmentScopes,
       publish,
       webClient: async () => null,
@@ -304,6 +313,20 @@ it.each(['authorization_code', 'refresh_token'] as const)(
     };
     const request = () =>
       new Request(`${config.endpoints.issuer}/token`, { method: 'POST', body: fields });
+    if (grantType === 'refresh_token') {
+      // Simulate a token becoming eligible between the read and the real rotation statement.
+      const raced = await handleToken(request(), {
+        ...deps,
+        grants: work => work({ ...grants, introspect: async () => ({ outcome: 'inactive' }) }),
+      });
+      expect(raced.status).toBe(503);
+      expect(committedSigningStatus).not.toHaveBeenCalled();
+    }
+    const unavailable = await handleToken(request(), deps);
+    expect(unavailable.status).toBe(503);
+    expect(committedSigningStatus).toHaveBeenCalledTimes(1);
+    expect(signCommittedBatch).not.toHaveBeenCalled();
+    expect((await auditRows(accountId)).filter(row => row.type === auditType)).toEqual([]);
     const response = await handleToken(request(), deps);
     expect(response.status).toBe(200);
     const result = TokenResponseSchema.parse(await response.json());
@@ -312,7 +335,8 @@ it.each(['authorization_code', 'refresh_token'] as const)(
       audience: 'fixture',
     });
     expect(signCommittedBatch.mock.calls[1]).toEqual(signCommittedBatch.mock.calls[0]);
-    expect(getByName).toHaveBeenCalledTimes(2);
+    expect(committedSigningStatus).toHaveBeenCalledTimes(2);
+    expect(getByName).toHaveBeenCalledTimes(4);
     expect(publish).not.toHaveBeenCalled();
     const next = result.refresh_token;
     const sid = payload.sid;

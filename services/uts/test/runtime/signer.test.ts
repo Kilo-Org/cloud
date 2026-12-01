@@ -15,7 +15,7 @@ import type { UtsSignerDO } from '../../src/dos/UtsSignerDO';
 import type { Env } from '../../src/env';
 import { SignerStateSchema, type SignerState } from '../../src/keys/lifecycle';
 import { signerForGrant } from '../../src/keys/signer-choice';
-import { signerAccess } from '../../src/token/mint';
+import { prepareCommittedSigning, signerAccess } from '../../src/token/mint';
 import { claims, keySet, resetSigner, restartSigner } from './support';
 import { config, env } from './test-env';
 
@@ -237,7 +237,7 @@ describe('signing', () => {
     }
   });
 
-  it('signs the claim sets of one mint in one call, in order, under the current kid', async () => {
+  it('keeps the legacy signMany RPC callable on the new signer, with tokens in order', async () => {
     const scopes = ['gateway:models.read', 'gateway:chat.write', 'gateway:usage.read'];
     const result = await signer().signMany(scopes.map(scope => claims({ scope })));
     if (result.status !== 'signed') throw new Error(`not signed: ${result.status}`);
@@ -612,6 +612,56 @@ it('does not replay mint signing after an ambiguous transport failure', async ()
   expect(signMany).toHaveBeenCalledTimes(1);
 });
 
+it('chooses legacy signing before dispatch when a workerd signer lacks the capability RPC', async () => {
+  const grantId = crypto.randomUUID();
+  const batch = [UtsAccessTokenClaimsSchema.parse(claims({ sid: grantId }))];
+  const getByName = vi.fn((name: string) => env.UTS_LEGACY_SIGNER_DO.getByName(name));
+  const target = { ...env, UTS_SIGNER_DO: { getByName } as unknown as Env['UTS_SIGNER_DO'] };
+  const prepared = await prepareCommittedSigning(target, config)(grantId);
+  if (prepared.status !== 'ready') throw new Error(`not ready: ${prepared.status}`);
+  expect(getByName).toHaveBeenCalledTimes(1);
+  const outcome = await prepared.signBatch(batch);
+  if (outcome.status !== 'signed') throw new Error(`not signed: ${outcome.status}`);
+  expect((await verify(outcome.tokens[0])).payload.sid).toBe(grantId);
+  expect(getByName).toHaveBeenCalledTimes(2);
+});
+
+it.each(['before dispatch', 'after a lost reply'] as const)(
+  'never changes the chosen signing protocol after rollback to a legacy signer %s',
+  async rollback => {
+    const grantId = crypto.randomUUID();
+    const batch = [UtsAccessTokenClaimsSchema.parse(claims({ sid: grantId }))];
+    let calls = 0;
+    let lostTokens: string[] | undefined;
+    const getByName = vi.fn((name: string) => {
+      calls++;
+      const stub = env.UTS_SIGNER_DO.getByName(name);
+      if (calls === 1) return stub;
+      if (calls === 2 && rollback === 'after a lost reply') {
+        return {
+          async signCommittedBatch(claims: unknown, continuation: SigningContinuation) {
+            const reply = await stub.signCommittedBatch(claims, continuation);
+            try {
+              if (reply.status !== 'signed') throw new Error(`not signed: ${reply.status}`);
+              lostTokens = [...reply.tokens];
+            } finally {
+              reply[Symbol.dispose]?.();
+            }
+            throw Object.assign(new Error('lost signed reply'), { retryable: true });
+          },
+        };
+      }
+      return env.UTS_LEGACY_SIGNER_DO.getByName(name);
+    });
+    const target = { ...env, UTS_SIGNER_DO: { getByName } as unknown as Env['UTS_SIGNER_DO'] };
+    const prepared = await prepareCommittedSigning(target, config)(grantId);
+    if (prepared.status !== 'ready') throw new Error(`not ready: ${prepared.status}`);
+    expect(await prepared.signBatch(batch)).toEqual({ status: 'unavailable' });
+    if (rollback === 'after a lost reply') expect(lostTokens).toHaveLength(1);
+    expect(getByName).toHaveBeenCalledTimes(rollback === 'before dispatch' ? 2 : 3);
+  }
+);
+
 it('continues a committed issuance with a fresh stub after the real signer lost its reply', async () => {
   const grantId = crypto.randomUUID();
   const batch = [UtsAccessTokenClaimsSchema.parse(claims({ sid: grantId }))];
@@ -620,6 +670,7 @@ it('continues a committed issuance with a fresh stub after the real signer lost 
   const getByName = vi.fn((name: string) => {
     const stub = env.UTS_SIGNER_DO.getByName(name);
     return {
+      committedSigningStatus: () => stub.committedSigningStatus(),
       async signCommittedBatch(claims: unknown, continuation: SigningContinuation) {
         const reply = await stub.signCommittedBatch(claims, continuation);
         const result = { ...reply };
@@ -635,8 +686,10 @@ it('continues a committed issuance with a fresh stub after the real signer lost 
     };
   });
   const target = { ...env, UTS_SIGNER_DO: { getByName } as unknown as Env['UTS_SIGNER_DO'] };
-  const outcome = await signerAccess(target, config)(grantId, batch, 'committed_issuance');
+  const prepared = await prepareCommittedSigning(target, config)(grantId);
+  if (prepared.status !== 'ready') throw new Error(`not ready: ${prepared.status}`);
+  const outcome = await prepared.signBatch(batch);
   expect(lostTokens).toHaveLength(1);
   expect(outcome).toEqual({ status: 'signed', tokens: lostTokens });
-  expect(getByName).toHaveBeenCalledTimes(2);
+  expect(getByName).toHaveBeenCalledTimes(3);
 });

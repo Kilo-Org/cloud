@@ -29,7 +29,13 @@ import {
   randomCredential,
   sha256,
 } from '../token/credentials';
-import { type SignerAccess, accessTokenClaims, tokenResponseBody } from '../token/mint';
+import {
+  type PrepareCommittedSigning,
+  type SignBatch,
+  type SignerAccess,
+  accessTokenClaims,
+  tokenResponseBody,
+} from '../token/mint';
 import { type ClientIdentity, type FirstPartyClient, requestClient } from './clients';
 import { failureResponse, oauthError, temporarilyUnavailable } from './errors';
 import { type Params, audiencesOfResources, parseScopes, readForm, targetMismatch } from './params';
@@ -99,6 +105,7 @@ export type TokenDeps = {
   config: UtsConfig;
   grants: GrantsAccess;
   sign: SignerAccess;
+  prepareCommittedSigning: PrepareCommittedSigning;
   scopes: ScopeRegistry;
   publish: FeedPublish;
   recordMintCompletion?: RecordMintCompletion;
@@ -163,6 +170,17 @@ export function grantError(
   const error =
     outcome === 'dpop_mismatch' || outcome === 'reuse_detected' ? 'invalid_grant' : outcome;
   return oauthError(error, 400, GRANT_ERRORS[error]);
+}
+
+async function prepareThirdPartySigning(
+  deps: TokenDeps,
+  grantId: string
+): Promise<SignBatch | Response> {
+  const prepared = await deps.prepareCommittedSigning(grantId);
+  if (prepared.status === 'ready') return prepared.signBatch;
+  return prepared.status === 'unavailable'
+    ? temporarilyUnavailable()
+    : oauthError('server_error', 500);
 }
 
 type TokenSelection = { scopes: string[] | null; resources: string[] | null };
@@ -258,7 +276,8 @@ export async function signMinted(
   deps: Pick<TokenDeps, 'config' | 'sign' | 'scopes'>,
   client: MintClient,
   grantId: string,
-  minted: Minted
+  minted: Minted,
+  signBatch?: SignBatch
 ): Promise<SignedMint | Response> {
   const clientId = client.clientId;
   if (clientScopeRefusal(minted.scopes, client, deps.scopes) !== null) {
@@ -276,11 +295,7 @@ export async function signMinted(
   const nowMs = Date.now();
   const nowSeconds = Math.floor(nowMs / 1000);
   const claims = accessTokenClaims(deps.config, clientId, grantId, minted, nowSeconds);
-  // Do not replay the grant statement: third-party code exchange and refresh consume their input.
-  const signed =
-    client.kind === 'third_party'
-      ? await deps.sign(grantId, claims, 'committed_issuance')
-      : await deps.sign(grantId, claims);
+  const signed = await (signBatch === undefined ? deps.sign(grantId, claims) : signBatch(claims));
   if (signed.status === 'unavailable') return temporarilyUnavailable();
   if (signed.status === 'misconfigured') return oauthError('server_error', 500);
   return { claims, tokens: signed.tokens, nowMs };
@@ -308,9 +323,10 @@ export async function completeMint(
   grantId: string,
   minted: Minted,
   refresh: { token: string; expiresAt: Date } | null,
-  flow: CompletionFlow['flow']
+  flow: CompletionFlow['flow'],
+  signBatch?: SignBatch
 ): Promise<Response> {
-  const signed = await signMinted(deps, client, grantId, minted);
+  const signed = await signMinted(deps, client, grantId, minted, signBatch);
   if (signed instanceof Response) {
     if (flow === 'authorization_code' && deps.recordMintCompletion !== undefined) {
       // This is coverage evidence only. No signed response was prepared and no receipt is written.
@@ -361,6 +377,7 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
   const codeChallenge = await s256Challenge(verifier);
   let binding: ExchangeCodeInput['binding'];
   let refreshToken: string;
+  let signBatch: SignBatch | undefined;
   if (identity.kind === 'first_party') {
     const device = deviceContext(request, params, identity.client);
     if (device instanceof Response) return device;
@@ -403,6 +420,9 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
   } else {
     const refused = refuseThirdPartyProof(request);
     if (refused !== null) return refused;
+    const prepared = await prepareThirdPartySigning(deps, grantId);
+    if (prepared instanceof Response) return prepared;
+    signBatch = prepared;
     binding = { kind: 'third_party' };
     refreshToken = randomCredential();
   }
@@ -431,7 +451,8 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
     grantId,
     result,
     { token: refreshToken, expiresAt: result.refreshExpiresAt },
-    'authorization_code'
+    'authorization_code',
+    signBatch
   );
 }
 
@@ -466,19 +487,32 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
   const refused = refuseThirdPartyProof(request);
   if (refused !== null) return refused;
   if (!isRandomCredential(token)) return grantError('invalid_grant');
+  const tokenHash = await sha256(token);
+  // With no DPoP proof this is a read-only lookup of the live third-party token's family.
+  const active = await deps.grants(grants =>
+    grants.introspect({ tokenHash, clientId: identity.clientId, proof: null })
+  );
+  const signBatch =
+    active.outcome === 'active' ? await prepareThirdPartySigning(deps, active.grantId) : null;
+  if (signBatch instanceof Response) return signBatch;
   const rotated = randomCredential();
   const result = await deps.grants(async grants =>
     grants.refreshThirdParty({
       environment: deps.config.environment,
-      tokenHash: await sha256(token),
+      tokenHash,
       clientId: identity.clientId,
       newTokenHash: await sha256(rotated),
-      ...selection,
+      // Still detect reuse, but do not rotate if the token became active since the lookup.
+      ...(signBatch === null ? { scopes: [], resources: null } : selection),
     })
   );
   if (result.outcome !== 'issued') {
+    if (signBatch === null && result.outcome === 'invalid_scope') return temporarilyUnavailable();
     await deps.publish(result.feedEntries);
     return grantError(result.outcome);
+  }
+  if (signBatch === null || active.outcome !== 'active' || active.grantId !== result.familyId) {
+    throw new Error('third-party refresh issued without a prepared signer for its family');
   }
   return await completeMint(
     deps,
@@ -486,7 +520,8 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
     result.familyId,
     result,
     { token: rotated, expiresAt: result.refreshExpiresAt },
-    'refresh_token'
+    'refresh_token',
+    signBatch
   );
 }
 

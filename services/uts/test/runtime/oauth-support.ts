@@ -8,7 +8,7 @@ import type { OAuthDeps, SecretDeps } from '../../src/oauth/routes';
 import type { FeedEntry } from '../../src/revocation/entries';
 import type { FeedPublish, PublishOutcome } from '../../src/revocation/publish';
 import type { ScopeRegistry } from '../../src/scopes/policy';
-import { signerAccess } from '../../src/token/mint';
+import { prepareCommittedSigning, signerAccess } from '../../src/token/mint';
 import { config, env, noSignInMethods } from './test-env';
 
 /** Helpers for the OAuth runtime tests: DPoP keys and proofs, a recording grant store, requests. */
@@ -203,6 +203,7 @@ export function oauthDeps(
     config,
     grants,
     sign: signerAccess(env, config),
+    prepareCommittedSigning: prepareCommittedSigning(env, config, rest.sign ?? null),
     scopes: testScopes,
     publish: recordingPublisher().publish,
     homeWidget: { status: 'off' },

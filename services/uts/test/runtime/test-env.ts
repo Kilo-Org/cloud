@@ -10,6 +10,7 @@ import { readSignInConfig } from '../../src/signin/providers/config';
 import type { SubjectRevocation } from '../../src/subjects/entrypoint';
 import type { TicketRedeemer } from '../../src/tickets/redeemer';
 import { signInInput } from '../secrets-support';
+import type { LegacySignerDO } from './test-worker';
 
 /**
  * The bindings `wrangler.test.jsonc` adds for the tests: the mint Worker's SignerKeys entrypoint
@@ -18,6 +19,7 @@ import { signInInput } from '../secrets-support';
  * its SubjectRevocation entrypoint as three callers.
  */
 export type TestEnv = Env & {
+  UTS_LEGACY_SIGNER_DO: DurableObjectNamespace<LegacySignerDO>;
   FEED_MINT: SignerKeysBinding;
   OTHER_MINT: SignerKeysBinding;
   PROPLESS_MINT: SignerKeysBinding;

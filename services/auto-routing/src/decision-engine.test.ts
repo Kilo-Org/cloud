@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { rankCandidates } from '@kilocode/auto-routing-contracts';
+import {
+  AutoRoutingRecordSchema,
+  MAX_ROUTING_RECORD_CANDIDATES,
+  rankCandidates,
+} from '@kilocode/auto-routing-contracts';
 import type {
   CandidatePricing,
   ClassifierOutput,
@@ -9,12 +13,11 @@ import type {
 import {
   computeDecision,
   computeShadowDecision,
-  MAX_REPORTED_SELECTION_CANDIDATES,
   type DecisionIncumbent,
   type DecisionSelection,
 } from './decision-engine';
 import type { ModelCapabilities, ModelCapabilitiesMap } from './model-capabilities';
-import { switchedFromIncumbent } from './routing-record';
+import { switchedFromIncumbent, withRoutingRecord } from './routing-record';
 
 function makeCaps(
   rows: Record<
@@ -2528,6 +2531,51 @@ describe('fresh selection reporting', () => {
     expect(selection?.freshPick.model).toBe('priced/chat');
   });
 
+  it('caps the repriced engine order and produces a strict routing record', () => {
+    const candidates: RankedCandidate[] = Array.from(
+      { length: MAX_ROUTING_RECORD_CANDIDATES + 2 },
+      (_, i) => ({
+        model: `m${i}/chat`,
+        variant: null,
+        accuracy: 0.9,
+        avgCostUsd: 0.002,
+        meetsThreshold: true,
+        pricing: {
+          promptUsdPerToken: (MAX_ROUTING_RECORD_CANDIDATES + 2 - i) * 0.000001,
+          completionUsdPerToken: 0.000002,
+          cacheReadUsdPerToken: null,
+        },
+      })
+    );
+    const many = { ...table, routes: { 'implementation/code_generation': candidates } };
+    const { decision, selection } = selectionOf(
+      classification,
+      many,
+      null,
+      new Set(),
+      'cost_per_accuracy',
+      { contextTokens: 1000 }
+    );
+    if (!decision || !selection) throw new Error('Expected a decision and selection');
+    expect(selection.candidates.map(c => c.model)).toEqual(
+      candidates
+        .toReversed()
+        .slice(0, MAX_ROUTING_RECORD_CANDIDATES)
+        .map(c => c.model)
+    );
+    expect(selection.candidates[0]?.estimatedRequestCostUsd).toBeCloseTo(0.003);
+    expect(selection.candidateCount).toBe(candidates.length);
+    expect(decision.model).toBe(`m${candidates.length - 1}/chat`);
+    const reported = withRoutingRecord(
+      decision,
+      'fresh',
+      null,
+      { mode: 'cost_per_accuracy', source: 'default' },
+      selection
+    );
+    expect(AutoRoutingRecordSchema.parse(reported?.routing)).toEqual(reported?.routing);
+  });
+
   it('caps the reported candidates and keeps the full count', () => {
     const many: RoutingTable = {
       ...table,
@@ -2541,7 +2589,51 @@ describe('fresh selection reporting', () => {
       },
     };
     const { selection } = selectionOf(classification, many, null);
-    expect(selection?.candidates).toHaveLength(MAX_REPORTED_SELECTION_CANDIDATES);
+    expect(selection?.candidates.map(c => c.model)).toEqual(
+      many.routes['implementation/code_generation']
+        ?.slice(0, MAX_ROUTING_RECORD_CANDIDATES)
+        .map(c => c.model)
+    );
     expect(selection?.candidateCount).toBe(14);
+  });
+
+  it.each(['best_accuracy', 'cheapest'] as const)(
+    'keeps engine order when the %s fresh pick lies outside the report cap',
+    mode => {
+      const candidates = Array.from({ length: MAX_ROUTING_RECORD_CANDIDATES + 1 }, (_, i) => ({
+        model: `m${i}/chat`,
+        accuracy: i === MAX_ROUTING_RECORD_CANDIDATES ? 1 : 0.8,
+        avgCostUsd: i === MAX_ROUTING_RECORD_CANDIDATES ? 0 : 0.002,
+        meetsThreshold: true,
+      }));
+      const many = { ...table, routes: { 'implementation/code_generation': candidates } };
+      const { decision, selection } = selectionOf(classification, many, null, new Set(), mode);
+      expect(decision?.model).toBe(`m${MAX_ROUTING_RECORD_CANDIDATES}/chat`);
+      expect(selection?.freshPick.model).toBe(decision?.model);
+      expect(selection?.candidates.map(c => c.model)).toEqual(
+        candidates.slice(0, MAX_ROUTING_RECORD_CANDIDATES).map(c => c.model)
+      );
+      expect(selection?.candidateCount).toBe(candidates.length);
+      expect(computeDecision(classification, many, null, new Set(), mode)).toEqual(decision);
+    }
+  );
+
+  it('keeps an incumbent outside the report cap without changing dispatch', () => {
+    const candidates = Array.from({ length: MAX_ROUTING_RECORD_CANDIDATES + 1 }, (_, i) => ({
+      model: `m${i}/chat`,
+      accuracy: 0.8,
+      avgCostUsd: 0.002,
+      meetsThreshold: true,
+    }));
+    const many = { ...table, routes: { 'implementation/code_generation': candidates } };
+    const incumbent = inc(`m${MAX_ROUTING_RECORD_CANDIDATES}/chat`);
+    const { decision, selection } = selectionOf(classification, many, incumbent);
+    expect(decision).toMatchObject({ model: incumbent?.model, sticky: true, switchReason: null });
+    expect(selection?.freshPick.model).toBe('m0/chat');
+    expect(selection?.candidates.map(c => c.model)).toEqual(
+      candidates.slice(0, MAX_ROUTING_RECORD_CANDIDATES).map(c => c.model)
+    );
+    expect(selection?.candidateCount).toBe(candidates.length);
+    expect(computeDecision(classification, many, incumbent)).toEqual(decision);
   });
 });

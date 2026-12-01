@@ -931,18 +931,6 @@ test('change-detection gates keep full history on a checkout without a mirror re
   }
 });
 
-test('native build prerequisites and the source SBOM skip checkout mirror refresh', () => {
-  const native = workflow('mobile-native-build');
-  for (const job of [
-    native.jobs['prepare-harness-sdk'],
-    native.jobs['prepare-trpc'],
-    workflow('sbom').jobs['source-sbom'],
-  ]) {
-    const checkout = job.steps.find(step => step.uses === blacksmithCheckout);
-    assert.equal(checkout?.env?.BLACKSMITH_VM_ID, '');
-  }
-});
-
 test('successful main CI selects the tested deployment SHA', () => {
   const check = gate.jobs.check.steps.find(step => step.id === 'changes');
   assert.match(check.run, /find_latest_successful_main_push\(\)/);

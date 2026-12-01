@@ -3,6 +3,10 @@
 # web:code-review.status-callback token over its `STS` SecretsBroker binding. Production reads the
 # three canonical names from /shared through the same binding. For supported rollback versions,
 # see services/code-review-infra/README.md, "Production secret rollback".
+# It also calls Cloud Agent Next: `session.prepare` (the CodeReviewOrchestrator's review dispatch),
+# `session.update` (the follow-up review's callback target) and `balance.bypass` (the review does
+# not bill the Kilo balance). Those three are the only Cloud Agent scopes it holds; the web app's
+# `/internal/*` reads there are not its callers.
 workload: kilo-code-review-worker
 environments:
   - production
@@ -14,5 +18,9 @@ secrets:
   - CODE_REVIEW_WORKER_AUTH_TOKEN
 audiences:
   - web
+  - cloud-agent-next
 scopes:
   - web:code-review.status-callback
+  - cloud-agent-next:session.prepare
+  - cloud-agent-next:session.update
+  - cloud-agent-next:balance.bypass

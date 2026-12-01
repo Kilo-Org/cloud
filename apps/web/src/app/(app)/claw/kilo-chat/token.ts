@@ -27,7 +27,10 @@ let chatCache: CachedToken | null = null;
 let eventCache: CachedToken | null = null;
 let inflightChat: Promise<string> | null = null;
 let inflightEvent: Promise<string> | null = null;
-let lastFailedAt: number = 0;
+let chatFailedAt: number = 0;
+let eventFailedAt: number = 0;
+/** Server-supplied optimization only: which mint the deployment currently selects for Chat. */
+let chatIssuerHint: TokenIssuer | null = null;
 const RETRY_BACKOFF_MS = 5_000;
 /**
  * Refresh this fraction of the issued token's lifetime before it expires, bounded by five
@@ -47,8 +50,8 @@ function isFresh(entry: CachedToken | null): entry is CachedToken {
   return entry !== null && Date.now() < entry.refreshAt;
 }
 
-function enforceCooldown(): void {
-  if (lastFailedAt && Date.now() - lastFailedAt < RETRY_BACKOFF_MS) {
+function enforceCooldown(failedAt: number): void {
+  if (failedAt && Date.now() - failedAt < RETRY_BACKOFF_MS) {
     throw new Error('Token fetch on cooldown after recent failure');
   }
 }
@@ -72,15 +75,15 @@ async function fetchToken(path: string): Promise<CachedToken> {
 
 function loadChat(): Promise<string> {
   if (inflightChat === null) {
-    enforceCooldown();
+    enforceCooldown(chatFailedAt);
     inflightChat = fetchToken('/api/kilo-chat/token')
       .then(entry => {
         chatCache = entry;
-        lastFailedAt = 0;
+        chatFailedAt = 0;
         return entry.token;
       })
       .catch(error => {
-        lastFailedAt = Date.now();
+        chatFailedAt = Date.now();
         throw error;
       })
       .finally(() => {
@@ -92,18 +95,18 @@ function loadChat(): Promise<string> {
 
 function loadEvent(): Promise<string> {
   if (inflightEvent === null) {
-    enforceCooldown();
+    enforceCooldown(eventFailedAt);
     inflightEvent = fetchToken('/api/kilo-chat/event-token')
       .then(entry => {
         // The Event reader verifies only the legacy JWT. Anything else is refused rather than
         // handed to a client that cannot use it.
         if (entry.issuer !== 'legacy') throw new Error('Event token was not a legacy token');
         eventCache = entry;
-        lastFailedAt = 0;
+        eventFailedAt = 0;
         return entry.token;
       })
       .catch(error => {
-        lastFailedAt = Date.now();
+        eventFailedAt = Date.now();
         throw error;
       })
       .finally(() => {
@@ -111,6 +114,23 @@ function loadEvent(): Promise<string> {
       });
   }
   return inflightEvent;
+}
+
+/** Waits for an in-flight request; its failure belongs to its own endpoint only. */
+async function settle(promise: Promise<string>): Promise<void> {
+  try {
+    await promise;
+  } catch {
+    // The other client's refusal never fails this one; it falls through to its own mint.
+  }
+}
+
+/**
+ * Selects whether a cold start may join the other client's in-flight mint. It never decides
+ * which token a client may use: the route's explicit issuer hints still gate every share.
+ */
+export function setKiloChatIssuerHint(hint: TokenIssuer | null): void {
+  chatIssuerHint = hint;
 }
 
 /**
@@ -122,7 +142,8 @@ export function clearKiloChatToken(): void {
   eventCache = null;
   inflightChat = null;
   inflightEvent = null;
-  lastFailedAt = 0;
+  chatFailedAt = 0;
+  eventFailedAt = 0;
 }
 
 /**
@@ -132,6 +153,14 @@ export function clearKiloChatToken(): void {
  */
 export async function getKiloChatToken(): Promise<string> {
   if (isFresh(chatCache)) return chatCache.token;
+  if (chatIssuerHint === 'legacy' && inflightEvent !== null) {
+    await settle(inflightEvent);
+    if (isFresh(eventCache) && eventCache.chatIssuer === 'legacy') {
+      chatCache = { token: eventCache.token, refreshAt: eventCache.refreshAt, issuer: 'legacy' };
+      return chatCache.token;
+    }
+    return loadChat();
+  }
   if (isFresh(eventCache) && eventCache.chatIssuer === 'legacy') {
     chatCache = { token: eventCache.token, refreshAt: eventCache.refreshAt, issuer: 'legacy' };
     return chatCache.token;
@@ -145,6 +174,14 @@ export async function getKiloChatToken(): Promise<string> {
  */
 export async function getKiloChatEventServiceToken(): Promise<string> {
   if (isFresh(eventCache)) return eventCache.token;
+  if (chatIssuerHint === 'legacy' && inflightChat !== null) {
+    await settle(inflightChat);
+    if (isFresh(chatCache) && chatCache.issuer === 'legacy') {
+      eventCache = { ...chatCache, chatIssuer: 'legacy' };
+      return eventCache.token;
+    }
+    return loadEvent();
+  }
   if (isFresh(chatCache) && chatCache.issuer === 'legacy') {
     eventCache = { ...chatCache, chatIssuer: 'legacy' };
     return eventCache.token;

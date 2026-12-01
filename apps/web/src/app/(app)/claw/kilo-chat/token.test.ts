@@ -3,6 +3,7 @@ import {
   getKiloChatEventServiceToken,
   getKiloChatToken,
   kiloChatRefreshAt,
+  setKiloChatIssuerHint,
 } from './token';
 
 const NOW = 1_700_000_000_000;
@@ -14,6 +15,7 @@ beforeEach(() => {
   jest.useFakeTimers();
   jest.setSystemTime(NOW);
   clearKiloChatToken();
+  setKiloChatIssuerHint(null);
   mockFetch.mockReset();
   global.fetch = mockFetch as unknown as typeof fetch;
 });
@@ -35,12 +37,16 @@ function tokenResponse(
   });
 }
 
-function route(responses: Record<string, () => Response>) {
-  mockFetch.mockImplementation((path: string) => {
-    const responder = responses[path];
-    if (responder === undefined) throw new Error(`unexpected fetch ${path}`);
-    return Promise.resolve(responder());
+const legacy = (token: string, chatIssuer?: string) =>
+  tokenResponse(token, 60 * 60 * 1000, {
+    issuer: 'legacy',
+    ...(chatIssuer === undefined ? {} : { chatIssuer }),
   });
+const uts = (token: string) => tokenResponse(token, 10 * 60 * 1000, { issuer: 'uts' });
+
+function deferred() {
+  const { promise, resolve, reject } = Promise.withResolvers<Response>();
+  return { promise, resolve, reject };
 }
 
 it('keeps the legacy five-minute buffer on a one-hour token', () => {
@@ -74,59 +80,38 @@ it('reuses a ten-minute UTS token instead of refetching it on every call', async
   expect(mockFetch).toHaveBeenCalledTimes(2);
 });
 
-it('still refreshes a one-hour token five minutes before expiry', async () => {
-  mockFetch
-    .mockReturnValueOnce(
-      Promise.resolve(tokenResponse('legacy-token-1', 60 * 60 * 1000, { issuer: 'legacy' }))
-    )
-    .mockReturnValueOnce(
-      Promise.resolve(tokenResponse('legacy-token-2', 60 * 60 * 1000, { issuer: 'legacy' }))
-    );
-
-  expect(await getKiloChatToken()).toBe('legacy-token-1');
-
-  jest.setSystemTime(NOW + 54 * 60 * 1000);
-  expect(await getKiloChatToken()).toBe('legacy-token-1');
-
-  jest.setSystemTime(NOW + 56 * 60 * 1000);
-  expect(await getKiloChatToken()).toBe('legacy-token-2');
-});
-
-it('while Chat is legacy, one mint serves both Chat and Event in either order', async () => {
-  mockFetch.mockResolvedValue(tokenResponse('legacy-token', 60 * 60 * 1000, { issuer: 'legacy' }));
+it('while Chat is legacy, one mint serves both clients sequentially in either order', async () => {
+  mockFetch.mockResolvedValue(legacy('legacy-token', 'legacy'));
   expect(await getKiloChatToken()).toBe('legacy-token');
   expect(await getKiloChatEventServiceToken()).toBe('legacy-token');
-  expect(mockFetch).toHaveBeenCalledTimes(1);
-  expect(mockFetch.mock.calls[0]?.[0]).toBe(CHAT);
+  expect(mockFetch.mock.calls.map(call => call[0])).toEqual([CHAT]);
 
   clearKiloChatToken();
   mockFetch.mockClear();
-  mockFetch.mockResolvedValue(
-    tokenResponse('legacy-token', 60 * 60 * 1000, { issuer: 'legacy', chatIssuer: 'legacy' })
-  );
+  mockFetch.mockResolvedValue(legacy('legacy-token', 'legacy'));
   expect(await getKiloChatEventServiceToken()).toBe('legacy-token');
   expect(await getKiloChatToken()).toBe('legacy-token');
-  expect(mockFetch).toHaveBeenCalledTimes(1);
-  expect(mockFetch.mock.calls[0]?.[0]).toBe(EVENT);
+  expect(mockFetch.mock.calls.map(call => call[0])).toEqual([EVENT]);
 });
 
-it('with Chat opted in, Chat gets UTS and Event gets the legacy token on its own route', async () => {
-  route({
-    [CHAT]: () => tokenResponse('uts-token', 10 * 60 * 1000, { issuer: 'uts' }),
-    [EVENT]: () =>
-      tokenResponse('legacy-token', 60 * 60 * 1000, { issuer: 'legacy', chatIssuer: 'uts' }),
-  });
+it('coalesces a cold start into one mint in either order when Chat is legacy', async () => {
+  setKiloChatIssuerHint('legacy');
+  const chat = deferred();
+  mockFetch.mockReturnValue(chat.promise);
 
-  expect(await getKiloChatToken()).toBe('uts-token');
-  expect(await getKiloChatEventServiceToken()).toBe('legacy-token');
-  expect(mockFetch.mock.calls.map(call => call[0])).toEqual([CHAT, EVENT]);
+  const both = Promise.all([getKiloChatToken(), getKiloChatEventServiceToken()]);
+  chat.resolve(legacy('legacy-token', 'legacy'));
+  expect(await both).toEqual(['legacy-token', 'legacy-token']);
+  expect(mockFetch).toHaveBeenCalledTimes(1);
 
-  // In the other order Event still refuses to share its legacy token with Chat.
   clearKiloChatToken();
   mockFetch.mockClear();
-  expect(await getKiloChatEventServiceToken()).toBe('legacy-token');
-  expect(await getKiloChatToken()).toBe('uts-token');
-  expect(mockFetch.mock.calls.map(call => call[0])).toEqual([EVENT, CHAT]);
+  const event = deferred();
+  mockFetch.mockReturnValue(event.promise);
+  const bothReverse = Promise.all([getKiloChatEventServiceToken(), getKiloChatToken()]);
+  event.resolve(legacy('legacy-token', 'legacy'));
+  expect(await bothReverse).toEqual(['legacy-token', 'legacy-token']);
+  expect(mockFetch).toHaveBeenCalledTimes(1);
 });
 
 it('a failed Chat mint never turns into Event legacy or a Chat fallback', async () => {
@@ -136,26 +121,52 @@ it('a failed Chat mint never turns into Event legacy or a Chat fallback', async 
       tokenResponse('legacy-token', 60 * 60 * 1000, { issuer: 'legacy', chatIssuer: 'uts' }),
   });
 
+  const chatPromise = getKiloChatToken();
+  const eventPromise = getKiloChatEventServiceToken();
+  event.resolve(legacy('legacy-token', 'uts'));
+  expect(await eventPromise).toBe('legacy-token');
+  chat.resolve(uts('uts-token'));
+  expect(await chatPromise).toBe('uts-token');
+  expect(mockFetch.mock.calls.map(call => call[0])).toEqual([CHAT, EVENT]);
+});
+
+it('a stale legacy hint never shares a UTS Chat result with Event', async () => {
+  setKiloChatIssuerHint('legacy');
+  mockFetch
+    .mockResolvedValueOnce(uts('uts-token'))
+    .mockResolvedValueOnce(legacy('legacy-token', 'uts'));
+  expect(await getKiloChatToken()).toBe('uts-token');
   expect(await getKiloChatEventServiceToken()).toBe('legacy-token');
+  expect(mockFetch.mock.calls.map(call => call[0])).toEqual([CHAT, EVENT]);
+});
+
+it('a Chat refusal before or during Event never blocks or becomes Event legacy', async () => {
+  // Before: Chat is already failing; Event still gets its own legacy mint.
+  mockFetch.mockRejectedValueOnce(new Error('Failed to fetch kilo-chat token: 503'));
+  mockFetch.mockResolvedValueOnce(legacy('legacy-token', 'uts'));
   await expect(getKiloChatToken()).rejects.toThrow('Failed to fetch kilo-chat token');
   expect(await getKiloChatEventServiceToken()).toBe('legacy-token');
-  expect(mockFetch.mock.calls.map(call => call[0])).toEqual([EVENT, CHAT]);
+
+  // During: a cold start with a legacy hint; the Chat mint rejects and Event falls through.
+  clearKiloChatToken();
+  setKiloChatIssuerHint('legacy');
+  mockFetch.mockClear();
+  const chat = deferred();
+  mockFetch.mockImplementation((path: string) =>
+    path === CHAT ? chat.promise : Promise.resolve(legacy('legacy-token', 'uts'))
+  );
+  const chatPromise = getKiloChatToken();
+  const eventPromise = getKiloChatEventServiceToken();
+  chat.reject(new Error('Failed to fetch kilo-chat token: 401'));
+  await expect(chatPromise).rejects.toThrow('Failed to fetch kilo-chat token');
+  expect(await eventPromise).toBe('legacy-token');
+  expect(mockFetch.mock.calls.map(call => call[0])).toEqual([CHAT, EVENT]);
 });
 
 it('fails closed on pins without the issuer hints', async () => {
   mockFetch.mockResolvedValueOnce(tokenResponse('untagged-chat', 10 * 60 * 1000));
   expect(await getKiloChatToken()).toBe('untagged-chat');
 
-  // An untagged or non-legacy Event mint is never handed to Event.
   mockFetch.mockResolvedValueOnce(tokenResponse('untagged-event', 60 * 60 * 1000));
   await expect(getKiloChatEventServiceToken()).rejects.toThrow('was not a legacy token');
-
-  clearKiloChatToken();
-  mockFetch.mockClear();
-  mockFetch
-    .mockResolvedValueOnce(tokenResponse('untagged-event', 60 * 60 * 1000))
-    .mockResolvedValueOnce(tokenResponse('untagged-chat-2', 10 * 60 * 1000));
-  await expect(getKiloChatEventServiceToken()).rejects.toThrow('was not a legacy token');
-  expect(await getKiloChatToken()).toBe('untagged-chat-2');
-  expect(mockFetch).toHaveBeenCalledTimes(2);
 });

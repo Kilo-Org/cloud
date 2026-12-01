@@ -9,6 +9,7 @@ import {
   clearKiloChatToken,
   getKiloChatEventServiceToken,
   getKiloChatToken,
+  setKiloChatIssuerHint,
 } from '@/app/(app)/claw/kilo-chat/token';
 
 export type EventServiceContextValue = {
@@ -20,6 +21,8 @@ const EventServiceContext = createContext<EventServiceContextValue | null>(null)
 
 type EventServiceProviderProps = {
   children: ReactNode;
+  /** Server hint for a cold start; token trust still comes only from the mint's issuer fields. */
+  chatIssuer?: 'legacy' | 'uts';
 };
 
 /**
@@ -28,7 +31,9 @@ type EventServiceProviderProps = {
  * so platform-, instance-, and conversation-level presence subscriptions
  * (and the kilo-chat UI) all share one WebSocket.
  */
-export function EventServiceProvider({ children }: EventServiceProviderProps) {
+export function EventServiceProvider({ children, chatIssuer }: EventServiceProviderProps) {
+  useEffect(() => setKiloChatIssuerHint(chatIssuer ?? null), [chatIssuer]);
+
   const eventService = useMemo(
     () =>
       new EventServiceClient({

@@ -63,9 +63,9 @@ export async function createKiloChatEventServiceTokenResponse(
 }
 
 /**
- * The request facts the shared issuance decides on. Both callers (the REST route and the
- * `kiloChat.getToken` procedure) hand the session their own auth boundary resolved, so the UTS
- * arm can never take a bearer's subject for a browser session.
+ * The request facts the Web REST issuance decides on. The route hands the session its own auth
+ * boundary resolved, so the UTS arm can never take a bearer's subject for a browser session.
+ * The mobile `kiloChat.getToken` procedure does not use this path; it stays legacy.
  */
 export type KiloChatSession = {
   user: User;

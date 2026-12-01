@@ -27,7 +27,7 @@
 CONTEXT.md	3c4ffd489b9ecce72c6195199023eeddb6ce6c8f8add7a98ad028f2274468938	none
 CONTRIBUTING.md	c2220eaad01081012e3cdcf29766ff1b0c42689bf666cc5b4bdc641d102da632	none
 DEVELOPMENT.md	840d32734ead7ccbd6b68427a03e095390ecd1d5f07b718f52ba787699bfb0dc	none
-ENVIRONMENT.md	890c9361264b1b9156dbaffdfcd48bdfdd3caa0d09e6989d43e355261b837f8a	none
+ENVIRONMENT.md	3b73d0bee4433cc7ec072cad9d0b916c9f5c18698c9cf0e06d804b2ba4e364bd	none
 apps/ai-gateway-secure-proxy/src/lib/credential-admission.ts	29611ebeba94d09d79ca1a5fa6ba733dae812a61310650df1480bb4846bdcd77	none
 apps/ai-gateway/AGENTS.md	eaf5a1e9ca52dc64a13146e902012b5ceafcca9e31fd62c23fe1cfca408233ba	none
 apps/ai-gateway/next.config.mjs	bbf8412063d3881bd7d7bb6fb507425ab6f515158a858b4e6a26dea2e4c6108a	none
@@ -427,7 +427,6 @@ apps/web/src/app/api/organizations/[id]/browser-policy/route.ts	a180b66b568bbd43
 apps/web/src/app/api/organizations/[id]/defaults/route.ts	bf8b4034a4a7c79c23398f433f6d0c5a3a9eaeb9e7cc1c2167ba65b06683f66e	none
 apps/web/src/app/api/organizations/[id]/guardrails/mcp-connections/route.test.ts	a6757bc287cf45758cc684f6f112810639bc60dd21e7b2326c07fb214c0e5143	none
 apps/web/src/app/api/organizations/[id]/guardrails/route.test.ts	f98b45da0f604b28ecef72c2ec8152c19dc7602d233be967e8d3925a394a621d	none
-apps/web/src/app/api/organizations/[id]/policy/permission/route.test.ts	024df83c2b652a91bdaa12ab7f729f1e8931ea0ac0b4be5878211b856bce1c5f	none
 apps/web/src/app/api/pages-auth/exchange/route.ts	8b0d6244811badfe9e31a11c10d6e539a0a78c491aad90ab11fa60c59a384b2d	none
 apps/web/src/app/api/pages-auth/organization-members/route.ts	9fad075e659614fa4250c643e1a765b926c138308a46810cd3e9e05aa34fbd26	none
 apps/web/src/app/claude/billing/callback/route.ts	4e937224fed481bfb775c215df6081f062956cb6e39b3e75f10584c6a83809ec	none
@@ -448,7 +447,6 @@ apps/web/src/components/organizations/SupportAccessNeeded.tsx	37fc30ddfe0523df95
 apps/web/src/components/organizations/SupportAccessRequestDialog.test.ts	beec93654d5c254a2a52aa0b9c86e90faccd16bb3660fb502e789c88ce03cedb	none
 apps/web/src/components/organizations/SupportAccessRequestDialog.tsx	15d68623904f9ef1549032af833c3e10603072d50163c455109043d4f8c04696	none
 apps/web/src/components/organizations/byok/BYOKKeysManager.tsx	d786b7c441b6f4054d618738518bfe5f95a1c89f10063dbb71e624f0038ed3e0	none
-apps/web/src/components/organizations/groups/policies/model-access/model-access.definition.client.tsx	20dcecef9e7499fac513e0c13fd896b022726b7f477cddfdb0f2f848530e646b	none
 apps/web/src/components/organizations/providers-and-models/ModelsTab.tsx	4f6be06d46c8515cdf6e6dd9ecb082387e6a98c7638c8f8b6c41a6a43631491b	none
 apps/web/src/components/organizations/providers-and-models/ProvidersTab.tsx	e2be832d2dcf64bc534735bb38d686baceb85ac873b0b56a1c64936e6e3720b6	none
 apps/web/src/components/organizations/subscription/SeatChangeModal.tsx	a8a19558c2246f3e9ba39a58ad05cd7556e951f273b30f1b65cf26fd446413fd	none
@@ -701,6 +699,7 @@ apps/web/src/scripts/mcp-catalog/catalog.ts	fbf4fc3475ff9279a3c9031a20cb2be1c973
 apps/web/src/tests/account-verification-redirect.test.ts	dc71d30ecd8ab7cf2e3f94879ee070f63dd096efeb9f16d1deaca2811c964a24	none
 apps/web/src/tests/cloud-agent-profile/profile-import-service.test.ts	4a6c162c90e69b5a2b3d7eff9601d0862b0d9f29d1f30203df9b708a595e7db2	none
 apps/web/src/tests/promotionalCredits.test.ts	4a665838df76e27cbdc73b70c0155a821e1e140fe107f8ebc9f747c8ac81e071	none
+apps/web/tests/e2e/organization-permission-policy.spec.ts	69f4fae1c2bd7885376f8106b41995a35e88eb7ec2ee277c8160ecdd581f4ad0	none
 dev/local/design-gate/batches/coverage.tsv	c83254abe5b23bd16af1d6dab5de6f8ef4657aa9ca136dd38e4b0a2e0e008901	none
 dev/local/env-sync/output.test.ts	e4f0536c2fded02fe17f9250c134c46ac00c267b8920b5259017caf2fd4134b1	none
 dev/local/native-snapshot-blob-cache-e2e.ts	046577ef8a2175818d24c612d7a24a8b6fa7e77016dfcb9fc3467a071c89aa11	none
@@ -870,7 +869,7 @@ packages/web-shared/src/lib/model-allow.server.ts	7d2e12f737b78d36ea06edad540a5b
 packages/web-shared/src/lib/observability/sentry-secret-patterns.test.ts	310434e1380b8c07d0d0a55fbbb59590397740f094106bfc4763f5ff0d53b2f0	none
 packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.allow-list.test.ts	d14207b5afb943658ce3a11ed66a1da03f765b3079841e19027c0b85c3286418	none
 packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.evaluation.test.ts	e7f5a2943aee0cfc365981e30fcb9b53f5dcea528f45df93067c0c2022d1a653	none
-packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.server.ts	27229245dd6dedb6b1d8578f0a6f7ba6b08ca69c60138f0348a3318c1d523b9e	none
+packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.server.ts	4b90e62012852a284f3e1ffd6d1aa34e50de807dcbea9518ae84feaf408bbc1c	none
 packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.unrestricted.test.ts	f7740288e744b0be3fcf4e912fd50a6a9779f171190f452a7c7160002f7150e2	none
 packages/web-shared/src/lib/organizations/organization-auto-model.test.ts	b2e1bad5961e2941922ac91b4f9e9e9346f26e683854777181458c741314be09	none
 packages/web-shared/src/lib/organizations/organization-auto-model.ts	639855b9e96f00a456b8622c591b08f86df252be292d364cc12643050e344737	none
@@ -1218,7 +1217,7 @@ services/kilo-chat/src/__tests__/sandbox-read-routes.test.ts	e686ffc568db69a2ac0
 services/kilo-chat/src/auth-internal.ts	f30a3ab273860d5b16a7c7adf1b665f205d7f2545df41f698c6cf1ebbaf2a855	none
 services/kilo-chat/src/secrets.ts	a4e4c804b53e05501bfd6052b9207d5c71cce26e134d9f65848728f23cbcf59b	none
 services/kilo-chat/wrangler.jsonc	8dbef73ce1c4a12686facb93cdc78f18931478dc4cdfbba1fe291f56bc6e4560	none
-services/kilo-mcp/catalog.json	a51b06c28e893441a278ebf720f95067cc8be5596af2e927844590a68b87c972	none
+services/kilo-mcp/catalog.json	65807cbf38bd4d02802c9413dabf3ea7854622581db157a68bde9dfc8ba042ac	none
 services/kilo-mcp/drizzle/0004_refresh_token_history.sql	7cd9740d54cb7041ee93c93b606891617b61ffd2c31d131b882a68afa3015cbc	none
 services/kilo-mcp/drizzle/0013_backfill_previous_refresh_token.sql	ca377ae5c5cbb9c0953bb3ae8c03819a270573f74dad5d5db4649678f9fc829a	none
 services/kilo-mcp/drizzle/meta/0004_snapshot.json	2e138c02fb3bc68186362c0ed60f64b6291d5ed5893858983857bebef70d1e3e	none

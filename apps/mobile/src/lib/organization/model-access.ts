@@ -311,7 +311,15 @@ export type ModelAccessSave =
   | {
       kind: 'ready';
       providerAllowList: readonly string[] | undefined;
+      /** The full draft deny list, sent beside `modelChanges` for servers that predate it. */
       modelDenyList: readonly string[];
+      /**
+       * The models the draft turned on or off against the baseline, by bare id,
+       * sorted. The save sends exactly these, so a form that went stale cannot
+       * undo a change another admin made after it loaded. Absent when no model
+       * moved, which leaves the server's model lists untouched.
+       */
+      modelChanges: { enable: readonly string[]; disable: readonly string[] } | undefined;
     }
   /** The provider list moved, but the catalog's provider data has not loaded. */
   | { kind: 'provider-catalog-unavailable' }
@@ -392,7 +400,20 @@ export function modelAccessSave(params: {
     kind: 'ready',
     providerAllowList,
     modelDenyList: [...params.draft.modelDenyList],
+    modelChanges: modelChanges(params.baseline, params.draft),
   };
+}
+
+/** The models the draft denies that the baseline did not, and the reverse. */
+function modelChanges(
+  baseline: ModelAccessDraft,
+  draft: ModelAccessDraft
+): { enable: string[]; disable: string[] } | undefined {
+  const before = new Set(baseline.modelDenyList.map(modelId => normalizeModelId(modelId)));
+  const after = new Set(draft.modelDenyList.map(modelId => normalizeModelId(modelId)));
+  const enable = sortedUnique([...before].filter(id => !after.has(id)));
+  const disable = sortedUnique([...after].filter(id => !before.has(id)));
+  return enable.length === 0 && disable.length === 0 ? undefined : { enable, disable };
 }
 
 /** Whether any of a row's searchable fields contains the query, case-insensitively. */

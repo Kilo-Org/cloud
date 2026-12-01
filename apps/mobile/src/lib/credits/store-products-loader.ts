@@ -1,7 +1,11 @@
 import { z } from 'zod';
 
 import { isStoreDeadlineError, withStoreDeadline } from '@/lib/iap/store-call-deadline';
-import { TELEMETRY_DESCRIPTION_KEY, type TelemetryDescription } from '@/lib/telemetry/error-sink';
+import {
+  addTelemetryBreadcrumb,
+  TELEMETRY_DESCRIPTION_KEY,
+  type TelemetryDescription,
+} from '@/lib/telemetry/error-sink';
 
 import {
   type BackendStoreCreditProductsResponse,
@@ -55,7 +59,33 @@ export type StoreCreditProductsDiagnostics = {
 const StoreFailureFieldsSchema = z.object({
   name: z.unknown().optional(),
   code: z.unknown().optional(),
+  responseCode: z.unknown().optional(),
 });
+
+/**
+ * The Google Play `BillingClient.BillingResponseCode` values that describe the
+ * device/store environment rather than the catalog: FEATURE_NOT_SUPPORTED
+ * (-2), BILLING_UNAVAILABLE (3) and NETWORK_ERROR (12). A failed product-details
+ * query rejects through openiap's `QueryProduct.withDiagnostics`, so expo-iap
+ * carries the raw Billing code on `PurchaseError.responseCode`.
+ */
+const STORE_ENVIRONMENT_BILLING_RESPONSE_CODES = {
+  featureNotSupported: -2,
+  billingUnavailable: 3,
+  networkError: 12,
+} as const;
+
+/** expo-iap's own `ErrorCode` spellings of the same environment failures, for
+ * the rejections the SDK normalizes to a code rather than a numeric response
+ * code. These are the typed constants; nothing here reads SDK message text. */
+const STORE_ENVIRONMENT_ERROR_CODES = {
+  'feature-not-supported': true,
+  'billing-unavailable': true,
+  'network-error': true,
+} as const;
+
+/** The numeric Billing response code a product query carries on failure. */
+const StoreFailureResponseCodeSchema = z.number();
 
 /** One SDK-provided field, bounded before it becomes a report token. */
 const StoreFailureFieldSchema = z.string().max(120);
@@ -97,6 +127,66 @@ function storeFailureIdentity(cause: unknown): StoreFailureIdentity {
   const name = fields.success ? storeFailureToken(fields.data.name) : undefined;
   const code = fields.success ? storeFailureToken(fields.data.code) : undefined;
   return { name: name ?? 'unknown', code: code ?? 'uncoded' };
+}
+
+/** The raw Billing response code on one store failure, or undefined when absent. */
+function storeBillingResponseCode(cause: unknown): number | undefined {
+  const fields = StoreFailureFieldsSchema.safeParse(cause);
+  if (!fields.success) {
+    return undefined;
+  }
+  const parsed = StoreFailureResponseCodeSchema.safeParse(fields.data.responseCode);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/** The raw SDK code string on one store failure, or undefined when absent. */
+function storeFailureCode(cause: unknown): string | undefined {
+  const fields = StoreFailureFieldsSchema.safeParse(cause);
+  if (!fields.success) {
+    return undefined;
+  }
+  const parsed = StoreFailureFieldSchema.safeParse(fields.data.code);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/**
+ * True when the store rejected the product query for the device's store
+ * environment (Play FEATURE_NOT_SUPPORTED, BILLING_UNAVAILABLE, NETWORK_ERROR)
+ * rather than for anything about the catalog. Both typed carriers count: the
+ * numeric Billing `responseCode` a product query keeps, and expo-iap's code for
+ * a rejection it normalizes before it reaches here. Message text never counts.
+ */
+function isStoreEnvironmentFailure(cause: unknown): boolean {
+  const responseCode = storeBillingResponseCode(cause);
+  if (
+    responseCode !== undefined &&
+    Object.values(STORE_ENVIRONMENT_BILLING_RESPONSE_CODES).some(code => code === responseCode)
+  ) {
+    return true;
+  }
+  const code = storeFailureCode(cause);
+  return code !== undefined && code in STORE_ENVIRONMENT_ERROR_CODES;
+}
+
+/**
+ * Records an environment failure on the diagnostic trail instead of reporting
+ * it: the store could not answer from this device's store environment, the
+ * screen already shows the store failure card, and there is nothing for the
+ * catalog or the app to fix. The breadcrumb keeps the typed code next to
+ * whatever else the session reports.
+ */
+function recordStoreEnvironmentBreadcrumb(storefront: Storefront, cause: unknown): void {
+  const responseCode = storeBillingResponseCode(cause);
+  addTelemetryBreadcrumb({
+    category: 'credits.store-products',
+    message: 'Store credit pack query failed for the store environment',
+    level: 'warning',
+    data: {
+      'credits.storefront': storefront,
+      'credits.store-error-code': storeFailureIdentity(cause).code,
+      ...(responseCode === undefined ? {} : { 'credits.store-error-response-code': responseCode }),
+    },
+  });
 }
 
 /** The length at which the report scrubber treats an unbroken run as a token. */
@@ -186,6 +276,9 @@ export class StoreCreditProductsError extends Error {
     this.key = key;
     this.diagnostics = diagnostics;
     this[TELEMETRY_DESCRIPTION_KEY] = StoreCreditProductsError.telemetry(key, diagnostics, cause);
+    if (outcome === 'store-error' && isStoreEnvironmentFailure(cause)) {
+      recordStoreEnvironmentBreadcrumb(diagnostics.storefront, cause);
+    }
   }
 
   private static telemetry(
@@ -199,8 +292,12 @@ export class StoreCreditProductsError extends Error {
     // every failure of one storefront merged into one issue. The expected
     // answers keep their own outcome and level.
     const identity = outcome === 'store-error' ? storeFailureIdentity(cause) : undefined;
+    const environmentFailure = outcome === 'store-error' && isStoreEnvironmentFailure(cause);
     return {
       level: outcome === 'store-error' ? 'error' : 'warning',
+      // An environment rejection is already the card the screen renders: leave
+      // it on the breadcrumb trail instead of filing it as an app error.
+      ...(environmentFailure ? { report: 'none' as const } : {}),
       fingerprint: [
         'credit-catalog-query',
         outcome,

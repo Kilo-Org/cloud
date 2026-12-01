@@ -413,6 +413,17 @@ try {
   await refuse(await form('/token', device, { DPoP: await proof() }), 400, 'authorization_pending');
   await refuse(await form('/token', device, { DPoP: await proof() }), 400, 'slow_down');
   await expectReceipts('pending poll', 'device_code', []);
+  const approval = await form(
+    '/device',
+    { user_code },
+    {
+      Cookie: `__Host-uts_session=${cookie}`,
+      Origin: base.origin,
+    }
+  );
+  assert.equal(approval.status, 200);
+  const binding = /data-approval-session="([^"]+)"/.exec(await approval.text())?.[1];
+  assert.ok(binding);
   const approve = await request('/device/decision', {
     method: 'POST',
     headers: {
@@ -420,7 +431,7 @@ try {
       Origin: base.origin,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ user_code, source: 'typed', approve: true }),
+    body: JSON.stringify({ user_code, source: 'typed', approval_session: binding, approve: true }),
   });
   assert.equal(approve.status, 200);
   assert.equal(z.object({ outcome: z.string() }).parse(await approve.json()).outcome, 'approved');

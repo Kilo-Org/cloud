@@ -699,6 +699,7 @@ describe('functions', () => {
       { routine: 'create_webauthn_challenge', grantee: 'uts_app' },
       { routine: 'decide_device_code', grantee: 'uts_app' },
       { routine: 'end_all_web_sessions', grantee: 'uts_app' },
+      { routine: 'end_issuer_browser_session', grantee: 'uts_app' },
       { routine: 'end_long_transactions', grantee: 'uts_app' },
       { routine: 'end_web_session', grantee: 'uts_app' },
       { routine: 'exchange_authorization_code', grantee: 'uts_app' },

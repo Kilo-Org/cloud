@@ -64,9 +64,21 @@ function validPair(provider: ImportContinuityProvider, pair: ImportContinuityAtt
 
 export type ImportContinuityAdmission = 'admitted' | 'refused' | 'unavailable';
 
+/**
+ * The write path's only extra evidence: an import the route admitted under the exact mailbox
+ * replay header. SQL 0035 then judges the inbox and strongest-credential intent, so a scoped
+ * snapshot without a provider mailbox may reach it. Every other admission keeps its proof.
+ */
+export type ImportAdmissionContext = {
+  exactMailboxReplay?: true;
+};
+
 export type ImportContinuity = {
   read: () => Promise<AccountImportContinuity>;
-  admits: (request: AccountImportRequest) => Promise<ImportContinuityAdmission>;
+  admits: (
+    request: AccountImportRequest,
+    context?: ImportAdmissionContext
+  ) => Promise<ImportContinuityAdmission>;
 };
 
 /** Both the authenticated readback and the actual write read the mint Worker's sign-in settings. */
@@ -136,7 +148,10 @@ export function importContinuityFor(
     return statuses;
   }
 
-  async function admits(request: AccountImportRequest): Promise<ImportContinuityAdmission> {
+  async function admits(
+    request: AccountImportRequest,
+    context?: ImportAdmissionContext
+  ): Promise<ImportContinuityAdmission> {
     let registrations: AccountImportContinuity | undefined;
     let scoped = false;
     for (const identity of request.verified_identities) {
@@ -185,7 +200,11 @@ export function importContinuityFor(
         return 'refused';
       }
     }
+    // A scoped identity normally must carry the primary mailbox. The exact mailbox replay is the
+    // one exception: its route-gated header is the mailbox evidence, and SQL 0035 attests that
+    // intent. Nothing else here changes, so every registration and pair check still runs.
     return !scoped ||
+      context?.exactMailboxReplay === true ||
       request.verified_identities.some(method => method.verified_email === request.primary_email)
       ? 'admitted'
       : 'refused';

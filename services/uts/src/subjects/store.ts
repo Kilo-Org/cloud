@@ -11,6 +11,7 @@ import {
   type ImportReplayMode,
   type SubjectOperation,
   type UtsEnvironment,
+  UTS_EXACT_MAILBOX_REPLAY,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { IdentityStore } from '../db/client';
@@ -319,7 +320,14 @@ export function identityStoreSubjects(
           ? { outcome: 'refused', error: 'unsupported_provider' }
           : { outcome: 'not_ready' };
       }
-      const admission = continuity ? await continuity.admits(request) : 'admitted';
+      // Only the route-validated exact mailbox replay may omit a provider mailbox here; SQL 0035
+      // still attests the inbox and strongest evidence. Any other replay keeps the ordinary proof.
+      const admission = continuity
+        ? await continuity.admits(
+            request,
+            replayMode === UTS_EXACT_MAILBOX_REPLAY ? { exactMailboxReplay: true } : undefined
+          )
+        : 'admitted';
       if (admission === 'unavailable') return { outcome: 'unavailable' };
       if (admission === 'refused')
         return { outcome: 'refused', error: 'provider_continuity_mismatch' };

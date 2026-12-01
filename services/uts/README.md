@@ -1437,11 +1437,10 @@ another organization, or on an inactive connection).
 
 **Single-account canary.** The Web admin user page shows **UTS account canary** to a superadmin
 only for the exact app user id in the production-only `UTS_ACCOUNT_IMPORT_CANARY_ID` setting.
-Production UTS independently requires the same setting to admit either account route; absent or
-mismatched pins refuse the request before accessing the identity store. Leave both pins unset and
-`UTS_AUTHORITY_SYNC_MODE` off until START. Configure only the preapproved id in both production
-deployments without committing its value, and enable the UTS authority gate in a separate config
-change. Check the account, confirm the exact target, and choose **Import this account** once.
+Production UTS independently requires that pin for both account routes. Absent or mismatched
+pins refuse the request before accessing the identity store. For the single-account
+canary, configure only the approved id in both deployments and enable `UTS_AUTHORITY_SYNC_MODE`
+without committing the pin. Check the account, confirm the target, and choose **Import this account**.
 
 Web reads the account, linked identities and passkeys in one snapshot. It refuses accounts
 pending deletion, SSO-managed accounts and unsupported credential snapshots, including any
@@ -1463,6 +1462,12 @@ undo an import already committed or revoke a canary token. Revoke any canary cre
 review an existing imported account separately; do not delete or merge a conflicting account as
 part of rollback. The STS grants and UTS caller admission can be reverted independently to close
 the service paths as well.
+
+**Bulk import receiver.** A production import outside the canary remains refused. Setting
+`UTS_ACCOUNT_IMPORT_BULK_RECEIVER=on` does not bypass the pin: the receiver reports
+`bulk_import_not_ready` with `Retry-After`. Broad receipt also needs the installed authority
+hold, the guided-sign-in guard and a current authority-sender readiness signal. Stopping the
+receiver will not undo an import already committed.
 
 **Authority sync.** `email` moves the primary email forward by version (the audit row names no
 address) and deletes the subject's `email` sign-in methods of other addresses; an address another

@@ -15,6 +15,10 @@ export type {
 } from '../../../src/shared/kilo2-conversation.js';
 
 export class Kilo2HttpError extends Error {
+  static get ['name']() {
+    return 'Kilo2HttpError';
+  }
+
   constructor(
     readonly status: number,
     operation: string

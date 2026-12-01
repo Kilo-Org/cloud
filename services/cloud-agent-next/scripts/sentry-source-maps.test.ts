@@ -283,6 +283,7 @@ describe('Cloud Agent Sentry build artifacts', () => {
       entry,
       `
 import { createWrapperSentryReporter } from ${JSON.stringify(resolve('wrapper/src/sentry.ts'))};
+import { Kilo2HttpError } from ${JSON.stringify(resolve('wrapper/src/control-plane/kilo2-api.ts'))};
 globalThis.SENTRY_RELEASE = { id: ${JSON.stringify(release)} };
 const events = [];
 const reporter = await createWrapperSentryReporter({
@@ -306,6 +307,9 @@ class CloudAgentFixtureError extends Error {
   }
 }
 reporter.capture(new CloudAgentFixtureError(), { operation: 'unhandled_rejection', allocationId: 'allocation_smoke' });
+const unnamedError = new Kilo2HttpError(500, 'private-source-map-message');
+if (Object.hasOwn(unnamedError, 'name')) throw new Error('Expected an error without an own name');
+reporter.capture(unnamedError, { operation: 'uncaught_exception' });
 await reporter.flush();
 console.log(JSON.stringify(events));
 `
@@ -329,7 +333,7 @@ console.log(JSON.stringify(events));
     const events: ErrorEvent[] = JSON.parse(
       execFileSync('bun', [shippedFile], { encoding: 'utf8' })
     );
-    expect(events).toHaveLength(2);
+    expect(events).toHaveLength(3);
     const event = events.find(event => event.contexts?.cloud_agent?.operation === 'startup');
     if (!event) throw new Error('Missing compiled SDK event');
     expect(event.release).toBe(release);
@@ -385,6 +389,17 @@ console.log(JSON.stringify(events));
       'operation:unhandled_rejection',
     ]);
     expect(JSON.stringify(named)).not.toContain('private-source-map-message');
+
+    const unnamed = events.find(
+      event => event.contexts?.cloud_agent?.operation === 'uncaught_exception'
+    );
+    expect(unnamed?.tags?.errorClass).toBe('Kilo2HttpError');
+    expect(unnamed?.fingerprint).toEqual([
+      '{{ default }}',
+      'Kilo2HttpError',
+      'operation:uncaught_exception',
+    ]);
+    expect(JSON.stringify(unnamed)).not.toContain('private-source-map-message');
   }, 15_000);
 
   it('keeps the containers image runtime-free and keeps auth tokens out of image definitions', async () => {

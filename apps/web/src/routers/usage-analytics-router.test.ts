@@ -256,7 +256,146 @@ describe('coverage clamping', () => {
     await db.delete(usage_hourly_hours).where(sql`true`);
     await usage({ requestCount: 5 });
 
-    await expect(callerFor().getSummary(baseInput)).resolves.toMatchObject({ requestCount: 0 });
+    await expect(
+      callerFor().getSummary({ ...baseInput, allowPartialHistory: true })
+    ).resolves.toMatchObject({ requestCount: 0 });
+  });
+});
+
+describe('partial history', () => {
+  const beforeCoverage = {
+    startDate: '2026-10-25T00:00:00.000Z',
+    endDate: '2026-11-15T00:00:00.000Z',
+    granularity: 'day' as const,
+  };
+
+  async function backdate(table: 'kilocode_users' | 'organizations', id: string) {
+    await db.execute(
+      sql`UPDATE ${sql.identifier(table)} SET created_at = '2026-10-01T00:00:00Z' WHERE id = ${id}`
+    );
+  }
+
+  test.each([
+    ['getSummary', (input: typeof beforeCoverage) => callerFor().getSummary(input)],
+    [
+      'getTimeseries',
+      (input: typeof beforeCoverage) => callerFor().getTimeseries({ ...input, metric: 'cost' }),
+    ],
+    [
+      'getBreakdown',
+      (input: typeof beforeCoverage) =>
+        callerFor().getBreakdown({ ...input, dimension: 'model', metric: 'cost' }),
+    ],
+    ['getTable', (input: typeof beforeCoverage) => callerFor().getTable({ ...input, groupBy: [] })],
+    [
+      'getBenchmarkCharges',
+      (input: typeof beforeCoverage) => callerFor().getBenchmarkCharges(input),
+    ],
+  ])(
+    '%s refuses a window that starts before coverage for an older account',
+    async (_name, call) => {
+      await backdate('kilocode_users', user.id);
+
+      await expect(call(beforeCoverage)).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message: expect.stringContaining(BUILT_FROM),
+      });
+    }
+  );
+
+  test('logs the refusal without identifiers', async () => {
+    await backdate('kilocode_users', user.id);
+    const log = jest.mocked(console.log);
+
+    await expect(callerFor().getSummary(beforeCoverage)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+    const entry = log.mock.calls
+      .map(([line]) => String(line))
+      .find(line => line.includes('usage_query_rejected'));
+    expect(entry && JSON.parse(entry)).toEqual({
+      type: 'usage_query_rejected',
+      route: 'usageAnalytics.getSummary',
+      scope: 'user',
+      reason: 'partial_history',
+      coverageStart: BUILT_FROM,
+    });
+  });
+
+  test('returns the covered part when the caller accepts partial history', async () => {
+    await backdate('kilocode_users', user.id);
+    await usage({ hour: '2026-11-10T10:00:00.000Z', requestCount: 7 });
+
+    await expect(summaryRequests({ ...beforeCoverage, allowPartialHistory: true })).resolves.toBe(
+      7
+    );
+  });
+
+  test('allows a window that starts at coverage, even if it ends after the latest built hour', async () => {
+    await backdate('kilocode_users', user.id);
+    await usage({ hour: '2026-11-10T10:00:00.000Z', requestCount: 7 });
+
+    await expect(
+      summaryRequests({ startDate: BUILT_FROM, endDate: '2026-12-31T00:00:00.000Z' })
+    ).resolves.toBe(7);
+  });
+
+  test('allows any window for an account created after coverage starts', async () => {
+    await usage({ hour: '2026-11-10T10:00:00.000Z', requestCount: 7 });
+
+    await expect(summaryRequests(beforeCoverage)).resolves.toBe(7);
+  });
+
+  test('checks the organization, not the caller, in an organization scope', async () => {
+    const org = await createTestOrganization('Partial history org', user.id, 0);
+    const orgInput = { ...beforeCoverage, organizationId: org.id, viewAs: 'org-wide' as const };
+    await backdate('kilocode_users', user.id);
+
+    await expect(callerFor().getSummary(orgInput)).resolves.toMatchObject({ requestCount: 0 });
+
+    await backdate('organizations', org.id);
+    await expect(callerFor().getSummary(orgInput)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+  });
+
+  test('says there is no covered part when the range ends before coverage', async () => {
+    await backdate('kilocode_users', user.id);
+
+    await expect(
+      callerFor().getSummary({
+        ...beforeCoverage,
+        startDate: '2026-10-01T00:00:00.000Z',
+        endDate: '2026-10-20T00:00:00.000Z',
+      })
+    ).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: expect.stringContaining('this range ends before it'),
+    });
+  });
+
+  test('rechecks cached coverage before refusing', async () => {
+    await backdate('kilocode_users', user.id);
+    await expect(callerFor().getCoverage()).resolves.toMatchObject({ startDate: BUILT_FROM });
+    // The backfill reaches back past the requested start after coverage was cached.
+    await recordUsageHours('2026-10-20T00:00:00.000Z', BUILT_FROM);
+    await usage({ hour: '2026-10-26T10:00:00.000Z', requestCount: 3 });
+
+    await expect(summaryRequests(beforeCoverage)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse(NOW) + 60 * 1000);
+    await expect(summaryRequests(beforeCoverage)).resolves.toBe(3);
+  });
+
+  test('refuses any window for an existing account when nothing is built', async () => {
+    await db.delete(usage_hourly_hours).where(sql`true`);
+
+    await expect(callerFor().getSummary(baseInput)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: expect.stringContaining('No usage history is available yet'),
+    });
   });
 });
 

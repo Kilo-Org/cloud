@@ -2136,8 +2136,10 @@ first; the production deploy policy (step 5) follows the staging proof.
    `wrangler`, `workers/triggered_by` `deployment`) inside a span of a deploy job run on `main` of
    this repository, for its environment (from 1 minute before the job started to 2 minutes after it
    ended), or a production pin from `worker-version-deploy.yml` with the exact Cloudflare deployment
-   ID and Actions run URL recorded for that job. A rollback, a secret change or a dashboard edit
-   is reported even inside a job. A `wrangler deploy`
+   ID and Actions run attempt recorded for that job. An in-progress pin within the watch overlap
+   gets one poll to publish its receipt. The next poll reports the deployment if it still cannot
+   match that receipt. A rollback, a secret change or a dashboard edit is reported even inside a
+   normal deploy job. A `wrangler deploy`
    with any other credential inside a span of a deploy job run on `main` is hidden: Cloudflare
    records no author for an API token, so nothing tells it apart. A run on another branch or from a
    fork makes no span. Outside a span it is reported. The window opens at the newest **automatic**
@@ -2268,8 +2270,8 @@ the Cloudflare minting token, so treat this page as a possible leak.
 1. **Compare before anything else.** Open the deployment's version and `created_on` and the
    `Deploy services/sts` job of that environment in the same watch run: the version must be the one
    that job built, and the time inside its span. For a production pin, match the exact deployment
-   ID in the `Record STS deployment` step and the run URL in Cloudflare. If they do not match,
-   contact the STS incident owner immediately; this page is not authority for containment.
+   ID in the `Record STS deployment` step of the Actions attempt linked in Cloudflare. If they do
+   not match, contact the STS incident owner immediately; this page is not authority for containment.
 2. **Confirm it was unexpected.** STS deploys through `deploy-production.yml`,
    `deploy-staging.yml`, a `deploy-workers.yml` dispatch, or `worker-version-deploy.yml` for a
    production pin. A dashboard edit, a rollback outside the pinned workflow, and a secret change

@@ -4366,7 +4366,7 @@ test('pinned Worker validation runs before mint and rejects invalid dispatch inp
         WORKER: 'session-sync',
         VERSION_ID: version,
         REASON: 'Restore the last known good version',
-        RUN_URL: 'https://github.com/Kilo-Org/cloud/actions/runs/12345',
+        RUN_URL: 'https://github.com/Kilo-Org/cloud/actions/runs/12345/attempts/2',
         ...env,
       },
     });

@@ -90,7 +90,7 @@ concurrency:
 jobs:
   deploy-pinned-version:
     if: github.event_name == 'workflow_dispatch' && github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main'
-    name: Deploy the pinned Worker version
+    name: Deploy pinned ${{ inputs.pinned_worker }}
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     environment: production
@@ -101,7 +101,7 @@ jobs:
       WORKER: ${{ inputs.pinned_worker }}
       VERSION_ID: ${{ inputs.pinned_version_id }}
       REASON: ${{ inputs.pinned_reason }}
-      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
     steps:
       - name: Authorize pinned deployment operator
         shell: bash

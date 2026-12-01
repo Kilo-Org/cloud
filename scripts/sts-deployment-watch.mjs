@@ -21,7 +21,8 @@ export const CLOUDFLARE_ACCOUNT_ID = 'e115e769bcdd4c3d66af59d3332cb394';
 export const STS_SCRIPTS = { production: 'sts', staging: 'sts-staging' };
 
 const PIN_WORKFLOW = '.github/workflows/worker-version-deploy.yml';
-const PIN_JOB = 'deploy / Deploy the pinned Worker version';
+const PIN_JOB = 'deploy / Deploy pinned sts';
+const PIN_DEPLOY_STEP = 'Deploy and verify the pinned version';
 const PIN_RECEIPT = /^Record STS deployment ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
 
 /** The workflows that deploy Workers, and the environment each deploys to (null: either). */
@@ -88,12 +89,11 @@ export const HEALTH_FALLBACK_STEP = 'Notify Slack of a failed check';
 export const HEALTH_MARKER_STEP = 'Keep the page outstanding';
 
 /**
- * The watch ledger: every deployment a check handled, JSON so a Cloudflare-supplied deployment id
- * cannot forge a line, and both outcomes count: an `acknowledged` line carries a receipt through a
- * run that had nothing new to post.
+ * JSON receipts keep a Cloudflare-supplied id from forging a log line. `reported` and
+ * `acknowledged` are handled deployments; `pending` records one deferral, not a handled one.
  */
 export const LEDGER_PREFIX = 'sts-watch-ledger: ';
-const LEDGER_OUTCOMES = ['reported', 'acknowledged'];
+const LEDGER_OUTCOMES = ['reported', 'acknowledged', 'pending'];
 const LEDGER_KEY = /^(production|staging):[0-9A-Za-z._-]{1,128}$/;
 
 /**
@@ -198,29 +198,45 @@ export function deployJobSpans(runs, now) {
     for (const job of jobs) {
       const pinned = run.path === PIN_WORKFLOW;
       if (!job.started_at || NOT_RUNNING_JOB_STATUSES.includes(job.status)) continue;
-      let receipt;
+      let from = Date.parse(job.started_at) - JOB_MARGIN_BEFORE_MS;
+      let pin;
       if (pinned) {
         if (
           run.event !== 'workflow_dispatch' ||
           !run.html_url ||
           job.name !== PIN_JOB ||
-          job.run_id !== run.id
+          job.run_id !== run.id ||
+          job.run_attempt !== run.run_attempt
         )
           continue;
-        receipt = job.steps?.find(
+        const receipt = job.steps?.find(
           step => step.conclusion === 'success' && PIN_RECEIPT.test(step.name)
         );
-        if (!receipt) continue;
+        const runUrl = `${run.html_url}/attempts/${run.run_attempt}`;
+        if (receipt) {
+          pin = { deploymentId: PIN_RECEIPT.exec(receipt.name)[1], runUrl };
+        } else {
+          const deploy = job.steps?.find(step => step.name === PIN_DEPLOY_STEP);
+          if (
+            run.status !== 'in_progress' ||
+            job.status !== 'in_progress' ||
+            !deploy?.started_at ||
+            !(deploy.status === 'in_progress' || RAN_JOB_CONCLUSIONS.includes(deploy.conclusion))
+          )
+            continue;
+          from = Date.parse(deploy.started_at) - JOB_MARGIN_BEFORE_MS;
+          pin = { pending: true, runUrl };
+        }
       } else {
         if (!STS_DEPLOY_JOB.test(job.name)) continue;
         if (job.status === 'completed' && !RAN_JOB_CONCLUSIONS.includes(job.conclusion)) continue;
       }
       spans.push({
         environment: DEPLOY_WORKFLOWS[run.path],
-        from: Date.parse(job.started_at) - JOB_MARGIN_BEFORE_MS,
+        from,
         to: (job.completed_at ? Date.parse(job.completed_at) : now) + JOB_MARGIN_AFTER_MS,
         url: job.html_url,
-        ...(receipt && { deploymentId: PIN_RECEIPT.exec(receipt.name)[1], runUrl: run.html_url }),
+        ...pin,
       });
     }
   }
@@ -232,6 +248,19 @@ function deploymentKey({ environment, deployment }) {
   return deployment.id === undefined || deployment.id === null
     ? null
     : `${environment}:${deployment.id}`;
+}
+
+function inDeploySpan(span, environment, created) {
+  return (
+    (span.environment === null || span.environment === environment) &&
+    created >= span.from &&
+    created <= span.to
+  );
+}
+
+function pinMessageMatches(deployment, runUrl) {
+  const message = deployment.annotations?.['workers/message'];
+  return typeof message === 'string' && message.startsWith(`${runUrl}: `);
 }
 
 /**
@@ -253,15 +282,9 @@ export function unexpectedDeployments(deployments, spans, since) {
       deployment.source === CI_DEPLOYMENT.source &&
       deployment.annotations?.['workers/triggered_by'] === CI_DEPLOYMENT.triggeredBy;
     return !spans.some(span => {
-      if (span.environment !== null && span.environment !== environment) return false;
-      if (!(created >= span.from && created <= span.to)) return false;
+      if (span.pending || !inDeploySpan(span, environment, created)) return false;
       if (span.deploymentId === undefined) return byWrangler;
-      const message = deployment.annotations?.['workers/message'];
-      return (
-        deployment.id === span.deploymentId &&
-        typeof message === 'string' &&
-        message.startsWith(`${span.runUrl}: `)
-      );
+      return deployment.id === span.deploymentId && pinMessageMatches(deployment, span.runUrl);
     });
   });
 }
@@ -361,12 +384,13 @@ function requireEnv(env, names) {
   for (const name of names) if (!env[name]) throw new Error(`${name} is not set`);
 }
 
-async function getJson(fetchImpl, url, headers) {
+async function getJson(fetchImpl, url, headers, { allowNotFound = false } = {}) {
   const response = await fetchImpl(url, {
     headers,
     redirect: 'error',
     signal: AbortSignal.timeout(20_000),
   });
+  if (allowNotFound && response.status === 404) return null;
   if (!response.ok) throw new Error(`GET ${new URL(url).pathname} answered ${response.status}`);
   return response.json();
 }
@@ -398,14 +422,48 @@ function jobsUrlFor(gh, runId, attempt) {
   return `${gh.api}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`;
 }
 
+/** Only follow a canonical attempt reference, never a URL supplied by Cloudflare. */
+async function pinnedAttempts(fetchImpl, gh, env, deployments, since) {
+  const prefix = `${env.GITHUB_SERVER_URL ?? 'https://github.com'}/${env.GITHUB_REPOSITORY}/actions/runs/`;
+  const seen = new Set();
+  const attempts = [];
+  for (const { environment, deployment } of deployments) {
+    if (environment !== 'production' || !(Date.parse(deployment.created_on) >= since)) continue;
+    const message = deployment.annotations?.['workers/message'];
+    if (typeof message !== 'string' || !message.startsWith(prefix)) continue;
+    const ref = /^([1-9]\d*)\/attempts\/([1-9]\d*): /.exec(message.slice(prefix.length));
+    if (!ref || seen.has(ref[0])) continue;
+    seen.add(ref[0]);
+    const [, id, attempt] = ref;
+    const run = await attemptOf(fetchImpl, gh, id, attempt, { allowNotFound: true });
+    if (
+      run?.path !== PIN_WORKFLOW ||
+      run.event !== 'workflow_dispatch' ||
+      String(run.id) !== id ||
+      String(run.run_attempt) !== attempt ||
+      run.html_url !== `${prefix}${id}` ||
+      runsToCheck([run], since, env.GITHUB_REPOSITORY).length === 0
+    )
+      continue;
+    const body = await getJson(fetchImpl, jobsUrlFor(gh, id, attempt), gh.headers);
+    attempts.push({ run, jobs: body.jobs ?? [] });
+  }
+  return attempts;
+}
+
 /** One job of one attempt, or null. */
 async function jobOf(fetchImpl, gh, jobsUrl, jobName) {
   const body = await getJson(fetchImpl, jobsUrl, gh.headers);
   return (body.jobs ?? []).find(item => item.name === jobName) ?? null;
 }
 
-async function attemptOf(fetchImpl, gh, runId, attempt) {
-  return getJson(fetchImpl, `${gh.api}/actions/runs/${runId}/attempts/${attempt}`, gh.headers);
+async function attemptOf(fetchImpl, gh, runId, attempt, options) {
+  return getJson(
+    fetchImpl,
+    `${gh.api}/actions/runs/${runId}/attempts/${attempt}`,
+    gh.headers,
+    options
+  );
 }
 
 /**
@@ -505,7 +563,7 @@ async function readBounded(response, limit) {
 const LEDGER_LINE =
   /^\uFEFF?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3,9}Z sts-watch-ledger: (\{.*\})$/;
 
-/** The key of one ledger line, or null when it is not the exact shape the script writes. */
+/** A ledger entry, or null when it is not the exact shape the script writes. */
 function ledgerEntry(line) {
   const match = LEDGER_LINE.exec(line);
   if (!match) return null;
@@ -519,7 +577,7 @@ function ledgerEntry(line) {
   if (Object.keys(entry).length !== 2) return null;
   if (typeof entry.key !== 'string' || !LEDGER_KEY.test(entry.key)) return null;
   if (!LEDGER_OUTCOMES.includes(entry.outcome)) return null;
-  return entry.key;
+  return entry;
 }
 
 /**
@@ -570,27 +628,31 @@ async function checkReceipt(fetchImpl, gh, jobsUrl) {
     const text = await getLogText(fetchImpl, gh, `${gh.api}/actions/jobs/${job.id}/logs`);
     if (text === null) return null;
     const keys = new Set();
+    const pending = new Set();
     const coverage = [];
     for (const raw of text.split('\n')) {
       const line = raw.replace(/\r$/, '');
-      const key = ledgerEntry(line);
-      if (key !== null) keys.add(key);
+      const entry = ledgerEntry(line);
+      if (entry !== null) (entry.outcome === 'pending' ? pending : keys).add(entry.key);
       const blind = coverageEntry(line);
       if (blind !== null) coverage.push(blind);
     }
-    return { keys, coverage };
+    return { keys, pending, coverage };
   } catch {
     return null;
   }
 }
 
-/** The ledger of one check: every candidate it saw, reported or acknowledged (id-less ones except). */
-export function ledgerEntries(candidates, found) {
+/** The ledger of one check: each id-bearing candidate is reported, acknowledged or pending. */
+export function ledgerEntries(candidates, found, pending) {
   const reported = new Set(found.map(deploymentKey).filter(key => key !== null));
   return candidates
     .map(deploymentKey)
     .filter(key => key !== null)
-    .map(key => ({ key, outcome: reported.has(key) ? 'reported' : 'acknowledged' }));
+    .map(key => ({
+      key,
+      outcome: reported.has(key) ? 'reported' : pending?.has(key) ? 'pending' : 'acknowledged',
+    }));
 }
 
 /**
@@ -758,6 +820,7 @@ export async function watch({ env, fetch: fetchImpl, now }) {
   const created = new Date(since - RUN_LOOKBACK_MS).toISOString();
   const runs = [];
   for (const path of Object.keys(DEPLOY_WORKFLOWS)) {
+    if (path === PIN_WORKFLOW) continue;
     const file = path.split('/').pop();
     const list = await getJson(
       fetchImpl,
@@ -771,7 +834,10 @@ export async function watch({ env, fetch: fetchImpl, now }) {
     }
   }
 
-  const candidates = unexpectedDeployments(deployments, deployJobSpans(runs, now), since);
+  runs.push(...(await pinnedAttempts(fetchImpl, gh, env, deployments, since)));
+  const spans = deployJobSpans(runs, now);
+  const pendingSpans = spans.filter(span => span.pending);
+  const candidates = unexpectedDeployments(deployments, spans, since);
   const coverage = base.clamped
     ? {
         key: coverageKey({ clampReason: base.clampReason, previousStart, workflowCreatedAt }),
@@ -805,17 +871,36 @@ export async function watch({ env, fetch: fetchImpl, now }) {
     );
   if (coverage !== null) console.log(`${COVERAGE_PREFIX}${JSON.stringify(coverage)}`);
   const handled = receipt?.keys ?? null;
+  const pending = new Set();
   const found = candidates.filter(item => {
     const key = deploymentKey(item);
-    return key === null || !handled?.has(key);
+    if (key === null) return true;
+    if (handled?.has(key)) return false;
+    const created = Date.parse(item.deployment.created_on);
+    // Only defer inside the overlap so the next check will still see this deployment. A
+    // prior pending receipt is one deferral, not a checked deployment or another grace period.
+    if (
+      created >= now - WINDOW_OVERLAP_MS &&
+      (check === null || receipt !== null) &&
+      !receipt?.pending.has(key) &&
+      pendingSpans.some(
+        span =>
+          inDeploySpan(span, item.environment, created) &&
+          pinMessageMatches(item.deployment, span.runUrl)
+      )
+    ) {
+      pending.add(key);
+      return false;
+    }
+    return true;
   });
-  const entries = ledgerEntries(candidates, found);
+  const entries = ledgerEntries(candidates, found, pending);
   const acknowledged = entries.filter(entry => entry.outcome === 'acknowledged').length;
   const checked = deployments.filter(
     item => Date.parse(item.deployment.created_on) >= since
   ).length;
   console.log(
-    `checked ${checked} deployment(s) since ${new Date(since).toISOString()} against ${runs.length} deploy run(s); unexpected: ${found.length}; acknowledged: ${acknowledged}${clamped ? `; window clamped (${clampReason})` : ''}`
+    `checked ${checked} deployment(s) since ${new Date(since).toISOString()} against ${runs.length} deploy run(s); unexpected: ${found.length}; acknowledged: ${acknowledged}; awaiting pin receipt: ${pending.size}${clamped ? `; window clamped (${clampReason})` : ''}`
   );
   for (const entry of entries) console.log(`${LEDGER_PREFIX}${JSON.stringify(entry)}`);
   if (clamped)

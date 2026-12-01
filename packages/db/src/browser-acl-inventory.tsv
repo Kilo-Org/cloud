@@ -1227,7 +1227,7 @@ services/kilo-mcp/src/cloud-agent-authority.test.ts	8c5065192bde9a7758d5dd545921
 services/kilo-mcp/src/db/sqlite-schema.ts	4deb16d6f36e2a04bc7de396820593042960ae4b5dd883e359408d9efda295b3	none
 services/kilo-mcp/src/deployment-config.test.ts	6bfc90baa96e00f293c49ed46ce7b56e9cb5299f98d485f4d3b13b5890e98311	none
 services/kilo-mcp/src/index.test.ts	e07e56b15bcb461aa4f24ef6267c8d8d969f7f71fc6afdbb6d4ef932d8c46037	none
-services/kilo-mcp/src/index.ts	91f0596d8b7bd8c3e0b239f6566199fa338234657a61ae3b2833a4c098fb51b4	none
+services/kilo-mcp/src/index.ts	11f57df71b9a022a8e94f8b12e2b350d2097cbd1314fc1198537cc04122567d5	none
 services/kilo-mcp/src/oauth/consent.test.ts	bc44abec3192c3ca05882feb701d92b1390dedff6062ffce1bf6abb13236b3df	none
 services/kilo-mcp/src/oauth/consent.ts	22968641a3f49e1345677c0eec4a9b4e739782a831e0bb6f792cab5c0851d0ab	none
 services/kilo-mcp/src/oauth/kilo-pairing.ts	3a45c7391e1002f5ddefe85423a65cfd1f0327f62c77d4f0931f7fd8cc5102ab	none
@@ -1245,7 +1245,7 @@ services/kilo-mcp/src/store/oauth-store.test.ts	29db388a660c261494f4c7b2c12d6333
 services/kilo-mcp/src/store/oauth-store.ts	d89b413bd6f84de69292057c3941c887d885d50929cb1a8aa43cef6e40942f8b	none
 services/kilo-mcp/src/store/protected-requests.test.ts	7794a0cc1220256454e17c1c418a56b97dba0d02a67e4ca44f8561f91a5de733	none
 services/kilo-mcp/src/types.ts	5c84016ae6130cffa3753c6ed483b33dffbdd2a2977a1af9e6f82fb91c7b1e8c	none
-services/kilo-mcp/src/uts/delegation.ts	b6a9fee8ebe6bfe5ada091051e8a44e0fde0319505fef9a6bcc61e440ef57fc0	none
+services/kilo-mcp/src/uts/delegation.ts	2b57b43dab454a038a473882efe0e47d1814337cf2736dbcc50f00560fa4c00b	none
 services/kilo-mcp/src/uts/exchange.ts	95dace1b587e08f85baea087d5cbdedc7f67f5e3b4f3e32ff4a75053fe36067f	none
 services/kilo-mcp/src/uts/reader.ts	bb6ef0d9f411f07cac3d33732b1312515203fc95212a8feaa1a42506a532e9fa	none
 services/kilo-mcp/src/uts/routing.test.ts	9aa31478dbf12596b0e7873ebd4a44d34be7c496aee2dfe74bc5feee59c5bd0f	inert

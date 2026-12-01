@@ -112,8 +112,7 @@ export function createKiloApiAuthorizer(): {
   authorization(subject: DelegationSubject, delegation: KiloApiDelegation): Promise<string>;
 } {
   const held = new Map<string, Held>();
-  /** `jti` → when its exchange started, in ms. */
-  const inFlight = new Map<string, number>();
+  const inFlight = new Map<string, { startedAt: number }>();
   let unavailableUntil = 0;
   /** `sid` → throttled until, in seconds. */
   const throttledUntil = new Map<string, number>();
@@ -137,13 +136,14 @@ export function createKiloApiAuthorizer(): {
 
       // An entry older than the exchange timeout belongs to a request that ended without its
       // `finally` (an isolate that dropped it); it no longer counts.
-      for (const [tokenId, startedAt] of inFlight) {
-        if (nowMs - startedAt > DELEGATION_TIMEOUT_MS) inFlight.delete(tokenId);
+      for (const [tokenId, attempt] of inFlight) {
+        if (nowMs - attempt.startedAt > DELEGATION_TIMEOUT_MS) inFlight.delete(tokenId);
       }
       if (inFlight.has(subject.tokenId) || inFlight.size >= MAX_EXCHANGES_IN_FLIGHT) {
         throw retryable(BUSY_RETRY_AFTER_SECONDS);
       }
-      inFlight.set(subject.tokenId, nowMs);
+      const attempt = { startedAt: nowMs };
+      inFlight.set(subject.tokenId, attempt);
 
       let result: KiloApiDelegationResult;
       try {
@@ -154,9 +154,11 @@ export function createKiloApiAuthorizer(): {
       } catch {
         // A transport error or timeout; its cause can carry the request, so it is dropped.
         result = { status: 'unavailable', retryAfterSeconds: 5 };
-      } finally {
-        inFlight.delete(subject.tokenId);
       }
+      if (inFlight.get(subject.tokenId) !== attempt) {
+        throw retryable(BUSY_RETRY_AFTER_SECONDS);
+      }
+      inFlight.delete(subject.tokenId);
 
       switch (result.status) {
         case 'refused':

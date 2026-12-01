@@ -1078,7 +1078,7 @@ export function clientRegistrationCallback(
 export async function resolveExternalToken(
   input: ResolveExternalTokenInput<Env>
 ): Promise<ResolveExternalTokenResult | null> {
-  if (isUtsBearer(input.token)) return null;
+  if (usesUts(input.env) && isUtsBearer(input.token)) return null;
   const identity = await verifyKiloSessionToken({
     webBaseUrl: input.env.WEB_BASE_URL,
     token: input.token,

@@ -413,34 +413,71 @@ describe('control-plane file log archive', () => {
     expect(body.byteLength).toBeLessThanOrEqual(CONTROL_LOG_MAX_ARCHIVE_BYTES);
   });
 
-  it.each(['stop', 'finalize'] as const)(
-    'keeps %s bounded when an upload ignores abort',
-    async action => {
-      const files = await fixture();
-      const started = Promise.withResolvers<AbortSignal>();
-      let requests = 0;
-      const uploader = createControlFileLogUploader({
-        uploadUrl: 'https://control.example/logs',
-        uploadGrant: 'synthetic-grant',
-        wrapperLogPath: files.wrapperLogPath,
-        homeRoots: [files.homeRoot],
-        fetch: async (_url, init) => {
-          requests++;
+  it.each([
+    ['stop', 1],
+    ['finalize', 2],
+  ] as const)('keeps %s bounded when an upload ignores abort', async (action, expectedRequests) => {
+    const files = await fixture();
+    const started = Promise.withResolvers<AbortSignal>();
+    const signals: AbortSignal[] = [];
+    const uploader = createControlFileLogUploader({
+      uploadUrl: 'https://control.example/logs',
+      uploadGrant: 'synthetic-grant',
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      fetch: async (_url, init) => {
+        if (!init.signal) throw new Error('Missing abort signal');
+        signals.push(init.signal);
+        started.resolve(init.signal);
+        return new Promise<Response>(() => {});
+      },
+    });
+    uploaders.push(uploader);
+    const upload = uploader.uploadNow();
+    const signal = await started.promise;
+    if (action === 'stop') uploader.stop();
+    else await uploader.finalize(500);
+    await upload;
+    expect(signal.aborted).toBe(true);
+    expect(signals).toHaveLength(expectedRequests);
+    expect(signals.every(signal => signal.aborted)).toBe(true);
+    await uploader.uploadNow();
+    expect(signals).toHaveLength(expectedRequests);
+  });
+
+  it('uploads a fresh final archive without waiting for a stalled periodic upload', async () => {
+    const files = await fixture();
+    const periodicStarted = Promise.withResolvers<AbortSignal>();
+    let finalBody: Buffer | undefined;
+    let calls = 0;
+    const uploader = createControlFileLogUploader({
+      uploadUrl: 'https://control.example/logs',
+      uploadGrant: 'synthetic-grant',
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      fetch: async (_url, init) => {
+        if (++calls === 1) {
           if (!init.signal) throw new Error('Missing abort signal');
-          started.resolve(init.signal);
+          periodicStarted.resolve(init.signal);
           return new Promise<Response>(() => {});
-        },
-      });
-      uploaders.push(uploader);
-      const upload = uploader.uploadNow();
-      const signal = await started.promise;
-      if (action === 'stop') uploader.stop();
-      else await uploader.finalize(10);
-      await upload;
-      expect(signal.aborted).toBe(true);
-      expect(requests).toBe(1);
-      await uploader.uploadNow();
-      expect(requests).toBe(1);
-    }
-  );
+        }
+        finalBody = Buffer.from(await new Response(init.body).arrayBuffer());
+        return new Response(null, { status: 204 });
+      },
+    });
+    uploaders.push(uploader);
+    uploader.start(60_000);
+    const periodicSignal = await periodicStarted.promise;
+    await writeFile(files.wrapperLogPath, 'wrapper shutdown marker\n');
+
+    await uploader.finalize(500);
+
+    expect(periodicSignal.aborted).toBe(true);
+    expect(calls).toBe(2);
+    if (finalBody === undefined) throw new Error('Expected a fresh final archive');
+    const archive = await extract(finalBody, files.root);
+    expect(archive.get('kilocode-control-wrapper.log')?.toString()).toBe(
+      'wrapper shutdown marker\n'
+    );
+  });
 });

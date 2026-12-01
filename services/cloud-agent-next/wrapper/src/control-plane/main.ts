@@ -199,15 +199,18 @@ export function createControlPlaneLifecycle(
     log(`control-plane wrapper stopping exitCode=${exitCode} reason=${reason}`);
     const sentryFlush = flushSentry ? deps.sentry?.flush() : undefined;
     deps.connection.close();
-    await settle(() => deps.stop?.() ?? Promise.resolve());
+    const runtimeStop = settle(() => deps.stop?.() ?? Promise.resolve());
     const detail = diagnosticDetail(reason);
     deps.diagnostics.onDiagnostic('wrapper.lifecycle', {
       phase,
       exitCode,
       ...(detail ? { detail } : {}),
     });
-    await settle(() => deps.diagnostics.finalize(DIAGNOSTICS_FINALIZE_TIMEOUT_MS));
-    await settle(() => deps.fileLogs.finalize(FILE_LOG_FINALIZE_TIMEOUT_MS));
+    await Promise.all([
+      runtimeStop,
+      settle(() => deps.diagnostics.finalize(DIAGNOSTICS_FINALIZE_TIMEOUT_MS)),
+      settle(() => deps.fileLogs.finalize(FILE_LOG_FINALIZE_TIMEOUT_MS)),
+    ]);
     if (sentryFlush) await settle(() => sentryFlush);
     deps.exit(exitCode);
   }

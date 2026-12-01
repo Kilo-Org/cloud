@@ -198,6 +198,7 @@ export function createControlFileLogUploader(options: Options): ControlFileLogUp
   function finalize(timeoutMs = FINAL_UPLOAD_TIMEOUT_MS): Promise<void> {
     if (finalUpload) return finalUpload;
     clearUploadInterval();
+    cancelPendingUploads();
     finalUpload = withTimeoutAndAbort(uploadNow(), {
       timeoutMs,
       timeoutMessage: 'Final control file log upload timed out',
@@ -214,8 +215,14 @@ export function createControlFileLogUploader(options: Options): ControlFileLogUp
   function stop(): void {
     stopped = true;
     clearUploadInterval();
+    cancelPendingUploads();
+  }
+
+  function cancelPendingUploads(): void {
     activeUpload?.abort.abort();
     queuedUpload?.abort.abort();
+    activeUpload = undefined;
+    queuedUpload = undefined;
   }
 
   return { start, uploadNow, finalize, stop };

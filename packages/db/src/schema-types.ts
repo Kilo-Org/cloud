@@ -3447,6 +3447,140 @@ export type ByokPrivateProviderReasoningFormat = z.infer<
   typeof ByokPrivateProviderReasoningFormatSchema
 >;
 
+/**
+ * The request headers a private provider may set, lowercase. The definition is stored
+ * unencrypted, so only headers that carry identifiers, versions or feature flags are allowed, never
+ * credentials:
+ * - `openai-organization`, `openai-project`: the OpenAI organization and project ids a request is
+ *   billed to, which OpenAI publishes as identifiers, not secrets.
+ * - `openai-beta`: OpenAI beta feature flags.
+ * - `anthropic-version`, `anthropic-beta`: the Anthropic API version and beta feature flags.
+ *   `anthropic-beta` is added to the flags the gateway sets.
+ * - `http-referer`, `x-title`: OpenRouter's app attribution, replacing Kilo's.
+ * - `x-goog-user-project`: the Google Cloud project billed for quota.
+ * Configured headers are applied after the gateway's own and never include the auth headers
+ * (`authorization`, `x-api-key`), so they cannot replace the saved credentials.
+ */
+export const BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES = [
+  'openai-organization',
+  'openai-project',
+  'openai-beta',
+  'anthropic-version',
+  'anthropic-beta',
+  'http-referer',
+  'x-title',
+  'x-goog-user-project',
+] as const;
+
+const BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAME_SET: ReadonlySet<string> = new Set(
+  BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES
+);
+
+/** Whether a private provider may set header `name`; header names are case-insensitive. */
+export function isAllowedByokPrivateProviderHeaderName(name: string): boolean {
+  return BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAME_SET.has(name.toLowerCase());
+}
+
+const BYOK_PRIVATE_PROVIDER_HEADER_VALUE_MAX_LENGTH = 1000;
+
+/** Printable ASCII without leading or trailing spaces, so a value can never add a header line. */
+const ByokPrivateProviderHeaderValueSchema = z
+  .string()
+  .min(1)
+  .max(BYOK_PRIVATE_PROVIDER_HEADER_VALUE_MAX_LENGTH)
+  .regex(/^[\x20-\x7e]+$/, 'Header values may only contain printable ASCII characters')
+  .refine(value => value.trim() === value, 'Header values must not start or end with a space');
+
+/** Non-secret request headers, by name; see `BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES`. */
+export const ByokPrivateProviderExtraHeadersSchema = z
+  .record(z.string(), ByokPrivateProviderHeaderValueSchema)
+  .superRefine((headers, ctx) => {
+    const seen = new Set<string>();
+    for (const name of Object.keys(headers)) {
+      const lower = name.toLowerCase();
+      if (!isAllowedByokPrivateProviderHeaderName(name)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [name],
+          message: `Header ${name} is not allowed. Allowed headers: ${BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES.join(', ')}`,
+        });
+      } else if (seen.has(lower)) {
+        ctx.addIssue({ code: 'custom', path: [name], message: `Duplicate header ${name}` });
+      }
+      seen.add(lower);
+    }
+  });
+
+export const BYOK_PRIVATE_PROVIDER_EXTRA_BODY_MAX_BYTES = 4096;
+/** The `extra_body` of the private provider and all its models together. */
+export const BYOK_PRIVATE_PROVIDER_TOTAL_EXTRA_BODY_MAX_BYTES = 64 * 1024;
+
+/**
+ * Top-level request fields `extra_body` may not set: the model and streaming mode the gateway
+ * decides, the user and session ids it removes before a request reaches a private provider, and
+ * fields that would reach object prototypes.
+ */
+export const BYOK_PRIVATE_PROVIDER_EXTRA_BODY_RESERVED_FIELDS: ReadonlySet<string> = new Set([
+  'model',
+  'stream',
+  'user',
+  'safety_identifier',
+  'session_id',
+  'prompt_cache_key',
+  ...REMOVE_FROM_BODY_BLOCKED_SEGMENTS,
+]);
+
+function jsonByteLength(value: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(value)).byteLength;
+}
+
+/** Fields merged into the top level of every request body; see the reserved fields above. */
+export const ByokPrivateProviderExtraBodySchema = CustomLlmExtraBodySchema.superRefine(
+  (body, ctx) => {
+    for (const field of Object.keys(body)) {
+      if (BYOK_PRIVATE_PROVIDER_EXTRA_BODY_RESERVED_FIELDS.has(field)) {
+        ctx.addIssue({ code: 'custom', path: [field], message: `Field ${field} is not allowed` });
+      }
+    }
+    const metadata: unknown = body['metadata'];
+    if (typeof metadata === 'object' && metadata !== null && 'user_id' in metadata) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['metadata', 'user_id'],
+        message: 'Field metadata.user_id is not allowed',
+      });
+    }
+    if (jsonByteLength(body) > BYOK_PRIVATE_PROVIDER_EXTRA_BODY_MAX_BYTES) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Extra body fields must be at most ${BYOK_PRIVATE_PROVIDER_EXTRA_BODY_MAX_BYTES} bytes of JSON`,
+      });
+    }
+  }
+);
+
+export const BYOK_PRIVATE_PROVIDER_REMOVE_FROM_BODY_MAX_PATHS = 20;
+
+/** Top-level request fields `remove_from_body` may not delete: the gateway decides them. */
+const BYOK_PRIVATE_PROVIDER_REMOVE_FROM_BODY_RESERVED_FIELDS: ReadonlySet<string> = new Set([
+  'model',
+  'stream',
+]);
+
+/** Request body paths to delete, in the custom LLM `remove_from_body` format. */
+export const ByokPrivateProviderRemoveFromBodySchema = z
+  .array(
+    z
+      .string()
+      .max(200)
+      .pipe(CustomLlmRemoveFromBodyPathSchema)
+      .refine(
+        path => !BYOK_PRIVATE_PROVIDER_REMOVE_FROM_BODY_RESERVED_FIELDS.has(path),
+        'The model and stream fields cannot be removed'
+      )
+  )
+  .max(BYOK_PRIVATE_PROVIDER_REMOVE_FROM_BODY_MAX_PATHS);
+
 /** Lowercase like every gateway model id, without the `:` variant and `~` alias markers. */
 export const ByokPrivateModelIdSchema = z
   .string()
@@ -3466,14 +3600,19 @@ function hasNoUserInfo(url: string): boolean {
   }
 }
 
-/** The API root of a private provider, or of one of its models, without a trailing slash. */
+/**
+ * The API root of a private provider, or of one of its models, without a trailing slash. It may
+ * have a query, such as Azure OpenAI's `?api-version=…`: the gateway inserts the API path before
+ * it (`appendByokPrivateProviderApiPath`).
+ */
 // Plain HTTP is accepted so local development can reach local servers. Deployed gateways refuse
 // non-HTTPS and non-public upstreams at request time (`isUpstreamUrlPolicyEnforced`), as they do
 // for every configurable upstream.
 export const ByokPrivateProviderBaseUrlSchema = z
   .url({ protocol: /^https?$/ })
-  .refine(url => !url.endsWith('/'), 'must not end with a slash')
-  .refine(url => !url.includes('?') && !url.includes('#'), 'must not have a query or fragment')
+  .refine(url => !url.replace(/\?.*$/, '').endsWith('/'), 'must not end with a slash')
+  .refine(url => !url.includes('#'), 'must not have a fragment')
+  .refine(url => !url.endsWith('?'), 'must not end with ?')
   .refine(hasNoUserInfo, 'must not contain a username or password')
   // Nothing substitutes URL templates such as `{model}`; the URL is used verbatim.
   .refine(url => !/[{}]/.test(url), 'must not contain { or }');
@@ -3493,6 +3632,19 @@ const ByokPrivateModelOverridesSchema = z.object({
    * Some upstreams reject the field, so it is sent only when turned on.
    */
   send_prompt_cache_key: z.boolean().optional(),
+  /**
+   * Sends requests to the base URL itself instead of appending `/chat/completions`, `/messages` or
+   * `/responses`, for full deployment URLs such as Azure OpenAI's. The model then supports one API.
+   */
+  disable_url_suffix: z.boolean().optional(),
+  /** Request headers; see `BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES`. A model's replace these. */
+  extra_headers: ByokPrivateProviderExtraHeadersSchema.optional(),
+  /** Fields merged into the request body. A model's replace these. */
+  extra_body: ByokPrivateProviderExtraBodySchema.optional(),
+  /** Request body paths deleted before `extra_body` is merged. A model's replace these. */
+  remove_from_body: ByokPrivateProviderRemoveFromBodySchema.optional(),
+  /** The custom LLM `reasoning_effort_map`, for upstreams that reject some efforts. */
+  reasoning_effort_map: ReasoningEffortMapSchema.optional(),
 });
 
 export const ByokPrivateModelSchema = DirectByokModelSchema.pick({ flags: true })
@@ -3510,6 +3662,19 @@ export const ByokPrivateModelSchema = DirectByokModelSchema.pick({ flags: true }
      * provider model id.
      */
     serve_catalog_models: z.boolean().optional(),
+    /**
+     * The reasoning options clients offer for the model, for models with the `reasoning` flag.
+     * Without them, they are guessed from the model id.
+     */
+    reasoning_options: z
+      .array(ReasoningOptionSchema)
+      .min(1)
+      .max(2)
+      .refine(
+        options => options.every(option => option.type !== 'effort' || option.values.length <= 10),
+        'At most 10 effort values'
+      )
+      .optional(),
   })
   .extend(ByokPrivateModelOverridesSchema.shape);
 
@@ -3527,6 +3692,11 @@ export const ByokPrivateProviderDefinitionSchema = z
     client_provider: CustomLlmProviderSchema,
     reasoning_format: ByokPrivateProviderReasoningFormatSchema,
     send_prompt_cache_key: ByokPrivateModelOverridesSchema.shape.send_prompt_cache_key,
+    disable_url_suffix: ByokPrivateModelOverridesSchema.shape.disable_url_suffix,
+    extra_headers: ByokPrivateModelOverridesSchema.shape.extra_headers,
+    extra_body: ByokPrivateModelOverridesSchema.shape.extra_body,
+    remove_from_body: ByokPrivateModelOverridesSchema.shape.remove_from_body,
+    reasoning_effort_map: ByokPrivateModelOverridesSchema.shape.reasoning_effort_map,
     models: z.array(ByokPrivateModelSchema).min(1).max(BYOK_PRIVATE_PROVIDER_MAX_MODELS),
   })
   .superRefine((definition, ctx) => {
@@ -3551,6 +3721,39 @@ export const ByokPrivateProviderDefinitionSchema = z
           message: `The supported APIs must include ${clientApiKind}, the API clients use`,
         });
       }
+    }
+  })
+  .superRefine((definition, ctx) => {
+    let extraBodyBytes = definition.extra_body ? jsonByteLength(definition.extra_body) : 0;
+    for (const [index, model] of definition.models.entries()) {
+      if (model.extra_body) extraBodyBytes += jsonByteLength(model.extra_body);
+      // The base URL is the request URL of one API only.
+      const disablesUrlSuffix = model.disable_url_suffix ?? definition.disable_url_suffix ?? false;
+      if (disablesUrlSuffix && (model.api_kinds ?? definition.api_kinds).length !== 1) {
+        ctx.addIssue({
+          code: 'custom',
+          path:
+            model.api_kinds || model.disable_url_suffix !== undefined
+              ? ['models', index]
+              : ['api_kinds'],
+          message:
+            'A base URL used as the full request URL supports one API only; select one supported API',
+        });
+      }
+      if (model.reasoning_options && !model.flags?.includes('reasoning')) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['models', index, 'reasoning_options'],
+          message: 'Reasoning options need the Reasoning flag',
+        });
+      }
+    }
+    if (extraBodyBytes > BYOK_PRIVATE_PROVIDER_TOTAL_EXTRA_BODY_MAX_BYTES) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['extra_body'],
+        message: `Extra body fields of the private provider and its models must be at most ${BYOK_PRIVATE_PROVIDER_TOTAL_EXTRA_BODY_MAX_BYTES} bytes of JSON together`,
+      });
     }
   });
 

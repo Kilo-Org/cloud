@@ -13,8 +13,13 @@
  * last 13 months with realistic density and variety across models,
  * providers, features, modes, and projects.
  *
- * The Usage Analytics page reads from Snowflake; no further local steps are
- * needed after inserting records with this script.
+ * The Usage Analytics page reads `usage_hourly`, which the usage-hourly-rollup
+ * cron builds from microdollar_usage. Nothing schedules that cron locally: call
+ * `GET /api/cron/usage-hourly-rollup` with `Authorization: Bearer $CRON_SECRET`
+ * after inserting records. It only builds hours not yet recorded in
+ * `usage_hourly_hours` (and not before USAGE_HOURLY_START in
+ * `src/lib/usage-hourly-rollup.ts`), so records inserted into an hour that was
+ * already built (for example by `pnpm dev:seed usage:usage-rows`) do not show up.
  */
 import { strict as assert } from 'node:assert';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -82,6 +87,6 @@ export async function run(...args: string[]): Promise<void> {
   console.log(`Done. Inserted ${stats.recordCount} usage records.`);
   console.log('');
   console.log(
-    'Usage Analytics reads from Snowflake; point the sandbox env at DBT_BACKEND_SANDBOX to see data.'
+    'Usage Analytics reads usage_hourly: call GET /api/cron/usage-hourly-rollup to build the new hours (hours already recorded in usage_hourly_hours are skipped).'
   );
 }

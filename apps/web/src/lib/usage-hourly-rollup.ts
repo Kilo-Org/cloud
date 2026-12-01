@@ -4,6 +4,7 @@ import { usage_hourly, usage_hourly_hours } from '@kilocode/db/schema';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { HOUR_SETTLE_MS } from '@/lib/leaderboard-usage-hourly-rollup';
+import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 
 /**
  * The first hour built into `usage_hourly`. Hours before it are never built.
@@ -21,6 +22,10 @@ const SLICE_MS = 5 * 60 * 1000;
 // Capping each hour at half the run's budget keeps one slow hour, which a
 // later run would restart from scratch, from starving the hours after it.
 export const HOUR_BUDGET_MS = 100_000;
+// A full hour takes about 22-34s on production, so an hour started with less
+// than this left would likely hit the run deadline and be thrown away, since an
+// hour that is stopped writes nothing and the next run restarts it from scratch.
+export const MIN_HOUR_START_BUDGET_MS = 35_000;
 const SLICE_STATEMENT_TIMEOUT_MS = 60_000;
 // The default 32MB spills the usage-side hash join to disk at a busy hour.
 const SLICE_WORK_MEM = '128MB';
@@ -60,7 +65,7 @@ type Measures = {
 
 type UsageHourlyRow = UsageHourlyKey & Measures;
 
-type SliceAggregateRow = UsageHourlyKey & { unmapped: boolean } & {
+type SliceAggregateRow = UsageHourlyKey & { unmapped: boolean; sales_demo: boolean } & {
   [K in keyof Measures]: string;
 };
 
@@ -110,7 +115,10 @@ async function aggregateSlice(
   // such as anonymous `anon:` usage, is kept with a NULL user so global totals
   // stay complete. Usage whose organization is not in `organizations` comes
   // back with `unmapped` set and is only counted, not stored, so it never turns
-  // into personal usage.
+  // into personal usage. Usage of a sales demo organization, deleted or not,
+  // comes back with `sales_demo` set and is only counted too: it is synthetic,
+  // and the daily demo reset deletes and re-seeds it, which an hour that is
+  // built once cannot follow.
   return await db.transaction(async tx => {
     await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${SLICE_STATEMENT_TIMEOUT_MS}'`));
     await tx.execute(sql.raw(`SET LOCAL work_mem = '${SLICE_WORK_MEM}'`));
@@ -155,6 +163,7 @@ async function aggregateSlice(
         u.user_numeric_id,
         o.organization_numeric_id,
         (slice.organization_id IS NOT NULL AND o.organization_numeric_id IS NULL) AS unmapped,
+        ${isSalesDemoSettings(sql.raw('o.settings'))} AS sales_demo,
         slice.model,
         slice.requested_model,
         slice.auto_model_id,
@@ -204,18 +213,24 @@ function keyOf(row: UsageHourlyKey): string {
 }
 
 /**
- * Merges a slice into `rows` and returns the number of usage rows it skipped
- * and the number it kept without a user.
+ * Merges a slice into `rows` and returns the number of usage rows it skipped,
+ * the number it left out as sales demo usage, and the number it kept without a
+ * user.
  */
 function mergeSlice(
   rows: Map<string, UsageHourlyRow>,
   aggregates: SliceAggregateRow[]
-): { skipped: number; userless: number } {
+): { skipped: number; salesDemo: number; userless: number } {
   let skipped = 0;
+  let salesDemo = 0;
   let userless = 0;
   for (const aggregate of aggregates) {
     if (aggregate.unmapped) {
       skipped += Number(aggregate.request_count);
+      continue;
+    }
+    if (aggregate.sales_demo) {
+      salesDemo += Number(aggregate.request_count);
       continue;
     }
     if (aggregate.user_numeric_id === null) userless += Number(aggregate.request_count);
@@ -244,7 +259,7 @@ function mergeSlice(
       });
     }
   }
-  return { skipped, userless };
+  return { skipped, salesDemo, userless };
 }
 
 type Tx = Parameters<Parameters<DrizzleDatabase['transaction']>[0]>[0];
@@ -299,6 +314,8 @@ export type UsageHourlyHourBuild = {
   rows: number;
   /** Usage rows left out because their organization is not in `organizations`. */
   skippedRows: number;
+  /** Usage rows left out because their organization is a sales demo. */
+  salesDemoRows: number;
   /** Usage rows kept with a NULL user, such as anonymous usage. */
   userlessRows: number;
   durationMs: number;
@@ -333,6 +350,7 @@ export async function rebuildUsageHourlyHour(
   const hourStartMs = Date.parse(hourStart);
   const rows = new Map<string, UsageHourlyRow>();
   let skippedRows = 0;
+  let salesDemoRows = 0;
   let userlessRows = 0;
   let slices = 0;
   let slowestSliceMs = 0;
@@ -363,6 +381,7 @@ export async function rebuildUsageHourlyHour(
       slices++;
       const merged = mergeSlice(rows, aggregates);
       skippedRows += merged.skipped;
+      salesDemoRows += merged.salesDemo;
       userlessRows += merged.userless;
     }
 
@@ -447,6 +466,7 @@ export async function rebuildUsageHourlyHour(
     const build = {
       rows: merged.length,
       skippedRows,
+      salesDemoRows,
       userlessRows,
       durationMs: Date.now() - startedAt,
       slices,
@@ -481,13 +501,18 @@ export type UsageHourlyBuildSummary = {
   overBudget: string[];
   /** Eligible hours not attempted, or cut off by `deadline`, left for the next run. */
   remaining: string[];
-  stoppedBy: 'deadline' | null;
+  /**
+   * Why the run stopped with hours left: `deadline` passed, or less than
+   * `MIN_HOUR_START_BUDGET_MS` remained before it, too little to finish another hour.
+   */
+  stoppedBy: 'deadline' | 'insufficient_budget' | null;
   durationMs: number;
 };
 
 /**
  * Builds the eligible hours that are not recorded in `usage_hourly_hours` yet,
- * newest first, stopping at `deadline`, even partway through an hour.
+ * newest first, stopping at `deadline`, even partway through an hour. An hour
+ * is only started with at least `MIN_HOUR_START_BUDGET_MS` left before it.
  * Newest first means a backlog of missed hours, or of unbuilt months during the
  * backfill, never delays the latest hour. It also finishes whole months newest
  * first, which is how the usage dashboard's coverage grows.
@@ -528,8 +553,13 @@ export async function buildUsageHourlyHours({
   let attempted = 0;
   let stoppedBy: UsageHourlyBuildSummary['stoppedBy'] = null;
   for (const hourStart of toBuild) {
-    if (Date.now() >= deadline) {
+    const budgetMs = deadline - Date.now();
+    if (budgetMs <= 0) {
       stoppedBy = 'deadline';
+      break;
+    }
+    if (budgetMs < MIN_HOUR_START_BUDGET_MS) {
+      stoppedBy = 'insufficient_budget';
       break;
     }
     const hourDeadline = Math.min(deadline, Date.now() + HOUR_BUDGET_MS);

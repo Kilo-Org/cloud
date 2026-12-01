@@ -171,6 +171,10 @@ export type Env = {
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
   /** `on` enforces the synced SSO domain policy at the account import boundary. */
   UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE?: string;
+  /** Exact production registration pairs with approved owned-account evidence. Unset disables continuity. */
+  UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS?: string;
+  /** Digests of the reviewed registration evidence for the registrations this Worker serves. */
+  UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS?: string;
   /**
    * The one app user id the production account read and import admit.
    * This is the same `UTS_ACCOUNT_IMPORT_CANARY_ID` Web uses.

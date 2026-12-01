@@ -584,14 +584,11 @@ DECLARE
   recovery_required boolean;
   ended integer;
   ended_grants integer := 0;
+  ended_families integer := 0;
+  denied_codes integer := 0;
+  removed_codes integer := 0;
   item record;
 BEGIN
-  IF p_revoke_email_access IS NOT TRUE THEN
-    RETURN QUERY SELECT result.outcome, result.error, '[]'::jsonb
-    FROM uts.sync_primary_email_rows(p_environment, p_operation_id, p_subject, p_primary_email,
-      p_actor, p_workload, p_source_version) AS result;
-    RETURN;
-  END IF;
   PERFORM uts.require_inputs('uts.sync_primary_email',
     num_nulls(p_environment, p_operation_id, p_subject, p_primary_email, p_actor, p_workload, p_source_version) = 0);
   PERFORM uts.lock_subject(p_subject);
@@ -602,6 +599,14 @@ BEGIN
     outcome := CASE WHEN recovery_required THEN 'refused' ELSE 'already_applied' END;
     error := CASE WHEN recovery_required THEN 'credential_recovery_required' END;
     RETURN NEXT;
+    RETURN;
+  END IF;
+  -- A committed operation retains its receipt across a flag change. The flag only gates
+  -- the effects of a new operation, never publication of a revocation that already committed.
+  IF p_revoke_email_access IS NOT TRUE THEN
+    RETURN QUERY SELECT result.outcome, result.error, '[]'::jsonb
+    FROM uts.sync_primary_email_rows(p_environment, p_operation_id, p_subject, p_primary_email,
+      p_actor, p_workload, p_source_version) AS result;
     RETURN;
   END IF;
   feed_entries := '[]';
@@ -656,6 +661,25 @@ BEGIN
       SET status = 'revoked', revoked_at = now(), revoke_reason = 'scim_mailbox_move'
       WHERE session.account_id = p_subject AND session.status = 'active'
         AND session.amr && ARRAY['email_link', 'email_code']::uts.auth_method[];
+      FOR item IN
+        SELECT family.id FROM uts.third_party_grant_families AS family
+        WHERE family.account_id = p_subject AND family.status = 'active'
+          AND family.amr && ARRAY['email_link', 'email_code']::uts.auth_method[]
+      LOOP
+        IF uts.end_grant('third_party', item.id, 'scim_mailbox_move') IS NOT NULL THEN
+          ended_families := ended_families + 1;
+        END IF;
+      END LOOP;
+      UPDATE uts.device_codes AS code
+      SET status = 'denied', denied_at = now(), approved_at = NULL, gate_pass_id = NULL,
+        auth_time = NULL, amr = NULL
+      WHERE code.account_id = p_subject AND code.status = 'approved'
+        AND code.amr && ARRAY['email_link', 'email_code']::uts.auth_method[];
+      GET DIAGNOSTICS denied_codes = ROW_COUNT;
+      DELETE FROM uts.authorization_codes AS code
+      WHERE code.account_id = p_subject AND code.status = 'issued'
+        AND code.amr && ARRAY['email_link', 'email_code']::uts.auth_method[];
+      GET DIAGNOSTICS removed_codes = ROW_COUNT;
     END IF;
     feed_entries := uts.feed_entries_of_statement();
     UPDATE uts.subject_operations AS stored SET feed_entries = sync_primary_email.feed_entries,
@@ -663,6 +687,8 @@ BEGIN
     PERFORM uts.write_workload_audit_event(p_environment, 'ai.kilo.uts.primary_email.sessions_revoked',
       3002, 2, p_subject, p_workload, jsonb_build_object('operationId', p_operation_id,
         'endedEmailSessions', ended, 'endedEmailDeviceGrants', ended_grants,
+        'endedEmailThirdPartyFamilies', ended_families, 'deniedEmailDeviceCodes', denied_codes,
+        'removedEmailAuthorizationCodes', removed_codes,
         'recoveryRequired', recovery_required));
   END IF;
   RETURN NEXT;

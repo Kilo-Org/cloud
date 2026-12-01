@@ -1444,13 +1444,14 @@ subject must carry the exact original Web subject as `legacy_provider_subject` a
 verified replacement. Imports older than a credential removal are stale; an import at the same
 version cannot carry the removed method. A removal of an already imported method revokes the
 account's sessions and user credentials and sends the usual sign-in-method notice. With the same
-switch on, an email sync that removes the old email method revokes email-origin browser and
-device sessions and their refresh access without waiting for the removal event. When off, email
-sync keeps its existing behavior. Other methods keep their original cooling-off times. A current
-snapshot with no
-remaining method after a removal, loss of the strongest required proof class, and unproven import
-provenance require recovery, not another retry or an ordinary unblock. Current Web removal events
-attest no deliberate downgrade. A deliberate downgrade requires its own target-bound Tier A flow.
+switch on, an email sync that removes the old email method revokes email-origin sessions and
+refresh credentials and cancels outstanding email-origin device approvals and authorization codes.
+Turning the switch off preserves existing behavior for new events and preserves the revocation
+receipt on a retry of a committed event. Other methods keep their original cooling-off times. A
+current snapshot with no remaining method after a removal, loss of the strongest required proof
+class, and unproven import provenance require recovery, not another retry or an ordinary unblock.
+Current Web removal events attest no deliberate downgrade. A deliberate downgrade requires its
+own target-bound Tier A flow.
 
 **Before enabling migration beyond the canary:** Do not admit migrated traffic solely because
 an import succeeded or an outbox is drained. An asynchronous event cannot protect requests in

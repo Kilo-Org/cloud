@@ -7,6 +7,7 @@ import type {
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
+import { StatementFeedEntriesSchema } from '../../src/revocation/entries';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
 import { TestDatabase, insertGatePass } from './harness';
 
@@ -294,9 +295,10 @@ it('keeps an email-only import closed when the applied batch removes its last cr
     'SELECT credential_recovery_required, feed_entries FROM uts.subject_operations WHERE operation_id = $1',
     [email.body.operation_id]
   );
-  expect(persisted.rows).toEqual([
-    { credential_recovery_required: true, feed_entries: receipt.feedEntries },
-  ]);
+  expect(persisted.rows[0]?.credential_recovery_required).toBe(true);
+  expect(StatementFeedEntriesSchema.parse(persisted.rows[0]?.feed_entries)).toEqual(
+    receipt.feedEntries
+  );
   expect(await act('status', ref)).toMatchObject({ outcome: 'prepared', applied_count: 1 });
   expect(await act('commit', ref)).toMatchObject({ outcome: 'committed', applied_count: 1 });
   const recovered = await owner.query(

@@ -779,7 +779,7 @@ packages/uts-contracts/src/bot-token.ts	112fd3f3884616d62a074d5dc7dc10761a8d9669
 packages/uts-contracts/src/browser-sessions.ts	cb9e40f212c628dd94008e273ea383b5630b2f6765352bd07e613fab262733db	none
 packages/uts-contracts/src/ci.ts	40b9f8b51b6522ad2c19a9d2db5a6aa797f18eec970f93992972552f4ca48371	none
 packages/uts-contracts/src/clients.ts	3df148555f0465dfb765266663113d800d52c11564f2faba11b309eb3db6c253	none
-packages/uts-contracts/src/contracts.test.ts	025f4ca2ebcefd9d523856794a01790a04728f67208ad03bf8f7e05d590efc4b	none
+packages/uts-contracts/src/contracts.test.ts	fefa1c5475daff2f99684d2e4e0d17f0efdbe744be1ee53ed420fc54ff1e4fa7	none
 packages/uts-contracts/src/exchange.ts	de000a5e99c52d657cb6dbc2c74421c6d4aba400c978442866d06a76763d06c9	none
 packages/uts-contracts/src/home-widget.ts	720bb4948e35aaee2491b2916cb7c33649c6e73de6e72a9b30db152d901cb1f5	none
 packages/uts-contracts/src/metadata.ts	0f03ddcb904b53206040ace5066b2963821c4645ce673cd9f4dd903cc2e18530	none
@@ -1567,7 +1567,7 @@ services/uts/test/db/provider-signin.test.ts	a07c0896346c09ef5bd72b9103d06d88463
 services/uts/test/db/revocation-feed.test.ts	a9b4f3573ee7c713af44517a04f9640c768e940c33d8d2d57b8acddaf6269623	none
 services/uts/test/db/schema-drift.test.ts	353b628f7b903b7c19b6fdd253f7308000e79264ef513c19b7ec865f2b190df2	none
 services/uts/test/db/signin.test.ts	295afd6842fabc9f86f4486ee6348a726f7c919c1d0a083c072babba7233b014	none
-services/uts/test/db/subjects.test.ts	03afb5f656e0dd33655e51ce4c7108cfaa46852e335c735df9955e97ecceb08b	none
+services/uts/test/db/subjects.test.ts	01d235fcd70a56a370a4fa42b95b637bfdcdbb4b7ddb5da914b6dfdb72f28e43	none
 services/uts/test/db/third-party.test.ts	079fe2e08d0c2005bec21d8ea5e56883a0766e0828cfc2b94fe2977ce36e181d	none
 services/uts/test/db/web-sessions.test.ts	98dc34f3199b0da0e096b7568e5683ecea0a8beaea519010cef5e911fbda538b	none
 services/uts/test/repo/scope-registry.test.ts	c09e80666890d916469a21d2aae535b7ffa7c2f8c1199b2746e5a8df04a1bd77	none

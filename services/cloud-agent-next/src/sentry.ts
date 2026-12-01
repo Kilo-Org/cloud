@@ -19,7 +19,10 @@ import {
 } from './sentry-identity.js';
 
 export function shouldCaptureCloudAgentException(error: unknown): boolean {
-  if (error instanceof TRPCError) return error.code === 'INTERNAL_SERVER_ERROR';
+  if (error instanceof TRPCError) {
+    if (isNetworkConnectionLost(error.cause)) return false;
+    return error.code === 'INTERNAL_SERVER_ERROR';
+  }
   if (error instanceof HTTPException) return error.status >= 500;
   // A closed client or Durable Object connection is a transport event, not a
   // server fault; the exact platform message is the evidence of the closure.

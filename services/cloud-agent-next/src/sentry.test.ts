@@ -72,6 +72,20 @@ describe('Cloud Agent exception policy', () => {
     expect(shouldCaptureCloudAgentException(new Error('Network connection lost.'))).toBe(false);
   });
 
+  it('does not report a tRPC internal error caused by a lost connection', () => {
+    const error = getTRPCErrorFromUnknown(new Error('Network connection lost.'));
+    expect(error.code).toBe('INTERNAL_SERVER_ERROR');
+    expect(shouldCaptureCloudAgentException(error)).toBe(false);
+  });
+
+  it.each(['Durable Object reset because its code was updated.', 'Unexpected bug'])(
+    'still reports a tRPC internal error caused by %j',
+    message => {
+      const error = getTRPCErrorFromUnknown(new Error(message));
+      expect(shouldCaptureCloudAgentException(error)).toBe(true);
+    }
+  );
+
   it('still reports server faults that resemble a connection loss', () => {
     expect(shouldCaptureCloudAgentException(new Error('Network connection lost'))).toBe(true);
     expect(shouldCaptureCloudAgentException(new Error('Network connection lost. Details'))).toBe(

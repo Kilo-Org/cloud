@@ -387,6 +387,57 @@ describe('control-plane file log archive', () => {
     expect(gunzipSync(body).includes('partial-sensitive-suffix')).toBe(false);
   });
 
+  it.each(['one line', 'multiline secret'] as const)(
+    'finalizes within 2 seconds after excluding oversized log text (%s)',
+    async shape => {
+      const files = await fixture();
+      const nativePath = path.join(files.nativeLogDir, 'opencode.log');
+      const prefix = 'synthetic-hidden-prefix';
+      const suffix = 'synthetic-hidden-suffix';
+      const oversized = 'é.'.repeat(200_000);
+      const secret =
+        shape === 'one line'
+          ? `${prefix}${oversized}${suffix}`
+          : `${prefix}\n${oversized}\n${suffix}`;
+      const log =
+        shape === 'one line' ? secret : `before oversized line\n${secret}\nafter oversized line\n`;
+      expect(Buffer.byteLength(log)).toBeLessThan(1024 * 1024);
+      await writeFile(nativePath, log);
+      let body: Buffer | undefined;
+      const uploader = createControlFileLogUploader({
+        uploadUrl: 'https://control.example/logs',
+        uploadGrant: 'synthetic-grant',
+        environment: shape === 'one line' ? {} : { SYNTHETIC_TOKEN: secret },
+        wrapperLogPath: files.wrapperLogPath,
+        homeRoots: [files.homeRoot],
+        fetch: async (_url, init) => {
+          body = Buffer.from(await new Response(init.body).arrayBuffer());
+          return new Response(null, { status: 204 });
+        },
+      });
+      uploaders.push(uploader);
+
+      const deadlineMs = 2_000;
+      const startedAt = performance.now();
+      await uploader.finalize(deadlineMs);
+      expect(performance.now() - startedAt).toBeLessThan(deadlineMs);
+      if (!body) throw new Error('Expected the final archive before the deadline');
+
+      const tar = gunzipSync(body);
+      for (const fragment of [prefix, suffix, oversized]) {
+        expect(tar.includes(fragment)).toBe(false);
+      }
+      const archive = await extract(body, files.root);
+      const text = archive.get(path.relative(files.homeRoot, nativePath))?.toString();
+      expect(text).toBe(
+        '[TRUNCATED: log text suppressed because a retained line exceeds the limit]\n'
+      );
+      expect(archive.get('kilocode-control-wrapper.log')?.toString()).toBe(
+        'control-plane session started\n'
+      );
+    }
+  );
+
   it('bounds file count and still captures an oversized wrapper log', async () => {
     const files = await fixture();
     await writeFile(

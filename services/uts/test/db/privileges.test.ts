@@ -708,6 +708,7 @@ describe('functions', () => {
       { routine: 'exchange_device_code', grantee: 'uts_app' },
       { routine: 'exchange_home_widget_grant', grantee: 'uts_app' },
       { routine: 'exchange_web_code', grantee: 'uts_app' },
+      { routine: 'exchange_web_recovery_code', grantee: 'uts_app' },
       { routine: 'exempt_code_attestation', grantee: 'uts_app' },
       { routine: 'extend_third_party_client', grantee: 'uts_app' },
       { routine: 'feed_entries_of_statement', grantee: 'uts_app' },

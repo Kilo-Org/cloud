@@ -20,7 +20,10 @@ import {
   type CreateOrUpdateUserArgs,
   type DifferentOAuthFailure,
 } from '@/lib/user';
-import { recordAcceptedUtsAccountImport } from '@/lib/auth/uts-account-import';
+import {
+  recordAcceptedUtsAccountImport,
+  settleExpiredUtsAuthHandoffs,
+} from '@/lib/auth/uts-account-import';
 import { hashOpaqueSecret } from './secret-hash';
 
 const useSecureCookies = NEXTAUTH_URL?.startsWith('https://') ?? false;
@@ -80,9 +83,30 @@ export async function cleanupExpiredPendingAuthLinks(): Promise<number> {
   const result = await db
     .delete(pending_auth_links)
     .where(sql`${pending_auth_links.expires_at} < NOW() - INTERVAL '1 day'`);
-  await db
-    .delete(uts_auth_import_handoffs)
-    .where(sql`${uts_auth_import_handoffs.expires_at} < NOW()`);
+  await settleExpiredUtsAuthHandoffs();
+  // Expiring a receipt removes its staged data, not the last unresolved mailbox fence.
+  // Keep only the newest expired fence per linked method until a newer proof supersedes it.
+  await db.execute(sql`
+    UPDATE ${uts_auth_import_handoffs} SET observation = NULL, settlement = NULL
+    WHERE id IN (
+      SELECT id FROM ${uts_auth_import_handoffs}
+      WHERE expires_at <= now() AND receipt_at IS NOT NULL
+        AND (observation IS NOT NULL OR settlement IS NOT NULL)
+      ORDER BY expires_at LIMIT 128
+    )
+  `);
+  await db.execute(sql`
+    DELETE FROM ${uts_auth_import_handoffs} WHERE id IN (
+      SELECT h.id FROM ${uts_auth_import_handoffs} AS h
+      WHERE h.expires_at <= now() AND h.settlement IS NULL AND (h.receipt_at IS NULL OR EXISTS (
+        SELECT 1 FROM ${uts_auth_import_handoffs} AS newer
+        WHERE newer.expires_at <= now() AND newer.receipt_provider = h.receipt_provider
+          AND newer.receipt_method = h.receipt_method
+          AND (newer.receipt_at, newer.id) > (h.receipt_at, h.id)
+      ))
+      ORDER BY h.expires_at LIMIT 128
+    )
+  `);
 
   return result.rowCount ?? 0;
 }

@@ -1,7 +1,12 @@
 import 'server-only';
 import { createHash } from 'node:crypto';
-import { eq } from 'drizzle-orm';
-import { kilocode_users, passkey_credentials, user_auth_provider } from '@kilocode/db/schema';
+import { and, eq, isNotNull, sql } from 'drizzle-orm';
+import {
+  kilocode_users,
+  passkey_credentials,
+  user_auth_provider,
+  uts_auth_import_handoffs as proofHolds,
+} from '@kilocode/db/schema';
 import {
   isSoftDeletedBlockedReason,
   isDeletionInProgressBlockedReason,
@@ -34,7 +39,7 @@ import {
   loadImportContinuity,
 } from './account-import-provider-registration';
 import { utsAccountOperator } from './account-operator';
-import { utsAuthMethodProofSchema } from './auth-method-proof';
+import { MAILBOX_OBSERVATION_WINDOW_MS, utsAuthMethodProofSchema } from './auth-method-proof';
 
 type ImportedIdentity = AccountImportRequest['verified_identities'][number];
 
@@ -63,6 +68,7 @@ export type AccountSnapshotRefusal =
         | 'invalid_primary_email'
         | 'sso_domain_required'
         | 'sso_policy_misconfigured'
+        | 'mailbox_proof_pending'
         | 'too_many_identities'
         | 'too_many_passkeys'
         | 'unsupported_passkey';
@@ -252,11 +258,43 @@ export async function loadUtsAccountSnapshot(
       if (methods.length > 32) {
         return { outcome: 'unsupported_snapshot', reason: 'too_many_identities' } as const;
       }
+      const holds = await tx
+        .select({
+          provider: proofHolds.receipt_provider,
+          method: proofHolds.receipt_method,
+          pending: sql<boolean>`bool_or(${proofHolds.hold_until} > now())`,
+          observedAt: sql<string>`max(${proofHolds.receipt_at})::text`,
+        })
+        .from(proofHolds)
+        .where(
+          and(
+            eq(proofHolds.user_id, userId),
+            eq(proofHolds.cancelled, false),
+            isNotNull(proofHolds.receipt_at)
+          )
+        )
+        .groupBy(proofHolds.receipt_provider, proofHolds.receipt_method);
+      if (holds.some(hold => hold.pending)) {
+        return { outcome: 'unsupported_snapshot', reason: 'mailbox_proof_pending' } as const;
+      }
       const identities: ImportedIdentity[] = [];
       for (const row of methods) {
         const identity = identityFor(row, continuity);
         if (typeof identity === 'string') {
           return { outcome: 'unsupported_snapshot', reason: identity } as const;
+        }
+        const hold = holds.find(
+          candidate =>
+            candidate.provider === row.provider && candidate.method === row.provider_account_id
+        );
+        const proof = hold && utsAuthMethodProofSchema.safeParse(row.uts_import_proof).data;
+        if (
+          hold &&
+          (!proof ||
+            Date.parse(proof.observedAt) <=
+              Date.parse(hold.observedAt) + MAILBOX_OBSERVATION_WINDOW_MS)
+        ) {
+          identity.verified_email = null;
         }
         identities.push(identity);
       }

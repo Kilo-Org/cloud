@@ -13595,9 +13595,44 @@ export const uts_auth_import_handoffs = web_uts_import_schema.table(
     settlement: jsonb(),
     expires_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
     cancelled: boolean().notNull().default(false),
+    receipt_provider: text().$type<AuthProviderId>(),
+    receipt_method: text(),
+    receipt_at: timestamp({ withTimezone: true, mode: 'string' }),
+    receipt_order: text(),
+    hold_until: timestamp({ withTimezone: true, mode: 'string' }),
   },
   table => [
     index('IDX_uts_auth_import_handoffs_expiry').on(table.expires_at),
     index('IDX_uts_auth_import_handoffs_user').on(table.user_id),
+    index('IDX_uts_auth_import_handoffs_method').on(
+      table.receipt_provider,
+      table.receipt_method,
+      table.receipt_at
+    ),
+    foreignKey({
+      name: 'FK_uts_auth_import_handoffs_method',
+      columns: [table.receipt_provider, table.receipt_method],
+      foreignColumns: [user_auth_provider.provider, user_auth_provider.provider_account_id],
+    }).onDelete('cascade'),
+  ]
+);
+
+export const uts_mailbox_proof_corrections = web_uts_import_schema.table(
+  'uts_mailbox_proof_corrections',
+  {
+    id: uuid().defaultRandom().primaryKey(),
+    user_id: text().notNull(),
+    provider: text().notNull().$type<AuthProviderId>(),
+    provider_account_id: text().notNull(),
+    expected_verified_email: text().notNull(),
+    observed_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+  },
+  table => [
+    index('IDX_uts_mailbox_proof_corrections_user').on(table.user_id),
+    foreignKey({
+      name: 'FK_uts_mailbox_proof_corrections_method',
+      columns: [table.provider, table.provider_account_id],
+      foreignColumns: [user_auth_provider.provider, user_auth_provider.provider_account_id],
+    }).onDelete('cascade'),
   ]
 );

@@ -1241,7 +1241,7 @@ describe('sign-in audit rows', () => {
     } as never);
   }
 
-  it('uses receipt order when the clock is fixed and an older Workspace callback stalls in settlement', async () => {
+  it('keeps a newer Workspace withdrawal when an older receipt reserves last at the same clock tick', async () => {
     process.env.UTS_ACCOUNT_IMPORT_RECORD_PROOF = 'on';
     process.env.UTS_ACCOUNT_IMPORT_LAZY = 'off';
     const user = await insertTestUser({ google_user_email: 'google-recorder@example.test' });
@@ -1282,18 +1282,35 @@ describe('sign-in audit rows', () => {
     const newer = callback();
     const fixedTime = new Date().toISOString();
     const clock = jest.spyOn(Date.prototype, 'toISOString').mockReturnValue(fixedTime);
+    const allowReservation = Promise.withResolvers<void>();
+    const transaction = db.transaction.bind(db);
+    const holdReservation = jest
+      .spyOn(db, 'transaction')
+      .mockImplementationOnce((...args) =>
+        allowReservation.promise.then(() => transaction(...args))
+      );
     setValidTurnstileCookie();
     const olderResult = signIn(older);
     try {
       await stalled.promise;
-      expect(older.account && (await utsAuthMethodReceipt(older.account))).toMatchObject({
-        observedAt: fixedTime,
-        receiptOrder: expect.any(String),
-      });
+      expect(holdReservation).toHaveBeenCalledTimes(1);
+      holdReservation.mockRestore();
       setValidTurnstileCookie();
       await expect(signIn(newer)).resolves.toBe(true);
       await issueSession(newer);
+      const newerReceipt = newer.account && (await utsAuthMethodReceipt(newer.account));
+      expect(newerReceipt).toMatchObject({
+        observedAt: fixedTime,
+        receiptOrder: expect.any(String),
+      });
+      allowReservation.resolve();
+      const olderReceipt = older.account && (await utsAuthMethodReceipt(older.account));
+      if (!olderReceipt?.receiptOrder || !newerReceipt?.receiptOrder)
+        throw Error('Missing receipts');
+      expect(BigInt(olderReceipt.receiptOrder)).toBeGreaterThan(BigInt(newerReceipt.receiptOrder));
     } finally {
+      holdReservation.mockRestore();
+      allowReservation.resolve();
       release.resolve();
       try {
         await expect(olderResult).resolves.toBe(true);

@@ -6,14 +6,19 @@ import {
   user_auth_provider,
   uts_account_import_outbox,
   uts_auth_import_handoffs,
+  uts_mailbox_proof_corrections,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { loadUtsAccountSnapshot } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import {
   discardUtsAuthHandoff,
+  noteUtsAuthMethodReceipt,
   observeUtsAuthMethod,
   recordAcceptedUtsAccountImport,
   scheduleUtsAuthObservation,
+  settleExpiredUtsAuthHandoffs,
+  utsAuthMethodReceipt,
   verifiedGitHubPrimary,
 } from './uts-account-import';
 
@@ -403,3 +408,106 @@ it('keeps proof and accepted settlement available when their joined transaction 
     await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
   }
 });
+
+it.each([false, true])(
+  'fences an older mailbox proof and records its withdrawal (already imported: %s)',
+  async imported => {
+    process.env.UTS_ACCOUNT_IMPORT_LAZY = 'on';
+    const user = await insertTestUser({ google_user_email: mailbox });
+    const account = { ...githubAccount };
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: user.id,
+      provider: 'github',
+      provider_account_id: account.providerAccountId,
+      email: mailbox,
+      avatar_url: '',
+      uts_import_proof: {
+        provider: 'github',
+        providerAccountId: account.providerAccountId,
+        subject: account.providerAccountId,
+        issuer: 'https://github.com/login/oauth',
+        clientId: 'local-github-registration',
+        verifiedEmail: mailbox,
+        observedAt: new Date(Date.now() - 30000).toISOString(),
+      },
+    });
+    try {
+      expect(await loadUtsAccountSnapshot(user.id)).toMatchObject({ outcome: 'snapshot' });
+      if (imported) {
+        await recordAcceptedUtsAccountImport(user.id, github);
+        await db
+          .update(uts_account_import_outbox)
+          .set({ status: 'completed' })
+          .where(eq(uts_account_import_outbox.user_id, user.id));
+      }
+      const id = noteUtsAuthMethodReceipt(account);
+      const current = await utsAuthMethodReceipt(account);
+      if (!id || !current) throw Error('Missing primary receipt');
+      await recordAcceptedUtsAccountImport(user.id, github, id);
+      expect(await loadUtsAccountSnapshot(user.id)).toEqual({
+        outcome: 'unsupported_snapshot',
+        reason: 'mailbox_proof_pending',
+      });
+      await db
+        .update(uts_auth_import_handoffs)
+        .set({ hold_until: sql`now() - interval '1 second'` })
+        .where(eq(uts_auth_import_handoffs.id, id));
+      expect(await loadUtsAccountSnapshot(user.id)).toMatchObject({
+        outcome: 'unverified_primary_email',
+      });
+      if (imported) {
+        await scheduleUtsAuthObservation(id, user.id, () =>
+          observeUtsAuthMethod(
+            github,
+            account,
+            githubProfile,
+            async () => [{ ...primary, verified: false }],
+            current
+          )
+        );
+      } else {
+        await db
+          .update(uts_auth_import_handoffs)
+          .set({ expires_at: sql`now() - interval '1 second'` })
+          .where(eq(uts_auth_import_handoffs.id, id));
+        await settleExpiredUtsAuthHandoffs();
+      }
+      const [method] = await db
+        .select()
+        .from(user_auth_provider)
+        .where(eq(user_auth_provider.kilo_user_id, user.id));
+      expect(method).toMatchObject({
+        provider_account_id: account.providerAccountId,
+        uts_import_proof: { observedAt: current.observedAt },
+      });
+      const correction = await db.query.uts_mailbox_proof_corrections.findFirst({
+        where: eq(uts_mailbox_proof_corrections.user_id, user.id),
+      });
+      expect(correction).toMatchObject({
+        provider: 'github',
+        provider_account_id: account.providerAccountId,
+        expected_verified_email: mailbox,
+      });
+      expect(
+        await db.query.uts_account_import_outbox.findFirst({
+          where: eq(uts_account_import_outbox.user_id, user.id),
+        })
+      ).toMatchObject({ status: imported ? 'completed' : 'pending' });
+      await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+      expect(
+        await db.query.uts_mailbox_proof_corrections.findFirst({
+          where: eq(uts_mailbox_proof_corrections.user_id, user.id),
+        })
+      ).toBeUndefined();
+    } finally {
+      await db
+        .delete(uts_auth_import_handoffs)
+        .where(eq(uts_auth_import_handoffs.user_id, user.id));
+      await db
+        .delete(uts_account_import_outbox)
+        .where(eq(uts_account_import_outbox.user_id, user.id));
+      await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+    }
+  }
+);

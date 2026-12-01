@@ -279,6 +279,7 @@ describe('refresh terminal classification', () => {
   });
 
   it('scopes a refusal to the session that owned it when the epoch moves mid-clear', async () => {
+    const events = recordEvents();
     store.set(AUTH_TOKEN_KEY, 'dead-token');
     store.set(REFRESH_TOKEN_KEY, 'dead-refresh');
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
@@ -315,5 +316,20 @@ describe('refresh terminal classification', () => {
     // The handler's guard reads exactly this: the refusal is stale, so it must
     // not sign out the session that replaced it.
     expect(isCurrentAuthEpoch(ownedEpoch)).toBe(false);
+
+    // The stale refusal must not have spent the new session's report: a later
+    // refusal of the same class in the replacing session files its own event.
+    store.set(AUTH_TOKEN_KEY, 'next-token');
+    store.set(REFRESH_TOKEN_KEY, 'next-refresh');
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json({ error: 'INVALID_REFRESH_TOKEN' }, { status: 401 })
+    );
+    const replacing = await performRefresh();
+
+    expect(replacing.kind).toBe('refused');
+    expect(events.map(event => event.fingerprint)).toEqual([
+      ['auth-terminal', '/api/auth/native/refresh', '401'],
+      ['auth-terminal', '/api/auth/native/refresh', '401'],
+    ]);
   });
 });

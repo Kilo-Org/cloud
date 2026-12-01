@@ -215,20 +215,39 @@ describe('findUpstreamUrlViolation', () => {
   }, 15_000);
 
   it('reports dns_lookup_failed when the retry runs into the deadline', async () => {
-    const resolve = jest
-      .fn((_hostname: string, _signal: AbortSignal) => new Promise<string[]>(() => {}))
-      .mockImplementationOnce(async () => {
-        await after(4_800);
-        throw new Error('getaddrinfo EAI_AGAIN');
-      });
-    const startedAt = performance.now();
+    jest.useFakeTimers();
+    const deadline = jest.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException('Deadline exceeded', 'TimeoutError')), ms);
+      return controller.signal;
+    });
+    try {
+      const stalled = Promise.withResolvers<string[]>().promise;
+      const resolve = jest
+        .fn((_hostname: string, _signal: AbortSignal) => stalled)
+        .mockImplementationOnce(async () => {
+          await after(4_800);
+          throw new Error('getaddrinfo EAI_AGAIN');
+        });
+      const pending = check('https://slow.example.com/v1', resolve);
 
-    await expect(check('https://slow.example.com/v1', resolve)).resolves.toEqual(
-      rejectedUrl('dns_lookup_failed')
-    );
-    expect(resolve).toHaveBeenCalledTimes(2);
-    expect(performance.now() - startedAt).toBeLessThan(6_500);
-  }, 15_000);
+      await jest.advanceTimersByTimeAsync(4_899);
+      expect(resolve).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(resolve).toHaveBeenCalledTimes(2);
+      const [, retrySignal] = resolve.mock.calls[1];
+      expect(retrySignal.aborted).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(100);
+      await expect(pending).resolves.toEqual(rejectedUrl('dns_lookup_failed'));
+      expect(retrySignal.aborted).toBe(true);
+      expect(deadline).toHaveBeenCalledTimes(1);
+      expect(deadline).toHaveBeenCalledWith(5_000);
+    } finally {
+      deadline.mockRestore();
+      jest.useRealTimers();
+    }
+  });
 
   it('rejects with the abort reason as soon as the signal aborts during a lookup', async () => {
     const resolve = neverResolves();

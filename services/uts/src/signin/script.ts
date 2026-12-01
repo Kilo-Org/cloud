@@ -208,6 +208,13 @@ const SCRIPT = `'use strict';
           showUnavailable();
           return;
         }
+        const previousSignIn = id === 'passkey-sign-in' && document.getElementById('previous-sign-in');
+        if (previousSignIn && error instanceof Error && error.message === 'unknown_passkey') {
+          previousSignIn.hidden = false;
+          status('Use your previous sign-in method once to move your account.');
+          element.disabled = false;
+          return;
+        }
         status('That did not work: ' + (error instanceof Error ? error.message : 'failed'));
         element.disabled = false;
       }

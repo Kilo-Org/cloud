@@ -6,6 +6,8 @@ import {
   UTS_APP_EVENTS_SCOPE,
   UTS_AUTHORITY_SCOPE,
   UTS_BOT_TOKEN_MINT_SCOPE,
+  UTS_GUIDED_CLAIM_SCOPE,
+  UTS_GUIDED_START_SCOPE,
   UTS_INTERNAL_WORKLOADS,
   UTS_SUBJECT_OPERATIONS,
   UTS_TOKEN_EXCHANGE_ACTOR,
@@ -61,6 +63,9 @@ function internalAdmission(
   routeScope: string,
   tokenScope: string
 ): boolean {
+  if (routeScope === UTS_GUIDED_START_SCOPE || routeScope === UTS_GUIDED_CLAIM_SCOPE) {
+    return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
+  }
   if (STS_CALLER_WORKLOADS[environment].internal.includes(workload)) return true;
   return (
     environment === 'production' &&
@@ -86,6 +91,8 @@ const UTS_STS_SCOPES = [
     UTS_ACCOUNT_IMPORT_SCOPE,
     UTS_ACCOUNT_CHECK_SCOPE,
     UTS_AUTHORITY_SCOPE,
+    UTS_GUIDED_START_SCOPE,
+    UTS_GUIDED_CLAIM_SCOPE,
     UTS_APP_EVENTS_SCOPE,
     UTS_BOT_TOKEN_MINT_SCOPE,
   ]),

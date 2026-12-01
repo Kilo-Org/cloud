@@ -29,6 +29,7 @@ import { noticesAccess } from './notices/store';
 import { type UtsSecrets, requestSecrets } from './secrets';
 import { noticeEmailTransport, platformFetch } from './signin/email/delivery';
 import type { SignInMailer } from './signin/email/mailer';
+import { handleGuidedInternalRequest } from './signin/guided-routes';
 import { mailSettingsFor } from './signin/providers/config';
 import { subjectDeps } from './subjects/deps';
 import { handleInternalRequest } from './subjects/routes';
@@ -225,9 +226,19 @@ export async function handleRequest(
     environment: config.environment,
     appUserId: env.UTS_ACCOUNT_IMPORT_CANARY_ID ?? null,
   };
+  if (config.guidedMigration !== undefined) {
+    const guided = await handleGuidedInternalRequest(
+      request,
+      pathname,
+      mint.serviceTokens,
+      async () => (oauth.kind === 'ready' ? (await oauth.deps.secretDeps()).signIn.methods : null)
+    );
+    if (guided !== null) return guided;
+  }
   const internal = await handleInternalRequest(request, pathname, {
     authoritySyncEnabled: env.UTS_AUTHORITY_SYNC_MODE === 'on',
     bulkImportEnabled: env.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on',
+    credentialRemovalEnabled: env.UTS_CREDENTIAL_REMOVAL_SYNC_MODE === 'on',
     serviceTokens: mint.serviceTokens,
     canary,
     subjects: subjectDeps(env, ctx, config),

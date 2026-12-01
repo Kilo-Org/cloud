@@ -11,7 +11,8 @@ import {
   type SignInMethods,
   flowBinder,
   logSignInOutcome,
-  newAccountId,
+  guidedMigrationPage,
+  legacyNewAccountId,
   readForm,
   refusalPage,
   returnPathOf,
@@ -334,7 +335,7 @@ export async function handleEmailRequest(
           codeHash,
           sessionTokenHash,
           network,
-          newAccountId: newAccountId(),
+          newAccountId: legacyNewAccountId(methods.config),
         })
       );
     } catch (error) {
@@ -344,6 +345,7 @@ export async function handleEmailRequest(
       const back = await openReturnPath(hashKey, result.returnTo);
       return signedInRedirect(sessionToken, back.returnTo, back.cookies);
     }
+    if (result.outcome === 'migration_required') return guidedMigrationPage(methods.config);
     logSignInOutcome('email_code', null, result.outcome);
     if (result.outcome === 'invalid_code') {
       const message =
@@ -401,7 +403,7 @@ export async function handleEmailRequest(
         otherBrowser: form.get('other_browser') === 'confirmed',
         sessionTokenHash,
         network,
-        newAccountId: newAccountId(),
+        newAccountId: legacyNewAccountId(methods.config),
       })
     );
   } catch (error) {
@@ -413,6 +415,14 @@ export async function handleEmailRequest(
       `${emailCookieName(linkHash)}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`,
       ...back.cookies,
     ]);
+  }
+  if (result.outcome === 'migration_required') {
+    const response = guidedMigrationPage(methods.config);
+    response.headers.append(
+      'Set-Cookie',
+      `${emailCookieName(linkHash)}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`
+    );
+    return response;
   }
   logSignInOutcome('email_link', null, result.outcome);
   if (result.outcome === 'confirm_other_browser') {

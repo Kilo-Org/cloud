@@ -454,7 +454,10 @@ describe('import, authority sync and app events', () => {
         canary: { environment: 'production', appUserId: null },
       };
       expect(
-        await call(post('/internal/accounts/import', importBody, 'web uts:accounts.import'), bulkDeps)
+        await call(
+          post('/internal/accounts/import', importBody, 'web uts:accounts.import'),
+          bulkDeps
+        )
       ).toMatchObject({ status: 200, body: { outcome: 'imported', account_id: 'oauth/google:1' } });
       expect(
         await call(post('/internal/accounts/import', importBody, 'web uts:accounts.import'), {

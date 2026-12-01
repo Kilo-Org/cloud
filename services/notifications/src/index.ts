@@ -19,12 +19,16 @@ import {
   observeInternalAuth,
   type InternalAuthAnalyticsBinding,
 } from '@kilocode/worker-utils/internal-auth-observation';
-import { STS_NOTIFICATIONS_INTERNAL_CALL } from '@kilocode/sts-contracts';
+import {
+  STS_NOTIFICATIONS_INTERNAL_CALL,
+  STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
+} from '@kilocode/sts-contracts';
 import {
   createInternalServiceReceiver,
   type InternalReceiverEnv,
   type InternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
+import { base64urlToBytes } from '@kilocode/worker-utils/base64url';
 import { useWorkersLogger } from 'workers-tagged-logger';
 
 import {
@@ -135,7 +139,7 @@ async function hasValidInternalSecret(
     env: Env & { INTERNAL_AUTH_COUNTER?: InternalAuthAnalyticsBinding };
     executionCtx: SecretsExecutionContext;
   },
-  route: Extract<GuardRoute, 'dispatch' | 'glanceable_refresh'>
+  route: Extract<GuardRoute, 'dispatch' | 'low_balance_dispatch' | 'glanceable_refresh'>
 ): Promise<boolean> {
   const provided = c.req.header('X-Internal-Secret');
   const labels = {
@@ -183,7 +187,7 @@ async function hasValidInternalSecret(
   return true;
 }
 
-/** The two routes the web app calls here: one scope, sent only by the `web` workload. */
+/** The routes the web app calls here: one scope, sent only by the `web` workload. */
 const WEB_ROUTES = {
   dispatch: {
     label: 'dispatch',
@@ -199,14 +203,65 @@ const WEB_ROUTES = {
   },
 } as const satisfies Record<string, InternalRouteContract>;
 
+/**
+ * The AI gateway's organization low-balance push (`dispatchLowBalancePush` in
+ * `packages/web-shared/src/lib/notifications-worker-client.ts`): the same
+ * `/internal/v1/dispatch` path and request shape the web app sends every kind on, but a
+ * different registered scope and caller. It is admitted for `kind: 'low_balance'` only.
+ */
+const LOW_BALANCE_DISPATCH_ROUTE = {
+  label: 'low_balance_dispatch',
+  scope: STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH.scope,
+  workloads: ['ai-gateway'],
+  legacyHeader: 'X-Internal-Secret',
+} as const satisfies InternalRouteContract;
+
+type DispatchRoute = typeof WEB_ROUTES.dispatch | typeof LOW_BALANCE_DISPATCH_ROUTE;
+
 const internalReceiver = createInternalServiceReceiver({
   receiver: 'notifications',
   audience: STS_NOTIFICATIONS_INTERNAL_CALL.audience,
-  routes: Object.values(WEB_ROUTES),
+  // Both dispatch contracts share one path; the metadata names both scopes a client may ask
+  // for, and `admit` verifies exactly the one contract its request selected.
+  routes: [WEB_ROUTES.dispatch, WEB_ROUTES.glanceableRefresh, LOW_BALANCE_DISPATCH_ROUTE],
   // The origin root's metadata names the UTS user tokens below; this resource's STS metadata
   // moves to its own path (RFC 9728 section 3.1).
   resourcePath: '/internal',
 });
+
+/**
+ * The `scope` claim of a bearer, read without verification only to choose which contract
+ * verifies it. A forged or missing hint picks a contract that then refuses the token: every
+ * acceptance still comes from the verifier's signature, issuer, environment, audience, expiry,
+ * scope and workload checks, so this picks between two authorized contracts and never adds one.
+ */
+function bearerScopeClaim(request: Request): string | null {
+  const authorization = request.headers.get('authorization');
+  if (authorization === null) return null;
+  const [scheme, token] = authorization.split(' ');
+  if (scheme?.toLowerCase() !== 'bearer' || token === undefined || token === '') return null;
+  const payload = token.split('.')[1];
+  if (payload === undefined) return null;
+  try {
+    const claims: unknown = JSON.parse(new TextDecoder().decode(base64urlToBytes(payload)));
+    if (typeof claims !== 'object' || claims === null || !('scope' in claims)) return null;
+    return typeof claims.scope === 'string' ? claims.scope : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The contract that admits one `/internal/v1/dispatch` request. The web app's requests carry
+ * `notifications:internal.call` for every kind; the AI gateway's low-balance push carries
+ * `notifications:low-balance.dispatch`. A legacy request (no `Authorization`) keeps the web
+ * contract, whose legacy check is the same shared-secret read as before.
+ */
+function dispatchRouteFor(request: Request): DispatchRoute {
+  return bearerScopeClaim(request) === LOW_BALANCE_DISPATCH_ROUTE.scope
+    ? LOW_BALANCE_DISPATCH_ROUTE
+    : WEB_ROUTES.dispatch;
+}
 
 /**
  * `INTERNAL_CREDENTIAL_ACCEPT` selects the shared secret, an STS token or either. Null admits the
@@ -218,7 +273,7 @@ async function webInternalAdmission(
     env: Env & { INTERNAL_AUTH_COUNTER?: InternalAuthAnalyticsBinding };
     executionCtx: SecretsExecutionContext;
   },
-  route: (typeof WEB_ROUTES)[keyof typeof WEB_ROUTES]
+  route: (typeof WEB_ROUTES)[keyof typeof WEB_ROUTES] | DispatchRoute
 ): Promise<Response | null> {
   const receiverEnv: Env & InternalReceiverEnv = c.env;
   return internalReceiver.admit(
@@ -247,7 +302,8 @@ app.get(internalReceiver.metadataPath, c => {
 // security-finding). Intentionally outside `/v1/*` so user-JWT auth
 // middleware does not apply.
 app.post('/internal/v1/dispatch', async c => {
-  const refusal = await webInternalAdmission(c, WEB_ROUTES.dispatch);
+  const route = dispatchRouteFor(c.req.raw);
+  const refusal = await webInternalAdmission(c, route);
   if (refusal !== null) return refusal;
 
   const body: unknown = await c.req.json().catch(() => null);
@@ -258,6 +314,22 @@ app.post('/internal/v1/dispatch', async c => {
   const parsed = internalDispatchRequestSchema.safeParse(body);
   if (!parsed.success) {
     return c.json({ error: 'Invalid body' }, 400);
+  }
+
+  // The AI gateway's registered scope names one alert, not the dispatch route: its token
+  // authorizes the organization low-balance push and nothing else.
+  if (route === LOW_BALANCE_DISPATCH_ROUTE && parsed.data.kind !== 'low_balance') {
+    console.warn(
+      JSON.stringify({
+        event: 'notifications_dispatch_kind_refused',
+        route: LOW_BALANCE_DISPATCH_ROUTE.label,
+        kind: parsed.data.kind,
+      })
+    );
+    return c.json(
+      { error: 'insufficient_scope', scope: LOW_BALANCE_DISPATCH_ROUTE.scope },
+      { status: 403, headers: { 'cache-control': 'no-store' } }
+    );
   }
 
   // Staging push gate (`lib/push-gate.ts`): no database client and no

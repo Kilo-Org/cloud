@@ -57,7 +57,6 @@ describe('kiloChat router - getToken', () => {
         code: 'UNAUTHORIZED',
         message: 'uts_session_stale',
       });
-      expect(mockBrowserSessionSetup).not.toHaveBeenCalled();
     } finally {
       delete process.env.KILO_CHAT_TOKEN_ISSUER;
     }

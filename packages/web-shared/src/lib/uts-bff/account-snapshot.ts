@@ -29,7 +29,11 @@ import {
   type ContinuityProof,
   type ProviderContinuityRefusal,
 } from './account-import-provider-continuity';
-import { continuityContextFromEnv } from './account-import-provider-registration';
+import {
+  continuityContextFromEnv,
+  loadImportContinuity,
+} from './account-import-provider-registration';
+import { utsAccountOperator } from './account-operator';
 import { utsAuthMethodProofSchema } from './auth-method-proof';
 
 type ImportedIdentity = AccountImportRequest['verified_identities'][number];
@@ -80,6 +84,7 @@ function continuityProofFor(stored: unknown): ContinuityProof | null {
     verifiedEmail: proof.verifiedEmail,
     workosConnectionId: proof.workosConnectionId ?? null,
     workosOrganizationId: proof.workosOrganizationId ?? null,
+    sourceEnvironment: proof.sourceEnvironment,
     observedAt: proof.observedAt,
   };
 }
@@ -94,11 +99,13 @@ function identityFor(
     | 'created_at'
     | 'uts_import_proof'
   >,
-  storedProof: unknown,
   continuity: ContinuityContext
 ): ImportedIdentity | IdentityRefusal {
   const { provider } = row;
-  if (isContinuityProvider(provider)) {
+  if (
+    isContinuityProvider(provider) &&
+    (provider !== 'gitlab' || continuity.approvedProviders.has(provider))
+  ) {
     // Approval is the only switch for continuity. Without it, keep the exact pre-PR reason
     // codes so flag-off refusal telemetry and dashboards do not change.
     if (!continuity.approvedProviders.has(provider)) {
@@ -111,7 +118,7 @@ function identityFor(
         email: row.email,
         createdAt: new Date(row.created_at).toISOString(),
       },
-      continuityProofFor(storedProof),
+      continuityProofFor(row.uts_import_proof),
       continuity
     );
     if (decision.status === 'importable') return decision.identity;
@@ -138,6 +145,7 @@ function identityFor(
     const verified = proof?.verifiedEmail ? getDeliveredEmailAddress(proof.verifiedEmail) : null;
     if (
       proof?.provider === provider &&
+      (continuity.sourceEnvironment !== 'production' || proof.sourceEnvironment === 'production') &&
       proof.providerAccountId === subject &&
       proof.subject === subject &&
       verified !== null &&
@@ -181,6 +189,10 @@ export async function loadUtsAccountSnapshot(
   userId: string,
   mode: 'manual' | 'bulk' = 'manual'
 ): Promise<{ outcome: 'snapshot'; snapshot: AccountImportRequest } | AccountSnapshotRefusal> {
+  const continuity = await loadImportContinuity(
+    continuityContextFromEnv(process.env, { openai: OPENAI_ISSUER, claude: CLAUDE_OIDC_ISSUER }),
+    utsAccountOperator.readImportContinuity
+  );
   return db.transaction(
     async tx => {
       const user = await tx.query.kilocode_users.findFirst({
@@ -240,13 +252,9 @@ export async function loadUtsAccountSnapshot(
       if (methods.length > 32) {
         return { outcome: 'unsupported_snapshot', reason: 'too_many_identities' } as const;
       }
-      const continuity = continuityContextFromEnv(process.env, {
-        openai: OPENAI_ISSUER,
-        claude: CLAUDE_OIDC_ISSUER,
-      });
       const identities: ImportedIdentity[] = [];
       for (const row of methods) {
-        const identity = identityFor(row, row.uts_import_proof, continuity);
+        const identity = identityFor(row, continuity);
         if (typeof identity === 'string') {
           return { outcome: 'unsupported_snapshot', reason: identity } as const;
         }

@@ -8,7 +8,12 @@ import {
   insertTestUser,
   insertTestUserAndGoogleAuth,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { utsAccountOperator } from './account-operator';
 import { isUtsAccountCanary, loadUtsAccountSnapshot } from './account-snapshot';
+
+jest.mock('./account-operator', () => ({
+  utsAccountOperator: { readImportContinuity: jest.fn() },
+}));
 
 it('only enables the configured user on the production deployment and target', () => {
   const env = {
@@ -201,8 +206,7 @@ it.each(['workos', 'openai', 'apple', 'anaconda', 'claude', 'linkedin'] as const
       });
       expect(await loadUtsAccountSnapshot(user.id)).toEqual({
         outcome: 'unsupported_snapshot',
-        reason:
-          provider === 'workos' ? 'workos_authority_unsynced' : 'unsupported_provider',
+        reason: provider === 'workos' ? 'workos_authority_unsynced' : 'unsupported_provider',
       });
     } finally {
       await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
@@ -211,7 +215,7 @@ it.each(['workos', 'openai', 'apple', 'anaconda', 'claude', 'linkedin'] as const
   }
 );
 
-it('imports an approved, bound OpenAI method and refuses a mismatched subject', async () => {
+it('reads a live distinct OpenAI pair and refuses drift or staging proof in production storage', async () => {
   const user = await insertTestUser({ google_user_email: 'provider-continuity@example.test' });
   const subject = 'fixture-subject';
   const accountId = `https://auth.openai.com#${subject}`;
@@ -221,6 +225,7 @@ it('imports an approved, bound OpenAI method and refuses a mismatched subject', 
     subject,
     issuer: 'https://auth.openai.com',
     clientId: 'oaiapp_fixture',
+    sourceEnvironment: 'production',
     verifiedEmail: user.google_user_email,
     observedAt: '2026-01-03T04:05:06.000Z',
   };
@@ -239,7 +244,6 @@ it('imports an approved, bound OpenAI method and refuses a mismatched subject', 
     'VERCEL_TARGET_ENV',
     'UTS_ACCOUNT_IMPORT_PROVIDERS',
     'OPENAI_CLIENT_ID',
-    'UTS_ACCOUNT_IMPORT_OPENAI_CLIENT_ID',
   ] as const;
   const saved = names.map(name => [name, process.env[name]] as const);
   Object.assign(process.env, {
@@ -249,8 +253,17 @@ it('imports an approved, bound OpenAI method and refuses a mismatched subject', 
     VERCEL_TARGET_ENV: 'production',
     UTS_ACCOUNT_IMPORT_PROVIDERS: 'openai',
     OPENAI_CLIENT_ID: 'oaiapp_fixture',
-    UTS_ACCOUNT_IMPORT_OPENAI_CLIENT_ID: 'oaiapp_fixture',
   });
+  const legacy = { issuer: proof.issuer, clientId: proof.clientId, teamId: null };
+  const pair = {
+    sourceEnvironment: 'production',
+    basis: 'public_oidc_subject',
+    legacy,
+    uts: { ...legacy, clientId: 'oaiapp_uts_fixture' },
+    evidence: 'fixture',
+  } as const;
+  const read = jest.mocked(utsAccountOperator.readImportContinuity);
+  read.mockResolvedValue({ openai: { status: 'attested', pair } });
   try {
     const source = await loadUtsAccountSnapshot(user.id);
     expect(source).toMatchObject({
@@ -261,9 +274,25 @@ it('imports an approved, bound OpenAI method and refuses a mismatched subject', 
             provider: 'openai',
             provider_subject: subject,
             verified_email: user.google_user_email,
+            continuity: pair,
           },
         ],
       },
+    });
+
+    read.mockResolvedValueOnce({ openai: { status: 'mismatch' } });
+    expect(await loadUtsAccountSnapshot(user.id)).toEqual({
+      outcome: 'unsupported_snapshot',
+      reason: 'uts_registration_mismatch',
+    });
+
+    await db
+      .update(user_auth_provider)
+      .set({ uts_import_proof: { ...proof, sourceEnvironment: 'staging' } })
+      .where(eq(user_auth_provider.kilo_user_id, user.id));
+    expect(await loadUtsAccountSnapshot(user.id)).toEqual({
+      outcome: 'unsupported_snapshot',
+      reason: 'proof_environment_mismatch',
     });
 
     await db
@@ -275,10 +304,42 @@ it('imports an approved, bound OpenAI method and refuses a mismatched subject', 
       reason: 'subject_mismatch',
     });
   } finally {
+    read.mockReset();
     for (const [name, value] of saved) {
       if (value === undefined) Reflect.deleteProperty(process.env, name);
       else Reflect.set(process.env, name, value);
     }
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});
+
+it('preserves GitLab on the approval-off path with independent mailbox proof', async () => {
+  const user = await insertTestUserAndGoogleAuth({ google_user_email: 'gitlab-fixture@gmail.com' });
+  try {
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: user.id,
+      provider: 'gitlab',
+      provider_account_id: '709',
+      email: user.google_user_email,
+      avatar_url: '',
+    });
+    expect(await loadUtsAccountSnapshot(user.id)).toMatchObject({
+      outcome: 'snapshot',
+      snapshot: {
+        verified_identities: expect.arrayContaining([
+          {
+            provider: 'gitlab',
+            provider_subject: '709',
+            verified_email: null,
+            workos_connection_id: null,
+            linked_at: expect.any(String),
+          },
+        ]),
+      },
+    });
+    expect(utsAccountOperator.readImportContinuity).not.toHaveBeenCalled();
+  } finally {
     await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
     await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
   }

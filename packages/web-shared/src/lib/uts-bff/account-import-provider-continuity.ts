@@ -1,4 +1,11 @@
-import type { AccountImportRequest } from '@kilocode/uts-contracts';
+import {
+  type AccountImportContinuity,
+  type AccountImportRequest,
+  type ImportContinuityAttestation,
+  type UtsEnvironment,
+  isGitLabRestSubject,
+  sameImportRegistration,
+} from '@kilocode/uts-contracts';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 
 /**
@@ -11,12 +18,8 @@ import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address
  * method. This module decides that for each provider; it never touches the
  * database, network or environment.
  *
- * Every provider is off until its legacy name is listed in
- * `UTS_ACCOUNT_IMPORT_PROVIDERS`; listing one is the operator's attestation
- * that the UTS registration has the same provider issuer and client ID as the
- * registration passed in `registrations`. Removing it is the kill switch.
- * LinkedIn and WorkOS have their own gates and cannot be enabled by listing
- * alone.
+ * `UTS_ACCOUNT_IMPORT_PROVIDERS` opts in each provider. The UTS deployment must also attest the
+ * exact pair against the registration its sign-in handler currently uses.
  */
 
 export const UTS_ACCOUNT_IMPORT_PROVIDERS_ENV = 'UTS_ACCOUNT_IMPORT_PROVIDERS';
@@ -26,6 +29,7 @@ export const CONTINUITY_PROVIDERS = [
   'apple',
   'openai',
   'anaconda',
+  'gitlab',
   'claude',
   'linkedin',
   'workos',
@@ -40,6 +44,11 @@ export const PROVIDER_CONTINUITY_REFUSALS = [
   'proof_mismatch',
   'proof_mailbox_mismatch',
   'registration_mismatch',
+  'uts_registration_unavailable',
+  'uts_registration_mismatch',
+  'proof_environment_mismatch',
+  'subject_portability_unproven',
+  'gitlab_subject_parity_unproven',
   'subject_mismatch',
   'linkedin_reconnect_required',
   'workos_authority_unavailable',
@@ -72,6 +81,7 @@ export type ContinuityProof = {
   verifiedEmail: string | null;
   workosConnectionId: string | null;
   workosOrganizationId: string | null;
+  sourceEnvironment: UtsEnvironment | undefined;
   observedAt: string;
 };
 
@@ -81,12 +91,8 @@ export type ContinuityRegistration = {
   issuer?: string;
   /** The client id the authenticated Web callback observed. */
   clientId: string;
-  /** The independently attested client id of the UTS registration. */
-  utsClientId: string;
   /** Apple only: the developer team that scopes the Services ID's subjects. */
-  teamId?: string;
-  /** Apple only: the independently attested UTS developer team. */
-  utsTeamId?: string;
+  teamId?: string | null;
 };
 
 /** The app organization's synced SSO tie; WorkOS continuity needs all three. */
@@ -99,6 +105,8 @@ export type WorkosAuthority = {
 export type ContinuityContext = {
   approvedProviders: ReadonlySet<ContinuityProvider>;
   registrations: Partial<Record<ContinuityProvider, ContinuityRegistration>>;
+  uts: AccountImportContinuity | null;
+  sourceEnvironment: UtsEnvironment | null;
   workosAuthority?: WorkosAuthority;
 };
 
@@ -161,8 +169,7 @@ function unprefixedSubject(row: ContinuityMethodRow, issuer: string): string | n
 
 /**
  * Resolves one legacy method. `not_applicable` means a provider this module
- * does not map (Google, GitHub, GitLab, Discord, email, passkeys), which the
- * snapshot's existing rules continue to handle.
+ * does not map, which the snapshot's existing rules continue to handle.
  */
 export function resolveContinuityIdentity(
   row: ContinuityMethodRow,
@@ -183,6 +190,9 @@ export function resolveContinuityIdentity(
   const registration = context.registrations[provider];
   if (!registration) return refuse('registration_unavailable');
   if (proof === null) return refuse('proof_missing');
+  if (proof.sourceEnvironment !== 'production' || context.sourceEnvironment !== 'production') {
+    return refuse('proof_environment_mismatch');
+  }
 
   if (
     proof.provider !== provider ||
@@ -204,9 +214,37 @@ export function resolveContinuityIdentity(
     return refuse('registration_mismatch');
   }
   if (proof.clientId !== registration.clientId) return refuse('registration_mismatch');
-  // The operator attests the UTS registration separately from the Web one. A rotation on either
-  // side, or two reads of the same Web value, must not admit a different UTS client.
-  if (registration.utsClientId !== registration.clientId) return refuse('registration_mismatch');
+  if (provider === 'apple') {
+    if (!registration.teamId || proof.appleTeamId !== registration.teamId) {
+      return refuse('registration_mismatch');
+    }
+  } else if (proof.appleTeamId !== null) {
+    return refuse('proof_mismatch');
+  }
+
+  let continuity: ImportContinuityAttestation | undefined;
+  if (provider !== 'workos') {
+    if (context.uts === null || !registration.issuer) return refuse('uts_registration_unavailable');
+    const result = context.uts[provider === 'claude' ? 'anthropic' : provider];
+    if (result?.status === 'unavailable') return refuse('uts_registration_unavailable');
+    if (result?.status === 'mismatch') return refuse('uts_registration_mismatch');
+    if (result?.status !== 'attested') {
+      if (provider === 'gitlab') return refuse('gitlab_subject_parity_unproven');
+      if (provider === 'openai' || provider === 'anaconda')
+        return refuse('subject_portability_unproven');
+      return refuse('uts_registration_unavailable');
+    }
+    if (
+      result.pair.uts.issuer !== registration.issuer ||
+      !sameImportRegistration(result.pair.legacy, {
+        issuer: registration.issuer,
+        clientId: registration.clientId,
+        teamId: registration.teamId ?? null,
+      })
+    )
+      return refuse('uts_registration_mismatch');
+    continuity = result.pair;
+  }
 
   let subject: string;
   if (provider === 'openai' || provider === 'claude') {
@@ -219,21 +257,8 @@ export function resolveContinuityIdentity(
     if (proof.subject !== row.providerAccountId) return refuse('subject_mismatch');
     subject = proof.subject;
   }
-  if (subject.length > 512) return refuse('subject_mismatch');
-
-  if (provider === 'apple') {
-    // A different team mints different subjects, even under a familiar Services
-    // ID after a transfer. Both the observed and the attested team must match.
-    if (
-      !registration.teamId ||
-      !registration.utsTeamId ||
-      registration.utsTeamId !== registration.teamId ||
-      proof.appleTeamId !== registration.teamId
-    ) {
-      return refuse('registration_mismatch');
-    }
-  } else if (proof.appleTeamId !== null) {
-    return refuse('proof_mismatch');
+  if (subject.length > 512 || (provider === 'gitlab' && !isGitLabRestSubject(subject))) {
+    return refuse('subject_mismatch');
   }
 
   if (provider === 'workos') {
@@ -251,10 +276,11 @@ export function resolveContinuityIdentity(
     return refuse('proof_mismatch');
   }
 
-  // WorkOS SSO proves the connection and organization, never a mailbox; the
-  // import's email tie must come from another method.
+  // WorkOS proves the SSO tie and GitLab REST proves the portable ID. Neither proves a mailbox.
   const mailbox =
-    provider === 'workos' ? { ok: true as const, email: null } : verifiedMailbox(proof, row);
+    provider === 'workos' || provider === 'gitlab'
+      ? { ok: true as const, email: null }
+      : verifiedMailbox(proof, row);
   if (!mailbox.ok) return refuse('proof_mailbox_mismatch');
 
   return {
@@ -265,6 +291,7 @@ export function resolveContinuityIdentity(
       verified_email: mailbox.email,
       workos_connection_id: provider === 'workos' ? proof.workosConnectionId : null,
       linked_at: new Date(linkedAt).toISOString(),
+      ...(continuity === undefined ? {} : { continuity }),
     },
   };
 }

@@ -1000,10 +1000,22 @@ test('successful main CI selects the tested deployment SHA', () => {
     assert.ok([production.jobs[job].needs].flat().includes('decide-apps'), job);
     assert.match(production.jobs[job].if, /should_deploy == 'true'/);
   }
-  for (const job of ['db-gate', 'deploy-app', 'deploy-ai-gateway', 'deploy-workers']) {
+  for (const job of [
+    'db-gate-selector',
+    'db-gate-legacy',
+    'db-gate-proxy',
+    'deploy-app',
+    'deploy-ai-gateway',
+    'deploy-workers',
+  ]) {
     assert.match(staging.jobs[job].if, /should_deploy == 'true'/);
     assert.ok([staging.jobs[job].needs].flat().includes('check-changes'));
   }
+  // The downstream gate joins all three staging paths; it has no deploy guard of its own.
+  assert.deepEqual(
+    [...staging.jobs['db-gate'].needs].sort(),
+    ['db-gate-legacy', 'db-gate-proxy', 'db-gate-selector'].sort()
+  );
 });
 
 test('web promotion waits for a completed or deliberately skipped gateway rollout', () => {

@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Aanmelden met ChatGPT)",
         "xiaomi": "Xiaomi (betalen naar gebruik)",
-        "zai": "Z.ai (betalen naar gebruik)",
-        "bedrockByok": "Amazon Bedrock (rechtstreeks)",
-        "vertexByok": "Google Vertex AI (rechtstreeks)"
+        "zai": "Z.ai (betalen naar gebruik)"
       },
       "modelMappings": "Modelkoppelingen",
       "modelMappingsDescription": "Stuur een gatewaymodel door naar een aangepaste deploymentnaam.",

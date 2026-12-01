@@ -12,9 +12,7 @@ export type StructuredCredentialKind = 'azure' | 'bedrock' | 'vertex';
 const STRUCTURED_CREDENTIAL_KINDS: Readonly<Record<string, StructuredCredentialKind>> = {
   azure: 'azure',
   bedrock: 'bedrock',
-  'bedrock-byok': 'bedrock',
   vertex: 'vertex',
-  'vertex-byok': 'vertex',
 };
 
 /** The JSON shape a provider's credential takes, or null for a single API key. */

@@ -459,9 +459,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Wọlé pẹ̀lú ChatGPT)",
         "xiaomi": "Xiaomi (sanwó ní ìbámu pẹ̀lú ìlò)",
-        "zai": "Z.ai (sanwó ní ìbámu pẹ̀lú ìlò)",
-        "bedrockByok": "Amazon Bedrock (tààrà)",
-        "vertexByok": "Google Vertex AI (tààrà)"
+        "zai": "Z.ai (sanwó ní ìbámu pẹ̀lú ìlò)"
       },
       "modelMappings": "Àwọn ìsopọ̀ àwòṣe",
       "modelMappingsDescription": "Darí àwòṣe gateway kan sí orúkọ deployment àdáni.",

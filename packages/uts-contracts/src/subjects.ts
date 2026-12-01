@@ -188,6 +188,17 @@ export const ImportedIdentitySchema = z
   );
 
 /**
+ * AAGUID metadata is optional. It identifies the authenticator model and takes no part in verifying
+ * an assertion, so a value that is not a strict RFC 9562 UUID is recorded as none rather than
+ * refusing the credential. Enrollment and import both apply this rule.
+ */
+export const PasskeyAaguidSchema = z.uuid().nullable();
+
+export function aaguidOrNull(value: string | null): string | null {
+  return PasskeyAaguidSchema.safeParse(value).data ?? null;
+}
+
+/**
  * One passkey the app registered under the app host, with the WebAuthn user handle it was created
  * under. A user handle alone cannot verify an assertion, so the credential travels whole.
  */
@@ -198,7 +209,7 @@ export const ImportedPasskeySchema = z.strictObject({
   transports: z.array(z.string().regex(/^[a-z-]{1,32}$/)).max(8),
   backup_eligible: z.boolean(),
   backed_up: z.boolean(),
-  aaguid: z.uuid().nullable(),
+  aaguid: PasskeyAaguidSchema,
   name: z.string().min(1).max(100),
   user_handle: Base64UrlSchema.min(22).max(86),
   created_at: PastTimeSchema,

@@ -58,16 +58,7 @@ it('bounds the early refresh to a fraction of a short-lived token', () => {
 });
 
 it('reuses a ten-minute UTS token instead of refetching it on every call', async () => {
-  route({
-    [CHAT]: () => tokenResponse('uts-token-1', 10 * 60 * 1000, { issuer: 'uts' }) as Response,
-  });
-  mockFetch
-    .mockReturnValueOnce(
-      Promise.resolve(tokenResponse('uts-token-1', 10 * 60 * 1000, { issuer: 'uts' }))
-    )
-    .mockReturnValueOnce(
-      Promise.resolve(tokenResponse('uts-token-2', 10 * 60 * 1000, { issuer: 'uts' }))
-    );
+  mockFetch.mockResolvedValueOnce(uts('uts-token-1')).mockResolvedValueOnce(uts('uts-token-2'));
 
   expect(await getKiloChatToken()).toBe('uts-token-1');
 
@@ -114,12 +105,11 @@ it('coalesces a cold start into one mint in either order when Chat is legacy', a
   expect(mockFetch).toHaveBeenCalledTimes(1);
 });
 
-it('a failed Chat mint never turns into Event legacy or a Chat fallback', async () => {
-  route({
-    [CHAT]: () => Response.json({ error: 'kilo_chat_token_unavailable' }, { status: 503 }),
-    [EVENT]: () =>
-      tokenResponse('legacy-token', 60 * 60 * 1000, { issuer: 'legacy', chatIssuer: 'uts' }),
-  });
+it('with Chat opted in, Event never waits for the UTS mint and mints legacy independently', async () => {
+  setKiloChatIssuerHint('uts');
+  const chat = deferred();
+  const event = deferred();
+  mockFetch.mockImplementation((path: string) => (path === CHAT ? chat.promise : event.promise));
 
   const chatPromise = getKiloChatToken();
   const eventPromise = getKiloChatEventServiceToken();

@@ -192,6 +192,115 @@ it('reserves an unconfirmed moved address for the same account without enrolling
   ).toBe(0);
 });
 
+it.each([true, false])(
+  'retires the destination email method on protected acknowledgement (has OAuth: %s)',
+  async hasOAuth => {
+    const original = snapshot();
+    const subject = original.app_user_id;
+    const oauth = original.verified_identities[0].provider_subject;
+    if (!hasOAuth) {
+      original.verified_identities = [
+        {
+          provider: 'email',
+          provider_subject: original.primary_email,
+          verified_email: original.primary_email,
+          workos_connection_id: null,
+          linked_at: '2025-01-02T03:04:05Z',
+        },
+      ];
+    }
+    expect(await receive(original)).toEqual({ outcome: 'imported' });
+    const primaryEmail = `new-${original.primary_email}`;
+    const ordinary = {
+      ...caller,
+      actor,
+      subject,
+      operationId: randomUUID(),
+      primaryEmail,
+      sourceVersion: 2,
+    };
+    expect(await subjects.syncPrimaryEmail(ordinary)).toMatchObject({ outcome: 'applied' });
+
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, verified_email)
+       VALUES ($1, 'email', $2::text, $2::uts.email)`,
+      [subject, primaryEmail]
+    );
+    const openSession = async (method: 'email_code' | 'oauth') =>
+      (
+        await owner.query<{ id: string }>(
+          `SELECT uts.open_browser_session('development', $1, $2, $3, '{}', NULL, NULL, NULL, NULL, NULL) AS id`,
+          [subject, randomBytes(32), method]
+        )
+      ).rows[0].id;
+    const emailSession = await openSession('email_code');
+    const oauthSession = hasOAuth ? await openSession('oauth') : null;
+
+    const protectedMove = {
+      ...ordinary,
+      operationId: randomUUID(),
+      move: 'unconfirmed',
+      revokeEmailAccess: true,
+    } as const;
+    const expected = hasOAuth
+      ? { outcome: 'already_applied', mailboxAction: 'confirm_with_existing_method' }
+      : {
+          outcome: 'refused',
+          error: 'credential_recovery_required',
+          mailboxAction: 'assisted_recovery',
+        };
+    const acknowledged = await subjects.syncPrimaryEmail(protectedMove);
+    expect(acknowledged).toMatchObject({
+      ...expected,
+      mailboxMove: 'unconfirmed',
+      feedEntries: expect.arrayContaining([
+        expect.objectContaining({ kind: 'session', id: emailSession }),
+      ]),
+    });
+    expect(await subjects.syncPrimaryEmail({ ...protectedMove, revokeEmailAccess: false })).toEqual(
+      acknowledged
+    );
+    expect(
+      (
+        await owner.query(
+          `SELECT provider FROM uts.sign_in_methods WHERE account_id = $1 ORDER BY provider`,
+          [subject]
+        )
+      ).rows
+    ).toEqual(hasOAuth ? [{ provider: 'google' }] : []);
+    expect(
+      (
+        await owner.query('SELECT status, revoke_reason FROM uts.browser_sessions WHERE id = $1', [
+          emailSession,
+        ])
+      ).rows
+    ).toEqual([{ status: 'revoked', revoke_reason: 'scim_mailbox_move' }]);
+    expect(await signIn(primaryEmail, 'email', primaryEmail)).toEqual({
+      outcome: 'link_required',
+      session_account: null,
+    });
+    if (hasOAuth) {
+      expect(
+        (await owner.query('SELECT status FROM uts.browser_sessions WHERE id = $1', [oauthSession]))
+          .rows
+      ).toEqual([{ status: 'active' }]);
+      expect(await signIn(primaryEmail, 'google', oauth)).toEqual({
+        outcome: 'signed_in',
+        session_account: subject,
+      });
+    } else {
+      expect(
+        (
+          await owner.query(
+            'SELECT status, credential_recovery_required FROM uts.accounts WHERE id = $1',
+            [subject]
+          )
+        ).rows
+      ).toEqual([{ status: 'blocked', credential_recovery_required: true }]);
+    }
+  }
+);
+
 it('fences a pending mailbox before import without permitting a duplicate or an older address', async () => {
   const original = snapshot();
   const email = `${randomUUID()}@example.test`;
@@ -467,6 +576,23 @@ it('expires and erases standalone mailbox receipts without recreating an erased 
     outcome: 'no_subject',
   });
   expect(await exists(erased.subject)).toBe(0);
+  expect(
+    await subjects.syncPrimaryEmail({
+      ...caller,
+      actor,
+      operationId: randomUUID(),
+      subject: erased.subject,
+      primaryEmail: `different-${erased.primaryEmail}`,
+      sourceVersion: 4,
+    })
+  ).toMatchObject({ outcome: 'no_subject' });
+  expect(
+    (
+      await owner.query('SELECT 1 FROM uts.pending_mailbox_moves WHERE subject = $1', [
+        erased.subject,
+      ])
+    ).rowCount
+  ).toBe(0);
 });
 
 it('does not attach a stale or mismatched protected receipt to the current mailbox', async () => {
@@ -627,4 +753,96 @@ it('retires only the old reservation after a successful newer ordinary move', as
   expect(await receive({ ...fixture, primary_email: current, source_version: 4 })).toEqual({
     outcome: 'already_imported',
   });
+});
+
+it.each([false, true])(
+  'retires a strictly older absent reservation on a newer ordinary move (%s)',
+  async revokeEmailAccess => {
+    const fixture = snapshot();
+    const subject = fixture.app_user_id;
+    const reserved = `pending-${fixture.primary_email}`;
+    const base = { ...caller, actor, subject, revokeEmailAccess };
+    const protectedMove = {
+      ...base,
+      operationId: randomUUID(),
+      sourceVersion: 3,
+      primaryEmail: reserved,
+      move: 'unconfirmed',
+      revokeEmailAccess: true,
+    } as const;
+    const reservation = async () =>
+      (
+        await owner.query(
+          'SELECT primary_email, source_version FROM uts.pending_mailbox_moves WHERE subject = $1',
+          [subject]
+        )
+      ).rows;
+    expect(await subjects.syncPrimaryEmail(protectedMove)).toMatchObject({ outcome: 'no_subject' });
+    for (const sourceVersion of [2, 3]) {
+      expect(
+        await subjects.syncPrimaryEmail({
+          ...base,
+          operationId: randomUUID(),
+          sourceVersion,
+          primaryEmail: fixture.primary_email,
+        })
+      ).toMatchObject({ outcome: 'no_subject' });
+      expect(await reservation()).toEqual([{ primary_email: reserved, source_version: 3n }]);
+    }
+    const ordinary = {
+      ...base,
+      operationId: randomUUID(),
+      sourceVersion: 4,
+      primaryEmail: fixture.primary_email,
+    };
+    expect(await subjects.syncPrimaryEmail(ordinary)).toMatchObject({ outcome: 'no_subject' });
+    expect(await reservation()).toEqual([]);
+    expect(await subjects.syncPrimaryEmail(ordinary)).toMatchObject({ outcome: 'already_applied' });
+    expect(await subjects.syncPrimaryEmail(protectedMove)).toMatchObject({ outcome: 'no_subject' });
+    expect(
+      await subjects.syncPrimaryEmail({ ...protectedMove, operationId: randomUUID() })
+    ).toMatchObject({ outcome: 'already_applied' });
+    expect(await receive({ ...fixture, source_version: 4 })).toEqual({ outcome: 'imported' });
+  }
+);
+
+it('keeps an absent reservation when a newer ordinary sync keeps its address', async () => {
+  const fixture = snapshot();
+  const base = {
+    ...caller,
+    actor,
+    subject: fixture.app_user_id,
+    primaryEmail: fixture.primary_email,
+  };
+  expect(
+    await subjects.syncPrimaryEmail({
+      ...base,
+      operationId: randomUUID(),
+      sourceVersion: 3,
+      move: 'unconfirmed',
+      revokeEmailAccess: true,
+    })
+  ).toMatchObject({ outcome: 'no_subject' });
+  expect(
+    await subjects.syncPrimaryEmail({ ...base, operationId: randomUUID(), sourceVersion: 5 })
+  ).toMatchObject({ outcome: 'no_subject' });
+  for (const sourceVersion of [4, 5]) {
+    expect(
+      await subjects.syncPrimaryEmail({
+        ...base,
+        operationId: randomUUID(),
+        primaryEmail: `different-${fixture.primary_email}`,
+        sourceVersion,
+      })
+    ).toMatchObject({ outcome: 'no_subject' });
+  }
+  expect(
+    (
+      await owner.query(
+        'SELECT primary_email, source_version FROM uts.pending_mailbox_moves WHERE subject = $1',
+        [fixture.app_user_id]
+      )
+    ).rows
+  ).toEqual([{ primary_email: fixture.primary_email, source_version: 3n }]);
+  expect(await receive({ ...fixture, source_version: 5 })).toEqual({ outcome: 'imported' });
 });

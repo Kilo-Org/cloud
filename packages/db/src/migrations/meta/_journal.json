@@ -2812,8 +2812,15 @@
     {
       "idx": 401,
       "version": "7",
-      "when": 1796124821427,
+      "when": 1796127535302,
       "tag": "0401_uts_auth_method_proof",
+      "breakpoints": true
+    },
+    {
+      "idx": 402,
+      "version": "7",
+      "when": 1796127619985,
+      "tag": "0402_uts_auth_pending_handoff",
       "breakpoints": true
     }
   ]

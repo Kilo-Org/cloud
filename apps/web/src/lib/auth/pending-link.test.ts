@@ -102,6 +102,18 @@ describe('pending auth link attach rule', () => {
     });
   });
 
+  it('keeps pending link insert failures free of bound identity data', async () => {
+    await expect(
+      createPendingLink({
+        kiloUserId: randomUUID(),
+        kind: 'explicit_link',
+        identity: githubIdentity('rejected-insert@example.test'),
+        emailCodeAllowed: false,
+        utsImportHandoffId: randomUUID(),
+      })
+    ).rejects.toThrow(/^Failed to create pending auth link$/);
+  });
+
   it('reports EXPIRED after the expiry time', async () => {
     const user = await makeUser('pending-expired@example.com');
     const { secret, pendingLink } = await createPendingLink({

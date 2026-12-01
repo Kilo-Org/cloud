@@ -463,7 +463,7 @@ apps/web/src/lib/auth/claude/sign-in-provider.ts	5f935dd36ea5727ba2caf4a14d6d4ae
 apps/web/src/lib/auth/cloud-agent-authority.test.ts	e550b558fd022d4a9d64708ba5d4b26830c63c0d055841360bbfe5dd48f2ba82	none
 apps/web/src/lib/auth/native-admission-google.ts	73a03b3b11a03d6b997e4a884e32a2cc0183b8372c008c1e971f7be3f76722f4	none
 apps/web/src/lib/auth/native-id-tokens.test.ts	41fd14eb9c52c81cf1513ff3bf1ac0b85e1123d96266f2b6dae84c1b6994b8e2	none
-apps/web/src/lib/auth/openai/browser-flow.test.ts	6fa643f93a9fb83025a3d697be4520b60f91db7aa84f6124c9486e115685cdcf	none
+apps/web/src/lib/auth/openai/browser-flow.test.ts	98975905b78cab0454f06e09d09978fd4180b6cd0e71f12881d88d08bb3ebe8f	none
 apps/web/src/lib/auth/passkey-management.test.ts	76c176520acb31f848daf7d39c93ee823a5feda5ede6bdcbb76bccfec3fe1d53	none
 apps/web/src/lib/auth/passkey-management.ts	2d60fd7269b98be0b74065bdce8cd492aea3a77f11d2723a9adf75a2da40a96f	none
 apps/web/src/lib/auth/passkey.test.ts	9310c5ed340d5502faa205f19abea3bae481926a90d3c3954b6fac467be0d909	none
@@ -597,13 +597,13 @@ apps/web/src/lib/stytch.ts	0bdfd10c47b6821aa54a569ea06b7a86f7586e1015df924a1de5f
 apps/web/src/lib/usage-record-auth.test.ts	6053093209406c167fc8ca4b5164d02636db83e19c2cac26653d4d148e5336dd	none
 apps/web/src/lib/usage-record-auth.ts	871a651c205852e57cb09875116a3681389979b8b6a9f4c216095c4026dae8cf	none
 apps/web/src/lib/user/deletion-queue/deletion-identity-fence.test.ts	85c511d302473d311ebee60fd993a9fda6a6c7f6fb055ce5f3fad47dd0ad5504	none
-apps/web/src/lib/user/index.test.ts	e792ab16ecb0497ac691b2049d78f4b3c49b54e6302535d0776a52146a260bd3	none
-apps/web/src/lib/user/index.ts	8169c212f9264b1f06f7b6b1094bee2d3c46181657aafd52eb85275142f77a07	none
+apps/web/src/lib/user/index.test.ts	06a7c8cac1cfd12a1d8e8136a88fbfdaa447f29717ca98416fcc04ef84c3822b	none
+apps/web/src/lib/user/index.ts	e2be2932150b37b49bc3af1c774e8986fc2257001123260c08063bcc46a8a154	none
 apps/web/src/lib/user/next-auth-options.test.ts	3a96b2767f628c9b5cd267147bc91b6fac1f492f2f0dd292f1d0e8d287aaf04f	none
-apps/web/src/lib/user/next-auth-options.ts	e9046bd5b32953d3b1cd6b0b50cd1b25ce5267ad10d44a389ba6e402f2e85888	none
+apps/web/src/lib/user/next-auth-options.ts	53cf90132c8e71a9ed013968464a80042493b895791d66e6616f622e754efd85	none
 apps/web/src/lib/user/recompute-balances.test.ts	4f1dc5fca14de1b2d5cff92d7db67df4e8c8a75981dec2aec6634044afbc9f6e	none
 apps/web/src/lib/user/recompute-balances.ts	17cd0558d3be8535740600ebffc0c2df7742388280cc75e987e131b1e0b9b2d8	none
-apps/web/src/lib/user/server-signin-callback.test.ts	92499f0846036c09881a920de38e34f121d87339b5473e0658198a3f047be677	none
+apps/web/src/lib/user/server-signin-callback.test.ts	1cc379e951585dedc747edbbde3a13854ee2393cdc867a618e6576ecb39a76ae	none
 apps/web/src/lib/user/server.integration.test.ts	c4d387bffe383ee0b88196f4733cbcd6e0fc0ccb36c4d4c7b57e83efa4a3c631	none
 apps/web/src/routers/__snapshots__/privileged-inventory.test.ts.snap	cff9787632e5ae56d394c61f3c98e8ae438e9207e0d04b3ebf275a2895d1c42c	none
 apps/web/src/routers/active-sessions-router.ts	5bfd578991e03bf1edb478cec4e5157dcc1a288ed2c0b9ed4af3017344815cb3	none
@@ -756,7 +756,7 @@ packages/db/src/migrations/0338_support_access_%67rants.sql	25affea5b172627689e2
 packages/db/src/migrations/0353_claude_billing_connection_%67rants.sql	a9623d8a1a7503cc43420f51bcab4df4a40561473e00cf1b187790c8921ebbba	none
 packages/db/src/schema-types.ts	30f3058ab7b6c7f093ecf62cabb6f9aa36ce684cfdbda8bebfcf3e9ab2a79f7a	none
 packages/db/src/schema.test.ts	9d0467205de9fd79e221528e7deb15c9375f6176a810fe99b78fff82d3355fb9	none
-packages/db/src/schema.ts	ceaef06af694669de9baa369fac927144b816fa453f0c0e3013e3148629a3bc9	none
+packages/db/src/schema.ts	b4917620a92e1f41686477171d5ec6a6d0b801617eb381f8c93286e2883230af	none
 packages/harness-sdk/src/plugins/remote-mcp/remote-mcp-oauth-fixture.ts	d7c2df2c2c6e6ee76724fe58a4e1404a22cfbb4f2fb383cfc5e38a241128e99f	none
 packages/harness-sdk/src/plugins/store/expo.ts	a9f407b67f4bb70b5061dd4e508c8c8ff8043eccf56efcfc27bc0c475e95f76f	none
 packages/secrets-client/src/client.ts	077d627240f95749723ba0974dcc82b3c57b605f3103d7265bd1373e5517f4d2	none

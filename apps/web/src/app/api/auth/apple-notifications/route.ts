@@ -13,6 +13,7 @@ import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { APPLE_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { AppleJwtClientError, verifyAppleJwtWithJwks } from '@/lib/auth/apple-jwks';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
+import { enqueueUserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   auditAuthRoute,
   authAuditRequestFromHeaders,
@@ -105,6 +106,20 @@ async function handleAppleEvent(event: AppleEvent): Promise<UnlinkedAccount[]> {
               isNull(device_refresh_tokens.consumed_at)
             )
           );
+        const actor = 'system:apple-notification';
+        await enqueueUserAuthority(
+          tx,
+          kilo_user_id,
+          { kind: 'end-browser-sessions', body: { actor, reason: 'apple_consent_revoked' } },
+          { kind: 'end-device-sessions', body: { actor, reason: 'apple_consent_revoked' } },
+          {
+            kind: 'credential-removal',
+            body: {
+              actor,
+              credential: { kind: 'identity', provider: 'apple', provider_subject: sub },
+            },
+          }
+        );
       }
       return [...new Set(deletedProviders.map(provider => provider.kilo_user_id))];
     });

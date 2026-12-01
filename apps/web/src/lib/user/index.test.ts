@@ -1,12 +1,15 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { shareClaudeBillingConnection } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
+import { enqueueUserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   payment_methods,
   kilocode_users,
   user_affiliate_attributions,
   user_affiliate_events,
   user_auth_provider,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
   credit_transactions,
   kilo_pass_store_events,
   kilo_pass_store_purchases,
@@ -2710,6 +2713,40 @@ describe('User', () => {
   describe('anonymizeCloudUserData', () => {
     const userId = 'oauth/google/Legacy.User';
     const deletedEmail = `deleted+${userId}@deleted.invalid`;
+
+    it('replaces queued authority PII with a terminal deletion event', async () => {
+      const prev = process.env.UTS_WEB_AUTHORITY_OUTBOX;
+      process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+      const user = await insertTestUser();
+      try {
+        await db.transaction(tx =>
+          enqueueUserAuthority(tx, user.id, {
+            kind: 'email',
+            body: { actor: `user:${user.id}`, primary_email: user.google_user_email },
+          })
+        );
+        await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+        const events = await db
+          .select()
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        expect(events).toEqual([
+          expect.objectContaining({
+            kind: 'revoke',
+            body: { actor: 'system:account-deletion', reason: 'account_deleted' },
+          }),
+        ]);
+      } finally {
+        if (prev === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+        else process.env.UTS_WEB_AUTHORITY_OUTBOX = prev;
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, user.id));
+      }
+    });
 
     it('waits for an in-flight GitHub identity writer before it locks the user', async () => {
       const user = await insertTestUser();

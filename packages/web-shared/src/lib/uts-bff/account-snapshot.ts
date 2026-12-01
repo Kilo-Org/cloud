@@ -17,6 +17,7 @@ import {
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { verifiedProviderEmail } from '@kilocode/web-shared/lib/user/verified-provider-email';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { readUserAuthorityVersion } from './web-authority-outbox';
 
 type ImportedIdentity = AccountImportRequest['verified_identities'][number];
 
@@ -93,6 +94,8 @@ export async function loadUtsAccountSnapshot(userId: string) {
       ) {
         return { outcome: 'no_available_account' } as const;
       }
+      const authority = await readUserAuthorityVersion(tx, user.id);
+      if (authority?.deleted) return { outcome: 'no_available_account' } as const;
       const primaryEmail = getDeliveredEmailAddress(user.google_user_email);
       const domain = getLowerDomainFromEmail(primaryEmail);
       // A one-time import cannot reproduce the authority of an SSO-managed account.
@@ -172,7 +175,7 @@ export async function loadUtsAccountSnapshot(userId: string) {
         verified_identities: identities,
         sso_authority: null,
         passkeys,
-        source_version: Date.parse(user.updated_at),
+        source_version: authority?.version ?? Date.parse(user.updated_at),
       } satisfies AccountImportRequest;
       return { outcome: 'snapshot', snapshot } as const;
     },

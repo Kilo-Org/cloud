@@ -192,6 +192,11 @@
       "path": "/api/cron/process-user-deletions",
       "requestMethod": "GET"
     },
+    "uts-web-authority": {
+      "schedule": "* * * * *",
+      "path": "/api/cron/uts-web-authority",
+      "requestMethod": "GET"
+    },
     "process-kiloclaw-stripe-renewals": {
       "schedule": "*/10 * * * *",
       "path": "/api/cron/process-kiloclaw-stripe-renewals",

@@ -1,0 +1,251 @@
+import 'server-only';
+import { eq, and, sql } from 'drizzle-orm';
+import {
+  kilocode_users,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
+} from '@kilocode/db/schema';
+import {
+  EmailSyncRequestSchema,
+  MembershipSyncRequestSchema,
+  type OrgRoleSchema,
+  OperationActorSchema,
+  SsoOrganizationSyncRequestSchema,
+  SubjectOperationRequestSchema,
+  UTS_SUBJECT_OPERATIONS,
+  type SubjectOperation,
+} from '@kilocode/uts-contracts';
+import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
+import { z } from 'zod';
+
+const common = { operation_id: true, subject: true, source_version: true } as const;
+const credentialRemovalBody = z.strictObject({
+  credential: z.discriminatedUnion('kind', [
+    z.strictObject({
+      kind: z.literal('identity'),
+      provider: z.string().min(1),
+      provider_subject: z.string().min(1),
+    }),
+    z.strictObject({ kind: z.literal('passkey'), credential_id: z.string().min(1) }),
+  ]),
+});
+
+export const ssoAuthorityIntentSchema = z.strictObject({
+  actor: OperationActorSchema,
+  domain: z.string().nullable(),
+  released: z.boolean(),
+  workosOrganizationId: z.string().optional(),
+});
+
+export const webAuthorityPayloads = {
+  revoke: SubjectOperationRequestSchema.omit(common).extend({
+    reason: z.enum(UTS_SUBJECT_OPERATIONS.revoke.reasons),
+  }),
+  unblock: SubjectOperationRequestSchema.omit(common).extend({
+    reason: z.enum(UTS_SUBJECT_OPERATIONS.unblock.reasons),
+  }),
+  'end-browser-sessions': SubjectOperationRequestSchema.omit(common).extend({
+    reason: z.enum(UTS_SUBJECT_OPERATIONS['end-browser-sessions'].reasons),
+  }),
+  'end-device-sessions': SubjectOperationRequestSchema.omit(common).extend({
+    reason: z.enum(UTS_SUBJECT_OPERATIONS['end-device-sessions'].reasons),
+  }),
+  'revoke-api-credentials': SubjectOperationRequestSchema.omit(common).extend({
+    reason: z.enum(UTS_SUBJECT_OPERATIONS['revoke-api-credentials'].reasons),
+  }),
+  email: EmailSyncRequestSchema.omit(common),
+  membership: MembershipSyncRequestSchema.omit(common),
+  'credential-removal': credentialRemovalBody.extend(
+    SubjectOperationRequestSchema.pick({ actor: true }).shape
+  ),
+  'sso-organization': z.union([
+    SsoOrganizationSyncRequestSchema.omit({
+      operation_id: true,
+      source_version: true,
+      app_organization_id: true,
+    }),
+    ssoAuthorityIntentSchema,
+  ]),
+};
+
+type WebAuthorityKind = keyof typeof webAuthorityPayloads;
+type WebAuthorityEvent = {
+  [Kind in WebAuthorityKind]: { kind: Kind; body: z.input<(typeof webAuthorityPayloads)[Kind]> };
+}[WebAuthorityKind];
+type UserAuthorityEvent = Exclude<WebAuthorityEvent, { kind: 'sso-organization' }>;
+type OrganizationAuthorityEvent = Extract<WebAuthorityEvent, { kind: 'sso-organization' }>;
+type UserAuthorityInput = UserAuthorityEvent & { subject: string };
+type AuthorityInput = WebAuthorityEvent & { subject: string };
+
+export function webAuthorityEnabled(): boolean {
+  return process.env.UTS_WEB_AUTHORITY_OUTBOX === 'on';
+}
+
+export function userAuthorityActor(id: string | null | undefined, fallback: string): string {
+  return id ? `user:${id}` : `system:${fallback}`;
+}
+
+export function providerRemovalEvent(
+  row: { provider: string; provider_account_id: string },
+  actor: string
+): UserAuthorityEvent | undefined {
+  switch (row.provider) {
+    case 'google':
+    case 'github':
+    case 'gitlab':
+    case 'discord':
+    case 'apple':
+    case 'openai':
+    case 'claude':
+    case 'anaconda':
+    case 'linkedin':
+    case 'workos':
+    case 'email':
+      return {
+        kind: 'credential-removal',
+        body: {
+          actor,
+          credential: {
+            kind: 'identity',
+            provider: row.provider === 'claude' ? 'anthropic' : row.provider,
+            provider_subject: row.provider_account_id,
+          },
+        },
+      };
+    default:
+      return undefined;
+  }
+}
+
+export function primaryEmailAuthorityEvent(email: string, actor: string): UserAuthorityEvent {
+  return { kind: 'email', body: { actor, primary_email: getDeliveredEmailAddress(email) } };
+}
+
+export function membershipAuthorityEvent(
+  subject: string,
+  organizationId: string,
+  role: z.input<typeof OrgRoleSchema> | null,
+  actor: string
+) {
+  return {
+    kind: 'membership' as const,
+    subject,
+    body: { actor, app_organization_id: organizationId, role },
+  };
+}
+
+export function enqueueSsoAuthority(
+  tx: DrizzleTransaction,
+  subject: string,
+  intent: z.input<typeof ssoAuthorityIntentSchema>
+) {
+  return enqueueOrganizationAuthority(tx, subject, { kind: 'sso-organization', body: intent });
+}
+
+export async function enqueueUserAuthority(
+  tx: DrizzleTransaction,
+  subject: string,
+  ...events: (UserAuthorityEvent | undefined)[]
+): Promise<void> {
+  if (!webAuthorityEnabled()) return;
+  await enqueue(
+    tx,
+    'user',
+    events.flatMap(event => (event ? [{ subject, ...event }] : []))
+  );
+}
+
+export async function enqueueUserAuthorities(
+  tx: DrizzleTransaction,
+  events: readonly UserAuthorityInput[]
+): Promise<void> {
+  if (!webAuthorityEnabled()) return;
+  await enqueue(tx, 'user', events);
+}
+
+export async function enqueueOrganizationAuthority(
+  tx: DrizzleTransaction,
+  subject: string,
+  event: OrganizationAuthorityEvent
+): Promise<void> {
+  if (!webAuthorityEnabled()) return;
+  await enqueue(tx, 'organization', [{ subject, ...event }]);
+}
+
+async function enqueue(
+  tx: DrizzleTransaction,
+  stream: 'user' | 'organization',
+  events: readonly AuthorityInput[]
+): Promise<void> {
+  if (events.length === 0) return;
+  const rows = events.map(event => ({
+    ...event,
+    terminal: event.kind === 'revoke' && event.body.reason === 'account_deleted',
+  }));
+  // One ordered upsert serializes the committed versions even for same-millisecond writers.
+  // The initial floor must exceed snapshots taken by deployments that used updated_at alone.
+  await tx.execute(sql`
+    WITH input AS (
+      SELECT e->>'subject' AS subject, e->>'kind' AS kind, e->'body' AS body,
+        (e->>'terminal')::boolean AS terminal, ordinal
+      FROM jsonb_array_elements(${JSON.stringify(rows)}::jsonb) WITH ORDINALITY AS data(e, ordinal)
+    ), batch AS (
+      SELECT subject, count(*) AS size, bool_or(terminal) AS terminal FROM input GROUP BY subject
+    ), versions AS (
+      INSERT INTO ${uts_web_authority_versions} AS v (stream, subject, source_version, deleted)
+      SELECT ${stream}, batch.subject, batch.size + greatest(
+        floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint,
+        coalesce(floor(extract(epoch FROM u.updated_at) * 1000)::bigint, 0)
+      ), batch.terminal FROM batch
+      LEFT JOIN ${kilocode_users} AS u ON ${stream} = 'user' AND u.id = batch.subject
+      ORDER BY batch.subject
+      ON CONFLICT (stream, subject) DO UPDATE SET
+        source_version = greatest(v.source_version + (SELECT size FROM batch WHERE batch.subject = excluded.subject), excluded.source_version),
+        deleted = excluded.deleted
+      WHERE NOT v.deleted
+      RETURNING subject, source_version
+    ), ordered AS (
+      SELECT *, row_number() OVER (PARTITION BY subject ORDER BY ordinal) AS item FROM input
+    )
+    INSERT INTO ${uts_web_authority_outbox} (operation_id, stream, subject, source_version, kind, body)
+    SELECT gen_random_uuid(), ${stream}, ordered.subject,
+      CASE WHEN ordered.terminal THEN versions.source_version ELSE versions.source_version - batch.size + ordered.item END,
+      ordered.kind, ordered.body
+    FROM ordered JOIN versions USING (subject) JOIN batch USING (subject)
+    WHERE NOT batch.terminal OR ordered.terminal
+  `);
+  const terminalSubjects = rows.filter(row => row.terminal).map(row => row.subject);
+  if (terminalSubjects.length > 0) {
+    // Deletion subsumes all prior operations and removes any queued email or credential data.
+    await tx.execute(sql`
+      DELETE FROM ${uts_web_authority_outbox} q USING ${uts_web_authority_versions} v
+      WHERE q.stream = 'user' AND v.stream = q.stream AND v.subject = q.subject
+        AND q.subject IN (${sql.join(
+          terminalSubjects.map(subject => sql`${subject}`),
+          sql`, `
+        )})
+        AND q.source_version < v.source_version
+    `);
+  }
+}
+
+export async function readUserAuthorityVersion(tx: DrizzleTransaction, subject: string) {
+  const [version] = await tx
+    .select({
+      deleted: uts_web_authority_versions.deleted,
+      version: uts_web_authority_versions.source_version,
+    })
+    .from(uts_web_authority_versions)
+    .where(
+      and(
+        eq(uts_web_authority_versions.stream, 'user'),
+        eq(uts_web_authority_versions.subject, subject)
+      )
+    );
+  return version;
+}
+
+export function isSubjectOperation(kind: WebAuthorityKind): kind is SubjectOperation {
+  return Object.hasOwn(UTS_SUBJECT_OPERATIONS, kind);
+}

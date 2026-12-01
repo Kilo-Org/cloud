@@ -31,6 +31,10 @@ import {
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
 import { isWebSessionCurrent } from '@kilocode/web-shared/lib/web-session-revocation';
+import {
+  enqueueUserAuthority,
+  webAuthorityEnabled,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { deleteExpiredPasskeyManagementAuthorizations } from './passkey-management';
 import {
   checkPasskeyEnrollmentCode,
@@ -809,17 +813,30 @@ export async function deletePasskey(
   credentialId: string,
   fromDb: DrizzleConnection = db
 ): Promise<{ id: string; name: string | null } | null> {
-  const [deleted] = await fromDb
-    .delete(passkey_credentials)
-    .where(
-      and(
-        eq(passkey_credentials.kilo_user_id, kiloUserId),
-        eq(passkey_credentials.credential_id, credentialId)
+  async function remove(executor: DrizzleConnection) {
+    const [deleted] = await executor
+      .delete(passkey_credentials)
+      .where(
+        and(
+          eq(passkey_credentials.kilo_user_id, kiloUserId),
+          eq(passkey_credentials.credential_id, credentialId)
+        )
       )
-    )
-    .returning({ id: passkey_credentials.id, name: passkey_credentials.name });
-
-  return deleted ?? null;
+      .returning({ id: passkey_credentials.id, name: passkey_credentials.name });
+    if (deleted && 'rollback' in executor) {
+      await enqueueUserAuthority(executor, kiloUserId, {
+        kind: 'credential-removal',
+        body: {
+          actor: `user:${kiloUserId}`,
+          credential: { kind: 'passkey', credential_id: credentialId },
+        },
+      });
+    }
+    return deleted ?? null;
+  }
+  return webAuthorityEnabled() && !('rollback' in fromDb)
+    ? fromDb.transaction(remove)
+    : remove(fromDb);
 }
 
 /**

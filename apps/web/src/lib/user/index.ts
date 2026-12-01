@@ -7,6 +7,11 @@ import { createTimer } from '@kilocode/web-shared/lib/timer';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  enqueueUserAuthority,
+  providerRemovalEvent,
+  webAuthorityEnabled,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { removeUserClaudeBillingGrants } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import { clearOpenAiChatGptConnection } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
@@ -651,7 +656,10 @@ export async function createOrUpdateUser(
           const removed = await tx
             .delete(user_auth_provider)
             .where(eq(user_auth_provider.kilo_user_id, userByEmail.id))
-            .returning({ provider: user_auth_provider.provider });
+            .returning({
+              provider: user_auth_provider.provider,
+              provider_account_id: user_auth_provider.provider_account_id,
+            });
           const [linked] = await tx
             .insert(user_auth_provider)
             .values({
@@ -673,6 +681,21 @@ export async function createOrUpdateUser(
             .returning();
           if (!updatedUser || !linked) {
             throw new Error('Failed to rotate web sessions for WorkOS user');
+          }
+          if (webAuthorityEnabled()) {
+            const actor = 'system:workos-relink';
+            await enqueueUserAuthority(
+              tx,
+              updatedUser.id,
+              { kind: 'end-browser-sessions', body: { actor, reason: 'workos_relink' } },
+              ...removed
+                .filter(
+                  row =>
+                    row.provider !== args.provider ||
+                    row.provider_account_id !== args.provider_account_id
+                )
+                .map(row => providerRemovalEvent(row, actor))
+            );
           }
           return {
             user: updatedUser,
@@ -2297,6 +2320,10 @@ export async function anonymizeCloudUserData(
     .update(security_advisor_scans)
     .set({ kilo_user_id: 'deleted', public_ip: null })
     .where(eq(security_advisor_scans.kilo_user_id, userId));
+  await enqueueUserAuthority(tx, userId, {
+    kind: 'revoke',
+    body: { actor: 'system:account-deletion', reason: 'account_deleted' },
+  });
 }
 
 export async function softDeleteUser(userId: string) {
@@ -2705,23 +2732,36 @@ export async function unlinkAuthProviderFromUser(
   const unlinkable = await checkAuthProviderUnlink(kiloUserId, provider);
   if (!unlinkable.success) return unlinkable;
 
-  const removed = await db
-    .delete(user_auth_provider)
-    .where(
-      and(
-        eq(user_auth_provider.kilo_user_id, kiloUserId),
-        eq(user_auth_provider.provider, provider)
+  async function remove(executor: typeof db | DrizzleTransaction) {
+    const removed = await executor
+      .delete(user_auth_provider)
+      .where(
+        and(
+          eq(user_auth_provider.kilo_user_id, kiloUserId),
+          eq(user_auth_provider.provider, provider)
+        )
       )
-    )
-    .returning({ created_at: user_auth_provider.created_at });
+      .returning({
+        created_at: user_auth_provider.created_at,
+        provider_account_id: user_auth_provider.provider_account_id,
+      });
 
-  // Clear Discord guild membership verification when unlinking Discord
-  if (provider === 'discord') {
-    await db
-      .update(kilocode_users)
-      .set({ discord_server_membership_verified_at: null })
-      .where(eq(kilocode_users.id, kiloUserId));
+    if (provider === 'discord') {
+      await executor
+        .update(kilocode_users)
+        .set({ discord_server_membership_verified_at: null })
+        .where(eq(kilocode_users.id, kiloUserId));
+    }
+    if ('rollback' in executor) {
+      await enqueueUserAuthority(
+        executor,
+        kiloUserId,
+        ...removed.map(row => providerRemovalEvent({ ...row, provider }, `user:${kiloUserId}`))
+      );
+    }
+    return removed;
   }
+  const removed = webAuthorityEnabled() ? await db.transaction(remove) : await remove(db);
 
   // Unlinking OpenAI drops the personal delegated ChatGPT credential: it
   // proves the same external identity. An organization connection is a separate

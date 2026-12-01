@@ -6,6 +6,11 @@ import {
   user_auth_provider,
 } from '@kilocode/db/schema';
 import { db, sql, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  enqueueSsoAuthority,
+  enqueueUserAuthority,
+  primaryEmailAuthorityEvent,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { randomUUID } from 'node:crypto';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
@@ -241,6 +246,11 @@ async function captureDirectoryDomain(
         message: `Set SSO domain to ${domain} from WorkOS directory sync`,
         organization_id: organizationId,
         tx,
+      });
+      await enqueueSsoAuthority(tx, organizationId, {
+        actor: 'system:scim-domain-capture',
+        domain,
+        released: false,
       });
       return;
     }
@@ -542,6 +552,11 @@ async function applyDirectoryUserChanges(
             eq(user_auth_provider.provider, 'workos')
           )
         );
+      const actor = 'system:scim-mailbox-move';
+      await enqueueUserAuthority(tx, bound.id, primaryEmailAuthorityEvent(input.email, actor), {
+        kind: 'end-browser-sessions',
+        body: { actor, reason: 'scim_mailbox_move' },
+      });
     }
   });
 }

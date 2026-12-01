@@ -525,6 +525,7 @@ it('answers a tagged provider outside the bulk allowlist without probing secrets
   };
   const env = {
     IDENTITY_STORE: { connectionString: database.url('uts_app_a') },
+    SIGNIN_ANTHROPIC_CLIENT_ID: 'fixture-anthropic-uts',
     UTS_AUTHORITY_SYNC_MODE: 'on',
     UTS_CREDENTIAL_REMOVAL_SYNC_MODE: 'on',
     UTS_AUTHORITY_HOLD_MODE: 'on',

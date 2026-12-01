@@ -28,15 +28,22 @@ export type SecurityWorkerService = 'sync' | 'dismissal' | 'analysis' | 'remedia
 /** One security Worker's credential switch (`service-sender-auth.ts`), resolved once. */
 export type SecurityWorkerSender = { sender: ServiceSenderAuth; variable: string; label: string };
 
-/**
- * `SECURITY_SYNC_SENDER_AUTH`: `legacy` (also when unset) sends the internal API secret in
- * `x-internal-api-key`, as before; explicit `sts` sends only a `security-sync` STS token scoped to
- * the route (`manual-sync.enqueue`, `dismiss-finding.enqueue`).
- */
+const securitySyncIsProduction =
+  process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
+const securitySyncAuth =
+  SECURITY_SYNC_SENDER_AUTH || (securitySyncIsProduction ? 'sts' : undefined);
+const securitySyncUrl =
+  securitySyncIsProduction &&
+  securitySyncAuth === 'sts' &&
+  URL.parse(SECURITY_SYNC_WORKER_URL)?.origin !== 'https://security-sync.kilosessions.ai'
+    ? ''
+    : SECURITY_SYNC_WORKER_URL;
+
+/** The Web production default is STS; `legacy` is the explicit rollback. */
 export const SECURITY_SYNC_WORKER_SENDER: SecurityWorkerSender = {
   sender: resolveServiceSenderAuth({
-    auth: SECURITY_SYNC_SENDER_AUTH,
-    url: SECURITY_SYNC_WORKER_URL,
+    auth: securitySyncAuth,
+    url: securitySyncUrl,
     runtime: process.env,
   }),
   variable: 'SECURITY_SYNC_SENDER_AUTH',

@@ -40,7 +40,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 const SECRET = 'legacy-internal-secret';
 const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' };
 const URLS = {
-  SECURITY_SYNC_WORKER_URL: 'https://security-sync.test.example.com',
+  SECURITY_SYNC_WORKER_URL: 'https://security-sync.kilosessions.ai',
   SECURITY_AUTO_ANALYSIS_WORKER_URL: 'https://security-auto-analysis.test.example.com',
   MODEL_EVAL_INGEST_URL: 'https://model-eval-ingest.test.example.com',
   WEBHOOK_AGENT_URL: 'https://hooks.test.example.com',
@@ -405,7 +405,8 @@ function setRuntime(values: Partial<Record<(typeof runtimeNames)[number], string
 async function load(
   edge: Edge,
   auth: string | undefined,
-  secret = SECRET
+  secret = SECRET,
+  urls: Partial<typeof URLS> = {}
 ): Promise<() => Promise<unknown>> {
   jest.resetModules();
   process.env.INTERNAL_API_SECRET = secret;
@@ -413,6 +414,7 @@ async function load(
   jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
     ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
     ...URLS,
+    ...urls,
     ...switches,
   }));
   jest.doMock('@/lib/web-config.server', () => ({ SESSION_SYNC_WORKER_URL }));
@@ -456,9 +458,12 @@ afterEach(() => {
 });
 
 describe.each(EDGES)('$name', edge => {
-  test('legacy (unset) sends the internal secret and mints nothing', async () => {
+  test('legacy sends the internal secret and mints nothing', async () => {
     mockFetch.mockImplementation(async () => edge.answer());
-    const call = await load(edge, undefined);
+    const call = await load(
+      edge,
+      edge.variable === 'SECURITY_SYNC_SENDER_AUTH' ? 'legacy' : undefined
+    );
     await call();
 
     expect(mockFetch).toHaveBeenCalledTimes(1);
@@ -564,9 +569,52 @@ describe.each(EDGES)('$name', edge => {
   }
 });
 
+describe.each(EDGES.filter(edge => edge.variable === 'SECURITY_SYNC_SENDER_AUTH'))(
+  '$name production default',
+  edge => {
+    test.each([undefined, ''])(
+      'production with switch %j sends only the scoped bearer',
+      async auth => {
+        mockFetch.mockImplementation(async () => edge.answer());
+        const call = await load(edge, auth);
+        await call();
+
+        expect(mockMint).toHaveBeenCalledTimes(1);
+        expect(mockMint.mock.calls[0]?.[0]).toEqual({ tokens: [edge.target] });
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+        const headers = new Headers(mockFetch.mock.calls[0]?.[1]?.headers);
+        expect(headers.get('authorization')).toBe(`Bearer token:${edge.target.scope}`);
+        expect(headers.has(edge.legacyHeader)).toBe(false);
+      }
+    );
+
+    test('an unset preview switch keeps the legacy credential', async () => {
+      setRuntime({ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' });
+      mockFetch.mockImplementation(async () => edge.answer());
+      const call = await load(edge, undefined);
+      await call();
+
+      expect(mockMint).not.toHaveBeenCalled();
+      expect(new Headers(mockFetch.mock.calls[0]?.[1]?.headers).get(edge.legacyHeader)).toBe(
+        SECRET
+      );
+    });
+
+    test('an unexpected production origin is refused before mint or fetch', async () => {
+      const call = await load(edge, undefined, SECRET, {
+        SECURITY_SYNC_WORKER_URL: 'https://security-sync.test.example.com',
+      });
+      await edge.expectFailure(call(), 'refused');
+
+      expect(mockMint).not.toHaveBeenCalled();
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+  }
+);
+
 describe.each(EDGES.filter(edge => edge.security))('$name, legacy', edge => {
   test('an empty internal secret is the not-configured precondition; nothing is sent', async () => {
-    const call = await load(edge, undefined, '');
+    const call = await load(edge, 'legacy', '');
     await securityFailure(call(), 'secret_missing');
 
     expect(mockFetch).not.toHaveBeenCalled();

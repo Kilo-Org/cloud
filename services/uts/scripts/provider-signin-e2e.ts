@@ -346,6 +346,7 @@ async function main() {
 
   const vars = {
     SIGNIN_GOOGLE_CLIENT_ID: 'e2e-google',
+    SIGNIN_APPLE_ENABLED: 'true',
     SIGNIN_APPLE_CLIENT_ID: 'e2e-apple',
     SIGNIN_APPLE_TEAM_ID: 'E2ETEAM',
     SIGNIN_APPLE_KEY_ID: 'E2EKEY',

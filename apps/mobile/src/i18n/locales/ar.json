@@ -464,9 +464,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (تسجيل الدخول عبر ChatGPT)",
         "xiaomi": "Xiaomi (الدفع حسب الاستخدام)",
-        "zai": "Z.ai (الدفع حسب الاستخدام)",
-        "bedrockByok": "Amazon Bedrock (مباشر)",
-        "vertexByok": "Google Vertex AI (مباشر)"
+        "zai": "Z.ai (الدفع حسب الاستخدام)"
       },
       "modelMappings": "تعيينات النماذج",
       "modelMappingsDescription": "وجّه نموذجًا من البوابة إلى اسم نشر مخصص.",

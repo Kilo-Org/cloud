@@ -7,7 +7,7 @@ import {
   LEADERBOARD_SERVED_MODEL_SQL,
   resolveLeaderboardModel,
 } from '@/lib/leaderboard-model';
-import { LEADERBOARD_WINDOW_USAGE_SQL } from '@/lib/leaderboard-usage-hourly-rollup';
+import { LEADERBOARD_WINDOW_USAGE_SQL } from '@/lib/leaderboard-window-usage';
 import { createPublicReport, publicReportOptions } from '@/lib/public-report';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 
@@ -88,7 +88,7 @@ export const GET = createPublicReport({
     // An empty window means no day in it is complete yet; failing keeps the
     // last good report in the in-process cache instead of caching nothing.
     if (rows.length === 0) {
-      throw new Error('leaderboard_usage_hourly has no complete days in the leaderboard window');
+      throw new Error('usage_hourly has no complete days in the leaderboard window');
     }
     return await aggregateModelUsage(rows);
   },

@@ -2801,6 +2801,20 @@
       "when": 1796118521272,
       "tag": "0399_usage_hourly_partitions_from_2025_04",
       "breakpoints": true
+    },
+    {
+      "idx": 400,
+      "version": "7",
+      "when": 1796126193632,
+      "tag": "0400_uts_account_import",
+      "breakpoints": true
+    },
+    {
+      "idx": 401,
+      "version": "7",
+      "when": 1796133581887,
+      "tag": "0401_drop_leaderboard_hourly_tables",
+      "breakpoints": true
     }
   ]
 }

@@ -12,6 +12,7 @@ export {
 } from './environment-setup-run-data';
 import {
   pgTable,
+  pgSchema,
   pgView,
   pgSequence,
   bigint,
@@ -2926,48 +2927,6 @@ export const microdollar_usage_daily_repairs = pgTable(
 
 export type MicrodollarUsageDailyRepair = typeof microdollar_usage_daily_repairs.$inferSelect;
 
-// Global per-hour usage rollup behind the public leaderboard routes, with no
-// user or organization dimension. Each UTC hour is built whole from recent
-// usage by the `leaderboard-usage-hourly-rollup` cron. Leaderboard filters are
-// applied when reading, so the stored dimensions stay unfiltered.
-export const leaderboard_usage_hourly = pgTable(
-  'leaderboard_usage_hourly',
-  {
-    id: uuid()
-      .notNull()
-      .default(sql`pg_catalog.gen_random_uuid()`)
-      .primaryKey(),
-    hour_start: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
-    provider: text(),
-    requested_model: text(),
-    model: text(),
-    inference_provider: text(),
-    mode: text(),
-    // Usage without a metadata row, or with a NULL flag, counts as not BYOK.
-    is_user_byok: boolean().notNull(),
-    input_tokens: bigint({ mode: 'number' }).notNull(),
-    output_tokens: bigint({ mode: 'number' }).notNull(),
-    cache_hit_tokens: bigint({ mode: 'number' }).notNull(),
-    cost_microdollars: bigint({ mode: 'number' }).notNull(),
-    request_count: bigint({ mode: 'number' }).notNull(),
-    error_count: bigint({ mode: 'number' }).notNull(),
-  },
-  // No unique index over the dimensions: they are unbounded text, and one value
-  // too wide for a B-tree entry would fail the hour's write and drop its day.
-  // The rollup merges each hour in memory and replaces it under a lock instead.
-  table => [index('IDX_leaderboard_usage_hourly_hour_start').on(table.hour_start)]
-);
-
-export type LeaderboardUsageHourly = typeof leaderboard_usage_hourly.$inferSelect;
-
-// One row per UTC hour built into `leaderboard_usage_hourly`, including hours
-// with no usage, so readers can tell a complete day from a partly built one.
-export const leaderboard_usage_hours = pgTable('leaderboard_usage_hours', {
-  hour_start: timestamp({ withTimezone: true, mode: 'string' }).primaryKey(),
-  rows: integer().notNull(),
-  built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
-});
-
 // One row per UTC hour of `microdollar_usage` joined with its metadata, grouped by user,
 // organization and the dimensions below. Replaces Snowflake MICRODOLLAR_USAGE_HOURLY. A busy
 // hour holds roughly 80k rows, about 40-45M rows a month.
@@ -2980,7 +2939,7 @@ export const leaderboard_usage_hours = pgTable('leaderboard_usage_hours', {
 // inserted row of a table that is rebuilt hourly, and the lookup rows are never deleted.
 //
 // No primary key or unique index over the dimensions. The rollup replaces each hour (delete, then
-// insert) under an advisory lock instead, as `leaderboard_usage_hourly` does.
+// insert) under an advisory lock instead.
 export const usage_hourly = pgTable(
   'usage_hourly',
   {
@@ -3660,6 +3619,10 @@ export const organizations = pgTable(
       sql`${table.parent_organization_id} IS NULL OR ${table.parent_organization_id} <> ${table.id}`
     ),
     index('IDX_organizations_sso_domain').on(table.sso_domain),
+    index('IDX_organizations_live_normalized_sso_domain')
+      .on(sql`lower(${table.sso_domain})`)
+      .where(sql`${table.deleted_at} IS NULL AND ${table.sso_domain} IS NOT NULL`)
+      .concurrently(),
     index('IDX_organizations_parent_organization_id').on(table.parent_organization_id),
     index('IDX_organizations_next_credit_expiration_at')
       .on(table.next_credit_expiration_at)
@@ -13504,3 +13467,73 @@ export const support_access_grant_events = pgTable(
 
 export type SupportAccessGrantEvent = typeof support_access_grant_events.$inferSelect;
 export type NewSupportAccessGrantEvent = typeof support_access_grant_events.$inferInsert;
+
+// Replica lease setup grants access only to public relations; import work is primary-only.
+export const web_uts_import_schema = pgSchema('web_uts_import');
+
+export const uts_account_import_outbox = web_uts_import_schema.table(
+  'uts_account_import_outbox',
+  {
+    subject_key: text().primaryKey(),
+    user_id: text().unique(),
+    status: text({ enum: ['pending', 'completed', 'deleted', 'refused', 'conflict'] })
+      .notNull()
+      .default('pending'),
+    enqueued_at: timestamp({ withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    available_at: timestamp({ withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    claim_id: uuid(),
+    signaled_during_claim: boolean().notNull().default(false),
+    attempts: integer().notNull().default(0),
+    last_outcome: text(),
+  },
+  table => [
+    check(
+      'uts_import_outbox_status_check',
+      sql`${table.status} IN ('pending', 'completed', 'deleted', 'refused', 'conflict')`
+    ),
+    check(
+      'uts_import_outbox_deleted_id_check',
+      sql`(${table.status} = 'deleted') = (${table.user_id} IS NULL)`
+    ),
+    check(
+      'uts_import_outbox_claim_check',
+      sql`(${table.status} = 'pending' OR ${table.claim_id} IS NULL)
+          AND (NOT ${table.signaled_during_claim} OR ${table.claim_id} IS NOT NULL)`
+    ),
+    index('uts_import_outbox_due_idx')
+      .on(table.available_at, table.subject_key)
+      .where(sql`${table.status} = 'pending'`),
+    index('uts_import_outbox_oldest_idx')
+      .on(table.enqueued_at)
+      .where(sql`${table.status} = 'pending'`),
+  ]
+);
+
+export const uts_account_import_checkpoint = web_uts_import_schema.table(
+  'uts_account_import_checkpoint',
+  {
+    mode: text({ enum: ['dry-run', 'canary', 'all'] }).notNull(),
+    scan: text().notNull(),
+    cursor: integer(),
+    finished: boolean().notNull().default(false),
+    candidate_count: bigint({ mode: 'number' }).notNull().default(0),
+    eligible_count: bigint({ mode: 'number' }).notNull().default(0),
+    queued_count: bigint({ mode: 'number' }).notNull().default(0),
+    refusal_counts: jsonb().$type<Record<string, number>>().notNull().default({}),
+  },
+  table => [
+    primaryKey({ columns: [table.mode, table.scan] }),
+    check('uts_import_checkpoint_mode_check', sql`${table.mode} IN ('dry-run', 'canary', 'all')`),
+  ]
+);
+
+export const uts_account_import_drain_state = web_uts_import_schema.table(
+  'uts_account_import_drain_state',
+  {
+    singleton: boolean().primaryKey().default(true),
+    lease_id: uuid(),
+    lease_expires_at: timestamp({ withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    next_dispatch_at: timestamp({ withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  table => [check('uts_import_drain_state_singleton_check', sql`${table.singleton}`)]
+);

@@ -780,6 +780,12 @@ describe('active-sessions-router', () => {
         });
         await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
         await assertion;
+        expect(warn).toHaveBeenCalledWith({
+          event: 'active_sessions_upstream_timeout',
+          operation: 'instances',
+          stage: 'response_body',
+          budget: 'control_plane_upstream',
+        });
       } finally {
         jest.useRealTimers();
         warn.mockRestore();

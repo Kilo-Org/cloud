@@ -1,5 +1,5 @@
 import jwt from 'jsonwebtoken';
-import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
+import { getSandboxSessionStub, type SessionStub } from '../sandbox-session/session-stub.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchSessionMetadata } from './metadata.js';
 import { assertKiloModelAvailable } from '../model-validation.js';
@@ -10,6 +10,8 @@ import {
   preflightSessionRuntime,
 } from './model-preflight.js';
 import { CLOUDFLARE_RUNTIME_RETIRED_MESSAGE } from '../persistence/session-metadata.js';
+import type { RuntimeTokenPreflightOutcome } from '../control-plane/session/session-do.js';
+import type { RuntimeTokenDestination } from '@kilocode/worker-utils/runtime-authorization-contract';
 
 vi.mock('../sandbox-session/session-stub.js', () => ({
   getSandboxSessionStub: vi.fn(),
@@ -196,7 +198,13 @@ describe('model preflight for stored sessions', () => {
 });
 
 describe('modern preflight token renewal', () => {
-  const getRuntimeToken = vi.fn<(destination?: string) => Promise<string | null>>();
+  const getRuntimeToken =
+    vi.fn<
+      (
+        destination: RuntimeTokenDestination,
+        revocation: 'return-revoked'
+      ) => Promise<RuntimeTokenPreflightOutcome>
+    >();
   const expiredToken = jwt.sign(
     { runtimeAuthorization: { id: '11111111-1111-4111-8111-111111111111' }, exp: 1 },
     'test-secret'
@@ -207,9 +215,7 @@ describe('modern preflight token renewal', () => {
       ...metadata,
       auth: { kilocodeToken: expiredToken },
     });
-    vi.mocked(getSandboxSessionStub).mockReturnValue({ getRuntimeToken } as unknown as ReturnType<
-      typeof getSandboxSessionStub
-    >);
+    vi.mocked(getSandboxSessionStub).mockReturnValue({ getRuntimeToken } as unknown as SessionStub);
   });
 
   it.each([preflightExistingPromptModel, preflightPreparedInitialPromptModel])(
@@ -228,7 +234,7 @@ describe('modern preflight token renewal', () => {
         metadata.identity.sessionId
       );
       expect(getRuntimeToken).toHaveBeenCalledTimes(1);
-      expect(getRuntimeToken).toHaveBeenCalledWith('kilo-api');
+      expect(getRuntimeToken).toHaveBeenCalledWith('kilo-api', 'return-revoked');
       expect(assertKiloModelAvailable).toHaveBeenCalledWith(
         expect.objectContaining({ originalToken: 'renewed-token' })
       );
@@ -248,14 +254,14 @@ describe('modern preflight token renewal', () => {
       cloudAgentSessionId: metadata.identity.sessionId,
       procedure: 'send',
     });
-    expect(getRuntimeToken).toHaveBeenCalledWith('kilo-gateway');
+    expect(getRuntimeToken).toHaveBeenCalledWith('kilo-gateway', 'return-revoked');
     expect(assertKiloModelAvailable).toHaveBeenCalledWith(
       expect.objectContaining({ originalToken: 'renewed-gateway-token' })
     );
   });
 
-  it.each(['revoked', 'expired'])('fails closed when delegation is %s', async reason => {
-    getRuntimeToken.mockRejectedValue(new Error(reason));
+  it('rejects revoked authorization without retrying or checking the catalog', async () => {
+    getRuntimeToken.mockResolvedValue({ type: 'revoked' });
     await expect(
       preflightExistingPromptModel({
         env,
@@ -263,9 +269,27 @@ describe('modern preflight token renewal', () => {
         cloudAgentSessionId: metadata.identity.sessionId,
         procedure: 'send',
       })
-    ).rejects.toThrow(reason);
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
+    expect(getRuntimeToken).toHaveBeenCalledTimes(1);
     expect(assertKiloModelAvailable).not.toHaveBeenCalled();
   });
+
+  it.each(['delegation expired', 'issuer unavailable'])(
+    'preserves renewal failure: %s',
+    async reason => {
+      const failure = new Error(reason);
+      getRuntimeToken.mockRejectedValue(failure);
+      await expect(
+        preflightExistingPromptModel({
+          env,
+          userId: 'user-1',
+          cloudAgentSessionId: metadata.identity.sessionId,
+          procedure: 'send',
+        })
+      ).rejects.toBe(failure);
+      expect(assertKiloModelAvailable).not.toHaveBeenCalled();
+    }
+  );
 
   it('fails closed when the owning session returns no credential', async () => {
     getRuntimeToken.mockResolvedValue(null);

@@ -46,6 +46,7 @@ export type UsageHourlyFixture = {
   organizationNumericId?: number | null;
   feature?: string | null;
   model?: string | null;
+  requestedModel?: string | null;
   provider?: string | null;
   inferenceProvider?: string | null;
   mode?: string | null;
@@ -75,6 +76,7 @@ export async function insertUsageHourly(fixture: UsageHourlyFixture): Promise<vo
     organization_numeric_id: fixture.organizationNumericId ?? null,
     feature_id: await lookupId('feature', fixture.feature),
     model_id: await lookupId('model', fixture.model),
+    requested_model_id: await lookupId('model', fixture.requestedModel),
     provider_id: await lookupId('provider', fixture.provider),
     inference_provider_id: await lookupId('provider', fixture.inferenceProvider),
     mode_id: await lookupId('mode', fixture.mode),
@@ -98,11 +100,12 @@ export async function insertUsageHourly(fixture: UsageHourlyFixture): Promise<vo
   });
 }
 
-/** Records every UTC hour in `[from, to)` as built in `usage_hourly_hours`. */
+/** Records every UTC hour in `[from, to)` as built in `usage_hourly_hours`, skipping recorded ones. */
 export async function recordUsageHours(from: string, to: string): Promise<void> {
   await db.execute(sql`
     INSERT INTO usage_hourly_hours (hour, rows)
     SELECT hour, 0
     FROM generate_series(${from}::timestamptz, ${to}::timestamptz - interval '1 hour', interval '1 hour') AS hour
+    ON CONFLICT (hour) DO NOTHING
   `);
 }

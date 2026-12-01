@@ -179,7 +179,10 @@ it.each(['workos', 'openai'] as const)(
   async provider => {
     const user = await insertTestUser({ account_deletion_requested_at: new Date().toISOString() });
     try {
-      expect(await loadUtsAccountSnapshot(user.id)).toEqual({ outcome: 'no_available_account' });
+      expect(await loadUtsAccountSnapshot(user.id)).toEqual({
+        outcome: 'no_available_account',
+        reason: 'account_deletion_requested',
+      });
       await db
         .update(kilocode_users)
         .set({ account_deletion_requested_at: null })
@@ -192,7 +195,10 @@ it.each(['workos', 'openai'] as const)(
         email: user.google_user_email,
         avatar_url: '',
       });
-      expect(await loadUtsAccountSnapshot(user.id)).toEqual({ outcome: 'unsupported_snapshot' });
+      expect(await loadUtsAccountSnapshot(user.id)).toEqual({
+        outcome: 'unsupported_snapshot',
+        reason: provider === 'workos' ? 'workos_authority_unsynced' : 'unsupported_provider',
+      });
     } finally {
       await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
       await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));

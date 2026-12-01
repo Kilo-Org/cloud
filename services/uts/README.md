@@ -1182,6 +1182,10 @@ and no usable bundle it is not offered and its routes answer 503 with `Retry-Aft
 | WorkOS SSO | `SIGNIN_WORKOS_CLIENT_ID` | `SIGNIN_WORKOS_API_KEY` |
 | Email | `UTS_MAILGUN_DOMAIN` (the sending domain), `UTS_MAIL_FROM` (`Name <local@domain>` on that domain), `UTS_TURNSTILE_SITE_KEY`; outside production also `UTS_MAIL_ALLOWED_RECIPIENTS` | `SIGNIN_EMAIL_HASH_KEY` (32 bytes, base64url), `UTS_MAILGUN_SENDING_KEY` (a Domain Sending Key: messages on that domain only), `UTS_TURNSTILE_SECRET_KEY` |
 
+Apple is off unless `SIGNIN_APPLE_ENABLED` is exactly `true`. While off, it is not listed on the
+sign-in page and its start and callback routes return 404, even if all credentials are present.
+Production configures the credentials with this switch off.
+
 The five mail settings (`UTS_MAILGUN_SENDING_KEY`, `UTS_MAILGUN_DOMAIN`, `UTS_MAIL_FROM`,
 `UTS_TURNSTILE_SITE_KEY`, `UTS_TURNSTILE_SECRET_KEY`) are one switch for the sign-in mail and the
 notice email: mail never leaves without the Turnstile check guarding the form that sends it.
@@ -1431,17 +1435,44 @@ status, the verified provider identities with their link times, the SSO tie
 with the WebAuthn user handle it was created under; the relying-party id is the Worker's), and the
 source version. Every check runs before the first write: `imported` or `already_imported`;
 `409 retry_later sso_connection_unknown` until the organization's SSO sync arrives; `409 refused`
-with `deleted`, `stale`, `identity_taken`, `email_taken`, `passkey_taken` or
-`sso_authority_mismatch` (also for a WorkOS identity without an SSO tie, on a connection of
-another organization, or on an inactive connection).
+with `deleted`, `stale`, `credential_recovery_required`, `identity_taken`, `email_taken`,
+`passkey_taken` or `sso_authority_mismatch` (also for a WorkOS identity without an SSO tie, on a
+connection of another organization, or on an inactive connection). The independent
+`UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE` switch enables the required-domain import check; it stays
+off by default. Broad admission must always enforce the synced SSO policy.
+
+**Credential removal.** The Web authority scope can additionally send `credential-removal`
+when `UTS_CREDENTIAL_REMOVAL_SYNC_MODE=on`. Leave it unset on deployment. The event identifies
+one legacy identity or passkey, not all methods on the account. An import that changes a provider
+subject must carry the exact original Web subject as `legacy_provider_subject` alongside the
+verified replacement. Imports older than a credential removal are stale; an import at the same
+version cannot carry the removed method. A removal of an already imported method revokes the
+account's sessions and user credentials and sends the usual sign-in-method notice. With the same
+switch on, an email sync that removes the old email method revokes email-origin sessions and
+refresh credentials and cancels outstanding email-origin device approvals and authorization codes.
+Turning the switch off preserves existing behavior for new events and preserves the revocation
+receipt on a retry of a committed event. Other methods keep their original cooling-off times. A
+current snapshot with no remaining method after a removal, loss of the strongest required proof
+class, and unproven import provenance require recovery, not another retry or an ordinary unblock.
+Current Web removal events attest no deliberate downgrade. A deliberate downgrade requires its
+own target-bound Tier A flow.
+
+**Before enabling migration beyond the canary:** Do not admit migrated traffic solely because
+an import succeeded or an outbox is drained. An asynchronous event cannot protect requests in
+the interval between the Web commit and delivery. First qualify a durable authority hold that
+UTS acknowledges before the Web mutation commits: it must block import, new sign-in, and
+affected issuance/refresh paths until the exact committed effect is applied. An ambiguous commit
+must leave the hold closed until reconciliation; time alone does not release it. Already-issued
+credentials remain subject to the revocation feed contract. Reconcile preexisting imports without
+provenance, general memberships (a `no_subject` receipt is not an application), and organization
+SSO policy and domain authority separately before enabling a broader cohort.
 
 **Single-account canary.** The Web admin user page shows **UTS account canary** to a superadmin
 only for the exact app user id in the production-only `UTS_ACCOUNT_IMPORT_CANARY_ID` setting.
-Production UTS independently requires the same setting to admit either account route; absent or
-mismatched pins refuse the request before accessing the identity store. Leave both pins unset and
-`UTS_AUTHORITY_SYNC_MODE` off until START. Configure only the preapproved id in both production
-deployments without committing its value, and enable the UTS authority gate in a separate config
-change. Check the account, confirm the exact target, and choose **Import this account** once.
+Production UTS independently requires that pin for both account routes. Absent or mismatched
+pins refuse the request before accessing the identity store. For the single-account
+canary, configure only the approved id in both deployments and enable `UTS_AUTHORITY_SYNC_MODE`
+without committing the pin. Check the account, confirm the target, and choose **Import this account**.
 
 Web reads the account, linked identities and passkeys in one snapshot. It refuses accounts
 pending deletion, SSO-managed accounts and unsupported credential snapshots, including any
@@ -1463,6 +1494,12 @@ undo an import already committed or revoke a canary token. Revoke any canary cre
 review an existing imported account separately; do not delete or merge a conflicting account as
 part of rollback. The STS grants and UTS caller admission can be reverted independently to close
 the service paths as well.
+
+**Bulk import receiver.** A production import outside the canary remains refused. Setting
+`UTS_ACCOUNT_IMPORT_BULK_RECEIVER=on` does not bypass the pin: the receiver reports
+`bulk_import_not_ready` with `Retry-After`. Broad receipt also needs the installed authority
+hold, the guided-sign-in guard and a current authority-sender readiness signal. Stopping the
+receiver will not undo an import already committed.
 
 **Authority sync.** `email` moves the primary email forward by version (the audit row names no
 address) and deletes the subject's `email` sign-in methods of other addresses; an address another

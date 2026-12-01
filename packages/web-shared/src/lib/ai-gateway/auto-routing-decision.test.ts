@@ -116,6 +116,158 @@ describe('fetchEfficientAutoDecision', () => {
     expect(result).toEqual({ decision: validDecision, costUsd: 0.001 });
   });
 
+  describe('routing record compatibility', () => {
+    const candidate = {
+      model: 'anthropic/claude-haiku-4',
+      variant: null,
+      accuracy: 0.9,
+      avgCostUsd: 0.002,
+      estimatedRequestCostUsd: null,
+    };
+    const ranking = {
+      mode: {
+        configured: 'cheapest',
+        source: 'user',
+        effective: 'best_accuracy',
+        override: 'no_candidate_meets_threshold',
+      },
+      freshPick: { model: 'anthropic/claude-haiku-4', variant: null },
+      candidates: [candidate],
+      candidateCount: 1,
+    } as const;
+    const unknownRanking = { mode: null, freshPick: null, candidates: null, candidateCount: null };
+    const respond = (decision: unknown) =>
+      mockedFetch.mockResolvedValueOnce(
+        new Response(JSON.stringify({ ...validResponse, decision }), { status: 200 })
+      );
+
+    const classifierResult = {
+      classification: {
+        taskType: 'implementation',
+        subtaskType: 'feature_development',
+        contextComplexity: 'medium',
+        reasoningComplexity: 'high',
+        riskLevel: 'low',
+        executionMode: 'code_change',
+        requiresTools: true,
+        confidence: 0.82,
+      },
+      normalized: {
+        apiKind: 'chat_completions',
+        requestedModel: 'kilo-auto/efficient',
+        systemPromptPrefix: 'You are Kilo Code.',
+        userPromptPrefix: 'Fix the parser bug.',
+        latestUserPromptPrefix: null,
+        messageCount: 2,
+        hasTools: false,
+        stream: true,
+        providerHints: { provider: null, providerOptions: null },
+      },
+    };
+
+    it.each([
+      ['efficient', 'fresh', classifierResult],
+      ['efficient', 'cached', classifierResult],
+      ['efficient', 'sticky', null],
+      ['frontier', 'fresh', classifierResult],
+      ['frontier', 'cached', classifierResult],
+      ['frontier', 'sticky', null],
+    ] as const)('keeps a %s %s response from a new worker', async (router, labelSource, result) => {
+      const decision = { ...validDecision, routing: { labelSource, switched: false, ...ranking } };
+      mockedFetch.mockResolvedValueOnce(
+        new Response(JSON.stringify({ cost: 0, decision, classifierResult: result }), {
+          status: 200,
+        })
+      );
+      const fetched = await fetchEfficientAutoDecision({ ...makeParams(), router }, options);
+      expect(fetched).toEqual({ decision, costUsd: 0 });
+    });
+
+    it('accepts a decision from a worker that predates the record', async () => {
+      respond(validDecision);
+      const result = await fetchEfficientAutoDecision(makeParams(), options);
+      expect(result).toEqual({ decision: validDecision, costUsd: 0.001 });
+      expect(result?.decision).not.toHaveProperty('routing');
+    });
+
+    it('reads each invalid or missing field as unknown without losing the rest', async () => {
+      respond({ ...validDecision, routing: { labelSource: 'guessed', futureField: 1 } });
+      const invalid = await fetchEfficientAutoDecision(makeParams(), options);
+      expect(invalid?.decision?.routing).toEqual({
+        labelSource: null,
+        switched: null,
+        ...unknownRanking,
+      });
+      respond({ ...validDecision, routing: { labelSource: 'sticky', switched: 'yes' } });
+      const partial = await fetchEfficientAutoDecision(makeParams(), options);
+      expect(partial?.decision?.routing).toEqual({
+        labelSource: 'sticky',
+        switched: null,
+        ...unknownRanking,
+      });
+      expect(partial?.decision?.model).toBe(validDecision.model);
+    });
+
+    it.each([
+      [
+        'a malformed variant',
+        { model: 'anthropic/claude-haiku-4', variant: '' },
+        { model: 'anthropic/claude-haiku-4', variant: null },
+      ],
+      ['a malformed model', { model: 7, variant: 'high' }, { model: null, variant: 'high' }],
+      [
+        'a missing variant',
+        { model: 'anthropic/claude-haiku-4' },
+        { model: 'anthropic/claude-haiku-4', variant: null },
+      ],
+      [
+        'a valid pick',
+        { model: 'anthropic/claude-haiku-4', variant: 'high' },
+        { model: 'anthropic/claude-haiku-4', variant: 'high' },
+      ],
+      ['not an object', 'anthropic/claude-haiku-4', null],
+    ])('keeps each fresh pick member on its own with %s', async (_, freshPick, expected) => {
+      respond({ ...validDecision, routing: { labelSource: 'fresh', switched: false, freshPick } });
+      const result = await fetchEfficientAutoDecision(makeParams(), options);
+      expect(result?.decision?.routing?.freshPick).toEqual(expected);
+      expect(result?.decision?.model).toBe(validDecision.model);
+    });
+
+    it('reads an invalid ranking field as unknown and keeps the rest', async () => {
+      respond({
+        ...validDecision,
+        routing: {
+          labelSource: 'fresh',
+          switched: true,
+          ...ranking,
+          mode: { ...ranking.mode, effective: 'fastest' },
+          candidates: Array.from({ length: 11 }, () => candidate),
+          candidateCount: -1,
+        },
+      });
+      const result = await fetchEfficientAutoDecision(makeParams(), options);
+      expect(result?.decision?.routing).toEqual({
+        labelSource: 'fresh',
+        switched: true,
+        mode: { ...ranking.mode, effective: null },
+        freshPick: ranking.freshPick,
+        candidates: null,
+        candidateCount: null,
+      });
+    });
+
+    it.each([
+      ['a string', 'fresh'],
+      ['null', null],
+      ['an array', []],
+    ])('keeps the decision when the record is %s', async (_, value) => {
+      respond({ ...validDecision, routing: value });
+      const result = await fetchEfficientAutoDecision(makeParams(), options);
+      expect(result).toEqual({ decision: validDecision, costUsd: 0.001 });
+      expect(result?.decision?.routing).toBeUndefined();
+    });
+  });
+
   it('keeps the omitted router on the efficient default payload', async () => {
     mockedFetch.mockResolvedValueOnce(new Response(JSON.stringify(validResponse), { status: 200 }));
 

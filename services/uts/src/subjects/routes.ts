@@ -50,8 +50,11 @@ import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from './service-
  */
 export type InternalDeps = {
   authoritySyncEnabled: boolean;
+  credentialRemovalEnabled?: boolean;
+  importSsoPolicyEnabled?: boolean;
+  bulkImportEnabled: boolean;
   serviceTokens: ServiceTokenVerifier;
-  /** The production canary: the one app user id the account import admits, if any. */
+  /** The production import pin when bulk imports are disabled. */
   canary: AccountCanary;
   /** Null until the environment binds its identity store. */
   subjects: SubjectDeps | null;
@@ -161,6 +164,8 @@ function authorityResponse(result: AuthorityResult): Response {
       return jsonResponse(result, 409, {
         'Retry-After': String(UTS_AUTHORITY_CONFLICT_RETRY_SECONDS),
       });
+    case 'refused':
+      return jsonResponse(result, 409);
     case 'invalid_request':
       return invalidRequest();
     case 'unavailable':
@@ -185,13 +190,16 @@ async function routeResponse(
   route: RoutedRoute,
   body: unknown,
   deps: SubjectDeps,
-  workload: string
+  workload: string,
+  revokeEmailAccess: boolean
 ): Promise<Response> {
   switch (route.kind) {
     case 'operation':
       return operationResponse(await runSubjectOperation(deps, route.operation, body, workload));
     case 'authority':
-      return authorityResponse(await runAuthoritySync(deps, route.authority, body, workload));
+      return authorityResponse(
+        await runAuthoritySync(deps, route.authority, body, workload, revokeEmailAccess)
+      );
     case 'events_read': {
       const parsed = AppEventsReadRequestSchema.safeParse(body);
       if (!parsed.success) return invalidRequest();
@@ -228,6 +236,13 @@ export async function handleInternalRequest(
   if ((route.kind === 'import' || route.kind === 'authority') && !deps.authoritySyncEnabled) {
     return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
   }
+  if (
+    route.kind === 'authority' &&
+    route.authority === 'credential-removal' &&
+    !deps.credentialRemovalEnabled
+  ) {
+    return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
+  }
   const scope = scopeOf(route);
   const check = await deps.serviceTokens(request.headers.get('Authorization'), scope);
   switch (check.status) {
@@ -254,12 +269,29 @@ export async function handleInternalRequest(
   if (route.kind === 'import') {
     const parsed = AccountImportRequestSchema.safeParse(body);
     if (!parsed.success) return invalidRequest();
-    // The import is pinned to the canary account after its body checks and before any store work.
     if (!accountCanaryAdmits(deps.canary, parsed.data.app_user_id)) {
+      if (deps.bulkImportEnabled) {
+        return jsonResponse({ error: 'bulk_import_not_ready' }, 503, {
+          'Retry-After': String(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS),
+        });
+      }
       logAccountCanaryRefused(scope);
       return accountCanaryRefused();
     }
-    return importResponse(await runAccountImport(deps.subjects, parsed.data, check.workload));
+    return importResponse(
+      await runAccountImport(
+        deps.subjects,
+        parsed.data,
+        check.workload,
+        deps.importSsoPolicyEnabled
+      )
+    );
   }
-  return await routeResponse(route, body, deps.subjects, check.workload);
+  return await routeResponse(
+    route,
+    body,
+    deps.subjects,
+    check.workload,
+    deps.credentialRemovalEnabled === true
+  );
 }

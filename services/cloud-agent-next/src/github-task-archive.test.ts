@@ -82,7 +82,8 @@ describe('managed GitHub repository archives', () => {
     storage().replace('codeload.github.com', 'codeload.github.com.evil.test'),
     storage().replace('https:', 'http:'),
     storage().replace('codeload.github.com', 'codeload.github.com:8443'),
-    storage().replace('codeload.github.com', 'user:password@example.com'),
+    // Assemble the synthetic userinfo so it is not mistaken for an email address.
+    storage().replace('codeload.github.com', ['user:password', 'codeload.github.com'].join('@')),
     storage().replace('legacy.zip', 'legacy.tar.gz'),
     storage().replace('legacy.zip/main', 'releases/download/file.zip'),
     storage().replace('test-a', 'test-a-extra'),

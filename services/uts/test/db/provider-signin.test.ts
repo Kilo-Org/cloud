@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
 import type pg from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { IdentityStore } from '../../src/db/client';
 import {
@@ -583,6 +583,80 @@ describe('WorkOS SSO', () => {
     }
     expect((await complete(flow, identity)).result.outcome).toBe('linked');
   });
+
+  it.each(['connection', 'domain'] as const)(
+    'rechecks the WorkOS %s when a policy commit wins the callback race',
+    async changed => {
+      const org = randomUUID();
+      const oldDomain = `${randomUUID()}.example.org`;
+      const oldConnection = `conn_${randomUUID()}`;
+      const workosOrg = `org_${randomUUID()}`;
+      const email = `link@${oldDomain}`;
+      await owner.query(
+        `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+         VALUES ($1, $2, $3)`,
+        [org, oldConnection, workosOrg]
+      );
+      await owner.query(
+        `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at)
+         VALUES ($1, $2, 'verified', $3, now())`,
+        [org, oldDomain, randomBytes(32)]
+      );
+      const accountId = await accountWithEmail(email);
+      const session = await browserSession(accountId);
+      const gatePassId = await insertGatePass(owner, accountId, 'method_add', session.id);
+      const { flow, result } = await startFlow('workos', {
+        ssoDomain: oldDomain,
+        intent: { kind: 'link', sessionTokenHash: sha256(session.token), gatePassId },
+      });
+      expect(result).toEqual({ outcome: 'started', workosConnectionId: oldConnection });
+      const intent = { app_organization_id: org, intent_id: randomUUID() };
+      const newDomain = changed === 'domain' ? `new-${oldDomain}` : oldDomain;
+      const newConnection = changed === 'connection' ? `conn_${randomUUID()}` : oldConnection;
+      const holdSql = 'SELECT * FROM uts.organization_authority_hold($1, $2, $3)';
+      await owner.query('SELECT uts.bulk_import_ready($1, true)', [environment]);
+      const prepared = await app.query<{ batch_digest: string; outcome: string }>(holdSql, [
+        environment, 'web', {
+          ...intent, action: 'prepare', predecessor_version: 0, mutation_digest: 'd'.repeat(64),
+          domains: [...new Set([oldDomain, newDomain])],
+          effect: {
+            kind: 'sync', actor: 'system:workos-hold-test', workos_organization_id: workosOrg,
+            workos_connection_ids: [newConnection], verified_domains: [newDomain], enforcement: 'required',
+          },
+        },
+      ]);
+      expect(prepared.rows[0]?.outcome).toBe('prepared');
+      const writer = await db.connect('uts_app_a');
+      const { rows: [{ pid }] } = await writer.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      let callback: ReturnType<typeof complete> | undefined;
+      try {
+        await writer.query('BEGIN');
+        const committed = await writer.query(holdSql, [environment, 'web', {
+          ...intent, action: 'commit', batch_digest: prepared.rows[0]?.batch_digest,
+        }]);
+        expect(committed.rows[0]).toMatchObject({ outcome: 'committed' });
+        // Both arms wait on the committing writer's connection lock, but only the
+        // new arm waits before reading the active connection and exact domain.
+        callback = complete(flow, { email, workosConnectionId: oldConnection });
+        void callback.catch(() => undefined);
+        await vi.waitFor(async () => {
+          const { rows } = await owner.query(
+            `SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+             AND $1 = ANY(pg_blocking_pids(pid))`,
+            [pid]
+          );
+          expect(rows).toHaveLength(1);
+        }, { timeout: 2000, interval: 20 });
+        await writer.query('COMMIT');
+        expect((await callback).result.outcome).toBe('sso_refused');
+        expect((await owner.query('SELECT 1 FROM uts.sign_in_methods WHERE account_id = $1', [accountId])).rows).toEqual([]);
+        expect((await owner.query('SELECT status FROM uts.gate_passes WHERE id = $1', [gatePassId])).rows).toEqual([{ status: 'open' }]);
+      } finally {
+        await writer.query('ROLLBACK');
+        await callback?.catch(() => undefined);
+      }
+    }
+  );
 
   it('does not attach a new WorkOS subject even to an existing required-SSO mailbox', async () => {
     const email = `guided-${randomUUID()}@${domain}`;

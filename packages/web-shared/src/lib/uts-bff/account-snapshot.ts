@@ -20,15 +20,34 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 
 type ImportedIdentity = AccountImportRequest['verified_identities'][number];
 
+type IdentityRefusal =
+  | 'unsupported_provider'
+  | 'workos_authority_unsynced'
+  | 'unverified_email_method';
+export type AccountSnapshotRefusal =
+  | { outcome: 'no_available_account'; reason: 'account_missing' | 'account_deleting' }
+  | { outcome: 'unverified_primary_email'; reason: 'unverified_primary_email' }
+  | {
+      outcome: 'unsupported_snapshot';
+      reason:
+        | IdentityRefusal
+        | 'invalid_primary_email'
+        | 'sso_domain_required'
+        | 'sso_policy_misconfigured'
+        | 'too_many_identities'
+        | 'too_many_passkeys'
+        | 'unsupported_passkey';
+    };
+
 function identityFor(
   row: Pick<
     typeof user_auth_provider.$inferSelect,
     'provider' | 'provider_account_id' | 'email' | 'hosted_domain' | 'created_at'
   >
-): ImportedIdentity | null {
-  // Only subjects that name the same identity across the two client registrations are portable.
-  // Other provider subjects may be pairwise; a shared issuer alone is not enough to copy them.
+): ImportedIdentity | IdentityRefusal {
+  // Other providers may have pairwise subjects; a shared issuer alone is not continuity.
   const { provider } = row;
+  if (provider === 'workos') return 'workos_authority_unsynced';
   if (
     provider !== 'google' &&
     provider !== 'github' &&
@@ -36,7 +55,7 @@ function identityFor(
     provider !== 'discord' &&
     provider !== 'email'
   )
-    return null;
+    return 'unsupported_provider';
   let subject = row.provider_account_id;
   let verifiedEmail = verifiedProviderEmail(row);
   if (provider === 'google' && verifiedEmail !== null) {
@@ -49,7 +68,7 @@ function identityFor(
   }
   if (provider === 'email') {
     subject = getDeliveredEmailAddress(subject);
-    if (verifiedEmail !== subject) return null;
+    if (verifiedEmail !== subject) return 'unverified_email_method';
   }
   return {
     provider,
@@ -72,7 +91,9 @@ export function isUtsAccountCanary(
 }
 
 /** Read the account and its credentials together, without holding a Web DB transaction over HTTP. */
-export async function loadUtsAccountSnapshot(userId: string) {
+export async function loadUtsAccountSnapshot(
+  userId: string
+): Promise<{ outcome: 'snapshot'; snapshot: AccountImportRequest } | AccountSnapshotRefusal> {
   return db.transaction(
     async tx => {
       const user = await tx.query.kilocode_users.findFirst({
@@ -86,21 +107,27 @@ export async function loadUtsAccountSnapshot(userId: string) {
           account_deletion_requested_at: true,
         },
       });
+      if (!user) {
+        return { outcome: 'no_available_account', reason: 'account_missing' } as const;
+      }
       if (
-        !user ||
         user.account_deletion_requested_at ||
         isGoneOrDeletingBlockedReason(user.blocked_reason)
       ) {
-        return { outcome: 'no_available_account' } as const;
+        return { outcome: 'no_available_account', reason: 'account_deleting' } as const;
       }
       const primaryEmail = getDeliveredEmailAddress(user.google_user_email);
       const domain = getLowerDomainFromEmail(primaryEmail);
       // A one-time import cannot reproduce the authority of an SSO-managed account.
-      if (
-        domain === null ||
-        (await resolveSsoAuthorityForDomain(domain, tx)).status !== 'not_required'
-      ) {
-        return { outcome: 'unsupported_snapshot' } as const;
+      if (domain === null) {
+        return { outcome: 'unsupported_snapshot', reason: 'invalid_primary_email' } as const;
+      }
+      const sso = await resolveSsoAuthorityForDomain(domain, tx);
+      if (sso.status !== 'not_required') {
+        return {
+          outcome: 'unsupported_snapshot',
+          reason: sso.status === 'required' ? 'sso_domain_required' : 'sso_policy_misconfigured',
+        } as const;
       }
       const methods = await tx.query.user_auth_provider.findMany({
         where: eq(user_auth_provider.kilo_user_id, userId),
@@ -113,17 +140,24 @@ export async function loadUtsAccountSnapshot(userId: string) {
         },
         limit: 33,
       });
-      if (methods.length > 32) return { outcome: 'unsupported_snapshot' } as const;
+      if (methods.length > 32) {
+        return { outcome: 'unsupported_snapshot', reason: 'too_many_identities' } as const;
+      }
       const identities: ImportedIdentity[] = [];
       for (const row of methods) {
         const identity = identityFor(row);
-        if (identity === null) return { outcome: 'unsupported_snapshot' } as const;
+        if (typeof identity === 'string') {
+          return { outcome: 'unsupported_snapshot', reason: identity } as const;
+        }
         identities.push(identity);
       }
       // UTS may attach a newly verified identity using primary_email. Never seed that link
       // with an address Web only received as unverified profile data.
       if (!identities.some(identity => identity.verified_email === primaryEmail)) {
-        return { outcome: 'unverified_primary_email' } as const;
+        return {
+          outcome: 'unverified_primary_email',
+          reason: 'unverified_primary_email',
+        } as const;
       }
       const credentials = await tx.query.passkey_credentials.findMany({
         where: eq(passkey_credentials.kilo_user_id, userId),
@@ -141,7 +175,7 @@ export async function loadUtsAccountSnapshot(userId: string) {
         limit: 17,
       });
       if (credentials.length > 16) {
-        return { outcome: 'unsupported_snapshot' } as const;
+        return { outcome: 'unsupported_snapshot', reason: 'too_many_passkeys' } as const;
       }
       const passkeys: AccountImportRequest['passkeys'] = [];
       // This is the WebAuthn user handle used to enroll the legacy credential.
@@ -149,7 +183,7 @@ export async function loadUtsAccountSnapshot(userId: string) {
         credentials.length === 0 ? '' : createHash('sha256').update(user.id).digest('base64url');
       for (const credential of credentials) {
         if (credential.device_type !== 'singleDevice' && credential.device_type !== 'multiDevice') {
-          return { outcome: 'unsupported_snapshot' } as const;
+          return { outcome: 'unsupported_snapshot', reason: 'unsupported_passkey' } as const;
         }
         passkeys.push({
           credential_id: credential.credential_id,

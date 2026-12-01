@@ -1437,11 +1437,10 @@ another organization, or on an inactive connection).
 
 **Single-account canary.** The Web admin user page shows **UTS account canary** to a superadmin
 only for the exact app user id in the production-only `UTS_ACCOUNT_IMPORT_CANARY_ID` setting.
-Production UTS independently requires the same setting to admit either account route; absent or
-mismatched pins refuse the request before accessing the identity store. Leave both pins unset and
-`UTS_AUTHORITY_SYNC_MODE` off until START. Configure only the preapproved id in both production
-deployments without committing its value, and enable the UTS authority gate in a separate config
-change. Check the account, confirm the exact target, and choose **Import this account** once.
+Production UTS independently requires that pin for the read and, by default, the import. Absent
+or mismatched pins refuse the request before accessing the identity store. For the single-account
+canary, configure only the approved id in both deployments and enable `UTS_AUTHORITY_SYNC_MODE`
+without committing the pin. Check the account, confirm the target, and choose **Import this account**.
 
 Web reads the account, linked identities and passkeys in one snapshot. It refuses accounts
 pending deletion, SSO-managed accounts and unsupported credential snapshots, including any
@@ -1463,6 +1462,13 @@ undo an import already committed or revoke a canary token. Revoke any canary cre
 review an existing imported account separately; do not delete or merge a conflicting account as
 part of rollback. The STS grants and UTS caller admission can be reverted independently to close
 the service paths as well.
+
+**Bulk import receiver.** `UTS_ACCOUNT_IMPORT_BULK_RECEIVER=on` removes the production pin from
+imports only, not from account reads. Absent or any other value leaves the canary behavior intact.
+The authority gate and the `web` workload and import scope checks still apply. Leave the bulk
+receiver off until the Web authority outbox, credential removal and rollback paths have been
+qualified. To pause bulk receipt, remove the bulk receiver setting; this leaves the single-account
+pin policy in place and does not undo committed imports.
 
 **Authority sync.** `email` moves the primary email forward by version (the audit row names no
 address) and deletes the subject's `email` sign-in methods of other addresses; an address another

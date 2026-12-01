@@ -5,6 +5,28 @@ import type { Env } from '../types.js';
 import { registerControlLogRoutes } from './log-routes.js';
 import { mintControlLogUploadGrant } from './sandbox-transfer-grant.js';
 
+const logging = vi.hoisted(() => {
+  const calls: Record<string, unknown>[] = [];
+  const logger = {
+    withFields: vi.fn((fields: Record<string, unknown>) => {
+      calls.push(fields);
+      return logger;
+    }),
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+  };
+  return { logger, calls };
+});
+vi.mock('../logger.js', () => ({ logger: logging.logger }));
+
+function rejectionReasons(): unknown[] {
+  return logging.calls
+    .filter(fields => fields.logTag === 'control_log_upload')
+    .map(fields => fields.reason);
+}
+
 const secret = 'test-secret';
 const identity = {
   sandboxId: 'sandbox_logs',
@@ -14,7 +36,7 @@ const identity = {
 
 function fixture() {
   const isLogUploadAuthorized = vi.fn<() => Promise<boolean>>().mockResolvedValue(true);
-  const reserveLogUpload = vi.fn().mockResolvedValue(true);
+  const reserveLogUpload = vi.fn().mockResolvedValue('admitted');
   const getByName = vi.fn(() => ({ isLogUploadAuthorized, reserveLogUpload }));
   const put = vi.fn();
   const env = {
@@ -38,7 +60,10 @@ function fixture() {
   return { isLogUploadAuthorized, reserveLogUpload, getByName, put, upload, app, env };
 }
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  logging.calls.length = 0;
+});
 
 describe('control log authorization failures', () => {
   it.each(['admission', 'storage'] as const)(
@@ -51,8 +76,47 @@ describe('control log authorization failures', () => {
       expect(response.status).toBe(503);
       expect(await response.text()).toBe('Log authorization unavailable');
       expect(f.put).not.toHaveBeenCalled();
+      expect(rejectionReasons()).toEqual(['admission_unavailable']);
+      expect(JSON.stringify(logging.calls)).not.toContain('synthetic archive');
     }
   );
+
+  it('logs quota_unavailable when the reservation RPC fails', async () => {
+    const f = fixture();
+    f.reserveLogUpload.mockRejectedValueOnce(new Error('reservation unavailable'));
+    const response = await f.upload();
+    expect(response.status).toBe(503);
+    expect(await response.text()).toBe('Log quota unavailable');
+    expect(f.put).not.toHaveBeenCalled();
+    expect(rejectionReasons()).toEqual(['quota_unavailable']);
+  });
+
+  it('fails closed on an unknown reservation answer', async () => {
+    const f = fixture();
+    f.reserveLogUpload.mockResolvedValueOnce('unexpected');
+    const response = await f.upload();
+    expect(response.status).toBe(503);
+    expect(await response.text()).toBe('Log quota unavailable');
+    expect(f.put).not.toHaveBeenCalled();
+    expect(rejectionReasons()).toEqual(['reservation_unknown']);
+  });
+
+  it('logs storage_unavailable when the log store fails', async () => {
+    const f = fixture();
+    f.put.mockRejectedValueOnce(new Error('bucket unavailable'));
+    const response = await f.upload();
+    expect(response.status).toBe(503);
+    expect(await response.text()).toBe('Log storage unavailable');
+    expect(rejectionReasons()).toEqual(['storage_unavailable']);
+  });
+
+  it('records the grant rejection reason without any credential', async () => {
+    const f = fixture();
+    const response = await f.upload('invalid-grant');
+    expect(response.status).toBe(401);
+    expect(rejectionReasons()).toEqual(['grant']);
+    expect(JSON.stringify(logging.calls)).not.toContain('invalid-grant');
+  });
 
   it('bounds an unavailable allocation read', async () => {
     vi.useFakeTimers();
@@ -101,7 +165,7 @@ describe('upload quota admission precedes buffering', () => {
   });
   it.each(endpoints)('rejects exhausted quota without reading %s', async (suffix, type) => {
     const f = fixture();
-    f.reserveLogUpload.mockResolvedValue(false);
+    f.reserveLogUpload.mockResolvedValue('rate_exhausted');
     const pull = vi.fn((controller: ReadableStreamDefaultController<Uint8Array>) =>
       controller.close()
     );
@@ -114,10 +178,36 @@ describe('upload quota admission precedes buffering', () => {
     } as RequestInit);
     const response = await f.app.request(request, undefined, f.env);
     expect(response.status).toBe(429);
+    expect(await response.text()).toBe('Log upload rate exceeded');
     expect(pull).not.toHaveBeenCalled();
     expect(f.reserveLogUpload).toHaveBeenCalledOnce();
     expect(f.put).not.toHaveBeenCalled();
   });
+  it.each(endpoints)(
+    'distinguishes an inactive allocation from rate exhaustion for %s',
+    async (suffix, type) => {
+      const f = fixture();
+      f.reserveLogUpload.mockResolvedValue('inactive');
+      const pull = vi.fn((controller: ReadableStreamDefaultController<Uint8Array>) =>
+        controller.close()
+      );
+      const body = new ReadableStream({ pull }, { highWaterMark: 0 });
+      const response = await f.app.request(
+        new Request(url(suffix), {
+          method: 'PUT',
+          headers: headers(type),
+          body,
+          duplex: 'half',
+        } as RequestInit),
+        undefined,
+        f.env
+      );
+      expect(response.status).toBe(403);
+      expect(await response.text()).toBe('Log allocation inactive');
+      expect(pull).not.toHaveBeenCalled();
+      expect(f.put).not.toHaveBeenCalled();
+    }
+  );
   it.each(endpoints)('charges a streamed overflow attempt for %s', async (suffix, type) => {
     const f = fixture();
     const body = new ReadableStream<Uint8Array>(
@@ -155,5 +245,121 @@ describe('upload quota admission precedes buffering', () => {
     expect((await pending).status).toBe(408);
     expect(f.reserveLogUpload).toHaveBeenCalledWith(identity, 1);
     expect(f.put).not.toHaveBeenCalled();
+  });
+});
+
+describe('upload rejection reasons at the route owner', () => {
+  const grant = mintControlLogUploadGrant(identity, secret);
+  const url = (suffix: string) =>
+    `http://worker.test/sandbox-logs/${identity.sandboxId}/${identity.allocationId}/${identity.wrapperInstanceId}/${suffix}`;
+  const stream = (chunks: Uint8Array[] = []) =>
+    new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const chunk = chunks.shift();
+        if (chunk === undefined) controller.close();
+        else controller.enqueue(chunk);
+      },
+    });
+
+  it.each([
+    [
+      'a wrong content type',
+      '00000000-0000-4000-8000-000000000002',
+      { 'Content-Type': 'text/plain' },
+      '{}',
+      415,
+      'content_type',
+    ],
+    [
+      'a compressed body',
+      '00000000-0000-4000-8000-000000000002',
+      { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' },
+      '{}',
+      415,
+      'content_encoding',
+    ],
+    [
+      'an invalid declared length',
+      '00000000-0000-4000-8000-000000000002',
+      { 'Content-Type': 'application/json', 'Content-Length': 'x' },
+      undefined,
+      400,
+      'content_length',
+    ],
+    [
+      'a malformed batch',
+      '00000000-0000-4000-8000-000000000002',
+      { 'Content-Type': 'application/json' },
+      '{',
+      400,
+      'body_invalid',
+    ],
+    [
+      'an empty body',
+      'files.tar.gz',
+      { 'Content-Type': 'application/gzip' },
+      undefined,
+      400,
+      'missing_body',
+    ],
+    [
+      'an invalid log identity',
+      'not-a-log-id',
+      { 'Content-Type': 'application/json' },
+      '{}',
+      400,
+      'log_identity',
+    ],
+  ] as const)(
+    'logs %s with only status and reason',
+    async (_name, suffix, headers, text, status, reason) => {
+      const f = fixture();
+      const response = await f.app.request(
+        new Request(url(suffix), {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${grant}`, ...headers },
+          body: text === undefined ? stream() : text,
+          ...(text === undefined ? { duplex: 'half' } : {}),
+        } as RequestInit),
+        undefined,
+        f.env
+      );
+      expect(response.status).toBe(status);
+      expect(rejectionReasons()).toEqual([reason]);
+      expect(logging.calls.filter(fields => fields.logTag === 'control_log_upload')).toEqual([
+        { logTag: 'control_log_upload', status, reason },
+      ]);
+      expect(f.put).not.toHaveBeenCalled();
+    }
+  );
+
+  it('logs a streamed overflow as body_too_large without the body', async () => {
+    const f = fixture();
+    const response = await f.app.request(
+      new Request(url('00000000-0000-4000-8000-000000000002'), {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${grant}`, 'Content-Type': 'application/json' },
+        body: stream([new Uint8Array(256 * 1024), new Uint8Array(1)]),
+        duplex: 'half',
+      } as RequestInit),
+      undefined,
+      f.env
+    );
+    expect(response.status).toBe(413);
+    expect(rejectionReasons()).toEqual(['body_too_large']);
+    expect(f.put).not.toHaveBeenCalled();
+  });
+
+  it('logs the route-owned reasons without the grant or a body', async () => {
+    const f = fixture();
+    await f.upload('invalid-grant');
+    f.isLogUploadAuthorized.mockRejectedValueOnce(new Error('allocation unavailable'));
+    await f.upload();
+    const serialized = JSON.stringify(logging.calls);
+    expect(serialized).not.toContain('invalid-grant');
+    expect(serialized).not.toContain('synthetic archive');
+    for (const fields of logging.calls) {
+      expect(Object.keys(fields).sort()).toEqual(['logTag', 'reason', 'status']);
+    }
   });
 });

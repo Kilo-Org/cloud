@@ -3481,7 +3481,7 @@ describe('server control log routes', () => {
     const isLogUploadAuthorized = vi.fn().mockResolvedValue(true);
     env.SANDBOX_CONTROL.getByName.mockReturnValue({
       isLogUploadAuthorized,
-      reserveLogUpload: vi.fn().mockResolvedValue(true),
+      reserveLogUpload: vi.fn().mockResolvedValue('admitted'),
     });
     const identity = {
       sandboxId: 'sandbox_test',
@@ -3549,7 +3549,7 @@ describe('server control log routes', () => {
       const isLogUploadAuthorized = vi.fn().mockResolvedValue(true);
       env.SANDBOX_CONTROL.getByName.mockReturnValue({
         isLogUploadAuthorized,
-        reserveLogUpload: vi.fn().mockResolvedValue(true),
+        reserveLogUpload: vi.fn().mockResolvedValue('admitted'),
       });
       const response = await fetchWorker(
         new Request(`http://worker.test${route}`, {

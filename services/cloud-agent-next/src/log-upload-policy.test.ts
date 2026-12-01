@@ -1,7 +1,35 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { LOG_UPLOAD_BODY_TIMEOUT_MS, readLogUploadBody } from './log-upload-policy.js';
+import {
+  LOG_UPLOAD_BODY_TIMEOUT_MS,
+  LOG_UPLOAD_MAX_WINDOW_BYTES,
+  LOG_UPLOAD_MAX_WINDOW_REQUESTS,
+  LOG_UPLOAD_WINDOW_MS,
+  readLogUploadBody,
+  reserveLogUploadBudget,
+} from './log-upload-policy.js';
 
 afterEach(() => vi.useRealTimers());
+
+const BUDGET_KEY = 'log_upload_budget';
+const MIB = 1024 * 1024;
+
+function budgetStorage(seed?: unknown) {
+  const values = new Map<string, unknown>();
+  if (seed !== undefined) values.set(BUDGET_KEY, seed);
+  const transaction = async <T>(
+    fn: (tx: {
+      get: (key: string) => Promise<unknown>;
+      put: (key: string, value: unknown) => Promise<void>;
+    }) => Promise<T>
+  ): Promise<T> =>
+    fn({
+      get: async key => structuredClone(values.get(key)),
+      put: async (key, value) => {
+        values.set(key, structuredClone(value));
+      },
+    });
+  return { storage: { transaction } as unknown as DurableObjectStorage, values };
+}
 
 function request(body: ReadableStream<Uint8Array>): Request {
   return new Request('https://logs.example/upload', {
@@ -58,5 +86,89 @@ describe('bounded log body', () => {
       await vi.advanceTimersByTimeAsync(LOG_UPLOAD_BODY_TIMEOUT_MS / 3);
     }
     await assertion;
+  });
+});
+
+describe('log upload rate window', () => {
+  const NOW = 1_000_000_000;
+  const scope = 'allocation-1';
+
+  it('starts a new window from a legacy row without a start time', async () => {
+    const f = budgetStorage({ scope, bytes: MIB, requests: LOG_UPLOAD_MAX_WINDOW_REQUESTS });
+    expect(await reserveLogUploadBudget(f.storage, scope, 5, NOW)).toBe(true);
+    expect(f.values.get(BUDGET_KEY)).toEqual({
+      scope,
+      bytes: 5,
+      requests: 1,
+      windowStartedAt: NOW,
+    });
+  });
+
+  it('keeps counting inside the window and refuses at the request cap', async () => {
+    const f = budgetStorage({
+      scope,
+      bytes: 10,
+      requests: LOG_UPLOAD_MAX_WINDOW_REQUESTS - 1,
+      windowStartedAt: NOW,
+    });
+    expect(await reserveLogUploadBudget(f.storage, scope, 7, NOW + 1)).toBe(true);
+    expect(f.values.get(BUDGET_KEY)).toMatchObject({
+      bytes: 17,
+      requests: LOG_UPLOAD_MAX_WINDOW_REQUESTS,
+      windowStartedAt: NOW,
+    });
+    expect(await reserveLogUploadBudget(f.storage, scope, 1, NOW + 2)).toBe(false);
+  });
+
+  it('refuses a reservation that would exceed the window byte cap', async () => {
+    const f = budgetStorage({
+      scope,
+      bytes: LOG_UPLOAD_MAX_WINDOW_BYTES - 2,
+      requests: 1,
+      windowStartedAt: NOW,
+    });
+    expect(await reserveLogUploadBudget(f.storage, scope, 3, NOW)).toBe(false);
+    expect(await reserveLogUploadBudget(f.storage, scope, 2, NOW)).toBe(true);
+  });
+
+  it('rolls over to a fresh window after an hour', async () => {
+    const f = budgetStorage({
+      scope,
+      bytes: LOG_UPLOAD_MAX_WINDOW_BYTES,
+      requests: LOG_UPLOAD_MAX_WINDOW_REQUESTS,
+      windowStartedAt: NOW,
+    });
+    expect(await reserveLogUploadBudget(f.storage, scope, 4, NOW + LOG_UPLOAD_WINDOW_MS)).toBe(
+      true
+    );
+    expect(f.values.get(BUDGET_KEY)).toMatchObject({
+      bytes: 4,
+      requests: 1,
+      windowStartedAt: NOW + LOG_UPLOAD_WINDOW_MS,
+    });
+  });
+
+  it('keeps one window per allocation', async () => {
+    const f = budgetStorage({
+      scope: 'other-allocation',
+      bytes: LOG_UPLOAD_MAX_WINDOW_BYTES,
+      requests: LOG_UPLOAD_MAX_WINDOW_REQUESTS,
+      windowStartedAt: NOW,
+    });
+    expect(await reserveLogUploadBudget(f.storage, scope, 1, NOW)).toBe(true);
+  });
+
+  it('never refuses the wrapper cadence across a simulated twelve hours', async () => {
+    const f = budgetStorage();
+    let at = NOW;
+    for (let hour = 0; hour < 12; hour++) {
+      for (let n = 0; n < 120; n++) {
+        expect(await reserveLogUploadBudget(f.storage, scope, 8 * MIB, at)).toBe(true);
+      }
+      for (let n = 0; n < 720; n++) {
+        expect(await reserveLogUploadBudget(f.storage, scope, 256 * 1024, at)).toBe(true);
+      }
+      at += LOG_UPLOAD_WINDOW_MS;
+    }
   });
 });

@@ -1,0 +1,33 @@
+# Temporary runtime proof for the split-gate skip fix (actions/runner#2205). Credential-free.
+name: tmp-db-gate-skip-proof
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/tmp-db-gate-skip-proof.yml'
+permissions: {}
+jobs:
+  arm-a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo arm-a-ran
+  arm-b:
+    if: false
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo arm-b-should-not-run
+  join:
+    needs: [arm-a, arm-b]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo join-ran
+  sentinel:
+    needs: [join]
+    if: >-
+      ${{
+        !cancelled() &&
+        needs.join.result == 'success'
+      }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo sentinel-ran

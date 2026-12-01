@@ -70,6 +70,12 @@ jobs:
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     environment: staging
+    # The migration-proxy switch below is the only path that mints a token; it is off unless
+    # the repository variable STAGING_MIGRATION_PROXY_SWITCH is exactly 'proxy'. The direct
+    # credential path is the default and reads the same secrets it always has.
+    permissions:
+      contents: read
+      id-token: write
 
     env:
       DATABASE_CA: ${{ secrets.DATABASE_CA }}
@@ -77,6 +83,7 @@ jobs:
 
     steps:
       - name: Checkout code
+        if: vars.STAGING_MIGRATION_PROXY_SWITCH != 'proxy'
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
           BLACKSMITH_VM_ID: ''
@@ -84,10 +91,23 @@ jobs:
           ref: ${{ needs.check-changes.outputs.target_sha }}
           persist-credentials: false
 
+      # The proxy helper comes from this workflow's own revision, which may run ahead of the
+      # selected target; the proxy still receives that target through TARGET_SHA below.
+      - name: Checkout migration proxy helper
+        if: vars.STAGING_MIGRATION_PROXY_SWITCH == 'proxy'
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+
       - name: Setup pnpm
+        if: vars.STAGING_MIGRATION_PROXY_SWITCH != 'proxy'
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Setup Node.js
+        if: vars.STAGING_MIGRATION_PROXY_SWITCH != 'proxy'
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
@@ -100,13 +120,30 @@ jobs:
       # its checkout skips LFS objects. Add `lfs: true` back before a step here
       # reads a path tracked by Git LFS.
       - name: Install dependencies
+        if: vars.STAGING_MIGRATION_PROXY_SWITCH != 'proxy'
         run: pnpm install --frozen-lockfile --filter '@kilocode/db...' --filter kilocode-monorepo
 
       - name: Check staging DB startup path
+        if: vars.STAGING_MIGRATION_PROXY_SWITCH != 'proxy'
         run: NODE_ENV=production pnpm exec tsx scripts/check-production-db-startup.ts
 
       - name: Run Drizzle migrations
+        if: vars.STAGING_MIGRATION_PROXY_SWITCH != 'proxy'
         run: NODE_ENV=production pnpm run drizzle migrate
+
+      # Opt-in only: STAGING_MIGRATION_PROXY_SWITCH must be exactly 'proxy'. The proxy attests
+      # this job's GitHub OIDC token against ci-db-migrate-staging and applies what is on main at
+      # target_sha. The repository variable is unset by default, so this step is skipped and the
+      # direct credential path above runs unchanged.
+      - name: Apply migrations through the staging migration proxy
+        if: vars.STAGING_MIGRATION_PROXY_SWITCH == 'proxy'
+        env:
+          MIGRATION_PROXY_URL: https://migration-proxy-staging.kiloapps.io
+          MIGRATION_PROXY_AUDIENCE: https://migration-proxy-staging.kiloapps.io
+          MIGRATION_PROXY_ENVIRONMENT: staging
+          TARGET_SHA: ${{ needs.check-changes.outputs.target_sha }}
+          MIGRATION_PROXY_BUDGET_SECONDS: '780'
+        run: bash scripts/migration-proxy-run.sh
 
   # The Vercel CLI for both calls below, installed once without id-token.
   vercel-cli:

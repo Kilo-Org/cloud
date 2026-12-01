@@ -121,6 +121,7 @@ import {
   github_app_installations,
   provider_oauth_attempts,
   pending_auth_links,
+  uts_auth_import_handoffs,
   model_eval_ingestions,
   stripe_dispute_actions,
   stripe_dispute_cases,
@@ -1430,6 +1431,7 @@ export async function anonymizeCloudUserData(
     .where(eq(user_auth_provider.kilo_user_id, userId))
     .returning({ email: user_auth_provider.email });
   await tx.delete(pending_auth_links).where(eq(pending_auth_links.kilo_user_id, userId));
+  await tx.delete(uts_auth_import_handoffs).where(eq(uts_auth_import_handoffs.user_id, userId));
   await tx.execute(sql`
     INSERT INTO user_data_export_object_deletions (object_key, multipart_upload_id, available_at)
     SELECT COALESCE(r2_object_key, 'exports/' || id::text || '/kilo-data-export.jsonl.gz'),

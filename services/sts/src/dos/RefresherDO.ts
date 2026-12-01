@@ -522,7 +522,8 @@ export class RefresherDO extends DurableObject<Env> {
           const status = await withDORetry(
             () => getBundleStub(this.env, this.#config, policy.workload),
             async stub => {
-              const result = await stub.putBundle(snapshot);
+              // Pre-fence receivers ignore the second argument and validate the legacy payload.
+              const result = await stub.putBundle(snapshot, bundle.generation);
               const status = result.status;
               (result as Partial<Disposable>)[Symbol.dispose]?.();
               return status;

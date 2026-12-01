@@ -307,52 +307,65 @@ environmentGrants:
 
   it.each([
     { delayed: 'v2', arriving: 'v2' },
+    { delayed: 'v2', arriving: 'compat' },
+    { delayed: 'compat', arriving: 'v2' },
     { delayed: 'v2', arriving: 'legacy' },
     { delayed: 'legacy', arriving: 'v2' },
     { delayed: 'legacy', arriving: 'legacy' },
-  ])('fences a sealing $delayed push after a newer $arriving push commits', async race => {
+  ] as const)('fences a sealing $delayed push after a newer $arriving push commits', async race => {
     const stub = getBundleStub(env, config, 'o11y');
-    const baseline = await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } });
+    const baseline = await workloadBundle({ O11Y_SLACK_WEBHOOK_TICKET: { version: 1 } });
     const older = {
       ...baseline,
       stale: true,
-      secrets: { O11Y_CF_AE_API_TOKEN: { id: 'ae', value: 'older', version: 2 } },
+      secrets: { O11Y_SLACK_WEBHOOK_TICKET: { id: 'shared', value: 'older', version: 2 } },
     };
-    const sameTimestamp = race.delayed === 'v2' && race.arriving === 'v2';
+    const sameTimestamp = race.delayed !== 'legacy' && race.arriving !== 'legacy';
     const newer = {
       ...older,
       fetchedAt: sameTimestamp
         ? older.fetchedAt
         : new Date(Date.parse(older.fetchedAt) + 1).toISOString(),
       stale: false,
-      secrets: { O11Y_CF_AE_API_TOKEN: { id: 'ae', value: 'newer', version: 3 } },
+      secrets: { O11Y_SLACK_WEBHOOK_TICKET: { id: 'shared', value: 'newer', version: 3 } },
     };
     await runInDurableObject(stub, async (object, state) => {
       expect(await object.putBundleV2({ ...baseline, generation: 1 })).toMatchObject({
         status: 'stored',
       });
+      const push = (protocol: typeof race.delayed, bundle: WorkloadBundle, generation: number) => {
+        if (protocol === 'v2') return object.putBundleV2({ ...bundle, generation });
+        if (protocol === 'compat') return object.putBundle(bundle, generation);
+        return object.putBundle(bundle);
+      };
       const encrypt = crypto.subtle.encrypt.bind(crypto.subtle);
       vi.spyOn(crypto.subtle, 'encrypt').mockImplementationOnce(async (...args) => {
-        const result =
-          race.arriving === 'v2'
-            ? await object.putBundleV2({ ...newer, generation: 3 })
-            : await object.putBundle(newer);
+        const result = await push(race.arriving, newer, 3);
         expect(result).toMatchObject({ status: 'stored', changed: true });
         return await encrypt(...args);
       });
 
-      const delayed =
-        race.delayed === 'v2'
-          ? await object.putBundleV2({ ...older, generation: 2 })
-          : await object.putBundle(older);
+      const delayed = await push(race.delayed, older, 2);
       expect(delayed).toEqual({ status: 'superseded' });
-      expect(state.storage.kv.get('bundle-generation')).toBe(race.arriving === 'v2' ? 3 : 1);
+      expect(state.storage.kv.get('bundle-generation')).toBe(race.arriving === 'legacy' ? 1 : 3);
       expect(await object.getBundle('o11y', 'staging', {})).toMatchObject({
         status: 'ok',
         fetchedAt: newer.fetchedAt,
         stale: false,
-        secrets: { O11Y_CF_AE_API_TOKEN: { value: 'newer', version: 3 } },
+        secrets: { O11Y_SLACK_WEBHOOK_TICKET: { value: 'newer', version: 3 } },
       });
+    });
+  });
+
+  it('rejects invalid compatibility generations before writing the bundle', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const snapshot = await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } });
+    await runInDurableObject(stub, async (object, state) => {
+      for (const generation of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+        await expect(object.putBundle(snapshot, generation)).rejects.toThrow();
+      }
+      expect(state.storage.kv.get('bundle-generation')).toBeUndefined();
+      expect(state.storage.sql.exec('SELECT id FROM bundle').toArray()).toEqual([]);
     });
   });
 

@@ -230,10 +230,14 @@ describe('manager reads', () => {
   });
 
   it.each(['accepted', 'lost reply'] as const)(
-    'sends generation-less pushes and preserves legacy recovery (%s)',
+    'passes generation out of band and preserves compatibility push recovery (%s)',
     async outcome => {
       installManager({ secrets: MANAGER });
-      const legacyCalls: Array<{ stub: DurableObjectStub<BundleDO>; bundle: WorkloadBundle }> = [];
+      const legacyCalls: Array<{
+        stub: DurableObjectStub<BundleDO>;
+        bundle: WorkloadBundle;
+        generation: number | undefined;
+      }> = [];
       const versioned = vi.fn();
       await runInDurableObject(getRefresherStub(env, config), async (_instance, state) => {
         const namespace = new Proxy(env.STS_BUNDLE_DO, {
@@ -246,9 +250,12 @@ describe('manager reads', () => {
                 get(stub, method) {
                   if (method === 'putBundleV2') return versioned;
                   if (method !== 'putBundle') return Reflect.get(stub, method);
-                  return async (bundle: WorkloadBundle) => {
-                    legacyCalls.push({ stub, bundle });
-                    const result = await stub.putBundle(WorkloadBundleSchema.parse(bundle));
+                  return async (bundle: WorkloadBundle, generation?: number) => {
+                    legacyCalls.push({ stub, bundle, generation });
+                    const result = await stub.putBundle(
+                      WorkloadBundleSchema.parse(bundle),
+                      generation
+                    );
                     if (outcome === 'accepted' || legacyCalls.length > 1) return result;
                     expect(result.status).toBe('stored');
                     (result as Partial<Disposable>)[Symbol.dispose]?.();
@@ -265,21 +272,47 @@ describe('manager reads', () => {
       expect(versioned).not.toHaveBeenCalled();
       expect(legacyCalls).toHaveLength(outcome === 'accepted' ? 1 : 2);
       expect(legacyCalls[0]?.bundle).not.toHaveProperty('generation');
+      expect(legacyCalls[0]?.generation).toBeTypeOf('number');
       if (outcome === 'lost reply') {
         expect(legacyCalls[1]?.stub).not.toBe(legacyCalls[0]?.stub);
         expect(legacyCalls[1]?.bundle).toEqual(legacyCalls[0]?.bundle);
+        expect(legacyCalls[1]?.generation).toBe(legacyCalls[0]?.generation);
       }
       const stored = await runInDurableObject(
         getBundleStub(env, config, 'o11y'),
-        (_instance, state) => state.storage.sql.exec('SELECT workload FROM bundle').toArray()
+        (_object, state) => ({
+          rows: state.storage.sql.exec('SELECT workload FROM bundle').toArray(),
+          generation: state.storage.kv.get('bundle-generation'),
+        })
       );
-      expect(stored).toEqual([{ workload: 'o11y' }]);
+      expect(stored).toEqual({
+        rows: [{ workload: 'o11y' }],
+        generation: legacyCalls[0]?.generation,
+      });
       expect((await o11yBundle()).secrets.O11Y_CF_AE_API_TOKEN).toEqual({
         value: 'ae-token',
         version: 1,
       });
     }
   );
+
+  it('pushes to a real pre-fence receiver with a strict payload and one-argument RPC method', async () => {
+    installManager({ secrets: MANAGER });
+    const mixedEnv = { ...env, STS_BUNDLE_DO: env.LEGACY_PUSH_BUNDLE_DO };
+    await runInDurableObject(getRefresherStub(env, config), async (_instance, state) => {
+      await new RefresherDO(state, mixedEnv).refreshAll();
+    });
+
+    const stored = await runInDurableObject(
+      getBundleStub(mixedEnv, config, 'o11y'),
+      (_object, state) => state.storage.kv.get('bundle')
+    );
+    expect(stored).toMatchObject({
+      workload: 'o11y',
+      secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1 } },
+    });
+    expect(stored).not.toHaveProperty('generation');
+  });
 
   it('treats a folder the manager does not have as empty, not unreachable', async () => {
     const manager = installManager({ secrets: MANAGER });

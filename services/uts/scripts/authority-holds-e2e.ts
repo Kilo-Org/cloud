@@ -118,3 +118,58 @@ assert.equal(
 console.log(
   'PASS exact authority hold preparation, receipt ordering, replay, and admission release over HTTP'
 );
+
+const mailboxSubject = `authority-hold-e2e:${randomUUID()}`;
+const mailbox = `${randomUUID()}@example.test`;
+const mailboxSnapshot: AccountImportRequest = {
+  ...snapshot,
+  app_user_id: mailboxSubject,
+  primary_email: mailbox,
+  verified_identities: [
+    {
+      provider: 'email',
+      provider_subject: mailbox,
+      verified_email: mailbox,
+      workos_connection_id: null,
+      linked_at: '2025-01-02T03:04:05Z',
+    },
+  ],
+};
+const mailboxChange = { ...email, operation_id: randomUUID(), subject: mailboxSubject };
+const mailboxBatch = {
+  ...batch,
+  intent_id: randomUUID(),
+  subject: mailboxSubject,
+  effects: [{ kind: 'email', body: mailboxChange }],
+} satisfies AuthorityHoldPrepare;
+assert.equal(
+  (await post(UTS_ACCOUNT_IMPORT_PATH, mailboxSnapshot, UTS_ACCOUNT_IMPORT_SCOPE)).status,
+  200
+);
+const preparedMailbox = await post(`${hold}prepare`, mailboxBatch);
+assert.equal(preparedMailbox.status, 200);
+const mailboxHold = AuthorityHoldStateSchema.parse(preparedMailbox.payload);
+assert.equal(mailboxHold.outcome, 'prepared');
+const mailboxRef = {
+  intent_id: mailboxBatch.intent_id,
+  subject: mailboxSubject,
+  batch_digest: mailboxHold.batch_digest,
+};
+const recovery = {
+  status: 409,
+  payload: {
+    outcome: 'refused',
+    error: 'credential_recovery_required',
+    operation_id: mailboxChange.operation_id,
+  },
+};
+assert.deepEqual(await post(emailPath, mailboxChange), recovery);
+assert.deepEqual(await post(emailPath, mailboxChange), recovery);
+const resolvedMailbox = await post(`${hold}commit`, mailboxRef);
+assert.equal(resolvedMailbox.status, 200);
+assert.deepEqual(AuthorityHoldStateSchema.parse(resolvedMailbox.payload), {
+  ...mailboxHold,
+  outcome: 'committed',
+  applied_count: 1,
+});
+console.log('PASS held verified mailbox recovery receipt and replay over HTTP');

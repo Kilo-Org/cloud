@@ -265,12 +265,27 @@ it('keeps an email-only import closed when the applied batch removes its last cr
     mutation_digest,
     effects: [email],
   });
-  expect(await deliverEmail(email.body)).toMatchObject({ outcome: 'applied' });
-  expect(await act('commit', ref)).toEqual({
-    outcome: 'refused',
-    error: 'credential_recovery_required',
-  });
+  const receipt = await deliverEmail(email.body);
+  if (receipt.outcome !== 'refused') throw new Error('expected a recovery refusal');
+  expect(receipt.error).toBe('credential_recovery_required');
+  expect(receipt.feedEntries).toContainEqual(
+    expect.objectContaining({ kind: 'subject', id: subject })
+  );
+  expect(await deliverEmail(email.body)).toEqual(receipt);
+  const persisted = await owner.query(
+    'SELECT credential_recovery_required, feed_entries FROM uts.subject_operations WHERE operation_id = $1',
+    [email.body.operation_id]
+  );
+  expect(persisted.rows).toEqual([
+    { credential_recovery_required: true, feed_entries: receipt.feedEntries },
+  ]);
   expect(await act('status', ref)).toMatchObject({ outcome: 'prepared', applied_count: 1 });
+  expect(await act('commit', ref)).toMatchObject({ outcome: 'committed', applied_count: 1 });
+  const recovered = await owner.query(
+    'SELECT status, credential_recovery_required FROM uts.accounts WHERE id = $1',
+    [subject]
+  );
+  expect(recovered.rows).toEqual([{ status: 'blocked', credential_recovery_required: true }]);
 });
 
 it('fences an absent-account import without pretending an absent membership was applied', async () => {

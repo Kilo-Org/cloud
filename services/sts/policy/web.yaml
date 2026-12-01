@@ -98,6 +98,7 @@ environmentGrants:
       - auto-routing-benchmark
       - kilo-chat
       - uts
+      - ai-attribution
     scopes:
       - bouncer:decide
       - bouncer:usage.write
@@ -124,6 +125,8 @@ environmentGrants:
       - kilo-chat:messages.post-as-user
       - uts:accounts.import
       - uts:accounts.read
+      - ai-attribution:admin.read
+      - ai-attribution:admin.write
     secrets:
       - INTERNAL_API_SECRET
       - POSTGRES_URL

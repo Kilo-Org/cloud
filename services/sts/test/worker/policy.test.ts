@@ -171,6 +171,7 @@ const WEB_PRODUCTION_AUDIENCES = [
   'auto-routing-benchmark',
   'kilo-chat',
   'uts',
+  'ai-attribution',
 ];
 const WEB_PRODUCTION_SCOPES = [
   ...WEB_BASE_SCOPES,
@@ -199,6 +200,8 @@ const WEB_PRODUCTION_SCOPES = [
   'kilo-chat:messages.post-as-user',
   'uts:accounts.import',
   'uts:accounts.read',
+  'ai-attribution:admin.read',
+  'ai-attribution:admin.write',
 ];
 
 /** The shipped ai-gateway policy's audiences and scopes in production: Bouncer, then its C1 calls. */
@@ -1538,6 +1541,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'o11y:api-metrics.write': 'phase 4',
     'o11y:alerting.read': 'phase 4',
     'o11y:alerting.write': 'phase 4',
+    'ai-attribution:admin.read': 'phase 4',
+    'ai-attribution:admin.write': 'phase 4',
     'bouncer:decide': 'phase 4',
     'bouncer:usage.write': 'phase 4',
     'bouncer:signup.decide': 'phase 4',

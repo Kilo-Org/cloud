@@ -28,7 +28,7 @@ function answer(scope: string) {
 it('names the canonical Kilo Chat origin for its one chat target in production', async () => {
   let sent: URLSearchParams | undefined;
   const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
-    sent = new URLSearchParams(String(init.body));
+    sent = init.body instanceof URLSearchParams ? init.body : undefined;
     return answer(KILO_CHAT_USE_SCOPE);
   });
 
@@ -43,7 +43,7 @@ it('names the canonical Kilo Chat origin for its one chat target in production',
 it('names the local Kilo Chat origin in development', async () => {
   let sent: URLSearchParams | undefined;
   const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
-    sent = new URLSearchParams(String(init.body));
+    sent = init.body instanceof URLSearchParams ? init.body : undefined;
     return answer(KILO_CHAT_USE_SCOPE);
   });
 
@@ -57,7 +57,7 @@ it('names the local Kilo Chat origin in development', async () => {
 it('keeps account credentials on the issuer resource', async () => {
   let sent: URLSearchParams | undefined;
   const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
-    sent = new URLSearchParams(String(init.body));
+    sent = init.body instanceof URLSearchParams ? init.body : undefined;
     return answer(UTS_PATS_MANAGE_SCOPE);
   });
 

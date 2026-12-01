@@ -327,9 +327,10 @@ rotating the canonical row changes the dependent bundles without editing the ref
 - **`/ci`.** The refresher reads `/ci` as a third folder, in the same read and with the same rules,
   only in an environment where at least one GitHub policy applies; elsewhere it makes no `/ci` call.
   A `/ci` read that fails holds back nothing else: `/workloads` and `/shared` are stored and every
-  other bundle is rebuilt as usual, while each CI bundle keeps the last `/ci` copy, marked stale, or
-  stays empty if `/ci` was never read. STS logs `sts: /ci read failed` and retries at the next
-  regular refresh, with no backoff. The refresher records the failure
+  other bundle is rebuilt as usual, while CI keeps the last successful `/ci` and `/shared`
+  pair, marked stale. An empty CI bundle object fills from that same pair or stays unavailable
+  if there is none. STS logs `sts: /ci read failed` and retries at the next regular refresh,
+  with no backoff. The refresher records the failure
   (`refresher_state.ci_failed_at`), so until then a fill of an empty CI bundle object makes no
   manager read while `/workloads` and `/shared` are current: a refused `/ci` costs at most one read
   per refresh interval, not one per CI request. The read drops every entry in `/ci/minting` and
@@ -339,16 +340,17 @@ rotating the canonical row changes the dependent bundles without editing the ref
 - **Missing folder.** Infisical answers a folder that does not exist with 404 and error
   `SecretPathNotFound`; STS reads that as an empty folder, not an outage. Only a transport error, a
   timeout, 429, 5xx, a refused login or a malformed response counts as unreachable.
-- **References.** To give a shared value a different name, set the workload or CI row to exactly
-  `${<environment>.shared.<NAME>}`, using `MANAGER_ENVIRONMENT_SLUG`. STS resolves it locally from
-  a plain row in root `/shared`. It serves the target's value, id (internally), and version under
-  the granted name. STS treats any value containing `${` anywhere as a reference candidate. Do not
-  store `${` as literal text in a secret. A reference in `/shared`, to another environment or
-  folder (including `/ci/minting`), to a missing or reference-valued target, or embedded in other
-  text is refused. STS also refuses local references and multiple references in one value. It
-  keeps the last good copy of that one name (or leaves it missing), reports
-  `sts: manager value refused` once per refused row version while it stays refused, and updates
-  every other secret.
+- **References.** To give a shared value a different name, first approve the exact local-to-shared
+  pair in the workload's [policy](#policy). Set the workload or CI row to exactly
+  `${<environment>.shared.<NAME>}`, using `MANAGER_ENVIRONMENT_SLUG`. STS resolves it from a plain
+  row in root `/shared` and serves the target's value, id (internally), and version under the local
+  name. STS treats any value containing `${` anywhere as a reference candidate. Do not store `${`
+  as literal text in a secret. STS refuses references in `/shared`, to another environment or
+  folder (including `/ci/minting`), to a missing or reference-valued target, and local, partial or
+  multiple references. A refused row keeps only its last good value if still authorized. A pair
+  the policy does not approve, including a removed approval, makes the name missing even in a
+  cached bundle and never falls back to a same-name `/shared` row. STS logs and audits refusals
+  once per refused row version while it stays refused and updates every other secret.
 - **Duplicate values.** After a complete refresh, STS compares nonempty plain manager values
   across the folders it read, including subfolders. It excludes references, retained last-good
   values and `/ci/minting`. The reviewed allowlist (`src/bundle/duplicate-values.ts`) is empty;
@@ -515,6 +517,25 @@ environmentGrants:
     scopes: ['uts-feed:revocation.read']
     secrets: [UTS_KILO_WEB_CLIENT_KEY]
 ```
+
+Approve a shared reference with `aliases` inside the environment's grant. The key is the local
+secret name and must already be in that environment's effective `secrets` list. The value is the
+different name of the plain root `/shared` row; it need not be granted as a separate secret. Each
+local name has at most one target. Aliases are not accepted at the top level. Vercel staging uses
+the verified target's approvals only; two targets cannot approve different destinations for one
+local row in their shared manager environment.
+
+```yaml
+secrets: [APPLICATION_KEY]
+environmentGrants:
+  production:
+    aliases:
+      APPLICATION_KEY: CANONICAL_APPLICATION_KEY
+```
+
+An alias is a grant of the shared value and must be reviewed before any matching reference is
+written. Removing approval blocks delivery immediately, including from older bundles and retained
+manager copies.
 
 The `ai.kilo.sts.policy.changed` event lists added and removed `workload:audience` and
 `workload:scope` grants next to the workload and secret changes.

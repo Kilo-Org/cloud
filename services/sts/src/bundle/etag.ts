@@ -18,7 +18,16 @@ export async function computeBundleEtag(
     .sort()
     .map(name => {
       const secret = secrets[name];
-      return [name, secret.id, secret.version, secret.value, secret.source, secret.sharedTarget];
+      const entry = [
+        name,
+        secret.id,
+        secret.version,
+        secret.value,
+        secret.source,
+        secret.sharedTarget,
+      ];
+      if (secret.aliasTarget !== undefined) entry.push(secret.aliasTarget);
+      return entry;
     });
   const material = JSON.stringify([policyHash, entries, [...missing].sort()]);
   const key = await crypto.subtle.importKey(

@@ -43,6 +43,7 @@ export type PolicySnapshotEntry = {
    * snapshot).
    */
   dynamic?: string[];
+  aliases?: string[];
 };
 
 function dynamicKey(entry: DynamicGrant): string {
@@ -83,6 +84,13 @@ export type PolicyIndex = {
 
 function sortedList(values: readonly string[] | undefined): string {
   return [...(values ?? [])].sort().join(',');
+}
+
+function sortedAliases(aliases: Policy['aliases']): string[] | undefined {
+  if (aliases === undefined || Object.keys(aliases).length === 0) return undefined;
+  return Object.entries(aliases)
+    .map(([name, target]) => `${name}:${target}`)
+    .sort();
 }
 
 function canonicalIdentity(policy: Policy): string {
@@ -258,15 +266,19 @@ export function loadPolicies(
   const snapshotEntry = (
     policy: Policy,
     identity = canonicalIdentity(policy)
-  ): PolicySnapshotEntry => ({
-    workload: policy.workload,
-    environments: [...policy.environments].sort(),
-    identity,
-    secrets: [...policy.secrets].sort(),
-    ...(policy.audiences.length > 0 ? { audiences: [...policy.audiences].sort() } : {}),
-    ...(policy.scopes.length > 0 ? { scopes: [...policy.scopes].sort() } : {}),
-    ...(policy.dynamic.length > 0 ? { dynamic: policy.dynamic.map(dynamicKey).sort() } : {}),
-  });
+  ): PolicySnapshotEntry => {
+    const aliases = sortedAliases(policy.aliases);
+    return {
+      workload: policy.workload,
+      environments: [...policy.environments].sort(),
+      identity,
+      secrets: [...policy.secrets].sort(),
+      ...(policy.audiences.length > 0 ? { audiences: [...policy.audiences].sort() } : {}),
+      ...(policy.scopes.length > 0 ? { scopes: [...policy.scopes].sort() } : {}),
+      ...(policy.dynamic.length > 0 ? { dynamic: policy.dynamic.map(dynamicKey).sort() } : {}),
+      ...(aliases === undefined ? {} : { aliases }),
+    };
+  };
   const byWorkload = new Map(policies.map(policy => [policy.workload, policy]));
   const targetPolicies = new Map<string, Policy>();
   const stagingIdentities = new Map<string, string>();
@@ -283,6 +295,7 @@ export function loadPolicies(
         sortedList(applied.audiences),
         sortedList(applied.scopes),
         sortedList(applied.secrets),
+        ...(applied.aliases === undefined ? [] : [sortedAliases(applied.aliases)]),
       ]);
     }
     // Include the target assignment in the staging hash, even if the union is unchanged.
@@ -358,7 +371,9 @@ export function loadPolicies(
             ? targetPolicies.get(`${workload}|${vercelTarget}`)
             : undefined;
       const secrets = [...(applied?.secrets ?? [])].sort();
-      const hash = await sha256Base64Url(JSON.stringify({ workload, secrets }));
+      const hash = await sha256Base64Url(
+        JSON.stringify({ workload, secrets, aliases: sortedAliases(applied?.aliases) })
+      );
       workloadHashes.set(key, hash);
       return hash;
     },

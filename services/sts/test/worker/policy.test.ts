@@ -469,6 +469,44 @@ secrets: [APP_ONE_SECRET]
     );
   });
 
+  it('applies an alias approval only in its own environment and includes it in both policy hashes', async () => {
+    const source = valid.replace('[production]', '[production, staging]');
+    const base = loadPolicies({ 'app-one.yaml': source });
+    const approved = loadPolicies({
+      'app-one.yaml': `${source}environmentGrants:
+  production:
+    aliases: { APP_ONE_SECRET: CANONICAL }
+`,
+    });
+    expect(approved.get('production', 'app-one')?.aliases).toEqual({ APP_ONE_SECRET: 'CANONICAL' });
+    expect(approved.get('staging', 'app-one')?.aliases).toBeUndefined();
+    expect(await approved.hash('production')).not.toBe(await base.hash('production'));
+    expect(await approved.workloadHash('production', 'app-one')).not.toBe(
+      await base.workloadHash('production', 'app-one')
+    );
+    expect(await approved.workloadHash('staging', 'app-one')).toBe(
+      await base.workloadHash('staging', 'app-one')
+    );
+  });
+
+  it.each([
+    ['{ app_one: CANONICAL }', 'does not match the policy schema'],
+    ['{ APP_ONE_SECRET: canonical }', 'does not match the policy schema'],
+    ['{ UNGRANTED: CANONICAL }', 'alias UNGRANTED is not granted in secrets'],
+    ['{ APP_ONE_SECRET: APP_ONE_SECRET }', 'cannot reference itself'],
+    ['{ APP_ONE_SECRET: CANONICAL, APP_ONE_SECRET: OTHER }', 'is not valid YAML'],
+  ])('rejects invalid alias approvals %s', (aliases, message) => {
+    expectThrow(
+      {
+        'app-one.yaml': `${valid}environmentGrants:
+  production:
+    aliases: ${aliases}
+`,
+      },
+      message
+    );
+  });
+
   describe('github-oidc', () => {
     const RELEASE = 'acme/repo/.github/workflows/publish.yml@refs/heads/main';
     const github = (options: {
@@ -881,7 +919,8 @@ secrets: [KILOCODE_MAINTAINER_APP_KEY]
           ],
           refused: [],
         },
-        { entries: [entry('/shared', 'SHARED_ONE', 'shared-value')], refused: [] }
+        { entries: [entry('/shared', 'SHARED_ONE', 'shared-value')], refused: [] },
+        undefined
       );
       expect(resolved).toEqual({
         secrets: {
@@ -967,6 +1006,25 @@ secrets: [APP_ONE_SECRET]
       );
       expect(await swapped.workloadHash('staging', 'web', 'preview')).not.toBe(
         await index.workloadHash('staging', 'web', 'preview')
+      );
+    });
+
+    it('rejects conflicting aliases on the same manager row across staging targets', () => {
+      expectThrow(
+        {
+          'web.yaml': `${vercel({
+            environments: '[staging]',
+            vercelEnvironments: '[preview, { customEnvironmentId: env_S1 }]',
+          })}environmentGrants:
+  preview:
+    secrets: [APP_ONE_SECRET]
+    aliases: { APP_ONE_SECRET: CANONICAL }
+  custom:env_S1:
+    secrets: [APP_ONE_SECRET]
+    aliases: { APP_ONE_SECRET: OTHER }
+`,
+        },
+        'Vercel staging targets disagree on alias APP_ONE_SECRET'
       );
     });
 

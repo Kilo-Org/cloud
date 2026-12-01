@@ -178,6 +178,62 @@ environmentGrants:
     });
   });
 
+  it('does not leak a staged reference to a Vercel target that grants only its local name', async () => {
+    const index = loadPolicies({
+      'fixture-alias.yaml': `
+workload: fixture-alias
+environments: [staging]
+identity:
+  kind: vercel-oidc
+  teamSlug: acme
+  teamId: team_Acme1
+  projectId: prj_Web1
+  projectName: acme-web
+  environments: [preview, { customEnvironmentId: env_Stage1 }]
+secrets: []
+environmentGrants:
+  preview:
+    secrets: [APP_KEY]
+    aliases: { APP_KEY: CANONICAL }
+  custom:env_Stage1:
+    secrets: [APP_KEY]
+`,
+    });
+    class TargetBundleDO extends BundleDO {
+      static override readonly policies = index;
+    }
+    const stub = getBundleStub(env, config, 'fixture-alias');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const object = new TargetBundleDO(state, env);
+      await object.putBundle({
+        workload: 'fixture-alias',
+        secrets: {
+          APP_KEY: {
+            value: 'canonical-fixture',
+            version: 2,
+            id: 'canonical-id',
+            sharedTarget: 'CANONICAL',
+          },
+        },
+        missing: [],
+        fetchedAt: new Date().toISOString(),
+        policyHash: await index.workloadHash('staging', 'fixture-alias'),
+        stale: false,
+      });
+      const preview = await object.getBundle('fixture-alias', 'staging', {}, null, 'preview');
+      if (preview.status !== 'ok') throw new Error('expected the approved preview bundle');
+      expect(preview.secrets).toEqual({ APP_KEY: { value: 'canonical-fixture', version: 2 } });
+      const custom = await object.getBundle(
+        'fixture-alias',
+        'staging',
+        { ifNoneMatch: preview.etag },
+        null,
+        'custom:env_Stage1'
+      );
+      expect(custom).toMatchObject({ status: 'ok', secrets: {}, missing: ['APP_KEY'] });
+    });
+  });
+
   it("records a GitHub caller's workflow file, run id and attempt as flat attributes", async () => {
     const stub = getBundleStub(env, config, 'o11y');
     await stub.putBundle(await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));

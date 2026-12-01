@@ -1,6 +1,7 @@
 import { SecretNameSchema } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import type { ManagerEntry } from '../infisical/client';
+import type { SecretAliases } from '../policy/schema';
 import type { BundleSecrets } from '../types';
 
 export type RefusedReference = { path: string; name: string; version: number };
@@ -66,7 +67,9 @@ function entryKey(entry: { path: string; name: string }): string {
 export function sharedReferenceTargets(shared: FolderCopy): Map<string, ManagerEntry> {
   const targets = new Map<string, ManagerEntry>();
   for (const entry of shared.entries) {
-    if (entry.path === '/shared') targets.set(entry.name, entry);
+    if (entry.path === '/shared' && !entry.value.includes(REFERENCE_PREFIX)) {
+      targets.set(entry.name, entry);
+    }
   }
   // A last-good value can still serve its own name, but it is not a plain canonical row.
   for (const entry of shared.refused) {
@@ -80,7 +83,8 @@ export function acceptFolderRead(
   read: ManagerEntry[] | FolderCopy,
   previous: FolderCopy | null,
   environmentSlug: string,
-  targets: ReadonlyMap<string, ManagerEntry> | undefined
+  targets: ReadonlyMap<string, ManagerEntry> | undefined,
+  aliasesByPath: ReadonlyMap<string, SecretAliases>
 ): { copy: FolderCopy; newlyRefused: Array<RefusedReference & { keptLastGood: boolean }> } {
   let changed = false;
   let entries: ServedEntry[];
@@ -118,12 +122,22 @@ export function acceptFolderRead(
   const newlyRefused: Array<RefusedReference & { keptLastGood: boolean }> = [];
   for (const { target, ...reference } of references) {
     const key = entryKey(reference);
-    const lastGood = previousEntries.get(key);
-    const canonical = target === null ? undefined : targets?.get(target);
+    const prior = previousEntries.get(key);
+    const approved = aliasesByPath.get(reference.path)?.[reference.name];
+    const denied = target !== null && target !== approved;
+    const canonical = target !== null && !denied ? targets?.get(target) : undefined;
+    const lastGood =
+      !denied &&
+      prior !== undefined &&
+      !prior.value.includes(REFERENCE_PREFIX) &&
+      (prior.sharedTarget === undefined || prior.sharedTarget === approved)
+        ? prior
+        : undefined;
     const wasRefused = previousRefused.get(key) === reference.version;
     if (canonical === undefined) {
       refused.push(reference);
       if (lastGood !== undefined) entries.push(lastGood);
+      changed ||= lastGood !== prior;
       if (!wasRefused) {
         changed = true;
         newlyRefused.push({ ...reference, keptLastGood: lastGood !== undefined });
@@ -163,9 +177,17 @@ export function resolveWorkloadSecrets(
   ownPath: string,
   names: readonly string[],
   own: FolderCopy,
-  shared: FolderCopy
+  shared: FolderCopy,
+  aliases: SecretAliases | undefined
 ): { secrets: BundleSecrets; missing: string[] } {
   const ownEntries = new Map<string, ServedEntry | null>();
+  const requiredTargets = new Map<string, string>();
+  for (const row of own.references ?? []) {
+    if (row.path === ownPath) {
+      ownEntries.set(row.name, null);
+      if (row.target !== null) requiredTargets.set(row.name, row.target);
+    }
+  }
   for (const row of own.refused) {
     if (row.path === ownPath) ownEntries.set(row.name, null);
   }
@@ -181,14 +203,25 @@ export function resolveWorkloadSecrets(
   for (const name of names) {
     const local = ownEntries.get(name);
     const entry = local === undefined ? common.get(name) : local;
-    if (entry === undefined || entry === null) missing.push(name);
-    else {
+    const required = requiredTargets.get(name) ?? entry?.sharedTarget;
+    if (
+      entry === undefined ||
+      entry === null ||
+      entry.value.includes(REFERENCE_PREFIX) ||
+      (required !== undefined && aliases?.[name] !== required) ||
+      (entry.sharedTarget !== undefined && aliases?.[name] !== entry.sharedTarget)
+    ) {
+      missing.push(name);
+    } else {
       secrets[name] = {
         value: entry.value,
         version: entry.version,
         id: entry.id,
         source: local === undefined ? 'shared' : 'own',
         ...(entry.sharedTarget === undefined ? {} : { sharedTarget: entry.sharedTarget }),
+        ...(required === undefined || entry.sharedTarget !== undefined
+          ? {}
+          : { aliasTarget: required }),
       };
     }
   }

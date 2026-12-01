@@ -2,10 +2,11 @@ import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import o11yPolicy from '../../policy/o11y.yaml';
+import { createEncryptionKey, sealJson } from '../../src/crypto/aes';
+import { BundleDO } from '../../src/dos/BundleDO';
 import { backoffDelayMs, RefresherDO } from '../../src/dos/RefresherDO';
 import { getBundleStub, getRefresherStub, getSignerStub } from '../../src/dos/stubs';
-import { loadPolicies } from '../../src/policy/load';
+import { loadPolicies, type PolicyIndex } from '../../src/policy/load';
 import type { FillResult } from '../../src/types';
 import { installManager, secret, stubOfflineNetwork, type MockSecret } from './manager';
 import { resetBundleObject, resetRefresherObject } from './reset';
@@ -63,6 +64,41 @@ async function o11yBundle() {
   const result = await getBundleStub(env, config, 'o11y').getBundle('o11y', 'staging', {});
   if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
   return result;
+}
+
+function withPolicy<R>(
+  policies: PolicyIndex,
+  run: (refresher: RefresherDO) => Promise<R>
+): Promise<R> {
+  class PolicyRefresherDO extends RefresherDO {
+    static override readonly policies = policies;
+  }
+  return runInDurableObject(getRefresherStub(env, config), async (_instance, state) =>
+    run(new PolicyRefresherDO(state, env))
+  );
+}
+
+function policyBundle(policies: PolicyIndex, workload: string) {
+  class PolicyBundleDO extends BundleDO {
+    static override readonly policies = policies;
+  }
+  return runInDurableObject(getBundleStub(env, config, workload), (_instance, state) =>
+    new PolicyBundleDO(state, env).getBundle(workload, 'staging', {})
+  );
+}
+
+function o11yAliasPolicy(target: string): string {
+  return `
+workload: o11y
+environments: [staging]
+identity:
+  kind: worker-binding
+secrets: [O11Y_CF_AE_API_TOKEN, O11Y_CF_CONTAINERS_API_TOKEN, O11Y_KILO_GATEWAY_CLIENT_SECRET, O11Y_SLACK_WEBHOOK_PAGE, O11Y_SLACK_WEBHOOK_TICKET]
+environmentGrants:
+  staging:
+    aliases:
+      O11Y_CF_AE_API_TOKEN: ${target}
+`;
 }
 
 describe('manager login', () => {
@@ -249,17 +285,23 @@ describe('manager reads', () => {
     ['another workload', '${staging.workloads.audit-relay.CANONICAL}'],
     ['a shared subfolder', '${staging.shared.nested.CANONICAL}'],
     ['a minting folder', '${staging.ci.minting.CANONICAL}'],
-    ['a name found only under minting', '${staging.shared.MINT_ONLY}'],
+    ['a name found only under minting', '${staging.shared.MINT_ONLY}', 'MINT_ONLY'],
+    [
+      'a name found only in a shared subfolder',
+      '${staging.shared.SUBFOLDER_ONLY}',
+      'SUBFOLDER_ONLY',
+    ],
     ['a local name', '${CANONICAL}'],
     ['an invalid secret name', '${staging.shared.canonical}'],
-    ['a missing target', '${staging.shared.ABSENT}'],
+    ['a missing target', '${staging.shared.ABSENT}', 'ABSENT'],
+    ['a different target than the policy approves', '${staging.shared.OTHER}'],
     ['an embedded interpolation', 'prefix-${staging.shared.CANONICAL}'],
     ['a trailing suffix', '${staging.shared.CANONICAL}-suffix'],
     ['a trailing newline', '${staging.shared.CANONICAL}\n'],
     ['a second reference', '${staging.shared.CANONICAL}${staging.shared.CANONICAL}'],
   ])(
     'refuses %s without falling through to the shared secret of the same name',
-    async (_label, value) => {
+    async (_label, value, approved = 'CANONICAL') => {
       vi.spyOn(console, 'error').mockImplementation(() => {});
       const name = 'O11Y_CF_AE_API_TOKEN';
       installManager({
@@ -268,11 +310,14 @@ describe('manager reads', () => {
           secret('/shared', name, 'must-not-fall-through'),
           secret('/shared', 'CANONICAL', 'canonical-fixture'),
           secret('/shared/nested', 'CANONICAL', 'nested-fixture'),
+          secret('/shared/nested', 'SUBFOLDER_ONLY', 'nested-only-fixture'),
+          secret('/shared', 'OTHER', 'unapproved-fixture'),
           secret('/ci/minting', 'CANONICAL', 'minting-fixture'),
           secret('/ci/minting/nested', 'MINT_ONLY', 'minting-only-fixture'),
         ],
       });
-      await getRefresherStub(env, config).refreshAll();
+      const policies = loadPolicies({ 'o11y.yaml': o11yAliasPolicy(approved) });
+      await withPolicy(policies, refresher => refresher.refreshAll());
 
       const bundle = await o11yBundle();
       expect(bundle.secrets).not.toHaveProperty(name);
@@ -300,8 +345,8 @@ describe('manager reads', () => {
     const canonical = secret('/shared', 'O11Y_SLACK_WEBHOOK_TICKET', 'ticket-fixture');
     const other = secret('/shared', 'OTHER', 'other-fixture');
     const manager = installManager({ secrets: [canonical, other] });
-    const refresher = getRefresherStub(env, config);
-    await refresher.refreshAll();
+    const policies = loadPolicies({ 'o11y.yaml': o11yAliasPolicy(canonical.name) });
+    await withPolicy(policies, refresher => refresher.refreshAll());
 
     manager.setSecrets([
       alias,
@@ -309,7 +354,7 @@ describe('manager reads', () => {
       { ...other, name: 'O11Y_SLACK_WEBHOOK_PAGE', version: 2 },
       other,
     ]);
-    await refresher.refreshAll();
+    await withPolicy(policies, refresher => refresher.refreshAll());
 
     const bundle = await o11yBundle();
     expect(bundle.secrets).toEqual({
@@ -334,13 +379,14 @@ describe('manager reads', () => {
     const alias = secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', '${staging.shared.CANONICAL}');
     const other = secret('/shared', 'O11Y_SLACK_WEBHOOK_TICKET', 'ticket-fixture');
     const manager = installManager({ secrets: [canonical, alias, other] });
-    const refresher = getRefresherStub(env, config);
-    await refresher.refreshAll();
+    const policies = loadPolicies({ 'o11y.yaml': o11yAliasPolicy(canonical.name) });
+    await withPolicy(policies, refresher => refresher.refreshAll());
 
     manager.setFolderSecrets('/shared', [{ ...other, version: 2 }]);
-    await refresher.refreshAll();
-    await refresher.refreshAll();
-    const lastGood = await o11yBundle();
+    await withPolicy(policies, refresher => refresher.refreshAll());
+    await withPolicy(policies, refresher => refresher.refreshAll());
+    const lastGood = await policyBundle(policies, 'o11y');
+    if (lastGood.status !== 'ok') throw new Error('expected a retained alias');
     expect(lastGood.secrets).toEqual({
       [alias.name]: { value: canonical.value, version: 7 },
       [other.name]: { value: other.value, version: 2 },
@@ -353,8 +399,10 @@ describe('manager reads', () => {
     ]);
 
     manager.setFolderSecrets('/shared', [{ ...canonical, value: 'recovered-fixture', version: 8 }]);
-    await refresher.refreshAll();
-    expect((await o11yBundle()).secrets[alias.name]).toEqual({
+    await withPolicy(policies, refresher => refresher.refreshAll());
+    const recovered = await policyBundle(policies, 'o11y');
+    if (recovered.status !== 'ok') throw new Error('expected a recovered alias');
+    expect(recovered.secrets[alias.name]).toEqual({
       value: 'recovered-fixture',
       version: 8,
     });
@@ -364,6 +412,87 @@ describe('manager reads', () => {
         .slice(1)
         .every(read => read.notModified)
     ).toBe(true);
+  });
+
+  it.each([false, true])(
+    'drops a cached alias when the policy removes approval (retained plain=%s)',
+    async retainedPlain => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const name = 'O11Y_CF_AE_API_TOKEN';
+      const alias = secret('/workloads/o11y', name, '${staging.shared.CANONICAL}', { version: 2 });
+      const fallback = secret('/shared', name, 'same-name-fixture');
+      const manager = installManager({
+        secrets: retainedPlain
+          ? [fallback, secret('/workloads/o11y', name, 'retained-fixture')]
+          : [alias, fallback, secret('/shared', 'CANONICAL', 'canonical-fixture')],
+      });
+      const policies = loadPolicies({ 'o11y.yaml': o11yAliasPolicy('CANONICAL') });
+      await withPolicy(policies, refresher => refresher.refreshAll());
+      if (retainedPlain) {
+        manager.setFolderSecrets('/workloads', [alias]);
+        await withPolicy(policies, refresher => refresher.refreshAll());
+      }
+      const approved = await policyBundle(policies, 'o11y');
+      if (approved.status !== 'ok') throw new Error('expected the approved bundle');
+      expect(approved.secrets[name]?.value).toBe(
+        retainedPlain ? 'retained-fixture' : 'canonical-fixture'
+      );
+
+      const base = getRefresherStub(env, config);
+      const priorReads = manager.reads.length;
+      const built = await base.buildBundle('o11y');
+      if (built.status !== 'built') throw new Error('expected a fill from stored folders');
+      expect(built.bundle.missing).toContain(name);
+      const reply = await getBundleStub(env, config, 'o11y').getBundle('o11y', 'staging', {
+        ifNoneMatch: approved.etag,
+      });
+      expect(manager.reads).toHaveLength(priorReads);
+      if (reply.status !== 'ok') throw new Error('expected an updated bundle, not 304');
+      expect(reply.secrets).not.toHaveProperty(name);
+      expect(reply.missing).toContain(name);
+
+      await base.refreshAll();
+      expect(manager.reads.slice(priorReads)).toHaveLength(3);
+      expect(
+        manager.reads
+          .slice(priorReads)
+          .filter(read => read.notModified)
+          .map(read => read.folder)
+          .sort()
+      ).toEqual(['/shared', '/workloads']);
+      expect((await o11yBundle()).secrets).not.toHaveProperty(name);
+    }
+  );
+
+  it('does not keep an interpolation as last-good from a pre-upgrade snapshot', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const legacy = secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'prefix-${LOCAL}');
+    const manager = installManager({ secrets: [legacy] });
+    const refresher = getRefresherStub(env, config);
+    await runInDurableObject(refresher, async (_instance, state) => {
+      const key = createEncryptionKey();
+      await state.storage.put('refresher-seal-key', key);
+      const sealed = await sealJson(key, { entries: [legacy], refused: [] });
+      state.storage.sql.exec(
+        'INSERT INTO manager_folder (folder, etag, fetched_at, iv, ciphertext) VALUES (?, ?, ?, ?, ?)',
+        '/workloads',
+        '"workloads-1"',
+        Date.now(),
+        sealed.iv,
+        sealed.ciphertext
+      );
+    });
+    await refresher.refreshAll();
+    const bundle = await o11yBundle();
+    expect(bundle.secrets).not.toHaveProperty(legacy.name);
+    expect(bundle.missing).toContain(legacy.name);
+    expect(manager.reads.find(read => read.folder === '/workloads')?.ifNoneMatch).toBeNull();
+    const refused = (await refresherEvents())
+      .map(row => AuditEventSchema.parse(JSON.parse(row)))
+      .filter(event => event.type === 'ai.kilo.sts.manager.reference_refused');
+    expect(refused).toMatchObject([
+      { data: { attributes: { secret: legacy.name, keptLastGood: false } } },
+    ]);
   });
 });
 
@@ -415,7 +544,7 @@ describe('manager failures', () => {
 
 describe('the /ci folder', () => {
   const ciPolicies = loadPolicies({
-    'o11y.yaml': o11yPolicy,
+    'o11y.yaml': o11yAliasPolicy('CANONICAL'),
     'ci-release.yaml': `
 workload: ci-release
 environments: [staging]
@@ -427,7 +556,10 @@ identity:
   environment: release
   jobWorkflowRefs: [acme/repo/.github/workflows/publish.yml@refs/heads/main]
   events: [workflow_dispatch]
-secrets: [CI_RELEASE_KEY]
+secrets: [CI_RELEASE_KEY, CI_ALIAS, CANONICAL]
+environmentGrants:
+  staging:
+    aliases: { CI_RELEASE_KEY: CANONICAL, CI_ALIAS: CANONICAL }
 `,
   });
   const CI_MANAGER: MockSecret[] = [
@@ -435,16 +567,8 @@ secrets: [CI_RELEASE_KEY]
     secret('/ci/ci-release', 'CI_RELEASE_KEY', 'ci-key'),
   ];
 
-  /** The refresher with a GitHub policy in force, so its reads include `/ci`. */
-  class CiRefresherDO extends RefresherDO {
-    static override readonly policies = ciPolicies;
-  }
-
-  /** Runs on a `CiRefresherDO` over the refresher's own storage. */
   function withCiPolicy<R>(run: (refresher: RefresherDO) => Promise<R>): Promise<R> {
-    return runInDurableObject(getRefresherStub(env, config), async (_instance, state) =>
-      run(new CiRefresherDO(state, env))
-    );
+    return withPolicy(ciPolicies, run);
   }
 
   function ciBundleRow(): Promise<{ stale: number; fetched_at: string; etag: string }> {
@@ -485,7 +609,8 @@ secrets: [CI_RELEASE_KEY]
       sharedTarget: 'CANONICAL',
       source: 'own',
     });
-    const first = await o11yBundle();
+    const first = await policyBundle(ciPolicies, 'o11y');
+    if (first.status !== 'ok') throw new Error('expected a delivered alias');
     const firstCiEtag = (await ciBundleRow()).etag;
     const delivery = await runInDurableObject(
       getBundleStub(env, config, 'o11y'),
@@ -525,7 +650,8 @@ secrets: [CI_RELEASE_KEY]
         .map(read => read.folder)
         .sort()
     ).toEqual(['/ci', '/workloads']);
-    const next = await o11yBundle();
+    const next = await policyBundle(ciPolicies, 'o11y');
+    if (next.status !== 'ok') throw new Error('expected a rotated delivery');
     expect(next.etag).not.toBe(first.etag);
     expect(next.secrets[alias]).toEqual({ value: 'second-fixture', version: 7 });
     expect((await ciBundleRow()).etag).not.toBe(firstCiEtag);
@@ -605,7 +731,7 @@ secrets: [CI_RELEASE_KEY]
     const manager = installManager({ secrets: [first, canonical] });
     const refresher = getRefresherStub(env, config);
     await refresher.refreshAll();
-    const refused = { ...first, value: '${staging.shared.MISSING}', version: 2 };
+    const refused = { ...first, value: '${MISSING}', version: 2 };
     manager.setFolderSecrets('/workloads', [
       refused,
       secret('/workloads/o11y/nested', 'DUPLICATE', first.value),
@@ -654,6 +780,47 @@ secrets: [CI_RELEASE_KEY]
       'sts: /ci read failed; CI bundles keep their last copy, marked stale',
       expect.objectContaining({ environment: 'staging' })
     );
+  });
+
+  it('preserves a coherent CI snapshot from before upgrade for pushes and cold fills during outage', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const canonical = secret('/shared', 'CANONICAL', 'first-ci-fixture', { version: 3 });
+    const manager = installManager({
+      secrets: [
+        canonical,
+        secret('/ci/ci-release', 'CI_RELEASE_KEY', '${staging.shared.CANONICAL}'),
+      ],
+    });
+    await withCiPolicy(refresher => refresher.refreshAll());
+    await runInDurableObject(getRefresherStub(env, config), (_instance, state) => {
+      state.storage.sql.exec("DELETE FROM manager_folder WHERE folder = 'ci-shared'");
+    });
+    manager.setFolderStatus('/ci', 403);
+    manager.setFolderSecrets('/shared', [{ ...canonical, value: 'next-ci-fixture', version: 4 }]);
+    await withCiPolicy(refresher => refresher.refreshAll());
+
+    const pushed = await policyBundle(ciPolicies, 'ci-release');
+    if (pushed.status !== 'ok') throw new Error('expected a stale CI delivery');
+    expect(pushed.stale).toBe(true);
+    expect(pushed.secrets).toEqual({
+      CI_RELEASE_KEY: { value: 'first-ci-fixture', version: 3 },
+      CANONICAL: { value: 'first-ci-fixture', version: 3 },
+    });
+    await resetBundleObject(getBundleStub(env, config, 'ci-release'));
+    const cold = await withCiPolicy(refresher => refresher.buildBundle('ci-release'));
+    if (cold.status !== 'built') throw new Error('expected a CI fill from the saved generation');
+    expect(cold.bundle.stale).toBe(true);
+    expect(cold.bundle.secrets).toMatchObject(pushed.secrets);
+
+    manager.setFolderStatus('/ci', 200);
+    await withCiPolicy(refresher => refresher.refreshAll());
+    const recovered = await policyBundle(ciPolicies, 'ci-release');
+    if (recovered.status !== 'ok') throw new Error('expected a recovered CI delivery');
+    expect(recovered.stale).toBe(false);
+    expect(recovered.secrets).toEqual({
+      CI_RELEASE_KEY: { value: 'next-ci-fixture', version: 4 },
+      CANONICAL: { value: 'next-ci-fixture', version: 4 },
+    });
   });
 
   it('fills other bundles when /ci has never been read, and leaves CI bundles unavailable', async () => {

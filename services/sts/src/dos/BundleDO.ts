@@ -340,8 +340,12 @@ export class BundleDO extends DurableObject<Env> {
     const missing: string[] = [];
     for (const name of policy.secrets) {
       const secret = stored[name];
-      if (secret === undefined) missing.push(name);
-      else secrets[name] = secret;
+      const required = secret?.aliasTarget ?? secret?.sharedTarget;
+      if (secret === undefined || (required !== undefined && policy.aliases?.[name] !== required)) {
+        missing.push(name);
+      } else {
+        secrets[name] = secret;
+      }
     }
     const etag =
       validator?.etag ??

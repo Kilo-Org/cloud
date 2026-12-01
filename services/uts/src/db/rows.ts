@@ -49,6 +49,8 @@ export const AccountRowSchema = z.strictObject({
   revoked_before: timestamp.nullable(),
   status_version: z.bigint(),
   email_version: z.bigint(),
+  credential_import_version: z.bigint().nullable(),
+  credential_recovery_required: z.boolean(),
 });
 
 export const SsoConnectionRowSchema = z.strictObject({
@@ -99,6 +101,7 @@ export const SignInMethodRowSchema = z.strictObject({
   last_used_at: timestamp.nullable(),
   gate_pass_id: uuid.nullable(),
   gate_pass_action: z.enum(enums.GATED_ACTIONS),
+  legacy_credential_ref: sha256.nullable(),
 });
 
 export const PasskeyCredentialRowSchema = z.strictObject({
@@ -503,6 +506,8 @@ export const SubjectOperationRowSchema = z.strictObject({
   feed_entries: z.array(z.unknown()),
   created_at: timestamp,
   expires_at: timestamp,
+  credential_target_ref: sha256.nullable(),
+  credential_recovery_required: z.boolean(),
 });
 
 export const SubjectTombstoneRowSchema = z.strictObject({
@@ -513,6 +518,13 @@ export const SubjectTombstoneRowSchema = z.strictObject({
   source_version: z.bigint(),
   operation_id: uuid,
   created_at: timestamp,
+});
+
+export const CredentialRemovalFenceRowSchema = z.strictObject({
+  subject: z.string(),
+  target_ref: sha256,
+  effective_ref: sha256.nullable(),
+  source_version: z.bigint(),
 });
 
 export const AppAccountEventRowSchema = z.strictObject({
@@ -666,6 +678,7 @@ export const IDENTITY_STORE_TABLES = {
   sign_ins: SignInRowSchema,
   subject_operations: SubjectOperationRowSchema,
   subject_tombstones: SubjectTombstoneRowSchema,
+  credential_removal_fences: CredentialRemovalFenceRowSchema,
   app_account_events: AppAccountEventRowSchema,
   audit_events: AuditEventRowSchema,
   audit_relay_watermarks: AuditRelayWatermarkRowSchema,

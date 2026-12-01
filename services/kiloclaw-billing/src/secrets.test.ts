@@ -7,11 +7,7 @@ import {
   type KiloclawBillingSecretsEnv,
 } from './secrets';
 
-const NAMES: KiloclawBillingSecretName[] = [
-  'INTERNAL_API_SECRET',
-  'SNOWFLAKE_PRIVATE_KEY_PEM',
-  'SNOWFLAKE_PUBLIC_KEY_FINGERPRINT',
-];
+const NAMES: KiloclawBillingSecretName[] = ['INTERNAL_API_SECRET'];
 const ETAG = '"0123456789abcdef"';
 
 function okBundle(secrets: Record<string, string>, missing: string[] = []) {
@@ -40,15 +36,13 @@ function storeSecret(value: string) {
   return { secret: { get }, get };
 }
 
-/** Every legacy binding mapped to the same store, so any name resolves to `store.get`. */
+/** The legacy binding mapped to the store, so a read resolves to `store.get`. */
 function legacyEnv(
   secret: { get(): Promise<string> },
   sts?: BundleBinding
 ): KiloclawBillingSecretsEnv {
   return {
     INTERNAL_API_SECRET: secret,
-    SNOWFLAKE_PRIVATE_KEY_PEM: secret,
-    SNOWFLAKE_PUBLIC_KEY_FINGERPRINT: secret,
     ...(sts === undefined ? {} : { STS: sts }),
   };
 }
@@ -92,21 +86,18 @@ describe('readKiloclawBillingSecret', () => {
 
   it('reads a plain Worker secret, which arrives as a string', async () => {
     expect(
-      await readKiloclawBillingSecret(
-        { SNOWFLAKE_PUBLIC_KEY_FINGERPRINT: 'plain-value' },
-        'SNOWFLAKE_PUBLIC_KEY_FINGERPRINT'
-      )
+      await readKiloclawBillingSecret({ INTERNAL_API_SECRET: 'plain-value' }, 'INTERNAL_API_SECRET')
     ).toBe('plain-value');
   });
 
   it('refuses a name the bundle does not serve without reading the legacy binding', async () => {
     const store = storeSecret('legacy-value');
-    const sts = stsBinding(okBundle({}, ['SNOWFLAKE_PRIVATE_KEY_PEM']));
+    const sts = stsBinding(okBundle({}, ['INTERNAL_API_SECRET']));
     const env = { ...legacyEnv(store.secret, sts.binding), SECRETS_SOURCE: 'sts' };
 
-    await expect(
-      readKiloclawBillingSecret(env, 'SNOWFLAKE_PRIVATE_KEY_PEM')
-    ).rejects.toBeInstanceOf(SecretUnavailableError);
+    await expect(readKiloclawBillingSecret(env, 'INTERNAL_API_SECRET')).rejects.toBeInstanceOf(
+      SecretUnavailableError
+    );
     expect(store.get).not.toHaveBeenCalled();
   });
 

@@ -39,6 +39,7 @@ import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers
 import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { untilAborted } from '@kilocode/web-shared/lib/until-aborted';
+import { CHAT_API_PATHS } from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
 
 type UpstreamFetchFailureFamily =
   | 'request_timeout'
@@ -104,11 +105,7 @@ export class UpstreamTimeoutError extends Error {
 
 // fetchWithBackoff reserves the next delay before retrying, so 75s yields about one minute.
 const GENERATION_FETCH_MAX_DELAY_MS = 75 * 1000;
-export const CHAT_API_PATHS = {
-  chat_completions: '/chat/completions',
-  responses: '/responses',
-  messages: '/messages',
-} as const satisfies Record<GatewayChatApiKind, string>;
+export { CHAT_API_PATHS };
 
 function appendQueryString(apiUrl: string, search: string): string {
   if (!search) return apiUrl;

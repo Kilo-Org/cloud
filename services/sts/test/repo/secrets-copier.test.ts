@@ -82,10 +82,6 @@ const PUBLISHED_PATHS: Record<string, string> = {
   'cloudflare-scim-sync|WORKOS_CLIENT_ID': '/workloads/cloudflare-scim-sync/WORKOS_CLIENT_ID',
   'cloudflare-scim-sync|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
   'kiloclaw-billing|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
-  'kiloclaw-billing|SNOWFLAKE_PRIVATE_KEY_PEM':
-    '/workloads/kiloclaw-billing/SNOWFLAKE_PRIVATE_KEY_PEM',
-  'kiloclaw-billing|SNOWFLAKE_PUBLIC_KEY_FINGERPRINT':
-    '/workloads/kiloclaw-billing/SNOWFLAKE_PUBLIC_KEY_FINGERPRINT',
 };
 
 /**
@@ -245,11 +241,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
       ...(await proveWorker({
         workload: 'kiloclaw-billing',
         configPath: 'services/kiloclaw-billing/wrangler.jsonc',
-        names: [
-          'INTERNAL_API_SECRET',
-          'SNOWFLAKE_PRIVATE_KEY_PEM',
-          'SNOWFLAKE_PUBLIC_KEY_FINGERPRINT',
-        ],
+        names: ['INTERNAL_API_SECRET'],
         read: readKiloclawBillingSecret,
       })),
     ];
@@ -260,7 +252,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(3 + 4 + 3 + 2 + 5 + 3 + 3 + 3);
+    expect(rows).toHaveLength(3 + 4 + 3 + 2 + 5 + 3 + 3 + 1);
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);
     }
@@ -281,8 +273,6 @@ describe('the secrets copier table for the Workers that read STS', () => {
       'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
       'CODE_REVIEW_WORKER_AUTH_TOKEN',
       'INTERNAL_API_SECRET',
-      'SNOWFLAKE_PRIVATE_KEY_PEM',
-      'SNOWFLAKE_PUBLIC_KEY_FINGERPRINT',
     ]);
   });
 });

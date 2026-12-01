@@ -164,6 +164,7 @@ export type Env = {
   UTS_CREDENTIAL_REMOVAL_SYNC_MODE?: string;
   /** `on` lets Web prepare and resolve a durable subject authority hold. */
   UTS_AUTHORITY_HOLD_MODE?: string;
+  UTS_ORGANIZATION_AUTHORITY_HOLD_MODE?: string;
   /** `on` admits the Web lifecycle scopes at UTS; STS grants remain independent. */
   UTS_WEB_AUTHORITY_CALLERS?: string;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;

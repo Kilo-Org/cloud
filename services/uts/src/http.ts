@@ -3,6 +3,7 @@ import {
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
   UTS_BOT_TOKEN_PATH,
   UTS_PAT_PROBE_PATH,
+  UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
@@ -38,6 +39,7 @@ import {
   bulkReadinessDeps,
 } from './subjects/bulk-readiness';
 import { subjectDeps } from './subjects/deps';
+import { organizationAuthorityHold } from './subjects/organization-authority-hold';
 import { handleInternalRequest } from './subjects/routes';
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
 import type { MetadataFetcher } from './third-party/metadata';
@@ -249,6 +251,13 @@ export async function handleRequest(
     credentialRemovalEnabled: env.UTS_CREDENTIAL_REMOVAL_SYNC_MODE === 'on',
     authorityHoldEnabled: env.UTS_AUTHORITY_HOLD_MODE === 'on',
     bulkRequested: env.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on',
+    readinessRequested:
+      env.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on' ||
+      env.UTS_ORGANIZATION_AUTHORITY_HOLD_MODE === 'on',
+    organizationHold:
+      pathname === UTS_ORGANIZATION_AUTHORITY_HOLD_PATH
+        ? organizationAuthorityHold(env, ctx, config)
+        : undefined,
     bulk:
       pathname === UTS_ACCOUNT_IMPORT_PATH ||
       pathname === BULK_READINESS_PATH ||

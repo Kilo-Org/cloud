@@ -9,6 +9,9 @@ import {
   type SubjectOperationAnswer,
   type SubjectOperationResult,
   SubjectOperationSchema,
+  OrganizationAuthorityHoldRequestSchema,
+  type OrganizationAuthorityHoldAnswer,
+  type OrganizationAuthorityHoldRequest,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_APP_EVENTS_ACK_PATH,
@@ -19,6 +22,7 @@ import {
   UTS_AUTHORITY_SCOPE,
   UTS_INTERNAL_WORKLOADS,
   UTS_AUTHORITY_CONFLICT_RETRY_SECONDS,
+  UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
   UTS_SUBJECT_OPERATIONS,
   UTS_SUBJECT_OPERATIONS_PATH_PREFIX,
   UTS_UNCONFIRMED_MAILBOX_PATH,
@@ -64,6 +68,11 @@ export type InternalDeps = {
   credentialRemovalEnabled?: boolean;
   authorityHoldEnabled?: boolean;
   bulkRequested: boolean;
+  readinessRequested?: boolean;
+  organizationHold?: (
+    request: OrganizationAuthorityHoldRequest,
+    workload: string
+  ) => Promise<OrganizationAuthorityHoldAnswer>;
   bulk?: BulkImportDeps | null;
   importSsoPolicyEnabled?: boolean;
   serviceTokens: ServiceTokenVerifier;
@@ -78,6 +87,7 @@ type Route =
   | { kind: 'import' }
   | { kind: 'authority'; authority: AuthoritySyncKind }
   | { kind: 'hold'; action: AuthorityHoldAction }
+  | { kind: 'organization_hold' }
   | { kind: 'readiness'; heartbeat: boolean }
   | { kind: 'events_read' }
   | { kind: 'events_ack' };
@@ -88,6 +98,7 @@ function routeOf(pathname: string): Route | null {
   if (pathname === BULK_HEARTBEAT_PATH || pathname === BULK_READINESS_PATH) {
     return { kind: 'readiness', heartbeat: pathname === BULK_HEARTBEAT_PATH };
   }
+  if (pathname === UTS_ORGANIZATION_AUTHORITY_HOLD_PATH) return { kind: 'organization_hold' };
   if (pathname.startsWith(UTS_AUTHORITY_HOLD_PATH_PREFIX)) {
     const action = AuthorityHoldActionSchema.safeParse(
       pathname.slice(UTS_AUTHORITY_HOLD_PATH_PREFIX.length)
@@ -121,6 +132,7 @@ function scopeOf(route: Route): string {
       return UTS_ACCOUNT_IMPORT_SCOPE;
     case 'authority':
     case 'hold':
+    case 'organization_hold':
     case 'readiness':
       return UTS_AUTHORITY_SCOPE;
     case 'events_read':
@@ -221,7 +233,7 @@ function eventsResponse(result: AppEventsResult): Response {
   }
 }
 
-type RoutedRoute = Exclude<Route, { kind: 'import' | 'readiness' }>;
+type RoutedRoute = Exclude<Route, { kind: 'import' | 'readiness' | 'organization_hold' }>;
 
 async function routeResponse(
   route: RoutedRoute,
@@ -272,7 +284,12 @@ export async function handleInternalRequest(
   deps: InternalDeps
 ): Promise<Response | null> {
   const route = routeOf(pathname);
-  if (route === null || (route.kind === 'readiness' && !deps.bulkRequested)) return null;
+  if (
+    route === null ||
+    (route.kind === 'readiness' && !(deps.readinessRequested ?? deps.bulkRequested))
+  )
+    return null;
+  if (route.kind === 'organization_hold' && !deps.organizationHold) return null;
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
@@ -312,6 +329,19 @@ export async function handleInternalRequest(
   if (!workloads.includes(check.workload)) return workloadRefused(scope, check.workload);
   if (deps.subjects === null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
   const body: unknown = await request.json().catch(() => undefined);
+  if (route.kind === 'organization_hold') {
+    const parsed = OrganizationAuthorityHoldRequestSchema.safeParse(body);
+    if (!parsed.success) return invalidRequest();
+    if (!deps.organizationHold) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
+    try {
+      const result = await deps.organizationHold(parsed.data, check.workload);
+      return jsonResponse(result, result.outcome === 'refused' ? 409 : 200, {
+        'Cache-Control': 'no-store',
+      });
+    } catch {
+      return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
+    }
+  }
   if (route.kind === 'readiness') {
     if (!BulkReadinessRequestSchema.safeParse(body).success) return invalidRequest();
     return (await deps.bulk?.ready(route.heartbeat))

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ } from '@kilocode/sts-contracts';
 import { clearOrganizationPolicyCache, deniedOrganizationModelIds } from './organization-policy';
 
 const fetchMock = vi.fn<typeof fetch>();
@@ -27,6 +28,51 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it('keeps the configured legacy bearer until the sender selects STS', async () => {
+  fetchMock.mockResolvedValueOnce(deniedModelIdsAnswer([]));
+  await expect(deniedOrganizationModelIds(env, request)).resolves.toEqual([]);
+  expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('authorization')).toBe(
+    'Bearer internal-secret'
+  );
+});
+
+it('mints only the denied-models scope, without reading the legacy secret', async () => {
+  const legacy = vi.fn(async () => 'unused');
+  const mintTokens = vi.fn(async () => ({
+    status: 'ok' as const,
+    tokens: [
+      {
+        ...STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
+        status: 'issued' as const,
+        token: 'fixture-token',
+        jti: 'fixture-id',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      },
+    ],
+  }));
+  fetchMock.mockResolvedValueOnce(deniedModelIdsAnswer(['fixture/model']));
+  const selected = {
+    ...env,
+    INTERNAL_API_SECRET_PROD: { get: legacy },
+    AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH: 'sts',
+    STS: { mintTokens },
+  };
+  await expect(deniedOrganizationModelIds(selected, request)).resolves.toEqual(['fixture/model']);
+  expect(mintTokens).toHaveBeenCalledWith({
+    tokens: [STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ],
+  });
+  expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('authorization')).toBe(
+    'Bearer fixture-token'
+  );
+  expect(legacy).not.toHaveBeenCalled();
+});
+
+it('fails closed without a credential transport when STS is not bound', async () => {
+  const selected = { ...env, AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH: 'sts', STS: undefined };
+  await expect(deniedOrganizationModelIds(selected, request)).resolves.toBeNull();
+  expect(fetchMock).not.toHaveBeenCalled();
 });
 
 describe('organization policy cache', () => {

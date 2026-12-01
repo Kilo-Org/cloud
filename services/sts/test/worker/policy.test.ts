@@ -1496,6 +1496,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'auto-routing-benchmark:admin.write': ['web'],
     'auto-routing-benchmark:routing-tables.read': ['ai-gateway', 'auto-routing', 'web'],
     'auto-routing-benchmark:case-inference': ['ai-gateway'],
+    'auto-routing-benchmark:client-eval.execute': ['auto-routing'],
+    'ai-gateway:auto-routing.denied-models.read': ['auto-routing'],
   };
   /** The Workers that send C1 tokens over a production-only worker binding and hold no other grant. */
   const ACTIVATED = [

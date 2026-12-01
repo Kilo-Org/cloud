@@ -52,6 +52,9 @@
     // `"sts"` sends only an `auto-routing-benchmark:routing-tables.read` STS service token over
     // the `STS` binding instead; set it only once STS grants that scope to `auto-routing` and the
     // benchmark Worker's ADMIN_CREDENTIAL_ACCEPT admits STS. Removing it is the rollback.
+    // Client eval and gateway policy each keep their legacy bearer until their receiver admits STS.
+    // Set BENCHMARK_CLIENT_EVAL_SENDER_AUTH or AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH to "sts"
+    // independently; unset its switch to restore the legacy sender.
     "KILO_AI_GATEWAY_BASE_URL": "https://ai-gateway.kilo.ai",
     // Where every runtime secret read goes: `secrets-store` (the Secrets Store bindings below) or
     // `sts` (the bundle over the `STS` binding). Production reads `sts`; an absent value means

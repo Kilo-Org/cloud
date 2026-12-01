@@ -448,6 +448,12 @@ export const STS_AUTO_ROUTING_DECIDE = {
   scope: 'auto-routing:decide',
 } as const;
 
+/** Auto Routing reads the gateway's organization model policy for a member. */
+export const STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ = {
+  audience: 'ai-gateway',
+  scope: 'ai-gateway:auto-routing.denied-models.read',
+} as const;
+
 /**
  * Reads the Auto Routing Benchmark's routing tables. Only the `web`, `ai-gateway` and
  * `auto-routing` workloads may send it: Auto Routing from
@@ -460,6 +466,12 @@ export const STS_AUTO_ROUTING_DECIDE = {
 export const STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ = {
   audience: 'auto-routing-benchmark',
   scope: 'auto-routing-benchmark:routing-tables.read',
+} as const;
+
+/** Auto Routing forwards an authenticated client's evaluation request to the benchmark Worker. */
+export const STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL = {
+  audience: 'auto-routing-benchmark',
+  scope: 'auto-routing-benchmark:client-eval.execute',
 } as const;
 
 /** The web app reads the Auto Routing Benchmark's admin routes. Only the `web` workload may send it. */
@@ -815,12 +827,14 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_AUTO_ROUTING_DECIDE.scope,
     ],
   },
+  'ai-gateway': { scopes: [STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ.scope] },
   'auto-routing-benchmark': {
     scopes: [
       STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ.scope,
       STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ.scope,
       STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE.scope,
       STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE.scope,
+      STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL.scope,
     ],
   },
   'cloud-agent-next': {

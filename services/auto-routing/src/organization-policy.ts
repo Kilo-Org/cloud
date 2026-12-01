@@ -3,17 +3,23 @@ import {
   AutoRoutingDeniedModelsResponseSchema,
   type AutoRoutingDeniedModelsRequest,
 } from '@kilocode/auto-routing-contracts';
+import type { MintBinding } from '@kilocode/service-token-client';
+import { STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ } from '@kilocode/sts-contracts';
 import { formatError } from '@kilocode/worker-utils';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { readAutoRoutingSecret } from './secrets';
+import { internalAuthorization } from './internal-authorization';
 
 const POLICY_CACHE_TTL_MS = 60_000;
 const POLICY_CACHE_LIMIT = 2_000;
 // Two gateway attempts stay inside the CLI's decide budget.
 const DENIED_MODELS_ATTEMPT_TIMEOUT_MS = 1_500;
+const DENIED_MODELS_TOKEN_WAIT_MS = 750;
 const DENIED_MODELS_ATTEMPTS = 2;
 
-type GatewayPolicyEnv = Pick<Env, 'INTERNAL_API_SECRET_PROD' | 'KILO_AI_GATEWAY_BASE_URL'>;
+type GatewayPolicyEnv = Pick<Env, 'INTERNAL_API_SECRET_PROD' | 'KILO_AI_GATEWAY_BASE_URL'> & {
+  AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH?: string;
+  STS?: MintBinding;
+};
 
 type PolicyCacheEntry = {
   expiresAt: number;
@@ -48,7 +54,14 @@ async function fetchDeniedModelIds(
   const res = await fetch(new URL(AUTO_ROUTING_DENIED_MODELS_PATH, env.KILO_AI_GATEWAY_BASE_URL), {
     method: 'POST',
     headers: {
-      authorization: `Bearer ${await readAutoRoutingSecret(env, 'INTERNAL_API_SECRET', ctx)}`,
+      authorization: await internalAuthorization(
+        env,
+        env.AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH,
+        STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
+        'auto_routing_denied_models_sender_unavailable',
+        ctx,
+        DENIED_MODELS_TOKEN_WAIT_MS
+      ),
       'content-type': 'application/json',
     },
     body: JSON.stringify(request),

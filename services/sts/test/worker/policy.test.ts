@@ -170,6 +170,7 @@ const WEB_PRODUCTION_AUDIENCES = [
   'auto-routing',
   'auto-routing-benchmark',
   'kilo-chat',
+  'cloud-agent-next',
   'uts',
 ];
 const WEB_PRODUCTION_SCOPES = [
@@ -197,6 +198,17 @@ const WEB_PRODUCTION_SCOPES = [
   'auto-routing-benchmark:admin.write',
   'auto-routing-benchmark:routing-tables.read',
   'kilo-chat:messages.post-as-user',
+  'cloud-agent-next:session.prepare',
+  'cloud-agent-next:session.cleanup',
+  'cloud-agent-next:balance.bypass',
+  'cloud-agent-next:code-review-billing.read',
+  'cloud-agent-next:container-billing.read',
+  'cloud-agent-next:byoc-enrollment.read',
+  'cloud-agent-next:byoc-runtime-identity.read',
+  'cloud-agent-next:byoc-snapshot-build.start',
+  'cloud-agent-next:byoc-snapshot-build.cleanup',
+  'cloud-agent-next:streams.close',
+  'cloud-agent-next:widget-approval-key.read',
   'uts:accounts.import',
   'uts:accounts.read',
 ];
@@ -1478,6 +1490,18 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'security-auto-analysis:analysis.callback': ['cloud-agent-next'],
     'security-auto-analysis:remediation.callback': ['cloud-agent-next'],
     'web:code-review.status-callback': ['kilo-code-review-worker'],
+    'cloud-agent-next:session.prepare': ['kilo-code-review-worker', 'web'],
+    'cloud-agent-next:session.update': ['kilo-code-review-worker'],
+    'cloud-agent-next:session.cleanup': ['web'],
+    'cloud-agent-next:balance.bypass': ['kilo-code-review-worker', 'web'],
+    'cloud-agent-next:code-review-billing.read': ['web'],
+    'cloud-agent-next:container-billing.read': ['web'],
+    'cloud-agent-next:byoc-enrollment.read': ['web'],
+    'cloud-agent-next:byoc-runtime-identity.read': ['web'],
+    'cloud-agent-next:byoc-snapshot-build.start': ['web'],
+    'cloud-agent-next:byoc-snapshot-build.cleanup': ['web'],
+    'cloud-agent-next:streams.close': ['web'],
+    'cloud-agent-next:widget-approval-key.read': ['web'],
     'code-review:review.dispatch': ['web'],
     'code-review:review.status-read': ['web'],
     'code-review:review.cancel': ['web'],
@@ -1551,23 +1575,9 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'audit-relay:credential-issuance.publish': 'C4 receipt ingress; no mint grant until enrollment',
   };
   /** Registered C1 scopes that no policy grants yet, each with the reason and what grants it. */
-  const CLOUD_AGENT_NEXT_UNGRANTED =
-    'registered for C1 rows 36/47; the web and kilo-code-review-worker grants land with the cloud-agent-next receiver (p4) and senders (p2); binding callers stay under held row 34';
   const UNGRANTED: Readonly<Record<string, string>> = {
     'web:security-notifications.dispatch':
       'cloudflare-security-sync stays a registration until its STS binding lands (#12999)',
-    'cloud-agent-next:session.prepare': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:session.update': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:session.cleanup': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:balance.bypass': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:code-review-billing.read': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:container-billing.read': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:byoc-enrollment.read': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:byoc-runtime-identity.read': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:byoc-snapshot-build.start': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:byoc-snapshot-build.cleanup': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:streams.close': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:widget-approval-key.read': CLOUD_AGENT_NEXT_UNGRANTED,
   };
 
   it('classifies every registered scope: a C1 grant, an ungranted C1 scope with a reason, or not C1', () => {

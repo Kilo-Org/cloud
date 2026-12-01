@@ -3699,6 +3699,9 @@ const RUNTIME_TOKEN_SOURCE = 'vars.DEPLOY_TOKEN_SOURCE_RUNTIME';
 const CATALOG_TOKEN_SOURCE = 'vars.DEPLOY_TOKEN_SOURCE_CATALOG';
 const STS_ONLY_STEPS = new Set([
   'Check DEPLOY_TOKEN_SOURCE',
+  'Checkout publisher tooling from the workflow revision',
+  'Checkout runtime preparation tooling from the workflow revision',
+  'Wait for the pinned runtime publisher before minting credentials',
   'Get a runtime token from STS',
   'Get a deploy token from STS',
   'Get temporary R2 credentials',
@@ -3734,6 +3737,12 @@ function asSecretJob(job) {
         );
       const mapped = JSON.parse(text);
       if (mapped.env !== undefined) delete mapped.env.RUNTIME_R2_SESSION_TOKEN;
+      if (mapped.id === 'runtime') {
+        mapped.run = mapped.run.replace(
+          'timeout --kill-after=10s 55m pnpm --dir "$GITHUB_WORKSPACE/.wrangler/runtime-deploy-workflow/services/cloud-agent-next" exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA" "$PWD"',
+          'pnpm exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA"'
+        );
+      }
       return mapped;
     });
   return copy;
@@ -3971,6 +3980,42 @@ test('the deploy-token switch isolates Worker targets, runtime publication and t
   }
 });
 
+const PUBLISHER_TOOLING_PATH = '.wrangler/runtime-publisher-workflow';
+const PUBLISHER_STS_HELPER = `bash "$GITHUB_WORKSPACE/${PUBLISHER_TOOLING_PATH}/scripts/ci/sts-deploy-token.sh"`;
+
+test('runtime publication shares one queue and waits for the STS slot without changing cleanup', () => {
+  assert.deepEqual(runtimePublish.concurrency, {
+    group: 'cloud-agent-runtime-publisher',
+    queue: 'max',
+    'cancel-in-progress': false,
+  });
+  for (const id of ['publish', 'publish-sts']) {
+    assert.equal(runtimePublish.jobs[id].concurrency, undefined);
+  }
+  const { steps } = runtimePublish.jobs['publish-sts'];
+  const source = steps.find(step => step.with?.ref === '${{ needs.admit.outputs.source_sha }}');
+  const tooling = steps.find(step => step.with?.path === PUBLISHER_TOOLING_PATH);
+  assert.ok(source && tooling && steps.indexOf(source) < steps.indexOf(tooling));
+  assert.deepEqual(tooling.with, {
+    ref: '${{ github.workflow_sha }}',
+    path: PUBLISHER_TOOLING_PATH,
+    'sparse-checkout': 'scripts/ci',
+    'persist-credentials': false,
+  });
+  assert.equal(
+    steps.find(step => step.name === 'Publish verified runtime and exact-SHA handoff')?.env
+      .SOURCE_SHA,
+    '${{ needs.admit.outputs.source_sha }}'
+  );
+  const mint = steps.find(step => step.id === 'sts');
+  assert.equal(mint.env.STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT, '1');
+  assert.ok(steps.indexOf(tooling) < steps.indexOf(mint));
+  assert.equal(mint.run, `${PUBLISHER_STS_HELPER} mint`);
+  const revoke = steps.at(-1);
+  assert.equal(revoke.if, "always() && steps.sts.outputs.token_id != ''");
+  assert.equal(revoke.run, `${PUBLISHER_STS_HELPER} revoke "$TOKEN_ID"`);
+});
+
 test('the STS twins check the switch their environment reads, and only exactly `sts`', () => {
   const check = workers.jobs['deploy-manual-sts'].steps[0];
   assert.equal(check.name, 'Check DEPLOY_TOKEN_SOURCE');
@@ -4048,7 +4093,9 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
     );
     assert.match(steps[0].run, /\[\[ \$DEPLOY_TOKEN_SOURCE != sts \]\]/);
     const mint = steps.findIndex(step => step.id === 'sts');
-    assert.equal(steps[mint].run, 'bash scripts/ci/sts-deploy-token.sh mint', id);
+    const helper =
+      file === runtimePublish ? PUBLISHER_STS_HELPER : 'bash scripts/ci/sts-deploy-token.sh';
+    assert.equal(steps[mint].run, `${helper} mint`, id);
     assert.match(
       steps[mint].env.STS_ENVIRONMENT,
       /^(production|\$\{\{ inputs\.target_environment \}\})$/
@@ -4067,7 +4114,7 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
     const revoke = steps.at(-1);
     assert.equal(revoke.name, 'Revoke the deploy token', `${id} revokes last`);
     assert.equal(revoke.if, "always() && steps.sts.outputs.token_id != ''");
-    assert.equal(revoke.run, 'bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"');
+    assert.equal(revoke.run, `${helper} revoke "$TOKEN_ID"`);
     assert.equal(revoke.env.STS_ENVIRONMENT, steps[mint].env.STS_ENVIRONMENT);
   }
   // Every Worker deploy step of a twin runs after the inherit step, which rewrites the config the
@@ -4085,8 +4132,6 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
 });
 
 test('cloud-agent-next mints its deploy token after the runtime handoff wait', () => {
-  // The preparation waits up to 45 minutes (HANDOFF_WAIT_MS) for the runtime handoff; a 1-hour
-  // token minted before it could expire before the deploy and its retry.
   for (const id of [
     'deploy-manual-sts',
     'deploy-changed-sts',
@@ -4094,15 +4139,51 @@ test('cloud-agent-next mints its deploy token after the runtime handoff wait', (
   ]) {
     const steps = workers.jobs[id].steps;
     const at = predicate => steps.findIndex(predicate);
+    const publisherWait = at(
+      step => step.name === 'Wait for the pinned runtime publisher before minting credentials'
+    );
+    const tooling = at(step => step.with?.path === '.wrangler/runtime-deploy-workflow');
     const runtimeMint = at(step => step.id === 'sts_runtime');
     const r2 = at(step => step.id === 'r2');
     const handoff = at(step => step.id === 'runtime');
     const runtimeRevoke = at(step => step.name === 'Revoke the runtime token');
     const deployMint = at(step => step.id === 'sts');
     assert.ok(
-      runtimeMint >= 0 && runtimeMint < r2 && r2 < handoff && handoff < runtimeRevoke,
-      `${id}: the runtime token serves the handoff wait alone`
+      tooling >= 0 &&
+        tooling < publisherWait &&
+        publisherWait < runtimeMint &&
+        runtimeMint < r2 &&
+        r2 < handoff &&
+        handoff < runtimeRevoke,
+      `${id}: publisher queue wait precedes the runtime credential lifetime`
     );
+    assert.equal(steps[publisherWait].env.SOURCE_SHA, '${{ inputs.source_sha || github.sha }}');
+    assert.equal(steps[publisherWait].env.GITHUB_TOKEN, '${{ github.token }}');
+    assert.deepEqual(steps[tooling].with, {
+      ref: '${{ github.workflow_sha }}',
+      path: '.wrangler/runtime-deploy-workflow',
+      'persist-credentials': false,
+    });
+    assert.ok(steps.some(step => step.with?.ref === '${{ inputs.source_sha || github.sha }}'));
+    assert.match(
+      steps[publisherWait].run,
+      /tooling="\$GITHUB_WORKSPACE\/\.wrangler\/runtime-deploy-workflow"/
+    );
+    assert.doesNotMatch(steps[publisherWait].run, /-f scripts\/wait-for-runtime-publication\.ts/);
+    assert.match(
+      steps[publisherWait].run,
+      /pnpm --dir "\$tooling\/services\/cloud-agent-next" exec tsx scripts\/wait-for-runtime-publication\.ts "\$SOURCE_SHA"/
+    );
+    assert.match(
+      steps[handoff].run,
+      /timeout --kill-after=10s 55m pnpm --dir "\$GITHUB_WORKSPACE\/\.wrangler\/runtime-deploy-workflow\/services\/cloud-agent-next"/
+    );
+    assert.match(
+      steps[handoff].run,
+      /scripts\/prepare-runtime-deploy\.ts "\$TARGET_ENVIRONMENT" "\$SOURCE_SHA" "\$PWD"/
+    );
+    assert.equal(steps[handoff]['working-directory'], 'services/cloud-agent-next');
+    assert.match(String(workers.jobs[id]['timeout-minutes']), /\b90\b/);
     assert.ok(deployMint > handoff, `${id}: the deploy token is minted after the handoff step`);
     assert.equal(steps[runtimeRevoke].if, "always() && steps.sts_runtime.outputs.token_id != ''");
     assert.equal(steps[r2].env.CLOUDFLARE_API_TOKEN, '${{ steps.sts_runtime.outputs.token }}');
@@ -4117,6 +4198,7 @@ test('cloud-agent-next mints its deploy token after the runtime handoff wait', (
       }
     });
   }
+  assert.equal(workflow('cloud-agent-e2e').jobs.deploy['timeout-minutes'], 90);
   const publisher = runtimePublish.jobs['publish-sts'].steps.find(step => step.id === 'r2');
   assert.equal(
     publisher.env.RUNTIME_R2_PERMISSION,

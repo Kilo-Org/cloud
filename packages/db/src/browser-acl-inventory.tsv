@@ -336,7 +336,7 @@ apps/mobile/src/lib/pr-review/inbox-organization-access.test.ts	6871d3d63b808449
 apps/mobile/src/lib/pr-review/inbox-organization-access.ts	b7ccc5fe7dd4f6d9a63ea5f59a034cf0e8f4a7bea1d3477c68d9127da1505140	none
 apps/mobile/src/lib/telemetry/discard-boundary.test.ts	d13b492503c1acaaf9b2498630a31d6a748c189fa69f6681d423b4cc360263fc	none
 apps/mobile/src/lib/telemetry/network-errors.test.ts	bbf533c8a19c8fd6e77e643ce62132fc442e942224e0d6585a8d79f18379008a	none
-apps/mobile/src/lib/telemetry/network-errors.ts	9764f5ee637e3e12cd6e760a08855bf6ff9c65f15e829dbe32a98a5fdddca434	none
+apps/mobile/src/lib/telemetry/network-errors.ts	eafd6166c4c798bf32adb9881670ccc79fdcfdeee7496ce350c2c580db816646	none
 apps/mobile/src/lib/telemetry/transport-spy.test.ts	3c9572fb3528b4e3c4bfb0dd2ade2e652a42bb43e268ad9ee114806624cb0b24	none
 apps/mobile/src/lib/voice-input/gateway/gateway-voice-input-engine.test.ts	ce342d0e3d29c736e889f5f38092da62a39344d850bd7c0889885d57b4c634c5	none
 apps/mobile/src/lib/voice-input/gateway/gateway-voice-input-engine.ts	96554a5de35f439a1d556548ec2eedb53cf0b5263576ef7a7535db005c0fa0b6	none

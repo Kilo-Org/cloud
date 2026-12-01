@@ -579,6 +579,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   old_email text;
+  receipt_feed_entries jsonb;
   email_lock text;
   removes_method boolean;
   recovery_required boolean;
@@ -681,8 +682,9 @@ BEGIN
         AND code.amr && ARRAY['email_link', 'email_code']::uts.auth_method[];
       GET DIAGNOSTICS removed_codes = ROW_COUNT;
     END IF;
-    feed_entries := uts.feed_entries_of_statement();
-    UPDATE uts.subject_operations AS stored SET feed_entries = sync_primary_email.feed_entries,
+    receipt_feed_entries := uts.feed_entries_of_statement();
+    feed_entries := receipt_feed_entries;
+    UPDATE uts.subject_operations AS stored SET feed_entries = receipt_feed_entries,
       credential_recovery_required = recovery_required WHERE stored.operation_id = p_operation_id;
     PERFORM uts.write_workload_audit_event(p_environment, 'ai.kilo.uts.primary_email.sessions_revoked',
       3002, 2, p_subject, p_workload, jsonb_build_object('operationId', p_operation_id,

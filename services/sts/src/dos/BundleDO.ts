@@ -1,4 +1,4 @@
-import { withDORetry } from '@kilocode/worker-utils';
+import { DEFAULT_DO_RETRY_CONFIG, withDORetry } from '@kilocode/worker-utils';
 import {
   BundleRequestSchema,
   type BundleRequest,
@@ -16,6 +16,7 @@ import { AuditLog } from '../audit/log';
 import { computeBundleEtag } from '../bundle/etag';
 import {
   AUDIT_RETRY_AFTER_SECONDS,
+  BUNDLE_OBJECT_DEADLINE_MS,
   DELIVERY_COUNTER_RETENTION_MS,
   MANAGER_RETRY_AFTER_SECONDS,
   STALE_AFTER_MS,
@@ -49,6 +50,7 @@ type BundleKeys = { sealKey: string; etagKey: string };
 
 /** KV storage key of the seal and ETag keys (see `crypto/key-store.ts`). */
 const BUNDLE_KEYS_NAME = 'bundle-keys';
+const FILL_ID_KEY = 'bundle-fill-id';
 const BUNDLE_GENERATION_KEY = 'bundle-generation';
 const BUNDLE_LAST_WRITE_LEGACY_KEY = 'bundle-last-write-legacy';
 
@@ -316,21 +318,31 @@ export class BundleDO extends DurableObject<Env> {
 
   async #performFill(workload: string): Promise<BundleRow | null> {
     try {
+      const now = Date.now();
+      const kv = this.ctx.storage.kv;
+      const fillId = Math.max(now, (kv.get<number>(FILL_ID_KEY) ?? 0) + 1);
+      kv.put(FILL_ID_KEY, fillId);
+      const request = { workload, fillId };
       const bundle = await withDORetry(
         () => getRefresherStub(this.env, this.#config),
         async stub => {
-          const result = await stub.buildBundle(workload);
+          const result = await stub.buildBundleV2(request);
           try {
             return result.status === 'built' ? result.bundle : null;
           } finally {
             (result as Partial<Disposable>)[Symbol.dispose]?.();
           }
         },
-        'sts.bundle.fill'
+        'sts.bundle.fill',
+        {
+          ...DEFAULT_DO_RETRY_CONFIG,
+          maxAttempts: 2,
+          scope: { deadlineAt: now + BUNDLE_OBJECT_DEADLINE_MS },
+        }
       );
       if (bundle === null) return this.#readBundle();
-      // A fill has no ordering token; never replace a push that landed while it ran.
-      return (await this.#writeBundle(bundle, undefined, true)).row;
+      const generation = VersionedWorkloadBundleSchema.shape.generation.parse(bundle.generation);
+      return (await this.#writeBundle(bundle, generation)).row;
     } catch (error) {
       console.warn('sts: bundle fill failed', { workload, reason: errorName(error) });
       return this.#readBundle();
@@ -380,11 +392,7 @@ export class BundleDO extends DurableObject<Env> {
     return this.#db.select().from(schema.bundle).where(eq(schema.bundle.id, 1)).get() ?? null;
   }
 
-  async #writeBundle(
-    bundle: WorkloadBundle,
-    generation?: number,
-    onlyIfEmpty = false
-  ): Promise<BundleWrite> {
+  async #writeBundle(bundle: WorkloadBundle, generation?: number): Promise<BundleWrite> {
     const keys = await this.#bundleKeys();
     const etag = await computeBundleEtag(
       keys.etagKey,
@@ -394,10 +402,7 @@ export class BundleDO extends DurableObject<Env> {
     );
     const beforeSeal = this.#readBundle();
     const fetchedAt = Date.parse(bundle.fetchedAt);
-    if (
-      beforeSeal !== null &&
-      (onlyIfEmpty || this.#isSuperseded(beforeSeal, fetchedAt, generation))
-    ) {
+    if (beforeSeal !== null && this.#isSuperseded(beforeSeal, fetchedAt, generation)) {
       return { status: 'superseded', row: beforeSeal };
     }
     const sealed = beforeSeal?.etag === etag ? null : await sealJson(keys.sealKey, bundle.secrets);
@@ -405,10 +410,7 @@ export class BundleDO extends DurableObject<Env> {
     // Sealing yields to other pushes. Check freshness and the v2 fence again where they commit.
     return this.ctx.storage.transactionSync(() => {
       const existing = sealed === null ? beforeSeal : this.#readBundle();
-      if (
-        existing !== null &&
-        (onlyIfEmpty || this.#isSuperseded(existing, fetchedAt, generation))
-      ) {
+      if (existing !== null && this.#isSuperseded(existing, fetchedAt, generation)) {
         return { status: 'superseded', row: existing };
       }
       const kv = this.ctx.storage.kv;

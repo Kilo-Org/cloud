@@ -1,14 +1,11 @@
 import {
   JWKS_PATH,
-  WorkloadNameSchema,
   type BundleRequest,
   type BundleResult,
   type MintResult,
 } from '@kilocode/sts-contracts';
-import { DurableObject } from 'cloudflare:workers';
 import { decodeProtectedHeader } from 'jose';
 import { serveBundle, SecretsBroker } from '../../../src/broker';
-import { BundleDO as StsBundleDO } from '../../../src/dos/BundleDO';
 import { RefresherDO as StsRefresherDO } from '../../../src/dos/RefresherDO';
 import { SignerDO as StsSignerDO, type ManagerJwks } from '../../../src/dos/SignerDO';
 import { getBundleStub } from '../../../src/dos/stubs';
@@ -23,7 +20,7 @@ import { IdentityVerifier } from '../../../src/identity/verify';
 import { workloadPolicyHash } from '../../../src/policy';
 import { loadPolicies } from '../../../src/policy/load';
 import type { MintAuthority } from '../../../src/tokens/mint';
-import type { FillResult, WorkloadBundle } from '../../../src/types';
+import type { BuildBundleRequest, FillResult, VersionedWorkloadBundle } from '../../../src/types';
 import { createProvider, providerFetch, signToken } from '../../worker/support';
 
 export { BundleDO, DenialDO, DeployTokenDO, LeaseDO } from '../../../src/index';
@@ -64,8 +61,6 @@ type ProbeEnv = Env & {
   BROKER: Service<ProbeBroker>;
   MINTER: Service<ProbeMinter>;
   SELF: Fetcher;
-  LEGACY_FILL_BUNDLE_DO: Env['STS_BUNDLE_DO'];
-  LEGACY_REFRESHER_DO: Env['STS_REFRESHER_DO'];
 };
 
 /** The shipped scope registry is empty, so the minter checks against this one. */
@@ -176,36 +171,6 @@ export class SignerDO extends StsSignerDO {
   }
 }
 
-async function buildSlowBundle(workload: string): Promise<WorkloadBundle> {
-  await scheduler.wait(SLOW_FILL_MS);
-  fillsBuilt += 1;
-  return {
-    workload,
-    secrets: { AUDIT_RELAY_AXIOM_TOKEN: { value: 'axiom-token', version: 3, id: 'id-axiom' } },
-    missing: ['AUDIT_RELAY_SLACK_WEBHOOK_PAGE'],
-    fetchedAt: new Date().toISOString(),
-    policyHash: await workloadPolicyHash('staging', workload),
-    stale: false,
-  };
-}
-
-// The receiver exposes only the legacy fill method.
-export class LegacyRefresherDO extends DurableObject<ProbeEnv> {
-  async buildBundle(workload: string): Promise<FillResult> {
-    return { status: 'built', bundle: await buildSlowBundle(WorkloadNameSchema.parse(workload)) };
-  }
-}
-
-export class LegacyFillBundleDO extends StsBundleDO {
-  constructor(ctx: DurableObjectState, env: ProbeEnv) {
-    super(ctx, {
-      ...env,
-      STS_BUNDLE_DO: env.LEGACY_FILL_BUNDLE_DO,
-      STS_REFRESHER_DO: env.LEGACY_REFRESHER_DO,
-    });
-  }
-}
-
 /**
  * STS's refresher: slow to hand out the webhook secret, for the same reason, and building an
  * audit-relay bundle slowly without the manager, so a fill can outlive the broker's deadline.
@@ -215,8 +180,23 @@ export class RefresherDO extends StsRefresherDO {
     return await slowCall(calls.webhook, () => super.webhookSecret());
   }
 
-  override async buildBundle(workload: string): Promise<FillResult> {
-    return { status: 'built', bundle: await buildSlowBundle(workload) };
+  override async buildBundleV2({
+    workload,
+  }: BuildBundleRequest): Promise<FillResult<VersionedWorkloadBundle>> {
+    await scheduler.wait(SLOW_FILL_MS);
+    fillsBuilt += 1;
+    return {
+      status: 'built',
+      bundle: {
+        workload,
+        secrets: { AUDIT_RELAY_AXIOM_TOKEN: { value: 'axiom-token', version: 3, id: 'id-axiom' } },
+        missing: ['AUDIT_RELAY_SLACK_WEBHOOK_PAGE'],
+        fetchedAt: new Date().toISOString(),
+        generation: 0,
+        policyHash: await workloadPolicyHash('staging', workload),
+        stale: false,
+      },
+    };
   }
 }
 
@@ -532,8 +512,6 @@ export default {
         return await readBundle(env);
       case '/fill':
         return await readFilled(env, url.searchParams.get('deadlineMs'));
-      case '/legacy-fill':
-        return await readFilled({ ...env, STS_BUNDLE_DO: env.LEGACY_FILL_BUNDLE_DO }, null);
       case '/race':
         return await race(env, url);
       case '/verify':

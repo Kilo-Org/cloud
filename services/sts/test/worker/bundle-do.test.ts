@@ -1,12 +1,13 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuditLog } from '../../src/audit/log';
+import { BUNDLE_OBJECT_DEADLINE_MS } from '../../src/constants';
 import { BundleDO } from '../../src/dos/BundleDO';
 import type { RefresherDO } from '../../src/dos/RefresherDO';
 import { getBundleStub, getRefresherStub } from '../../src/dos/stubs';
 import { workloadPolicyHash } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
-import type { WorkloadBundle } from '../../src/types';
+import type { BuildBundleRequest, WorkloadBundle } from '../../src/types';
 import { installManager, secret, stubOfflineNetwork } from './manager';
 import { resetBundleObject, resetRefresherObject } from './reset';
 import { config, env } from './test-env';
@@ -542,47 +543,97 @@ describe('empty bundle objects', () => {
     ]);
   });
 
-  it('retains legacy fill recovery after a retryable lost reply', async () => {
-    const manager = installManager({
-      secrets: [secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'ae-token')],
-    });
-    const legacyCalls: Array<{ stub: DurableObjectStub<RefresherDO>; workload: string }> = [];
-    const namespace = new Proxy(env.STS_REFRESHER_DO, {
-      get(target, property) {
-        if (property !== 'getByName') return Reflect.get(target, property);
-        return (name: string) =>
-          new Proxy(target.getByName(name), {
-            get(stub, method) {
-              if (method === 'ensureStarted') return async () => {};
-              if (method !== 'buildBundle') return Reflect.get(stub, method);
-              return async (workload: string) => {
-                legacyCalls.push({ stub, workload });
-                const result = await stub.buildBundle(workload);
-                expect(result.status).toBe('built');
-                if (legacyCalls.length === 1) {
+  it.each(['before dispatch', 'after commit', 'missing v2 method'] as const)(
+    'handles retryable v2 fill failures: %s',
+    async failure => {
+      const manager = installManager({
+        secrets: [secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'ae-token')],
+      });
+      const attempts: Array<{
+        stub: DurableObjectStub<RefresherDO>;
+        request: BuildBundleRequest;
+      }> = [];
+      const generations: Array<number | null> = [];
+      const legacy = vi.fn();
+      const namespace = new Proxy(env.STS_REFRESHER_DO, {
+        get(target, property) {
+          if (property !== 'getByName') return Reflect.get(target, property);
+          return (name: string) =>
+            new Proxy(target.getByName(name), {
+              get(stub, method) {
+                if (method === 'ensureStarted') return async () => {};
+                if (method === 'buildBundle') return legacy;
+                if (method !== 'buildBundleV2') return Reflect.get(stub, method);
+                return async (request: BuildBundleRequest) => {
+                  attempts.push({ stub, request });
+                  const first = attempts.length === 1;
+                  if (first && failure === 'before dispatch') {
+                    throw Object.assign(new Error('fill failed before dispatch'), {
+                      retryable: true,
+                    });
+                  }
+                  if (!first && failure === 'missing v2 method') {
+                    throw new TypeError('The RPC receiver does not implement "buildBundleV2".');
+                  }
+                  const result = await stub.buildBundleV2(request);
+                  generations.push(result.status === 'built' ? result.bundle.generation : null);
+                  if (!first) return result;
                   (result as Partial<Disposable>)[Symbol.dispose]?.();
-                  throw Object.assign(new Error('legacy fill reply lost'), { retryable: true });
-                }
-                return result;
-              };
-            },
-          });
-      },
-    });
-    const stub = getBundleStub(env, config, 'o11y');
-    const result = await runInDurableObject(stub, (_object, state) =>
-      new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace }).getBundle('o11y', 'staging', {})
-    );
-    expect(result).toMatchObject({
-      status: 'ok',
-      secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1 } },
-    });
-    expect(legacyCalls.map(call => call.workload)).toEqual(['o11y', 'o11y']);
-    expect(legacyCalls[0]?.stub).not.toBe(legacyCalls[1]?.stub);
-    expect(manager.loginBodies).toHaveLength(1);
-    expect(manager.reads).toHaveLength(3);
-    expect((await auditRows(stub)).count).toBe(1);
-  });
+                  throw Object.assign(new Error('fill reply lost'), { retryable: true });
+                };
+              },
+            });
+        },
+      });
+      const stub = getBundleStub(env, config, 'o11y');
+      const startedAt = Date.now();
+      const previousFillId = startedAt + 60_000;
+      const result = await runInDurableObject(stub, (_object, state) => {
+        state.storage.kv.put('bundle-fill-id', previousFillId);
+        return new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace }).getBundle(
+          'o11y',
+          'staging',
+          {}
+        );
+      });
+
+      if (failure === 'missing v2 method') {
+        expect(result).toMatchObject({ status: 'unavailable' });
+      } else {
+        expect(result).toMatchObject({
+          status: 'ok',
+          stale: false,
+          secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1 } },
+        });
+      }
+      expect(Date.now() - startedAt).toBeLessThan(BUNDLE_OBJECT_DEADLINE_MS);
+      expect(attempts).toHaveLength(2);
+      expect(attempts[0]?.request).toEqual({ workload: 'o11y', fillId: previousFillId + 1 });
+      expect(attempts[1]?.request).toEqual(attempts[0]?.request);
+      expect(attempts[0]?.stub).not.toBe(attempts[1]?.stub);
+      expect(legacy).not.toHaveBeenCalled();
+      expect(manager.loginBodies).toHaveLength(1);
+      expect(manager.reads.map(entry => entry.folder).sort()).toEqual([
+        '/ci',
+        '/shared',
+        '/workloads',
+      ]);
+
+      expect(generations).toHaveLength(failure === 'after commit' ? 2 : 1);
+      expect(generations[0]).toBeTypeOf('number');
+      if (failure === 'after commit') expect(generations[1]).toBe(generations[0]);
+      expect(
+        await runInDurableObject(stub, (_object, state) => ({
+          fillId: state.storage.kv.get('bundle-fill-id'),
+          generation: state.storage.kv.get('bundle-generation'),
+        }))
+      ).toEqual({
+        fillId: attempts[0]?.request.fillId,
+        generation: failure === 'missing v2 method' ? undefined : generations[0],
+      });
+      expect((await auditRows(stub)).count).toBe(failure === 'missing v2 method' ? 0 : 1);
+    }
+  );
 
   it('merges concurrent fills into one login and one read pair', async () => {
     const manager = installManager({

@@ -1,11 +1,21 @@
 import { runInDurableObject } from 'cloudflare:test';
-import { signerOfTokenKid, UtsPublicJwkSchema } from '@kilocode/uts-contracts';
+import {
+  signerOfTokenKid,
+  UtsAccessTokenClaimsSchema,
+  UtsPublicJwkSchema,
+} from '@kilocode/uts-contracts';
 import { createLocalJWKSet, decodeProtectedHeader, jwtVerify } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SIGNING_CONTINUATION_MS } from '../../src/dos/signing-continuations';
+import {
+  SIGNING_CONTINUATION_MS,
+  type SigningContinuation,
+} from '../../src/dos/signing-continuations';
 import { getSignerStub } from '../../src/dos/stubs';
 import type { UtsSignerDO } from '../../src/dos/UtsSignerDO';
+import type { Env } from '../../src/env';
 import { SignerStateSchema, type SignerState } from '../../src/keys/lifecycle';
+import { signerForGrant } from '../../src/keys/signer-choice';
+import { signerAccess } from '../../src/token/mint';
 import { claims, keySet, resetSigner, restartSigner } from './support';
 import { config, env } from './test-env';
 
@@ -606,4 +616,77 @@ describe('emergency removal', () => {
     expect(following).toBe((await storedState()).next.activatesAt);
     expect(await signer().removeKid(start.current.kid)).toEqual({ status: 'unknown_kid' });
   });
+});
+
+describe('mint signer sender', () => {
+  it('recovers the exact committed batch after a real signed reply is lost', async () => {
+    const grantId = crypto.randomUUID();
+    const batch = [UtsAccessTokenClaimsSchema.parse(claims({ sid: grantId }))];
+    const shard = await signerForGrant(grantId);
+    const signCommittedBatch = vi.fn(
+      async (
+        stub: DurableObjectStub<UtsSignerDO>,
+        input: unknown,
+        continuation: SigningContinuation
+      ) => {
+        const reply = await stub.signCommittedBatch(input, continuation);
+        try {
+          if (reply.status !== 'signed') throw new Error(`not signed: ${reply.status}`);
+          return { status: reply.status, kid: reply.kid, tokens: reply.tokens };
+        } finally {
+          reply[Symbol.dispose]?.();
+        }
+      }
+    );
+    let lostTokens: string[] | undefined;
+    const getByName = vi.fn((name: string) => {
+      const stub = env.UTS_SIGNER_DO.getByName(name);
+      return {
+        async signCommittedBatch(input: unknown, continuation: SigningContinuation) {
+          const reply = await signCommittedBatch(stub, input, continuation);
+          if (lostTokens !== undefined) return reply;
+          lostTokens = reply.tokens;
+
+          const receipt = await runInDurableObject(stub, (_instance, object) =>
+            object.storage.kv.get(`signing-receipt:${batch[0].jti}`)
+          );
+          expect(receipt).toBeDefined();
+          await restartSigner(shard);
+          throw Object.assign(new Error('lost signed reply'), { retryable: true });
+        },
+      };
+    });
+    const target = { ...env, UTS_SIGNER_DO: { getByName } as unknown as Env['UTS_SIGNER_DO'] };
+    const outcome = await signerAccess(target, config)(grantId, batch, 'committed_issuance');
+    expect(lostTokens).toHaveLength(1);
+    expect(outcome).toEqual({ status: 'signed', tokens: lostTokens });
+    expect(getByName).toHaveBeenCalledTimes(2);
+    expect(signCommittedBatch).toHaveBeenCalledTimes(2);
+    expect(signCommittedBatch.mock.calls[1].slice(1)).toEqual(
+      signCommittedBatch.mock.calls[0].slice(1)
+    );
+  });
+
+  it.each([
+    { path: 'legacy', mode: undefined, legacyCalls: 1, committedCalls: 0 },
+    { path: 'committed', mode: 'committed_issuance', legacyCalls: 0, committedCalls: 2 },
+  ] as const)(
+    'bounds ambiguous $path signing failures without switching RPCs',
+    async ({ mode, legacyCalls, committedCalls }) => {
+      const failure = Object.assign(new Error('lost signer reply'), { retryable: true });
+      const signMany = vi.fn().mockRejectedValue(failure);
+      const signCommittedBatch = vi.fn().mockRejectedValue(failure);
+      const getByName = vi.fn(() => ({ signMany, signCommittedBatch }));
+      const target = { UTS_SIGNER_DO: { getByName } } as unknown as Env;
+      const grantId = crypto.randomUUID();
+      const batch = [UtsAccessTokenClaimsSchema.parse(claims({ sid: grantId }))];
+
+      expect(await signerAccess(target, config)(grantId, batch, mode)).toEqual({
+        status: 'unavailable',
+      });
+      expect(signMany).toHaveBeenCalledTimes(legacyCalls);
+      expect(signCommittedBatch).toHaveBeenCalledTimes(committedCalls);
+      expect(getByName).toHaveBeenCalledTimes(legacyCalls + committedCalls);
+    }
+  );
 });

@@ -1,5 +1,5 @@
 import { WorkloadNameSchema } from '@kilocode/sts-contracts';
-import { withDORetry } from '@kilocode/worker-utils';
+import { DEFAULT_DO_RETRY_CONFIG, withDORetry } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
 import { eq } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
@@ -18,6 +18,7 @@ import {
 import {
   BACKOFF_BASE_MS,
   BACKOFF_CAP_MS,
+  BUNDLE_OBJECT_DEADLINE_MS,
   POLICY_CHANGE_REFRESH_DELAY_MS,
   REFRESH_INTERVAL_MS,
   RELAY_DELAY_MS,
@@ -30,6 +31,7 @@ import { loadOrCreateKey } from '../crypto/key-store';
 import * as schema from '../db/refresher-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { InfisicalClient, type ManagerFolder } from '../infisical/client';
+import { signManagerAssertionForFill } from '../infisical/sign-manager-assertion';
 import { policyIndex } from '../policy';
 import type { PolicyIndex, PolicySnapshotEntry } from '../policy/load';
 import { PolicySnapshotSchema, bundleFolder, type Policy } from '../policy/schema';
@@ -40,7 +42,7 @@ import {
   type FillResult,
   type VersionedWorkloadBundle,
 } from '../types';
-import { getBundleStub, getSignerStub } from './stubs';
+import { getBundleStub } from './stubs';
 
 type RefresherDatabase = DrizzleSqliteDODatabase<typeof schema>;
 
@@ -149,11 +151,7 @@ export class RefresherDO extends DurableObject<Env> {
     this.#stream = `sts:${this.#config.environment}:refresher`;
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     this.#client = new InfisicalClient(this.#config.manager, () =>
-      withDORetry(
-        () => getSignerStub(this.env, this.#config),
-        stub => stub.signManagerToken(),
-        'sts.signManagerToken'
-      )
+      signManagerAssertionForFill(this.env, this.#config)
     );
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.#db, migrations);
@@ -512,22 +510,23 @@ export class RefresherDO extends DurableObject<Env> {
   }
 
   async #pushAll(view: ManagerView): Promise<void> {
+    const deadlineAt = Date.now() + BUNDLE_OBJECT_DEADLINE_MS;
     await Promise.all(
       this.#policies.forEnvironment(this.#config.environment).map(async policy => {
         const bundle = await this.#bundleFor(policy, view, false);
         // A CI policy before the first `/ci` read that succeeded: its object keeps what it has.
         if (bundle === null) return;
         try {
-          const snapshot = legacyBundle(bundle);
           const status = await withDORetry(
             () => getBundleStub(this.env, this.#config, policy.workload),
             async stub => {
-              const result = await stub.putBundle(snapshot);
+              const result = await stub.putBundleV2(bundle);
               const status = result.status;
               (result as Partial<Disposable>)[Symbol.dispose]?.();
               return status;
             },
-            'sts.bundle.put'
+            'sts.bundle.put',
+            { ...DEFAULT_DO_RETRY_CONFIG, scope: { deadlineAt } }
           );
           if (status === 'mismatch') {
             console.error('sts: bundle push addressed the wrong object', {

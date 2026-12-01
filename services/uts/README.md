@@ -76,8 +76,8 @@ Each object:
   published at least 7 days before it signs (a new object publishes its first two keys at once, the
   second 30 days ahead). A retired key stays published for 1 hour and 10 minutes, until the last
   token it signed has been expired for 10 minutes. That is two alarms per 30-day cycle. A change
-  whose alarm never ran (its retries ran out) is applied by the next `publicKeys`, `sign` or
-  `signMany` call, and `publicKeys` also sets a lost alarm again;
+  whose alarm never ran (its retries ran out) is applied by the next `publicKeys`, `sign`,
+  `signMany` or `signCommittedBatch` call, and `publicKeys` also sets a lost alarm again;
 - removes a key at once with `removeKid(kid)`, a direct call, not an alarm. A removed current key
   is replaced by the published next key, which verifiers already hold, and a new next key is
   created to sign 30 days later; a removed next key is replaced by a new one published at least 7
@@ -338,8 +338,8 @@ proof's `iat` is at most 60 seconds ahead and it is accepted until 60 seconds af
 statement records a `jti` only once the grant and the key match, so a caller without the device
 key adds no row. A first-party refresh grant names its grant id (`kilo_rt_<grant id><32-byte
 secret>`), so the endpoint knows the grant and its signer before the statement. One call mints one
-access token per scope, up to 8, each with one audience; one `signMany` call to the signer the
-grant id picks signs all of them, and `issued_tokens` lists them. The claims are exactly
+access token per scope, up to 8, each with one audience; the signer the grant id picks signs them
+as one batch, and `issued_tokens` lists them. The claims are exactly
 `iss exp aud sub client_id iat jti scope org act req sid auth_time amr env`, plus `bot_user` on a
 bot token only (`UtsAccessTokenClaimsSchema`). A dependency that does not answer gives 503 with
 `Retry-After`; a failure no retry fixes gives 500.
@@ -2290,10 +2290,10 @@ token a thief replaced still revokes the thief's chain (`test/db/oauth-grants.te
 "third-party reuse detection"). First-party grants do not rotate; their DPoP key is the sender
 constraint.
 
-The mint still calls `signMany`. It can switch third-party exchanges and refreshes to retrying
-the same committed issuance only after the release that adds `signCommittedBatch` is live on
-all signers and is the rollback floor. A client that loses the HTTP response still needs to
-authorize again.
+After a third-party code exchange or refresh commits, the signer can recover one retryable
+transport failure within the original request. Only signing is retried; the grant statement
+does not run again, and the reuse rule still applies. Deploy this change only after the release
+that adds `signCommittedBatch` is live on all signers; keep that release as the rollback floor.
 
 ### Hot-path index probes
 

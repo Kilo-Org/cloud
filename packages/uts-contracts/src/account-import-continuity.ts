@@ -18,11 +18,14 @@ const RegistrationSchema = z.strictObject({
 });
 export type ImportRegistration = z.infer<typeof RegistrationSchema>;
 
+export const ImportRegistrationVersionSchema = z.string().regex(/^sha256:[0-9a-f]{64}$/);
+
 export const ImportContinuityAttestationSchema = z.strictObject({
   sourceEnvironment: z.literal('production'),
   basis: z.enum(['same_registration', 'public_oidc_subject', 'gitlab_rest_id_equals_oidc_sub']),
   legacy: RegistrationSchema,
   uts: RegistrationSchema,
+  utsRegistrationVersion: ImportRegistrationVersionSchema,
   // Reference to the approved owned-account evidence for this exact pair, not a subject or token.
   evidence: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/),
 });

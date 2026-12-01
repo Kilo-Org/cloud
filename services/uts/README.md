@@ -1475,13 +1475,24 @@ Anaconda (equal public `sub` on distinct clients), or `gitlab_rest_id_equals_oid
 (same decimal REST ID and OIDC `sub` on distinct clients). Client IDs alone are not evidence.
 GitLab REST email does not prove a mailbox; another method must still verify the primary email.
 
+Each approved pair carries `utsRegistrationVersion`, the `sha256:<64 lowercase hex>` digest of
+the immutable reviewed evidence for the UTS registration, including its subject namespace
+settings. Set `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS` independently on UTS as a JSON
+object mapping providers to the versions that deployment serves. A missing serving version is
+unavailable; a different version is a mismatch even if issuer, client ID, and team are unchanged.
+
 The production Web service reads the current pair over an authenticated `uts:accounts.import`
 request. It requires an accepted production-origin legacy observation from the exact legacy
 registration. UTS compares the supplied pair to its own parsed sign-in registration again before
 writing; a change or missing scope returns `provider_continuity_mismatch` and writes nothing.
-An unset GitLab entry leaves its original import path unchanged. A `gitlab: null` attestation
-entry refuses that path without authorizing a new one. No setting bypasses the canary or bulk
-readiness restriction.
+The original GitLab path remains available only while neither registration setting names GitLab.
+A `gitlab: null` attestation entry refuses that path without authorizing a new one. No setting
+bypasses the canary or bulk readiness restriction.
+
+Pause imports before rotating registration settings, without stopping lifecycle authority
+propagation. Resume only once approved evidence and serving versions match and old in-flight
+requests have drained. This check does not fence overlapping Worker deployments or discover
+provider-side changes that were not recorded as updated evidence.
 
 **Bulk import receiver.** A production import outside the canary remains refused. Setting
 `UTS_ACCOUNT_IMPORT_BULK_RECEIVER=on` does not bypass the pin: the receiver reports

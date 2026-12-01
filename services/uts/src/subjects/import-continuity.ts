@@ -6,6 +6,7 @@ import {
   ImportContinuityProviderSchema,
   type ImportContinuityProvider,
   type ImportRegistration,
+  ImportRegistrationVersionSchema,
   importContinuityProvider,
   isGitLabRestSubject,
   sameImportRegistration,
@@ -20,10 +21,15 @@ const AttestationsSchema = z.partialRecord(
   ImportContinuityAttestationSchema.nullable()
 );
 
-function attestationsOf(raw: string | undefined) {
+const RegistrationVersionsSchema = z.partialRecord(
+  ImportContinuityProviderSchema,
+  ImportRegistrationVersionSchema
+);
+
+function jsonSetting(raw: string | undefined): unknown {
   if (raw === undefined) return {};
   try {
-    return AttestationsSchema.safeParse(JSON.parse(raw)).data ?? null;
+    return JSON.parse(raw);
   } catch {
     return null;
   }
@@ -63,23 +69,42 @@ export type ImportContinuity = {
 
 /** Both the authenticated readback and the actual write read the mint Worker's sign-in settings. */
 export function importContinuityFor(
-  env: SignInEnv & Pick<Env, 'UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS'>,
+  env: SignInEnv &
+    Pick<
+      Env,
+      | 'UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS'
+      | 'UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS'
+    >,
   config: UtsConfig,
   secrets: () => Promise<UtsSecrets>
 ): ImportContinuity {
   async function read(): Promise<AccountImportContinuity> {
     if (config.environment !== 'production') return {};
-    const attestations = attestationsOf(env.UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS);
+    const attestations = AttestationsSchema.safeParse(
+      jsonSetting(env.UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS)
+    ).data;
+    const versions = RegistrationVersionsSchema.safeParse(
+      jsonSetting(env.UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS)
+    ).data;
     const statuses: AccountImportContinuity = {};
     let settings;
     for (const provider of ImportContinuityProviderSchema.options) {
-      if (attestations === null) {
+      if (attestations === undefined) {
         statuses[provider] = { status: 'unavailable' };
         continue;
       }
       const pair = attestations[provider];
       if (pair == null) {
         statuses[provider] = { status: 'unattested' };
+        continue;
+      }
+      const version = versions?.[provider];
+      if (version === undefined) {
+        statuses[provider] = { status: 'unavailable' };
+        continue;
+      }
+      if (pair.utsRegistrationVersion !== version) {
+        statuses[provider] = { status: 'mismatch' };
         continue;
       }
       settings ??= signInConfigFor(env, await secrets(), config);
@@ -105,10 +130,22 @@ export function importContinuityFor(
       const claim = identity.continuity;
       if (claim === undefined) {
         if (provider === undefined || config.environment !== 'production') continue;
-        // GitLab's old raw-key path remains available only while GitLab qualification is off.
+        // Keep the legacy GitLab path only before either registration setting names GitLab.
         if (provider !== 'gitlab') return false;
-        const attestations = attestationsOf(env.UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS);
-        if (attestations === null || Object.hasOwn(attestations, 'gitlab')) return false;
+        const attestations = AttestationsSchema.safeParse(
+          jsonSetting(env.UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS)
+        ).data;
+        const versions = RegistrationVersionsSchema.safeParse(
+          jsonSetting(env.UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS)
+        ).data;
+        if (
+          attestations === undefined ||
+          versions === undefined ||
+          Object.hasOwn(attestations, 'gitlab') ||
+          Object.hasOwn(versions, 'gitlab')
+        ) {
+          return false;
+        }
         continue;
       }
       if (provider === undefined || config.environment !== 'production') return false;
@@ -120,6 +157,7 @@ export function importContinuityFor(
         claim.sourceEnvironment !== registration.pair.sourceEnvironment ||
         claim.basis !== registration.pair.basis ||
         claim.evidence !== registration.pair.evidence ||
+        claim.utsRegistrationVersion !== registration.pair.utsRegistrationVersion ||
         !sameImportRegistration(claim.legacy, registration.pair.legacy) ||
         !sameImportRegistration(claim.uts, registration.pair.uts)
       )

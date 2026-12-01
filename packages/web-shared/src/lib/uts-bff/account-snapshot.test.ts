@@ -1,6 +1,11 @@
-import { createHash, randomBytes } from 'node:crypto';
-import { eq } from 'drizzle-orm';
-import { kilocode_users, passkey_credentials, user_auth_provider } from '@kilocode/db/schema';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { eq, sql } from 'drizzle-orm';
+import {
+  kilocode_users,
+  passkey_credentials,
+  user_auth_provider,
+  uts_auth_import_handoffs,
+} from '@kilocode/db/schema';
 import { AccountImportRequestSchema } from '@kilocode/uts-contracts';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -215,7 +220,7 @@ it.each(['workos', 'openai', 'apple', 'anaconda', 'claude', 'linkedin'] as const
   }
 );
 
-it('reads a live distinct OpenAI pair and refuses drift or staging proof in production storage', async () => {
+it('composes live OpenAI registration and production origin with the durable mailbox fence', async () => {
   const user = await insertTestUser({ google_user_email: 'provider-continuity@example.test' });
   const subject = 'fixture-subject';
   const accountId = `https://auth.openai.com#${subject}`;
@@ -261,6 +266,7 @@ it('reads a live distinct OpenAI pair and refuses drift or staging proof in prod
     legacy,
     uts: { ...legacy, clientId: 'oaiapp_uts_fixture' },
     evidence: 'fixture',
+    utsRegistrationVersion: `sha256:${'a'.repeat(64)}`,
   } as const;
   const read = jest.mocked(utsAccountOperator.readImportContinuity);
   read.mockResolvedValue({ openai: { status: 'attested', pair } });
@@ -302,6 +308,54 @@ it('reads a live distinct OpenAI pair and refuses drift or staging proof in prod
     expect(await loadUtsAccountSnapshot(user.id)).toEqual({
       outcome: 'unsupported_snapshot',
       reason: 'subject_mismatch',
+    });
+
+    await db
+      .update(user_auth_provider)
+      .set({ uts_import_proof: proof })
+      .where(eq(user_auth_provider.kilo_user_id, user.id));
+    const receipt = randomUUID();
+    await db.insert(uts_auth_import_handoffs).values({
+      id: receipt,
+      user_id: user.id,
+      receipt_provider: 'openai',
+      receipt_method: accountId,
+      receipt_at: sql`now()`,
+      receipt_order: '1024',
+      expires_at: sql`now() + interval '20 minutes'`,
+      hold_until: sql`now() + interval '1 minute'`,
+    });
+    expect(await loadUtsAccountSnapshot(user.id)).toEqual({
+      outcome: 'unsupported_snapshot',
+      reason: 'mailbox_proof_pending',
+    });
+    await db
+      .update(uts_auth_import_handoffs)
+      .set({ hold_until: sql`now() - interval '1 second'` })
+      .where(eq(uts_auth_import_handoffs.id, receipt));
+    expect(await loadUtsAccountSnapshot(user.id)).toEqual({
+      outcome: 'unverified_primary_email',
+      reason: 'unverified_primary_email',
+    });
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: user.id,
+      provider: 'email',
+      provider_account_id: user.google_user_email,
+      email: user.google_user_email,
+      avatar_url: '',
+    });
+    expect(await loadUtsAccountSnapshot(user.id)).toMatchObject({
+      outcome: 'snapshot',
+      snapshot: {
+        verified_identities: expect.arrayContaining([
+          expect.objectContaining({
+            provider: 'openai',
+            provider_subject: subject,
+            verified_email: null,
+            continuity: pair,
+          }),
+        ]),
+      },
     });
   } finally {
     read.mockReset();

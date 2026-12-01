@@ -43,7 +43,14 @@ function attested(
 ) {
   return {
     status: 'attested',
-    pair: { sourceEnvironment: 'production', legacy, uts, basis, evidence: 'fixture-evidence' },
+    pair: {
+      sourceEnvironment: 'production',
+      legacy,
+      uts,
+      basis,
+      evidence: 'fixture-evidence',
+      utsRegistrationVersion: `sha256:${'a'.repeat(64)}`,
+    },
   } as const;
 }
 

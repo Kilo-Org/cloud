@@ -60,7 +60,10 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     SIGNIN_ANTHROPIC_ASSERTION_KEY_ID: 'fixture-key',
   };
   const makeContinuity = (
-    extra: Partial<typeof vars> & { UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS?: string } = {}
+    extra: Partial<typeof vars> & {
+      UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS?: string;
+      UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS?: string;
+    } = {}
   ) =>
     importContinuityFor({ ...vars, ...extra }, config, async () => ({
       status: 'read',
@@ -128,7 +131,6 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
       }
       const imported = await handleInternalRequest(request, pathname, {
         authoritySyncEnabled,
-        bulkImportEnabled: false,
         serviceTokens,
         canary,
         subjects,
@@ -294,7 +296,10 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     ],
   ] as const;
   const pairs: Partial<Record<ImportContinuityProvider, ImportContinuityAttestation>> = {};
+  const versions: Partial<Record<ImportContinuityProvider, string>> = {};
   for (const [provider, issuer, webClient, utsClient, , teamId] of fixtureProviders) {
+    const version = `sha256:${createHash('sha256').update(`reviewed-${provider}`).digest('hex')}`;
+    versions[provider] = version;
     pairs[provider] = {
       sourceEnvironment: 'production',
       basis:
@@ -306,9 +311,15 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
       evidence: `fixture-${provider}`,
       legacy: { issuer, clientId: webClient, teamId },
       uts: { issuer, clientId: utsClient, teamId },
+      utsRegistrationVersion: version,
     };
   }
   const fixtureAttestations = JSON.stringify(pairs);
+  const qualified = {
+    UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: fixtureAttestations,
+    UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: JSON.stringify(versions),
+  };
+  const nextVersion = `sha256:${'f'.repeat(64)}`;
   const unauthenticated = await handleInternalRequest(
     new Request('https://uts-import.test.invalid' + UTS_ACCOUNT_IMPORT_CONTINUITY_PATH, {
       method: 'POST',
@@ -317,7 +328,6 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
     {
       authoritySyncEnabled,
-      bulkImportEnabled: false,
       serviceTokens,
       canary,
       subjects,
@@ -383,13 +393,43 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
       expect(await operator.importAccount(raw)).toEqual({ outcome: 'imported' });
       continuity = makeContinuity({ UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: '{"gitlab":null}' });
       expect(await operator.importAccount(raw)).toEqual(denied);
+      continuity = makeContinuity({
+        UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: JSON.stringify({
+          gitlab: pair.utsRegistrationVersion,
+        }),
+      });
+      expect(await operator.importAccount(raw)).toEqual(denied);
       canary.appUserId = id;
     }
     continuity = makeContinuity({ UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: fixtureAttestations });
+    expect((await operator.readImportContinuity())?.[provider]).toEqual({ status: 'unavailable' });
+    expect(await operator.importAccount(signedSnapshot)).toEqual(denied);
+    continuity = makeContinuity({
+      ...qualified,
+      UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: JSON.stringify({
+        ...versions,
+        [provider]: nextVersion,
+      }),
+    });
+    expect((await operator.readImportContinuity())?.[provider]).toEqual({ status: 'mismatch' });
+    expect(await operator.importAccount(signedSnapshot)).toEqual(denied);
+    expect(lastStatus).toBe(409);
+    expect(await operator.checkAccount(id)).toEqual({ exists: false });
+    continuity = makeContinuity(qualified);
     expect((await operator.readImportContinuity())?.[provider]).toEqual({
       status: 'attested',
       pair,
     });
+    expect(
+      await operator.importAccount({
+        ...signedSnapshot,
+        verified_identities: signedSnapshot.verified_identities.map(identity =>
+          identity.provider === provider
+            ? { ...identity, continuity: { ...pair, utsRegistrationVersion: nextVersion } }
+            : identity
+        ),
+      })
+    ).toEqual(denied);
     expect(
       await operator.importAccount({ ...signedSnapshot, verified_identities: [method] })
     ).toEqual(denied);
@@ -401,6 +441,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     ).toEqual(denied);
     if (provider === 'gitlab') {
       continuity = makeContinuity({
+        ...qualified,
         UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: JSON.stringify({
           ...pairs,
           gitlab: { ...pair, basis: 'public_oidc_subject' },
@@ -408,9 +449,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
       });
       expect((await operator.readImportContinuity())?.gitlab).toEqual({ status: 'unattested' });
       expect(await operator.importAccount(signedSnapshot)).toEqual(denied);
-      continuity = makeContinuity({
-        UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: fixtureAttestations,
-      });
+      continuity = makeContinuity(qualified);
       expect(
         await operator.importAccount({
           ...signedSnapshot,
@@ -429,7 +468,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
               ? { SIGNIN_ANACONDA_CLIENT_ID: 'rotated-anaconda-client' }
               : { SIGNIN_GITLAB_CLIENT_ID: 'rotated-gitlab-client' };
     continuity = makeContinuity({
-      UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: fixtureAttestations,
+      ...qualified,
       ...shifted,
     });
     expect((await operator.readImportContinuity())?.[provider]).toEqual({ status: 'mismatch' });
@@ -437,7 +476,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     expect(lastStatus).toBe(409);
     expect(await operator.checkAccount(id)).toEqual({ exists: false });
 
-    continuity = makeContinuity({ UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: fixtureAttestations });
+    continuity = makeContinuity(qualified);
     expect(await operator.importAccount(signedSnapshot)).toEqual({ outcome: 'imported' });
     expect(
       (

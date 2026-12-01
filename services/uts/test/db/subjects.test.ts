@@ -636,6 +636,93 @@ describe('credential removal authority', () => {
     }
   );
 
+  it.each(['move', 'approval'] as const)(
+    'linearizes an email device approval when %s holds the account first',
+    async first => {
+      const request = importRequest();
+      const subject = request.app_user_id;
+      request.verified_identities.push(imported(identity('email', request.primary_email)));
+      expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+      const sessionHash = randomBytes(32);
+      await owner.query(
+        `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
+       VALUES ($1, $2, now(), '{email_code}', now() + interval '1 day', now() + interval '2 days')`,
+        [subject, sessionHash]
+      );
+      const code = token();
+      const userCodeHash = randomBytes(32);
+      const unrelated = token();
+      await owner.query(
+        `INSERT INTO uts.device_codes (device_code_hash, user_code_hash, client_id, scopes, expires_at)
+       VALUES ($1, $2, 'kilo-cli', '{gateway:models.read}', now() + interval '5 minutes'),
+              ($3, $4, 'kilo-cli', '{gateway:models.read}', now() + interval '5 minutes')`,
+        [sha256(code), userCodeHash, sha256(unrelated), randomBytes(32)]
+      );
+      const oauth = await approvedDeviceCode(subject);
+      const move = (client: pg.Client) =>
+        client.query<{ outcome: string }>(
+          `SELECT outcome FROM uts.sync_primary_email('development', $1, $2, $3, 'system:test', 'web', 1, true)`,
+          [randomUUID(), subject, `new-${request.primary_email}`]
+        );
+      const approve = (client: pg.Client) =>
+        client.query<{ outcome: string }>(
+          `SELECT outcome FROM uts.decide_device_code('development', $1, $2, '192.0.2.10', true, true)`,
+          [userCodeHash, sessionHash]
+        );
+      const other = await db.connectAsOwner();
+      const otherPid = (await other.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
+        .rows[0].pid;
+      await owner.query('BEGIN');
+      let pending: Promise<pg.QueryResult<{ outcome: string }>> | undefined;
+      try {
+        const holderPid = (await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
+          .rows[0].pid;
+        if (first === 'move') {
+          expect((await move(owner)).rows).toEqual([{ outcome: 'applied' }]);
+          pending = approve(other);
+        } else {
+          expect((await approve(owner)).rows).toEqual([{ outcome: 'approved' }]);
+          pending = move(other);
+        }
+        let waiting = false;
+        for (let attempt = 0; attempt < 200 && !waiting; attempt += 1) {
+          waiting = (
+            await owner.query<{ waiting: boolean }>(
+              'SELECT $1::integer = ANY(pg_blocking_pids($2)) AS waiting',
+              [holderPid, otherPid]
+            )
+          ).rows[0].waiting;
+        }
+        expect(waiting).toBe(true);
+        await owner.query('COMMIT');
+      } finally {
+        await owner.query('ROLLBACK');
+        await pending;
+      }
+      expect((await pending)?.rows).toEqual([
+        { outcome: first === 'move' ? 'no_session' : 'applied' },
+      ]);
+      expect((await deviceExchange(code)).outcome).toBe('access_denied');
+      expect(
+        (
+          await owner.query(
+            'SELECT status::text, grant_id FROM uts.device_codes WHERE device_code_hash = $1',
+            [sha256(code)]
+          )
+        ).rows
+      ).toEqual([{ status: 'denied', grant_id: null }]);
+      expect(
+        (
+          await owner.query(
+            'SELECT status::text FROM uts.device_codes WHERE device_code_hash = $1',
+            [sha256(unrelated)]
+          )
+        ).rows
+      ).toEqual([{ status: 'pending' }]);
+      expect((await deviceExchange(oauth)).outcome).toBe('issued');
+    }
+  );
+
   it('retires unredeemed email approvals and email-origin third-party refresh', async () => {
     const request = importRequest();
     const email = identity('email', request.primary_email);

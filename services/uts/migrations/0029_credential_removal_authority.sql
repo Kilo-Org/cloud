@@ -703,3 +703,47 @@ GRANT EXECUTE ON FUNCTION
   uts.sync_sso_organization(text, uuid, uuid, text, text[], text[], uts.sso_enforcement, text, text, bigint),
   uts.apply_subject_operation(text, uuid, uts.subject_operation, text, text, text, text, bigint)
 TO uts_app;
+
+-- The approval transaction follows the account → browser session → device code order.
+-- Do not let an already-observed old email browser session approve a device after the
+-- mailbox move's revocation sweep. Pending device codes have no subject until approval.
+ALTER FUNCTION uts.decide_device_code(text, bytea, bytea, inet, boolean, boolean)
+  RENAME TO decide_device_code_rows;
+REVOKE EXECUTE ON FUNCTION uts.decide_device_code_rows(text, bytea, bytea, inet, boolean, boolean)
+  FROM uts_app;
+
+CREATE FUNCTION uts.decide_device_code(
+  p_environment text, p_user_code_hash bytea, p_session_token_hash bytea,
+  p_client_ip inet, p_typed boolean, p_approve boolean
+) RETURNS TABLE (outcome text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  initially_live record;
+  last_revocation uts.revoke_reason;
+BEGIN
+  PERFORM uts.require_inputs('uts.decide_device_code',
+    num_nulls(p_environment, p_user_code_hash, p_session_token_hash, p_typed, p_approve) = 0);
+  SELECT * INTO initially_live FROM uts.live_browser_session(p_session_token_hash);
+  IF FOUND THEN
+    PERFORM 1 FROM uts.accounts AS account WHERE account.id = initially_live.account_id FOR NO KEY UPDATE;
+    SELECT session.revoke_reason INTO last_revocation
+    FROM uts.browser_sessions AS session WHERE session.id = initially_live.id FOR NO KEY UPDATE;
+    IF NOT EXISTS (SELECT 1 FROM uts.live_browser_session(p_session_token_hash) AS live
+      WHERE live.id = initially_live.id AND live.account_id = initially_live.account_id) THEN
+      IF p_approve AND last_revocation = 'scim_mailbox_move'
+        AND initially_live.amr && ARRAY['email_link', 'email_code']::uts.auth_method[] THEN
+        UPDATE uts.device_codes AS code
+        SET status = 'denied', account_id = initially_live.account_id, denied_at = now()
+        WHERE code.user_code_hash = p_user_code_hash AND code.status = 'pending' AND code.expires_at > now();
+      END IF;
+      RETURN QUERY SELECT 'no_session'::text;
+      RETURN;
+    END IF;
+  END IF;
+  RETURN QUERY SELECT result.outcome FROM uts.decide_device_code_rows(p_environment, p_user_code_hash,
+    p_session_token_hash, p_client_ip, p_typed, p_approve) AS result;
+END
+$$;
+
+GRANT EXECUTE ON FUNCTION uts.decide_device_code(text, bytea, bytea, inet, boolean, boolean) TO uts_app;

@@ -2168,7 +2168,7 @@ test('a skipped Vercel leg still records the release and a failed one does not',
   }
 });
 
-test('one database gate per deployment checks out, installs and migrates once', () => {
+test('one database gate per deployment: production is direct, staging selects exactly one path', () => {
   const dbGateInstall =
     "pnpm install --frozen-lockfile --filter '@kilocode/db...' --filter kilocode-monorepo";
   // The deploy gate narrows its install to the workspace set the CI drizzle
@@ -2178,88 +2178,115 @@ test('one database gate per deployment checks out, installs and migrates once', 
   ).run;
   assert.equal(dbGateInstall, ciDrizzleInstall);
 
-  for (const [name, deployment, startupStep, migrateStep, environment] of [
-    [
-      'production',
-      production,
-      'Check production DB startup path',
-      'Run Drizzle migrations',
-      'production',
-    ],
-    ['staging', staging, 'Check staging DB startup path', 'Run Drizzle migrations', 'staging'],
-  ]) {
-    const dbJobs = Object.keys(deployment.jobs).filter(
-      job => !deployment.jobs[job].uses && deployment.jobs[job].env?.POSTGRES_URL
-    );
-    assert.deepEqual(dbJobs, ['db-gate'], `${name} must gate the database with one job`);
+  // Production keeps one direct gate with the credential and no OIDC token.
+  const productionDbJobs = Object.keys(production.jobs).filter(
+    job => !production.jobs[job].uses && production.jobs[job].env?.POSTGRES_URL
+  );
+  assert.deepEqual(productionDbJobs, ['db-gate'], 'production must gate the database with one job');
+  const productionGate = production.jobs['db-gate'];
+  assert.equal(productionGate.environment, 'production');
+  assert.equal(productionGate['timeout-minutes'], 45);
+  assert.equal(productionGate.permissions, undefined, 'production gate mints nothing');
+  assert.equal(productionGate.env.POSTGRES_URL, '${{ secrets.POSTGRES_URL }}');
+  assert.equal(productionGate.env.DATABASE_CA, '${{ secrets.DATABASE_CA }}');
+  const productionSteps = productionGate.steps;
+  assert.equal(
+    productionSteps.filter(step => step.uses === blacksmithCheckout).length,
+    1,
+    'production keeps one checkout'
+  );
+  assert.equal(productionSteps.filter(step => step.run === dbGateInstall).length, 1);
+  const productionCheckout = productionSteps.find(step => step.uses === blacksmithCheckout);
+  assert.equal(productionCheckout.with.ref, '${{ needs.check-changes.outputs.target_sha }}');
+  assert.equal(productionCheckout.with.lfs, undefined, 'production db-gate checkout skips LFS');
+  const productionStartup = productionSteps.findIndex(
+    step => step.name === 'Check production DB startup path'
+  );
+  const productionMigrate = productionSteps.findIndex(
+    step => step.name === 'Run Drizzle migrations'
+  );
+  const productionInstall = productionSteps.findIndex(step => step.run === dbGateInstall);
+  assert.ok(productionInstall < productionStartup && productionStartup < productionMigrate);
+  assert.match(productionSteps[productionStartup].run, /scripts\/check-production-db-startup\.ts/);
+  assert.equal(
+    productionSteps[productionMigrate].run,
+    'NODE_ENV=production pnpm run drizzle migrate'
+  );
+  assert.equal(productionSteps[productionMigrate].if, undefined);
+  assert.equal(
+    productionSteps.some(step => /migration proxy/.test(step.name ?? '')),
+    false,
+    'production has no proxy path'
+  );
 
-    const job = deployment.jobs['db-gate'];
-    assert.equal(job.environment, environment);
-    assert.equal(job.env.POSTGRES_URL, '${{ secrets.POSTGRES_URL }}');
-    assert.equal(job.env.DATABASE_CA, '${{ secrets.DATABASE_CA }}');
+  // The selector holds no secret and no token; its shell comparison is case-sensitive.
+  const selector = staging.jobs['db-gate-selector'];
+  assert.ok(selector, 'staging carries a credential-free selector');
+  assert.equal(selector.environment, undefined);
+  assert.equal(selector.permissions, undefined);
+  assert.doesNotMatch(JSON.stringify(selector), /secrets\./);
+  assert.deepEqual(selector.outputs, { gate: '${{ steps.select.outputs.gate }}' });
+  const select = selector.steps.find(step => step.id === 'select');
+  assert.equal(select.env.SWITCH, '${{ vars.STAGING_MIGRATION_PROXY_SWITCH }}');
+  assert.match(select.run, /\[ "\$SWITCH" = 'proxy' \]/);
+  assert.match(select.run, /gate=proxy/);
+  assert.match(select.run, /gate=legacy/);
 
-    const steps = job.steps;
-    // Staging carries the opt-in proxy helper checkout beside the legacy one; the
-    // legacy path is the default.
-    const checkoutCount = name === 'staging' ? 2 : 1;
-    assert.equal(steps.filter(step => step.uses === blacksmithCheckout).length, checkoutCount);
-    assert.equal(steps.filter(step => step.run === dbGateInstall).length, 1);
-    const checkout = steps.find(step => step.uses === blacksmithCheckout);
-    assert.equal(checkout.with.ref, '${{ needs.check-changes.outputs.target_sha }}');
-    // The job installs two workspaces and migrates; it never builds apps/web, so
-    // it must not pay for the LFS objects only the web build reads.
-    assert.equal(checkout.with.lfs, undefined, `${name} db-gate checkout must skip LFS`);
-    // The restored staging gate keeps no token in .git/config; production is unchanged.
-    if (name === 'staging') {
-      assert.equal(checkout.with['persist-credentials'], false, 'staging gate keeps no token');
-    }
+  // The legacy job is the default path: direct credential, no OIDC, legacy steps.
+  const legacy = staging.jobs['db-gate-legacy'];
+  assert.ok(legacy, 'staging carries the direct legacy gate');
+  assert.equal(legacy.environment, 'staging');
+  assert.equal(legacy.permissions, undefined, 'the legacy gate mints nothing');
+  assert.equal(legacy.env.POSTGRES_URL, '${{ secrets.POSTGRES_URL }}');
+  assert.equal(legacy.env.DATABASE_CA, '${{ secrets.DATABASE_CA }}');
+  assert.match(legacy.if, /needs\.db-gate-selector\.outputs\.gate != 'proxy'/);
+  const legacySteps = legacy.steps;
+  assert.equal(legacySteps.filter(step => step.uses === blacksmithCheckout).length, 1);
+  assert.equal(legacySteps.filter(step => step.run === dbGateInstall).length, 1);
+  const legacyCheckout = legacySteps.find(step => step.uses === blacksmithCheckout);
+  assert.equal(legacyCheckout.with.ref, '${{ needs.check-changes.outputs.target_sha }}');
+  assert.equal(legacyCheckout.with.lfs, undefined, 'staging legacy checkout skips LFS');
+  assert.equal(legacyCheckout.with['persist-credentials'], false, 'staging legacy keeps no token');
+  assert.equal(legacySteps.find(step => step.name === 'Run Drizzle migrations').if, undefined);
 
-    const startupIndex = steps.findIndex(step => step.name === startupStep);
-    const migrateIndex = steps.findIndex(step => step.name === migrateStep);
-    const installIndex = steps.findIndex(step => step.run === dbGateInstall);
-    assert.ok(installIndex < startupIndex && startupIndex < migrateIndex);
-    assert.match(steps[startupIndex].run, /scripts\/check-production-db-startup\.ts/);
-    assert.equal(steps[migrateIndex].run, 'NODE_ENV=production pnpm run drizzle migrate');
-    if (name === 'staging') {
-      // The default path stays the legacy credential path.
-      for (const step of [steps[installIndex], steps[startupIndex], steps[migrateIndex]]) {
-        assert.equal(step.if, "vars.STAGING_MIGRATION_PROXY_SWITCH != 'proxy'");
-      }
-    } else {
-      assert.equal(steps[migrateIndex].if, undefined);
-    }
-  }
-
-  // The staging switch is off by default and adds no production behaviour: the proxy step
-  // exists only under an exact 'proxy' repository variable and names only staging.
-  const stagingGate = staging.jobs['db-gate'];
-  const proxy = stagingGate.steps.find(
+  // The proxy job holds the staging token but no direct database secret.
+  const proxy = staging.jobs['db-gate-proxy'];
+  assert.ok(proxy, 'staging carries the opt-in proxy gate');
+  assert.equal(proxy.environment, 'staging');
+  assert.deepEqual(proxy.permissions, { contents: 'read', 'id-token': 'write' });
+  assert.match(proxy.if, /needs\.db-gate-selector\.outputs\.gate == 'proxy'/);
+  assert.doesNotMatch(JSON.stringify(proxy), /secrets\.(?:POSTGRES_URL|DATABASE_CA)\b/);
+  assert.equal(
+    proxy.steps.filter(step => step.uses === blacksmithCheckout).length,
+    1,
+    'the proxy gate has one helper checkout'
+  );
+  const run = proxy.steps.find(
     step => step.name === 'Apply migrations through the staging migration proxy'
   );
-  assert.ok(proxy, 'staging db-gate carries the opt-in proxy step');
-  assert.equal(proxy.if, "vars.STAGING_MIGRATION_PROXY_SWITCH == 'proxy'");
-  assert.equal(proxy.run, 'bash scripts/migration-proxy-run.sh');
-  assert.deepEqual(proxy.env, {
+  assert.equal(run.run, 'bash scripts/migration-proxy-run.sh');
+  assert.deepEqual(run.env, {
     MIGRATION_PROXY_URL: 'https://migration-proxy-staging.kiloapps.io',
     MIGRATION_PROXY_AUDIENCE: 'https://migration-proxy-staging.kiloapps.io',
     MIGRATION_PROXY_ENVIRONMENT: 'staging',
     TARGET_SHA: '${{ needs.check-changes.outputs.target_sha }}',
     MIGRATION_PROXY_BUDGET_SECONDS: '780',
   });
-  assert.deepEqual(stagingGate.permissions, { contents: 'read', 'id-token': 'write' });
-  assert.equal(
-    stagingGate.steps.filter(
-      step => step.name === 'Apply migrations through the staging migration proxy'
-    ).length,
-    1
-  );
-  assert.equal(
-    production.jobs['db-gate'].steps.some(step => /migration proxy/.test(step.name ?? '')),
-    false,
-    'production keeps the direct gate'
-  );
 
-  assert.equal(production.jobs['db-gate']['timeout-minutes'], 45);
+  // One downstream gate joins both paths; it holds no secret and no token.
+  const joined = staging.jobs['db-gate'];
+  assert.deepEqual(
+    [...joined.needs].sort(),
+    ['db-gate-legacy', 'db-gate-proxy', 'db-gate-selector'].sort(),
+    'the downstream gate needs both paths and the selector'
+  );
+  assert.equal(joined.permissions, undefined);
+  assert.doesNotMatch(JSON.stringify(joined), /secrets\./);
+  const check = joined.steps.find(step => step.name === 'Check the selected database gate');
+  assert.equal(check.env.SELECTOR, '${{ needs.db-gate-selector.result }}');
+  assert.equal(check.env.GATE, '${{ needs.db-gate-selector.outputs.gate }}');
+  assert.equal(check.env.LEGACY, '${{ needs.db-gate-legacy.result }}');
+  assert.equal(check.env.PROXY, '${{ needs.db-gate-proxy.result }}');
 
   // Counterweight to the skipped LFS above: the web build itself keeps its
   // objects, because next.config.mjs fails on the kilo-anim pointer file.
@@ -2296,6 +2323,35 @@ test('one database gate per deployment checks out, installs and migrates once', 
     assert.match(production.jobs[job].if, /needs\.db-gate\.result == 'success'/);
   }
   assert.match(staging.jobs['record-deployment'].if, /needs\.db-gate\.result == 'success'/);
+});
+
+test('the staging database-gate selector matches only an exact lowercase proxy', () => {
+  const select = staging.jobs['db-gate-selector'].steps.find(step => step.id === 'select');
+  const dir = mkdtempSync(join(tmpdir(), 'db-gate-selector-'));
+  try {
+    for (const [value, expected] of [
+      [undefined, 'legacy'],
+      ['', 'legacy'],
+      ['Proxy', 'legacy'],
+      ['PROXY', 'legacy'],
+      ['proxy', 'proxy'],
+    ]) {
+      const output = join(dir, 'output');
+      writeFileSync(output, '');
+      const env = { ...process.env, GITHUB_OUTPUT: output };
+      if (value === undefined) delete env.SWITCH;
+      else env.SWITCH = value;
+      const result = spawnSync('bash', ['-e', '-c', select.run], { env, encoding: 'utf8' });
+      assert.equal(result.status, 0, `${JSON.stringify(value)}: ${result.stderr}`);
+      assert.equal(
+        readFileSync(output, 'utf8'),
+        `gate=${expected}\n`,
+        `switch ${JSON.stringify(value)}`
+      );
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('every Worker deploy job retries a failed dependency install at most three times', () => {
@@ -3761,7 +3817,7 @@ test('only Vercel stage, promotion, decision, Worker deploy and MCP release may 
         // Staging's database gate holds id-token so the opt-in proxy step can mint; its
         // switch is unset by default, so the token is never requested on the legacy path.
         // Production keeps the direct credential path and mints nothing.
-        ...(name === 'staging' ? [['db-gate', 'write']] : []),
+        ...(name === 'staging' ? [['db-gate-proxy', 'write']] : []),
       ].sort(),
       `${name} jobs with id-token`
     );

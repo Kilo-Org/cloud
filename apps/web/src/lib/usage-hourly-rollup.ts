@@ -22,6 +22,10 @@ const SLICE_MS = 5 * 60 * 1000;
 // Capping each hour at half the run's budget keeps one slow hour, which a
 // later run would restart from scratch, from starving the hours after it.
 export const HOUR_BUDGET_MS = 100_000;
+// A full hour takes about 22-34s on production, so an hour started with less
+// than this left would likely hit the run deadline and be thrown away, since an
+// hour that is stopped writes nothing and the next run restarts it from scratch.
+export const MIN_HOUR_START_BUDGET_MS = 35_000;
 const SLICE_STATEMENT_TIMEOUT_MS = 60_000;
 // The default 32MB spills the usage-side hash join to disk at a busy hour.
 const SLICE_WORK_MEM = '128MB';
@@ -497,13 +501,18 @@ export type UsageHourlyBuildSummary = {
   overBudget: string[];
   /** Eligible hours not attempted, or cut off by `deadline`, left for the next run. */
   remaining: string[];
-  stoppedBy: 'deadline' | null;
+  /**
+   * Why the run stopped with hours left: `deadline` passed, or less than
+   * `MIN_HOUR_START_BUDGET_MS` remained before it, too little to finish another hour.
+   */
+  stoppedBy: 'deadline' | 'insufficient_budget' | null;
   durationMs: number;
 };
 
 /**
  * Builds the eligible hours that are not recorded in `usage_hourly_hours` yet,
- * newest first, stopping at `deadline`, even partway through an hour.
+ * newest first, stopping at `deadline`, even partway through an hour. An hour
+ * is only started with at least `MIN_HOUR_START_BUDGET_MS` left before it.
  * Newest first means a backlog of missed hours, or of unbuilt months during the
  * backfill, never delays the latest hour. It also finishes whole months newest
  * first, which is how the usage dashboard's coverage grows.
@@ -544,8 +553,13 @@ export async function buildUsageHourlyHours({
   let attempted = 0;
   let stoppedBy: UsageHourlyBuildSummary['stoppedBy'] = null;
   for (const hourStart of toBuild) {
-    if (Date.now() >= deadline) {
+    const budgetMs = deadline - Date.now();
+    if (budgetMs <= 0) {
       stoppedBy = 'deadline';
+      break;
+    }
+    if (budgetMs < MIN_HOUR_START_BUDGET_MS) {
+      stoppedBy = 'insufficient_budget';
       break;
     }
     const hourDeadline = Math.min(deadline, Date.now() + HOUR_BUDGET_MS);

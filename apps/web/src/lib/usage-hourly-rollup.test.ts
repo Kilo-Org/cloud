@@ -20,6 +20,7 @@ import {
   buildUsageHourlyHours,
   eligibleUsageHourlyHours,
   HOUR_BUDGET_MS,
+  MIN_HOUR_START_BUDGET_MS,
   rebuildUsageHourlyHour,
   USAGE_HOURLY_START,
 } from '@/lib/usage-hourly-rollup';
@@ -765,6 +766,48 @@ describe('usage hourly rollup', () => {
       durationMs: expect.any(Number),
     });
     expect(await recordedHours()).toEqual([]);
+  });
+
+  describe('the minimum budget to start an hour', () => {
+    const FROZEN_NOW = Date.parse('2026-12-01T00:00:00.000Z');
+
+    beforeEach(async () => {
+      await recordHoursBeforeTestHours();
+      jest.spyOn(Date, 'now').mockReturnValue(FROZEN_NOW);
+    });
+
+    test('does not start an hour when less than it remains before the deadline', async () => {
+      const summary = await buildUsageHourlyHours({
+        db,
+        now: NOW,
+        deadline: FROZEN_NOW + MIN_HOUR_START_BUDGET_MS - 1,
+      });
+
+      expect(summary).toMatchObject({
+        built: [],
+        failed: [],
+        overBudget: [],
+        remaining: ['2026-11-10T08:00:00.000Z', '2026-11-10T07:00:00.000Z', FIRST_TEST_HOUR],
+        stoppedBy: 'insufficient_budget',
+      });
+      expect(await recordedHours(FIRST_TEST_HOUR)).toEqual([]);
+    });
+
+    test('starts an hour when at least it remains before the deadline', async () => {
+      const summary = await buildUsageHourlyHours({
+        db,
+        now: NOW,
+        deadline: FROZEN_NOW + MIN_HOUR_START_BUDGET_MS,
+      });
+
+      expect(summary.built.map(hour => hour.hourStart)).toEqual([
+        '2026-11-10T08:00:00.000Z',
+        '2026-11-10T07:00:00.000Z',
+        FIRST_TEST_HOUR,
+      ]);
+      expect(summary.remaining).toEqual([]);
+      expect(summary.stoppedBy).toBeNull();
+    });
   });
 
   test('an hour whose deadline passes before its last slice writes nothing', async () => {

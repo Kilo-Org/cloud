@@ -174,7 +174,7 @@ it('drops AAGUID metadata the strict parser rejects and keeps the rest of the pa
   }
 });
 
-it.each(['workos', 'openai'] as const)(
+it.each(['workos', 'openai', 'apple', 'anaconda', 'claude', 'linkedin'] as const)(
   'refuses accounts pending deletion or with an unsupported %s identity',
   async provider => {
     const user = await insertTestUser({ account_deletion_requested_at: new Date().toISOString() });
@@ -191,13 +191,18 @@ it.each(['workos', 'openai'] as const)(
         kilo_user_id: user.id,
         provider,
         provider_account_id:
-          provider === 'workos' ? 'workos-fixture' : 'https://auth.openai.com#fixture',
+          provider === 'workos'
+            ? 'workos-fixture'
+            : provider === 'openai'
+              ? 'https://auth.openai.com#fixture'
+              : 'fixture',
         email: user.google_user_email,
         avatar_url: '',
       });
       expect(await loadUtsAccountSnapshot(user.id)).toEqual({
         outcome: 'unsupported_snapshot',
-        reason: 'provider_not_approved',
+        reason:
+          provider === 'workos' ? 'workos_authority_unsynced' : 'unsupported_provider',
       });
     } finally {
       await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));

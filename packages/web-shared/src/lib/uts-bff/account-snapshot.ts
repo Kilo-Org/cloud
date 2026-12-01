@@ -99,6 +99,11 @@ function identityFor(
 ): ImportedIdentity | IdentityRefusal {
   const { provider } = row;
   if (isContinuityProvider(provider)) {
+    // Approval is the only switch for continuity. Without it, keep the exact pre-PR reason
+    // codes so flag-off refusal telemetry and dashboards do not change.
+    if (!continuity.approvedProviders.has(provider)) {
+      return provider === 'workos' ? 'workos_authority_unsynced' : 'unsupported_provider';
+    }
     const decision = resolveContinuityIdentity(
       {
         provider,

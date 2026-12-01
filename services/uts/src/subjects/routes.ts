@@ -52,6 +52,7 @@ export type InternalDeps = {
   authoritySyncEnabled: boolean;
   bulkImportEnabled: boolean;
   credentialRemovalEnabled?: boolean;
+  importSsoPolicyEnabled?: boolean;
   serviceTokens: ServiceTokenVerifier;
   /** The production import pin when bulk imports are disabled. */
   canary: AccountCanary;
@@ -269,7 +270,14 @@ export async function handleInternalRequest(
       logAccountCanaryRefused(scope);
       return accountCanaryRefused();
     }
-    return importResponse(await runAccountImport(deps.subjects, parsed.data, check.workload));
+    return importResponse(
+      await runAccountImport(
+        deps.subjects,
+        parsed.data,
+        check.workload,
+        deps.importSsoPolicyEnabled
+      )
+    );
   }
   return await routeResponse(route, body, deps.subjects, check.workload);
 }

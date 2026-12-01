@@ -13,7 +13,7 @@ import pg from 'pg';
 import { isLoopbackHost } from './connection';
 import { localDatabaseUrl } from './e2e-store';
 
-// Run one local mint Worker with both authority flags on, and one with only authority sync on.
+// Run one local mint Worker with credential removal and SSO policy checks enabled, and one with only authority sync.
 function base(name: string) {
   const url = new URL(process.env[name] ?? '');
   assert(
@@ -101,6 +101,7 @@ const first: CredentialRemovalRequest = {
   actor: 'system:e2e',
   source_version: 4,
   credential: { kind: 'identity', provider: 'linkedin', provider_subject: oldSubject },
+  assurance: { kind: 'not_attested' },
 };
 const stale = { outcome: 'refused', error: 'stale' };
 
@@ -126,6 +127,11 @@ try {
   });
   await expectImport(snapshot, stale, 409);
   await expectImport({ ...snapshot, source_version: 4 }, stale, 409);
+  await expectImport(
+    { ...snapshot, source_version: 4, verified_identities: [] },
+    { outcome: 'refused', error: 'credential_recovery_required' },
+    409
+  );
 
   // A later trusted snapshot can carry the same exact target after a legacy re-add.
   await expectImport(
@@ -205,6 +211,105 @@ try {
     { outcome: 'refused', error: 'deleted' },
     409
   );
+
+  const mailboxSubject = `mailbox-move-e2e:${randomUUID()}`;
+  const oldEmail = `${randomUUID()}@example.test`;
+  await expectImport(
+    {
+      ...snapshot,
+      app_user_id: mailboxSubject,
+      primary_email: oldEmail,
+      verified_identities: [
+        {
+          provider: 'email',
+          provider_subject: oldEmail,
+          verified_email: oldEmail,
+          workos_connection_id: null,
+          linked_at: '2025-01-02T03:04:05Z',
+        },
+        {
+          provider: 'google',
+          provider_subject: randomUUID(),
+          verified_email: null,
+          workos_connection_id: null,
+          linked_at: '2025-01-02T03:04:05Z',
+        },
+      ],
+    },
+    { outcome: 'imported', account_id: mailboxSubject }
+  );
+  await admin.query(
+    `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
+     SELECT $1, fixture.hash, now(), ARRAY[fixture.method], now() + interval '1 day', now() + interval '2 days'
+     FROM (VALUES ($2::bytea, 'email_code'::uts.auth_method), ($3::bytea, 'oauth'::uts.auth_method)) AS fixture(hash, method)`,
+    [mailboxSubject, randomBytes(32), randomBytes(32)]
+  );
+  const moved = await postRevocation(`${UTS_AUTHORITY_PATH_PREFIX}email`, {
+    operation_id: randomUUID(),
+    subject: mailboxSubject,
+    actor: 'system:e2e',
+    source_version: 5,
+    primary_email: `${randomUUID()}@example.test`,
+  });
+  assert.equal(moved.status, 200);
+  const sessions = await admin.query(
+    'SELECT status::text, amr::text AS method FROM uts.browser_sessions WHERE account_id = $1 ORDER BY method',
+    [mailboxSubject]
+  );
+  assert.deepEqual(sessions.rows, [
+    { status: 'revoked', method: '{email_code}' },
+    { status: 'active', method: '{oauth}' },
+  ]);
+  const later = await post(path, {
+    ...first,
+    operation_id: randomUUID(),
+    subject: mailboxSubject,
+    source_version: 4,
+    credential: { kind: 'identity', provider: 'email', provider_subject: oldEmail },
+  });
+  assert.equal(later.status, 200);
+
+  const domain = `company-${randomUUID()}.example.test`;
+  assert.equal(
+    (
+      await post(`${UTS_AUTHORITY_PATH_PREFIX}sso-organization`, {
+        operation_id: randomUUID(),
+        actor: 'system:e2e',
+        source_version: 1,
+        app_organization_id: randomUUID(),
+        workos_organization_id: `org_${randomUUID()}`,
+        workos_connection_ids: [`conn_${randomUUID()}`],
+        verified_domains: [domain],
+        enforcement: 'required',
+      })
+    ).status,
+    200
+  );
+  const ssoSnapshot = {
+    ...snapshot,
+    app_user_id: `sso-guard-e2e:${randomUUID()}`,
+    primary_email: `user@${domain}`,
+    verified_identities: [
+      {
+        provider: 'google',
+        provider_subject: randomUUID(),
+        verified_email: null,
+        workos_connection_id: null,
+        linked_at: '2025-01-02T03:04:05Z',
+      },
+    ],
+  } satisfies AccountImportRequest;
+  await expectImport(ssoSnapshot, { outcome: 'refused', error: 'sso_authority_mismatch' }, 409);
+  assert.equal(
+    (
+      await post(UTS_ACCOUNT_IMPORT_PATH, ssoSnapshot, {
+        scope: UTS_ACCOUNT_IMPORT_SCOPE,
+        url: disabled,
+      })
+    ).status,
+    200
+  );
+
   console.log(
     'PASS credential removal HTTP admission, import fencing, reordering, recovery containment and deletion'
   );

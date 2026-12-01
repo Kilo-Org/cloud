@@ -680,6 +680,16 @@ export const STS_UTS_ACCOUNTS_READ = {
   scope: 'uts:accounts.read',
 } as const;
 
+export const STS_UTS_ACCOUNTS_GUIDED_START = {
+  audience: 'uts',
+  scope: 'uts:accounts.guided.start',
+} as const;
+
+export const STS_UTS_ACCOUNTS_GUIDED_CLAIM = {
+  audience: 'uts',
+  scope: 'uts:accounts.guided.claim',
+} as const;
+
 /**
  * The pilot pair (decision D6c): usage-ingest's canary calls the web app and the web app calls
  * usage-ingest back, each with a token of the other's canary scope. `canary` holds only the
@@ -749,6 +759,8 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       'uts:bot-token.mint',
       STS_UTS_ACCOUNTS_IMPORT.scope,
       STS_UTS_ACCOUNTS_READ.scope,
+      STS_UTS_ACCOUNTS_GUIDED_START.scope,
+      STS_UTS_ACCOUNTS_GUIDED_CLAIM.scope,
     ],
   },
   [STS_SECURE_PROXY_FORWARD.audience]: { scopes: [STS_SECURE_PROXY_FORWARD.scope] },

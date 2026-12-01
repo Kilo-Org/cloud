@@ -118,6 +118,8 @@ export type UtsConfig = {
   jurisdiction: 'eu' | 'none';
   relyingParty: RelyingParty;
   extensionRedirectUris?: readonly string[];
+  /** When enabled, unknown subjects cannot attach or create. A missing Web origin fails closed. */
+  guidedMigration?: { webOrigin: string | null };
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
   managerBaseUrl: string | null;
   /** The identity-store login rotation switch (src/rotation/config.ts); off unless `LOGIN_ROTATION=on`. */
@@ -167,6 +169,8 @@ export type Env = {
    * `UTS_ACCOUNT_IMPORT_CANARY_ID` Web uses. Absent in production refuses both endpoints.
    */
   UTS_ACCOUNT_IMPORT_CANARY_ID?: string;
+  UTS_GUIDED_ACCOUNT_MIGRATION?: string;
+  UTS_GUIDED_WEB_ORIGIN?: string;
   /** Development only: origin of a stand-in Cloudflare API for the local end-to-end run. */
   CLOUDFLARE_API_BASE_URL?: string;
   /** Development only: the rotation period in seconds. */
@@ -234,12 +238,28 @@ export const FEED_DEPLOYMENTS: Readonly<Record<UtsEnvironment, string>> = {
   development: 'uts-feed-local',
 };
 
+function guidedWebOrigin(value: string | undefined, environment: UtsEnvironment): string | null {
+  if (value === undefined || !OriginSchema.safeParse(value).success) return null;
+  const url = new URL(value);
+  return url.protocol === 'https:' ||
+    (environment === 'development' && url.protocol === 'http:' && url.hostname === 'localhost')
+    ? value
+    : null;
+}
+
 /** Validates every plain configuration var. Called at the start of each entry. */
 export function readConfig(env: Env): UtsConfig {
   const vars = EnvVarsSchema.parse(env);
   return {
     environment: vars.UTS_ENVIRONMENT,
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
+    ...(env.UTS_GUIDED_ACCOUNT_MIGRATION === 'on'
+      ? {
+          guidedMigration: {
+            webOrigin: guidedWebOrigin(env.UTS_GUIDED_WEB_ORIGIN, vars.UTS_ENVIRONMENT),
+          },
+        }
+      : {}),
     jurisdiction: vars.DO_JURISDICTION,
     relyingParty: { rpId: vars.WEBAUTHN_RP_ID, origins: vars.WEBAUTHN_ORIGINS },
     ...(vars.UTS_EXTENSION_REDIRECT_URIS === undefined

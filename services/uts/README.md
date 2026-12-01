@@ -1484,8 +1484,9 @@ domain policy and membership bootstrap require separate readiness before broad i
 
 **Single-account canary.** The Web admin user page shows **UTS account canary** to a superadmin
 only for the exact app user id in the production-only `UTS_ACCOUNT_IMPORT_CANARY_ID` setting.
-Production UTS independently requires the same setting to admit either account route; absent or
-mismatched pins refuse the request before accessing the identity store. Leave both pins unset and
+Production UTS requires the pin for reads and for imports that do not use the qualified bulk
+path. An absent or mismatched pin refuses those requests before accessing the identity store.
+Leave both pins unset and
 `UTS_AUTHORITY_SYNC_MODE` off until START. Configure only the preapproved id in both production
 deployments without committing its value, and enable the UTS authority gate in a separate config
 change. Check the account, confirm the exact target, and choose **Import this account** once.
@@ -1510,6 +1511,21 @@ undo an import already committed or revoke a canary token. Revoke any canary cre
 review an existing imported account separately; do not delete or merge a conflicting account as
 part of rollback. The STS grants and UTS caller admission can be reverted independently to close
 the service paths as well.
+
+**Bulk account receipt.** Leave `UTS_ACCOUNT_IMPORT_BULK_RECEIVER` off until the Web lifecycle
+sender and precommit holds are qualified. A request outside the canary is eligible only when
+authority sync, credential removal, `UTS_AUTHORITY_HOLD_MODE`, `UTS_WEB_AUTHORITY_CALLERS`, and
+the guided sign-in guard with a valid Web origin are all on. The `web` workload must separately
+receive the necessary STS grants. A signed, scoped `POST /internal/authority/readiness/heartbeat`
+from the healthy Web hold sender records readiness for 150 seconds. The same scope protects
+`POST /internal/authority/readiness/check`; checks do not renew it. Both paths accept only `{}`.
+The import statement checks expiration again, and refuses unsupported providers, unproved
+primary mailboxes and generic imports into a required SSO domain. The pinned account read and
+manual import are independent. `UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS` is empty by default;
+only add an approved UTS provider after confirming registration, method and authority continuity.
+
+Pause bulk receipt by removing its switch, not by turning off the hold or authority-sender
+switches. Stopping the receiver does not reverse already committed imports.
 
 **Authority sync.** `email` moves the primary email forward by version (the audit row names no
 address) and deletes the subject's `email` sign-in methods of other addresses; an address another

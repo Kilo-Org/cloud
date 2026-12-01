@@ -53,6 +53,7 @@ export type ImportInput = Caller & { request: AccountImportRequest; rpId: string
 export type ImportRow =
   | { outcome: 'imported' | 'already_imported' }
   | { outcome: 'retry_later'; error: 'sso_connection_unknown' }
+  | { outcome: 'not_ready' }
   | {
       outcome: 'refused';
       error:
@@ -61,7 +62,9 @@ export type ImportRow =
         | 'identity_taken'
         | 'email_taken'
         | 'passkey_taken'
-        | 'sso_authority_mismatch';
+        | 'sso_authority_mismatch'
+        | 'unsupported_provider'
+        | 'unverified_primary_email';
     };
 
 type SyncCommon = Caller & { operationId: string; actor: string; sourceVersion: number };
@@ -131,6 +134,7 @@ const OperationRowSchema = z.discriminatedUnion('outcome', [
 const ImportRowSchema = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.enum(['imported', 'already_imported']) }),
   z.object({ outcome: z.literal('retry_later'), error: z.literal('sso_connection_unknown') }),
+  z.object({ outcome: z.literal('not_ready') }),
   z.object({
     outcome: z.literal('refused'),
     error: z.enum([
@@ -140,6 +144,8 @@ const ImportRowSchema = z.discriminatedUnion('outcome', [
       'email_taken',
       'passkey_taken',
       'sso_authority_mismatch',
+      'unsupported_provider',
+      'unverified_primary_email',
     ]),
   }),
 ]);
@@ -186,7 +192,10 @@ const AppEventRowSchema = z.object({
 const CountSchema = z.object({ acknowledged: z.number().int().nonnegative() });
 
 /** Every subject statement over one identity-store connection. */
-export function identityStoreSubjects(store: IdentityStore): SubjectStore {
+export function identityStoreSubjects(
+  store: IdentityStore,
+  additionalBulkProviders?: readonly string[]
+): SubjectStore {
   async function one<Row extends z.ZodType>(
     text: string,
     values: readonly unknown[],
@@ -225,20 +234,29 @@ export function identityStoreSubjects(store: IdentityStore): SubjectStore {
     },
 
     async importAccount({ environment, workload, request, rpId }) {
+      const values: unknown[] = [
+        environment,
+        workload,
+        request.app_user_id,
+        request.primary_email,
+        request.status,
+        JSON.stringify(request.verified_identities),
+        request.sso_authority === null ? null : JSON.stringify(request.sso_authority),
+        JSON.stringify(request.passkeys),
+        rpId,
+        request.source_version,
+      ];
+      if (additionalBulkProviders !== undefined) {
+        values.push(additionalBulkProviders);
+        return await one(
+          'SELECT result.outcome, result.error FROM uts.import_bulk_account($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) AS result',
+          values,
+          ImportRowSchema
+        );
+      }
       return await one(
         'SELECT result.outcome, result.error FROM uts.import_account($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) AS result',
-        [
-          environment,
-          workload,
-          request.app_user_id,
-          request.primary_email,
-          request.status,
-          JSON.stringify(request.verified_identities),
-          request.sso_authority === null ? null : JSON.stringify(request.sso_authority),
-          JSON.stringify(request.passkeys),
-          rpId,
-          request.source_version,
-        ],
+        values,
         ImportRowSchema
       );
     },

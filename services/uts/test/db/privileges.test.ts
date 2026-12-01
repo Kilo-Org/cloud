@@ -73,6 +73,7 @@ const FUNCTION_ONLY_TABLES = [
   'credential_removal_fences',
   'authority_holds',
   'authority_hold_effects',
+  'web_authority_readiness',
   'app_account_events',
   // Migration 0017: only the attestation claim and settle functions reach them.
   'app_attest_keys',
@@ -98,6 +99,7 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   sign_ins: 'new_device',
   notices: 'delivery',
   org_sso_policies: 'enforcement',
+  web_authority_readiness: 'fresh_until',
 };
 
 let db: TestDatabase;
@@ -691,6 +693,7 @@ describe('functions', () => {
       { routine: 'apply_subject_operation', grantee: 'uts_app' },
       { routine: 'begin_guided_provider_attempt', grantee: 'uts_app' },
       { routine: 'bridge_legacy_session', grantee: 'uts_app' },
+      { routine: 'bulk_import_ready', grantee: 'uts_app' },
       { routine: 'claim_code_attestation', grantee: 'uts_app' },
       { routine: 'claim_credential_notice', grantee: 'uts_app' },
       { routine: 'claim_due_notices', grantee: 'uts_app' },
@@ -722,6 +725,7 @@ describe('functions', () => {
       { routine: 'finish_notice', grantee: 'uts_app' },
       { routine: 'grant_third_party_consent', grantee: 'uts_app' },
       { routine: 'import_account', grantee: 'uts_app' },
+      { routine: 'import_bulk_account', grantee: 'uts_app' },
       { routine: 'introspect_refresh_token', grantee: 'uts_app' },
       { routine: 'is_audit_event', grantee: 'uts_app' },
       { routine: 'is_scope', grantee: 'uts_app' },

@@ -118,6 +118,7 @@ export async function runSubjectOperation(
 export type ImportResult =
   | AccountImportAnswer
   | { outcome: 'invalid_request' }
+  | { outcome: 'not_ready' }
   | { outcome: 'unavailable'; retryAfterSeconds: number };
 
 /** Seconds an import waits for the SSO sync it needs. */

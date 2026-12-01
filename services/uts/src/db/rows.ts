@@ -704,6 +704,10 @@ export const IDENTITY_STORE_TABLES = {
   credential_removal_fences: CredentialRemovalFenceRowSchema,
   authority_holds: AuthorityHoldRowSchema,
   authority_hold_effects: AuthorityHoldEffectRowSchema,
+  web_authority_readiness: z.strictObject({
+    environment: z.enum(['development', 'staging', 'production']),
+    fresh_until: timestamp,
+  }),
   app_account_events: AppAccountEventRowSchema,
   audit_events: AuditEventRowSchema,
   audit_relay_watermarks: AuditRelayWatermarkRowSchema,

@@ -31,6 +31,12 @@ import {
 } from '../account/canary';
 import { jsonResponse } from '../responses';
 import {
+  BULK_HEARTBEAT_PATH,
+  BULK_READINESS_PATH,
+  BulkReadinessRequestSchema,
+  type BulkImportDeps,
+} from './bulk-readiness';
+import {
   type AppEventsResult,
   type AuthorityResult,
   type ImportResult,
@@ -56,6 +62,8 @@ export type InternalDeps = {
   authoritySyncEnabled: boolean;
   credentialRemovalEnabled?: boolean;
   authorityHoldEnabled?: boolean;
+  bulkRequested?: boolean;
+  bulk?: BulkImportDeps | null;
   serviceTokens: ServiceTokenVerifier;
   /** The production canary: the one app user id the account import admits, if any. */
   canary: AccountCanary;
@@ -68,12 +76,16 @@ type Route =
   | { kind: 'import' }
   | { kind: 'authority'; authority: AuthorityKind }
   | { kind: 'hold'; action: AuthorityHoldAction }
+  | { kind: 'readiness'; heartbeat: boolean }
   | { kind: 'events_read' }
   | { kind: 'events_ack' };
 
 const AUTHORITY_SYNC_PAUSED_RETRY_SECONDS = 60;
 
 function routeOf(pathname: string): Route | null {
+  if (pathname === BULK_HEARTBEAT_PATH || pathname === BULK_READINESS_PATH) {
+    return { kind: 'readiness', heartbeat: pathname === BULK_HEARTBEAT_PATH };
+  }
   if (pathname.startsWith(UTS_AUTHORITY_HOLD_PATH_PREFIX)) {
     const action = AuthorityHoldActionSchema.safeParse(
       pathname.slice(UTS_AUTHORITY_HOLD_PATH_PREFIX.length)
@@ -104,6 +116,7 @@ function scopeOf(route: Route): string {
       return UTS_ACCOUNT_IMPORT_SCOPE;
     case 'authority':
     case 'hold':
+    case 'readiness':
       return UTS_AUTHORITY_SCOPE;
     case 'events_read':
     case 'events_ack':
@@ -118,6 +131,12 @@ function unavailable(retryAfterSeconds: number): Response {
 }
 
 const invalidRequest = () => jsonResponse({ error: 'invalid_request' }, 400);
+
+function bulkNotReady(): Response {
+  return jsonResponse({ error: 'bulk_import_not_ready' }, 503, {
+    'Retry-After': String(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS),
+  });
+}
 
 function operationResponse(result: SubjectOperationResult): Response {
   switch (result.outcome) {
@@ -158,6 +177,8 @@ function importResponse(result: ImportResult): Response {
       return jsonResponse(result, 409, { 'Retry-After': String(SSO_SYNC_RETRY_SECONDS) });
     case 'refused':
       return jsonResponse(result, 409);
+    case 'not_ready':
+      return bulkNotReady();
     case 'invalid_request':
       return invalidRequest();
     case 'unavailable':
@@ -195,7 +216,7 @@ function eventsResponse(result: AppEventsResult): Response {
   }
 }
 
-type RoutedRoute = Exclude<Route, { kind: 'import' }>;
+type RoutedRoute = Exclude<Route, { kind: 'import' | 'readiness' }>;
 
 async function routeResponse(
   route: RoutedRoute,
@@ -243,7 +264,7 @@ export async function handleInternalRequest(
   deps: InternalDeps
 ): Promise<Response | null> {
   const route = routeOf(pathname);
-  if (route === null) return null;
+  if (route === null || (route.kind === 'readiness' && !deps.bulkRequested)) return null;
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
@@ -283,11 +304,23 @@ export async function handleInternalRequest(
   if (!workloads.includes(check.workload)) return workloadRefused(scope, check.workload);
   if (deps.subjects === null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
   const body: unknown = await request.json().catch(() => undefined);
+  if (route.kind === 'readiness') {
+    if (!BulkReadinessRequestSchema.safeParse(body).success) return invalidRequest();
+    return (await deps.bulk?.ready(route.heartbeat))
+      ? jsonResponse({ outcome: 'ready' }, 200, { 'Cache-Control': 'no-store' })
+      : bulkNotReady();
+  }
   if (route.kind === 'import') {
     const parsed = AccountImportRequestSchema.safeParse(body);
     if (!parsed.success) return invalidRequest();
-    // The import is pinned to the canary account after its body checks and before any store work.
-    if (!accountCanaryAdmits(deps.canary, parsed.data.app_user_id)) {
+    const pinned = accountCanaryAdmits(deps.canary, parsed.data.app_user_id);
+    if (deps.bulkRequested && (!pinned || deps.canary.environment !== 'production')) {
+      if (!deps.bulk) return bulkNotReady();
+      return importResponse(
+        await runAccountImport(deps.bulk.subjects, parsed.data, check.workload)
+      );
+    }
+    if (!pinned) {
       logAccountCanaryRefused(scope);
       return accountCanaryRefused();
     }

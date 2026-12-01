@@ -1,6 +1,7 @@
 import type {
   AccountImportRequest,
   AppUserCreatedEvent,
+  CredentialRemovalRequest,
   SubjectOperation,
   UtsEnvironment,
 } from '@kilocode/uts-contracts';
@@ -39,9 +40,13 @@ export type OperationInput = Caller & {
 export type OperationRow =
   | { outcome: 'applied' | 'already_applied' | 'no_subject'; feedEntries: FeedEntry[] }
   | { outcome: 'retry_later'; retryAfterSeconds: number }
-  | { outcome: 'refused'; error: 'account_deleted' };
+  | { outcome: 'refused'; error: 'account_deleted' | 'credential_recovery_required' };
 
-export type ImportInput = Caller & { request: AccountImportRequest; rpId: string };
+export type ImportInput = Caller & {
+  request: AccountImportRequest;
+  rpId: string;
+  enforceSsoPolicy?: boolean;
+};
 
 export type ImportRow =
   | { outcome: 'imported' | 'already_imported' }
@@ -51,6 +56,7 @@ export type ImportRow =
       error:
         | 'deleted'
         | 'stale'
+        | 'credential_recovery_required'
         | 'identity_taken'
         | 'email_taken'
         | 'passkey_taken'
@@ -59,7 +65,11 @@ export type ImportRow =
 
 type SyncCommon = Caller & { operationId: string; actor: string; sourceVersion: number };
 
-export type EmailSyncInput = SyncCommon & { subject: string; primaryEmail: string };
+export type EmailSyncInput = SyncCommon & {
+  subject: string;
+  primaryEmail: string;
+  revokeEmailAccess?: boolean;
+};
 export type MembershipSyncInput = SyncCommon & {
   subject: string;
   orgId: string;
@@ -73,8 +83,11 @@ export type SsoOrganizationSyncInput = SyncCommon & {
   enforcement: 'off' | 'optional' | 'required';
 };
 
+export type CredentialRemovalInput = Caller & { request: CredentialRemovalRequest };
+
 export type SyncRow =
   | { outcome: 'applied' | 'already_applied' | 'no_subject'; feedEntries: FeedEntry[] }
+  | { outcome: 'refused'; error: 'credential_recovery_required'; feedEntries: FeedEntry[] }
   | {
       outcome: 'retry_later';
       error: 'connection_conflict' | 'domain_conflict' | 'email_taken';
@@ -84,6 +97,7 @@ export type SubjectStore = {
   applyOperation(input: OperationInput): Promise<OperationRow>;
   importAccount(input: ImportInput): Promise<ImportRow>;
   syncPrimaryEmail(input: EmailSyncInput): Promise<SyncRow>;
+  syncCredentialRemoval(input: CredentialRemovalInput): Promise<SyncRow>;
   syncMembership(input: MembershipSyncInput): Promise<SyncRow>;
   syncSsoOrganization(input: SsoOrganizationSyncInput): Promise<SyncRow>;
   readAppEvents(limit: number): Promise<AppUserCreatedEvent[]>;
@@ -104,7 +118,10 @@ const OperationRowSchema = z.discriminatedUnion('outcome', [
     outcome: z.literal('retry_later'),
     retry_after_seconds: z.number().int().min(1).max(60),
   }),
-  z.object({ outcome: z.literal('refused'), error: z.literal('account_deleted') }),
+  z.object({
+    outcome: z.literal('refused'),
+    error: z.enum(['account_deleted', 'credential_recovery_required']),
+  }),
 ]);
 
 const ImportRowSchema = z.discriminatedUnion('outcome', [
@@ -115,6 +132,7 @@ const ImportRowSchema = z.discriminatedUnion('outcome', [
     error: z.enum([
       'deleted',
       'stale',
+      'credential_recovery_required',
       'identity_taken',
       'email_taken',
       'passkey_taken',
@@ -123,15 +141,24 @@ const ImportRowSchema = z.discriminatedUnion('outcome', [
   }),
 ]);
 
-const EmailRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.enum(['applied', 'already_applied', 'no_subject']) }),
-  z.object({ outcome: z.literal('retry_later'), error: z.literal('email_taken') }),
-]);
-
 const MembershipRowSchema = z.object({
   outcome: z.enum(['applied', 'already_applied', 'no_subject']),
   feed_entries: StatementFeedEntriesSchema,
 });
+
+const CredentialRemovalRowSchema = z.discriminatedUnion('outcome', [
+  MembershipRowSchema,
+  z.object({
+    outcome: z.literal('refused'),
+    error: z.literal('credential_recovery_required'),
+    feed_entries: StatementFeedEntriesSchema,
+  }),
+]);
+
+const EmailRowSchema = z.union([
+  CredentialRemovalRowSchema,
+  z.object({ outcome: z.literal('retry_later'), error: z.literal('email_taken') }),
+]);
 
 const SsoRowSchema = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.enum(['applied', 'already_applied']) }),
@@ -189,9 +216,11 @@ export function identityStoreSubjects(store: IdentityStore): SubjectStore {
       }
     },
 
-    async importAccount({ environment, workload, request, rpId }) {
+    async importAccount({ environment, workload, request, rpId, enforceSsoPolicy }) {
       return await one(
-        'SELECT result.outcome, result.error FROM uts.import_account($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) AS result',
+        enforceSsoPolicy
+          ? 'SELECT result.outcome, result.error FROM uts.import_account_guarded($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) AS result'
+          : 'SELECT result.outcome, result.error FROM uts.import_account($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) AS result',
         [
           environment,
           workload,
@@ -210,7 +239,7 @@ export function identityStoreSubjects(store: IdentityStore): SubjectStore {
 
     async syncPrimaryEmail(input) {
       const row = await one(
-        'SELECT result.outcome, result.error FROM uts.sync_primary_email($1, $2, $3, $4, $5, $6, $7) AS result',
+        'SELECT result.outcome, result.error, result.feed_entries FROM uts.sync_primary_email($1, $2, $3, $4, $5, $6, $7, $8) AS result',
         [
           input.environment,
           input.operationId,
@@ -219,10 +248,37 @@ export function identityStoreSubjects(store: IdentityStore): SubjectStore {
           input.actor,
           input.workload,
           input.sourceVersion,
+          input.revokeEmailAccess ?? false,
         ],
         EmailRowSchema
       );
-      return row.outcome === 'retry_later' ? row : { outcome: row.outcome, feedEntries: [] };
+      switch (row.outcome) {
+        case 'retry_later':
+          return row;
+        case 'refused':
+          return { outcome: row.outcome, error: row.error, feedEntries: row.feed_entries };
+        default:
+          return { outcome: row.outcome, feedEntries: row.feed_entries };
+      }
+    },
+
+    async syncCredentialRemoval({ request, environment, workload }) {
+      const row = await one(
+        'SELECT result.outcome, result.error, result.feed_entries FROM uts.sync_credential_removal($1, $2, $3, $4, $5, $6, $7) AS result',
+        [
+          environment,
+          request.operation_id,
+          request.subject,
+          JSON.stringify(request.credential),
+          request.actor,
+          workload,
+          request.source_version,
+        ],
+        CredentialRemovalRowSchema
+      );
+      return row.outcome === 'refused'
+        ? { outcome: row.outcome, error: row.error, feedEntries: row.feed_entries }
+        : { outcome: row.outcome, feedEntries: row.feed_entries };
     },
 
     async syncMembership(input) {

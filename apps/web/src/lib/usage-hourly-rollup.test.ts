@@ -8,6 +8,7 @@ import {
   microdollar_usage_metadata,
   mode,
   organizations,
+  usage_hourly,
   usage_hourly_hours,
 } from '@kilocode/db/schema';
 import { cleanupDbForTest, db, type DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
@@ -445,6 +446,42 @@ describe('usage hourly rollup', () => {
     expect(await rollupRows()).toEqual([
       expect.objectContaining({ organization_numeric_id: null, request_count: 1 }),
     ]);
+  });
+
+  test('deletes an hour only when rebuilding a recorded one', async () => {
+    const hour = '2026-11-10T08:00:00.000Z';
+    // A row no build wrote: the first build must not run the delete, which
+    // without a recorded hour could only scan the partition for nothing.
+    await db.insert(usage_hourly).values({
+      hour,
+      input_tokens: 0,
+      output_tokens: 0,
+      cache_write_tokens: 0,
+      cache_hit_tokens: 0,
+      cost_microdollars: 0,
+      market_cost_microdollars: 0,
+      latency_ms_sum: 0,
+      generation_time_ms_sum: 0,
+      user_numeric_id: null,
+      request_count: 99,
+      error_count: 0,
+      cancelled_count: 0,
+      latency_count: 0,
+      generation_time_count: 0,
+      is_user_byok: false,
+      is_free: false,
+    });
+    await insertUsage({ created_at: '2026-11-10T08:30:00.000Z' });
+    const requestCounts = async () =>
+      (await db.select({ requests: usage_hourly.request_count }).from(usage_hourly))
+        .map(row => row.requests)
+        .sort((a, b) => a - b);
+
+    await rebuildUsageHourlyHour(hour, { db });
+    expect(await requestCounts()).toEqual([1, 99]);
+
+    await rebuildUsageHourlyHour(hour, { db });
+    expect(await requestCounts()).toEqual([1]);
   });
 
   test('replaces the rows of a rebuilt hour without touching other hours', async () => {

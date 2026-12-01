@@ -3015,6 +3015,9 @@ export const usage_hourly = pgTable(
     is_free: boolean().notNull(),
   },
   table => [
+    // Each hour's rows are inserted together, so a BRIN index on `hour` stays tight and tiny.
+    // It serves rebuild deletes and global reads by time range.
+    index('IDX_usage_hourly_hour').using('brin', table.hour),
     index('IDX_usage_hourly_user_numeric_id_hour').on(table.user_numeric_id, table.hour),
     index('IDX_usage_hourly_organization_numeric_id_hour')
       .on(table.organization_numeric_id, table.hour)

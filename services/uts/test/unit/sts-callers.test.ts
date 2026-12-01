@@ -8,6 +8,7 @@ import {
   UTS_BOT_TOKEN_MINT_SCOPE,
   UTS_ENDPOINTS,
   UTS_GUIDED_CLAIM_SCOPE,
+  UTS_GUIDED_RESUME_SCOPE,
   UTS_GUIDED_START_SCOPE,
   UTS_TOKEN_EXCHANGE_ACTOR,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
@@ -131,12 +132,19 @@ describe('deployed STS callers', () => {
       const { serviceTokens } = callers(environment);
       const start = await stsToken('web', UTS_GUIDED_START_SCOPE, { environment });
       const claim = await stsToken('web', UTS_GUIDED_CLAIM_SCOPE, { environment });
+      const resume = await stsToken('web', UTS_GUIDED_RESUME_SCOPE, { environment });
       const unrelated = await stsToken('cloud-agent', UTS_GUIDED_CLAIM_SCOPE, { environment });
       expect(await serviceTokens(`Bearer ${start}`, UTS_GUIDED_START_SCOPE)).toMatchObject({
         status: 'verified',
       });
       expect(await serviceTokens(`Bearer ${claim}`, UTS_GUIDED_CLAIM_SCOPE)).toMatchObject({
         status: 'verified',
+      });
+      expect(await serviceTokens(`Bearer ${resume}`, UTS_GUIDED_RESUME_SCOPE)).toMatchObject({
+        status: 'verified',
+      });
+      expect(await serviceTokens(`Bearer ${claim}`, UTS_GUIDED_RESUME_SCOPE)).toMatchObject({
+        status: 'insufficient_scope',
       });
       expect(await serviceTokens(`Bearer ${start}`, UTS_GUIDED_CLAIM_SCOPE)).toMatchObject({
         status: 'insufficient_scope',

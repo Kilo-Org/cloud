@@ -579,19 +579,17 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   old_email text;
+  receipt_feed_entries jsonb;
   email_lock text;
   removes_method boolean;
   recovery_required boolean;
   ended integer;
   ended_grants integer := 0;
+  ended_families integer := 0;
+  denied_codes integer := 0;
+  removed_codes integer := 0;
   item record;
 BEGIN
-  IF p_revoke_email_access IS NOT TRUE THEN
-    RETURN QUERY SELECT result.outcome, result.error, '[]'::jsonb
-    FROM uts.sync_primary_email_rows(p_environment, p_operation_id, p_subject, p_primary_email,
-      p_actor, p_workload, p_source_version) AS result;
-    RETURN;
-  END IF;
   PERFORM uts.require_inputs('uts.sync_primary_email',
     num_nulls(p_environment, p_operation_id, p_subject, p_primary_email, p_actor, p_workload, p_source_version) = 0);
   PERFORM uts.lock_subject(p_subject);
@@ -602,6 +600,14 @@ BEGIN
     outcome := CASE WHEN recovery_required THEN 'refused' ELSE 'already_applied' END;
     error := CASE WHEN recovery_required THEN 'credential_recovery_required' END;
     RETURN NEXT;
+    RETURN;
+  END IF;
+  -- A committed operation retains its receipt across a flag change. The flag only gates
+  -- the effects of a new operation, never publication of a revocation that already committed.
+  IF p_revoke_email_access IS NOT TRUE THEN
+    RETURN QUERY SELECT result.outcome, result.error, '[]'::jsonb
+    FROM uts.sync_primary_email_rows(p_environment, p_operation_id, p_subject, p_primary_email,
+      p_actor, p_workload, p_source_version) AS result;
     RETURN;
   END IF;
   feed_entries := '[]';
@@ -656,13 +662,35 @@ BEGIN
       SET status = 'revoked', revoked_at = now(), revoke_reason = 'scim_mailbox_move'
       WHERE session.account_id = p_subject AND session.status = 'active'
         AND session.amr && ARRAY['email_link', 'email_code']::uts.auth_method[];
+      FOR item IN
+        SELECT family.id FROM uts.third_party_grant_families AS family
+        WHERE family.account_id = p_subject AND family.status = 'active'
+          AND family.amr && ARRAY['email_link', 'email_code']::uts.auth_method[]
+      LOOP
+        IF uts.end_grant('third_party', item.id, 'scim_mailbox_move') IS NOT NULL THEN
+          ended_families := ended_families + 1;
+        END IF;
+      END LOOP;
+      UPDATE uts.device_codes AS code
+      SET status = 'denied', denied_at = now(), approved_at = NULL, gate_pass_id = NULL,
+        auth_time = NULL, amr = NULL
+      WHERE code.account_id = p_subject AND code.status = 'approved'
+        AND code.amr && ARRAY['email_link', 'email_code']::uts.auth_method[];
+      GET DIAGNOSTICS denied_codes = ROW_COUNT;
+      DELETE FROM uts.authorization_codes AS code
+      WHERE code.account_id = p_subject AND code.status = 'issued'
+        AND code.amr && ARRAY['email_link', 'email_code']::uts.auth_method[];
+      GET DIAGNOSTICS removed_codes = ROW_COUNT;
     END IF;
-    feed_entries := uts.feed_entries_of_statement();
-    UPDATE uts.subject_operations AS stored SET feed_entries = sync_primary_email.feed_entries,
+    receipt_feed_entries := uts.feed_entries_of_statement();
+    feed_entries := receipt_feed_entries;
+    UPDATE uts.subject_operations AS stored SET feed_entries = receipt_feed_entries,
       credential_recovery_required = recovery_required WHERE stored.operation_id = p_operation_id;
     PERFORM uts.write_workload_audit_event(p_environment, 'ai.kilo.uts.primary_email.sessions_revoked',
       3002, 2, p_subject, p_workload, jsonb_build_object('operationId', p_operation_id,
         'endedEmailSessions', ended, 'endedEmailDeviceGrants', ended_grants,
+        'endedEmailThirdPartyFamilies', ended_families, 'deniedEmailDeviceCodes', denied_codes,
+        'removedEmailAuthorizationCodes', removed_codes,
         'recoveryRequired', recovery_required));
   END IF;
   RETURN NEXT;
@@ -677,3 +705,47 @@ GRANT EXECUTE ON FUNCTION
   uts.sync_sso_organization(text, uuid, uuid, text, text[], text[], uts.sso_enforcement, text, text, bigint),
   uts.apply_subject_operation(text, uuid, uts.subject_operation, text, text, text, text, bigint)
 TO uts_app;
+
+-- The approval transaction follows the account → browser session → device code order.
+-- Do not let an already-observed old email browser session approve a device after the
+-- mailbox move's revocation sweep. Pending device codes have no subject until approval.
+ALTER FUNCTION uts.decide_device_code(text, bytea, bytea, inet, boolean, boolean)
+  RENAME TO decide_device_code_rows;
+REVOKE EXECUTE ON FUNCTION uts.decide_device_code_rows(text, bytea, bytea, inet, boolean, boolean)
+  FROM uts_app;
+
+CREATE FUNCTION uts.decide_device_code(
+  p_environment text, p_user_code_hash bytea, p_session_token_hash bytea,
+  p_client_ip inet, p_typed boolean, p_approve boolean
+) RETURNS TABLE (outcome text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  initially_live record;
+  last_revocation uts.revoke_reason;
+BEGIN
+  PERFORM uts.require_inputs('uts.decide_device_code',
+    num_nulls(p_environment, p_user_code_hash, p_session_token_hash, p_typed, p_approve) = 0);
+  SELECT * INTO initially_live FROM uts.live_browser_session(p_session_token_hash);
+  IF FOUND THEN
+    PERFORM 1 FROM uts.accounts AS account WHERE account.id = initially_live.account_id FOR NO KEY UPDATE;
+    SELECT session.revoke_reason INTO last_revocation
+    FROM uts.browser_sessions AS session WHERE session.id = initially_live.id FOR NO KEY UPDATE;
+    IF NOT EXISTS (SELECT 1 FROM uts.live_browser_session(p_session_token_hash) AS live
+      WHERE live.id = initially_live.id AND live.account_id = initially_live.account_id) THEN
+      IF p_approve AND last_revocation = 'scim_mailbox_move'
+        AND initially_live.amr && ARRAY['email_link', 'email_code']::uts.auth_method[] THEN
+        UPDATE uts.device_codes AS code
+        SET status = 'denied', account_id = initially_live.account_id, denied_at = now()
+        WHERE code.user_code_hash = p_user_code_hash AND code.status = 'pending' AND code.expires_at > now();
+      END IF;
+      RETURN QUERY SELECT 'no_session'::text;
+      RETURN;
+    END IF;
+  END IF;
+  RETURN QUERY SELECT result.outcome FROM uts.decide_device_code_rows(p_environment, p_user_code_hash,
+    p_session_token_hash, p_client_ip, p_typed, p_approve) AS result;
+END
+$$;
+
+GRANT EXECUTE ON FUNCTION uts.decide_device_code(text, bytea, bytea, inet, boolean, boolean) TO uts_app;

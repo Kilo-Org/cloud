@@ -1527,6 +1527,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:accounts.read': 'UTS',
     'uts:accounts.guided.start': 'UTS guided reconnect; grant requires rollout approval',
     'uts:accounts.guided.claim': 'UTS guided reconnect; grant requires rollout approval',
+    'uts:accounts.guided.resume': 'UTS guided reconnect; grant requires rollout approval',
     'ai-gateway-secure-proxy:request.forward': 'phase 4',
     'usage-ingest:usage.publish': 'phase 4',
     'web:usage.record': 'phase 4',
@@ -1689,7 +1690,11 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
   });
 
   it.each(STS_ENVIRONMENTS)('registers but does not grant guided reconnect in %s', environment => {
-    const guided = ['uts:accounts.guided.start', 'uts:accounts.guided.claim'];
+    const guided = [
+      'uts:accounts.guided.start',
+      'uts:accounts.guided.claim',
+      'uts:accounts.guided.resume',
+    ];
     expect(STS_SCOPE_REGISTRY.uts.scopes).toEqual(expect.arrayContaining(guided));
     const grants = policyIndex
       .forEnvironment(environment)

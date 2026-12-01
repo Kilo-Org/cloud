@@ -975,11 +975,11 @@ including for addresses already present only in UTS. An absent or invalid Web or
 restore automatic account creation.
 
 For reconnects, Web authenticates the account before it requests a guided attempt. Only the Web
-workload can use the `uts:accounts.guided.start` and `uts:accounts.guided.claim` actions. The
-callback sends a one-use receipt in a POST body to Web; Web needs both that browser's receipt and
-the authenticated session that started the attempt. No receipt or provider subject is sent in a
-URL. On return, the original browser can resume its pending sign-in through UTS; the continuation
-stays at the issuer and Web does not select the client's redirect.
+workload can start a reconnect, retrieve the observation, and authorize a return to a pending
+sign-in. The callback sends a receipt only in a POST body; Web may retry that receipt while the
+attempt is active. Each pending sign-in has its own short-lived browser cookie and opaque selector.
+After import, a Web form POST with the exact browser cookie and completion capability returns to
+that sign-in once; a top-level GET cannot spend it. Web never supplies the client's redirect.
 WorkOS reconnects require a single synced active connection for the same organization and a
 verified company domain; Web checks that the account is still a member before import.
 
@@ -1461,13 +1461,14 @@ subject must carry the exact original Web subject as `legacy_provider_subject` a
 verified replacement. Imports older than a credential removal are stale; an import at the same
 version cannot carry the removed method. A removal of an already imported method revokes the
 account's sessions and user credentials and sends the usual sign-in-method notice. With the same
-switch on, an email sync that removes the old email method revokes email-origin browser and
-device sessions and their refresh access without waiting for the removal event. When off, email
-sync keeps its existing behavior. Other methods keep their original cooling-off times. A current
-snapshot with no
-remaining method after a removal, loss of the strongest required proof class, and unproven import
-provenance require recovery, not another retry or an ordinary unblock. Current Web removal events
-attest no deliberate downgrade. A deliberate downgrade requires its own target-bound Tier A flow.
+switch on, an email sync that removes the old email method revokes email-origin sessions and
+refresh credentials and cancels outstanding email-origin device approvals and authorization codes.
+Turning the switch off preserves existing behavior for new events and preserves the revocation
+receipt on a retry of a committed event. Other methods keep their original cooling-off times. A
+current snapshot with no remaining method after a removal, loss of the strongest required proof
+class, and unproven import provenance require recovery, not another retry or an ordinary unblock.
+Current Web removal events attest no deliberate downgrade. A deliberate downgrade requires its
+own target-bound Tier A flow.
 
 **Before enabling migration beyond the canary:** Do not admit migrated traffic solely because
 an import succeeded or an outbox is drained. An asynchronous event cannot protect requests in

@@ -51,6 +51,7 @@ import {
   type Metric,
   type SummaryOutput,
   type UsageAnalyticsFilters,
+  type UsageSelectionBreakdown,
 } from '@/routers/usage-analytics-schemas';
 
 export {
@@ -474,6 +475,54 @@ function generationTimeCountExprSql(tier: GranularityTier): string {
 }
 
 // ---------------------------------------------------------------------------
+// Auto / manual / unknown selection split (T7)
+// ---------------------------------------------------------------------------
+
+/**
+ * The requested built-in router aliases this summary counts as Phase 1 Auto.
+ * A custom pool (`kilo-auto/custom/*`), the organization alias, and the other
+ * served aliases (`balanced`, `free`, `small`) are not Auto here — they land in
+ * `unknown` — matching the Phase 1 boundary: Auto is the requested Efficient or
+ * Frontier strategy and nothing else.
+ */
+const PHASE_1_AUTO_MODELS = ['kilo-auto/efficient', 'kilo-auto/frontier'] as const;
+
+/** The `model` value the gateway writes for a router's classifier charge. */
+const AUTO_ROUTING_CLASSIFIER_MODEL = 'auto-routing/classifier';
+
+/**
+ * The selection a usage row belongs to, as a Snowflake expression that yields
+ * NULL for rows excluded from the split (classifier charges) and an otherwise
+ * stable integer per bucket: 0 = auto, 1 = manual, 2 = unknown.
+ *
+ * Manual is a direct model request: no router alias is recorded, so `auto_model`
+ * is NULL or the warehouse's empty-string sentinel. Unknown is any alias that is
+ * not the requested built-in strategy — a custom pool, the org alias, or another
+ * `kilo-auto/*` value the saved data cannot resolve to either of those.
+ */
+function selectionExprSql(): string {
+  const inList = PHASE_1_AUTO_MODELS.map(m => `'${m}'`).join(', ');
+  return `CASE
+  WHEN model = '${AUTO_ROUTING_CLASSIFIER_MODEL}' THEN NULL
+  WHEN auto_model IN (${inList}) THEN 0
+  WHEN auto_model IS NULL OR auto_model = '' THEN 1
+  ELSE 2
+END`;
+}
+
+function selectionCostExprSql(bucket: number, costSource: CostSource): string {
+  return `COALESCE(SUM(IFF(${selectionExprSql()} = ${bucket}, ${costColumnFor(costSource)}, 0)), 0)`;
+}
+
+function selectionRequestExprSql(bucket: number): string {
+  return `COALESCE(SUM(IFF(${selectionExprSql()} = ${bucket}, request_count, 0)), 0)`;
+}
+
+function selectionErrorExprSql(bucket: number): string {
+  return `COALESCE(SUM(IFF(${selectionExprSql()} = ${bucket}, error_count, 0)), 0)`;
+}
+
+// ---------------------------------------------------------------------------
 // Bucket expression for timeseries / table grouping
 // ---------------------------------------------------------------------------
 
@@ -617,6 +666,32 @@ function ratioSafe(numerator: number, denominator: number): number {
 }
 
 /**
+ * Builds the three-way selection breakdown from per-bucket aggregates. The
+ * buckets arrive in the fixed order auto, manual, unknown and each tuple is
+ * `[costMicrodollars, requestCount, errorCount]` as raw Snowflake cells (still
+ * strings). Derived fields are computed once here so the summary and its split
+ * stay consistent.
+ */
+function buildUsageSelectionBreakdown(
+  buckets: [unknown, unknown, unknown][]
+): UsageSelectionBreakdown {
+  const [auto, manual, unknown] = buckets.map(([cost, requests, errors]) => {
+    const costMicrodollars = toSafeNumber(cost);
+    const requestCount = toSafeNumber(requests);
+    const errorCount = toSafeNumber(errors);
+    return {
+      requestCount,
+      costMicrodollars,
+      errorCount,
+      costPerRequest: ratioSafe(costMicrodollars, requestCount),
+      requestsWithoutErrors: Math.max(requestCount - errorCount, 0),
+    };
+  });
+
+  return { auto, manual, unknown };
+}
+
+/**
  * Convert an aggregate value (often returned as a string by Snowflake) to a
  * JS number. Values above `MAX_SAFE_INTEGER` are logged as a warning but still
  * returned so the UI does not crash.
@@ -753,7 +828,16 @@ export const usageAnalyticsRouter = createTRPCRouter({
           COALESCE(SUM(latency_count), 0),
           COALESCE(SUM(${generationTimeCountExpr}), 0),
           COALESCE(SUM(total_tokens), 0),
-          COUNT(DISTINCT kilo_user_id)
+          COUNT(DISTINCT kilo_user_id),
+          ${selectionCostExprSql(0, input.costSource)},
+          ${selectionRequestExprSql(0)},
+          ${selectionErrorExprSql(0)},
+          ${selectionCostExprSql(1, input.costSource)},
+          ${selectionRequestExprSql(1)},
+          ${selectionErrorExprSql(1)},
+          ${selectionCostExprSql(2, input.costSource)},
+          ${selectionRequestExprSql(2)},
+          ${selectionErrorExprSql(2)}
         FROM ${table}
         WHERE ${where.sql()}
       `;
@@ -796,6 +880,12 @@ export const usageAnalyticsRouter = createTRPCRouter({
       const totalTokens = toSafeNumber(row[14]);
       const distinctUsers = toSafeNumber(row[15]);
 
+      const usageSelection: UsageSelectionBreakdown = buildUsageSelectionBreakdown([
+        [row[16], row[17], row[18]],
+        [row[19], row[20], row[21]],
+        [row[22], row[23], row[24]],
+      ]);
+
       return {
         costMicrodollars,
         requestCount,
@@ -821,6 +911,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
         cacheHitRatio: ratioSafe(cacheHitTokens, inputTokens + cacheHitTokens),
         outputInputRatio: ratioSafe(outputTokens, inputTokens),
         effectiveGranularity: meta.effectiveGranularity,
+        usageSelection,
       };
     }),
 

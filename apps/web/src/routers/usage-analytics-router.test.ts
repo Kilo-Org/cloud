@@ -846,7 +846,12 @@ describe('autoModel analytics', () => {
             expect(request.statement).toContain(
               '\n  AND (auto_model NOT IN (?, ?) OR auto_model IS NULL)'
             );
-            expect(request.statement.match(/\bOR\b/g)).toHaveLength(1);
+            // The alias exclusion is the only OR in the WHERE clause. The summary
+            // statement's selection CASE also reads auto_model (with its own ORs),
+            // so scope this check to the WHERE fragment rather than the whole text.
+            expect(
+              request.statement.slice(request.statement.indexOf('FROM')).match(/\bOR\b/g)
+            ).toHaveLength(1);
             expect(request.statement).toContain('\n  AND model NOT IN (?)');
             expect(request.statement).toContain('\n  AND provider NOT IN (?)');
             expect(request.statement).not.toContain(excludedAlias);
@@ -1046,7 +1051,13 @@ describe('autoModel analytics', () => {
         bindings: r.bindings,
       }))
     ).toEqual(defaults);
-    for (const r of defaults) expect(r.statement).not.toContain('auto_model');
+    // The three filter endpoints never mention the alias dimension when no
+    // alias filter is set; the summary always carries it for its selection
+    // split, exercised separately in the `usage selection` describe block.
+    const filterOnly = mockExecuteSnowflakeStatement.mock.calls
+      .map(([r]) => r.statement)
+      .filter(statement => !/COUNT\(DISTINCT\s+kilo_user_id\)/i.test(statement));
+    for (const statement of filterOnly) expect(statement).not.toContain('auto_model');
   });
 
   it.each(['autoModels', 'excludedAutoModels'])(
@@ -1081,4 +1092,146 @@ describe('autoModel analytics', () => {
       ).toBe(false);
     }
   );
+});
+
+describe('usage selection (Auto/manual/unknown split)', () => {
+  beforeEach(() => {
+    jest.resetAllMocks();
+    mockResolveSnowflakeConfig.mockResolvedValue(SNOWFLAKE_CONFIG);
+  });
+
+  // The summary statement's trailing 9 columns are cost/requests/errors for
+  // auto, manual, unknown in that order. Leading 16 columns are filled with
+  // zero so only the trailing cells matter.
+  function summaryRow(selection: [string, string, string][]): string[] {
+    const cells = Array<string>(16).fill('0');
+    for (const [cost, requests, errors] of selection) cells.push(cost, requests, errors);
+    return cells;
+  }
+
+  const CALLS = 1;
+
+  it('emits the selection CASE and sums cost/requests/errors once per bucket', async () => {
+    mockExecuteSnowflakeStatement.mockResolvedValueOnce([
+      summaryRow([
+        ['100', '10', '2'],
+        ['200', '20', '1'],
+        ['300', '30', '0'],
+      ]),
+    ]);
+
+    await caller().getSummary(baseFilters);
+
+    expect(mockExecuteSnowflakeStatement).toHaveBeenCalledTimes(CALLS);
+    const { statement } = mockExecuteSnowflakeStatement.mock.calls[0][0];
+    expect(statement).toContain("model = 'auto-routing/classifier'");
+    expect(statement).toContain("auto_model IN ('kilo-auto/efficient', 'kilo-auto/frontier')");
+    expect(statement).toContain("auto_model IS NULL OR auto_model = ''");
+  });
+
+  it('reports Auto, manual and unknown buckets with derived cost per request and no-error counts', async () => {
+    mockExecuteSnowflakeStatement.mockResolvedValueOnce([
+      summaryRow([
+        ['1000', '10', '2'],
+        ['400', '20', '1'],
+        ['900', '30', '0'],
+      ]),
+    ]);
+
+    const result = await caller().getSummary(baseFilters);
+
+    expect(result.usageSelection).toEqual({
+      auto: {
+        requestCount: 10,
+        costMicrodollars: 1000,
+        errorCount: 2,
+        costPerRequest: 100,
+        requestsWithoutErrors: 8,
+      },
+      manual: {
+        requestCount: 20,
+        costMicrodollars: 400,
+        errorCount: 1,
+        costPerRequest: 20,
+        requestsWithoutErrors: 19,
+      },
+      unknown: {
+        requestCount: 30,
+        costMicrodollars: 900,
+        errorCount: 0,
+        costPerRequest: 30,
+        requestsWithoutErrors: 30,
+      },
+    });
+  });
+
+  it('zero-fills every bucket when Snowflake returns no row', async () => {
+    mockExecuteSnowflakeStatement.mockResolvedValueOnce([]);
+
+    const result = await caller().getSummary(baseFilters);
+
+    expect(result.usageSelection).toEqual({
+      auto: {
+        requestCount: 0,
+        costMicrodollars: 0,
+        errorCount: 0,
+        costPerRequest: 0,
+        requestsWithoutErrors: 0,
+      },
+      manual: {
+        requestCount: 0,
+        costMicrodollars: 0,
+        errorCount: 0,
+        costPerRequest: 0,
+        requestsWithoutErrors: 0,
+      },
+      unknown: {
+        requestCount: 0,
+        costMicrodollars: 0,
+        errorCount: 0,
+        costPerRequest: 0,
+        requestsWithoutErrors: 0,
+      },
+    });
+  });
+
+  it('guards cost per request against a zero-count bucket (no NaN)', async () => {
+    mockExecuteSnowflakeStatement.mockResolvedValueOnce([
+      summaryRow([
+        ['1000', '0', '0'],
+        ['0', '0', '0'],
+        ['0', '0', '0'],
+      ]),
+    ]);
+
+    const result = await caller().getSummary(baseFilters);
+
+    expect(result.usageSelection.auto.costPerRequest).toBe(0);
+    expect(Number.isFinite(result.usageSelection.auto.costPerRequest)).toBe(true);
+  });
+
+  it("won't attribute the classifier row to any bucket (excluded via model)", async () => {
+    const { statement } = await (async () => {
+      mockExecuteSnowflakeStatement.mockResolvedValueOnce([
+        summaryRow([
+          ['0', '0', '0'],
+          ['0', '0', '0'],
+          ['0', '0', '0'],
+        ]),
+      ]);
+      await caller().getSummary(baseFilters);
+      return mockExecuteSnowflakeStatement.mock.calls[0][0];
+    })();
+
+    // The classifier row must be ruled out before any bucket is chosen.
+    expect(statement).toContain("WHEN model = 'auto-routing/classifier' THEN NULL");
+  });
+
+  it('still applies org/second-person auth before querying for the split', async () => {
+    jest.mocked(ensureOrganizationAccess).mockRejectedValue(new TRPCError({ code: 'FORBIDDEN' }));
+    await expect(
+      caller().getSummary({ ...baseFilters, organizationId: PARENT_ORG, viewAs: 'self' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockExecuteSnowflakeStatement).not.toHaveBeenCalled();
+  });
 });

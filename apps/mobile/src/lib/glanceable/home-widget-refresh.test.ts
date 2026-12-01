@@ -117,12 +117,14 @@ function configuredPayload(index: number): NativePayload {
 
 const MINUTE_MS = 60 * 1000;
 
+/** A credential answer the server accepts: the token, valid for a month. */
+function validToken(token: string, now = Date.now()): { token: string; expiresAt: number } {
+  return { token, expiresAt: now + 30 * 86_400_000 };
+}
+
 beforeEach(() => {
   _resetHomeWidgetRefreshForTests();
-  mocks.widgetCredential.mockReset().mockResolvedValue({
-    token: 'widget-token',
-    expiresAt: Date.now() + 30 * 86_400_000,
-  });
+  mocks.widgetCredential.mockReset().mockResolvedValue(validToken('widget-token'));
   mocks.captureException.mockReset();
   mocks.addBreadcrumb.mockReset();
   mocks.configure.mockReset().mockResolvedValue(undefined);
@@ -168,10 +170,7 @@ describe('syncHomeWidgetRefresh', () => {
     expect(mocks.configure).not.toHaveBeenCalled();
 
     bumpAuthEpoch();
-    mocks.widgetCredential.mockResolvedValue({
-      token: 'renewed-token',
-      expiresAt: Date.now() + 30 * 86_400_000,
-    });
+    mocks.widgetCredential.mockResolvedValue(validToken('renewed-token'));
 
     await syncHomeWidgetRefresh(CONTEXT);
 
@@ -198,10 +197,7 @@ describe('syncHomeWidgetRefresh', () => {
     expect(mocks.clear).not.toHaveBeenCalled();
     expect(mocks.configure).not.toHaveBeenCalled();
 
-    mocks.widgetCredential.mockResolvedValue({
-      token: 'unlocked-token',
-      expiresAt: Date.now() + 30 * 86_400_000,
-    });
+    mocks.widgetCredential.mockResolvedValue(validToken('unlocked-token'));
     await syncHomeWidgetRefresh(CONTEXT);
 
     expect(mocks.widgetCredential).toHaveBeenCalledTimes(2);
@@ -263,10 +259,7 @@ describe('syncHomeWidgetRefresh', () => {
     expect(mocks.captureException).not.toHaveBeenCalled();
     expect(mocks.clear).not.toHaveBeenCalled();
 
-    mocks.widgetCredential.mockResolvedValue({
-      token: 'resumed-token',
-      expiresAt: Date.now() + 30 * 86_400_000,
-    });
+    mocks.widgetCredential.mockResolvedValue(validToken('resumed-token'));
     await syncHomeWidgetRefresh(CONTEXT);
 
     expect(mocks.configure).toHaveBeenCalledTimes(1);
@@ -285,10 +278,7 @@ describe('syncHomeWidgetRefresh', () => {
     expect(mocks.addBreadcrumb).toHaveBeenCalledTimes(1);
 
     mocks.orgConfirmationEpoch += 1;
-    mocks.widgetCredential.mockResolvedValue({
-      token: 'restored-token',
-      expiresAt: Date.now() + 30 * 86_400_000,
-    });
+    mocks.widgetCredential.mockResolvedValue(validToken('restored-token'));
 
     await syncHomeWidgetRefresh(CONTEXT);
     expect(mocks.widgetCredential).toHaveBeenCalledTimes(2);
@@ -315,10 +305,7 @@ describe('syncHomeWidgetRefresh', () => {
       tags: { 'error.subsystem': 'home_widget', 'error.operation': 'configure_native_refresh' },
     });
 
-    mocks.widgetCredential.mockResolvedValue({
-      token: 'fresh-token',
-      expiresAt: Date.now() + 30 * 86_400_000,
-    });
+    mocks.widgetCredential.mockResolvedValue(validToken('fresh-token'));
     await syncHomeWidgetRefresh(CONTEXT);
 
     expect(mocks.widgetCredential).toHaveBeenCalledTimes(2);
@@ -354,10 +341,7 @@ describe('syncHomeWidgetRefresh', () => {
     try {
       const now = 1_760_000_000_000;
       vi.setSystemTime(now);
-      mocks.widgetCredential.mockResolvedValue({
-        token: 'wake-token',
-        expiresAt: now + 30 * 86_400_000,
-      });
+      mocks.widgetCredential.mockResolvedValue(validToken('wake-token', now));
 
       // The snapshot was written at `now`, so its native aging boundary is the
       // active cadence after it; only the wake moves between the two cases.

@@ -33,7 +33,8 @@ export function bulkReadinessDeps(
   importContinuity?: ImportContinuity
 ): BulkImportDeps | null {
   if (
-    env.UTS_ACCOUNT_IMPORT_BULK_RECEIVER !== 'on' ||
+    (env.UTS_ACCOUNT_IMPORT_BULK_RECEIVER !== 'on' &&
+      env.UTS_ORGANIZATION_AUTHORITY_HOLD_MODE !== 'on') ||
     env.UTS_AUTHORITY_SYNC_MODE !== 'on' ||
     env.UTS_CREDENTIAL_REMOVAL_SYNC_MODE !== 'on' ||
     env.UTS_AUTHORITY_HOLD_MODE !== 'on' ||

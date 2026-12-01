@@ -24,7 +24,14 @@ export function subjectDeps(
     rpId: config.relyingParty.rpId,
     subjects: work =>
       withIdentityStore(binding.connectionString, context, store =>
-        work(identityStoreSubjects(store, importContinuity, additionalBulkProviders))
+        work(
+          identityStoreSubjects(
+            store,
+            importContinuity,
+            additionalBulkProviders,
+            env.UTS_ORGANIZATION_AUTHORITY_HOLD_MODE === 'on'
+          )
+        )
       ),
     publish: feedPublisher(env, config, context),
   };

@@ -6,6 +6,7 @@ import autoRoutingPolicy from '../../policy/auto-routing.yaml';
 import bouncerPolicy from '../../policy/bouncer.yaml';
 import bouncerWatchPolicy from '../../policy/bouncer-watch.yaml';
 import ciAutoDocsPolicy from '../../policy/ci-auto-docs.yaml';
+import ciCloudAgentE2ePolicy from '../../policy/ci-cloud-agent-e2e.yaml';
 import ciCloudAgentSentryStagingPolicy from '../../policy/ci-cloud-agent-sentry-staging.yaml';
 import ciCloudAgentSentryPolicy from '../../policy/ci-cloud-agent-sentry.yaml';
 import ciCloudCatalogMergePolicy from '../../policy/ci-cloud-catalog-merge.yaml';
@@ -102,6 +103,7 @@ const sources: Record<PolicyFile, string> = {
   'ci-kilo-app-changelog-history.yaml': ciKiloAppChangelogHistoryPolicy,
   'ci-auto-docs.yaml': ciAutoDocsPolicy,
   'ci-kiloclaw-dev-push.yaml': ciKiloclawDevPushPolicy,
+  'ci-cloud-agent-e2e.yaml': ciCloudAgentE2ePolicy,
   'ci-db-migrate.yaml': ciDbMigratePolicy,
   'ci-db-migrate-staging.yaml': ciDbMigrateStagingPolicy,
   'ci-deploy-bouncer.yaml': ciDeployBouncerPolicy,

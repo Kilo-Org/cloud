@@ -37,6 +37,7 @@ import {
   type UserDataExportSecretsEnv,
 } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import type { InternalReceiverEnv } from '@kilocode/worker-utils/internal-service-receiver';
 import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 
 /**
@@ -169,7 +170,8 @@ export type ExportEnv = UserDataExportSecretsEnv & {
   WORKER_ENV?: string;
   /** The UTS feed Worker's `FeedReader` entrypoint; absent until that Worker is deployed. */
   UTS_FEED?: UtsFeedBinding;
-} & WebInternalAuthEnv;
+} & WebInternalAuthEnv &
+  InternalReceiverEnv;
 
 function objectKey(exportId: string): string {
   return `exports/${exportId}/kilo-data-export.jsonl.gz`;

@@ -23,6 +23,10 @@ jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ...(jest.requireActual('@kilocode/web-shared/lib/constants') as object),
   allow_fake_login: true,
 }));
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  ...(jest.requireActual('@kilocode/web-shared/lib/config.server') as object),
+  GOOGLE_CLIENT_ID: 'local-google-registration',
+}));
 jest.mock('@/lib/user', () => ({
   ...(jest.requireActual('@/lib/user') as object),
   createOrUpdateUser: jest.fn(),
@@ -80,6 +84,7 @@ import {
   setAuthActionSinkForTest,
   type AuthActionEvent,
 } from '@/lib/auth/auth-audit';
+import { utsAuthMethodReceipt } from '@/lib/auth/uts-account-import';
 
 const mockCreateOrUpdateUser = jest.mocked(createOrUpdateUser);
 const mockLinkAccountToExistingUser = jest.mocked(linkAccountToExistingUser);
@@ -1235,6 +1240,97 @@ describe('sign-in audit rows', () => {
       session: undefined,
     } as never);
   }
+
+  it('keeps a newer Workspace withdrawal when an older receipt reserves last at the same clock tick', async () => {
+    process.env.UTS_ACCOUNT_IMPORT_RECORD_PROOF = 'on';
+    process.env.UTS_ACCOUNT_IMPORT_LAZY = 'off';
+    const user = await insertTestUser({ google_user_email: 'google-recorder@example.test' });
+    const subject = randomUUID();
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: user.id,
+      provider: 'google',
+      provider_account_id: subject,
+      email: user.google_user_email,
+      avatar_url: '',
+      hosted_domain: 'example.test',
+    });
+    const callback = (hd?: string): SignInParams => {
+      const claims = {
+        sub: subject,
+        iss: 'https://accounts.google.com',
+        email: user.google_user_email,
+        email_verified: true,
+        hd,
+      };
+      return {
+        user: { id: subject, email: claims.email, name: 'Google fixture', image: '' },
+        account: { provider: 'google', providerAccountId: subject, type: 'oauth' },
+        profile: claims,
+      };
+    };
+    const stalled = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const settled = { success: true, user, isNew: false } as const;
+    mockCreateOrUpdateUser
+      .mockImplementationOnce(async () => {
+        stalled.resolve();
+        await release.promise;
+        return settled;
+      })
+      .mockResolvedValueOnce(settled);
+    const older = callback('example.test');
+    const newer = callback();
+    const fixedTime = new Date().toISOString();
+    const clock = jest.spyOn(Date.prototype, 'toISOString').mockReturnValue(fixedTime);
+    const allowReservation = Promise.withResolvers<void>();
+    const transaction = db.transaction.bind(db);
+    const holdReservation = jest
+      .spyOn(db, 'transaction')
+      .mockImplementationOnce((...args) =>
+        allowReservation.promise.then(() => transaction(...args))
+      );
+    setValidTurnstileCookie();
+    const olderResult = signIn(older);
+    try {
+      await stalled.promise;
+      expect(holdReservation).toHaveBeenCalledTimes(1);
+      holdReservation.mockRestore();
+      setValidTurnstileCookie();
+      await expect(signIn(newer)).resolves.toBe(true);
+      await issueSession(newer);
+      const newerReceipt = newer.account && (await utsAuthMethodReceipt(newer.account));
+      expect(newerReceipt).toMatchObject({
+        observedAt: fixedTime,
+        receiptOrder: expect.any(String),
+      });
+      allowReservation.resolve();
+      const olderReceipt = older.account && (await utsAuthMethodReceipt(older.account));
+      if (!olderReceipt?.receiptOrder || !newerReceipt?.receiptOrder)
+        throw Error('Missing receipts');
+      expect(BigInt(olderReceipt.receiptOrder)).toBeGreaterThan(BigInt(newerReceipt.receiptOrder));
+    } finally {
+      holdReservation.mockRestore();
+      allowReservation.resolve();
+      release.resolve();
+      try {
+        await expect(olderResult).resolves.toBe(true);
+        await issueSession(older);
+      } finally {
+        clock.mockRestore();
+      }
+    }
+    expect(
+      await db.query.user_auth_provider.findFirst({
+        where: eq(user_auth_provider.provider_account_id, subject),
+      })
+    ).toMatchObject({
+      uts_import_proof: {
+        provider: 'google',
+        googleHostedDomain: null,
+        verifiedEmail: user.google_user_email,
+      },
+    });
+  });
 
   it('records a sign-in once its session is issued, with the account and only a hash of the email', async () => {
     const { account, callback } = await insertAccountWithGoogleIdentity();

@@ -11,10 +11,23 @@
 import { kiloChatTokenResponseSchema } from '@/lib/kilo-chat/token-schema';
 
 let cachedToken: string | null = null;
-let tokenExpiresAt: number = 0;
+let tokenRefreshAt: number = 0;
 let inflightRequest: Promise<string> | null = null;
 let lastFailedAt: number = 0;
 const RETRY_BACKOFF_MS = 5_000;
+/**
+ * Refresh this fraction of the issued token's lifetime before it expires, bounded by five
+ * minutes. The legacy one-hour token keeps its five-minute buffer; a ten-minute UTS token renews
+ * 100 seconds before expiry instead of on nearly every call.
+ */
+const EARLY_REFRESH_FRACTION = 1 / 6;
+const MAX_EARLY_REFRESH_MS = 5 * 60 * 1000;
+
+/** When to renew a token received at `receivedAt` that expires at `expiresAt`. */
+export function kiloChatRefreshAt(receivedAt: number, expiresAt: number): number {
+  const lifetime = Math.max(0, expiresAt - receivedAt);
+  return expiresAt - Math.min(MAX_EARLY_REFRESH_MS, lifetime * EARLY_REFRESH_FRACTION);
+}
 
 async function fetchToken(): Promise<string> {
   const res = await fetch('/api/kilo-chat/token', { method: 'POST' });
@@ -24,8 +37,9 @@ async function fetchToken(): Promise<string> {
   }
   const data: unknown = await res.json();
   const parsed = kiloChatTokenResponseSchema.parse(data);
+  const receivedAt = Date.now();
   cachedToken = parsed.token;
-  tokenExpiresAt = new Date(parsed.expiresAt).getTime();
+  tokenRefreshAt = kiloChatRefreshAt(receivedAt, new Date(parsed.expiresAt).getTime());
   return parsed.token;
 }
 
@@ -36,14 +50,14 @@ async function fetchToken(): Promise<string> {
  */
 export function clearKiloChatToken(): void {
   cachedToken = null;
-  tokenExpiresAt = 0;
+  tokenRefreshAt = 0;
   lastFailedAt = 0;
   inflightRequest = null;
 }
 
 export async function getKiloChatToken(): Promise<string> {
-  // Return cached token if still fresh (5 min buffer)
-  if (cachedToken && Date.now() < tokenExpiresAt - 5 * 60 * 1000) {
+  // Return the cached token until its lifetime-derived refresh point.
+  if (cachedToken && Date.now() < tokenRefreshAt) {
     return cachedToken;
   }
   // Enforce minimum retry interval after failures to prevent tight retry loops

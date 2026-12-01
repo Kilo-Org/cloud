@@ -5,6 +5,17 @@ import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { JWT_TOKEN_VERSION } from '@kilocode/web-shared/lib/tokens';
 import type { User } from '@kilocode/db/schema';
 
+const mockBrowserSessionSetup = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
+  browserSessionSetup: mockBrowserSessionSetup,
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
+  readBrowserAuthority: jest.fn(),
+}));
+
 let testUser: User;
 
 describe('kiloChat router - getToken', () => {
@@ -36,5 +47,19 @@ describe('kiloChat router - getToken', () => {
     const oneHourMs = 60 * 60 * 1000;
     expect(expiresAtMs).toBeGreaterThanOrEqual(before + oneHourMs - 5_000);
     expect(expiresAtMs).toBeLessThanOrEqual(after + oneHourMs + 5_000);
+  });
+
+  it('with the UTS issuer selected refuses a caller without a live browser session and never falls back to legacy', async () => {
+    process.env.KILO_CHAT_TOKEN_ISSUER = 'uts';
+    try {
+      const caller = await createCallerForUser(testUser.id);
+      await expect(caller.kiloChat.getToken()).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+        message: 'uts_session_stale',
+      });
+      expect(mockBrowserSessionSetup).not.toHaveBeenCalled();
+    } finally {
+      delete process.env.KILO_CHAT_TOKEN_ISSUER;
+    }
   });
 });

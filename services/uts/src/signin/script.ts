@@ -177,12 +177,20 @@ const SCRIPT = `'use strict';
 
   const decide = async approve => {
     const element = document.getElementById('device-user-code');
-    const decision = { user_code: element.dataset.userCode, source: element.dataset.codeSource, approve };
+    const decision = {
+      user_code: element.dataset.userCode,
+      source: element.dataset.codeSource,
+      approval_session: element.dataset.approvalSession,
+      approve,
+    };
     let result = await post(DECISION, decision);
     if (!result.ok && result.data.error === 'gate_required') {
       status('Confirm with your passkey.');
       await assertion('step_up');
       result = await post(DECISION, decision);
+    }
+    if (result.data.error === 'session_changed') {
+      throw new Error('Your sign-in changed. Go back and enter the code again.');
     }
     if (!result.ok) throw failure(result.data);
     return result.data.outcome;

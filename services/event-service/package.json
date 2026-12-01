@@ -4,8 +4,8 @@
   "private": true,
   "scripts": {
     "deploy": "wrangler deploy",
-    "dev": "wrangler dev",
-    "start": "wrangler dev",
+    "dev": "wrangler dev --var USER_BEARER_ACCEPT:legacy-only",
+    "start": "wrangler dev --var USER_BEARER_ACCEPT:legacy-only",
     "test": "vitest run && vitest run --config vitest.node.config.ts",
     "test:watch": "vitest",
     "cf-typegen": "wrangler types",

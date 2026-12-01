@@ -344,6 +344,7 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
   const vars = {
     ...source.vars,
     KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+    RUNTIME_TOKEN_AUDIENCE_MODE: 'combined',
     // The e2e stack validates its models against the fake Worker, which serves
     // the same route shape as the official backend. Production never sets this.
     E2E_MODEL_VALIDATION_BASE_URL: fakeLlmUrl,

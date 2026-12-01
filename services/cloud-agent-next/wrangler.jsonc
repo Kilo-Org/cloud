@@ -62,7 +62,7 @@
     "ENVIRONMENT": "production",
     // Runtime token audiences: `per-destination` mints one token per service;
     // `combined` keeps the earlier multi-audience token as the rollout fallback.
-    "RUNTIME_TOKEN_AUDIENCE_MODE": "combined",
+    "RUNTIME_TOKEN_AUDIENCE_MODE": "per-destination",
     "KILOCODE_BACKEND_BASE_URL": "https://api.kilo.ai",
     "GITHUB_APP_SLUG": "kiloconnect",
     "GITHUB_APP_BOT_USER_ID": "240665456",

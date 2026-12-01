@@ -1,8 +1,8 @@
 # The kilo-code-review-worker Worker (services/code-review-infra/wrangler.jsonc). Production only.
 # It writes a review's status to the web app's /api/internal/code-review-status/{reviewId} with a
 # web:code-review.status-callback token over its `STS` SecretsBroker binding. Production reads the
-# three canonical names from /shared through the same binding. Keep the two workload-local
-# aliases through the rollback window.
+# three canonical names from /shared through the same binding. For supported rollback versions,
+# see services/code-review-infra/README.md, "Production secret rollback".
 workload: kilo-code-review-worker
 environments:
   - production
@@ -10,8 +10,6 @@ identity:
   kind: worker-binding
 secrets:
   - INTERNAL_API_SECRET
-  - CALLBACK_TOKEN_SECRET
-  - BACKEND_AUTH_TOKEN
   - CODE_REVIEW_CALLBACK_TOKEN_SECRET
   - CODE_REVIEW_WORKER_AUTH_TOKEN
 audiences:

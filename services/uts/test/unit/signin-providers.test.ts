@@ -373,6 +373,7 @@ describe('OpenID Connect identity', () => {
         status: 'ok',
         identity: {
           subject: 'user-1',
+          issuer: ISSUER,
           email,
           emailProven: proven,
           workosConnectionId: null,

@@ -292,6 +292,8 @@ export const AccountImportAnswerSchema = z.discriminatedUnion('outcome', [
       'email_taken',
       'passkey_taken',
       'sso_authority_mismatch',
+      'unsupported_provider',
+      'unverified_primary_email',
     ]),
   }),
 ]);

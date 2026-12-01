@@ -97,7 +97,7 @@ it('imports one exact Web subject and refuses email/provider collisions without 
       }
       const imported = await handleInternalRequest(request, pathname, {
         authoritySyncEnabled,
-        bulkImportEnabled: false,
+        bulkRequested: false,
         serviceTokens,
         canary,
         subjects,

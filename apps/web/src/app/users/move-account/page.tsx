@@ -263,7 +263,9 @@ export default async function MoveAccountPage({
           message={`You're still using the same account. You can sign in with ${screen.provider ? providerNames[screen.provider] : 'your previous method'}.`}
         >
           {screen.destination || !flowId ? (
-            <ActionLink href={screen.destination ?? '/profile'}>Continue</ActionLink>
+            <Button asChild>
+              <a href={screen.destination ?? '/profile'}>Continue</a>
+            </Button>
           ) : (
             submit('resume', 'Continue')
           )}

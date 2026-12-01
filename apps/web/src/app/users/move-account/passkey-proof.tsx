@@ -1,12 +1,17 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { startAuthentication } from '@simplewebauthn/browser';
 import { Button } from '@/components/ui/button';
 
 export function GuidedPasskeyProof({ flow }: { flow?: string }) {
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
+  const ready = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false
+  );
 
   async function confirm() {
     setPending(true);
@@ -43,7 +48,7 @@ export function GuidedPasskeyProof({ flow }: { flow?: string }) {
 
   return (
     <>
-      <Button type="button" disabled={pending} onClick={() => void confirm()}>
+      <Button type="button" disabled={!ready || pending} onClick={() => void confirm()}>
         Use your passkey
       </Button>
       {failed && <p role="alert">We couldn't confirm your passkey. Try again.</p>}

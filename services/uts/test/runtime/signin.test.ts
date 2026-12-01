@@ -812,7 +812,8 @@ describe('device verification page', () => {
     expect(html).toContain('Kilo CLI');
     expect(html).toContain('Signed in as <strong>issuer-account@example.test</strong>');
     expect(html).toContain('<form method="post" action="/device/sign-out">');
-    expect(html).toContain('<button type="submit">Not you? Sign out</button>');
+    expect(html).toContain('<button type="submit" id="device-sign-out">Not you? Sign out</button>');
+    expect(html).toContain('<div class="actions" id="device-actions">');
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(html).toContain('Berlin, DE');
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');

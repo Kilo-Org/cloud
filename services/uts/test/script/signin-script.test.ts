@@ -2,6 +2,9 @@ import { setImmediate } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import {
+  appsPage,
+  confirmAppPage,
+  consentPage,
   deviceApprovalPage,
   deviceCodeEntryPage,
   emailLinkLandingPage,
@@ -10,6 +13,7 @@ import {
   signInPage,
   unavailablePage,
 } from '../../src/signin/pages';
+import { codeEntryPage, linkConfirmPage } from '../../src/signin/email/routes';
 import { SIGNIN_SCRIPT_URL, signInScript } from '../../src/signin/script';
 import type { PendingDevice, UserCodeSource } from '../../src/signin/store';
 
@@ -24,21 +28,39 @@ import type { PendingDevice, UserCodeSource } from '../../src/signin/store';
 const RP_ID = 'app.kilo.ai';
 const ISSUER_HOST = 'uts.kiloapps.io';
 
-type Listener = () => Promise<void>;
+type Listener = (event?: FakeEvent) => Promise<void> | void;
+
+type FakeEvent = {
+  submitter: FakeElement | null;
+  defaultPrevented: boolean;
+  preventDefault: () => void;
+};
 
 type FakeElement = {
+  tag: string;
   id: string | null;
   hidden: boolean;
   disabled: boolean;
   textContent: string;
+  name: string;
   value: string;
   passkey: boolean;
   dataset: Record<string, string>;
+  attributes: Map<string, string>;
   listeners: Listener[];
+  submitListeners: Listener[];
+  buttons: FakeElement[];
   submits: number;
   addEventListener: (type: string, listener: Listener) => void;
   submit: () => void;
+  requestSubmit: (submitter: FakeElement | null) => void;
   appendChild: (child: Created) => void;
+  getAttribute: (name: string) => string | null;
+  hasAttribute: (name: string) => boolean;
+  setAttribute: (name: string, value: string) => void;
+  removeAttribute: (name: string) => void;
+  querySelectorAll: (selector: string) => FakeElement[];
+  querySelector: (selector: string) => FakeElement | null;
 };
 
 /** An element the script creates: a form or one of its inputs. */
@@ -75,13 +97,32 @@ function created(tag: string): Created {
   return element;
 }
 
-/** Every start tag of the page, with the attributes the script reads; the body appends to `appended`. */
-function parse(html: string, appended: Created[]): { body: FakeElement; elements: FakeElement[] } {
+function submitEvent(submitter: FakeElement | null): FakeEvent {
+  return {
+    submitter,
+    defaultPrevented: false,
+    preventDefault() {
+      this.defaultPrevented = true;
+    },
+  };
+}
+
+/** Every tag of the page, with the attributes and listeners the script reads; the body appends to `appended`. */
+function parse(
+  html: string,
+  appended: Created[]
+): { body: FakeElement; elements: FakeElement[]; forms: FakeElement[] } {
   const elements: FakeElement[] = [];
+  const forms: FakeElement[] = [];
   let body: FakeElement | null = null;
-  for (const tag of html.matchAll(/<([a-z][a-z0-9]*)\b([^>]*)>/g)) {
+  let currentForm: FakeElement | null = null;
+  for (const tag of html.matchAll(/<(\/?)([a-z][a-z0-9]*)\b([^>]*)>/g)) {
+    if (tag[1] === '/') {
+      if (tag[2] === 'form') currentForm = null;
+      continue;
+    }
     const attributes = new Map<string, string>();
-    for (const attribute of tag[2].matchAll(/([a-z-]+)(?:="([^"]*)")?/g)) {
+    for (const attribute of tag[3].matchAll(/([a-z-]+)(?:="([^"]*)")?/g)) {
       attributes.set(attribute[1], attribute[2] ?? '');
     }
     const dataset: Record<string, string> = {};
@@ -91,32 +132,55 @@ function parse(html: string, appended: Created[]): { body: FakeElement; elements
           value;
       }
     }
-    const listeners: Listener[] = [];
     const element: FakeElement = {
+      tag: tag[2],
       id: attributes.get('id') ?? null,
       hidden: attributes.has('hidden'),
       disabled: false,
       textContent: '',
+      name: attributes.get('name') ?? '',
       value: attributes.get('value') ?? '',
       passkey: attributes.has('data-passkey'),
       dataset,
-      listeners,
+      attributes,
+      listeners: [],
+      submitListeners: [],
+      buttons: [],
       submits: 0,
       addEventListener: (type, listener) => {
-        if (type === 'click') listeners.push(listener);
+        if (type === 'click') element.listeners.push(listener);
+        if (type === 'submit') element.submitListeners.push(listener);
       },
       submit: () => {
         element.submits += 1;
       },
+      requestSubmit: submitter => {
+        for (const listener of element.submitListeners) void listener(submitEvent(submitter));
+      },
       appendChild: child => {
         appended.push(child);
       },
+      getAttribute: name => attributes.get(name) ?? null,
+      hasAttribute: name => attributes.has(name),
+      setAttribute: (name, value) => {
+        attributes.set(name, value);
+      },
+      removeAttribute: name => {
+        attributes.delete(name);
+      },
+      querySelectorAll: selector => (selector === 'button' ? element.buttons : []),
+      querySelector: selector => (selector === 'button' ? (element.buttons[0] ?? null) : null),
     };
+    if (tag[2] === 'form') {
+      currentForm = element;
+      forms.push(element);
+    }
+    if (tag[2] === 'button' && currentForm !== null) currentForm.buttons.push(element);
     elements.push(element);
-    if (tag[1] === 'body') body = element;
+    if (tag[2] === 'body') body = element;
   }
   if (body === null) throw new Error('the page has no body');
-  return { body, elements };
+  return { body, elements, forms };
 }
 
 type Capabilities = Record<string, boolean> | 'no method' | 'no webauthn';
@@ -164,10 +228,16 @@ const OPTIONS_REPLY: Reply = {
   data: { options: { challenge: 'AQID', allowCredentials: [], user: { id: 'AQID', name: 'a' } } },
 };
 
+/** The page `load` hands back, for a test that holds it before it exists. */
+type LoadedPage = {
+  element: (id: string) => FakeElement;
+  click: (id: string) => Promise<void>;
+};
+
 /** Loads `response`'s page in a stand-in browser and runs the script. */
 async function load(response: Response, browser: Browser) {
   const appended: Created[] = [];
-  const { body, elements } = parse(await response.text(), appended);
+  const { body, elements, forms: pageForms } = parse(await response.text(), appended);
   const byId = new Map<string, FakeElement>();
   for (const element of elements) if (element.id !== null) byId.set(element.id, element);
   const requests: { path: string; body: unknown }[] = [];
@@ -176,6 +246,7 @@ async function load(response: Response, browser: Browser) {
   const replacements: string[] = [];
   const assigned: string[] = [];
   const hashListeners: Listener[] = [];
+  const pageshowListeners: Listener[] = [];
   const location = {
     hostname: browser.host ?? ISSUER_HOST,
     pathname: browser.pathname ?? '/authorize',
@@ -202,6 +273,7 @@ async function load(response: Response, browser: Browser) {
     },
     addEventListener: (type: string, listener: Listener) => {
       if (type === 'hashchange') hashListeners.push(listener);
+      if (type === 'pageshow') pageshowListeners.push(listener);
     },
   };
   Object.defineProperty(window, 'sessionStorage', {
@@ -218,8 +290,14 @@ async function load(response: Response, browser: Browser) {
     document: {
       body,
       getElementById: (id: string) => byId.get(id) ?? null,
-      querySelectorAll: (selector: string) =>
-        selector === '[data-passkey]' ? elements.filter(element => element.passkey) : [],
+      querySelectorAll: (selector: string) => {
+        if (selector === '[data-passkey]') return elements.filter(element => element.passkey);
+        if (selector === 'form') return pageForms;
+        if (selector === 'button') return elements.filter(element => element.tag === 'button');
+        if (selector === '[aria-busy]')
+          return elements.filter(element => element.attributes.has('aria-busy'));
+        return [];
+      },
       createElement: created,
     },
     window,
@@ -264,6 +342,19 @@ async function load(response: Response, browser: Browser) {
     for (const listener of hashListeners) await listener();
     await settle();
   };
+  /** A form submission from `id`'s form, with the button that submitted it when named. */
+  const submitForm = async (id: string, submitterId?: string) => {
+    const form = element(id);
+    const event = submitEvent(submitterId === undefined ? null : element(submitterId));
+    for (const listener of form.submitListeners) await listener(event);
+    await settle();
+    return event;
+  };
+  /** The page coming back from the history cache: `pageshow` fires. */
+  const pageShow = async () => {
+    for (const listener of pageshowListeners) await listener();
+    await settle();
+  };
   /** The forms the script built and appended to the body, with their fields. */
   const forms = () =>
     appended.map(form => ({
@@ -277,6 +368,9 @@ async function load(response: Response, browser: Browser) {
     element,
     click,
     changeHash,
+    submitForm,
+    pageShow,
+    hiddenInputs: () => appended.filter(item => item.tag === 'input'),
     forms,
     requests,
     passkeyElements: elements.filter(item => item.passkey),
@@ -481,6 +575,186 @@ describe('device approval on the issuer host', () => {
     expect(page.element('status').textContent).toContain(
       'Your sign-in changed. Go back and enter the code again.'
     );
+    // The code is no longer pending, so neither button offers another decision.
+    expect(page.element('device-approve').disabled).toBe(true);
+    expect(page.element('device-deny').disabled).toBe(true);
+  });
+
+  it('disables both buttons after an approval', async () => {
+    const page = await load(approval('typed'), {
+      capabilities: { relatedOrigins: true },
+      replies: { '/device/decision': [{ status: 200, data: { outcome: 'approved' } }] },
+    });
+    await page.click('device-approve');
+    expect(page.element('status').textContent).toBe(
+      'Device approved. You can return to your device.'
+    );
+    for (const id of ['device-approve', 'device-deny', 'device-sign-out']) {
+      expect(page.element(id).disabled).toBe(true);
+    }
+    expect(page.element('device-actions').getAttribute('aria-busy')).toBe('false');
+  });
+
+  it('disables both buttons after a denial', async () => {
+    const page = await load(approval('typed'), {
+      capabilities: { relatedOrigins: true },
+      replies: { '/device/decision': [{ status: 200, data: { outcome: 'denied' } }] },
+    });
+    await page.click('device-deny');
+    expect(page.element('status').textContent).toBe('Device sign-in denied.');
+    expect(page.element('device-approve').disabled).toBe(true);
+    expect(page.element('device-deny').disabled).toBe(true);
+  });
+
+  it('re-enables both buttons when the failure can be retried', async () => {
+    const page = await load(approval('typed'), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/device/decision': [{ status: 503, data: { error: 'temporarily_unavailable' } }],
+      },
+    });
+    await page.click('device-approve');
+    expect(page.element('status').textContent).toBe(
+      'That did not work: The decision did not go through. Try again in a moment.'
+    );
+    expect(page.element('device-approve').disabled).toBe(false);
+    expect(page.element('device-deny').disabled).toBe(false);
+  });
+
+  it('keeps both buttons disabled when the code is no longer pending', async () => {
+    const page = await load(approval('typed'), {
+      capabilities: { relatedOrigins: true },
+      replies: { '/device/decision': [{ status: 404, data: { error: 'unknown_code' } }] },
+    });
+    await page.click('device-deny');
+    expect(page.element('status').textContent).toContain('unknown or has expired');
+    expect(page.element('device-approve').disabled).toBe(true);
+    expect(page.element('device-deny').disabled).toBe(true);
+  });
+
+  it('disables Deny while Approve waits for its passkey step-up', async () => {
+    const seen: { deny: boolean | null } = { deny: null };
+    const box: { page: LoadedPage | null } = { page: null };
+    const page = await load(approval('typed'), {
+      capabilities: { relatedOrigins: true },
+      get: async () => {
+        seen.deny = box.page === null ? null : box.page.element('device-deny').disabled;
+        throw new DOMException(
+          'The operation either timed out or was not allowed',
+          'NotAllowedError'
+        );
+      },
+      replies: {
+        '/device/decision': [{ status: 403, data: { error: 'gate_required' } }],
+        '/signin/passkey/options': [OPTIONS_REPLY],
+      },
+    });
+    box.page = page;
+    await page.click('device-approve');
+    expect(seen.deny).toBe(true);
+    // The passkey step-up failed, so both buttons offer another attempt.
+    expect(page.element('device-approve').disabled).toBe(false);
+    expect(page.element('device-deny').disabled).toBe(false);
+  });
+});
+
+const app = {
+  consentId: 'consent-1',
+  clientName: 'Example App',
+  clientId: 'https://app.example/client',
+  lines: ['Read your profile'],
+  orgId: null,
+  grantedAt: new Date('2026-11-26T10:00:00Z'),
+};
+
+const consent = (state: 'ask' | 'gate'): Response =>
+  consentPage({
+    clientName: 'Example App',
+    clientId: 'https://app.example/client',
+    lines: [{ scope: 'profile', text: 'Read your profile' }],
+    orgId: null,
+    redirectUri: 'https://app.example/callback',
+    rpId: RP_ID,
+    state,
+  });
+
+describe('one decision per form', () => {
+  const bothMethods = () =>
+    signInPage({
+      returnTo: '/signin/done',
+      clientOrigin: null,
+      rpId: RP_ID,
+      providers: [],
+      email: { turnstileSiteKey: null },
+      sso: true,
+      device: null,
+    });
+
+  it('locks every button of a page form while it posts, and refuses a second submit', async () => {
+    const pages: [string, Response][] = [
+      ['email-form', bothMethods()],
+      ['sso-form', bothMethods()],
+      ['device-code-form', deviceCodeEntryPage(null, null)],
+      ['confirm-app-form', confirmAppPage('Kilo', 'com.kilocode.kiloapp:/oauth/callback')],
+      ['email-code-form', codeEntryPage('user@example.test', true, null, null)],
+      ['email-link-form', linkConfirmPage('a'.repeat(43), 'user@example.test', true, null)],
+      ['withdraw-0', appsPage([app], null)],
+    ];
+    for (const [id, response] of pages) {
+      const page = await load(response, { capabilities: { relatedOrigins: true } });
+      const form = page.element(id);
+      expect((await page.submitForm(id)).defaultPrevented).toBe(false);
+      expect(form.buttons.every(button => button.disabled)).toBe(true);
+      expect(form.getAttribute('aria-busy')).toBe('true');
+      expect((await page.submitForm(id)).defaultPrevented).toBe(true);
+      // The page coming back from the history cache releases the controls.
+      await page.pageShow();
+      expect(form.buttons.every(button => !button.disabled)).toBe(true);
+      expect(form.getAttribute('aria-busy')).toBeNull();
+    }
+  });
+
+  it('disables Allow and Deny together once either is chosen, and keeps the choice', async () => {
+    const page = await load(consent('ask'), { capabilities: { relatedOrigins: true } });
+    await page.submitForm('consent-form', 'consent-deny');
+    expect(page.element('consent-allow').disabled).toBe(true);
+    expect(page.element('consent-deny').disabled).toBe(true);
+    expect(page.element('consent-form').submits).toBe(1);
+    expect(page.hiddenInputs()).toContainEqual(
+      expect.objectContaining({ name: 'decision', value: 'deny' })
+    );
+  });
+
+  it('runs the step-up for Allow, then posts once with both buttons disabled', async () => {
+    const page = await load(consent('gate'), {
+      capabilities: { relatedOrigins: true },
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+    });
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.requests.map(request => request.path)).toEqual([
+      '/signin/passkey/options',
+      '/signin/passkey/verify',
+    ]);
+    expect(page.element('consent-form').submits).toBe(1);
+    expect(page.element('consent-allow').disabled).toBe(true);
+    expect(page.element('consent-deny').disabled).toBe(true);
+  });
+
+  it('re-enables both buttons when the step-up fails', async () => {
+    const page = await load(consent('gate'), {
+      capabilities: { relatedOrigins: true },
+      get: async () => {
+        throw new DOMException(
+          'The operation either timed out or was not allowed',
+          'NotAllowedError'
+        );
+      },
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+    });
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.element('consent-allow').disabled).toBe(false);
+    expect(page.element('consent-deny').disabled).toBe(false);
+    expect(page.element('status').textContent).toMatch(/^That did not work: /);
   });
 });
 

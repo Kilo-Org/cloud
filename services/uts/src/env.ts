@@ -162,9 +162,11 @@ export type Env = {
   UTS_CREDENTIAL_REMOVAL_SYNC_MODE?: string;
   /** `on` enforces the synced SSO domain policy at the account import boundary. */
   UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE?: string;
+  /** Requests bulk receipt; this release refuses it until lifecycle readiness can be proved. */
+  UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
   /**
-   * The one app user id the production account import and read endpoints admit, the same
-   * `UTS_ACCOUNT_IMPORT_CANARY_ID` Web uses. Absent in production refuses both endpoints.
+   * The one app user id the production account read and import admit.
+   * This is the same `UTS_ACCOUNT_IMPORT_CANARY_ID` Web uses.
    */
   UTS_ACCOUNT_IMPORT_CANARY_ID?: string;
   /** Development only: origin of a stand-in Cloudflare API for the local end-to-end run. */

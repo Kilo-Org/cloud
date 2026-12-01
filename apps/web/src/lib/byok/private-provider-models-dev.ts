@@ -1,6 +1,8 @@
 import {
   ByokPrivateModelIdSchema,
+  ByokPrivateModelSchema,
   ByokPrivateProviderReasoningFormatSchema,
+  type ReasoningOption,
   type ByokPrivateModel,
   type ByokPrivateProviderReasoningFormat,
   type CustomLlmApiKind,
@@ -421,6 +423,17 @@ function positiveLimit(value: number | undefined): number | undefined {
 }
 
 /**
+ * The reasoning options models.dev states for a model, as direct BYOK's models.dev sync keeps them
+ * (`toRawModel`), when a private model can store them; otherwise the gateway guesses from the id.
+ */
+function storableReasoningOptions(
+  options: ReasoningOption[] | undefined
+): Pick<ByokPrivateModel, 'reasoning_options'> | undefined {
+  const parsed = ByokPrivateModelSchema.shape.reasoning_options.safeParse(options);
+  return parsed.success && parsed.data ? { reasoning_options: parsed.data } : undefined;
+}
+
+/**
  * An initial private provider configuration from a models.dev provider, for a form to start from.
  * Base URLs may hold `${NAME}` templates (see `placeholders`) or be empty when models.dev does
  * not know the API root. Returns null for a provider that is unknown or has no importable model.
@@ -458,6 +471,8 @@ export async function proposeByokPrivateProviderFromModelsDev(
       ...(normalized.flags && { flags: normalized.flags }),
       context_length: normalized.context_length,
       max_completion_tokens: normalized.max_completion_tokens,
+      ...(normalized.flags?.includes('reasoning') &&
+        storableReasoningOptions(normalized.reasoning_options)),
       ...toRouteOverrides(route, providerRoute),
     };
   });

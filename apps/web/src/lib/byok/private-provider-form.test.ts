@@ -1,5 +1,8 @@
 import { describe, expect, test } from '@jest/globals';
-import { BYOK_PRIVATE_PROVIDER_MAX_MODELS } from '@kilocode/db/schema-types';
+import {
+  BYOK_PRIVATE_PROVIDER_MAX_MODELS,
+  type ByokPrivateProviderDefinition,
+} from '@kilocode/db/schema-types';
 import {
   EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM,
   addToImportSelection,
@@ -9,7 +12,11 @@ import {
   getCatalogModeModelIds,
   getImportCapacity,
   isPrivateModelInCatalogMode,
+  getReasoningOptionEfforts,
+  hasReasoningOptionChoice,
   mergeImportedModels,
+  setReasoningOptionEffort,
+  setReasoningToggleOption,
   suggestCredentialsType,
   sendsPromptCacheKeyOver,
   setPrivateModelFlag,
@@ -107,6 +114,288 @@ describe('buildPrivateProviderDefinition', () => {
         expect.stringMatching(/^Model 2, Context window: /),
       ])
     );
+  });
+});
+
+describe('request options', () => {
+  const provider = {
+    name: 'Gateway',
+    base_url: 'https://x.openai.azure.com/openai/deployments/gpt/chat/completions?api-version=1',
+    api_kinds: ['chat_completions' as const],
+    client_provider: 'openrouter' as const,
+    reasoning_format: 'reasoning-content' as const,
+  };
+  const reasoningModel = { ...MODEL, flags: ['reasoning' as const] };
+
+  function formFor(definition: Record<string, unknown>) {
+    return toPrivateProviderForm({ ...provider, models: [MODEL], ...definition } as never);
+  }
+
+  test('an old definition without request options builds to exactly itself', () => {
+    const definition = {
+      ...provider,
+      models: [{ ...MODEL, name: 'Mine', flags: ['vision' as const] }],
+    };
+
+    const result = buildPrivateProviderDefinition(toPrivateProviderForm(definition));
+
+    expect(result).toEqual({ success: true, data: definition });
+    expect(result.success && Object.keys(result.data).sort()).toEqual(
+      Object.keys(definition).sort()
+    );
+    expect(result.success && Object.keys(result.data.models[0]).sort()).toEqual(
+      ['context_length', 'flags', 'id', 'internal_id', 'max_completion_tokens', 'name'].sort()
+    );
+  });
+
+  test('round-trips provider-level request options', () => {
+    const definition = {
+      ...provider,
+      disable_url_suffix: true,
+      extra_headers: { 'anthropic-version': '2023-06-01', 'x-title': 'Kilo' },
+      extra_body: { top_k: 40, thinking: { type: 'enabled' } },
+      remove_from_body: ['tools.*.function.strict', 'stream_options'],
+      reasoning_effort_map: { xhigh: 'high' as const, max: 'high' as const },
+      models: [MODEL],
+    };
+
+    const form = toPrivateProviderForm(definition);
+
+    expect(form).toMatchObject({
+      disable_url_suffix: true,
+      extra_headers: [
+        { name: 'anthropic-version', value: '2023-06-01' },
+        { name: 'x-title', value: 'Kilo' },
+      ],
+      remove_from_body: 'tools.*.function.strict\nstream_options',
+    });
+    expect(form.models[0]).toMatchObject({
+      disable_url_suffix: null,
+      extra_headers: null,
+      extra_body: null,
+      remove_from_body: null,
+      reasoning_effort_map: null,
+      reasoning_options: null,
+    });
+    expect(buildPrivateProviderDefinition(form)).toEqual({ success: true, data: definition });
+  });
+
+  test('round-trips model-level request options, including overrides that clear the provider', () => {
+    const definition: ByokPrivateProviderDefinition = {
+      ...provider,
+      disable_url_suffix: true,
+      extra_headers: { 'x-title': 'Kilo' },
+      extra_body: { top_k: 40 },
+      remove_from_body: ['stream_options'],
+      reasoning_effort_map: { max: 'high' as const },
+      models: [
+        {
+          ...reasoningModel,
+          disable_url_suffix: false,
+          extra_headers: { 'openai-beta': 'assistants=v2' },
+          extra_body: { top_p: 0.5 },
+          remove_from_body: ['tools.*.function.strict'],
+          reasoning_effort_map: { xhigh: 'high' as const },
+          reasoning_options: [
+            { type: 'effort' as const, values: ['low' as const, 'high' as const] },
+            { type: 'toggle' as const },
+          ],
+        },
+        {
+          ...MODEL,
+          id: 'cleared',
+          extra_headers: {},
+          extra_body: {},
+          remove_from_body: [],
+          reasoning_effort_map: {},
+        },
+      ],
+    };
+
+    expect(buildPrivateProviderDefinition(toPrivateProviderForm(definition))).toEqual({
+      success: true,
+      data: definition,
+    });
+  });
+
+  test('ignores blank rows and lines, and trims', () => {
+    const form = {
+      ...formFor({}),
+      extra_headers: [
+        { name: '', value: '' },
+        { name: ' x-title ', value: ' Kilo ' },
+      ],
+      remove_from_body: '\n  a.b  \n\n',
+      reasoning_effort_map: [{ from: '' as const, to: '' as const }],
+      extra_body: '  ',
+    };
+
+    const result = buildPrivateProviderDefinition(form);
+
+    expect(result.success && result.data).toMatchObject({
+      extra_headers: { 'x-title': 'Kilo' },
+      remove_from_body: ['a.b'],
+    });
+    expect(result.success && result.data).not.toHaveProperty('extra_body');
+    expect(result.success && result.data).not.toHaveProperty('reasoning_effort_map');
+  });
+
+  test('drops reasoning options of a model without the reasoning flag', () => {
+    const form = {
+      ...formFor({}),
+      models: [{ ...toPrivateModelRow(MODEL), reasoning_options: [{ type: 'toggle' as const }] }],
+    };
+
+    const result = buildPrivateProviderDefinition(form);
+
+    expect(result.success && result.data.models[0]).not.toHaveProperty('reasoning_options');
+  });
+
+  test('requires a choice in explicit reasoning options', () => {
+    const row = { ...toPrivateModelRow(reasoningModel), reasoning_options: [] };
+
+    const result = buildPrivateProviderDefinition({ ...formFor({}), models: [row] });
+
+    expect(result).toEqual({
+      success: false,
+      errors: [
+        'Model 1 (my-model), Reasoning options: select an effort or the on/off option, or follow the guess from the model ID',
+      ],
+    });
+  });
+
+  test('reports extra body that is not a JSON object, labelled with its field', () => {
+    const invalid = buildPrivateProviderDefinition({ ...formFor({}), extra_body: '{"a": ' });
+    const array = buildPrivateProviderDefinition({
+      ...formFor({}),
+      models: [{ ...toPrivateModelRow(MODEL), extra_body: '[1]' }],
+    });
+
+    expect(invalid.success).toBe(false);
+    expect(!invalid.success && invalid.errors).toEqual([
+      expect.stringMatching(/^Extra body fields: not valid JSON/),
+    ]);
+    expect(array).toEqual({
+      success: false,
+      errors: [
+        'Model 1 (my-model), Extra body fields: must be a JSON object, such as {"top_k": 40}',
+      ],
+    });
+  });
+
+  test('reports incomplete and duplicate rows', () => {
+    const result = buildPrivateProviderDefinition({
+      ...formFor({}),
+      extra_headers: [
+        { name: 'x-title', value: '' },
+        { name: '', value: 'v' },
+        { name: 'x-title', value: 'a' },
+        { name: 'X-Title', value: 'b' },
+      ],
+      reasoning_effort_map: [
+        { from: 'max', to: '' },
+        { from: 'xhigh', to: 'high' },
+        { from: 'xhigh', to: 'low' },
+      ],
+    });
+
+    expect(!result.success && result.errors).toEqual([
+      'Extra headers: enter a value for x-title',
+      'Extra headers: choose a header name for each value',
+      'Extra headers: X-Title is set more than once',
+      'Reasoning effort map: choose both efforts of each row',
+      'Reasoning effort map: xhigh is mapped more than once',
+    ]);
+  });
+
+  test('gives readable errors for a disallowed header, at both levels', () => {
+    const headers = [{ name: 'Authorization', value: 'Bearer x' }];
+    const provider = buildPrivateProviderDefinition({ ...formFor({}), extra_headers: headers });
+    const model = buildPrivateProviderDefinition({
+      ...formFor({}),
+      models: [{ ...toPrivateModelRow(MODEL), extra_headers: headers }],
+    });
+
+    expect(!provider.success && provider.errors).toEqual([
+      expect.stringMatching(
+        /^Extra headers: Header Authorization is not allowed\. Allowed headers: /
+      ),
+    ]);
+    expect(!model.success && model.errors).toEqual([
+      expect.stringMatching(
+        /^Model 1 \(my-model\), Extra headers: Header Authorization is not allowed\./
+      ),
+    ]);
+  });
+
+  test('gives readable errors for reserved body fields and body paths', () => {
+    const result = buildPrivateProviderDefinition({
+      ...formFor({}),
+      extra_body: '{"user": "x"}',
+      remove_from_body: 'ok\na..b',
+      models: [{ ...toPrivateModelRow(MODEL), extra_body: '{"metadata": {"user_id": "x"}}' }],
+    });
+
+    expect(!result.success && result.errors).toEqual([
+      'Extra body fields: Field user is not allowed',
+      'Remove from body, a..b: Path segments must not be empty',
+      'Model 1 (my-model), Extra body fields: Field metadata.user_id is not allowed',
+    ]);
+  });
+
+  test('explains that a full request URL needs exactly one supported API', () => {
+    const result = buildPrivateProviderDefinition({
+      ...formFor({}),
+      api_kinds: ['chat_completions', 'messages'],
+      disable_url_suffix: true,
+    });
+
+    expect(!result.success && result.errors).toEqual([
+      'Supported APIs: A base URL used as the full request URL supports one API only; select one supported API',
+    ]);
+  });
+
+  test('treats a row with only a request option as touched', () => {
+    const imported = [{ ...MODEL, id: 'imported', internal_id: 'Imported' }];
+    const changes = [
+      { disable_url_suffix: true },
+      { extra_headers: [] },
+      { extra_body: '' },
+      { remove_from_body: '' },
+      { reasoning_effort_map: [] },
+      { reasoning_options: [{ type: 'toggle' as const }] },
+    ];
+
+    for (const change of changes) {
+      expect(mergeImportedModels([{ ...toPrivateModelRow(), ...change }], imported)).toHaveLength(
+        2
+      );
+    }
+  });
+
+  test('edits reasoning options', () => {
+    const efforts = setReasoningOptionEffort([], 'high', true);
+    const both = setReasoningOptionEffort(
+      setReasoningOptionEffort(efforts, 'low', true),
+      'xhigh',
+      true
+    );
+    const withToggle = setReasoningToggleOption(both, true);
+
+    expect(getReasoningOptionEfforts(withToggle)).toEqual(['low', 'high', 'xhigh']);
+    expect(withToggle).toEqual([
+      { type: 'effort', values: ['low', 'high', 'xhigh'] },
+      { type: 'toggle' },
+    ]);
+    expect(setReasoningOptionEffort(withToggle, 'low', false)).toEqual([
+      { type: 'effort', values: ['high', 'xhigh'] },
+      { type: 'toggle' },
+    ]);
+    expect(
+      setReasoningOptionEffort([{ type: 'effort', values: ['default', 'low'] }], 'high', true)
+    ).toEqual([{ type: 'effort', values: ['default', 'low', 'high'] }]);
+    expect(hasReasoningOptionChoice(setReasoningOptionEffort(efforts, 'high', false))).toBe(false);
+    expect(hasReasoningOptionChoice([{ type: 'toggle' }])).toBe(true);
   });
 });
 
@@ -423,6 +712,58 @@ describe('applyModelsDevProposal', () => {
     const [row] = applyModelsDevProposal(stored, { ...proposal, base_url: '' }, []).models;
 
     expect(row.base_url).toBe('');
+  });
+
+  test('resets the full request URL setting and pins it on the models that followed it', () => {
+    const stored = toPrivateProviderForm({
+      name: 'Gateway',
+      base_url: 'https://x.openai.azure.com/openai/deployments/gpt/chat/completions',
+      api_kinds: ['chat_completions'],
+      client_provider: 'openrouter',
+      reasoning_format: 'reasoning-content',
+      disable_url_suffix: true,
+      models: [
+        { ...MODEL, id: 'plain', internal_id: 'plain' },
+        { ...MODEL, id: 'own', internal_id: 'own', disable_url_suffix: false },
+      ],
+    });
+    const form = { ...stored, models: [...stored.models, toPrivateModelRow()] };
+
+    const applied = applyModelsDevProposal(
+      form,
+      { ...proposal, api_kinds: ['chat_completions'] },
+      []
+    );
+
+    expect(applied.disable_url_suffix).toBe(false);
+    expect(applied.models.map(row => row.disable_url_suffix)).toEqual([true, false]);
+  });
+
+  test('keeps the request options of the provider', () => {
+    const form = {
+      ...toPrivateProviderForm(null),
+      extra_headers: [{ name: 'x-title', value: 'Kilo' }],
+      extra_body: '{"top_k": 40}',
+      remove_from_body: 'a.b',
+      reasoning_effort_map: [{ from: 'max' as const, to: 'high' as const }],
+    };
+
+    const applied = applyModelsDevProposal(form, proposal, []);
+
+    expect(applied).toMatchObject({
+      extra_headers: form.extra_headers,
+      extra_body: form.extra_body,
+      remove_from_body: form.remove_from_body,
+      reasoning_effort_map: form.reasoning_effort_map,
+    });
+  });
+
+  test('does not pin the full request URL setting when it stays off', () => {
+    const stored = { ...toPrivateProviderForm(null), models: [toPrivateModelRow(MODEL)] };
+
+    const [row] = applyModelsDevProposal(stored, proposal, []).models;
+
+    expect(row.disable_url_suffix).toBeNull();
   });
 
   test('does not make empty rows count as models', () => {

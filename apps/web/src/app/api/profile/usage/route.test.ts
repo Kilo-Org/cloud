@@ -149,6 +149,7 @@ describe('GET /api/profile/usage', () => {
         queryLabel: 'profile_usage_by_date',
         scope: 'user',
         period: 'all',
+        reason: 'query_failed',
       });
     });
 

@@ -109,6 +109,7 @@ function deps(stub: Stub = {}): InternalDeps & {
   return {
     authoritySyncEnabled: true,
     credentialRemovalEnabled: true,
+    bulkImportEnabled: false,
     serviceTokens: tokens,
     canary: { environment: 'development', appUserId: null },
     subjects,
@@ -262,6 +263,7 @@ describe('admission', () => {
     const answer = await call(post('/internal/subjects/revoke', operationBody(), REVOKE), {
       serviceTokens: tokens,
       authoritySyncEnabled: false,
+      bulkImportEnabled: false,
       canary: { environment: 'development', appUserId: null },
       subjects: null,
     });
@@ -532,6 +534,41 @@ describe('import, authority sync and app events', () => {
           canaryDeps
         )
       ).toMatchObject({ status: 200, body: { outcome: 'imported' } });
+
+      const bulkDeps: InternalDeps = {
+        ...unopened,
+        bulkImportEnabled: true,
+        canary: { environment: 'production', appUserId: null },
+      };
+      expect(
+        await call(
+          post('/internal/accounts/import', importBody, 'web uts:accounts.import'),
+          bulkDeps
+        )
+      ).toEqual({
+        status: 503,
+        retryAfter: '60',
+        body: { error: 'bulk_import_not_ready' },
+      });
+      expect(
+        await call(
+          post(
+            '/internal/accounts/import',
+            { ...importBody, app_user_id: canaryId },
+            'web uts:accounts.import'
+          ),
+          { ...canaryDeps, bulkImportEnabled: true }
+        )
+      ).toMatchObject({ status: 200, body: { outcome: 'imported' } });
+      expect(
+        await call(post('/internal/accounts/import', importBody, 'web uts:accounts.import'), {
+          ...bulkDeps,
+          authoritySyncEnabled: false,
+        })
+      ).toMatchObject({ status: 503 });
+      expect(
+        await call(post('/internal/accounts/import', importBody, 'web uts:accounts.read'), bulkDeps)
+      ).toMatchObject({ status: 403 });
 
       // Outside production the import admits any account id, as before.
       expect(

@@ -217,3 +217,43 @@ describe('FlashList RecyclerViewManager layout reads past the layout table', () 
     expect(() => manager.getLayout(5)).toThrow('index out of bounds, not enough layouts');
   });
 });
+
+describe('FlashList viewability after the layout table shrinks', () => {
+  it('reports a removed row as nonvisible when interaction revisits stale indices', () => {
+    const data = rows(2);
+    const onViewableItemsChanged =
+      vi.fn<NonNullable<RecyclerViewProps<Row>['onViewableItemsChanged']>>();
+    const props: RecyclerViewProps<Row> = {
+      data,
+      renderItem: () => null,
+      keyExtractor: row => row.key,
+      viewabilityConfig: { minimumViewTime: 0 },
+      onViewableItemsChanged,
+    };
+    const manager = new RecyclerViewManager(props);
+    manager.updateLayoutParams({ width: 320, height: 600 }, 0);
+    manager.modifyChildrenLayout(
+      data.map((_, index) => ({ index, dimensions: { width: 320, height: 50 } })),
+      data.length
+    );
+    manager.computeItemViewability();
+    expect(onViewableItemsChanged).toHaveBeenCalledWith({
+      viewableItems: [
+        expect.objectContaining({ key: 'row-0', isViewable: true }),
+        expect.objectContaining({ key: 'row-1', isViewable: true }),
+      ],
+      changed: [
+        expect.objectContaining({ key: 'row-0', isViewable: true }),
+        expect.objectContaining({ key: 'row-1', isViewable: true }),
+      ],
+    });
+
+    manager.updateProps({ ...props, data: data.slice(0, 1) });
+    manager.modifyChildrenLayout([], 1);
+    manager.recordInteraction();
+    expect(onViewableItemsChanged).toHaveBeenLastCalledWith({
+      viewableItems: [expect.objectContaining({ key: 'row-0', isViewable: true })],
+      changed: [expect.objectContaining({ index: 1, isViewable: false })],
+    });
+  });
+});

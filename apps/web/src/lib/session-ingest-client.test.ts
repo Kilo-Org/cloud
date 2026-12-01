@@ -1199,6 +1199,8 @@ describe('bounded upstream budget', () => {
     expect(JSON.parse(line)).toEqual({
       type: 'session_ingest_timeout',
       route: '/api/session/:sessionId/messages',
+      stage: 'fetch_headers',
+      budget: 'control_plane_upstream',
       durationMs: expect.any(Number),
       outcome: 'timeout',
     });

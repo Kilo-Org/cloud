@@ -275,7 +275,7 @@ it('imports one exact Web subject and refuses email/provider collisions without 
     { authoritySyncEnabled: true, serviceTokens, canary, subjects }
   );
   expect(overCapResponse?.status).toBe(400);
-  expect((await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [overCapUser])).rows).toEqual(
-    []
-  );
+  expect(
+    (await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [overCapUser])).rows
+  ).toEqual([]);
 });

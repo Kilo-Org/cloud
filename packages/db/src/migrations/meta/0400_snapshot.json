@@ -1,5 +1,5 @@
 {
-  "id": "e594550a-6fbd-4455-92d6-fa7deb186eb0",
+  "id": "86545bdf-7ddd-468b-bf19-2fe4b6fd0913",
   "prevId": "aba13399-3c3f-463f-b898-fcca3a5a4156",
   "version": "7",
   "dialect": "postgresql",
@@ -44759,6 +44759,34 @@
           "primaryKey": false,
           "notNull": true,
           "default": false
+        },
+        "candidate_count": {
+          "name": "candidate_count",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "eligible_count": {
+          "name": "eligible_count",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "queued_count": {
+          "name": "queued_count",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "refusal_counts": {
+          "name": "refusal_counts",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
         }
       },
       "indexes": {},

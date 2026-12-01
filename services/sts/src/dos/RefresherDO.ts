@@ -1,5 +1,5 @@
 import { WorkloadNameSchema } from '@kilocode/sts-contracts';
-import { DEFAULT_DO_RETRY_CONFIG, withDORetry } from '@kilocode/worker-utils';
+import { withDORetry } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
 import { eq } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
@@ -18,7 +18,6 @@ import {
 import {
   BACKOFF_BASE_MS,
   BACKOFF_CAP_MS,
-  BUNDLE_OBJECT_DEADLINE_MS,
   POLICY_CHANGE_REFRESH_DELAY_MS,
   REFRESH_INTERVAL_MS,
   RELAY_DELAY_MS,
@@ -31,19 +30,17 @@ import { loadOrCreateKey } from '../crypto/key-store';
 import * as schema from '../db/refresher-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { InfisicalClient, type ManagerFolder } from '../infisical/client';
-import { signManagerAssertionForFill } from '../infisical/sign-manager-assertion';
 import { policyIndex } from '../policy';
 import type { PolicyIndex, PolicySnapshotEntry } from '../policy/load';
 import { PolicySnapshotSchema, bundleFolder, type Policy } from '../policy/schema';
 import {
   BuildBundleRequestSchema,
   legacyBundle,
-  supportsBundleProtocolV2,
   type BuildBundleRequest,
   type FillResult,
   type VersionedWorkloadBundle,
 } from '../types';
-import { getBundleStub } from './stubs';
+import { getBundleStub, getSignerStub } from './stubs';
 
 type RefresherDatabase = DrizzleSqliteDODatabase<typeof schema>;
 
@@ -128,8 +125,8 @@ function errorName(error: unknown): string {
  * policy and pushes it to that workload's object. Concurrent reads, including the logins they need,
  * merge into one. It also owns the policy-change and refused-reference audit events. A stub can
  * call every prototype method, so everything but `ensureStarted`, `webhookSecret`,
- * `requestWebhookRefresh`, `buildBundle`, `refreshAll` and `alarm` is ECMAScript-private: no
- * caller reaches the folder seal key or the manager's folders.
+ * `requestWebhookRefresh`, `buildBundle`, `buildBundleV2`, `refreshAll` and `alarm` is
+ * ECMAScript-private: no caller reaches the folder seal key or the manager's folders.
  */
 export class RefresherDO extends DurableObject<Env> {
   /** The policies this object serves; a test fixture's subclass sets its own. */
@@ -152,7 +149,11 @@ export class RefresherDO extends DurableObject<Env> {
     this.#stream = `sts:${this.#config.environment}:refresher`;
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     this.#client = new InfisicalClient(this.#config.manager, () =>
-      signManagerAssertionForFill(this.env, this.#config)
+      withDORetry(
+        () => getSignerStub(this.env, this.#config),
+        stub => stub.signManagerToken(),
+        'sts.signManagerToken'
+      )
     );
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.#db, migrations);
@@ -188,10 +189,6 @@ export class RefresherDO extends DurableObject<Env> {
     const now = Date.now();
     this.#requestEarlyRefresh(now, WEBHOOK_MERGE_WINDOW_MS);
     await this.#scheduleAlarm(now, false);
-  }
-
-  async bundleProtocolVersion(): Promise<2> {
-    return 2;
   }
 
   async buildBundle(workload: string): Promise<FillResult> {
@@ -515,31 +512,22 @@ export class RefresherDO extends DurableObject<Env> {
   }
 
   async #pushAll(view: ManagerView): Promise<void> {
-    const deadlineAt = Date.now() + BUNDLE_OBJECT_DEADLINE_MS;
     await Promise.all(
       this.#policies.forEnvironment(this.#config.environment).map(async policy => {
         const bundle = await this.#bundleFor(policy, view, false);
         // A CI policy before the first `/ci` read that succeeded: its object keeps what it has.
         if (bundle === null) return;
         try {
-          const getStub = () => getBundleStub(this.env, this.#config, policy.workload);
-          const versioned = await supportsBundleProtocolV2(getStub, deadlineAt);
+          const snapshot = legacyBundle(bundle);
           const status = await withDORetry(
-            getStub,
+            () => getBundleStub(this.env, this.#config, policy.workload),
             async stub => {
-              const result = versioned
-                ? await stub.putBundleV2(bundle)
-                : await stub.putBundle(legacyBundle(bundle));
+              const result = await stub.putBundle(snapshot);
               const status = result.status;
               (result as Partial<Disposable>)[Symbol.dispose]?.();
               return status;
             },
-            versioned ? 'sts.putBundleV2' : 'sts.putBundle',
-            {
-              ...DEFAULT_DO_RETRY_CONFIG,
-              maxAttempts: versioned ? DEFAULT_DO_RETRY_CONFIG.maxAttempts : 1,
-              scope: { deadlineAt },
-            }
+            'sts.bundle.put'
           );
           if (status === 'mismatch') {
             console.error('sts: bundle push addressed the wrong object', {

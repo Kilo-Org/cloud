@@ -6,12 +6,7 @@ import type { BundleDO } from '../../src/dos/BundleDO';
 import { backoffDelayMs, RefresherDO } from '../../src/dos/RefresherDO';
 import { getBundleStub, getRefresherStub, getSignerStub } from '../../src/dos/stubs';
 import { loadPolicies } from '../../src/policy/load';
-import {
-  WorkloadBundleSchema,
-  type FillResult,
-  type VersionedWorkloadBundle,
-  type WorkloadBundle,
-} from '../../src/types';
+import { WorkloadBundleSchema, type FillResult, type WorkloadBundle } from '../../src/types';
 import { installManager, secret, stubOfflineNetwork, type MockSecret } from './manager';
 import { resetBundleObject, resetRefresherObject } from './reset';
 import { config, env } from './test-env';
@@ -68,11 +63,6 @@ async function o11yBundle() {
   const result = await getBundleStub(env, config, 'o11y').getBundle('o11y', 'staging', {});
   if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
   return result;
-}
-
-let fillId = 0;
-function buildBundle(refresher: Pick<RefresherDO, 'buildBundleV2'>, workload: string) {
-  return refresher.buildBundleV2({ workload, fillId: ++fillId });
 }
 
 describe('manager login', () => {
@@ -182,7 +172,7 @@ describe('manager reads', () => {
       '"shared-1"',
       '"workloads-1"',
     ]);
-    const built = await buildBundle(refresher, 'o11y');
+    const built = await refresher.buildBundle('o11y');
     if (built.status !== 'built') throw new Error('expected a built bundle');
     expect(built.bundle.secrets.O11Y_CF_AE_API_TOKEN?.value).toBe('ae-token');
     expect(built.bundle.stale).toBe(false);
@@ -209,7 +199,7 @@ describe('manager reads', () => {
       state.storage.sql.exec(`CREATE TRIGGER interrupt_snapshot BEFORE INSERT ON manager_folder
         WHEN NEW.folder = '/shared' BEGIN SELECT RAISE(ABORT, 'snapshot interrupted'); END`);
     });
-    const request = { workload: 'o11y', fillId: ++fillId };
+    const request = { workload: 'o11y', fillId: 1 };
     await expect(Promise.resolve(refresher.buildBundleV2(request))).rejects.toThrow(
       'snapshot interrupted'
     );
@@ -232,90 +222,18 @@ describe('manager reads', () => {
     expect(manager.loginBodies).toHaveLength(1);
     expect(manager.reads).toHaveLength(3);
 
-    expect(await buildBundle(restarted, 'o11y')).toMatchObject({ status: 'built' });
+    expect(await restarted.buildBundleV2({ ...request, fillId: 2 })).toMatchObject({
+      status: 'built',
+      bundle: { generation: expect.any(Number) },
+    });
     expect(manager.reads).toHaveLength(6);
   });
 
-  it.each(['newer push', 'rollback'] as const)(
-    'preserves a committed replica after a lost v2 push reply (%s)',
-    async afterLostReply => {
-      const manager = installManager({ secrets: MANAGER });
-      const attempts: Array<{
-        stub: DurableObjectStub<BundleDO>;
-        bundle: VersionedWorkloadBundle;
-      }> = [];
-      const legacy = vi.fn();
-      await runInDurableObject(getRefresherStub(env, config), async (_instance, state) => {
-        const namespace = new Proxy(env.STS_BUNDLE_DO, {
-          get(target, property) {
-            if (property !== 'getByName') return Reflect.get(target, property);
-            return (name: string) => {
-              const stub = target.getByName(name);
-              if (name !== 'staging:o11y') return stub;
-              return new Proxy(stub, {
-                get(target, property) {
-                  if (property === 'putBundle') return legacy;
-                  if (property !== 'putBundleV2') return Reflect.get(target, property);
-                  return async (bundle: VersionedWorkloadBundle) => {
-                    attempts.push({ stub, bundle });
-                    const attempt = attempts.length;
-                    if (attempt === 2) {
-                      if (afterLostReply === 'rollback') {
-                        throw new TypeError(
-                          'The RPC receiver does not implement the method "putBundleV2".'
-                        );
-                      }
-                      manager.setSecrets([
-                        ...MANAGER.filter(entry => entry.name !== 'O11Y_CF_AE_API_TOKEN'),
-                        secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'rotated', {
-                          version: 2,
-                        }),
-                      ]);
-                      await refresher.refreshAll();
-                    }
-                    const result = await target.putBundleV2(bundle);
-                    if (attempt === 1) {
-                      expect(result.status).toBe('stored');
-                      (result as Partial<Disposable>)[Symbol.dispose]?.();
-                      throw Object.assign(new Error('replica reply lost'), { retryable: true });
-                    }
-                    if (attempt === 2) expect(result.status).toBe('superseded');
-                    if (attempt === 3) expect(result.status).toBe('stored');
-                    return result;
-                  };
-                },
-              });
-            };
-          },
-        });
-        const refresher = new RefresherDO(state, { ...env, STS_BUNDLE_DO: namespace });
-        await refresher.refreshAll();
-      });
-
-      expect(legacy).not.toHaveBeenCalled();
-      expect(attempts).toHaveLength(afterLostReply === 'rollback' ? 2 : 3);
-      expect(attempts[0]?.stub).not.toBe(attempts[1]?.stub);
-      expect(attempts[1]?.bundle).toEqual(attempts[0]?.bundle);
-      if (afterLostReply === 'newer push') {
-        expect(attempts[2]?.bundle.generation).toBeGreaterThan(attempts[1]?.bundle.generation ?? 0);
-        expect((await o11yBundle()).secrets.O11Y_CF_AE_API_TOKEN).toEqual({
-          value: 'rotated',
-          version: 2,
-        });
-      } else {
-        expect((await o11yBundle()).secrets.O11Y_CF_AE_API_TOKEN).toEqual({
-          value: 'ae-token',
-          version: 1,
-        });
-      }
-    }
-  );
-
   it.each(['accepted', 'lost reply'] as const)(
-    'sends one generation-less push to an old replica (%s)',
+    'sends generation-less pushes and preserves legacy recovery (%s)',
     async outcome => {
       installManager({ secrets: MANAGER });
-      const legacyCalls: WorkloadBundle[] = [];
+      const legacyCalls: Array<{ stub: DurableObjectStub<BundleDO>; bundle: WorkloadBundle }> = [];
       const versioned = vi.fn();
       await runInDurableObject(getRefresherStub(env, config), async (_instance, state) => {
         const namespace = new Proxy(env.STS_BUNDLE_DO, {
@@ -326,19 +244,12 @@ describe('manager reads', () => {
               if (name !== 'staging:o11y') return stub;
               return new Proxy(stub, {
                 get(stub, method) {
-                  if (method === 'bundleProtocolVersion') {
-                    return async () => {
-                      throw new TypeError(
-                        'The RPC receiver does not implement the method "bundleProtocolVersion".'
-                      );
-                    };
-                  }
                   if (method === 'putBundleV2') return versioned;
                   if (method !== 'putBundle') return Reflect.get(stub, method);
                   return async (bundle: WorkloadBundle) => {
-                    legacyCalls.push(bundle);
+                    legacyCalls.push({ stub, bundle });
                     const result = await stub.putBundle(WorkloadBundleSchema.parse(bundle));
-                    if (outcome === 'accepted') return result;
+                    if (outcome === 'accepted' || legacyCalls.length > 1) return result;
                     expect(result.status).toBe('stored');
                     (result as Partial<Disposable>)[Symbol.dispose]?.();
                     throw Object.assign(new Error('legacy push reply lost'), { retryable: true });
@@ -352,8 +263,12 @@ describe('manager reads', () => {
       });
 
       expect(versioned).not.toHaveBeenCalled();
-      expect(legacyCalls).toHaveLength(1);
-      expect(legacyCalls[0]).not.toHaveProperty('generation');
+      expect(legacyCalls).toHaveLength(outcome === 'accepted' ? 1 : 2);
+      expect(legacyCalls[0]?.bundle).not.toHaveProperty('generation');
+      if (outcome === 'lost reply') {
+        expect(legacyCalls[1]?.stub).not.toBe(legacyCalls[0]?.stub);
+        expect(legacyCalls[1]?.bundle).toEqual(legacyCalls[0]?.bundle);
+      }
       const stored = await runInDurableObject(
         getBundleStub(env, config, 'o11y'),
         (_instance, state) => state.storage.sql.exec('SELECT workload FROM bundle').toArray()
@@ -624,7 +539,7 @@ secrets: [CI_RELEASE_KEY]
     manager.setFolderStatus('/ci', 403);
     const ci = await withCiPolicy(async refresher => {
       await refresher.refreshAll();
-      return await buildBundle(refresher, 'ci-release');
+      return await refresher.buildBundle('ci-release');
     });
 
     expect(ci).toEqual({ status: 'unavailable' });
@@ -637,7 +552,7 @@ secrets: [CI_RELEASE_KEY]
     manager.setFolderStatus('/ci', 200);
     const filled = await withCiPolicy(async refresher => {
       await refresher.refreshAll();
-      return await buildBundle(refresher, 'ci-release');
+      return await refresher.buildBundle('ci-release');
     });
     if (filled.status !== 'built') throw new Error(`expected a built bundle, got ${filled.status}`);
     expect(filled.bundle.stale).toBe(false);
@@ -652,7 +567,7 @@ secrets: [CI_RELEASE_KEY]
     const fills = await withCiPolicy(async refresher => {
       const results: FillResult[] = [];
       for (let request = 0; request < 5; request += 1) {
-        results.push(await buildBundle(refresher, 'ci-release'));
+        results.push(await refresher.buildBundle('ci-release'));
       }
       return results;
     });
@@ -667,7 +582,7 @@ secrets: [CI_RELEASE_KEY]
         Date.now() - 4 * 60 * 1000 - 1
       );
     });
-    await withCiPolicy(refresher => buildBundle(refresher, 'ci-release'));
+    await withCiPolicy(refresher => refresher.buildBundle('ci-release'));
     expect(manager.reads.filter(read => read.folder === '/ci')).toHaveLength(2);
   });
 
@@ -678,7 +593,7 @@ secrets: [CI_RELEASE_KEY]
     manager.setFolderStatus('/ci', 403);
     const filled = await withCiPolicy(async refresher => {
       await refresher.refreshAll();
-      return await buildBundle(refresher, 'ci-release');
+      return await refresher.buildBundle('ci-release');
     });
     if (filled.status !== 'built') throw new Error(`expected a built bundle, got ${filled.status}`);
     expect(filled.bundle.stale).toBe(true);

@@ -23,12 +23,7 @@ import { IdentityVerifier } from '../../../src/identity/verify';
 import { workloadPolicyHash } from '../../../src/policy';
 import { loadPolicies } from '../../../src/policy/load';
 import type { MintAuthority } from '../../../src/tokens/mint';
-import type {
-  BuildBundleRequest,
-  FillResult,
-  VersionedWorkloadBundle,
-  WorkloadBundle,
-} from '../../../src/types';
+import type { FillResult, WorkloadBundle } from '../../../src/types';
 import { createProvider, providerFetch, signToken } from '../../worker/support';
 
 export { BundleDO, DenialDO, DeployTokenDO, LeaseDO } from '../../../src/index';
@@ -194,7 +189,7 @@ async function buildSlowBundle(workload: string): Promise<WorkloadBundle> {
   };
 }
 
-// No capability or v2 method: the caller must handle workerd's actual RPC lookup error.
+// The receiver exposes only the legacy fill method.
 export class LegacyRefresherDO extends DurableObject<ProbeEnv> {
   async buildBundle(workload: string): Promise<FillResult> {
     return { status: 'built', bundle: await buildSlowBundle(WorkloadNameSchema.parse(workload)) };
@@ -220,10 +215,8 @@ export class RefresherDO extends StsRefresherDO {
     return await slowCall(calls.webhook, () => super.webhookSecret());
   }
 
-  override async buildBundleV2({
-    workload,
-  }: BuildBundleRequest): Promise<FillResult<VersionedWorkloadBundle>> {
-    return { status: 'built', bundle: { ...(await buildSlowBundle(workload)), generation: 0 } };
+  override async buildBundle(workload: string): Promise<FillResult> {
+    return { status: 'built', bundle: await buildSlowBundle(workload) };
   }
 }
 

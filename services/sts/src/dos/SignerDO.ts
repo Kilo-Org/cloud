@@ -103,11 +103,8 @@ export class SignerDO extends DurableObject<Env> {
       .sign(signing.key);
   }
 
-  async getJwks(
-    probe?: 'manager-assertion-v1'
-  ): Promise<ManagerJwks & { managerAssertionVersion?: 1 }> {
-    const { jwks } = this.#requireSigning();
-    return probe === 'manager-assertion-v1' ? { ...jwks, managerAssertionVersion: 1 } : jwks;
+  async getJwks(): Promise<ManagerJwks> {
+    return this.#requireSigning().jwks;
   }
 
   #managerJwt(signing: SigningState): SignJWT {

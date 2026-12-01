@@ -122,8 +122,8 @@ async function signWith(loaded: Loaded, claims: SignableClaims): Promise<string>
 /**
  * One of the 16 UTS token signers (design 5.7). It generates its own Ed25519 keys and keeps them
  * in its own storage. Workers RPC exposes every public method of the class, so the only public
- * members are `publicKeys`, `sign`, `signMany`, `committedSigningStatus`, `signCommittedBatch`,
- * `removeKid` and the platform's `alarm`; the signing key is never sent over RPC.
+ * members are `publicKeys`, `sign`, `signMany`, `signCommittedBatch`, `removeKid` and the platform's
+ * `alarm`; the signing key is never sent over RPC.
  * An alarm rotates the signing key every 30 days, creates the next key at each rotation, and drops
  * a retired key once its window ends.
  */
@@ -183,11 +183,7 @@ export class UtsSignerDO extends DurableObject<Env> {
     return await this.#withPublishedKey(kid, () => ({ status: 'signed', kid, tokens }) as const);
   }
 
-  committedSigningStatus(): 'supported' | 'misconfigured' {
-    return this.#phase.status === 'ready' ? 'supported' : 'misconfigured';
-  }
-
-  /** A distinct RPC prevents older signers from ignoring the receipt contract during an update. */
+  /** Signs a committed issuance with a short-lived encrypted receipt for exact retries. */
   async signCommittedBatch(
     claims: unknown,
     continuation: SigningContinuation

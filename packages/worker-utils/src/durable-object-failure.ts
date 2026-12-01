@@ -78,12 +78,3 @@ export function isDurableObjectRetryDeadline(error: unknown): boolean {
     typeof error === 'object' && error !== null && 'name' in error && error.name === 'TimeoutError'
   );
 }
-
-/** Compatibility probes may fall back only when the receiver explicitly lacks that RPC. */
-export function isMissingDurableObjectMethod(error: unknown, method: string): boolean {
-  return (
-    error instanceof TypeError &&
-    (error.message === `The RPC receiver does not implement the method "${method}".` ||
-      error.message === `The RPC receiver does not implement "${method}".`)
-  );
-}

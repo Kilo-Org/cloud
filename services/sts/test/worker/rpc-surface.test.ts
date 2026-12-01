@@ -40,7 +40,7 @@ type Surface = {
 const surfaces: Record<string, Surface> = {
   BundleDO: {
     prototype: BundleDO.prototype,
-    rpc: ['alarm', 'bundleProtocolVersion', 'getBundle', 'putBundle', 'putBundleV2'],
+    rpc: ['alarm', 'getBundle', 'putBundle', 'putBundleV2'],
     stub: () => getBundleStub(env, config, 'o11y'),
     internal: [['bundleKeys', []]],
   },
@@ -50,7 +50,6 @@ const surfaces: Record<string, Surface> = {
       'alarm',
       'buildBundle',
       'buildBundleV2',
-      'bundleProtocolVersion',
       'ensureStarted',
       'refreshAll',
       'requestWebhookRefresh',

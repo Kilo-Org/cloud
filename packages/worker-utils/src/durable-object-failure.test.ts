@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import {
   isTransientDurableObjectFailure,
   isDurableObjectRetryDeadline,
-  isMissingDurableObjectMethod,
   isNetworkConnectionLost,
 } from './durable-object-failure.js';
 
@@ -111,34 +110,5 @@ describe('isDurableObjectRetryDeadline', () => {
 
   it('does not treat an ordinary error as a deadline', () => {
     expect(isDurableObjectRetryDeadline(new Error('boom'))).toBe(false);
-  });
-});
-
-describe('isMissingDurableObjectMethod', () => {
-  it.each(['the method ', ''])('accepts the exact receiver error with prefix %j', prefix => {
-    expect(
-      isMissingDurableObjectMethod(
-        new TypeError(`The RPC receiver does not implement ${prefix}"capabilities".`),
-        'capabilities'
-      )
-    ).toBe(true);
-  });
-
-  it('does not mistake a transport error, another method, or a generic error for absence', () => {
-    expect(isMissingDurableObjectMethod(new TypeError('Network connection lost.'), 'probe')).toBe(
-      false
-    );
-    expect(
-      isMissingDurableObjectMethod(
-        new TypeError('The RPC receiver does not implement "write".'),
-        'probe'
-      )
-    ).toBe(false);
-    expect(
-      isMissingDurableObjectMethod(
-        new Error('The RPC receiver does not implement "probe".'),
-        'probe'
-      )
-    ).toBe(false);
   });
 });

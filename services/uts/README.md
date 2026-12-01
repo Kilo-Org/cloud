@@ -52,9 +52,9 @@ Each object:
 
 - generates its own Ed25519 keys and keeps them in its KV storage, one record, never in SQL rows
   (a trace would record bound SQL values);
-- exposes only its RPC methods `publicKeys`, `sign`, `signMany` and `removeKid` and the platform's
+- exposes only `publicKeys`, `sign`, `signMany`, `signCommittedBatch`, `removeKid` and the platform's
   `alarm`. Workers RPC serves every public method of the class, so every other member is
-  `#`-private, and no RPC method returns or accepts a private key (`test/runtime/signer.test.ts`
+  `#`-private, and no RPC method returns or accepts a signing key (`test/runtime/signer.test.ts`
   calls the other members through a stub and expects each call to fail);
 - refuses to create keys under any other name or in any other jurisdiction than its environment's,
   and refuses stored keys in any object but that signer's object of its environment: the id must
@@ -2290,10 +2290,10 @@ token a thief replaced still revokes the thief's chain (`test/db/oauth-grants.te
 "third-party reuse detection"). First-party grants do not rotate; their DPoP key is the sender
 constraint.
 
-The signer can recover one retryable transport failure while the original third-party exchange
-or refresh request is still in flight. It resumes signing the same committed issuance; it does
-not resubmit the code or refresh token to Postgres or relax the reuse rule. A client that lost the
-HTTP response still needs to authorize again.
+The mint still calls `signMany`. It can switch third-party exchanges and refreshes to retrying
+the same committed issuance only after the release that adds `signCommittedBatch` is live on
+all signers and is the rollback floor. A client that loses the HTTP response still needs to
+authorize again.
 
 ### Hot-path index probes
 

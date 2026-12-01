@@ -74,12 +74,7 @@ import {
 } from '../third-party/clients';
 import { consentStep, handleAppsPage } from '../third-party/consent';
 import { type ThirdPartyAccess, thirdPartyAccess } from '../third-party/store';
-import {
-  type PrepareCommittedSigning,
-  type SignerAccess,
-  prepareCommittedSigning,
-  signerAccess,
-} from '../token/mint';
+import { type SignerAccess, signerAccess } from '../token/mint';
 import { classifyFailure, temporarilyUnavailable } from './errors';
 import { type AuthorizationHandoff, handleAuthorize } from './authorize';
 import { handleIntrospect } from './introspect';
@@ -118,7 +113,6 @@ export type OAuthDeps = {
   config: UtsConfig;
   grants: GrantsAccess;
   sign: SignerAccess;
-  prepareCommittedSigning: PrepareCommittedSigning;
   /** The scope registry the endpoints enforce: `UTS_SCOPE_REGISTRY` in every deployed Worker. */
   scopes: ScopeRegistry;
   recordMintCompletion?: MintOptions['recordMintCompletion'];
@@ -264,7 +258,6 @@ export function oauthService(
       config,
       grants: grantsAccess(binding.connectionString, ctx),
       sign: signer,
-      prepareCommittedSigning: prepareCommittedSigning(env, config, options.signer),
       scopes,
       publish,
       tickets: { config, tickets: ticketAccess(binding.connectionString, ctx) },

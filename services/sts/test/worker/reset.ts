@@ -30,7 +30,7 @@ export async function resetBundleObject(stub: DurableObjectStub): Promise<void> 
   await resetObject(
     stub,
     ['bundle', 'delivery_counter'],
-    ['bundle-keys', 'bundle-generation', 'bundle-fill-id']
+    ['bundle-keys', 'bundle-generation', 'bundle-last-write-legacy']
   );
 }
 

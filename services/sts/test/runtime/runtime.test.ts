@@ -108,7 +108,7 @@ it('lets a fill that outlives the deadline finish in the bundle object and serve
   expect(next.ms).toBeLessThan(SLOW_FILL_MS);
 }, 30_000);
 
-it('fills a new replica from a real legacy refresher with no v2 RPC capability', async () => {
+it('fills a new replica from a real refresher exposing only the legacy fill method', async () => {
   const reply = await worker.fetch('http://probe.test/legacy-fill');
   expect(await reply.json()).toMatchObject({
     status: 'ok',

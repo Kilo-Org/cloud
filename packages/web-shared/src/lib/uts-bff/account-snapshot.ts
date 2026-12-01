@@ -130,10 +130,12 @@ export type AccountSnapshotRefusal =
 
 function continuityProofFor(stored: unknown): ContinuityProof | null {
   const parsed = utsAuthMethodProofSchema.safeParse(stored);
-  if (!parsed.success || !isContinuityProvider(parsed.data.provider)) return null;
+  if (!parsed.success) return null;
   const proof = parsed.data;
+  const provider = proof.provider;
+  if (!isContinuityProvider(provider)) return null;
   return {
-    provider: proof.provider,
+    provider,
     providerAccountId: proof.providerAccountId,
     subject: proof.subject,
     issuer: proof.issuer,

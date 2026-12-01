@@ -2822,6 +2822,13 @@
       "when": 1796127619985,
       "tag": "0402_uts_auth_pending_handoff",
       "breakpoints": true
+    },
+    {
+      "idx": 403,
+      "version": "7",
+      "when": 1796128434278,
+      "tag": "0403_uts_web_authority",
+      "breakpoints": true
     }
   ]
 }

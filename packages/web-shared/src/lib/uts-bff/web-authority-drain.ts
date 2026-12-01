@@ -128,7 +128,7 @@ export function createWebAuthoritySender({
         return { state: 'done' };
       if (
         response.status === 409 &&
-        kind === 'credential-removal' &&
+        (kind === 'credential-removal' || kind === 'email') &&
         answer?.outcome === 'refused' &&
         answer.error === 'credential_recovery_required'
       ) {

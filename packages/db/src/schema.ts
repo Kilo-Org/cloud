@@ -651,7 +651,9 @@ export const kilocode_users = pgTable(
 
 export type User = typeof kilocode_users.$inferSelect;
 
-export const uts_web_authority_versions = pgTable(
+export const web_uts_authority_schema = pgSchema('web_uts_authority');
+
+export const uts_web_authority_versions = web_uts_authority_schema.table(
   'uts_web_authority_versions',
   {
     stream: text().notNull(),
@@ -663,7 +665,7 @@ export const uts_web_authority_versions = pgTable(
   table => [primaryKey({ columns: [table.stream, table.subject] })]
 );
 
-export const uts_web_authority_outbox = pgTable(
+export const uts_web_authority_outbox = web_uts_authority_schema.table(
   'uts_web_authority_outbox',
   {
     operation_id: uuid().primaryKey(),

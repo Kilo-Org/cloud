@@ -43,6 +43,7 @@ beforeEach(() => {
     VERCEL: undefined,
     UTS_ACCOUNT_IMPORT_LAZY: undefined,
     UTS_ACCOUNT_IMPORT_RECORD_PROOF: 'on',
+    UTS_ACCOUNT_IMPORT_SCRUB: 'on',
   });
 });
 
@@ -223,19 +224,23 @@ it('persists only on the exact owner and method, clears stale mailbox proof and 
   }
 });
 
-it('can enqueue accepted sign-in without reading OAuth proof', async () => {
+it('enqueues without reading OAuth proof only when the scrub gate is on', async () => {
   delete process.env.UTS_ACCOUNT_IMPORT_RECORD_PROOF;
   process.env.UTS_ACCOUNT_IMPORT_LAZY = 'on';
   const user = await insertTestUser();
   const observation = jest.fn(async () => ({ observedAt: new Date().toISOString() }));
+  const readQueue = () =>
+    db.query.uts_account_import_outbox.findFirst({
+      where: eq(uts_account_import_outbox.user_id, user.id),
+    });
   try {
+    delete process.env.UTS_ACCOUNT_IMPORT_SCRUB;
+    await recordAcceptedUtsAccountImport(user.id, github, observation);
+    expect(await readQueue()).toBeUndefined();
+    process.env.UTS_ACCOUNT_IMPORT_SCRUB = 'on';
     await recordAcceptedUtsAccountImport(user.id, github, observation);
     expect(observation).not.toHaveBeenCalled();
-    expect(
-      await db.query.uts_account_import_outbox.findFirst({
-        where: eq(uts_account_import_outbox.user_id, user.id),
-      })
-    ).toMatchObject({ status: 'pending' });
+    expect(await readQueue()).toMatchObject({ status: 'pending' });
   } finally {
     await db
       .delete(uts_account_import_outbox)

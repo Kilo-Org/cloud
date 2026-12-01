@@ -219,9 +219,9 @@ it('cancels an unused issuer response without waiting for its body', async () =>
   mockMint.mockResolvedValue({ kind: 'ok', value: await accountBearer(PAT_SCOPE) });
   const cancel = jest.fn();
   const body = new ReadableStream<Uint8Array>({ cancel });
-  jest.mocked(fetch).mockResolvedValueOnce(
-    new Response(body, { status: 429, headers: { 'Retry-After': '30' } })
-  );
+  jest
+    .mocked(fetch)
+    .mockResolvedValueOnce(new Response(body, { status: 429, headers: { 'Retry-After': '30' } }));
 
   const result = await manage(request(), pat, list);
   expect(result.status).toBe(429);

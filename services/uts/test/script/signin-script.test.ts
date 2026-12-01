@@ -49,9 +49,13 @@ type FakeElement = {
   attributes: Map<string, string>;
   listeners: Listener[];
   submitListeners: Listener[];
+  invalidListeners: Listener[];
   buttons: FakeElement[];
   submits: number;
+  rejectSubmit: boolean;
+  focus: () => void;
   addEventListener: (type: string, listener: Listener) => void;
+  removeEventListener: (type: string, listener: Listener) => void;
   submit: () => void;
   requestSubmit: (submitter: FakeElement | null) => void;
   appendChild: (child: Created) => void;
@@ -145,16 +149,38 @@ function parse(
       attributes,
       listeners: [],
       submitListeners: [],
+      invalidListeners: [],
       buttons: [],
       submits: 0,
+      rejectSubmit: false,
+      focus: () => {
+        if (body !== null && element.id !== null) body.dataset.focus = element.id;
+      },
       addEventListener: (type, listener) => {
         if (type === 'click') element.listeners.push(listener);
         if (type === 'submit') element.submitListeners.push(listener);
+        if (type === 'invalid') element.invalidListeners.push(listener);
+      },
+      removeEventListener: (type, listener) => {
+        const list =
+          type === 'click'
+            ? element.listeners
+            : type === 'submit'
+              ? element.submitListeners
+              : type === 'invalid'
+                ? element.invalidListeners
+                : null;
+        const index = list === null ? -1 : list.indexOf(listener);
+        if (index !== -1 && list !== null) list.splice(index, 1);
       },
       submit: () => {
         element.submits += 1;
       },
       requestSubmit: submitter => {
+        if (element.rejectSubmit) {
+          for (const listener of element.invalidListeners) void listener(submitEvent(null));
+          return;
+        }
         for (const listener of element.submitListeners) void listener(submitEvent(submitter));
       },
       appendChild: child => {
@@ -213,6 +239,18 @@ const assertionCredential = async () => ({
     authenticatorData: bytes(),
     signature: bytes(),
     userHandle: null,
+  },
+});
+
+const attestationCredential = async () => ({
+  id: 'credential',
+  rawId: bytes(),
+  type: 'public-key',
+  authenticatorAttachment: 'platform',
+  response: {
+    clientDataJSON: bytes(),
+    attestationObject: bytes(),
+    getTransports: () => ['internal'],
   },
 });
 
@@ -371,6 +409,7 @@ async function load(response: Response, browser: Browser) {
     submitForm,
     pageShow,
     hiddenInputs: () => appended.filter(item => item.tag === 'input'),
+    focused: () => body.dataset.focus ?? null,
     forms,
     requests,
     passkeyElements: elements.filter(item => item.passkey),
@@ -655,6 +694,48 @@ describe('device approval on the issuer host', () => {
     // The passkey step-up failed, so both buttons offer another attempt.
     expect(page.element('device-approve').disabled).toBe(false);
     expect(page.element('device-deny').disabled).toBe(false);
+    expect(page.focused()).toBe('device-approve');
+  });
+
+  it('keeps a decided approval disabled when the page comes back from history', async () => {
+    const page = await load(approval('typed'), {
+      capabilities: { relatedOrigins: true },
+      replies: { '/device/decision': [{ status: 200, data: { outcome: 'approved' } }] },
+    });
+    await page.click('device-approve');
+    await page.pageShow();
+    expect(page.element('device-approve').disabled).toBe(true);
+    expect(page.element('device-deny').disabled).toBe(true);
+  });
+
+  it('disables Approve and Deny while the sign-out post is in flight', async () => {
+    const page = await load(approval('typed'), { capabilities: { relatedOrigins: true } });
+    expect(
+      (await page.submitForm('device-sign-out-form', 'device-sign-out')).defaultPrevented
+    ).toBe(false);
+    expect(page.element('device-approve').disabled).toBe(true);
+    expect(page.element('device-deny').disabled).toBe(true);
+    expect(page.element('device-actions').getAttribute('aria-busy')).toBe('true');
+    await page.click('device-deny');
+    expect(page.requests).toEqual([]);
+    await page.pageShow();
+    expect(page.element('device-approve').disabled).toBe(false);
+    expect(page.element('device-deny').disabled).toBe(false);
+  });
+});
+
+describe('passkey restoration', () => {
+  it('leaves a completed Add a passkey disabled after a restored page', async () => {
+    const page = await load(passkeysPage(RP_ID), {
+      capabilities: { relatedOrigins: true },
+      create: attestationCredential,
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+    });
+    await page.click('passkey-register');
+    expect(page.element('status').textContent).toBe('Passkey added.');
+    expect(page.element('passkey-register').disabled).toBe(true);
+    await page.pageShow();
+    expect(page.element('passkey-register').disabled).toBe(true);
   });
 });
 
@@ -707,10 +788,13 @@ describe('one decision per form', () => {
       expect(form.buttons.every(button => button.disabled)).toBe(true);
       expect(form.getAttribute('aria-busy')).toBe('true');
       expect((await page.submitForm(id)).defaultPrevented).toBe(true);
-      // The page coming back from the history cache releases the controls.
+      // The page coming back from the history cache releases the controls, so the form posts
+      // again instead of cancelling its next submit.
       await page.pageShow();
       expect(form.buttons.every(button => !button.disabled)).toBe(true);
       expect(form.getAttribute('aria-busy')).toBeNull();
+      expect((await page.submitForm(id)).defaultPrevented).toBe(false);
+      expect(form.buttons.every(button => button.disabled)).toBe(true);
     }
   });
 
@@ -738,6 +822,43 @@ describe('one decision per form', () => {
     expect(page.element('consent-form').submits).toBe(1);
     expect(page.element('consent-allow').disabled).toBe(true);
     expect(page.element('consent-deny').disabled).toBe(true);
+    // One decision only: the hidden choice is added at the final submission, not before the
+    // passkey prompt.
+    expect(page.hiddenInputs().filter(input => input.name === 'decision')).toHaveLength(1);
+  });
+
+  it('posts one decision when the step-up is cancelled and Deny follows', async () => {
+    const page = await load(consent('gate'), {
+      capabilities: { relatedOrigins: true },
+      get: async () => {
+        throw new DOMException(
+          'The operation either timed out or was not allowed',
+          'NotAllowedError'
+        );
+      },
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+    });
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.focused()).toBe('consent-allow');
+    await page.submitForm('consent-form', 'consent-deny');
+    const choices = page.hiddenInputs().filter(input => input.name === 'decision');
+    expect(choices).toHaveLength(1);
+    expect(choices[0].value).toBe('deny');
+    expect(page.element('consent-form').submits).toBe(1);
+  });
+
+  it('unlocks when an unticked box stops the step-up submission', async () => {
+    const page = await load(consent('gate'), {
+      capabilities: { relatedOrigins: true },
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+    });
+    page.element('consent-form').rejectSubmit = true;
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.element('consent-allow').disabled).toBe(false);
+    expect(page.element('consent-deny').disabled).toBe(false);
+    expect(page.element('consent-form').getAttribute('aria-busy')).toBeNull();
+    expect(page.element('consent-form').submits).toBe(0);
+    expect(page.hiddenInputs().filter(input => input.name === 'decision')).toHaveLength(0);
   });
 
   it('re-enables both buttons when the step-up fails', async () => {

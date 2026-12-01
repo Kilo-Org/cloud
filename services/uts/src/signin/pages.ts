@@ -390,7 +390,7 @@ export function deviceApprovalPage(
     `<p class="notice notice-warning">Only approve this if you started the sign-in yourself and the code matches your device.</p>${linkNotice}
 <div class="account">
 <p>Signed in as <strong>${escapeHtml(device.accountEmail)}</strong></p>
-<form method="post" action="${UTS_DEVICE_SIGN_OUT_PATH}">
+<form method="post" action="${UTS_DEVICE_SIGN_OUT_PATH}" id="device-sign-out-form">
 <input type="hidden" name="approval_session" value="${escapedApprovalSession}">
 <button type="submit" id="device-sign-out">Not you? Sign out</button>
 </form>

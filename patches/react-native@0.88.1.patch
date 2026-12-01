@@ -348,3 +348,31 @@ index 1934f48a23dc8c44de0e640bdcfff5b41e5b2fdc..01a34b125d92a4648fe2287fdd37c7ad
    var tag = nextReactTag;
    nextReactTag += 2;
    return tag;
+diff --git a/React/Fabric/Mounting/ComponentViews/Switch/RCTSwitchComponentView.mm b/React/Fabric/Mounting/ComponentViews/Switch/RCTSwitchComponentView.mm
+--- a/React/Fabric/Mounting/ComponentViews/Switch/RCTSwitchComponentView.mm
++++ b/React/Fabric/Mounting/ComponentViews/Switch/RCTSwitchComponentView.mm
+@@ -110,6 +110,10 @@ - (void)onChange:(UISwitch *)sender
+     return;
+   }
+ 
++  if (!_eventEmitter) {
++    return;
++  }
++
+   static_cast<const SwitchEventEmitter &>(*_eventEmitter)
+       .onChange(SwitchEventEmitter::OnChange{.value = static_cast<bool>(sender.on)});
+ }
+diff --git a/ReactAndroid/src/main/java/com/facebook/react/animated/NativeAnimatedNodesManager.kt b/ReactAndroid/src/main/java/com/facebook/react/animated/NativeAnimatedNodesManager.kt
+--- a/ReactAndroid/src/main/java/com/facebook/react/animated/NativeAnimatedNodesManager.kt
++++ b/ReactAndroid/src/main/java/com/facebook/react/animated/NativeAnimatedNodesManager.kt
+@@ -151,8 +151,8 @@ public class NativeAnimatedNodesManager : EventDispatcherListener {
+ 
+   @UiThread
+   public fun stopListeningToAnimatedNodeValue(tag: Int) {
+-    val node = animatedNodes.get(tag)
+-    if (node == null || node !is ValueAnimatedNode) {
++    val node = animatedNodes.get(tag) ?: return
++    if (node !is ValueAnimatedNode) {
+       throw JSApplicationIllegalArgumentException(
+           ("startListeningToAnimatedNodeValue: Animated node [${tag}] does not exist, or is not a 'value' node"),
+       )

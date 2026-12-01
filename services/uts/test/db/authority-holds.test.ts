@@ -84,7 +84,7 @@ type EmailEffect = Extract<AuthorityHoldPrepare['effects'][number], { kind: 'ema
 function changeEmail(subject: string, primary_email: string, source_version: number): EmailEffect {
   return {
     kind: 'email',
-    body: { operation_id: randomUUID(), actor, subject, source_version, primary_email },
+    body: { operation_id: randomUUID(), actor, subject, source_version, primary_email, move: { kind: 'unconfirmed' } },
   } as const;
 }
 
@@ -265,12 +265,10 @@ it('keeps an email-only import closed when the applied batch removes its last cr
     mutation_digest,
     effects: [email],
   });
-  expect(await deliverEmail(email.body)).toMatchObject({ outcome: 'applied' });
-  expect(await act('commit', ref)).toEqual({
-    outcome: 'refused',
-    error: 'credential_recovery_required',
-  });
-  expect(await act('status', ref)).toMatchObject({ outcome: 'prepared', applied_count: 1 });
+  expect(await deliverEmail(email.body)).toMatchObject({ outcome: 'refused', error: 'credential_recovery_required', mailboxAction: 'assisted_recovery' });
+  expect(await act('commit', ref)).toMatchObject({ outcome: 'committed', applied_count: 1 });
+  expect((await owner.query('SELECT status::text FROM uts.accounts WHERE id = $1', [subject])).rows)
+    .toEqual([{ status: 'blocked' }]);
 });
 
 it('fences an absent-account import without pretending an absent membership was applied', async () => {

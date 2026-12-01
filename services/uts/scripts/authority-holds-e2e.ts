@@ -58,6 +58,7 @@ const email = {
   actor: 'system:e2e',
   source_version: 9,
   primary_email: `${randomUUID()}@example.test`,
+  move: { kind: 'unconfirmed' as const },
 };
 const second = {
   ...email,

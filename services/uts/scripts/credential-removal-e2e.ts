@@ -151,6 +151,7 @@ try {
     actor: 'system:e2e',
     source_version: 7,
     primary_email: email,
+    move: { kind: 'unconfirmed' },
   });
   assert.equal(synced.status, 200);
   await admin.query(
@@ -250,6 +251,7 @@ try {
     actor: 'system:e2e',
     source_version: 5,
     primary_email: `${randomUUID()}@example.test`,
+    move: { kind: 'unconfirmed' },
   });
   assert.equal(moved.status, 200);
   const sessions = await admin.query(
@@ -304,6 +306,7 @@ try {
         actor: 'system:e2e',
         source_version: 4,
         primary_email: pausedNewEmail,
+        move: { kind: 'unconfirmed' },
       },
       { url: disabled }
     ),

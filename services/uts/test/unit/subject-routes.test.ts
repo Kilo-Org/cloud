@@ -590,7 +590,7 @@ describe('import, authority sync and app events', () => {
       await call(
         post(
           '/internal/authority/email',
-          { ...common, subject: 'u', primary_email: 'a@example.com' },
+          { ...common, subject: 'u', primary_email: 'a@example.com', move: { kind: 'unconfirmed' } },
           sync
         ),
         deps()

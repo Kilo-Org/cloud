@@ -83,7 +83,7 @@ export const UTS_SUBJECT_OPERATIONS = {
   'end-device-sessions': {
     method: 'endDeviceSessions',
     scope: 'uts:device-sessions.end',
-    reasons: ['apple_consent_revoked'],
+    reasons: ['apple_consent_revoked', 'scim_mailbox_move'],
   },
   'revoke-api-credentials': {
     method: 'revokeApiCredentials',
@@ -331,6 +331,7 @@ export const EmailSyncRequestSchema = z.strictObject({
   ...AuthorityCommon,
   subject: SubjectSchema,
   primary_email: EmailSchema,
+  move: z.strictObject({ kind: z.literal('unconfirmed') }),
 });
 
 /** A membership was added, changed (`role`) or removed (`role: null`). */
@@ -419,6 +420,7 @@ export const AuthorityAnswerSchema = z.discriminatedUnion('outcome', [
   z.strictObject({
     outcome: z.enum(['applied', 'already_applied', 'no_subject']),
     operation_id: z.uuid(),
+    mailbox_action: z.literal('confirm_with_existing_method').optional(),
   }),
   z.strictObject({
     outcome: z.literal('retry_later'),
@@ -429,6 +431,7 @@ export const AuthorityAnswerSchema = z.discriminatedUnion('outcome', [
     outcome: z.literal('refused'),
     error: z.literal('credential_recovery_required'),
     operation_id: z.uuid(),
+    mailbox_action: z.literal('assisted_recovery').optional(),
   }),
 ]);
 

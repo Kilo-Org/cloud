@@ -266,9 +266,11 @@ export async function runAuthoritySync(
     return { outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS };
   }
   if (row.outcome === 'refused') {
-    return { outcome: 'refused', error: row.error, operation_id: operationId };
+    return { outcome: 'refused', error: row.error, operation_id: operationId,
+      ...(row.mailboxAction === undefined ? {} : { mailbox_action: row.mailboxAction }) };
   }
-  return { outcome: row.outcome, operation_id: operationId };
+  return { outcome: row.outcome, operation_id: operationId,
+    ...(row.mailboxAction === undefined ? {} : { mailbox_action: row.mailboxAction }) };
 }
 
 export async function runAuthorityHold(

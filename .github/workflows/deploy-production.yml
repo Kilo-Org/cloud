@@ -279,7 +279,20 @@ jobs:
       deploy_cloud_agent_after_session_ingest: ${{ needs.detect-workers.outputs.deploy-cloud-agent-after-session-ingest }}
       deploy_uts_feed_after_uts: ${{ needs.detect-workers.outputs.deploy-uts-feed-after-uts }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
-    secrets: inherit
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ (vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE) != 'sts' && secrets.CLOUDFLARE_API_TOKEN || '' }}
+      CLOUD_AGENT_RUNTIME_R2_ACCESS_KEY_ID: >-
+        ${{ (vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE) != 'sts' &&
+        (contains(needs.detect-workers.outputs.matrix, '"services/cloud-agent-next"') || needs.detect-workers.outputs.deploy-cloud-agent-after-session-ingest == 'true') &&
+        secrets.CLOUD_AGENT_RUNTIME_R2_ACCESS_KEY_ID || '' }}
+      CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY: >-
+        ${{ (vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE) != 'sts' &&
+        (contains(needs.detect-workers.outputs.matrix, '"services/cloud-agent-next"') || needs.detect-workers.outputs.deploy-cloud-agent-after-session-ingest == 'true') &&
+        secrets.CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY || '' }}
+      SENTRY_AUTH_TOKEN: >-
+        ${{ (vars.SENTRY_CI_SECRET_SOURCE != 'sts' || github.ref != 'refs/heads/main') &&
+        (contains(needs.detect-workers.outputs.matrix, '"services/cloud-agent-next"') || needs.detect-workers.outputs.deploy-cloud-agent-after-session-ingest == 'true') &&
+        secrets.SENTRY_AUTH_TOKEN || '' }}
 
   # The kilo-mcp changelog, GitHub Release and SBOM. It runs after every
   # successful worker deploy and releases only when the kilo-mcp bundle changed.
@@ -297,7 +310,9 @@ jobs:
     uses: ./.github/workflows/kilo-mcp-release.yml
     with:
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
-    secrets: inherit
+    secrets:
+      # The legacy tag job takes this name from its release environment.
+      KILO_MAINTAINER_APP_SECRET: ${{ vars.CLOUD_MCP_RELEASE_KEY_SOURCE != 'sts' && secrets.KILO_MAINTAINER_APP_SECRET || '' }}
 
   record-deployment:
     needs:

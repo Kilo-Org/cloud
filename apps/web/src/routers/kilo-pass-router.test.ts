@@ -4,7 +4,10 @@ import { describe, expect, it, beforeAll, beforeEach, afterEach, jest } from '@j
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  cloud_billing_sku,
+  compute_usage_charge,
   credit_transactions,
+  exa_usage_log,
   kilo_pass_issuance_items,
   kilo_pass_issuances,
   kilo_pass_pause_events,
@@ -40,7 +43,7 @@ import {
   ImpactReferralRewardStatus,
   ImpactReferralWinningTouchType,
 } from '@kilocode/db/schema-types';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import crypto from 'crypto';
 import {
   computeMonthlyCadenceBonusPercent,
@@ -2324,73 +2327,166 @@ describe('kiloPassRouter', () => {
       expect(result.subscription?.currentPeriodUsageUsd).toBe(5);
     });
 
-    it('uses the current period usage window when the latest base issuance predates the period', async () => {
-      freezeKiloPassClock('2026-06-15T12:00:00.000Z');
-      const stripeMock = getStripeMock();
-      stripeMock.subscriptions.retrieve.mockResolvedValue({
-        id: 'sub_test_stale_base_issuance',
-        status: 'active',
-        items: {
-          data: [
-            {
-              current_period_start: Date.parse('2026-06-01T00:00:00.000Z') / 1000,
-              current_period_end: Date.parse('2026-07-01T00:00:00.000Z') / 1000,
-            },
-          ],
-        },
-      });
+    it.each([
+      {
+        scenario: 'counts inference, hosting, Exa and compute but excludes Coding Plan debits',
+        inference: 4_000_000,
+        hosting: 1_500_000,
+        exa: 1_000_000,
+        compute: 2_000_000,
+        expectedUsd: 8.5,
+      },
+      {
+        scenario: 'rounds the combined fractional-cent usage once',
+        inference: 4_000,
+        hosting: 1_000,
+        exa: 2_000,
+        compute: 1_000,
+        expectedUsd: 0.01,
+      },
+    ])(
+      'when the latest base issuance predates the period, $scenario',
+      async ({ inference, hosting, exa, compute, expectedUsd }) => {
+        freezeKiloPassClock('2026-06-15T12:00:00.000Z');
+        const stripeMock = getStripeMock();
+        const stripeSubscriptionId = `sub_test_${crypto.randomUUID()}`;
+        stripeMock.subscriptions.retrieve.mockResolvedValue({
+          id: stripeSubscriptionId,
+          status: 'active',
+          items: {
+            data: [
+              {
+                current_period_start: Date.parse('2026-06-01T00:00:00.000Z') / 1000,
+                current_period_end: Date.parse('2026-07-01T00:00:00.000Z') / 1000,
+              },
+            ],
+          },
+        });
 
-      const user = await insertTestUser({
-        google_user_email: 'kilo-pass-get-state-stale-base-issuance@example.com',
-      });
-      const { id: subscriptionId } = await insertSubscription({
-        kiloUserId: user.id,
-        stripeSubscriptionId: 'sub_test_stale_base_issuance',
-        tier: KiloPassTier.Tier19,
-        cadence: KiloPassCadence.Monthly,
-        status: 'active',
-        currentStreakMonths: 1,
-        startedAt: '2026-01-01T00:00:00.000Z',
-      });
-      await insertBaseCreditsIssuance({
-        subscriptionId,
-        kiloUserId: user.id,
-        issueMonth: '2026-05-01',
-        stripeInvoiceId: 'in_test_stale_base_issuance',
-        createdAt: '2026-05-01T00:00:00.000Z',
-        usageBaselineMicrodollars: 10_000_000,
-      });
-      await db.insert(microdollar_usage).values([
-        {
-          kilo_user_id: user.id,
-          organization_id: null,
-          cost: 10_000_000,
-          input_tokens: 0,
-          output_tokens: 0,
-          cache_write_tokens: 0,
-          cache_hit_tokens: 0,
-          created_at: '2026-05-15T00:00:00.000Z',
-        },
-        {
-          kilo_user_id: user.id,
-          organization_id: null,
-          cost: 4_000_000,
-          input_tokens: 0,
-          output_tokens: 0,
-          cache_write_tokens: 0,
-          cache_hit_tokens: 0,
-          created_at: '2026-06-10T00:00:00.000Z',
-        },
-      ]);
-      await db
-        .update(kilocode_users)
-        .set({ microdollars_used: 24_000_000 })
-        .where(eq(kilocode_users.id, user.id));
+        const user = await insertTestUser();
+        const { id: subscriptionId } = await insertSubscription({
+          kiloUserId: user.id,
+          stripeSubscriptionId,
+          tier: KiloPassTier.Tier19,
+          cadence: KiloPassCadence.Monthly,
+          status: 'active',
+          currentStreakMonths: 1,
+          startedAt: '2026-01-01T00:00:00.000Z',
+        });
+        await insertBaseCreditsIssuance({
+          subscriptionId,
+          kiloUserId: user.id,
+          issueMonth: '2026-05-01',
+          stripeInvoiceId: `in_test_${crypto.randomUUID()}`,
+          createdAt: '2026-05-01T00:00:00.000Z',
+          usageBaselineMicrodollars: 10_000_000,
+        });
+        await db.insert(microdollar_usage).values([
+          {
+            kilo_user_id: user.id,
+            organization_id: null,
+            cost: 10_000_000,
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_write_tokens: 0,
+            cache_hit_tokens: 0,
+            created_at: '2026-05-15T00:00:00.000Z',
+          },
+          {
+            kilo_user_id: user.id,
+            organization_id: null,
+            cost: inference,
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_write_tokens: 0,
+            cache_hit_tokens: 0,
+            created_at: '2026-06-10T00:00:00.000Z',
+          },
+        ]);
+        const codingPlanDebit = 6_000_000;
+        await db.insert(credit_transactions).values([
+          {
+            id: crypto.randomUUID(),
+            kilo_user_id: user.id,
+            amount_microdollars: -hosting,
+            is_free: true,
+            description: 'KiloClaw hosting test deduction',
+            credit_category: `kiloclaw-subscription:${user.id}`,
+            created_at: '2026-06-11T00:00:00.000Z',
+          },
+          {
+            id: crypto.randomUUID(),
+            kilo_user_id: user.id,
+            amount_microdollars: -codingPlanDebit,
+            is_free: false,
+            description: 'Coding Plan test deduction',
+            credit_category: `coding-plan:test:${user.id}`,
+            created_at: '2026-06-12T00:00:00.000Z',
+          },
+        ]);
+        await db
+          .update(kilocode_users)
+          .set({
+            microdollars_used: 21_000_000 + inference + hosting + exa + compute + codingPlanDebit,
+          })
+          .where(eq(kilocode_users.id, user.id));
 
-      const result = await (await createCallerForUser(user.id)).kiloPass.getState();
+        // The test harness provisions rolling partitions, not the frozen June window.
+        for (const partitionedTable of ['exa_usage_log', 'compute_usage_charge']) {
+          await db.execute(
+            sql.raw(
+              `CREATE TABLE IF NOT EXISTS "${partitionedTable}_2026_06" PARTITION OF "${partitionedTable}" FOR VALUES FROM ('2026-06-01') TO ('2026-07-01')`
+            )
+          );
+        }
+        await db.insert(exa_usage_log).values([
+          {
+            kilo_user_id: user.id,
+            path: '/search',
+            cost_microdollars: exa,
+            charged_to_balance: true,
+            created_at: '2026-06-05T00:00:00.000Z',
+          },
+          {
+            kilo_user_id: user.id,
+            path: '/search',
+            cost_microdollars: 1_000_000,
+            charged_to_balance: true,
+            created_at: '2026-05-20T00:00:00.000Z',
+          },
+          {
+            kilo_user_id: user.id,
+            path: '/search',
+            cost_microdollars: 2_000_000,
+            charged_to_balance: false,
+            created_at: '2026-06-06T00:00:00.000Z',
+          },
+        ]);
+        await db
+          .insert(cloud_billing_sku)
+          .values({
+            id: 'kilo-pass-test-compute-sku',
+            name: 'Kilo Pass test compute',
+            unit: 'second',
+            rate_cents_per_unit: '1',
+          })
+          .onConflictDoNothing();
+        await db.insert(compute_usage_charge).values({
+          usage_source: 'container_usage_segment',
+          usage_source_id: user.id,
+          user_id: user.id,
+          cloud_billing_sku_id: 'kilo-pass-test-compute-sku',
+          quantity: '600',
+          rate_cents_per_unit: '1',
+          amount_microdollars: compute,
+          created_at: '2026-06-08T00:00:00.000Z',
+        });
 
-      expect(result.subscription?.currentPeriodUsageUsd).toBe(4);
-    });
+        const result = await (await createCallerForUser(user.id)).kiloPass.getState();
+
+        expect(result.subscription?.currentPeriodUsageUsd).toBe(expectedUsd);
+      }
+    );
 
     it('keeps counter-delta usage when the base issuance is in the current period', async () => {
       freezeKiloPassClock('2026-06-15T12:00:00.000Z');

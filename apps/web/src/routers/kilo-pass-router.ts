@@ -43,7 +43,9 @@ import { KILO_PASS_REFERRER_REWARD_CAP } from '@/lib/impact/kilo-pass-referrals'
 import { TRPCError } from '@trpc/server';
 import { isKiloClawPaidHostingAvailable } from '@kilocode/db/kiloclaw-paid-hosting';
 import {
+  compute_usage_charge,
   credit_transactions,
+  exa_usage_log,
   impact_referral_reward_decisions,
   impact_referral_rewards,
   kilo_pass_issuance_items,
@@ -634,7 +636,7 @@ async function getStoreUpgradeCreditHistoryRows(params: {
   }));
 }
 
-async function getCurrentPeriodUsageUsd(params: {
+async function getCurrentPeriodInferenceMicrodollars(params: {
   kiloUserId: string;
   startInclusiveIso: string;
   endExclusiveIso: string;
@@ -665,17 +667,15 @@ async function getCurrentPeriodUsageUsd(params: {
         )
   );
 
-  const raw = Number(result[0]?.totalCost_mUsd);
-  const totalCost_mUsd = isNaN(raw) ? 0 : raw;
-  return roundToCents(fromMicrodollars(totalCost_mUsd));
+  return Number(result[0]?.totalCost_mUsd ?? 0);
 }
 
 /**
  * Sum KiloClaw credit deductions (negative credit_transactions with a
  * `kiloclaw-subscription` category prefix) within a time window. Returns a
- * positive USD value representing hosting costs in the period.
+ * positive value in microdollars.
  */
-async function getCurrentPeriodHostingCostUsd(params: {
+async function getCurrentPeriodHostingMicrodollars(params: {
   kiloUserId: string;
   startInclusiveIso: string;
   endExclusiveIso: string;
@@ -698,9 +698,45 @@ async function getCurrentPeriodHostingCostUsd(params: {
       )
     );
 
-  const raw = Number(result[0]?.totalDeduction_mUsd);
-  const totalDeduction_mUsd = isNaN(raw) ? 0 : raw;
-  return roundToCents(fromMicrodollars(totalDeduction_mUsd));
+  return Number(result[0]?.totalDeduction_mUsd ?? 0);
+}
+
+async function getCurrentPeriodExaAndComputeMicrodollars(params: {
+  kiloUserId: string;
+  startInclusiveIso: string;
+  endExclusiveIso: string;
+}): Promise<number> {
+  const [exaRows, computeRows] = await Promise.all([
+    db
+      .select({
+        totalCost_mUsd: sql<unknown>`COALESCE(${sum(exa_usage_log.cost_microdollars)}, 0)`,
+      })
+      .from(exa_usage_log)
+      .where(
+        and(
+          eq(exa_usage_log.kilo_user_id, params.kiloUserId),
+          isNull(exa_usage_log.organization_id),
+          eq(exa_usage_log.charged_to_balance, true),
+          sql`${exa_usage_log.created_at} >= ${params.startInclusiveIso}`,
+          sql`${exa_usage_log.created_at} < ${params.endExclusiveIso}`
+        )
+      ),
+    db
+      .select({
+        totalCost_mUsd: sql<unknown>`COALESCE(${sum(compute_usage_charge.amount_microdollars)}, 0)`,
+      })
+      .from(compute_usage_charge)
+      .where(
+        and(
+          eq(compute_usage_charge.user_id, params.kiloUserId),
+          isNull(compute_usage_charge.organization_id),
+          sql`${compute_usage_charge.created_at} >= ${params.startInclusiveIso}`,
+          sql`${compute_usage_charge.created_at} < ${params.endExclusiveIso}`
+        )
+      ),
+  ]);
+
+  return Number(exaRows[0]?.totalCost_mUsd ?? 0) + Number(computeRows[0]?.totalCost_mUsd ?? 0);
 }
 
 async function getCurrentPeriodSpendUsd(params: {
@@ -712,40 +748,36 @@ async function getCurrentPeriodSpendUsd(params: {
   currentPeriodUsageUsd: number;
   currentPeriodHostingCostUsd: number;
 }> {
-  const [userRows, currentPeriodHostingCostUsdValue] = await Promise.all([
-    params.usageBaselineMicrodollars === null
+  const { kiloUserId, startInclusiveIso, endExclusiveIso, usageBaselineMicrodollars } = params;
+  const usageWindow = { kiloUserId, startInclusiveIso, endExclusiveIso };
+  const [userRows, hostingMicrodollars] = await Promise.all([
+    usageBaselineMicrodollars === null
       ? Promise.resolve([])
       : db
           .select({ microdollarsUsed: kilocode_users.microdollars_used })
           .from(kilocode_users)
-          .where(eq(kilocode_users.id, params.kiloUserId))
+          .where(eq(kilocode_users.id, kiloUserId))
           .limit(1),
-    getCurrentPeriodHostingCostUsd({
-      kiloUserId: params.kiloUserId,
-      startInclusiveIso: params.startInclusiveIso,
-      endExclusiveIso: params.endExclusiveIso,
-    }),
+    getCurrentPeriodHostingMicrodollars(usageWindow),
   ]);
 
   const currentMicrodollarsUsed = userRows[0]?.microdollarsUsed;
-  // Bonus issuance is driven by this same cumulative usage counter. Its delta from the
-  // base-credit transaction baseline includes every qualifying credit-funded product.
-  const currentPeriodUsageUsd =
-    params.usageBaselineMicrodollars !== null && currentMicrodollarsUsed !== undefined
-      ? roundToCents(
-          fromMicrodollars(Math.max(0, currentMicrodollarsUsed - params.usageBaselineMicrodollars))
-        )
-      : await getCurrentPeriodUsageUsd({
-          kiloUserId: params.kiloUserId,
-          startInclusiveIso: params.startInclusiveIso,
-          endExclusiveIso: params.endExclusiveIso,
-        }).then(inferenceUsageUsd =>
-          roundToCents(inferenceUsageUsd + currentPeriodHostingCostUsdValue)
+  // Bonus issuance uses the cumulative counter. Without a current baseline, the display
+  // counts only personal inference, KiloClaw hosting, balance-charged Exa, and settled compute.
+  const usageMicrodollars =
+    usageBaselineMicrodollars !== null && currentMicrodollarsUsed !== undefined
+      ? Math.max(0, currentMicrodollarsUsed - usageBaselineMicrodollars)
+      : await Promise.all([
+          getCurrentPeriodInferenceMicrodollars(usageWindow),
+          getCurrentPeriodExaAndComputeMicrodollars(usageWindow),
+        ]).then(
+          ([inferenceMicrodollars, exaAndComputeMicrodollars]) =>
+            inferenceMicrodollars + exaAndComputeMicrodollars + hostingMicrodollars
         );
 
   return {
-    currentPeriodUsageUsd,
-    currentPeriodHostingCostUsd: currentPeriodHostingCostUsdValue,
+    currentPeriodUsageUsd: roundToCents(fromMicrodollars(usageMicrodollars)),
+    currentPeriodHostingCostUsd: roundToCents(fromMicrodollars(hostingMicrodollars)),
   };
 }
 

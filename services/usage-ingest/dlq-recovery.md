@@ -59,8 +59,7 @@ DLQ.
 | Kind | Production destination |
 |---|---|
 | LLM | `usage-ingest-processing-eu` (the global source only after a routing rollback) |
-| Enkrypt and Exa fallback, [cutover switch](README.md#cutover-switch) `"true"` | `usage-ingest-enkrypt-eu` |
-| Enkrypt and Exa fallback, switch off | The shared source `USAGE_INGEST_QUEUE` binds: `usage-ingest-processing-eu`, or the global `usage-ingest-processing` after a routing rollback |
+| Enkrypt and Exa fallback | `usage-ingest-enkrypt-eu`, the [dedicated tagged queue](README.md#dedicated-tagged-queue-enkrypt-and-exa-fallback); a routing rollback never moves it |
 
 Before sending, read back that the destination exists, is not paused, and has exactly one
 consumer, the `usage-ingest` Worker. If there is no consumer, the replayed messages wait there

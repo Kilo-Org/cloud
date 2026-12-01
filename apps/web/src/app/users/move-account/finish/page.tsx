@@ -1,13 +1,22 @@
 import { notFound } from 'next/navigation';
-import { guidedMigrationEnvironment } from '@/lib/auth/guided-migration-config';
+import {
+  guidedFlowIdSchema,
+  guidedMigrationEnvironment,
+  guidedPagePath,
+} from '@/lib/auth/guided-migration-config';
 import { GuidedCallback } from '../actions';
 import { Guidance } from '../guidance';
 
-export default function MoveAccountFinishPage() {
+export default async function MoveAccountFinishPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ flow?: string }>;
+}) {
   if (guidedMigrationEnvironment() === null) notFound();
+  const flowId = guidedFlowIdSchema.safeParse((await searchParams).flow).data;
   return (
     <Guidance title="Finish moving your account.">
-      <GuidedCallback />
+      <GuidedCallback endpoint={guidedPagePath('/api/auth/guided-migration', flowId)} />
     </Guidance>
   );
 }

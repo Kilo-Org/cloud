@@ -4,9 +4,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 
 import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
-const endpoint = '/api/auth/guided-migration';
 
-export function GuidedCallback() {
+export function GuidedCallback({ endpoint }: { endpoint: string }) {
   const form = useRef<HTMLFormElement>(null);
   const submitted = useRef(false);
   useEffect(() => {

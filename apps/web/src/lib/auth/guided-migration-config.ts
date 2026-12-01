@@ -1,4 +1,5 @@
 import 'server-only';
+import { z } from 'zod';
 import {
   GuidedClaimRequestSchema,
   UTS_ENDPOINTS,
@@ -11,6 +12,16 @@ import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/ut
 export const MOVE_ACCOUNT_PATH = UTS_GUIDED_WEB_PATH;
 export const GUIDED_FINISH_PATH = `${MOVE_ACCOUNT_PATH}/finish`;
 export const PREVIOUS_SIGN_IN_PATH = `/users/sign_in?callbackPath=${encodeURIComponent(MOVE_ACCOUNT_PATH)}`;
+
+export const guidedFlowIdSchema = z.uuid();
+
+export function guidedPagePath(path: string, flowId?: string) {
+  return flowId ? `${path}?${new URLSearchParams({ flow: flowId })}` : path;
+}
+
+export function guidedPreviousSignInPath(flowId?: string) {
+  return `/users/sign_in?${new URLSearchParams({ callbackPath: guidedPagePath(MOVE_ACCOUNT_PATH, flowId) })}`;
+}
 
 export function guidedMigrationEnvironment() {
   return process.env.UTS_GUIDED_ACCOUNT_MIGRATION === 'on'
@@ -26,10 +37,10 @@ export function guidedCompletionToken(value: string | null | undefined): string 
   return GuidedClaimRequestSchema.shape.completion_token.safeParse(value).data ?? null;
 }
 
-export function guidedCompletionCookie(environment: UtsEnvironment) {
+export function guidedCompletionCookie(environment: UtsEnvironment, flowId?: string) {
   const secure = environment !== 'development';
   return {
-    name: secure ? '__Host-kilo-guided-completion' : 'kilo-guided-completion',
+    name: `${secure ? '__Host-' : ''}kilo-guided-completion${flowId ? `-${flowId}` : ''}`,
     options: { secure, httpOnly: true, sameSite: 'lax', path: '/' } as const,
   };
 }
@@ -40,7 +51,8 @@ export function isGuidedLegacyReturn(path: string | null | undefined): boolean {
   if (parsed?.origin !== 'http://localhost') return false;
   return (
     parsed.pathname === MOVE_ACCOUNT_PATH ||
-    (parsed?.pathname === '/users/after-sign-in' &&
-      parsed.searchParams.get('callbackPath') === MOVE_ACCOUNT_PATH)
+    (parsed.pathname === '/users/after-sign-in' &&
+      URL.parse(parsed.searchParams.get('callbackPath') ?? '', 'http://localhost')?.pathname ===
+        MOVE_ACCOUNT_PATH)
   );
 }

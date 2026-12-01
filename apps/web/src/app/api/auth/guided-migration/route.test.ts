@@ -40,7 +40,10 @@ it('does not let a submitted receipt act as a browser completion cookie', async 
 
 it('passes only the cookie receipt to the authenticated claim and expires it', async () => {
   const response = await POST(claim(web, `kilo-guided-completion=${receipt}`));
-  expect(handleAction).toHaveBeenCalledWith({ action: 'claim', completionToken: receipt });
+  expect(handleAction).toHaveBeenCalledWith(
+    { action: 'claim', completionToken: receipt },
+    undefined
+  );
   expect(response.headers.get('Set-Cookie')).toMatch(
     /kilo-guided-completion=;.*Max-Age=0;.*HttpOnly/i
   );

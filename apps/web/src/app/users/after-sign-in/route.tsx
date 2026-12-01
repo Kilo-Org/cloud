@@ -165,7 +165,7 @@ export async function GET(request: NextRequest) {
       !url.searchParams.has('source') &&
       guidedMigrationEnvironment() !== null
     ) {
-      if (await shouldGuideLegacySignIn(user.id)) responsePath = MOVE_ACCOUNT_PATH;
+      if (await shouldGuideLegacySignIn(user.id, responsePath)) responsePath = MOVE_ACCOUNT_PATH;
     }
   }
 

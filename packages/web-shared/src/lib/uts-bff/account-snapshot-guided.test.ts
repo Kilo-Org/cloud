@@ -9,6 +9,55 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { loadGuidedUtsAccountSnapshot, loadUtsAccountSnapshot } from './account-snapshot';
+import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config';
+
+it('refuses another Web account’s matching Claude subject but not a different registration’s subject', async () => {
+  const moving = await insertTestUser({ google_user_email: 'moving-claude@example.test' });
+  const holder = await insertTestUser({ google_user_email: 'holder-claude@example.test' });
+  const subject = randomUUID();
+  const oldSubject = `${CLAUDE_OIDC_ISSUER}#${randomUUID()}`;
+  const registration = 'owned-shared-claude-fixture';
+  jest.replaceProperty(process, 'env', { ...process.env, CLAUDE_SIGN_IN_CLIENT_ID: registration });
+  try {
+    await db.insert(user_auth_provider).values([
+      {
+        kilo_user_id: moving.id,
+        provider: 'claude',
+        provider_account_id: oldSubject,
+        email: moving.google_user_email,
+        avatar_url: '',
+      },
+      {
+        kilo_user_id: holder.id,
+        provider: 'claude',
+        provider_account_id: `${CLAUDE_OIDC_ISSUER}#${subject}`,
+        email: holder.google_user_email,
+        avatar_url: '',
+      },
+    ]);
+    const options = {
+      confirmedPrimaryEmail: moving.google_user_email,
+      replacements: [
+        { provider: 'anthropic', oldSubject, subject, issuer: CLAUDE_OIDC_ISSUER, registration },
+      ],
+    } as const;
+    expect(await loadGuidedUtsAccountSnapshot(moving.id, options)).toEqual({
+      outcome: 'identity_taken',
+    });
+    expect(
+      await loadGuidedUtsAccountSnapshot(moving.id, {
+        ...options,
+        replacements: [{ ...options.replacements[0], registration: 'separate-registration' }],
+      })
+    ).toMatchObject({ outcome: 'snapshot' });
+  } finally {
+    jest.restoreAllMocks();
+    for (const user of [moving, holder]) {
+      await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+    }
+  }
+});
 
 it('keeps the original app account and untouched methods with the verified new subject', async () => {
   const user = await insertTestUser({ google_user_email: 'guided-old-mailbox@example.test' });
@@ -43,7 +92,15 @@ it('keeps the original app account and untouched methods with the verified new s
       pending: [{ provider: 'linkedin', oldSubject }],
       current: { needsMailbox: true },
     });
-    const replacements = [{ provider: 'linkedin', oldSubject, subject: newSubject }] as const;
+    const replacements = [
+      {
+        provider: 'linkedin',
+        oldSubject,
+        subject: newSubject,
+        issuer: 'https://www.linkedin.com/oauth',
+        registration: 'new-owned-test-registration',
+      },
+    ] as const;
     const wrongMailbox = await loadGuidedUtsAccountSnapshot(user.id, {
       replacements,
       confirmedPrimaryEmail: 'different-provider-mailbox@example.test',
@@ -114,6 +171,9 @@ it('requires the current company policy and direct membership for a WorkOS repla
         provider: 'workos',
         oldSubject: 'legacy-workos-fixture',
         subject: 'new-workos-fixture',
+        issuer: 'https://api.workos.com',
+        registration: 'owned-workos-fixture',
+        workosOrganizationId: 'org_owned_fixture',
         workosConnectionId: 'conn_owned_fixture',
       },
     ],

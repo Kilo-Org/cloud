@@ -5,12 +5,15 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
   guidedMigrationEnvironment,
-  guidedResumeUrl,
-  PREVIOUS_SIGN_IN_PATH,
+  guidedFlowIdSchema,
+  guidedPagePath,
+  guidedPreviousSignInPath,
+  MOVE_ACCOUNT_PATH,
 } from '@/lib/auth/guided-migration-config';
 import { getGuidedMigrationScreen } from '@/lib/auth/guided-migration';
 import { ChooseMethodButton } from './actions';
 import { Guidance } from './guidance';
+import { GuidedPasskeyProof } from './passkey-proof';
 const providerNames = {
   anaconda: 'Anaconda',
   anthropic: 'Claude',
@@ -20,7 +23,7 @@ const providerNames = {
   openai: 'ChatGPT',
   workos: 'company sign-in',
 };
-const endpoint = '/api/auth/guided-migration';
+const actionPath = '/api/auth/guided-migration';
 const support = 'https://kilo.ai/support';
 
 function ActionLink({ href, children }: { href: string; children: ReactNode }) {
@@ -35,10 +38,12 @@ function Action({
   action,
   children,
   selection,
+  endpoint,
 }: {
   action: string;
   children: ReactNode;
   selection?: string;
+  endpoint: string;
 }) {
   return (
     <form action={endpoint} method="post" className="flex flex-col gap-3">
@@ -53,12 +58,20 @@ function Action({
 export default async function MoveAccountPage({
   searchParams,
 }: {
-  searchParams: Promise<{ result?: string }>;
+  searchParams: Promise<{ result?: string; flow?: string }>;
 }) {
   const environment = guidedMigrationEnvironment();
   if (environment === null) notFound();
-  const result = (await searchParams).result;
-  const screen = await getGuidedMigrationScreen();
+  const { result, flow } = await searchParams;
+  const flowId = guidedFlowIdSchema.safeParse(flow).data;
+  const endpoint = guidedPagePath(actionPath, flowId);
+  const previous = guidedPreviousSignInPath(flowId);
+  const screen = await getGuidedMigrationScreen(flowId);
+  const submit = (name: string, children: ReactNode, selection?: string) => (
+    <Action endpoint={endpoint} action={name} selection={selection}>
+      {children}
+    </Action>
+  );
   if (result === 'company-help' || screen.kind === 'company-help') {
     return (
       <Guidance
@@ -76,9 +89,9 @@ export default async function MoveAccountPage({
         message="We couldn't confirm this sign-in. Use another method already connected to your account or get help."
       >
         {screen.kind === 'previous' ? (
-          <ActionLink href={PREVIOUS_SIGN_IN_PATH}>Choose a method</ActionLink>
+          <ActionLink href={previous}>Choose a method</ActionLink>
         ) : (
-          <ChooseMethodButton href={PREVIOUS_SIGN_IN_PATH}>Choose a method</ChooseMethodButton>
+          <ChooseMethodButton href={previous}>Choose a method</ChooseMethodButton>
         )}
         <Link href={support} className="underline">
           Get sign-in help
@@ -86,7 +99,17 @@ export default async function MoveAccountPage({
       </Guidance>
     );
   }
-  if (result === 'failed' || result === 'conflict' || screen.kind === 'unavailable') {
+  if (result === 'settling' || screen.kind === 'settling' || screen.kind === 'unavailable') {
+    return (
+      <Guidance
+        title="Move is taking longer."
+        message="Your account hasn't changed. Try again in a moment to finish moving your sign-in."
+      >
+        {submit('retry', 'Try again')}
+      </Guidance>
+    );
+  }
+  if (result === 'failed' || result === 'conflict') {
     return (
       <Guidance
         title="Reconnect didn't finish."
@@ -95,7 +118,7 @@ export default async function MoveAccountPage({
         {result === 'conflict' ? (
           <ActionLink href={support}>Get sign-in help</ActionLink>
         ) : (
-          <ActionLink href="/users/move-account">Try again</ActionLink>
+          <ActionLink href={guidedPagePath(MOVE_ACCOUNT_PATH, flowId)}>Try again</ActionLink>
         )}
       </Guidance>
     );
@@ -107,7 +130,7 @@ export default async function MoveAccountPage({
           title="Finish moving your account."
           message="We're moving to a new sign-in system. Use your previous sign-in method once to move your account."
         >
-          <ActionLink href={PREVIOUS_SIGN_IN_PATH}>Use previous sign-in</ActionLink>
+          <ActionLink href={previous}>Use previous sign-in</ActionLink>
           <Link href="/users/move-account/signup" className="underline">
             Create an account
           </Link>
@@ -119,7 +142,7 @@ export default async function MoveAccountPage({
           title="Try another sign-in method."
           message="We couldn't confirm this sign-in. Use another method already connected to your account or get help."
         >
-          <ChooseMethodButton href={PREVIOUS_SIGN_IN_PATH}>Choose a method</ChooseMethodButton>
+          <ChooseMethodButton href={previous}>Choose a method</ChooseMethodButton>
           <Link href={support} className="underline">
             Get sign-in help
           </Link>
@@ -131,9 +154,17 @@ export default async function MoveAccountPage({
           title="Continue with company sign-in."
           message="Your organization requires its sign-in page. Continue there to move your account."
         >
-          <ChooseMethodButton href={`${PREVIOUS_SIGN_IN_PATH}&sso=true`}>
-            Continue with SSO
-          </ChooseMethodButton>
+          <ChooseMethodButton href={`${previous}&sso=true`}>Continue with SSO</ChooseMethodButton>
+        </Guidance>
+      );
+    case 'passkey-proof':
+      return (
+        <Guidance
+          title="Confirm it's you."
+          message="Use your passkey to finish moving your sign-in."
+        >
+          <GuidedPasskeyProof flow={flowId} />
+          {screen.companySelection && submit('start', 'Continue with SSO', screen.companySelection)}
         </Guidance>
       );
     case 'passkey':
@@ -151,7 +182,7 @@ export default async function MoveAccountPage({
           title="Confirm your account email."
           message="We're updating sign-in. Confirm the email already on your account so we can move it safely."
         >
-          <Action action="send">Send a code</Action>
+          {submit('send', 'Send a code')}
         </Guidance>
       );
     case 'code':
@@ -176,7 +207,7 @@ export default async function MoveAccountPage({
               Confirm code
             </Button>
           </form>
-          <Action action="send">Resend code</Action>
+          {submit('send', 'Resend code')}
         </Guidance>
       );
     case 'reconnect': {
@@ -186,13 +217,9 @@ export default async function MoveAccountPage({
             title="Continue with company sign-in."
             message="Your organization requires its sign-in page. Continue there to move your account."
           >
-            {screen.hasAttempt ? (
-              <Action action="cancel">Try again</Action>
-            ) : (
-              <Action action="start" selection={screen.selection}>
-                Continue with SSO
-              </Action>
-            )}
+            {screen.hasAttempt
+              ? submit('cancel', 'Try again')
+              : submit('start', 'Continue with SSO', screen.selection)}
           </Guidance>
         );
       }
@@ -214,13 +241,9 @@ export default async function MoveAccountPage({
               reconnect
             </p>
           )}
-          {screen.hasAttempt ? (
-            <Action action="cancel">Try again</Action>
-          ) : (
-            <Action action="start" selection={screen.selection}>
-              {action}
-            </Action>
-          )}
+          {screen.hasAttempt
+            ? submit('cancel', 'Try again')
+            : submit('start', action, screen.selection)}
         </Guidance>
       );
     }
@@ -230,7 +253,7 @@ export default async function MoveAccountPage({
           title="Finish moving your account."
           message="We're moving to a new sign-in system. Use your previous sign-in method once to move your account."
         >
-          <Action action="finish">Continue</Action>
+          {submit('finish', 'Continue')}
         </Guidance>
       );
     case 'complete':
@@ -239,7 +262,11 @@ export default async function MoveAccountPage({
           title="Your sign-in is ready."
           message={`You're still using the same account. You can sign in with ${screen.provider ? providerNames[screen.provider] : 'your previous method'}.`}
         >
-          <ActionLink href={guidedResumeUrl(environment)}>Continue</ActionLink>
+          {screen.destination || !flowId ? (
+            <ActionLink href={screen.destination ?? '/profile'}>Continue</ActionLink>
+          ) : (
+            submit('resume', 'Continue')
+          )}
         </Guidance>
       );
   }

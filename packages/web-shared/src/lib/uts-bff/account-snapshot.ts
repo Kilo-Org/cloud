@@ -38,6 +38,7 @@ import {
 } from './account-import-provider-continuity';
 import { continuityContextFromEnv } from './account-import-provider-registration';
 import { utsAuthMethodProofSchema } from './auth-method-proof';
+import { guidedSubjectOwnedElsewhere, type GuidedProviderSubject } from './guided-subject-owner';
 
 type ImportedIdentity = AccountImportRequest['verified_identities'][number];
 
@@ -53,12 +54,7 @@ const reconnectProviders = {
 
 export type GuidedProvider = (typeof reconnectProviders)[keyof typeof reconnectProviders];
 
-export type GuidedReplacement = {
-  provider: GuidedProvider;
-  oldSubject: string;
-  subject: string;
-  workosConnectionId?: string;
-};
+export type GuidedReplacement = GuidedProviderSubject & { oldSubject: string };
 
 type GuidedRead = {
   replacements: readonly GuidedReplacement[];
@@ -72,6 +68,7 @@ export type GuidedSnapshotAuthority = {
   fingerprint: string;
   primaryEmail: string;
   hasPasskeys: boolean;
+  passkeyIds: string[];
   providers: AuthProviderId[];
   methodKeys: string[];
   needsMailbox: boolean;
@@ -80,7 +77,8 @@ export type GuidedSnapshotAuthority = {
 
 type GuidedOnlyRefusal =
   | { outcome: 'passkey_review'; reason: 'too_many_passkeys' | 'unsupported_passkey' }
-  | { outcome: 'company'; status: 'required' | 'misconfigured' };
+  | { outcome: 'company'; status: 'required' | 'misconfigured' }
+  | { outcome: 'identity_taken' };
 
 export type GuidedSnapshotReview =
   | AccountSnapshotRefusal
@@ -245,7 +243,7 @@ export async function loadUtsAccountSnapshot(userId: string): Promise<LegacySnap
   }
   if (result.outcome === 'passkey_review')
     return { outcome: 'unsupported_snapshot', reason: result.reason };
-  if (result.outcome === 'guided')
+  if (result.outcome === 'guided' || result.outcome === 'identity_taken')
     return { outcome: 'unsupported_snapshot', reason: 'unsupported_provider' };
   return result;
 }
@@ -346,6 +344,8 @@ function readAccountSnapshot(
           item => item.provider === provider && item.oldSubject === row.provider_account_id
         );
         if (replacement) {
+          if (await guidedSubjectOwnedElsewhere(tx, user.id, replacement))
+            return { outcome: 'identity_taken' };
           used++;
           if (replacement.provider === 'workos') {
             if (
@@ -458,6 +458,7 @@ function readAccountSnapshot(
           .digest('hex'),
         primaryEmail,
         hasPasskeys: passkeys.length > 0,
+        passkeyIds: passkeys.map(passkey => passkey.credential_id),
         providers: methods.map(method => method.provider),
         methodKeys: methods.map(method =>
           guidedMethodKey(method.provider, method.provider_account_id)

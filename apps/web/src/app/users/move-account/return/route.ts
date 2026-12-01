@@ -6,6 +6,8 @@ import {
   MOVE_ACCOUNT_PATH,
   guidedCompletionCookie,
   guidedCompletionToken,
+  guidedFlowIdSchema,
+  guidedPagePath,
   guidedMigrationEnvironment,
 } from '@/lib/auth/guided-migration-config';
 
@@ -35,15 +37,18 @@ export async function POST(request: Request) {
   if (!body?.ok) return new Response(null, { status: 400, headers });
   const fields = new URLSearchParams(new TextDecoder().decode(body.bytes));
   const receipt = guidedCompletionToken(fields.get('completion_token'));
-  if (receipt === null || fields.size !== 1) return new Response(null, { status: 400, headers });
+  const flow = fields.get('flow_id');
+  const flowId = guidedFlowIdSchema.safeParse(flow).data;
+  if (receipt === null || (flow !== null && !flowId) || fields.size !== (flowId ? 2 : 1))
+    return new Response(null, { status: 400, headers });
 
   // This cross-site POST does not carry the Web session's Lax cookie. It only
   // delivers the receipt; the same-origin finish action authenticates the session.
   const response = new NextResponse(null, {
     status: 303,
-    headers: { ...headers, Location: GUIDED_FINISH_PATH },
+    headers: { ...headers, Location: guidedPagePath(GUIDED_FINISH_PATH, flowId) },
   });
-  const { name, options } = guidedCompletionCookie(environment);
+  const { name, options } = guidedCompletionCookie(environment, flowId);
   response.cookies.set(name, receipt, { ...options, maxAge: 120 });
   return response;
 }

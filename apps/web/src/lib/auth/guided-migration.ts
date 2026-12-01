@@ -1,5 +1,5 @@
 import 'server-only';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
   createUtsAccountOperator,
@@ -26,8 +26,13 @@ import {
 import {
   claimGuidedProvider,
   guidedUtsConnection,
+  prepareGuidedResume,
   startGuidedProvider,
 } from './guided-migration-client';
+import { createGuidedPasskeyOptions, verifyGuidedPasskey } from './passkey';
+import { authenticationResponseSchema } from './passkey-response';
+import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
+import type { PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/server';
 import { guidedMigrationEnvironment } from './guided-migration-config';
 
 const TEN_MINUTES = 600_000;
@@ -35,7 +40,10 @@ const replacementSchema = z.object({
   provider: UtsGuidedProviderSchema,
   oldSubject: z.string().min(1),
   subject: z.string().min(1).max(512),
+  issuer: z.url(),
+  registration: z.string().min(1).max(512),
   workosConnectionId: z.string().min(1).max(255).optional(),
+  workosOrganizationId: z.string().min(1).max(255).optional(),
 });
 const registration = z.string().min(1).max(512);
 const activeSchema = z.discriminatedUnion('phase', [
@@ -43,6 +51,7 @@ const activeSchema = z.discriminatedUnion('phase', [
   z.object({
     phase: z.enum(['launched', 'claiming']),
     registration,
+    completionToken: GuidedClaimRequestSchema.shape.completion_token.optional(),
     workosConnectionId: z.string().min(1).max(255).optional(),
   }),
 ]);
@@ -51,6 +60,8 @@ const flowSchema = z.object({
   fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
   expiresAt: z.number().int(),
   confirmed: z.boolean(),
+  passkeyChallengeId: z.uuid().optional(),
+  provedPasskeyId: z.string().optional(),
   challengeId: z.uuid().optional(),
   replacements: z.array(replacementSchema).max(32),
   attempt: z
@@ -61,6 +72,9 @@ const flowSchema = z.object({
       state: activeSchema,
     })
     .optional(),
+  destination: z.string().max(4096).optional(),
+  claimedAttemptId: z.uuid().optional(),
+  resumeToken: GuidedClaimRequestSchema.shape.completion_token.optional(),
   importing: z.boolean().optional(),
   done: z.boolean().optional(),
 });
@@ -85,7 +99,7 @@ type Context = {
   key: string;
 };
 
-async function readContext(): Promise<Context | null> {
+async function readContext(flowId?: string): Promise<Context | null> {
   if (guidedMigrationEnvironment() === null) return null;
   const legacy = await readLegacyMigrationSession();
   const auth = legacy?.auth;
@@ -100,7 +114,7 @@ async function readContext(): Promise<Context | null> {
   const expiresAt = auth.authenticatedAt * 1000 + TEN_MINUTES;
   const userId = auth.user.id;
   const key = `auth:uts-guided:${createHash('sha256')
-    .update(JSON.stringify([userId, auth.webSessionId]))
+    .update(JSON.stringify([userId, auth.webSessionId, flowId ?? null]))
     .digest('hex')}`;
   return {
     userId,
@@ -123,9 +137,18 @@ async function review(context: Context, flow?: Flow) {
   });
 }
 
-function strongest(context: Context, current: GuidedSnapshotAuthority): boolean {
+function strongest(context: Context, current: GuidedSnapshotAuthority, flow?: Flow): boolean {
   const now = Date.now();
   if (context.authenticatedAt > now || context.expiresAt <= now) return false;
+  if (current.hasPasskeys && current.company) {
+    return (
+      context.provider === 'workos' &&
+      context.methodKey !== undefined &&
+      current.methodKeys.includes(context.methodKey) &&
+      flow?.provedPasskeyId !== undefined &&
+      current.passkeyIds.includes(flow.provedPasskeyId)
+    );
+  }
   if (current.hasPasskeys) return context.provider === 'passkey';
   if (current.company && context.provider !== 'workos') return false;
   return context.methodKey !== undefined && current.methodKeys.includes(context.methodKey);
@@ -149,8 +172,8 @@ function active(
   return review.outcome === 'guided' || review.outcome === 'snapshot';
 }
 
-async function open() {
-  const context = await readContext();
+async function open(flowId?: string) {
+  const context = await readContext(flowId);
   if (!context) return null;
   if (context.expiresAt <= Date.now())
     return { context, account: await review(context), flow: undefined };
@@ -192,7 +215,8 @@ export type GuidedMigrationScreen =
         | 'passkey'
         | 'confirm'
         | 'ready'
-        | 'unavailable';
+        | 'unavailable'
+        | 'settling';
     }
   | { kind: 'code' }
   | {
@@ -202,10 +226,11 @@ export type GuidedMigrationScreen =
       hasAttempt: boolean;
       selection: string;
     }
-  | { kind: 'complete'; provider?: Provider };
+  | { kind: 'passkey-proof'; companySelection?: string }
+  | { kind: 'complete'; provider?: Provider; destination?: string };
 
-export async function getGuidedMigrationScreen(): Promise<GuidedMigrationScreen> {
-  const opened = await open().catch(() => 'unavailable' as const);
+export async function getGuidedMigrationScreen(flowId?: string): Promise<GuidedMigrationScreen> {
+  const opened = await open(flowId).catch(() => 'unavailable' as const);
   if (opened === 'unavailable') return { kind: 'unavailable' };
   if (!opened) return { kind: 'previous' };
   const { context, account, flow } = opened;
@@ -215,12 +240,34 @@ export async function getGuidedMigrationScreen(): Promise<GuidedMigrationScreen>
         account.status === 'required' && context.provider !== 'workos' ? 'company' : 'company-help',
     };
   if (account.outcome === 'passkey_review') return { kind: 'passkey' };
-  if (!active(account) || !strongest(context, account.current))
+  if (
+    active(account) &&
+    account.current.company &&
+    account.current.hasPasskeys &&
+    context.provider === 'workos' &&
+    !strongest(context, account.current, flow)
+  ) {
+    const pending = account.outcome === 'guided' ? account.pending[0] : undefined;
+    return {
+      kind: 'passkey-proof',
+      companySelection:
+        pending?.provider === 'workos' && !flow?.attempt
+          ? selectionKey(context, account.current, pending)
+          : undefined,
+    };
+  }
+  if (!active(account) || !strongest(context, account.current, flow))
     return { kind: active(account) && account.current.company ? 'company-help' : 'another' };
-  if (flow?.done) return { kind: 'complete', provider: flow.replacements.at(-1)?.provider };
+  if (flow?.done)
+    return {
+      kind: 'complete',
+      provider: flow.replacements.at(-1)?.provider,
+      destination: flow.destination,
+    };
+  if (flow?.importing || flow?.attempt?.state.phase === 'claiming') return { kind: 'settling' };
   const pending = account.outcome === 'guided' ? account.pending : [];
   const selected = pending[0];
-  if (!flow?.confirmed && (selected || account.current.needsMailbox)) {
+  if (!flow?.confirmed && (selected || flow?.replacements.length || account.current.needsMailbox)) {
     return { kind: flow?.challengeId ? 'code' : 'confirm' };
   }
   return selected
@@ -234,13 +281,36 @@ export async function getGuidedMigrationScreen(): Promise<GuidedMigrationScreen>
     : { kind: 'ready' };
 }
 
-export async function shouldGuideLegacySignIn(userId: string) {
+export async function shouldGuideLegacySignIn(userId: string, destination: string) {
   if (guidedMigrationEnvironment() === null) return false;
   try {
-    const context = await readContext();
-    if (!context || context.userId !== userId || context.expiresAt <= Date.now()) return false;
-    const account = await review(context);
-    return account.outcome !== 'snapshot' && account.outcome !== 'no_available_account';
+    const target = URL.parse(destination, 'https://web.invalid');
+    if (
+      !target ||
+      !destination.startsWith('/') ||
+      target.origin !== 'https://web.invalid' ||
+      target.pathname.startsWith('/users/move-account') ||
+      destination.length > 4096
+    )
+      return false;
+    const opened = await open();
+    if (
+      !opened?.save ||
+      opened.context.userId !== userId ||
+      opened.account.outcome === 'snapshot' ||
+      opened.account.outcome === 'no_available_account'
+    )
+      return false;
+    if (!active(opened.account)) return true;
+    if (opened.flow) return true;
+    return await opened.save({
+      id: randomUUID(),
+      expiresAt: opened.context.expiresAt,
+      fingerprint: opened.account.current.fingerprint,
+      confirmed: false,
+      replacements: [],
+      destination: `${target.pathname}${target.search}${target.hash}`,
+    });
   } catch {
     return false;
   }
@@ -256,6 +326,14 @@ export const guidedAction = z.discriminatedUnion('action', [
     completionToken: GuidedClaimRequestSchema.shape.completion_token,
   }),
   z.object({ action: z.literal('finish') }),
+  z.object({ action: z.literal('retry') }),
+  z.object({ action: z.literal('resume') }),
+  z.object({ action: z.literal('passkey-options') }),
+  z.object({
+    action: z.literal('passkey-verify'),
+    challengeId: z.uuid(),
+    assertion: authenticationResponseSchema,
+  }),
 ]);
 export type GuidedResult =
   | {
@@ -266,17 +344,26 @@ export type GuidedResult =
         | 'invalid-code'
         | 'timed-out'
         | 'conflict'
-        | 'company-help';
+        | 'company-help'
+        | 'settling';
     }
-  | { kind: 'launch'; url: string; token: string };
+  | { kind: 'launch'; url: string; token: string }
+  | { kind: 'resume'; intentId: string; token: string }
+  | {
+      kind: 'passkey-options';
+      challengeId: string;
+      options: PublicKeyCredentialRequestOptionsJSON;
+    };
 
 export async function handleGuidedMigrationAction(
-  action: z.infer<typeof guidedAction>
+  action: z.infer<typeof guidedAction>,
+  flowId?: string
 ): Promise<GuidedResult> {
-  const opened = await open();
+  const opened = await open(flowId);
   if (!opened?.save) return { kind: 'another-method' };
   const { context, account, save } = opened;
-  if (!active(account) || !strongest(context, account.current)) return { kind: 'another-method' };
+  if (!active(account))
+    return { kind: account.outcome === 'identity_taken' ? 'conflict' : 'another-method' };
   const pending = account.outcome === 'guided' ? account.pending[0] : undefined;
   let flow: Flow = opened.flow ?? {
     id: randomUUID(),
@@ -285,14 +372,75 @@ export async function handleGuidedMigrationAction(
     confirmed: false,
     replacements: [],
   };
-  if (flow.done) return action.action === 'claim' ? { kind: 'failed' } : { kind: 'view' };
-  if (flow.importing) return { kind: 'failed' };
+  const companyFirst = Boolean(
+    account.current.company &&
+    context.provider === 'workos' &&
+    context.methodKey &&
+    account.current.methodKeys.includes(context.methodKey) &&
+    pending?.provider === 'workos' &&
+    (action.action === 'start' ||
+      action.action === 'claim' ||
+      (action.action === 'retry' && flow.attempt?.state.phase === 'claiming'))
+  );
+  if (action.action === 'passkey-options' || action.action === 'passkey-verify') {
+    if (
+      !account.current.company ||
+      !account.current.hasPasskeys ||
+      context.provider !== 'workos' ||
+      context.methodKey === undefined ||
+      !account.current.methodKeys.includes(context.methodKey)
+    )
+      return { kind: 'another-method' };
+    if (action.action === 'passkey-options') {
+      const { options, challengeId } = await createGuidedPasskeyOptions();
+      return (await save({ ...flow, passkeyChallengeId: challengeId }))
+        ? { kind: 'passkey-options', challengeId, options }
+        : { kind: 'settling' };
+    }
+    if (action.challengeId !== flow.passkeyChallengeId || !NEXTAUTH_URL) return { kind: 'failed' };
+    const owner = await verifyGuidedPasskey(
+      action.challengeId,
+      action.assertion,
+      new URL(NEXTAUTH_URL).origin,
+      context.userId
+    );
+    if (!owner || !account.current.passkeyIds.includes(owner)) return { kind: 'failed' };
+    return {
+      kind: (await save({ ...flow, provedPasskeyId: owner, passkeyChallengeId: undefined }))
+        ? 'view'
+        : 'settling',
+    };
+  }
+  if (!strongest(context, account.current, flow) && !companyFirst)
+    return { kind: 'another-method' };
+  if (flow.done) {
+    if (action.action !== 'resume') return { kind: action.action === 'claim' ? 'failed' : 'view' };
+    if (!flowId || account.current.fingerprint !== flow.fingerprint) return { kind: 'failed' };
+    const resumeToken = flow.resumeToken ?? randomBytes(32).toString('base64url');
+    if (!flow.resumeToken && !(await save({ ...flow, resumeToken }))) return { kind: 'settling' };
+    const intentId = flow.claimedAttemptId ?? flow.id;
+    const prepared = await prepareGuidedResume({
+      flow_id: flowId,
+      intent_id: intentId,
+      app_user_id: context.userId,
+      resume_token: resumeToken,
+      kind: flow.claimedAttemptId ? 'provider' : 'mailbox',
+    });
+    if (prepared?.status === 'prepared') return { kind: 'resume', intentId, token: resumeToken };
+    return { kind: prepared?.status === 'denied' ? 'failed' : 'settling' };
+  }
+  if (action.action === 'resume') return { kind: 'failed' };
+  if (flow.importing && action.action !== 'retry') return { kind: 'settling' };
   if (action.action === 'cancel') {
     if (flow.attempt?.state.phase !== 'launched') return { kind: 'failed' };
     return { kind: (await save({ ...flow, attempt: undefined })) ? 'view' : 'failed' };
   }
   if (action.action === 'send' || action.action === 'verify') {
-    if (flow.confirmed || (!pending && !account.current.needsMailbox)) return { kind: 'failed' };
+    if (
+      flow.confirmed ||
+      (!pending && flow.replacements.length === 0 && !account.current.needsMailbox)
+    )
+      return { kind: 'failed' };
     const binding: SignInMethodChangeCodeBinding = {
       userId: context.userId,
       email: account.current.primaryEmail,
@@ -327,7 +475,7 @@ export async function handleGuidedMigrationAction(
   if (action.action === 'start') {
     if (
       !pending ||
-      !flow.confirmed ||
+      (!flow.confirmed && !companyFirst) ||
       flow.attempt ||
       action.selection !== selectionKey(context, account.current, pending)
     )
@@ -339,7 +487,8 @@ export async function handleGuidedMigrationAction(
       attempt.id,
       attempt.provider,
       flow.expiresAt,
-      account.current.company
+      account.current.company,
+      flowId
     );
     if (!started) {
       await save({ ...flow, attempt: undefined });
@@ -361,24 +510,37 @@ export async function handleGuidedMigrationAction(
       return { kind: 'failed' };
     return { kind: 'launch', url: started.launch_url, token: started.launch_token };
   }
-  if (action.action === 'claim') {
+  if (
+    action.action === 'claim' ||
+    (action.action === 'retry' && flow.attempt?.state.phase === 'claiming')
+  ) {
     const attempt = flow.attempt;
     if (
       !attempt ||
-      attempt.state.phase !== 'launched' ||
-      !flow.confirmed ||
+      attempt.state.phase === 'starting' ||
+      (!flow.confirmed && !companyFirst) ||
       pending?.provider !== attempt.provider ||
       pending.oldSubject !== attempt.oldSubject
     )
       return { kind: 'failed' };
+    const completionToken =
+      action.action === 'claim' ? action.completionToken : attempt.state.completionToken;
     if (
-      !(await save({
-        ...flow,
-        attempt: { ...attempt, state: { ...attempt.state, phase: 'claiming' } },
-      }))
+      !completionToken ||
+      (attempt.state.completionToken && attempt.state.completionToken !== completionToken)
     )
       return { kind: 'failed' };
-    const observation = await claimGuidedProvider(attempt.id, action.completionToken);
+    if (
+      attempt.state.phase === 'launched' &&
+      !(await save({
+        ...flow,
+        attempt: { ...attempt, state: { ...attempt.state, phase: 'claiming', completionToken } },
+      }))
+    )
+      return { kind: 'settling' };
+    const observation = await claimGuidedProvider(attempt.id, completionToken);
+    if (!observation || observation.status === 'unavailable' || observation.status === 'pending')
+      return { kind: 'settling' };
     if (
       observation?.status !== 'verified' ||
       observation.provider !== attempt.provider ||
@@ -401,44 +563,61 @@ export async function handleGuidedMigrationAction(
     flow = {
       ...flow,
       attempt: undefined,
+      claimedAttemptId: attempt.id,
       replacements: [
         ...flow.replacements,
         {
           provider: attempt.provider,
           oldSubject: attempt.oldSubject,
           subject: observation.subject,
+          issuer: observation.issuer,
+          registration: observation.registration,
           workosConnectionId: attempt.state.workosConnectionId,
+          workosOrganizationId: observation.workos_organization_id,
         },
       ],
     };
-    const fresh = await readContext();
+    const fresh = await readContext(flowId);
     if (!fresh || fresh.key !== context.key) return { kind: 'failed' };
     const afterClaim = await review(fresh, flow);
+    if (afterClaim.outcome === 'identity_taken') {
+      await save({ ...flow, replacements: flow.replacements.slice(0, -1) });
+      return { kind: 'conflict' };
+    }
     if (
       !active(afterClaim) ||
       afterClaim.current.fingerprint !== flow.fingerprint ||
-      !strongest(fresh, afterClaim.current)
+      (!strongest(fresh, afterClaim.current, flow) && !companyFirst)
     )
       return { kind: 'failed' };
     if (!(await save(flow))) return { kind: 'failed' };
-    if (afterClaim.outcome === 'guided') return { kind: 'view' };
+    if (
+      afterClaim.outcome === 'guided' ||
+      !flow.confirmed ||
+      !strongest(fresh, afterClaim.current, flow)
+    )
+      return { kind: 'view' };
   }
   if (flow.attempt) return { kind: 'failed' };
-  const fresh = await readContext();
+  const fresh = await readContext(flowId);
   if (!fresh || fresh.key !== context.key) return { kind: 'failed' };
   const final = await review(fresh, flow);
+  if (final.outcome === 'identity_taken') return { kind: 'conflict' };
   if (
     final.outcome !== 'snapshot' ||
     final.current.fingerprint !== flow.fingerprint ||
-    !strongest(fresh, final.current) ||
+    !strongest(fresh, final.current, flow) ||
     (flow.replacements.length > 0 && !flow.confirmed)
   )
     return { kind: 'failed' };
   const connection = guidedUtsConnection();
-  if (!connection || !(await save({ ...flow, importing: true }))) return { kind: 'failed' };
+  if (!connection || (!flow.importing && !(await save({ ...flow, importing: true }))))
+    return { kind: 'settling' };
   const result = await createUtsAccountOperator(connection).importAccount(final.snapshot);
   const done = result.outcome === 'imported' || result.outcome === 'already_imported';
-  await save({ ...flow, done });
+  if (result.outcome === 'unavailable' || result.outcome === 'retry_later')
+    return { kind: 'settling' };
+  if (!(await save({ ...flow, importing: false, done }))) return { kind: 'settling' };
   if (done) return { kind: 'view' };
   if (
     result.outcome === 'refused' &&

@@ -1,13 +1,18 @@
 import 'server-only';
+import type { z } from 'zod';
 import {
   GuidedClaimAnswerSchema,
   GuidedClaimRequestSchema,
+  GuidedResumePrepareAnswerSchema,
+  GuidedResumePrepareRequestSchema,
   GuidedStartAnswerSchema,
   GuidedStartRequestSchema,
   UTS_ENDPOINTS,
   UTS_GUIDED_CLAIM_PATH,
   UTS_GUIDED_CLAIM_SCOPE,
   UTS_GUIDED_LAUNCH_PATH,
+  UTS_GUIDED_RESUME_PREPARE_PATH,
+  UTS_GUIDED_RESUME_SCOPE,
   UTS_GUIDED_START_PATH,
   UTS_GUIDED_START_SCOPE,
   type UtsGuidedProvider,
@@ -42,8 +47,14 @@ export function guidedUtsConnection() {
 }
 
 async function send(
-  path: typeof UTS_GUIDED_START_PATH | typeof UTS_GUIDED_CLAIM_PATH,
-  scope: typeof UTS_GUIDED_START_SCOPE | typeof UTS_GUIDED_CLAIM_SCOPE,
+  path:
+    | typeof UTS_GUIDED_START_PATH
+    | typeof UTS_GUIDED_CLAIM_PATH
+    | typeof UTS_GUIDED_RESUME_PREPARE_PATH,
+  scope:
+    | typeof UTS_GUIDED_START_SCOPE
+    | typeof UTS_GUIDED_CLAIM_SCOPE
+    | typeof UTS_GUIDED_RESUME_SCOPE,
   data: object
 ) {
   const connection = guidedUtsConnection();
@@ -69,12 +80,14 @@ export async function startGuidedProvider(
   intentId: string,
   provider: UtsGuidedProvider,
   expiresAt: number,
-  workos?: GuidedWorkosBinding
+  workos?: GuidedWorkosBinding,
+  flowId?: string
 ) {
   const request = GuidedStartRequestSchema.safeParse({
     intent_id: intentId,
     provider,
     expires_at: new Date(expiresAt).toISOString(),
+    ...(flowId ? { flow_id: flowId } : {}),
     ...(provider === 'workos' && workos
       ? {
           sso_authority: {
@@ -102,4 +115,15 @@ export async function claimGuidedProvider(intentId: string, completionToken: str
   if (!request.success) return null;
   const response = await send(UTS_GUIDED_CLAIM_PATH, UTS_GUIDED_CLAIM_SCOPE, request.data);
   return response?.ok ? (GuidedClaimAnswerSchema.safeParse(response.body).data ?? null) : null;
+}
+
+export async function prepareGuidedResume(input: z.infer<typeof GuidedResumePrepareRequestSchema>) {
+  const request = GuidedResumePrepareRequestSchema.safeParse(input);
+  if (!request.success) return null;
+  const response = await send(
+    UTS_GUIDED_RESUME_PREPARE_PATH,
+    UTS_GUIDED_RESUME_SCOPE,
+    request.data
+  );
+  return response ? (GuidedResumePrepareAnswerSchema.safeParse(response.body).data ?? null) : null;
 }

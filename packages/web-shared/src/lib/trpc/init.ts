@@ -81,6 +81,7 @@ import {
   controlPlanePathFromInfo,
   controlPlaneTypeFromInfo,
   withControlPlaneBudget,
+  type ControlPlaneProgress,
   type ControlPlaneRequestInfo,
 } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 
@@ -187,6 +188,8 @@ export type TRPCContext = {
   // `createTRPCContext` so the procedure middleware shares the same 10s window
   // as the shared auth read. Absent for web/CLI callers and test constructors.
   controlPlaneStartedAt?: number;
+  /** Diagnostic state installed for each mobile query, never shared across a batch. */
+  controlPlaneProgress?: ControlPlaneProgress;
   /**
    * Read client for model-stats snapshot loads and the organization member gate's
    * membership read. The gateway's REST facet sets `readDb` because its handlers
@@ -504,15 +507,19 @@ export const timingMiddleware = async <TResult extends { ok: boolean }>({
   return result;
 };
 
-const controlPlaneBudgetMiddleware = t.middleware(({ path, type, ctx, next }) =>
-  withControlPlaneBudget({
+const controlPlaneBudgetMiddleware = t.middleware(({ path, type, ctx, next }) => {
+  if (type !== 'query' || !isMobileClient(ctx.headersList?.get(APP_CLIENT_HEADER))) return next();
+
+  const progress: ControlPlaneProgress = { pendingPhase: undefined };
+  return withControlPlaneBudget({
     path,
     type,
     headersList: ctx.headersList,
-    next,
+    next: () => next({ ctx: { controlPlaneProgress: progress } }),
+    progress,
     startedAt: ctx.controlPlaneStartedAt,
-  })
-);
+  });
+});
 
 // Publishes the procedure path/type onto the context so audit emitters reachable
 // only from a resolver (see `recordKiloAdminElevation`) can name the procedure.

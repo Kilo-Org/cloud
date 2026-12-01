@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+  ServiceFetchTimeoutError,
   fetchWithinBudget,
   readJsonWithinBudget,
   readTextWithinBudget,
@@ -72,6 +73,18 @@ export type ConnectedInstance = z.infer<typeof connectedInstanceSchema>;
 
 /** Longest upstream error excerpt this module logs (matches the security Worker clients). */
 const INSTANCE_ERROR_LOG_EXCERPT_CHARS = 200;
+
+function logUpstreamTimeout(
+  error: ServiceFetchTimeoutError,
+  operation: 'instances' | 'web_ticket'
+) {
+  console.warn({
+    event: 'active_sessions_upstream_timeout',
+    operation,
+    stage: error.stage,
+    budget: 'control_plane_upstream',
+  });
+}
 
 /**
  * Classifies a failed session-ingest body read.
@@ -169,6 +182,7 @@ async function mintWebTicket(userId: string): Promise<{ token: string; expiresAt
       headers: { Authorization: `Bearer ${token}` },
     });
   } catch (error) {
+    if (error instanceof ServiceFetchTimeoutError) logUpstreamTimeout(error, 'web_ticket');
     throw new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
       message: 'Session ingest is unavailable',
@@ -188,6 +202,11 @@ async function mintWebTicket(userId: string): Promise<{ token: string; expiresAt
     // pin another connection.
     await response.body?.cancel().catch(() => undefined);
     if (response.status === 503 || response.status === 504) {
+      console.warn({
+        event: 'active_sessions_web_ticket_unavailable',
+        stage: 'upstream_response',
+        status: response.status,
+      });
       throw new TRPCError({
         code: 'SERVICE_UNAVAILABLE',
         message: 'Session ingest is unavailable',
@@ -207,6 +226,7 @@ async function mintWebTicket(userId: string): Promise<{ token: string; expiresAt
       CONTROL_PLANE_UPSTREAM_BUDGET_MS
     );
   } catch (error) {
+    if (error instanceof ServiceFetchTimeoutError) logUpstreamTimeout(error, 'web_ticket');
     throw bodyReadFailureError(error, 'Invalid ticket response from session ingest');
   }
   const parsed = webTicketResponseSchema.safeParse(raw);
@@ -307,7 +327,8 @@ export const activeSessionsRouter = createTRPCRouter({
     } catch (error) {
       // A worker that cannot be reached, or outlives the budget, is retryable:
       // the caller retries this code instead of treating it as a final fault.
-      console.warn('[active-sessions.instances] fetch error:', error);
+      if (error instanceof ServiceFetchTimeoutError) logUpstreamTimeout(error, 'instances');
+      else console.warn('[active-sessions.instances] fetch error:', error);
       throw new TRPCError({
         code: 'SERVICE_UNAVAILABLE',
         message: 'Session ingest is unavailable',
@@ -376,7 +397,8 @@ export const activeSessionsRouter = createTRPCRouter({
     } catch (error) {
       // A stalled body is the same transport failure the fetch raises; a body
       // that arrived but is not JSON is a bad gateway answer.
-      console.warn('[active-sessions.instances] body read failed:', error);
+      if (error instanceof ServiceFetchTimeoutError) logUpstreamTimeout(error, 'instances');
+      else console.warn('[active-sessions.instances] body read failed:', error);
       throw bodyReadFailureError(error, 'Invalid instance response from session ingest');
     }
     const parsed = connectedInstancesResponseSchema.safeParse(raw);

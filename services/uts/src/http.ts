@@ -227,6 +227,7 @@ export async function handleRequest(
   };
   const internal = await handleInternalRequest(request, pathname, {
     authoritySyncEnabled: env.UTS_AUTHORITY_SYNC_MODE === 'on',
+    bulkImportEnabled: env.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on',
     serviceTokens: mint.serviceTokens,
     canary,
     subjects: subjectDeps(env, ctx, config),

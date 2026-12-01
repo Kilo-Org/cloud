@@ -119,7 +119,10 @@ const MINUTE_MS = 60 * 1000;
 
 beforeEach(() => {
   _resetHomeWidgetRefreshForTests();
-  mocks.widgetCredential.mockReset();
+  mocks.widgetCredential.mockReset().mockResolvedValue({
+    token: 'widget-token',
+    expiresAt: Date.now() + 30 * 86_400_000,
+  });
   mocks.captureException.mockReset();
   mocks.addBreadcrumb.mockReset();
   mocks.configure.mockReset().mockResolvedValue(undefined);
@@ -203,6 +206,41 @@ describe('syncHomeWidgetRefresh', () => {
 
     expect(mocks.widgetCredential).toHaveBeenCalledTimes(2);
     expect(mocks.configure).toHaveBeenCalledTimes(1);
+  });
+
+  it('defers a native keychain refusal and configures on the next sync', async () => {
+    mocks.configure.mockRejectedValueOnce(
+      Object.assign(new Error('Cannot protect widget authentication (-25308)'), {
+        code: 'ERR_HOME_WIDGET_KEYCHAIN_UNAVAILABLE',
+      })
+    );
+
+    await syncHomeWidgetRefresh(CONTEXT);
+    expect(mocks.captureException).not.toHaveBeenCalled();
+    expect(mocks.clear).not.toHaveBeenCalled();
+
+    await syncHomeWidgetRefresh(CONTEXT);
+    expect(mocks.widgetCredential).toHaveBeenCalledTimes(1);
+    expect(mocks.configure).toHaveBeenCalledTimes(2);
+    expect(configuredPayload(1).scopeKey).toBe(SCOPE_KEY);
+  });
+
+  it('reports an unrelated native configuration error even when protected data is unavailable', async () => {
+    const error = Object.assign(new Error('Cannot protect widget authentication (-34018)'), {
+      code: 'ERR_HOME_WIDGET_KEYCHAIN',
+    });
+    mocks.configure.mockRejectedValueOnce(error);
+
+    setProtectedDataAvailable(false);
+    try {
+      await syncHomeWidgetRefresh(CONTEXT);
+    } finally {
+      setProtectedDataAvailable(true);
+    }
+
+    expect(mocks.captureException).toHaveBeenCalledExactlyOnceWith(error, {
+      tags: { 'error.subsystem': 'home_widget', 'error.operation': 'configure_native_refresh' },
+    });
   });
 
   it('keeps the widget credential when the server refuses the session credential', async () => {

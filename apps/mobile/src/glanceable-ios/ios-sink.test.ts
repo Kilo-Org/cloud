@@ -45,6 +45,7 @@ import {
   recordWaitingAsk,
   type WaitingAsk,
 } from '@/lib/glanceable/waiting-ask';
+import { setTelemetrySink, type TelemetryEvent } from '@/lib/telemetry/error-sink';
 
 import {
   _resetIosSinkForTests,
@@ -275,6 +276,7 @@ beforeEach(() => {
 
 afterEach(() => {
   unregisterGlanceableSink(iosSink);
+  setTelemetrySink(null);
   vi.useRealTimers();
 });
 
@@ -412,6 +414,118 @@ describe('iosSink start and update', () => {
     expect(mockState.started.length).toBe(0);
     expect(mockState.updated.length).toBe(1);
     expect(delivery.registerTokens).toHaveBeenCalledTimes(1);
+  });
+
+  it('retires a card dismissed between lookup and update, then adopts its replacement', async () => {
+    const events: TelemetryEvent[] = [];
+    setTelemetrySink(event => {
+      events.push(event);
+    });
+    const replacement = { update: vi.fn().mockResolvedValue(undefined) };
+    const dismissed = {
+      getPushToken: vi.fn().mockResolvedValue(null),
+      update: vi.fn(async () => {
+        await Promise.resolve();
+        mockState.instances = [replacement];
+        throw Object.assign(new Error("Can't find live activity with id: adopted-0"), {
+          code: 'ERR_LIVE_ACTIVITY_NOT_FOUND',
+        });
+      }),
+    };
+    mockState.instances = [dismissed];
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }]), CTX);
+
+    await vi.waitFor(() => {
+      expect(subscriptions.has('activity')).toBe(false);
+    });
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }, { status: 'busy' }], 1), CTX);
+
+    expect(replacement.update).toHaveBeenCalledWith(
+      expect.objectContaining({ running: 2 }),
+      expect.any(Number),
+      expect.any(Number)
+    );
+    expect(dismissed.update).toHaveBeenCalledTimes(1);
+    expect(mockState.started).toHaveLength(0);
+    expect(events).toEqual([]);
+  });
+
+  it('does not retire a replacement when the previous card rejects late', async () => {
+    const pending = Promise.withResolvers<undefined>();
+    let state = 'active';
+    mockState.instances = [
+      {
+        getInfo: () => ({ id: 'previous', state }),
+        getPushToken: vi.fn().mockResolvedValue(null),
+        update: () => pending.promise,
+      },
+    ];
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }]), CTX);
+
+    state = 'dismissed';
+    const replacement = { update: vi.fn().mockResolvedValue(undefined) };
+    mockState.instances = [replacement];
+    const latest = snapshotFor([{ status: 'busy' }], 1);
+    iosSink.startOrUpdate(latest, CTX);
+    const error = Object.assign(new Error('Activity dismissed'), {
+      code: 'ERR_LIVE_ACTIVITY_NOT_FOUND',
+    });
+    pending.reject(error);
+    await expect(pending.promise).rejects.toBe(error);
+
+    expect(subscriptions.has('activity')).toBe(true);
+    iosSink.startOrUpdate(latest, CTX);
+    expect(replacement.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports an unexpected native update error once and still ends the card', async () => {
+    const events: TelemetryEvent[] = [];
+    setTelemetrySink(event => {
+      events.push(event);
+    });
+    const update = Promise.withResolvers<undefined>();
+    const error = new Error('ActivityKit update failed');
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }]), CTX);
+    mockState.updatePromise = update.promise;
+    iosSink.publish(snapshotFor([{ status: 'busy' }], 1));
+    iosSink.endImmediate();
+    expect(mockState.ended).toHaveLength(0);
+
+    update.reject(error);
+    await iosSink.waitForNativeTerminal?.();
+
+    expect(mockState.ended).toHaveLength(1);
+    expect(events).toEqual([expect.objectContaining({ error })]);
+  });
+
+  it('reports a recurring update failure once until the same card updates successfully', async () => {
+    const events: TelemetryEvent[] = [];
+    setTelemetrySink(event => {
+      events.push(event);
+    });
+    const update = vi.fn<() => Promise<undefined>>();
+    mockState.instances = [{ update }];
+
+    const failUpdate = async (revision: number) => {
+      const error = new Error('ActivityKit update failed');
+      const result = Promise.reject(error);
+      update.mockReturnValueOnce(result);
+      iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], revision), CTX);
+      await expect(result).rejects.toBe(error);
+    };
+
+    await failUpdate(0);
+    await failUpdate(1);
+    expect(events).toHaveLength(1);
+
+    const success = Promise.resolve(undefined);
+    update.mockReturnValueOnce(success);
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 2), CTX);
+    await success;
+
+    await failUpdate(3);
+    expect(events).toHaveLength(2);
+    expect(mockState.started).toHaveLength(0);
   });
 });
 

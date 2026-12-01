@@ -18,6 +18,10 @@ export type ErrorClass = (typeof SAFE_ERROR_CLASSES)[number] | 'Error' | 'non_er
  */
 export function errorClass(error: unknown): ErrorClass {
   if (!(error instanceof Error)) return 'non_error';
-  const name = error.name === 'Error' ? error.constructor.name : error.name;
-  return SAFE_ERROR_CLASSES.find(safeName => safeName === name) ?? 'Error';
+  const name = error.name;
+  const safeClass = SAFE_ERROR_CLASSES.find(safeName => safeName === name);
+  if (safeClass !== undefined) return safeClass;
+
+  const constructorName = error.constructor?.name;
+  return SAFE_ERROR_CLASSES.find(safeName => safeName === constructorName) ?? 'Error';
 }

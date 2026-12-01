@@ -74,6 +74,7 @@ const FUNCTION_ONLY_TABLES = [
   'subject_tombstones',
   'credential_removal_fences',
   'pending_mailbox_moves',
+  'unconfirmed_mailbox_receipts',
   'absent_membership_receipts',
   'authority_holds',
   'authority_hold_effects',

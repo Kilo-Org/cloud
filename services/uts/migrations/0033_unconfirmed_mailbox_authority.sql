@@ -8,21 +8,50 @@ CREATE TABLE uts.pending_mailbox_moves (
   source_version bigint NOT NULL CHECK (source_version BETWEEN 0 AND 9007199254740991)
 );
 CREATE INDEX pending_mailbox_moves_email_idx ON uts.pending_mailbox_moves (primary_email);
-ALTER TABLE uts.subject_operations ADD COLUMN mailbox_action text
-  CHECK (mailbox_action IN ('confirm_with_existing_method', 'assisted_recovery'));
-ALTER TABLE uts.subject_operations ADD COLUMN mailbox_move_digest uts.sha256;
+
+CREATE TABLE uts.unconfirmed_mailbox_receipts (
+  operation_id uuid PRIMARY KEY,
+  subject uts.account_id NOT NULL,
+  effect_digest uts.sha256 NOT NULL,
+  outcome text NOT NULL CHECK (outcome IN ('applied', 'already_applied', 'no_subject', 'refused')),
+  mailbox_action text CHECK (mailbox_action IN ('confirm_with_existing_method', 'assisted_recovery')),
+  expires_at timestamptz NOT NULL
+);
+CREATE INDEX unconfirmed_mailbox_receipts_subject_idx ON uts.unconfirmed_mailbox_receipts (subject);
+CREATE INDEX unconfirmed_mailbox_receipts_expiry_idx ON uts.unconfirmed_mailbox_receipts (expires_at);
 
 CREATE FUNCTION uts.clear_deleted_pending_mailbox_move() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
   DELETE FROM uts.pending_mailbox_moves WHERE subject = NEW.subject;
+  DELETE FROM uts.unconfirmed_mailbox_receipts WHERE subject = NEW.subject;
   RETURN NULL;
 END
 $$;
 CREATE TRIGGER subject_tombstones_clear_pending_mailbox_move
 AFTER INSERT ON uts.subject_tombstones FOR EACH ROW WHEN (NEW.reason = 'account_deleted')
 EXECUTE FUNCTION uts.clear_deleted_pending_mailbox_move();
+
+ALTER FUNCTION uts.maintain_subject_operation_rows() RENAME TO maintain_ordinary_subject_operation_rows;
+REVOKE EXECUTE ON FUNCTION uts.maintain_ordinary_subject_operation_rows() FROM uts_app;
+CREATE FUNCTION uts.maintain_subject_operation_rows()
+RETURNS TABLE (kind text, deleted integer)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  RETURN QUERY SELECT * FROM uts.maintain_ordinary_subject_operation_rows();
+  DELETE FROM uts.unconfirmed_mailbox_receipts AS receipt WHERE receipt.operation_id IN (
+    SELECT stale.operation_id FROM uts.unconfirmed_mailbox_receipts AS stale
+    WHERE stale.expires_at < now() ORDER BY stale.expires_at LIMIT 5000
+  );
+  kind := 'unconfirmed_mailbox_receipts';
+  GET DIAGNOSTICS deleted = ROW_COUNT;
+  RETURN NEXT;
+END
+$$;
+GRANT EXECUTE ON FUNCTION uts.maintain_subject_operation_rows() TO uts_app;
+
 ALTER FUNCTION uts.settle_new_method(text, uts.sign_in_provider, text, text, boolean, uuid, text)
   RENAME TO settle_new_method_before_mailbox_confirmation;
 CREATE FUNCTION uts.settle_new_method(
@@ -96,46 +125,18 @@ $$;
 CREATE FUNCTION uts.sync_unconfirmed_mailbox_move_unheld(
   p_environment text, p_operation_id uuid, p_subject text, p_primary_email text,
   p_actor text, p_workload text, p_source_version bigint, p_revoke_email_access boolean
-) RETURNS TABLE (outcome text, error text, feed_entries jsonb)
+) RETURNS TABLE (outcome text, error text, feed_entries jsonb, mailbox_action text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   settled record;
-  previous_email text;
-  recorded_action text;
-  email_lock text;
-  repeated_feed jsonb;
+  actual_email text;
 BEGIN
-  PERFORM uts.lock_subject(p_subject);
-  repeated_feed := uts.repeated_operation(p_operation_id, 'email_sync', p_subject);
-  IF repeated_feed IS NOT NULL THEN
-    RETURN QUERY SELECT result.outcome, result.error, result.feed_entries
-    FROM uts.sync_primary_email_unheld(p_environment, p_operation_id, p_subject,
-      p_primary_email, p_actor, p_workload, p_source_version, p_revoke_email_access) AS result;
-    RETURN;
-  END IF;
-  IF p_revoke_email_access THEN
-    SELECT account.primary_email INTO previous_email FROM uts.accounts AS account WHERE account.id = p_subject;
-    -- Same order as the underlying email move: subject, addresses, account.
-    FOR email_lock IN
-      SELECT DISTINCT address FROM unnest(ARRAY[previous_email, p_primary_email]) AS item(address)
-      WHERE address IS NOT NULL ORDER BY address
-    LOOP
-      PERFORM pg_advisory_xact_lock(hashtextextended('uts.primary_email:' || email_lock, 0));
-    END LOOP;
-  END IF;
-  IF p_revoke_email_access AND EXISTS (
+  IF EXISTS (
     SELECT 1 FROM uts.pending_mailbox_moves AS current_move WHERE current_move.subject = p_subject
       AND current_move.source_version >= p_source_version
   ) THEN
-    -- An older address must not overwrite the identity-store primary or its pending proof target.
-    RETURN QUERY SELECT 'already_applied'::text, NULL::text, '[]'::jsonb;
-    RETURN;
-  END IF;
-  IF p_revoke_email_access AND EXISTS (
-    SELECT 1 FROM uts.pending_mailbox_moves AS other WHERE other.primary_email = p_primary_email AND other.subject <> p_subject
-  ) THEN
-    RETURN QUERY SELECT 'retry_later'::text, 'email_taken'::text, '[]'::jsonb;
+    RETURN QUERY SELECT 'already_applied'::text, NULL::text, '[]'::jsonb, NULL::text;
     RETURN;
   END IF;
   SELECT * INTO settled FROM uts.sync_primary_email_unheld(p_environment, p_operation_id, p_subject,
@@ -143,21 +144,30 @@ BEGIN
   outcome := settled.outcome;
   error := settled.error;
   feed_entries := settled.feed_entries;
-  SELECT operation.mailbox_action INTO recorded_action FROM uts.subject_operations AS operation WHERE operation.operation_id = p_operation_id;
-  IF p_revoke_email_access AND recorded_action IS NULL AND (
-    (outcome = 'applied' AND previous_email IS DISTINCT FROM p_primary_email)
-    OR (outcome = 'refused' AND error = 'credential_recovery_required' AND previous_email IS DISTINCT FROM p_primary_email)
+  IF outcome = 'applied' THEN
+    SELECT account.primary_email INTO STRICT actual_email FROM uts.accounts AS account WHERE account.id = p_subject;
+    IF NOT uts.has_usable_sign_in_method(p_subject, actual_email) THEN
+      PERFORM uts.revoke_everything_of(p_subject, 'scim_mailbox_move', interval '70 minutes');
+      PERFORM uts.contain_credential_recovery(p_subject);
+      feed_entries := uts.feed_entries_of_statement();
+      UPDATE uts.subject_operations AS operation SET feed_entries = sync_unconfirmed_mailbox_move_unheld.feed_entries,
+        credential_recovery_required = true WHERE operation.operation_id = p_operation_id;
+      PERFORM uts.write_workload_audit_event(p_environment, 'ai.kilo.uts.primary_email.sessions_revoked',
+        3002, 2, p_subject, p_workload, jsonb_build_object('operationId', p_operation_id, 'recoveryRequired', true));
+      outcome := 'refused';
+      error := 'credential_recovery_required';
+    END IF;
+  END IF;
+  IF outcome = 'applied' OR (outcome = 'refused' AND error = 'credential_recovery_required')
     OR (outcome = 'no_subject' AND NOT EXISTS (
-      SELECT 1 FROM uts.subject_tombstones AS tombstone WHERE tombstone.subject = p_subject AND tombstone.reason = 'account_deleted'
-    ))
-  ) THEN
+      SELECT 1 FROM uts.subject_tombstones AS tombstone
+      WHERE tombstone.subject = p_subject AND tombstone.reason = 'account_deleted'
+    )) THEN
     INSERT INTO uts.pending_mailbox_moves AS pending (subject, primary_email, source_version)
     VALUES (p_subject, p_primary_email, p_source_version)
     ON CONFLICT (subject) DO UPDATE SET primary_email = EXCLUDED.primary_email, source_version = EXCLUDED.source_version
     WHERE pending.source_version < EXCLUDED.source_version;
-    recorded_action := CASE outcome WHEN 'applied' THEN 'confirm_with_existing_method' WHEN 'refused' THEN 'assisted_recovery' END;
-    UPDATE uts.subject_operations AS operation SET mailbox_action = recorded_action
-    WHERE operation.operation_id = p_operation_id;
+    mailbox_action := CASE outcome WHEN 'applied' THEN 'confirm_with_existing_method' WHEN 'refused' THEN 'assisted_recovery' END;
   END IF;
   RETURN NEXT;
 END
@@ -178,6 +188,8 @@ DECLARE
   email_lock text;
   membership_org uuid;
   membership_role uts.org_role;
+  unconfirmed boolean := p_kind = 'email' AND coalesce(p_body #>> '{move,kind}' = 'unconfirmed', false);
+  mailbox_action_value text;
   held uts.authority_holds%ROWTYPE;
   planned uts.authority_hold_effects%ROWTYPE;
   result record;
@@ -203,24 +215,6 @@ BEGIN
     IF held.state <> 'prepared' OR planned.position <> held.applied_count + 1 THEN
       RAISE EXCEPTION 'authority batch effect not due' USING ERRCODE = '40001';
     END IF;
-    -- Restore takes the account row lock; take the domain and address locks first, as the
-    -- canonical effects do, so unknown-method sign-in can finish its refusal audit.
-    IF p_kind IN ('email', 'credential-removal') THEN
-      SELECT account.primary_email INTO primary_address FROM uts.accounts AS account
-      WHERE account.id = subject_value;
-      IF p_kind = 'credential-removal' THEN
-        PERFORM pg_advisory_xact_lock_shared(uts.sso_domain_lock_key(split_part(primary_address, '@', 2)));
-      ELSE
-        requested_address := p_body ->> 'primary_email';
-      END IF;
-      FOR email_lock IN
-        SELECT DISTINCT address FROM unnest(ARRAY[primary_address, requested_address]) AS item(address)
-        WHERE address IS NOT NULL ORDER BY address
-      LOOP
-        PERFORM pg_advisory_xact_lock(hashtextextended('uts.primary_email:' || email_lock, 0));
-      END LOOP;
-    END IF;
-    PERFORM uts.restore_held_account(subject_value, held.intent_id);
   ELSIF EXISTS (SELECT 1 FROM uts.authority_holds AS hold WHERE hold.subject = subject_value AND hold.state = 'prepared')
     OR (p_workload = 'web' AND EXISTS (
       SELECT 1 FROM uts.authority_holds AS hold WHERE hold.subject = subject_value AND hold.state = 'committed'
@@ -229,14 +223,45 @@ BEGIN
     RAISE EXCEPTION 'effect must belong to a prepared authority batch' USING ERRCODE = '40001';
   END IF;
 
+  -- Take policy and address locks before any restore or email write, in the same order as sign-in.
+  IF (p_kind = 'credential-removal' AND planned.intent_id IS NOT NULL)
+    OR (p_kind = 'email' AND (unconfirmed OR uts.repeated_operation(op, 'email_sync', subject_value) IS NULL)) THEN
+    SELECT account.primary_email INTO primary_address FROM uts.accounts AS account WHERE account.id = subject_value;
+    IF p_kind = 'credential-removal' THEN
+      PERFORM pg_advisory_xact_lock_shared(uts.sso_domain_lock_key(split_part(primary_address, '@', 2)));
+    ELSE
+      requested_address := p_body ->> 'primary_email';
+      IF unconfirmed THEN
+        PERFORM pg_advisory_xact_lock_shared(uts.sso_domain_lock_key(split_part(requested_address, '@', 2)));
+      END IF;
+    END IF;
+    FOR email_lock IN
+      SELECT DISTINCT address FROM unnest(ARRAY[primary_address, requested_address]) AS item(address)
+      WHERE address IS NOT NULL ORDER BY address
+    LOOP
+      PERFORM pg_advisory_xact_lock(hashtextextended('uts.primary_email:' || email_lock, 0));
+    END LOOP;
+    IF p_kind = 'email' AND EXISTS (
+      SELECT 1 FROM uts.pending_mailbox_moves AS pending
+      WHERE pending.primary_email = requested_address AND pending.subject <> subject_value
+    ) THEN
+      RETURN QUERY SELECT 'retry_later'::text, 'email_taken'::text, NULL::integer, '[]'::jsonb;
+      RETURN;
+    END IF;
+  END IF;
+  IF planned.intent_id IS NOT NULL THEN
+    PERFORM uts.restore_held_account(subject_value, held.intent_id);
+  END IF;
+
   CASE p_kind
     WHEN 'email' THEN
       IF planned.intent_id IS NOT NULL AND p_revoke_email_access IS NOT TRUE THEN
         RAISE EXCEPTION 'held email revocation is paused' USING ERRCODE = '40001';
       END IF;
-      IF p_body #>> '{move,kind}' = 'unconfirmed' THEN
+      IF unconfirmed THEN
         SELECT * INTO result FROM uts.sync_unconfirmed_mailbox_move_unheld(p_environment, op, subject_value,
           p_body ->> 'primary_email', actor, p_workload, version_value, p_revoke_email_access);
+        mailbox_action_value := result.mailbox_action;
       ELSE
         SELECT * INTO result FROM uts.sync_primary_email_unheld(p_environment, op, subject_value,
           p_body ->> 'primary_email', actor, p_workload, version_value, p_revoke_email_access);
@@ -291,9 +316,21 @@ BEGIN
       OR (outcome = 'refused' AND error IN ('credential_recovery_required', 'account_deleted'))
     THEN
       UPDATE uts.authority_hold_effects AS effect SET settled_result = jsonb_build_object(
-        'outcome', outcome, 'error', error, 'feed_entries', feed_entries) WHERE effect.operation_id = op;
+        'outcome', outcome, 'error', error, 'feed_entries', feed_entries,
+        'mailbox_action', mailbox_action_value) WHERE effect.operation_id = op;
       UPDATE uts.authority_holds AS hold SET applied_count = planned.position WHERE hold.intent_id = planned.intent_id;
     END IF;
+  ELSIF unconfirmed AND (outcome IN ('applied', 'already_applied', 'no_subject')
+    OR (outcome = 'refused' AND error = 'credential_recovery_required')) AND NOT EXISTS (
+    SELECT 1 FROM uts.subject_tombstones AS tombstone
+    WHERE tombstone.subject = subject_value AND tombstone.reason = 'account_deleted'
+  ) THEN
+    IF NOT EXISTS (SELECT 1 FROM uts.subject_operations AS operation WHERE operation.operation_id = op) THEN
+      PERFORM uts.record_operation(op, 'email_sync', subject_value, version_value, feed_entries);
+    END IF;
+    INSERT INTO uts.unconfirmed_mailbox_receipts (operation_id, subject, effect_digest, outcome, mailbox_action, expires_at)
+    SELECT op, subject_value, uts.authority_effect_digest(p_kind, p_body), outcome, mailbox_action_value, operation.expires_at
+    FROM uts.subject_operations AS operation WHERE operation.operation_id = op;
   END IF;
   RETURN NEXT;
 END
@@ -311,46 +348,48 @@ DECLARE
     'primary_email', p_primary_email, 'actor', p_actor, 'source_version', p_source_version,
     'move', jsonb_build_object('kind', 'unconfirmed'));
   digest_value bytea := uts.authority_effect_digest('email', body);
-  receipt uts.subject_operations%ROWTYPE;
-  held_replay boolean;
+  receipt uts.unconfirmed_mailbox_receipts%ROWTYPE;
+  held_result jsonb;
 BEGIN
   PERFORM uts.require_inputs('uts.sync_unconfirmed_mailbox_move',
     p_workload = 'web' AND p_operation_id IS NOT NULL AND p_subject IS NOT NULL AND p_subject !~ '^uts_');
   PERFORM uts.lock_subject(p_subject);
-  SELECT * INTO receipt FROM uts.subject_operations AS operation WHERE operation.operation_id = p_operation_id;
-  SELECT EXISTS (
-    SELECT 1 FROM uts.authority_hold_effects AS effect
-    JOIN uts.authority_holds AS hold ON hold.intent_id = effect.intent_id
-    WHERE effect.operation_id = p_operation_id AND effect.effect_digest = digest_value
-      AND hold.subject = p_subject AND hold.state <> 'aborted' AND effect.settled_result IS NOT NULL
-  ) INTO held_replay;
-  IF p_revoke_email_access IS NOT TRUE AND receipt.mailbox_move_digest IS DISTINCT FROM digest_value
-    AND NOT held_replay THEN
+  SELECT * INTO receipt FROM uts.unconfirmed_mailbox_receipts AS stored WHERE stored.operation_id = p_operation_id;
+  IF FOUND THEN
+    IF receipt.subject <> p_subject OR receipt.effect_digest IS DISTINCT FROM digest_value THEN
+      RAISE EXCEPTION 'operation id does not name this unconfirmed mailbox move' USING ERRCODE = '22023';
+    END IF;
+    RETURN QUERY SELECT CASE receipt.outcome WHEN 'applied' THEN 'already_applied' ELSE receipt.outcome END,
+      CASE WHEN receipt.outcome = 'refused' THEN 'credential_recovery_required' END,
+      coalesce(uts.repeated_operation(p_operation_id, 'email_sync', p_subject), '[]'),
+      receipt.mailbox_action, 'unconfirmed'::text;
+    RETURN;
+  END IF;
+  SELECT effect.settled_result INTO held_result
+  FROM uts.authority_hold_effects AS effect
+  JOIN uts.authority_holds AS hold ON hold.intent_id = effect.intent_id
+  WHERE effect.operation_id = p_operation_id AND effect.effect_digest = digest_value
+    AND hold.subject = p_subject AND hold.state <> 'aborted';
+  IF p_revoke_email_access IS NOT TRUE AND held_result IS NULL THEN
     RAISE EXCEPTION 'unconfirmed mailbox moves are paused' USING ERRCODE = '40001';
   END IF;
-  IF receipt.operation_id IS NOT NULL AND receipt.mailbox_move_digest IS DISTINCT FROM digest_value THEN
+  IF held_result IS NULL AND EXISTS (
+    SELECT 1 FROM uts.subject_operations AS operation WHERE operation.operation_id = p_operation_id
+  ) THEN
     RAISE EXCEPTION 'operation id does not name this unconfirmed mailbox move' USING ERRCODE = '22023';
   END IF;
   SELECT effect.outcome, effect.error, effect.feed_entries INTO outcome, error, feed_entries
   FROM uts.apply_authority_hold_effect(p_environment, p_workload, 'email',
     body, p_revoke_email_access) AS effect;
-  SELECT operation.mailbox_action INTO mailbox_action FROM uts.subject_operations AS operation
-  WHERE operation.operation_id = p_operation_id AND operation.target = p_subject;
+  SELECT effect.settled_result ->> 'mailbox_action' INTO mailbox_action
+  FROM uts.authority_hold_effects AS effect WHERE effect.operation_id = p_operation_id;
+  IF NOT FOUND THEN
+    SELECT stored.mailbox_action INTO mailbox_action
+    FROM uts.unconfirmed_mailbox_receipts AS stored WHERE stored.operation_id = p_operation_id;
+  END IF;
   IF outcome IN ('applied', 'already_applied', 'no_subject') OR
     (outcome = 'refused' AND error = 'credential_recovery_required') THEN
     mailbox_move := 'unconfirmed';
-    IF receipt.operation_id IS NULL AND NOT held_replay THEN
-      IF NOT EXISTS (SELECT 1 FROM uts.subject_operations AS operation WHERE operation.operation_id = p_operation_id) THEN
-        PERFORM uts.record_operation(p_operation_id, 'email_sync', p_subject, p_source_version, feed_entries);
-      END IF;
-      UPDATE uts.subject_operations AS operation SET mailbox_move_digest = digest_value
-      WHERE operation.operation_id = p_operation_id AND operation.operation = 'email_sync'
-        AND operation.target = p_subject AND operation.source_version = p_source_version
-        AND operation.mailbox_move_digest IS NULL;
-      IF NOT FOUND THEN
-        RAISE EXCEPTION 'operation id does not name this unconfirmed mailbox move' USING ERRCODE = '22023';
-      END IF;
-    END IF;
   END IF;
   RETURN NEXT;
 END

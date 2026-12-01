@@ -47,6 +47,15 @@ import {
 } from '@kilocode/web-shared/lib/auth/next-auth-logger';
 import { authAuditRequestFromCurrentRequest, recordAuthEvent } from '@/lib/auth/auth-audit';
 import { runAfterResponse } from '@/lib/after-response';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import {
+  assignBrowserSessionCohort,
+  browserSessionCohortStage,
+  mintBrowserCohortLaunch,
+} from '@/lib/auth/browser-session-cohort';
+import { isGuidedLegacyReturn } from '@/lib/auth/guided-migration-config';
+import { PENDING_LINK_COOKIE } from '@/lib/auth/pending-link';
 
 export const LEGACY_BROWSER_CONFIRM_PATH = '/users/sign_in/finish';
 export const LEGACY_OAUTH_PKCE_COOKIE = `${NEXTAUTH_URL?.startsWith('https://') ? '__Secure-' : ''}next-auth.pkce.code_verifier`;
@@ -84,7 +93,23 @@ const oauthStartSchema = z.strictObject({
   returnPath: z.string().refine(value => safeReturnPath(value) !== null),
   mode: z.enum(['issue', 'reauth']),
   openAiLink: openAiLinkSchema.optional(),
+  /**
+   * The D136 route chosen before this attempt started. Absent when no cohort stage is on, so a
+   * deployment with the switch off stores exactly the facts it stored before.
+   */
+  cohort: z.enum(['uts', 'legacy']).optional(),
 });
+/**
+ * Providers whose fresh sign-in a cohort stage may start through UTS: only the hosted flows UTS
+ * serves today. SSO, BYOK/linking and every other provider stay legacy.
+ */
+const cohortProviders: Readonly<Record<string, true>> = {
+  google: true,
+  github: true,
+  gitlab: true,
+  linkedin: true,
+  discord: true,
+};
 type OAuthStart = z.infer<typeof oauthStartSchema>;
 type OAuthAttempt = Pick<OAuthStart, 'id' | 'provider' | 'openAiLink' | 'returnPath'>;
 
@@ -308,6 +333,20 @@ async function callbackOAuthKey(
   return correlationKey(provider, onlyString(params.getAll('state')));
 }
 
+/**
+ * The subject of a verified staff browser, or null. The id comes from the server-bound browser
+ * authority and the staff policy, so a typed email or a query value can never grant the cohort.
+ */
+async function staffBrowserSubject(userId: string | null): Promise<string | null> {
+  if (userId === null) return null;
+  try {
+    const user = await findUserById(userId);
+    return user?.is_admin === true ? user.id : null;
+  } catch {
+    return null;
+  }
+}
+
 type LegacyBrowserHandler = (oauth?: OAuthAttempt, secure?: boolean) => Promise<Response>;
 type RecoverySettlement = {
   readCookies?: readonly string[];
@@ -477,12 +516,65 @@ async function runLegacyBrowserAttempt(
           }
         }
       }
+      let cohort: OAuthStart['cohort'];
+      if (mode === 'issue' && !openai) {
+        const stage = browserSessionCohortStage();
+        const returned = URL.parse(returnPath, setup.appOrigin)?.searchParams;
+        const signup = returned?.get('signup') === 'true';
+        // A device request and a pending link continue work the visitor already started, and an
+        // organization's SSO entry must keep its connection: all stay on the route that serves them.
+        const deviceConfirmation = returned?.get('callbackPath')?.startsWith('/device-auth') === true;
+        const pendingLink = cookieValues(cookieHeader, PENDING_LINK_COOKIE).length > 0;
+        if (
+          stage !== 'off' &&
+          cohortProviders[oauth.data] === true &&
+          !signup &&
+          !deviceConfirmation &&
+          !pendingLink &&
+          !isGuidedLegacyReturn(returnPath)
+        ) {
+          // Staff is a verified identity fact from the server-bound authority, never the typed
+          // email. Everything else is a stable, server-assigned browser bucket.
+          const staff = await staffBrowserSubject(
+            selected.kind === 'current' ? authority.user_id : null
+          );
+          const assignment = assignBrowserSessionCohort({
+            stage,
+            secure,
+            cookieHeader,
+            staff: staff !== null,
+            holder: selected.kind === 'current' && authority.family === 'uts',
+          });
+          if (assignment.cohort === 'uts' && assignment.id !== null) {
+            const launch = mintBrowserCohortLaunch({
+              secure,
+              secret: await readNextAuthSecret(),
+              cohortId: assignment.id,
+              subject: staff,
+              returnPath,
+            });
+            const routed = withCookies(
+              Response.json({
+                url: `/api/auth/uts/start?${new URLSearchParams({ callbackPath: returnPath })}`,
+              }),
+              [...(assignment.setCookie === undefined ? [] : [assignment.setCookie]), launch]
+            );
+            // A settled recovery owns this response's cookies; keep the routing cookies with it.
+            if (settlement.recovered !== undefined) {
+              settlement.recovered.handoff = { response: routed };
+            }
+            return routed;
+          }
+          cohort = 'legacy';
+        }
+      }
       const started: OAuthStart = {
         id: crypto.randomUUID(),
         provider: oauth.data,
         returnPath,
         mode,
         ...(openAiLink ? { openAiLink } : {}),
+        ...(cohort === undefined ? {} : { cohort }),
       };
       const response = await handle(started, secure);
       const openAiCookies = openai ? response.headers.getSetCookie() : undefined;
@@ -558,6 +650,8 @@ async function runLegacyBrowserAttempt(
       const facts = oauthStartSchema.safeParse(row.facts);
       if (!facts.success || facts.data.provider !== oauth.data || facts.data.mode !== mode)
         return unavailable();
+      // An attempt the cohort started through UTS never completes on the legacy callback.
+      if (facts.data.cohort === 'uts') return unavailable();
       if (facts.data.openAiLink && !openai) return unavailable();
       oauthAttempt = facts.data;
       for (const kind of ['state', 'pkce', 'nonce', 'return']) {

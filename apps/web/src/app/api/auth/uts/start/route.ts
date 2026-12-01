@@ -9,6 +9,13 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isSameOriginNavigation } from '@/lib/auth/same-origin';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import {
+  browserSessionCohortStage,
+  readBrowserCohortId,
+  readBrowserCohortLaunch,
+} from '@/lib/auth/browser-session-cohort';
 import {
   browserReservationIsLive,
   createBrowserBinding,
@@ -16,6 +23,7 @@ import {
   recoverBrowserAuthority,
   staleBrowserAuthorityCookies,
   storeBrowserContinuation,
+  type BrowserAuthorityRead,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 
 /**
@@ -25,6 +33,43 @@ import {
  * may start one, since the transaction cookie must come back to that callback. `callbackPath` names
  * the app page to return to; anything that is not a page path returns to `/`.
  */
+/**
+ * While a cohort stage is on, a fresh launch carries the proof the sign-in flow minted for it: the
+ * same browser id, the exact return path and, for a staff browser, the intended subject. A direct
+ * or forged launch has none of these and is refused, so the stage cannot be bypassed. Reauth and
+ * recovery launches are independent of the cohort and never take this route.
+ */
+async function cohortLaunchSubject(
+  request: NextRequest,
+  secure: boolean,
+  cookieHeader: string | null,
+  selected: BrowserAuthorityRead
+): Promise<{ subject: string | null } | null> {
+  const launch = readBrowserCohortLaunch({
+    secure,
+    secret: await readNextAuthSecret(),
+    cookieHeader,
+  });
+  const cohortId = readBrowserCohortId(cookieHeader, secure);
+  const returnPaths = request.nextUrl.searchParams.getAll('callbackPath');
+  const identity = selected.kind === 'current' ? selected.authority.user_id : null;
+  if (
+    launch === null ||
+    cohortId === null ||
+    launch.cohortId !== cohortId ||
+    returnPaths.length !== 1 ||
+    returnPaths[0] !== launch.returnPath ||
+    (launch.subject !== null && launch.subject !== identity)
+  ) {
+    return null;
+  }
+  if (launch.subject !== null) {
+    const subject = await findUserById(launch.subject).catch(() => undefined);
+    if (subject?.is_admin !== true) return null;
+  }
+  return { subject: launch.subject };
+}
+
 export async function GET(request: NextRequest): Promise<Response> {
   const reauth = request.nextUrl.searchParams.getAll('reauth');
   const setup = browserSessionSetup();
@@ -63,6 +108,14 @@ export async function GET(request: NextRequest): Promise<Response> {
         status: 409,
         text: 'Your sign-in has changed. Reload the account page.',
       });
+    }
+    const cohortStage = reauth.length === 0 ? browserSessionCohortStage() : 'off';
+    const launch =
+      cohortStage === 'off'
+        ? null
+        : await cohortLaunchSubject(request, secure, cookieHeader, selected);
+    if (cohortStage !== 'off' && launch === null) {
+      return browserSessionResponse({ status: 403, text: 'Start the sign-in from the app.' });
     }
     if (isAppOriginRequest(setup, request, new URL(request.url))) {
       expiryCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
@@ -112,6 +165,7 @@ export async function GET(request: NextRequest): Promise<Response> {
           {
             kind: 'uts_start',
             ...(reauth.length === 0 ? {} : { user_id: authority.user_id }),
+            ...(launch?.subject == null ? {} : { facts: { expected_subject: launch.subject } }),
           },
           600
         );

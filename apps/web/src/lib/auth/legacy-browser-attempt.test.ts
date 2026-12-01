@@ -23,6 +23,15 @@ import {
   type BrowserAuthority,
   type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import {
+  browserCohortBucket,
+  browserCohortCookieName,
+  browserCohortLaunchCookieName,
+  readBrowserCohortLaunch,
+} from './browser-session-cohort';
+import { MOVE_ACCOUNT_PATH } from './guided-migration-config';
+import { PENDING_LINK_COOKIE } from './pending-link';
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
@@ -37,6 +46,13 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
   browserSessionSetup: () => ({ appOrigin: 'https://app.example.test', environment: 'staging' }),
+}));
+jest.mock('@kilocode/web-shared/lib/tokens', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/tokens'),
+  readNextAuthSecret: async () => 'synthetic-cohort-secret',
+}));
+jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
+  findUserById: jest.fn(),
 }));
 
 const app = 'https://app.example.test';
@@ -64,6 +80,12 @@ let stored: Map<string, BrowserContinuation>;
 beforeEach(() => {
   jest.resetAllMocks();
   stored = new Map();
+  process.env.UTS_BROWSER_SESSIONS = 'on';
+  delete process.env.UTS_BROWSER_SESSION_COHORT;
+  delete process.env.UTS_GUIDED_ACCOUNT_MIGRATION;
+  delete process.env.VERCEL;
+  delete process.env.VERCEL_ENV;
+  delete process.env.VERCEL_TARGET_ENV;
   jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'initial', authority });
   jest
     .mocked(storeBrowserContinuation)
@@ -562,3 +584,183 @@ test.each([true, false])(
     expect(recoverBrowserAuthority).toHaveBeenCalledTimes(1);
   }
 );
+
+const cohortId = (inside: boolean) => {
+  for (let counter = 0; ; counter += 1) {
+    const id = createHash('sha256').update(`cohort-${counter}`).digest('base64url');
+    if ((browserCohortBucket(id) < 10) === inside) return id;
+  }
+};
+const cohortCookie = (inside = true) => `${browserCohortCookieName(true)}=${cohortId(inside)}`;
+const launchName = browserCohortLaunchCookieName(true);
+
+test('a cohort stage starts an eligible OAuth sign-in through UTS once, with a bound proof', async () => {
+  process.env.UTS_BROWSER_SESSION_COHORT = 'all';
+  const handle = jest.fn(async () => Response.redirect(authorization));
+  const response = await withLegacyBrowserAttempt(
+    request(
+      'signin/google',
+      {},
+      new URLSearchParams({ callbackUrl: '/users/after-sign-in?callbackPath=%2Fprofile' })
+    ),
+    ['signin', 'google'],
+    handle
+  );
+  expect(response.status).toBe(200);
+  expect(handle).not.toHaveBeenCalled();
+  expect(storeBrowserContinuation).not.toHaveBeenCalled();
+  const body = (await response.json()) as { url: string };
+  const target = new URL(body.url, app);
+  expect(target.pathname).toBe('/api/auth/uts/start');
+  expect(target.searchParams.getAll('callbackPath')).toEqual([
+    '/users/after-sign-in?callbackPath=%2Fprofile',
+  ]);
+  const [assigned, launch] = response.headers.getSetCookie();
+  expect(assigned?.startsWith(`${browserCohortCookieName(true)}=`)).toBe(true);
+  expect(launch?.startsWith(`${launchName}=`)).toBe(true);
+  const id = assigned?.split(';')[0]?.split('=')[1];
+  expect(
+    readBrowserCohortLaunch({
+      secure: true,
+      secret: 'synthetic-cohort-secret',
+      cookieHeader: launch?.split(';')[0] ?? '',
+    })
+  ).toEqual({
+    cohortId: id,
+    subject: null,
+    returnPath: '/users/after-sign-in?callbackPath=%2Fprofile',
+  });
+});
+
+test('a canary browser keeps its stable bucket and pins the legacy route before issuance', async () => {
+  process.env.UTS_BROWSER_SESSION_COHORT = 'canary';
+  const outside = await start(
+    'github',
+    'outside-synthetic-state',
+    '/users/after-sign-in',
+    'issue',
+    cohortCookie(false)
+  );
+  expect(outside.headers.getSetCookie().some(value => value.startsWith('__Host-kilo-web-cohort='))).toBe(
+    false
+  );
+  expect([...stored.values()].map(row => row.facts)).toEqual([
+    expect.objectContaining({ provider: 'github', cohort: 'legacy' }),
+  ]);
+  const inside = await start(
+    'github',
+    'inside-synthetic-state',
+    '/users/after-sign-in',
+    'issue',
+    cohortCookie(true)
+  );
+  expect(inside.status).toBe(200);
+  expect([...stored.values()].map(row => row.facts)).toEqual([
+    expect.objectContaining({ provider: 'github', cohort: 'legacy' }),
+  ]);
+});
+
+test('a legacy callback refuses an attempt the cohort routed to UTS', async () => {
+  process.env.UTS_BROWSER_SESSION_COHORT = 'canary';
+  const started = await start(
+    'github',
+    'pinned-synthetic-state',
+    '/users/after-sign-in',
+    'issue',
+    cohortCookie(false)
+  );
+  const cookie = started.headers.getSetCookie().map(pair).join('; ');
+  const pending = [...stored.values()].find(row => row.kind === 'oauth_start');
+  if (!pending) throw new Error('Missing pinned attempt');
+  pending.facts = { ...(pending.facts as Record<string, unknown>), cohort: 'uts' };
+  expect((await finish('github', 'pinned-synthetic-state', cookie)).status).toBe(503);
+  expect(replaceOAuthStartWithVerification).not.toHaveBeenCalled();
+});
+
+test('a verified staff browser takes the staff cohort and a demoted one does not', async () => {
+  process.env.UTS_BROWSER_SESSION_COHORT = 'staff';
+  const staffId = '2ad2e1dd-0a2b-4d71-8d33-6e6fb2a1c6f0';
+  jest.mocked(readBrowserAuthority).mockResolvedValue({
+    kind: 'current',
+    authority: { ...authority, user_id: staffId, family: 'nextauth' },
+    credential: 'credential-fixture',
+  });
+  jest.mocked(findUserById).mockResolvedValue({ id: staffId, is_admin: true } as never);
+  const handle = jest.fn(async () => Response.redirect(authorization));
+  const response = await withLegacyBrowserAttempt(
+    request(
+      'signin/google',
+      {},
+      new URLSearchParams({ callbackUrl: '/users/after-sign-in', email: 'staff@example.test' })
+    ),
+    ['signin', 'google'],
+    handle
+  );
+  expect(response.status).toBe(200);
+  expect(handle).not.toHaveBeenCalled();
+  expect(findUserById).toHaveBeenCalledWith(staffId);
+
+  jest.mocked(findUserById).mockResolvedValue({ id: staffId, is_admin: false } as never);
+  jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'initial', authority });
+  const demoted = await start(
+    'google',
+    'demoted-synthetic-state',
+    '/users/after-sign-in',
+    'issue',
+    cohortCookie(false)
+  );
+  expect(demoted.status).toBe(200);
+  expect([...stored.values()].map(row => row.facts)).toEqual([
+    expect.objectContaining({ provider: 'google', cohort: 'legacy' }),
+  ]);
+});
+
+test('SSO sign-in stays legacy even when everyone is in the cohort', async () => {
+  process.env.UTS_BROWSER_SESSION_COHORT = 'all';
+  const started = await start('workos', 'sso-synthetic-state');
+  expect(started.status).toBe(200);
+  expect([...stored.values()].map(row => row.facts)).toEqual([
+    expect.not.objectContaining({ cohort: expect.anything() }),
+  ]);
+});
+
+test('a signup or guided return stays legacy even when everyone is in the cohort', async () => {
+  process.env.UTS_BROWSER_SESSION_COHORT = 'all';
+  const signup = await start(
+    'google',
+    'signup-synthetic-state',
+    '/users/after-sign-in?signup=true'
+  );
+  expect(signup.status).toBe(200);
+  process.env.UTS_GUIDED_ACCOUNT_MIGRATION = 'on';
+  const guided = await start(
+    'google',
+    'guided-synthetic-state',
+    `/users/after-sign-in?${new URLSearchParams({ callbackPath: MOVE_ACCOUNT_PATH })}`
+  );
+  expect(guided.status).toBe(200);
+  if (guided.status !== 200) return;
+  expect([...stored.values()].map(row => row.facts)).toEqual([
+    expect.not.objectContaining({ cohort: expect.anything() }),
+    expect.not.objectContaining({ cohort: expect.anything() }),
+  ]);
+});
+
+test('a device request or a pending link keeps its legacy route', async () => {
+  process.env.UTS_BROWSER_SESSION_COHORT = 'all';
+  const deviceReturn = `/users/after-sign-in?${new URLSearchParams({ callbackPath: '/device-auth?code=ABCD' })}`;
+  const device = await start('google', 'device-synthetic-state', deviceReturn);
+  expect(device.status).toBe(200);
+  const pending = await start(
+    'google',
+    'pending-synthetic-state',
+    '/users/after-sign-in',
+    'issue',
+    `${PENDING_LINK_COOKIE}=fixture`
+  );
+  expect(pending.status).toBe(200);
+  expect([...stored.values()].map(row => row.facts)).toEqual([
+    expect.not.objectContaining({ cohort: expect.anything() }),
+    expect.not.objectContaining({ cohort: expect.anything() }),
+  ]);
+});

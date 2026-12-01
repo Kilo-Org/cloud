@@ -294,7 +294,7 @@ async function createFixture(
 }
 
 for (const environment of ['staging', 'production'])
-  describe(environment, () => {
+  describe(environment, { concurrency: 2 }, () => {
     const suffix = environment === 'staging' ? '-staging' : '';
     const globalSource = `usage-ingest-processing${suffix}`;
     const globalDlq = `usage-ingest-processing-dlq${suffix}`;

@@ -33,6 +33,7 @@ const SAMPLE_OVERRIDES: Record<string, unknown> = {
   'app_account_events.event_type': 'user.created',
   'authority_holds.state': 'prepared',
   'web_authority_readiness.environment': 'development',
+  'web_organization_authority_holds.state': 'prepared',
   'refresh_grants.audit_environment': 'development',
 };
 

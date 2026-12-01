@@ -259,7 +259,8 @@ const ReadinessRowSchema = z.object({ ready: z.boolean() });
 export function identityStoreSubjects(
   store: IdentityStore,
   continuity?: ImportContinuity,
-  additionalBulkProviders?: readonly string[]
+  additionalBulkProviders?: readonly string[],
+  requireFreshHold = false
 ): SubjectStore {
   async function one<Row extends z.ZodType>(
     text: string,
@@ -466,8 +467,11 @@ export function identityStoreSubjects(
     async authorityHold(input) {
       const { environment, workload, action, request } = input;
       if (action === 'prepare') {
+        const prepare = requireFreshHold
+          ? 'prepare_fresh_authority_hold'
+          : 'prepare_authority_hold';
         return await one(
-          `SELECT result.*, $3::uuid AS intent_id FROM uts.prepare_authority_hold($1, $2, $3, $4, $5, $6, $7) AS result`,
+          `SELECT result.*, $3::uuid AS intent_id FROM uts.${prepare}($1, $2, $3, $4, $5, $6, $7) AS result`,
           [
             environment,
             workload,

@@ -58,6 +58,10 @@ scopes:
 # protocol's one token one audience and one scope, and refuses a second entry for an audience
 # (MintRequestSchema); both scopes share the uts audience, so the web app asks for each in its own
 # mint request and STS has no per-policy exact-request restriction to add.
+# UTS_BROWSER_COHORT_KEY and UTS_KILO_WEB_CLIENT_KEY are secrets only: the browser-session cohort
+# key is read through the Web runtime reader on the exact production target and in the staging
+# custom environment, which also keeps its existing kilo-web client key grant for the staging
+# proof. Preview and development select no cohort key and hold no grant for it.
 # INTERNAL_API_SECRET, staging and production only: the internal API secret read under
 # SECRETS_SOURCE=sts (packages/web-shared/src/lib/sts-secret-reader.ts).
 # The four database URLs, staging and production only (decision D67): POSTGRES_URL, the primary
@@ -87,6 +91,7 @@ environmentGrants:
       - POSTGRES_REPLICA_EU_URL
       - POSTGRES_REPLICA_EU_URL_2
       - UTS_KILO_WEB_CLIENT_KEY
+      - UTS_BROWSER_COHORT_KEY
   production:
     audiences:
       - bouncer
@@ -235,6 +240,8 @@ environmentGrants:
       - UPSTASH_REDIS_REST_TOKEN
       - USER_DELETION_AUDIT_HMAC_KEY
       - USER_DELETION_ENCRYPTION_KEY
+      - UTS_BROWSER_COHORT_KEY
+      - UTS_KILO_WEB_CLIENT_KEY
       - WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY
       - WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON
       - WORKOS_API_KEY

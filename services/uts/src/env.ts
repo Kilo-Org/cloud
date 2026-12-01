@@ -160,6 +160,8 @@ export type Env = {
   UTS_AUTHORITY_SYNC_MODE?: string;
   /** `on` admits production imports outside the canary; the authority gate must also be on. */
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
+  /** `on` additionally admits Web credential removals; absent or `off` keeps them paused. */
+  UTS_CREDENTIAL_REMOVAL_SYNC_MODE?: string;
   /**
    * The one app user id the production account read and, unless bulk is enabled, import admit.
    * This is the same `UTS_ACCOUNT_IMPORT_CANARY_ID` Web uses.

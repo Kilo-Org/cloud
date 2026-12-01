@@ -1,5 +1,9 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import type { AccountImportRequest, SubjectOperation } from '@kilocode/uts-contracts';
+import type {
+  AccountImportRequest,
+  CredentialRemovalRequest,
+  SubjectOperation,
+} from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
@@ -8,7 +12,7 @@ import type { FeedEntry } from '../../src/revocation/entries';
 import { identityStoreProviderSignIn } from '../../src/signin/providers/store';
 import { type SignInStore, identityStoreSignIn } from '../../src/signin/store';
 import { identityStoreSsoAuthority } from '../../src/subjects/authority';
-import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
+import { type ImportRow, type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
 import { identityStoreThirdParty } from '../../src/third-party/store';
 import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
 
@@ -204,6 +208,328 @@ async function syncSso(
     enforcement: 'required',
   });
 }
+
+describe('credential removal authority', () => {
+  function removal(
+    subject: string,
+    credential: CredentialRemovalRequest['credential'],
+    source_version: number,
+    operation_id = randomUUID()
+  ) {
+    return subjects.syncCredentialRemoval({
+      environment,
+      workload,
+      request: { operation_id, subject, credential, source_version, actor },
+    });
+  }
+
+  type IdentityRemoval = Extract<CredentialRemovalRequest['credential'], { kind: 'identity' }>;
+
+  function identity(
+    provider: 'google' | 'linkedin',
+    provider_subject: string = randomUUID()
+  ): IdentityRemoval {
+    return { kind: 'identity', provider, provider_subject } as const;
+  }
+
+  function imported(
+    credential: IdentityRemoval,
+    legacy_provider_subject?: string
+  ): AccountImportRequest['verified_identities'][number] {
+    return {
+      provider: credential.provider,
+      provider_subject: credential.provider_subject,
+      legacy_provider_subject,
+      verified_email: null,
+      workos_connection_id: null,
+      linked_at: '2025-01-02T03:04:05Z',
+    };
+  }
+
+  function passkey(): AccountImportRequest['passkeys'][number] {
+    return {
+      credential_id: randomBytes(32).toString('base64url'),
+      public_key: randomBytes(77).toString('base64url'),
+      sign_count: 0,
+      transports: ['internal'],
+      backup_eligible: false,
+      backed_up: false,
+      aaguid: null,
+      name: 'Synthetic passkey',
+      user_handle: randomBytes(32).toString('base64url'),
+      created_at: '2025-01-02T03:04:05Z',
+    };
+  }
+
+  async function signInAs(request: AccountImportRequest, credential: IdentityRemoval) {
+    const attempt = await owner.query<{ outcome: string }>(
+      `SELECT outcome FROM uts.sign_in_with_method('development', $1, $2, $3, true, NULL, 'oauth',
+        $4, NULL, NULL, NULL, NULL, NULL, $5)`,
+      [
+        credential.provider,
+        credential.provider_subject,
+        request.primary_email,
+        randomBytes(32),
+        `uts_${'z'.repeat(26)}`,
+      ]
+    );
+    return attempt.rows[0]?.outcome;
+  }
+
+  it('rejects older snapshots and equal-version snapshots carrying either exact obsolete target', async () => {
+    const legacy = identity('linkedin');
+    const replacement = identity('linkedin');
+    const key = passkey();
+    const base = importRequest({ source_version: 3 });
+    const id = base.app_user_id;
+    const op = randomUUID();
+    expect(await removal(id, legacy, 3, op)).toMatchObject({ outcome: 'no_subject' });
+    expect(
+      await removal(id, { kind: 'passkey', credential_id: key.credential_id }, 3)
+    ).toMatchObject({ outcome: 'no_subject' });
+    expect(await removal(id, legacy, 3, op)).toMatchObject({ outcome: 'already_applied' });
+    await expect(removal(id, replacement, 3, op)).rejects.toMatchObject({ sqlState: '22023' });
+    await expect(removal(id, legacy, 4, op)).rejects.toMatchObject({ sqlState: '22023' });
+    for (const snapshot of [
+      { ...base, source_version: 2 },
+      {
+        ...base,
+        verified_identities: [
+          ...base.verified_identities,
+          imported(replacement, legacy.provider_subject),
+        ],
+      },
+      { ...base, passkeys: [key] },
+      { ...base, verified_identities: [] },
+    ]) {
+      expect(await importAccount(snapshot)).toEqual({ outcome: 'refused', error: 'stale' });
+    }
+    expect(await accountRow(id)).toBeNull();
+    expect(await importAccount(base)).toEqual({ outcome: 'imported' });
+    expect(
+      await importAccount({
+        ...base,
+        verified_identities: [imported(replacement, legacy.provider_subject)],
+      })
+    ).toEqual({ outcome: 'refused', error: 'stale' });
+  });
+
+  it('removes only the rebound import, revokes live credentials and refuses mailbox reattachment', async () => {
+    const legacy = identity('linkedin');
+    const rebound = identity('linkedin');
+    const retained = identity('google', legacy.provider_subject);
+    const replacement = imported(rebound, legacy.provider_subject);
+    const request = importRequest({
+      verified_identities: [replacement, imported(retained)],
+      source_version: 8,
+    });
+    const id = request.app_user_id;
+    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+    expect(await importAccount(request)).toEqual({ outcome: 'already_imported' });
+    // The same legacy key can appear as an alias on another account, or as a UTS-added method.
+    const unrelated = importRequest({
+      verified_identities: [imported(identity('linkedin'), legacy.provider_subject)],
+    });
+    expect(await importAccount(unrelated)).toEqual({ outcome: 'imported' });
+    await owner.query(
+      'INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject) VALUES ($1, $2, $3)',
+      [id, legacy.provider, legacy.provider_subject]
+    );
+    await credentials(id);
+    const op = randomUUID();
+    const lateEmail = await subjects.syncPrimaryEmail({
+      environment,
+      workload,
+      operationId: randomUUID(),
+      subject: id,
+      actor,
+      sourceVersion: 10,
+      primaryEmail: `changed-${request.primary_email}`,
+    });
+    expect(lateEmail.outcome).toBe('applied');
+    const originalRemoval = await removal(id, legacy, 9, op);
+    expect(originalRemoval).toMatchObject({ outcome: 'applied' });
+    if (originalRemoval.outcome !== 'applied') throw new Error('expected a removal');
+    expect(kindsOf(originalRemoval.feedEntries)).toContain('subject');
+    expect(await statuses(id)).toEqual({
+      browser: 'revoked',
+      'kilo-cli': 'revoked',
+      'kilo-mobile': 'revoked',
+      pat: 'revoked',
+      family: 'revoked',
+    });
+    expect(await removal(id, legacy, 9, op)).toEqual({
+      outcome: 'already_applied',
+      feedEntries: originalRemoval.feedEntries,
+    });
+    expect(await removal(id, legacy, 8)).toEqual({ outcome: 'already_applied', feedEntries: [] });
+    const rows = await owner.query(
+      `SELECT provider_subject, added_at FROM uts.sign_in_methods WHERE account_id = $1 ORDER BY provider`,
+      [id]
+    );
+    expect(rows.rows).toEqual([
+      { provider_subject: retained.provider_subject, added_at: new Date('2025-01-02T03:04:05Z') },
+      { provider_subject: legacy.provider_subject, added_at: expect.any(Date) },
+    ]);
+    const other = await owner.query('SELECT 1 FROM uts.sign_in_methods WHERE account_id = $1', [
+      unrelated.app_user_id,
+    ]);
+    expect(other.rowCount).toBe(1);
+    expect(await importAccount(request)).toEqual({ outcome: 'refused', error: 'stale' });
+    expect(
+      await signInAs({ ...request, primary_email: `changed-${request.primary_email}` }, rebound)
+    ).toBe('link_required');
+    expect(await signInAs(request, retained)).toBe('signed_in');
+    const notice = await owner.query(
+      `SELECT notice.details, audit.event #> '{data,attributes}' AS attributes FROM uts.notices AS notice
+       JOIN uts.audit_events AS audit ON audit.event_id = notice.audit_event_id
+       WHERE notice.account_id = $1 AND notice.kind = 'sign_in_method_changed'`,
+      [id]
+    );
+    expect(notice.rows).toEqual([
+      {
+        details: { method: 'linkedin', change: 'removed' },
+        attributes: {
+          method: 'linkedin',
+          operationId: op,
+          removed: true,
+          requestedBy: actor,
+          sourceVersion: 9,
+          recoveryRequired: false,
+        },
+      },
+    ]);
+  });
+
+  it('does not let an old passkey removal delete a newer import or a UTS-added key', async () => {
+    const key = passkey();
+    const request = importRequest({ source_version: 9, passkeys: [key] });
+    const id = request.app_user_id;
+    const native = randomBytes(32);
+    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+    await owner.query(
+      `INSERT INTO uts.passkey_credentials (account_id, credential_id, public_key, backup_eligible,
+        backed_up, rp_id, name, user_handle, gate_pass_id)
+       VALUES ($1, $2, $3, false, false, 'localhost', 'UTS key', $4, $5)`,
+      [id, native, randomBytes(77), randomBytes(32), await insertGatePass(owner, id, 'passkey_add')]
+    );
+    const importedKey = { kind: 'passkey', credential_id: key.credential_id } as const;
+    expect(await removal(id, importedKey, 8)).toMatchObject({ outcome: 'already_applied' });
+    expect(
+      await removal(id, { kind: 'passkey', credential_id: native.toString('base64url') }, 10)
+    ).toMatchObject({ outcome: 'already_applied' });
+    expect(
+      (await owner.query('SELECT 1 FROM uts.passkey_credentials WHERE account_id = $1', [id]))
+        .rowCount
+    ).toBe(2);
+    expect(await removal(id, importedKey, 11)).toMatchObject({ outcome: 'applied' });
+    expect(
+      (
+        await owner.query(
+          'SELECT credential_id FROM uts.passkey_credentials WHERE account_id = $1',
+          [id]
+        )
+      ).rows
+    ).toEqual([{ credential_id: native }]);
+  });
+
+  it('contains the last-method case even after an access unblock, and deletion stays terminal', async () => {
+    const method = identity('google');
+    const request = importRequest({ verified_identities: [imported(method)], source_version: 7 });
+    const id = request.app_user_id;
+    const op = randomUUID();
+    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+    const refused = await removal(id, method, 8, op);
+    expect(refused).toMatchObject({ outcome: 'refused', error: 'credential_recovery_required' });
+    expect(await removal(id, method, 8, op)).toEqual(refused);
+    expect(await accountRow(id)).toMatchObject({
+      status: 'blocked',
+      revoked_before: expect.any(Date),
+    });
+    expect(await operation('unblock', id, 'access_unblock', 90)).toEqual({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(await signInAs(request, identity('google'))).toBe('account_blocked');
+    expect(await operation('revoke', id, 'account_deleted', 91)).toMatchObject({
+      outcome: 'applied',
+    });
+    expect(await removal(id, method, 92)).toMatchObject({ outcome: 'no_subject' });
+    expect(
+      (await owner.query('SELECT 1 FROM uts.credential_removal_fences WHERE subject = $1', [id]))
+        .rowCount
+    ).toBe(0);
+    expect(await importAccount({ ...request, source_version: 93 })).toEqual({
+      outcome: 'refused',
+      error: 'deleted',
+    });
+  });
+
+  it('does not infer provenance on an older import', async () => {
+    const method = identity('google');
+    const request = importRequest({ verified_identities: [imported(method)] });
+    const id = request.app_user_id;
+    await owner.query(
+      `SELECT * FROM uts.import_account_rows($1, $2, $3, $4, 'active', $5, NULL, '[]', 'localhost', 0)`,
+      [
+        environment,
+        workload,
+        id,
+        request.primary_email,
+        JSON.stringify(request.verified_identities),
+      ]
+    );
+    expect(await removal(id, method, 1)).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(await accountRow(id)).toMatchObject({ status: 'blocked' });
+    expect(
+      (
+        await owner.query(
+          'SELECT provider_subject FROM uts.sign_in_methods WHERE account_id = $1',
+          [id]
+        )
+      ).rows
+    ).toEqual([{ provider_subject: method.provider_subject }]);
+  });
+
+  it('serializes import behind a removal that has acquired the subject lock but not committed', async () => {
+    const gone = identity('google');
+    const request = importRequest({ verified_identities: [imported(gone)], source_version: 4 });
+    const id = request.app_user_id;
+    await owner.query('BEGIN');
+    let blockedImport: Promise<ImportRow> | undefined;
+    try {
+      const lock = await owner.query<{ pid: number }>(
+        'SELECT pg_backend_pid() AS pid, uts.lock_subject($1)',
+        [id]
+      );
+      const pid = lock.rows[0].pid;
+      blockedImport = importAccount(request);
+      let waiting = false;
+      const monitor = await db.connect();
+      for (let attempt = 0; attempt < 200 && !waiting; attempt += 1) {
+        const result = await monitor.query(
+          `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))`,
+          [pid]
+        );
+        waiting = result.rowCount === 1;
+      }
+      expect(waiting).toBe(true);
+      const result = await owner.query(
+        'SELECT outcome FROM uts.sync_credential_removal($1, $2, $3, $4, $5, $6, $7)',
+        [environment, randomUUID(), id, gone, actor, workload, 4]
+      );
+      expect(result.rows).toEqual([{ outcome: 'no_subject' }]);
+      await owner.query('COMMIT');
+    } finally {
+      await owner.query('ROLLBACK');
+      await blockedImport;
+    }
+    expect(await blockedImport).toEqual({ outcome: 'refused', error: 'stale' });
+  });
+});
 
 describe('uts.import_account', () => {
   it('keeps the app user id, the identities, the passkeys and the SSO tie, once', async () => {
@@ -984,6 +1310,42 @@ describe('round-1 review fixes', () => {
 });
 
 describe('SSO domain sync (migration 0015)', () => {
+  it('refuses a stale non-SSO snapshot after a domain requires company sign-in', async () => {
+    const domain = `required-${randomUUID()}.example.com`;
+    const snapshot = importRequest({ primary_email: `user@${domain}` });
+    const org = randomUUID();
+    const workosOrg = `org_${randomUUID()}`;
+    const conn = `conn_${randomUUID()}`;
+    expect(await syncSso(org, workosOrg, [conn], 2, [domain])).toMatchObject({
+      outcome: 'applied',
+    });
+    expect(await importAccount(snapshot)).toEqual({
+      outcome: 'refused',
+      error: 'sso_authority_mismatch',
+    });
+    expect(await accountRow(snapshot.app_user_id)).toBeNull();
+    expect(
+      await importAccount({
+        ...snapshot,
+        verified_identities: [
+          {
+            provider: 'workos',
+            provider_subject: randomUUID(),
+            verified_email: snapshot.primary_email,
+            workos_connection_id: conn,
+            linked_at: '2025-01-02T03:04:05Z',
+          },
+        ],
+        sso_authority: {
+          app_organization_id: org,
+          workos_organization_id: workosOrg,
+          workos_connection_id: conn,
+          role: 'member',
+        },
+      })
+    ).toEqual({ outcome: 'imported' });
+  });
+
   const newDomain = () => `${randomBytes(4).toString('hex')}.example.org`;
 
   /** `POST /signin/sso/start` through the Worker's own start statement, as the app login. */

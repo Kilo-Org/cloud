@@ -185,6 +185,29 @@ describe('browser sessions', () => {
     );
     expect(await signIn.readSession(live.hash)).toBeNull();
   });
+
+  it('ends only the named issuer session and republishes its feed entry on retry', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    const other = await browserSession(accountId);
+    const { userCodeHash } = await deviceCode();
+    const entry = { userCodeHash, sessionTokenHash: session.hash, clientIp: null };
+    expect(await signIn.readDeviceCode(entry)).toMatchObject({ outcome: 'pending' });
+
+    const feed = await signIn.endSession(environment, session.hash);
+    expect(feed).toEqual([
+      expect.objectContaining({ kind: 'session', id: session.id, revokedBefore: null }),
+    ]);
+    expect(await signIn.readSession(session.hash)).toBeNull();
+    expect(await signIn.readDeviceCode(entry)).toEqual({ outcome: 'no_session' });
+    expect(
+      await signIn.decideDeviceCode({ ...entry, environment, source: 'typed', approve: true })
+    ).toBe('no_session');
+    expect(await signIn.readSession(other.hash)).toMatchObject({ sessionId: other.id });
+    expect(await signIn.endSession(environment, session.hash)).toEqual(feed);
+    expect(await signIn.endSession(environment, randomBytes(32))).toEqual([]);
+    expect(await auditTypes(accountId)).toEqual(['ai.kilo.uts.session.revoked']);
+  });
 });
 
 describe('passkey sign-in', () => {
@@ -633,6 +656,12 @@ describe('device grant', () => {
 
   it('shows a pending code only to a live session, and allows an account 10 wrong codes per hour over all its sessions', async () => {
     const accountId = await insertAccount(owner);
+    const {
+      rows: [account],
+    } = await owner.query<{ primary_email: string }>(
+      'SELECT primary_email FROM uts.accounts WHERE id = $1',
+      [accountId]
+    );
     const first = await browserSession(accountId);
     const second = await browserSession(accountId);
     const { userCodeHash } = await deviceCode();
@@ -641,6 +670,7 @@ describe('device grant', () => {
     expect(await read(randomBytes(32))).toEqual({ outcome: 'no_session' });
     expect(await read(first.hash)).toMatchObject({
       outcome: 'pending',
+      accountEmail: account.primary_email,
       clientId: 'kilo-cli',
       scopes: ['gateway:models.read', 'kilo-chat:messages.read'],
       userAgent: 'test browser',

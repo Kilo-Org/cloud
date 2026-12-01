@@ -1,6 +1,6 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, gt, sql, type SQL } from 'drizzle-orm';
 import { uts_web_authority_outbox, uts_web_authority_versions } from '@kilocode/db/schema';
 import {
   AuthorityAnswerSchema,
@@ -40,7 +40,12 @@ type ClaimedRow = z.output<typeof claimedRow>;
 type Delivery =
   | { state: 'done' }
   | { state: 'dead'; reason: string }
-  | { state: 'retry'; retryAfter?: number; confirmedSsoDomainConflict?: true };
+  | {
+      state: 'retry';
+      retryAfter?: number;
+      confirmedSsoDomainConflict?: true;
+      confirmedMailboxConflict?: true;
+    };
 type Scope =
   | typeof UTS_AUTHORITY_SCOPE
   | (typeof UTS_SUBJECT_OPERATIONS)[keyof typeof UTS_SUBJECT_OPERATIONS]['scope'];
@@ -140,6 +145,12 @@ export function createWebAuthoritySender({
         ) {
           return { state: 'retry', retryAfter, confirmedSsoDomainConflict: true };
         }
+        if (
+          unconfirmedMove &&
+          answer.error === 'email_taken' &&
+          answer.operation_id === operation_id
+        )
+          return { state: 'retry', retryAfter, confirmedMailboxConflict: true };
         return { state: 'retry', retryAfter };
       }
       if (
@@ -267,43 +278,112 @@ async function settleSsoDomainConflict(row: ClaimedRow, leaseId: string, retryDe
   });
 }
 
-async function claim(leaseId: string): Promise<ClaimedRow[]> {
-  const result = await db.execute(sql`
-    WITH due AS (
-      SELECT q.operation_id FROM ${uts_web_authority_outbox} q
-      CROSS JOIN LATERAL (SELECT q.kind = 'revoke' AND q.body->>'reason' IN ('account_deleted', 'access_block') AS containment) lane
-      WHERE q.dead_reason IS NULL AND q.due_at <= now()
+async function settleMailboxConflict(row: ClaimedRow, leaseId: string, retryDelay: number) {
+  return db.transaction(async tx => {
+    // A writer that enqueues a correction either wins this lock first or sees our recorded proof.
+    await tx.execute(sql`
+      SELECT 1 FROM ${uts_web_authority_versions}
+      WHERE stream = 'user' AND subject = ${row.subject} FOR UPDATE
+    `);
+    const deleted = await tx.execute(sql`
+      DELETE FROM ${uts_web_authority_outbox} q
+      WHERE q.stream = 'user' AND q.kind = 'email' AND q.subject = ${row.subject}
+        AND q.operation_id = ${row.operation_id} AND q.lease_id = ${leaseId}
+        AND q.due_at > clock_timestamp() AND NOT (q.body ? 'mailbox_replay_only')
+        AND EXISTS (
+          SELECT 1 FROM ${uts_web_authority_outbox} later
+          WHERE later.stream = q.stream AND later.subject = q.subject AND later.source_version > q.source_version
+            AND later.kind = 'email' AND later.body #>> '{move,kind}' = 'unconfirmed'
+            AND later.body->>'primary_email' <> q.body->>'primary_email' AND later.dead_reason IS NULL
+        )
+    `);
+    if (deleted.rowCount === 1) return 'done';
+    const updated = await tx.execute(sql`
+      UPDATE ${uts_web_authority_outbox} q SET lease_id = NULL,
+        due_at = now() + ${retryDelay} * interval '1 second',
+        body = CASE WHEN q.body ? 'mailbox_replay_only' THEN q.body
+          ELSE q.body || '{"prewrite_mailbox_conflict":true}'::jsonb END
+      WHERE q.stream = 'user' AND q.kind = 'email' AND q.subject = ${row.subject}
+        AND q.operation_id = ${row.operation_id} AND q.lease_id = ${leaseId}
+        AND q.due_at > clock_timestamp()
+    `);
+    return updated.rowCount === 1 ? 'retry' : 'expired';
+  });
+}
+
+function authorityCandidates(subjects: SQL) {
+  return sql`
+    SELECT DISTINCT ON (q.stream, q.subject) q.stream, q.subject, q.operation_id, q.due_at,
+      lane.urgent
+    FROM ${uts_web_authority_outbox} q
+    CROSS JOIN LATERAL (SELECT
+      q.kind = 'revoke' AND coalesce(q.body->>'reason' IN ('account_deleted', 'access_block'), false) AS urgent,
+      q.stream = 'user' AND (
+        (q.kind = 'revoke' AND coalesce(q.body->>'reason' IN ('account_recovery', 'account_reset'), false))
+        OR q.kind = 'credential-removal' OR (q.kind = 'membership' AND q.body @> '{"role":null}'::jsonb)
+      ) AS security_effect
+    ) lane
+    WHERE ${subjects} AND q.dead_reason IS NULL
+      AND (q.due_at <= now() OR (lane.security_effect AND q.lease_id IS NOT NULL))
       AND NOT EXISTS (
         SELECT 1 FROM ${uts_web_authority_outbox} previous
         WHERE previous.stream = q.stream AND previous.subject = q.subject
-          AND previous.source_version < q.source_version
-          AND previous.dead_reason IS NULL
-          AND (NOT lane.containment OR (previous.kind = 'revoke' AND previous.body->>'reason' IN ('account_deleted', 'access_block')))
+          AND previous.source_version < q.source_version AND previous.dead_reason IS NULL
+          AND CASE WHEN lane.urgent THEN
+            previous.kind = 'revoke' AND previous.body->>'reason' IN ('account_deleted', 'access_block')
+          WHEN lane.security_effect THEN NOT (
+            previous.kind = 'email' AND previous.body @> '{"move":{"kind":"unconfirmed"}}'::jsonb
+            AND previous.attempts > 0 AND previous.lease_id IS NULL
+          ) ELSE true END
       )
-      AND (lane.containment OR NOT EXISTS (
-        SELECT 1 FROM ${uts_web_authority_outbox} urgent
-        WHERE urgent.stream = q.stream AND urgent.subject = q.subject
-          AND urgent.kind = 'revoke' AND urgent.body->>'reason' IN ('account_deleted', 'access_block')
-          AND urgent.dead_reason IS NULL AND urgent.due_at <= now()
-          AND NOT EXISTS (
-            SELECT 1 FROM ${uts_web_authority_outbox} pending
-            WHERE pending.stream = urgent.stream AND pending.subject = urgent.subject
-              AND pending.source_version < urgent.source_version
-              AND pending.kind = 'revoke' AND pending.body->>'reason' IN ('account_deleted', 'access_block')
-              AND pending.dead_reason IS NULL
-          )
-      ))
-      ORDER BY lane.containment DESC, q.due_at, q.operation_id
-      LIMIT ${batchSize} FOR UPDATE OF q SKIP LOCKED
-    )
-    -- A retry is no longer known not to have written once it has been leased again.
-    UPDATE ${uts_web_authority_outbox} q SET lease_id = ${leaseId},
-      due_at = now() + interval '60 seconds', attempts = q.attempts + 1,
-      body = CASE WHEN q.stream = 'organization' THEN q.body - 'prewrite_domain_conflict' ELSE q.body END
-    FROM due WHERE q.operation_id = due.operation_id
-    RETURNING q.operation_id, q.subject, q.source_version, q.kind, q.body, q.attempts
-  `);
-  return z.array(claimedRow).parse(result.rows);
+    -- An in-flight security effect reserves this lane until it settles or is reclaimed.
+    ORDER BY q.stream, q.subject, lane.urgent DESC, lane.security_effect DESC, q.source_version
+  `;
+}
+
+async function claim(leaseId: string): Promise<ClaimedRow[]> {
+  return db.transaction(async tx => {
+    // Two invocations can otherwise choose different rows of one subject using different snapshots.
+    // Hold the version rows before rechecking eligibility in a fresh statement and taking leases.
+    const locked = await tx.execute<{ operation_id: string }>(sql`
+      SELECT candidate.operation_id FROM (${authorityCandidates(sql`true`)}) candidate
+      JOIN ${uts_web_authority_versions} v USING (stream, subject)
+      WHERE candidate.due_at <= now()
+      ORDER BY candidate.urgent DESC, candidate.due_at, candidate.operation_id
+      LIMIT ${batchSize} FOR UPDATE OF v SKIP LOCKED
+    `);
+    if (locked.rows.length === 0) return [];
+    const ids = sql.join(
+      locked.rows.map(row => sql`${row.operation_id}::uuid`),
+      sql`, `
+    );
+    const result = await tx.execute(sql`
+      WITH locked_subjects AS (
+        SELECT stream, subject FROM ${uts_web_authority_outbox} WHERE operation_id IN (${ids})
+      ), due AS (
+        SELECT q.operation_id FROM (${authorityCandidates(sql`
+          (q.stream, q.subject) IN (SELECT stream, subject FROM locked_subjects)
+        `)}) candidate JOIN ${uts_web_authority_outbox} q USING (operation_id)
+        WHERE q.due_at <= now() AND q.dead_reason IS NULL
+        FOR UPDATE OF q SKIP LOCKED
+      )
+      -- A claim consumes the previous no-write proof. A reclaim or a retry without that proof
+      -- makes the operation replay-only: a later collision does not resolve the earlier attempt.
+      UPDATE ${uts_web_authority_outbox} q SET lease_id = ${leaseId},
+        due_at = now() + interval '60 seconds', attempts = q.attempts + 1,
+        body = CASE WHEN q.stream = 'organization' THEN q.body - 'prewrite_domain_conflict'
+          WHEN q.kind = 'email' AND q.body @> '{"move":{"kind":"unconfirmed"}}'::jsonb THEN
+            (q.body - 'prewrite_mailbox_conflict') || CASE
+              WHEN q.attempts > 0 AND (q.lease_id IS NOT NULL OR NOT (q.body ? 'prewrite_mailbox_conflict'))
+              THEN '{"mailbox_replay_only":true}'::jsonb ELSE '{}'::jsonb END
+          ELSE q.body END
+      FROM due WHERE q.operation_id = due.operation_id
+      RETURNING q.operation_id, q.subject, q.source_version, q.kind, q.attempts,
+        CASE WHEN q.kind = 'email' AND q.body ? 'mailbox_replay_only'
+          THEN q.body - 'mailbox_replay_only' ELSE q.body END AS body
+    `);
+    return z.array(claimedRow).parse(result.rows);
+  });
 }
 
 const sendProduction = createWebAuthoritySender({
@@ -341,6 +421,10 @@ export async function drainWebAuthority({
           : 0;
       if (result.state === 'retry' && result.confirmedSsoDomainConflict) {
         counts[await settleSsoDomainConflict(row, leaseId, retryDelay)]++;
+        return;
+      }
+      if (result.state === 'retry' && result.confirmedMailboxConflict) {
+        counts[await settleMailboxConflict(row, leaseId, retryDelay)]++;
         return;
       }
       const where = and(

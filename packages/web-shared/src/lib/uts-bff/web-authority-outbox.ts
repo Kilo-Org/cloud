@@ -287,6 +287,24 @@ async function enqueue(
         AND (q.body ? 'released' OR (q.lease_id IS NULL AND q.body @> '{"prewrite_domain_conflict":true}'::jsonb))
         AND NOT v.deleted
     `);
+  } else if (rows.some(row => row.kind === 'email')) {
+    // The version upsert above serializes with receipt settlement. Only a real successor in this
+    // mailbox stream can replace an acknowledged no-write operation, never an unrelated bump.
+    await tx.execute(sql`
+      DELETE FROM ${uts_web_authority_outbox} q
+      WHERE q.stream = 'user' AND q.kind = 'email' AND q.lease_id IS NULL
+        AND q.body @> '{"prewrite_mailbox_conflict":true}'::jsonb
+        AND q.subject IN (${sql.join(
+          rows.map(row => sql`${row.subject}`),
+          sql`, `
+        )})
+        AND EXISTS (
+          SELECT 1 FROM ${uts_web_authority_outbox} later
+          WHERE later.stream = q.stream AND later.subject = q.subject AND later.source_version > q.source_version
+            AND later.kind = 'email' AND later.body #>> '{move,kind}' = 'unconfirmed'
+            AND later.body->>'primary_email' <> q.body->>'primary_email' AND later.dead_reason IS NULL
+        )
+    `);
   }
 }
 

@@ -1,10 +1,12 @@
-import { useState } from 'react';
+import { useDeferredValue, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { Layers, Monitor, Search, ShieldCheck, type LucideIcon } from 'lucide-react';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { Badge } from '@/components/ui/badge';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Input } from '@/components/ui/input';
 import { useTRPC } from '@/lib/trpc/utils';
-import type { PermissionPolicyExecutionOs } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
-import { namedPolicyKindLabels } from './named-policy-ui';
+import { clientConfigurationFields } from './named-policy-ui';
 
 const executionOsOptions = [
   { value: 'all', label: 'All OS' },
@@ -16,22 +18,120 @@ const executionOsOptions = [
 
 type ExecutionOsChoice = (typeof executionOsOptions)[number]['value'];
 
-const flagLabels = {
-  disable_auto_approve: 'Auto-approval',
-  disable_telemetry: 'Telemetry',
-  hide_session_dollar_values: 'Session dollar values',
-} as const;
+function PolicySection({
+  title,
+  icon: Icon,
+  children,
+}: {
+  title: string;
+  icon: LucideIcon;
+  children: ReactNode;
+}) {
+  return (
+    <section
+      aria-label={title}
+      className="grid min-w-0 gap-3 rounded-lg border bg-surface-raised p-4"
+    >
+      <h3 className="type-body flex items-center gap-2 font-medium">
+        <Icon className="size-4 text-muted-foreground" aria-hidden />
+        {title}
+      </h3>
+      {children}
+    </section>
+  );
+}
 
-function flagText(key: keyof typeof flagLabels, value: boolean | undefined) {
-  if (value) return key === 'hide_session_dollar_values' ? 'Hidden' : 'Disabled';
-  return key === 'hide_session_dollar_values' ? 'Visible' : 'Allowed';
+function ModelAccessInspection({
+  organizationId,
+  userId,
+}: {
+  organizationId: string;
+  userId: string;
+}) {
+  const api = useTRPC().organizations.groups.adminPermissionPolicy;
+  const modelsQuery = useQuery(
+    api.modelAccess.queryOptions(
+      { organizationId, userId },
+      { trpc: { context: { skipBatch: true } } }
+    )
+  );
+  const [search, setSearch] = useState('');
+  const terms = useDeferredValue(search).trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const models = modelsQuery.data ?? [];
+  const matching = models.filter(({ id, name }) => {
+    const haystack = `${name} ${id}`.toLowerCase();
+    return terms.every(term => haystack.includes(term));
+  });
+
+  return (
+    <PolicySection title="Model access" icon={Layers}>
+      <p className="type-label text-muted-foreground">
+        Policy decisions for the current model catalog. Credentials and runtime availability are not
+        checked.
+      </p>
+      {modelsQuery.isError ? (
+        <p role="alert" className="type-label text-status-destructive">
+          {modelsQuery.error.message}
+        </p>
+      ) : modelsQuery.isPending ? (
+        <p role="status" className="type-label text-muted-foreground">
+          Loading models...
+        </p>
+      ) : (
+        <>
+          <label className="relative block">
+            <span className="sr-only">Search models</span>
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+              aria-hidden
+            />
+            <Input
+              type="search"
+              value={search}
+              onChange={event => setSearch(event.target.value)}
+              placeholder="Search by model name or ID..."
+              className="pl-9"
+            />
+          </label>
+          <p role="status" className="type-label text-muted-foreground">
+            {matching.length} of {models.length} models shown
+          </p>
+          {matching.length ? (
+            <ul
+              aria-label="Catalog model decisions"
+              className="max-h-56 overflow-y-auto rounded-md border"
+            >
+              {matching.map(model => (
+                <li
+                  key={model.id}
+                  className="flex items-center justify-between gap-3 border-b px-3 py-2 last:border-b-0"
+                >
+                  <div className="min-w-0">
+                    <p className="type-label font-medium break-words">{model.name}</p>
+                    <code className="type-label text-muted-foreground break-all">{model.id}</code>
+                  </div>
+                  <Badge variant={model.allowed ? 'filled' : 'outline'}>
+                    {model.allowed ? 'Allowed' : 'Blocked'}
+                  </Badge>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="type-label text-muted-foreground">
+              {terms.length ? 'No models match your search.' : 'No models in the catalog.'}
+            </p>
+          )}
+        </>
+      )}
+    </PolicySection>
+  );
 }
 
 export function PermissionPolicyDiagnostics({ organizationId }: { organizationId: string }) {
   const trpc = useTRPC();
   const [userId, setUserId] = useState('');
   const [os, setOs] = useState<ExecutionOsChoice>('all');
-  const executionOs = os === 'all' ? undefined : (os as PermissionPolicyExecutionOs);
+  const executionOs = os === 'all' ? undefined : os;
   const organization = useOrganizationWithMembers(organizationId);
   const members =
     organization.data?.members.flatMap(member =>
@@ -61,8 +161,8 @@ export function PermissionPolicyDiagnostics({ organizationId }: { organizationId
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-4 p-5">
       <p className="type-body text-muted-foreground">
-        Inspect the named policies Cloud resolves for a direct member on a chosen execution OS.
-        Local restrictions are not available here and can still be stricter.
+        Inspect the Cloud policies that apply to a direct member. The execution OS affects agent
+        permissions. Local restrictions are not shown and can still be stricter.
       </p>
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="grid min-w-0 gap-1.5">
@@ -89,7 +189,10 @@ export function PermissionPolicyDiagnostics({ organizationId }: { organizationId
           <select
             aria-label="Execution OS"
             value={os}
-            onChange={event => setOs(event.target.value as ExecutionOsChoice)}
+            onChange={event => {
+              const option = executionOsOptions.find(option => option.value === event.target.value);
+              if (option) setOs(option.value);
+            }}
             className="border-input bg-background text-foreground h-9 w-full rounded-md border px-2 text-sm pointer-coarse:h-11"
           >
             {executionOsOptions.map(option => (
@@ -104,6 +207,9 @@ export function PermissionPolicyDiagnostics({ organizationId }: { organizationId
         <p role="alert" className="type-body text-status-destructive">
           Unable to load organization members.
         </p>
+      )}
+      {selectedMember && (
+        <ModelAccessInspection key={userId} organizationId={organizationId} userId={userId} />
       )}
       {selectedMember &&
         (diagnostics.isError ? (
@@ -120,75 +226,50 @@ export function PermissionPolicyDiagnostics({ organizationId }: { organizationId
           </p>
         ) : (
           <>
-            <div className="flex flex-wrap items-center gap-2 border-t pt-4">
-              <h3 className="type-body mr-auto font-medium">Effective organization policy</h3>
-              <Badge variant="outline">Revision {inspection.response.revision}</Badge>
-            </div>
-            <p className="type-label text-muted-foreground">
-              The strictest applicable tool or shell decision wins. Each Client Configuration flag
-              is independent; a true value from any applicable policy applies.
-            </p>
-            <dl className="type-label grid gap-1 rounded-md border px-3 py-2 sm:grid-cols-[minmax(0,1fr)_auto]">
-              {(Object.keys(flagLabels) as (keyof typeof flagLabels)[]).map(key => (
-                <div key={key} className="flex items-center justify-between gap-2">
-                  <dt className="font-medium">{flagLabels[key]}</dt>
-                  <dd className="text-muted-foreground">
-                    {flagText(key, inspection.response.policy.client_configuration?.[key])}
-                  </dd>
-                </div>
-              ))}
-            </dl>
-            <PolicySource
-              name="Organization default"
-              policies={inspection.sources.defaultPolicies}
-            />
-            {inspection.sources.groups.length === 0 ? (
-              <p className="type-label text-muted-foreground">No group policy contributions.</p>
-            ) : (
-              inspection.sources.groups.map(source => (
-                <PolicySource
-                  key={source.groupId}
-                  name={source.groupName}
-                  policies={source.policies}
-                />
-              ))
-            )}
-            <details className="min-w-0 rounded-md border p-3">
-              <summary className="type-body cursor-pointer font-medium">
-                Effective policy JSON
-              </summary>
-              <pre className="type-label bg-background mt-3 max-h-72 overflow-auto rounded border p-3">
-                {JSON.stringify(inspection.response.policy, null, 2)}
+            <PolicySection title="Agent permissions" icon={ShieldCheck}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="type-label text-muted-foreground">
+                  The strictest rule across the applicable layers wins.
+                </p>
+                <Badge variant="outline">Revision {inspection.response.revision}</Badge>
+              </div>
+              <pre
+                tabIndex={0}
+                aria-label="Agent permissions JSON"
+                className="max-h-64 overflow-auto rounded-md border bg-background p-3 font-mono text-xs leading-relaxed"
+              >
+                {JSON.stringify(inspection.response.policy.agent_permissions ?? {}, null, 2)}
               </pre>
-            </details>
+            </PolicySection>
+            <PolicySection title="Client configuration" icon={Monitor}>
+              <p className="type-label text-muted-foreground">
+                Checked settings are enforced by Cloud.
+              </p>
+              <div className="grid gap-3">
+                {clientConfigurationFields.map(field => (
+                  <label
+                    key={field.key}
+                    className="flex items-start gap-3 rounded-md border bg-background px-3 py-2.5"
+                  >
+                    <Checkbox
+                      checked={
+                        inspection.response.policy.client_configuration?.[field.key] === true
+                      }
+                      disabled
+                      className="mt-0.5 shrink-0 disabled:opacity-100"
+                    />
+                    <span className="min-w-0">
+                      <span className="type-label block font-medium">{field.label}</span>
+                      <span className="type-label block text-muted-foreground">
+                        {field.description}
+                      </span>
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </PolicySection>
           </>
         ))}
     </div>
-  );
-}
-
-function PolicySource({
-  name,
-  policies,
-}: {
-  name: string;
-  policies: { id: string; name: string; kind: keyof typeof namedPolicyKindLabels }[];
-}) {
-  return (
-    <section className="grid grid-cols-[minmax(0,1fr)] gap-2 rounded-md border p-3">
-      <h4 className="type-body font-medium break-words">{name}</h4>
-      {policies.length ? (
-        <ul className="type-label grid gap-1">
-          {policies.map(policy => (
-            <li key={`${policy.id}-${policy.kind}`}>
-              <span className="font-medium">{policy.name}</span>
-              <span className="text-muted-foreground"> · {namedPolicyKindLabels[policy.kind]}</span>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="type-label text-muted-foreground">No policies at this scope.</p>
-      )}
-    </section>
   );
 }

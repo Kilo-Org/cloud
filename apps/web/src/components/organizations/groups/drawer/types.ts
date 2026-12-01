@@ -1,28 +1,26 @@
+import type { OrganizationGroupModelAccessPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies';
 import type {
-  EditableOrganizationGroupPolicyType,
-  OrganizationGroupPolicyTarget,
-} from '@/components/organizations/groups/policies/types';
+  NamedPolicyEditorValue,
+  NamedPolicyKind,
+} from '../policies/permission-policy/named-policy-ui';
 
 export type OrganizationGroupsDrawerRef =
-  | { type: 'group-details'; mode: 'create' }
-  | { type: 'group-details'; mode: 'edit'; groupId: string }
-  | { type: 'policy-list'; target: OrganizationGroupPolicyTarget }
-  | { type: 'policy-type-picker'; target: OrganizationGroupPolicyTarget }
+  | { type: 'group-details'; mode: 'create'; showNamedPolicies: boolean }
+  | { type: 'group-details'; mode: 'edit'; groupId: string; showNamedPolicies: boolean }
+  | { type: 'group-details'; mode: 'defaults'; canEdit: boolean; showNamedPolicies: boolean }
   | {
-      type: 'named-policy-assignments';
-      scope: { type: 'default' } | { type: 'group'; groupId: string };
-      appliesTo: string;
-      canEdit: boolean;
+      type: 'model-access-draft';
+      policy: OrganizationGroupModelAccessPolicy;
+      onApply: (policy: OrganizationGroupModelAccessPolicy) => void;
     }
-  | { type: 'named-policy-library'; canManage: boolean }
   | {
       type: 'named-policy-editor';
       policyId: string | null;
-      defaultKind: 'agent_permissions' | 'client_configuration';
+      defaultKind: NamedPolicyKind;
     }
-  | { type: 'permission-policy-diagnostics' }
   | {
-      type: 'policy-editor';
-      target: OrganizationGroupPolicyTarget;
-      policyType: EditableOrganizationGroupPolicyType;
-    };
+      type: 'named-policy-draft';
+      policy: NamedPolicyEditorValue;
+      onApply: (policy: NamedPolicyEditorValue) => void;
+    }
+  | { type: 'permission-policy-diagnostics' };

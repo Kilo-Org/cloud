@@ -12,7 +12,11 @@ import {
   type OrganizationGroupModelAccessPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies';
 import { PermissionPolicyExecutionOsSchema } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
-import { NamedPolicyKindSchema } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.schema';
+import {
+  MAX_NAMED_POLICY_DRAFTS,
+  NamedPolicyDraftSchema,
+  NamedPolicyKindSchema,
+} from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.schema';
 import {
   createNamedOrganizationPolicy,
   deleteNamedOrganizationPolicy,
@@ -35,6 +39,7 @@ import {
   setOrganizationGroupMembers,
   setOrganizationGroupPolicy,
   setOrganizationMemberGroups,
+  updateDefaultOrganizationGroupPolicies,
   updateOrganizationGroupMetadata,
   updateOrganizationGroupDetails,
 } from '@kilocode/web-shared/lib/organizations/organization-groups';
@@ -46,7 +51,10 @@ import {
   organizationMemberProcedure,
   organizationAdminMutationProcedure,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { getModelAccessPolicyEditorData } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
+import {
+  getModelAccessPolicyEditorData,
+  inspectOrganizationMemberModelAccess,
+} from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 
 const GroupIdInputSchema = OrganizationIdInputSchema.extend({ groupId: z.uuid() }).strict();
 
@@ -54,9 +62,16 @@ const ModelPolicyTypeSchema = z.enum([ORGANIZATION_GROUP_MODEL_ACCESS_POLICY_TYP
 const ModelPolicySchema = z.discriminatedUnion('type', [
   OrganizationGroupModelAccessPolicyWriteSchema,
 ]);
+const namedPolicyChangeFields = {
+  namedPolicyAssignments: z.partialRecord(NamedPolicyKindSchema, z.uuid().nullable()).optional(),
+  namedPolicyDrafts: z.array(NamedPolicyDraftSchema).max(MAX_NAMED_POLICY_DRAFTS).optional(),
+};
+const GroupMemberIdsSchema = z.array(z.string().min(1)).max(MAX_ORGANIZATION_GROUP_ASSIGNMENTS);
 
 const CreateGroupInputSchema = OrganizationIdInputSchema.extend({
   ...OrganizationGroupMetadataSchema.shape,
+  userIds: GroupMemberIdsSchema.optional(),
+  ...namedPolicyChangeFields,
   policies: z
     .array(ModelPolicySchema)
     .max(MAX_ORGANIZATION_GROUP_POLICIES)
@@ -83,7 +98,9 @@ const SetPolicyInputSchema = GroupIdInputSchema.extend({
 
 const UpdateGroupDetailsInputSchema = GroupIdInputSchema.extend({
   ...OrganizationGroupMetadataSchema.shape,
-  userIds: z.array(z.string().min(1)).max(MAX_ORGANIZATION_GROUP_ASSIGNMENTS),
+  userIds: GroupMemberIdsSchema,
+  modelPolicy: ModelPolicySchema.nullable().optional(),
+  ...namedPolicyChangeFields,
 }).strict();
 
 const RemovePolicyInputSchema = GroupIdInputSchema.extend({
@@ -91,7 +108,7 @@ const RemovePolicyInputSchema = GroupIdInputSchema.extend({
 }).strict();
 
 const SetMembersInputSchema = GroupIdInputSchema.extend({
-  userIds: z.array(z.string().min(1)).max(MAX_ORGANIZATION_GROUP_ASSIGNMENTS),
+  userIds: GroupMemberIdsSchema,
 }).strict();
 
 const SetMemberGroupsInputSchema = OrganizationIdInputSchema.extend({
@@ -240,6 +257,13 @@ export const organizationGroupsRouter = createTRPCRouter({
           executionOs: input.executionOs === 'other' ? undefined : input.executionOs,
         });
       }),
+
+    modelAccess: organizationBillingProcedure
+      .input(OrganizationIdInputSchema.extend({ userId: z.string().min(1) }).strict())
+      .query(async ({ input, ctx }) => {
+        assertPermissionPolicyAdminSession(ctx);
+        return await inspectOrganizationMemberModelAccess(input.organizationId, input.userId);
+      }),
   }),
 
   list: organizationMemberProcedure
@@ -281,7 +305,11 @@ export const organizationGroupsRouter = createTRPCRouter({
         actor: actor(ctx),
         name: input.name,
         description: input.description,
+        userIds: input.userIds,
         policies: input.policies,
+        namedPolicyAssignments: input.namedPolicyAssignments,
+        namedPolicyDrafts: input.namedPolicyDrafts,
+        permissionPolicyAdmin: isPermissionPolicyAdminSession(ctx),
       });
       return { result: modelOnlyGroup(result), policyRevision };
     }),
@@ -309,6 +337,9 @@ export const organizationGroupsRouter = createTRPCRouter({
         name: input.name,
         description: input.description,
         userIds: input.userIds,
+        modelPolicy: input.modelPolicy,
+        namedPolicyAssignments: input.namedPolicyAssignments,
+        namedPolicyDrafts: input.namedPolicyDrafts,
         permissionPolicyAdmin: isPermissionPolicyAdminSession(ctx),
       });
       return { result: modelOnlyGroup(result), policyRevision };
@@ -383,6 +414,23 @@ export const organizationGroupsRouter = createTRPCRouter({
   getPolicyEditorData: organizationBillingProcedure
     .input(OrganizationIdInputSchema.extend({ policyType: ModelPolicyTypeSchema }).strict())
     .query(async ({ input }) => getModelAccessPolicyEditorData(input.organizationId)),
+
+  adminUpdateDefaultPolicies: organizationAdminMutationProcedure
+    .input(
+      OrganizationIdInputSchema.extend({
+        modelPolicy: ModelPolicySchema.nullable().optional(),
+        ...namedPolicyChangeFields,
+      }).strict()
+    )
+    .mutation(async ({ input, ctx }) => {
+      assertPermissionPolicyAdminSession(ctx);
+      const { result, policyRevision } = await updateDefaultOrganizationGroupPolicies({
+        ...input,
+        actor: actor(ctx),
+        permissionPolicyAdmin: true,
+      });
+      return { result: modelPolicies(result), policyRevision };
+    }),
 
   setDefaultPolicy: organizationAdminMutationProcedure
     .input(SetDefaultPolicyInputSchema)

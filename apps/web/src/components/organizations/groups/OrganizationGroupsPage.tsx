@@ -3,17 +3,18 @@
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Monitor, Plus, ShieldCheck, Trash2, UsersRound } from 'lucide-react';
-import type { ElementType, ReactNode } from 'react';
+import { createElement, type ElementType, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import {
   OrganizationGroupsDrawerStackProvider,
   useOrganizationGroupsDrawerStack,
 } from '@/components/organizations/groups/drawer/OrganizationGroupsDrawerStack';
-import { organizationGroupPolicyDefinition } from '@/components/organizations/groups/policies/registry.client';
+import { modelAccessPolicyClientDefinition as modelAccessDefinition } from './policies/model-access/model-access.definition.client';
 import {
   namedPolicyKindLabels,
   type NamedPolicyKind,
 } from '@/components/organizations/groups/policies/permission-policy/named-policy-ui';
+import { NamedPolicyKindPicker } from '@/components/organizations/groups/policies/permission-policy/NamedPolicyKindPicker';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { OrganizationPageHeader } from '@/components/organizations/OrganizationPageHeader';
 import {
@@ -33,11 +34,50 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useTRPC } from '@/lib/trpc/utils';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
+import { findOrganizationGroupPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies';
 
-const namedPolicyKindIcons: Record<NamedPolicyKind, ElementType> = {
+const namedPolicyKindIcons = {
   agent_permissions: ShieldCheck,
   client_configuration: Monitor,
-};
+} satisfies Record<NamedPolicyKind, ElementType>;
+
+function PolicyBadgeContent({ Icon, text }: { Icon: ElementType; text: string }) {
+  return (
+    <Badge variant="filled" className="pointer-events-none">
+      <Icon aria-hidden />
+      <span className="leading-none">{text}</span>
+    </Badge>
+  );
+}
+
+function PolicyBadge({
+  Icon,
+  tooltip,
+  text,
+  onSelect,
+}: {
+  Icon: ElementType;
+  tooltip: string;
+  text: string;
+  onSelect?: () => void;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          onClick={onSelect}
+          aria-disabled={!onSelect}
+          aria-label={`${tooltip}: ${text}`}
+          className="focus-visible:ring-ring pointer-events-auto relative z-10 inline-flex cursor-pointer rounded-full outline-none focus-visible:ring-2 focus-visible:ring-inset aria-disabled:cursor-default"
+        >
+          <PolicyBadgeContent Icon={Icon} text={text} />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent>{tooltip}</TooltipContent>
+    </Tooltip>
+  );
+}
 
 function NamedPolicyBadge({
   kind,
@@ -50,22 +90,40 @@ function NamedPolicyBadge({
 }) {
   const Icon = namedPolicyKindIcons[kind];
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          onClick={onSelect}
-          aria-label={`${namedPolicyKindLabels[kind]}: ${name}`}
-          className="focus-visible:ring-ring pointer-events-auto relative z-10 inline-flex cursor-pointer rounded-full outline-none focus-visible:ring-2 focus-visible:ring-inset"
-        >
-          <Badge variant="filled" className="pointer-events-none">
-            <Icon aria-hidden />
-            <span className="leading-none">{name}</span>
-          </Badge>
-        </button>
-      </TooltipTrigger>
-      <TooltipContent>{namedPolicyKindLabels[kind]} policy</TooltipContent>
-    </Tooltip>
+    <PolicyBadge
+      Icon={Icon}
+      tooltip={`${namedPolicyKindLabels[kind]} policy`}
+      text={name}
+      onSelect={onSelect}
+    />
+  );
+}
+
+function DefaultPolicyRow({
+  Icon,
+  label,
+  summary,
+  onSelect,
+}: {
+  Icon: ElementType;
+  label: string;
+  summary?: string;
+  onSelect: () => void;
+}) {
+  return (
+    <li className="border-b last:border-b-0">
+      <button
+        type="button"
+        onClick={onSelect}
+        className="flex min-h-14 w-full cursor-pointer flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-left outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+      >
+        <span className="flex items-center gap-3">
+          <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+          <span className="type-body font-medium">{label}</span>
+        </span>
+        {summary && <PolicyBadgeContent Icon={Icon} text={summary} />}
+      </button>
+    </li>
   );
 }
 
@@ -121,28 +179,29 @@ function GroupsPageContent({
   const memberGroups = groupsQuery.data?.access === 'member' ? groupsQuery.data.groups : [];
   const namedPoliciesList = namedPolicies.data?.policies ?? [];
   const writesEnabled = namedPolicies.data?.writesEnabled === true;
-  const defaultNamedPolicy = (kind: 'agent_permissions' | 'client_configuration') =>
+  const defaultNamedPolicy = (kind: NamedPolicyKind) =>
     namedPoliciesList.find(
       policy => policy.kind === kind && policy.attachments.some(a => a.type === 'default')
     )?.name;
   const groupNamedPolicies = (groupId: string) =>
     namedPoliciesList
-      .filter(policy =>
-        policy.attachments.some(a => a.type === 'group' && a.groupId === groupId)
-      )
+      .filter(policy => policy.attachments.some(a => a.type === 'group' && a.groupId === groupId))
       .sort(
         (a, b) =>
           namedPolicyKindLabels[a.kind].localeCompare(namedPolicyKindLabels[b.kind]) ||
           a.name.localeCompare(b.name)
       );
-  const defaultBadges = settingsQuery.data?.defaultPolicies.map(policy => {
-    const definition = organizationGroupPolicyDefinition(policy.type);
-    return (
-      <Badge key={policy.type} variant="outline">
-        {definition.label}: {definition.summarize(policy)}
-      </Badge>
-    );
-  });
+  const defaultModelPolicy = findOrganizationGroupPolicy(
+    settingsQuery.data?.defaultPolicies ?? [],
+    'model_access'
+  );
+  const openDefaults = () =>
+    drawer.open({
+      type: 'group-details',
+      mode: 'defaults',
+      canEdit: canManage,
+      showNamedPolicies,
+    });
 
   return (
     <div className="flex flex-col gap-10">
@@ -154,66 +213,37 @@ function GroupsPageContent({
             title="Defaults"
             description="Policies applied to every direct member before any group is combined."
             actions={
-              <div className="flex flex-wrap gap-2">
+              showNamedPolicies && (
                 <Button
-                  variant="outline"
-                  disabled={!canManage}
-                  onClick={() => drawer.open({ type: 'policy-list', target: { kind: 'default' } })}
+                  variant="ghost"
+                  onClick={() => drawer.open({ type: 'permission-policy-diagnostics' })}
                 >
-                  <ShieldCheck className="size-4" />
-                  Manage model access
+                  Inspect member policy
                 </Button>
-                {showNamedPolicies && (
-                  <>
-                    <Button
-                      variant="outline"
-                      onClick={() =>
-                        drawer.open({
-                          type: 'named-policy-assignments',
-                          scope: { type: 'default' },
-                          appliesTo: 'Organization default',
-                          canEdit: canManage,
-                        })
-                      }
-                    >
-                      Group Defaults
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      onClick={() => drawer.open({ type: 'permission-policy-diagnostics' })}
-                    >
-                      Inspect member policy
-                    </Button>
-                  </>
-                )}
-              </div>
+              )
             }
           />
-          <div className="grid gap-4 rounded-xl border bg-surface-raised p-4">
-            <div className="grid gap-2">
-              <p className="type-body font-medium">Model access</p>
-              <div className="flex flex-wrap gap-2">{defaultBadges}</div>
-            </div>
-            {showNamedPolicies && (
-              <div className="grid gap-2 border-t pt-4">
-                <p className="type-body font-medium">Agent permissions and client configuration</p>
-                <dl className="type-label grid gap-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <dt>Agent permissions</dt>
-                    <dd className="text-muted-foreground">
-                      {defaultNamedPolicy('agent_permissions') ?? 'None'}
-                    </dd>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <dt>Client configuration</dt>
-                    <dd className="text-muted-foreground">
-                      {defaultNamedPolicy('client_configuration') ?? 'None'}
-                    </dd>
-                  </div>
-                </dl>
-              </div>
-            )}
-          </div>
+          <ul
+            aria-label="Default policies"
+            className="overflow-hidden rounded-xl border bg-surface-raised"
+          >
+            <DefaultPolicyRow
+              Icon={modelAccessDefinition.Icon}
+              label={modelAccessDefinition.label}
+              summary={defaultModelPolicy && modelAccessDefinition.summarize(defaultModelPolicy)}
+              onSelect={openDefaults}
+            />
+            {showNamedPolicies &&
+              (['agent_permissions', 'client_configuration'] as const).map(kind => (
+                <DefaultPolicyRow
+                  key={kind}
+                  Icon={namedPolicyKindIcons[kind]}
+                  label={namedPolicyKindLabels[kind]}
+                  summary={defaultNamedPolicy(kind)}
+                  onSelect={openDefaults}
+                />
+              ))}
+          </ul>
         </section>
       )}
 
@@ -223,7 +253,11 @@ function GroupsPageContent({
           description="Assign members to a group to combine the group's policies with the defaults."
           actions={
             canManage ? (
-              <Button onClick={() => drawer.open({ type: 'group-details', mode: 'create' })}>
+              <Button
+                onClick={() =>
+                  drawer.open({ type: 'group-details', mode: 'create', showNamedPolicies })
+                }
+              >
                 <Plus className="size-4" />
                 Create group
               </Button>
@@ -269,96 +303,101 @@ function GroupsPageContent({
                   </div>
                 </div>
               ) : (
-                managerGroups.map(group => (
-                  <div
-                    key={group.id}
-                    className="group/row relative flex min-h-14 items-center gap-3 border-b px-4 py-2.5 last:border-b-0 hover:bg-surface-hover"
-                  >
-                    <button
-                      type="button"
-                      className="focus-visible:ring-ring absolute inset-0 z-0 cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-inset disabled:cursor-default"
-                      disabled={!canManage}
-                      aria-label={`Edit ${group.name}`}
-                      onClick={() =>
-                        drawer.open({ type: 'group-details', mode: 'edit', groupId: group.id })
-                      }
-                    />
-                    <div className="pointer-events-none relative z-10 flex min-w-0 flex-1 flex-col gap-0.5 text-left">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="type-body font-medium">{group.name}</span>
-                        <Badge variant="filled">
-                          {group.memberIds.length}{' '}
-                          {group.memberIds.length === 1 ? 'member' : 'members'}
-                        </Badge>
-                        {group.policies.length > 0 && (
-                          <Badge variant="outline">
-                            {group.policies
-                              .map(policy => organizationGroupPolicyDefinition(policy.type).label)
-                              .join(', ')}
+                managerGroups.map(group => {
+                  const modelPolicy = findOrganizationGroupPolicy(group.policies, 'model_access');
+                  const groupPolicies = groupNamedPolicies(group.id);
+                  const openGroup = () =>
+                    drawer.open({
+                      type: 'group-details',
+                      mode: 'edit',
+                      groupId: group.id,
+                      showNamedPolicies,
+                    });
+                  return (
+                    <div
+                      key={group.id}
+                      className="group/row relative flex min-h-14 items-center gap-3 border-b px-4 py-2.5 last:border-b-0 hover:bg-surface-hover"
+                    >
+                      <button
+                        type="button"
+                        className="focus-visible:ring-ring absolute inset-0 z-0 cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-inset disabled:cursor-default"
+                        disabled={!canManage}
+                        aria-label={`Edit ${group.name}`}
+                        onClick={openGroup}
+                      />
+                      <div className="pointer-events-none relative z-10 flex min-w-0 flex-1 flex-col gap-0.5 text-left">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="type-body font-medium">{group.name}</span>
+                          <Badge variant="filled">
+                            {group.memberIds.length}{' '}
+                            {group.memberIds.length === 1 ? 'member' : 'members'}
                           </Badge>
+                        </div>
+                        {group.description && (
+                          <span className="type-label text-muted-foreground block truncate">
+                            {group.description}
+                          </span>
                         )}
                       </div>
-                      {group.description && (
-                        <span className="type-label text-muted-foreground block truncate">
-                          {group.description}
-                        </span>
+                      {(modelPolicy || (showNamedPolicies && groupPolicies.length > 0)) && (
+                        <div className="pointer-events-none relative z-10 flex flex-wrap items-center justify-end gap-2">
+                          {modelPolicy && (
+                            <PolicyBadge
+                              Icon={modelAccessDefinition.Icon}
+                              tooltip={`${modelAccessDefinition.label} policy`}
+                              text={modelAccessDefinition.summarize(modelPolicy)}
+                              onSelect={canManage ? openGroup : undefined}
+                            />
+                          )}
+                          {showNamedPolicies &&
+                            groupPolicies.map(policy => (
+                              <NamedPolicyBadge
+                                key={policy.id}
+                                kind={policy.kind}
+                                name={policy.name}
+                                onSelect={canManage ? openGroup : undefined}
+                              />
+                            ))}
+                        </div>
+                      )}
+                      {canManage && (
+                        <div className="relative z-10 flex items-center gap-1">
+                          <AlertDialog>
+                            <AlertDialogTrigger asChild>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                aria-label={`Delete ${group.name}`}
+                                className="text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover/row:opacity-100"
+                              >
+                                <Trash2 className="size-4" />
+                              </Button>
+                            </AlertDialogTrigger>
+                            <AlertDialogContent>
+                              <AlertDialogHeader>
+                                <AlertDialogTitle>Delete {group.name}?</AlertDialogTitle>
+                                <AlertDialogDescription>
+                                  This removes the group, its policies, and member assignments.
+                                </AlertDialogDescription>
+                              </AlertDialogHeader>
+                              <AlertDialogFooter>
+                                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                                <AlertDialogAction
+                                  variant="destructive"
+                                  onClick={() =>
+                                    deleteMutation.mutate({ organizationId, groupId: group.id })
+                                  }
+                                >
+                                  Delete group
+                                </AlertDialogAction>
+                              </AlertDialogFooter>
+                            </AlertDialogContent>
+                          </AlertDialog>
+                        </div>
                       )}
                     </div>
-                    {showNamedPolicies && groupNamedPolicies(group.id).length > 0 && (
-                      <div className="pointer-events-none relative z-10 flex flex-wrap items-center justify-end gap-2">
-                        {groupNamedPolicies(group.id).map(policy => (
-                          <NamedPolicyBadge
-                            key={policy.id}
-                            kind={policy.kind}
-                            name={policy.name}
-                            onSelect={() =>
-                              drawer.open({
-                                type: 'group-details',
-                                mode: 'edit',
-                                groupId: group.id,
-                              })
-                            }
-                          />
-                        ))}
-                      </div>
-                    )}
-                    {canManage && (
-                      <div className="relative z-10 flex items-center gap-1">
-                        <AlertDialog>
-                          <AlertDialogTrigger asChild>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              aria-label={`Delete ${group.name}`}
-                              className="text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover/row:opacity-100"
-                            >
-                              <Trash2 className="size-4" />
-                            </Button>
-                          </AlertDialogTrigger>
-                          <AlertDialogContent>
-                            <AlertDialogHeader>
-                              <AlertDialogTitle>Delete {group.name}?</AlertDialogTitle>
-                              <AlertDialogDescription>
-                                This removes the group, its policies, and member assignments.
-                              </AlertDialogDescription>
-                            </AlertDialogHeader>
-                            <AlertDialogFooter>
-                              <AlertDialogCancel>Cancel</AlertDialogCancel>
-                              <AlertDialogAction
-                                variant="destructive"
-                                onClick={() =>
-                                  deleteMutation.mutate({ organizationId, groupId: group.id })
-                                }
-                              >
-                                Delete group
-                              </AlertDialogAction>
-                            </AlertDialogFooter>
-                          </AlertDialogContent>
-                        </AlertDialog>
-                      </div>
-                    )}
-                  </div>
-                ))
+                  );
+                })
               )}
             </>
           )}
@@ -372,18 +411,17 @@ function GroupsPageContent({
             description="Name a policy once, then attach it to the defaults or any group."
             actions={
               canManage && writesEnabled ? (
-                <Button
-                  onClick={() =>
-                    drawer.open({
-                      type: 'named-policy-editor',
-                      policyId: null,
-                      defaultKind: 'agent_permissions',
-                    })
+                <NamedPolicyKindPicker
+                  trigger={
+                    <Button>
+                      <Plus className="size-4" />
+                      Create policy
+                    </Button>
                   }
-                >
-                  <Plus className="size-4" />
-                  Create policy
-                </Button>
+                  onSelect={kind =>
+                    drawer.open({ type: 'named-policy-editor', policyId: null, defaultKind: kind })
+                  }
+                />
               ) : undefined
             }
           />
@@ -403,57 +441,80 @@ function GroupsPageContent({
                 {namedPoliciesList.map(policy => (
                   <li
                     key={policy.id}
-                    className="group/row flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 last:border-b-0 hover:bg-surface-hover"
+                    className="group/row relative flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 last:border-b-0 hover:bg-surface-hover"
                   >
-                    <div className="grid gap-0.5">
-                      <p className="type-body font-medium break-words">{policy.name}</p>
-                      <p className="type-label text-muted-foreground">
-                        {namedPolicyKindLabels[policy.kind]} ·{' '}
-                        {policy.attachments.length
-                          ? `${policy.attachments.length} ${policy.attachments.length === 1 ? 'attachment' : 'attachments'}`
-                          : 'Unlinked'}
-                      </p>
+                    <button
+                      type="button"
+                      className="focus-visible:ring-ring absolute inset-0 z-0 cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-inset disabled:cursor-default"
+                      disabled={!canManage || !writesEnabled}
+                      aria-label={`Edit ${policy.name}`}
+                      onClick={() =>
+                        drawer.open({
+                          type: 'named-policy-editor',
+                          policyId: policy.id,
+                          defaultKind: policy.kind,
+                        })
+                      }
+                    />
+                    <div className="pointer-events-none relative z-10 flex min-w-0 flex-1 items-center gap-3">
+                      {createElement(namedPolicyKindIcons[policy.kind], {
+                        'aria-hidden': true,
+                        className: 'size-4 shrink-0 text-muted-foreground',
+                      })}
+                      <div className="grid min-w-0 gap-0.5">
+                        <p className="type-body font-medium break-words">{policy.name}</p>
+                        <p className="type-label text-muted-foreground">
+                          {namedPolicyKindLabels[policy.kind]} ·{' '}
+                          {policy.attachments.length
+                            ? `${policy.attachments.length} ${policy.attachments.length === 1 ? 'attachment' : 'attachments'}`
+                            : 'Unlinked'}
+                        </p>
+                      </div>
                     </div>
                     {canManage && writesEnabled && (
-                      <AlertDialog>
-                        <AlertDialogTrigger asChild>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            aria-label={`Delete ${policy.name}`}
-                            className="text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover/row:opacity-100"
-                          >
-                            <Trash2 className="size-4" />
-                          </Button>
-                        </AlertDialogTrigger>
-                        <AlertDialogContent>
-                          <AlertDialogHeader>
-                            <AlertDialogTitle>Delete {policy.name}?</AlertDialogTitle>
-                            <AlertDialogDescription>
-                              {policy.attachments.length > 0
-                                ? 'Unlink this policy before deleting it.'
-                                : 'This removes the named policy.'}
-                            </AlertDialogDescription>
-                          </AlertDialogHeader>
-                          <AlertDialogFooter>
-                            <AlertDialogCancel>Cancel</AlertDialogCancel>
-                            <AlertDialogAction
-                              variant="destructive"
-                              disabled={
-                                policy.attachments.length > 0 || deletePolicyMutation.isPending
-                              }
-                              onClick={() =>
-                                deletePolicyMutation.mutate({
-                                  organizationId,
-                                  policyId: policy.id,
-                                })
-                              }
+                      <div className="relative z-10 flex items-center gap-1">
+                        <AlertDialog>
+                          <AlertDialogTrigger asChild>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              aria-label={`Delete ${policy.name}`}
+                              className="text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover/row:opacity-100"
                             >
-                              Delete policy
-                            </AlertDialogAction>
-                          </AlertDialogFooter>
-                        </AlertDialogContent>
-                      </AlertDialog>
+                              <Trash2 className="size-4" />
+                            </Button>
+                          </AlertDialogTrigger>
+                          <AlertDialogContent>
+                            <AlertDialogHeader>
+                              <AlertDialogTitle>Delete {policy.name}?</AlertDialogTitle>
+                              <AlertDialogDescription>
+                                {policy.attachments.some(
+                                  attachment => attachment.type === 'default'
+                                )
+                                  ? 'This removes the policy from the organization defaults and any groups using it.'
+                                  : policy.attachments.length > 0
+                                    ? 'This removes the policy. Any groups using it will fall back to the defaults.'
+                                    : 'This removes the named policy.'}
+                              </AlertDialogDescription>
+                            </AlertDialogHeader>
+                            <AlertDialogFooter>
+                              <AlertDialogCancel>Cancel</AlertDialogCancel>
+                              <AlertDialogAction
+                                variant="destructive"
+                                disabled={deletePolicyMutation.isPending}
+                                onClick={() =>
+                                  deletePolicyMutation.mutate({
+                                    organizationId,
+                                    policyId: policy.id,
+                                  })
+                                }
+                              >
+                                Delete policy
+                              </AlertDialogAction>
+                            </AlertDialogFooter>
+                          </AlertDialogContent>
+                        </AlertDialog>
+                      </div>
                     )}
                   </li>
                 ))}

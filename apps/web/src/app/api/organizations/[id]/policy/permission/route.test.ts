@@ -217,6 +217,32 @@ test('selects generic and matching OS layers from named policies', async () => {
   }
 });
 
+test('delivers the client BYOK restriction and changes the ETag when it is cleared', async () => {
+  await enable();
+  const config = await seed('client_configuration', 'Client BYOK', { disable_client_byok: true });
+  const neutral = await seed('client_configuration', 'Neutral BYOK', {
+    disable_client_byok: false,
+  });
+  await link({ type: 'default' }, 'client_configuration', config);
+  const token = await accountToken(member);
+
+  const initial = await request({ token });
+  expect(initial.status).toBe(200);
+  expect(await initial.json()).toMatchObject({
+    policy: { client_configuration: { disable_client_byok: true } },
+  });
+  const tag = requireTag(initial);
+  expect((await request({ token, tag })).status).toBe(304);
+
+  await link({ type: 'default' }, 'client_configuration', neutral);
+  const cleared = await request({ token, tag });
+  expect(cleared.status).toBe(200);
+  expect(requireTag(cleared)).not.toBe(tag);
+  expect((await cleared.json()).policy).toEqual({});
+  const verified = await request({ token, tag: requireTag(cleared) });
+  expect(verified.status).toBe(304);
+});
+
 test('scopes the validator to the execution OS even for identical responses', async () => {
   await enable();
   const config = await seed('client_configuration', 'Privacy', { disable_telemetry: true });

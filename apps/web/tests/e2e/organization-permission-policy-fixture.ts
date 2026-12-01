@@ -3,6 +3,7 @@ import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
 import {
   ai_gateway_config,
   kilocode_users,
+  modelsByProvider,
   organization_audit_logs,
   organization_default_policy_links,
   organization_group_memberships,
@@ -14,7 +15,7 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
-import { asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 
 function loopbackUrl(value: string | undefined, protocols: readonly string[]) {
@@ -26,7 +27,7 @@ function loopbackUrl(value: string | undefined, protocols: readonly string[]) {
   );
 }
 
-function newUser(role: 'owner' | 'admin' | 'member', name: string) {
+function newUser(role: 'owner' | 'admin' | 'billing_manager' | 'member', name: string) {
   const id = `e2e-permission-policy-${role}-${randomUUID()}`;
   return { id, email: `${id}+stytchpass@example.com`, name, role };
 }
@@ -34,6 +35,7 @@ function newUser(role: 'owner' | 'admin' | 'member', name: string) {
 function permissionPolicyFixture(db: DrizzleClient['db']) {
   const owner = newUser('owner', 'Trial owner');
   const admin = newUser('admin', 'Trial administrator');
+  const billingManager = newUser('billing_manager', 'Trial billing manager');
   const member = newUser('member', 'Trial engineer');
   const ungroupedMember = newUser('member', 'Trial analyst');
   const managed = { id: randomUUID(), name: 'Managed policy trial' };
@@ -42,12 +44,15 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
   const neutralGroup = { id: randomUUID(), name: 'Release Engineering' };
   const disabledGroup = { id: randomUUID(), name: 'Control Engineering' };
   const organizationIds = [managed.id, disabled.id];
-  const users = [owner, admin, member, ungroupedMember];
+  const users = [owner, admin, billingManager, member, ungroupedMember];
   const features = sql`coalesce(${ai_gateway_config.config}->'organization_features', '{}'::jsonb)`;
   const allowlist = sql`coalesce(${features}->'org_permission_policy', '[]'::jsonb)`;
+  const model = { slug: 'trial/model', name: 'Trial model' };
+  let catalogId: number | undefined;
 
   return {
     admin,
+    billingManager,
     member,
     ungroupedMember,
     managed,
@@ -55,8 +60,45 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
     group,
     neutralGroup,
     disabledGroup,
+    model,
     async seed() {
       await db.transaction(async tx => {
+        const [catalog] = await tx
+          .insert(modelsByProvider)
+          .values({
+            data: {
+              providers: [
+                {
+                  name: 'Trial',
+                  displayName: 'Trial',
+                  slug: 'trial',
+                  dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+                  models: [
+                    {
+                      ...model,
+                      author: 'trial',
+                      description: '',
+                      context_length: 8192,
+                      input_modalities: ['text'],
+                      output_modalities: ['text'],
+                      group: 'other',
+                      updated_at: '',
+                      endpoint: {
+                        provider_display_name: 'Trial',
+                        is_free: false,
+                        pricing: { prompt: '0', completion: '0' },
+                      },
+                    },
+                  ],
+                },
+              ],
+              total_providers: 1,
+              total_models: 1,
+              generated_at: '2026-01-01T00:00:00Z',
+            },
+          })
+          .returning({ id: modelsByProvider.id });
+        catalogId = catalog.id;
         await tx.insert(kilocode_users).values(
           users.map(user => ({
             id: user.id,
@@ -144,8 +186,28 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
         .where(eq(organization_group_policy_settings.organization_id, managed.id));
       return settings?.revision ?? 0;
     },
+    async readGroup(name: string) {
+      const [group] = await db
+        .select()
+        .from(organization_groups)
+        .where(
+          and(
+            eq(organization_groups.organization_id, managed.id),
+            eq(organization_groups.name, name)
+          )
+        );
+      if (!group) return null;
+      const members = await db
+        .select({ id: organization_group_memberships.kilo_user_id })
+        .from(organization_group_memberships)
+        .where(eq(organization_group_memberships.group_id, group.id));
+      return { ...group, memberIds: members.map(member => member.id).sort() };
+    },
     async cleanup() {
       await db.transaction(async tx => {
+        if (catalogId !== undefined) {
+          await tx.delete(modelsByProvider).where(eq(modelsByProvider.id, catalogId));
+        }
         await tx
           .update(ai_gateway_config)
           .set({

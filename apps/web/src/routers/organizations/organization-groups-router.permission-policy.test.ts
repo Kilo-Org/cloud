@@ -7,6 +7,7 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import type { NamedPolicyDraft } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.schema';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -93,8 +94,151 @@ describe('organization groups named-permission administration', () => {
     };
   }
 
-  it('creates, links, reuses, edits, and unlinks named policies with revision and audit', async () => {
+  it('saves all default policy picks atomically and leaves no partial writes on failure', async () => {
+    const { caller, organizationId, admin } = await fixture();
+    const groups = caller.organizations.groups;
+    const { result: agent } = await admin.create({
+      organizationId,
+      kind: 'agent_permissions',
+      name: 'Agent',
+      document: agentDoc,
+    });
+    const configDraftId = crypto.randomUUID();
+    const initialSettings = await groups.getPolicySettings({ organizationId });
+    const initialAuditCount = await auditCount(organizationId);
+    const input = {
+      organizationId,
+      modelPolicy,
+      namedPolicyAssignments: { agent_permissions: agent.id, client_configuration: configDraftId },
+      namedPolicyDrafts: [
+        {
+          type: 'create',
+          id: configDraftId,
+          kind: 'client_configuration',
+          name: 'Config',
+          document: configDoc,
+        },
+        { type: 'update', id: agent.id, name: 'Updated agent', document: {} },
+      ] satisfies NamedPolicyDraft[],
+    };
+
+    await expect(
+      groups.adminUpdateDefaultPolicies({
+        ...input,
+        namedPolicyAssignments: { ...input.namedPolicyAssignments, client_configuration: agent.id },
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(groups.getPolicySettings({ organizationId })).resolves.toEqual(initialSettings);
+    const { policies: unlinked } = await admin.list({ organizationId });
+    expect(unlinked).toMatchObject([
+      { id: agent.id, name: 'Agent', document: agentDoc, attachments: [] },
+    ]);
+    expect(unlinked).toHaveLength(1);
+    expect(await auditCount(organizationId)).toBe(initialAuditCount);
+
+    const bearer = await createBearerCallerForUser(owner.id);
+    await expect(
+      bearer.organizations.groups.adminUpdateDefaultPolicies(input)
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+
+    const savedRevision = initialSettings.policyRevision + 1;
+    await expect(groups.adminUpdateDefaultPolicies(input)).resolves.toEqual({
+      result: [modelPolicy],
+      policyRevision: savedRevision,
+    });
+    const { policies: linked } = await admin.list({ organizationId });
+    expect(linked).toMatchObject([
+      { name: 'Config', document: configDoc, attachments: [{ type: 'default' }] },
+      { id: agent.id, name: 'Updated agent', document: {}, attachments: [{ type: 'default' }] },
+    ]);
+    expect(await auditCount(organizationId)).toBe(initialAuditCount + 5);
+
+    await expect(
+      groups.adminUpdateDefaultPolicies({
+        organizationId,
+        modelPolicy: null,
+        namedPolicyAssignments: { agent_permissions: null },
+      })
+    ).resolves.toEqual({ result: [], policyRevision: savedRevision + 1 });
+    const { policies: remaining } = await admin.list({ organizationId });
+    expect(remaining.find(policy => policy.id === agent.id)?.attachments).toEqual([]);
+    expect(remaining.find(policy => policy.name === 'Config')?.attachments).toEqual([
+      { type: 'default' },
+    ]);
+  });
+
+  it('commits inline drafts with group creation and rolls back shared edits when a later write fails', async () => {
+    const { caller, organizationId, admin } = await fixture();
+    const groups = caller.organizations.groups;
+    const draftId = crypto.randomUUID();
+    const beforeCreate = await revision(organizationId);
+    const { result: group, policyRevision } = await groups.create({
+      organizationId,
+      name: 'Group with draft',
+      userIds: [member.id],
+      policies: [modelPolicy],
+      namedPolicyAssignments: { agent_permissions: draftId },
+      namedPolicyDrafts: [
+        {
+          type: 'create',
+          id: draftId,
+          kind: 'agent_permissions',
+          name: 'Draft agent',
+          document: agentDoc,
+        },
+      ],
+    });
+    expect(policyRevision).toBe(beforeCreate + 1);
+    const before = await admin.list({ organizationId });
+    const [agent] = before.policies;
+    expect(agent).toMatchObject({
+      name: 'Draft agent',
+      document: agentDoc,
+      attachments: [{ type: 'group', groupId: group.id }],
+    });
+    expect(agent.id).not.toBe(draftId);
+    const initialAuditCount = await auditCount(organizationId);
+    const edit = { type: 'update', id: agent.id, name: 'Renamed agent', document: {} } as const;
+    const input = {
+      organizationId,
+      groupId: group.id,
+      name: 'Updated group',
+      modelPolicy: null,
+      userIds: [],
+      namedPolicyDrafts: [edit],
+    };
+    const bearer = await createBearerCallerForUser(owner.id);
+    await expect(bearer.organizations.groups.updateDetails(input)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(
+      groups.updateDetails({
+        ...input,
+        namedPolicyAssignments: { client_configuration: agent.id },
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(admin.list({ organizationId })).resolves.toEqual(before);
+    await expect(groups.get({ organizationId, groupId: group.id })).resolves.toMatchObject({
+      group,
+    });
+    expect(await revision(organizationId)).toBe(policyRevision);
+    expect(await auditCount(organizationId)).toBe(initialAuditCount);
+
+    const saved = await groups.updateDetails(input);
+    expect(saved.policyRevision).toBe(policyRevision + 1);
+    expect(saved.result).toMatchObject({ name: input.name, policies: [], memberIds: [] });
+    await expect(admin.list({ organizationId })).resolves.toMatchObject({
+      policies: [
+        { id: agent.id, name: edit.name, document: edit.document, attachments: agent.attachments },
+      ],
+    });
+  });
+
+  it('creates, reuses, edits, and deletes linked named policies with revision and audit', async () => {
     const { caller, organizationId, firstGroupId, secondGroupId, admin } = await fixture();
+    const groups = caller.organizations.groups;
     await expect(admin.list({ organizationId })).resolves.toMatchObject({
       managed: true,
       policies: [],
@@ -113,10 +257,10 @@ describe('organization groups named-permission administration', () => {
       name: 'Config',
       document: configDoc,
     });
-    const unlinked = await admin.create({
+    const fallback = await admin.create({
       organizationId,
       kind: 'agent_permissions',
-      name: 'Unused',
+      name: 'Fallback',
       document: { tools: { websearch: 'deny' } },
     });
     expect(agent.policyRevision).toBe(baseRevision + 1);
@@ -155,13 +299,15 @@ describe('organization groups named-permission administration', () => {
         { type: 'group', groupId: secondGroupId },
       ])
     );
-    expect(listed.policies.find(p => p.id === unlinked.result.id)?.attachments).toEqual([]);
+    expect(listed.policies.find(p => p.id === fallback.result.id)?.attachments).toEqual([]);
 
-    await db.insert(organization_group_memberships).values({
-      organization_id: organizationId,
-      group_id: firstGroupId,
-      kilo_user_id: member.id,
-    });
+    await db.insert(organization_group_memberships).values(
+      [firstGroupId, secondGroupId].map(groupId => ({
+        organization_id: organizationId,
+        group_id: groupId,
+        kilo_user_id: member.id,
+      }))
+    );
     const diagnostics = await admin.diagnostics({
       organizationId,
       userId: member.id,
@@ -191,35 +337,106 @@ describe('organization groups named-permission administration', () => {
       layers: [{ schema_version: 1, tools: { browser_open: 'deny' } }],
     });
 
-    await expect(admin.delete({ organizationId, policyId: agent.result.id })).rejects.toMatchObject(
-      { code: 'CONFLICT' }
-    );
-    await admin.setLink({
-      organizationId,
-      scope: { type: 'default' },
-      kind: 'agent_permissions',
-      policyId: null,
-    });
-    await admin.setLink({
-      organizationId,
-      scope: { type: 'group', groupId: firstGroupId },
-      kind: 'agent_permissions',
-      policyId: null,
-    });
-    await admin.setLink({
+    const reassigned = await admin.setLink({
       organizationId,
       scope: { type: 'group', groupId: secondGroupId },
       kind: 'agent_permissions',
-      policyId: null,
+      policyId: fallback.result.id,
     });
-    await expect(
-      admin.delete({ organizationId, policyId: agent.result.id })
-    ).resolves.toMatchObject({ result: agent.result.id });
+    const { defaultPolicies } = await groups.getPolicySettings({ organizationId });
+    const auditBeforeDelete = await auditCount(organizationId);
+    const deleted = await admin.delete({ organizationId, policyId: agent.result.id });
+    expect(deleted).toEqual({
+      result: agent.result.id,
+      policyRevision: reassigned.policyRevision + 1,
+    });
+    expect(await auditCount(organizationId)).toBe(auditBeforeDelete + 1);
+    await expect(admin.list({ organizationId })).resolves.toMatchObject({
+      policyRevision: deleted.policyRevision,
+      policies: [
+        { id: config.result.id, attachments: [{ type: 'group', groupId: firstGroupId }] },
+        { id: fallback.result.id, attachments: [{ type: 'group', groupId: secondGroupId }] },
+      ],
+    });
 
-    expect(await revision(organizationId)).toBeGreaterThan(2);
-    expect(await auditCount(organizationId)).toBeGreaterThan(0);
-    const settings = await caller.organizations.groups.getPolicySettings({ organizationId });
-    expect(settings.defaultPolicies.every(policy => policy.type === 'model_access')).toBe(true);
+    const afterDelete = await admin.diagnostics({ organizationId, userId: member.id });
+    expect(afterDelete.response.revision).toBe(deleted.policyRevision);
+    expect(afterDelete.response.policy).toEqual({
+      agent_permissions: { layers: [{ schema_version: 1, tools: { websearch: 'deny' } }] },
+      client_configuration: configDoc,
+    });
+    expect(afterDelete.sources.defaultPolicies).toEqual([]);
+    await expect(groups.get({ organizationId, groupId: firstGroupId })).resolves.toMatchObject({
+      group: { memberIds: [member.id], policies: [modelPolicy] },
+    });
+    await expect(groups.getPolicySettings({ organizationId })).resolves.toEqual({
+      defaultPolicies,
+      policyRevision: deleted.policyRevision,
+    });
+  });
+
+  it('commits mixed group creation and updates only for the browser session', async () => {
+    const { caller, organizationId, firstGroupId, admin } = await fixture();
+    const groups = caller.organizations.groups;
+    const { result: policy, policyRevision } = await admin.create({
+      organizationId,
+      kind: 'agent_permissions',
+      name: 'Agent',
+      document: agentDoc,
+    });
+    const namedPolicyAssignments = { agent_permissions: policy.id };
+    const createInput = {
+      organizationId,
+      name: 'Created with a policy',
+      userIds: [member.id],
+      policies: [modelPolicy],
+      namedPolicyAssignments,
+    };
+    const updateInput = {
+      organizationId,
+      groupId: firstGroupId,
+      name: 'Updated with a policy',
+      userIds: [billingManager.id],
+      modelPolicy: null,
+      namedPolicyAssignments,
+    };
+    const groupsBefore = await groups.list({ organizationId });
+    const policiesBefore = await admin.list({ organizationId });
+    const auditBefore = await auditCount(organizationId);
+    const bearer = (await createBearerCallerForUser(owner.id)).organizations.groups;
+    const browserSessionRequired = {
+      code: 'FORBIDDEN',
+      message: 'Use a browser session to manage named policies.',
+    };
+
+    await expect(bearer.create(createInput)).rejects.toMatchObject(browserSessionRequired);
+    await expect(bearer.updateDetails(updateInput)).rejects.toMatchObject(browserSessionRequired);
+    await expect(groups.list({ organizationId })).resolves.toEqual(groupsBefore);
+    await expect(admin.list({ organizationId })).resolves.toEqual(policiesBefore);
+    expect(await auditCount(organizationId)).toBe(auditBefore);
+
+    const created = await groups.create(createInput);
+    expect(created.policyRevision).toBe(policyRevision + 1);
+    const updated = await groups.updateDetails(updateInput);
+    expect(updated.policyRevision).toBe(created.policyRevision + 1);
+
+    await expect(groups.get({ organizationId, groupId: created.result.id })).resolves.toMatchObject(
+      {
+        group: { name: createInput.name, memberIds: [member.id], policies: [modelPolicy] },
+      }
+    );
+    await expect(groups.get({ organizationId, groupId: firstGroupId })).resolves.toMatchObject({
+      group: { name: updateInput.name, memberIds: [billingManager.id], policies: [] },
+    });
+    const saved = await admin.list({ organizationId });
+    expect(saved.policyRevision).toBe(updated.policyRevision);
+    expect(saved.policies[0].attachments).toHaveLength(2);
+    expect(saved.policies[0].attachments).toEqual(
+      expect.arrayContaining([
+        { type: 'group', groupId: created.result.id },
+        { type: 'group', groupId: firstGroupId },
+      ])
+    );
   });
 
   it('rejects kind mismatches, duplicate names, and invalid documents without mutating state', async () => {
@@ -285,6 +502,12 @@ describe('organization groups named-permission administration', () => {
     await expect(
       bearer.organizations.groups.adminPermissionPolicy.list({ organizationId })
     ).rejects.toThrow();
+    await expect(
+      bearer.organizations.groups.adminPermissionPolicy.modelAccess({
+        organizationId,
+        userId: member.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
     const billing = await createSessionCallerForUser(billingManager.id);
     await expect(
@@ -303,6 +526,15 @@ describe('organization groups named-permission administration', () => {
     await expect(
       ordinary.organizations.groups.adminPermissionPolicy.list({ organizationId })
     ).rejects.toThrow();
+    await expect(
+      ordinary.organizations.groups.adminPermissionPolicy.modelAccess({
+        organizationId,
+        userId: member.id,
+      })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(
+      admin.modelAccess({ organizationId, userId: 'not-a-direct-member' })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
 
     const nonEnterprise = await createTestOrganization('Teams', owner.id, 0, {}, true);
     const ownerCaller = await createSessionCallerForUser(owner.id);

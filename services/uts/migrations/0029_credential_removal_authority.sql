@@ -471,6 +471,7 @@ BEGIN
   ELSE
     -- Lock order matches import: subject, then primary email. Take the row lock before revoking
     -- or evaluating the remaining methods; no Web email sync can run under this subject lock.
+    PERFORM pg_advisory_xact_lock_shared(uts.sso_domain_lock_key(split_part(holder.primary_email, '@', 2)));
     PERFORM pg_advisory_xact_lock(hashtextextended('uts.primary_email:' || holder.primary_email, 0));
     PERFORM 1 FROM uts.accounts AS account WHERE account.id = p_subject FOR UPDATE;
     outcome := 'already_applied';
@@ -508,7 +509,7 @@ BEGIN
         strongest_class_lost := 'sso';
       END IF;
       quarantine := NOT holder.credential_recovery_required AND (
-        strongest_class_lost IS NOT NULL OR (removed AND NOT uts.has_usable_sign_in_method(p_subject, holder.primary_email))
+        strongest_class_lost IS NOT NULL OR NOT uts.has_usable_sign_in_method(p_subject, holder.primary_email)
       );
     END IF;
   END IF;

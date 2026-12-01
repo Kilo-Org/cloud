@@ -10,12 +10,15 @@ import {
   type AuthorityKind,
   CredentialRemovalRequestSchema,
   EmailSyncRequestSchema,
+  type ImportReplayMode,
   MembershipSyncRequestSchema,
   type SubjectOperation,
   SubjectOperationRequestSchema,
   type SubjectOperationResult,
   SsoOrganizationSyncRequestSchema,
   type UtsEnvironment,
+  UTS_EXACT_IMPORT_REPLAY,
+  UTS_EXACT_MAILBOX_REPLAY,
   reasonAllowed,
 } from '@kilocode/uts-contracts';
 import { IdentityStoreError } from '../db/client';
@@ -128,7 +131,10 @@ export async function runAccountImport(
   deps: SubjectDeps,
   request: AccountImportRequest,
   workload: string,
-  enforceSsoPolicy = false
+  {
+    enforceSsoPolicy = false,
+    replayMode,
+  }: { enforceSsoPolicy?: boolean; replayMode?: ImportReplayMode } = {}
 ): Promise<ImportResult> {
   try {
     const row = await deps.subjects(store =>
@@ -138,16 +144,41 @@ export async function runAccountImport(
         request,
         rpId: deps.rpId,
         enforceSsoPolicy,
+        replayMode,
       })
     );
     switch (row.outcome) {
       case 'imported':
       case 'already_imported':
         return { outcome: row.outcome, account_id: request.app_user_id };
+      case 'replayed_exact':
+        return replayMode === UTS_EXACT_IMPORT_REPLAY
+          ? {
+              outcome: 'already_imported',
+              account_id: request.app_user_id,
+              replay_attestation: replayMode,
+            }
+          : { outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS };
+      case 'imported_mailbox':
+      case 'replayed_mailbox':
+        if (replayMode !== UTS_EXACT_MAILBOX_REPLAY)
+          return { outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS };
+        return {
+          outcome: row.outcome === 'imported_mailbox' ? 'imported' : 'already_imported',
+          account_id: request.app_user_id,
+          replay_attestation: replayMode,
+        };
       default:
         return row;
     }
   } catch (error) {
+    if (
+      replayMode !== undefined &&
+      error instanceof IdentityStoreError &&
+      error.sqlState === '42883'
+    ) {
+      return { outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS };
+    }
     // A concurrent link can win after the pre-check. PostgreSQL rolls back the entire import.
     if (
       error instanceof IdentityStoreError &&
@@ -169,9 +200,11 @@ export type AuthorityResult =
   | { outcome: 'invalid_request' }
   | { outcome: 'unavailable'; retryAfterSeconds: number };
 
+export type AuthoritySyncKind = AuthorityKind | 'email-unconfirmed';
+
 async function syncOf(
   deps: SubjectDeps,
-  kind: AuthorityKind,
+  kind: AuthoritySyncKind,
   body: unknown,
   workload: string,
   revokeEmailAccess: boolean
@@ -185,10 +218,12 @@ async function syncOf(
       const row = await deps.subjects(store => store.syncCredentialRemoval({ ...caller, request }));
       return { operationId: request.operation_id, row };
     }
-    case 'email': {
+    case 'email':
+    case 'email-unconfirmed': {
       const parsed = EmailSyncRequestSchema.safeParse(body);
       if (!parsed.success) return null;
       const request = parsed.data;
+      if ((kind === 'email-unconfirmed') !== (request.move !== undefined)) return null;
       const row = await deps.subjects(store =>
         store.syncPrimaryEmail({
           ...caller,
@@ -197,6 +232,7 @@ async function syncOf(
           sourceVersion: request.source_version,
           subject: request.subject,
           primaryEmail: request.primary_email,
+          move: request.move?.kind,
           revokeEmailAccess,
         })
       );
@@ -243,7 +279,7 @@ async function syncOf(
 
 export async function runAuthoritySync(
   deps: SubjectDeps,
-  kind: AuthorityKind,
+  kind: AuthoritySyncKind,
   body: unknown,
   workload: string,
   revokeEmailAccess = false
@@ -266,9 +302,20 @@ export async function runAuthoritySync(
     return { outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS };
   }
   if (row.outcome === 'refused') {
-    return { outcome: 'refused', error: row.error, operation_id: operationId };
+    return {
+      outcome: 'refused',
+      error: row.error,
+      operation_id: operationId,
+      ...(row.mailboxAction === undefined ? {} : { mailbox_action: row.mailboxAction }),
+      ...(row.mailboxMove === undefined ? {} : { mailbox_move: row.mailboxMove }),
+    };
   }
-  return { outcome: row.outcome, operation_id: operationId };
+  return {
+    outcome: row.outcome,
+    operation_id: operationId,
+    ...(row.mailboxAction === undefined ? {} : { mailbox_action: row.mailboxAction }),
+    ...(row.mailboxMove === undefined ? {} : { mailbox_move: row.mailboxMove }),
+  };
 }
 
 export async function runAuthorityHold(

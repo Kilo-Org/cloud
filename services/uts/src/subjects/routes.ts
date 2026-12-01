@@ -4,7 +4,6 @@ import {
   AppEventsReadRequestSchema,
   type AuthorityHoldAction,
   AuthorityHoldActionSchema,
-  type AuthorityKind,
   AuthorityKindSchema,
   type SubjectOperation,
   type SubjectOperationAnswer,
@@ -20,8 +19,12 @@ import {
   UTS_AUTHORITY_SCOPE,
   UTS_INTERNAL_WORKLOADS,
   UTS_AUTHORITY_CONFLICT_RETRY_SECONDS,
+  UTS_EXACT_IMPORT_REPLAY,
+  UTS_EXACT_MAILBOX_REPLAY,
+  UTS_IMPORT_REPLAY_HEADER,
   UTS_SUBJECT_OPERATIONS,
   UTS_SUBJECT_OPERATIONS_PATH_PREFIX,
+  UTS_UNCONFIRMED_MAILBOX_PATH,
 } from '@kilocode/uts-contracts';
 import {
   type AccountCanary,
@@ -39,6 +42,7 @@ import {
 import {
   type AppEventsResult,
   type AuthorityResult,
+  type AuthoritySyncKind,
   type ImportResult,
   SSO_SYNC_RETRY_SECONDS,
   type SubjectDeps,
@@ -65,6 +69,7 @@ export type InternalDeps = {
   bulkRequested: boolean;
   bulk?: BulkImportDeps | null;
   importSsoPolicyEnabled?: boolean;
+  guidedReplayEnabled?: boolean;
   serviceTokens: ServiceTokenVerifier;
   /** The production import pin when bulk imports are disabled. */
   canary: AccountCanary;
@@ -75,7 +80,7 @@ export type InternalDeps = {
 type Route =
   | { kind: 'operation'; operation: SubjectOperation }
   | { kind: 'import' }
-  | { kind: 'authority'; authority: AuthorityKind }
+  | { kind: 'authority'; authority: AuthoritySyncKind }
   | { kind: 'hold'; action: AuthorityHoldAction }
   | { kind: 'readiness'; heartbeat: boolean }
   | { kind: 'events_read' }
@@ -97,6 +102,9 @@ function routeOf(pathname: string): Route | null {
     const name = pathname.slice(UTS_SUBJECT_OPERATIONS_PATH_PREFIX.length);
     const operation = SubjectOperationSchema.safeParse(name);
     return operation.success ? { kind: 'operation', operation: operation.data } : null;
+  }
+  if (pathname === UTS_UNCONFIRMED_MAILBOX_PATH) {
+    return { kind: 'authority', authority: 'email-unconfirmed' };
   }
   if (pathname.startsWith(UTS_AUTHORITY_PATH_PREFIX)) {
     const name = pathname.slice(UTS_AUTHORITY_PATH_PREFIX.length);
@@ -317,11 +325,36 @@ export async function handleInternalRequest(
   if (route.kind === 'import') {
     const parsed = AccountImportRequestSchema.safeParse(body);
     if (!parsed.success) return invalidRequest();
+    const requestedMode = request.headers.get(UTS_IMPORT_REPLAY_HEADER);
+    let replayMode: typeof UTS_EXACT_IMPORT_REPLAY | typeof UTS_EXACT_MAILBOX_REPLAY | undefined;
+    if (requestedMode !== null) {
+      if (requestedMode === UTS_EXACT_IMPORT_REPLAY) {
+        if (
+          !parsed.data.verified_identities.some(
+            identity => identity.legacy_provider_subject !== undefined
+          )
+        )
+          return invalidRequest();
+        replayMode = requestedMode;
+      } else if (requestedMode === UTS_EXACT_MAILBOX_REPLAY) {
+        if (
+          parsed.data.passkeys.length === 0 &&
+          !parsed.data.verified_identities.some(
+            identity => identity.provider !== 'email' && identity.provider !== 'workos'
+          )
+        )
+          return invalidRequest();
+        replayMode = requestedMode;
+      } else {
+        return invalidRequest();
+      }
+      if (!deps.guidedReplayEnabled) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
+    }
     const pinned = accountCanaryAdmits(deps.canary, parsed.data.app_user_id);
     if (deps.bulkRequested && (!pinned || deps.canary.environment !== 'production')) {
       if (!deps.bulk) return bulkNotReady();
       return importResponse(
-        await runAccountImport(deps.bulk.subjects, parsed.data, check.workload)
+        await runAccountImport(deps.bulk.subjects, parsed.data, check.workload, { replayMode })
       );
     }
     if (!pinned) {
@@ -329,12 +362,10 @@ export async function handleInternalRequest(
       return accountCanaryRefused();
     }
     return importResponse(
-      await runAccountImport(
-        deps.subjects,
-        parsed.data,
-        check.workload,
-        deps.importSsoPolicyEnabled
-      )
+      await runAccountImport(deps.subjects, parsed.data, check.workload, {
+        enforceSsoPolicy: deps.importSsoPolicyEnabled,
+        replayMode,
+      })
     );
   }
   return await routeResponse(

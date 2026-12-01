@@ -1047,6 +1047,179 @@ test('web promotion waits for a completed or deliberately skipped gateway rollou
   }
 });
 
+test('Vercel callers pass rollback secrets only to the selected legacy arm', () => {
+  const evaluate = (raw, context) => runInNewContext(raw.slice(3, -2), context);
+  const tokenNames = {
+    VERCEL_TOKEN_APP: 'app-fixture',
+    VERCEL_TOKEN_AI_GATEWAY: 'gateway-fixture',
+    VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY: 'proxy-fixture',
+    VERCEL_TOKEN: 'team-fixture',
+    AXIOM_ANNOTATION_TOKEN: 'axiom-fixture',
+  };
+  const decision = {
+    VERCEL_APP_TOKEN: 'VERCEL_TOKEN_APP',
+    VERCEL_AI_GATEWAY_TOKEN: 'VERCEL_TOKEN_AI_GATEWAY',
+  };
+  const promote = {
+    VERCEL_TOKEN: 'VERCEL_TOKEN',
+    AXIOM_ANNOTATION_TOKEN: 'AXIOM_ANNOTATION_TOKEN',
+  };
+  const sources = ['', 'secret', 'sts'];
+  const combinations = sources.flatMap(production =>
+    sources.flatMap(staging => sources.map(decision => ({ production, staging, decision })))
+  );
+  for (const [document, id, selector, mapping] of [
+    [production, 'decide-apps', 'decision', decision],
+    [staging, 'decide-apps', 'decision', decision],
+    [production, 'stage-app', 'production', { VERCEL_PROJECT_TOKEN: 'VERCEL_TOKEN_APP' }],
+    [
+      production,
+      'stage-ai-gateway',
+      'production',
+      { VERCEL_PROJECT_TOKEN: 'VERCEL_TOKEN_AI_GATEWAY' },
+    ],
+    [staging, 'deploy-app', 'staging', { VERCEL_PROJECT_TOKEN: 'VERCEL_TOKEN_APP' }],
+    [staging, 'deploy-ai-gateway', 'staging', { VERCEL_PROJECT_TOKEN: 'VERCEL_TOKEN_AI_GATEWAY' }],
+    [redeploy, 'stage-app', 'production', { VERCEL_PROJECT_TOKEN: 'VERCEL_TOKEN_APP' }],
+    [
+      secureProxy,
+      'stage-secure-proxy',
+      'production',
+      { VERCEL_PROJECT_TOKEN: 'VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY' },
+    ],
+    [production, 'promote-app', 'production', promote],
+    [production, 'promote-ai-gateway', 'production', promote],
+    [redeploy, 'promote-app', 'production', promote],
+    [secureProxy, 'promote-secure-proxy', 'production', { VERCEL_TOKEN: 'VERCEL_TOKEN' }],
+  ]) {
+    const job = document.jobs[id];
+    assert.deepEqual(Object.keys(job.secrets).sort(), Object.keys(mapping).sort(), id);
+    for (const selection of combinations) {
+      const source = selection[selector];
+      const vars = {
+        VERCEL_CI_SECRET_SOURCE: selection.production,
+        VERCEL_CI_SECRET_SOURCE_STAGING: selection.staging,
+        VERCEL_DECISION_SECRET_SOURCE: selection.decision,
+      };
+      for (const ref of ['refs/heads/main', 'refs/heads/feature']) {
+        const selected = source === 'sts' && (selector === 'decision' || ref === 'refs/heads/main');
+        const context = { vars, github: { ref }, secrets: tokenNames };
+        assert.equal(evaluate(job.with.use_sts, context), selected, id);
+        for (const [alias, name] of Object.entries(mapping)) {
+          assert.equal(evaluate(job.secrets[alias], context), selected ? '' : tokenNames[name], id);
+        }
+      }
+    }
+  }
+});
+
+test('deploy callers forward only the rollback secrets needed by the selected Worker', () => {
+  const secrets = {
+    CLOUDFLARE_API_TOKEN: 'deploy-fixture',
+    CLOUD_AGENT_RUNTIME_R2_ACCESS_KEY_ID: 'r2-id-fixture',
+    CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY: 'r2-key-fixture',
+    SENTRY_AUTH_TOKEN: 'sentry-fixture',
+    KILO_MAINTAINER_APP_SECRET: 'release-fixture',
+  };
+  const evaluate = (raw, context) =>
+    runInNewContext(
+      raw
+        .slice(3, -2)
+        .replaceAll('needs.detect-workers', 'needs["detect-workers"]')
+        .replaceAll(
+          /\.(deploy-cloud-agent-after-session-ingest|deploy-uts-feed-after-uts)\b/g,
+          '["$1"]'
+        ),
+      context
+    );
+  const names = Object.keys(secrets).filter(name => name !== 'KILO_MAINTAINER_APP_SECRET');
+  assert.deepEqual(Object.keys(workers.on.workflow_call.secrets), names);
+  for (const [pipeline, environment, sentry] of [
+    [production, 'PRODUCTION', 'SENTRY_CI_SECRET_SOURCE'],
+    [staging, 'STAGING', 'SENTRY_CI_SECRET_SOURCE_STAGING'],
+  ]) {
+    assert.equal(pipeline.jobs['detect-workers'].secrets, undefined);
+    const inputs = pipeline.jobs['deploy-workers'].secrets;
+    assert.deepEqual(Object.keys(inputs), names);
+    for (const [source, global, sentrySource, cloudAgent, ordered, ref, delivered] of [
+      ['sts', '', 'sts', true, false, 'main', []],
+      ['sts', '', 'secret', true, false, 'main', ['SENTRY_AUTH_TOKEN']],
+      ['', 'sts', 'sts', false, false, 'main', []],
+      ['secret', 'sts', 'secret', false, false, 'main', ['CLOUDFLARE_API_TOKEN']],
+      ['secret', '', 'secret', true, false, 'main', names],
+      ['secret', '', 'sts', true, false, 'branch', names],
+      [
+        'secret',
+        '',
+        'secret',
+        false,
+        true,
+        'main',
+        environment === 'PRODUCTION' ? names : ['CLOUDFLARE_API_TOKEN'],
+      ],
+    ]) {
+      const context = {
+        vars: {
+          DEPLOY_TOKEN_SOURCE: global,
+          [`DEPLOY_TOKEN_SOURCE_${environment}`]: source,
+          [sentry]: sentrySource,
+        },
+        needs: {
+          'detect-workers': {
+            outputs: {
+              matrix: JSON.stringify([cloudAgent ? 'services/cloud-agent-next' : 'services/uts']),
+              'deploy-cloud-agent-after-session-ingest': String(ordered),
+            },
+          },
+        },
+        contains: (text, part) => text.includes(part),
+        github: { ref: `refs/heads/${ref}` },
+        secrets,
+      };
+      for (const [name, raw] of Object.entries(inputs)) {
+        assert.equal(evaluate(raw, context), delivered.includes(name) ? secrets[name] : '', name);
+      }
+    }
+    for (const [matrix, cloudAgent, uts, expected] of [
+      ['[]', 'false', 'false', ''],
+      ['', 'false', 'false', ''],
+      ['[]', 'true', 'false', secrets.CLOUDFLARE_API_TOKEN],
+      ['[]', 'false', 'true', secrets.CLOUDFLARE_API_TOKEN],
+    ]) {
+      const context = {
+        vars: { [`DEPLOY_TOKEN_SOURCE_${environment}`]: 'secret' },
+        needs: {
+          'check-changes': { outputs: { should_deploy: 'true' } },
+          'detect-workers': {
+            outputs: {
+              matrix,
+              'deploy-cloud-agent-after-session-ingest': cloudAgent,
+              'deploy-uts-feed-after-uts': uts,
+            },
+          },
+        },
+        secrets,
+      };
+      assert.equal(evaluate(inputs.CLOUDFLARE_API_TOKEN, context), expected);
+    }
+  }
+  const release = production.jobs['kilo-mcp-release'].secrets;
+  assert.deepEqual(Object.keys(release), ['KILO_MAINTAINER_APP_SECRET']);
+  const tag = workflow('kilo-mcp-release');
+  assert.equal(tag.on.workflow_call.secrets.KILO_MAINTAINER_APP_SECRET.required, false);
+  for (const source of ['', 'secret', 'sts']) {
+    const context = { vars: { CLOUD_MCP_RELEASE_KEY_SOURCE: source }, secrets };
+    assert.equal(
+      evaluate(release.KILO_MAINTAINER_APP_SECRET, context),
+      source === 'sts' ? '' : secrets.KILO_MAINTAINER_APP_SECRET
+    );
+    assert.equal(
+      evaluate(tag.jobs.tag.environment, context),
+      source === 'sts' ? 'release-kilo-mcp' : 'release'
+    );
+  }
+});
+
 test('ai-gateway deploys with each scheduled release and its promotion waits for the gate', () => {
   const stageAiGateway = production.jobs['stage-ai-gateway'];
   assert.deepEqual(stageAiGateway.needs, ['check-changes', 'decide-apps', 'vercel-cli']);
@@ -1057,25 +1230,17 @@ test('ai-gateway deploys with each scheduled release and its promotion waits for
   assert.equal(stageAiGateway.with.vercel_cli_artifact, '${{ needs.vercel-cli.outputs.artifact }}');
   assert.equal(stageAiGateway.with.vercel_cli_sha256, '${{ needs.vercel-cli.outputs.sha256 }}');
   assert.equal(stageAiGateway.with.source_sha, '${{ needs.check-changes.outputs.target_sha }}');
-  assert.equal(
-    stageAiGateway.secrets.VERCEL_PROJECT_TOKEN,
-    '${{ secrets.VERCEL_TOKEN_AI_GATEWAY }}'
-  );
 
   const promoteAiGateway = production.jobs['promote-ai-gateway'];
   assert.deepEqual(promoteAiGateway.needs, ['stage-ai-gateway', 'db-gate', 'vercel-cli']);
   assert.deepEqual(promoteAiGateway.with, {
+    use_sts: "${{ vars.VERCEL_CI_SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main' }}",
     deployment_url: '${{ needs.stage-ai-gateway.outputs.deployment_url }}',
     axiom_annotation_dataset: 'vercel',
     axiom_expected_project: 'kilocode-ai-gateway',
     vercel_cli_artifact: '${{ needs.vercel-cli.outputs.artifact }}',
     vercel_cli_sha256: '${{ needs.vercel-cli.outputs.sha256 }}',
   });
-  assert.equal(
-    promoteAiGateway.secrets.AXIOM_ANNOTATION_TOKEN,
-    '${{ secrets.AXIOM_ANNOTATION_TOKEN }}'
-  );
-  assert.equal(promoteAiGateway.secrets.VERCEL_TOKEN, '${{ secrets.VERCEL_TOKEN }}');
 
   const deployAiGateway = staging.jobs['deploy-ai-gateway'];
   assert.deepEqual(deployAiGateway.needs, ['check-changes', 'decide-apps', 'vercel-cli']);
@@ -1088,10 +1253,6 @@ test('ai-gateway deploys with each scheduled release and its promotion waits for
   );
   assert.equal(deployAiGateway.with.vercel_cli_sha256, '${{ needs.vercel-cli.outputs.sha256 }}');
   assert.equal(deployAiGateway.with.source_sha, '${{ needs.check-changes.outputs.target_sha }}');
-  assert.equal(
-    deployAiGateway.secrets.VERCEL_PROJECT_TOKEN,
-    '${{ secrets.VERCEL_TOKEN_AI_GATEWAY }}'
-  );
 
   // Neither pipeline's Workers read anything the Vercel deploys produce, so both
   // start with the gate and the matrix lookup rather than with those deploys.
@@ -1705,7 +1866,7 @@ test('a Vercel app stages only when its own build inputs changed', () => {
   assert.equal(bundle.uses, './.github/actions/sts-bundle');
   assert.equal(bundle.with.workload, 'ci-vercel-decision');
   assert.equal(bundle.with.secrets, 'VERCEL_TOKEN_APP\nVERCEL_TOKEN_AI_GATEWAY\n');
-  assert.equal(bundle.if, "vars.VERCEL_DECISION_SECRET_SOURCE == 'sts'");
+  assert.equal(bundle.if, 'inputs.use_sts');
   assert.ok(verifySteps.indexOf(fingerprint) < verifySteps.indexOf(bundle));
   assert.ok(verifySteps.indexOf(bundle) < verifySteps.indexOf(live));
   assert.equal(live.env.WORKFLOW_FINGERPRINT, '${{ steps.fingerprint.outputs.sha }}');
@@ -1716,11 +1877,11 @@ test('a Vercel app stages only when its own build inputs changed', () => {
   // reads only the legacy secrets, and a failing bundle never falls through.
   assert.equal(
     live.env.APP_TOKEN,
-    "${{ steps.bundle.outputs.VERCEL_TOKEN_APP || (vars.VERCEL_DECISION_SECRET_SOURCE != 'sts' && secrets.VERCEL_APP_TOKEN) || '' }}"
+    "${{ inputs.use_sts && steps.bundle.outputs.VERCEL_TOKEN_APP || !inputs.use_sts && secrets.VERCEL_APP_TOKEN || '' }}"
   );
   assert.equal(
     live.env.AI_GATEWAY_TOKEN,
-    "${{ steps.bundle.outputs.VERCEL_TOKEN_AI_GATEWAY || (vars.VERCEL_DECISION_SECRET_SOURCE != 'sts' && secrets.VERCEL_AI_GATEWAY_TOKEN) || '' }}"
+    "${{ inputs.use_sts && steps.bundle.outputs.VERCEL_TOKEN_AI_GATEWAY || !inputs.use_sts && secrets.VERCEL_AI_GATEWAY_TOKEN || '' }}"
   );
   assert.equal(live.env.APP_PROJECT_ID, '${{ vars.VERCEL_PROJECT_ID_APP }}');
   assert.equal(live.env.AI_GATEWAY_PROJECT_ID, '${{ vars.VERCEL_PROJECT_ID_AI_GATEWAY }}');
@@ -1791,7 +1952,6 @@ test('a Vercel app stages only when its own build inputs changed', () => {
   assert.match(decideSource, /trust boundary is Vercel deploy rights/);
   assert.match(decideSource, /deleted environment variable/);
   assert.match(decideSource, /Redeploy from the Vercel dashboard/);
-  assert.match(decideSource, /A selected source has no fallback/);
   assert.doesNotMatch(decideSource, /force/i);
 
   // Each caller decides in its own job, beside the database gate. The Worker
@@ -1835,11 +1995,6 @@ test('a Vercel app stages only when its own build inputs changed', () => {
     assert.equal(decision.with.force, undefined);
     // A dispatch triggers the pipeline as on main: it cannot force an app.
     assert.equal(deployment.on.workflow_dispatch?.inputs, undefined);
-    assert.equal(decision.secrets.VERCEL_APP_TOKEN, '${{ secrets.VERCEL_TOKEN_APP }}');
-    assert.equal(
-      decision.secrets.VERCEL_AI_GATEWAY_TOKEN,
-      '${{ secrets.VERCEL_TOKEN_AI_GATEWAY }}'
-    );
     assert.equal(
       [deployment.jobs['deploy-workers'].needs].flat().includes('decide-apps'),
       false,
@@ -3301,6 +3456,9 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
         'vercel-cli-cache': { outputs: { 'cache-hit': 'false' } },
       },
       inputs: {
+        use_sts:
+          (target === 'staging' ? stagingSource : productionSource) === 'sts' &&
+          ref === 'refs/heads/main',
         target_environment: target,
         vercel_project: 'app',
         vercel_project_id_var: 'VERCEL_PROJECT_ID_APP',
@@ -3308,8 +3466,6 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
         deployment_url: deploymentUrl,
         axiom_annotation_dataset: annotationDataset,
       },
-      // The job env the runner exports to each step, as the workflow computes it.
-      env: { SECRET_SOURCE: target === 'staging' ? stagingSource : productionSource },
       github: { ref, sha: sourceSha },
     });
 
@@ -3385,6 +3541,21 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     const axiomRead = promoteSteps.find(step => step.id === 'sts_axiom');
     const annotated = contextFor({ productionSource: 'sts' });
     const unannotated = contextFor({ productionSource: 'sts', annotationDataset: '' });
+    const verifyPromotionRead = condition => {
+      assert.equal(evaluate(condition, annotated), true);
+      assert.equal(evaluate(condition, unannotated), true);
+      assert.equal(evaluate(condition, contextFor({ productionSource: 'secret' })), false);
+      assert.equal(evaluate(condition, contextFor({ productionSource: '' })), false);
+      assert.equal(
+        evaluate(condition, contextFor({ productionSource: 'sts', ref: 'refs/heads/feature' })),
+        false
+      );
+    };
+    verifyPromotionRead(tokenRead.if);
+    assert.throws(
+      () => verifyPromotionRead("github.ref == 'refs/heads/main'"),
+      assert.AssertionError
+    );
     assert.equal(envValue(promote.jobs.promote.environment, annotated), 'production');
     assert.equal(
       envValue(promote.jobs.promote.environment, unannotated),
@@ -3466,10 +3637,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     );
     assert.equal(stageFingerprint['working-directory'], 'sts-action');
     assert.equal(stageSteps[stageRead].uses, './sts-action/.github/actions/sts-bundle');
-    assert.equal(
-      stageSteps[stageRead].if,
-      "env.SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main'"
-    );
+    assert.equal(stageSteps[stageRead].if, "inputs.use_sts && github.ref == 'refs/heads/main'");
     assert.equal(stageSteps[stageRead]['continue-on-error'], undefined);
 
     const staged = runStep({

@@ -26,7 +26,12 @@ export const UTS_SUBJECT_REVOCATION_ENTRYPOINT = 'SubjectRevocation';
 
 export const UTS_SUBJECT_OPERATIONS_PATH_PREFIX = '/internal/subjects/';
 export const UTS_ACCOUNT_IMPORT_PATH = '/internal/accounts/import';
+export const UTS_IMPORT_REPLAY_HEADER = 'UTS-Import-Replay';
+export const UTS_EXACT_IMPORT_REPLAY = 'exact_active_import';
+export const UTS_EXACT_MAILBOX_REPLAY = 'exact_active_mailbox';
+export type ImportReplayMode = typeof UTS_EXACT_IMPORT_REPLAY | typeof UTS_EXACT_MAILBOX_REPLAY;
 export const UTS_AUTHORITY_PATH_PREFIX = '/internal/authority/';
+export const UTS_UNCONFIRMED_MAILBOX_PATH = `${UTS_AUTHORITY_PATH_PREFIX}email-unconfirmed`;
 export const UTS_APP_EVENTS_READ_PATH = '/internal/app-events/read';
 export const UTS_APP_EVENTS_ACK_PATH = '/internal/app-events/ack';
 
@@ -275,11 +280,18 @@ export type AccountImportRequest = z.infer<typeof AccountImportRequestSchema>;
  * account (`identity_taken`, `email_taken`, `passkey_taken`) or with the synced SSO setup
  * (`sso_authority_mismatch`).
  * `credential_recovery_required` needs a recovery path, not a retry of the same snapshot.
+ * Only opted-in imported mailbox and attested replays include `replay_attestation`.
  */
 export const AccountImportAnswerSchema = z.discriminatedUnion('outcome', [
   z.strictObject({
-    outcome: z.enum(['imported', 'already_imported']),
+    outcome: z.literal('imported'),
     account_id: SubjectSchema,
+    replay_attestation: z.literal(UTS_EXACT_MAILBOX_REPLAY).optional(),
+  }),
+  z.strictObject({
+    outcome: z.literal('already_imported'),
+    account_id: SubjectSchema,
+    replay_attestation: z.enum([UTS_EXACT_IMPORT_REPLAY, UTS_EXACT_MAILBOX_REPLAY]).optional(),
   }),
   z.strictObject({ outcome: z.literal('retry_later'), error: z.literal('sso_connection_unknown') }),
   z.strictObject({
@@ -331,6 +343,7 @@ export const EmailSyncRequestSchema = z.strictObject({
   ...AuthorityCommon,
   subject: SubjectSchema,
   primary_email: EmailSchema,
+  move: z.strictObject({ kind: z.literal('unconfirmed') }).optional(),
 });
 
 /** A membership was added, changed (`role`) or removed (`role: null`). */
@@ -419,6 +432,8 @@ export const AuthorityAnswerSchema = z.discriminatedUnion('outcome', [
   z.strictObject({
     outcome: z.enum(['applied', 'already_applied', 'no_subject']),
     operation_id: z.uuid(),
+    mailbox_action: z.literal('confirm_with_existing_method').optional(),
+    mailbox_move: z.literal('unconfirmed').optional(),
   }),
   z.strictObject({
     outcome: z.literal('retry_later'),
@@ -429,6 +444,8 @@ export const AuthorityAnswerSchema = z.discriminatedUnion('outcome', [
     outcome: z.literal('refused'),
     error: z.literal('credential_recovery_required'),
     operation_id: z.uuid(),
+    mailbox_action: z.literal('assisted_recovery').optional(),
+    mailbox_move: z.literal('unconfirmed').optional(),
   }),
 ]);
 

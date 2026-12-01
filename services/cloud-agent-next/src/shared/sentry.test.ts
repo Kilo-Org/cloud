@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ErrorEvent } from '@sentry/core';
+import { TRPCError } from '@trpc/server';
+import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/unstable-core-do-not-import';
+import { DrizzleQueryError } from 'drizzle-orm/errors';
 import { getSentryConfig, sanitizeSentryEvent } from './sentry.js';
 
 describe('Cloud Agent Sentry configuration', () => {
@@ -70,6 +73,7 @@ describe('Cloud Agent Sentry privacy', () => {
   it('keeps safe local paths and valid credential-free absolute frame URLs', () => {
     const filenames = [
       '/usr/local/bin/kilocode-control-plane-wrapper.js',
+      '/index.js',
       './dist/app.js',
       '../src/app.ts',
       'src/@kilo/app.ts',
@@ -103,6 +107,10 @@ describe('Cloud Agent Sentry privacy', () => {
       credentialedUrl.href.replace('://', ':'),
       credentialedUrl.href.replace('://', ':/'),
       credentialedUrl.href.replace('https:', ''),
+      `/${credentialedUrl.href}`,
+      `/${credentialedUrl.href.replace('://', ':/')}`,
+      `/${usernameOnlyUrl.href}`,
+      '/webpack://synthetic-user:synthetic-password@frames.invalid/app.js',
       usernameOnlyUrl.href,
       usernameOnlyUrl.href.replace('://', ':'),
       usernameOnlyUrl.href.replace('://', ':/'),
@@ -246,5 +254,405 @@ describe('Cloud Agent Sentry privacy', () => {
     expect(sanitized).not.toHaveProperty('user');
     expect(sanitized?.tags).not.toHaveProperty('orgId');
     expect(JSON.stringify(sanitized)).not.toContain('private');
+  });
+});
+
+const DEBUG_ID = '2f361bcc-1d43-4fa2-b8d4-c6db9a131c85';
+
+function eventWithContext(cloudAgent: Record<string, unknown>, type = 'TypeError'): ErrorEvent {
+  return {
+    type: undefined,
+    contexts: { cloud_agent: cloudAgent },
+    exception: { values: [{ type, value: 'private-exception-message' }] },
+  };
+}
+
+/** Mirrors pg-protocol: the wire label is set as an own `name`. */
+class DatabaseError extends Error {
+  readonly code: string;
+
+  constructor(code: string) {
+    super('private-database-message');
+    this.name = 'error';
+    this.code = code;
+  }
+}
+
+function namedError(name: string, cause?: unknown): Error {
+  const error = new Error('private-message');
+  error.name = name;
+  if (cause !== undefined) error.cause = cause;
+  return error;
+}
+
+describe('Cloud Agent Sentry source-map metadata', () => {
+  it('keeps the frame path and image identity the symbolication lookup matches', () => {
+    const sanitized = sanitizeSentryEvent({
+      type: undefined,
+      exception: {
+        values: [
+          {
+            stacktrace: {
+              frames: [
+                {
+                  filename: 'index.js',
+                  abs_path: '/index.js',
+                  lineno: 3,
+                  colno: 7,
+                  pre_context: ['private-code'],
+                  context_line: 'private-code',
+                  vars: { token: 'private-token' },
+                },
+              ],
+            },
+          },
+        ],
+      },
+      debug_meta: {
+        images: [
+          { type: 'sourcemap', code_file: '/index.js', debug_id: DEBUG_ID },
+          { type: 'sourcemap', code_file: '/index.js', debug_id: 'private-not-a-debug-id' },
+          {
+            type: 'sourcemap',
+            code_file: 'https://synthetic-user:synthetic-password@frames.invalid/app.js',
+            debug_id: DEBUG_ID,
+          },
+          {
+            type: 'wasm',
+            code_file: '/index.wasm',
+            debug_id: '3f361bcc-1d43-4fa2-b8d4-c6db9a131c85',
+            code_id: 'private-code-id',
+          },
+        ],
+      },
+    });
+    expect(sanitized?.debug_meta).toEqual({
+      images: [{ type: 'sourcemap', code_file: '/index.js', debug_id: DEBUG_ID }],
+    });
+    expect(sanitized?.exception?.values?.[0]?.stacktrace?.frames?.[0]).toEqual({
+      filename: 'index.js',
+      abs_path: '/index.js',
+      lineno: 3,
+      colno: 7,
+    });
+    expect(JSON.stringify(sanitized)).not.toContain('synthetic-');
+    expect(JSON.stringify(sanitized)).not.toContain('private-');
+  });
+});
+
+describe('Cloud Agent Sentry error facts', () => {
+  it('reports the class, cause chain, tRPC code, and SQLSTATE with the fingerprint', () => {
+    const drizzle = new DrizzleQueryError(
+      'private-query',
+      ['private-param'],
+      new DatabaseError('23505')
+    );
+    const sanitized = sanitizeSentryEvent(
+      eventWithContext({ component: 'worker' }),
+      {},
+      {
+        exception: drizzle,
+      }
+    );
+    // pg-protocol sets the wire label `error` as an own `name`, so the
+    // constructor name carries the class.
+    expect(sanitized?.contexts?.cloud_agent).toEqual({
+      component: 'worker',
+      errorClass: 'DrizzleQueryError',
+      causeClasses: 'DatabaseError',
+      sqlState: '23505',
+    });
+    expect(sanitized?.tags).toEqual({
+      component: 'worker',
+      errorClass: 'DrizzleQueryError',
+      causeClasses: 'DatabaseError',
+      sqlState: '23505',
+    });
+    expect(sanitized?.fingerprint).toEqual(['pg', '23505', 'unknown']);
+    expect(JSON.stringify(sanitized)).not.toContain('private-');
+  });
+
+  it('uses the own class name, the constructor name, and Error for an invalid class', () => {
+    const context = { component: 'worker' };
+    const minified = namedError('CloudAgentFixtureError');
+    expect(
+      sanitizeSentryEvent(eventWithContext(context), {}, { exception: minified })?.tags
+    ).toMatchObject({ errorClass: 'CloudAgentFixtureError' });
+    expect(
+      sanitizeSentryEvent(eventWithContext(context), {}, { exception: new TypeError('x') })?.tags
+    ).toMatchObject({ errorClass: 'TypeError' });
+    expect(
+      sanitizeSentryEvent(eventWithContext(context), {}, { exception: namedError('not a name!') })
+        ?.tags
+    ).toMatchObject({ errorClass: 'Error' });
+    // The Pg wire label is the only own name that defers to the constructor.
+    expect(
+      sanitizeSentryEvent(
+        eventWithContext(context),
+        {},
+        {
+          exception: Object.assign(new Error('x'), { name: 'error' }),
+        }
+      )?.tags
+    ).toMatchObject({ errorClass: 'error' });
+  });
+
+  it('walks at most three cause levels and stops on a cycle', () => {
+    const deep = namedError(
+      'Level0',
+      namedError('Level1', namedError('Level2', namedError('Level3', namedError('Level4'))))
+    );
+    const context = { component: 'worker' };
+    expect(
+      sanitizeSentryEvent(eventWithContext(context), {}, { exception: deep })?.contexts?.cloud_agent
+    ).toMatchObject({ errorClass: 'Level0', causeClasses: 'Level1,Level2,Level3' });
+
+    const first = namedError('CycleFirst');
+    const second = namedError('CycleSecond', first);
+    first.cause = second;
+    expect(
+      sanitizeSentryEvent(eventWithContext(context), {}, { exception: first })?.contexts
+        ?.cloud_agent
+    ).toMatchObject({ errorClass: 'CycleFirst', causeClasses: 'CycleSecond' });
+  });
+
+  it('accepts a tRPC code only from a TRPCError and a SQLSTATE only from Pg', () => {
+    const context = { component: 'worker' };
+    const trpc = new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'private-trpc-message' });
+    expect(
+      sanitizeSentryEvent(eventWithContext(context), {}, { exception: trpc })?.contexts?.cloud_agent
+    ).toMatchObject({ errorClass: 'TRPCError', trpcCode: 'INTERNAL_SERVER_ERROR' });
+
+    const unknownCode = Object.assign(new Error('private-message'), {
+      name: 'TRPCError',
+      code: 'NOT_A_TRPC_CODE',
+    });
+    expect(
+      sanitizeSentryEvent(eventWithContext(context), {}, { exception: unknownCode })?.contexts
+        ?.cloud_agent
+    ).not.toHaveProperty('trpcCode');
+
+    const wrapped = new DrizzleQueryError('private-query', ['private-param'], trpc);
+    expect(
+      sanitizeSentryEvent(eventWithContext(context), {}, { exception: wrapped })?.contexts
+        ?.cloud_agent
+    ).toMatchObject({
+      errorClass: 'DrizzleQueryError',
+      causeClasses: 'TRPCError',
+      trpcCode: 'INTERNAL_SERVER_ERROR',
+    });
+
+    const epipe = Object.assign(new Error('private-pipe-message'), { code: 'EPIPE' });
+    expect(
+      sanitizeSentryEvent(eventWithContext(context), {}, { exception: epipe })?.contexts
+        ?.cloud_agent
+    ).toMatchObject({ errorClass: 'Error' });
+    expect(
+      sanitizeSentryEvent(eventWithContext(context), {}, { exception: epipe })?.contexts
+        ?.cloud_agent
+    ).not.toHaveProperty('sqlState');
+    expect(
+      sanitizeSentryEvent(
+        eventWithContext(context),
+        {},
+        {
+          exception: new DrizzleQueryError('private-query', ['private-param'], epipe),
+        }
+      )?.contexts?.cloud_agent
+    ).not.toHaveProperty('sqlState');
+    expect(
+      sanitizeSentryEvent(eventWithContext(context), {}, { exception: new DatabaseError('EPIPE') })
+        ?.contexts?.cloud_agent
+    ).toMatchObject({ errorClass: 'DatabaseError', sqlState: 'EPIPE' });
+  });
+
+  it('accepts every installed tRPC error code through the sanitizer', () => {
+    const context = { component: 'worker' };
+    const codes = Object.keys(TRPC_ERROR_CODES_BY_KEY) as (keyof typeof TRPC_ERROR_CODES_BY_KEY)[];
+    expect(codes).toHaveLength(21);
+    for (const code of codes) {
+      expect(
+        sanitizeSentryEvent(eventWithContext(context), {}, { exception: new TRPCError({ code }) })
+          ?.contexts?.cloud_agent
+      ).toMatchObject({ trpcCode: code });
+    }
+  });
+
+  it('maps only known Cloudflare platform text and keeps flags from the deepest cause', () => {
+    const context = { component: 'worker' };
+    const kinds: [string, string][] = [
+      ['Durable Object exceeded its CPU time limit and was reset.', 'cpu_limit_reset'],
+      [
+        'Durable Object storage operation exceeded timeout which caused object to be reset.',
+        'storage_timeout_reset',
+      ],
+      ['Internal error while starting up Durable Object storage', 'storage_internal_reset'],
+      [
+        'Internal error in Durable Object storage caused object to be reset',
+        'storage_internal_reset',
+      ],
+      ['Durable Object is overloaded. Please back off.', 'overloaded'],
+      ['Durable Object reset because its code was updated.', 'code_updated_reset'],
+      [
+        'The RPC receiver does not implement the method listWorkspaceArtifacts',
+        'rpc_method_missing',
+      ],
+      ['Network connection lost.', 'network_lost'],
+      ['internal error; reference = 42', 'internal_error'],
+      ['internal error', 'internal_error'],
+    ];
+    for (const [message, kind] of kinds) {
+      expect(
+        sanitizeSentryEvent(eventWithContext(context), {}, { exception: new Error(message) })
+          ?.contexts?.cloud_agent
+      ).toMatchObject({ cfKind: kind });
+    }
+    for (const message of [
+      'Network connection lost. Retry later.',
+      'internal error while processing',
+      'private application message',
+    ]) {
+      expect(
+        sanitizeSentryEvent(eventWithContext(context), {}, { exception: new Error(message) })
+          ?.contexts?.cloud_agent
+      ).not.toHaveProperty('cfKind');
+    }
+
+    const deepest = Object.assign(new Error('Durable Object is overloaded.'), {
+      retryable: false,
+      overloaded: true,
+      durableObjectReset: false,
+      remote: true,
+    });
+    const outer = new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'internal error; reference = 42',
+      cause: deepest,
+    });
+    expect(
+      sanitizeSentryEvent(eventWithContext(context), {}, { exception: outer })?.contexts
+        ?.cloud_agent
+    ).toMatchObject({
+      cfKind: 'overloaded',
+      retryable: false,
+      overloaded: true,
+      durableObjectReset: false,
+      remote: true,
+    });
+
+    expect(
+      sanitizeSentryEvent(
+        eventWithContext(context),
+        {},
+        {
+          exception: Object.assign(new Error('private application message'), { remote: true }),
+        }
+      )?.contexts?.cloud_agent
+    ).toEqual({ component: 'worker', errorClass: 'Error' });
+  });
+
+  it('accepts an RPC method only from an RPC capture with a bounded name', () => {
+    const context = { component: 'session', sessionId: 'workspace_one' };
+    const event = eventWithContext(context);
+    expect(
+      sanitizeSentryEvent(
+        event,
+        {},
+        { exception: new TypeError('x'), rpcMethod: 'rpcFailure', rpcOp: 'rpc' }
+      )?.contexts?.cloud_agent
+    ).toMatchObject({ rpcMethod: 'rpcFailure' });
+    for (const facts of [
+      { rpcMethod: 'alarm', rpcOp: 'function' },
+      { rpcMethod: 'bad name!', rpcOp: 'rpc' },
+      { rpcMethod: 'rpcFailure' },
+      { rpcMethod: 7, rpcOp: 'rpc' },
+    ]) {
+      expect(
+        sanitizeSentryEvent(event, {}, { exception: new TypeError('x'), ...facts })?.contexts
+          ?.cloud_agent
+      ).not.toHaveProperty('rpcMethod');
+    }
+  });
+
+  it('fingerprints by SQLSTATE or Cloudflare kind and operation', () => {
+    const pg = sanitizeSentryEvent(
+      eventWithContext({ component: 'worker', operation: 'send' }),
+      {},
+      { exception: new DatabaseError('23505') }
+    );
+    expect(pg?.fingerprint).toEqual(['pg', '23505', 'send']);
+
+    const cf = sanitizeSentryEvent(
+      eventWithContext({ component: 'worker', operation: 'http' }),
+      {},
+      { exception: new Error('Durable Object is overloaded.') }
+    );
+    expect(cf?.fingerprint).toEqual(['cf', 'overloaded', 'http']);
+
+    const both = sanitizeSentryEvent(
+      eventWithContext({ component: 'worker' }),
+      {},
+      { exception: new DatabaseError('23505'), rpcMethod: 'rpcFailure', rpcOp: 'rpc' }
+    );
+    expect(both?.fingerprint).toEqual(['pg', '23505', 'rpcFailure']);
+
+    const plain = sanitizeSentryEvent(
+      eventWithContext({ component: 'worker' }),
+      {},
+      {
+        exception: new TypeError('x'),
+      }
+    );
+    expect(plain?.fingerprint).toEqual(['{{ default }}', 'TypeError']);
+    expect(
+      sanitizeSentryEvent(eventWithContext({ component: 'worker' }))?.fingerprint
+    ).toBeUndefined();
+  });
+
+  it('ignores unreadable error properties instead of dropping the sanitized event', () => {
+    const context = { component: 'worker' };
+    const hostileCause = new TypeError('x');
+    Object.defineProperty(hostileCause, 'cause', {
+      get(): never {
+        throw new Error('private-cause-failure');
+      },
+    });
+    const hostileName = new TypeError('x');
+    Object.defineProperty(hostileName, 'name', {
+      get(): never {
+        throw new Error('private-name-failure');
+      },
+    });
+    const hostileConstructor = new TypeError('x');
+    Object.defineProperty(hostileConstructor, 'constructor', {
+      get(): never {
+        throw new Error('private-constructor-failure');
+      },
+    });
+    const hostileMessage = new TypeError('x');
+    Object.defineProperty(hostileMessage, 'message', {
+      get(): never {
+        throw new Error('private-message-failure');
+      },
+    });
+    for (const exception of [hostileCause, hostileName, hostileConstructor, hostileMessage]) {
+      const sanitized = sanitizeSentryEvent(eventWithContext(context), {}, { exception });
+      expect(sanitized?.exception?.values?.[0]?.value).toBe(
+        'Cloud Agent internal error; inspect correlated logs for details'
+      );
+      expect(JSON.stringify(sanitized)).not.toContain('private-');
+    }
+    expect(
+      sanitizeSentryEvent(eventWithContext(context), {}, { exception: hostileCause })?.contexts
+        ?.cloud_agent
+    ).toMatchObject({ errorClass: 'TypeError' });
+    expect(
+      sanitizeSentryEvent(eventWithContext(context), {}, { exception: hostileName })?.contexts
+        ?.cloud_agent
+    ).toMatchObject({ errorClass: 'TypeError' });
+    expect(
+      sanitizeSentryEvent(eventWithContext(context), {}, { exception: hostileConstructor })
+        ?.contexts?.cloud_agent
+    ).toMatchObject({ errorClass: 'Error' });
   });
 });

@@ -299,6 +299,13 @@ const reporter = await createWrapperSentryReporter({
   }),
 });
 reporter.capture(new TypeError('private-source-map-message'), { operation: 'startup', allocationId: 'allocation_smoke' });
+class CloudAgentFixtureError extends Error {
+  constructor() {
+    super('private-source-map-message');
+    this.name = 'CloudAgentFixtureError';
+  }
+}
+reporter.capture(new CloudAgentFixtureError(), { operation: 'unhandled_rejection', allocationId: 'allocation_smoke' });
 await reporter.flush();
 console.log(JSON.stringify(events));
 `
@@ -322,8 +329,8 @@ console.log(JSON.stringify(events));
     const events: ErrorEvent[] = JSON.parse(
       execFileSync('bun', [shippedFile], { encoding: 'utf8' })
     );
-    expect(events).toHaveLength(1);
-    const event = events[0];
+    expect(events).toHaveLength(2);
+    const event = events.find(event => event.contexts?.cloud_agent?.operation === 'startup');
     if (!event) throw new Error('Missing compiled SDK event');
     expect(event.release).toBe(release);
     expect(event.debug_meta?.images).toContainEqual({
@@ -360,7 +367,20 @@ console.log(JSON.stringify(events));
       component: 'wrapper',
       operation: 'startup',
       allocationId: 'allocation_smoke',
+      errorClass: 'TypeError',
     });
+
+    const named = events.find(
+      event => event.contexts?.cloud_agent?.operation === 'unhandled_rejection'
+    );
+    expect(named?.contexts?.cloud_agent).toEqual({
+      component: 'wrapper',
+      operation: 'unhandled_rejection',
+      allocationId: 'allocation_smoke',
+      errorClass: 'CloudAgentFixtureError',
+    });
+    expect(named?.fingerprint).toEqual(['{{ default }}', 'CloudAgentFixtureError']);
+    expect(JSON.stringify(named)).not.toContain('private-source-map-message');
   }, 15_000);
 
   it('keeps the containers image runtime-free and keeps auth tokens out of image definitions', async () => {

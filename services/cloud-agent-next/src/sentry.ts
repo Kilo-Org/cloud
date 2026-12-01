@@ -1,4 +1,5 @@
 import * as Sentry from '@sentry/cloudflare';
+import type { EventHint } from '@sentry/core';
 import { isNetworkConnectionLost } from '@kilocode/worker-utils';
 import {
   RuntimeAuthorizationExpiredError,
@@ -65,8 +66,14 @@ export function cloudAgentSentryOptions(
     // the failure, and that event skips beforeSend. A sanitize error drops the event.
     beforeSend(event, hint) {
       try {
-        if (!shouldCaptureCloudAgentException(hint.originalException, component)) return null;
-        const logged = sentryLogIdentity(hint.originalException);
+        const originalException = hint.originalException;
+        if (!shouldCaptureCloudAgentException(originalException, component)) return null;
+        const logged = sentryLogIdentityOrEmpty(originalException);
+        const facts = {
+          exception: originalException,
+          rpcMethod: hintDataField(hint, 'cloudAgentRpcMethod'),
+          rpcOp: hintDataField(hint, 'cloudAgentRpcOp'),
+        };
         const cloudAgent = event.contexts?.cloud_agent;
         const finish = (stored?: CloudAgentSentryIdentity) => {
           const sanitized = sanitizeSentryEvent(
@@ -96,7 +103,8 @@ export function cloudAgentSentryOptions(
               orgId:
                 stored?.orgId ??
                 (typeof cloudAgent?.orgId === 'string' ? cloudAgent.orgId : logged.orgId),
-            }
+            },
+            facts
           );
           if (sanitized) {
             try {
@@ -127,6 +135,25 @@ export function cloudAgentSentryOptions(
       }
     },
   };
+}
+
+// Log-tag identity is optional enrichment. An unreadable `cause` in an active
+// capture scope must not drop an event that has other identity inputs.
+function sentryLogIdentityOrEmpty(error: unknown): CloudAgentSentryIdentity {
+  try {
+    return sentryLogIdentity(error);
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * The SDK types `hint.data` as `any`; the capture hint is an unchecked boundary,
+ * so read one field and let the sanitizer validate it.
+ */
+function hintDataField(hint: EventHint, key: string): unknown {
+  const data = hint.data as Record<string, unknown> | undefined;
+  return data?.[key];
 }
 
 export function captureCloudAgentException(

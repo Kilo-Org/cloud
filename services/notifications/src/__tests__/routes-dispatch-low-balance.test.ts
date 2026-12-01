@@ -25,6 +25,8 @@ const STS_MODE = {
   STS_ENVIRONMENT: 'production',
   STS_RESOURCE_ORIGIN: 'https://notifications.kiloapps.io',
 };
+/** The gateway contract's own switch; absent by default, as production has it today. */
+const LOW_BALANCE_DUAL = { LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: 'legacy-and-sts' };
 const LOW_BALANCE_BODY = {
   kind: 'low_balance' as const,
   recipientUserIds: ['user-a'],
@@ -69,6 +71,10 @@ async function bearer(workload: string, scope: string, overrides: Record<string,
   });
 }
 
+function stsEnv(vars: Record<string, string> = {}) {
+  return { ...env, WORKER_ENV: 'development', ...STS_MODE, ...vars };
+}
+
 async function send(
   serviceEnv: object,
   init: { body: unknown; credentials?: Record<string, string> }
@@ -85,13 +91,74 @@ async function send(
   return { status: response.status, body };
 }
 
-function stsEnv(vars: Record<string, string> = {}) {
-  return { ...env, WORKER_ENV: 'development', ...STS_MODE, ...vars };
+async function metadata(serviceEnv: object) {
+  const request = new Request(`https://notifications.kiloapps.io${METADATA_PATH}`);
+  const ctx = createExecutionContext();
+  const response = await new NotificationsService(ctx, serviceEnv as never).fetch(request);
+  const body: unknown = await response.json().catch(() => null);
+  await waitOnExecutionContext(ctx);
+  return { status: response.status, body };
 }
 
-describe('POST /internal/v1/dispatch under STS', () => {
+describe('POST /internal/v1/dispatch with the gateway switch dormant', () => {
+  it.each([undefined, '', 'legacy-only', 'sts-only'])(
+    'refuses the gateway scope while %s enables no contract for it',
+    async value => {
+      const vars = value === undefined ? {} : { LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: value };
+      const result = await send(stsEnv(vars), {
+        body: LOW_BALANCE_BODY,
+        credentials: { authorization: `Bearer ${await bearer('ai-gateway', LOW_BALANCE_SCOPE)}` },
+      });
+
+      // The web contract decides the request, exactly as before this branch.
+      expect(result).toEqual({
+        status: 403,
+        body: { error: 'insufficient_scope', scope: INTERNAL_CALL_SCOPE },
+      });
+      expect(dispatchCore).not.toHaveBeenCalled();
+    }
+  );
+
+  it('does not advertise the gateway scope in discovery', async () => {
+    const result = await metadata(stsEnv());
+
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({
+      resource: 'https://notifications.kiloapps.io/internal',
+      scopes_supported: [INTERNAL_CALL_SCOPE],
+    });
+  });
+
+  it("keeps the web app's every-kind STS dispatch and the legacy secret", async () => {
+    const web = stsEnv();
+    const webBearer = { authorization: `Bearer ${await bearer('web', INTERNAL_CALL_SCOPE)}` };
+
+    expect(await send(web, { body: LOW_BALANCE_BODY, credentials: webBearer })).toMatchObject({
+      status: 200,
+    });
+    expect(await send(web, { body: OTHER_KIND_BODY, credentials: webBearer })).toMatchObject({
+      status: 200,
+    });
+
+    vi.spyOn(env.INTERNAL_API_SECRET, 'get').mockResolvedValue(LEGACY_SECRET);
+    expect(
+      await send(web, {
+        body: LOW_BALANCE_BODY,
+        credentials: { 'X-Internal-Secret': LEGACY_SECRET },
+      })
+    ).toMatchObject({ status: 200 });
+    expect(
+      await send(web, { body: OTHER_KIND_BODY, credentials: { 'X-Internal-Secret': LEGACY_SECRET } })
+    ).toMatchObject({ status: 200 });
+    expect(dispatchCore).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe('POST /internal/v1/dispatch with the gateway switch dual', () => {
+  const dual = () => stsEnv(LOW_BALANCE_DUAL);
+
   it("admits the AI gateway's organization low-balance alert on its own scope", async () => {
-    const result = await send(stsEnv(), {
+    const result = await send(dual(), {
       body: LOW_BALANCE_BODY,
       credentials: { authorization: `Bearer ${await bearer('ai-gateway', LOW_BALANCE_SCOPE)}` },
     });
@@ -105,7 +172,7 @@ describe('POST /internal/v1/dispatch under STS', () => {
   });
 
   it('keeps the web app on notifications:internal.call for every dispatch kind', async () => {
-    const web = stsEnv();
+    const web = dual();
     const credentials = { authorization: `Bearer ${await bearer('web', INTERNAL_CALL_SCOPE)}` };
 
     expect(await send(web, { body: OTHER_KIND_BODY, credentials })).toMatchObject({ status: 200 });
@@ -115,7 +182,7 @@ describe('POST /internal/v1/dispatch under STS', () => {
 
   it('refuses the low-balance scope any dispatch kind but low_balance', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const result = await send(stsEnv(), {
+    const result = await send(dual(), {
       body: OTHER_KIND_BODY,
       credentials: { authorization: `Bearer ${await bearer('ai-gateway', LOW_BALANCE_SCOPE)}` },
     });
@@ -135,7 +202,7 @@ describe('POST /internal/v1/dispatch under STS', () => {
   });
 
   it('refuses the low-balance scope to the web workload', async () => {
-    const result = await send(stsEnv(), {
+    const result = await send(dual(), {
       body: LOW_BALANCE_BODY,
       credentials: { authorization: `Bearer ${await bearer('web', LOW_BALANCE_SCOPE)}` },
     });
@@ -148,7 +215,7 @@ describe('POST /internal/v1/dispatch under STS', () => {
   });
 
   it('refuses notifications:internal.call to the AI gateway', async () => {
-    const result = await send(stsEnv(), {
+    const result = await send(dual(), {
       body: LOW_BALANCE_BODY,
       credentials: { authorization: `Bearer ${await bearer('ai-gateway', INTERNAL_CALL_SCOPE)}` },
     });
@@ -161,7 +228,7 @@ describe('POST /internal/v1/dispatch under STS', () => {
   });
 
   it('refuses a token minted for another environment', async () => {
-    const result = await send(stsEnv(), {
+    const result = await send(dual(), {
       body: LOW_BALANCE_BODY,
       credentials: {
         authorization: `Bearer ${await bearer('ai-gateway', LOW_BALANCE_SCOPE, {
@@ -176,33 +243,27 @@ describe('POST /internal/v1/dispatch under STS', () => {
 
   it('keeps the legacy shared secret for both callers', async () => {
     vi.spyOn(env.INTERNAL_API_SECRET, 'get').mockResolvedValue(LEGACY_SECRET);
+    const web = dual();
 
     expect(
-      await send(stsEnv(), {
+      await send(web, {
         body: LOW_BALANCE_BODY,
         credentials: { 'X-Internal-Secret': LEGACY_SECRET },
       })
     ).toMatchObject({ status: 200 });
     expect(
-      await send(stsEnv(), {
-        body: OTHER_KIND_BODY,
-        credentials: { 'X-Internal-Secret': LEGACY_SECRET },
-      })
+      await send(web, { body: OTHER_KIND_BODY, credentials: { 'X-Internal-Secret': LEGACY_SECRET } })
     ).toMatchObject({ status: 200 });
     expect(dispatchCore).toHaveBeenCalledTimes(2);
   });
 
   it('advertises both dispatch scopes in the resource metadata', async () => {
-    const request = new Request(`https://notifications.kiloapps.io${METADATA_PATH}`);
-    const ctx = createExecutionContext();
-    const response = await new NotificationsService(ctx, stsEnv() as never).fetch(request);
-    const metadata: unknown = await response.json();
-    await waitOnExecutionContext(ctx);
+    const result = await metadata(dual());
 
-    expect(response.status).toBe(200);
-    expect(metadata).toMatchObject({
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({
       resource: 'https://notifications.kiloapps.io/internal',
-      scopes_supported: expect.arrayContaining([INTERNAL_CALL_SCOPE, LOW_BALANCE_SCOPE]),
+      scopes_supported: [INTERNAL_CALL_SCOPE, LOW_BALANCE_SCOPE],
     });
   });
 });

@@ -207,7 +207,8 @@ const WEB_ROUTES = {
  * The AI gateway's organization low-balance push (`dispatchLowBalancePush` in
  * `packages/web-shared/src/lib/notifications-worker-client.ts`): the same
  * `/internal/v1/dispatch` path and request shape the web app sends every kind on, but a
- * different registered scope and caller. It is admitted for `kind: 'low_balance'` only.
+ * different registered scope and caller. It is admitted for `kind: 'low_balance'` only, and
+ * only when `LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT` explicitly enables it.
  */
 const LOW_BALANCE_DISPATCH_ROUTE = {
   label: 'low_balance_dispatch',
@@ -221,13 +222,25 @@ type DispatchRoute = typeof WEB_ROUTES.dispatch | typeof LOW_BALANCE_DISPATCH_RO
 const internalReceiver = createInternalServiceReceiver({
   receiver: 'notifications',
   audience: STS_NOTIFICATIONS_INTERNAL_CALL.audience,
-  // Both dispatch contracts share one path; the metadata names both scopes a client may ask
-  // for, and `admit` verifies exactly the one contract its request selected.
-  routes: [WEB_ROUTES.dispatch, WEB_ROUTES.glanceableRefresh, LOW_BALANCE_DISPATCH_ROUTE],
+  // The web app's two routes. The gateway's low-balance contract joins this list only through
+  // its own switch (`lowBalanceStsEnabled`), which also decides discovery below.
+  routes: [WEB_ROUTES.dispatch, WEB_ROUTES.glanceableRefresh],
   // The origin root's metadata names the UTS user tokens below; this resource's STS metadata
   // moves to its own path (RFC 9728 section 3.1).
   resourcePath: '/internal',
 });
+
+/**
+ * The gateway low-balance contract's own switch (a production-only overlay; absent from
+ * `wrangler.jsonc`). Absent, empty, `legacy-only`, or any other value keeps the contract
+ * dormant: the dispatch route then serves exactly the admission it served before this branch
+ * (the web contract, whose legacy check admits the shared secret, and whose STS check admits
+ * only `notifications:internal.call` from `web`). Only the exact value `legacy-and-sts` admits
+ * `notifications:low-balance.dispatch` from `ai-gateway` and advertises it in discovery.
+ */
+function lowBalanceStsEnabled(env: Env): boolean {
+  return env.LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT === 'legacy-and-sts';
+}
 
 /**
  * The `scope` claim of a bearer, read without verification only to choose which contract
@@ -254,11 +267,13 @@ function bearerScopeClaim(request: Request): string | null {
 /**
  * The contract that admits one `/internal/v1/dispatch` request. The web app's requests carry
  * `notifications:internal.call` for every kind; the AI gateway's low-balance push carries
- * `notifications:low-balance.dispatch`. A legacy request (no `Authorization`) keeps the web
- * contract, whose legacy check is the same shared-secret read as before.
+ * `notifications:low-balance.dispatch`, and is routed to its own contract only while that
+ * contract's switch enables it. A legacy request (no `Authorization`) keeps the web contract,
+ * whose legacy check is the same shared-secret read as before.
  */
-function dispatchRouteFor(request: Request): DispatchRoute {
-  return bearerScopeClaim(request) === LOW_BALANCE_DISPATCH_ROUTE.scope
+function dispatchRouteFor(request: Request, env: Env): DispatchRoute {
+  return lowBalanceStsEnabled(env) &&
+    bearerScopeClaim(request) === LOW_BALANCE_DISPATCH_ROUTE.scope
     ? LOW_BALANCE_DISPATCH_ROUTE
     : WEB_ROUTES.dispatch;
 }
@@ -293,16 +308,31 @@ async function webInternalAdmission(
   );
 }
 
-app.get(internalReceiver.metadataPath, c => {
+app.get(internalReceiver.metadataPath, async c => {
   const receiverEnv: Env & InternalReceiverEnv = c.env;
-  return internalReceiver.protectedResourceMetadata(receiverEnv) ?? c.notFound();
+  const served = internalReceiver.protectedResourceMetadata(receiverEnv) ?? c.notFound();
+  const response = await served;
+  if (!lowBalanceStsEnabled(c.env) || response.status !== 200) return response;
+  // Discovery names the gateway scope only while its switch admits it; dormant, the document
+  // is the one this Worker served before the branch.
+  const document: unknown = await response.json().catch(() => null);
+  if (typeof document !== 'object' || document === null || !('scopes_supported' in document)) {
+    return response;
+  }
+  const scopes: unknown[] = Array.isArray(document.scopes_supported)
+    ? document.scopes_supported
+    : [];
+  return Response.json(
+    { ...document, scopes_supported: [...scopes, LOW_BALANCE_DISPATCH_ROUTE.scope] },
+    { headers: { 'cache-control': 'public, max-age=300' } }
+  );
 });
 
 // Internal service-to-service dispatch (low-balance + spend-alert +
 // security-finding). Intentionally outside `/v1/*` so user-JWT auth
 // middleware does not apply.
 app.post('/internal/v1/dispatch', async c => {
-  const route = dispatchRouteFor(c.req.raw);
+  const route = dispatchRouteFor(c.req.raw, c.env);
   const refusal = await webInternalAdmission(c, route);
   if (refusal !== null) return refusal;
 

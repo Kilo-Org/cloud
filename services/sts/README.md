@@ -634,12 +634,15 @@ imported at `packages/web-shared/src/lib/organizations/organization-usage.ts:30`
 `packages/web-shared/src/lib/ai-gateway/processUsage.ts:853`). That edge has its own scope,
 `notifications:low-balance.dispatch`, granted to `ai-gateway` alone in production. `ai-gateway`
 holds no `notifications:internal.call` grant, and that is deliberate: that scope names only `web`.
-Cutover prerequisite: the dispatch route reads `X-Internal-Secret` only, and accepts
-`notifications:low-balance.dispatch` from `ai-gateway` for kind `low_balance` only once it
-carries a bearer for that scope (the receiver branch is in place; the gateway client still
-requests `notifications:internal.call` and sends the legacy secret in a gateway build). Until the
-gateway sends the new token, those pushes keep the legacy secret, and they stop if the
-Notifications receiver goes STS-only first.
+Cutover prerequisite: the dispatch route reads `X-Internal-Secret` only, and serves the web
+contract (`notifications:internal.call` from `web`) with STS. The gateway's scope has its own
+switch, `LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT`, absent from root config and dormant until a
+production overlay sets it to `legacy-and-sts`; only then does the receiver admit
+`notifications:low-balance.dispatch` from `ai-gateway` for kind `low_balance` only and advertise
+it in RFC 9728 discovery. Until the gateway sends the new token (its client still requests
+`notifications:internal.call` and sends the legacy secret in a gateway build) and the switch is
+on, those pushes keep the legacy secret, and they stop if the Notifications receiver goes
+STS-only first.
 
 The Cloud Agent Next grants are the web app's and the Code Review Worker's actual call sites:
 `session.prepare` from both, `session.update` from the Code Review Worker alone (the web app's

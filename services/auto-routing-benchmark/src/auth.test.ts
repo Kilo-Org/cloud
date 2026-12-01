@@ -318,9 +318,13 @@ describe('client eval', () => {
     expect(secretReads()).toBe(0);
   });
 
-  it('rejects the legacy bearer in strict mode without reading it', async () => {
+  it('accepts the signed caller and rejects legacy without reading the binding in strict mode', async () => {
     const { env, secretReads } = makeEnv(EVAL_ONLY);
-    expect((await call(testApp(), 'clientEval', env, bearer(LEGACY_SECRET))).status).toBe(401);
+    const hono = testApp();
+    expect((await call(hono, 'clientEval', env, bearer(await token('clientEval')))).status).toBe(
+      200
+    );
+    expect((await call(hono, 'clientEval', env, bearer(LEGACY_SECRET))).status).toBe(401);
     expect(secretReads()).toBe(0);
   });
 

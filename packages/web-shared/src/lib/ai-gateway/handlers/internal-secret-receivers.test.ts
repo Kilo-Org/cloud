@@ -266,14 +266,18 @@ describe('denied-models service-token admission', () => {
     return `Bearer ${signed}`;
   }
 
-  it('admits the signed workload and reaches the policy handler without reading the legacy secret', async () => {
-    jest.mocked(deniedAutoRoutingModelIdsForMember).mockResolvedValue(['fixture/model']);
-    const response = await deniedModels(await bearer(), JSON.stringify(request));
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ deniedModelIds: ['fixture/model'] });
-    expect(deniedAutoRoutingModelIdsForMember).toHaveBeenCalledWith(request);
-    expect(installedRead).not.toHaveBeenCalled();
-  });
+  it.each(['legacy-and-sts', 'sts-only'])(
+    'admits the signed workload in %s without reading the legacy secret',
+    async mode => {
+      process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT = mode;
+      jest.mocked(deniedAutoRoutingModelIdsForMember).mockResolvedValue(['fixture/model']);
+      const response = await deniedModels(await bearer(), JSON.stringify(request));
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({ deniedModelIds: ['fixture/model'] });
+      expect(deniedAutoRoutingModelIdsForMember).toHaveBeenCalledWith(request);
+      expect(installedRead).not.toHaveBeenCalled();
+    }
+  );
 
   it('retains legacy rollback in dual mode and suppresses it in strict mode', async () => {
     expect((await deniedModels(`Bearer ${DELIVERED}`)).status).toBe(400);

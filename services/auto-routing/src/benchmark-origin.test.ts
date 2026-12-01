@@ -261,16 +261,20 @@ describe('routing-table reads over BENCHMARK_SERVICE', () => {
     expect(sentAuthorization(fetch)).toBe('Bearer legacy-internal');
   });
 
-  it('forwards client eval with its own scope and does not read the legacy secret', async () => {
+  it('reuses the client eval token across requests without reading the legacy secret', async () => {
     const { env, fetch, sts } = routingTablesEnv(undefined);
     const selected = { ...env, BENCHMARK_CLIENT_EVAL_SENDER_AUTH: 'sts' };
     const response = await origin.forwardClientEval(selected, '/v1/eval/plan', { routerId: 'r' });
     expect(response.status).toBe(200);
+    await origin.forwardClientEval(selected, '/v1/eval/case', { routerId: 'r' });
+    expect(sts.mintTokens).toHaveBeenCalledTimes(1);
     expect(sts.mintTokens).toHaveBeenCalledWith({
       tokens: [STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL],
     });
     expect(fetch.mock.calls[0]?.[0]).toBe('https://auto-routing-benchmark/v1/eval/plan');
+    expect(fetch.mock.calls[1]?.[0]).toBe('https://auto-routing-benchmark/v1/eval/case');
     expect(sentAuthorization(fetch)).toBe('Bearer minted-token-1');
+    expect(sentAuthorization(fetch, 1)).toBe('Bearer minted-token-1');
     expect(readSecret).not.toHaveBeenCalled();
   });
 

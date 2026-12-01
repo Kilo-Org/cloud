@@ -33,12 +33,15 @@ afterEach(() => {
 it('keeps the configured legacy bearer until the sender selects STS', async () => {
   fetchMock.mockResolvedValueOnce(deniedModelIdsAnswer([]));
   await expect(deniedOrganizationModelIds(env, request)).resolves.toEqual([]);
+  expect(fetchMock.mock.calls[0]?.[0]).toEqual(
+    new URL('https://gateway.example.test/api/v1/internal/auto-routing/denied-models')
+  );
   expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('authorization')).toBe(
     'Bearer internal-secret'
   );
 });
 
-it('mints only the denied-models scope, without reading the legacy secret', async () => {
+it('reuses the scoped token across Gateway requests without reading the legacy secret', async () => {
   const legacy = vi.fn(async () => 'unused');
   const mintTokens = vi.fn(async () => ({
     status: 'ok' as const,
@@ -52,25 +55,57 @@ it('mints only the denied-models scope, without reading the legacy secret', asyn
       },
     ],
   }));
-  fetchMock.mockResolvedValueOnce(deniedModelIdsAnswer(['fixture/model']));
+  fetchMock.mockImplementation(async () => deniedModelIdsAnswer(['fixture/model']));
   const selected = {
     ...env,
+    KILO_AI_GATEWAY_BASE_URL: 'https://ai-gateway.kilo.ai' as const,
     INTERNAL_API_SECRET_PROD: { get: legacy },
     AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH: 'sts',
     STS: { mintTokens },
   };
   await expect(deniedOrganizationModelIds(selected, request)).resolves.toEqual(['fixture/model']);
+  await expect(
+    deniedOrganizationModelIds(selected, { ...request, userId: 'user-2' })
+  ).resolves.toEqual(['fixture/model']);
+  expect(mintTokens).toHaveBeenCalledTimes(1);
   expect(mintTokens).toHaveBeenCalledWith({
     tokens: [STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ],
   });
-  expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('authorization')).toBe(
-    'Bearer fixture-token'
-  );
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  for (const [url, init] of fetchMock.mock.calls) {
+    expect(url).toEqual(
+      new URL('https://ai-gateway.kilo.ai/api/v1/internal/auto-routing/denied-models')
+    );
+    expect(init?.redirect).toBe('error');
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-token');
+  }
   expect(legacy).not.toHaveBeenCalled();
 });
 
+it.each([
+  'https://ai-gateway.kilo.ai.example.test',
+  'http://ai-gateway.kilo.ai',
+  'https://fixture@ai-gateway.kilo.ai',
+])('does not mint or send an STS token to %s', async origin => {
+  const mintTokens = vi.fn();
+  const selected = {
+    ...env,
+    KILO_AI_GATEWAY_BASE_URL: origin as Env['KILO_AI_GATEWAY_BASE_URL'],
+    AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH: 'sts',
+    STS: { mintTokens },
+  };
+  await expect(deniedOrganizationModelIds(selected, request)).resolves.toBeNull();
+  expect(mintTokens).not.toHaveBeenCalled();
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
 it('fails closed without a credential transport when STS is not bound', async () => {
-  const selected = { ...env, AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH: 'sts', STS: undefined };
+  const selected = {
+    ...env,
+    KILO_AI_GATEWAY_BASE_URL: 'https://ai-gateway.kilo.ai' as const,
+    AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH: 'sts',
+    STS: undefined,
+  };
   await expect(deniedOrganizationModelIds(selected, request)).resolves.toBeNull();
   expect(fetchMock).not.toHaveBeenCalled();
 });

@@ -35,8 +35,9 @@
   // production environment and the gateway's case-inference scope. To roll back from strict,
   // restore legacy-and-sts first, deploy and confirm the legacy gateway sender, then restore
   // this receiver to legacy-only.
-  // CLIENT_EVAL_CREDENTIAL_ACCEPT independently governs POST /v1/eval/{plan,case,result}.
-  // Leave unset until the scope is available; use legacy-and-sts before switching the sender.
+  // `CLIENT_EVAL_CREDENTIAL_ACCEPT` governs only POST /v1/eval/{plan,case,result}. It defaults
+  // to legacy-only. Set `legacy-and-sts` and `STS_ENVIRONMENT=production` before switching the
+  // Auto Routing sender. From `sts-only`, restore `legacy-and-sts` before reverting the sender.
   "vars": {
     "BENCHMARK_SCHEDULER_CONFIG": "{}",
     // Base URL for reaching apps/web's /api/internal/* routes. Other workers

@@ -15,6 +15,7 @@ const POLICY_CACHE_LIMIT = 2_000;
 const DENIED_MODELS_ATTEMPT_TIMEOUT_MS = 1_500;
 const DENIED_MODELS_TOKEN_WAIT_MS = 750;
 const DENIED_MODELS_ATTEMPTS = 2;
+const DENIED_MODELS_STS_ORIGIN = 'https://ai-gateway.kilo.ai';
 
 type GatewayPolicyEnv = Pick<Env, 'INTERNAL_API_SECRET_PROD' | 'KILO_AI_GATEWAY_BASE_URL'> & {
   AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH?: string;
@@ -66,6 +67,7 @@ async function fetchDeniedModelIds(
     },
     body: JSON.stringify(request),
     signal: AbortSignal.timeout(DENIED_MODELS_ATTEMPT_TIMEOUT_MS),
+    redirect: env.AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH === 'sts' ? 'error' : undefined,
   });
   if (!res.ok) throw new DeniedModelsResponseError(res.status);
   return AutoRoutingDeniedModelsResponseSchema.parse(await res.json()).deniedModelIds;
@@ -110,6 +112,18 @@ export async function deniedOrganizationModelIds(
   ctx?: SecretsExecutionContext
 ): Promise<string[] | null> {
   if (request.modelIds.length === 0) return [];
+  if (
+    env.AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH === 'sts' &&
+    env.KILO_AI_GATEWAY_BASE_URL !== DENIED_MODELS_STS_ORIGIN
+  ) {
+    console.warn(
+      JSON.stringify({
+        event: 'auto_routing_denied_models_sender_unavailable',
+        reason: 'untrusted_origin',
+      })
+    );
+    return null;
+  }
   const modelIds = [...new Set(request.modelIds)].sort();
   const key = JSON.stringify([request.organizationId, request.userId, modelIds]);
   const now = Date.now();

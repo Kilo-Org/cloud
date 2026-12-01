@@ -434,10 +434,10 @@ export class RefresherDO extends DurableObject<Env> {
 
   async #reportDuplicateValues(copies: Iterable<FolderCopy>): Promise<void> {
     const inventory = scanDuplicateValues(copies);
-    const signature = JSON.stringify(inventory);
-    if (signature === this.#lastInventory) return;
     const environment = this.#config.environment;
     console.info('sts: manager duplicate values', { environment, count: inventory.groups.length });
+    const signature = JSON.stringify(inventory);
+    if (signature === this.#lastInventory) return;
     try {
       await this.#audit.append(
         this.#stream,

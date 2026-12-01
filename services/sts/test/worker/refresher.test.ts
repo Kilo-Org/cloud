@@ -592,6 +592,8 @@ secrets: [CI_RELEASE_KEY]
     ]);
     expect(logs.mock.calls.filter(call => call[0] === 'sts: manager duplicate values')).toEqual([
       ['sts: manager duplicate values', { environment: 'staging', count: 2 }],
+      ['sts: manager duplicate values', { environment: 'staging', count: 2 }],
+      ['sts: manager duplicate values', { environment: 'staging', count: 2 }],
     ]);
     expect(JSON.stringify(initial)).not.toMatch(/synthetic-|MINT_|EMPTY_/);
   });

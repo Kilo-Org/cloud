@@ -342,18 +342,21 @@ rotating the canonical row changes the dependent bundles without editing the ref
 - **References.** To give a shared value a different name, set the workload or CI row to exactly
   `${<environment>.shared.<NAME>}`, using `MANAGER_ENVIRONMENT_SLUG`. STS resolves it locally from
   a plain row in root `/shared`. It serves the target's value, id (internally), and version under
-  the granted name. A reference in `/shared`, to another environment or folder, to a missing or
-  reference-valued target, or embedded in other text is refused. STS also refuses local references
-  and multiple references in one value. It keeps the last good copy of that one name (or leaves
-  it missing), reports `sts: manager value refused` once per refused row version while it stays
-  refused, and updates every other secret. Do not point a reference at `/ci/minting`.
+  the granted name. STS treats any value containing `${` anywhere as a reference candidate. Do not
+  store `${` as literal text in a secret. A reference in `/shared`, to another environment or
+  folder (including `/ci/minting`), to a missing or reference-valued target, or embedded in other
+  text is refused. STS also refuses local references and multiple references in one value. It
+  keeps the last good copy of that one name (or leaves it missing), reports
+  `sts: manager value refused` once per refused row version while it stays refused, and updates
+  every other secret.
 - **Duplicate values.** After a complete refresh, STS compares nonempty plain manager values
   across the folders it read, including subfolders. It excludes references, retained last-good
   values and `/ci/minting`. The reviewed allowlist (`src/bundle/duplicate-values.ts`) is empty;
-  add only approved pairs of full row paths. The first complete refresh after startup and any
-  change in duplicate membership or reference mappings append an audit event and log
-  `sts: manager duplicate values` with `environment` and `count`. Alert when the latest count
-  for the environment is greater than zero. The count is the number of duplicate groups, not rows.
+  add only approved pairs of full row paths. STS logs `sts: manager duplicate values` with
+  `environment` and `count` on every complete refresh. Alert when the maximum count over the last
+  15 minutes is greater than zero for an environment. The count is the number of duplicate groups,
+  not rows. The first complete refresh after startup and subsequent changes in duplicate membership
+  or reference mappings append an audit event.
 - **Cadence.** Every 4 minutes. A signed `secrets.modified` webhook opens a 30-second merge window;
   the refresh runs at the window's end and never sooner than 30 seconds after the last refresh. A
   policy change after a deploy refreshes within about 5 seconds.
@@ -371,7 +374,7 @@ rotating the canonical row changes the dependent bundles without editing the ref
 ### Bundle and refresher audit events
 
 | Event | Attributes |
-| --- | --- |
+|---|---|
 | `ai.kilo.sts.bundle.delivered` | `secrets` stays `NAME:version`; the new `sources` array uses the same order (`own`, `shared`, `ref:/shared/<NAME>`, or `unknown` for a previously sealed bundle without provenance). A reference reports the target's version. |
 | `ai.kilo.sts.manager.reference_refused` | `environment`, `path`, `secret`, manager row `version`, and `keptLastGood`. Does not record the refused value. |
 | `ai.kilo.sts.manager.duplicate_values` | `environment`, group `count`, `duplicateGroups` (`group-number:/path/NAME` per member), `resolvedReferences` (`/path/NAME -> /shared/TARGET` per reference), and `duplicateGroupsTruncated`/`resolvedReferencesTruncated` for the audit attribute limits. No values, hashes, or value lengths. |

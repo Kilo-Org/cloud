@@ -106,9 +106,7 @@ export async function authorize(identity: IdentityApi, keys: DeviceKeys, signal:
     throw new UtsAuthError('issuer');
   }
   const redirect = identity.getRedirectURL(KILO_EXTENSION_CALLBACK_PATH);
-  // This arm authenticates against the development issuer, which admits only the enrolled
-  // opt-in identity. A released build's callback belongs to a hosted environment; never enroll
-  // it here.
+  // A released build's callback belongs to a hosted environment; never enroll it here.
   if (!isKiloExtensionRedirect(redirect) || isKiloExtensionReleaseRedirect(redirect)) {
     throw new UtsAuthError('callback');
   }

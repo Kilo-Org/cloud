@@ -80,7 +80,7 @@ apps/extension/src/shared/remote-mcp-oauth.test.ts	37a6ebb7f73fec59c23cacb6074bb
 apps/extension/src/shared/remote-mcp-oauth.ts	93d72c7fcd282bde77e07cadab5034b781ee84611be99ddc8b6644b98f70ae0e	none
 apps/extension/src/shared/tab-debugger.test.ts	c70d670ba1ede1e345034c9a0dd718d71d1943ec2480c026b4099e9d2f0059ba	none
 apps/extension/src/shared/tab-debugger.ts	fd410591c43a62d74e0e67714cd401367489235f2e2201f3c144300d3944d8f7	none
-apps/extension/src/shared/uts-auth-wire.ts	6ebf8b8f9bc778b9f858180aef9611e7f19996d9841b2f75fdfa58e786b6f88b	none
+apps/extension/src/shared/uts-auth-wire.ts	0644a0ecd0848ab543537c6e3f978af34562e660d5e650155fce48f34d2ff14c	none
 apps/extension/src/shared/uts-session-store.ts	05452739e1e25e91d85d4c2441842530becf0125c7d7e8d42e746b3d51e79678	none
 apps/extension/src/shared/uts-session.test.ts	5becff8c9d1013bf1807d0d418eb0b1e0ea9a8030990b526099416c83642e8a5	none
 apps/extension/src/shared/uts-session.ts	c52e75a2980fb3213a0b5ba5ad0e8275da8144f47c3253c5d68d462ef4df926a	none

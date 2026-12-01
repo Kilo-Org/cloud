@@ -1426,7 +1426,8 @@ change. Check the account, confirm the exact target, and choose **Import this ac
 
 Web reads the account, linked identities and passkeys in one snapshot. It refuses accounts
 pending deletion, SSO-managed accounts and unsupported credential snapshots, including any
-account without a linked identity that verified the exact primary mailbox. Only Google, GitHub,
+account without a linked identity that verified the exact primary mailbox. Google proves a mailbox
+only for Gmail or when the linked credential carries a hosted-domain claim. Only Google, GitHub,
 GitLab, Discord and verified email identities have a known common subject format for this canary;
 an account with any other identity is refused, not partially imported.
 It uses the Web user's `updated_at` in epoch milliseconds as the source version. No sync scope

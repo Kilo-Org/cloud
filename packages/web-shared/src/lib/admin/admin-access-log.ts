@@ -283,16 +283,20 @@ export type AdminAccessEventInput = AdminAccessEventEnvelope & {
 
 export type PrivilegedAccessEventInput = AdminAccessEventEnvelope & PrivilegedAccessArm;
 
+/** Canary telemetry carries no raw actor email or IP. */
+export function redactUtsCanaryActor(trpcPath: string | null | undefined): boolean {
+  return (
+    trpcPath === 'admin.utsAccount.importAccount' || trpcPath === 'admin.utsAccount.checkAccount'
+  );
+}
+
 /**
  * Build and emit an `admin_access` event. Called from both admin guard choke
  * points; elevation sites should use {@link elevateViaKiloAdmin} or
  * {@link recordKiloAdminElevation} instead of calling this directly.
  */
 export function emitAdminAccessEvent(params: AdminAccessEventInput): void {
-  const redactEmailAndIp =
-    params.surface === 'trpc' &&
-    (params.route === 'admin.utsAccount.importAccount' ||
-      params.route === 'admin.utsAccount.checkAccount');
+  const redactEmailAndIp = params.surface === 'trpc' && redactUtsCanaryActor(params.route);
   const credential =
     params.credential ??
     deriveCredentialKind({

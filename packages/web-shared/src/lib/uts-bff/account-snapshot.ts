@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { kilocode_users, passkey_credentials, user_auth_provider } from '@kilocode/db/schema';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
-import type { AccountImportRequest } from '@kilocode/uts-contracts';
+import { googleEmailIsAuthoritative, type AccountImportRequest } from '@kilocode/uts-contracts';
+import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   getDeliveredEmailAddress,
@@ -18,7 +19,7 @@ type ImportedIdentity = AccountImportRequest['verified_identities'][number];
 function identityFor(
   row: Pick<
     typeof user_auth_provider.$inferSelect,
-    'provider' | 'provider_account_id' | 'email' | 'created_at'
+    'provider' | 'provider_account_id' | 'email' | 'hosted_domain' | 'created_at'
   >
 ): ImportedIdentity | null {
   // Only subjects that name the same identity across the two client registrations are portable.
@@ -33,7 +34,15 @@ function identityFor(
   )
     return null;
   let subject = row.provider_account_id;
-  const verifiedEmail = verifiedProviderEmail(row);
+  let verifiedEmail = verifiedProviderEmail(row);
+  if (provider === 'google' && verifiedEmail !== null) {
+    // Only the provider row can carry this credential's hd claim. Legacy Web stores the personal
+    // account marker (or null) when the claim is absent.
+    const domain = row.hosted_domain;
+    const hasHostedDomain =
+      !!domain && domain !== hosted_domain_specials.non_workspace_google_account;
+    if (!googleEmailIsAuthoritative(verifiedEmail, hasHostedDomain)) verifiedEmail = null;
+  }
   if (provider === 'email') {
     subject = getDeliveredEmailAddress(subject);
     if (verifiedEmail !== subject) return null;
@@ -91,7 +100,13 @@ export async function loadUtsAccountSnapshot(userId: string) {
       }
       const methods = await tx.query.user_auth_provider.findMany({
         where: eq(user_auth_provider.kilo_user_id, userId),
-        columns: { provider: true, provider_account_id: true, email: true, created_at: true },
+        columns: {
+          provider: true,
+          provider_account_id: true,
+          email: true,
+          hosted_domain: true,
+          created_at: true,
+        },
         limit: 33,
       });
       if (methods.length > 32) return { outcome: 'unsupported_snapshot' } as const;

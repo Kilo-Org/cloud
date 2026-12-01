@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { kilocode_users, passkey_credentials, user_auth_provider } from '@kilocode/db/schema';
 import { AccountImportRequestSchema } from '@kilocode/uts-contracts';
+import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   insertTestUser,
@@ -31,6 +32,7 @@ it('reads one snapshot from Web and preserves mailbox spelling, verified subject
   const user = await insertTestUserAndGoogleAuth({
     google_user_email: 'Web.Fixture+canary@Example.test',
     normalized_email: 'webfixture@example.test',
+    hosted_domain: 'example.test',
     blocked_reason: 'synthetic existing block',
   });
   const other = await insertTestUserAndGoogleAuth();
@@ -155,6 +157,7 @@ it('requires proof of the exact primary mailbox before importing a Discord accou
       provider: 'google',
       provider_account_id: 'google-other-mailbox-fixture',
       email: 'primary@example.test',
+      hosted_domain: 'example.test',
       avatar_url: '',
     });
     expect((await loadUtsAccountSnapshot(user.id)).outcome).toBe('unverified_primary_email');
@@ -163,3 +166,52 @@ it('requires proof of the exact primary mailbox before importing a Discord accou
     await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
   }
 });
+
+it.each([null, hosted_domain_specials.non_workspace_google_account])(
+  'does not promote a non-Gmail Google address without a hosted-domain claim (%s)',
+  async hostedDomain => {
+    const email = 'primary@external.example';
+    // The account-wide field may reflect another sign-in; only the linked Google row is evidence.
+    const user = await insertTestUser({ google_user_email: email, hosted_domain: 'other.example' });
+    try {
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: user.id,
+        provider: 'google',
+        provider_account_id: 'google-external-fixture',
+        email,
+        hosted_domain: hostedDomain,
+        avatar_url: '',
+      });
+      expect((await loadUtsAccountSnapshot(user.id)).outcome).toBe('unverified_primary_email');
+
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: user.id,
+        provider: 'email',
+        provider_account_id: email,
+        email,
+        avatar_url: '',
+      });
+      expect(await loadUtsAccountSnapshot(user.id)).toMatchObject({
+        outcome: 'snapshot',
+        snapshot: {
+          primary_email: email,
+          verified_identities: expect.arrayContaining([
+            expect.objectContaining({
+              provider: 'google',
+              provider_subject: 'google-external-fixture',
+              verified_email: null,
+            }),
+            expect.objectContaining({
+              provider: 'email',
+              provider_subject: email,
+              verified_email: email,
+            }),
+          ]),
+        },
+      });
+    } finally {
+      await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+    }
+  }
+);

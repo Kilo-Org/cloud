@@ -4,6 +4,17 @@ import {
   ALLOWED_ADMIN_ADDRESS,
   withEnforcedAdminNetwork,
 } from '@/tests/helpers/admin-network.helper';
+import { and, eq } from 'drizzle-orm';
+import { admin_action_audit_logs } from '@kilocode/db/schema';
+import {
+  setAdminAccessSinkForTest,
+  type AdminAccessEvent,
+} from '@kilocode/web-shared/lib/admin/admin-access-log';
+import {
+  setAdminActionSinkForTest,
+  type AdminActionEvent,
+} from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { utsAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
 import {
@@ -18,10 +29,16 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/account-operator', () => ({
   },
 }));
 
-it('only admits a current superadmin browser session for the pinned account', async () => {
-  const operator = await insertTestUser({ is_admin: true, is_super_admin: true });
+it('enforces the pinned account, preserves the durable audit, and redacts both telemetry sinks', async () => {
+  const operator = await insertTestUser({
+    is_admin: true,
+    is_super_admin: true,
+    google_user_email: 'uts-operator@example.test',
+  });
   const admin = await insertTestUser({ is_admin: true });
-  const canary = await insertTestUserAndGoogleAuth();
+  const canary = await insertTestUserAndGoogleAuth({
+    google_user_email: 'owned.canary.fixture@gmail.com',
+  });
   const previous = process.env;
   process.env = {
     ...previous,
@@ -32,7 +49,15 @@ it('only admits a current superadmin browser session for the pinned account', as
   try {
     await withEnforcedAdminNetwork(async () => {
       const opts = { headers: ALLOWED_ADMIN_ADDRESS };
-      const staff = await createSessionCallerForUser(operator.id, opts);
+      const staff = createCallerFactory(rootRouter)({
+        user: operator,
+        credential: 'session',
+        authViaToken: false,
+        webSessionId: 'uts-import-fixture-session',
+        webSessionPepper: operator.web_session_pepper,
+        headersList: new Headers(ALLOWED_ADMIN_ADDRESS),
+        ip: ALLOWED_ADMIN_ADDRESS['x-vercel-forwarded-for'],
+      });
       const regularAdmin = await createSessionCallerForUser(admin.id, opts);
       const bearer = createCallerFactory(rootRouter)({
         user: operator,
@@ -51,6 +76,10 @@ it('only admits a current superadmin browser session for the pinned account', as
       ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
       expect(utsAccountOperator.importAccount).not.toHaveBeenCalled();
 
+      const accessEvents: AdminAccessEvent[] = [];
+      const actionEvents: AdminActionEvent[] = [];
+      setAdminAccessSinkForTest(event => accessEvents.push(event));
+      setAdminActionSinkForTest(event => actionEvents.push(event));
       await expect(staff.admin.utsAccount.importAccount({ userId: canary.id })).resolves.toEqual({
         outcome: 'imported',
       });
@@ -60,8 +89,47 @@ it('only admits a current superadmin browser session for the pinned account', as
       await expect(staff.admin.utsAccount.checkAccount({ userId: canary.id })).resolves.toEqual({
         exists: true,
       });
+
+      const [row] = await db
+        .select({
+          actorEmail: admin_action_audit_logs.actor_email,
+          targetId: admin_action_audit_logs.target_id,
+        })
+        .from(admin_action_audit_logs)
+        .where(
+          and(
+            eq(admin_action_audit_logs.actor_id, operator.id),
+            eq(admin_action_audit_logs.action, 'user.uts_account.import'),
+            eq(admin_action_audit_logs.outcome, 'success')
+          )
+        );
+      expect(row?.actorEmail).toBe(operator.google_user_email);
+      expect(row?.targetId === canary.id).toBe(true);
+      expect(accessEvents.map(({ route, email, ip }) => ({ route, email, ip }))).toEqual([
+        { route: 'admin.utsAccount.importAccount', email: '[redacted]', ip: null },
+        { route: 'admin.utsAccount.checkAccount', email: '[redacted]', ip: null },
+      ]);
+      expect(
+        actionEvents.map(({ action, route, email, ip, persisted }) => ({
+          action,
+          route,
+          email,
+          ip,
+          persisted,
+        }))
+      ).toEqual([
+        {
+          action: 'user.uts_account.import',
+          route: 'admin.utsAccount.importAccount',
+          email: '[redacted]',
+          ip: null,
+          persisted: true,
+        },
+      ]);
     });
   } finally {
+    setAdminAccessSinkForTest(null);
+    setAdminActionSinkForTest(null);
     process.env = previous;
   }
 });

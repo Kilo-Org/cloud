@@ -68,7 +68,7 @@ const { handleFetch } = jest.requireActual<{
     request: Request,
     env: {
       USAGE_INGEST_PUBLISH_SECRET: string;
-      USAGE_INGEST_QUEUE: { send: (message: unknown) => Promise<void> };
+      USAGE_INGEST_ENKRYPT_QUEUE: { send: (message: unknown) => Promise<void> };
     }
   ) => Promise<Response>;
 }>('../../../../services/usage-ingest/src/publish-usage');
@@ -94,7 +94,7 @@ async function routeFetch(input: string | URL | Request, init?: RequestInit): Pr
   if (url === INGEST_URL) {
     return handleFetch(new Request(url, init), {
       USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publish-secret',
-      USAGE_INGEST_QUEUE: {
+      USAGE_INGEST_ENKRYPT_QUEUE: {
         send: async message => {
           queued.push(message);
         },

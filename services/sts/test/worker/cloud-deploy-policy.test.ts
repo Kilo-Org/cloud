@@ -106,7 +106,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
     }
   });
 
-  it('gives zone lookup only to production deploys and AI and Vectorize only to the catalog index', () => {
+  it('keeps the exact production deploy and catalog grants', () => {
     for (const [workload, groups] of [
       [
         'ci-deploy-cloud',
@@ -162,10 +162,19 @@ describe('Kilo-Org/cloud deploy policies', () => {
       maxPerRun: 16,
       ttlSeconds: 3600,
     });
-    // The staging token holds no container, route or D1 right.
+    expect(staging).toMatchObject({
+      zones: ['9f7103cbcadbe93a052c120f231e8507'],
+      intendedRoutes: [],
+    });
     expect(
-      staging?.grant === 'cloudflare-deploy' && staging.permissionGroups.map(group => group.name)
-    ).toEqual(['Workers Scripts Write', 'Queues Write']);
+      staging?.grant === 'cloudflare-deploy' &&
+        staging.permissionGroups.map(group => [group.id, group.name, group.scope])
+    ).toEqual([
+      ['e086da7e2179491d91ee5f35b3ca210a', 'Workers Scripts Write', 'account'],
+      ['366f57075ffc42689627bcf8242a1b6d', 'Queues Write', 'account'],
+      ['2072033d694d415a936eaeb94e6405b8', 'Workers Routes Read', 'zone'],
+      ['c8fed203ed3043cba015a93ad1616f1f', 'Zone Read', 'zone'],
+    ]);
   });
 
   it('accept workflow_run with the other events and production for the carved-out deploy files (Q71b)', () => {

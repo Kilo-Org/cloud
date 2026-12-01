@@ -981,9 +981,9 @@ holds or encrypted shared entries (design 4.4) come first.
 ## STS service tokens for publish and write
 
 Design section 6.5 replaces `USAGE_INGEST_PUBLISH_SECRET` and `USAGE_WRITER_SECRET` with STS
-service tokens. Each leg has its own switch, so each rolls back on its own. Both switches are
-absent from `wrangler.jsonc`, which selects `legacy`: the Worker then behaves exactly as before
-them. The scopes come from `@kilocode/sts-contracts`; the canary scopes are not reused.
+service tokens. The production publish receiver accepts both credentials in `dual`; the production
+queue writer defaults to `legacy`. The named staging writer already selects `sts`. The scopes
+come from `@kilocode/sts-contracts`; the canary scopes are not reused.
 
 | Leg | Caller (STS workload) | Receiver | Scope (audience) |
 |---|---|---|---|
@@ -1048,11 +1048,23 @@ writer's admission and route provenance stay the same.
 
 ### Rollout and rollback
 
-Order per environment, staging first, then production: STS contract and grants; publish
-callers mint and the Worker runs `dual`; the receiver moves to `sts` once its counts show no
-secret-authenticated publish. The writer moves to `sts` only after the web record routes accept
-`web:usage.record`. Roll back one leg by setting its switch to `legacy` and deploying; the
-secrets stay in place until the kill date.
+1. Verify the production broker serves the existing publish and record grants. Take a 15-minute
+   baseline and pin the current serving versions and legacy settings before each change.
+2. Deploy the Worker with `USAGE_INGEST_PUBLISH_AUTH=dual` and its writer still on `legacy`.
+   Separately deploy the Web app with `USAGE_RECORD_AUTH=dual`. Verify each receiver is dual on
+   all serving production versions before changing any sender. Both expose their protected-resource
+   metadata in dual mode; the setting readback distinguishes dual from STS-only.
+3. Set `USAGE_PUBLISHER_AUTH=sts` separately on the Gateway for LLM and Enkrypt and on Web for Exa.
+   The destination must match the production Usage Ingest endpoint exactly. Set
+   `USAGE_WRITER_AUTH=sts` separately on the Worker after the Web receiver is dual. Verify the
+   serving version and compare 15 minutes of publish and record failures and STS refusals against
+   the baseline after each sender change. Use organic traffic; do not send test usage to production.
+4. Keep both receivers dual and retain the legacy credentials. To roll back a sender, restore
+   that sender's legacy setting or known-good version while its receiver remains dual. Do not
+   roll a receiver back to legacy until all of its senders are back on compatible versions.
+   Returning the Web publisher to legacy restores its existing behavior, including direct Exa
+   recording when there is no publish secret. The Web record receiver also handles writers outside
+   this rollout; do not switch it to STS-only until those callers are accounted for.
 
 ## Deploy
 

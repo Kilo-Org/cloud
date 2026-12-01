@@ -22,7 +22,7 @@ import {
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { parseBenchmarkProjectId } from '@kilocode/auto-routing-contracts';
 import { timedUsageQuery } from '@/lib/usage-query';
-import { getUsageCoverage } from '@/lib/usage-analytics/coverage';
+import { getUsageCoverage, type UsageCoverage } from '@/lib/usage-analytics/coverage';
 import {
   dimensionConditions,
   groupedUsageSql,
@@ -146,6 +146,15 @@ async function ensureScopeAccess(ctx: TRPCContext, filters: UsageAnalyticsFilter
 // Query execution
 // ---------------------------------------------------------------------------
 
+/** The organizations a scope names, `organizationIds` first; null for personal usage. */
+function scopeOrganizationIds(scope: {
+  organizationId?: string;
+  organizationIds?: string[];
+}): string[] | null {
+  if (scope.organizationIds && scope.organizationIds.length > 0) return scope.organizationIds;
+  return scope.organizationId ? [scope.organizationId] : null;
+}
+
 /**
  * Whether the account or the earliest of the organizations was created before
  * `coverageStart`, so part of its usage is likely not built yet. With no
@@ -169,16 +178,57 @@ async function scopeExistedBefore(
 }
 
 /**
+ * Refuses a request whose window starts before built history when the scope
+ * existed before then, unless the caller accepts partial totals. Such totals
+ * would look complete while missing usage that is not backfilled yet. Hours
+ * not built yet at the recent end only lag, so they never refuse a request.
+ */
+async function ensureHistoryCovered(
+  ctx: TRPCContext,
+  filters: UsageAnalyticsFilters,
+  coverage: UsageCoverage | null,
+  route: string
+): Promise<void> {
+  if (filters.allowPartialHistory) return;
+  if (coverage && Date.parse(filters.startDate) >= Date.parse(coverage.startDate)) return;
+  const organizationIds = scopeOrganizationIds(filters);
+  const existedBefore = await scopeExistedBefore(
+    organizationIds ? { organizationIds } : { userId: ctx.user.id },
+    coverage?.startDate ?? null
+  );
+  if (!existedBefore) return;
+
+  console.log(
+    JSON.stringify({
+      type: 'usage_query_rejected',
+      route,
+      scope: isOrgScope(filters) ? 'org' : 'user',
+      reason: 'partial_history',
+      coverageStart: coverage?.startDate ?? null,
+    })
+  );
+  throw new TRPCError({
+    code: 'PRECONDITION_FAILED',
+    message: coverage
+      ? `Usage history is only available from ${coverage.startDate}, so totals from an earlier startDate would be incomplete. Request a startDate on or after it, or set allowPartialHistory to accept partial totals.`
+      : 'No usage history is available yet. Retry later, or set allowPartialHistory to accept empty totals.',
+  });
+}
+
+/**
  * Authorizes the request, then returns the `usage_hourly` window it reads:
  * widened to the granularity's buckets and clamped to the built coverage.
  * Null means the window holds no built history, so there is nothing to query.
  */
 async function authorizeAndResolveWindow(
   ctx: TRPCContext,
-  filters: UsageAnalyticsFilters
+  filters: UsageAnalyticsFilters,
+  route: string
 ): Promise<HourWindow | null> {
   await ensureScopeAccess(ctx, filters);
-  return resolveHourWindow(filters, await getUsageCoverage());
+  const coverage = await getUsageCoverage();
+  await ensureHistoryCovered(ctx, filters, coverage, route);
+  return resolveHourWindow(filters, coverage);
 }
 
 /**
@@ -378,12 +428,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .input(CoverageInputSchema)
     .output(CoverageOutputSchema)
     .query(async ({ input, ctx }): Promise<CoverageOutput> => {
-      const organizationIds =
-        input?.organizationIds && input.organizationIds.length > 0
-          ? input.organizationIds
-          : input?.organizationId
-            ? [input.organizationId]
-            : null;
+      const organizationIds = input ? scopeOrganizationIds(input) : null;
       if (input?.organizationIds && input.organizationIds.length > 0) {
         await ensureOrganizationsAccess(ctx, input.organizationIds, ORGANIZATION_BILLING_ROLES);
       } else if (input?.organizationId) {
@@ -406,7 +451,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .output(SummaryOutputSchema)
     .query(async ({ input, ctx }): Promise<SummaryOutput> => {
       const route = 'usageAnalytics.getSummary';
-      const window = await authorizeAndResolveWindow(ctx, input);
+      const window = await authorizeAndResolveWindow(ctx, input, route);
       if (!window) return summaryFromRow(undefined, input);
 
       const [row] = await queryUsage(
@@ -429,7 +474,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .output(TimeseriesOutputSchema)
     .query(async ({ input, ctx }) => {
       const route = 'usageAnalytics.getTimeseries';
-      const window = await authorizeAndResolveWindow(ctx, input);
+      const window = await authorizeAndResolveWindow(ctx, input, route);
       if (!window) return { timeseries: [], effectiveGranularity: input.granularity };
 
       const { splitBy } = input;
@@ -470,7 +515,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .output(BreakdownOutputSchema)
     .query(async ({ input, ctx }) => {
       const route = 'usageAnalytics.getBreakdown';
-      const window = await authorizeAndResolveWindow(ctx, input);
+      const window = await authorizeAndResolveWindow(ctx, input, route);
       if (!window) return { breakdown: [], totalValue: 0, effectiveGranularity: input.granularity };
 
       const keyColumn = `dim_${input.dimension}`;
@@ -518,7 +563,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .output(TableOutputSchema)
     .query(async ({ input, ctx }) => {
       const route = 'usageAnalytics.getTable';
-      const window = await authorizeAndResolveWindow(ctx, input);
+      const window = await authorizeAndResolveWindow(ctx, input, route);
       if (!window) return { rows: [], effectiveGranularity: input.granularity };
 
       const groupBy: Dimension[] = [...new Set(input.groupBy)];
@@ -601,7 +646,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
         pools: [],
         hasMorePools: false,
       };
-      const window = await authorizeAndResolveWindow(ctx, filters);
+      const window = await authorizeAndResolveWindow(ctx, filters, route);
       if (!window) return empty;
 
       // `per_model` groups to one row per (pool, concrete model). `pooled` adds

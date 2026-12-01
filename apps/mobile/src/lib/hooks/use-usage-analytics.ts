@@ -30,7 +30,8 @@ export type UsageScope =
   | { kind: 'organization'; organizationId: string; orgWide: boolean };
 
 function scopeFilters(scope: UsageScope, window: UsageWindow) {
-  const base = { ...window, granularity: 'day' as const };
+  // The screen flags missing history itself (`historyPartial`).
+  const base = { ...window, granularity: 'day' as const, allowPartialHistory: true };
   if (scope.kind === 'personal') {
     return base;
   }

@@ -222,6 +222,8 @@ function commonFilters(args: CommonArgs) {
     organizationIds,
     personalScope: args.personalScope ?? 'personal-only',
     viewAs: args.viewAs ?? 'self',
+    // The dashboard flags missing history itself (UsageHistoryNotice).
+    allowPartialHistory: true,
     ...pickFiltersInput(args.filters),
   };
 }

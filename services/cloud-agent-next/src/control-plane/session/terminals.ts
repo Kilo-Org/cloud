@@ -103,6 +103,14 @@ function unavailable<T>(): OperationResult<T> {
   return { success: false, error: TERMINAL_UNAVAILABLE };
 }
 
+/**
+ * The access check could not answer. The route maps this message to a retryable
+ * service failure, and it must not read as a denial.
+ */
+function authorizationUnavailable<T>(): OperationResult<T> {
+  return { success: false, error: 'Terminal access is temporarily unavailable' };
+}
+
 function sleeping<T>(): OperationResult<T> {
   return { success: false, error: TERMINAL_SLEEPING };
 }
@@ -230,7 +238,9 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
     if (!deps.isRouteReady()) {
       return (await isSandboxSleeping()) ? sleeping() : unavailable();
     }
-    if (!(await authorization.ensure())) return denied('session access is unavailable');
+    const access = await authorization.ensure();
+    if (access === 'denied') return denied('session access is unavailable');
+    if (access !== 'allowed') return authorizationUnavailable();
     await revocations.drain();
     if (await revocations.hasUnconfirmed())
       return denied('terminal cleanup is unconfirmed; stop this worktree and try again');
@@ -432,10 +442,20 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
       await closeWrapperTerminal(context, pty.id);
       return unavailable();
     }
-    if (revision !== authorization.revision() || !(await authorization.ensure())) {
+    if (revision !== authorization.revision()) {
       await revocations.enqueue(makeRecord(context, pty.id));
       await revocations.drain();
       return denied('session access was revoked');
+    }
+    const access = await authorization.ensure();
+    if (access === 'denied') {
+      await revocations.enqueue(makeRecord(context, pty.id));
+      await revocations.drain();
+      return denied('session access was revoked');
+    }
+    if (access !== 'allowed') {
+      await closeWrapperTerminal(context, pty.id);
+      return authorizationUnavailable();
     }
     const record = makeRecord(context, pty.id);
     const existing = await readRecord(pty.id);

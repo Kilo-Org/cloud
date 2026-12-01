@@ -97,6 +97,7 @@ const BRIDGE_GENERATION = '1f0c6d9a-2b3c-4d5e-8f90-123456789abc';
 type FakeSocket = {
   readyState: number;
   close: ReturnType<typeof vi.fn>;
+  send: ReturnType<typeof vi.fn>;
   serializeAttachment: (value: unknown) => void;
   deserializeAttachment: () => unknown;
   tags: string[];
@@ -107,6 +108,7 @@ function socket(tags: string[], attachment: unknown): FakeSocket {
   return {
     readyState: 1,
     close: vi.fn(),
+    send: vi.fn(),
     serializeAttachment: (value: unknown) => {
       current = value;
     },
@@ -144,6 +146,9 @@ function fakeState(
     },
     getWebSockets: (tag: string) =>
       tag === undefined ? sockets : sockets.filter(candidate => candidate.tags.includes(tag)),
+    waitUntil: (promise: Promise<unknown>) => {
+      void promise.catch(() => undefined);
+    },
   } as unknown as DurableObjectState;
 }
 
@@ -163,7 +168,7 @@ function fixture(
     result: { pty: pty('pty_new') },
   }));
   const getWrapperId = vi.fn(overrides.getWrapperId ?? (async () => CURRENT_WRAPPER));
-  const checkAccess = vi.fn(async (): Promise<'allowed' | 'denied'> => 'allowed');
+  const checkAccess = vi.fn(async (): Promise<'allowed' | 'denied' | 'unavailable'> => 'allowed');
   const terminals = createControlPlaneTerminals({
     state: fakeState(values, overrides.sockets ?? [], overrides.putFailure),
     sessionId: SESSION_ID,
@@ -453,5 +458,91 @@ describe('V2 control-plane terminals projection', () => {
     expect(browser.deserializeAttachment() as Record<string, unknown>).not.toHaveProperty(
       'capabilityHash'
     );
+  });
+
+  it('keeps a running terminal and its sockets open while access is unavailable', async () => {
+    const browser = socket(['terminal', 'terminal:browser:pty_1'], {
+      role: 'browser',
+      ptyId: 'pty_1',
+      bridgeGeneration: BRIDGE_GENERATION,
+      wrapperInstanceId: CURRENT_WRAPPER,
+    });
+    const wrapperSocket = socket(['terminal', 'terminal:wrapper:pty_1'], {
+      role: 'wrapper',
+      ptyId: 'pty_1',
+      bridgeGeneration: BRIDGE_GENERATION,
+      wrapperInstanceId: CURRENT_WRAPPER,
+    });
+    const { terminals, values, checkAccess, request } = fixture({
+      sockets: [browser, wrapperSocket],
+    });
+    values.set('control_terminal:pty_1', record(CURRENT_WRAPPER, 'pty_1'));
+    checkAccess.mockResolvedValue('unavailable');
+
+    // A new terminal is reported as temporarily unavailable, not denied.
+    await expect(
+      terminals.create({ operationId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' })
+    ).resolves.toEqual({
+      success: false,
+      error: 'Terminal access is temporarily unavailable',
+    });
+    expect(request).not.toHaveBeenCalled();
+    expect(values.get('control_terminal:pty_1')).toMatchObject({ state: 'running' });
+
+    // Input is blocked, but neither socket nor the PTY is closed.
+    await terminals.handleMessage(browser as unknown as WebSocket, 'synthetic input');
+    expect(wrapperSocket.send).not.toHaveBeenCalled();
+    expect(browser.close).not.toHaveBeenCalled();
+    expect(wrapperSocket.close).not.toHaveBeenCalled();
+    expect(values.get('control_terminal:pty_1')).toMatchObject({ state: 'running' });
+  });
+
+  it('forwards input again after an unavailable check recovers', async () => {
+    vi.useFakeTimers();
+    const browser = socket(['terminal', 'terminal:browser:pty_1'], {
+      role: 'browser',
+      ptyId: 'pty_1',
+      bridgeGeneration: BRIDGE_GENERATION,
+      wrapperInstanceId: CURRENT_WRAPPER,
+    });
+    const wrapperSocket = socket(['terminal', 'terminal:wrapper:pty_1'], {
+      role: 'wrapper',
+      ptyId: 'pty_1',
+      bridgeGeneration: BRIDGE_GENERATION,
+      wrapperInstanceId: CURRENT_WRAPPER,
+    });
+    const { terminals, checkAccess } = fixture({ sockets: [browser, wrapperSocket] });
+    checkAccess.mockResolvedValueOnce('unavailable').mockResolvedValue('allowed');
+
+    await terminals.handleMessage(browser as unknown as WebSocket, 'blocked input');
+    expect(wrapperSocket.send).not.toHaveBeenCalled();
+    expect(browser.close).not.toHaveBeenCalled();
+    expect(wrapperSocket.close).not.toHaveBeenCalled();
+
+    // The retry marker blocks further frames until its deadline.
+    await terminals.handleMessage(browser as unknown as WebSocket, 'blocked input');
+    expect(wrapperSocket.send).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await terminals.handleMessage(browser as unknown as WebSocket, 'recovered input');
+    expect(wrapperSocket.send).toHaveBeenCalledExactlyOnceWith('recovered input');
+  });
+
+  it('revokes a running terminal when access is denied', async () => {
+    const browser = socket(['terminal', 'terminal:browser:pty_1'], {
+      role: 'browser',
+      ptyId: 'pty_1',
+      bridgeGeneration: BRIDGE_GENERATION,
+      wrapperInstanceId: CURRENT_WRAPPER,
+    });
+    const { terminals, values, checkAccess, request } = fixture({ sockets: [browser] });
+    values.set('control_terminal:pty_1', record(CURRENT_WRAPPER, 'pty_1'));
+    request.mockResolvedValue({ ok: true, result: { success: true } });
+    checkAccess.mockResolvedValue('denied');
+
+    await terminals.handleMessage(browser as unknown as WebSocket, 'synthetic input');
+
+    expect(values.get('control_terminal:pty_1')).toMatchObject({ state: 'ended' });
+    expect(browser.close).toHaveBeenCalled();
   });
 });

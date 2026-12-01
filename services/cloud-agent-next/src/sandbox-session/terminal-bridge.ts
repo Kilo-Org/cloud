@@ -8,6 +8,7 @@ import {
   type SessionTerminalConnectPayload,
 } from '../shared/sandbox-control-protocol.js';
 import type { ControlPlaneControlResult } from '../shared/control-plane-protocol.js';
+import type { TerminalAuthorizationDecision } from '../terminal/authorization.js';
 import {
   generateSandboxCredential,
   hashSandboxCredential,
@@ -57,7 +58,7 @@ type SandboxTerminalBridgeOptions = {
   ) => Promise<ControlPlaneControlResult>;
   reportActivity: (record: SandboxTerminalRecord) => Promise<void>;
   markEnded: (record: SandboxTerminalRecord) => Promise<void>;
-  authorize: () => Promise<boolean>;
+  authorize: () => Promise<TerminalAuthorizationDecision>;
   /**
    * Resolves the route directory for a metadata snapshot. Defaults to the legacy
    * workspace path; the V2 Session DO passes its registered spec directory.
@@ -330,8 +331,9 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
     }
     const ptyId = parseInternalPtyId(request, '/terminal/browser');
     if (!ptyId) return new Response('Invalid PTY ID', { status: 400 });
-    if (!(await options.authorize()))
-      return new Response('Terminal access unavailable', { status: 403 });
+    const access = await options.authorize();
+    if (access === 'denied') return new Response('Terminal access revoked', { status: 403 });
+    if (access !== 'allowed') return new Response('Terminal access unavailable', { status: 503 });
 
     const [metadata, record] = await Promise.all([getMetadata(), getTerminal(ptyId)]);
     if (!metadata) return new Response('PTY not found', { status: 404 });
@@ -470,10 +472,13 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
   async function handleMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const attachment = readAttachment(socket);
     if (!attachment) return;
-    if (!(await options.authorize())) {
+    const access = await options.authorize();
+    if (access === 'denied') {
       closeGeneration(attachment, 1008, 'Terminal access revoked');
       return;
     }
+    // An unanswered check blocks forwarded bytes; the sockets and the PTY stay.
+    if (access !== 'allowed') return;
 
     const current = currentSocket(attachment.role, attachment.ptyId);
     if (current?.socket !== socket) {

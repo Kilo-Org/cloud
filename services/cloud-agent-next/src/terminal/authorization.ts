@@ -20,6 +20,12 @@ type TerminalAuthorizationDeps = {
   schedule: () => Promise<void>;
 };
 
+/**
+ * Three outcomes, not two: `denied` is definitive and revokes, while
+ * `unavailable` is a check that could not answer and must not end a terminal.
+ */
+export type TerminalAuthorizationDecision = 'allowed' | 'denied' | 'unavailable';
+
 function identity(metadata: SessionMetadata): string {
   return JSON.stringify([
     metadata.identity.userId,
@@ -32,7 +38,7 @@ function identity(metadata: SessionMetadata): string {
 /** A failed check never extends access. Messages also enforce expiry if an alarm runs late. */
 export function createTerminalAuthorization(deps: TerminalAuthorizationDeps) {
   let generation = 0;
-  let checking: Promise<boolean> | undefined;
+  let checking: Promise<TerminalAuthorizationDecision> | undefined;
   let revoking: Promise<void> | undefined;
   let leaseInvalidated = false;
 
@@ -66,11 +72,11 @@ export function createTerminalAuthorization(deps: TerminalAuthorizationDeps) {
     return pending;
   }
 
-  async function check(): Promise<boolean> {
-    if (revoking) return false;
+  async function check(): Promise<TerminalAuthorizationDecision> {
+    if (revoking) return 'denied';
     const expectedGeneration = generation;
     const metadata = await deps.getMetadata();
-    if (!metadata) return false;
+    if (!metadata) return 'denied';
     const expectedIdentity = identity(metadata);
     const startedAt = Date.now();
     let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -93,7 +99,7 @@ export function createTerminalAuthorization(deps: TerminalAuthorizationDeps) {
       !currentMetadata ||
       identity(currentMetadata) !== expectedIdentity
     )
-      return false;
+      return 'denied';
     if (result === 'allowed') {
       await deps.storage.put(STORAGE_KEY, {
         identity: expectedIdentity,
@@ -102,31 +108,41 @@ export function createTerminalAuthorization(deps: TerminalAuthorizationDeps) {
       });
       if (generation !== expectedGeneration) {
         await deps.storage.delete(STORAGE_KEY);
-        return false;
+        return 'denied';
       }
       leaseInvalidated = false;
       await deps.schedule();
-      return generation === expectedGeneration;
+      return generation === expectedGeneration ? 'allowed' : 'denied';
     }
-    const lease = await read();
-    if (generation !== expectedGeneration) return false;
-    if (result === 'unavailable' && lease && lease.authorizedUntil > Date.now()) {
+    if (result === 'unavailable') {
+      // Only a definitive denial revokes. An unanswered check keeps the PTYs and
+      // the sockets, blocks new access, and arms a bounded retry through the
+      // existing lease record even when no lease is left.
+      const lease = await read();
+      if (generation !== expectedGeneration) return 'denied';
+      const allowed = lease !== null && lease.authorizedUntil > Date.now();
       await deps.storage.put(STORAGE_KEY, {
-        ...lease,
-        checkAt: Math.min(lease.authorizedUntil, Date.now() + RETRY_MS),
+        identity: expectedIdentity,
+        authorizedUntil: allowed ? lease.authorizedUntil : 0,
+        checkAt: allowed
+          ? Math.min(lease.authorizedUntil, Date.now() + RETRY_MS)
+          : Date.now() + RETRY_MS,
       });
       if (generation !== expectedGeneration) {
         await deps.storage.delete(STORAGE_KEY);
-        return false;
+        return 'denied';
       }
       await deps.schedule();
-      return generation === expectedGeneration && lease.authorizedUntil > Date.now();
+      if (generation !== expectedGeneration) return 'denied';
+      // Access continues only while the surviving lease is still unexpired after
+      // the write and the alarm arming.
+      return allowed && lease.authorizedUntil > Date.now() ? 'allowed' : 'unavailable';
     }
     await revoke();
-    return false;
+    return 'denied';
   }
 
-  function recheck(): Promise<boolean> {
+  function recheck(): Promise<TerminalAuthorizationDecision> {
     if (checking) return checking;
     const pending = check().finally(() => {
       if (checking === pending) checking = undefined;
@@ -135,14 +151,18 @@ export function createTerminalAuthorization(deps: TerminalAuthorizationDeps) {
     return pending;
   }
 
-  async function ensure(): Promise<boolean> {
-    if (revoking) return false;
+  async function ensure(): Promise<TerminalAuthorizationDecision> {
+    if (revoking) return 'denied';
     if (checking) return checking;
     const expectedGeneration = generation;
     const lease = await read();
-    if (revoking || generation !== expectedGeneration) return false;
+    if (revoking || generation !== expectedGeneration) return 'denied';
     if (checking) return checking;
-    return lease && lease.authorizedUntil > Date.now() ? true : recheck();
+    if (lease !== null && lease.authorizedUntil > Date.now()) return 'allowed';
+    // A pending retry marker blocks new checks until its deadline, so a burst of
+    // sequential frames cannot run one access check per frame.
+    if (lease !== null && lease.checkAt > Date.now()) return 'unavailable';
+    return recheck();
   }
 
   async function maintain(): Promise<void> {

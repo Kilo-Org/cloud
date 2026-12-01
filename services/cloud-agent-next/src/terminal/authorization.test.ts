@@ -34,6 +34,7 @@ function fixture() {
     create,
     checkAccess,
     revokeTerminals,
+    schedule,
     storage,
     changeOrganization: () => {
       metadata = { ...metadata, identity: { ...metadata.identity, orgId: 'org_other' } };
@@ -50,10 +51,10 @@ describe('terminal authorization lease', () => {
 
   it('rechecks access after 30 seconds and persists the lease across eviction', async () => {
     const { authorization, create, checkAccess } = fixture();
-    expect(await authorization.ensure()).toBe(true);
+    expect(await authorization.ensure()).toBe('allowed');
     expect(await authorization.nextCheckAt()).toBe(1_030_000);
     await vi.advanceTimersByTimeAsync(29_999);
-    expect(await create().ensure()).toBe(true);
+    expect(await create().ensure()).toBe('allowed');
     expect(checkAccess).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(1);
     await authorization.maintain();
@@ -68,8 +69,19 @@ describe('terminal authorization lease', () => {
     await vi.advanceTimersByTimeAsync(30_000);
     await authorization.maintain();
     expect(revokeTerminals).toHaveBeenCalledOnce();
-    expect(await authorization.ensure()).toBe(false);
+    expect(await authorization.ensure()).toBe('denied');
     expect(await authorization.nextCheckAt()).toBeNull();
+  });
+
+  it('keeps a running terminal open when a check is unavailable and the lease expired', async () => {
+    const { authorization, checkAccess, revokeTerminals } = fixture();
+    await authorization.ensure();
+    checkAccess.mockResolvedValue('unavailable');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await authorization.ensure()).toBe('unavailable');
+    expect(revokeTerminals).not.toHaveBeenCalled();
+    // The bounded retry keeps the alarm armed even with no authorization left.
+    expect(await authorization.nextCheckAt()).toBe(1_065_000);
   });
 
   it('retries a transient check without extending the existing access deadline', async () => {
@@ -79,11 +91,12 @@ describe('terminal authorization lease', () => {
     await vi.advanceTimersByTimeAsync(30_000);
     await authorization.maintain();
     expect(await authorization.nextCheckAt()).toBe(1_035_000);
-    expect(await authorization.ensure()).toBe(true);
+    expect(await authorization.ensure()).toBe('allowed');
     expect(revokeTerminals).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(await authorization.ensure()).toBe(false);
-    expect(revokeTerminals).toHaveBeenCalledOnce();
+    expect(await authorization.ensure()).toBe('unavailable');
+    expect(revokeTerminals).not.toHaveBeenCalled();
+    expect(await authorization.nextCheckAt()).toBe(1_065_000);
   });
 
   it('recovers from a transient check within the existing lease', async () => {
@@ -103,17 +116,55 @@ describe('terminal authorization lease', () => {
     await authorization.ensure();
     checkAccess.mockResolvedValue('denied');
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(await authorization.ensure()).toBe(false);
+    expect(await authorization.ensure()).toBe('denied');
     expect(revokeTerminals).toHaveBeenCalledOnce();
   });
 
-  it('bounds a stalled authorization check', async () => {
+  it('bounds a stalled authorization check without revoking', async () => {
     const { authorization, checkAccess, revokeTerminals } = fixture();
     checkAccess.mockImplementation(() => new Promise(() => {}));
     const pending = authorization.ensure();
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(await pending).toBe(false);
-    expect(revokeTerminals).toHaveBeenCalledOnce();
+    expect(await pending).toBe('unavailable');
+    expect(revokeTerminals).not.toHaveBeenCalled();
+    // The retry is measured from the failed check, not from the request start.
+    expect(await authorization.nextCheckAt()).toBe(1_010_000);
+  });
+
+  it('does not run a check for every frame while a retry is pending', async () => {
+    const { authorization, checkAccess } = fixture();
+    checkAccess.mockResolvedValue('unavailable');
+    expect(await authorization.ensure()).toBe('unavailable');
+    expect(checkAccess).toHaveBeenCalledOnce();
+    expect(await authorization.ensure()).toBe('unavailable');
+    expect(await authorization.ensure()).toBe('unavailable');
+    expect(checkAccess).toHaveBeenCalledOnce();
+    expect(await authorization.nextCheckAt()).toBe(1_005_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    checkAccess.mockResolvedValue('allowed');
+    expect(await authorization.ensure()).toBe('allowed');
+    expect(checkAccess).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not extend access when the lease expires during the retry write', async () => {
+    const { authorization, checkAccess, storage } = fixture();
+    await authorization.ensure();
+    checkAccess.mockResolvedValue('unavailable');
+    await vi.advanceTimersByTimeAsync(30_000);
+    const put = storage.put.getMockImplementation()!;
+    storage.put.mockImplementationOnce(async (key: string, value: unknown) => {
+      await put(key, value);
+      // The lease expires while the retry marker is being written.
+      vi.setSystemTime(1_060_000);
+    });
+    await authorization.maintain();
+    const marker = (await storage.get('terminal_authorization')) as
+      | { authorizedUntil: number; checkAt: number }
+      | undefined;
+    // Access was not extended: the marker keeps the original deadline.
+    expect(marker).toMatchObject({ authorizedUntil: 1_060_000, checkAt: 1_035_000 });
+    expect(await authorization.ensure()).toBe('unavailable');
+    expect(await authorization.nextCheckAt()).toBe(1_065_000);
   });
 
   it('does not restore access when a stale successful check finishes after revocation', async () => {
@@ -124,7 +175,7 @@ describe('terminal authorization lease', () => {
     await vi.advanceTimersByTimeAsync(0);
     await authorization.revoke();
     response.resolve('allowed');
-    expect(await pending).toBe(false);
+    expect(await pending).toBe('denied');
     expect(await authorization.nextCheckAt()).toBeNull();
   });
 
@@ -134,7 +185,7 @@ describe('terminal authorization lease', () => {
     const deletion = Promise.withResolvers<boolean>();
     storage.delete.mockReturnValueOnce(deletion.promise);
     const revocation = authorization.revoke();
-    expect(await authorization.ensure()).toBe(false);
+    expect(await authorization.ensure()).toBe('denied');
     deletion.resolve(true);
     await revocation;
   });
@@ -146,11 +197,11 @@ describe('terminal authorization lease', () => {
     storage.delete.mockRejectedValueOnce(new Error('storage unavailable'));
     await expect(authorization.revoke()).rejects.toThrow('storage unavailable');
     expect(revokeTerminals).toHaveBeenCalledOnce();
-    expect(await authorization.ensure()).toBe(false);
+    expect(await authorization.ensure()).toBe('denied');
     expect(checkAccess).toHaveBeenCalledTimes(2);
     expect(await authorization.nextCheckAt()).toBeNull();
     checkAccess.mockResolvedValue('allowed');
-    expect(await authorization.ensure()).toBe(true);
+    expect(await authorization.ensure()).toBe('allowed');
   });
 
   it('deletes the lease even when terminal cleanup fails', async () => {
@@ -160,7 +211,7 @@ describe('terminal authorization lease', () => {
     revokeTerminals.mockRejectedValueOnce(new Error('cleanup unavailable'));
     await expect(authorization.revoke()).rejects.toThrow('cleanup unavailable');
     expect(storage.delete).toHaveBeenCalledOnce();
-    expect(await authorization.ensure()).toBe(false);
+    expect(await authorization.ensure()).toBe('denied');
   });
 
   it('removes a stale lease when revocation races with its storage write', async () => {
@@ -177,11 +228,11 @@ describe('terminal authorization lease', () => {
     await authorization.revoke();
     const traffic = authorization.ensure();
     written.resolve();
-    expect(await pending).toBe(false);
-    expect(await traffic).toBe(false);
+    expect(await pending).toBe('denied');
+    expect(await traffic).toBe('denied');
     expect(await authorization.nextCheckAt()).toBeNull();
     checkAccess.mockResolvedValue('denied');
-    expect(await authorization.ensure()).toBe(false);
+    expect(await authorization.ensure()).toBe('denied');
   });
 
   it('does not reuse a lease for another organization', async () => {
@@ -189,6 +240,6 @@ describe('terminal authorization lease', () => {
     await authorization.ensure();
     changeOrganization();
     checkAccess.mockResolvedValue('denied');
-    expect(await authorization.ensure()).toBe(false);
+    expect(await authorization.ensure()).toBe('denied');
   });
 });

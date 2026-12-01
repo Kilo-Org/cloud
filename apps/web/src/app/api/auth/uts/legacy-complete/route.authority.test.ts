@@ -269,12 +269,10 @@ test.each([true, false])(
   'ChatGPT proof offers BYOK for a matching current UTS account only: %s',
   async matches => {
     const handoffId = '8351b4fe-fa96-47d5-ab13-d449828c8e36';
-    jest
-      .mocked(readBrowserContinuation)
-      .mockResolvedValue({
-        ...chatGptProof,
-        facts: { ...chatGptProof.facts, utsImportHandoffId: handoffId },
-      });
+    jest.mocked(readBrowserContinuation).mockResolvedValue({
+      ...chatGptProof,
+      facts: { ...chatGptProof.facts, utsImportHandoffId: handoffId },
+    });
     jest
       .mocked(getBrowserSessionState)
       .mockResolvedValue({ status: 'signed_in', family: 'uts', expires: '2099-01-01T00:00:00Z' });

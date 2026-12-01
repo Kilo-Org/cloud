@@ -754,6 +754,11 @@ export const IDENTITY_STORE_TABLES = {
     primary_email: z.string(),
     source_version: z.bigint(),
   }),
+  absent_membership_receipts: z.strictObject({
+    operation_id: uuid,
+    subject: z.string(),
+    effect_digest: sha256,
+  }),
   web_authority_readiness: z.strictObject({
     environment: z.enum(['development', 'staging', 'production']),
     fresh_until: timestamp,

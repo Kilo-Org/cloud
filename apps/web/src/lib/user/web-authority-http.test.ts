@@ -550,4 +550,137 @@ proof('Web primary to local UTS receiver', () => {
       body: { outcome: 'imported', account_id: user.id },
     });
   });
+
+  it.each(['before', 'after', 'ambiguous-retry'] as const)(
+    'supersedes a frozen SSO move after confirmed conflict (%s)',
+    async timing => {
+      process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+      const domain = `company-${randomUUID()}.invalid`;
+      const conflict = `company-${randomUUID()}.invalid`;
+      const user = await insertTestUserAndGoogleAuth({
+        google_user_email: `fixture@${domain}`,
+        hosted_domain: domain,
+      });
+      const owner = await createTestOrganization('Synthetic owner', user.id, 0);
+      const other = await createTestOrganization('Synthetic competitor', user.id, 0);
+      fixtureIds.push(user.id, owner.id, other.id);
+      const old = await snapshot(user.id);
+      const setPolicy = (id: string, sso_domain: string | null) =>
+        db.transaction(async tx => {
+          await tx.update(organizations).set({ sso_domain }).where(eq(organizations.id, id));
+          await enqueueSsoAuthority(tx, id, { actor, domain: sso_domain, released: false });
+        });
+      const lookupSso = async (id: string) => ({
+        id: `org_${id}`,
+        connectionIds: [`conn_${id}`],
+        verifiedDomains: id === owner.id ? [domain, conflict] : [conflict],
+      });
+      const pending = () =>
+        db
+          .select()
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, owner.id));
+      const drain = () => drainWebAuthority({ send, lookupSso });
+      await setPolicy(owner.id, domain);
+      // The other org owns B in UTS even though WorkOS now reports B verified for the first org.
+      await db.transaction(tx =>
+        enqueueSsoAuthority(tx, other.id, { actor, domain: conflict, released: false })
+      );
+      await expect(drain()).resolves.toMatchObject({ done: 2 });
+      await expect(rawImport(old)).resolves.toMatchObject({
+        status: 409,
+        body: { error: 'sso_authority_mismatch' },
+      });
+
+      await setPolicy(owner.id, conflict);
+      const [operation] = await pending();
+      if (!operation) throw new Error('missing conflicting operation');
+      const confirmed = async (row: Parameters<typeof send>[0]) => {
+        expect(row).toMatchObject({
+          operation_id: operation.operation_id,
+          source_version: operation.source_version,
+          body: { verified_domains: [conflict] },
+        });
+        expect(row.body).not.toHaveProperty('prewrite_domain_conflict');
+        const result = await send(row);
+        expect(result).toMatchObject({ state: 'retry', confirmedSsoDomainConflict: true });
+        return result;
+      };
+      const first = await drainWebAuthority({
+        lookupSso,
+        send: async row => {
+          const result = await confirmed(row);
+          if (timing === 'before') {
+            await setPolicy(owner.id, null);
+            expect(await pending()).toContainEqual(
+              expect.objectContaining({ operation_id: operation.operation_id })
+            );
+          }
+          return result;
+        },
+      });
+      if (timing !== 'before') {
+        expect(first).toMatchObject({ retry: 1 });
+        await expect(pending()).resolves.toEqual([
+          expect.objectContaining({
+            operation_id: operation.operation_id,
+            body: expect.objectContaining({ prewrite_domain_conflict: true }),
+          }),
+        ]);
+        const makeDue = () =>
+          db
+            .update(uts_web_authority_outbox)
+            .set({ due_at: sql`now()` })
+            .where(eq(uts_web_authority_outbox.operation_id, operation.operation_id));
+        await makeDue();
+        if (timing === 'ambiguous-retry') {
+          await expect(
+            drainWebAuthority({
+              lookupSso,
+              send: async row => {
+                expect(row.body).not.toHaveProperty('prewrite_domain_conflict');
+                await setPolicy(owner.id, null);
+                return { state: 'retry' };
+              },
+            })
+          ).resolves.toMatchObject({ retry: 1 });
+          await expect(pending()).resolves.toHaveLength(2);
+          await expect(drain()).resolves.toMatchObject({ claimed: 0 });
+          await makeDue();
+          await expect(
+            drainWebAuthority({
+              lookupSso,
+              send: async row => {
+                const receipt = await confirmed(row);
+                await db
+                  .update(uts_web_authority_outbox)
+                  .set({ lease_id: randomUUID() })
+                  .where(eq(uts_web_authority_outbox.operation_id, operation.operation_id));
+                return receipt;
+              },
+            })
+          ).resolves.toMatchObject({ expired: 1 });
+          await expect(pending()).resolves.toHaveLength(2);
+          await makeDue();
+          await expect(drainWebAuthority({ lookupSso, send: confirmed })).resolves.toMatchObject({
+            done: 1,
+          });
+        } else {
+          // No correction yet: a claim retries the exact wire body without its local marker.
+          await expect(drainWebAuthority({ lookupSso, send: confirmed })).resolves.toMatchObject({
+            retry: 1,
+          });
+          await setPolicy(owner.id, null);
+        }
+      }
+      await expect(pending()).resolves.toEqual([
+        expect.objectContaining({ body: expect.objectContaining({ domain: null }) }),
+      ]);
+      await expect(drain()).resolves.toMatchObject({ claimed: 1, done: 1 });
+      await expect(rawImport(old)).resolves.toMatchObject({
+        status: 200,
+        body: { outcome: 'imported', account_id: user.id },
+      });
+    }
+  );
 });

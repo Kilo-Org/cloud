@@ -116,6 +116,49 @@ describe('Web lifecycle authority outbox', () => {
     }
   });
 
+  it.each(['mismatched', 'generic', 'connection'] as const)(
+    'does not mark a %s SSO 409 receipt safe to supersede',
+    async shape => {
+      const operation_id = randomUUID();
+      const response =
+        shape === 'generic'
+          ? {}
+          : {
+              outcome: 'retry_later',
+              error: shape === 'connection' ? 'connection_conflict' : 'domain_conflict',
+              operation_id: shape === 'mismatched' ? randomUUID() : operation_id,
+            };
+      const fetch = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(Response.json(response, { status: 409 }));
+      try {
+        const send = createWebAuthoritySender({
+          issuer: 'http://127.0.0.1:8800',
+          mint: async () => 'synthetic',
+        });
+        const result = await send({
+          kind: 'sso-organization',
+          operation_id,
+          subject: randomUUID(),
+          source_version: 1,
+          attempts: 1,
+          body: {
+            actor,
+            workos_organization_id: 'org_fixture',
+            workos_connection_ids: ['conn_fixture'],
+            verified_domains: ['fixture.example.invalid'],
+            enforcement: 'required',
+          },
+        });
+        expect(result.state).toBe('retry');
+        expect(result).not.toHaveProperty('confirmedSsoDomainConflict');
+        expect(fetch).toHaveBeenCalledTimes(1);
+      } finally {
+        fetch.mockRestore();
+      }
+    }
+  );
+
   it('rolls back the block and stable outbox operation together', async () => {
     process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await insertTestUser();

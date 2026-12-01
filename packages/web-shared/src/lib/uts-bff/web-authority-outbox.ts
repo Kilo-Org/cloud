@@ -275,7 +275,7 @@ async function enqueue(
         AND q.source_version < v.source_version
     `);
   } else if (stream === 'organization') {
-    // Only unpublished intents can be superseded. Materialized bodies may already have reached UTS.
+    // A frozen operation is replaceable only after the receiver confirms it wrote nothing.
     await tx.execute(sql`
       DELETE FROM ${uts_web_authority_outbox} q USING ${uts_web_authority_versions} v
       WHERE q.stream = 'organization' AND v.stream = q.stream AND v.subject = q.subject
@@ -283,7 +283,8 @@ async function enqueue(
           rows.map(row => sql`${row.subject}`),
           sql`, `
         )})
-        AND q.source_version < v.source_version AND q.body ? 'released'
+        AND q.source_version < v.source_version
+        AND (q.body ? 'released' OR (q.lease_id IS NULL AND q.body @> '{"prewrite_domain_conflict":true}'::jsonb))
         AND NOT v.deleted
     `);
   }

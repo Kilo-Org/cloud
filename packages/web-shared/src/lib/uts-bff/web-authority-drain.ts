@@ -1,6 +1,6 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, gt, sql } from 'drizzle-orm';
 import { uts_web_authority_outbox, uts_web_authority_versions } from '@kilocode/db/schema';
 import {
   AuthorityAnswerSchema,
@@ -40,7 +40,7 @@ type ClaimedRow = z.output<typeof claimedRow>;
 type Delivery =
   | { state: 'done' }
   | { state: 'dead'; reason: string }
-  | { state: 'retry'; retryAfter?: number };
+  | { state: 'retry'; retryAfter?: number; confirmedSsoDomainConflict?: true };
 type Scope =
   | typeof UTS_AUTHORITY_SCOPE
   | (typeof UTS_SUBJECT_OPERATIONS)[keyof typeof UTS_SUBJECT_OPERATIONS]['scope'];
@@ -132,8 +132,16 @@ export function createWebAuthoritySender({
           ? { state: 'dead', reason: 'membership_reconciliation_required' }
           : { state: 'done' };
       }
-      if (response.status === 409 && answer?.outcome === 'retry_later')
+      if (response.status === 409 && answer?.outcome === 'retry_later') {
+        if (
+          kind === 'sso-organization' &&
+          answer.error === 'domain_conflict' &&
+          answer.operation_id === operation_id
+        ) {
+          return { state: 'retry', retryAfter, confirmedSsoDomainConflict: true };
+        }
         return { state: 'retry', retryAfter };
+      }
       if (
         response.status === 409 &&
         answer?.outcome === 'refused' &&
@@ -224,6 +232,41 @@ async function materializeSso(
   return frozen ? { ...row, body: body.data } : { state: 'retry' };
 }
 
+async function settleSsoDomainConflict(row: ClaimedRow, leaseId: string, retryDelay: number) {
+  return db.transaction(async tx => {
+    // Use the same version → outbox lock order as source enqueue and SSO materialization.
+    const [version] = await tx
+      .select({ sourceVersion: uts_web_authority_versions.source_version })
+      .from(uts_web_authority_versions)
+      .where(
+        and(
+          eq(uts_web_authority_versions.stream, 'organization'),
+          eq(uts_web_authority_versions.subject, row.subject)
+        )
+      )
+      .for('update');
+    const owns = and(
+      eq(uts_web_authority_outbox.stream, 'organization'),
+      eq(uts_web_authority_outbox.operation_id, row.operation_id),
+      eq(uts_web_authority_outbox.lease_id, leaseId),
+      gt(uts_web_authority_outbox.due_at, sql`clock_timestamp()`)
+    );
+    if (version && version.sourceVersion > row.source_version) {
+      const deleted = await tx.delete(uts_web_authority_outbox).where(owns);
+      return deleted.rowCount === 1 ? 'done' : 'expired';
+    }
+    const updated = await tx
+      .update(uts_web_authority_outbox)
+      .set({
+        body: sql`${uts_web_authority_outbox.body} || '{"prewrite_domain_conflict":true}'::jsonb`,
+        due_at: sql`now() + ${retryDelay} * interval '1 second'`,
+        lease_id: null,
+      })
+      .where(owns);
+    return updated.rowCount === 1 ? 'retry' : 'expired';
+  });
+}
+
 async function claim(leaseId: string): Promise<ClaimedRow[]> {
   const result = await db.execute(sql`
     WITH due AS (
@@ -253,8 +296,10 @@ async function claim(leaseId: string): Promise<ClaimedRow[]> {
       ORDER BY lane.containment DESC, q.due_at, q.operation_id
       LIMIT ${batchSize} FOR UPDATE OF q SKIP LOCKED
     )
+    -- A retry is no longer known not to have written once it has been leased again.
     UPDATE ${uts_web_authority_outbox} q SET lease_id = ${leaseId},
-      due_at = now() + interval '60 seconds', attempts = q.attempts + 1
+      due_at = now() + interval '60 seconds', attempts = q.attempts + 1,
+      body = CASE WHEN q.stream = 'organization' THEN q.body - 'prewrite_domain_conflict' ELSE q.body END
     FROM due WHERE q.operation_id = due.operation_id
     RETURNING q.operation_id, q.subject, q.source_version, q.kind, q.body, q.attempts
   `);
@@ -287,6 +332,17 @@ export async function drainWebAuthority({
     rows.map(async row => {
       const prepared = await materializeSso(row, leaseId, lookupSso);
       const result = 'state' in prepared ? prepared : await send(prepared);
+      const retryDelay =
+        result.state === 'retry'
+          ? Math.max(
+              result.retryAfter ?? 0,
+              Math.min(15 * 2 ** Math.min(row.attempts - 1, 8), 3_600)
+            )
+          : 0;
+      if (result.state === 'retry' && result.confirmedSsoDomainConflict) {
+        counts[await settleSsoDomainConflict(row, leaseId, retryDelay)]++;
+        return;
+      }
       const where = and(
         eq(uts_web_authority_outbox.operation_id, row.operation_id),
         eq(uts_web_authority_outbox.lease_id, leaseId)
@@ -300,7 +356,7 @@ export async function drainWebAuthority({
                 result.state === 'dead'
                   ? { dead_reason: result.reason, lease_id: null }
                   : {
-                      due_at: sql`now() + ${Math.max(result.retryAfter ?? 0, Math.min(15 * 2 ** Math.min(row.attempts - 1, 8), 3_600))} * interval '1 second'`,
+                      due_at: sql`now() + ${retryDelay} * interval '1 second'`,
                       lease_id: null,
                     }
               )

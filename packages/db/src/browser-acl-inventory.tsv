@@ -895,7 +895,7 @@ packages/web-shared/src/lib/uts-bff/browser-session.ts	b5ca859572927a147c8847327
 packages/web-shared/src/lib/uts-bff/kilo-web-client.ts	4853ebcb4800b291b9830868507eb3e245b999c7a3e0c8fbbe00897989fb8a97	none
 packages/web-shared/src/lib/uts-bff/kilo-web-key.test.ts	f6bb17ae75e9f2ac91a4a39998667106eb34d210d49dbd15a5964068e90550c2	none
 packages/web-shared/src/lib/uts-bff/kilo-web-key.ts	ab5b9fe8f82d8cfb57e1db34f3768e9e64d70ebaf944e74ed96e552059eeb46e	none
-packages/web-shared/src/lib/uts-bff/web-authority-drain.ts	55007cd3db67343a4bb21aa5f4a917bdb05db6b8cbdbadbda94ee548e336ef3a	none
+packages/web-shared/src/lib/uts-bff/web-authority-drain.ts	a1caa04273ecc2f4b7949d130864761850e71fe046609d2362302b690973682e	none
 packages/web-shared/src/routers/organizations/utils.test.ts	2785d575d421db24b8338e96f557cb8e6d1fb1b35b6dafc0990db302ea613d5b	none
 packages/web-shared/src/routers/organizations/utils.ts	f934356d9c13ed01c6304779bda421f9c57941ac9afb4f2fd05de644582ee7dc	none
 packages/web-shared/src/tests/helpers/custom-llm.helper.ts	90498c8ca43a2d9b3c739d76abb285bdc9bfee704487bcca63dacdbe5928bd1c	none

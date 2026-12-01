@@ -1,4 +1,5 @@
 import {
+  FirstPartyRefreshTokenSchema,
   KILO_API_AUDIENCE,
   KILO_API_PROFILE_READ_SCOPE,
   KILO_EXTENSION_CALLBACK_PATH,
@@ -224,20 +225,27 @@ export async function mintProfileToken(keys: DeviceKeys, fields: GrantRequest) {
     throw new UtsAuthError('issuer');
   }
   const { access_token, issued_tokens, refresh_token } = result.data;
+  const refreshToken =
+    refresh_token === undefined
+      ? undefined
+      : FirstPartyRefreshTokenSchema.safeParse(refresh_token).data;
+  if (refresh_token !== undefined && refreshToken === undefined) {
+    throw new UtsAuthError('issuer');
+  }
   try {
     if (
       issued_tokens.length !== 1 ||
       issued_tokens[0]?.audience !== KILO_API_AUDIENCE ||
       result.data.scope !== KILO_API_PROFILE_READ_SCOPE ||
-      (fields.grant_type === 'authorization_code') !== (refresh_token !== undefined)
+      (fields.grant_type === 'authorization_code') !== (refreshToken !== undefined)
     ) {
       throw new UtsAuthError('issuer');
     }
     const { expiresAt, ...account } = accountOf(access_token);
-    return { accessToken: access_token, account, expiresAt, refreshToken: refresh_token };
+    return { accessToken: access_token, account, expiresAt, refreshToken };
   } catch (error) {
-    if (refresh_token !== undefined) {
-      await revokeGrant(refresh_token);
+    if (fields.grant_type === 'authorization_code' && refreshToken !== undefined) {
+      await revokeGrant(refreshToken);
     }
     throw error;
   }

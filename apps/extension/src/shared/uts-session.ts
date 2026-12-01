@@ -68,6 +68,7 @@ export function signInUts(
       const keys = await generateDeviceKey();
       const code = await authorize(identity, keys, signal);
       signal.throwIfAborted();
+      // Let the bounded exchange finish so we can revoke a grant the issuer already created.
       const { account, accessToken, refreshToken, expiresAt } = await mintProfileToken(keys, {
         grant_type: 'authorization_code',
         ...code,
@@ -76,9 +77,19 @@ export function signInUts(
         throw new UtsAuthError('issuer');
       }
       try {
-        await writeSession({ account, keys, kind: 'active', refreshToken });
+        signal.throwIfAborted();
+        await writeSession({ account, keys, kind: 'active', refreshToken }, signal);
       } catch {
-        await revokeGrant(refreshToken);
+        // We still hold the same lock and started with an empty slot. Nothing newer can be here.
+        try {
+          await revokeGrant(refreshToken);
+        } catch {
+          await writeSession({ kind: 'revoking', refreshToken });
+          return { kind: 'revocationPending' };
+        }
+        if (signal.aborted) {
+          return { kind: 'signedOut' };
+        }
         throw new UtsAuthError('issuer');
       }
       try {

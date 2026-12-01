@@ -430,6 +430,9 @@ describe('credentials', () => {
     // 22 base64url characters that are not the canonical encoding of 16 bytes.
     const noncanonical = `kilo_rt_${'_'.repeat(22)}${'A'.repeat(43)}`;
     expect(grantIdOfFirstPartyRefreshToken(noncanonical)).toBeNull();
+    const noncanonicalSecret = `${token.slice(0, -1)}B`;
+    expect(grantIdOfFirstPartyRefreshToken(noncanonicalSecret)).toBeNull();
+    expect(() => firstPartyRefreshToken(grantId, 'B'.repeat(43))).toThrow();
   });
 
   it('make 32-byte random values that do not repeat', () => {

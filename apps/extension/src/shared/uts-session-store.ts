@@ -1,9 +1,9 @@
+import { FirstPartyRefreshTokenSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 
 export const UTS_SESSION_STORE = 'kilo-uts-account';
 const objectStore = 'session';
 const recordKey = 'account';
-const refreshToken = z.string().regex(/^kilo_rt_[A-Za-z0-9_-]{65}$/u);
 const keysSchema = z.object({
   privateKey: z.instanceof(CryptoKey).refine(key => key.type === 'private' && !key.extractable),
   publicKey: z.instanceof(CryptoKey).refine(key => key.type === 'public'),
@@ -13,9 +13,9 @@ const schemas = z.discriminatedUnion('kind', [
     account: z.object({ grantId: z.uuid(), subject: z.string().min(1) }),
     keys: z.unknown(),
     kind: z.literal('active'),
-    refreshToken,
+    refreshToken: FirstPartyRefreshTokenSchema,
   }),
-  z.object({ kind: z.literal('revoking'), refreshToken }),
+  z.object({ kind: z.literal('revoking'), refreshToken: FirstPartyRefreshTokenSchema }),
 ]);
 type StoredRecord = z.infer<typeof schemas>;
 type SessionRecord =
@@ -87,9 +87,11 @@ export async function readSession() {
   }
 }
 
-export async function writeSession(record?: SessionRecord): Promise<void> {
+export async function writeSession(record?: SessionRecord, signal?: AbortSignal): Promise<void> {
+  const checked = record === undefined ? undefined : schemas.parse(record);
   const db = await openStore();
   try {
+    signal?.throwIfAborted();
     const { promise, resolve, reject } = Promise.withResolvers<void>();
     const tx = db.transaction(objectStore, 'readwrite');
     tx.addEventListener(
@@ -107,12 +109,27 @@ export async function writeSession(record?: SessionRecord): Promise<void> {
       { once: true }
     );
     const store = tx.objectStore(objectStore);
-    if (record === undefined) {
-      store.delete(recordKey);
-    } else {
-      store.put(record, recordKey);
+    const abort = () => {
+      try {
+        tx.abort();
+      } catch (error) {
+        // A finished transaction has already committed or aborted.
+        if (!(error instanceof DOMException && error.name === 'InvalidStateError')) {
+          throw error;
+        }
+      }
+    };
+    signal?.addEventListener('abort', abort, { once: true });
+    try {
+      if (checked === undefined) {
+        store.delete(recordKey);
+      } else {
+        store.put(checked, recordKey);
+      }
+      await promise;
+    } finally {
+      signal?.removeEventListener('abort', abort);
     }
-    await promise;
   } finally {
     db.close();
   }

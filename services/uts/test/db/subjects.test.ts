@@ -636,6 +636,153 @@ describe('credential removal authority', () => {
     }
   );
 
+  it.each(['move', 'approval'] as const)(
+    'linearizes an email device approval when %s holds the account first',
+    async first => {
+      const request = importRequest();
+      const subject = request.app_user_id;
+      request.verified_identities.push(imported(identity('email', request.primary_email)));
+      expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+      const sessionHash = randomBytes(32);
+      await owner.query(
+        `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
+       VALUES ($1, $2, now(), '{email_code}', now() + interval '1 day', now() + interval '2 days')`,
+        [subject, sessionHash]
+      );
+      const code = token();
+      const userCodeHash = randomBytes(32);
+      const unrelated = token();
+      await owner.query(
+        `INSERT INTO uts.device_codes (device_code_hash, user_code_hash, client_id, scopes, expires_at)
+       VALUES ($1, $2, 'kilo-cli', '{gateway:models.read}', now() + interval '5 minutes'),
+              ($3, $4, 'kilo-cli', '{gateway:models.read}', now() + interval '5 minutes')`,
+        [sha256(code), userCodeHash, sha256(unrelated), randomBytes(32)]
+      );
+      const oauth = await approvedDeviceCode(subject);
+      const move = (client: pg.Client) =>
+        client.query<{ outcome: string }>(
+          `SELECT outcome FROM uts.sync_primary_email('development', $1, $2, $3, 'system:test', 'web', 1, true)`,
+          [randomUUID(), subject, `new-${request.primary_email}`]
+        );
+      const approve = (client: pg.Client) =>
+        client.query<{ outcome: string }>(
+          `SELECT outcome FROM uts.decide_device_code('development', $1, $2, '192.0.2.10', true, true)`,
+          [userCodeHash, sessionHash]
+        );
+      const other = await db.connectAsOwner();
+      const otherPid = (await other.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
+        .rows[0].pid;
+      await owner.query('BEGIN');
+      let pending: Promise<pg.QueryResult<{ outcome: string }>> | undefined;
+      try {
+        const holderPid = (await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
+          .rows[0].pid;
+        if (first === 'move') {
+          expect((await move(owner)).rows).toEqual([{ outcome: 'applied' }]);
+          pending = approve(other);
+        } else {
+          expect((await approve(owner)).rows).toEqual([{ outcome: 'approved' }]);
+          pending = move(other);
+        }
+        let waiting = false;
+        for (let attempt = 0; attempt < 200 && !waiting; attempt += 1) {
+          waiting = (
+            await owner.query<{ waiting: boolean }>(
+              'SELECT $1::integer = ANY(pg_blocking_pids($2)) AS waiting',
+              [holderPid, otherPid]
+            )
+          ).rows[0].waiting;
+        }
+        expect(waiting).toBe(true);
+        await owner.query('COMMIT');
+      } finally {
+        await owner.query('ROLLBACK');
+        await pending;
+      }
+      expect((await pending)?.rows).toEqual([
+        { outcome: first === 'move' ? 'no_session' : 'applied' },
+      ]);
+      expect((await deviceExchange(code)).outcome).toBe('access_denied');
+      expect(
+        (
+          await owner.query(
+            'SELECT status::text, grant_id FROM uts.device_codes WHERE device_code_hash = $1',
+            [sha256(code)]
+          )
+        ).rows
+      ).toEqual([{ status: 'denied', grant_id: null }]);
+      expect(
+        (
+          await owner.query(
+            'SELECT status::text FROM uts.device_codes WHERE device_code_hash = $1',
+            [sha256(unrelated)]
+          )
+        ).rows
+      ).toEqual([{ status: 'pending' }]);
+      expect((await deviceExchange(oauth)).outcome).toBe('issued');
+    }
+  );
+
+  it('retires unredeemed email approvals and email-origin third-party refresh', async () => {
+    const request = importRequest();
+    const email = identity('email', request.primary_email);
+    request.verified_identities.push(imported(email));
+    const subject = request.app_user_id;
+    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+    const emailCode = await approvedDeviceCode(subject, 'email_code');
+    const oauthCode = await approvedDeviceCode(subject);
+    const clientId = await activeConsent(subject);
+    const family = await owner.query<{ id: string }>(
+      `INSERT INTO uts.third_party_grant_families (account_id, client_id, consent_id, scopes, auth_time, amr, expires_at)
+       SELECT consent.account_id, consent.client_id, consent.id, '{uts:probe.read}', now(), '{email_code}', now() + interval '1 day'
+       FROM uts.third_party_consents AS consent WHERE consent.account_id = $1 AND consent.client_id = $2 RETURNING id`,
+      [subject, clientId]
+    );
+    const tokenHash = randomBytes(32);
+    await owner.query(
+      `INSERT INTO uts.third_party_refresh_tokens (family_id, token_hash, idle_expires_at)
+       VALUES ($1, $2, now() + interval '1 day')`,
+      [family.rows[0].id, tokenHash]
+    );
+    const refresh = (current: Uint8Array, next: Uint8Array) =>
+      grants.refreshThirdParty({
+        environment,
+        clientId,
+        tokenHash: current,
+        newTokenHash: next,
+        scopes: null,
+        resources: null,
+      });
+    const rotated = randomBytes(32);
+    expect((await refresh(tokenHash, rotated)).outcome).toBe('issued');
+    const move = {
+      environment,
+      workload,
+      actor,
+      operationId: randomUUID(),
+      subject,
+      primaryEmail: `new-${request.primary_email}`,
+      sourceVersion: 2,
+      revokeEmailAccess: true,
+    } as const;
+    const applied = await subjects.syncPrimaryEmail(move);
+    expect(applied).toMatchObject({
+      outcome: 'applied',
+      feedEntries: expect.arrayContaining([
+        expect.objectContaining({ kind: 'third_party_family', id: family.rows[0].id }),
+      ]),
+    });
+    expect(await subjects.syncPrimaryEmail({ ...move, revokeEmailAccess: false })).toEqual({
+      ...applied,
+      outcome: 'already_applied',
+    });
+    expect((await deviceExchange(emailCode)).outcome).toBe('access_denied');
+    expect((await deviceExchange(oauthCode)).outcome).toBe('issued');
+    expect((await refresh(rotated, randomBytes(32))).outcome).toBe('invalid_grant');
+    expect(await removal(subject, email, 1)).toMatchObject({ outcome: 'already_applied' });
+    expect(await accountRow(subject)).toMatchObject({ status: 'active' });
+  });
+
   it.each([true, false])(
     'retires email-origin sessions before a later removal (retains another method: %s)',
     async retains => {
@@ -1951,7 +2098,10 @@ const device: DeviceContext = {
 };
 
 /** A device code the account approved from a fresh browser session; returns the device code. */
-async function approvedDeviceCode(accountId: string): Promise<string> {
+async function approvedDeviceCode(
+  accountId: string,
+  method: 'oauth' | 'email_code' = 'oauth'
+): Promise<string> {
   const code = token();
   const userCodeHash = randomBytes(32);
   expect(
@@ -1972,8 +2122,8 @@ async function approvedDeviceCode(accountId: string): Promise<string> {
   const cookie = token();
   await owner.query(
     `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
-     VALUES ($1, $2, now(), '{oauth}', now() + interval '14 days', now() + interval '29 days')`,
-    [accountId, sha256(cookie)]
+     VALUES ($1, $2, now(), ARRAY[$3::uts.auth_method], now() + interval '14 days', now() + interval '29 days')`,
+    [accountId, sha256(cookie), method]
   );
   expect(
     await signIn.decideDeviceCode({

@@ -940,7 +940,7 @@ function allowGitHubUserAuthorization(
   return repository.allowUserAuthorization && existing?.githubAuthSource !== 'installation';
 }
 
-/** Credential renewal must preserve the actor selected for this worktree. */
+/** Task credential renewal must preserve the actor selected for this worktree. */
 function requireSameGitHubIdentity(
   existing: ScmGrant | undefined,
   next: Pick<ScmGrant, 'author' | 'githubAppType' | 'githubAuthSource'>
@@ -1084,7 +1084,7 @@ export async function refreshScmCapability(
       ),
       ...(taskRef && taskGrant.success ? { githubTaskGrant: taskGrant.data } : {}),
     };
-    requireSameGitHubIdentity(existingScm, scm);
+    if (taskRef) requireSameGitHubIdentity(existingScm, scm);
   } else if (repository.type === 'gitlab') {
     const issued = await issueCloudAgentGitLabSessionCapability(env, {
       ...common,

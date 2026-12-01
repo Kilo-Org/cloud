@@ -1,4 +1,4 @@
-import { encodeBase64Url } from '@kilocode/uts-contracts';
+import { KILO_EXTENSION_RELEASE_REDIRECT_URIS, encodeBase64Url } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { authorizationCode, authorize, generateDeviceKey } from './uts-auth-wire';
 
@@ -102,6 +102,23 @@ describe('browser authorization', () => {
         new AbortController().signal
       )
     ).rejects.toMatchObject({ reason: 'browser' });
+  });
+
+  it('refuses the released artifact identity on the local stack', async () => {
+    const keys = await generateDeviceKey();
+    await Promise.all(
+      KILO_EXTENSION_RELEASE_REDIRECT_URIS.map(async release => {
+        const launchWebAuthFlow = vi.fn(matchingCallback);
+        await expect(
+          authorize(
+            { getRedirectURL: () => release, launchWebAuthFlow },
+            keys,
+            new AbortController().signal
+          )
+        ).rejects.toMatchObject({ reason: 'callback' });
+        expect(launchWebAuthFlow).not.toHaveBeenCalled();
+      })
+    );
   });
 
   it('does not launch a browser window for an abandoned sign-in', async () => {

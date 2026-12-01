@@ -5079,9 +5079,9 @@
     "topModels": "Principaux modèles",
     "topFeatures": "Principales fonctionnalités",
     "emptyTitle": "Aucune utilisation sur cette période",
-    "unavailableTitle": "Utilisation indisponible",
-    "unavailableDescription": "Le suivi de l'utilisation n'est pas configuré pour cet espace de travail. Contactez l'assistance si vous vous attendez à voir l'utilisation ici.",
     "orgSelfNotice": "Vous voyez votre propre utilisation dans cette organisation.",
+    "historyPartialNotice": "L'utilisation avant le {{date}} n'est pas encore disponible ; ces totaux peuvent donc être incomplets.",
+    "historyNotBuiltNotice": "L'historique d'utilisation n'est pas encore disponible.",
     "viewDetails": "Voir les détails d'utilisation",
     "orgSelfEntryTitle": "Votre utilisation"
   },

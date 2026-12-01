@@ -1,0 +1,144 @@
+import { NextRequest } from 'next/server';
+import { readBrowserAuthority, type BrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { readBrowserCohortLaunch } from '@/lib/auth/browser-session-cohort';
+import { GET as cohortStart } from './route';
+
+const APP = 'https://app.example.test';
+const SECRET = 'synthetic-cohort-secret';
+const SUBJECT = '2ad2e1dd-0a2b-4d71-8d33-6e6fb2a1c6f0';
+
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session');
+  return {
+    ...actual,
+    browserSessionSetup: () => ({
+      appOrigin: APP,
+      environment: 'staging',
+      issuer: `${APP}/issuer`,
+      redirectUri: `${APP}/api/auth/uts/callback`,
+      cookies: { session: '__Host-kilo-web-session', transaction: '__Host-kilo-web-tx' },
+    }),
+  };
+});
+
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
+  readBrowserAuthority: jest.fn(),
+}));
+
+jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
+  findUserById: jest.fn(),
+}));
+
+const authority = {
+  binding_hash: 'binding-fixture',
+  generation: 'd1d235bd-0ca4-46b0-bc85-074fcacbb2f3',
+  user_id: null,
+  family: null,
+  state: 'live',
+  reservation_hash: null,
+  reservation_action: null,
+  reservation_expires_at: null,
+  reservation_rotated: false,
+} as unknown as BrowserAuthority;
+
+function navigation(query: string, cookie?: string) {
+  return new NextRequest(`${APP}/api/auth/uts/cohort-start${query}`, {
+    headers: {
+      'sec-fetch-site': 'same-origin',
+      ...(cookie === undefined ? {} : { cookie }),
+    },
+  });
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  process.env.UTS_BROWSER_SESSIONS = 'on';
+  process.env.UTS_BROWSER_COHORT_KEY = SECRET;
+  delete process.env.UTS_BROWSER_SESSION_COHORT;
+  delete process.env.VERCEL;
+  delete process.env.VERCEL_ENV;
+  delete process.env.VERCEL_TARGET_ENV;
+  jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'unbound' });
+});
+
+afterEach(() => {
+  delete process.env.UTS_BROWSER_SESSIONS;
+  delete process.env.UTS_BROWSER_SESSION_COHORT;
+  delete process.env.UTS_BROWSER_COHORT_KEY;
+});
+
+test('with no stage it forwards to the start route unchanged', async () => {
+  const response = await cohortStart(navigation('?callbackPath=%2Fprofile'));
+  expect(response.status).toBe(303);
+  expect(response.headers.get('location')).toBe(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`);
+  expect(response.headers.getSetCookie()).toEqual([]);
+});
+
+test('a selected browser gets one attempt-bound launch and the signed assignment', async () => {
+  process.env.UTS_BROWSER_SESSION_COHORT = 'all';
+  const response = await cohortStart(navigation('?callbackPath=%2Fprofile'));
+  expect(response.status).toBe(303);
+  const location = new URL(response.headers.get('location') ?? '');
+  expect(location.pathname).toBe('/api/auth/uts/start');
+  const attempt = location.searchParams.get('attempt') ?? '';
+  expect(attempt).toHaveLength(43);
+  const cookies = response.headers.getSetCookie();
+  expect(cookies.some(value => value.startsWith('__Host-kilo-web-cohort='))).toBe(true);
+  const launch = cookies.find(value => value.startsWith(`__Host-kilo-web-cohort-start-${attempt}=`));
+  expect(launch).toBeDefined();
+  expect(
+    readBrowserCohortLaunch({
+      secure: true,
+      secret: SECRET,
+      cookieHeader: launch?.split(';')[0] ?? '',
+      attempt,
+    })
+  ).toMatchObject({ attempt, provider: null, returnPath: '/profile', subject: null });
+});
+
+test('an unselected browser is refused rather than given an unproved launch', async () => {
+  process.env.UTS_BROWSER_SESSION_COHORT = 'staff';
+  const forged = `__Host-kilo-web-cohort=${'a'.repeat(43)}`;
+  expect((await cohortStart(navigation('?callbackPath=%2F1', forged))).status).toBe(403);
+  expect(
+    (await cohortStart(navigation('?callbackPath=%2F2', forged))).headers.getSetCookie()
+  ).toEqual([]);
+});
+
+test('a verified staff browser is launched for its own subject', async () => {
+  process.env.UTS_BROWSER_SESSION_COHORT = 'staff';
+  jest.mocked(readBrowserAuthority).mockResolvedValue({
+    kind: 'current',
+    authority: { ...authority, user_id: SUBJECT },
+    credential: 'credential-fixture',
+  });
+  jest.mocked(findUserById).mockResolvedValue({ id: SUBJECT, is_admin: true } as never);
+  const response = await cohortStart(navigation('?callbackPath=%2Fprofile'));
+  expect(response.status).toBe(303);
+  const attempt = new URL(response.headers.get('location') ?? '').searchParams.get('attempt') ?? '';
+  const launch = response.headers
+    .getSetCookie()
+    .find(value => value.startsWith(`__Host-kilo-web-cohort-start-${attempt}=`));
+  expect(
+    readBrowserCohortLaunch({
+      secure: true,
+      secret: SECRET,
+      cookieHeader: launch?.split(';')[0] ?? '',
+      attempt,
+    })
+  ).toMatchObject({ subject: SUBJECT });
+});
+
+test('reauth, ambiguous paths and a missing cohort key are refused', async () => {
+  process.env.UTS_BROWSER_SESSION_COHORT = 'all';
+  expect(
+    (await cohortStart(navigation('?callbackPath=%2Fprofile&reauth=reference'))).status
+  ).toBe(403);
+  expect(
+    (await cohortStart(navigation('?callbackPath=%2Fprofile&callbackPath=%2Fprivate'))).status
+  ).toBe(400);
+  delete process.env.UTS_BROWSER_COHORT_KEY;
+  expect((await cohortStart(navigation('?callbackPath=%2Fprofile'))).status).toBe(503);
+});

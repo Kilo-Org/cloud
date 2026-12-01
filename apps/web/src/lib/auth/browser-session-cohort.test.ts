@@ -1,19 +1,25 @@
 import { createHash } from 'node:crypto';
 import {
   assignBrowserSessionCohort,
+  browserCohortAttemptId,
   browserCohortBucket,
   browserCohortCookieName,
   browserCohortLaunchCookieName,
+  browserCohortSubjectCookieName,
   browserSessionCohortStage,
+  clearedBrowserCohortSubject,
+  cohortSubjectCookie,
   mintBrowserCohortLaunch,
   readBrowserCohortId,
   readBrowserCohortLaunch,
+  readBrowserCohortSubject,
 } from './browser-session-cohort';
 
 const SECRET = 'synthetic-cohort-secret';
 const SECURE = true;
 const cookieName = browserCohortCookieName(SECURE);
-const launchName = browserCohortLaunchCookieName(SECURE);
+const STATE = 's'.repeat(43);
+const SUBJECT = '2ad2e1dd-0a2b-4d71-8d33-6e6fb2a1c6f0';
 
 function stage(value?: string) {
   return browserSessionCohortStage({
@@ -25,12 +31,23 @@ function stage(value?: string) {
 function idInBucket(canary: boolean): string {
   for (let counter = 0; ; counter += 1) {
     const id = createHash('sha256').update(`browser-${counter}`).digest('base64url');
-    if (browserCohortBucket(id) < 10 === canary) return id;
+    if ((browserCohortBucket(id) < 10) === canary) return id;
   }
 }
 
 function cookie(name: string, value: string) {
   return `${name}=${value}`;
+}
+
+function assign(stageValue: string, cookieHeader: string | null, staff = false, holder = false) {
+  return assignBrowserSessionCohort({
+    stage: stage(stageValue),
+    secure: SECURE,
+    cookieHeader,
+    secret: SECRET,
+    staff,
+    holder,
+  });
 }
 
 test('a stage needs both switches and only accepts the three rollout values', () => {
@@ -51,170 +68,171 @@ test('the bucket is stable, bounded and differs across browsers', () => {
   expect(browserCohortBucket(first)).toBe(browserCohortBucket(first));
   expect(browserCohortBucket(first)).toBeLessThan(10);
   expect(browserCohortBucket(idInBucket(false))).toBeGreaterThanOrEqual(10);
-  expect(readBrowserCohortId(cookie(cookieName, first), SECURE)).toBe(first);
+});
+
+test('an assignment is a signed id and a forged or edited value is refused', () => {
+  const assigned = assign('all', null);
+  expect(assigned.setCookie).toContain(cookieName);
+  const value = assigned.setCookie?.split(';')[0]?.split('=')[1] ?? '';
+  expect(readBrowserCohortId(cookie(cookieName, value), SECURE, SECRET)).toBe(assigned.id);
+  expect(readBrowserCohortId(cookie(cookieName, value), SECURE, 'another-secret')).toBeNull();
+  const [id, mac] = value.split('.');
+  expect(readBrowserCohortId(cookie(cookieName, `${idInBucket(true)}.${mac}`), SECURE, SECRET)).toBeNull();
+  expect(readBrowserCohortId(cookie(cookieName, idInBucket(true)), SECURE, SECRET)).toBeNull();
 });
 
 test('off and unset stages leave the browser untouched and on the legacy route', () => {
   for (const value of [undefined, 'off']) {
-    const assignment = assignBrowserSessionCohort({
-      stage: stage(value),
-      secure: SECURE,
-      cookieHeader: null,
-      staff: true,
-      holder: true,
-    });
-    expect(assignment).toEqual({ cohort: 'legacy', id: null });
+    expect(assign(value ?? 'off', null, true, true)).toEqual({ cohort: 'legacy', id: null });
   }
 });
 
 test('every stage assigns a stable server-side id exactly once', () => {
-  const assigned = assignBrowserSessionCohort({
-    stage: stage('canary'),
-    secure: SECURE,
-    cookieHeader: null,
-    staff: false,
-    holder: false,
-  });
+  const assigned = assign('canary', null);
   expect(assigned.id).not.toBeNull();
-  expect(assigned.setCookie).toContain(`${cookieName}=${assigned.id}`);
   expect(assigned.setCookie).toContain('HttpOnly');
   expect(assigned.setCookie).toContain('Secure');
-  const again = assignBrowserSessionCohort({
-    stage: stage('canary'),
-    secure: SECURE,
-    cookieHeader: `${cookieName}=${assigned.id}`,
-    staff: false,
-    holder: false,
-  });
+  const value = assigned.setCookie?.split(';')[0]?.split('=')[1] ?? '';
+  const again = assign('canary', cookie(cookieName, value));
   expect(again).toMatchObject({ id: assigned.id, cohort: assigned.cohort });
   expect(again.setCookie).toBeUndefined();
 });
 
 test('staff and an admitted holder choose UTS; canary follows the stable bucket', () => {
-  expect(
-    assignBrowserSessionCohort({
-      stage: stage('staff'),
-      secure: SECURE,
-      cookieHeader: null,
-      staff: true,
-      holder: false,
-    }).cohort
-  ).toBe('uts');
-  expect(
-    assignBrowserSessionCohort({
-      stage: stage('staff'),
-      secure: SECURE,
-      cookieHeader: null,
-      staff: false,
-      holder: false,
-    }).cohort
-  ).toBe('legacy');
-  expect(
-    assignBrowserSessionCohort({
-      stage: stage('staff'),
-      secure: SECURE,
-      cookieHeader: null,
-      staff: false,
-      holder: true,
-    }).cohort
-  ).toBe('uts');
-  expect(
-    assignBrowserSessionCohort({
-      stage: stage('canary'),
-      secure: SECURE,
-      cookieHeader: cookie(cookieName, idInBucket(true)),
-      staff: false,
-      holder: false,
-    }).cohort
-  ).toBe('uts');
-  expect(
-    assignBrowserSessionCohort({
-      stage: stage('canary'),
-      secure: SECURE,
-      cookieHeader: cookie(cookieName, idInBucket(false)),
-      staff: false,
-      holder: false,
-    }).cohort
-  ).toBe('legacy');
-  expect(
-    assignBrowserSessionCohort({
-      stage: stage('all'),
-      secure: SECURE,
-      cookieHeader: null,
-      staff: false,
-      holder: false,
-    }).cohort
-  ).toBe('uts');
+  expect(assign('staff', null, true).cohort).toBe('uts');
+  expect(assign('staff', null, false).cohort).toBe('legacy');
+  expect(assign('staff', null, false, true).cohort).toBe('uts');
+  const inside = assign('canary', null);
+  const insideValue = inside.setCookie?.split(';')[0]?.split('=')[1] ?? '';
+  expect(assign('canary', cookie(cookieName, insideValue)).cohort).toBe(inside.cohort);
+  const outsideId = idInBucket(false);
+  const outsideCookie = assign('canary', null);
+  const outsideValue = outsideCookie.setCookie?.split(';')[0]?.split('=')[1] ?? '';
+  expect(outsideValue.startsWith(outsideId)).toBe(false);
+  expect(assign('canary', cookie(cookieName, outsideValue)).cohort).toBe(outsideCookie.cohort);
+  expect(assign('all', null).cohort).toBe('uts');
 });
 
-test('a launch proof round-trips and binds id, subject and return path', () => {
+test('each launch proof is one attempt and binds id, provider, subject and return path', () => {
   const cohortId = idInBucket(true);
+  const first = browserCohortAttemptId();
+  const second = browserCohortAttemptId();
+  expect(first).not.toBe(second);
   const minted = mintBrowserCohortLaunch({
     secure: SECURE,
     secret: SECRET,
+    attempt: first,
     cohortId,
-    subject: null,
+    subject: SUBJECT,
+    provider: 'github',
     returnPath: '/users/after-sign-in?callbackPath=%2Fprofile',
   });
   const header = minted.slice(0, minted.indexOf(';'));
-  const [name, value] = header.split('=');
-  expect(name).toBe(launchName);
-  expect(readBrowserCohortLaunch({ secure: SECURE, secret: SECRET, cookieHeader: header })).toEqual(
-    {
-      cohortId,
-      subject: null,
-      returnPath: '/users/after-sign-in?callbackPath=%2Fprofile',
-    }
-  );
+  expect(header.startsWith(`${browserCohortLaunchCookieName(SECURE, first)}=`)).toBe(true);
+  expect(
+    readBrowserCohortLaunch({ secure: SECURE, secret: SECRET, cookieHeader: header, attempt: first })
+  ).toEqual({
+    attempt: first,
+    cohortId,
+    subject: SUBJECT,
+    provider: 'github',
+    returnPath: '/users/after-sign-in?callbackPath=%2Fprofile',
+  });
+  // Another attempt name never reads this proof, so two tabs cannot overwrite each other.
   expect(
     readBrowserCohortLaunch({
       secure: SECURE,
       secret: SECRET,
       cookieHeader: header,
+      attempt: second,
+    })
+  ).toBeNull();
+  expect(
+    readBrowserCohortLaunch({
+      secure: SECURE,
+      secret: SECRET,
+      cookieHeader: header,
+      attempt: first,
       now: Date.now() + 601_000,
     })
   ).toBeNull();
   expect(
-    readBrowserCohortLaunch({ secure: SECURE, secret: 'another-secret', cookieHeader: header })
+    readBrowserCohortLaunch({
+      secure: SECURE,
+      secret: 'another-secret',
+      cookieHeader: header,
+      attempt: first,
+    })
   ).toBeNull();
   expect(
     readBrowserCohortLaunch({
       secure: SECURE,
       secret: SECRET,
       cookieHeader: `${header}; ${header}`,
-    })
-  ).toBeNull();
-  const [, signature] = value.split('.');
-  const tampered = Buffer.from(
-    JSON.stringify({
-      v: 1,
-      e: Math.floor(Date.now() / 1000) + 60,
-      i: idInBucket(false),
-      s: null,
-      p: '/users/after-sign-in?callbackPath=%2Fprofile',
-    })
-  ).toString('base64url');
-  expect(
-    readBrowserCohortLaunch({
-      secure: SECURE,
-      secret: SECRET,
-      cookieHeader: `${launchName}=${tampered}.${signature}`,
+      attempt: first,
     })
   ).toBeNull();
 });
 
-test('a staff launch proof carries the intended subject', () => {
-  const subject = '2ad2e1dd-0a2b-4d71-8d33-6e6fb2a1c6f0';
-  const minted = mintBrowserCohortLaunch({
-    secure: false,
-    secret: SECRET,
-    cohortId: idInBucket(true),
-    subject,
-    returnPath: '/users/after-sign-in',
-  });
-  const header = minted.slice(0, minted.indexOf(';'));
-  expect(header.startsWith(`${browserCohortLaunchCookieName(false)}=`)).toBe(true);
+test('two attempt proofs live side by side in one browser', () => {
+  const cohortId = idInBucket(true);
+  const first = browserCohortAttemptId();
+  const second = browserCohortAttemptId();
+  const mint = (attempt: string, returnPath: string) =>
+    mintBrowserCohortLaunch({
+      secure: SECURE,
+      secret: SECRET,
+      attempt,
+      cohortId,
+      subject: null,
+      provider: null,
+      returnPath,
+    }).split(';')[0] ?? '';
+  const header = `${mint(first, '/one')}; ${mint(second, '/two')}`;
   expect(
-    readBrowserCohortLaunch({ secure: false, secret: SECRET, cookieHeader: header })
-  ).toMatchObject({ subject, returnPath: '/users/after-sign-in' });
+    readBrowserCohortLaunch({ secure: SECURE, secret: SECRET, cookieHeader: header, attempt: first })
+  ).toMatchObject({ returnPath: '/one' });
+  expect(
+    readBrowserCohortLaunch({
+      secure: SECURE,
+      secret: SECRET,
+      cookieHeader: header,
+      attempt: second,
+    })
+  ).toMatchObject({ returnPath: '/two' });
+});
+
+test('the expected subject is signed per transaction state and clears', () => {
+  const minted = cohortSubjectCookie({ secure: SECURE, secret: SECRET, state: STATE, subject: SUBJECT });
+  const header = minted.slice(0, minted.indexOf(';'));
+  expect(header.startsWith(`${browserCohortSubjectCookieName(SECURE, STATE)}=`)).toBe(true);
+  expect(
+    readBrowserCohortSubject({ secure: SECURE, secret: SECRET, cookieHeader: header, state: STATE })
+  ).toBe(SUBJECT);
+  expect(
+    readBrowserCohortSubject({
+      secure: SECURE,
+      secret: SECRET,
+      cookieHeader: header,
+      state: 't'.repeat(43),
+    })
+  ).toBeNull();
+  expect(
+    readBrowserCohortSubject({
+      secure: SECURE,
+      secret: SECRET,
+      cookieHeader: header,
+      state: STATE,
+      now: Date.now() + 601_000,
+    })
+  ).toBeNull();
+  expect(
+    readBrowserCohortSubject({
+      secure: SECURE,
+      secret: 'another-secret',
+      cookieHeader: header,
+      state: STATE,
+    })
+  ).toBeNull();
+  expect(clearedBrowserCohortSubject(SECURE, STATE)).toContain('Max-Age=0');
 });

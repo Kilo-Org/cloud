@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import AppleProvider from 'next-auth/providers/apple';
 import { decode, encode } from 'next-auth/jwt';
@@ -81,6 +81,7 @@ beforeEach(() => {
   jest.resetAllMocks();
   stored = new Map();
   process.env.UTS_BROWSER_SESSIONS = 'on';
+  process.env.UTS_BROWSER_COHORT_KEY = 'synthetic-cohort-secret';
   delete process.env.UTS_BROWSER_SESSION_COHORT;
   delete process.env.UTS_GUIDED_ACCOUNT_MIGRATION;
   delete process.env.VERCEL;
@@ -591,8 +592,15 @@ const cohortId = (inside: boolean) => {
     if (browserCohortBucket(id) < 10 === inside) return id;
   }
 };
-const cohortCookie = (inside = true) => `${browserCohortCookieName(true)}=${cohortId(inside)}`;
-const launchName = browserCohortLaunchCookieName(true);
+const cohortCookie = (inside = true) => {
+  const id = cohortId(inside);
+  return `${browserCohortCookieName(true)}=${id}.${createHmac('sha256', 'synthetic-cohort-secret')
+    .update(`kilo-web browser cohort v1:${id}`)
+    .digest('base64url')}`;
+};
+const launchCookie = (response: Response) =>
+  response.headers.getSetCookie().find(value => value.startsWith('__Host-kilo-web-cohort-start-'));
+const attemptOf = (cookie: string) => cookie.split('=')[0]?.replace('__Host-kilo-web-cohort-start-', '') ?? '';
 
 test('a cohort stage starts an eligible OAuth sign-in through UTS once, with a bound proof', async () => {
   process.env.UTS_BROWSER_SESSION_COHORT = 'all';
@@ -615,19 +623,25 @@ test('a cohort stage starts an eligible OAuth sign-in through UTS once, with a b
   expect(target.searchParams.getAll('callbackPath')).toEqual([
     '/users/after-sign-in?callbackPath=%2Fprofile',
   ]);
-  const [assigned, launch] = response.headers.getSetCookie();
-  expect(assigned?.startsWith(`${browserCohortCookieName(true)}=`)).toBe(true);
-  expect(launch?.startsWith(`${launchName}=`)).toBe(true);
-  const id = assigned?.split(';')[0]?.split('=')[1];
+  const assigned = response.headers
+    .getSetCookie()
+    .find(value => value.startsWith('__Host-kilo-web-cohort='));
+  const launch = launchCookie(response);
+  if (assigned === undefined || launch === undefined) throw new Error('Missing routing cookies');
+  const attempt = target.searchParams.get('attempt') ?? '';
+  expect(attempt).toBe(attemptOf(launch));
   expect(
     readBrowserCohortLaunch({
       secure: true,
       secret: 'synthetic-cohort-secret',
-      cookieHeader: launch?.split(';')[0] ?? '',
+      cookieHeader: launch.split(';')[0] ?? '',
+      attempt,
     })
   ).toEqual({
-    cohortId: id,
+    attempt,
+    cohortId: assigned.split(';')[0]?.split('=')[1]?.split('.')[0],
     subject: null,
+    provider: 'google',
     returnPath: '/users/after-sign-in?callbackPath=%2Fprofile',
   });
 });
@@ -711,7 +725,7 @@ test('a verified staff browser takes the staff cohort and a demoted one does not
   );
   expect(demoted.status).toBe(200);
   expect([...stored.values()].map(row => row.facts)).toEqual([
-    expect.objectContaining({ provider: 'google', cohort: 'legacy' }),
+    expect.objectContaining({ provider: 'google', cohort: 'legacy', cohortId: expect.any(String) }),
   ]);
 });
 

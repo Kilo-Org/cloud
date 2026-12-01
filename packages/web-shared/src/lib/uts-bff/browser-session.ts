@@ -497,7 +497,18 @@ export async function completeBrowserSignIn(
     code: string,
     reauth?: true
   ) => Promise<
-    | { kind: 'ready'; priorCookieHeader: string | null; scoped?: boolean; reauthSubject?: string }
+    | {
+        kind: 'ready';
+        priorCookieHeader: string | null;
+        scoped?: boolean;
+        reauthSubject?: string;
+        /**
+         * The subject the launch was issued for (design 5.5, D136 cohort launches). A fresh
+         * callback whose verified subject is another account is refused and its new handle ends
+         * before any authority is published.
+         */
+        expectedSubject?: string;
+      }
     | { kind: 'retry' }
     | { kind: 'stale' }
   >
@@ -599,6 +610,28 @@ export async function completeBrowserSignIn(
     };
   }
   const { handle, session } = exchange.value;
+  const expectedSubject = reservation?.expectedSubject;
+  if (
+    reauthSubject === undefined &&
+    expectedSubject !== undefined &&
+    session.subject !== expectedSubject
+  ) {
+    // A launch for one subject cannot enrol another: end the new handle and leave the browser's
+    // existing session cookie and generation exactly as they were.
+    const ended = await setup.client.endSession(handle);
+    if (ended.kind !== 'ok' && ended.kind !== 'invalid_session') {
+      return retry(
+        'session_end_unavailable',
+        ended.kind === 'retryable' ? ended.retryAfterSeconds : null
+      );
+    }
+    return {
+      kind: 'failed',
+      reason: 'account_refused',
+      code: 'launch_subject_mismatch',
+      setCookies: [clearTransaction],
+    };
+  }
   if (reauthSubject !== undefined && session.subject !== reauthSubject) {
     return {
       kind: 'failed',

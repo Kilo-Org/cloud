@@ -9,13 +9,6 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isSameOriginNavigation } from '@/lib/auth/same-origin';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
-import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
-import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import {
-  browserSessionCohortStage,
-  readBrowserCohortId,
-  readBrowserCohortLaunch,
-} from '@/lib/auth/browser-session-cohort';
 import {
   browserReservationIsLive,
   createBrowserBinding,
@@ -25,32 +18,38 @@ import {
   storeBrowserContinuation,
   type BrowserAuthorityRead,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import {
+  browserSessionCohortSecret,
+  browserSessionCohortStage,
+  browserSessionStaffSubject,
+  cohortSubjectCookie,
+  readBrowserCohortId,
+  readBrowserCohortLaunch,
+  type BrowserCohortLaunch,
+} from '@/lib/auth/browser-session-cohort';
+
+const ATTEMPT_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
 /**
- * Starts a UTS browser sign-in (design 5.5): a new PKCE transaction in an HTTP-only cookie, then a
- * 303 to the environment's UTS authorization endpoint. 404 wherever `UTS_BROWSER_SESSIONS` is
- * off. Only a navigation the app started (or a typed URL) on the origin of the registered callback
- * may start one, since the transaction cookie must come back to that callback. `callbackPath` names
- * the app page to return to; anything that is not a page path returns to `/`.
+ * While a cohort stage is on, a fresh launch carries the one attempt proof the sign-in flow minted
+ * for it: the same signed browser id, the exact return path and, for a staff browser, the intended
+ * subject. A direct or forged launch has none of these and is refused, so the stage cannot be
+ * bypassed. Reauth and recovery launches are independent of the cohort and never take this route.
  */
-/**
- * While a cohort stage is on, a fresh launch carries the proof the sign-in flow minted for it: the
- * same browser id, the exact return path and, for a staff browser, the intended subject. A direct
- * or forged launch has none of these and is refused, so the stage cannot be bypassed. Reauth and
- * recovery launches are independent of the cohort and never take this route.
- */
-async function cohortLaunchSubject(
+async function cohortLaunch(
   request: NextRequest,
   secure: boolean,
   cookieHeader: string | null,
-  selected: BrowserAuthorityRead
-): Promise<{ subject: string | null } | null> {
-  const launch = readBrowserCohortLaunch({
-    secure,
-    secret: await readNextAuthSecret(),
-    cookieHeader,
-  });
-  const cohortId = readBrowserCohortId(cookieHeader, secure);
+  selected: BrowserAuthorityRead,
+  secret: string
+): Promise<BrowserCohortLaunch | null> {
+  const attempts = request.nextUrl.searchParams.getAll('attempt');
+  const [attempt] = attempts;
+  if (attempts.length !== 1 || attempt === undefined || !ATTEMPT_PATTERN.test(attempt)) {
+    return null;
+  }
+  const launch = readBrowserCohortLaunch({ secure, secret, cookieHeader, attempt });
+  const cohortId = readBrowserCohortId(cookieHeader, secure, secret);
   const returnPaths = request.nextUrl.searchParams.getAll('callbackPath');
   const identity = selected.kind === 'current' ? selected.authority.user_id : null;
   if (
@@ -63,13 +62,19 @@ async function cohortLaunchSubject(
   ) {
     return null;
   }
-  if (launch.subject !== null) {
-    const subject = await findUserById(launch.subject).catch(() => undefined);
-    if (subject?.is_admin !== true) return null;
+  if (launch.subject !== null && (await browserSessionStaffSubject(launch.subject)) === null) {
+    return null;
   }
-  return { subject: launch.subject };
+  return launch;
 }
 
+/**
+ * Starts a UTS browser sign-in (design 5.5): a new PKCE transaction in an HTTP-only cookie, then a
+ * 303 to the environment's UTS authorization endpoint. 404 wherever `UTS_BROWSER_SESSIONS` is
+ * off. Only a navigation the app started (or a typed URL) on the origin of the registered callback
+ * may start one, since the transaction cookie must come back to that callback. `callbackPath` names
+ * the app page to return to; anything that is not a page path returns to `/`.
+ */
 export async function GET(request: NextRequest): Promise<Response> {
   const reauth = request.nextUrl.searchParams.getAll('reauth');
   const setup = browserSessionSetup();
@@ -88,6 +93,7 @@ export async function GET(request: NextRequest): Promise<Response> {
   const cookieHeader = request.headers.get('cookie');
   let expiryCookies: readonly string[] = [];
   let started: { location: string; setCookie: string } | undefined;
+  let subjectCookie: string | undefined;
   try {
     const selected = await readBrowserAuthority(cookieHeader, secure);
     if (reauth.length > 0 && selected.kind === 'unavailable') {
@@ -110,12 +116,19 @@ export async function GET(request: NextRequest): Promise<Response> {
       });
     }
     const cohortStage = reauth.length === 0 ? browserSessionCohortStage() : 'off';
-    const launch =
-      cohortStage === 'off'
-        ? null
-        : await cohortLaunchSubject(request, secure, cookieHeader, selected);
-    if (cohortStage !== 'off' && launch === null) {
-      return browserSessionResponse({ status: 403, text: 'Start the sign-in from the app.' });
+    const cohortSecret = cohortStage === 'off' ? null : await browserSessionCohortSecret();
+    let launch: BrowserCohortLaunch | null = null;
+    if (cohortStage !== 'off') {
+      if (cohortSecret === null) {
+        return browserSessionResponse({
+          status: 503,
+          text: 'A new sign-in is unavailable. Your current session has not ended.',
+        });
+      }
+      launch = await cohortLaunch(request, secure, cookieHeader, selected, cohortSecret);
+      if (launch === null) {
+        return browserSessionResponse({ status: 403, text: 'Start the sign-in from the app.' });
+      }
     }
     if (isAppOriginRequest(setup, request, new URL(request.url))) {
       expiryCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
@@ -159,16 +172,28 @@ export async function GET(request: NextRequest): Promise<Response> {
       }
       const state = new URL(pending.location).searchParams.get('state');
       if (state !== null) {
+        const facts = {
+          ...(launch?.subject == null ? {} : { expected_subject: launch.subject }),
+          ...(launch?.provider == null ? {} : { selected_provider: launch.provider }),
+        };
         await storeBrowserContinuation(
           state,
           authority,
           {
             kind: 'uts_start',
             ...(reauth.length === 0 ? {} : { user_id: authority.user_id }),
-            ...(launch?.subject == null ? {} : { facts: { expected_subject: launch.subject } }),
+            ...(Object.keys(facts).length === 0 ? {} : { facts }),
           },
           600
         );
+        if (launch?.subject != null && cohortSecret !== null) {
+          subjectCookie = cohortSubjectCookie({
+            secure,
+            secret: cohortSecret,
+            state,
+            subject: launch.subject,
+          });
+        }
         started = pending;
       }
     }
@@ -185,7 +210,11 @@ export async function GET(request: NextRequest): Promise<Response> {
       : {
           status: 303,
           location: started.location,
-          setCookies: [started.setCookie, ...expiryCookies],
+          setCookies: [
+            started.setCookie,
+            ...(subjectCookie === undefined ? [] : [subjectCookie]),
+            ...expiryCookies,
+          ],
         }
   );
 }

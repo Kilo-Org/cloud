@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { createHash } from 'node:crypto';
+import { cohortSubjectCookie } from '@/lib/auth/browser-session-cohort';
 import { GET } from './route';
 import { completeBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { recordAuthEvent } from '@/lib/auth/auth-audit';
@@ -53,16 +54,23 @@ let authority: BrowserAuthority;
 let proof: BrowserContinuation | undefined;
 let issuer: 'retry' | 'terminal';
 
-function callback(chosenCode = code) {
+function callback(chosenCode = code, cookieHeader?: string) {
   return GET(
     new NextRequest(
-      `https://app.example.test/api/auth/uts/callback?${new URLSearchParams({ code: chosenCode, state })}`
+      `https://app.example.test/api/auth/uts/callback?${new URLSearchParams({ code: chosenCode, state })}`,
+      cookieHeader === undefined ? undefined : { headers: { cookie: cookieHeader } }
     )
   );
 }
 
+let lastReservation: unknown;
+const cohortSecret = 'synthetic-cohort-secret';
+const launchedSubject = '2ad2e1dd-0a2b-4d71-8d33-6e6fb2a1c6f0';
+
 beforeEach(() => {
   jest.resetAllMocks();
+  process.env.UTS_BROWSER_COHORT_KEY = cohortSecret;
+  lastReservation = undefined;
   jest.mocked(recordAuthEvent).mockResolvedValue(undefined);
   issuer = 'retry';
   authority = initial;
@@ -91,6 +99,7 @@ beforeEach(() => {
     .mockImplementation(async (_setup, request, _admit, reserve) => {
       const actualCode = new URL(request.url).searchParams.get('code') ?? '';
       const reserved = await reserve?.(state, actualCode);
+      lastReservation = reserved;
       if (reserved?.kind === 'stale')
         return { kind: 'restart', reason: 'stale_authority', setCookies: [] };
       if (reserved?.kind !== 'ready')
@@ -183,4 +192,45 @@ test.each(['signed_in', 'failed'] as const)('issuer %s audit carries outcome onl
           failureReason: 'account_blocked',
         }
   );
+});
+
+test('a launched subject is carried to the reservation and cleared after the answer', async () => {
+  proof = { ...startProof, facts: { expected_subject: launchedSubject } } as BrowserContinuation;
+  const cookie = cohortSubjectCookie({
+    secure: true,
+    secret: cohortSecret,
+    state,
+    subject: launchedSubject,
+  }).split(';')[0];
+  const response = await callback(code, cookie ?? '');
+  expect(lastReservation).toMatchObject({ kind: 'ready', expectedSubject: launchedSubject });
+  expect(response.headers.getSetCookie().some(value => value.includes('kilo-web-cohort-subject'))).toBe(
+    true
+  );
+});
+
+test('a binding without its signed subject cookie is stale before any exchange', async () => {
+  proof = { ...startProof, facts: { expected_subject: launchedSubject } } as BrowserContinuation;
+  const response = await callback();
+  expect(lastReservation).toEqual({ kind: 'stale' });
+  expect(response.status).toBe(400);
+});
+
+test('a resumed callback with its continued attempt consumed keeps the subject', async () => {
+  proof = undefined;
+  const cookie = cohortSubjectCookie({
+    secure: true,
+    secret: cohortSecret,
+    state,
+    subject: launchedSubject,
+  }).split(';')[0];
+  const operation = createHash('sha256').update(state).update('\0').update(code).digest('hex');
+  authority = {
+    ...initial,
+    reservation_hash: createHash('sha256').update(operation).digest('hex'),
+    reservation_action: 'issue',
+    reservation_expires_at: '2099-01-01T00:00:00Z',
+  };
+  await callback(code, cookie ?? '');
+  expect(lastReservation).toMatchObject({ kind: 'ready', expectedSubject: launchedSubject });
 });

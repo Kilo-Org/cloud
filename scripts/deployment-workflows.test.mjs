@@ -4468,7 +4468,7 @@ test('pinned Worker validation runs before mint and rejects invalid dispatch inp
   }
 });
 
-/** Zone ids of the committed production routes and custom domains. */
+/** Zone ids of the committed routes and custom domains. */
 const ROUTE_ZONE_IDS = {
   'kiloapps.io': '9f7103cbcadbe93a052c120f231e8507',
   'kiloapps.ai': '1417bcc629d528e478b1da6615ea3799',
@@ -4497,6 +4497,36 @@ test('ci-deploy-cloud covers exactly the zones of production routes and custom d
   }
   assert.deepEqual([...grant.zones].sort(), [...zones].sort());
   assert.deepEqual([...grant.intendedRoutes].sort(), [...intendedRoutes].sort());
+});
+
+test('ci-deploy-cloud-staging reads only the zones of staging custom domains', () => {
+  const policy = load(
+    readFileSync(
+      new URL('../services/sts/policy/ci-deploy-cloud-staging.yaml', import.meta.url),
+      'utf8'
+    )
+  );
+  const [grant] = policy.dynamic;
+  const routes = deployableWorkers().flatMap(({ config }) => {
+    const staging = config.env?.staging;
+    return [...(staging?.routes ?? []), ...(staging?.route === undefined ? [] : [staging.route])];
+  });
+  assert.ok(routes.length > 0, 'staging custom domains were read');
+  const zones = new Set(
+    routes.map(route => {
+      assert.ok(route.custom_domain === true, `${route.pattern} must not publish a zone route`);
+      assert.ok(
+        Object.hasOwn(ROUTE_ZONE_IDS, route.zone_name),
+        `${route.pattern} names a pinned zone`
+      );
+      return ROUTE_ZONE_IDS[route.zone_name];
+    })
+  );
+  assert.deepEqual([...grant.zones].sort(), [...zones].sort());
+  assert.deepEqual(
+    grant.permissionGroups.filter(group => group.scope === 'zone').map(group => group.name),
+    ['Workers Routes Read', 'Zone Read']
+  );
 });
 
 const WORKER_DEPLOY_JOBS = [

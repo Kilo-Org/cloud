@@ -56,9 +56,14 @@ export async function POST(request: NextRequest) {
       }
     );
   }
-  const target = new URL(MOVE_ACCOUNT_PATH, request.url);
-  if (result.kind !== 'view') target.searchParams.set('result', result.kind);
-  const response = NextResponse.redirect(target, { status: 303, headers });
+  const location =
+    result.kind === 'view'
+      ? MOVE_ACCOUNT_PATH
+      : `${MOVE_ACCOUNT_PATH}?${new URLSearchParams({ result: result.kind })}`;
+  const response = new NextResponse(null, {
+    status: 303,
+    headers: { ...headers, Location: location },
+  });
   if (discardReceipt) response.cookies.set(name, '', { ...options, maxAge: 0 });
   return response;
 }

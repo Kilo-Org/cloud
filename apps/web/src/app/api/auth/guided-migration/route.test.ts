@@ -34,7 +34,7 @@ afterEach(() => jest.restoreAllMocks());
 
 it('does not let a submitted receipt act as a browser completion cookie', async () => {
   const response = await POST(claim(web));
-  expect(new URL(response.headers.get('Location') ?? '').searchParams.get('result')).toBe('failed');
+  expect(response.headers.get('Location')).toBe('/users/move-account?result=failed');
   expect(handleAction).not.toHaveBeenCalled();
 });
 
@@ -44,7 +44,7 @@ it('passes only the cookie receipt to the authenticated claim and expires it', a
   expect(response.headers.get('Set-Cookie')).toMatch(
     /kilo-guided-completion=;.*Max-Age=0;.*HttpOnly/i
   );
-  expect(response.headers.get('Location')).toBe(`${web}/users/move-account`);
+  expect(response.headers.get('Location')).toBe('/users/move-account');
 });
 
 it('cannot spend a receipt through a cross-origin mutation', async () => {

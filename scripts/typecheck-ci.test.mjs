@@ -286,6 +286,9 @@ const UNCACHED_INSTALL_JOBS = new Set([
   // Its node_modules trees run in a job that holds an STS bundle, so no shared
   // cache another workflow can write feeds them.
   'cloud-agent-e2e.yml:build',
+  // The pin job runs Wrangler with an STS token. Fetch its lockfile-pinned tools
+  // without trusting dependency caches another workflow can write.
+  'deploy-workers.yml:deploy-pinned-version',
 ]);
 test('every workflow install job restores a pnpm dependency cache', () => {
   const directory = new URL('../.github/workflows/', import.meta.url);

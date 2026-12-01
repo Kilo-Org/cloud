@@ -210,7 +210,7 @@ export async function loadUtsAccountSnapshot(
       }
       const authority = await readUserAuthorityVersion(tx, user.id);
       if (authority?.deleted)
-        return { outcome: 'no_available_account', reason: 'account_deleting' };
+        return { outcome: 'no_available_account', reason: 'account_deleted' } as const;
       const primaryEmail = getDeliveredEmailAddress(user.google_user_email);
       const domain = getLowerDomainFromEmail(primaryEmail);
       // A one-time import cannot reproduce the authority of an SSO-managed account.

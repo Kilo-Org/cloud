@@ -15,7 +15,6 @@ import { AuditLog } from '../audit/log';
 import { scanDuplicateValues } from '../bundle/duplicate-values';
 import {
   acceptFolderRead,
-  FolderCopySchema,
   resolveWorkloadSecrets,
   sharedReferenceTargets,
   type FolderCopy,
@@ -31,7 +30,7 @@ import {
   SNAPSHOT_FILL_MAX_AGE_MS,
   WEBHOOK_MERGE_WINDOW_MS,
 } from '../constants';
-import { createEncryptionKey, openJson, sealJson, type SealedPayload } from '../crypto/aes';
+import { createEncryptionKey } from '../crypto/aes';
 import { loadOrCreateKey } from '../crypto/key-store';
 import * as schema from '../db/refresher-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
@@ -44,7 +43,8 @@ import {
   type Policy,
   type SecretAliases,
 } from '../policy/schema';
-import type { FillResult, WorkloadBundle } from '../types';
+import { legacyBundle, type FillResult, type WorkloadBundle } from '../types';
+import * as snapshots from './refresher/snapshots';
 import { getBundleStub, getSignerStub } from './stubs';
 
 type RefresherDatabase = DrizzleSqliteDODatabase<typeof schema>;
@@ -330,8 +330,11 @@ export class RefresherDO extends DurableObject<Env> {
     const copies = new Map<ManagerFolder, FolderCopy>();
     let targets: ReadonlyMap<string, ManagerEntry> | undefined;
     const refusals: Array<RefusedReference & { keptLastGood: boolean }> = [];
-    const writes: { folder: ManagerFolder; etag: string | null; sealed: SealedPayload | null }[] =
-      [];
+    const writes: {
+      folder: ManagerFolder;
+      etag: string | null;
+      sealed: snapshots.SealedCopy | null;
+    }[] = [];
     for (const [folder, outcome] of reads) {
       const previous = stored.get(folder) ?? null;
       const { copy, newlyRefused } = acceptFolderRead(
@@ -357,7 +360,7 @@ export class RefresherDO extends DurableObject<Env> {
         sealed:
           outcome.status === 'unchanged' && copy === outcome.copy
             ? null
-            : await sealJson(key, copy),
+            : await snapshots.sealCopy(key, copy),
       });
     }
     const shared = copies.get('/shared') ?? EMPTY_FOLDER;
@@ -376,12 +379,13 @@ export class RefresherDO extends DurableObject<Env> {
         } else {
           this.#db
             .insert(schema.managerFolder)
-            .values({ folder, etag, fetchedAt: startedAt, ...sealed })
+            .values({ folder, etag, fetchedAt: startedAt, ...sealed.canonical })
             .onConflictDoUpdate({
               target: schema.managerFolder.folder,
-              set: { etag, fetchedAt: startedAt, ...sealed },
+              set: { etag, fetchedAt: startedAt, ...sealed.canonical },
             })
             .run();
+          snapshots.writeSidecar(this.ctx.storage.kv, folder, sealed.sidecar);
         }
       }
       if (ciCopy !== undefined) this.#saveCiShared(true);
@@ -419,16 +423,21 @@ export class RefresherDO extends DurableObject<Env> {
   }
 
   #saveCiShared(replace: boolean): void {
-    // Copy the existing ciphertext, not a second encryption of the folder.
-    this.ctx.storage.sql.exec(
-      `INSERT INTO manager_folder (folder, etag, fetched_at, iv, ciphertext)
-       SELECT ?, NULL, fetched_at, iv, ciphertext FROM manager_folder
-       WHERE folder = '/shared' AND fetched_at = (SELECT fetched_at FROM manager_folder WHERE folder = '/ci')
-       ON CONFLICT (folder) DO UPDATE SET fetched_at = excluded.fetched_at,
-         iv = excluded.iv, ciphertext = excluded.ciphertext WHERE ?`,
-      schema.CI_SHARED_SNAPSHOT,
-      replace ? 1 : 0
-    );
+    // Copy both pieces of the existing snapshot, rather than resealing the folder.
+    const saved = this.ctx.storage.sql
+      .exec(
+        `INSERT INTO manager_folder (folder, etag, fetched_at, iv, ciphertext)
+         SELECT ?, NULL, fetched_at, iv, ciphertext FROM manager_folder
+         WHERE folder = '/shared' AND fetched_at = (SELECT fetched_at FROM manager_folder WHERE folder = '/ci')
+         ON CONFLICT (folder) DO UPDATE SET fetched_at = excluded.fetched_at,
+           iv = excluded.iv, ciphertext = excluded.ciphertext WHERE ? RETURNING folder`,
+        schema.CI_SHARED_SNAPSHOT,
+        replace ? 1 : 0
+      )
+      .toArray();
+    if (saved.length > 0) {
+      snapshots.pairSharedSidecar(this.ctx.storage.kv, schema.CI_SHARED_SNAPSHOT);
+    }
   }
 
   #failedRead(
@@ -541,9 +550,10 @@ export class RefresherDO extends DurableObject<Env> {
         // A CI policy before the first `/ci` read that succeeded: its object keeps what it has.
         if (bundle === null) return;
         try {
+          const { bundle: snapshot, provenance } = legacyBundle(bundle);
           const result = await withDORetry(
             () => getBundleStub(this.env, this.#config, policy.workload),
-            async stub => await stub.putBundle(bundle),
+            async stub => await stub.putBundle(snapshot, provenance),
             'sts.bundle.put'
           );
           if (result.status === 'mismatch') {
@@ -563,7 +573,9 @@ export class RefresherDO extends DurableObject<Env> {
 
   async #fillResult(policy: Policy, view: ManagerView, stale: boolean): Promise<FillResult> {
     const bundle = await this.#bundleFor(policy, view, stale);
-    return bundle === null ? { status: 'unavailable' } : { status: 'built', bundle };
+    return bundle === null
+      ? { status: 'unavailable' }
+      : { status: 'built', ...legacyBundle(bundle) };
   }
 
   /** Null for a CI policy while no `/ci` copy exists. */
@@ -630,39 +642,74 @@ export class RefresherDO extends DurableObject<Env> {
   }
 
   async #storedFolders(): Promise<Map<schema.SnapshotFolder, StoredFolder>> {
-    const rows = this.#db.select().from(schema.managerFolder).all();
-    const key = rows.length > 0 ? await this.#snapshotKey() : null;
+    const kv = this.ctx.storage.kv;
+    // Capture SQL and KV before decryption yields to a concurrent refresh.
+    const rows = this.#db
+      .select()
+      .from(schema.managerFolder)
+      .all()
+      .map(row => ({ ...row, sidecar: snapshots.readSidecar(kv, row.folder) }));
     const folders = new Map<schema.SnapshotFolder, StoredFolder>();
+    if (rows.length === 0) return folders;
+
     const sharedRow = rows.find(row => row.folder === '/shared');
-    for (const row of rows) {
-      if (
+    const sharedPair = rows.find(
+      row =>
         row.folder === schema.CI_SHARED_SNAPSHOT &&
         sharedRow !== undefined &&
         row.fetchedAt === sharedRow.fetchedAt &&
         row.iv === sharedRow.iv &&
-        row.ciphertext === sharedRow.ciphertext
-      ) {
-        continue;
-      }
-      let copy: FolderCopy | null = null;
-      if (key !== null) {
-        try {
-          const parsed = FolderCopySchema.safeParse(
-            await openJson(key, { iv: row.iv, ciphertext: row.ciphertext })
-          );
-          copy = parsed.success ? parsed.data : null;
-        } catch {
-          copy = null;
+        row.ciphertext === sharedRow.ciphertext &&
+        snapshots.sameSidecar(row.sidecar, sharedRow.sidecar)
+    );
+    const inline: { folder: schema.SnapshotFolder; iv: string; sealed: snapshots.SealedCopy }[] =
+      [];
+    const key = await this.#snapshotKey();
+    for (const row of rows) {
+      if (row === sharedPair) continue;
+      const opened = await snapshots.openCopy(key, row, row.sidecar);
+      folders.set(row.folder, {
+        etag: row.etag,
+        fetchedAt: row.fetchedAt,
+        copy: opened?.copy ?? null,
+      });
+      if (opened?.inline) {
+        const sealed = await snapshots.sealCopy(key, opened.copy);
+        inline.push({ folder: row.folder, iv: row.iv, sealed });
+        if (row === sharedRow && sharedPair !== undefined) {
+          inline.push({ folder: sharedPair.folder, iv: sharedPair.iv, sealed });
         }
       }
-      folders.set(row.folder, { etag: row.etag, fetchedAt: row.fetchedAt, copy });
     }
+    if (inline.length > 0) this.#normalizeInlineSnapshots(inline);
+
     // Reuse the current decrypted copy, including for a coherent pre-upgrade CI generation.
     const shared = folders.get('/shared');
     if (shared !== undefined && !folders.has(schema.CI_SHARED_SNAPSHOT)) {
       folders.set(schema.CI_SHARED_SNAPSHOT, shared);
     }
     return folders;
+  }
+
+  #normalizeInlineSnapshots(
+    inline: { folder: schema.SnapshotFolder; iv: string; sealed: snapshots.SealedCopy }[]
+  ): void {
+    // Normalize deployed inline snapshots even if the manager is down. A refresh that won
+    // while decryption was in flight owns the slot; never overwrite its newer ciphertext.
+    this.ctx.storage.transactionSync(() => {
+      for (const { folder, iv, sealed } of inline) {
+        const updated = this.ctx.storage.sql
+          .exec(
+            'UPDATE manager_folder SET iv = ?, ciphertext = ? WHERE folder = ? AND iv = ? RETURNING folder',
+            sealed.canonical.iv,
+            sealed.canonical.ciphertext,
+            folder,
+            iv
+          )
+          .toArray();
+        if (updated.length > 0) snapshots.writeSidecar(this.ctx.storage.kv, folder, sealed.sidecar);
+      }
+    });
   }
 
   /**

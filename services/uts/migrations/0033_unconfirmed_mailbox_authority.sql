@@ -173,6 +173,11 @@ DECLARE
   op uuid := (p_body ->> 'operation_id')::uuid;
   version_value bigint := (p_body ->> 'source_version')::bigint;
   actor text := p_body ->> 'actor';
+  primary_address text;
+  requested_address text;
+  email_lock text;
+  membership_org uuid;
+  membership_role uts.org_role;
   held uts.authority_holds%ROWTYPE;
   planned uts.authority_hold_effects%ROWTYPE;
   result record;
@@ -197,6 +202,23 @@ BEGIN
     END IF;
     IF held.state <> 'prepared' OR planned.position <> held.applied_count + 1 THEN
       RAISE EXCEPTION 'authority batch effect not due' USING ERRCODE = '40001';
+    END IF;
+    -- Restore takes the account row lock; take the domain and address locks first, as the
+    -- canonical effects do, so unknown-method sign-in can finish its refusal audit.
+    IF p_kind IN ('email', 'credential-removal') THEN
+      SELECT account.primary_email INTO primary_address FROM uts.accounts AS account
+      WHERE account.id = subject_value;
+      IF p_kind = 'credential-removal' THEN
+        PERFORM pg_advisory_xact_lock_shared(uts.sso_domain_lock_key(split_part(primary_address, '@', 2)));
+      ELSE
+        requested_address := p_body ->> 'primary_email';
+      END IF;
+      FOR email_lock IN
+        SELECT DISTINCT address FROM unnest(ARRAY[primary_address, requested_address]) AS item(address)
+        WHERE address IS NOT NULL ORDER BY address
+      LOOP
+        PERFORM pg_advisory_xact_lock(hashtextextended('uts.primary_email:' || email_lock, 0));
+      END LOOP;
     END IF;
     PERFORM uts.restore_held_account(subject_value, held.intent_id);
   ELSIF EXISTS (SELECT 1 FROM uts.authority_holds AS hold WHERE hold.subject = subject_value AND hold.state = 'prepared')
@@ -223,8 +245,26 @@ BEGIN
       error := result.error;
       feed_entries := result.feed_entries;
     WHEN 'membership' THEN
+      membership_org := (p_body ->> 'app_organization_id')::uuid;
+      membership_role := (p_body ->> 'role')::uts.org_role;
+      IF planned.intent_id IS NOT NULL AND EXISTS (
+        SELECT 1 FROM uts.org_memberships AS membership
+        WHERE membership.org_id = membership_org AND membership.account_id = subject_value
+          AND membership.event_version >= version_value
+      ) THEN
+        RAISE EXCEPTION 'held membership version is stale' USING ERRCODE = '40001';
+      END IF;
       SELECT * INTO result FROM uts.sync_org_membership_unheld(p_environment, op, subject_value,
-        (p_body ->> 'app_organization_id')::uuid, (p_body ->> 'role')::uts.org_role, actor, p_workload, version_value);
+        membership_org, membership_role, actor, p_workload, version_value);
+      IF planned.intent_id IS NOT NULL AND result.outcome <> 'no_subject' AND NOT EXISTS (
+        SELECT 1 FROM uts.org_memberships AS membership
+        WHERE membership.org_id = membership_org AND membership.account_id = subject_value
+          AND membership.event_version = version_value
+          AND ((membership_role IS NULL AND membership.status = 'removed') OR
+            (membership_role IS NOT NULL AND membership.role = membership_role AND membership.status = 'active'))
+      ) THEN
+        RAISE EXCEPTION 'held membership did not settle at its exact version' USING ERRCODE = '40001';
+      END IF;
       outcome := result.outcome;
       feed_entries := result.feed_entries;
     WHEN 'credential-removal' THEN

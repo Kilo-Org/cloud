@@ -9,7 +9,6 @@ import {
   clearKiloChatToken,
   getKiloChatEventServiceToken,
   getKiloChatToken,
-  setKiloChatIssuerHint,
 } from '@/app/(app)/claw/kilo-chat/token';
 
 export type EventServiceContextValue = {
@@ -32,13 +31,11 @@ type EventServiceProviderProps = {
  * (and the kilo-chat UI) all share one WebSocket.
  */
 export function EventServiceProvider({ children, chatIssuer }: EventServiceProviderProps) {
-  useEffect(() => setKiloChatIssuerHint(chatIssuer ?? null), [chatIssuer]);
-
   const eventService = useMemo(
     () =>
       new EventServiceClient({
         url: EVENT_SERVICE_URL,
-        getToken: getKiloChatEventServiceToken,
+        getToken: () => getKiloChatEventServiceToken(chatIssuer ?? null),
         // Event Service rejected our token as 401/403. Drop the cached token
         // so the bounded reconnect path refetches a fresh one.
         onUnauthorized: () => {
@@ -46,7 +43,7 @@ export function EventServiceProvider({ children, chatIssuer }: EventServiceProvi
           return 'retry';
         },
       }),
-    []
+    [chatIssuer]
   );
 
   const kiloChatClient = useMemo(
@@ -54,13 +51,13 @@ export function EventServiceProvider({ children, chatIssuer }: EventServiceProvi
       new KiloChatClient({
         eventService,
         baseUrl: KILO_CHAT_URL,
-        getToken: getKiloChatToken,
+        getToken: () => getKiloChatToken(chatIssuer ?? null),
         onUnauthorized: () => {
           clearKiloChatToken();
           return 'retry';
         },
       }),
-    [eventService]
+    [eventService, chatIssuer]
   );
 
   // Connect on mount, disconnect on unmount.

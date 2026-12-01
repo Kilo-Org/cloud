@@ -29,8 +29,8 @@ let inflightChat: Promise<string> | null = null;
 let inflightEvent: Promise<string> | null = null;
 let chatFailedAt: number = 0;
 let eventFailedAt: number = 0;
-/** Server-supplied optimization only: which mint the deployment currently selects for Chat. */
-let chatIssuerHint: TokenIssuer | null = null;
+/** Which mint this deployment currently selects for Chat, as the server last told the client. */
+let currentHint: TokenIssuer | null = null;
 const RETRY_BACKOFF_MS = 5_000;
 /**
  * Refresh this fraction of the issued token's lifetime before it expires, bounded by five
@@ -126,11 +126,20 @@ async function settle(promise: Promise<string>): Promise<void> {
 }
 
 /**
- * Selects whether a cold start may join the other client's in-flight mint. It never decides
- * which token a client may use: the route's explicit issuer hints still gate every share.
+ * The server hint picks whether a cold start may join the other client's in-flight mint. It never
+ * decides which token a client may use: the mint's explicit issuer fields still gate every share.
+ * A hint change also drops both caches, so a token minted under the previous mode never satisfies
+ * a client that asked under the new one.
  */
-export function setKiloChatIssuerHint(hint: TokenIssuer | null): void {
-  chatIssuerHint = hint;
+function applyHint(hint: TokenIssuer | null): void {
+  if (hint === currentHint) return;
+  currentHint = hint;
+  chatCache = null;
+  eventCache = null;
+  inflightChat = null;
+  inflightEvent = null;
+  chatFailedAt = 0;
+  eventFailedAt = 0;
 }
 
 /**
@@ -151,9 +160,10 @@ export function clearKiloChatToken(): void {
  * A legacy mint that the Event client already fetched is reused while the deployment still
  * mints Chat legacy; a UTS or unknown token is never served to Event from here.
  */
-export async function getKiloChatToken(): Promise<string> {
+export async function getKiloChatToken(hint: TokenIssuer | null = null): Promise<string> {
+  applyHint(hint);
   if (isFresh(chatCache)) return chatCache.token;
-  if (chatIssuerHint === 'legacy' && inflightEvent !== null) {
+  if (hint === 'legacy' && inflightEvent !== null) {
     await settle(inflightEvent);
     if (isFresh(eventCache) && eventCache.chatIssuer === 'legacy') {
       chatCache = { token: eventCache.token, refreshAt: eventCache.refreshAt, issuer: 'legacy' };
@@ -172,9 +182,12 @@ export async function getKiloChatToken(): Promise<string> {
  * The Event service's legacy credential. It keeps working when the Chat mint is opted into UTS
  * or refuses; it never returns a Chat UTS token and never turns a failed Chat mint into legacy.
  */
-export async function getKiloChatEventServiceToken(): Promise<string> {
+export async function getKiloChatEventServiceToken(
+  hint: TokenIssuer | null = null
+): Promise<string> {
+  applyHint(hint);
   if (isFresh(eventCache)) return eventCache.token;
-  if (chatIssuerHint === 'legacy' && inflightChat !== null) {
+  if (hint === 'legacy' && inflightChat !== null) {
     await settle(inflightChat);
     if (isFresh(chatCache) && chatCache.issuer === 'legacy') {
       eventCache = { ...chatCache, chatIssuer: 'legacy' };

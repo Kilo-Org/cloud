@@ -5174,6 +5174,8 @@
     "topFeatures": "Populiariausios funkcijos",
     "emptyTitle": "Šiuo laikotarpiu naudojimo nėra",
     "orgSelfNotice": "Matote savo naudojimą šioje organizacijoje.",
+    "historyPartialNotice": "Naudojimas iki {{date}} dar nepasiekiamas, todėl šios sumos gali būti nepilnos.",
+    "historyNotBuiltNotice": "Naudojimo istorija dar nepasiekiama.",
     "viewDetails": "Peržiūrėti naudojimo informaciją",
     "orgSelfEntryTitle": "Jūsų naudojimas"
   },

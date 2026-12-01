@@ -4986,6 +4986,8 @@
     "topFeatures": "Nangungunang mga feature",
     "emptyTitle": "Walang paggamit sa panahong ito",
     "orgSelfNotice": "Nakikita mo ang sarili mong paggamit sa organisasyong ito.",
+    "historyPartialNotice": "Ang paggamit bago ang {{date}} ay hindi pa available, kaya maaaring hindi kumpleto ang mga kabuuang ito.",
+    "historyNotBuiltNotice": "Ang kasaysayan ng paggamit ay hindi pa available.",
     "viewDetails": "Tingnan ang detalye ng paggamit",
     "orgSelfEntryTitle": "Paggamit mo"
   },

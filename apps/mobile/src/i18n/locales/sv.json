@@ -4986,6 +4986,8 @@
     "topFeatures": "Mest använda funktioner",
     "emptyTitle": "Ingen användning under perioden",
     "orgSelfNotice": "Du ser din egen användning i den här organisationen.",
+    "historyPartialNotice": "Användning före {{date}} är inte tillgänglig ännu, så de här summorna kan vara ofullständiga.",
+    "historyNotBuiltNotice": "Användningshistoriken är inte tillgänglig ännu.",
     "viewDetails": "Visa användningsdetaljer",
     "orgSelfEntryTitle": "Din användning"
   },

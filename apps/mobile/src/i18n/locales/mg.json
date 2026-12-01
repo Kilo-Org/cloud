@@ -4986,6 +4986,8 @@
     "topFeatures": "Endri-javatra be ampiasaina",
     "emptyTitle": "Tsy nisy fampiasana tamin'io fe-potoana io",
     "orgSelfNotice": "Ny fampiasanao manokana ato amin'ity fikambanana ity no hitanao.",
+    "historyPartialNotice": "Tsy mbola azo jerena ny fampiasana alohan'ny {{date}}, ka mety tsy feno ireo totaly ireo.",
+    "historyNotBuiltNotice": "Tsy mbola azo jerena ny tantaran'ny fampiasana.",
     "viewDetails": "Hijery ny antsipirian'ny fampiasana",
     "orgSelfEntryTitle": "Ny fampiasanao"
   },

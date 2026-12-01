@@ -11,7 +11,7 @@ import { Text } from '@/components/ui/text';
 import { LineChart } from '@/components/ui/icons';
 import { joinAccessibleName } from '@/lib/a11y/accessible-name';
 import { HIDDEN_LABEL_PROPS } from '@/lib/a11y/hidden-label';
-import { formatNumber } from '@/lib/format';
+import { formatCalendarDate, formatNumber } from '@/lib/format';
 import {
   type UsageMetric,
   type UsageScope,
@@ -135,6 +135,7 @@ export function UsageContent({ scope }: Readonly<{ scope: UsageScope }>) {
     usage.seriesError === null ? null : selectUsageErrorView(usage.seriesError);
   const breakdownErrorView =
     usage.breakdownError === null ? null : selectUsageErrorView(usage.breakdownError);
+  const showHistoryNotice = usage.historyPartial && !loading && !failed;
   const retryAll = () => {
     usage.refetch();
   };
@@ -150,6 +151,15 @@ export function UsageContent({ scope }: Readonly<{ scope: UsageScope }>) {
         />
         {scope.kind === 'organization' && !scope.orgWide && (
           <Text variant="caption">{t('usage.orgSelfNotice')}</Text>
+        )}
+        {showHistoryNotice && (
+          <Text variant="caption">
+            {usage.coverageStart === null
+              ? t('usage.historyNotBuiltNotice')
+              : t('usage.historyPartialNotice', {
+                  date: formatCalendarDate(usage.coverageStart.slice(0, 10), i18n.language),
+                })}
+          </Text>
         )}
       </View>
 

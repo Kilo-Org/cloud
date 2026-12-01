@@ -4899,6 +4899,8 @@
     "topFeatures": "上位の機能",
     "emptyTitle": "この期間の使用はありません",
     "orgSelfNotice": "この組織でのあなた自身の使用状況を表示しています。",
+    "historyPartialNotice": "{{date}}より前の使用状況はまだ利用できないため、これらの合計は不完全な可能性があります。",
+    "historyNotBuiltNotice": "使用履歴はまだ利用できません。",
     "viewDetails": "使用状況の詳細を表示",
     "orgSelfEntryTitle": "あなたの使用状況"
   },

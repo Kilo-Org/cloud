@@ -4987,6 +4987,8 @@
     "topFeatures": "शीर्ष सुविधाएँ",
     "emptyTitle": "इस अवधि में कोई उपयोग नहीं",
     "orgSelfNotice": "आप इस संगठन में अपना उपयोग देख रहे हैं।",
+    "historyPartialNotice": "{{date}} से पहले का उपयोग अभी उपलब्ध नहीं है, इसलिए ये कुल योग अधूरे हो सकते हैं।",
+    "historyNotBuiltNotice": "उपयोग का इतिहास अभी उपलब्ध नहीं है।",
     "viewDetails": "उपयोग विवरण देखें",
     "orgSelfEntryTitle": "आपका उपयोग"
   },

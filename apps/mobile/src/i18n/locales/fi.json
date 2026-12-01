@@ -4986,6 +4986,8 @@
     "topFeatures": "Käytetyimmät ominaisuudet",
     "emptyTitle": "Ei käyttöä tällä aikavälillä",
     "orgSelfNotice": "Näet oman käyttösi tässä organisaatiossa.",
+    "historyPartialNotice": "Käyttö ennen päivämäärää {{date}} ei ole vielä saatavilla, joten nämä summat voivat olla puutteellisia.",
+    "historyNotBuiltNotice": "Käyttöhistoria ei ole vielä saatavilla.",
     "viewDetails": "Näytä käytön tiedot",
     "orgSelfEntryTitle": "Sinun käyttösi"
   },

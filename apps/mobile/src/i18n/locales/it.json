@@ -5080,6 +5080,8 @@
     "topFeatures": "Funzionalità più usate",
     "emptyTitle": "Nessun utilizzo in questo periodo",
     "orgSelfNotice": "Stai visualizzando il tuo utilizzo in questa organizzazione.",
+    "historyPartialNotice": "L'utilizzo precedente al {{date}} non è ancora disponibile, quindi questi totali potrebbero essere incompleti.",
+    "historyNotBuiltNotice": "La cronologia di utilizzo non è ancora disponibile.",
     "viewDetails": "Visualizza dettagli utilizzo",
     "orgSelfEntryTitle": "Il tuo utilizzo"
   },

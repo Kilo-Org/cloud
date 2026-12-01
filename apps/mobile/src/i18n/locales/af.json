@@ -4986,6 +4986,8 @@
     "topFeatures": "Topfunksies",
     "emptyTitle": "Geen gebruik in hierdie tydperk nie",
     "orgSelfNotice": "Jy sien jou eie gebruik in hierdie organisasie.",
+    "historyPartialNotice": "Gebruik voor {{date}} is nog nie beskikbaar nie, so hierdie totale kan onvolledig wees.",
+    "historyNotBuiltNotice": "Gebruiksgeskiedenis is nog nie beskikbaar nie.",
     "viewDetails": "Bekyk gebruiksbesonderhede",
     "orgSelfEntryTitle": "Jou gebruik"
   },

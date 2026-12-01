@@ -4986,6 +4986,8 @@
     "topFeatures": "En çok kullanılan özellikler",
     "emptyTitle": "Bu dönemde kullanım yok",
     "orgSelfNotice": "Bu organizasyondaki kendi kullanımınızı görüyorsunuz.",
+    "historyPartialNotice": "{{date}} tarihinden önceki kullanım henüz kullanılamıyor, bu nedenle bu toplamlar eksik olabilir.",
+    "historyNotBuiltNotice": "Kullanım geçmişi henüz kullanılamıyor.",
     "viewDetails": "Kullanım ayrıntılarını görüntüle",
     "orgSelfEntryTitle": "Sizin kullanımınız"
   },

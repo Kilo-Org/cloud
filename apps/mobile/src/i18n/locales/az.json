@@ -4986,6 +4986,8 @@
     "topFeatures": "Əsas funksiyalar",
     "emptyTitle": "Bu dövrdə istifadə yoxdur",
     "orgSelfNotice": "Bu təşkilatda öz istifadənizi görürsünüz.",
+    "historyPartialNotice": "{{date}} tarixindən əvvəlki istifadə hələ mövcud deyil, ona görə bu cəmlər tam olmaya bilər.",
+    "historyNotBuiltNotice": "İstifadə tarixçəsi hələ mövcud deyil.",
     "viewDetails": "İstifadə təfərrüatlarına baxın",
     "orgSelfEntryTitle": "Sizin istifadəniz"
   },

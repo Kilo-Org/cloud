@@ -4986,6 +4986,8 @@
     "topFeatures": "Tính năng hàng đầu",
     "emptyTitle": "Không có mức sử dụng trong kỳ này",
     "orgSelfNotice": "Bạn đang xem mức sử dụng của chính mình trong tổ chức này.",
+    "historyPartialNotice": "Chưa có mức sử dụng trước {{date}}, nên các tổng này có thể chưa đầy đủ.",
+    "historyNotBuiltNotice": "Chưa có lịch sử mức sử dụng.",
     "viewDetails": "Xem chi tiết mức sử dụng",
     "orgSelfEntryTitle": "Mức sử dụng của bạn"
   },

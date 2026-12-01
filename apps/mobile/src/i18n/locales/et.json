@@ -4986,6 +4986,8 @@
     "topFeatures": "Enimkasutatud funktsioonid",
     "emptyTitle": "Sel perioodil kasutust pole",
     "orgSelfNotice": "Näed oma kasutust selles organisatsioonis.",
+    "historyPartialNotice": "Kasutus enne kuupäeva {{date}} pole veel saadaval, seega võivad need kogusummad olla puudulikud.",
+    "historyNotBuiltNotice": "Kasutusajalugu pole veel saadaval.",
     "viewDetails": "Vaata kasutuse üksikasju",
     "orgSelfEntryTitle": "Sinu kasutus"
   },

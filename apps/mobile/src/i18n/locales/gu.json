@@ -4986,6 +4986,8 @@
     "topFeatures": "ટોચની સુવિધાઓ",
     "emptyTitle": "આ સમયગાળામાં કોઈ વપરાશ નથી",
     "orgSelfNotice": "તમે આ સંસ્થામાં તમારો પોતાનો વપરાશ જોઈ રહ્યા છો.",
+    "historyPartialNotice": "{{date}} પહેલાંનો વપરાશ હજી ઉપલબ્ધ નથી, તેથી આ કુલ સરવાળા અધૂરા હોઈ શકે છે.",
+    "historyNotBuiltNotice": "વપરાશનો ઇતિહાસ હજી ઉપલબ્ધ નથી.",
     "viewDetails": "વપરાશની વિગતો જુઓ",
     "orgSelfEntryTitle": "તમારો વપરાશ"
   },

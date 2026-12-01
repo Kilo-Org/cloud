@@ -5080,6 +5080,8 @@
     "topFeatures": "תכונות מובילות",
     "emptyTitle": "אין שימוש בתקופה זו",
     "orgSelfNotice": "מוצג השימוש שלך בארגון זה.",
+    "historyPartialNotice": "השימוש לפני {{date}} עדיין אינו זמין, ולכן ייתכן שהסכומים האלה חלקיים.",
+    "historyNotBuiltNotice": "היסטוריית השימוש עדיין אינה זמינה.",
     "viewDetails": "הצגת פרטי השימוש",
     "orgSelfEntryTitle": "השימוש שלך"
   },

@@ -5080,6 +5080,8 @@
     "topFeatures": "Najčešće funkcije",
     "emptyTitle": "Nema potrošnje u ovom periodu",
     "orgSelfNotice": "Vidite vlastitu potrošnju u ovoj organizaciji.",
+    "historyPartialNotice": "Potrošnja prije {{date}} još nije dostupna, pa ovi zbirovi mogu biti nepotpuni.",
+    "historyNotBuiltNotice": "Historija potrošnje još nije dostupna.",
     "viewDetails": "Prikaži detalje potrošnje",
     "orgSelfEntryTitle": "Vaša potrošnja"
   },

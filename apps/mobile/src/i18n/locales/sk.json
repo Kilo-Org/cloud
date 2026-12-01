@@ -5174,6 +5174,8 @@
     "topFeatures": "Najpoužívanejšie funkcie",
     "emptyTitle": "V tomto období žiadne využitie",
     "orgSelfNotice": "Vidíte svoje vlastné využitie v tejto organizácii.",
+    "historyPartialNotice": "Využitie pred {{date}} zatiaľ nie je k dispozícii, preto môžu byť tieto súčty neúplné.",
+    "historyNotBuiltNotice": "História využitia zatiaľ nie je k dispozícii.",
     "viewDetails": "Zobraziť podrobnosti o využití",
     "orgSelfEntryTitle": "Vaše využitie"
   },

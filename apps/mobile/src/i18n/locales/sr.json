@@ -5080,6 +5080,8 @@
     "topFeatures": "Najčešće funkcije",
     "emptyTitle": "Nema korišćenja u ovom periodu",
     "orgSelfNotice": "Vidite sopstveno korišćenje u ovoj organizaciji.",
+    "historyPartialNotice": "Korišćenje pre {{date}} još nije dostupno, pa ovi zbirovi mogu biti nepotpuni.",
+    "historyNotBuiltNotice": "Istorija korišćenja još nije dostupna.",
     "viewDetails": "Prikaži detalje korišćenja",
     "orgSelfEntryTitle": "Vaše korišćenje"
   },

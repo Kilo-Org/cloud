@@ -4986,6 +4986,8 @@
     "topFeatures": "ዋና ባህሪያት",
     "emptyTitle": "በዚህ ጊዜ ውስጥ ምንም አጠቃቀም የለም",
     "orgSelfNotice": "በዚህ ድርጅት ውስጥ የራስዎን አጠቃቀም እያዩ ነው።",
+    "historyPartialNotice": "ከ{{date}} በፊት ያለው አጠቃቀም እስካሁን አይገኝም፣ ስለዚህ እነዚህ ድምሮች ያልተሟሉ ሊሆኑ ይችላሉ።",
+    "historyNotBuiltNotice": "የአጠቃቀም ታሪክ እስካሁን አይገኝም።",
     "viewDetails": "የአጠቃቀም ዝርዝሮችን ይመልከቱ",
     "orgSelfEntryTitle": "የእርስዎ አጠቃቀም"
   },

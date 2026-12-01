@@ -4986,6 +4986,8 @@
     "topFeatures": "Fonksyon ki pi itilize",
     "emptyTitle": "Pa gen itilizasyon nan peryòd sa a",
     "orgSelfNotice": "W ap wè pwòp itilizasyon pa w nan òganizasyon sa a.",
+    "historyPartialNotice": "Itilizasyon anvan {{date}} poko disponib, kidonk total sa yo ka pa konplè.",
+    "historyNotBuiltNotice": "Istwa itilizasyon poko disponib.",
     "viewDetails": "Wè detay itilizasyon",
     "orgSelfEntryTitle": "Itilizasyon ou"
   },

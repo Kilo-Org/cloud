@@ -4986,6 +4986,8 @@
     "topFeatures": "Leggyakoribb funkciók",
     "emptyTitle": "Nincs használat ebben az időszakban",
     "orgSelfNotice": "A saját használatodat látod ebben a szervezetben.",
+    "historyPartialNotice": "A(z) {{date}} előtti használat még nem érhető el, ezért ezek az összesítések hiányosak lehetnek.",
+    "historyNotBuiltNotice": "A használati előzmények még nem érhetők el.",
     "viewDetails": "Használati részletek megtekintése",
     "orgSelfEntryTitle": "Saját használatod"
   },

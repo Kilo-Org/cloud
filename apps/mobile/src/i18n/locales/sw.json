@@ -4986,6 +4986,8 @@
     "topFeatures": "Vipengele vinavyoongoza",
     "emptyTitle": "Hakuna matumizi katika kipindi hiki",
     "orgSelfNotice": "Unaona matumizi yako mwenyewe katika shirika hili.",
+    "historyPartialNotice": "Matumizi kabla ya {{date}} bado hayapatikani, kwa hivyo jumla hizi zinaweza kuwa pungufu.",
+    "historyNotBuiltNotice": "Historia ya matumizi bado haipatikani.",
     "viewDetails": "Angalia maelezo ya matumizi",
     "orgSelfEntryTitle": "Matumizi yako"
   },

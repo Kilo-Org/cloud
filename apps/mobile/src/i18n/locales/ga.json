@@ -5268,6 +5268,8 @@
     "topFeatures": "Gnéithe is mó úsáid",
     "emptyTitle": "Níl aon úsáid sa tréimhse seo",
     "orgSelfNotice": "Tá d'úsáid féin san eagraíocht seo á feiceáil agat.",
+    "historyPartialNotice": "Níl an úsáid roimh {{date}} ar fáil go fóill, mar sin d'fhéadfadh na suimeanna seo a bheith neamhiomlán.",
+    "historyNotBuiltNotice": "Níl stair úsáide ar fáil go fóill.",
     "viewDetails": "Féach ar shonraí úsáide",
     "orgSelfEntryTitle": "D'úsáid féin"
   },

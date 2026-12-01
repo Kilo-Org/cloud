@@ -4986,6 +4986,8 @@
     "topFeatures": "Ngā āhuatanga matua",
     "emptyTitle": "Kāore he whakamahinga i tēnei wā",
     "orgSelfNotice": "Ko tāu ake whakamahinga i tēnei whakahaere e kitea ana e koe.",
+    "historyPartialNotice": "Kāore anō kia watea te whakamahinga i mua i te {{date}}, nō reira kei te kore pea e tino oti ēnei tapeke.",
+    "historyNotBuiltNotice": "Kāore anō kia watea te hītori whakamahinga.",
     "viewDetails": "Tirohia ngā taipitopito whakamahinga",
     "orgSelfEntryTitle": "Tāu whakamahinga"
   },

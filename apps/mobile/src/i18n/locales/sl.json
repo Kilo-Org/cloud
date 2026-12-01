@@ -5174,6 +5174,8 @@
     "topFeatures": "Najpogostejše funkcije",
     "emptyTitle": "V tem obdobju ni porabe",
     "orgSelfNotice": "Prikazana je vaša lastna poraba v tej organizaciji.",
+    "historyPartialNotice": "Poraba pred {{date}} še ni na voljo, zato so ti seštevki morda nepopolni.",
+    "historyNotBuiltNotice": "Zgodovina porabe še ni na voljo.",
     "viewDetails": "Ogled podrobnosti porabe",
     "orgSelfEntryTitle": "Vaša poraba"
   },

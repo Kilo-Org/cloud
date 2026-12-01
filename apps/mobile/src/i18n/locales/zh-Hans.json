@@ -4898,6 +4898,8 @@
     "topFeatures": "常用功能",
     "emptyTitle": "此期间无用量",
     "orgSelfNotice": "你看到的是你自己在此组织中的用量。",
+    "historyPartialNotice": "{{date}}之前的用量暂不可用，因此这些合计可能不完整。",
+    "historyNotBuiltNotice": "用量历史暂不可用。",
     "viewDetails": "查看用量详情",
     "orgSelfEntryTitle": "你的用量"
   },

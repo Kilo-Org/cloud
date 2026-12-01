@@ -4986,6 +4986,8 @@
     "topFeatures": "Mest brukte funksjoner",
     "emptyTitle": "Ikke noe forbruk i denne perioden",
     "orgSelfNotice": "Du ser ditt eget forbruk i denne organisasjonen.",
+    "historyPartialNotice": "Forbruk før {{date}} er ikke tilgjengelig ennå, så disse totalene kan være ufullstendige.",
+    "historyNotBuiltNotice": "Forbrukshistorikken er ikke tilgjengelig ennå.",
     "viewDetails": "Vis forbruksdetaljer",
     "orgSelfEntryTitle": "Ditt forbruk"
   },

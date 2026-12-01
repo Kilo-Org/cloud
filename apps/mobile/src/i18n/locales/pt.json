@@ -5174,6 +5174,8 @@
     "topFeatures": "Funcionalidades mais usadas",
     "emptyTitle": "Sem utilização neste período",
     "orgSelfNotice": "Está a ver a sua própria utilização nesta organização.",
+    "historyPartialNotice": "A utilização antes de {{date}} ainda não está disponível, pelo que estes totais podem estar incompletos.",
+    "historyNotBuiltNotice": "O histórico de utilização ainda não está disponível.",
     "viewDetails": "Ver detalhes de utilização",
     "orgSelfEntryTitle": "A sua utilização"
   },

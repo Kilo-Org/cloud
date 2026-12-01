@@ -4986,6 +4986,8 @@
     "topFeatures": "Mest notaðir eiginleikar",
     "emptyTitle": "Engin notkun á þessu tímabili",
     "orgSelfNotice": "Þú sérð þína eigin notkun í þessu fyrirtæki.",
+    "historyPartialNotice": "Notkun fyrir {{date}} er ekki tiltæk enn, svo þessar heildartölur gætu verið ófullkomnar.",
+    "historyNotBuiltNotice": "Notkunarsaga er ekki tiltæk enn.",
     "viewDetails": "Skoða upplýsingar um notkun",
     "orgSelfEntryTitle": "Notkun þín"
   },

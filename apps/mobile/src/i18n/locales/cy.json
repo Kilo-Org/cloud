@@ -5362,6 +5362,8 @@
     "topFeatures": "Prif nodweddion",
     "emptyTitle": "Dim defnydd yn y cyfnod hwn",
     "orgSelfNotice": "Rydych chi'n gweld eich defnydd eich hun yn y sefydliad hwn.",
+    "historyPartialNotice": "Dydy'r defnydd cyn {{date}} ddim ar gael eto, felly gall y cyfansymiau hyn fod yn anghyflawn.",
+    "historyNotBuiltNotice": "Dydy hanes defnydd ddim ar gael eto.",
     "viewDetails": "Gweld manylion defnydd",
     "orgSelfEntryTitle": "Eich defnydd"
   },

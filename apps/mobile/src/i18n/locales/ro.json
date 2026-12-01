@@ -5080,6 +5080,8 @@
     "topFeatures": "Funcții principale",
     "emptyTitle": "Nicio utilizare în această perioadă",
     "orgSelfNotice": "Vezi propria utilizare în această organizație.",
+    "historyPartialNotice": "Utilizarea dinainte de {{date}} nu este încă disponibilă, așa că aceste totaluri pot fi incomplete.",
+    "historyNotBuiltNotice": "Istoricul utilizării nu este încă disponibil.",
     "viewDetails": "Vezi detaliile utilizării",
     "orgSelfEntryTitle": "Utilizarea ta"
   },

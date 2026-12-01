@@ -4986,6 +4986,8 @@
     "topFeatures": "Top features",
     "emptyTitle": "No usage in this period",
     "orgSelfNotice": "You're seeing your own usage in this organization.",
+    "historyPartialNotice": "Usage before {{date}} isn't available yet, so these totals may be incomplete.",
+    "historyNotBuiltNotice": "Usage history isn't available yet.",
     "viewDetails": "View usage details",
     "orgSelfEntryTitle": "Your usage"
   },

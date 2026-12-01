@@ -5080,6 +5080,8 @@
     "topFeatures": "Funcions més usades",
     "emptyTitle": "Cap ús en aquest període",
     "orgSelfNotice": "Estàs veient el teu propi ús en aquesta organització.",
+    "historyPartialNotice": "L'ús anterior al {{date}} encara no està disponible, així que aquests totals poden estar incomplets.",
+    "historyNotBuiltNotice": "L'historial d'ús encara no està disponible.",
     "viewDetails": "Mostra els detalls d'ús",
     "orgSelfEntryTitle": "El teu ús"
   },

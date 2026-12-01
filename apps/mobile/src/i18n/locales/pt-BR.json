@@ -5174,6 +5174,8 @@
     "topFeatures": "Principais recursos",
     "emptyTitle": "Nenhum uso neste período",
     "orgSelfNotice": "Você está vendo seu próprio uso nesta organização.",
+    "historyPartialNotice": "O uso antes de {{date}} ainda não está disponível, então estes totais podem estar incompletos.",
+    "historyNotBuiltNotice": "O histórico de uso ainda não está disponível.",
     "viewDetails": "Ver detalhes de uso",
     "orgSelfEntryTitle": "Seu uso"
   },

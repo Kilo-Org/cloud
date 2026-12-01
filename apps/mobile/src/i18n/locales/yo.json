@@ -4906,6 +4906,8 @@
     "topFeatures": "Àwọn ẹ̀yà tó ga jù",
     "emptyTitle": "Kò sí ìlò ní sáà yìí",
     "orgSelfNotice": "Ìlò tìrẹ nínú àjọ yìí ni ò ń rí.",
+    "historyPartialNotice": "Ìlò ṣáájú {{date}} kò tíì wà, nítorí náà àwọn àpapọ̀ wọ̀nyí lè jẹ́ àìpé.",
+    "historyNotBuiltNotice": "Ìtàn ìlò kò tíì wà.",
     "viewDetails": "Wo àlàyé ìlò",
     "orgSelfEntryTitle": "Ìlò tìrẹ"
   },

@@ -4986,6 +4986,8 @@
     "topFeatures": "Izici eziphezulu",
     "emptyTitle": "Akukho ukusetshenziswa kulesi sikhathi",
     "orgSelfNotice": "Ubona ukusetshenziswa kwakho kule nhlangano.",
+    "historyPartialNotice": "Ukusetshenziswa ngaphambi kwe-{{date}} akutholakali okwamanje, ngakho lezi zibalo zingase zingaphelele.",
+    "historyNotBuiltNotice": "Umlando wokusetshenziswa awutholakali okwamanje.",
     "viewDetails": "Buka imininingwane yokusetshenziswa",
     "orgSelfEntryTitle": "Ukusetshenziswa kwakho"
   },

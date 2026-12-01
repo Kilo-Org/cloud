@@ -4986,6 +4986,8 @@
     "topFeatures": "Manyan fasaloli",
     "emptyTitle": "Babu amfani a wannan lokaci",
     "orgSelfNotice": "Kuna ganin amfaninku na kanku a wannan ƙungiyar.",
+    "historyPartialNotice": "Amfanin kafin {{date}} bai samu ba tukuna, don haka waɗannan jimillolin na iya zama ba cikakku ba.",
+    "historyNotBuiltNotice": "Tarihin amfani bai samu ba tukuna.",
     "viewDetails": "Duba bayanan amfani",
     "orgSelfEntryTitle": "Amfanin ku"
   },

@@ -4902,6 +4902,8 @@
     "topFeatures": "Fitur teratas",
     "emptyTitle": "Tidak ada penggunaan pada periode ini",
     "orgSelfNotice": "Anda melihat penggunaan Anda sendiri di organisasi ini.",
+    "historyPartialNotice": "Penggunaan sebelum {{date}} belum tersedia, jadi total ini mungkin tidak lengkap.",
+    "historyNotBuiltNotice": "Riwayat penggunaan belum tersedia.",
     "viewDetails": "Lihat detail penggunaan",
     "orgSelfEntryTitle": "Penggunaan Anda"
   },

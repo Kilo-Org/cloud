@@ -4900,6 +4900,8 @@
     "topFeatures": "Ciri teratas",
     "emptyTitle": "Tiada penggunaan dalam tempoh ini",
     "orgSelfNotice": "Anda sedang melihat penggunaan anda sendiri dalam organisasi ini.",
+    "historyPartialNotice": "Penggunaan sebelum {{date}} belum tersedia, jadi jumlah ini mungkin tidak lengkap.",
+    "historyNotBuiltNotice": "Sejarah penggunaan belum tersedia.",
     "viewDetails": "Lihat butiran penggunaan",
     "orgSelfEntryTitle": "Penggunaan anda"
   },

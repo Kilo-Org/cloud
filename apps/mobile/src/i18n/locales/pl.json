@@ -5174,6 +5174,8 @@
     "topFeatures": "Najczęściej używane funkcje",
     "emptyTitle": "Brak użycia w tym okresie",
     "orgSelfNotice": "Widzisz własne użycie w tej organizacji.",
+    "historyPartialNotice": "Użycie sprzed {{date}} nie jest jeszcze dostępne, więc te sumy mogą być niepełne.",
+    "historyNotBuiltNotice": "Historia użycia nie jest jeszcze dostępna.",
     "viewDetails": "Wyświetl szczegóły użycia",
     "orgSelfEntryTitle": "Twoje użycie"
   },

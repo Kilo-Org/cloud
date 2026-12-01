@@ -4986,6 +4986,8 @@
     "topFeatures": "Top-Funktionen",
     "emptyTitle": "Keine Nutzung in diesem Zeitraum",
     "orgSelfNotice": "Du siehst deine eigene Nutzung in dieser Organisation.",
+    "historyPartialNotice": "Die Nutzung vor dem {{date}} ist noch nicht verfügbar, daher sind diese Summen möglicherweise unvollständig.",
+    "historyNotBuiltNotice": "Der Nutzungsverlauf ist noch nicht verfügbar.",
     "viewDetails": "Nutzungsdetails anzeigen",
     "orgSelfEntryTitle": "Deine Nutzung"
   },

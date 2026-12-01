@@ -4904,6 +4904,8 @@
     "topFeatures": "Njirimara a kacha eji",
     "emptyTitle": "Enweghị ojiji n'oge a",
     "orgSelfNotice": "Ị na-ahụ ojiji nke gị n'ime nzukọ a.",
+    "historyPartialNotice": "Ojiji tupu {{date}} adịbeghị ugbu a, ya mere ọnụ ọgụgụ ndị a nwere ike ịbụ nke zughị ezu.",
+    "historyNotBuiltNotice": "Akụkọ ojiji adịbeghị ugbu a.",
     "viewDetails": "Lee nkọwa ojiji",
     "orgSelfEntryTitle": "Ojiji gị"
   },

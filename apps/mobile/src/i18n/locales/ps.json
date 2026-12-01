@@ -4986,6 +4986,8 @@
     "topFeatures": "مخکښې ځانګړنې",
     "emptyTitle": "په دې موده کې کارونه نشته",
     "orgSelfNotice": "تاسو په دې سازمان کې خپله کارونه وینئ.",
+    "historyPartialNotice": "د {{date}} څخه مخکې کارونه تر اوسه شتون نلري، نو دا مجموعې ښايي بشپړې نه وي.",
+    "historyNotBuiltNotice": "د کارونې تاریخچه تر اوسه شتون نلري.",
     "viewDetails": "د کارونې جزئیات وګورئ",
     "orgSelfEntryTitle": "ستاسو کارونه"
   },

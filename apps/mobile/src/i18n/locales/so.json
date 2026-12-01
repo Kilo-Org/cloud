@@ -4986,6 +4986,8 @@
     "topFeatures": "Astaamaha ugu badan",
     "emptyTitle": "Isticmaal kuma jiro muddadan",
     "orgSelfNotice": "Waxaad arkaysaa isticmaalkaaga gaarka ah ee ururkan.",
+    "historyPartialNotice": "Isticmaalka ka hor {{date}} weli ma diyaar aha, sidaa darteed wadarahan waxay noqon karaan kuwo aan dhammaystirnayn.",
+    "historyNotBuiltNotice": "Taariikhda isticmaalka weli ma diyaar aha.",
     "viewDetails": "Eeg faahfaahinta isticmaalka",
     "orgSelfEntryTitle": "Isticmaalkaaga"
   },

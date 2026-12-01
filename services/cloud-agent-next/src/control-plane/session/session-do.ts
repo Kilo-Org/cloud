@@ -5040,7 +5040,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     message?: string;
   } | null {
     if (
-      (this.route.state === 'preparing' || this.route.state === 'failed') &&
+      (this.route.state === 'unknown' ||
+        this.route.state === 'preparing' ||
+        this.route.state === 'failed') &&
       !this.messages.some(message => message.state === 'queued')
     ) {
       const payload = this.eventQueries.findByEntityId(CLOUD_STATUS_ENTITY_ID)?.payload;

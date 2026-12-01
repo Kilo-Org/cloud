@@ -124,6 +124,29 @@ async function latestCloudStatus(stub: DurableObjectStub<SandboxSessionV2>) {
   });
 }
 
+async function freshConnectedSnapshot(stub: DurableObjectStub<SandboxSessionV2>): Promise<unknown> {
+  const stream = await stub.fetch('https://example.com/stream?replay=false', {
+    headers: { Upgrade: 'websocket' },
+  });
+  const socket = stream.webSocket;
+  if (socket === null) throw new Error(`Stream upgrade failed: ${stream.status}`);
+  try {
+    const connected = new Promise<unknown>(resolve => {
+      socket.addEventListener('message', event => {
+        const message = JSON.parse(String(event.data)) as {
+          streamEventType: string;
+          data: unknown;
+        };
+        if (message.streamEventType === 'connected') resolve(message.data);
+      });
+    });
+    socket.accept();
+    return await bounded(connected);
+  } finally {
+    socket.close();
+  }
+}
+
 async function alarmAt(stub: DurableObjectStub<SandboxSessionV2>) {
   return runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
 }
@@ -1172,6 +1195,26 @@ describe('SandboxSessionV2 bounded transport recovery', () => {
     }
   }, 20_000);
 
+  it('preserves a first-send failure on a fresh stream while the route is unknown', async () => {
+    const { stub, peer } = await setup();
+    peer.prepareError = unreachable();
+    peer.statusError = unreachable();
+    await stub.send(prompt('m1'));
+    await expectNextPass(stub, peer, 30_000);
+    await expectNextPass(stub, peer, 60_000);
+    await recover(stub, peer);
+
+    await expect(stub.getSession()).resolves.toMatchObject({ route: { state: 'unknown' } });
+    expect((await rows(stub))[0]).toMatchObject({ state: 'failed', reason: 'sandbox_unreachable' });
+    await expect(freshConnectedSnapshot(stub)).resolves.toMatchObject({
+      cloudStatus: { type: 'error', message: 'sandbox_unreachable' },
+    });
+
+    await stub.send(prompt('m2'));
+    expect((await rows(stub))[1]).toMatchObject({ state: 'queued' });
+    await expect(freshConnectedSnapshot(stub)).resolves.not.toHaveProperty('cloudStatus');
+  });
+
   it('ends the window when a pass is answered and opens a new one at the next failure', async () => {
     const { stub, peer } = await setup();
     peer.prepareError = unreachable();
@@ -1420,28 +1463,9 @@ describe('SandboxSessionV2 queued status check', () => {
       message: 'sandbox_unreachable',
     });
 
-    const stream = await stub.fetch('https://example.com/stream?replay=false', {
-      headers: { Upgrade: 'websocket' },
+    await expect(freshConnectedSnapshot(stub)).resolves.toMatchObject({
+      cloudStatus: { type: 'error', message: 'sandbox_unreachable' },
     });
-    const socket = stream.webSocket;
-    if (socket === null) throw new Error(`Stream upgrade failed: ${stream.status}`);
-    try {
-      const connected = new Promise<unknown>(resolve => {
-        socket.addEventListener('message', event => {
-          const message = JSON.parse(String(event.data)) as {
-            streamEventType: string;
-            data: unknown;
-          };
-          if (message.streamEventType === 'connected') resolve(message.data);
-        });
-      });
-      socket.accept();
-      await expect(bounded(connected)).resolves.toMatchObject({
-        cloudStatus: { type: 'error', message: 'sandbox_unreachable' },
-      });
-    } finally {
-      socket.close();
-    }
 
     const attemptId = peer.attemptId;
     const preparationAttempt = () =>

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Account } from 'next-auth';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   user_auth_provider,
@@ -11,6 +11,7 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { loadUtsAccountSnapshot } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
+import { drainUtsAccounts } from '@kilocode/web-shared/lib/uts-bff/account-import-drain';
 import {
   discardUtsAuthHandoff,
   noteUtsAuthMethodReceipt,
@@ -488,17 +489,75 @@ it.each([false, true])(
         provider_account_id: account.providerAccountId,
         expected_verified_email: mailbox,
       });
+      // A distinct, verified method would qualify the account without the correction fence.
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: user.id,
+        provider: 'email',
+        provider_account_id: mailbox,
+        email: mailbox,
+        avatar_url: '',
+      });
+      delete process.env.UTS_ACCOUNT_IMPORT_RECORD_PROOF;
+      delete process.env.UTS_ACCOUNT_IMPORT_LAZY;
+      expect(await loadUtsAccountSnapshot(user.id)).toEqual({
+        outcome: 'unsupported_snapshot',
+        reason: 'mailbox_proof_correction_pending',
+      });
+      if (!imported) {
+        const send = jest.fn(async () => {
+          throw Error('Correction fence must prevent transport');
+        });
+        expect(
+          await drainUtsAccounts(
+            { mode: 'canary', userId: user.id },
+            send,
+            AbortSignal.timeout(2000)
+          )
+        ).toMatchObject({ refusals: { mailbox_proof_correction_pending: 1 } });
+        expect(send).not.toHaveBeenCalled();
+      }
       expect(
         await db.query.uts_account_import_outbox.findFirst({
           where: eq(uts_account_import_outbox.user_id, user.id),
         })
       ).toMatchObject({ status: imported ? 'completed' : 'pending' });
-      await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+      if (!correction) throw Error('Missing exact correction obligation');
+      if (imported) {
+        await db
+          .delete(uts_mailbox_proof_corrections)
+          .where(eq(uts_mailbox_proof_corrections.id, correction.id));
+      } else {
+        await db
+          .delete(user_auth_provider)
+          .where(
+            and(
+              eq(user_auth_provider.kilo_user_id, user.id),
+              eq(user_auth_provider.provider, 'github')
+            )
+          );
+      }
       expect(
         await db.query.uts_mailbox_proof_corrections.findFirst({
           where: eq(uts_mailbox_proof_corrections.user_id, user.id),
         })
       ).toBeUndefined();
+      const source = await loadUtsAccountSnapshot(user.id);
+      expect(source.outcome).toBe('snapshot');
+      if (imported) {
+        expect(source).toMatchObject({
+          snapshot: {
+            verified_identities: expect.arrayContaining([
+              {
+                provider: 'github',
+                provider_subject: account.providerAccountId,
+                verified_email: null,
+                linked_at: expect.any(String),
+                workos_connection_id: null,
+              },
+            ]),
+          },
+        });
+      }
     } finally {
       await db
         .delete(uts_auth_import_handoffs)

@@ -6,6 +6,7 @@ import {
   passkey_credentials,
   user_auth_provider,
   uts_auth_import_handoffs as proofHolds,
+  uts_mailbox_proof_corrections,
 } from '@kilocode/db/schema';
 import {
   isSoftDeletedBlockedReason,
@@ -54,6 +55,7 @@ export type AccountSnapshotRefusal =
         | 'sso_domain_required'
         | 'sso_policy_misconfigured'
         | 'mailbox_proof_pending'
+        | 'mailbox_proof_correction_pending'
         | 'too_many_identities'
         | 'too_many_passkeys'
         | 'unsupported_passkey';
@@ -165,6 +167,17 @@ export async function loadUtsAccountSnapshot(
           Date.now() - requestedAt < DELETION_INTENT_HOLD_MS)
       ) {
         return { outcome: 'no_available_account', reason: 'account_deletion_requested' } as const;
+      }
+      // Receipt cleanup and disabling producers do not retire an accepted correction obligation.
+      const correction = await tx.query.uts_mailbox_proof_corrections.findFirst({
+        where: eq(uts_mailbox_proof_corrections.user_id, userId),
+        columns: { id: true },
+      });
+      if (correction) {
+        return {
+          outcome: 'unsupported_snapshot',
+          reason: 'mailbox_proof_correction_pending',
+        } as const;
       }
       const primaryEmail = getDeliveredEmailAddress(user.google_user_email);
       const domain = getLowerDomainFromEmail(primaryEmail);

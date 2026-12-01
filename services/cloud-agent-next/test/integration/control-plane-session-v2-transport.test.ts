@@ -1196,7 +1196,7 @@ describe('SandboxSessionV2 bounded transport recovery', () => {
   }, 20_000);
 
   it('preserves a first-send failure on a fresh stream while the route is unknown', async () => {
-    const { stub, peer } = await setup();
+    const { stub, peer, sessionId } = await setup();
     peer.prepareError = unreachable();
     peer.statusError = unreachable();
     await stub.send(prompt('m1'));
@@ -1213,6 +1213,13 @@ describe('SandboxSessionV2 bounded transport recovery', () => {
     await stub.send(prompt('m2'));
     expect((await rows(stub))[1]).toMatchObject({ state: 'queued' });
     await expect(freshConnectedSnapshot(stub)).resolves.not.toHaveProperty('cloudStatus');
+
+    await expect(stub.cancelQueuedMessage('m2')).resolves.toEqual({ dropped: true });
+    expect((await rows(stub))[1]).toMatchObject({ state: 'cancelled' });
+    await evictAllDurableObjects();
+    const revived = sessions.getByName(sessionId);
+    await expect(revived.getSession()).resolves.toMatchObject({ route: { state: 'unknown' } });
+    await expect(freshConnectedSnapshot(revived)).resolves.not.toHaveProperty('cloudStatus');
   });
 
   it('ends the window when a pass is answered and opens a new one at the next failure', async () => {

@@ -46,7 +46,7 @@ import {
   type CloudAgentChildSessionLineage,
   type CloudAgentWorktreeLocation,
 } from '@kilocode/session-ingest-contracts';
-import { asc } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
@@ -2090,8 +2090,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (reduction.rejected === 'queue-full') return 'queue-full';
     }
     if (reduction.changed.length > 0) {
+      this.ctx.storage.transactionSync(() => {
+        this.persistMessages(reduction.changed);
+        if (this.readRetainedTransportFailure() !== null) {
+          this.db.delete(events).where(eq(events.entity_id, CLOUD_STATUS_ENTITY_ID)).run();
+        }
+      });
       this.messages = reduction.messages;
-      await this.persistMessages(reduction.changed);
       for (const message of reduction.changed) this.emitQueued(message);
       this.ensureReportAnchor(reduction.changed[0]);
       if (this.messages.length === 1 && this.metadata !== null) {
@@ -4224,7 +4229,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         now
       );
       this.messages = reduction.messages;
-      await this.persistMessages(reduction.changed);
+      this.persistMessages(reduction.changed);
       for (const message of reduction.changed) {
         this.emitSent(message);
         logControlDiagnostic('session_message_committed', {
@@ -4283,7 +4288,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       .filter(message => message.state === 'queued')
       .map(message => ({ ...message, container }));
     if (captured.length === 0) return;
-    await this.persistMessages(captured);
+    this.persistMessages(captured);
     const byId = new Map(captured.map(message => [message.messageId, message]));
     this.messages = this.messages.map(message => byId.get(message.messageId) ?? message);
   }
@@ -4822,7 +4827,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       this.settlementFor(message, facts, answerPrompt.messageId)
     );
     this.messages = messages;
-    await this.persistMessages(changed);
+    this.persistMessages(changed);
     if (changed.some(message => previousStates.get(message.messageId) === 'accepted'))
       await this.settleRootStatus();
     for (const message of changed) {
@@ -5045,15 +5050,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         this.route.state === 'failed') &&
       !this.messages.some(message => message.state === 'queued')
     ) {
-      const payload = this.eventQueries.findByEntityId(CLOUD_STATUS_ENTITY_ID)?.payload;
-      if (payload !== undefined) {
-        try {
-          const status = sandboxUnreachableStatusSchema.safeParse(JSON.parse(payload));
-          if (status.success) return status.data.cloudStatus;
-        } catch {
-          // Older or corrupt event data cannot override the route snapshot.
-        }
-      }
+      const failure = this.readRetainedTransportFailure();
+      if (failure !== null) return failure;
     }
     switch (this.route.state) {
       case 'unknown':
@@ -5067,6 +5065,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         return { type: 'ready' };
       case 'failed':
         return { type: 'error', message: this.route.reason };
+    }
+  }
+
+  private readRetainedTransportFailure() {
+    const payload = this.eventQueries.findByEntityId(CLOUD_STATUS_ENTITY_ID)?.payload;
+    if (payload === undefined) return null;
+    try {
+      const status = sandboxUnreachableStatusSchema.safeParse(JSON.parse(payload));
+      return status.success ? status.data.cloudStatus : null;
+    } catch {
+      return null;
     }
   }
 
@@ -5268,13 +5277,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return parsed.success ? parsed.data : { state: 'unknown' };
   }
 
-  private async persistMessages(messages: readonly SessionMessage[]): Promise<void> {
+  private persistMessages(messages: readonly SessionMessage[]): void {
     for (const message of messages) {
       const row = messageToRow(message);
-      await this.db
+      this.db
         .insert(controlPlaneMessages)
         .values(row)
-        .onConflictDoUpdate({ target: controlPlaneMessages.message_id, set: row });
+        .onConflictDoUpdate({ target: controlPlaneMessages.message_id, set: row })
+        .run();
     }
   }
 

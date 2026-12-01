@@ -1,4 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
+import { calculateJwkThumbprint, exportJWK, generateKeyPair, SignJWT } from 'jose';
+import {
+  STS_ISSUERS,
+  STS_USER_DATA_EXPORT_DISPATCH,
+  STS_USER_DATA_EXPORT_DOWNLOAD,
+} from '@kilocode/sts-contracts';
+import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import type { BundleBinding } from '@kilocode/secrets-client';
 import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
 import { USER_DATA_EXPORT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
@@ -179,6 +186,109 @@ describe('authentication contract', () => {
     await expect(__test__.authenticatedUserId(request('stored-value'), env)).resolves.toEqual({
       status: 'unavailable',
     });
+  });
+});
+
+describe('export service and user credentials', () => {
+  it('requires independent route and user proofs in legacy, dual and STS-only modes', async () => {
+    const origin = 'https://export-verifier.test';
+    const issuer = STS_ISSUERS.staging;
+    const { privateKey, publicKey } = await generateKeyPair('EdDSA', { extractable: true });
+    const key = await exportJWK(publicKey);
+    const kid = await calculateJwkThumbprint(key);
+    const keySet = { keys: [{ ...key, kid, alg: 'EdDSA', use: 'sig' }] };
+    const now = Math.floor(Date.now() / 1000);
+    const mint = (scope: string, workload = 'web') =>
+      new SignJWT({
+        iss: issuer,
+        aud: STS_USER_DATA_EXPORT_DISPATCH.audience,
+        sub: `service:${workload}`,
+        client_id: workload,
+        exp: now + 300,
+        iat: now,
+        jti: crypto.randomUUID(),
+        scope,
+        req: workload,
+        env: 'staging',
+      })
+        .setProtectedHeader({ typ: 'at+jwt', kid, alg: 'EdDSA' })
+        .sign(privateKey);
+    const nextAuth = 'synthetic-nextauth-for-export-wire-test';
+    const { token: user } = await signKiloToken({
+      userId: 'synthetic-export-owner',
+      pepper: null,
+      secret: nextAuth,
+      expiresInSeconds: 300,
+      audience: USER_DATA_EXPORT_AUDIENCE,
+    });
+    const sharedKey = 'synthetic-shared-key';
+    const legacyRead = vi.fn().mockResolvedValue(sharedKey);
+    const env = exportEnv({
+      INTERNAL_API_SECRET: { get: legacyRead },
+      NEXTAUTH_SECRET: nextAuth,
+      STS_ENVIRONMENT: 'staging',
+      STS_RESOURCE_ORIGIN: origin,
+    });
+    const webDispatch = await mint(STS_USER_DATA_EXPORT_DISPATCH.scope);
+    const webDownload = await mint(STS_USER_DATA_EXPORT_DOWNLOAD.scope);
+    const otherDispatch = await mint(STS_USER_DATA_EXPORT_DISPATCH.scope, 'other-worker');
+    function send(
+      operation: 'dispatch' | 'download',
+      mode: string | undefined,
+      service: string | undefined,
+      userProof: string | undefined,
+      legacy = false
+    ) {
+      const headers = new Headers();
+      if (service !== undefined) {
+        headers.set(INTERNAL_SERVICE_AUTHORIZATION_HEADER, `Bearer ${service}`);
+      }
+      if (userProof !== undefined) headers.set('authorization', `Bearer ${userProof}`);
+      if (legacy) headers.set('x-internal-api-key', sharedKey);
+      return worker.fetch(
+        new Request(`${origin}/internal/exports/${operation}`, {
+          method: 'POST',
+          headers,
+          // The handler's own body validation proves both gates passed without touching storage.
+          body: '{}',
+        }),
+        { ...env, INTERNAL_CREDENTIAL_ACCEPT: mode },
+        invocationContext()
+      );
+    }
+
+    const fetchKeys = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      if (String(input instanceof Request ? input.url : input) !== `${issuer}/.well-known/jwks.json`) {
+        return unexpectedBindingCall();
+      }
+      return Response.json(keySet);
+    });
+    try {
+      const legacy = await send('dispatch', undefined, undefined, user, true);
+      const dualLegacy = await send('dispatch', 'legacy-and-sts', undefined, user, true);
+      expect(await legacy.json()).toEqual({ error: 'Invalid export dispatch' });
+      expect(await dualLegacy.json()).toEqual({ error: 'Invalid export dispatch' });
+      expect(fetchKeys).not.toHaveBeenCalled();
+      expect(legacyRead).toHaveBeenCalledTimes(2);
+      legacyRead.mockClear();
+
+      const dualSts = await send('dispatch', 'legacy-and-sts', webDispatch, user);
+      const strict = await send('download', 'sts-only', webDownload, user);
+      expect(await dualSts.json()).toEqual({ error: 'Invalid export dispatch' });
+      expect(await strict.json()).toEqual({ error: 'Invalid download request' });
+      const refused = await Promise.all([
+        send('download', 'sts-only', webDispatch, user),
+        send('dispatch', 'sts-only', otherDispatch, user),
+        send('dispatch', 'sts-only', webDispatch, undefined),
+        send('dispatch', 'sts-only', webDispatch, webDispatch),
+        send('dispatch', 'sts-only', undefined, user, true),
+        send('dispatch', 'legacy-and-sts', webDispatch, user, true),
+      ]);
+      expect(refused.map(response => response.status)).toEqual([403, 403, 401, 401, 401, 400]);
+      expect(legacyRead).not.toHaveBeenCalled();
+    } finally {
+      fetchKeys.mockRestore();
+    }
   });
 });
 

@@ -1435,6 +1435,27 @@ with `deleted`, `stale`, `identity_taken`, `email_taken`, `passkey_taken` or
 `sso_authority_mismatch` (also for a WorkOS identity without an SSO tie, on a connection of
 another organization, or on an inactive connection).
 
+**Credential removal.** The Web authority scope can additionally send `credential-removal`
+when `UTS_CREDENTIAL_REMOVAL_SYNC_MODE=on`. Leave it unset on deployment. The event identifies
+one legacy identity or passkey, not all methods on the account. An import that changes a provider
+subject must carry the exact original Web subject as `legacy_provider_subject` alongside the
+verified replacement. Imports older than a credential removal are stale; an import at the same
+version cannot carry the removed method. A removal of an already imported method revokes the
+account's sessions and user credentials, and sends the usual sign-in-method notice. Other methods
+keep their original cooling-off times. If there is no usable method left or the import has no
+trusted provenance, UTS contains the account and returns `409 credential_recovery_required`.
+Treat this as requiring recovery, not a successful migration or an ordinary access unblock.
+
+**Before enabling migration beyond the canary:** Do not admit migrated traffic solely because
+an import succeeded or an outbox is drained. An asynchronous event cannot protect requests in
+the interval between the Web commit and delivery. First qualify a durable authority hold that
+UTS acknowledges before the Web mutation commits: it must block import, new sign-in, and
+affected issuance/refresh paths until the exact committed effect is applied. An ambiguous commit
+must leave the hold closed until reconciliation; time alone does not release it. Already-issued
+credentials remain subject to the revocation feed contract. Reconcile preexisting imports without
+provenance, general memberships (a `no_subject` receipt is not an application), and organization
+SSO policy and domain authority separately before enabling a broader cohort.
+
 **Single-account canary.** The Web admin user page shows **UTS account canary** to a superadmin
 only for the exact app user id in the production-only `UTS_ACCOUNT_IMPORT_CANARY_ID` setting.
 Production UTS independently requires that pin for the read and, by default, the import. Absent

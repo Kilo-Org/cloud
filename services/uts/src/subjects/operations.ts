@@ -4,6 +4,7 @@ import {
   type AppUserCreatedEvent,
   type AuthorityAnswer,
   type AuthorityKind,
+  CredentialRemovalRequestSchema,
   EmailSyncRequestSchema,
   MembershipSyncRequestSchema,
   type SubjectOperation,
@@ -164,6 +165,13 @@ async function syncOf(
 ): Promise<{ operationId: string; row: SyncRow } | null> {
   const caller = { environment: deps.environment, workload };
   switch (kind) {
+    case 'credential-removal': {
+      const parsed = CredentialRemovalRequestSchema.safeParse(body);
+      if (!parsed.success) return null;
+      const request = parsed.data;
+      const row = await deps.subjects(store => store.syncCredentialRemoval({ ...caller, request }));
+      return { operationId: request.operation_id, row };
+    }
     case 'email': {
       const parsed = EmailSyncRequestSchema.safeParse(body);
       if (!parsed.success) return null;
@@ -241,6 +249,9 @@ export async function runAuthoritySync(
   }
   if ((await deps.publish(row.feedEntries)) === 'unpublished') {
     return { outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS };
+  }
+  if (row.outcome === 'refused') {
+    return { outcome: 'refused', error: row.error, operation_id: operationId };
   }
   return { outcome: row.outcome, operation_id: operationId };
 }

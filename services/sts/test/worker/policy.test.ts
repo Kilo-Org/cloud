@@ -159,6 +159,7 @@ const WEB_PRODUCTION_AUDIENCES = [
   'o11y',
   'bouncer',
   'code-review',
+  'user-data-export',
   'session-ingest',
   'security-sync',
   'security-auto-analysis',
@@ -180,6 +181,8 @@ const WEB_PRODUCTION_SCOPES = [
   'code-review:review.status-read',
   'code-review:review.cancel',
   'code-review:review.retry-fresh',
+  'user-data-export:internal.dispatch',
+  'user-data-export:internal.download',
   'session-ingest:session-access.invalidate',
   'security-sync:manual-sync.enqueue',
   'security-sync:dismiss-finding.enqueue',
@@ -1479,6 +1482,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'code-review:review.status-read': ['web'],
     'code-review:review.cancel': ['web'],
     'code-review:review.retry-fresh': ['web'],
+    'user-data-export:internal.dispatch': ['web'],
+    'user-data-export:internal.download': ['web'],
     'session-ingest:session-access.invalidate': ['web'],
     'security-sync:manual-sync.enqueue': ['web'],
     'security-sync:dismiss-finding.enqueue': ['web'],
@@ -1498,6 +1503,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'auto-routing-benchmark:case-inference': ['ai-gateway'],
     'auto-routing-benchmark:client-eval.execute': ['auto-routing'],
     'ai-gateway:auto-routing.denied-models.read': ['auto-routing'],
+    'web:bot-token.watch.mint': ['bouncer-watch'],
   };
   /** The Workers that send C1 tokens over a production-only worker binding and hold no other grant. */
   const ACTIVATED = [
@@ -1640,11 +1646,11 @@ describe('phase 2 C1 grants of the shipped policies', () => {
 });
 
 describe('Bouncer Watch credentials', () => {
-  it('grants only the Watch Worker its production bot mint scope and replica URL, with no lease', () => {
-    const mintScope = 'uts:bot-token.mint';
+  it('grants only the Watch Worker its production bot mint scopes and replica URL, with no lease', () => {
+    const mintScopes = ['uts:bot-token.mint', 'web:bot-token.watch.mint'];
     expect(policyFor('production', 'bouncer-watch')).toMatchObject({
-      audiences: ['uts'],
-      scopes: [mintScope],
+      audiences: ['uts', 'web'],
+      scopes: mintScopes,
       identity: { kind: 'worker-binding' },
       secrets: [
         'BOUNCER_WATCH_AXIOM_QUERY_TOKEN',
@@ -1657,11 +1663,13 @@ describe('Bouncer Watch credentials', () => {
     });
     expect(policyFor('staging', 'bouncer-watch')).toBeNull();
     for (const environment of STS_ENVIRONMENTS) {
-      const holders = policyIndex
-        .forEnvironment(environment)
-        .filter(policy => policy.scopes.includes(mintScope))
-        .map(policy => policy.workload);
-      expect(holders).toEqual(environment === 'production' ? ['bouncer-watch'] : []);
+      for (const scope of mintScopes) {
+        const holders = policyIndex
+          .forEnvironment(environment)
+          .filter(policy => policy.scopes.includes(scope))
+          .map(policy => policy.workload);
+        expect(holders).toEqual(environment === 'production' ? ['bouncer-watch'] : []);
+      }
     }
   });
 });

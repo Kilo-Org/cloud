@@ -1,4 +1,5 @@
 export * from './account';
+export * from './account-import-continuity';
 export * from './account-operator';
 export * from './attestation';
 export * from './bot-token';
@@ -19,4 +20,5 @@ export * from './signin-methods';
 export * from './security';
 export * from './signer-keys';
 export * from './subjects';
+export * from './authority-holds';
 export * from './token';

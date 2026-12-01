@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { eq, inArray, sql } from 'drizzle-orm';
 import {
@@ -15,7 +16,10 @@ import {
   enqueueSsoAuthority,
   enqueueUserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
-import { drainWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
+import {
+  createWebAuthoritySender,
+  drainWebAuthority,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
 import { markOrganizationAsDeleted } from '@kilocode/web-shared/lib/organizations/organizations';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { blockUser } from './block';
@@ -31,6 +35,10 @@ async function insertTestUser() {
   fixtureIds.push(user.id);
   return user;
 }
+
+beforeEach(() => {
+  process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
+});
 
 afterEach(async () => {
   if (flag === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
@@ -52,6 +60,60 @@ describe('Web lifecycle authority outbox', () => {
     await expect(blockUser({ kiloUserId: user.id, reason: 'proof' })).resolves.toBe(true);
     await expect(db.select().from(uts_web_authority_outbox)).resolves.toEqual([]);
     await expect(drainWebAuthority({ lookupSso })).resolves.toEqual({ enabled: false });
+  });
+
+  it('does not capture or dispatch personal payloads before sticky scrub is enabled', async () => {
+    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+    delete process.env.UTS_WEB_AUTHORITY_SCRUB;
+    const user = await insertTestUser();
+    await db.transaction(async tx => {
+      await tx
+        .update(kilocode_users)
+        .set({ google_user_email: 'changed@example.invalid' })
+        .where(eq(kilocode_users.id, user.id));
+      await enqueueUserAuthority(
+        tx,
+        user.id,
+        primaryEmailAuthorityEvent('changed@example.invalid', actor)
+      );
+    });
+    await expect(
+      db
+        .select()
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, user.id))
+    ).resolves.toEqual([]);
+    await expect(
+      db
+        .select()
+        .from(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, user.id))
+    ).resolves.toEqual([]);
+    await expect(drainWebAuthority({ lookupSso })).resolves.toEqual({ enabled: false });
+  });
+
+  it('does not accept an ordinary email success as proof of an unconfirmed move', async () => {
+    const operation_id = randomUUID();
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(Response.json({ outcome: 'applied', operation_id }));
+    try {
+      const event = primaryEmailAuthorityEvent('fixture@example.invalid', actor);
+      const send = createWebAuthoritySender({
+        issuer: 'http://127.0.0.1:8800',
+        mint: async () => 'synthetic',
+      });
+      await expect(
+        send({ ...event, operation_id, subject: randomUUID(), source_version: 1, attempts: 1 })
+      ).resolves.toEqual({ state: 'retry' });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(fetch).toHaveBeenCalledWith(
+        new URL('http://127.0.0.1:8800/internal/authority/email-unconfirmed'),
+        expect.any(Object)
+      );
+    } finally {
+      fetch.mockRestore();
+    }
   });
 
   it('rolls back the block and stable outbox operation together', async () => {
@@ -153,7 +215,6 @@ describe('Web lifecycle authority outbox', () => {
 
   it('scrubs personal payloads while capture is paused and sends the terminal row on resume', async () => {
     process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
-    process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
     const user = await insertTestUser();
     await db.transaction(tx =>
       enqueueUserAuthority(
@@ -297,6 +358,51 @@ describe('Web lifecycle authority outbox', () => {
       { app_organization_id: child.id, role: null },
     ]);
   });
+
+  it.each([null, 'verified-c.example.invalid'])(
+    'delivers %s after a superseded unverified SSO intent',
+    async correction => {
+      process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+      const user = await insertTestUser();
+      const org = await createTestOrganization('Synthetic org', user.id, 0);
+      fixtureIds.push(org.id);
+      const initial = 'verified-a.example.invalid';
+      const updateSso = (domain: string | null) =>
+        db.transaction(async tx => {
+          await tx
+            .update(organizations)
+            .set({ sso_domain: domain })
+            .where(eq(organizations.id, org.id));
+          await enqueueSsoAuthority(tx, org.id, { actor, domain, released: false });
+        });
+      const applied: unknown[] = [];
+      const dispatch = () =>
+        drainWebAuthority({
+          lookupSso: async () => ({
+            id: 'org_fixture',
+            connectionIds: ['conn_fixture'],
+            verifiedDomains: correction ? [initial, correction] : [initial],
+          }),
+          send: async row => {
+            applied.push(row.body);
+            return { state: 'done' };
+          },
+        });
+      await updateSso(initial);
+      await expect(dispatch()).resolves.toMatchObject({ done: 1 });
+      await updateSso('unverified-b.example.invalid');
+      await expect(dispatch()).resolves.toMatchObject({ retry: 1 });
+      await updateSso(correction);
+      await expect(dispatch()).resolves.toMatchObject({ done: 1, retry: 0 });
+      expect(applied).toEqual([
+        expect.objectContaining({ enforcement: 'required', verified_domains: [initial] }),
+        expect.objectContaining({
+          enforcement: correction ? 'required' : 'optional',
+          verified_domains: correction ? [correction] : [],
+        }),
+      ]);
+    }
+  );
 
   it('never freezes a superseded SSO intent during organization deletion', async () => {
     process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';

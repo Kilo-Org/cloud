@@ -15,6 +15,7 @@ import {
   UTS_INTERNAL_AUDIENCE,
   UTS_SUBJECT_OPERATIONS,
   UTS_SUBJECT_OPERATIONS_PATH_PREFIX,
+  UTS_UNCONFIRMED_MAILBOX_PATH,
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
@@ -77,17 +78,21 @@ export function createWebAuthoritySender({
     if (!payload.success || !OperationActorSchema.safeParse(payload.data.actor).success) {
       return { state: 'dead', reason: 'invalid_event' };
     }
+    const unconfirmedMove =
+      kind === 'email' && 'move' in payload.data && payload.data.move?.kind === 'unconfirmed';
     const target =
       kind === 'sso-organization' ? { app_organization_id: row.subject } : { subject: row.subject };
-    const path = isSubjectOperation(kind)
-      ? UTS_SUBJECT_OPERATIONS_PATH_PREFIX
-      : UTS_AUTHORITY_PATH_PREFIX;
+    const path = unconfirmedMove
+      ? UTS_UNCONFIRMED_MAILBOX_PATH
+      : (isSubjectOperation(kind)
+          ? UTS_SUBJECT_OPERATIONS_PATH_PREFIX
+          : UTS_AUTHORITY_PATH_PREFIX) + kind;
     const scope = isSubjectOperation(kind)
       ? UTS_SUBJECT_OPERATIONS[kind].scope
       : UTS_AUTHORITY_SCOPE;
     try {
       const token = await mint(scope);
-      const response = await fetch(new URL(path + kind, issuer), {
+      const response = await fetch(new URL(path, issuer), {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...payload.data, ...target, operation_id, source_version }),
@@ -107,6 +112,15 @@ export function createWebAuthoritySender({
         isSubjectOperation(kind) ? SubjectOperationAnswerSchema : AuthorityAnswerSchema
       ).safeParse(body).data;
       if (answer && 'operation_id' in answer && answer.operation_id !== operation_id)
+        return { state: 'retry' };
+      // Only the protected path can acknowledge an explicit move, including a stale or absent subject.
+      if (
+        unconfirmedMove &&
+        (response.status === 200 ||
+          response.status === 400 ||
+          (answer?.outcome === 'refused' && answer.error === 'credential_recovery_required')) &&
+        (!answer || !('mailbox_move' in answer) || answer.mailbox_move !== 'unconfirmed')
+      )
         return { state: 'retry' };
       if (
         response.status === 200 &&

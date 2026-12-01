@@ -552,13 +552,10 @@ async function applyDirectoryUserChanges(
             eq(user_auth_provider.provider, 'workos')
           )
         );
-      const actor = 'system:scim-mailbox-move';
       await enqueueUserAuthority(
         tx,
         bound.id,
-        primaryEmailAuthorityEvent(input.email, actor),
-        { kind: 'end-browser-sessions', body: { actor, reason: 'scim_mailbox_move' } },
-        { kind: 'end-device-sessions', body: { actor, reason: 'scim_mailbox_move' } }
+        primaryEmailAuthorityEvent(input.email, 'system:scim-mailbox-move')
       );
     }
   });

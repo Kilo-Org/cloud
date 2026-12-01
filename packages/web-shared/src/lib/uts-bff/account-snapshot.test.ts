@@ -88,12 +88,13 @@ it('reads one snapshot from Web and preserves mailbox spelling, verified subject
           provider_subject: '42',
           verified_email: null,
         }),
-        expect.objectContaining({
+        {
           provider: 'email',
           provider_subject: 'linked.mailbox@example.test',
-          legacy_provider_subject: 'Linked.Mailbox@Example.test',
           verified_email: 'linked.mailbox@example.test',
-        }),
+          workos_connection_id: null,
+          linked_at: expect.any(String),
+        },
       ])
     );
     expect(snapshot.passkeys).toEqual([

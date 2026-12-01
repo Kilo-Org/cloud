@@ -2721,8 +2721,11 @@ describe('User', () => {
     const deletedEmail = `deleted+${userId}@deleted.invalid`;
 
     it('replaces queued authority PII with a terminal deletion event', async () => {
-      const prev = process.env.UTS_WEB_AUTHORITY_OUTBOX;
-      process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_WEB_AUTHORITY_SCRUB: 'on',
+        UTS_WEB_AUTHORITY_OUTBOX: 'on',
+      });
       const user = await insertTestUser();
       try {
         await db.transaction(tx =>
@@ -2732,6 +2735,7 @@ describe('User', () => {
             primaryEmailAuthorityEvent(user.google_user_email, `user:${user.id}`)
           )
         );
+        delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
         await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
         const events = await db
           .select()
@@ -2744,8 +2748,7 @@ describe('User', () => {
           }),
         ]);
       } finally {
-        if (prev === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-        else process.env.UTS_WEB_AUTHORITY_OUTBOX = prev;
+        flags.restore();
         await db
           .delete(uts_web_authority_outbox)
           .where(eq(uts_web_authority_outbox.subject, user.id));

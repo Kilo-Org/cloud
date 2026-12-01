@@ -22,7 +22,7 @@ import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config'
 import { OPENAI_ISSUER } from '@kilocode/web-shared/lib/auth/openai/config';
 import { verifiedProviderEmail } from '@kilocode/web-shared/lib/user/verified-provider-email';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { readUserAuthorityVersion } from './web-authority-outbox';
+import { readUserAuthorityVersion, webAuthorityEnabled } from './web-authority-outbox';
 import {
   isContinuityProvider,
   resolveContinuityIdentity,
@@ -243,13 +243,18 @@ export async function loadUtsAccountSnapshot(
         openai: OPENAI_ISSUER,
         claude: CLAUDE_OIDC_ISSUER,
       });
+      const preserveLegacySubjects = webAuthorityEnabled();
       const identities: ImportedIdentity[] = [];
       for (const row of methods) {
         const identity = identityFor(row, row.uts_import_proof, continuity);
         if (typeof identity === 'string') {
           return { outcome: 'unsupported_snapshot', reason: identity } as const;
         }
-        if (identity.provider_subject !== row.provider_account_id) {
+        if (
+          preserveLegacySubjects &&
+          row.provider !== 'email' &&
+          identity.provider_subject !== row.provider_account_id
+        ) {
           identity.legacy_provider_subject = row.provider_account_id;
         }
         identities.push(identity);

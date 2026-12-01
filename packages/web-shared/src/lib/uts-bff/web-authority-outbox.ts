@@ -69,7 +69,9 @@ type UserAuthorityInput = UserAuthorityEvent & { subject: string };
 type AuthorityInput = WebAuthorityEvent & { subject: string };
 
 export function webAuthorityEnabled(): boolean {
-  return process.env.UTS_WEB_AUTHORITY_OUTBOX === 'on';
+  return (
+    process.env.UTS_WEB_AUTHORITY_SCRUB === 'on' && process.env.UTS_WEB_AUTHORITY_OUTBOX === 'on'
+  );
 }
 
 export function userAuthorityActor(id: string | null | undefined, fallback: string): string {
@@ -106,7 +108,10 @@ export function providerRemovalEvent(
         {
           kind: 'identity',
           provider: row.provider === 'claude' ? 'anthropic' : row.provider,
-          provider_subject: row.provider_account_id,
+          provider_subject:
+            row.provider === 'email'
+              ? getDeliveredEmailAddress(row.provider_account_id)
+              : row.provider_account_id,
         },
         actor
       );
@@ -268,6 +273,18 @@ async function enqueue(
           sql`, `
         )})
         AND q.source_version < v.source_version
+    `);
+  } else if (stream === 'organization') {
+    // Only unpublished intents can be superseded. Materialized bodies may already have reached UTS.
+    await tx.execute(sql`
+      DELETE FROM ${uts_web_authority_outbox} q USING ${uts_web_authority_versions} v
+      WHERE q.stream = 'organization' AND v.stream = q.stream AND v.subject = q.subject
+        AND q.subject IN (${sql.join(
+          rows.map(row => sql`${row.subject}`),
+          sql`, `
+        )})
+        AND q.source_version < v.source_version AND q.body ? 'released'
+        AND NOT v.deleted
     `);
   }
 }

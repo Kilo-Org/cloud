@@ -79,6 +79,8 @@ const FUNCTION_ONLY_TABLES = [
   'authority_holds',
   'authority_hold_effects',
   'web_authority_readiness',
+  'web_organization_authority_holds',
+  'web_organization_authority_domains',
   'app_account_events',
   // Migration 0017: only the attestation claim and settle functions reach them.
   'app_attest_keys',

@@ -8,6 +8,8 @@ import {
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_AUTHORITY_HOLD_PATH_PREFIX,
   UTS_AUTHORITY_SCOPE,
+  UTS_GUIDED_START_PATH,
+  UTS_GUIDED_START_SCOPE,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
 } from '@kilocode/uts-contracts';
 import pg from 'pg';
@@ -56,17 +58,22 @@ const actor = 'system:organization-hold-proof';
 const provider = {
   actor,
   workos_organization_id: `org_${randomUUID()}`,
-  workos_connection_ids: [],
+  workos_connection_ids: [`conn_${randomUUID()}`],
   enforcement: 'optional',
 };
-const policy = { ...provider, enforcement: 'required', verified_domains: [right] };
+const policy = {
+  ...provider,
+  kind: 'sync',
+  workos_connection_ids: [`conn_${randomUUID()}`],
+  enforcement: 'required',
+  verified_domains: [right],
+};
 const prepare = {
   action: 'prepare',
   app_organization_id: organization,
   intent_id: randomUUID(),
   domains: [left, right].sort(),
-  target_domain: right,
-  enforcement: 'required',
+  effect: policy,
   predecessor_version: 10,
   mutation_digest: 'a'.repeat(64),
 };
@@ -95,6 +102,22 @@ function account(domain: string) {
   };
 }
 
+function guided() {
+  return post(
+    UTS_GUIDED_START_PATH,
+    {
+      intent_id: randomUUID(),
+      provider: 'workos',
+      expires_at: new Date(Date.now() + 120_000).toISOString(),
+      sso_authority: {
+        app_organization_id: organization,
+        workos_organization_id: provider.workos_organization_id,
+      },
+    },
+    UTS_GUIDED_START_SCOPE
+  );
+}
+
 await database.connect();
 try {
   await database.query('SET ROLE uts_owner');
@@ -114,18 +137,62 @@ try {
       await post(ordinarySync, {
         ...provider,
         app_organization_id: organization,
-        operation_id: randomUUID(),
+        operation_id: prepare.intent_id,
         source_version: 10,
         verified_domains: [left],
       })
     ).status,
     200
   );
+  const guidedBefore = await guided();
+  assert.equal(guidedBefore.status, 200, JSON.stringify(guidedBefore.body));
+  const uncovered = await database.query<{ outcome: string; error: string }>(
+    'SELECT outcome, error FROM uts.organization_authority_hold($1, $2, $3)',
+    ['development', 'web', { ...prepare, intent_id: randomUUID(), domains: [left] }]
+  );
+  assert.deepEqual(uncovered.rows, [{ outcome: 'refused', error: 'effect_mismatch' }]);
   const prepared = await post(hold, prepare);
   assert.equal(prepared.status, 200, JSON.stringify(prepared.body));
   const receipt = OrganizationAuthorityHoldAnswerSchema.parse(prepared.body);
   assert.equal(receipt.outcome, 'prepared');
   const { batch_digest } = receipt;
+  const operation = await database.query<{ operation_id: string }>(
+    'SELECT operation_id FROM uts.web_organization_authority_holds WHERE intent_id = $1',
+    [prepare.intent_id]
+  );
+  assert.notEqual(operation.rows[0]?.operation_id, prepare.intent_id);
+  assert.deepEqual(await guided(), { status: 409, body: { status: 'denied' } });
+  const outside = account('outside-reserved-scope.example.test');
+  const workosId = provider.workos_connection_ids[0];
+  assert(workosId);
+  const outsideResult = await post(
+    UTS_ACCOUNT_IMPORT_PATH,
+    {
+      ...outside,
+      sso_authority: {
+        app_organization_id: organization,
+        workos_organization_id: provider.workos_organization_id,
+        workos_connection_id: workosId,
+        role: 'member',
+      },
+      verified_identities: [
+        ...outside.verified_identities,
+        {
+          provider: 'workos',
+          provider_subject: randomUUID(),
+          verified_email: null,
+          workos_connection_id: workosId,
+          linked_at: new Date().toISOString(),
+        },
+      ],
+    },
+    UTS_ACCOUNT_IMPORT_SCOPE
+  );
+  assert.equal(outsideResult.status, 503, JSON.stringify(outsideResult.body));
+  assert.deepEqual(
+    (await database.query('SELECT id FROM uts.accounts WHERE id = $1', [outside.app_user_id])).rows,
+    []
+  );
   const reference = {
     app_organization_id: organization,
     intent_id: prepare.intent_id,
@@ -170,10 +237,14 @@ try {
       await post(hold, {
         ...reference,
         action: 'commit',
-        policy: { ...policy, verified_domains: ['unheld.example.test'] },
+        effect: {
+          ...policy,
+          workos_organization_id: 'org_other',
+          workos_connection_ids: ['conn_other'],
+        },
       })
     ).status,
-    409
+    400
   );
   await database.query(
     "UPDATE uts.web_authority_readiness SET fresh_until = '-infinity' WHERE environment = 'development'"
@@ -212,13 +283,13 @@ try {
     }),
     { status: 409, body: { outcome: 'refused', error: 'heartbeat_stale' } }
   );
-  const commit = { ...reference, action: 'commit', policy };
+  const commit = { ...reference, action: 'commit' };
   const committed = await post(hold, commit);
   assert.deepEqual(committed, { status: 200, body: { ...reference, outcome: 'committed' } });
   assert.deepEqual(await post(hold, commit), committed);
   assert.equal(
-    (await post(hold, { ...commit, policy: { ...policy, verified_domains: [left] } })).status,
-    409
+    (await post(hold, { ...commit, effect: { ...policy, verified_domains: [left] } })).status,
+    400
   );
   assert.deepEqual(
     (
@@ -229,6 +300,22 @@ try {
     ).rows,
     [{ domain: right, version: 11 }]
   );
+  assert.deepEqual(
+    (
+      await database.query(
+        `SELECT workos_organization_id, workos_connection_id FROM uts.sso_connections WHERE org_id = $1 AND status = 'active'`,
+        [organization]
+      )
+    ).rows,
+    [
+      {
+        workos_organization_id: policy.workos_organization_id,
+        workos_connection_id: policy.workos_connection_ids[0],
+      },
+    ]
+  );
+  const guidedAfter = await guided();
+  assert.equal(guidedAfter.status, 200, JSON.stringify(guidedAfter.body));
   assert.deepEqual(
     (
       await database.query(

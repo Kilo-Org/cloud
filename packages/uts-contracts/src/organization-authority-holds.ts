@@ -8,11 +8,18 @@ const Reference = {
   intent_id: z.uuid(),
   app_organization_id: z.uuid(),
 };
-const Policy = SsoOrganizationSyncRequestSchema.omit({
-  operation_id: true,
-  source_version: true,
-  app_organization_id: true,
-});
+export const OrganizationAuthorityEffectSchema = z.discriminatedUnion('kind', [
+  SsoOrganizationSyncRequestSchema.omit({
+    operation_id: true,
+    source_version: true,
+    app_organization_id: true,
+  }).extend({ kind: z.literal('sync') }),
+  z.strictObject({
+    kind: z.literal('bootstrap'),
+    actor: SsoOrganizationSyncRequestSchema.shape.actor,
+  }),
+]);
+export type OrganizationAuthorityEffect = z.infer<typeof OrganizationAuthorityEffectSchema>;
 
 export const OrganizationAuthorityHoldRequestSchema = z.discriminatedUnion('action', [
   z
@@ -25,13 +32,12 @@ export const OrganizationAuthorityHoldRequestSchema = z.discriminatedUnion('acti
         .array(SsoDomainSchema)
         .max(100)
         .refine(domains => new Set(domains).size === domains.length),
-      target_domain: SsoDomainSchema.nullable(),
-      enforcement: Policy.shape.enforcement,
+      effect: OrganizationAuthorityEffectSchema,
     })
     .refine(
       request =>
-        (request.enforcement === 'required') === (request.target_domain !== null) &&
-        (!request.target_domain || request.domains.includes(request.target_domain))
+        request.effect.kind === 'bootstrap' ||
+        request.effect.verified_domains.every(domain => request.domains.includes(domain))
     ),
   z.strictObject({ ...Reference, action: z.literal('status') }),
   z.strictObject({ ...Reference, action: z.literal('abort'), batch_digest: Digest }),
@@ -39,7 +45,6 @@ export const OrganizationAuthorityHoldRequestSchema = z.discriminatedUnion('acti
     ...Reference,
     action: z.literal('commit'),
     batch_digest: Digest,
-    policy: Policy,
   }),
 ]);
 export type OrganizationAuthorityHoldRequest = z.infer<

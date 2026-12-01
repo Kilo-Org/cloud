@@ -28,6 +28,8 @@ export type WorkloadBundle = {
   fetchedAt: string;
   policyHash: string;
   stale: boolean;
+  /** Ordered independently of fetchedAt: failures and partial CI updates can keep that timestamp. */
+  generation?: number;
 };
 
 export const WorkloadBundleSchema: z.ZodType<WorkloadBundle> = z.strictObject({
@@ -37,10 +39,12 @@ export const WorkloadBundleSchema: z.ZodType<WorkloadBundle> = z.strictObject({
   fetchedAt: z.iso.datetime(),
   policyHash: z.string().min(1),
   stale: z.boolean(),
+  generation: z.int().nonnegative().optional(),
 });
 
 export type PutBundleResult =
   | { status: 'stored'; changed: boolean; etag: string }
+  | { status: 'superseded' }
   | { status: 'mismatch' };
 
 /** What a fill asks the refresher for: a bundle, or why there is none. */
@@ -48,6 +52,13 @@ export type FillResult =
   | { status: 'built'; bundle: WorkloadBundle }
   | { status: 'no_policy' }
   | { status: 'unavailable' };
+
+export const BuildBundleRequestSchema = z.strictObject({
+  workload: WorkloadNameSchema,
+  fillId: z.int().positive(),
+});
+
+export type BuildBundleRequest = z.infer<typeof BuildBundleRequestSchema>;
 
 export const BundleTargetSchema = z.strictObject({
   workload: WorkloadNameSchema,

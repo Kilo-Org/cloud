@@ -1,11 +1,13 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuditLog } from '../../src/audit/log';
+import { BUNDLE_OBJECT_DEADLINE_MS } from '../../src/constants';
 import { BundleDO } from '../../src/dos/BundleDO';
+import type { RefresherDO } from '../../src/dos/RefresherDO';
 import { getBundleStub, getRefresherStub } from '../../src/dos/stubs';
 import { workloadPolicyHash } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
-import type { WorkloadBundle } from '../../src/types';
+import type { BuildBundleRequest, WorkloadBundle } from '../../src/types';
 import { installManager, secret, stubOfflineNetwork } from './manager';
 import { resetBundleObject, resetRefresherObject } from './reset';
 import { config, env } from './test-env';
@@ -303,6 +305,42 @@ environmentGrants:
     expect(await read(stub, old.etag)).toMatchObject({ status: 'not_modified', stale: false });
   });
 
+  it('fences an older write at commit even if a newer push lands during sealing', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const baseline = await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } });
+    const older = {
+      ...baseline,
+      generation: 2,
+      stale: true,
+      secrets: { O11Y_CF_AE_API_TOKEN: { id: 'ae', value: 'older', version: 2 } },
+    };
+    const newer = {
+      ...older,
+      generation: 3,
+      stale: false,
+      secrets: { O11Y_CF_AE_API_TOKEN: { id: 'ae', value: 'newer', version: 3 } },
+    };
+    await runInDurableObject(stub, async object => {
+      expect(await object.putBundle({ ...baseline, generation: 1 })).toMatchObject({
+        status: 'stored',
+      });
+      const encrypt = crypto.subtle.encrypt.bind(crypto.subtle);
+      vi.spyOn(crypto.subtle, 'encrypt').mockImplementationOnce(async (...args) => {
+        expect(await object.putBundle(newer)).toMatchObject({ status: 'stored', changed: true });
+        return await encrypt(...args);
+      });
+
+      expect(await object.putBundle(older)).toEqual({ status: 'superseded' });
+      expect(await object.putBundle(baseline)).toEqual({ status: 'superseded' });
+      expect(await object.getBundle('o11y', 'staging', {})).toMatchObject({
+        status: 'ok',
+        fetchedAt: newer.fetchedAt,
+        stale: false,
+        secrets: { O11Y_CF_AE_API_TOKEN: { value: 'newer', version: 3 } },
+      });
+    });
+  });
+
   it('delivers a value replaced under the same version with a new ETag', async () => {
     const stub = getBundleStub(env, config, 'o11y');
     await stub.putBundle(
@@ -429,6 +467,66 @@ describe('empty bundle objects', () => {
       'O11Y_CF_CONTAINERS_API_TOKEN',
     ]);
   });
+
+  it.each(['before dispatch', 'after commit'] as const)(
+    'recovers a retryable fill RPC failure %s in the same cold read',
+    async failure => {
+      const manager = installManager({
+        secrets: [secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'ae-token')],
+      });
+      const attempts: Array<{ stub: DurableObjectStub<RefresherDO>; fillId: number }> = [];
+      const namespace = new Proxy(env.STS_REFRESHER_DO, {
+        get(target, property) {
+          if (property !== 'getByName') return Reflect.get(target, property);
+          return (name: string) => {
+            const stub = target.getByName(name);
+            return new Proxy(stub, {
+              get(target, property) {
+                if (property === 'ensureStarted') return async () => {};
+                if (property !== 'buildBundle') return Reflect.get(target, property);
+                return async (request: BuildBundleRequest) => {
+                  attempts.push({ stub, fillId: request.fillId });
+                  if (attempts.length !== 1) return await target.buildBundle(request);
+                  if (failure === 'after commit') {
+                    const result = await target.buildBundle(request);
+                    expect(result.status).toBe('built');
+                    (result as Partial<Disposable>)[Symbol.dispose]?.();
+                  }
+                  throw Object.assign(new Error('transient fill RPC fault'), { retryable: true });
+                };
+              },
+            });
+          };
+        },
+      });
+      const stub = getBundleStub(env, config, 'o11y');
+      const startedAt = Date.now();
+      const result = await runInDurableObject(stub, async (_object, state) =>
+        new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace }).getBundle(
+          'o11y',
+          'staging',
+          {}
+        )
+      );
+
+      expect(result).toMatchObject({
+        status: 'ok',
+        stale: false,
+        secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1 } },
+      });
+      expect(Date.now() - startedAt).toBeLessThan(BUNDLE_OBJECT_DEADLINE_MS);
+      expect(attempts).toHaveLength(2);
+      expect(attempts[0]?.fillId).toBe(attempts[1]?.fillId);
+      expect(attempts[0]?.stub).not.toBe(attempts[1]?.stub);
+      expect(manager.loginBodies).toHaveLength(1);
+      expect(manager.reads.map(entry => entry.folder).sort()).toEqual([
+        '/ci',
+        '/shared',
+        '/workloads',
+      ]);
+      expect((await auditRows(stub)).count).toBe(1);
+    }
+  );
 
   it('merges concurrent fills into one login and one read pair', async () => {
     const manager = installManager({

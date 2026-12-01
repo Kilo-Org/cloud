@@ -24,6 +24,16 @@ import {
 } from '../keys/lifecycle';
 import { dataCenter } from './data-center';
 import { KeyLock } from './key-lock';
+import {
+  SIGNING_CONTINUATION_MS,
+  openSigningReceipt,
+  pruneSigningReceipts,
+  readSigningReceipt,
+  sealSigningReceipt,
+  writeSigningReceipt,
+  type SigningContinuation,
+  type SigningReceipt,
+} from './signing-continuations';
 import { signerOfObjectId, storedSignerCheck } from './stubs';
 
 /**
@@ -50,15 +60,19 @@ export type SignRefusal =
  */
 type Misconfigured = { status: 'misconfigured'; reason: string };
 
+type SigningUnavailable = { status: 'unavailable' };
+
 export type SignResult =
   | { status: 'signed'; kid: string; token: string }
   | { status: 'refused'; reason: SignRefusal }
+  | SigningUnavailable
   | Misconfigured;
 
 /** `invalid_batch`: not a list of 1 to 8 claim sets. */
 export type SignManyResult =
   | { status: 'signed'; kid: string; tokens: string[] }
-  | { status: 'refused'; reason: SignRefusal | 'invalid_batch' }
+  | { status: 'refused'; reason: SignRefusal | 'invalid_batch' | 'invalid_continuation' }
+  | SigningUnavailable
   | Misconfigured;
 
 /** One mint signs at most 8 tokens (design 5.3). */
@@ -108,8 +122,8 @@ async function signWith(loaded: Loaded, claims: SignableClaims): Promise<string>
 /**
  * One of the 16 UTS token signers (design 5.7). It generates its own Ed25519 keys and keeps them
  * in its own storage. Workers RPC exposes every public method of the class, so the only public
- * members are the RPC methods `publicKeys`, `sign`, `signMany` and `removeKid` and the platform's
- * `alarm`; every other member is `#`-private, and no RPC method returns or accepts a private key.
+ * members are `publicKeys`, `sign`, `signMany`, `signCommittedBatch`, `removeKid` and the platform's
+ * `alarm`; the signing key is never sent over RPC.
  * An alarm rotates the signing key every 30 days, creates the next key at each rotation, and drops
  * a retired key once its window ends.
  */
@@ -150,7 +164,8 @@ export class UtsSignerDO extends DurableObject<Env> {
     const phase = await this.#current();
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
     const token = await signWith(phase, admission.claims);
-    return { status: 'signed', kid: phase.state.current.kid, token };
+    const kid = phase.state.current.kid;
+    return await this.#withPublishedKey(kid, () => ({ status: 'signed', kid, token }) as const);
   }
 
   /**
@@ -159,6 +174,36 @@ export class UtsSignerDO extends DurableObject<Env> {
    * mint gets every token or none.
    */
   async signMany(claims: unknown): Promise<SignManyResult> {
+    const admitted = this.#admitBatch(claims);
+    if (!Array.isArray(admitted)) return admitted;
+    const phase = await this.#current();
+    if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
+    const tokens = await Promise.all(admitted.map(item => signWith(phase, item)));
+    const kid = phase.state.current.kid;
+    return await this.#withPublishedKey(kid, () => ({ status: 'signed', kid, tokens }) as const);
+  }
+
+  /** A distinct RPC prevents older signers from ignoring the receipt contract during an update. */
+  async signCommittedBatch(
+    claims: unknown,
+    continuation: SigningContinuation
+  ): Promise<SignManyResult> {
+    const admitted = this.#admitBatch(claims);
+    if (!Array.isArray(admitted)) return admitted;
+    const issuance = z.uuid().safeParse(admitted[0]?.jti);
+    if (
+      !issuance.success ||
+      !(continuation?.key instanceof Uint8Array) ||
+      continuation.key.length !== 32 ||
+      !Number.isSafeInteger(continuation.expiresAt) ||
+      continuation.expiresAt > Date.now() + SIGNING_CONTINUATION_MS * 2
+    ) {
+      return { status: 'refused', reason: 'invalid_continuation' };
+    }
+    return await this.#continueIssuance(issuance.data, admitted, continuation);
+  }
+
+  #admitBatch(claims: unknown): SignableClaims[] | Extract<SignManyResult, { status: 'refused' }> {
     const batch = ClaimBatchSchema.safeParse(claims);
     if (!batch.success) return { status: 'refused', reason: 'invalid_batch' };
     const nowSeconds = Math.floor(Date.now() / 1000);
@@ -168,10 +213,83 @@ export class UtsSignerDO extends DurableObject<Env> {
       if (admission.status === 'refused') return admission;
       admitted.push(admission.claims);
     }
+    return admitted;
+  }
+
+  /** Complete one committed issuance, even if a signed RPC reply was lost across a DO restart. */
+  async #continueIssuance(
+    issuance: string,
+    claims: readonly SignableClaims[],
+    continuation: SigningContinuation
+  ): Promise<SignManyResult> {
+    const storage = this.ctx.storage;
+    const now = Date.now();
+    const { key: rawKey, expiresAt } = continuation;
+    if (expiresAt <= now) return { status: 'unavailable' };
     const phase = await this.#current();
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
-    const tokens = await Promise.all(admitted.map(item => signWith(phase, item)));
-    return { status: 'signed', kid: phase.state.current.kid, tokens };
+    pruneSigningReceipts(storage, now);
+    const key = await crypto.subtle.importKey('raw', rawKey, 'AES-GCM', false, [
+      'encrypt',
+      'decrypt',
+    ]);
+    const previous = readSigningReceipt(storage, issuance, Date.now());
+    if (previous !== undefined) return await this.#reopenIssuance(key, previous, claims, expiresAt);
+
+    const kid = phase.state.current.kid;
+    const tokens = await Promise.all(claims.map(item => signWith(phase, item)));
+    const receipt = await sealSigningReceipt(key, kid, claims, tokens);
+    const result = await this.#withPublishedKey(kid, () => {
+      if (Date.now() >= expiresAt) return { status: 'unavailable' } as const;
+      // A retry can overlap its first RPC. The SQLite-backed receipt makes the first completed
+      // batch authoritative; a loser must open it rather than return independently signed JWTs.
+      return writeSigningReceipt(storage, issuance, expiresAt, receipt)
+        ? ({ status: 'signed', kid, tokens } as const)
+        : null;
+    });
+    if (result !== null) return result;
+    const winner = readSigningReceipt(storage, issuance, Date.now());
+    return winner === undefined
+      ? { status: 'unavailable' }
+      : await this.#reopenIssuance(key, winner, claims, expiresAt);
+  }
+
+  async #reopenIssuance(
+    key: CryptoKey,
+    receipt: SigningReceipt,
+    claims: readonly SignableClaims[],
+    expiresAt: number
+  ): Promise<SignManyResult> {
+    let tokens: string[];
+    try {
+      tokens = await openSigningReceipt(key, receipt, claims);
+    } catch {
+      return { status: 'refused', reason: 'invalid_continuation' };
+    }
+    return await this.#withPublishedKey(receipt.kid, () =>
+      Date.now() >= expiresAt
+        ? ({ status: 'unavailable' } as const)
+        : ({ status: 'signed', kid: receipt.kid, tokens } as const)
+    );
+  }
+
+  /** Linearize acceptance after crypto, without running crypto under the key lock. */
+  #withPublishedKey<T>(
+    kid: string,
+    finish: () => T
+  ): T | SigningUnavailable | Promise<T | SigningUnavailable> {
+    const check = (): T | SigningUnavailable => {
+      const phase = this.#settled();
+      if (
+        phase.status === 'ready' &&
+        (phase.state.current.kid === kid ||
+          phase.state.retired.some(key => key.kid === kid && key.publishedUntil > Date.now()))
+      ) {
+        return finish();
+      }
+      return { status: 'unavailable' };
+    };
+    return this.#keys.busy ? this.#keys.run(async () => check()) : check();
   }
 
   /**
@@ -207,6 +325,7 @@ export class UtsSignerDO extends DurableObject<Env> {
   override async alarm(): Promise<void> {
     if (this.#settled().status === 'refused') return;
     await this.#keys.run(async () => {
+      pruneSigningReceipts(this.ctx.storage, Date.now());
       // The alarm being delivered is no longer stored; schedule the next one under the lock.
       this.#alarmAt = null;
       await this.#advance();

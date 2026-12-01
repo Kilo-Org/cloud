@@ -1,4 +1,4 @@
-import { withDORetry } from '@kilocode/worker-utils';
+import { DEFAULT_DO_RETRY_CONFIG, withDORetry } from '@kilocode/worker-utils';
 import {
   BundleRequestSchema,
   type BundleRequest,
@@ -16,6 +16,7 @@ import { AuditLog } from '../audit/log';
 import { computeBundleEtag } from '../bundle/etag';
 import {
   AUDIT_RETRY_AFTER_SECONDS,
+  BUNDLE_OBJECT_DEADLINE_MS,
   DELIVERY_COUNTER_RETENTION_MS,
   MANAGER_RETRY_AFTER_SECONDS,
   STALE_AFTER_MS,
@@ -47,6 +48,8 @@ type BundleKeys = { sealKey: string; etagKey: string };
 
 /** KV storage key of the seal and ETag keys (see `crypto/key-store.ts`). */
 const BUNDLE_KEYS_NAME = 'bundle-keys';
+const BUNDLE_GENERATION_KEY = 'bundle-generation';
+const FILL_ID_KEY = 'bundle-fill-id';
 
 const BundleKeysSchema = z.strictObject({
   sealKey: z.string().min(1),
@@ -62,6 +65,10 @@ type ServedBundle =
   | { kind: 'stored'; etag: string }
   | { kind: 'narrowed'; etag: string; secrets: BundleSecrets; missing: string[] }
   | TargetValidator;
+
+type BundleWrite =
+  | { status: 'stored'; row: BundleRow; changed: boolean }
+  | { status: 'superseded'; row: BundleRow };
 
 function errorName(error: unknown): string {
   return error instanceof Error ? error.name : 'unknown';
@@ -239,8 +246,9 @@ export class BundleDO extends DurableObject<Env> {
       // Addressed by a name that is not this workload's: refuse rather than store another bundle.
       return { status: 'mismatch' };
     }
-    const { row, changed } = await this.#writeBundle(bundle);
-    return { status: 'stored', changed, etag: row.etag };
+    const result = await this.#writeBundle(bundle);
+    if (result.status === 'superseded') return { status: 'superseded' };
+    return { status: 'stored', changed: result.changed, etag: result.row.etag };
   }
 
   async alarm(): Promise<void> {
@@ -298,14 +306,33 @@ export class BundleDO extends DurableObject<Env> {
   }
 
   async #performFill(workload: string): Promise<BundleRow | null> {
+    const now = Date.now();
     try {
-      // A fill can already have read Infisical and advanced its durable refresh state.
-      const result = await getRefresherStub(this.env, this.#config).buildBundle(workload);
-      if (result.status !== 'built') return null;
-      return (await this.#writeBundle(result.bundle)).row;
+      const kv = this.ctx.storage.kv;
+      const fillId = Math.max(now, (kv.get<number>(FILL_ID_KEY) ?? 0) + 1);
+      kv.put(FILL_ID_KEY, fillId);
+      const bundle = await withDORetry(
+        () => getRefresherStub(this.env, this.#config),
+        async stub => {
+          const result = await stub.buildBundle({ workload, fillId });
+          try {
+            return result.status === 'built' ? result.bundle : null;
+          } finally {
+            (result as Partial<Disposable>)[Symbol.dispose]?.();
+          }
+        },
+        'sts.buildBundle',
+        {
+          ...DEFAULT_DO_RETRY_CONFIG,
+          maxAttempts: 2,
+          scope: { deadlineAt: now + BUNDLE_OBJECT_DEADLINE_MS },
+        }
+      );
+      if (bundle === null) return this.#readBundle();
+      return (await this.#writeBundle(bundle)).row;
     } catch (error) {
       console.warn('sts: bundle fill failed', { workload, reason: errorName(error) });
-      return null;
+      return this.#readBundle();
     }
   }
 
@@ -352,7 +379,7 @@ export class BundleDO extends DurableObject<Env> {
     return this.#db.select().from(schema.bundle).where(eq(schema.bundle.id, 1)).get() ?? null;
   }
 
-  async #writeBundle(bundle: WorkloadBundle): Promise<{ row: BundleRow; changed: boolean }> {
+  async #writeBundle(bundle: WorkloadBundle): Promise<BundleWrite> {
     const keys = await this.#bundleKeys();
     const etag = await computeBundleEtag(
       keys.etagKey,
@@ -360,51 +387,56 @@ export class BundleDO extends DurableObject<Env> {
       bundle.secrets,
       bundle.missing
     );
-    const existing = this.#readBundle();
-    if (existing !== null && existing.etag === etag) {
-      this.#db
-        .update(schema.bundle)
-        .set({ fetchedAt: bundle.fetchedAt, stale: bundle.stale })
-        .where(eq(schema.bundle.id, 1))
-        .run();
-      return {
-        row: { ...existing, fetchedAt: bundle.fetchedAt, stale: bundle.stale },
-        changed: false,
-      };
-    }
-
-    const sealed = await sealJson(keys.sealKey, bundle.secrets);
-    const values: BundleRow = {
-      id: 1,
-      workload: bundle.workload,
-      environment: this.#config.environment,
-      etag,
-      policyHash: bundle.policyHash,
-      fetchedAt: bundle.fetchedAt,
-      stale: bundle.stale,
-      missing: bundle.missing,
-      iv: sealed.iv,
-      ciphertext: sealed.ciphertext,
+    const beforeSeal = this.#readBundle();
+    const kv = this.ctx.storage.kv;
+    const superseded = () => {
+      const generation = kv.get<number>(BUNDLE_GENERATION_KEY);
+      return (
+        generation !== undefined &&
+        (bundle.generation === undefined || bundle.generation <= generation)
+      );
     };
-    this.#db
-      .insert(schema.bundle)
-      .values(values)
-      .onConflictDoUpdate({
-        target: schema.bundle.id,
-        set: {
-          workload: values.workload,
-          environment: values.environment,
-          etag: values.etag,
-          policyHash: values.policyHash,
-          fetchedAt: values.fetchedAt,
-          stale: values.stale,
-          missing: values.missing,
-          iv: values.iv,
-          ciphertext: values.ciphertext,
-        },
-      })
-      .run();
-    return { row: values, changed: true };
+    if (beforeSeal !== null && superseded()) return { status: 'superseded', row: beforeSeal };
+    const sealed = beforeSeal?.etag === etag ? null : await sealJson(keys.sealKey, bundle.secrets);
+
+    // Sealing yields to other pushes. Check again where the bundle and its fence commit together.
+    return this.ctx.storage.transactionSync(() => {
+      const existing = sealed === null ? beforeSeal : this.#readBundle();
+      if (existing !== null && superseded()) return { status: 'superseded', row: existing };
+      if (bundle.generation !== undefined) kv.put(BUNDLE_GENERATION_KEY, bundle.generation);
+
+      if (existing?.etag === etag) {
+        this.#db
+          .update(schema.bundle)
+          .set({ fetchedAt: bundle.fetchedAt, stale: bundle.stale })
+          .where(eq(schema.bundle.id, 1))
+          .run();
+        return {
+          status: 'stored',
+          row: { ...existing, fetchedAt: bundle.fetchedAt, stale: bundle.stale },
+          changed: false,
+        };
+      }
+
+      if (sealed === null) throw new Error('a changed bundle must be sealed');
+      const values: BundleRow = {
+        id: 1,
+        workload: bundle.workload,
+        environment: this.#config.environment,
+        etag,
+        policyHash: bundle.policyHash,
+        fetchedAt: bundle.fetchedAt,
+        stale: bundle.stale,
+        missing: bundle.missing,
+        ...sealed,
+      };
+      this.#db
+        .insert(schema.bundle)
+        .values(values)
+        .onConflictDoUpdate({ target: schema.bundle.id, set: values })
+        .run();
+      return { status: 'stored', row: values, changed: true };
+    });
   }
 
   async #open(row: BundleRow): Promise<BundleSecrets | null> {

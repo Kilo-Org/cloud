@@ -49,7 +49,7 @@ export const MANAGER_FETCH_TIMEOUT_MS = 8_000;
  * attempt as failed after 5 s, but the attempt keeps running while the request that started it
  * lives and readers wait inside the client's 25-second first-load window, so a fill that succeeds
  * within this deadline still lands; an `unavailable` answer to an attempt the client already
- * counted as failed changes nothing. STS does not replay a fill after an ambiguous object error.
+ * counted as failed changes nothing. Bundle delivery itself is not replayed.
  */
 export const BUNDLE_OBJECT_DEADLINE_MS = 20_000;
 

@@ -2,10 +2,11 @@ import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import o11yPolicy from '../../policy/o11y.yaml';
+import type { BundleDO } from '../../src/dos/BundleDO';
 import { backoffDelayMs, RefresherDO } from '../../src/dos/RefresherDO';
 import { getBundleStub, getRefresherStub, getSignerStub } from '../../src/dos/stubs';
 import { loadPolicies } from '../../src/policy/load';
-import type { FillResult } from '../../src/types';
+import type { FillResult, WorkloadBundle } from '../../src/types';
 import { installManager, secret, stubOfflineNetwork, type MockSecret } from './manager';
 import { resetBundleObject, resetRefresherObject } from './reset';
 import { config, env } from './test-env';
@@ -62,6 +63,11 @@ async function o11yBundle() {
   const result = await getBundleStub(env, config, 'o11y').getBundle('o11y', 'staging', {});
   if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
   return result;
+}
+
+let fillId = 0;
+function buildBundle(refresher: Pick<RefresherDO, 'buildBundle'>, workload: string) {
+  return refresher.buildBundle({ workload, fillId: ++fillId });
 }
 
 describe('manager login', () => {
@@ -171,10 +177,96 @@ describe('manager reads', () => {
       '"shared-1"',
       '"workloads-1"',
     ]);
-    const built = await refresher.buildBundle('o11y');
+    const built = await buildBundle(refresher, 'o11y');
     if (built.status !== 'built') throw new Error('expected a built bundle');
     expect(built.bundle.secrets.O11Y_CF_AE_API_TOKEN?.value).toBe('ae-token');
     expect(built.bundle.stale).toBe(false);
+  });
+
+  it('does not replay manager work for a claimed fill after an interrupted commit and reset', async () => {
+    const manager = installManager({ secrets: MANAGER });
+    const refresher = getRefresherStub(env, config);
+    await runInDurableObject(refresher, (_instance, state) => {
+      state.storage.sql.exec(`CREATE TRIGGER interrupt_snapshot BEFORE INSERT ON manager_folder
+        WHEN NEW.folder = '/shared' BEGIN SELECT RAISE(ABORT, 'snapshot interrupted'); END`);
+    });
+    const request = { workload: 'o11y', fillId: ++fillId };
+    await expect(Promise.resolve(refresher.buildBundle(request))).rejects.toThrow(
+      'snapshot interrupted'
+    );
+    const snapshot = await runInDurableObject(getRefresherStub(env, config), (_instance, state) => {
+      state.storage.sql.exec('DROP TRIGGER interrupt_snapshot');
+      return {
+        folders: state.storage.sql
+          .exec<{ count: number }>('SELECT count(*) AS count FROM manager_folder')
+          .one().count,
+        generation: state.storage.kv.get('manager-generation') ?? null,
+      };
+    });
+    expect(snapshot).toEqual({ folders: 0, generation: null });
+    await runInDurableObject(getRefresherStub(env, config), (_instance, state) =>
+      state.abort('test restart after interrupted snapshot')
+    ).catch(() => undefined);
+
+    const restarted = getRefresherStub(env, config);
+    expect(await restarted.buildBundle(request)).toEqual({ status: 'unavailable' });
+    expect(manager.loginBodies).toHaveLength(1);
+    expect(manager.reads).toHaveLength(3);
+
+    expect(await buildBundle(restarted, 'o11y')).toMatchObject({ status: 'built' });
+    expect(manager.reads).toHaveLength(6);
+  });
+
+  it('retries a lost replica push reply without replacing a newer committed push', async () => {
+    const manager = installManager({ secrets: MANAGER });
+    const attempts: Array<{ stub: DurableObjectStub<BundleDO>; bundle: WorkloadBundle }> = [];
+    await runInDurableObject(getRefresherStub(env, config), async (_instance, state) => {
+      const namespace = new Proxy(env.STS_BUNDLE_DO, {
+        get(target, property) {
+          if (property !== 'getByName') return Reflect.get(target, property);
+          return (name: string) => {
+            const stub = target.getByName(name);
+            if (name !== 'staging:o11y') return stub;
+            return new Proxy(stub, {
+              get(target, property) {
+                if (property !== 'putBundle') return Reflect.get(target, property);
+                return async (bundle: WorkloadBundle) => {
+                  attempts.push({ stub, bundle });
+                  const attempt = attempts.length;
+                  if (attempt === 2) {
+                    manager.setSecrets([
+                      ...MANAGER.filter(entry => entry.name !== 'O11Y_CF_AE_API_TOKEN'),
+                      secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'rotated', { version: 2 }),
+                    ]);
+                    await refresher.refreshAll();
+                  }
+                  const result = await target.putBundle(bundle);
+                  if (attempt === 1) {
+                    expect(result.status).toBe('stored');
+                    (result as Partial<Disposable>)[Symbol.dispose]?.();
+                    throw Object.assign(new Error('replica reply lost'), { retryable: true });
+                  }
+                  if (attempt === 2) expect(result.status).toBe('superseded');
+                  if (attempt === 3) expect(result.status).toBe('stored');
+                  return result;
+                };
+              },
+            });
+          };
+        },
+      });
+      const refresher = new RefresherDO(state, { ...env, STS_BUNDLE_DO: namespace });
+      await refresher.refreshAll();
+    });
+
+    expect(attempts).toHaveLength(3);
+    expect(attempts[0]?.stub).not.toBe(attempts[1]?.stub);
+    expect(attempts[1]?.bundle).toEqual(attempts[0]?.bundle);
+    expect(attempts[2]?.bundle.generation).toBeGreaterThan(attempts[1]?.bundle.generation ?? 0);
+    expect((await o11yBundle()).secrets.O11Y_CF_AE_API_TOKEN).toEqual({
+      value: 'rotated',
+      version: 2,
+    });
   });
 
   it('treats a folder the manager does not have as empty, not unreachable', async () => {
@@ -367,7 +459,7 @@ secrets: [CI_RELEASE_KEY]
     manager.setFolderStatus('/ci', 403);
     const ci = await withCiPolicy(async refresher => {
       await refresher.refreshAll();
-      return await refresher.buildBundle('ci-release');
+      return await buildBundle(refresher, 'ci-release');
     });
 
     expect(ci).toEqual({ status: 'unavailable' });
@@ -380,7 +472,7 @@ secrets: [CI_RELEASE_KEY]
     manager.setFolderStatus('/ci', 200);
     const filled = await withCiPolicy(async refresher => {
       await refresher.refreshAll();
-      return await refresher.buildBundle('ci-release');
+      return await buildBundle(refresher, 'ci-release');
     });
     if (filled.status !== 'built') throw new Error(`expected a built bundle, got ${filled.status}`);
     expect(filled.bundle.stale).toBe(false);
@@ -395,7 +487,7 @@ secrets: [CI_RELEASE_KEY]
     const fills = await withCiPolicy(async refresher => {
       const results: FillResult[] = [];
       for (let request = 0; request < 5; request += 1) {
-        results.push(await refresher.buildBundle('ci-release'));
+        results.push(await buildBundle(refresher, 'ci-release'));
       }
       return results;
     });
@@ -410,7 +502,7 @@ secrets: [CI_RELEASE_KEY]
         Date.now() - 4 * 60 * 1000 - 1
       );
     });
-    await withCiPolicy(refresher => refresher.buildBundle('ci-release'));
+    await withCiPolicy(refresher => buildBundle(refresher, 'ci-release'));
     expect(manager.reads.filter(read => read.folder === '/ci')).toHaveLength(2);
   });
 
@@ -421,7 +513,7 @@ secrets: [CI_RELEASE_KEY]
     manager.setFolderStatus('/ci', 403);
     const filled = await withCiPolicy(async refresher => {
       await refresher.refreshAll();
-      return await refresher.buildBundle('ci-release');
+      return await buildBundle(refresher, 'ci-release');
     });
     if (filled.status !== 'built') throw new Error(`expected a built bundle, got ${filled.status}`);
     expect(filled.bundle.stale).toBe(true);

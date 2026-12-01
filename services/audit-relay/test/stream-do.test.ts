@@ -3,6 +3,7 @@ import type { AuditBatch } from '@kilocode/sts-contracts';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { abortAllDurableObjects, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withDORetry } from '../src/do-retry';
 import { getStreamDOStub, LEGACY_DRAIN_RETRY_MS } from '../src/dos/StreamDO';
 import type { HotStoreGap, StreamDO } from '../src/dos/StreamDO';
 import { archiveObjectKey, gzipJson } from '../src/relay/archive';
@@ -310,6 +311,33 @@ describe('StreamDO legacy drain', () => {
     await runInDurableObject(stub, async (_instance, state) => state.storage.deleteAlarm());
     await stub.resumeLegacyDrain();
     expect((await storageView(stub)).alarm).toBeNull();
+  });
+
+  it('preserves delivery backoff when the wake reply is lost and retried', async () => {
+    const http = recordingFetch(() => new Response('down', { status: 503 }));
+    vi.stubGlobal('fetch', http.impl);
+    const stream = uniqueStream('legacy-lost-wake-reply');
+    const stub = getStreamDOStub(env, stream);
+    await seedPending(stub, [auditBatch(3, 3, stream)], false);
+
+    let backoff: number | null = null;
+    await withDORetry(
+      () => getStreamDOStub(env, stream),
+      async attempt => {
+        await attempt.resumeLegacyDrain(stream);
+        if (backoff !== null) return;
+        expect(await runDurableObjectAlarm(stub)).toBe(true);
+        backoff = (await storageView(stub)).alarm;
+        expect(backoff).toBeGreaterThan(Date.now());
+        throw Object.assign(new Error('wake reply lost'), { retryable: true });
+      },
+      'resumeLegacyDrain'
+    );
+
+    const after = await storageView(stub);
+    expect(after.pending).toHaveLength(1);
+    expect(after.alarm).toBe(backoff);
+    expect(axiomRequests(http.requests)).toHaveLength(1);
   });
 
   it('self-arms on cold start while legacy rows remain', async () => {

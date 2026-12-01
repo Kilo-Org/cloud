@@ -276,7 +276,11 @@ export async function signMinted(
   const nowMs = Date.now();
   const nowSeconds = Math.floor(nowMs / 1000);
   const claims = accessTokenClaims(deps.config, clientId, grantId, minted, nowSeconds);
-  const signed = await deps.sign(grantId, claims);
+  // Do not replay the grant statement: third-party code exchange and refresh consume their input.
+  const signed =
+    client.kind === 'third_party'
+      ? await deps.sign(grantId, claims, 'committed_issuance')
+      : await deps.sign(grantId, claims);
   if (signed.status === 'unavailable') return temporarilyUnavailable();
   if (signed.status === 'misconfigured') return oauthError('server_error', 500);
   return { claims, tokens: signed.tokens, nowMs };

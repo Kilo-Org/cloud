@@ -269,6 +269,8 @@ export async function handleDevRequest(
   const signer = await signerForGrant(body.data.grantId);
   const result = await getSignerStub(env, config, signer).sign(body.data.claims);
   if (result.status === 'refused') return jsonResponse({ error: result.reason }, 400);
+  if (result.status === 'unavailable')
+    return jsonResponse({ error: 'temporarily_unavailable' }, 503);
   if (result.status === 'misconfigured') return jsonResponse({ error: 'server_error' }, 500);
   return jsonResponse({ signer, kid: result.kid, token: result.token }, 200);
 }

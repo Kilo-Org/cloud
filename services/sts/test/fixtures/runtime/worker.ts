@@ -180,7 +180,9 @@ export class RefresherDO extends StsRefresherDO {
     return await slowCall(calls.webhook, () => super.webhookSecret());
   }
 
-  override async buildBundle(workload: string): Promise<FillResult> {
+  override async buildBundle({
+    workload,
+  }: Parameters<StsRefresherDO['buildBundle']>[0]): Promise<FillResult> {
     await scheduler.wait(SLOW_FILL_MS);
     fillsBuilt += 1;
     return {

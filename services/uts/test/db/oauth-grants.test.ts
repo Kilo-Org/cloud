@@ -1,9 +1,18 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditEventSchema, OCSF_CLASS } from '@kilocode/sts-contracts';
+import {
+  TokenResponseSchema,
+  UTS_ENDPOINTS,
+  type UtsAccessTokenClaims,
+} from '@kilocode/uts-contracts';
+import { SignJWT, generateKeyPair, jwtVerify } from 'jose';
 import type pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { IdentityStore } from '../../src/db/client';
+import type { SigningContinuation } from '../../src/dos/signing-continuations';
+import type { SignManyResult } from '../../src/dos/UtsSignerDO';
+import type { Env, UtsConfig } from '../../src/env';
 import {
   type DeviceContext,
   type ExchangeCodeInput,
@@ -13,6 +22,10 @@ import {
   type ProofBinding,
   identityStoreGrants,
 } from '../../src/grants/store';
+import { handleToken, type TokenDeps } from '../../src/oauth/token-endpoint';
+import type { FeedPublish } from '../../src/revocation/publish';
+import { developmentScopes } from '../../src/scopes/development-fixtures';
+import { signerAccess } from '../../src/token/mint';
 import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
 
 /**
@@ -159,12 +172,8 @@ async function thirdPartyConsent(accountId: string, scopes = '{mcp:tools.read}')
   return { clientId, consentId: consent.rows[0].id };
 }
 
-/**
- * A third-party family created through a code exchange; returns its first refresh token and the
- * exchange it came from.
- */
-async function thirdPartyFamily(accountId: string) {
-  const { clientId, consentId } = await thirdPartyConsent(accountId);
+async function thirdPartyCode(accountId: string, scope: string) {
+  const { clientId, consentId } = await thirdPartyConsent(accountId, `{${scope}}`);
   const code = token();
   const verifier = token();
   const challenge = sha256(verifier).toString('base64url');
@@ -176,14 +185,20 @@ async function thirdPartyFamily(accountId: string) {
       accountId,
       browserSessionId: null,
       redirectUri: 'https://client.example.com/callback',
-      audiences: ['mcp'],
-      scopes: ['mcp:tools.read'],
+      audiences: [scope.split(':')[0]],
+      scopes: [scope],
       orgId: null,
       codeChallenge: challenge,
       authTime: new Date(),
       amr: ['oauth'],
     })
   ).toEqual({ outcome: 'issued', orgRole: null });
+  return { clientId, consentId, code, verifier, challenge };
+}
+
+/** A third-party family as created by the real code-exchange statement. */
+async function thirdPartyFamily(accountId: string, scope = 'mcp:tools.read') {
+  const { clientId, consentId, code, challenge } = await thirdPartyCode(accountId, scope);
   const refreshToken = token();
   const familyId = randomUUID();
   const exchange: ExchangeCodeInput = {
@@ -215,6 +230,112 @@ function refreshThirdParty(clientId: string, presented: string, next = token()) 
     }),
   };
 }
+
+it.each(['authorization_code', 'refresh_token'] as const)(
+  'completes a committed third-party %s despite one retryable signer failure',
+  async grantType => {
+    const accountId = await insertAccount(owner);
+    const scope = 'fixture:read';
+    const fields = new URLSearchParams({ grant_type: grantType });
+    if (grantType === 'authorization_code') {
+      const { clientId, code, verifier } = await thirdPartyCode(accountId, scope);
+      fields.set('client_id', clientId);
+      fields.set('code', code);
+      fields.set('code_verifier', verifier);
+      fields.set('redirect_uri', 'https://client.example.com/callback');
+    } else {
+      const { clientId, refreshToken } = await thirdPartyFamily(accountId, scope);
+      fields.set('client_id', clientId);
+      fields.set('refresh_token', refreshToken);
+    }
+
+    const config: UtsConfig = {
+      environment,
+      endpoints: UTS_ENDPOINTS.development,
+      jurisdiction: 'none',
+      relyingParty: { rpId: 'localhost', origins: ['http://localhost'] },
+      managerBaseUrl: null,
+      loginRotation: { status: 'off' },
+    };
+    const auditType =
+      grantType === 'authorization_code' ? 'ai.kilo.uts.grant.created' : 'ai.kilo.uts.token.issued';
+    const { privateKey, publicKey } = await generateKeyPair('EdDSA');
+    const publish = vi.fn<FeedPublish>(async () => 'published');
+    const signCommittedBatch = vi.fn<
+      (
+        claims: readonly UtsAccessTokenClaims[],
+        continuation: SigningContinuation
+      ) => Promise<SignManyResult>
+    >(async claims => {
+      const tokens = await Promise.all(
+        claims.map(claim =>
+          new SignJWT(claim)
+            .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: 'fixture' })
+            .sign(privateKey)
+        )
+      );
+      return { status: 'signed', kid: 'fixture', tokens } as const;
+    });
+    signCommittedBatch.mockImplementationOnce(async (claims, continuation) => {
+      // The owner connection independently sees the grant statement's commit before this failure.
+      const audit = (await auditRows(accountId)).filter(row => row.type === auditType);
+      expect(audit).toHaveLength(1);
+      expect(audit[0].event.data.attributes).toMatchObject({
+        grantId: claims[0].sid,
+        tokenRefs: claims.map(claim => claim.jti),
+      });
+      expect(continuation.key).toHaveLength(32);
+      throw Object.assign(new Error('signer reset before reply'), { retryable: true });
+    });
+    const getByName = vi.fn(() => ({ signCommittedBatch }));
+    const fakeEnv = { UTS_SIGNER_DO: { getByName } } as unknown as Env;
+    const deps: TokenDeps = {
+      config,
+      grants: work => work(grants),
+      sign: signerAccess(fakeEnv, config),
+      scopes: developmentScopes,
+      publish,
+      webClient: async () => null,
+      deviceCodeGrant: async () => ({ status: 'off' }),
+      exchange: null,
+      homeWidgetGrant: null,
+      ci: { status: 'off' },
+      attestation: async () => ({ kind: 'refused', problems: [] }),
+    };
+    const request = () =>
+      new Request(`${config.endpoints.issuer}/token`, { method: 'POST', body: fields });
+    const response = await handleToken(request(), deps);
+    expect(response.status).toBe(200);
+    const result = TokenResponseSchema.parse(await response.json());
+    const { payload } = await jwtVerify(result.access_token, publicKey, {
+      issuer: config.endpoints.issuer,
+      audience: 'fixture',
+    });
+    expect(signCommittedBatch.mock.calls[1]).toEqual(signCommittedBatch.mock.calls[0]);
+    expect(getByName).toHaveBeenCalledTimes(2);
+    expect(publish).not.toHaveBeenCalled();
+    const next = result.refresh_token;
+    const sid = payload.sid;
+    const clientId = fields.get('client_id');
+    if (next === undefined || typeof sid !== 'string' || clientId === null) {
+      throw new Error('missing family or refresh token');
+    }
+    const stored = await owner.query(
+      'SELECT token_hash FROM uts.third_party_refresh_tokens WHERE family_id = $1',
+      [sid]
+    );
+    expect(stored.rows).toEqual([{ token_hash: sha256(next) }]);
+    expect((await auditRows(accountId)).filter(row => row.type === auditType)).toHaveLength(1);
+    expect((await refreshThirdParty(clientId, next).result).outcome).toBe('issued');
+
+    // A genuine replay of the original credential still revokes the family.
+    const reuse = await handleToken(request(), deps);
+    expect(reuse.status).toBe(400);
+    expect(await reuse.json()).toMatchObject({ error: 'invalid_grant' });
+    expect(publish).toHaveBeenCalledExactlyOnceWith([feedEntry('third_party_family', sid)]);
+    expect(signCommittedBatch).toHaveBeenCalledTimes(2);
+  }
+);
 
 describe('authorization codes', () => {
   it('stores a first-party code with its DPoP key and writes one audit row without the code', async () => {

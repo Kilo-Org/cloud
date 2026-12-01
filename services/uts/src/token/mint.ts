@@ -7,6 +7,8 @@ import {
   audienceOfScope,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
+import { DEFAULT_DO_RETRY_CONFIG, withDORetry } from '@kilocode/worker-utils';
+import { SIGNING_CONTINUATION_MS } from '../dos/signing-continuations';
 import { getSignerStub } from '../dos/stubs';
 import type { SignManyResult } from '../dos/UtsSignerDO';
 import type { Env, UtsConfig } from '../env';
@@ -70,20 +72,42 @@ export type SignOutcome =
 
 export type SignerAccess = (
   grantId: string,
-  claims: readonly UtsAccessTokenClaims[]
+  claims: readonly UtsAccessTokenClaims[],
+  continuation?: 'committed_issuance'
 ) => Promise<SignOutcome>;
 
 /**
- * Signs every claim set of one mint in one `signMany` call to the grant's signer object, which
- * signs all of them or none. Do not replay a call that may have signed: a retry can use a different
- * `kid` if the key rotates or is removed in between.
+ * A committed one-shot issuance may continue after a transport failure, with the same claims and
+ * an ephemeral key that opens its encrypted signer receipt. Nothing else replays an ambiguous RPC.
  */
 export function signerAccess(env: Env, config: UtsConfig): SignerAccess {
-  return async (grantId, claims) => {
+  return async (grantId, claims, continuation) => {
     const signer = await signerForGrant(grantId);
     let result: SignManyResult;
     try {
-      result = await getSignerStub(env, config, signer).signMany(claims);
+      if (continuation === 'committed_issuance') {
+        const key = crypto.getRandomValues(new Uint8Array(32));
+        const expiresAt = Date.now() + SIGNING_CONTINUATION_MS;
+        result = await withDORetry(
+          () => getSignerStub(env, config, signer),
+          async stub => {
+            const reply = await stub.signCommittedBatch(claims, { key, expiresAt });
+            try {
+              return { ...reply };
+            } finally {
+              reply[Symbol.dispose]?.();
+            }
+          },
+          'uts.mint.continue_issuance',
+          {
+            ...DEFAULT_DO_RETRY_CONFIG,
+            maxAttempts: 2,
+            scope: { deadlineAt: expiresAt },
+          }
+        );
+      } else {
+        result = await getSignerStub(env, config, signer).signMany(claims);
+      }
     } catch (error) {
       console.error(
         JSON.stringify({ event: 'uts.mint.sign_failed', signer, error: String(error) })
@@ -91,6 +115,7 @@ export function signerAccess(env: Env, config: UtsConfig): SignerAccess {
       return { status: 'unavailable' };
     }
     if (result.status === 'signed') return { status: 'signed', tokens: result.tokens };
+    if (result.status === 'unavailable') return result;
     console.error(
       JSON.stringify({ event: 'uts.mint.sign_refused', signer, reason: result.reason })
     );

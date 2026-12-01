@@ -44,6 +44,7 @@ import {
   type DeployTokenRevokeOutcome,
   type DeployTokenRevokeRequest,
 } from '../../src/dos/DeployTokenDO';
+import { SignerDO } from '../../src/dos/SignerDO';
 import { getDenialStub, getDeployTokenStub, getSignerStub } from '../../src/dos/stubs';
 import { handleRequest } from '../../src/http';
 import { InfisicalClient } from '../../src/infisical/client';
@@ -882,6 +883,49 @@ describe('mint', () => {
     expect(reasons).toEqual(
       expect.arrayContaining(['run_limit', 'too_many_active', 'rate_limited'])
     );
+  });
+
+  it('gives back a run slot when the manager assertion cannot be signed before any Cloudflare create', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    // Two of this run attempt's three tokens are already made: one slot is left.
+    issued((await mint(runsClaims('700'))).result);
+    issued((await mint(runsClaims('700'))).result);
+    expect(cloudflare.creates()).toHaveLength(2);
+    // Past both cache lifetimes (minting credential and manager login token), so the next mint
+    // signs a new login JWT.
+    advanceClock(10 * 60 * 1000 + 1000);
+    const signer = vi
+      .spyOn(SignerDO.prototype, 'signManagerToken')
+      .mockRejectedValueOnce(Object.assign(new Error('signer reset'), { retryable: true }));
+    const failed = await mint(runsClaims('700'));
+    expect(failed.result).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: DEPLOY_TOKEN_RETRY_AFTER_SECONDS,
+    });
+    expect(signer).toHaveBeenCalledTimes(1);
+    expect(cloudflare.creates()).toHaveLength(2);
+    // The reservation was given back: the failed attempt left no row for the run.
+    expect(
+      await runInDurableObject(
+        getDeployTokenStub(env, config),
+        (_instance, state) =>
+          state.storage.sql
+            .exec<{ count: number }>(
+              "SELECT count(*) AS count FROM deploy_token WHERE run_id = '700'"
+            )
+            .toArray()[0]?.count
+      )
+    ).toBe(2);
+    // The signer recovers: the slot was given back, so the last token is minted exactly once.
+    expect((await mint(runsClaims('700'))).result).toMatchObject({ status: 'ok' });
+    expect(cloudflare.creates()).toHaveLength(3);
+    // The freed slot was not an extra allowance: the run now holds maxPerRun tokens.
+    expect((await mint(runsClaims('700'))).result).toMatchObject({
+      status: 'limited',
+      reason: 'run_limit',
+    });
+    expect(cloudflare.creates()).toHaveLength(3);
   });
 
   it('lets a later job of a run that already minted this hour in while another run holds tokens', async () => {

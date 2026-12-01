@@ -67,8 +67,10 @@ Each object:
   at or before now, or an `exp` more than 1 hour ahead, the longest UTS token lifetime.
   `src/keys/claims.ts` is the signer's admission check; the published claim contract is phase 2's
   `AccessTokenClaimsSchema` (`@kilocode/sts-contracts`), and every claim set the signer accepts
-  also passes it. A mint signs its 1 to 8 tokens in one `signMany(claims[])` call: each claim set
+  also passes it. A mint signs its 1 to 8 tokens as one batch: each claim set
   passes the same check, one refused set refuses the batch, and all tokens carry the same `kid`;
+  if removal finishes while a signature is in flight, that signature is discarded and the mint
+  gets a transient failure. A key retired by ordinary rotation is still accepted while published;
 - rotates by alarm: a key signs for 30 days. Each rotation creates the next key at once, to sign
   30 days later, so every signer always publishes a current and a next key, and the next key is
   published at least 7 days before it signs (a new object publishes its first two keys at once, the
@@ -2287,6 +2289,11 @@ tombstone keeps that evidence until the family ends, so a client that returns we
 token a thief replaced still revokes the thief's chain (`test/db/oauth-grants.test.ts`,
 "third-party reuse detection"). First-party grants do not rotate; their DPoP key is the sender
 constraint.
+
+The signer can recover one retryable transport failure while the original third-party exchange
+or refresh request is still in flight. It resumes signing the same committed issuance; it does
+not resubmit the code or refresh token to Postgres or relax the reuse rule. A client that lost the
+HTTP response still needs to authorize again.
 
 ### Hot-path index probes
 

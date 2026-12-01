@@ -371,7 +371,9 @@ export async function storeBrowserCohortSubjectBinding(
 ): Promise<void> {
   try {
     const redis = await getRedisClient();
-    await redis.set(`${SUBJECT_BINDING_PREFIX}${state}`, subject, 'EX', ATTEMPT_LIFETIME_SECONDS);
+    await redis.set(`${SUBJECT_BINDING_PREFIX}${state}`, subject, {
+      ex: ATTEMPT_LIFETIME_SECONDS,
+    });
   } catch {
     // The signed cookie and the continued attempt still carry the binding.
   }

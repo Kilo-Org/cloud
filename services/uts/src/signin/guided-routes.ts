@@ -373,6 +373,7 @@ export async function handleGuidedCallback(
         webOrigin
       )
     );
+    response.headers.set('Referrer-Policy', 'strict-origin');
     return response;
   } catch (error) {
     return withCleared(unavailablePage(classifyFailure(error, 'guided_callback') === 'retryable'));

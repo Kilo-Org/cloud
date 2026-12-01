@@ -599,6 +599,7 @@ async function runGuided(admin: pg.Client) {
     const html = await response.text();
     check(
       response.status === 200 &&
+        response.headers.get('Referrer-Policy') === 'strict-origin' &&
         response.headers.get('Location') === null &&
         html.includes(`action="${WEB}${UTS_GUIDED_WEB_RETURN_PATH}"`) &&
         !html.includes(subject) &&

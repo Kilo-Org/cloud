@@ -110,12 +110,12 @@ describe('the UTS scope registry', () => {
     ).toBe(UTS_PROBE_READ_SCOPE);
   });
 
-  it('lists the Kilo API profile scope for the CLI and browser extension, and a PAT may carry it', () => {
+  it('lists the Kilo API profile scope for CLI, mobile, browser extension and PATs', () => {
     const entry = utsScopeEntry(KILO_API_PROFILE_READ_SCOPE);
     expect(entry).toEqual({
       audience: 'kilo-api',
       maxLifetimeSeconds: 600,
-      allowedClients: ['kilo-cli', 'kilo-extension'],
+      allowedClients: ['kilo-cli', 'kilo-mobile', 'kilo-extension'],
       subjects: { kind: 'any_user' },
       thirdPartySafe: false,
       stepUp: false,
@@ -138,6 +138,23 @@ describe('the UTS scope registry', () => {
         .filter(([, entry]) => entry.allowedClients.includes('kilo-extension'))
         .map(([scope]) => scope)
     ).toEqual([KILO_API_PROFILE_READ_SCOPE]);
+  });
+
+  it('lets mobile bootstrap its account without granting unrelated Kilo API actions', () => {
+    const mobile = { kind: 'first_party', clientId: 'kilo-mobile' } as const;
+    const webApiScopes = Object.keys(UTS_SCOPE_REGISTRY).filter(scope =>
+      scope.startsWith('kilo-api:')
+    );
+    expect(
+      webApiScopes.filter(scope => clientScopeRefusal([scope], mobile, utsScopeEntry) === null)
+    ).toEqual([
+      KILO_API_PROFILE_READ_SCOPE,
+      'kilo-api:organizations.read',
+      'kilo-api:home-widget.use',
+    ]);
+    expect(credentialScopeCheck('kilo-api:organizations.read', null)).toEqual({
+      status: 'not_pat_eligible',
+    });
   });
 
   it('lists the one AI gateway scope for the CLI and the mobile app, 10 minutes, PAT-eligible', () => {
@@ -299,12 +316,13 @@ describe('the UTS scope registry', () => {
     ['kilo-api:feedback.write', true, false],
     ['kilo-api:credits.redeem', true, false],
   ] as const)(
-    'lists %s for the CLI only, session %s, org members %s, 10 minutes, and no PAT carries it',
+    'lists %s with session %s, org members %s, 10 minutes, and no PAT carries it',
     (scope, requiresSession, orgMembers) => {
       expect(utsScopeEntry(scope)).toEqual({
         audience: 'kilo-api',
         maxLifetimeSeconds: 600,
-        allowedClients: ['kilo-cli'],
+        allowedClients:
+          scope === 'kilo-api:organizations.read' ? ['kilo-cli', 'kilo-mobile'] : ['kilo-cli'],
         subjects: orgMembers ? { kind: 'org_member', roles: 'any' } : { kind: 'any_user' },
         thirdPartySafe: false,
         stepUp: false,

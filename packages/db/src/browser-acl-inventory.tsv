@@ -421,7 +421,7 @@ apps/web/src/app/api/organizations/[id]/defaults/route.ts	bf8b4034a4a7c79c23398f
 apps/web/src/app/api/organizations/[id]/guardrails/mcp-connections/route.test.ts	a6757bc287cf45758cc684f6f112810639bc60dd21e7b2326c07fb214c0e5143	none
 apps/web/src/app/api/organizations/[id]/guardrails/route.test.ts	f98b45da0f604b28ecef72c2ec8152c19dc7602d233be967e8d3925a394a621d	none
 apps/web/src/app/api/organizations/[id]/policy/permission/route.test.ts	024df83c2b652a91bdaa12ab7f729f1e8931ea0ac0b4be5878211b856bce1c5f	none
-apps/web/src/app/api/pages-auth/exchange/route.ts	b7f308eee8dbcfd8bbac4e97c84e6a2c34fe57551dcb6ef6fb512235138dbbfa	none
+apps/web/src/app/api/pages-auth/exchange/route.ts	712115653ed07764805a9c25a47cb5a5648947613169db373a7971d99116bbd2	none
 apps/web/src/app/claude/billing/callback/route.ts	4e937224fed481bfb775c215df6081f062956cb6e39b3e75f10584c6a83809ec	none
 apps/web/src/app/cloud-agent-fork/review-md/route.ts	92ce6241a0b7a446c03ab4547b1149f7a3378fbadc89533ab5d41bca16a1d840	none
 apps/web/src/app/openclaw-advisor/page.tsx	f4eb7b22e515123df82916b085c395d2577a133ef1e28291844ce20e7594a8e6	none
@@ -784,7 +784,7 @@ packages/uts-contracts/src/home-widget.ts	720bb4948e35aaee2491b2916cb7c33649c6e7
 packages/uts-contracts/src/metadata.ts	0f03ddcb904b53206040ace5066b2963821c4645ce673cd9f4dd903cc2e18530	none
 packages/uts-contracts/src/oauth.ts	1488a12d729bab022c91730454b8c44231737aac6f8b908d5935e7b46cf80263	none
 packages/uts-contracts/src/revocation.ts	9cebf590aa78f63aa9f7c9e21132138078021b03116a12d96970aa9213a90dd4	none
-packages/uts-contracts/src/scopes.ts	09b226552c37c7302d063b0ee69ba8e4e5370136701a190ae70e158c4ebd4086	none
+packages/uts-contracts/src/scopes.ts	d75d108da7a6b2a86f48f52761cf2810bb4bccf4fc582d860430fb8db4078ee6	none
 packages/uts-contracts/src/security.ts	509b2731f84439abf6ce1fcc989a2e5010c9fe51c5d62a4949d54e59b01f2dcc	none
 packages/uts-contracts/src/signin.ts	cd2a51d7d305c78b35399a654bec52c77ae788989353abe4cc911ac313b4304e	none
 packages/uts-contracts/src/token.ts	79b4f242405f95ceca847c197e81558a709a9c7ce3e7123cdb02dbd69774a326	none
@@ -1559,7 +1559,7 @@ services/uts/test/db/signin.test.ts	295afd6842fabc9f86f4486ee6348a726f7c919c1d0a
 services/uts/test/db/subjects.test.ts	03afb5f656e0dd33655e51ce4c7108cfaa46852e335c735df9955e97ecceb08b	none
 services/uts/test/db/third-party.test.ts	079fe2e08d0c2005bec21d8ea5e56883a0766e0828cfc2b94fe2977ce36e181d	none
 services/uts/test/db/web-sessions.test.ts	ee5b7e4e0ed1d9ac0be9734a3403014539a0bd262b2ef3b2fd9c56c994c71063	none
-services/uts/test/repo/scope-registry.test.ts	25a3bf99b1d31b98e536c1546f6adb0aed02345a077dba9a6950440041d46624	none
+services/uts/test/repo/scope-registry.test.ts	c09e80666890d916469a21d2aae535b7ffa7c2f8c1199b2746e5a8df04a1bd77	none
 services/uts/test/repo/scope-registry.ts	d42b9a2d7f429d3b6f88fc2cca84b9bd9f15321fcd506c0745119cb2abc95b27	none
 services/uts/test/repo/worker-configs.test.ts	f15dd15af3bea3a519414a5949117fea092acc969bb26473829fbdf752c913e8	none
 services/uts/test/repo/worker-configs.ts	9a76181367976fa59dea785e95690a7b48208de877ad61dd63cb7f0a8be4c899	none

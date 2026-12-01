@@ -320,7 +320,7 @@ describe('GitHub task LFS forwarding', () => {
     'https://other.s3.amazonaws.com/object',
     'https://127.0.0.1/object',
     'https://github-cloud.s3.amazonaws.com:8443/object',
-    'https://user:password@example.com/object',
+    ['https://user:password', 'media.githubusercontent.com/object'].join('@'),
     'https://media.githubusercontent.com/object#fragment',
   ])('rejects an unsafe storage destination %s', async href => {
     const result = batchResult();

@@ -396,6 +396,27 @@ export const SignInFlowRowSchema = z.strictObject({
   consumed_at: timestamp.nullable(),
 });
 
+const GuidedProviderAttemptRowSchema = z.strictObject({
+  environment: z.string(),
+  intent_id: uuid,
+  provider: z.enum(enums.SIGN_IN_PROVIDERS),
+  registration: z.string(),
+  launch_hash: sha256,
+  state_hash: sha256.nullable(),
+  binder_hash: sha256.nullable(),
+  expires_at: timestamp,
+  callback_started_at: timestamp.nullable(),
+  settled_at: timestamp.nullable(),
+  subject: z.string().nullable(),
+  issuer: z.string().nullable(),
+  verified_email: z.string().nullable(),
+  app_organization_id: uuid.nullable(),
+  workos_organization_id: z.string().nullable(),
+  workos_connection_id: z.string().nullable(),
+  sso_verified_domain: z.string().nullable(),
+  claimed_at: timestamp.nullable(),
+});
+
 export const AccountUserCodeFailureRowSchema = z.strictObject({
   account_id: z.string(),
   failures: z.number().int(),
@@ -662,6 +683,7 @@ export const IDENTITY_STORE_TABLES = {
   tickets: TicketRowSchema,
   webauthn_challenges: WebauthnChallengeRowSchema,
   sign_in_flows: SignInFlowRowSchema,
+  guided_provider_attempts: GuidedProviderAttemptRowSchema,
   account_user_code_failures: AccountUserCodeFailureRowSchema,
   network_user_code_failures: NetworkUserCodeFailureRowSchema,
   network_email_code_failures: NetworkEmailCodeFailureRowSchema,

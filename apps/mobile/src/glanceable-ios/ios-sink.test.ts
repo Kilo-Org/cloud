@@ -497,6 +497,36 @@ describe('iosSink start and update', () => {
     expect(mockState.ended).toHaveLength(1);
     expect(events).toEqual([expect.objectContaining({ error })]);
   });
+
+  it('reports a recurring update failure once until the same card updates successfully', async () => {
+    const events: TelemetryEvent[] = [];
+    setTelemetrySink(event => {
+      events.push(event);
+    });
+    const update = vi.fn<() => Promise<undefined>>();
+    mockState.instances = [{ update }];
+
+    const failUpdate = async (revision: number) => {
+      const error = new Error('ActivityKit update failed');
+      const result = Promise.reject(error);
+      update.mockReturnValueOnce(result);
+      iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], revision), CTX);
+      await expect(result).rejects.toBe(error);
+    };
+
+    await failUpdate(0);
+    await failUpdate(1);
+    expect(events).toHaveLength(1);
+
+    const success = Promise.resolve(undefined);
+    update.mockReturnValueOnce(success);
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 2), CTX);
+    await success;
+
+    await failUpdate(3);
+    expect(events).toHaveLength(2);
+    expect(mockState.started).toHaveLength(0);
+  });
 });
 
 describe('iosSink end', () => {

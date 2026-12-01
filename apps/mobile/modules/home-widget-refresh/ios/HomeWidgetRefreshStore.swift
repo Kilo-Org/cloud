@@ -91,7 +91,8 @@ enum HomeWidgetRefreshStore {
          previous?["accountEpoch"] as? Int != config["accountEpoch"] as? Int {
         // An unreadable credential cannot prove it belongs to the new scope.
         // Retire its display and generation, without deleting the keychain item.
-        reloadTimeline = defaults.string(forKey: "homeWidgetGeneration") != nil
+        reloadTimeline = defaults.object(forKey: timelineKey) != nil ||
+          defaults.string(forKey: "homeWidgetGeneration") != nil
         clearWidgetDataLocked(defaults)
       }
       let query = keyQuery

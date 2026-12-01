@@ -157,6 +157,7 @@ type LiveCard = {
   revision: number;
   lastProps: GlanceableLiveActivityProps | null;
   pendingUpdate: Promise<void> | null;
+  reportedUpdateFailures: Set<string> | null;
 };
 let liveCard: LiveCard | null = null;
 
@@ -255,6 +256,23 @@ function retireLiveCard(card: LiveCard): void {
   }
 }
 
+function reportLiveCardUpdateFailure(card: LiveCard, error: unknown): void {
+  if (error instanceof Error) {
+    const code = 'code' in error ? String(error.code) : '';
+    const key = `${error.name}\u0000${code}\u0000${error.message}`;
+    const failures = (card.reportedUpdateFailures ??= new Set());
+    if (failures.has(key)) {
+      return;
+    }
+    failures.add(key);
+  }
+  captureTelemetry({
+    error,
+    level: 'error',
+    tags: { 'error.subsystem': 'glanceable', 'error.operation': 'update_live_activity' },
+  });
+}
+
 async function updateLiveCard(
   card: LiveCard,
   props: GlanceableLiveActivityProps,
@@ -263,15 +281,12 @@ async function updateLiveCard(
   const previous = card.pendingUpdate;
   try {
     await card.instance.update(props, STALE_AFTER_SECONDS, aggregateRelevance(snapshot));
+    card.reportedUpdateFailures = null;
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ERR_LIVE_ACTIVITY_NOT_FOUND') {
       retireLiveCard(card);
     } else {
-      captureTelemetry({
-        error,
-        level: 'error',
-        tags: { 'error.subsystem': 'glanceable', 'error.operation': 'update_live_activity' },
-      });
+      reportLiveCardUpdateFailure(card, error);
       throw error;
     }
   } finally {
@@ -357,6 +372,7 @@ function startCard(
       pendingUpdate: null,
       lastProps: contentState,
       revision: snapshot.revision,
+      reportedUpdateFailures: null,
     };
     getGlanceableDelivery().registerTokens(snapshot, ctx.organizationId, ctx.userId, started);
     endOtherVisible(started.getInfo().id, getActiveAgentsLiveActivity().getInstances(true));
@@ -391,7 +407,13 @@ function refreshActivity(): boolean {
     });
     const latest = live.at(-1);
     if (liveCard === null && latest !== undefined) {
-      liveCard = { instance: latest, pendingUpdate: null, lastProps: null, revision: 0 };
+      liveCard = {
+        instance: latest,
+        pendingUpdate: null,
+        lastProps: null,
+        revision: 0,
+        reportedUpdateFailures: null,
+      };
     }
     // Exactly one card may ever be on screen. Retire every other instance here.
     const keptId = liveCard?.instance.getInfo().id;

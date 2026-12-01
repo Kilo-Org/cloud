@@ -81,7 +81,9 @@ jest.mock('@/hooks/useSignInFlow', () => ({
             lastLogin: '2026-01-01T00:00:00.000Z',
           }
         : null,
-      showEmailInput: returning ? false : Boolean(ssoMode) || !isSignUp,
+      showEmailInput: returning
+        ? searchParams.__showEmail === 'true'
+        : Boolean(ssoMode) || !isSignUp,
       email: '',
       isVerifying: false,
       availableProviders: [],
@@ -113,11 +115,23 @@ const { SignInForm } = require('./SignInForm') as {
     isSignUp?: boolean;
     ssoMode?: boolean;
     emailOnly?: boolean;
+    guidedPreviousSignIn?: boolean;
     title?: string;
     searchParams: Record<string, string>;
     accountMismatch?: { expectedEmail: string; signedInEmail: string };
   }) => ReactElement;
 };
+
+it.each(['new', 'returning'])('offers an existing passkey on the guided %s email form', tier => {
+  const searchParams = { callbackPath: '/users/move-account', __tier: tier, __showEmail: 'true' };
+  const guided = renderToStaticMarkup(
+    createElement(SignInForm, { searchParams, guidedPreviousSignIn: true })
+  );
+  const ordinary = renderToStaticMarkup(createElement(SignInForm, { searchParams }));
+  expect(guided).toContain('Sign in with a passkey');
+  expect(guided).toContain('callbackPath=%2Fusers%2Fmove-account');
+  expect(ordinary).not.toContain('Sign in with a passkey');
+});
 
 describe('SignInForm Enterprise SSO navigation', () => {
   it('renders the neutral normal sign-in title with one install action', () => {

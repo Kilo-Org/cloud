@@ -6,6 +6,8 @@ import {
   UTS_ACCOUNT_CHECK_SCOPE,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
+  UTS_EXACT_IMPORT_REPLAY,
+  UTS_IMPORT_REPLAY_HEADER,
   UTS_INTERNAL_AUDIENCE,
   type AccountImportRequest,
   type AccountImportAnswer,
@@ -15,7 +17,8 @@ import { UTS_ENDPOINTS } from './environment';
 type OperatorScope = typeof UTS_ACCOUNT_IMPORT_SCOPE | typeof UTS_ACCOUNT_CHECK_SCOPE;
 
 export type AccountImportResult =
-  | { outcome: 'imported' | 'already_imported' }
+  | { outcome: 'imported' }
+  | { outcome: 'already_imported'; replay_attestation?: typeof UTS_EXACT_IMPORT_REPLAY }
   | Extract<AccountImportAnswer, { outcome: 'refused' | 'retry_later' }>
   | { outcome: 'unsupported_snapshot' | 'unavailable' };
 
@@ -44,14 +47,24 @@ export function createUtsAccountOperator({
   }) => Promise<string>;
   fetchImpl?: typeof fetch;
 }) {
-  async function send(path: string, scope: OperatorScope, data: object, deadline?: AbortSignal) {
+  async function send(
+    path: string,
+    scope: OperatorScope,
+    data: object,
+    deadline?: AbortSignal,
+    exactReplay = false
+  ) {
     try {
       deadline?.throwIfAborted();
       const token = await mint({ audience: UTS_INTERNAL_AUDIENCE, scope });
       deadline?.throwIfAborted();
       const response = await fetchImpl(new URL(path, issuer), {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          ...(exactReplay ? { [UTS_IMPORT_REPLAY_HEADER]: UTS_EXACT_IMPORT_REPLAY } : {}),
+        },
         body: JSON.stringify(data),
         redirect: 'error',
         signal:
@@ -70,25 +83,38 @@ export function createUtsAccountOperator({
     }
   }
 
-  async function deliverAccountImport(
+  async function deliverImport(
     snapshot: AccountImportRequest,
-    deadline?: AbortSignal
+    deadline?: AbortSignal,
+    exactReplay = false
   ): Promise<AccountImportDelivery> {
     const request = AccountImportRequestSchema.safeParse(snapshot);
-    if (!request.success) {
+    if (
+      !request.success ||
+      (exactReplay &&
+        !request.data.verified_identities.some(
+          identity => identity.legacy_provider_subject !== undefined
+        ))
+    ) {
       return { result: { outcome: 'unsupported_snapshot' }, status: null, retryAfterMs: 0 };
     }
     const response = await send(
       UTS_ACCOUNT_IMPORT_PATH,
       UTS_ACCOUNT_IMPORT_SCOPE,
       request.data,
-      deadline
+      deadline,
+      exactReplay
     );
     const answer = AccountImportAnswerSchema.safeParse(response?.body).data;
     let result: AccountImportResult = { outcome: 'unavailable' };
     if (answer?.outcome === 'imported' || answer?.outcome === 'already_imported') {
       if (response?.status === 200 && answer.account_id === request.data.app_user_id) {
-        result = { outcome: answer.outcome };
+        if (answer.outcome === 'already_imported' && answer.replay_attestation !== undefined) {
+          if (exactReplay)
+            result = { outcome: answer.outcome, replay_attestation: answer.replay_attestation };
+        } else {
+          result = { outcome: answer.outcome };
+        }
       }
     } else if (response?.status === 409) {
       if (answer?.outcome === 'refused' || answer?.outcome === 'retry_later') result = answer;
@@ -97,9 +123,11 @@ export function createUtsAccountOperator({
   }
 
   return {
-    deliverAccountImport,
-    async importAccount(snapshot: AccountImportRequest) {
-      return (await deliverAccountImport(snapshot)).result;
+    deliverAccountImport(snapshot: AccountImportRequest, deadline?: AbortSignal) {
+      return deliverImport(snapshot, deadline);
+    },
+    async importAccount(snapshot: AccountImportRequest, { exactReplay = false } = {}) {
+      return (await deliverImport(snapshot, undefined, exactReplay)).result;
     },
     async checkAccount(appUserId: string) {
       const response = await send(UTS_ACCOUNT_CHECK_PATH, UTS_ACCOUNT_CHECK_SCOPE, {

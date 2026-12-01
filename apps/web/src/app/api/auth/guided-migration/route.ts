@@ -31,12 +31,12 @@ export async function POST(request: NextRequest) {
     const form = await request.formData();
     const actionName = form.get('action');
     const assertion = form.get('assertion');
-    discardReceipt = actionName === 'claim';
+    discardReceipt = actionName === 'claim' || actionName === 'retry';
     const action = guidedAction.safeParse({
       action: actionName,
       completionToken: discardReceipt
-        ? guidedCompletionToken(request.cookies.get(name)?.value)
-        : null,
+        ? (guidedCompletionToken(request.cookies.get(name)?.value) ?? undefined)
+        : undefined,
       code: form.get('code'),
       selection: form.get('selection'),
       challengeId: form.get('challengeId'),
@@ -90,6 +90,7 @@ export async function POST(request: NextRequest) {
     status: 303,
     headers: { ...headers, Location: location },
   });
-  if (discardReceipt) response.cookies.set(name, '', { ...options, maxAge: 0 });
+  if (discardReceipt && result.kind !== 'settling')
+    response.cookies.set(name, '', { ...options, maxAge: 0 });
   return response;
 }

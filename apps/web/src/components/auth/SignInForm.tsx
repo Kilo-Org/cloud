@@ -37,6 +37,7 @@ type SignInFormProps = {
   ssoMode?: boolean; // If true, triggers SSO-specific messaging and email input view
   accountMismatch?: SsoAccountMismatch; // SSO request for a different account than the session
   checkPasskeyBrowserSession?: boolean;
+  guidedPreviousSignIn?: boolean;
   storybookInitialState?: SignInFormInitialState;
   /**
    * True inside the app shell, which may not link to any page outside it: the
@@ -56,6 +57,7 @@ export function SignInForm({
   ssoMode = false,
   accountMismatch,
   checkPasskeyBrowserSession,
+  guidedPreviousSignIn = false,
   storybookInitialState,
   shell = false,
 }: SignInFormProps) {
@@ -285,6 +287,14 @@ export function SignInForm({
                 autoFocus={true}
                 isLoading={flow.showTurnstile || flow.isVerifying}
               />
+              {guidedPreviousSignIn && !ssoMode && (
+                <div className="mt-4">
+                  <PasskeySignInButton
+                    callbackUrl={passkeyCallbackUrl}
+                    checkBrowserSession={scopedPasskey}
+                  />
+                </div>
+              )}
               <button
                 onClick={flow.handleBack}
                 className="text-muted-foreground mt-6 text-sm hover:underline pointer-coarse:min-h-11 pointer-coarse:content-center"
@@ -372,6 +382,12 @@ export function SignInForm({
                         <Separator className="flex-1" />
                       </div>
                       <div className="space-y-2">
+                        {guidedPreviousSignIn && (
+                          <PasskeySignInButton
+                            callbackUrl={passkeyCallbackUrl}
+                            checkBrowserSession={scopedPasskey}
+                          />
+                        )}
                         <AuthProviderButtons
                           providers={offeredOAuthProviderIds}
                           onProviderClick={flow.handleOAuthClick}

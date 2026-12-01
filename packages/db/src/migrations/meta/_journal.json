@@ -2815,6 +2815,20 @@
       "when": 1796124821427,
       "tag": "0401_uts_auth_method_proof",
       "breakpoints": true
+    },
+    {
+      "idx": 402,
+      "version": "7",
+      "when": 1796144891027,
+      "tag": "0402_uts_guided_subject_reservations",
+      "breakpoints": true
+    },
+    {
+      "idx": 403,
+      "version": "7",
+      "when": 1796144893488,
+      "tag": "0403_uts_guided_subject_write_fence",
+      "breakpoints": true
     }
   ]
 }

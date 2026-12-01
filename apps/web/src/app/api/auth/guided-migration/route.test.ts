@@ -11,11 +11,11 @@ const handleAction = jest.mocked(handleGuidedMigrationAction);
 const web = 'http://localhost:3000';
 const receipt = 'r'.repeat(43);
 
-function claim(origin: string, cookie?: string) {
+function claim(origin: string, cookie?: string, action = 'claim') {
   return new NextRequest(`${web}/api/auth/guided-migration`, {
     method: 'POST',
     headers: { Origin: origin, Host: 'localhost:3000', ...(cookie ? { Cookie: cookie } : {}) },
-    body: new URLSearchParams({ action: 'claim', completion_token: 'b'.repeat(43) }),
+    body: new URLSearchParams({ action, completion_token: 'b'.repeat(43) }),
   });
 }
 
@@ -55,4 +55,19 @@ it('cannot spend a receipt through a cross-origin mutation', async () => {
   expect(response.status).toBe(403);
   expect(response.headers.has('Set-Cookie')).toBe(false);
   expect(handleAction).not.toHaveBeenCalled();
+});
+
+it('keeps the browser receipt on a pre-persistence failure and forwards it on retry', async () => {
+  const cookie = `kilo-guided-completion=${receipt}`;
+  handleAction.mockRejectedValueOnce(new Error('authority unavailable'));
+  const failed = await POST(claim(web, cookie));
+  expect(failed.headers.get('Location')).toBe('/users/move-account?result=settling');
+  expect(failed.headers.has('Set-Cookie')).toBe(false);
+  const retried = await POST(claim(web, cookie, 'retry'));
+  expect(handleAction).toHaveBeenLastCalledWith(
+    { action: 'retry', completionToken: receipt },
+    undefined
+  );
+  expect(retried.headers.get('Location')).toBe('/users/move-account');
+  expect(retried.headers.get('Set-Cookie')).toContain('Max-Age=0');
 });

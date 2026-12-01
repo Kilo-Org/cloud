@@ -7,6 +7,7 @@ import {
   user_affiliate_attributions,
   user_affiliate_events,
   user_auth_provider,
+  uts_guided_subject_reservations,
   credit_transactions,
   kilo_pass_store_events,
   kilo_pass_store_purchases,
@@ -3295,6 +3296,44 @@ describe('User', () => {
   });
 
   describe('softDeleteUser', () => {
+    it('anonymizes the deleted account reservation while preserving its ownership fence', async () => {
+      const user = await insertTestUser({ id: `oauth/github:guided-${randomUUID()}` });
+      const other = await insertTestUser();
+      const mine = {
+        subject_digest: randomUUID(),
+        kilo_user_id: user.id,
+        attempt_id: randomUUID(),
+      };
+      const theirs = {
+        subject_digest: randomUUID(),
+        kilo_user_id: other.id,
+        attempt_id: randomUUID(),
+      };
+      await db.insert(uts_guided_subject_reservations).values([mine, theirs]);
+      try {
+        await softDeleteUser(user.id);
+        expect(
+          await db.query.uts_guided_subject_reservations.findFirst({
+            where: eq(uts_guided_subject_reservations.subject_digest, mine.subject_digest),
+          })
+        ).toMatchObject({ ...mine, kilo_user_id: null, attempt_id: null });
+        expect(
+          await db.query.uts_guided_subject_reservations.findFirst({
+            where: eq(uts_guided_subject_reservations.subject_digest, theirs.subject_digest),
+          })
+        ).toMatchObject(theirs);
+      } finally {
+        await db
+          .delete(uts_guided_subject_reservations)
+          .where(
+            inArray(uts_guided_subject_reservations.subject_digest, [
+              mine.subject_digest,
+              theirs.subject_digest,
+            ])
+          );
+      }
+    });
+
     it('anonymizes the matching signup settings editor without changing the settings', async () => {
       const editor = await insertTestUser({ id: `oauth/github:signup-settings-${randomUUID()}` });
       const otherUser = await insertTestUser();

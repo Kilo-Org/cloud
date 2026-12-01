@@ -1002,6 +1002,7 @@ export async function readLegacyMigrationSession() {
   const opts = { adminOnly: false };
   const scoped = await resolveScopedBrowserSession(opts, db, cookieHeader);
   if (scoped !== null) {
+    throwIfSessionCheckUnavailable(scoped.auth);
     if (scoped.family !== 'nextauth') return null;
     return {
       auth: scoped.auth,
@@ -1010,15 +1011,21 @@ export async function readLegacyMigrationSession() {
       workos: scoped.guidedWorkos,
     };
   }
-  if ((await resolveUtsBrowserSession(opts, db, cookieHeader)) !== null) return null;
+  const uts = await resolveUtsBrowserSession(opts, db, cookieHeader);
+  if (uts !== null) {
+    throwIfSessionCheckUnavailable(uts.auth);
+    return null;
+  }
   const proof: { methodKey?: string; workos?: GuidedWorkosBinding } = {};
   const legacy = await readSession(cookieHeader, token => {
     proof.methodKey = typeof token.guidedMethodKey === 'string' ? token.guidedMethodKey : undefined;
     proof.workos = guidedWorkosBinding.safeParse(token.guidedWorkos).data;
   });
   if (legacy === null) return null;
+  const auth = await resolveNextAuthSession(legacy, opts, db);
+  throwIfSessionCheckUnavailable(auth);
   return {
-    auth: await resolveNextAuthSession(legacy, opts, db),
+    auth,
     provider: legacy.authProvider,
     ...proof,
   };

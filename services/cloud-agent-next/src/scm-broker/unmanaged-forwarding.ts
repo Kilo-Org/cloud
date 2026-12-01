@@ -1,4 +1,5 @@
 import { isGitHubTaskDestination, prepareGitHubTaskRequest } from '../github-task-outbound.js';
+import { getSafeRequestLogFields, logDiagnostic } from './diagnostics.js';
 
 /**
  * Forwards a request that carries no managed capability. GitHub task destinations
@@ -14,7 +15,16 @@ export async function forwardUnmanagedScmRequest(
     request.headers.has('Authorization') || request.headers.has('PRIVATE-TOKEN');
   if (!hasGuestAuthorization && ['GET', 'HEAD'].includes(request.method)) {
     const prepared = await prepareGitHubTaskRequest(request);
-    if (prepared) return fetch(new Request(prepared.request, { redirect: 'manual' }));
+    if (prepared.ok) return fetch(new Request(prepared.request, { redirect: 'manual' }));
+    logDiagnostic(
+      'warn',
+      {
+        ...getSafeRequestLogFields(request),
+        failureStage: 'task-request',
+        reason: prepared.reason,
+      },
+      'Unmanaged GitHub request is outside the task policy'
+    );
   }
   return new Response('Use the managed GitHub task credential', {
     status: 401,

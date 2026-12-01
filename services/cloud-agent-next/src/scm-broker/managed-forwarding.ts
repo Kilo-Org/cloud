@@ -431,8 +431,15 @@ export async function forwardResolvedScmCapability(
     presented.type === 'managed' ? presented.value.capability : capability.capability;
   const prepared = taskAuthorization
     ? await prepareGitHubTaskRequest(request)
-    : { request, policyBody: undefined };
-  if (!prepared) return new Response('GitHub request is outside the task policy', { status: 403 });
+    : ({ ok: true, request, policyBody: undefined } as const);
+  if (!prepared.ok) {
+    logDiagnostic(
+      'warn',
+      { ...logFields, failureStage: 'task-request', reason: prepared.reason },
+      'Managed GitHub request is outside the task policy'
+    );
+    return new Response('GitHub request is outside the task policy', { status: 403 });
+  }
   request = prepared.request;
   const isLegacyGraphql =
     capability.provider === 'github' && !taskAuthorization && isGitHubGraphqlPost(request);

@@ -10,6 +10,7 @@ const BODY_READ_MS = 10_000;
 const forwardedHeaders = [
   'accept',
   'accept-encoding',
+  'content-encoding',
   'content-type',
   'user-agent',
   'git-protocol',
@@ -28,7 +29,34 @@ export function isGitHubTaskDestination(url: URL): boolean {
   );
 }
 
-export type PreparedGitHubTaskRequest = { request: Request; policyBody?: Uint8Array };
+/** Why a request cannot carry managed GitHub task authority. */
+export type GitHubTaskRejectionReason =
+  /** A header would make the broker and GitHub read different requests. */
+  | 'method_override'
+  /** A query parameter would carry a credential outside the policy. */
+  | 'credential_query'
+  /** The policy must read the body, and it cannot read a compressed one. */
+  | 'content_encoding'
+  | 'body_too_large'
+  | 'body_timeout'
+  | 'body_invalid'
+  | 'body_unsupported';
+
+/**
+ * A prepared task request, or the reason the request must not be forwarded.
+ * `request` carries the guest credential stripped; `policyBody` is the JSON the
+ * policy inspects and the forwarded body.
+ */
+export type PreparedGitHubTaskRequest =
+  | { ok: true; request: Request; policyBody?: Uint8Array }
+  | { ok: false; reason: GitHubTaskRejectionReason };
+
+class GitHubTaskBodyError extends Error {
+  constructor(readonly reason: GitHubTaskRejectionReason) {
+    super(reason);
+    this.name = 'GitHubTaskBodyError';
+  }
+}
 
 async function readChunk(
   reader: ReadableStreamDefaultReader<unknown>
@@ -42,30 +70,32 @@ async function readChunk(
 /** Strip guest credentials and canonicalize bodies that the broker must inspect. */
 export async function prepareGitHubTaskRequest(
   request: Request
-): Promise<PreparedGitHubTaskRequest | null> {
-  if (
-    request.headers.has('content-encoding') ||
-    request.headers.has('x-http-method-override') ||
-    request.headers.has('x-method-override')
-  )
-    return null;
+): Promise<PreparedGitHubTaskRequest> {
+  if (request.headers.has('x-http-method-override') || request.headers.has('x-method-override'))
+    return { ok: false, reason: 'method_override' };
+  const url = new URL(request.url);
+  for (const name of url.searchParams.keys()) {
+    if (['access_token', 'token', 'client_secret', '_method'].includes(name.toLowerCase()))
+      return { ok: false, reason: 'credential_query' };
+  }
+  // Git compresses a pack request when it lists many refs. The two github.com pack
+  // routes keep the header and the opaque bytes; every other route's body is read
+  // by the policy, so a compressed body there is rejected.
+  const packRoute =
+    url.hostname === 'github.com' && /\/git-(?:upload|receive)-pack$/.test(url.pathname);
+  if (!packRoute && request.headers.has('content-encoding'))
+    return { ok: false, reason: 'content_encoding' };
   const headers = new Headers();
   for (const name of forwardedHeaders) {
     const value = request.headers.get(name);
     if (value !== null) headers.set(name, value);
   }
-  const url = new URL(request.url);
-  for (const name of url.searchParams.keys()) {
-    if (['access_token', 'token', 'client_secret', '_method'].includes(name.toLowerCase()))
-      return null;
-  }
   const cleanRequest = (body?: BodyInit) =>
     new Request(request, { headers, ...(body ? { body, duplex: 'half' } : {}) });
-  if (!request.body) return { request: cleanRequest() };
-  if (url.hostname === 'github.com' && /\/git-(?:upload|receive)-pack$/.test(url.pathname))
-    return { request: cleanRequest() };
+  if (packRoute) return { ok: true, request: cleanRequest() };
+  if (!request.body) return { ok: true, request: cleanRequest() };
   const lfs = getGitHubTaskLfsRoute(url);
-  if (lfs?.kind === 'upload') return { request: cleanRequest() };
+  if (lfs?.kind === 'upload') return { ok: true, request: cleanRequest() };
   const reader: ReadableStreamDefaultReader<unknown> = request.body.getReader();
   const deadline = Date.now() + BODY_READ_MS;
   const read = async () => {
@@ -75,7 +105,7 @@ export async function prepareGitHubTaskRequest(
         readChunk(reader),
         new Promise<never>((_, reject) => {
           timer = setTimeout(
-            () => reject(new Error('GitHub request body timeout')),
+            () => reject(new GitHubTaskBodyError('body_timeout')),
             Math.max(0, deadline - Date.now())
           );
         }),
@@ -86,14 +116,14 @@ export async function prepareGitHubTaskRequest(
   };
   try {
     if (url.hostname !== 'api.github.com' && lfs?.kind !== 'batch' && lfs?.kind !== 'locks-verify')
-      throw new Error('Unsupported GitHub request body');
+      throw new GitHubTaskBodyError('body_unsupported');
     const chunks: Uint8Array[] = [];
     let length = 0;
     while (true) {
       const chunk = await read();
       if (chunk.done) break;
       length += chunk.value.length;
-      if (length > MAX_JSON_BYTES) throw new Error('GitHub request body exceeds limit');
+      if (length > MAX_JSON_BYTES) throw new GitHubTaskBodyError('body_too_large');
       chunks.push(chunk.value);
     }
     reader.releaseLock();
@@ -117,10 +147,10 @@ export async function prepareGitHubTaskRequest(
           parsed
         ).success)
     )
-      throw new Error('Unsupported GitHub LFS operation');
+      throw new GitHubTaskBodyError('body_unsupported');
     const policyBody = new TextEncoder().encode(JSON.stringify(parsed));
-    return { request: cleanRequest(policyBody), policyBody };
-  } catch {
+    return { ok: true, request: cleanRequest(policyBody), policyBody };
+  } catch (error) {
     try {
       await reader.cancel();
     } catch {
@@ -131,6 +161,7 @@ export async function prepareGitHubTaskRequest(
     } catch {
       /* Already released after a complete read. */
     }
-    return null;
+    if (error instanceof GitHubTaskBodyError) return { ok: false, reason: error.reason };
+    return { ok: false, reason: 'body_invalid' };
   }
 }

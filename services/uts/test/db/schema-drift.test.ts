@@ -29,6 +29,8 @@ const SAMPLE_OVERRIDES: Record<string, unknown> = {
   'subject_operations.feed_entries': '[]',
   'credential_removal_fences.legacy_class': 'passkey',
   'app_account_events.event_type': 'user.created',
+  'authority_holds.state': 'prepared',
+  'web_authority_readiness.environment': 'development',
   'refresh_grants.audit_environment': 'development',
 };
 

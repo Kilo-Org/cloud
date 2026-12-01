@@ -4762,6 +4762,7 @@ test('config changes in more than five Workers outside the approved cohort canno
   const selected = 'services/o11y';
   const retained = 'services/user-data-export';
   const outside = new Map([
+    ['services/ai-attribution', 'AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT'],
     ['services/auto-routing', 'INTERNAL_CREDENTIAL_ACCEPT'],
     ['services/auto-routing-benchmark', 'CASE_ADMIT_CREDENTIAL_ACCEPT'],
     ['services/code-review-infra', 'BACKEND_CREDENTIAL_ACCEPT'],
@@ -4812,24 +4813,26 @@ test('config changes in more than five Workers outside the approved cohort canno
       },
     });
 
-    const notifications = 'services/notifications';
-    const notificationsBefore = readFileSync(pathFor(notifications));
-    const notificationsConfig = parse(pathFor(notifications));
-    prepareWorkerReceivers(
-      notifications,
-      'production',
-      { ...rollout, cohort: [notifications] },
-      root
-    );
-    assert.deepEqual(parse(pathFor(notifications)), {
-      ...notificationsConfig,
-      vars: {
-        ...notificationsConfig.vars,
-        LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-        STS_ENVIRONMENT: 'production',
-      },
-    });
-    writeFileSync(pathFor(notifications), notificationsBefore);
+    for (const [worker, overrides] of [
+      [
+        'services/ai-attribution',
+        {
+          AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+          STS_RESOURCE_ORIGIN: 'https://ai-attribution.kiloapps.io',
+        },
+      ],
+      ['services/notifications', { LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: 'legacy-and-sts' }],
+    ]) {
+      const path = pathFor(worker);
+      const original = readFileSync(path);
+      const config = parse(path);
+      prepareWorkerReceivers(worker, 'production', { ...rollout, cohort: [worker] }, root);
+      assert.deepEqual(parse(path), {
+        ...config,
+        vars: { ...config.vars, ...overrides, STS_ENVIRONMENT: 'production' },
+      });
+      writeFileSync(path, original);
+    }
 
     for (const [worker, selector] of outside) {
       const path = pathFor(worker);

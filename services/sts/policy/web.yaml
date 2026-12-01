@@ -104,6 +104,7 @@ environmentGrants:
       - kilo-chat
       - cloud-agent-next
       - uts
+      - ai-attribution
     scopes:
       - bouncer:decide
       - bouncer:usage.write
@@ -141,6 +142,8 @@ environmentGrants:
       - cloud-agent-next:widget-approval-key.read
       - uts:accounts.import
       - uts:accounts.read
+      - ai-attribution:admin.read
+      - ai-attribution:admin.write
     secrets:
       - INTERNAL_API_SECRET
       - POSTGRES_URL

@@ -3,6 +3,13 @@ import { join, relative, resolve } from 'node:path';
 import { jsoncToJson } from '../jsonc.mjs';
 
 const receivers = new Map([
+  [
+    'services/ai-attribution',
+    {
+      selectors: ['AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT'],
+      origin: 'https://ai-attribution.kiloapps.io',
+    },
+  ],
   ['services/auto-routing', { selectors: ['INTERNAL_CREDENTIAL_ACCEPT'] }],
   [
     'services/auto-routing-benchmark',

@@ -1,3 +1,4 @@
+import { CONTROL_PLANE_DEADLINE_MS, withDeadline } from '@kilocode/event-service';
 import { type MobileRouter } from '@kilocode/trpc/mobile';
 import { httpBatchLink, httpLink, splitLink, type TRPCLink } from '@trpc/client';
 import { z } from 'zod';
@@ -34,14 +35,25 @@ function scopedBatch(scope: string): TRPCLink<MobileRouter> {
     },
     fetch: async (input, init) => {
       const { fetch } = await import('expo/fetch');
-      const response = await fetch(requestUrl.parse(input), {
-        method: init?.method,
-        headers: init?.headers,
-        body: requestBody.parse(init?.body),
-        signal: init?.signal,
-        credentials: 'omit',
-        redirect: 'error',
-      });
+      // Same control-plane budget as the legacy transport (`deadlineFetch`):
+      // a stalled connection must end as a deadline error so the surfaces that
+      // gate on this read show their recovery action instead of loading
+      // forever. The caller's signal still aborts the request on its own.
+      const response = await withDeadline(
+        CONTROL_PLANE_DEADLINE_MS,
+        async signal => {
+          const res = await fetch(requestUrl.parse(input), {
+            method: init?.method,
+            headers: init?.headers,
+            body: requestBody.parse(init?.body),
+            signal,
+            credentials: 'omit',
+            redirect: 'error',
+          });
+          return res;
+        },
+        init?.signal ?? undefined
+      );
       return response;
     },
   });

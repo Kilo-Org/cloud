@@ -191,6 +191,8 @@ describe('mobile UTS grant ownership', () => {
       { ...session, refreshToken: `kilo_rt_${'B'.repeat(65)}` },
       new AbortController().signal
     );
+    expect(deps.revokeMobileGrant.mock.calls).toEqual([[refreshToken], [refreshToken]]);
+    expect(deps.store.get(grantKey)).not.toContain(refreshToken);
   });
 
   it('surfaces a scope the grant never included as a new sign-in instead of pretending it can exchange', async () => {

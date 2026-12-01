@@ -378,6 +378,53 @@ describe('createByokPrivateProviderDirectProvider', () => {
       expect(request.body).not.toHaveProperty('prompt_cache_key');
     });
 
+    it('applies request options to Vertex AI models and keeps a base URL query', async () => {
+      const base = vertexDefinition();
+      const privateProvider: ByokPrivateProviderDefinition = {
+        ...base,
+        models: [
+          {
+            ...base.models[0],
+            base_url: `${VERTEX_BASE_URL}?alt=sse`,
+            extra_headers: { 'x-goog-user-project': 'billing-project' },
+            extra_body: { temperature: 0.3 },
+          },
+        ],
+      };
+      const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+      const model = await firstModel(privateProvider);
+
+      await expect(
+        provider.resolveUpstream({ credential: JSON.stringify(API_KEY), model, stream: true })
+      ).resolves.toMatchObject({
+        apiUrl: `${VERTEX_BASE_URL}/publishers/anthropic/models/claude-sonnet-5-5@default:streamRawPredict?alt=sse`,
+        disableUrlSuffix: true,
+      });
+      const request = messagesRequest();
+      const extraHeaders: Record<string, string> = {};
+      provider.transformRequest({
+        provider: { type: 'direct-byok', apiKey: 'synthetic-private-provider-key' } as Provider & {
+          apiKey: string;
+        },
+        model: 'claude-sonnet-5-5@default',
+        request,
+        originalHeaders: EmptyFraudDetectionHeaders,
+        extraHeaders,
+        userByok: null,
+        kilo_user_id: 'user-1',
+        organization_id: 'org-1',
+        session_id: null,
+        directByokModel: model,
+      });
+
+      expect(request.body).toMatchObject({
+        temperature: 0.3,
+        anthropic_version: 'vertex-2023-10-16',
+      });
+      expect(request.body).not.toHaveProperty('model');
+      expect(extraHeaders['x-goog-user-project']).toBe('billing-project');
+    });
+
     it('keeps the standard URL for models without a Vertex AI request format', async () => {
       const { provider, model } = await vertexModel('gemini');
 

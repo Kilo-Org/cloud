@@ -163,6 +163,7 @@ describe('buildPrivateProviderDefinition', () => {
           client_provider: 'openai' as const,
           reasoning_format: 'reasoning-content' as const,
           send_prompt_cache_key: true,
+          disable_url_suffix: true,
         },
       ],
     };

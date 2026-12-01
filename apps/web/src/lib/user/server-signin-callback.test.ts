@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { createHash, randomUUID } from 'crypto';
-import { setImmediate as nextMacrotask, setTimeout as delay } from 'node:timers/promises';
+import { setImmediate as nextMacrotask } from 'node:timers/promises';
 
 const cookieStore = new Map<string, { name: string; value: string }>();
 jest.mock('next/headers', () => ({
@@ -84,6 +84,7 @@ import {
   setAuthActionSinkForTest,
   type AuthActionEvent,
 } from '@/lib/auth/auth-audit';
+import { utsAuthMethodReceipt } from '@/lib/auth/uts-account-import';
 
 const mockCreateOrUpdateUser = jest.mocked(createOrUpdateUser);
 const mockLinkAccountToExistingUser = jest.mocked(linkAccountToExistingUser);
@@ -1240,7 +1241,7 @@ describe('sign-in audit rows', () => {
     } as never);
   }
 
-  it('records provider receipt order even when an older Workspace callback stalls in settlement', async () => {
+  it('uses receipt order when the clock is fixed and an older Workspace callback stalls in settlement', async () => {
     process.env.UTS_ACCOUNT_IMPORT_RECORD_PROOF = 'on';
     process.env.UTS_ACCOUNT_IMPORT_LAZY = 'off';
     const user = await insertTestUser({ google_user_email: 'google-recorder@example.test' });
@@ -1279,19 +1280,28 @@ describe('sign-in audit rows', () => {
       .mockResolvedValueOnce(settled);
     const older = callback('example.test');
     const newer = callback();
+    const fixedTime = new Date().toISOString();
+    const clock = jest.spyOn(Date.prototype, 'toISOString').mockReturnValue(fixedTime);
     setValidTurnstileCookie();
     const olderResult = signIn(older);
     try {
       await stalled.promise;
-      await delay(5);
+      expect(older.account && (await utsAuthMethodReceipt(older.account))).toMatchObject({
+        observedAt: fixedTime,
+        receiptOrder: expect.any(String),
+      });
       setValidTurnstileCookie();
       await expect(signIn(newer)).resolves.toBe(true);
       await issueSession(newer);
     } finally {
       release.resolve();
+      try {
+        await expect(olderResult).resolves.toBe(true);
+        await issueSession(older);
+      } finally {
+        clock.mockRestore();
+      }
     }
-    await expect(olderResult).resolves.toBe(true);
-    await issueSession(older);
     expect(
       await db.query.user_auth_provider.findFirst({
         where: eq(user_auth_provider.provider_account_id, subject),

@@ -22,10 +22,14 @@ export const UTS_IMPORT_SPACING_MS = 100;
 const signals = sql`${refused} OR (${pending} AND ${outbox.claim_id} IS NOT NULL)`;
 
 /** An authenticated source signal. It never replaces or invalidates an active claim. */
-export async function enqueueUtsAccountImport(userId: string): Promise<void> {
+export async function enqueueUtsAccountImport(
+  userId: string,
+  tx?: DrizzleTransaction
+): Promise<void> {
   if (!isUtsAccountImportScrubEnabled()) return;
   const subjects = await keyUtsImportSubjects([userId]);
-  await db.transaction(tx => admitUtsImportPage(tx, subjects));
+  if (tx) await admitUtsImportPage(tx, subjects);
+  else await db.transaction(connection => admitUtsImportPage(connection, subjects));
 }
 
 /** Isolate an absent import table without permitting erasure to skip an existing row. */

@@ -8,6 +8,7 @@ import {
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
 import { cleanupExpiredDeviceAuthRequests } from '@/lib/device-auth/device-auth';
+import { cleanupExpiredDesktopPollTokenProvenance } from '@/lib/device-auth/desktop-poll-token-provenance';
 import { cleanupExpiredAdmissionChallenges } from '@/lib/auth/native-admission';
 import { cleanupExpiredPendingAuthLinks } from '@/lib/auth/pending-link';
 import { cleanupExpiredDeviceRefreshTokens } from '@/lib/auth/device-sessions';
@@ -44,6 +45,7 @@ export async function GET(request: Request) {
   try {
     const deletedCount = await cleanupExpiredDeviceAuthRequests();
     sentryLogger('cron', 'info')(`Cleaned up ${deletedCount} expired device auth requests`);
+    await cleanupExpiredDesktopPollTokenProvenance();
 
     const refreshTokensDeleted = await cleanupExpiredDeviceRefreshTokens();
     sentryLogger('cron', 'info')(`Cleaned up ${refreshTokensDeleted} expired refresh tokens`);

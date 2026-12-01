@@ -7990,6 +7990,17 @@ export const device_auth_requests = pgTable(
 
 export type DeviceAuthRequest = typeof device_auth_requests.$inferSelect;
 
+export const web_desktop_auth_schema = pgSchema('web_desktop_auth');
+
+export const desktop_poll_token_provenance = web_desktop_auth_schema.table(
+  'desktop_poll_token_provenance',
+  {
+    credential_hash: text().primaryKey(),
+    expires_at: timestamp({ withTimezone: true, mode: 'date' }).notNull(),
+  },
+  table => [index('IDX_desktop_poll_token_provenance_expires_at').on(table.expires_at)]
+);
+
 export const device_sessions = pgTable(
   'device_sessions',
   {

@@ -173,6 +173,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       const state = new URL(pending.location).searchParams.get('state');
       if (state !== null) {
         const facts = {
+          ...(launch?.cohortId == null ? {} : { launch_cohort_id: launch.cohortId }),
           ...(launch?.subject == null ? {} : { expected_subject: launch.subject }),
           ...(launch?.provider == null ? {} : { selected_provider: launch.provider }),
         };

@@ -190,7 +190,10 @@ test('a valid attempt proof starts the launch once and records the selected prov
   expect(storeBrowserContinuation).toHaveBeenCalledWith(
     'synthetic-state',
     authority,
-    { kind: 'uts_start', facts: { selected_provider: 'google' } },
+    {
+      kind: 'uts_start',
+      facts: expect.objectContaining({ launch_cohort_id: id, selected_provider: 'google' }),
+    },
     600
   );
 });
@@ -215,7 +218,11 @@ test('a staff launch is bound to its subject and re-checks the staff policy', as
     expect.objectContaining({ user_id: subject }),
     {
       kind: 'uts_start',
-      facts: { expected_subject: subject, selected_provider: 'github' },
+      facts: expect.objectContaining({
+        launch_cohort_id: id,
+        expected_subject: subject,
+        selected_provider: 'github',
+      }),
     },
     600
   );

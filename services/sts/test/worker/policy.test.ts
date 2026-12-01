@@ -1441,8 +1441,7 @@ describe('dual-accept grants of the shipped policies', () => {
   });
 
   it('grants the cohort key in production and only the staging custom target', () => {
-    const cohort = 'UTS_BROWSER_COHORT_KEY';
-    expect(policyFor('production', 'web')?.secrets).toContain(cohort);
+    expect(policyFor('production', 'web')?.secrets).toContain('UTS_BROWSER_COHORT_KEY');
     expect(policyFor('production', 'web')?.secrets).toContain('UTS_KILO_WEB_CLIENT_KEY');
     expect(
       policyIndex.get('staging', 'web', 'custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b')?.secrets
@@ -1450,13 +1449,20 @@ describe('dual-accept grants of the shipped policies', () => {
     // The staging policy is its targets' union; the preview target grants nothing.
     expect(policyFor('staging', 'web')?.secrets).toEqual(WEB_STAGING_SECRETS);
     expect(policyIndex.get('staging', 'web', 'preview')).toBeNull();
-    for (const environment of STS_ENVIRONMENTS) {
-      const holders = policyIndex
-        .forEnvironment(environment)
-        .filter(policy => policy.secrets.includes(cohort))
-        .map(policy => policy.workload);
-      expect(holders).toEqual(['web']);
-    }
+  });
+
+  it.each(
+    STS_ENVIRONMENTS.flatMap(environment =>
+      (['UTS_BROWSER_COHORT_KEY', 'UTS_KILO_WEB_CLIENT_KEY'] as const).map(
+        key => [key, environment] as const
+      )
+    )
+  )('grants %s to Web alone in %s', (key, environment) => {
+    const holders = policyIndex
+      .forEnvironment(environment)
+      .filter(policy => policy.secrets.includes(key))
+      .map(policy => policy.workload);
+    expect(holders).toEqual(['web']);
   });
 });
 

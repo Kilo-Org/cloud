@@ -302,6 +302,7 @@ const signIn = () =>
   });
 
 const device: PendingDevice = {
+  accountEmail: 'user@example.test',
   clientId: 'kilo-cli',
   scopes: ['gateway:models.read'],
   createdAt: new Date('2026-11-26T10:00:00Z'),
@@ -310,8 +311,9 @@ const device: PendingDevice = {
   country: null,
   city: null,
 };
+const APPROVAL_SESSION = 'a'.repeat(43);
 const approval = (source: UserCodeSource) =>
-  deviceApprovalPage('ABCD-EFGH', source, 'Kilo', device, RP_ID);
+  deviceApprovalPage('ABCD-EFGH', source, 'Kilo', device, RP_ID, APPROVAL_SESSION);
 
 describe('passkey sign-in on the issuer host', () => {
   it('hides the passkey and shows the notice when the browser reports no related origins', async () => {
@@ -441,7 +443,12 @@ describe('device approval on the issuer host', () => {
     expect(page.requests).toEqual([
       {
         path: '/device/decision',
-        body: { user_code: 'ABCD-EFGH', source: 'link', approve: false },
+        body: {
+          user_code: 'ABCD-EFGH',
+          source: 'link',
+          approval_session: APPROVAL_SESSION,
+          approve: false,
+        },
       },
     ]);
     expect(page.element('status').textContent).toBe('Device sign-in denied.');
@@ -463,6 +470,17 @@ describe('device approval on the issuer host', () => {
       '/device/decision',
       '/signin/passkey/options',
     ]);
+  });
+
+  it('asks for a new code entry if the browser session changed', async () => {
+    const page = await load(approval('typed'), {
+      capabilities: { relatedOrigins: true },
+      replies: { '/device/decision': [{ status: 409, data: { error: 'session_changed' } }] },
+    });
+    await page.click('device-approve');
+    expect(page.element('status').textContent).toContain(
+      'Your sign-in changed. Go back and enter the code again.'
+    );
   });
 });
 
@@ -653,7 +671,10 @@ describe('device code kept per tab', () => {
     expect(keptCode(first)).toBe('BCDF-GHJK');
     expect(keptCode(second)).toBe('ZXWV-TSRQ');
     // The first tab's lookup answers the approval page there.
-    await inTab(deviceApprovalPage('BCDF-GHJK', 'link', 'Kilo', device, RP_ID), first);
+    await inTab(
+      deviceApprovalPage('BCDF-GHJK', 'link', 'Kilo', device, RP_ID, APPROVAL_SESSION),
+      first
+    );
     expect(first.has(KEY)).toBe(false);
     const secondEntry = await inTab(deviceCodeEntryPage(null, null), second);
     expect(secondEntry.element('user-code').value).toBe('ZXWV-TSRQ');

@@ -12,6 +12,8 @@ export const UTS_DEVICE_AUTHORIZATION_PATH = '/device_authorization';
 export const UTS_DEVICE_VERIFICATION_PATH = '/device';
 /** The approval page's decision, a JSON POST from that page. */
 export const UTS_DEVICE_DECISION_PATH = '/device/decision';
+/** The approval page's same-origin form for ending the issuer session. */
+export const UTS_DEVICE_SIGN_OUT_PATH = '/device/sign-out';
 
 /** The passkey pages' JSON calls: ceremony options, then the authenticator's response. */
 export const UTS_PASSKEY_OPTIONS_PATH = '/signin/passkey/options';

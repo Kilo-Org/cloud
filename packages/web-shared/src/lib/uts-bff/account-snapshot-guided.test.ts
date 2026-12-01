@@ -121,22 +121,18 @@ it('requires the current company policy and direct membership for a WorkOS repla
     workos,
   } as const;
   try {
-    await db
-      .insert(organizations)
-      .values({
-        id: appOrganizationId,
-        name: 'Owned company fixture',
-        sso_domain: 'company-fixture.example.test',
-      });
-    await db
-      .insert(user_auth_provider)
-      .values({
-        kilo_user_id: user.id,
-        provider: 'workos',
-        provider_account_id: 'legacy-workos-fixture',
-        email: user.google_user_email,
-        avatar_url: '',
-      });
+    await db.insert(organizations).values({
+      id: appOrganizationId,
+      name: 'Owned company fixture',
+      sso_domain: 'company-fixture.example.test',
+    });
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: user.id,
+      provider: 'workos',
+      provider_account_id: 'legacy-workos-fixture',
+      email: user.google_user_email,
+      avatar_url: '',
+    });
     await expect(loadGuidedUtsAccountSnapshot(user.id, lifted)).resolves.toEqual({
       outcome: 'company',
       status: 'misconfigured',

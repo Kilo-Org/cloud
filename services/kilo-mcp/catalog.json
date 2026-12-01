@@ -39258,12 +39258,33 @@
     "path": "usageAnalytics.getCoverage",
     "kind": "query",
     "summary": "Get the date range covered by usage analytics data, returning the earliest and latest available dates, or null when no data exists. Use this to check what time period usage and cost statistics are available for.",
-    "inputSchema": {},
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "organizationIds": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        }
+      }
+    },
     "tags": [
       "usageanalytics",
-      "getcoverage"
+      "getcoverage",
+      "organizationid",
+      "organizationids"
     ],
-    "searchBlob": "usageAnalytics.getCoverage Get the date range covered by usage analytics data, returning the earliest and latest available dates, or null when no data exists. Use this to check what time period usage and cost statistics are available for. usageanalytics getcoverage"
+    "searchBlob": "usageAnalytics.getCoverage Get the date range covered by usage analytics data, returning the earliest and latest available dates, or null when no data exists. Use this to check what time period usage and cost statistics are available for. usageanalytics getcoverage organizationid organizationids organizationId organizationIds"
   },
   "usageAnalytics.getScopeOrganizations": {
     "path": "usageAnalytics.getScopeOrganizations",

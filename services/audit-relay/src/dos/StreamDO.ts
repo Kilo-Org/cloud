@@ -660,5 +660,5 @@ export function getStreamDOStub(
   env: Pick<Env, 'AUDIT_STREAM'>,
   stream: string
 ): DurableObjectStub<StreamDO> {
-  return env.AUDIT_STREAM.get(env.AUDIT_STREAM.idFromName(stream));
+  return env.AUDIT_STREAM.getByName(stream);
 }

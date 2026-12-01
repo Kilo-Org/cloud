@@ -41,6 +41,8 @@ import {
   DeployTokenDO,
   deployTokenPolicies,
   returnedGrantProblem,
+  type DeployTokenRevokeOutcome,
+  type DeployTokenRevokeRequest,
 } from '../../src/dos/DeployTokenDO';
 import { getDenialStub, getDeployTokenStub, getSignerStub } from '../../src/dos/stubs';
 import { handleRequest } from '../../src/http';
@@ -466,7 +468,7 @@ function runsClaims(runId: string, runAttempt = '1'): Record<string, string> {
   };
 }
 
-async function post(path: string, body: string, token?: string): Promise<Response> {
+async function post(path: string, body: string, token?: string, bindings = env): Promise<Response> {
   const ctx = {
     waitUntil: (promise: Promise<unknown>) => {
       pending.push(promise);
@@ -480,7 +482,7 @@ async function post(path: string, body: string, token?: string): Promise<Respons
       headers: token === undefined ? {} : { authorization: `Bearer ${token}` },
       body,
     }),
-    env,
+    bindings,
     ctx as unknown as ExecutionContext,
     authority
   );
@@ -1328,6 +1330,48 @@ describe('revoke', () => {
         ['ci-deploy-bouncer', 'unknown_token', '1'.repeat(32)],
       ])
     );
+  });
+
+  it('recovers a lost revoke reply with a fresh stub without deleting or auditing twice', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const cloudflare = installFakes(github);
+    const token = issued((await mint()).result);
+    let loseFirstReply = true;
+    const getByName = vi.fn((name: string) => {
+      const stub = env.STS_DEPLOY_TOKEN_DO.getByName(name);
+      if (!loseFirstReply) return stub;
+      loseFirstReply = false;
+      return new Proxy(stub, {
+        get(target, property) {
+          if (property !== 'revoke') return Reflect.get(target, property);
+          return async (input: DeployTokenRevokeRequest) => {
+            const result: DeployTokenRevokeOutcome & Partial<Disposable> =
+              await target.revoke(input);
+            result[Symbol.dispose]?.();
+            throw Object.assign(new Error('reply lost after commit'), { retryable: true });
+          };
+        },
+      });
+    });
+    const namespace = new Proxy(env.STS_DEPLOY_TOKEN_DO, {
+      get(target, property) {
+        return property === 'getByName' ? getByName : Reflect.get(target, property);
+      },
+    });
+    const response = await post(
+      '/v1/ci/cloudflare-deploy-token/revoke',
+      JSON.stringify({ tokenId: token.tokenId }),
+      await signToken(github, JOB_CLAIMS),
+      { ...env, STS_DEPLOY_TOKEN_DO: namespace }
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: 'revoked', tokenId: token.tokenId });
+    expect(getByName.mock.calls).toEqual([[config.environment], [config.environment]]);
+    expect(cloudflare.deletes()).toHaveLength(1);
+    expect(
+      (await tokenEvents()).filter(event => event.type === 'ai.kilo.sts.deploy_token.revoked')
+    ).toHaveLength(1);
   });
 
   it('audits a failed revoke once, retries it from the alarm, and audits the success', async () => {

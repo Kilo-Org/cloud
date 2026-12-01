@@ -493,6 +493,14 @@ describe('policy audit stream', () => {
     expect(event.data.attributes.removedWorkloads).toEqual([]);
   });
 
+  it('records one durable policy event when concurrent callers start the refresher', async () => {
+    const refresher = getRefresherStub(env, config);
+    await runInDurableObject(refresher, async instance => {
+      await Promise.all([instance.ensureStarted(), instance.ensureStarted()]);
+    });
+    expect(await refresherEvents()).toHaveLength(1);
+  });
+
   it('relays the refresher stream and advances its own watermark', async () => {
     const manager = installManager({ secrets: MANAGER });
     manager.setLoginStatus(500);

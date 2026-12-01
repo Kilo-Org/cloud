@@ -1,10 +1,16 @@
 import { runInDurableObject } from 'cloudflare:test';
-import { signerOfTokenKid, UtsPublicJwkSchema } from '@kilocode/uts-contracts';
+import {
+  signerOfTokenKid,
+  UtsAccessTokenClaimsSchema,
+  UtsPublicJwkSchema,
+} from '@kilocode/uts-contracts';
 import { createLocalJWKSet, decodeProtectedHeader, jwtVerify } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getSignerStub } from '../../src/dos/stubs';
 import type { UtsSignerDO } from '../../src/dos/UtsSignerDO';
+import type { Env } from '../../src/env';
 import { SignerStateSchema, type SignerState } from '../../src/keys/lifecycle';
+import { signerAccess } from '../../src/token/mint';
 import { claims, keySet, resetSigner, restartSigner } from './support';
 import { config, env } from './test-env';
 
@@ -312,6 +318,44 @@ describe('rotation', () => {
 });
 
 describe('emergency removal', () => {
+  it('does not admit new signatures or stale alarm repairs during a removal', async () => {
+    const start = await storedState();
+    await runInDurableObject(signer(), async (instance, object) => {
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const transaction = object.storage.transaction.bind(object.storage);
+      const pause = vi.spyOn(object.storage, 'transaction').mockImplementationOnce(async work => {
+        entered.resolve();
+        await resume.promise;
+        return await transaction(work);
+      });
+      try {
+        const removal = instance.removeKid(start.current.kid);
+        await entered.promise;
+        const signing = instance.sign(claims());
+        const keys = instance.publicKeys();
+        const repeat = instance.removeKid(start.current.kid);
+        resume.resolve();
+        const [removed, signed, published, repeated] = await Promise.all([
+          removal,
+          signing,
+          keys,
+          repeat,
+        ]);
+        if (removed.status !== 'removed' || published.status !== 'ok') {
+          throw new Error('mutation failed');
+        }
+        expect(signed).toMatchObject({ status: 'signed', kid: start.next.kid });
+        expect(published.keys.map(key => key.kid)).not.toContain(start.current.kid);
+        expect(repeated).toEqual(removed);
+        expect(await object.storage.getAlarm()).toBe(removed.removal.revokeUntil);
+      } finally {
+        resume.resolve();
+        pause.mockRestore();
+      }
+    });
+  });
+
   it('removes the current kid, signs under the published next key, and publishes a new next key', async () => {
     const start = await storedState();
     const result = await signer().removeKid(start.current.kid);
@@ -365,15 +409,31 @@ describe('emergency removal', () => {
 
   it('removes the key once when a retry follows a call that failed on its alarm write', async () => {
     const start = await storedState();
-    // The failed alarm write throws inside the transition, which resets the object.
     await expect(
       runInDurableObject(signer(), async (instance: UtsSignerDO, object) => {
-        vi.spyOn(object.storage, 'setAlarm').mockRejectedValueOnce(new Error('alarm write failed'));
-        await instance.removeKid(start.current.kid);
+        const transaction = object.storage.transaction.bind(object.storage);
+        const inject = vi.spyOn(object.storage, 'transaction').mockImplementationOnce(work =>
+          transaction(async txn => {
+            const fail = vi
+              .spyOn(txn, 'setAlarm')
+              .mockRejectedValueOnce(new Error('alarm write failed'));
+            try {
+              return await work(txn);
+            } finally {
+              fail.mockRestore();
+            }
+          })
+        );
+        try {
+          await instance.removeKid(start.current.kid);
+        } finally {
+          inject.mockRestore();
+        }
       })
     ).rejects.toThrow('alarm write failed');
-    // The key change and its alarm commit together, so the failed call stored nothing.
+    // A failed transaction must not publish a new key or leave one in storage.
     expect(await storedState()).toEqual(start);
+    expect(await publishedKids()).toContain(start.current.kid);
     const retry = await signer().removeKid(start.current.kid);
     if (retry.status !== 'removed') throw new Error(`answered ${retry.status}`);
     const after = await storedState();
@@ -393,4 +453,20 @@ describe('emergency removal', () => {
     expect(following).toBe((await storedState()).next.activatesAt);
     expect(await signer().removeKid(start.current.kid)).toEqual({ status: 'unknown_kid' });
   });
+});
+
+it('does not replay mint signing after an ambiguous transport failure', async () => {
+  const transient = Object.assign(new Error('lost response'), { retryable: true });
+  const signMany = vi.fn(async () => {
+    throw transient;
+  });
+  const getByName = vi.fn(() => ({ signMany }));
+  const target = { ...env, UTS_SIGNER_DO: { getByName } as unknown as Env['UTS_SIGNER_DO'] };
+  const grantId = crypto.randomUUID();
+  const outcome = await signerAccess(target, config)(grantId, [
+    UtsAccessTokenClaimsSchema.parse(claims({ sid: grantId })),
+  ]);
+  expect(outcome).toEqual({ status: 'unavailable' });
+  expect(getByName).toHaveBeenCalledTimes(1);
+  expect(signMany).toHaveBeenCalledTimes(1);
 });

@@ -1,4 +1,3 @@
-import { withDORetry } from '@kilocode/worker-utils';
 import {
   CLOUDFLARE_DEPLOY_MAX_TTL_SECONDS,
   CloudflareTokenIdSchema,
@@ -323,11 +322,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     this.#stream = `sts:${config.environment}:deploy-tokens`;
     this.#manager = new InfisicalClient(config.manager, () =>
-      withDORetry(
-        () => getSignerStub(env, config),
-        stub => stub.signManagerToken(),
-        'sts.signManagerToken'
-      )
+      getSignerStub(env, config).signManagerToken()
     );
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.#db, migrations);
@@ -1820,8 +1815,6 @@ export class DeployTokenDO extends DurableObject<Env> {
     if (target === Number.POSITIVE_INFINITY) return;
     target = Math.max(target, now + 1_000);
     const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > target || current < now) {
-      await this.ctx.storage.setAlarm(target);
-    }
+    if (current === null || current > target) await this.ctx.storage.setAlarm(target);
   }
 }

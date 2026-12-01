@@ -1,4 +1,4 @@
-import { withDORetry } from '@kilocode/worker-utils';
+import { withDORetry } from './do-retry';
 import {
   CREDENTIAL_ISSUANCE_METADATA_PATH,
   CREDENTIAL_ISSUANCE_PATH,

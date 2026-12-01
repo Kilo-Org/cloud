@@ -7,7 +7,6 @@ import {
   audienceOfScope,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { withDORetry } from '@kilocode/worker-utils';
 import { getSignerStub } from '../dos/stubs';
 import type { SignManyResult } from '../dos/UtsSignerDO';
 import type { Env, UtsConfig } from '../env';
@@ -61,7 +60,7 @@ export function accessTokenClaims(
 }
 
 /**
- * `unavailable`: a signer call failed after its retries, so a later call can succeed.
+ * `unavailable`: the signer call failed, so a later mint can succeed.
  * `misconfigured`: the signer refused to load or refused the claims, which no retry fixes.
  */
 export type SignOutcome =
@@ -76,19 +75,15 @@ export type SignerAccess = (
 
 /**
  * Signs every claim set of one mint in one `signMany` call to the grant's signer object, which
- * signs all of them or none. `signMany` is idempotent, so the call keeps the shared Durable
- * Object retry.
+ * signs all of them or none. Do not replay a call that may have signed: a retry can use a different
+ * `kid` if the key rotates or is removed in between.
  */
 export function signerAccess(env: Env, config: UtsConfig): SignerAccess {
   return async (grantId, claims) => {
     const signer = await signerForGrant(grantId);
     let result: SignManyResult;
     try {
-      result = await withDORetry(
-        () => getSignerStub(env, config, signer),
-        async (stub): Promise<SignManyResult> => await stub.signMany(claims),
-        'uts.signer.sign_many'
-      );
+      result = await getSignerStub(env, config, signer).signMany(claims);
     } catch (error) {
       console.error(
         JSON.stringify({ event: 'uts.mint.sign_failed', signer, error: String(error) })

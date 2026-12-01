@@ -39,7 +39,7 @@ import {
   type PutBundleResult,
   type WorkloadBundle,
 } from '../types';
-import { getBundleStub, getRefresherStub } from './stubs';
+import { getBundleId, getRefresherStub } from './stubs';
 
 type BundleDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type BundleRow = typeof schema.bundle.$inferSelect;
@@ -129,7 +129,7 @@ export class BundleDO extends DurableObject<Env> {
     if (target.environment !== this.#config.environment) {
       return { status: 'denied', reason: 'environment_mismatch' };
     }
-    if (!this.ctx.id.equals(getBundleStub(this.env, this.#config, target.workload).id)) {
+    if (!this.ctx.id.equals(getBundleId(this.env, this.#config, target.workload))) {
       // Addressed by a name that is not this workload's: refuse rather than serve another bundle.
       return {
         status: 'unavailable',
@@ -174,7 +174,7 @@ export class BundleDO extends DurableObject<Env> {
     // A copy whose pushes keep failing is stale even though no failed read marked it.
     const stale = row.stale || Date.now() - Date.parse(row.fetchedAt) > STALE_AFTER_MS;
     if (served.kind === 'not_modified' || ifNoneMatch === etag) {
-      this.#recordNotModified();
+      await this.#recordNotModified();
       return { status: 'not_modified', etag, stale, fetchedAt: row.fetchedAt };
     }
 
@@ -235,7 +235,7 @@ export class BundleDO extends DurableObject<Env> {
   /** Called by the refresher. An unchanged ETag rewrites freshness and the stale flag only. */
   async putBundle(raw: WorkloadBundle): Promise<PutBundleResult> {
     const bundle = WorkloadBundleSchema.parse(raw);
-    if (!this.ctx.id.equals(getBundleStub(this.env, this.#config, bundle.workload).id)) {
+    if (!this.ctx.id.equals(getBundleId(this.env, this.#config, bundle.workload))) {
       // Addressed by a name that is not this workload's: refuse rather than store another bundle.
       return { status: 'mismatch' };
     }
@@ -299,11 +299,8 @@ export class BundleDO extends DurableObject<Env> {
 
   async #performFill(workload: string): Promise<BundleRow | null> {
     try {
-      const result = await withDORetry(
-        () => getRefresherStub(this.env, this.#config),
-        async stub => await stub.buildBundle(workload),
-        'sts.bundle.fill'
-      );
+      // A fill can already have read Infisical and advanced its durable refresh state.
+      const result = await getRefresherStub(this.env, this.#config).buildBundle(workload);
       if (result.status !== 'built') return null;
       return (await this.#writeBundle(result.bundle)).row;
     } catch (error) {
@@ -446,24 +443,32 @@ export class BundleDO extends DurableObject<Env> {
     return `sts:${this.#config.environment}:bundle:${workload}`;
   }
 
-  #recordNotModified(): void {
-    this.#db
+  async #recordNotModified(): Promise<void> {
+    const now = Date.now();
+    const result = this.#db
       .insert(schema.deliveryCounter)
-      .values({ minute: utcMinute(Date.now()), count: 1 })
+      .values({ minute: utcMinute(now), count: 1 })
       .onConflictDoUpdate({
         target: schema.deliveryCounter.minute,
         set: { count: sql`${schema.deliveryCounter.count} + 1` },
       })
-      .run();
+      .returning({ count: schema.deliveryCounter.count })
+      .get();
+    if (result?.count === 1) {
+      // A bundle that serves only 304s still needs an alarm to prune its counters.
+      try {
+        await this.#scheduleAt(Math.max(now + 1_000, this.#audit.nextPruneAt()));
+      } catch (error) {
+        console.warn('sts: delivery counter prune alarm could not be set', {
+          reason: errorName(error),
+        });
+      }
+    }
   }
 
   async #scheduleRelay(): Promise<void> {
     try {
-      const now = Date.now();
-      const alarm = await this.ctx.storage.getAlarm();
-      if (alarm === null || alarm > now + RELAY_DELAY_MS) {
-        await this.ctx.storage.setAlarm(now + RELAY_DELAY_MS);
-      }
+      await this.#scheduleAt(Date.now() + RELAY_DELAY_MS);
     } catch (error) {
       // The row is committed; the next delivery or alarm relays it.
       console.warn('sts: relay alarm could not be set', { reason: errorName(error) });
@@ -473,7 +478,7 @@ export class BundleDO extends DurableObject<Env> {
   async #scheduleNextAlarm(now: number, relayFailed: boolean): Promise<void> {
     const audit = this.#audit;
     if (audit.hasUnrelayed()) {
-      await this.ctx.storage.setAlarm(now + (relayFailed ? RELAY_RETRY_MS : RELAY_DELAY_MS));
+      await this.#scheduleAt(now + (relayFailed ? RELAY_RETRY_MS : RELAY_DELAY_MS));
       return;
     }
     const counters =
@@ -483,7 +488,12 @@ export class BundleDO extends DurableObject<Env> {
         .limit(1)
         .get() !== undefined;
     if (audit.hasRows() || counters) {
-      await this.ctx.storage.setAlarm(Math.max(now + 1_000, audit.nextPruneAt()));
+      await this.#scheduleAt(Math.max(now + 1_000, audit.nextPruneAt()));
     }
+  }
+
+  async #scheduleAt(target: number): Promise<void> {
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current > target) await this.ctx.storage.setAlarm(target);
   }
 }

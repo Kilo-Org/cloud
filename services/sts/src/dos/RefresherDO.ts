@@ -1,4 +1,3 @@
-import { withDORetry } from '@kilocode/worker-utils';
 import { WorkloadNameSchema } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { eq } from 'drizzle-orm';
@@ -139,11 +138,7 @@ export class RefresherDO extends DurableObject<Env> {
     this.#stream = `sts:${this.#config.environment}:refresher`;
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     this.#client = new InfisicalClient(this.#config.manager, () =>
-      withDORetry(
-        () => getSignerStub(this.env, this.#config),
-        stub => stub.signManagerToken(),
-        'sts.signManagerToken'
-      )
+      getSignerStub(this.env, this.#config).signManagerToken()
     );
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.#db, migrations);
@@ -159,9 +154,7 @@ export class RefresherDO extends DurableObject<Env> {
     const now = Date.now();
     this.#state(now);
     try {
-      if (await this.#applyPolicyChange()) {
-        this.#requestEarlyRefresh(now, POLICY_CHANGE_REFRESH_DELAY_MS);
-      }
+      await this.#applyPolicyChange(now);
     } catch (error) {
       console.error('sts: policy-change audit append failed', { reason: errorName(error) });
     }
@@ -460,10 +453,9 @@ export class RefresherDO extends DurableObject<Env> {
         // A CI policy before the first `/ci` read that succeeded: its object keeps what it has.
         if (bundle === null) return;
         try {
-          const result = await withDORetry(
-            () => getBundleStub(this.env, this.#config, policy.workload),
-            async stub => await stub.putBundle(bundle),
-            'sts.bundle.put'
+          // Replaying an older push could overwrite a newer snapshot at the bundle object.
+          const result = await getBundleStub(this.env, this.#config, policy.workload).putBundle(
+            bundle
           );
           if (result.status === 'mismatch') {
             console.error('sts: bundle push addressed the wrong object', {
@@ -509,33 +501,43 @@ export class RefresherDO extends DurableObject<Env> {
     };
   }
 
-  async #applyPolicyChange(): Promise<boolean> {
+  async #applyPolicyChange(earlyRefreshFrom?: number): Promise<void> {
     const hash = await this.#policies.hash(this.#config.environment);
     const state = this.#db
       .select()
       .from(schema.policyState)
       .where(eq(schema.policyState.id, 1))
       .get();
-    if (state?.hash === hash) return false;
+    if (state?.hash === hash) return;
 
     const previous: PolicySnapshotEntry[] = state ? PolicySnapshotSchema.parse(state.snapshot) : [];
     const current = this.#policies.snapshot(this.#config.environment);
-    await this.#audit.append(
-      this.#stream,
+    const append = await this.#audit.prepareAppend(this.#stream, [
       policyChangedEvent({
         environment: this.#config.environment,
         policyHash: hash,
         previousPolicyHash: state?.hash ?? null,
         previous,
         current,
-      })
-    );
-    this.#db
-      .insert(schema.policyState)
-      .values({ id: 1, hash, snapshot: current })
-      .onConflictDoUpdate({ target: schema.policyState.id, set: { hash, snapshot: current } })
-      .run();
-    return true;
+      }),
+    ]);
+    this.ctx.storage.transactionSync(() => {
+      const row = this.#db
+        .select({ hash: schema.policyState.hash })
+        .from(schema.policyState)
+        .where(eq(schema.policyState.id, 1))
+        .get();
+      if (row?.hash === hash) return;
+      append();
+      this.#db
+        .insert(schema.policyState)
+        .values({ id: 1, hash, snapshot: current })
+        .onConflictDoUpdate({ target: schema.policyState.id, set: { hash, snapshot: current } })
+        .run();
+      if (earlyRefreshFrom !== undefined) {
+        this.#requestEarlyRefresh(earlyRefreshFrom, POLICY_CHANGE_REFRESH_DELAY_MS);
+      }
+    });
   }
 
   async #storedFolders(): Promise<Map<ManagerFolder, StoredFolder>> {

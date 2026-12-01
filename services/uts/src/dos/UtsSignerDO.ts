@@ -23,6 +23,7 @@ import {
   type SignerState,
 } from '../keys/lifecycle';
 import { dataCenter } from './data-center';
+import { KeyLock } from './key-lock';
 import { signerOfObjectId, storedSignerCheck } from './stubs';
 
 /**
@@ -114,6 +115,7 @@ async function signWith(loaded: Loaded, claims: SignableClaims): Promise<string>
  */
 export class UtsSignerDO extends DurableObject<Env> {
   readonly #config: UtsConfig;
+  readonly #keys = new KeyLock();
   #phase: Phase = { status: 'loading' };
   /** The alarm time this instance has confirmed in storage; null until it has. */
   #alarmAt: number | null = null;
@@ -131,12 +133,9 @@ export class UtsSignerDO extends DurableObject<Env> {
   }
 
   async publicKeys(): Promise<PublicKeysResult> {
-    const phase = await this.#current();
+    // Key-set reads also repair a missing alarm. The much hotter sign path trusts its cached time.
+    const phase = await this.#current('confirm');
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
-    // Each of the 8 key-set shards reads each object at most once per 2 seconds (its copy), so
-    // this read can also check the stored alarm and set it again when it is gone. `sign` runs far
-    // more often and skips that read.
-    await this.#scheduleAlarm(phase.state, 'confirm');
     return { status: 'ok', signer: phase.state.signer, keys: publishedKeys(phase.state) };
   }
 
@@ -179,39 +178,39 @@ export class UtsSignerDO extends DurableObject<Env> {
    * Emergency removal of one `kid` from this signer's published keys. An internal operation: only
    * the mint Worker binds this namespace, and no route calls it until the operator route that
    * audits and alerts on it exists. The result is the entry the revocation feed carries. The
-   * entry is stored with the key change, so a caller whose call failed after the change was stored
-   * (the alarm write failed, or the answer was lost) gets the same entry when it calls again, until
-   * the entry's `revokeUntil`.
+   * entry is stored with the key change, so a caller whose answer was lost gets the same entry
+   * when it calls again, until the entry's `revokeUntil`.
    */
   async removeKid(kid: string): Promise<RemoveKidResult> {
     const target = KidSchema.parse(kid);
     const phase = this.#settled();
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
-    return await this.#transition<RemoveKidResult>(async (state, now) => {
-      const removed = await removeKey(state, target, now, () => generateSigningKey(state.signer));
-      switch (removed.status) {
-        case 'unknown_kid':
-          return { state, events: [], result: removed };
-        case 'already_removed':
-          return { state, events: [], result: { status: 'removed', removal: removed.removal } };
-        case 'removed':
-          return {
-            state: removed.state,
-            events: [removed.event],
-            result: { status: 'removed', removal: removed.removal },
-          };
-      }
-    });
+    return await this.#keys.run(() =>
+      this.#transition<RemoveKidResult>(async (state, now) => {
+        const removed = await removeKey(state, target, now, () => generateSigningKey(state.signer));
+        switch (removed.status) {
+          case 'unknown_kid':
+            return { state, events: [], result: removed };
+          case 'already_removed':
+            return { state, events: [], result: { status: 'removed', removal: removed.removal } };
+          case 'removed':
+            return {
+              state: removed.state,
+              events: [removed.event],
+              result: { status: 'removed', removal: removed.removal },
+            };
+        }
+      })
+    );
   }
 
   override async alarm(): Promise<void> {
-    // The alarm that runs now is no longer stored; the transition stores the next one.
-    this.#alarmAt = null;
     if (this.#settled().status === 'refused') return;
-    await this.#transition(async (state, now) => ({
-      ...(await advance(state, now, () => generateSigningKey(state.signer))),
-      result: undefined,
-    }));
+    await this.#keys.run(async () => {
+      // The alarm being delivered is no longer stored; schedule the next one under the lock.
+      this.#alarmAt = null;
+      await this.#advance();
+    });
   }
 
   /**
@@ -251,19 +250,33 @@ export class UtsSignerDO extends DurableObject<Env> {
    * out of retries) is applied before the call answers, and an alarm this instance has not
    * confirmed in storage is set again. In the steady state this costs no storage call.
    */
-  async #current(): Promise<Settled> {
+  async #current(mode: 'cached' | 'confirm' = 'cached'): Promise<Settled> {
     const phase = this.#settled();
     if (phase.status === 'refused') return phase;
     const due = nextChangeAt(phase.state);
-    if (due <= Date.now()) {
-      await this.#transition(async (state, now) => ({
+    if (!this.#keys.busy && mode === 'cached' && this.#alarmAt === due && due > Date.now()) {
+      return phase;
+    }
+    return await this.#keys.run(async () => {
+      const current = this.#settled();
+      if (current.status === 'refused') return current;
+      if (nextChangeAt(current.state) <= Date.now()) {
+        await this.#advance(mode);
+      } else {
+        await this.#scheduleAlarm(current.state, mode);
+      }
+      return this.#settled();
+    });
+  }
+
+  async #advance(mode: 'cached' | 'confirm' = 'cached'): Promise<void> {
+    await this.#transition(
+      async (state, now) => ({
         ...(await advance(state, now, () => generateSigningKey(state.signer))),
         result: undefined,
-      }));
-      return this.#settled();
-    }
-    if (this.#alarmAt !== due) await this.#scheduleAlarm(phase.state);
-    return phase;
+      }),
+      mode
+    );
   }
 
   async #load(): Promise<void> {
@@ -284,7 +297,7 @@ export class UtsSignerDO extends DurableObject<Env> {
       this.#refuse(id.reason);
       return;
     }
-    await this.#scheduleAlarm(await this.#bootstrap(id.index, now));
+    await this.#bootstrap(id.index, now);
   }
 
   #refuse(reason: string): void {
@@ -311,19 +324,22 @@ export class UtsSignerDO extends DurableObject<Env> {
    * A new object takes its signer index from its name, once, and keeps it in its state. Its log
    * line records where it landed, which never changes (design 5.7 proof run).
    */
-  async #bootstrap(signer: number, now: number): Promise<SignerState> {
+  async #bootstrap(signer: number, now: number): Promise<void> {
     const state = await bootstrapState(signer, now, () => generateSigningKey(signer));
     await this.#commit(state);
+    this.ctx.waitUntil(this.#logBootstrap(state));
+  }
+
+  async #logBootstrap(state: SignerState): Promise<void> {
     console.log(
       JSON.stringify({
         event: 'uts.signer.bootstrapped',
-        signer,
+        signer: state.signer,
         jurisdiction: this.#config.jurisdiction,
         colo: this.#config.jurisdiction === 'none' ? null : await dataCenter(),
         kids: publishedKeys(state).map(key => key.kid),
       })
     );
-    return state;
   }
 
   /** Persist first, cache second: memory never holds a state storage does not. */
@@ -333,7 +349,12 @@ export class UtsSignerDO extends DurableObject<Env> {
       previous.status === 'ready' && previous.state.current.kid === state.current.kid
         ? previous.signingKey
         : await importSigningKey(state.current.privateJwk);
-    await this.ctx.storage.put(STATE_KEY, state);
+    const at = nextChangeAt(state);
+    await this.ctx.storage.transaction(async txn => {
+      await txn.put(STATE_KEY, state);
+      if ((await txn.getAlarm()) !== at) await txn.setAlarm(at);
+    });
+    this.#alarmAt = at;
     this.#phase = { status: 'ready', state, signingKey };
   }
 
@@ -348,19 +369,14 @@ export class UtsSignerDO extends DurableObject<Env> {
     this.#alarmAt = at;
   }
 
-  /**
-   * Every state change runs here, one at a time: no request runs while a change is computed and
-   * stored, so a change never overwrites a newer one and `sign` always sees a stored key.
-   */
-  async #transition<R>(step: Step<R>): Promise<R> {
-    return await this.ctx.blockConcurrencyWhile(async () => {
-      const phase = this.#settled();
-      if (phase.status === 'refused') throw new Error(phase.reason);
-      const { state, events, result } = await step(phase.state, Date.now());
-      if (state !== phase.state) await this.#commit(state);
-      await this.#scheduleAlarm(state);
-      logEvents(events);
-      return result;
-    });
+  /** Called with the key lock held so neither the state nor its alarm can be overwritten. */
+  async #transition<R>(step: Step<R>, mode: 'cached' | 'confirm' = 'cached'): Promise<R> {
+    const phase = this.#settled();
+    if (phase.status === 'refused') throw new Error(phase.reason);
+    const { state, events, result } = await step(phase.state, Date.now());
+    if (state !== phase.state) await this.#commit(state);
+    else await this.#scheduleAlarm(state, mode);
+    logEvents(events);
+    return result;
   }
 }

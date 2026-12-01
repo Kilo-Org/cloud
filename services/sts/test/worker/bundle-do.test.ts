@@ -1,5 +1,6 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AuditLog } from '../../src/audit/log';
 import { BundleDO } from '../../src/dos/BundleDO';
 import { getBundleStub, getRefresherStub } from '../../src/dos/stubs';
 import { workloadPolicyHash } from '../../src/policy';
@@ -466,6 +467,35 @@ describe('empty bundle objects', () => {
 });
 
 describe('bundle audit relay', () => {
+  it('schedules pruning without a full delivery when it has only 304 counters', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const pushed = await stub.putBundle(
+      await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } })
+    );
+    if (pushed.status !== 'stored') throw new Error('expected stored bundle');
+
+    expect((await read(stub, pushed.etag)).status).toBe('not_modified');
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect((await auditRows(stub)).count).toBe(0);
+  });
+
+  it('does not overwrite an earlier alarm scheduled during audit relay', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const stub = getBundleStub(env, config, 'o11y');
+    await stub.putBundle(await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+    await read(stub);
+    await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.deleteAlarm();
+      const earlier = Date.now() + 10_000;
+      vi.spyOn(AuditLog.prototype, 'relay').mockImplementationOnce(async () => {
+        await state.storage.setAlarm(earlier);
+        throw new Error('queue down');
+      });
+      await instance.alarm();
+      expect(await state.storage.getAlarm()).toBe(earlier);
+    });
+  });
+
   it('relays committed rows, advances the watermark, and keeps them for retention', async () => {
     const stub = getBundleStub(env, config, 'o11y');
     await stub.putBundle(await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));

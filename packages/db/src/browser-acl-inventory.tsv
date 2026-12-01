@@ -463,7 +463,7 @@ apps/web/src/lib/auth/claude/sign-in-provider.ts	5f935dd36ea5727ba2caf4a14d6d4ae
 apps/web/src/lib/auth/cloud-agent-authority.test.ts	e550b558fd022d4a9d64708ba5d4b26830c63c0d055841360bbfe5dd48f2ba82	none
 apps/web/src/lib/auth/native-admission-google.ts	73a03b3b11a03d6b997e4a884e32a2cc0183b8372c008c1e971f7be3f76722f4	none
 apps/web/src/lib/auth/native-id-tokens.test.ts	41fd14eb9c52c81cf1513ff3bf1ac0b85e1123d96266f2b6dae84c1b6994b8e2	none
-apps/web/src/lib/auth/openai/browser-flow.test.ts	6fa643f93a9fb83025a3d697be4520b60f91db7aa84f6124c9486e115685cdcf	none
+apps/web/src/lib/auth/openai/browser-flow.test.ts	98975905b78cab0454f06e09d09978fd4180b6cd0e71f12881d88d08bb3ebe8f	none
 apps/web/src/lib/auth/passkey-management.test.ts	76c176520acb31f848daf7d39c93ee823a5feda5ede6bdcbb76bccfec3fe1d53	none
 apps/web/src/lib/auth/passkey-management.ts	2d60fd7269b98be0b74065bdce8cd492aea3a77f11d2723a9adf75a2da40a96f	none
 apps/web/src/lib/auth/passkey.test.ts	9310c5ed340d5502faa205f19abea3bae481926a90d3c3954b6fac467be0d909	none
@@ -600,7 +600,7 @@ apps/web/src/lib/user/deletion-queue/deletion-identity-fence.test.ts	85c511d3024
 apps/web/src/lib/user/index.test.ts	e2797e6004ee01f4951ced418bd3fcbfe7f4aa35f7376868d897cc2bce87a68f	none
 apps/web/src/lib/user/index.ts	af71ee3d583a63095b39050389dd5c748eee662a0d5a583fe40bab18c8ed89f6	none
 apps/web/src/lib/user/next-auth-options.test.ts	3a96b2767f628c9b5cd267147bc91b6fac1f492f2f0dd292f1d0e8d287aaf04f	none
-apps/web/src/lib/user/next-auth-options.ts	929032513f0b95c31dd10c3082732f617be7979cda2bb05aa5ae62627fe2229d	none
+apps/web/src/lib/user/next-auth-options.ts	bb71e7c4ca439776fbe01ca0d8a5da2927d65251bf26dde4716f3a69df5d687f	none
 apps/web/src/lib/user/recompute-balances.test.ts	4f1dc5fca14de1b2d5cff92d7db67df4e8c8a75981dec2aec6634044afbc9f6e	none
 apps/web/src/lib/user/recompute-balances.ts	17cd0558d3be8535740600ebffc0c2df7742388280cc75e987e131b1e0b9b2d8	none
 apps/web/src/lib/user/server-signin-callback.test.ts	92499f0846036c09881a920de38e34f121d87339b5473e0658198a3f047be677	none
@@ -889,7 +889,7 @@ packages/web-shared/src/lib/trpc/init.ts	2ed23926e29b68b756e6a03c6aad976517d04fe
 packages/web-shared/src/lib/trpc/transport.test.ts	a32a7313c4089cee2d6e2efebf94f5be4e67c9e424d86242bfefcd41940bb4a7	none
 packages/web-shared/src/lib/user/kilo-api-uts-transport.test.ts	2609d0910924df932dce82363ef47215c0c7ace0ed9f23a3822609438964a0a5	none
 packages/web-shared/src/lib/user/server.kilo-api-bearer.test.ts	20fecce9255a0b5fee18a0181d7494d9a4eee5ecaff2a29b3f379cd9afc9b444	none
-packages/web-shared/src/lib/user/server.ts	def71a7021ecf4f2211c8aa69498638e903ddec01a75aa72bc07a4f12dbbf5f6	none
+packages/web-shared/src/lib/user/server.ts	2a2951d0fbf195623d8e9e6072b3af56a135ed00fe17cb57f57a029dd524b075	none
 packages/web-shared/src/lib/uts-bff/browser-session.test.ts	e1bb7dbbf21c517e404cb2030c3898e15362b3742639bedfb6ff0992b496cdd8	none
 packages/web-shared/src/lib/uts-bff/browser-session.ts	b5ca859572927a147c884732752b70ad78e1a6886ea651503054321ae7a5756b	none
 packages/web-shared/src/lib/uts-bff/kilo-web-client.ts	4853ebcb4800b291b9830868507eb3e245b999c7a3e0c8fbbe00897989fb8a97	none

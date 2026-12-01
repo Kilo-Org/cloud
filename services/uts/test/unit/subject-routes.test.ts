@@ -404,6 +404,7 @@ describe('credential removal authority', () => {
     actor: 'user:web-account',
     source_version: 8,
     credential: { kind: 'identity', provider: 'linkedin', provider_subject: 'legacy-subject' },
+    assurance: { kind: 'not_attested' },
   };
 
   it('does not open the authority route unless its own receiver is on', async () => {
@@ -422,6 +423,8 @@ describe('credential removal authority', () => {
     expect((await call(post(path, body, REVOKE), routeDeps)).status).toBe(403);
     expect((await call(post(path, body, 'o11y uts:authority.sync'), routeDeps)).status).toBe(403);
     for (const invalid of [
+      { ...body, assurance: undefined },
+      { ...body, assurance: { kind: 'confirmed_downgrade', proof_class: 'passkey' } },
       { ...body, subject: `uts_${'a'.repeat(26)}` },
       { ...body, source_version: Number.MAX_SAFE_INTEGER + 1 },
       { ...body, credential: { ...body.credential, credential_id: 'a'.repeat(32) } },

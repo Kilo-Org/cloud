@@ -75,7 +75,7 @@ export function signInChoices(methods: SignInMethods, returnTo: string): SignInC
           },
     sso: settings.sso.status === 'on',
     device: null,
-    ...(guidedOrigin ? { previousSignInUrl: `${guidedOrigin}${UTS_GUIDED_WEB_PATH}` } : {}),
+    ...(guidedOrigin ? { guidedPreviousSignIn: true } : {}),
   };
 }
 
@@ -324,16 +324,33 @@ export function legacyNewAccountId(config: UtsConfig): string {
   return config.guidedMigration === undefined ? newAccountId() : '';
 }
 
-export function guidedMigrationPage(config: UtsConfig): Response {
-  const origin = config.guidedMigration?.webOrigin;
-  if (!origin) return unavailablePage(true);
+export const GUIDED_CONTINUATION_COOKIE = '__Host-uts_guided_resume';
+
+export async function guidedMigrationPage(
+  methods: SignInMethods,
+  returnTo: string
+): Promise<Response> {
+  const origin = methods.config.guidedMigration?.webOrigin;
+  if (!origin || methods.guided === undefined) return unavailablePage(true);
+  const binder = randomCredential();
+  try {
+    const hash = await sha256(binder);
+    await methods.guided(store => store.saveContinuation(hash, returnTo));
+  } catch (error) {
+    return unavailablePage(classifyFailure(error, 'guided_save_continuation') === 'retryable');
+  }
   const target = escapeHtml(`${origin}${UTS_GUIDED_WEB_PATH}`);
-  return page(
+  const response = page(
     'Finish moving your account',
     'guided-migration',
     `<p>We're moving to a new sign-in system. Use your previous sign-in method once to move your account.</p><a class="button" href="${target}">Use previous sign-in</a>`,
     409
   );
+  response.headers.append(
+    'Set-Cookie',
+    `${GUIDED_CONTINUATION_COOKIE}=${binder}; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=Lax`
+  );
+  return response;
 }
 
 /** The page of a refused sign-in, with a way back to where the sign-in started. */
@@ -565,7 +582,7 @@ export async function finishFlow(
       return redirectWithCookies(back.returnTo, [cleared, ...back.cookies]);
     }
     case 'migration_required':
-      return withCleared(guidedMigrationPage(methods.config));
+      return withCleared(await guidedMigrationPage(methods, result.returnTo));
     case 'invalid_state':
       logSignInOutcome('flow', provider, result.outcome);
       return withCleared(refusalPage('invalid_state', null));

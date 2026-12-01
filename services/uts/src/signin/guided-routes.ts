@@ -4,10 +4,13 @@ import {
   UTS_GUIDED_CLAIM_PATH,
   UTS_GUIDED_CLAIM_SCOPE,
   UTS_GUIDED_LAUNCH_PATH,
+  UTS_GUIDED_PREVIOUS_PATH,
+  UTS_GUIDED_RESUME_PATH,
   UTS_GUIDED_START_PATH,
   UTS_GUIDED_START_SCOPE,
   UTS_GUIDED_WEB_RETURN_PATH,
   UTS_SSO_CALLBACK_PATH,
+  UTS_SIGNED_IN_PATH,
   UtsGuidedProviderSchema,
   utsProviderCallbackPath,
   type GuidedObservation,
@@ -17,6 +20,7 @@ import { readBoundedText } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import { isRandomCredential, randomCredential, sha256 } from '../token/credentials';
+import { openReturnPath, continuedReturnPath, plainReturnPath } from './device/continuation';
 import {
   type SignInMethods,
   clearedFlowCookie,
@@ -24,13 +28,20 @@ import {
   flowCookie,
   flowCookieName,
   flowSecrets,
+  guidedMigrationPage,
+  GUIDED_CONTINUATION_COOKIE,
   newFlow,
   readForm,
   redirectWithCookies,
   refusalPage,
+  returnPathOf,
 } from './flows';
 import type { GuidedCallbackObservation } from './guided-store';
-import { continuePage, unavailablePage } from './pages';
+import { anonymousWriteRefusal } from './limits';
+import { requestNetwork } from './network';
+import { continuePage, escapeHtml, page, unavailablePage } from './pages';
+import { isSameOriginPost } from './requests';
+import { endSessionCookie } from './session';
 import {
   authorizationUrl,
   type IdentityResult,
@@ -115,9 +126,10 @@ export async function handleGuidedInternalRequest(
       return unavailable();
     }
     const { guided, settings } = methods;
-    const data = parsed.body.data;
     if (parsed.kind === 'claim') {
-      const claim = await guided(store => store.claim(data.intent_id));
+      const { intent_id: intentId, completion_token: completionToken } = parsed.body.data;
+      const completionHash = await sha256(completionToken);
+      const claim = await guided(store => store.claim(intentId, completionHash));
       return jsonResponse(
         claim.status !== 'verified' || observationCurrent(settings, claim)
           ? claim
@@ -168,6 +180,48 @@ export async function handleGuidedInternalRequest(
 // A separate cookie namespace makes a guided callback incapable of authorizing a normal flow.
 const guidedCookieName = (stateHash: Uint8Array) => `${flowCookieName(stateHash)}_guided`;
 
+export async function handleGuidedContinuation(
+  request: Request,
+  pathname: string,
+  methods: SignInMethods
+): Promise<Response | null> {
+  const { guided } = methods;
+  if (guided === undefined) return null;
+  if (pathname === UTS_GUIDED_PREVIOUS_PATH) {
+    if (request.method !== 'POST') {
+      return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+    }
+    if (!isSameOriginPost(request)) return jsonResponse({ error: 'forbidden_origin' }, 403);
+    const form = await readForm(request);
+    if (form === null) return refusalPage('invalid_state', null);
+    const limited = anonymousWriteRefusal(requestNetwork(request).clientIp, 'guided_sign_in_start');
+    if (limited !== null) return limited;
+    return await guidedMigrationPage(methods, returnPathOf(form.get('return_to')));
+  }
+  if (pathname !== UTS_GUIDED_RESUME_PATH) return null;
+  if (request.method !== 'GET') {
+    return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
+  }
+  const binder = flowBinder(request, GUIDED_CONTINUATION_COOKIE);
+  if (binder === null) return redirectWithCookies(UTS_SIGNED_IN_PATH, []);
+  try {
+    const hash = await sha256(binder);
+    const stored = await guided(store => store.takeContinuation(hash));
+    const cleared = `${GUIDED_CONTINUATION_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`;
+    if (stored === null) return redirectWithCookies(UTS_SIGNED_IN_PATH, [cleared]);
+    const allowed = returnPathOf(plainReturnPath(stored));
+    const back =
+      plainReturnPath(stored) !== allowed
+        ? { returnTo: allowed, cookies: [] }
+        : methods.email.status === 'on'
+          ? await openReturnPath(methods.email.hashKey, stored)
+          : continuedReturnPath(stored);
+    return redirectWithCookies(back.returnTo, [cleared, endSessionCookie(), ...back.cookies]);
+  } catch (error) {
+    return unavailablePage(classifyFailure(error, 'guided_resume') === 'retryable');
+  }
+}
+
 export async function handleGuidedLaunch(
   request: Request,
   pathname: string,
@@ -187,6 +241,8 @@ export async function handleGuidedLaunch(
   if (form?.size !== 1 || typeof token !== 'string' || !isRandomCredential(token)) {
     return refusalPage('invalid_state', null);
   }
+  const limited = anonymousWriteRefusal(requestNetwork(request).clientIp, 'guided_sign_in_start');
+  if (limited !== null) return limited;
   const flow = await newFlow();
   try {
     const launchHash = await sha256(token);
@@ -302,15 +358,22 @@ export async function handleGuidedCallback(
         }
       }
     }
-    if (!(await guided(store => store.settle(intentId, observation)))) {
+    const completionToken = randomCredential();
+    const completionHash = await sha256(completionToken);
+    if (!(await guided(store => store.settle(intentId, observation, completionHash)))) {
       return withCleared(refusalPage('invalid_state', null));
     }
     const target = `${webOrigin}${UTS_GUIDED_WEB_RETURN_PATH}`;
-    const response =
-      request.method === 'POST'
-        ? withCleared(continuePage('Returning to your account.', target))
-        : redirectWithCookies(target, [cleared]);
-    response.headers.set('Referrer-Policy', 'no-referrer');
+    const response = withCleared(
+      page(
+        'Returning to your account',
+        'guided-return',
+        `<form id="guided-return" method="post" action="${escapeHtml(target)}"><input type="hidden" name="completion_token" value="${escapeHtml(completionToken)}"><button type="submit">Return to your account</button></form>`,
+        200,
+        webOrigin
+      )
+    );
+    response.headers.set('Referrer-Policy', 'strict-origin');
     return response;
   } catch (error) {
     return withCleared(unavailablePage(classifyFailure(error, 'guided_callback') === 'retryable'));

@@ -274,6 +274,7 @@ export type AccountImportRequest = z.infer<typeof AccountImportRequestSchema>;
  * UTS first: read the account again and import the new snapshot), or a conflict with another
  * account (`identity_taken`, `email_taken`, `passkey_taken`) or with the synced SSO setup
  * (`sso_authority_mismatch`).
+ * `credential_recovery_required` needs a recovery path, not a retry of the same snapshot.
  */
 export const AccountImportAnswerSchema = z.discriminatedUnion('outcome', [
   z.strictObject({
@@ -286,6 +287,7 @@ export const AccountImportAnswerSchema = z.discriminatedUnion('outcome', [
     error: z.enum([
       'deleted',
       'stale',
+      'credential_recovery_required',
       'identity_taken',
       'email_taken',
       'passkey_taken',
@@ -354,6 +356,8 @@ export const CredentialRemovalRequestSchema = z.strictObject({
     }),
     z.strictObject({ kind: z.literal('passkey'), credential_id: PasskeyCredentialIdSchema }),
   ]),
+  // Current Web writers cannot attest a deliberate, target-bound Tier A downgrade.
+  assurance: z.strictObject({ kind: z.literal('not_attested') }),
 });
 export type CredentialRemovalRequest = z.infer<typeof CredentialRemovalRequestSchema>;
 

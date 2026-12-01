@@ -64,6 +64,7 @@ export type InternalDeps = {
   authorityHoldEnabled?: boolean;
   bulkRequested?: boolean;
   bulk?: BulkImportDeps | null;
+  importSsoPolicyEnabled?: boolean;
   serviceTokens: ServiceTokenVerifier;
   /** The production canary: the one app user id the account import admits, if any. */
   canary: AccountCanary;
@@ -222,13 +223,16 @@ async function routeResponse(
   route: RoutedRoute,
   body: unknown,
   deps: SubjectDeps,
-  workload: string
+  workload: string,
+  revokeEmailAccess: boolean
 ): Promise<Response> {
   switch (route.kind) {
     case 'operation':
       return operationResponse(await runSubjectOperation(deps, route.operation, body, workload));
     case 'authority':
-      return authorityResponse(await runAuthoritySync(deps, route.authority, body, workload));
+      return authorityResponse(
+        await runAuthoritySync(deps, route.authority, body, workload, revokeEmailAccess)
+      );
     case 'hold': {
       const result = await runAuthorityHold(deps, route.action, body, workload);
       if (result.outcome === 'invalid_request') return invalidRequest();
@@ -324,7 +328,20 @@ export async function handleInternalRequest(
       logAccountCanaryRefused(scope);
       return accountCanaryRefused();
     }
-    return importResponse(await runAccountImport(deps.subjects, parsed.data, check.workload));
+    return importResponse(
+      await runAccountImport(
+        deps.subjects,
+        parsed.data,
+        check.workload,
+        deps.importSsoPolicyEnabled
+      )
+    );
   }
-  return await routeResponse(route, body, deps.subjects, check.workload);
+  return await routeResponse(
+    route,
+    body,
+    deps.subjects,
+    check.workload,
+    deps.credentialRemovalEnabled === true
+  );
 }

@@ -22,6 +22,7 @@ it('binds launch and callback once and gives one verified result only to the sam
   const launch = randomBytes(32);
   const state = randomBytes(32);
   const binder = randomBytes(32);
+  const receipt = randomBytes(32);
   const expires = new Date(Date.now() + 60_000).toISOString();
 
   expect(await app.begin(intent, 'linkedin', 'replacement-app', launch, expires)).toEqual({
@@ -38,7 +39,7 @@ it('binds launch and callback once and gives one verified result only to the sam
   expect(await app.takeCallback('gitlab', 'replacement-app', state, binder)).toBeNull();
   expect(await app.takeCallback('linkedin', 'other-app', state, binder)).toBeNull();
   expect(await app.takeCallback('linkedin', 'replacement-app', state, randomBytes(32))).toBeNull();
-  expect(await app.claim(intent)).toEqual({ status: 'pending' });
+  expect(await app.claim(intent, receipt)).toEqual({ status: 'pending' });
   expect(await app.takeCallback('linkedin', 'replacement-app', state, binder)).toBe(intent);
   expect(await app.takeCallback('linkedin', 'replacement-app', state, binder)).toBeNull();
 
@@ -49,12 +50,13 @@ it('binds launch and callback once and gives one verified result only to the sam
     workosOrganizationId: null,
     workosConnectionId: null,
   };
-  expect(await app.settle(intent, observation)).toBe(true);
-  expect(await app.settle(intent, null)).toBe(false);
-  expect(await foreign.claim(intent)).toEqual({ status: 'denied' });
-  expect(await app.claim(randomUUID())).toEqual({ status: 'denied' });
-  const claims = await Promise.all([app.claim(intent), second.claim(intent)]);
-  expect(claims).toContainEqual({ status: 'denied' });
+  expect(await app.settle(intent, observation, receipt)).toBe(true);
+  expect(await app.settle(intent, null, randomBytes(32))).toBe(false);
+  expect(await foreign.claim(intent, receipt)).toEqual({ status: 'invalid_receipt' });
+  expect(await app.claim(randomUUID(), receipt)).toEqual({ status: 'invalid_receipt' });
+  expect(await app.claim(intent, randomBytes(32))).toEqual({ status: 'invalid_receipt' });
+  const claims = await Promise.all([app.claim(intent, receipt), second.claim(intent, receipt)]);
+  expect(claims).toContainEqual({ status: 'invalid_receipt' });
   expect(claims).toContainEqual({
     status: 'verified',
     provider: 'linkedin',
@@ -107,9 +109,10 @@ it('refuses expired attempts and purges them without exposing an observation', a
     [intent]
   );
   expect(await app.launch(launch, randomBytes(32), randomBytes(32))).toBeNull();
-  expect(await app.claim(intent)).toEqual({ status: 'denied' });
+  expect(await app.claim(intent, randomBytes(32))).toEqual({ status: 'invalid_receipt' });
   expect((await login.query('SELECT * FROM uts.maintain_guided_attempts()')).rows).toEqual([
     { kind: 'guided_provider_attempts', deleted: 1 },
+    { kind: 'guided_signin_continuations', deleted: 0 },
   ]);
 });
 
@@ -163,19 +166,22 @@ it('only proves a WorkOS profile in the pinned active organization, connection a
       workos_connection_id: connection,
     });
     expect(await app.takeCallback('workos', 'sso-client', state, binder)).toBe(intent);
-    expect(await app.settle(intent, profileObservation)).toBe(true);
-    return intent;
+    const receipt = randomBytes(32);
+    expect(await app.settle(intent, profileObservation, receipt)).toBe(true);
+    return { intent, receipt };
   }
   for (const mismatch of [
     { workosOrganizationId: 'org_other' },
     { workosConnectionId: 'conn_other' },
     { email: 'member@other.example.test' },
   ]) {
-    expect(await app.claim(await complete({ ...profile, ...mismatch }))).toEqual({
+    const { intent, receipt } = await complete({ ...profile, ...mismatch });
+    expect(await app.claim(intent, receipt)).toEqual({
       status: 'denied',
     });
   }
-  expect(await app.claim(await complete(profile))).toMatchObject({
+  const accepted = await complete(profile);
+  expect(await app.claim(accepted.intent, accepted.receipt)).toMatchObject({
     status: 'verified',
     provider: 'workos',
     subject: profile.subject,
@@ -185,5 +191,18 @@ it('only proves a WorkOS profile in the pinned active organization, connection a
   });
   const disqualified = await complete(profile);
   await owner.query('DELETE FROM uts.sso_domains WHERE domain = $1', [domain]);
-  expect(await app.claim(disqualified)).toEqual({ status: 'denied' });
+  expect(await app.claim(disqualified.intent, disqualified.receipt)).toEqual({ status: 'denied' });
+});
+
+it('returns the continuation only to the original browser once', async () => {
+  const login = await db.connect('uts_app_a');
+  const app = identityStoreGuidedSignIn(new IdentityStore(login), 'development');
+  const foreign = identityStoreGuidedSignIn(new IdentityStore(login), 'staging');
+  const hash = randomBytes(32);
+  const returnTo = '/authorize?client_id=kilo-cli&state=original';
+  await app.saveContinuation(hash, returnTo);
+  expect(await app.takeContinuation(randomBytes(32))).toBeNull();
+  expect(await foreign.takeContinuation(hash)).toBeNull();
+  expect(await app.takeContinuation(hash)).toBe(returnTo);
+  expect(await app.takeContinuation(hash)).toBeNull();
 });

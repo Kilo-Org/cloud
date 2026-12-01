@@ -255,6 +255,7 @@ export async function handleRequest(
       pathname === BULK_HEARTBEAT_PATH
         ? bulkReadinessDeps(env, config, ctx)
         : null,
+    importSsoPolicyEnabled: env.UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE === 'on',
     serviceTokens: mint.serviceTokens,
     canary,
     subjects: subjectDeps(env, ctx, config),

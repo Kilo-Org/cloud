@@ -17,6 +17,7 @@ CREATE TABLE uts.credential_removal_fences (
   target_ref uts.sha256 NOT NULL,
   effective_ref uts.sha256,
   source_version bigint NOT NULL CHECK (source_version BETWEEN 0 AND 9007199254740991),
+  legacy_class text CHECK (legacy_class IN ('passkey', 'sso')),
   PRIMARY KEY (subject, target_ref)
 );
 
@@ -83,7 +84,6 @@ LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
-  required_org uuid;
   exists_already boolean;
   deleted boolean;
 BEGIN
@@ -118,8 +118,7 @@ BEGIN
   ELSIF NOT deleted AND EXISTS (
     SELECT 1 FROM uts.credential_removal_fences AS fence
     WHERE fence.subject = p_app_user_id AND (
-      fence.source_version > p_source_version OR
-      (jsonb_array_length(p_identities) = 0 AND jsonb_array_length(p_passkeys) = 0) OR (
+      fence.source_version > p_source_version OR (
         fence.source_version = p_source_version AND (
           EXISTS (
             SELECT 1 FROM jsonb_array_elements(p_identities) AS identity
@@ -138,24 +137,24 @@ BEGIN
     RETURN QUERY SELECT 'refused'::text, 'stale'::text;
     RETURN;
   END IF;
-  IF NOT exists_already AND NOT deleted THEN
-    PERFORM pg_advisory_xact_lock_shared(uts.sso_domain_lock_key(split_part(p_primary_email, '@', 2)));
-    SELECT domain.org_id INTO required_org
-    FROM uts.sso_domains AS domain
-    JOIN uts.org_sso_policies AS policy ON policy.org_id = domain.org_id
-    WHERE domain.domain = split_part(p_primary_email, '@', 2) AND domain.status = 'verified'
-      AND policy.enforcement = 'required';
-    IF required_org IS NOT NULL AND (
-      (p_sso_authority ->> 'app_organization_id')::uuid IS DISTINCT FROM required_org
-      OR NOT EXISTS (
-        SELECT 1 FROM jsonb_array_elements(p_identities) AS identity
-        WHERE identity ->> 'provider' = 'workos'
-          AND identity ->> 'workos_connection_id' = p_sso_authority ->> 'workos_connection_id'
-      )
-    ) THEN
-      RETURN QUERY SELECT 'refused'::text, 'sso_authority_mismatch'::text;
-      RETURN;
-    END IF;
+  IF NOT exists_already AND NOT deleted AND EXISTS (
+    SELECT 1 FROM uts.credential_removal_fences AS fence
+    WHERE fence.subject = p_app_user_id AND (
+      (jsonb_array_length(p_identities) = 0 AND jsonb_array_length(p_passkeys) = 0)
+      OR (jsonb_array_length(p_passkeys) = 0 AND (
+        fence.legacy_class = 'passkey' OR (fence.legacy_class = 'sso' AND NOT EXISTS (
+          SELECT 1 FROM jsonb_array_elements(p_identities) AS identity WHERE identity ->> 'provider' = 'workos'
+        ))
+      ))
+    )
+  ) THEN
+    outcome := 'refused';
+    error := CASE WHEN EXISTS (
+      SELECT 1 FROM uts.subject_tombstones AS tombstone
+      WHERE tombstone.subject = p_app_user_id AND tombstone.source_version > p_source_version
+    ) THEN 'stale' ELSE 'credential_recovery_required' END;
+    RETURN NEXT;
+    RETURN;
   END IF;
 
   SELECT result.outcome, result.error INTO outcome, error
@@ -210,6 +209,178 @@ BEGIN
 END
 $$;
 
+-- The guarded importer and organization sync use the same exact-domain lock. The caller
+-- holds the subject lock through the import; callers cannot opt out of the guard in the body.
+CREATE FUNCTION uts.import_sso_authority_matches(p_primary_email text, p_identities jsonb, p_sso_authority jsonb)
+RETURNS boolean LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  required_org uuid;
+BEGIN
+  PERFORM pg_advisory_xact_lock_shared(uts.sso_domain_lock_key(split_part(p_primary_email, '@', 2)));
+  SELECT domain.org_id INTO required_org
+  FROM uts.sso_domains AS domain
+  JOIN uts.org_sso_policies AS policy ON policy.org_id = domain.org_id
+  WHERE domain.domain = split_part(p_primary_email, '@', 2) AND domain.status = 'verified'
+    AND policy.enforcement = 'required';
+  RETURN required_org IS NULL OR (
+    (p_sso_authority ->> 'app_organization_id')::uuid IS NOT DISTINCT FROM required_org AND EXISTS (
+      SELECT 1 FROM jsonb_array_elements(p_identities) AS identity
+      WHERE identity ->> 'provider' = 'workos'
+        AND identity ->> 'workos_connection_id' = p_sso_authority ->> 'workos_connection_id'
+    )
+  );
+END
+$$;
+
+CREATE FUNCTION uts.import_account_guarded(
+  p_environment text, p_workload text, p_app_user_id text, p_primary_email text,
+  p_status uts.account_status, p_identities jsonb, p_sso_authority jsonb, p_passkeys jsonb,
+  p_rp_id text, p_source_version bigint
+) RETURNS TABLE (outcome text, error text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  PERFORM uts.lock_subject(p_app_user_id);
+  IF NOT EXISTS (SELECT 1 FROM uts.accounts AS account WHERE account.id = p_app_user_id)
+    AND NOT EXISTS (
+      SELECT 1 FROM uts.subject_tombstones AS tombstone
+      WHERE tombstone.subject = p_app_user_id AND tombstone.reason = 'account_deleted'
+    ) AND NOT uts.import_sso_authority_matches(p_primary_email, p_identities, p_sso_authority)
+  THEN
+    RETURN QUERY SELECT 'refused'::text, 'sso_authority_mismatch'::text;
+    RETURN;
+  END IF;
+  RETURN QUERY SELECT * FROM uts.import_account(p_environment, p_workload, p_app_user_id,
+    p_primary_email, p_status, p_identities, p_sso_authority, p_passkeys, p_rp_id, p_source_version);
+END
+$$;
+
+-- Known callbacks keep the same account row lock as credential removal through session insert.
+-- After a wait the method must still be the exact row observed, not a replacement or a fallback.
+CREATE OR REPLACE FUNCTION uts.sign_in_with_method(
+  p_environment text, p_provider uts.sign_in_provider, p_subject text, p_email text,
+  p_email_proven boolean, p_sso_connection_id uuid, p_method uts.auth_method,
+  p_session_token_hash bytea, p_user_agent text, p_client_ip inet, p_asn integer, p_country text,
+  p_city text, p_new_account_id text,
+  OUT outcome text, OUT session_id uuid, OUT session_account text,
+  OUT account_created boolean, OUT method_linked boolean
+) LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  located record;
+  known record;
+  settled record;
+  attributes jsonb := jsonb_build_object('method', p_method, 'provider', p_provider);
+BEGIN
+  account_created := false;
+  method_linked := false;
+  SELECT method.id, method.account_id INTO located
+  FROM uts.sign_in_methods AS method
+  WHERE method.provider = p_provider AND method.provider_subject = p_subject;
+  IF FOUND THEN
+    PERFORM 1 FROM uts.accounts AS account WHERE account.id = located.account_id FOR NO KEY UPDATE;
+    SELECT method.last_used_at, account.status, account.primary_email INTO known
+    FROM uts.sign_in_methods AS method JOIN uts.accounts AS account ON account.id = method.account_id
+    WHERE method.id = located.id AND method.account_id = located.account_id
+      AND method.provider = p_provider AND method.provider_subject = p_subject;
+    IF NOT FOUND THEN
+      outcome := 'link_required';
+      RETURN;
+    END IF;
+    IF known.status <> 'active' THEN
+      PERFORM uts.audit_account_refusal(p_environment, located.account_id,
+        'ai.kilo.uts.sign_in.denied', 3002, 1, attributes, 'account_blocked');
+      outcome := 'account_blocked';
+      RETURN;
+    END IF;
+    IF p_provider <> 'workos' AND uts.sso_required_for(known.primary_email) THEN
+      PERFORM uts.audit_account_refusal(p_environment, located.account_id,
+        'ai.kilo.uts.sign_in.denied', 3002, 1, attributes, 'sso_required');
+      outcome := 'sso_required';
+      RETURN;
+    END IF;
+    IF known.last_used_at IS NULL OR known.last_used_at < now() - interval '1 hour' THEN
+      UPDATE uts.sign_in_methods AS method SET last_used_at = now() WHERE method.id = located.id;
+    END IF;
+    session_account := located.account_id;
+  ELSE
+    SELECT * INTO settled FROM uts.settle_new_method(p_environment, p_provider, p_subject,
+      p_email, p_email_proven, p_sso_connection_id, p_new_account_id);
+    IF settled.outcome <> 'ok' THEN
+      outcome := settled.outcome;
+      RETURN;
+    END IF;
+    session_account := settled.settled_account;
+    account_created := settled.account_created;
+    method_linked := settled.method_linked;
+  END IF;
+  session_id := uts.open_browser_session(p_environment, session_account, p_session_token_hash, p_method,
+    jsonb_build_object('provider', p_provider, 'accountCreated', account_created, 'methodLinked', method_linked),
+    p_user_agent, p_client_ip, p_asn, p_country, p_city);
+  outcome := 'signed_in';
+END
+$$;
+
+-- Sign-in and step-up take the same account-before-passkey order as removal. A passkey
+-- that disappeared while waiting cannot update its counter or authorize a session.
+CREATE OR REPLACE FUNCTION uts.use_passkey(
+  p_passkey_id uuid, p_account_id text, p_previous_count bigint,
+  p_new_count bigint, p_backed_up boolean
+) RETURNS text
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  owner_account text;
+  updated_account text;
+BEGIN
+  SELECT passkey.account_id INTO owner_account FROM uts.passkey_credentials AS passkey
+  WHERE passkey.id = p_passkey_id AND (p_account_id IS NULL OR passkey.account_id = p_account_id);
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  PERFORM 1 FROM uts.accounts AS account WHERE account.id = owner_account FOR NO KEY UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  UPDATE uts.passkey_credentials AS passkey
+  SET sign_count = p_new_count, backed_up = p_backed_up AND passkey.backup_eligible, last_used_at = now()
+  WHERE passkey.id = p_passkey_id AND passkey.account_id = owner_account AND passkey.sign_count = p_previous_count
+  RETURNING passkey.account_id INTO updated_account;
+  RETURN updated_account;
+END
+$$;
+
+CREATE FUNCTION uts.has_usable_sign_in_method(p_subject text, p_email text) RETURNS boolean
+LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  requires_sso boolean := uts.sso_required_for(p_email);
+BEGIN
+  RETURN EXISTS (
+    SELECT 1 FROM uts.sign_in_methods AS method
+    LEFT JOIN uts.sso_connections AS connection ON connection.id = method.sso_connection_id
+    WHERE method.account_id = p_subject AND (
+      (method.provider <> 'workos' AND NOT requires_sso) OR (
+        method.provider = 'workos' AND connection.status = 'active' AND EXISTS (
+          SELECT 1 FROM uts.sso_domains AS domain
+          WHERE domain.org_id = connection.org_id AND domain.status = 'verified'
+            AND domain.domain = split_part(coalesce(method.verified_email, p_email), '@', 2)
+        )
+      )
+    )
+  ) OR (NOT requires_sso AND EXISTS (
+    SELECT 1 FROM uts.passkey_credentials AS key WHERE key.account_id = p_subject
+  ));
+END
+$$;
+
+CREATE FUNCTION uts.contain_credential_recovery(p_subject text) RETURNS void
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  UPDATE uts.accounts SET status = 'blocked', blocked_at = coalesce(blocked_at, now()),
+    credential_recovery_required = true, updated_at = now() WHERE id = p_subject;
+  PERFORM uts.block_in_feed(p_subject, interval '70 minutes');
+END
+$$;
+
 CREATE FUNCTION uts.sync_credential_removal(
   p_environment text, p_operation_id uuid, p_subject text, p_credential jsonb,
   p_actor text, p_workload text, p_source_version bigint
@@ -224,6 +395,7 @@ DECLARE
   target_ref_value bytea;
   effective_ref_value bytea;
   notice_method text;
+  strongest_class_lost text;
   event_id uuid;
   holder record;
   receipt record;
@@ -303,40 +475,39 @@ BEGIN
         removed := FOUND;
       END IF;
       IF removed THEN
-        -- A non-SSO method or passkey does not count while company sign-in is mandatory.
-        quarantine := NOT holder.credential_recovery_required AND NOT EXISTS (
-          SELECT 1 FROM uts.sign_in_methods AS method
-          LEFT JOIN uts.sso_connections AS connection ON connection.id = method.sso_connection_id
-          WHERE method.account_id = p_subject AND (
-            (method.provider <> 'workos' AND NOT uts.sso_required_for(holder.primary_email)) OR (
-              method.provider = 'workos' AND connection.status = 'active' AND EXISTS (
-                SELECT 1 FROM uts.sso_domains AS domain
-                WHERE domain.org_id = connection.org_id AND domain.status = 'verified'
-                  AND domain.domain = split_part(coalesce(method.verified_email, holder.primary_email), '@', 2)
-              )
-            )
-          )
-        ) AND (uts.sso_required_for(holder.primary_email) OR NOT EXISTS (
+        -- The Tier A gate requires a passkey if held, then SSO if linked, else any method.
+        IF notice_method IN ('passkey', 'workos') AND NOT EXISTS (
           SELECT 1 FROM uts.passkey_credentials AS key WHERE key.account_id = p_subject
-        ));
+        ) THEN
+          IF notice_method = 'passkey' THEN
+            strongest_class_lost := 'passkey';
+          ELSIF NOT EXISTS (
+            SELECT 1 FROM uts.sign_in_methods AS method WHERE method.account_id = p_subject AND method.provider = 'workos'
+          ) THEN
+            strongest_class_lost := 'sso';
+          END IF;
+        END IF;
+        quarantine := NOT holder.credential_recovery_required AND (
+          strongest_class_lost IS NOT NULL OR NOT uts.has_usable_sign_in_method(p_subject, holder.primary_email)
+        );
       END IF;
     END IF;
   END IF;
 
-  INSERT INTO uts.credential_removal_fences AS fence (subject, target_ref, effective_ref, source_version)
-  VALUES (p_subject, target_ref_value, effective_ref_value, p_source_version)
+  INSERT INTO uts.credential_removal_fences AS fence (subject, target_ref, effective_ref, source_version, legacy_class)
+  VALUES (p_subject, target_ref_value, effective_ref_value, p_source_version,
+    CASE WHEN outcome = 'no_subject' THEN CASE notice_method WHEN 'passkey' THEN 'passkey' WHEN 'workos' THEN 'sso' END END)
   ON CONFLICT (subject, target_ref) DO UPDATE SET
     source_version = greatest(fence.source_version, EXCLUDED.source_version),
-    effective_ref = coalesce(EXCLUDED.effective_ref, fence.effective_ref);
+    effective_ref = coalesce(EXCLUDED.effective_ref, fence.effective_ref),
+    legacy_class = coalesce(fence.legacy_class, EXCLUDED.legacy_class);
 
   IF removed OR quarantine THEN
     PERFORM uts.revoke_everything_of(p_subject, 'credential_change', interval '70 minutes');
     outcome := 'applied';
   END IF;
   IF quarantine THEN
-    UPDATE uts.accounts SET status = 'blocked', blocked_at = coalesce(blocked_at, now()),
-      credential_recovery_required = true, updated_at = now() WHERE id = p_subject;
-    PERFORM uts.block_in_feed(p_subject, interval '70 minutes');
+    PERFORM uts.contain_credential_recovery(p_subject);
   END IF;
   IF coalesce(holder.credential_recovery_required, false) OR quarantine THEN
     outcome := 'refused';
@@ -347,7 +518,8 @@ BEGIN
       p_environment, 'ai.kilo.uts.credential_removal.synced', 3001, 99, p_subject, p_workload,
       jsonb_build_object('operationId', p_operation_id, 'requestedBy', p_actor,
         'sourceVersion', p_source_version, 'method', notice_method,
-        'removed', removed, 'recoveryRequired', quarantine)
+        'removed', removed, 'recoveryRequired', quarantine, 'strongestClassLost', strongest_class_lost,
+        'downgradeAssurance', 'not_attested')
     );
   END IF;
   IF removed THEN
@@ -393,8 +565,114 @@ BEGIN
 END
 $$;
 
+-- A primary-email move retires old email methods. Revoke the sessions that used them in the
+-- same transaction, even if an exact credential-removal event arrives later and finds no row.
+ALTER FUNCTION uts.sync_primary_email(text, uuid, text, text, text, text, bigint)
+  RENAME TO sync_primary_email_rows;
+REVOKE EXECUTE ON FUNCTION uts.sync_primary_email_rows(text, uuid, text, text, text, text, bigint) FROM uts_app;
+
+CREATE FUNCTION uts.sync_primary_email(
+  p_environment text, p_operation_id uuid, p_subject text, p_primary_email text,
+  p_actor text, p_workload text, p_source_version bigint, p_revoke_email_access boolean DEFAULT false
+) RETURNS TABLE (outcome text, error text, feed_entries jsonb)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  old_email text;
+  email_lock text;
+  removes_method boolean;
+  recovery_required boolean;
+  ended integer;
+  ended_grants integer := 0;
+  item record;
+BEGIN
+  IF p_revoke_email_access IS NOT TRUE THEN
+    RETURN QUERY SELECT result.outcome, result.error, '[]'::jsonb
+    FROM uts.sync_primary_email_rows(p_environment, p_operation_id, p_subject, p_primary_email,
+      p_actor, p_workload, p_source_version) AS result;
+    RETURN;
+  END IF;
+  PERFORM uts.require_inputs('uts.sync_primary_email',
+    num_nulls(p_environment, p_operation_id, p_subject, p_primary_email, p_actor, p_workload, p_source_version) = 0);
+  PERFORM uts.lock_subject(p_subject);
+  feed_entries := uts.repeated_operation(p_operation_id, 'email_sync', p_subject);
+  IF feed_entries IS NOT NULL THEN
+    SELECT stored.credential_recovery_required INTO recovery_required
+    FROM uts.subject_operations AS stored WHERE stored.operation_id = p_operation_id;
+    outcome := CASE WHEN recovery_required THEN 'refused' ELSE 'already_applied' END;
+    error := CASE WHEN recovery_required THEN 'credential_recovery_required' END;
+    RETURN NEXT;
+    RETURN;
+  END IF;
+  feed_entries := '[]';
+  SELECT account.primary_email INTO old_email FROM uts.accounts AS account WHERE account.id = p_subject;
+  IF old_email IS NOT NULL AND old_email <> p_primary_email THEN
+    -- Lock both addresses before the account, in a common order for concurrent moves, and
+    -- before looking for an old email method that implicit sign-in settlement could add.
+    FOR email_lock IN SELECT email FROM unnest(ARRAY[old_email, p_primary_email]) AS item(email) ORDER BY email LOOP
+      PERFORM pg_advisory_xact_lock(hashtextextended('uts.primary_email:' || email_lock, 0));
+    END LOOP;
+    PERFORM 1 FROM uts.accounts AS account WHERE account.id = p_subject FOR UPDATE;
+    SELECT EXISTS (
+      SELECT 1 FROM uts.sign_in_methods AS method WHERE method.account_id = p_subject
+        AND method.provider = 'email' AND method.provider_subject <> p_primary_email
+    ) INTO removes_method;
+  END IF;
+  SELECT result.outcome, result.error INTO outcome, error
+  FROM uts.sync_primary_email_rows(p_environment, p_operation_id, p_subject, p_primary_email,
+    p_actor, p_workload, p_source_version) AS result;
+  IF outcome = 'applied' AND removes_method THEN
+    recovery_required := NOT uts.has_usable_sign_in_method(p_subject, p_primary_email);
+    IF recovery_required THEN
+      PERFORM uts.revoke_everything_of(p_subject, 'scim_mailbox_move', interval '70 minutes');
+      PERFORM uts.contain_credential_recovery(p_subject);
+      outcome := 'refused';
+      error := 'credential_recovery_required';
+    ELSE
+      WITH revoked AS (
+        UPDATE uts.browser_sessions AS session
+        SET status = 'revoked', revoked_at = now(), revoke_reason = 'scim_mailbox_move'
+        WHERE session.account_id = p_subject AND session.status = 'active'
+          AND session.amr && ARRAY['email_link', 'email_code']::uts.auth_method[]
+        RETURNING session.id
+      ), fed AS (
+        INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+        SELECT 'session', revoked.id::text, now() + interval '20 minutes' FROM revoked
+        ON CONFLICT ON CONSTRAINT revocations_kind_subject_key DO NOTHING
+      )
+      SELECT count(*)::integer INTO ended FROM revoked;
+      FOR item IN
+        SELECT credential.id FROM uts.refresh_grants AS credential
+        JOIN uts.device_sessions AS session ON session.id = credential.device_session_id
+        WHERE credential.account_id = p_subject AND credential.status = 'active'
+          AND session.amr && ARRAY['email_link', 'email_code']::uts.auth_method[]
+        ORDER BY credential.parent_grant_id NULLS FIRST, credential.id
+      LOOP
+        IF uts.end_grant('first_party', item.id, 'scim_mailbox_move') IS NOT NULL THEN
+          ended_grants := ended_grants + 1;
+        END IF;
+      END LOOP;
+      UPDATE uts.device_sessions AS session
+      SET status = 'revoked', revoked_at = now(), revoke_reason = 'scim_mailbox_move'
+      WHERE session.account_id = p_subject AND session.status = 'active'
+        AND session.amr && ARRAY['email_link', 'email_code']::uts.auth_method[];
+    END IF;
+    feed_entries := uts.feed_entries_of_statement();
+    UPDATE uts.subject_operations AS stored SET feed_entries = sync_primary_email.feed_entries,
+      credential_recovery_required = recovery_required WHERE stored.operation_id = p_operation_id;
+    PERFORM uts.write_workload_audit_event(p_environment, 'ai.kilo.uts.primary_email.sessions_revoked',
+      3002, 2, p_subject, p_workload, jsonb_build_object('operationId', p_operation_id,
+        'endedEmailSessions', ended, 'endedEmailDeviceGrants', ended_grants,
+        'recoveryRequired', recovery_required));
+  END IF;
+  RETURN NEXT;
+END
+$$;
+
 GRANT EXECUTE ON FUNCTION
   uts.import_account(text, text, text, text, uts.account_status, jsonb, jsonb, jsonb, text, bigint),
+  uts.import_account_guarded(text, text, text, text, uts.account_status, jsonb, jsonb, jsonb, text, bigint),
+  uts.sync_primary_email(text, uuid, text, text, text, text, bigint, boolean),
   uts.sync_credential_removal(text, uuid, text, jsonb, text, text, bigint),
   uts.sync_sso_organization(text, uuid, uuid, text, text[], text[], uts.sso_enforcement, text, text, bigint),
   uts.apply_subject_operation(text, uuid, uts.subject_operation, text, text, text, text, bigint)

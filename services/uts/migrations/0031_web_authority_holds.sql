@@ -199,20 +199,20 @@ $$;
 -- Transfer the former function grants to the guarded entrypoints below. An active hold accepts
 -- only its prepared bodies, via the same HTTP scopes as before; prepare itself cannot apply them.
 ALTER FUNCTION uts.apply_subject_operation(text, uuid, uts.subject_operation, text, text, text, text, bigint) RENAME TO apply_subject_operation_unheld;
-ALTER FUNCTION uts.sync_primary_email(text, uuid, text, text, text, text, bigint) RENAME TO sync_primary_email_unheld;
+ALTER FUNCTION uts.sync_primary_email(text, uuid, text, text, text, text, bigint, boolean) RENAME TO sync_primary_email_unheld;
 ALTER FUNCTION uts.sync_org_membership(text, uuid, text, uuid, uts.org_role, text, text, bigint) RENAME TO sync_org_membership_unheld;
 ALTER FUNCTION uts.sync_credential_removal(text, uuid, text, jsonb, text, text, bigint) RENAME TO sync_credential_removal_unheld;
 ALTER FUNCTION uts.import_account(text, text, text, text, uts.account_status, jsonb, jsonb, jsonb, text, bigint) RENAME TO import_account_unheld;
 REVOKE EXECUTE ON FUNCTION
   uts.apply_subject_operation_unheld(text, uuid, uts.subject_operation, text, text, text, text, bigint),
-  uts.sync_primary_email_unheld(text, uuid, text, text, text, text, bigint),
+  uts.sync_primary_email_unheld(text, uuid, text, text, text, text, bigint, boolean),
   uts.sync_org_membership_unheld(text, uuid, text, uuid, uts.org_role, text, text, bigint),
   uts.sync_credential_removal_unheld(text, uuid, text, jsonb, text, text, bigint),
   uts.import_account_unheld(text, text, text, text, uts.account_status, jsonb, jsonb, jsonb, text, bigint)
 FROM uts_app;
 
 CREATE FUNCTION uts.apply_authority_hold_effect(
-  p_environment text, p_workload text, p_kind text, p_body jsonb
+  p_environment text, p_workload text, p_kind text, p_body jsonb, p_revoke_email_access boolean DEFAULT false
 ) RETURNS TABLE (outcome text, error text, retry_after_seconds integer, feed_entries jsonb)
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
 AS $$
@@ -257,10 +257,14 @@ BEGIN
 
   CASE p_kind
     WHEN 'email' THEN
+      IF planned.intent_id IS NOT NULL AND p_revoke_email_access IS NOT TRUE THEN
+        RAISE EXCEPTION 'held email revocation is paused' USING ERRCODE = '40001';
+      END IF;
       SELECT * INTO result FROM uts.sync_primary_email_unheld(p_environment, op, subject_value,
-        p_body ->> 'primary_email', actor, p_workload, version_value);
+        p_body ->> 'primary_email', actor, p_workload, version_value, p_revoke_email_access);
       outcome := result.outcome;
       error := result.error;
+      feed_entries := result.feed_entries;
     WHEN 'membership' THEN
       SELECT * INTO result FROM uts.sync_org_membership_unheld(p_environment, op, subject_value,
         (p_body ->> 'app_organization_id')::uuid, (p_body ->> 'role')::uts.org_role, actor, p_workload, version_value);
@@ -310,12 +314,12 @@ $$;
 
 CREATE FUNCTION uts.sync_primary_email(
   p_environment text, p_operation_id uuid, p_subject text, p_primary_email text,
-  p_actor text, p_workload text, p_source_version bigint
-) RETURNS TABLE (outcome text, error text)
+  p_actor text, p_workload text, p_source_version bigint, p_revoke_email_access boolean DEFAULT false
+) RETURNS TABLE (outcome text, error text, feed_entries jsonb)
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
-  SELECT effect.outcome, effect.error FROM uts.apply_authority_hold_effect($1, $6, 'email',
-    jsonb_build_object('operation_id', $2, 'subject', $3, 'primary_email', $4, 'actor', $5, 'source_version', $7)) AS effect
+  SELECT effect.outcome, effect.error, effect.feed_entries FROM uts.apply_authority_hold_effect($1, $6, 'email',
+    jsonb_build_object('operation_id', $2, 'subject', $3, 'primary_email', $4, 'actor', $5, 'source_version', $7), $8) AS effect
 $$;
 
 CREATE FUNCTION uts.sync_org_membership(
@@ -335,7 +339,8 @@ CREATE FUNCTION uts.sync_credential_removal(
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
   SELECT effect.outcome, effect.error, effect.feed_entries FROM uts.apply_authority_hold_effect($1, $6, 'credential-removal',
-    jsonb_build_object('operation_id', $2, 'subject', $3, 'credential', $4, 'actor', $5, 'source_version', $7)) AS effect
+    jsonb_build_object('operation_id', $2, 'subject', $3, 'credential', $4, 'actor', $5, 'source_version', $7,
+      'assurance', jsonb_build_object('kind', 'not_attested'))) AS effect
 $$;
 
 CREATE FUNCTION uts.import_account(
@@ -359,7 +364,7 @@ GRANT EXECUTE ON FUNCTION
   uts.prepare_authority_hold(text, text, uuid, text, bigint, text, jsonb),
   uts.resolve_authority_hold(text, text, text, uuid, text, text),
   uts.apply_subject_operation(text, uuid, uts.subject_operation, text, text, text, text, bigint),
-  uts.sync_primary_email(text, uuid, text, text, text, text, bigint),
+  uts.sync_primary_email(text, uuid, text, text, text, text, bigint, boolean),
   uts.sync_org_membership(text, uuid, text, uuid, uts.org_role, text, text, bigint),
   uts.sync_credential_removal(text, uuid, text, jsonb, text, text, bigint),
   uts.import_account(text, text, text, text, uts.account_status, jsonb, jsonb, jsonb, text, bigint)

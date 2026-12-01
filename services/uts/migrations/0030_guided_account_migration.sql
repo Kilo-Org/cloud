@@ -58,6 +58,7 @@ CREATE TABLE uts.guided_provider_attempts (
   workos_organization_id text,
   workos_connection_id text,
   sso_verified_domain text,
+  completion_hash bytea,
   claimed_at timestamptz,
   PRIMARY KEY (environment, intent_id),
   CHECK (
@@ -67,6 +68,32 @@ CREATE TABLE uts.guided_provider_attempts (
 );
 
 CREATE INDEX guided_provider_attempts_expiry_idx ON uts.guided_provider_attempts (expires_at);
+
+CREATE TABLE uts.guided_signin_continuations (
+  environment text NOT NULL,
+  binder_hash bytea PRIMARY KEY,
+  return_to text NOT NULL CHECK (length(return_to) <= 4096),
+  expires_at timestamptz NOT NULL
+);
+
+CREATE INDEX guided_signin_continuations_expiry_idx ON uts.guided_signin_continuations (expires_at);
+
+CREATE FUNCTION uts.save_guided_signin_continuation(p_environment text, p_hash bytea, p_return_to text)
+RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+  INSERT INTO uts.guided_signin_continuations (environment, binder_hash, return_to, expires_at)
+  VALUES (p_environment, p_hash, p_return_to, now() + interval '10 minutes');
+$$;
+
+CREATE FUNCTION uts.take_guided_signin_continuation(p_environment text, p_hash bytea)
+RETURNS TABLE (return_to text)
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+  DELETE FROM uts.guided_signin_continuations AS continuation
+  WHERE continuation.environment = p_environment AND continuation.binder_hash = p_hash
+    AND continuation.expires_at > now()
+  RETURNING continuation.return_to;
+$$;
 
 CREATE FUNCTION uts.guided_sso_connection(
   p_app_org uuid, p_workos_org text, p_domain text
@@ -142,7 +169,7 @@ $$;
 
 CREATE FUNCTION uts.settle_guided_provider_callback(
   p_environment text, p_intent_id uuid, p_subject text, p_issuer text, p_email text,
-  p_workos_org text, p_connection text
+  p_workos_org text, p_connection text, p_completion_hash bytea
 ) RETURNS TABLE (settled boolean)
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
@@ -159,7 +186,7 @@ AS $$
     WHERE attempt.environment = p_environment AND attempt.intent_id = p_intent_id
   ), updated AS (
     UPDATE uts.guided_provider_attempts AS attempt
-    SET settled_at = now(), subject = accepted.subject,
+    SET settled_at = now(), subject = accepted.subject, completion_hash = p_completion_hash,
       issuer = CASE WHEN accepted.subject IS NOT NULL THEN p_issuer END,
       verified_email = CASE WHEN accepted.subject IS NOT NULL AND accepted.provider <> 'workos' THEN p_email END,
       sso_verified_domain = CASE WHEN accepted.subject IS NOT NULL AND accepted.provider = 'workos'
@@ -168,12 +195,13 @@ AS $$
     WHERE attempt.environment = p_environment AND attempt.intent_id = accepted.intent_id
       AND attempt.callback_started_at IS NOT NULL AND attempt.settled_at IS NULL
       AND attempt.expires_at > now()
+      AND octet_length(p_completion_hash) = 32
     RETURNING true
   )
   SELECT EXISTS (SELECT FROM updated);
 $$;
 
-CREATE FUNCTION uts.claim_guided_provider_attempt(p_environment text, p_intent_id uuid)
+CREATE FUNCTION uts.claim_guided_provider_attempt(p_environment text, p_intent_id uuid, p_completion_hash bytea)
 RETURNS TABLE (
   status text, provider uts.sign_in_provider, registration text, subject text, issuer text,
   verified_email text, observed_at timestamptz, workos_connection_id text, workos_organization_id text
@@ -187,12 +215,15 @@ BEGIN
   WHERE stored.environment = p_environment AND stored.intent_id = p_intent_id
   FOR UPDATE;
   IF NOT FOUND OR attempt.expires_at <= now() OR attempt.claimed_at IS NOT NULL THEN
-    status := 'denied';
+    status := 'invalid_receipt';
   ELSIF attempt.settled_at IS NULL THEN
     status := 'pending';
+  ELSIF attempt.completion_hash IS DISTINCT FROM p_completion_hash OR p_completion_hash IS NULL THEN
+    status := 'invalid_receipt';
   ELSE
     UPDATE uts.guided_provider_attempts AS stored
-    SET claimed_at = now(), subject = NULL, issuer = NULL, verified_email = NULL, sso_verified_domain = NULL
+    SET claimed_at = now(), subject = NULL, issuer = NULL, verified_email = NULL,
+      sso_verified_domain = NULL, completion_hash = NULL
     WHERE stored.environment = p_environment AND stored.intent_id = p_intent_id;
     IF attempt.subject IS NULL OR (attempt.provider = 'workos' AND attempt.workos_connection_id IS DISTINCT FROM
       uts.guided_sso_connection(attempt.app_organization_id, attempt.workos_organization_id, attempt.sso_verified_domain)
@@ -226,6 +257,15 @@ BEGIN
   kind := 'guided_provider_attempts';
   GET DIAGNOSTICS deleted = ROW_COUNT;
   RETURN NEXT;
+
+  DELETE FROM uts.guided_signin_continuations AS continuation
+  WHERE continuation.binder_hash IN (
+    SELECT stale.binder_hash FROM uts.guided_signin_continuations AS stale
+    WHERE stale.expires_at <= now() ORDER BY stale.expires_at LIMIT 5000
+  );
+  kind := 'guided_signin_continuations';
+  GET DIAGNOSTICS deleted = ROW_COUNT;
+  RETURN NEXT;
 END
 $$;
 
@@ -233,7 +273,9 @@ GRANT EXECUTE ON FUNCTION
   uts.begin_guided_provider_attempt(text, uuid, uts.sign_in_provider, text, bytea, timestamptz, uuid, text),
   uts.launch_guided_provider_attempt(text, bytea, bytea, bytea),
   uts.take_guided_provider_callback(text, uts.sign_in_provider, text, bytea, bytea),
-  uts.settle_guided_provider_callback(text, uuid, text, text, text, text, text),
-  uts.claim_guided_provider_attempt(text, uuid),
+  uts.settle_guided_provider_callback(text, uuid, text, text, text, text, text, bytea),
+  uts.claim_guided_provider_attempt(text, uuid, bytea),
+  uts.save_guided_signin_continuation(text, bytea, text),
+  uts.take_guided_signin_continuation(text, bytea),
   uts.maintain_guided_attempts()
 TO uts_app;

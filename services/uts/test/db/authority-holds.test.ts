@@ -88,7 +88,7 @@ function changeEmail(subject: string, primary_email: string, source_version: num
   } as const;
 }
 
-async function deliverEmail(body: EmailEffect['body']) {
+async function deliverEmail(body: EmailEffect['body'], revokeEmailAccess = true) {
   return await subjects.syncPrimaryEmail({
     ...caller,
     operationId: body.operation_id,
@@ -96,6 +96,7 @@ async function deliverEmail(body: EmailEffect['body']) {
     sourceVersion: body.source_version,
     subject: body.subject,
     primaryEmail: body.primary_email,
+    revokeEmailAccess,
   });
 }
 
@@ -147,6 +148,8 @@ it('keeps sign-in, PAT lookup and import closed until exact ordered effects and 
     error: 'intent_conflict',
   });
   expect(await act('commit', ref)).toEqual({ outcome: 'refused', error: 'effects_pending' });
+  await expect(deliverEmail(email.body, false)).rejects.toMatchObject({ sqlState: '40001' });
+  expect(await act('status', ref)).toMatchObject({ outcome: 'prepared', applied_count: 0 });
   const deliverBlock = () =>
     subjects.applyOperation({
       ...caller,

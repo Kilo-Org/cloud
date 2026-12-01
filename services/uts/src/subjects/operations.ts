@@ -127,11 +127,18 @@ export const SSO_SYNC_RETRY_SECONDS = 60;
 export async function runAccountImport(
   deps: SubjectDeps,
   request: AccountImportRequest,
-  workload: string
+  workload: string,
+  enforceSsoPolicy = false
 ): Promise<ImportResult> {
   try {
     const row = await deps.subjects(store =>
-      store.importAccount({ environment: deps.environment, workload, request, rpId: deps.rpId })
+      store.importAccount({
+        environment: deps.environment,
+        workload,
+        request,
+        rpId: deps.rpId,
+        enforceSsoPolicy,
+      })
     );
     switch (row.outcome) {
       case 'imported':
@@ -166,7 +173,8 @@ async function syncOf(
   deps: SubjectDeps,
   kind: AuthorityKind,
   body: unknown,
-  workload: string
+  workload: string,
+  revokeEmailAccess: boolean
 ): Promise<{ operationId: string; row: SyncRow } | null> {
   const caller = { environment: deps.environment, workload };
   switch (kind) {
@@ -189,6 +197,7 @@ async function syncOf(
           sourceVersion: request.source_version,
           subject: request.subject,
           primaryEmail: request.primary_email,
+          revokeEmailAccess,
         })
       );
       return { operationId: request.operation_id, row };
@@ -236,11 +245,12 @@ export async function runAuthoritySync(
   deps: SubjectDeps,
   kind: AuthorityKind,
   body: unknown,
-  workload: string
+  workload: string,
+  revokeEmailAccess = false
 ): Promise<AuthorityResult> {
   let synced;
   try {
-    synced = await syncOf(deps, kind, body, workload);
+    synced = await syncOf(deps, kind, body, workload, revokeEmailAccess);
   } catch (error) {
     const failure = storeFailure(error, `authority.${kind}`);
     return failure.kind === 'invalid_request'

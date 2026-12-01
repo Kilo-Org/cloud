@@ -66,9 +66,8 @@ BEGIN
     RETURN QUERY SELECT 'refused'::text, 'unverified_primary_email'::text;
     RETURN;
   END IF;
-  -- This entrypoint still uses the same subject, removal and domain locks/checks as the
-  -- pinned import. In particular, required domains need the exact synced WorkOS authority.
-  RETURN QUERY SELECT result.outcome, result.error FROM uts.import_account(p_environment,
+  -- Reuse the exact-domain guard independently of the pinned canary's policy flag.
+  RETURN QUERY SELECT result.outcome, result.error FROM uts.import_account_guarded(p_environment,
     p_workload, p_app_user_id, p_primary_email, p_status, p_identities, p_sso_authority,
     p_passkeys, p_rp_id, p_source_version) AS result;
 END

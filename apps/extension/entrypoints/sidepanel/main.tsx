@@ -3,7 +3,6 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './app';
-import { UtsApp } from './uts-app';
 
 const root = document.querySelector('#root');
 
@@ -20,7 +19,12 @@ const queryClient = new QueryClient({
   },
 });
 
-const SidePanelApp = import.meta.env.VITE_EXTENSION_TOKEN_ISSUER === 'uts' ? UtsApp : App;
+// Keep the UTS account module and its dependencies out of the legacy bundle.
+let SidePanelApp = App;
+if (import.meta.env.VITE_EXTENSION_TOKEN_ISSUER === 'uts') {
+  const { UtsApp } = await import('./uts-app');
+  SidePanelApp = UtsApp;
+}
 
 createRoot(root).render(
   <React.StrictMode>

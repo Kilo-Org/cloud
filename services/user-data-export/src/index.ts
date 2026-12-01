@@ -195,12 +195,14 @@ async function authenticatedUserId(
       callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
     );
   }
-  if (compare && route !== null && internalApiSecret !== undefined) {
-    compareUserDataExportSecrets(env, ctx, {
-      route,
-      secret: 'INTERNAL_API_SECRET',
-      selected: internalApiSecret,
-    });
+  if (compare && route !== null) {
+    if (internalApiSecret !== undefined) {
+      compareUserDataExportSecrets(env, ctx, {
+        route,
+        secret: 'INTERNAL_API_SECRET',
+        selected: internalApiSecret,
+      });
+    }
     if (decision.kind === 'legacy' && nextAuthSecret !== undefined) {
       compareUserDataExportSecrets(env, ctx, {
         route,

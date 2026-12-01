@@ -23,6 +23,9 @@ import {
   UTS_INTERNAL_WORKLOADS,
   UTS_AUTHORITY_CONFLICT_RETRY_SECONDS,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
+  UTS_EXACT_IMPORT_REPLAY,
+  UTS_EXACT_MAILBOX_REPLAY,
+  UTS_IMPORT_REPLAY_HEADER,
   UTS_SUBJECT_OPERATIONS,
   UTS_SUBJECT_OPERATIONS_PATH_PREFIX,
   UTS_UNCONFIRMED_MAILBOX_PATH,
@@ -75,6 +78,7 @@ export type InternalDeps = {
   ) => Promise<OrganizationAuthorityHoldAnswer>;
   bulk?: BulkImportDeps | null;
   importSsoPolicyEnabled?: boolean;
+  guidedReplayEnabled?: boolean;
   serviceTokens: ServiceTokenVerifier;
   /** The production import pin when bulk imports are disabled. */
   canary: AccountCanary;
@@ -351,11 +355,36 @@ export async function handleInternalRequest(
   if (route.kind === 'import') {
     const parsed = AccountImportRequestSchema.safeParse(body);
     if (!parsed.success) return invalidRequest();
+    const requestedMode = request.headers.get(UTS_IMPORT_REPLAY_HEADER);
+    let replayMode: typeof UTS_EXACT_IMPORT_REPLAY | typeof UTS_EXACT_MAILBOX_REPLAY | undefined;
+    if (requestedMode !== null) {
+      if (requestedMode === UTS_EXACT_IMPORT_REPLAY) {
+        if (
+          !parsed.data.verified_identities.some(
+            identity => identity.legacy_provider_subject !== undefined
+          )
+        )
+          return invalidRequest();
+        replayMode = requestedMode;
+      } else if (requestedMode === UTS_EXACT_MAILBOX_REPLAY) {
+        if (
+          parsed.data.passkeys.length === 0 &&
+          !parsed.data.verified_identities.some(
+            identity => identity.provider !== 'email' && identity.provider !== 'workos'
+          )
+        )
+          return invalidRequest();
+        replayMode = requestedMode;
+      } else {
+        return invalidRequest();
+      }
+      if (!deps.guidedReplayEnabled) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
+    }
     const pinned = accountCanaryAdmits(deps.canary, parsed.data.app_user_id);
     if (deps.bulkRequested && (!pinned || deps.canary.environment !== 'production')) {
       if (!deps.bulk) return bulkNotReady();
       return importResponse(
-        await runAccountImport(deps.bulk.subjects, parsed.data, check.workload)
+        await runAccountImport(deps.bulk.subjects, parsed.data, check.workload, { replayMode })
       );
     }
     if (!pinned) {
@@ -363,12 +392,10 @@ export async function handleInternalRequest(
       return accountCanaryRefused();
     }
     return importResponse(
-      await runAccountImport(
-        deps.subjects,
-        parsed.data,
-        check.workload,
-        deps.importSsoPolicyEnabled
-      )
+      await runAccountImport(deps.subjects, parsed.data, check.workload, {
+        enforceSsoPolicy: deps.importSsoPolicyEnabled,
+        replayMode,
+      })
     );
   }
   return await routeResponse(

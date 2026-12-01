@@ -616,41 +616,69 @@ describe('WorkOS SSO', () => {
       const holdSql = 'SELECT * FROM uts.organization_authority_hold($1, $2, $3)';
       await owner.query('SELECT uts.bulk_import_ready($1, true)', [environment]);
       const prepared = await app.query<{ batch_digest: string; outcome: string }>(holdSql, [
-        environment, 'web', {
-          ...intent, action: 'prepare', predecessor_version: 0, mutation_digest: 'd'.repeat(64),
+        environment,
+        'web',
+        {
+          ...intent,
+          action: 'prepare',
+          predecessor_version: 0,
+          mutation_digest: 'd'.repeat(64),
           domains: [...new Set([oldDomain, newDomain])],
           effect: {
-            kind: 'sync', actor: 'system:workos-hold-test', workos_organization_id: workosOrg,
-            workos_connection_ids: [newConnection], verified_domains: [newDomain], enforcement: 'required',
+            kind: 'sync',
+            actor: 'system:workos-hold-test',
+            workos_organization_id: workosOrg,
+            workos_connection_ids: [newConnection],
+            verified_domains: [newDomain],
+            enforcement: 'required',
           },
         },
       ]);
       expect(prepared.rows[0]?.outcome).toBe('prepared');
       const writer = await db.connect('uts_app_a');
-      const { rows: [{ pid }] } = await writer.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      const {
+        rows: [{ pid }],
+      } = await writer.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
       let callback: ReturnType<typeof complete> | undefined;
       try {
         await writer.query('BEGIN');
-        const committed = await writer.query(holdSql, [environment, 'web', {
-          ...intent, action: 'commit', batch_digest: prepared.rows[0]?.batch_digest,
-        }]);
+        const committed = await writer.query(holdSql, [
+          environment,
+          'web',
+          {
+            ...intent,
+            action: 'commit',
+            batch_digest: prepared.rows[0]?.batch_digest,
+          },
+        ]);
         expect(committed.rows[0]).toMatchObject({ outcome: 'committed' });
         // Both arms wait on the committing writer's connection lock, but only the
         // new arm waits before reading the active connection and exact domain.
         callback = complete(flow, { email, workosConnectionId: oldConnection });
         void callback.catch(() => undefined);
-        await vi.waitFor(async () => {
-          const { rows } = await owner.query(
-            `SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+        await vi.waitFor(
+          async () => {
+            const { rows } = await owner.query(
+              `SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
              AND $1 = ANY(pg_blocking_pids(pid))`,
-            [pid]
-          );
-          expect(rows).toHaveLength(1);
-        }, { timeout: 2000, interval: 20 });
+              [pid]
+            );
+            expect(rows).toHaveLength(1);
+          },
+          { timeout: 2000, interval: 20 }
+        );
         await writer.query('COMMIT');
         expect((await callback).result.outcome).toBe('sso_refused');
-        expect((await owner.query('SELECT 1 FROM uts.sign_in_methods WHERE account_id = $1', [accountId])).rows).toEqual([]);
-        expect((await owner.query('SELECT status FROM uts.gate_passes WHERE id = $1', [gatePassId])).rows).toEqual([{ status: 'open' }]);
+        expect(
+          (
+            await owner.query('SELECT 1 FROM uts.sign_in_methods WHERE account_id = $1', [
+              accountId,
+            ])
+          ).rows
+        ).toEqual([]);
+        expect(
+          (await owner.query('SELECT status FROM uts.gate_passes WHERE id = $1', [gatePassId])).rows
+        ).toEqual([{ status: 'open' }]);
       } finally {
         await writer.query('ROLLBACK');
         await callback?.catch(() => undefined);

@@ -430,6 +430,8 @@ export class BundleDO extends DurableObject<Env> {
       if (
         secret === undefined ||
         secret.value.includes('${') ||
+        (policy.localOnlySecrets?.includes(name) &&
+          (secret.source !== 'own' || required !== undefined)) ||
         (required !== undefined && policy.aliases?.[name] !== required)
       ) {
         missing.push(name);

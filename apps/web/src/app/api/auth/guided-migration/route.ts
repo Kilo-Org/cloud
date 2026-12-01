@@ -1,22 +1,35 @@
 import { randomBytes } from 'node:crypto';
-import { NextResponse } from 'next/server';
+import { type NextRequest, NextResponse } from 'next/server';
 import { isSameOrigin } from '@/lib/auth/same-origin';
-import { guidedMigrationEnvironment, MOVE_ACCOUNT_PATH } from '@/lib/auth/guided-migration-config';
+import {
+  guidedCompletionCookie,
+  guidedCompletionToken,
+  guidedMigrationEnvironment,
+  MOVE_ACCOUNT_PATH,
+} from '@/lib/auth/guided-migration-config';
 import {
   guidedAction,
   handleGuidedMigrationAction,
   type GuidedResult,
 } from '@/lib/auth/guided-migration';
 
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
   const headers = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' };
-  if (guidedMigrationEnvironment() === null) return new Response(null, { status: 404, headers });
+  const environment = guidedMigrationEnvironment();
+  if (environment === null) return new Response(null, { status: 404, headers });
   if (!isSameOrigin(request)) return new Response(null, { status: 403, headers });
   let result: GuidedResult = { kind: 'failed' };
+  const { name, options } = guidedCompletionCookie(environment);
+  let discardReceipt = false;
   try {
     const form = await request.formData();
+    const actionName = form.get('action');
+    discardReceipt = actionName === 'claim';
     const action = guidedAction.safeParse({
-      action: form.get('action'),
+      action: actionName,
+      completionToken: discardReceipt
+        ? guidedCompletionToken(request.cookies.get(name)?.value)
+        : null,
       code: form.get('code'),
       selection: form.get('selection'),
     });
@@ -45,5 +58,7 @@ export async function POST(request: Request) {
   }
   const target = new URL(MOVE_ACCOUNT_PATH, request.url);
   if (result.kind !== 'view') target.searchParams.set('result', result.kind);
-  return NextResponse.redirect(target, { status: 303, headers });
+  const response = NextResponse.redirect(target, { status: 303, headers });
+  if (discardReceipt) response.cookies.set(name, '', { ...options, maxAge: 0 });
+  return response;
 }

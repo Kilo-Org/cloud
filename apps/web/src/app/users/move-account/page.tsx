@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
   guidedMigrationEnvironment,
+  guidedResumeUrl,
   PREVIOUS_SIGN_IN_PATH,
 } from '@/lib/auth/guided-migration-config';
 import { getGuidedMigrationScreen } from '@/lib/auth/guided-migration';
@@ -54,7 +55,8 @@ export default async function MoveAccountPage({
 }: {
   searchParams: Promise<{ result?: string }>;
 }) {
-  if (guidedMigrationEnvironment() === null) notFound();
+  const environment = guidedMigrationEnvironment();
+  if (environment === null) notFound();
   const result = (await searchParams).result;
   const screen = await getGuidedMigrationScreen();
   if (result === 'company-help' || screen.kind === 'company-help') {
@@ -237,7 +239,7 @@ export default async function MoveAccountPage({
           title="Your sign-in is ready."
           message={`You're still using the same account. You can sign in with ${screen.provider ? providerNames[screen.provider] : 'your previous method'}.`}
         >
-          <ActionLink href="/profile">Continue</ActionLink>
+          <ActionLink href={guidedResumeUrl(environment)}>Continue</ActionLink>
         </Guidance>
       );
   }

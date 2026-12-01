@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
   createUtsAccountOperator,
+  GuidedClaimRequestSchema,
   UtsGuidedProviderSchema,
   type UtsGuidedProvider as Provider,
 } from '@kilocode/uts-contracts';
@@ -250,7 +251,10 @@ export const guidedAction = z.discriminatedUnion('action', [
   z.object({ action: z.literal('verify'), code: z.string().regex(/^\d{6}$/) }),
   z.object({ action: z.literal('start'), selection: z.string().regex(/^[a-f0-9]{64}$/) }),
   z.object({ action: z.literal('cancel') }),
-  z.object({ action: z.literal('claim') }),
+  z.object({
+    action: z.literal('claim'),
+    completionToken: GuidedClaimRequestSchema.shape.completion_token,
+  }),
   z.object({ action: z.literal('finish') }),
 ]);
 export type GuidedResult =
@@ -374,7 +378,7 @@ export async function handleGuidedMigrationAction(
       }))
     )
       return { kind: 'failed' };
-    const observation = await claimGuidedProvider(attempt.id);
+    const observation = await claimGuidedProvider(attempt.id, action.completionToken);
     if (
       observation?.status !== 'verified' ||
       observation.provider !== attempt.provider ||
@@ -385,7 +389,13 @@ export async function handleGuidedMigrationAction(
           observation.workos_connection_id !== attempt.state.workosConnectionId ||
           observation.workos_organization_id !== account.current.company.workosOrganizationId))
     ) {
-      await save({ ...flow, attempt: observation?.status === 'pending' ? attempt : undefined });
+      await save({
+        ...flow,
+        attempt:
+          observation?.status === 'denied' || observation?.status === 'verified'
+            ? undefined
+            : attempt,
+      });
       return { kind: 'failed' };
     }
     flow = {

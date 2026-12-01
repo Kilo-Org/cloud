@@ -1,6 +1,7 @@
 import 'server-only';
 import {
   GuidedClaimAnswerSchema,
+  GuidedClaimRequestSchema,
   GuidedStartAnswerSchema,
   GuidedStartRequestSchema,
   UTS_ENDPOINTS,
@@ -93,9 +94,12 @@ export async function startGuidedProvider(
     : null;
 }
 
-export async function claimGuidedProvider(intentId: string) {
-  const response = await send(UTS_GUIDED_CLAIM_PATH, UTS_GUIDED_CLAIM_SCOPE, {
+export async function claimGuidedProvider(intentId: string, completionToken: string) {
+  const request = GuidedClaimRequestSchema.safeParse({
     intent_id: intentId,
+    completion_token: completionToken,
   });
+  if (!request.success) return null;
+  const response = await send(UTS_GUIDED_CLAIM_PATH, UTS_GUIDED_CLAIM_SCOPE, request.data);
   return response?.ok ? (GuidedClaimAnswerSchema.safeParse(response.body).data ?? null) : null;
 }

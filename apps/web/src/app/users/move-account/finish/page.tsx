@@ -3,7 +3,7 @@ import { guidedMigrationEnvironment } from '@/lib/auth/guided-migration-config';
 import { GuidedCallback } from '../actions';
 import { Guidance } from '../guidance';
 
-export default function MoveAccountReturnPage() {
+export default function MoveAccountFinishPage() {
   if (guidedMigrationEnvironment() === null) notFound();
   return (
     <Guidance title="Finish moving your account.">

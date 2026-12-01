@@ -441,20 +441,28 @@ const SCRIPT = `'use strict';
   // A form that posts a decision or a step: the browser leaves the page when the post succeeds,
   // so locking it only matters while the post is in flight or when a failure returns the same
   // page. The pressed button's choice is kept in a hidden field, because a disabled control is
-  // not part of the form's data. A restored page asks every operation to release its own
+  // not part of the form's data; a restored page removes that field again, so it never adds a
+  // second choice to the next post. A restored page asks every operation to release its own
   // controls (above); nothing here touches the document's buttons as a set.
   const keepChoice = (form, submitter) => {
-    if (!submitter || typeof submitter.name !== 'string' || submitter.name === '') return;
+    if (!submitter || typeof submitter.name !== 'string' || submitter.name === '') return null;
     const input = document.createElement('input');
     input.type = 'hidden';
     input.name = submitter.name;
     input.value = submitter.value;
     form.appendChild(input);
+    return input;
+  };
+  const dropChoice = choice => {
+    if (choice !== null && typeof choice.remove === 'function') choice.remove();
   };
   const lockForm = form => {
     let locked = false;
+    let choice = null;
     const release = () => {
       locked = false;
+      dropChoice(choice);
+      choice = null;
       form.removeAttribute('aria-busy');
       for (const button of form.querySelectorAll('button')) button.disabled = false;
     };
@@ -465,7 +473,7 @@ const SCRIPT = `'use strict';
         return;
       }
       locked = true;
-      keepChoice(form, event.submitter);
+      choice = keepChoice(form, event.submitter);
       for (const button of form.querySelectorAll('button')) button.disabled = true;
       form.setAttribute('aria-busy', 'true');
     });
@@ -475,8 +483,10 @@ const SCRIPT = `'use strict';
     if (form === consentForm || form === signOutForm || !form.querySelector('button')) continue;
     lockForm(form);
   }
-  window.addEventListener('pageshow', () => {
-    for (const reset of restorations) reset();
+  // Only a page the browser restored from its history cache releases anything; an ordinary
+  // \`pageshow\` runs on the first load, beside a submit it must not unlock.
+  window.addEventListener('pageshow', event => {
+    if (event && event.persisted === true) for (const reset of restorations) reset();
   });
 
   // The consent form's controls: allowing writes the consent and leaves for the app, denying
@@ -492,14 +502,17 @@ const SCRIPT = `'use strict';
       for (const element of controls) element.disabled = disabled;
     };
     let allowing = false;
+    let choice = null;
     const release = () => {
       allowing = false;
+      dropChoice(choice);
+      choice = null;
       consentForm.removeAttribute('aria-busy');
       enable(false);
     };
     onRestore(release);
     const submitChoice = submitter => {
-      keepChoice(consentForm, submitter);
+      choice = keepChoice(consentForm, submitter);
       consentForm.submit();
     };
     consentForm.addEventListener('submit', async event => {

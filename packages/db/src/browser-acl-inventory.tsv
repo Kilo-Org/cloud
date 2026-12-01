@@ -1591,7 +1591,7 @@ services/uts/test/runtime/signin.test.ts	a95a47536acf6a08cc41c5eca739fcbbf8b017a
 services/uts/test/runtime/support.ts	046f377507427eb637870c2c788f388b3c0fbf32aef866433511020a65fc8578	none
 services/uts/test/runtime/third-party.test.ts	d4d545487edbdea02b97db98d5640a03f38f9b15fa1e67623207ff80f1285a9e	none
 services/uts/test/runtime/web-client.test.ts	4bd01b3d150b34dc28a33e3b0cd8399a1969cc0ecbe39fb63827038aa0b6eb87	none
-services/uts/test/script/signin-script.test.ts	2d47e2110a905e534de18bf737b39b241b2a13aa7750089f6cf1ebea4e805f12	none
+services/uts/test/script/signin-script.test.ts	d96bf4b4102e1e95d063d9017836ae6a1def589e5d5fdd9a43dea6623a164249	none
 services/uts/test/unit/access-token.test.ts	ade24549e3d8a83948ee9945caaff28688fe667260d89da401cb883b06045f53	none
 services/uts/test/unit/account-check.test.ts	8a60c5cc5c975a31a9d6fc1a35de877ffae8a74b752fb0509002c8f73f967250	none
 services/uts/test/unit/claims.test.ts	1566c5b5ed56ac3e69676bc8309c12f5d6e73b7e2fb41f7db9f71569a6240734	none

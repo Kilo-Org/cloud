@@ -28,7 +28,7 @@ import type { PendingDevice, UserCodeSource } from '../../src/signin/store';
 const RP_ID = 'app.kilo.ai';
 const ISSUER_HOST = 'uts.kiloapps.io';
 
-type Listener = (event?: FakeEvent) => Promise<void> | void;
+type Listener = (event?: FakeEvent | { persisted: boolean }) => Promise<void> | void;
 
 type FakeEvent = {
   submitter: FakeElement | null;
@@ -77,8 +77,10 @@ type Created = {
   value: string;
   children: Created[];
   submits: number;
+  removed: boolean;
   appendChild: (child: Created) => void;
   submit: () => void;
+  remove: () => void;
 };
 
 function created(tag: string): Created {
@@ -91,11 +93,15 @@ function created(tag: string): Created {
     value: '',
     children: [],
     submits: 0,
+    removed: false,
     appendChild: child => {
       element.children.push(child);
     },
     submit: () => {
       element.submits += 1;
+    },
+    remove: () => {
+      element.removed = true;
     },
   };
   return element;
@@ -388,9 +394,9 @@ async function load(response: Response, browser: Browser) {
     await settle();
     return event;
   };
-  /** The page coming back from the history cache: `pageshow` fires. */
-  const pageShow = async () => {
-    for (const listener of pageshowListeners) await listener();
+  /** `pageshow`: by default the page came back from the history cache, so `persisted` is true. */
+  const pageShow = async (persisted = true) => {
+    for (const listener of pageshowListeners) await listener({ persisted });
     await settle();
   };
   /** The forms the script built and appended to the body, with their fields. */
@@ -408,7 +414,7 @@ async function load(response: Response, browser: Browser) {
     changeHash,
     submitForm,
     pageShow,
-    hiddenInputs: () => appended.filter(item => item.tag === 'input'),
+    hiddenInputs: () => appended.filter(item => item.tag === 'input' && !item.removed),
     focused: () => body.dataset.focus ?? null,
     forms,
     requests,
@@ -796,6 +802,32 @@ describe('one decision per form', () => {
       expect((await page.submitForm(id)).defaultPrevented).toBe(false);
       expect(form.buttons.every(button => button.disabled)).toBe(true);
     }
+  });
+
+  it('leaves an in-flight lock alone on an ordinary pageshow', async () => {
+    const page = await load(bothMethods(), { capabilities: { relatedOrigins: true } });
+    const form = page.element('email-form');
+    await page.submitForm('email-form');
+    await page.pageShow(false);
+    expect(form.buttons.every(button => button.disabled)).toBe(true);
+    expect(form.getAttribute('aria-busy')).toBe('true');
+    // Only a restored page releases it.
+    await page.pageShow();
+    expect(form.buttons.every(button => !button.disabled)).toBe(true);
+  });
+
+  it('posts one decision again after a restored consent page', async () => {
+    const page = await load(consent('ask'), { capabilities: { relatedOrigins: true } });
+    await page.submitForm('consent-form', 'consent-deny');
+    expect(page.hiddenInputs().filter(input => input.name === 'decision')).toHaveLength(1);
+    await page.pageShow();
+    // The lock's hidden field does not outlive the restored page.
+    expect(page.hiddenInputs().filter(input => input.name === 'decision')).toHaveLength(0);
+    await page.submitForm('consent-form', 'consent-deny');
+    const choices = page.hiddenInputs().filter(input => input.name === 'decision');
+    expect(choices).toHaveLength(1);
+    expect(choices[0].value).toBe('deny');
+    expect(page.element('consent-form').submits).toBe(2);
   });
 
   it('disables Allow and Deny together once either is chosen, and keeps the choice', async () => {

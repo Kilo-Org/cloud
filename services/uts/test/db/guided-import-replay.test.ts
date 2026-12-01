@@ -478,4 +478,52 @@ describe('guided primary proof', () => {
       await Promise.allSettled(pending);
     }
   });
+
+  it('rechecks bulk freshness after waiting for the account row lock before attesting', async () => {
+    const request = snapshot();
+    await owner.query('SELECT uts.bulk_import_ready($1, true)', [environment]);
+    const rowHolder = await db.connectAsOwner();
+    const pending: Promise<unknown>[] = [];
+    try {
+      expect(await ingest(request, mailbox, [])).toEqual({ outcome: 'imported_mailbox' });
+      expect(await proofCount(request.app_user_id)).toBe(1);
+      // A known-method sign-in holds the account row without the subject advisory lock;
+      // stand in for it with a bare row lock from a second connection.
+      await rowHolder.query('BEGIN');
+      await rowHolder.query('SELECT 1 FROM uts.accounts WHERE id = $1 FOR UPDATE', [
+        request.app_user_id,
+      ]);
+      const replayPid = await backendPid(app);
+      const replay = ingest(request, mailbox, []);
+      replay.catch(() => {});
+      pending.push(replay);
+      await waitFor(async () => {
+        const waiting = await owner.query<{ waiting: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted AND locktype IN ('tuple', 'transactionid')
+           ) AS waiting`,
+          [replayPid]
+        );
+        return waiting.rows[0].waiting;
+      }, 'the replay waiting for the account row');
+      // The Web authority heartbeat lapses while the replay is parked on the row.
+      await owner.query(
+        `UPDATE uts.web_authority_readiness
+         SET fresh_until = clock_timestamp() - interval '1 second' WHERE environment = $1`,
+        [environment]
+      );
+      await rowHolder.query('COMMIT');
+      await expect(replay).resolves.toEqual({ outcome: 'not_ready' });
+      expect(await proofCount(request.app_user_id)).toBe(1);
+      // The same replay attests again once the authority is fresh.
+      await owner.query('SELECT uts.bulk_import_ready($1, true)', [environment]);
+      expect(await ingest(request, mailbox, [])).toEqual({ outcome: 'replayed_mailbox' });
+    } finally {
+      await rowHolder.query('ROLLBACK').catch(() => {});
+      await Promise.allSettled(pending);
+      await owner.query('DELETE FROM uts.web_authority_readiness WHERE environment = $1', [
+        environment,
+      ]);
+    }
+  });
 });

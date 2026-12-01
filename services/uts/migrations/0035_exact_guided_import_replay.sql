@@ -141,6 +141,12 @@ BEGIN
     RETURN QUERY SELECT 'refused'::text, 'stale'::text;
     RETURN;
   END IF;
+  -- The row lock can wait behind a holder that never took the subject lock, so bulk
+  -- freshness observed before the wait no longer proves the authority is live now.
+  IF p_additional_providers IS NOT NULL AND NOT uts.bulk_import_ready(p_environment, false) THEN
+    RETURN QUERY SELECT 'not_ready'::text, NULL::text;
+    RETURN;
+  END IF;
   IF p_source_version < current_account.email_version THEN
     RETURN QUERY SELECT 'refused'::text, 'stale'::text;
     RETURN;

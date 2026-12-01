@@ -31,6 +31,8 @@ CREATE FUNCTION uts.import_bulk_account(
 ) RETURNS TABLE (outcome text, error text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
+DECLARE
+  primary_domain text := split_part(p_primary_email, '@', 2);
 BEGIN
   PERFORM uts.require_inputs('uts.import_bulk_account',
     num_nulls(p_environment, p_workload, p_app_user_id, p_primary_email, p_status,
@@ -59,11 +61,32 @@ BEGIN
     RETURN QUERY SELECT 'refused'::text, 'sso_authority_mismatch'::text;
     RETURN;
   END IF;
-  IF p_sso_authority IS NULL AND NOT EXISTS (
+  -- Take the same locks as the canonical importer before checking live readiness again.
+  PERFORM pg_advisory_xact_lock_shared(uts.sso_domain_lock_key(primary_domain));
+  PERFORM pg_advisory_xact_lock(hashtextextended('uts.primary_email:' || p_primary_email, 0));
+  IF NOT EXISTS (
     SELECT 1 FROM jsonb_array_elements(p_identities) AS method
     WHERE method ->> 'verified_email' = p_primary_email
   ) THEN
-    RETURN QUERY SELECT 'refused'::text, 'unverified_primary_email'::text;
+    IF p_sso_authority IS NULL THEN
+      RETURN QUERY SELECT 'refused'::text, 'unverified_primary_email'::text;
+      RETURN;
+    END IF;
+    IF NOT EXISTS (
+      SELECT 1 FROM uts.sso_connections AS connection
+      JOIN uts.sso_domains AS domain ON domain.org_id = connection.org_id
+      WHERE connection.status = 'active' AND domain.status = 'verified'
+        AND domain.domain = primary_domain
+        AND connection.org_id = (p_sso_authority ->> 'app_organization_id')::uuid
+        AND connection.workos_organization_id = p_sso_authority ->> 'workos_organization_id'
+        AND connection.workos_connection_id = p_sso_authority ->> 'workos_connection_id'
+    ) THEN
+      RETURN QUERY SELECT 'refused'::text, 'sso_authority_mismatch'::text;
+      RETURN;
+    END IF;
+  END IF;
+  IF NOT uts.bulk_import_ready(p_environment, false) THEN
+    RETURN QUERY SELECT 'not_ready'::text, NULL::text;
     RETURN;
   END IF;
   -- Reuse the exact-domain guard independently of the pinned canary's policy flag.

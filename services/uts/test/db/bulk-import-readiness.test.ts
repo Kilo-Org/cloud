@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { STS_ISSUERS, serviceSubject } from '@kilocode/sts-contracts';
 import { type AccountImportRequest, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import type { Env, UtsConfig } from '../../src/env';
 import { deployedStsCallers, resetStsCallerVerifier } from '../../src/sts-callers';
 import {
@@ -42,6 +42,7 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
     UTS_AUTHORITY_HOLD_MODE: 'on',
     UTS_WEB_AUTHORITY_CALLERS: 'on',
     UTS_ACCOUNT_IMPORT_BULK_RECEIVER: 'on',
+    UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS: 'workos',
   } as Env;
   const bulk = bulkReadinessDeps(env, config, context);
   expect(bulk).not.toBeNull();
@@ -176,6 +177,44 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
     status: 409,
     body: { outcome: 'refused', error: 'sso_authority_mismatch' },
   });
+  const workosOrg = `org_${randomUUID()}`;
+  const workosConnection = `conn_${randomUUID()}`;
+  await owner.query(
+    `INSERT INTO uts.sso_connections (org_id, workos_organization_id, workos_connection_id)
+     VALUES ($1, $2, $3)`,
+    [org, workosOrg, workosConnection]
+  );
+  const otherOrg = randomUUID();
+  await owner.query(
+    "INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'optional', 1)",
+    [otherOrg]
+  );
+  await owner.query(
+    "INSERT INTO uts.sso_domains (org_id, domain, status, verified_at) VALUES ($1, 'other.test', 'verified', now())",
+    [otherOrg]
+  );
+  const workos = {
+    ...fixture('member@other.test'),
+    verified_identities: [
+      {
+        provider: 'workos',
+        provider_subject: randomUUID(),
+        verified_email: null,
+        workos_connection_id: workosConnection,
+        linked_at: '2026-01-01T00:00:00Z',
+      },
+    ],
+    sso_authority: {
+      app_organization_id: org,
+      workos_organization_id: workosOrg,
+      workos_connection_id: workosConnection,
+      role: 'member',
+    },
+  } satisfies AccountImportRequest;
+  expect(await post(importPath, workos, importScope)).toEqual({
+    status: 409,
+    body: { outcome: 'refused', error: 'sso_authority_mismatch' },
+  });
   await assertNoWrites();
 
   expect(await post(importPath, ordinary, importScope)).toMatchObject({
@@ -186,12 +225,62 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
     status: 200,
     body: { account_id: ordinary.app_user_id, outcome: 'already_imported' },
   });
-  await owner.query(
-    "UPDATE uts.web_authority_readiness SET fresh_until = now() - interval '1 minute'"
+  expect(
+    await post(importPath, { ...workos, primary_email: 'member@company.test' }, importScope)
+  ).toEqual({
+    status: 200,
+    body: { account_id: workos.app_user_id, outcome: 'imported' },
+  });
+  const membership = await owner.query(
+    'SELECT org_id, role FROM uts.org_memberships WHERE account_id = $1',
+    [workos.app_user_id]
   );
+  expect(membership.rows).toEqual([{ org_id: org, role: 'member' }]);
+
+  const contender = fixture('contended@example.test');
+  const lock = await database.connectAsOwner();
+  const {
+    rows: [backend],
+  } = await lock.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+  let pending: Promise<{ status: number; body: unknown }> | undefined;
+  try {
+    await lock.query('BEGIN');
+    await lock.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended('uts.primary_email:' || $1, 0))",
+      [contender.primary_email]
+    );
+    pending = post(importPath, contender, importScope);
+    void pending.catch(() => undefined);
+    await vi.waitFor(
+      async () => {
+        const { rows } = await owner.query(
+          `SELECT pid FROM pg_stat_activity WHERE datname = current_database()
+            AND $1 = ANY(pg_blocking_pids(pid))`,
+          [backend.pid]
+        );
+        expect(rows).toHaveLength(1);
+      },
+      { timeout: 2000, interval: 20 }
+    );
+    await owner.query(
+      "UPDATE uts.web_authority_readiness SET fresh_until = clock_timestamp() - interval '1 second'"
+    );
+    await lock.query('COMMIT');
+    expect(await pending).toEqual(notReady);
+  } finally {
+    await lock.query('ROLLBACK');
+    await pending?.catch(() => undefined);
+  }
+  const writes = await owner.query(
+    `SELECT (SELECT count(*)::int FROM uts.accounts WHERE id = $1) AS accounts,
+            (SELECT count(*)::int FROM uts.sign_in_methods WHERE account_id = $1) AS methods,
+            (SELECT count(*)::int FROM uts.audit_events WHERE account_id = $1) AS audits`,
+    [contender.app_user_id]
+  );
+  expect(writes.rows).toEqual([{ accounts: 0, methods: 0, audits: 0 }]);
   expect(await post(BULK_READINESS_PATH, {}, syncScope)).toEqual(notReady);
   expect(await post(importPath, fixture('expired@example.test'), importScope)).toEqual(notReady);
-  expect((await owner.query('SELECT id FROM uts.accounts')).rows).toEqual([
-    { id: ordinary.app_user_id },
-  ]);
+  expect((await owner.query('SELECT id FROM uts.accounts ORDER BY id')).rows).toEqual(
+    [ordinary.app_user_id, workos.app_user_id].sort().map(id => ({ id }))
+  );
 });

@@ -5,10 +5,10 @@ import type {
   AuthorityHoldReference,
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import { StatementFeedEntriesSchema } from '../../src/revocation/entries';
-import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
+import { type SubjectStore, type SyncRow, identityStoreSubjects } from '../../src/subjects/store';
 import { TestDatabase, insertGatePass } from './harness';
 
 let db: TestDatabase;
@@ -342,4 +342,114 @@ it('fences an absent-account import without pretending an absent membership was 
     outcome: 'refused',
     error: 'deleted',
   });
+});
+
+it('does not commit a stale membership removal or change the newer access', async () => {
+  const { subject, hash } = await subjectFixture();
+  const org = randomUUID();
+  const membership = {
+    kind: 'membership',
+    body: {
+      operation_id: randomUUID(),
+      subject,
+      actor,
+      source_version: 9,
+      app_organization_id: org,
+      role: null,
+    },
+  } as const;
+  const batch = {
+    intent_id: randomUUID(),
+    subject,
+    predecessor_version: 8,
+    mutation_digest,
+    effects: [membership],
+  };
+  await owner.query(
+    "INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 10)",
+    [org, subject]
+  );
+  expect(await prepare(batch)).toEqual({ outcome: 'refused', error: 'version_conflict' });
+  expect(await workingPat(hash)).toBe(true);
+  const current = () =>
+    owner.query(
+      'SELECT status, event_version FROM uts.org_memberships WHERE org_id = $1 AND account_id = $2',
+      [org, subject]
+    );
+  expect((await current()).rows).toEqual([{ status: 'active', event_version: 10n }]);
+
+  await owner.query(
+    'UPDATE uts.org_memberships SET event_version = 8 WHERE org_id = $1 AND account_id = $2',
+    [org, subject]
+  );
+  const ref = await heldReference(batch);
+  await owner.query(
+    'UPDATE uts.org_memberships SET event_version = 10 WHERE org_id = $1 AND account_id = $2',
+    [org, subject]
+  );
+  await expect(
+    subjects.syncMembership({
+      ...caller,
+      subject,
+      actor,
+      orgId: org,
+      role: null,
+      operationId: membership.body.operation_id,
+      sourceVersion: membership.body.source_version,
+    })
+  ).rejects.toMatchObject({ sqlState: '40001' });
+  expect(await act('commit', ref)).toEqual({ outcome: 'refused', error: 'effects_pending' });
+  expect(await act('status', ref)).toMatchObject({ outcome: 'prepared', applied_count: 0 });
+  expect((await current()).rows).toEqual([{ status: 'active', event_version: 10n }]);
+  expect(await workingPat(hash)).toBe(false);
+  expect(await act('abort', ref)).toMatchObject({ outcome: 'aborted', applied_count: 0 });
+  expect(await workingPat(hash)).toBe(true);
+});
+
+it('lets unknown-method sign-in finish while a held mailbox move waits on the address lock', async () => {
+  const { subject, primary_email } = await subjectFixture();
+  const email = changeEmail(subject, `z-${primary_email}`, 9);
+  const ref = await heldReference({
+    intent_id: randomUUID(),
+    subject,
+    predecessor_version: 8,
+    mutation_digest,
+    effects: [email],
+  });
+  const signin = await db.connectAsOwner();
+  const {
+    rows: [backend],
+  } = await signin.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+  let pending: Promise<SyncRow> | undefined;
+  try {
+    await signin.query('BEGIN');
+    await signin.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended('uts.primary_email:' || $1, 0))",
+      [primary_email]
+    );
+    pending = deliverEmail(email.body);
+    void pending.catch(() => undefined);
+    await vi.waitFor(
+      async () => {
+        const { rows } = await owner.query(
+          `SELECT pid FROM pg_stat_activity WHERE datname = current_database()
+            AND $1 = ANY(pg_blocking_pids(pid))`,
+          [backend.pid]
+        );
+        expect(rows).toHaveLength(1);
+      },
+      { timeout: 2000, interval: 20 }
+    );
+    const refused = await signin.query(
+      "SELECT outcome FROM uts.settle_new_method('development', 'github', $1, $2, true, NULL, $3)",
+      [randomUUID(), primary_email, 'uts_abcdefghijklmnopqrstuvwxyz']
+    );
+    expect(refused.rows).toEqual([{ outcome: 'account_blocked' }]);
+    await signin.query('COMMIT');
+    expect(await pending).toMatchObject({ outcome: 'applied' });
+    expect(await act('commit', ref)).toMatchObject({ outcome: 'committed', applied_count: 1 });
+  } finally {
+    await signin.query('ROLLBACK');
+    await pending?.catch(() => undefined);
+  }
 });

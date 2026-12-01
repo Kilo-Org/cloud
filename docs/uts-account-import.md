@@ -7,7 +7,7 @@
 The scheduled Web route is `GET /api/cron/uts-account-import`; it requires the existing `CRON_SECRET` and never takes a user selector or a mode from a request. The deployed route does no work unless it runs as a production process on a Vercel production deployment targeting production. It uses only the production UTS and STS endpoints. Verify the same code in isolation by supplying a development transport to the handler outside the deployed route.
 
 | Control | Off by default | Enabled behavior |
-| --- | --- | --- |
+|---|---|---|
 | `UTS_ACCOUNT_IMPORT_BACKFILL` | Unset or `off` | `dry-run` reads and classifies a page, with no dispatch or queue writes; `canary` considers the single pinned account; `all` scans in indexed Web account ID order. |
 | `UTS_ACCOUNT_IMPORT_DRAIN` | Unset or `off` | `canary` dispatches only the pinned account, even if other rows are due; `all` dispatches the shared queue. A dry run suppresses dispatch; a canary backfill never opens an `all` sender. |
 | `UTS_ACCOUNT_IMPORT_RECORD_PROOF` | Unset or `off` | `on` records sanitized observations of OAuth methods that complete a legacy Web sign-in or link. It does not enqueue. |

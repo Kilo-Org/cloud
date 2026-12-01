@@ -4529,7 +4529,7 @@ test('pinned Worker validation runs before mint and rejects invalid dispatch inp
   }
 });
 
-/** Zone ids of the committed production routes and custom domains. */
+/** Zone ids of the committed routes and custom domains. */
 const ROUTE_ZONE_IDS = {
   'kiloapps.io': '9f7103cbcadbe93a052c120f231e8507',
   'kiloapps.ai': '1417bcc629d528e478b1da6615ea3799',
@@ -4558,6 +4558,76 @@ test('ci-deploy-cloud covers exactly the zones of production routes and custom d
   }
   assert.deepEqual([...grant.zones].sort(), [...zones].sort());
   assert.deepEqual([...grant.intendedRoutes].sort(), [...intendedRoutes].sort());
+});
+
+function routeMatchesHost(pattern, hostname) {
+  const host = pattern
+    .replace(/^https?:\/\//i, '')
+    .split('/')[0]
+    .toLowerCase();
+  const target = hostname.toLowerCase();
+  return host.startsWith('*') ? target.endsWith(host.slice(1)) : target === host;
+}
+
+test('staging host comparison handles Cloudflare route schemes and wildcards', () => {
+  const host = 'audit-relay-staging.kiloapps.io';
+  for (const pattern of [
+    'audit-relay-staging.kiloapps.io/*',
+    'https://audit-relay-staging.kiloapps.io/*',
+    'HTTP://AUDIT-RELAY-STAGING.KILOAPPS.IO/*',
+    '*.kiloapps.io/*',
+    '*kiloapps.io/*',
+  ]) {
+    assert.equal(routeMatchesHost(pattern, host), true, pattern);
+  }
+  for (const pattern of ['audit-relay.kiloapps.io/*', '*.cloud-agent.kiloapps.ai/*']) {
+    assert.equal(routeMatchesHost(pattern, host), false, pattern);
+  }
+});
+
+test('ci-deploy-cloud-staging reads only the zones of staging custom domains', () => {
+  const policy = load(
+    readFileSync(
+      new URL('../services/sts/policy/ci-deploy-cloud-staging.yaml', import.meta.url),
+      'utf8'
+    )
+  );
+  const [grant] = policy.dynamic;
+  const workers = deployableWorkers();
+  const routes = workers.flatMap(({ config }) => {
+    const staging = config.env?.staging;
+    return [...(staging?.routes ?? []), ...(staging?.route === undefined ? [] : [staging.route])];
+  });
+  assert.deepEqual(routes.map(route => route.pattern).sort(), [
+    'audit-relay-staging.kiloapps.io',
+    'sts-staging.kiloapps.io',
+    'uts-feed-staging.kiloapps.io',
+    'uts-staging.kiloapps.io',
+  ]);
+  const productionPatterns = workers
+    .flatMap(({ config }) => [...(config.routes ?? []), ...(config.route ? [config.route] : [])])
+    .map(route => (typeof route === 'string' ? route : route.pattern));
+  for (const { pattern } of routes) {
+    assert.ok(
+      productionPatterns.every(productionPattern => !routeMatchesHost(productionPattern, pattern)),
+      `${pattern} must not match a production route`
+    );
+  }
+  const zones = new Set(
+    routes.map(route => {
+      assert.ok(route.custom_domain === true, `${route.pattern} must not publish a zone route`);
+      assert.ok(
+        Object.hasOwn(ROUTE_ZONE_IDS, route.zone_name),
+        `${route.pattern} names a pinned zone`
+      );
+      return ROUTE_ZONE_IDS[route.zone_name];
+    })
+  );
+  assert.deepEqual([...grant.zones].sort(), [...zones].sort());
+  assert.deepEqual(
+    grant.permissionGroups.filter(group => group.scope === 'zone').map(group => group.name),
+    ['Workers Routes Read', 'Zone Read']
+  );
 });
 
 const WORKER_DEPLOY_JOBS = [

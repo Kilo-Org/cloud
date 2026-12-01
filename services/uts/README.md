@@ -1528,12 +1528,22 @@ Each approved pair carries `utsRegistrationVersion`, the `sha256:<64 lowercase h
 the immutable reviewed evidence for the UTS registration, including its subject namespace
 settings. Set `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS` independently on UTS as a JSON
 object mapping providers to the versions that deployment serves. A missing serving version is
-unavailable; a different version is a mismatch even if issuer, client ID, and team are unchanged.
+invalid evidence; a different version is a mismatch even if issuer, client ID, and team are unchanged.
 
 The production Web service reads the current pair over an authenticated `uts:accounts.import`
 request. It requires an accepted production-origin legacy observation from the exact legacy
 registration. UTS compares the supplied pair to its own parsed sign-in registration again before
 writing; a change or missing scope returns `provider_continuity_mismatch` and writes nothing.
+An unavailable secret or service verifier returns retryable `503` with `Retry-After` before any
+write. The scanner holds its page checkpoint on transient registration outages; the drainer keeps
+the claim pending. Invalid evidence and tuple mismatches are separate from transport outages.
+
+An approved registration is read only for a locally eligible account that needs it, once per
+scan or drain invocation under its deadline, outside the Web snapshot transaction. Web rechecks
+its primary snapshot after waiting. In production, an untagged or non-production callback never
+verifies a mailbox, even with all provider approvals off. A fresh production observation or a
+separately verified primary mailbox can restore eligibility without dropping the sign-in method.
+
 The original GitLab path remains available only while neither registration setting names GitLab.
 A `gitlab: null` attestation entry refuses that path without authorizing a new one. No setting
 bypasses the canary or bulk readiness restriction.

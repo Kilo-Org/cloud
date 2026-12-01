@@ -53,6 +53,7 @@ export type ImportInput = Caller & {
 export type ImportRow =
   | { outcome: 'imported' | 'already_imported' }
   | { outcome: 'retry_later'; error: 'sso_connection_unknown' }
+  | { outcome: 'unavailable' }
   | {
       outcome: 'refused';
       error:
@@ -223,15 +224,19 @@ export function identityStoreSubjects(
     },
 
     async importAccount({ environment, workload, request, rpId, enforceSsoPolicy }) {
-      const admitted = continuity
+      const admission = continuity
         ? await continuity.admits(request)
-        : !request.verified_identities.some(
-            identity =>
-              identity.continuity !== undefined ||
-              (environment === 'production' &&
-                importContinuityProvider(identity.provider) !== undefined)
-          );
-      if (!admitted) return { outcome: 'refused', error: 'provider_continuity_mismatch' };
+        : request.verified_identities.some(
+              identity =>
+                identity.continuity !== undefined ||
+                (environment === 'production' &&
+                  importContinuityProvider(identity.provider) !== undefined)
+            )
+          ? 'refused'
+          : 'admitted';
+      if (admission === 'unavailable') return { outcome: 'unavailable' };
+      if (admission === 'refused')
+        return { outcome: 'refused', error: 'provider_continuity_mismatch' };
       return await one(
         enforceSsoPolicy
           ? 'SELECT result.outcome, result.error FROM uts.import_account_guarded($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) AS result'

@@ -1,4 +1,5 @@
 import {
+  type AccountImportContinuityRead,
   AccountImportContinuitySchema,
   UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
 } from './account-import-continuity';
@@ -102,11 +103,30 @@ export function createUtsAccountOperator({
 
   return {
     deliverAccountImport,
-    async readImportContinuity(this: void) {
-      const response = await send(UTS_ACCOUNT_IMPORT_CONTINUITY_PATH, UTS_ACCOUNT_IMPORT_SCOPE, {});
-      return response?.status === 200
-        ? (AccountImportContinuitySchema.safeParse(response.body).data ?? null)
-        : null;
+    async readImportContinuity(
+      this: void,
+      deadline?: AbortSignal
+    ): Promise<AccountImportContinuityRead> {
+      const timeout = AbortSignal.timeout(8_000);
+      const signal = deadline === undefined ? timeout : AbortSignal.any([deadline, timeout]);
+      if (signal.aborted) return { status: 'unavailable', retryAfterMs: 0 };
+      const aborted = Promise.withResolvers<null>();
+      const onAbort = () => aborted.resolve(null);
+      signal.addEventListener('abort', onAbort, { once: true });
+      try {
+        const response = await Promise.race([
+          send(UTS_ACCOUNT_IMPORT_CONTINUITY_PATH, UTS_ACCOUNT_IMPORT_SCOPE, {}, signal),
+          aborted.promise,
+        ]);
+        if (response === null || response.status === 429 || response.status >= 500) {
+          return { status: 'unavailable', retryAfterMs: response?.retryAfterMs ?? 0 };
+        }
+        if (response.status !== 200) return { status: 'invalid' };
+        const registrations = AccountImportContinuitySchema.safeParse(response.body).data;
+        return registrations ? { status: 'read', registrations } : { status: 'invalid' };
+      } finally {
+        signal.removeEventListener('abort', onAbort);
+      }
     },
     async importAccount(snapshot: AccountImportRequest) {
       return (await deliverAccountImport(snapshot)).result;

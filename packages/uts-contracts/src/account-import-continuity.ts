@@ -33,13 +33,18 @@ export type ImportContinuityAttestation = z.infer<typeof ImportContinuityAttesta
 
 const RegistrationResultSchema = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('attested'), pair: ImportContinuityAttestationSchema }),
-  z.strictObject({ status: z.enum(['unattested', 'unavailable', 'mismatch']) }),
+  z.strictObject({ status: z.enum(['unattested', 'invalid', 'unavailable', 'mismatch']) }),
 ]);
 export const AccountImportContinuitySchema = z.partialRecord(
   ImportContinuityProviderSchema,
   RegistrationResultSchema
 );
 export type AccountImportContinuity = z.infer<typeof AccountImportContinuitySchema>;
+
+export type AccountImportContinuityRead =
+  | { status: 'read'; registrations: AccountImportContinuity }
+  | { status: 'unavailable'; retryAfterMs: number }
+  | { status: 'invalid' };
 
 export function sameImportRegistration(a: ImportRegistration, b: ImportRegistration): boolean {
   return a.issuer === b.issuer && a.clientId === b.clientId && a.teamId === b.teamId;

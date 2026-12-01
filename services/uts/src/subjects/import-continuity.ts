@@ -62,9 +62,11 @@ function validPair(provider: ImportContinuityProvider, pair: ImportContinuityAtt
   return basis === expected && legacy.clientId !== uts.clientId;
 }
 
+export type ImportContinuityAdmission = 'admitted' | 'refused' | 'unavailable';
+
 export type ImportContinuity = {
   read: () => Promise<AccountImportContinuity>;
-  admits: (request: AccountImportRequest) => Promise<boolean>;
+  admits: (request: AccountImportRequest) => Promise<ImportContinuityAdmission>;
 };
 
 /** Both the authenticated readback and the actual write read the mint Worker's sign-in settings. */
@@ -90,7 +92,7 @@ export function importContinuityFor(
     let settings;
     for (const provider of ImportContinuityProviderSchema.options) {
       if (attestations === undefined) {
-        statuses[provider] = { status: 'unavailable' };
+        statuses[provider] = { status: 'invalid' };
         continue;
       }
       const pair = attestations[provider];
@@ -100,21 +102,33 @@ export function importContinuityFor(
       }
       const version = versions?.[provider];
       if (version === undefined) {
-        statuses[provider] = { status: 'unavailable' };
+        statuses[provider] = { status: 'invalid' };
         continue;
       }
       if (pair.utsRegistrationVersion !== version) {
         statuses[provider] = { status: 'mismatch' };
         continue;
       }
-      settings ??= signInConfigFor(env, await secrets(), config);
-      const registration = registrationOf(settings.providers[provider]);
+      if (!validPair(provider, pair)) {
+        statuses[provider] = { status: 'invalid' };
+        continue;
+      }
+      if (settings === undefined) {
+        const current = await secrets();
+        settings = signInConfigFor(
+          env,
+          current.status === 'read' && current.stale ? { status: 'unavailable' } : current,
+          config
+        );
+      }
+      const configured = settings.providers[provider];
+      const registration = registrationOf(configured);
       if (registration === null) {
-        statuses[provider] = { status: 'unavailable' };
+        statuses[provider] = {
+          status: configured.status === 'unavailable' ? 'unavailable' : 'invalid',
+        };
       } else if (!sameImportRegistration(pair.uts, registration)) {
         statuses[provider] = { status: 'mismatch' };
-      } else if (!validPair(provider, pair)) {
-        statuses[provider] = { status: 'unattested' };
       } else {
         statuses[provider] = { status: 'attested', pair: { ...pair, uts: registration } };
       }
@@ -122,7 +136,7 @@ export function importContinuityFor(
     return statuses;
   }
 
-  async function admits(request: AccountImportRequest): Promise<boolean> {
+  async function admits(request: AccountImportRequest): Promise<ImportContinuityAdmission> {
     let registrations: AccountImportContinuity | undefined;
     let scoped = false;
     for (const identity of request.verified_identities) {
@@ -131,7 +145,7 @@ export function importContinuityFor(
       if (claim === undefined) {
         if (provider === undefined || config.environment !== 'production') continue;
         // Keep the legacy GitLab path only before either registration setting names GitLab.
-        if (provider !== 'gitlab') return false;
+        if (provider !== 'gitlab') return 'refused';
         const attestations = AttestationsSchema.safeParse(
           jsonSetting(env.UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS)
         ).data;
@@ -144,14 +158,15 @@ export function importContinuityFor(
           Object.hasOwn(attestations, 'gitlab') ||
           Object.hasOwn(versions, 'gitlab')
         ) {
-          return false;
+          return 'refused';
         }
         continue;
       }
-      if (provider === undefined || config.environment !== 'production') return false;
+      if (provider === undefined || config.environment !== 'production') return 'refused';
       scoped = true;
       registrations ??= await read();
       const registration = registrations[provider];
+      if (registration?.status === 'unavailable') return 'unavailable';
       if (
         registration?.status !== 'attested' ||
         claim.sourceEnvironment !== registration.pair.sourceEnvironment ||
@@ -161,19 +176,19 @@ export function importContinuityFor(
         !sameImportRegistration(claim.legacy, registration.pair.legacy) ||
         !sameImportRegistration(claim.uts, registration.pair.uts)
       )
-        return false;
+        return 'refused';
       // A Web REST identity contains no affirmative mailbox claim. Its portable ID is independent.
       if (
         provider === 'gitlab' &&
         (!isGitLabRestSubject(identity.provider_subject) || identity.verified_email !== null)
       ) {
-        return false;
+        return 'refused';
       }
     }
-    return (
-      !scoped ||
+    return !scoped ||
       request.verified_identities.some(method => method.verified_email === request.primary_email)
-    );
+      ? 'admitted'
+      : 'refused';
   }
 
   return { read, admits };

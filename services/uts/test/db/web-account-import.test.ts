@@ -64,18 +64,24 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     extra: Partial<typeof vars> & {
       UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS?: string;
       UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS?: string;
-    } = {}
+    } = {},
+    secretState: 'fresh' | 'stale' | 'unavailable' = 'fresh'
   ) =>
-    importContinuityFor({ ...vars, ...extra }, config, async () => ({
-      status: 'read',
-      values: {
-        SIGNIN_OPENAI_CLIENT_SECRET: 'fixture-secret',
-        SIGNIN_ANACONDA_CLIENT_SECRET: 'fixture-secret',
-        SIGNIN_GITLAB_CLIENT_SECRET: 'fixture-secret',
-        SIGNIN_APPLE_PRIVATE_KEY: 'fixture-key',
-        SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY: 'fixture-key',
-      },
-    }));
+    importContinuityFor({ ...vars, ...extra }, config, async () =>
+      secretState !== 'unavailable'
+        ? {
+            status: 'read',
+            ...(secretState === 'stale' ? { stale: true } : {}),
+            values: {
+              SIGNIN_OPENAI_CLIENT_SECRET: 'fixture-secret',
+              SIGNIN_ANACONDA_CLIENT_SECRET: 'fixture-secret',
+              SIGNIN_GITLAB_CLIENT_SECRET: 'fixture-secret',
+              SIGNIN_APPLE_PRIVATE_KEY: 'fixture-key',
+              SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY: 'fixture-key',
+            },
+          }
+        : { status: 'unavailable' }
+    );
   let continuity = makeContinuity();
   // The production canary both routes enforce; each scenario below sets its one id.
   const canary = { environment: 'production' as const, appUserId: null as string | null };
@@ -338,7 +344,13 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     }
   );
   expect(unauthenticated?.status).toBe(401);
-  expect(await operator.readImportContinuity()).toMatchObject({
+  async function readRegistrations() {
+    const result = await operator.readImportContinuity();
+    if (result.status !== 'read')
+      throw new Error('Registration readback did not return a contract');
+    return result.registrations;
+  }
+  expect(await readRegistrations()).toMatchObject({
     openai: { status: 'unattested' },
     anaconda: { status: 'unattested' },
     gitlab: { status: 'unattested' },
@@ -405,7 +417,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
       canary.appUserId = id;
     }
     continuity = makeContinuity({ UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: fixtureAttestations });
-    expect((await operator.readImportContinuity())?.[provider]).toEqual({ status: 'unavailable' });
+    expect((await readRegistrations())[provider]).toEqual({ status: 'invalid' });
     expect(await operator.importAccount(signedSnapshot)).toEqual(denied);
     continuity = makeContinuity({
       ...qualified,
@@ -414,15 +426,28 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
         [provider]: nextVersion,
       }),
     });
-    expect((await operator.readImportContinuity())?.[provider]).toEqual({ status: 'mismatch' });
+    expect((await readRegistrations())[provider]).toEqual({ status: 'mismatch' });
     expect(await operator.importAccount(signedSnapshot)).toEqual(denied);
     expect(lastStatus).toBe(409);
     expect(await operator.checkAccount(id)).toEqual({ exists: false });
     continuity = makeContinuity(qualified);
-    expect((await operator.readImportContinuity())?.[provider]).toEqual({
+    expect((await readRegistrations())[provider]).toEqual({
       status: 'attested',
       pair,
     });
+    if (provider === 'openai') {
+      for (const outage of ['unavailable', 'stale'] as const) {
+        continuity = makeContinuity(qualified, outage);
+        expect((await readRegistrations()).openai).toEqual({ status: 'unavailable' });
+        expect(await operator.deliverAccountImport(signedSnapshot)).toEqual({
+          result: { outcome: 'unavailable' },
+          status: 503,
+          retryAfterMs: 2000,
+        });
+        expect(await operator.checkAccount(id)).toEqual({ exists: false });
+      }
+      continuity = makeContinuity(qualified);
+    }
     expect(
       await operator.importAccount({
         ...signedSnapshot,
@@ -450,7 +475,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
           gitlab: { ...pair, basis: 'public_oidc_subject' },
         }),
       });
-      expect((await operator.readImportContinuity())?.gitlab).toEqual({ status: 'unattested' });
+      expect((await readRegistrations()).gitlab).toEqual({ status: 'invalid' });
       expect(await operator.importAccount(signedSnapshot)).toEqual(denied);
       continuity = makeContinuity(qualified);
       expect(
@@ -462,7 +487,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     }
     if (provider === 'apple') {
       continuity = makeContinuity({ ...qualified, SIGNIN_APPLE_ENABLED: 'false' });
-      expect((await operator.readImportContinuity())?.apple).toEqual({ status: 'unavailable' });
+      expect((await readRegistrations()).apple).toEqual({ status: 'invalid' });
       expect(await operator.importAccount(signedSnapshot)).toEqual(denied);
       expect(lastStatus).toBe(409);
       expect(await operator.checkAccount(id)).toEqual({ exists: false });
@@ -481,13 +506,15 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
       ...qualified,
       ...shifted,
     });
-    expect((await operator.readImportContinuity())?.[provider]).toEqual({ status: 'mismatch' });
+    expect((await readRegistrations())[provider]).toEqual({ status: 'mismatch' });
     expect(await operator.importAccount(signedSnapshot)).toEqual(denied);
     expect(lastStatus).toBe(409);
     expect(await operator.checkAccount(id)).toEqual({ exists: false });
 
     continuity = makeContinuity(qualified);
     expect(await operator.importAccount(signedSnapshot)).toEqual({ outcome: 'imported' });
+    if (provider === 'openai')
+      expect(await operator.importAccount(signedSnapshot)).toEqual({ outcome: 'already_imported' });
     expect(
       (
         await owner.query(

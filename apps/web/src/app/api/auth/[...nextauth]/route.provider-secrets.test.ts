@@ -58,6 +58,11 @@ test('GET /api/auth/session reads a signed-in session with the GitHub secret mis
       authProvider: 'github',
       webSessionId: 'fixture-session-id',
       webSessionPepper: 'fixture-session-pepper',
+      guidedMethodKey: 'a'.repeat(64),
+      guidedWorkos: {
+        appOrganizationId: 'b33df69d-0f25-469a-8aa6-11a6bdff7eeb',
+        workosOrganizationId: 'org_owned_fixture',
+      },
     },
   });
 
@@ -74,6 +79,8 @@ test('GET /api/auth/session reads a signed-in session with the GitHub secret mis
   });
   expect(body).not.toHaveProperty('webSessionId');
   expect(body).not.toHaveProperty('webSessionPepper');
+  expect(body).not.toHaveProperty('guidedMethodKey');
+  expect(body).not.toHaveProperty('guidedWorkos');
   expect(response.headers.getSetCookie()).toEqual(
     expect.arrayContaining([expect.stringMatching(/^next-auth\.session-token=/)])
   );

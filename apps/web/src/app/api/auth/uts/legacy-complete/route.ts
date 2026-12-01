@@ -43,6 +43,11 @@ import {
   setPendingLinkCookie,
 } from '@/lib/auth/pending-link';
 import { createOrUpdateUser, findUserByEmail, findUserIdByAuthProvider } from '@/lib/user';
+import {
+  guidedMigrationEnvironment,
+  isGuidedLegacyReturn,
+} from '@/lib/auth/guided-migration-config';
+import { verifyGuidedWorkosAccount } from '@/lib/auth/guided-migration-workos';
 import { processSSOUserLogin } from '@/lib/user/sso';
 import {
   getImpactTrackingContextFromAuthFlow,
@@ -109,6 +114,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     const { account, verifiedEmail, githubMailboxProof } = facts.data;
     const location = legacyBrowserReturnPath(facts.data.returnPath, setup.appOrigin);
     const provider = account.provider;
+    const movingAccount = isGuidedLegacyReturn(location);
     const observation = utsAuthMethodObservationSchema.safeParse(
       facts.data.utsImportObservation
     ).data;
@@ -117,6 +123,8 @@ export async function POST(request: NextRequest): Promise<Response> {
     if (proof.user_id !== null && proof.user_id !== existingId)
       return refused(409, 'fresh_sign_in_required');
     const existing = existingId ? await findUserById(existingId, db) : null;
+    if (movingAccount && (!existing || provider === 'fake-login'))
+      return refused(403, 'fresh_sign_in_required', '/users/move-account?result=another-method');
     const cookieUts = cookieValues(cookieHeader, setup.cookies.session).length > 0;
     const browserState = reauth
       ? ({ status: 'signed_out' } as const)
@@ -238,6 +246,34 @@ export async function POST(request: NextRequest): Promise<Response> {
     }
     claim = { authority, receipt };
 
+    if (movingAccount && existing) {
+      const guidedWorkos =
+        provider === 'workos'
+          ? await verifyGuidedWorkosAccount(existing, facts.data.guidedWorkosProfile)
+          : undefined;
+      if (provider === 'workos' && !guidedWorkos)
+        return refused(403, 'fresh_sign_in_required', '/users/move-account?result=company-help');
+      const response = await publishLegacyBrowserSignIn(
+        request,
+        authority,
+        receipt,
+        {
+          user: existing,
+          method: provider,
+          providerSubject: account.provider_account_id,
+          isNewUser: false,
+          guidedWorkos,
+          ssoSourceOrganizationId: guidedWorkos?.appOrganizationId,
+          returnPath: location,
+        },
+        secure
+      );
+      if (!response.ok) return refused(409, 'fresh_sign_in_required');
+      claim = undefined;
+      await recordAcceptedUtsAccountImport(existing.id, account, observation);
+      return response;
+    }
+
     const { affiliateTrackingId, trackingContext } = await getImpactTrackingContextFromAuthFlow(
       request.headers
     );
@@ -265,6 +301,11 @@ export async function POST(request: NextRequest): Promise<Response> {
         {
           user,
           method: provider,
+          providerSubject: account.provider_account_id,
+          guidedWorkos:
+            guidedMigrationEnvironment() === null
+              ? undefined
+              : await verifyGuidedWorkosAccount(user, facts.data.guidedWorkosProfile),
           isNewUser: false,
           ssoSourceOrganizationId: sso.sourceOrganizationId,
           returnPath: location,
@@ -318,6 +359,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       {
         user: result.user,
         method: provider,
+        providerSubject: account.provider_account_id,
         isNewUser: result.isNew,
         returnPath: location,
       },

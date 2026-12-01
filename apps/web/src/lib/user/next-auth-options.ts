@@ -93,6 +93,12 @@ import { whenOk } from '@kilocode/web-shared/lib/maybe-result';
 import type { AuthErrorType, SignupStepUpMethod } from '@kilocode/web-shared/lib/auth/constants';
 import { hosted_domain_specials, SSO_SIGNIN_PATH } from '@kilocode/web-shared/lib/auth/constants';
 import { authFailureRedirectUrl, ssoSignInRedirectUrl } from '@/lib/auth/redirect-urls';
+import {
+  guidedMigrationEnvironment,
+  isGuidedLegacyReturn,
+} from '@/lib/auth/guided-migration-config';
+import { guidedMethodKey } from '@kilocode/web-shared/lib/uts-bff/guided-method-key';
+import { guidedWorkosProfile, verifyGuidedWorkosAccount } from '@/lib/auth/guided-migration-workos';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import {
   OPENAI_DISCOVERY_URL,
@@ -1367,12 +1373,8 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         newSession,
       });
       if (result) {
-        const browserSession = result as {
-          webSessionId?: string;
-          webSessionPepper?: string | null;
-        };
-        delete browserSession.webSessionId;
-        delete browserSession.webSessionPepper;
+        delete result.webSessionId;
+        delete result.webSessionPepper;
       }
       return result;
     },
@@ -1402,6 +1404,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
       const openAiLink = scopedOpenAi ? browserAttempt?.openAiLink : undefined;
       const connectingOpenAi = openAiLink?.kind === 'connect';
       const redirectContext = await getSignInRedirectContext();
+      const movingAccount = isGuidedLegacyReturn(redirectContext.callbackPath);
       const redirectUrlForCode = (
         error: AuthErrorType,
         stepUpMethods?: readonly SignupStepUpMethod[]
@@ -1457,6 +1460,19 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         // why does next-auth have 3 separate objects for this? who knows.
         accountInfo = createAccountInfo(account, user, profile);
 
+        if (
+          movingAccount &&
+          (isFakeLogin ||
+            (accountInfo.provider !== 'passkey' &&
+              !(await findUserIdByAuthProvider(
+                accountInfo.provider,
+                accountInfo.provider_account_id
+              ))))
+        ) {
+          refuse('migration_method_not_linked');
+          return '/users/move-account?result=another-method';
+        }
+
         if (scopedOpenAi) {
           if (browserAttempt?.provider !== 'openai' || !browserAttempt.savedStart) {
             refuse('legacy_authority_unavailable');
@@ -1488,6 +1504,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
           isAccountLinking =
             linkingSession && linkingSession.targetProvider === accountInfo.provider;
         }
+        if (isAccountLinking && movingAccount) return redirectUrlForCode('LINKING-FAILED');
         if (isAccountLinking && browserAttempt?.mode === 'reauth') {
           return redirectUrlForCode('LINKING-FAILED');
         }
@@ -1677,6 +1694,9 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
             }
           }
           const facts = legacyBrowserFactsSchema.safeParse({
+            ...(accountInfo.provider === 'workos' && guidedMigrationEnvironment() !== null
+              ? { guidedWorkosProfile: guidedWorkosProfile.safeParse(profile).data }
+              : {}),
             account: accountInfo,
             verifiedEmail,
             githubMailboxProof,
@@ -1826,6 +1846,14 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         const requestHeaders = await headers();
 
         if (accountInfo.provider === 'workos') {
+          if (movingAccount) {
+            if (!existingUser || !(await verifyGuidedWorkosAccount(existingUser, profile))) {
+              refuse('migration_requires_company_setup');
+              return '/users/move-account?result=company-help';
+            }
+            decision = { outcome: 'success' };
+            return true;
+          }
           const { affiliateTrackingId, trackingContext } =
             await getImpactTrackingContextFromAuthFlow(requestHeaders);
 
@@ -1891,6 +1919,15 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
             provider: accountInfo.provider,
             outcome: 'validated',
           });
+        }
+
+        if (movingAccount && !isAccountLinking) {
+          if (!existingUser) {
+            refuse('migration_method_not_linked');
+            return '/users/move-account?result=another-method';
+          }
+          decision = { outcome: 'success' };
+          return true;
         }
 
         // Check if this is an account linking operation
@@ -2146,6 +2183,12 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         token.isAdmin = existingUser.is_admin;
         token.authProvider = accountInfo.provider;
         token.authenticatedAt = token.iat;
+        if (guidedMigrationEnvironment() !== null && accountInfo.provider !== 'fake-login') {
+          token.guidedMethodKey = guidedMethodKey(
+            accountInfo.provider,
+            accountInfo.provider_account_id
+          );
+        }
         delete token.ssoSourceOrganizationId;
 
         if (accountInfo.provider === 'workos') {
@@ -2157,6 +2200,8 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
             `WorkOS user does not have one active SSO authority for ${domain}`
           );
           token.ssoSourceOrganizationId = ssoAuthority.sourceOrganizationId;
+          if (guidedMigrationEnvironment() !== null)
+            token.guidedWorkos = await verifyGuidedWorkosAccount(existingUser, profile);
         }
 
         if (existingUser.is_admin) {

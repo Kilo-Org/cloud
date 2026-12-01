@@ -266,6 +266,27 @@ BEGIN
 END
 $$;
 
+CREATE FUNCTION uts.fence_workos_method_during_organization_hold() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  organization_id uuid;
+BEGIN
+  SELECT org_id INTO organization_id FROM uts.sso_connections
+    WHERE id = NEW.sso_connection_id FOR SHARE;
+  IF NOT uts.organization_authority_unheld(organization_id) THEN
+    RAISE EXCEPTION 'Web organization authority is being changed' USING ERRCODE = '40001';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+-- Fence the insert, not just flow start: an issued callback can finish after prepare.
+CREATE TRIGGER sign_in_methods_fence_workos_organization_hold
+BEFORE INSERT ON uts.sign_in_methods FOR EACH ROW
+WHEN (NEW.provider = 'workos')
+EXECUTE FUNCTION uts.fence_workos_method_during_organization_hold();
+
 CREATE OR REPLACE FUNCTION uts.guided_sso_connection(
   p_app_org uuid, p_workos_org text, p_domain text
 ) RETURNS text

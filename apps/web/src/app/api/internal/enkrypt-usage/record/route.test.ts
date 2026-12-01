@@ -176,23 +176,30 @@ describe('POST /api/internal/enkrypt-usage/record', () => {
     expect(JSON.stringify(consoleError.mock.calls)).not.toContain('secret text');
   });
 
-  test('logs only the error name when reading the body throws a SyntaxError', async () => {
+  test.each([
+    [new SyntaxError('Unexpected token in JSON: secret text'), 'SyntaxError'],
+    [new TypeError('Body is unusable: secret text'), 'TypeError'],
+    [new Error('Body read failed: secret text'), 'Error'],
+    ['secret text', 'string'],
+    [{ body: 'secret text' }, 'object'],
+    [null, 'object'],
+  ])('logs only the error name %s when reading the body fails', async (failure, errorName) => {
     const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
     const unreadable = new NextRequest('http://localhost/api/internal/enkrypt-usage/record', {
       method: 'POST',
       headers: authorized,
       body: '{}',
     });
-    jest
-      .spyOn(unreadable, 'json')
-      .mockRejectedValueOnce(new SyntaxError('Unexpected token in JSON: secret text'));
+    jest.spyOn(unreadable, 'json').mockRejectedValueOnce(failure);
 
     const response = await POST(unreadable);
 
     expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Invalid body' });
+    expect(consoleError).toHaveBeenCalledTimes(1);
     expect(consoleError).toHaveBeenCalledWith(
       '[enkrypt-guardrail] usage handoff request body could not be read as JSON',
-      { error_name: 'SyntaxError' }
+      { error_name: errorName }
     );
     expect(JSON.stringify(consoleError.mock.calls)).not.toContain('secret text');
   });

@@ -1,3 +1,4 @@
+import { describeBodyReadError } from '@/lib/usage-record-body-read-error';
 import { taggedWriterDb } from '@kilocode/web-shared/lib/drizzle';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
@@ -28,10 +29,10 @@ export async function POST(request: NextRequest): Promise<Response> {
   try {
     body = await request.json();
   } catch (error) {
-    // A JSON SyntaxError message quotes the request body, which must not be logged.
-    console.error('[enkrypt-guardrail] usage handoff request body could not be read as JSON', {
-      error_name: error instanceof Error ? error.name : typeof error,
-    });
+    console.error(
+      '[enkrypt-guardrail] usage handoff request body could not be read as JSON',
+      describeBodyReadError(error)
+    );
     return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
   }
 

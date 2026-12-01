@@ -1,3 +1,4 @@
+import { describeBodyReadError } from '@/lib/usage-record-body-read-error';
 import { taggedWriterDb } from '@kilocode/web-shared/lib/drizzle';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
@@ -20,13 +21,6 @@ export const preferredRegion = 'fra1';
 export const maxDuration = 150;
 
 const QUEUE_ADMISSION_MAX_WAIT_MS = 250;
-
-function describeBodyReadError(error: unknown) {
-  // A JSON SyntaxError message quotes the request body, which must not be logged.
-  if (error instanceof SyntaxError) return { error_name: error.name };
-  if (error instanceof Error) return { error_name: error.name, error_message: error.message };
-  return { error_name: typeof error };
-}
 
 export async function POST(request: NextRequest): Promise<Response> {
   const unauthorized = await authorizeUsageRecordRequest(request, EXA_USAGE_WRITE_PATH);

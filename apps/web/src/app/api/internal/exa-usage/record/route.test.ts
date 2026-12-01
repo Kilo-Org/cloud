@@ -194,10 +194,22 @@ describe(`POST ${EXA_USAGE_WRITE_PATH}`, () => {
       { error_name: 'SyntaxError' },
     ],
     [
-      'logs the class and message of a body stream failure',
-      new TypeError('Body is unusable'),
-      { error_name: 'TypeError', error_message: 'Body is unusable' },
+      'logs only the class of a body stream failure',
+      new TypeError('Body is unusable: secret text'),
+      { error_name: 'TypeError' },
     ],
+    [
+      'logs only the class of another error containing sensitive text',
+      new Error('Body read failed: secret text'),
+      { error_name: 'Error' },
+    ],
+    ['logs only the type of a non-Error rejection', 'secret text', { error_name: 'string' }],
+    [
+      'logs only the type of an object rejection',
+      { body: 'secret text' },
+      { error_name: 'object' },
+    ],
+    ['logs only the type of a null rejection', null, { error_name: 'object' }],
   ])('%s and returns 400', async (_name, failure, expectedLog) => {
     const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
     const record = await personalRecord();
@@ -207,6 +219,8 @@ describe(`POST ${EXA_USAGE_WRITE_PATH}`, () => {
     const response = await POST(unreadable);
 
     expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Invalid body' });
+    expect(consoleError).toHaveBeenCalledTimes(1);
     expect(consoleError).toHaveBeenCalledWith(
       '[exa-usage] usage record request body could not be read as JSON',
       expectedLog

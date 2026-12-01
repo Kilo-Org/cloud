@@ -4499,6 +4499,31 @@ test('ci-deploy-cloud covers exactly the zones of production routes and custom d
   assert.deepEqual([...grant.intendedRoutes].sort(), [...intendedRoutes].sort());
 });
 
+function routeMatchesHost(pattern, hostname) {
+  const host = pattern
+    .replace(/^https?:\/\//i, '')
+    .split('/')[0]
+    .toLowerCase();
+  const target = hostname.toLowerCase();
+  return host.startsWith('*') ? target.endsWith(host.slice(1)) : target === host;
+}
+
+test('staging host comparison handles Cloudflare route schemes and wildcards', () => {
+  const host = 'audit-relay-staging.kiloapps.io';
+  for (const pattern of [
+    'audit-relay-staging.kiloapps.io/*',
+    'https://audit-relay-staging.kiloapps.io/*',
+    'HTTP://AUDIT-RELAY-STAGING.KILOAPPS.IO/*',
+    '*.kiloapps.io/*',
+    '*kiloapps.io/*',
+  ]) {
+    assert.equal(routeMatchesHost(pattern, host), true, pattern);
+  }
+  for (const pattern of ['audit-relay.kiloapps.io/*', '*.cloud-agent.kiloapps.ai/*']) {
+    assert.equal(routeMatchesHost(pattern, host), false, pattern);
+  }
+});
+
 test('ci-deploy-cloud-staging reads only the zones of staging custom domains', () => {
   const policy = load(
     readFileSync(
@@ -4518,14 +4543,12 @@ test('ci-deploy-cloud-staging reads only the zones of staging custom domains', (
     'uts-feed-staging.kiloapps.io',
     'uts-staging.kiloapps.io',
   ]);
-  const productionHosts = workers
+  const productionPatterns = workers
     .flatMap(({ config }) => [...(config.routes ?? []), ...(config.route ? [config.route] : [])])
-    .map(route => (typeof route === 'string' ? route : route.pattern).split('/')[0]);
+    .map(route => (typeof route === 'string' ? route : route.pattern));
   for (const { pattern } of routes) {
     assert.ok(
-      productionHosts.every(host =>
-        host.startsWith('*.') ? !pattern.endsWith(host.slice(1)) : pattern !== host
-      ),
+      productionPatterns.every(productionPattern => !routeMatchesHost(productionPattern, pattern)),
       `${pattern} must not match a production route`
     );
   }

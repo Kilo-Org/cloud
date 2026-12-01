@@ -34,6 +34,12 @@ export function kiloChatTokenIssuer(
   return runtime.KILO_CHAT_TOKEN_ISSUER === 'uts' ? 'uts' : 'legacy';
 }
 
+/**
+ * The legacy HS256 mint, byte-identical to the response main has always served: exactly `token`,
+ * `expiresAt` and `userId`. This is what the Web REST route returns while the switch is off and
+ * what the mobile `kiloChat.getToken` procedure returns at every flag value, so neither grows an
+ * `issuer` member. Only the new Event result and the new UTS Chat result name their issuer.
+ */
 export async function createKiloChatTokenResponse(user: User): Promise<KiloChatTokenResponse> {
   const token = await generateApiToken(
     user,
@@ -41,12 +47,7 @@ export async function createKiloChatTokenResponse(user: User): Promise<KiloChatT
     { expiresIn: KILO_CHAT_TOKEN_TTL_SECONDS }
   );
   const expiresAt = new Date(Date.now() + KILO_CHAT_TOKEN_TTL_SECONDS * 1000).toISOString();
-  return {
-    token,
-    expiresAt,
-    userId: user.id,
-    issuer: 'legacy',
-  } satisfies KiloChatTokenResponse;
+  return { token, expiresAt, userId: user.id } satisfies KiloChatTokenResponse;
 }
 
 /**
@@ -59,7 +60,9 @@ export async function createKiloChatEventServiceTokenResponse(
   user: User
 ): Promise<KiloChatTokenResponse> {
   const response = await createKiloChatTokenResponse(user);
-  return { ...response, chatIssuer: kiloChatTokenIssuer() };
+  // The Event result is a new wire shape, so it names both facts explicitly: the token it carries
+  // (`issuer`) and what the Chat mint would issue in this deployment (`chatIssuer`).
+  return { ...response, issuer: 'legacy', chatIssuer: kiloChatTokenIssuer() };
 }
 
 /**
@@ -101,6 +104,20 @@ function claimsOf(token: string) {
   }
 }
 
+/**
+ * The UTS arm's deliberate fail-closed scope, unchanged by the issuer switch itself:
+ *
+ * A Chat UTS token exists only for a request that carries the *current* scoped browser authority
+ * of this account: `browserSessionFamily === 'uts'`, a web session id and pepper, and a live
+ * `readBrowserAuthority` answer whose family is `uts`, whose subject is the same user, and whose
+ * credential binding matches that session. The NextAuth cookie alone is not authority — an
+ * authenticated standalone session (including a pasted `Authorization: Bearer` and any other
+ * caller without the browser-session facts) is refused `401 uts_session_stale`. This function
+ * never mints the legacy token as a fallback, never widens or derives credentials, and treats an
+ * unreadable authority, a missing setup, a binding mismatch, an ended session, a retryable mint
+ * and every claim mismatch as the refusals above. Changing that boundary is a security decision,
+ * not a Chat issuer change.
+ */
 async function mintUtsKiloChatToken(session: KiloChatSession): Promise<KiloChatTokenIssuance> {
   // `existing`: a live UTS session can still be served, and minted for, while new issuance is off.
   const setup = browserSessionSetup(undefined, undefined, 'existing');

@@ -37,6 +37,8 @@ describe('kiloChat router - getToken', () => {
     }) as jwt.JwtPayload & { kiloUserId: string; tokenSource: string; version: number };
 
     expect(result.userId).toBe(testUser.id);
+    // Mobile keeps main's exact wire shape: token, expiresAt and userId, no issuer members.
+    expect(Object.keys(result).sort()).toEqual(['expiresAt', 'token', 'userId']);
     expect(payload.kiloUserId).toBe(testUser.id);
     expect(payload.tokenSource).toBe('kilo-chat');
     expect(payload.version).toBe(JWT_TOKEN_VERSION);
@@ -58,6 +60,7 @@ describe('kiloChat router - getToken', () => {
         algorithms: ['HS256'],
       }) as jwt.JwtPayload & { kiloUserId: string; tokenSource: string };
       expect(result.userId).toBe(testUser.id);
+      expect(Object.keys(result).sort()).toEqual(['expiresAt', 'token', 'userId']);
       expect(payload.kiloUserId).toBe(testUser.id);
       expect(payload.tokenSource).toBe('kilo-chat');
       expect(mockBrowserSessionSetup).not.toHaveBeenCalled();

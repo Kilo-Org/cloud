@@ -123,6 +123,14 @@ it('mints the Event legacy token with the current Chat issuer hint', async () =>
     issuer: 'legacy',
     chatIssuer: 'uts',
   });
+  // The Event result is the new wire shape: it names the issuer it carries and the Chat hint.
+  expect(Object.keys(response).sort()).toEqual([
+    'chatIssuer',
+    'expiresAt',
+    'issuer',
+    'token',
+    'userId',
+  ]);
   expect(generateApiToken).toHaveBeenCalledWith(
     user,
     { tokenSource: 'kilo-chat' },
@@ -134,7 +142,13 @@ it('with the switch off mints the unchanged legacy token and never reads a sessi
   const result = await issueKiloChatToken(session);
   expect(result.kind).toBe('issued');
   if (result.kind !== 'issued') return;
-  expect(result.response).toMatchObject({ token: 'legacy-token', userId: SUBJECT });
+  // Exact old wire: main's three members, nothing more (no `issuer`, no `chatIssuer`).
+  expect(result.response).toEqual({
+    token: 'legacy-token',
+    expiresAt: result.response.expiresAt,
+    userId: SUBJECT,
+  });
+  expect(Object.keys(result.response).sort()).toEqual(['expiresAt', 'token', 'userId']);
   const expiresAt = Date.parse(result.response.expiresAt);
   expect(expiresAt).toBeGreaterThan(Date.now() + 59 * 60 * 1000);
   expect(generateApiToken).toHaveBeenCalledWith(
@@ -205,6 +219,27 @@ it('refuses a bearer subject that carries no live UTS browser session', async ()
     error: 'uts_session_stale',
     retryAfterSeconds: null,
   });
+  expect(readBrowserAuthority).not.toHaveBeenCalled();
+  expect(mockMint).not.toHaveBeenCalled();
+  expect(generateApiToken).not.toHaveBeenCalled();
+});
+
+it('refuses a standalone authenticated session with no browser-session facts', async () => {
+  process.env[ENV_KEY] = 'uts';
+  // A NextAuth session resolved from its own cookie alone: authenticated, but not the scoped
+  // browser authority this arm requires. It is refused, and nothing is minted in its place.
+  for (const standalone of [
+    { user, cookieHeader: null },
+    { user, cookieHeader: 'next-auth.session-token=legacy' },
+    { user, webSessionId: SID, cookieHeader: null },
+  ] satisfies KiloChatSession[]) {
+    expect(await issueKiloChatToken(standalone)).toEqual({
+      kind: 'refused',
+      status: 401,
+      error: 'uts_session_stale',
+      retryAfterSeconds: null,
+    });
+  }
   expect(readBrowserAuthority).not.toHaveBeenCalled();
   expect(mockMint).not.toHaveBeenCalled();
   expect(generateApiToken).not.toHaveBeenCalled();

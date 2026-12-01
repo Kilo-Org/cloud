@@ -1,9 +1,25 @@
 import { describe, expect, it } from '@jest/globals';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { SecurityConfigForm } from './SecurityConfigForm';
 import {
   buildSecurityConfigFormState,
   buildSecurityConfigSavePayload,
   type SecurityConfigFormState,
 } from './security-config-types';
+
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({}),
+  useSearchParams: () => new URLSearchParams(),
+}));
+jest.mock('@/components/cloud-agent/hooks/useOrganizationModels', () => ({
+  useOrganizationModels: () => ({ modelOptions: [], isLoadingModels: false }),
+}));
+jest.mock('./SecurityAgentContext', () => ({
+  useSecurityAgent: () => ({ trackUiInteraction: jest.fn() }),
+}));
+
+Object.assign(globalThis, { React });
 
 const baseFormState: SecurityConfigFormState = {
   slaConfig: { critical: 15, high: 30, medium: 45, low: 90 },
@@ -49,4 +65,22 @@ describe('SecurityConfigForm config round-trip', () => {
 
     expect(formState.autoRemediationRequireApproval).toBe(true);
   });
+});
+
+it('shows the repository picker before Security Agent is enabled', () => {
+  const html = renderToStaticMarkup(
+    React.createElement(SecurityConfigForm, {
+      initialConfig: buildSecurityConfigFormState(undefined),
+      repositories: [
+        { id: 1, fullName: 'o/r', name: 'r', private: true, dependabotAlerts: 'enabled' },
+      ],
+      viewState: { enabled: false, isSaving: false, isToggling: false },
+      onSave: jest.fn(),
+      onToggleEnabled: jest.fn(),
+    })
+  );
+
+  expect(html).toContain('Repository selection');
+  expect(html).toContain('Search repositories...');
+  expect(html).not.toContain('AI models');
 });

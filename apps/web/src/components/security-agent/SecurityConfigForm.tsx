@@ -447,13 +447,13 @@ export function SecurityConfigForm({
               })
             }
           />
+          <RepositorySection
+            {...stateProps}
+            repositories={repositories}
+            isLoading={isLoadingRepositories}
+          />
           {enabled && (
             <>
-              <RepositorySection
-                {...stateProps}
-                repositories={repositories}
-                isLoading={isLoadingRepositories}
-              />
               <ModelSection
                 {...stateProps}
                 models={securityAgentModelOptions}

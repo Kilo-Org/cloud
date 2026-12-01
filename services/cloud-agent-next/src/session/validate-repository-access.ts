@@ -56,12 +56,15 @@ async function assertGitHubAccess(
     accessPurpose: repository.accessPurpose,
   });
   if (!result.success) {
+    const { reason } = result.error;
     throw new TRPCError({
       code:
-        result.error.reason === 'service_not_configured' || result.error.reason === 'rpc_error'
+        reason === 'service_not_configured' ||
+        reason === 'database_not_configured' ||
+        reason === 'rpc_error'
           ? 'SERVICE_UNAVAILABLE'
           : 'BAD_REQUEST',
-      message: `GitHub repository authorization failed (${result.error.reason})`,
+      message: `GitHub repository authorization failed (${reason})`,
     });
   }
 }

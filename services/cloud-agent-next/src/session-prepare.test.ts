@@ -968,6 +968,39 @@ describe('prepareSession endpoint', () => {
     expect(doStub.admitSubmittedMessage).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['repository_not_installed', 'BAD_REQUEST'],
+    ['database_not_configured', 'SERVICE_UNAVAILABLE'],
+  ] as const)(
+    'rejects unpinned webhook preparation on %s before registration',
+    async (reason, code) => {
+      const doStub = createMockDOStub();
+      const authorize = vi.fn().mockResolvedValue({ success: false, reason });
+      const caller = appRouter.createCaller(
+        createInternalApiContext({ doStub, getTokenForRepo: authorize })
+      );
+
+      await expect(
+        caller.prepareSession({
+          prompt: 'Run the webhook task',
+          mode: 'code',
+          model: 'claude-3',
+          githubRepo: 'acme/repo',
+          autoInitiate: true,
+          createdOnPlatform: 'webhook',
+        })
+      ).rejects.toMatchObject({
+        code,
+        message: `GitHub repository authorization failed (${reason})`,
+      });
+
+      expect(createCliSessionMock).not.toHaveBeenCalled();
+      expect(selectControlPlaneSandboxMock).not.toHaveBeenCalled();
+      expect(doStub.registerSessionFromMetadata).not.toHaveBeenCalled();
+      expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
+    }
+  );
+
   it('registers GitLab repository metadata without caller gitToken', async () => {
     const doStub = createMockDOStub();
     const caller = appRouter.createCaller(createInternalApiContext({ doStub }));

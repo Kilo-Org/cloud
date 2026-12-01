@@ -201,7 +201,6 @@ describe('the secrets copier table for the Workers that read STS', () => {
           'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
           'CODE_REVIEW_WORKER_AUTH_TOKEN',
         ],
-        additionalGrants: ['CALLBACK_TOKEN_SECRET', 'BACKEND_AUTH_TOKEN'],
         plainBindings: {
           CODE_REVIEW_CALLBACK_TOKEN_SECRET: 'CALLBACK_TOKEN_SECRET',
           CODE_REVIEW_WORKER_AUTH_TOKEN: 'BACKEND_AUTH_TOKEN',

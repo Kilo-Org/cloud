@@ -478,7 +478,7 @@ export async function forwardResolvedScmCapability(
   if (!result || 'rejected' in result) {
     if (capability.provider === 'github') await request.body?.cancel().catch(() => undefined);
     if (!result) return unavailable();
-    return taskAuthorization
+    return taskAuthorization && result.rejected !== 'source_unavailable'
       ? new Response('GitHub request is outside the task policy', { status: 403 })
       : unavailable();
   }

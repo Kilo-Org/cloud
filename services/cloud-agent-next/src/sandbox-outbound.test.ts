@@ -712,11 +712,12 @@ describe('handleManagedScmOutbound', () => {
     };
     const action = result.objects[0].actions.download;
     expect(action.header.Authorization).toBe(`Bearer ${CAPABILITY}`);
-    const denied = await handleOutbound(
+    const unavailable = await handleOutbound(
       new Request(action.href, { headers: action.header }),
       createEnv(redeem)
     );
-    expect(denied.status).toBe(403);
+    expect(unavailable.status).toBe(502);
+    expect(await unavailable.text()).toBe('GitHub authorization unavailable');
     expect(forward).toHaveBeenCalledOnce();
     expect(redeem).toHaveBeenLastCalledWith({
       capability: CAPABILITY,
@@ -960,6 +961,30 @@ describe('handleManagedScmOutbound', () => {
     expect(rejected.status).toBe(403);
     expect(thrown.status).toBe(502);
     expect(forward).not.toHaveBeenCalled();
+  });
+
+  it('returns 502 without forwarding during a temporary GitHub redemption failure', async () => {
+    const redeem = vi
+      .fn()
+      .mockResolvedValueOnce({ success: false, reason: 'source_unavailable' })
+      .mockResolvedValueOnce({ success: true, authorization: REDEEMED_GIT_AUTHORIZATION });
+    const forward = vi.fn().mockResolvedValue(new Response('forwarded'));
+    vi.stubGlobal('fetch', forward);
+    const env = createEnv(redeem);
+    const request = () =>
+      new Request('https://github.com/o/r.git/info/refs?service=git-upload-pack', {
+        headers: { Authorization: basicCredential(CAPABILITY) },
+      });
+
+    const unavailable = await handleOutbound(request(), env);
+    expect(unavailable.status).toBe(502);
+    expect(await unavailable.text()).toBe('GitHub authorization unavailable');
+    expect(forward).not.toHaveBeenCalled();
+
+    const recovered = await handleOutbound(request(), env);
+    expect(recovered.status).toBe(200);
+    expect(redeem).toHaveBeenCalledTimes(2);
+    expect(forward).toHaveBeenCalledOnce();
   });
 });
 
@@ -1613,9 +1638,12 @@ describe('handleManagedScmOutbound control-plane aliases', () => {
     }
   );
 
-  it.each(['repository_mismatch', 'source_unavailable'])(
+  it.each([
+    ['repository_mismatch', 403, 'GitHub request is outside the task policy'],
+    ['source_unavailable', 502, 'GitHub authorization unavailable'],
+  ])(
     'does not forward GitHub bytes when redemption fails with %s',
-    async reason => {
+    async (reason, status, message) => {
       const { env, resolveCredential, redemptions, forward } = fixture();
       const credential = createControlPlaneCredential('sbx_1', 'github');
       resolveCredential.mockResolvedValue({ credential: CAPABILITY });
@@ -1630,8 +1658,8 @@ describe('handleManagedScmOutbound control-plane aliases', () => {
         env
       );
 
-      expect(response.status).toBe(403);
-      expect(await response.text()).toBe('GitHub request is outside the task policy');
+      expect(response.status).toBe(status);
+      expect(await response.text()).toBe(message);
       expect(redemptions.github).toHaveBeenCalledOnce();
       expect(forward).not.toHaveBeenCalled();
       expect(logging.logger.withFields).toHaveBeenCalledWith(

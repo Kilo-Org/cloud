@@ -5016,7 +5016,7 @@ describe('User', () => {
       expect(await db.select().from(deleted_user_email_tombstones)).toEqual([tombstone]);
     });
 
-    it('should delete auth providers', async () => {
+    it('deletes auth providers and their import proof', async () => {
       const user = await insertTestUser();
       await db.insert(user_auth_provider).values({
         kilo_user_id: user.id,
@@ -5024,6 +5024,16 @@ describe('User', () => {
         provider_account_id: `google-${user.id}`,
         email: user.google_user_email,
         avatar_url: user.google_user_image_url,
+        uts_import_proof: {
+          provider: 'google',
+          providerAccountId: `google-${user.id}`,
+          subject: `google-${user.id}`,
+          issuer: 'https://accounts.google.com',
+          clientId: 'local-google-registration',
+          verifiedEmail: user.google_user_email,
+          googleHostedDomain: null,
+          observedAt: new Date().toISOString(),
+        },
       });
 
       await softDeleteUser(user.id);

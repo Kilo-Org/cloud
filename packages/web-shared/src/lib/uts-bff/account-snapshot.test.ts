@@ -179,7 +179,10 @@ it.each(['workos', 'openai'] as const)(
   async provider => {
     const user = await insertTestUser({ account_deletion_requested_at: new Date().toISOString() });
     try {
-      expect(await loadUtsAccountSnapshot(user.id)).toEqual({ outcome: 'no_available_account' });
+      expect(await loadUtsAccountSnapshot(user.id)).toEqual({
+        outcome: 'no_available_account',
+        reason: 'account_deleting',
+      });
       await db
         .update(kilocode_users)
         .set({ account_deletion_requested_at: null })
@@ -192,7 +195,10 @@ it.each(['workos', 'openai'] as const)(
         email: user.google_user_email,
         avatar_url: '',
       });
-      expect(await loadUtsAccountSnapshot(user.id)).toEqual({ outcome: 'unsupported_snapshot' });
+      expect(await loadUtsAccountSnapshot(user.id)).toEqual({
+        outcome: 'unsupported_snapshot',
+        reason: 'provider_not_approved',
+      });
     } finally {
       await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
       await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
@@ -269,6 +275,110 @@ it.each([null, hosted_domain_specials.non_workspace_google_account])(
           ]),
         },
       });
+    } finally {
+      await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+    }
+  }
+);
+
+it.each([
+  [
+    'GitHub verified primary',
+    'github',
+    'exact+login@example.test',
+    null,
+    'exact+login@example.test',
+    undefined,
+    true,
+  ],
+  [
+    'GitHub distinct alias',
+    'github',
+    'exact+login@example.test',
+    null,
+    'exact@example.test',
+    undefined,
+    false,
+  ],
+  [
+    'Discord verified mailbox',
+    'discord',
+    'exact+login@example.test',
+    null,
+    'exact+login@example.test',
+    undefined,
+    true,
+  ],
+  ['Google legacy Gmail', 'google', 'exact+login@gmail.com', null, undefined, undefined, true],
+  ['Google fresh negative', 'google', 'exact+login@gmail.com', null, null, null, false],
+  [
+    'Google fresh Workspace',
+    'google',
+    'exact+login@example.test',
+    null,
+    'exact+login@example.test',
+    'example.test',
+    true,
+  ],
+  [
+    'Google Workspace lost hd',
+    'google',
+    'exact+login@example.test',
+    'example.test',
+    'exact+login@example.test',
+    null,
+    false,
+  ],
+] as const)(
+  'matches only current method-bound mailbox evidence: %s',
+  async (_label, provider, email, hostedDomain, verifiedEmail, googleHostedDomain, eligible) => {
+    const user = await insertTestUser({ google_user_email: email });
+    const subject = '9001';
+    const proof =
+      verifiedEmail === undefined
+        ? null
+        : {
+            provider,
+            providerAccountId: subject,
+            subject,
+            issuer: 'https://provider.example.test',
+            clientId: 'local-registration',
+            observedAt: new Date().toISOString(),
+            verifiedEmail,
+            ...(provider === 'google' ? { googleHostedDomain } : {}),
+          };
+    try {
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: user.id,
+        provider,
+        provider_account_id: subject,
+        email,
+        hosted_domain: hostedDomain,
+        avatar_url: '',
+        uts_import_proof: proof,
+      });
+      const source = await loadUtsAccountSnapshot(user.id);
+      if (eligible) {
+        expect(source).toMatchObject({
+          outcome: 'snapshot',
+          snapshot: {
+            primary_email: email,
+            verified_identities: [{ provider, provider_subject: subject, verified_email: email }],
+          },
+        });
+        if (proof !== null) {
+          await db
+            .update(user_auth_provider)
+            .set({
+              uts_import_proof: { ...proof, providerAccountId: 'different-subject' },
+            })
+            .where(eq(user_auth_provider.kilo_user_id, user.id));
+          expect((await loadUtsAccountSnapshot(user.id)).outcome).toBe('unverified_primary_email');
+        }
+      } else {
+        expect(source.outcome).toBe('unverified_primary_email');
+      }
     } finally {
       await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
       await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));

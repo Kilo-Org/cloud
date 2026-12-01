@@ -9,6 +9,10 @@ import type { CreateOrUpdateUserArgs, CreateOrUpdateUserTrackingContext } from '
 import { createOrUpdateUser, findAndSyncExistingUser } from '@/lib/user';
 import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
 import { scheduleNewSignInCheck } from '@/lib/auth/new-sign-in-check';
+import {
+  observeUtsAuthMethod,
+  recordAcceptedUtsAccountImport,
+} from '@/lib/auth/uts-account-import';
 import { claimWebSignInDevice } from '@/lib/auth/web-sign-in-device';
 import type { NextAuthOptions, Account, User as NextUser, Profile } from 'next-auth';
 import NextAuth from 'next-auth';
@@ -704,15 +708,9 @@ export function githubEmailsProveOwnership(payload: unknown, email: string): boo
   return parsed.data.some(entry => entry.verified && entry.email.trim().toLowerCase() === target);
 }
 
-/**
- * Reads the GitHub verified flag for the address the sign-in uses. Any
- * failure is a non-proof: the sign-in then falls back to the pending-link
- * refusal instead of auto-linking.
- */
-export async function fetchGitHubEmailVerified(
-  accessToken: string,
-  email: string
-): Promise<boolean> {
+const githubCallbackEmails = new WeakMap<Account, Promise<unknown>>();
+
+async function fetchGitHubEmails(accessToken: string): Promise<unknown> {
   try {
     const response = await fetch('https://api.github.com/user/emails', {
       headers: {
@@ -721,12 +719,25 @@ export async function fetchGitHubEmailVerified(
       },
       signal: AbortSignal.timeout(5000),
     });
-    if (!response.ok) return false;
-    const payload: unknown = await response.json();
-    return githubEmailsProveOwnership(payload, email);
+    if (!response.ok) return undefined;
+    return await response.json();
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+function githubEmailsForCallback(account: Account): Promise<unknown> {
+  if (!account.access_token) return Promise.resolve(undefined);
+  let emails = githubCallbackEmails.get(account);
+  if (!emails) {
+    emails = fetchGitHubEmails(account.access_token);
+    githubCallbackEmails.set(account, emails);
+  }
+  return emails;
+}
+
+async function githubCallbackProvesEmail(account: Account, email: string): Promise<boolean> {
+  return githubEmailsProveOwnership(await githubEmailsForCallback(account), email);
 }
 
 /**
@@ -734,7 +745,7 @@ export async function fetchGitHubEmailVerified(
  * rule is the provider-asserted `email_verified` claim (Apple delivers the
  * string "true"). Discord carries the same fact in its typed `verified`
  * field. GitHub has no such claim in its profile; its proof comes from
- * `/user/emails` via `fetchGitHubEmailVerified`. GitLab emits the standard
+ * `/user/emails` via `githubCallbackProvesEmail`. GitLab emits the standard
  * `email_verified` claim from its OIDC provider, so the generic rule already
  * covers it.
  */
@@ -1536,6 +1547,12 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
                 kind: 'explicit_link',
                 identity: accountInfo,
                 emailCodeAllowed: false,
+                utsImportObservation: await observeUtsAuthMethod(
+                  accountInfo,
+                  account,
+                  profile,
+                  () => githubEmailsForCallback(account)
+                ),
               });
               await setPendingLinkCookie(created.secret);
               decision = { outcome: 'deferred' };
@@ -1652,8 +1669,8 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
                 (providers.length === 0 ||
                   hasVerifiedPrimaryAddress(collision.google_user_email, providers))
               ) {
-                githubMailboxProof = await fetchGitHubEmailVerified(
-                  account.access_token,
+                githubMailboxProof = await githubCallbackProvesEmail(
+                  account,
                   accountInfo.google_user_email
                 );
               }
@@ -1663,6 +1680,9 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
             account: accountInfo,
             verifiedEmail,
             githubMailboxProof,
+            utsImportObservation: await observeUtsAuthMethod(accountInfo, account, profile, () =>
+              githubEmailsForCallback(account)
+            ),
             returnPath: legacyBrowserReturnPath(
               await readCallbackUrlCookie(),
               attempt.request.nextUrl.origin
@@ -1882,11 +1902,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         const oauthProvesEmailOwnership = profileProvesEmailOwnership(profile, account.provider);
         const githubEmailProof =
           account.provider === 'github' && account.access_token
-            ? fetchGitHubEmailVerified.bind(
-                null,
-                account.access_token,
-                accountInfo.google_user_email
-              )
+            ? githubCallbackProvesEmail.bind(null, account, accountInfo.google_user_email)
             : undefined;
         const autoLinkToExistingUser = isEmailAuth || isFakeLogin || oauthProvesEmailOwnership;
         if (isAccountLinking) {
@@ -1943,11 +1959,18 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
               );
 
         if (result.success === false) {
-          if (result.error === 'DIFFERENT-OAUTH' && !isAccountLinking) {
+          if (
+            result.error === 'DIFFERENT-OAUTH' &&
+            !isAccountLinking &&
+            !result.providerAlreadyPresent
+          ) {
             const created = await createPendingLinkForDifferentOAuth(
               accountInfo,
               result,
-              redirectContext.callbackPath ?? null
+              redirectContext.callbackPath ?? null,
+              await observeUtsAuthMethod(accountInfo, account, profile, () =>
+                githubEmailsForCallback(account)
+              )
             );
             if (created) {
               await setPendingLinkCookie(created.secret);
@@ -2024,6 +2047,10 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
               await persistOpenAiChatGptConnection(result.user.id, account, profile, owner);
             }
           }
+          const linked = accountInfo;
+          await recordAcceptedUtsAccountImport(result.user.id, linked, () =>
+            observeUtsAuthMethod(linked, account, profile, () => githubEmailsForCallback(account))
+          );
           decision = { outcome: 'success' };
           if (openAiLink?.kind === 'connect' && browserAttempt?.returnPath)
             return browserAttempt.returnPath;
@@ -2169,6 +2196,10 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
               headers: webSignIn.headers,
             });
           }
+          const signedIn = accountInfo;
+          await recordAcceptedUtsAccountImport(existingUser.id, signedIn, () =>
+            observeUtsAuthMethod(signedIn, account, profile, () => githubEmailsForCallback(account))
+          );
         }
       } catch (error) {
         captureException(error, {

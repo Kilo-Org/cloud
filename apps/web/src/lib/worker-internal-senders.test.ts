@@ -583,15 +583,30 @@ describe.each(EDGES.filter(edge => edge.variable === 'SECURITY_SYNC_SENDER_AUTH'
       expect(headers.has('authorization')).toBe(false);
     });
 
-    test('an unexpected production origin is refused before mint or fetch', async () => {
-      mockFetch.mockImplementation(async () => edge.answer());
-      const call = await load(edge, 'sts', SECRET, {
-        SECURITY_SYNC_WORKER_URL: 'https://security-sync.test.example.com',
-      });
+    test.each([
+      ['an unexpected origin', 'https://security-sync.test.example.com'],
+      ['a path', `${URLS.SECURITY_SYNC_WORKER_URL}/extra`],
+      ['a query', `${URLS.SECURITY_SYNC_WORKER_URL}?extra=1`],
+      ['a fragment', `${URLS.SECURITY_SYNC_WORKER_URL}#extra`],
+      ['userinfo', 'https://user:pass@security-sync.kilosessions.ai'],
+    ])('refuses %s in production before mint or fetch', async (_kind, url) => {
+      const call = await load(edge, 'sts', SECRET, { SECURITY_SYNC_WORKER_URL: url });
       await edge.expectFailure(call(), 'refused');
 
       expect(mockMint).not.toHaveBeenCalled();
       expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    test('a trailing slash still sends to exactly the command path', async () => {
+      mockFetch.mockImplementation(async () => edge.answer());
+      const call = await load(edge, 'sts', SECRET, {
+        SECURITY_SYNC_WORKER_URL: `${URLS.SECURITY_SYNC_WORKER_URL}/`,
+      });
+      await call();
+
+      expect(mockMint).toHaveBeenCalledTimes(1);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(String(mockFetch.mock.calls[0]?.[0])).toBe(edge.url);
     });
   }
 );

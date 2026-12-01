@@ -30,15 +30,17 @@ export type SecurityWorkerSender = { sender: ServiceSenderAuth; variable: string
 
 const securitySyncIsProduction =
   process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
+const securitySyncOrigin = 'https://security-sync.kilosessions.ai';
 const securitySyncUrl =
-  securitySyncIsProduction &&
-  SECURITY_SYNC_SENDER_AUTH === 'sts' &&
-  URL.parse(SECURITY_SYNC_WORKER_URL)?.origin !== 'https://security-sync.kilosessions.ai'
-    ? ''
+  securitySyncIsProduction && SECURITY_SYNC_SENDER_AUTH === 'sts'
+    ? SECURITY_SYNC_WORKER_URL === securitySyncOrigin ||
+      SECURITY_SYNC_WORKER_URL === `${securitySyncOrigin}/`
+      ? securitySyncOrigin
+      : ''
     : SECURITY_SYNC_WORKER_URL;
 
 /** Production STS is opt-in; legacy remains the default and the rollback. */
-export const SECURITY_SYNC_WORKER_SENDER: SecurityWorkerSender = {
+export const SECURITY_SYNC_WORKER_SENDER = {
   sender: resolveServiceSenderAuth({
     auth: SECURITY_SYNC_SENDER_AUTH,
     url: securitySyncUrl,
@@ -46,7 +48,8 @@ export const SECURITY_SYNC_WORKER_SENDER: SecurityWorkerSender = {
   }),
   variable: 'SECURITY_SYNC_SENDER_AUTH',
   label: 'security sync worker client',
-};
+  url: securitySyncUrl,
+} satisfies SecurityWorkerSender & { url: string };
 
 /**
  * `SECURITY_AUTO_ANALYSIS_SENDER_AUTH`: `legacy` (also when unset) sends the internal API secret in

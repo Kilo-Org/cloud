@@ -172,6 +172,7 @@ export type SignInChoices = {
   email: { turnstileSiteKey: string | null } | null;
   /** Whether the page offers SSO, which starts with the user's work address. */
   sso: boolean;
+  guidedPreviousSignIn?: boolean;
   /**
    * The device page's sign-in, or null for any other. Its email form posts the tab's code from a
    * link (`device_code`), and `handoff` gives a continuation's code to the tab
@@ -203,7 +204,7 @@ export function signInPage(choices: SignInChoices): Response {
     `<div class="stack" data-passkey>
 <p>Use a passkey saved for your Kilo account.</p>
 <button type="button" id="passkey-sign-in"${passkeyStyle}>Sign in with a passkey</button>
-</div>`,
+${choices.guidedPreviousSignIn ? `<form id="previous-sign-in" method="post" action="/signin/guided/previous" hidden><input type="hidden" name="return_to" value="${returnTo}"><button type="submit" class="button-outline">Use previous sign-in</button></form>\n` : ''}</div>`,
   ];
   if (choices.providers.length > 0) {
     parts.push(

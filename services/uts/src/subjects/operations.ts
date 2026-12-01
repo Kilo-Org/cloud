@@ -3,6 +3,10 @@ import {
   type AccountImportRequest,
   type AppUserCreatedEvent,
   type AuthorityAnswer,
+  type AuthorityHoldAction,
+  type AuthorityHoldAnswer,
+  AuthorityHoldPrepareSchema,
+  AuthorityHoldReferenceSchema,
   type AuthorityKind,
   CredentialRemovalRequestSchema,
   EmailSyncRequestSchema,
@@ -114,6 +118,7 @@ export async function runSubjectOperation(
 export type ImportResult =
   | AccountImportAnswer
   | { outcome: 'invalid_request' }
+  | { outcome: 'not_ready' }
   | { outcome: 'unavailable'; retryAfterSeconds: number };
 
 /** Seconds an import waits for the SSO sync it needs. */
@@ -168,7 +173,8 @@ async function syncOf(
   deps: SubjectDeps,
   kind: AuthorityKind,
   body: unknown,
-  workload: string
+  workload: string,
+  revokeEmailAccess: boolean
 ): Promise<{ operationId: string; row: SyncRow } | null> {
   const caller = { environment: deps.environment, workload };
   switch (kind) {
@@ -191,6 +197,7 @@ async function syncOf(
           sourceVersion: request.source_version,
           subject: request.subject,
           primaryEmail: request.primary_email,
+          revokeEmailAccess,
         })
       );
       return { operationId: request.operation_id, row };
@@ -238,11 +245,12 @@ export async function runAuthoritySync(
   deps: SubjectDeps,
   kind: AuthorityKind,
   body: unknown,
-  workload: string
+  workload: string,
+  revokeEmailAccess = false
 ): Promise<AuthorityResult> {
   let synced;
   try {
-    synced = await syncOf(deps, kind, body, workload);
+    synced = await syncOf(deps, kind, body, workload, revokeEmailAccess);
   } catch (error) {
     const failure = storeFailure(error, `authority.${kind}`);
     return failure.kind === 'invalid_request'
@@ -258,9 +266,43 @@ export async function runAuthoritySync(
     return { outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS };
   }
   if (row.outcome === 'refused') {
-    return { outcome: 'refused', error: row.error, operation_id: operationId };
+    return { outcome: 'refused', error: row.error, operation_id: operationId,
+      ...(row.mailboxAction === undefined ? {} : { mailbox_action: row.mailboxAction }) };
   }
-  return { outcome: row.outcome, operation_id: operationId };
+  return { outcome: row.outcome, operation_id: operationId,
+    ...(row.mailboxAction === undefined ? {} : { mailbox_action: row.mailboxAction }) };
+}
+
+export async function runAuthorityHold(
+  deps: SubjectDeps,
+  action: AuthorityHoldAction,
+  body: unknown,
+  workload: string
+): Promise<
+  | AuthorityHoldAnswer
+  | { outcome: 'invalid_request' }
+  | { outcome: 'unavailable'; retryAfterSeconds: number }
+> {
+  const caller = { environment: deps.environment, workload };
+  try {
+    if (action === 'prepare') {
+      const parsed = AuthorityHoldPrepareSchema.safeParse(body);
+      if (!parsed.success) return { outcome: 'invalid_request' };
+      return await deps.subjects(store =>
+        store.authorityHold({ ...caller, action, request: parsed.data })
+      );
+    }
+    const parsed = AuthorityHoldReferenceSchema.safeParse(body);
+    if (!parsed.success) return { outcome: 'invalid_request' };
+    return await deps.subjects(store =>
+      store.authorityHold({ ...caller, action, request: parsed.data })
+    );
+  } catch (error) {
+    const failure = storeFailure(error, 'authority.hold');
+    return failure.kind === 'invalid_request'
+      ? { outcome: 'invalid_request' }
+      : { outcome: 'unavailable', retryAfterSeconds: failure.retryAfterSeconds };
+  }
 }
 
 export type AppEventsResult =

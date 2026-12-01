@@ -6,7 +6,7 @@ import {
   drainUtsAccounts,
   type SendUtsImport,
 } from '@kilocode/web-shared/lib/uts-bff/account-import-drain';
-import { scanUtsAccounts } from '@kilocode/web-shared/lib/uts-bff/account-import-scan';
+import { scanUtsAccountPages } from '@kilocode/web-shared/lib/uts-bff/account-import-scan';
 import {
   buildScheduledJobFailureEvent,
   buildScheduledJobSuccessEvent,
@@ -18,17 +18,22 @@ import {
 export function createUtsAccountImportCron({
   config,
   send,
+  authorityReady,
 }: {
   config: () => UtsImportConfig;
   send: SendUtsImport;
+  authorityReady: (deadline: AbortSignal) => Promise<boolean>;
 }) {
   return async (request: Request) => {
+    const { scan, drain } = config();
+    if (scan === null && drain === null) {
+      return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
+    }
     const secret = await readServerSecret('CRON_SECRET').catch(() => '');
     if (!isCronAuthorizationValid(request.headers.get('authorization'), secret)) {
       return Response.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { scan, drain } = config();
     const run = createScheduledJobRun({
       jobName: 'web.uts_account_import',
       environment: process.env.VERCEL_ENV,
@@ -40,9 +45,10 @@ export function createUtsAccountImportCron({
     const deadline = AbortSignal.timeout(45_000);
     try {
       if (scan !== null) {
-        const page = await scanUtsAccounts(scan, AbortSignal.timeout(20_000));
+        const page = await scanUtsAccountPages(scan, AbortSignal.timeout(20_000));
         Object.assign(metadata, {
           scan_state: page.state,
+          scan_pages: page.pages,
           candidate_count: page.candidates,
           eligible_count: page.eligible,
           queued_count: page.queued,
@@ -51,10 +57,14 @@ export function createUtsAccountImportCron({
           metadata[`scan_refusal_${reason}`] = count;
       }
       if (drain !== null) {
-        const { refusals, ...counts } = await drainUtsAccounts(drain, send, deadline);
-        Object.assign(metadata, counts);
-        for (const [reason, count] of Object.entries(refusals))
-          metadata[`drain_refusal_${reason}`] = count;
+        const allowed = drain.mode === 'canary' || (await authorityReady(deadline));
+        if (drain.mode === 'all') metadata.drain_authority_ready = allowed;
+        if (allowed) {
+          const { refusals, ...counts } = await drainUtsAccounts(drain, send, deadline);
+          Object.assign(metadata, counts);
+          for (const [reason, count] of Object.entries(refusals))
+            metadata[`drain_refusal_${reason}`] = count;
+        }
       }
       emitScheduledJobEvent(buildScheduledJobSuccessEvent(run, metadata));
       return Response.json(metadata, { headers: { 'Cache-Control': 'no-store' } });

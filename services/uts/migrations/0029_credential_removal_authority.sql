@@ -322,6 +322,31 @@ BEGIN
 END
 $$;
 
+-- Sign-in and step-up take the same account-before-passkey order as removal. A passkey
+-- that disappeared while waiting cannot update its counter or authorize a session.
+CREATE OR REPLACE FUNCTION uts.use_passkey(
+  p_passkey_id uuid, p_account_id text, p_previous_count bigint,
+  p_new_count bigint, p_backed_up boolean
+) RETURNS text
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  owner_account text;
+  updated_account text;
+BEGIN
+  SELECT passkey.account_id INTO owner_account FROM uts.passkey_credentials AS passkey
+  WHERE passkey.id = p_passkey_id AND (p_account_id IS NULL OR passkey.account_id = p_account_id);
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  PERFORM 1 FROM uts.accounts AS account WHERE account.id = owner_account FOR NO KEY UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  UPDATE uts.passkey_credentials AS passkey
+  SET sign_count = p_new_count, backed_up = p_backed_up AND passkey.backup_eligible, last_used_at = now()
+  WHERE passkey.id = p_passkey_id AND passkey.account_id = owner_account AND passkey.sign_count = p_previous_count
+  RETURNING passkey.account_id INTO updated_account;
+  RETURN updated_account;
+END
+$$;
+
 CREATE FUNCTION uts.has_usable_sign_in_method(p_subject text, p_email text) RETURNS boolean
 LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp
 AS $$
@@ -548,7 +573,7 @@ REVOKE EXECUTE ON FUNCTION uts.sync_primary_email_rows(text, uuid, text, text, t
 
 CREATE FUNCTION uts.sync_primary_email(
   p_environment text, p_operation_id uuid, p_subject text, p_primary_email text,
-  p_actor text, p_workload text, p_source_version bigint
+  p_actor text, p_workload text, p_source_version bigint, p_revoke_email_access boolean DEFAULT false
 ) RETURNS TABLE (outcome text, error text, feed_entries jsonb)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
@@ -558,7 +583,15 @@ DECLARE
   removes_method boolean;
   recovery_required boolean;
   ended integer;
+  ended_grants integer := 0;
+  item record;
 BEGIN
+  IF p_revoke_email_access IS NOT TRUE THEN
+    RETURN QUERY SELECT result.outcome, result.error, '[]'::jsonb
+    FROM uts.sync_primary_email_rows(p_environment, p_operation_id, p_subject, p_primary_email,
+      p_actor, p_workload, p_source_version) AS result;
+    RETURN;
+  END IF;
   PERFORM uts.require_inputs('uts.sync_primary_email',
     num_nulls(p_environment, p_operation_id, p_subject, p_primary_email, p_actor, p_workload, p_source_version) = 0);
   PERFORM uts.lock_subject(p_subject);
@@ -608,13 +641,29 @@ BEGIN
         ON CONFLICT ON CONSTRAINT revocations_kind_subject_key DO NOTHING
       )
       SELECT count(*)::integer INTO ended FROM revoked;
+      FOR item IN
+        SELECT credential.id FROM uts.refresh_grants AS credential
+        JOIN uts.device_sessions AS session ON session.id = credential.device_session_id
+        WHERE credential.account_id = p_subject AND credential.status = 'active'
+          AND session.amr && ARRAY['email_link', 'email_code']::uts.auth_method[]
+        ORDER BY credential.parent_grant_id NULLS FIRST, credential.id
+      LOOP
+        IF uts.end_grant('first_party', item.id, 'scim_mailbox_move') IS NOT NULL THEN
+          ended_grants := ended_grants + 1;
+        END IF;
+      END LOOP;
+      UPDATE uts.device_sessions AS session
+      SET status = 'revoked', revoked_at = now(), revoke_reason = 'scim_mailbox_move'
+      WHERE session.account_id = p_subject AND session.status = 'active'
+        AND session.amr && ARRAY['email_link', 'email_code']::uts.auth_method[];
     END IF;
     feed_entries := uts.feed_entries_of_statement();
     UPDATE uts.subject_operations AS stored SET feed_entries = sync_primary_email.feed_entries,
       credential_recovery_required = recovery_required WHERE stored.operation_id = p_operation_id;
     PERFORM uts.write_workload_audit_event(p_environment, 'ai.kilo.uts.primary_email.sessions_revoked',
       3002, 2, p_subject, p_workload, jsonb_build_object('operationId', p_operation_id,
-        'endedEmailSessions', ended, 'recoveryRequired', recovery_required));
+        'endedEmailSessions', ended, 'endedEmailDeviceGrants', ended_grants,
+        'recoveryRequired', recovery_required));
   END IF;
   RETURN NEXT;
 END
@@ -623,7 +672,7 @@ $$;
 GRANT EXECUTE ON FUNCTION
   uts.import_account(text, text, text, text, uts.account_status, jsonb, jsonb, jsonb, text, bigint),
   uts.import_account_guarded(text, text, text, text, uts.account_status, jsonb, jsonb, jsonb, text, bigint),
-  uts.sync_primary_email(text, uuid, text, text, text, text, bigint),
+  uts.sync_primary_email(text, uuid, text, text, text, text, bigint, boolean),
   uts.sync_credential_removal(text, uuid, text, jsonb, text, text, bigint),
   uts.sync_sso_organization(text, uuid, uuid, text, text[], text[], uts.sso_enforcement, text, text, bigint),
   uts.apply_subject_operation(text, uuid, uts.subject_operation, text, text, text, text, bigint)

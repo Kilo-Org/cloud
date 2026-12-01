@@ -269,6 +269,56 @@ try {
   });
   assert.equal(later.status, 200);
 
+  const pausedSubject = `mailbox-move-paused:${randomUUID()}`;
+  const pausedEmail = `${randomUUID()}@example.test`;
+  await expectImport(
+    {
+      ...snapshot,
+      app_user_id: pausedSubject,
+      primary_email: pausedEmail,
+      verified_identities: [
+        {
+          provider: 'email',
+          provider_subject: pausedEmail,
+          verified_email: pausedEmail,
+          workos_connection_id: null,
+          linked_at: '2025-01-02T03:04:05Z',
+        },
+      ],
+    },
+    { outcome: 'imported', account_id: pausedSubject }
+  );
+  await admin.query(
+    `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
+     VALUES ($1, $2, now(), '{email_code}', now() + interval '1 day', now() + interval '2 days')`,
+    [pausedSubject, randomBytes(32)]
+  );
+  const pausedOperation = randomUUID();
+  const pausedNewEmail = `${randomUUID()}@example.test`;
+  assert.deepEqual(
+    await post(
+      `${UTS_AUTHORITY_PATH_PREFIX}email`,
+      {
+        operation_id: pausedOperation,
+        subject: pausedSubject,
+        actor: 'system:e2e',
+        source_version: 4,
+        primary_email: pausedNewEmail,
+      },
+      { url: disabled }
+    ),
+    { status: 200, retry: null, body: { outcome: 'applied', operation_id: pausedOperation } }
+  );
+  const pausedOutcome = await admin.query(
+    `SELECT account.primary_email, account.status::text, session.status::text AS session_status
+     FROM uts.accounts AS account JOIN uts.browser_sessions AS session ON session.account_id = account.id
+     WHERE account.id = $1`,
+    [pausedSubject]
+  );
+  assert.deepEqual(pausedOutcome.rows, [
+    { primary_email: pausedNewEmail, status: 'active', session_status: 'active' },
+  ]);
+
   const domain = `company-${randomUUID()}.example.test`;
   assert.equal(
     (

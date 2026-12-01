@@ -190,13 +190,16 @@ async function routeResponse(
   route: RoutedRoute,
   body: unknown,
   deps: SubjectDeps,
-  workload: string
+  workload: string,
+  revokeEmailAccess: boolean
 ): Promise<Response> {
   switch (route.kind) {
     case 'operation':
       return operationResponse(await runSubjectOperation(deps, route.operation, body, workload));
     case 'authority':
-      return authorityResponse(await runAuthoritySync(deps, route.authority, body, workload));
+      return authorityResponse(
+        await runAuthoritySync(deps, route.authority, body, workload, revokeEmailAccess)
+      );
     case 'events_read': {
       const parsed = AppEventsReadRequestSchema.safeParse(body);
       if (!parsed.success) return invalidRequest();
@@ -279,5 +282,11 @@ export async function handleInternalRequest(
       )
     );
   }
-  return await routeResponse(route, body, deps.subjects, check.workload);
+  return await routeResponse(
+    route,
+    body,
+    deps.subjects,
+    check.workload,
+    deps.credentialRemovalEnabled === true
+  );
 }

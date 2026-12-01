@@ -1460,9 +1460,11 @@ one legacy identity or passkey, not all methods on the account. An import that c
 subject must carry the exact original Web subject as `legacy_provider_subject` alongside the
 verified replacement. Imports older than a credential removal are stale; an import at the same
 version cannot carry the removed method. A removal of an already imported method revokes the
-account's sessions and user credentials and sends the usual sign-in-method notice. An email sync
-that removes the old email method revokes email-origin browser sessions without waiting for the
-removal event. Other methods keep their original cooling-off times. A current snapshot with no
+account's sessions and user credentials and sends the usual sign-in-method notice. With the same
+switch on, an email sync that removes the old email method revokes email-origin browser and
+device sessions and their refresh access without waiting for the removal event. When off, email
+sync keeps its existing behavior. Other methods keep their original cooling-off times. A current
+snapshot with no
 remaining method after a removal, loss of the strongest required proof class, and unproven import
 provenance require recovery, not another retry or an ordinary unblock. Current Web removal events
 attest no deliberate downgrade. A deliberate downgrade requires its own target-bound Tier A flow.

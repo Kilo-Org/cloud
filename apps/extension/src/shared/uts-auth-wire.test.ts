@@ -49,7 +49,11 @@ async function authorizationUrl(target: UtsTarget, redirect: string) {
   return { launch, result, sent };
 }
 
-function accessToken(target: UtsTarget, environment = target.environment): string {
+function accessToken(
+  target: UtsTarget,
+  environment = target.environment,
+  override: { aud?: string; env?: string; iss?: string; scope?: string } = {}
+): string {
   const now = Math.floor(Date.now() / 1000);
   const claims = {
     aud: 'kilo-api',
@@ -62,14 +66,15 @@ function accessToken(target: UtsTarget, environment = target.environment): strin
     scope: 'kilo-api:profile.read',
     sid: crypto.randomUUID(),
     sub: subject,
+    ...override,
   };
   const payload = encodeBase64Url(new TextEncoder().encode(JSON.stringify(claims)));
   return `header.${payload}.signature`;
 }
 
-function tokenBody(target: UtsTarget, withRefreshToken = false) {
+function tokenBody(target: UtsTarget, withRefreshToken = false, jwt = accessToken(target)) {
   const token = {
-    access_token: accessToken(target),
+    access_token: jwt,
     expires_in: 600,
     scope: 'kilo-api:profile.read',
     token_type: 'Bearer',
@@ -260,12 +265,13 @@ describe('token exchange per environment', () => {
     expect(issuer.requests[0]?.body.get('resource')).toBe(dev.resource);
   });
 
-  it('refuses a development grant on the production target', async () => {
-    vi.stubGlobal('fetch', () =>
-      Promise.resolve(
-        Response.json({ ...tokenBody(production), access_token: accessToken(dev, 'development') })
-      )
-    );
+  it.each([
+    ['issuer', { iss: dev.issuer }],
+    ['environment', { env: dev.environment }],
+    ['audience', { aud: 'gateway', scope: 'gateway:profile.read' }],
+  ])('refuses a production grant whose %s claim names another target', async (_claim, override) => {
+    const jwt = accessToken(production, production.environment, override);
+    vi.stubGlobal('fetch', () => Promise.resolve(Response.json(tokenBody(production, false, jwt))));
     await expect(
       mintProfileToken(production, await generateDeviceKey(), {
         grant_type: 'refresh_token',

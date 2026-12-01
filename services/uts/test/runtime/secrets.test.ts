@@ -149,6 +149,7 @@ describe('readUtsSecrets', () => {
     const read = await readUtsSecrets(sourcesEnv(sts.binding), STAGING, lifetime());
     expect(read).toMatchObject({
       status: 'read',
+      stale: true,
       values: { SIGNIN_GITHUB_CLIENT_SECRET: BUNDLE_VALUE },
     });
   });

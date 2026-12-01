@@ -1,4 +1,5 @@
 export * from './account';
+export * from './account-import-continuity';
 export * from './account-operator';
 export * from './attestation';
 export * from './bot-token';
@@ -12,6 +13,7 @@ export * from './home-widget';
 export * from './jwks';
 export * from './metadata';
 export * from './oauth';
+export * from './organization-authority-holds';
 export * from './revocation';
 export * from './scopes';
 export * from './signin';

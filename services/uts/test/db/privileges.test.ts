@@ -80,6 +80,8 @@ const FUNCTION_ONLY_TABLES = [
   'authority_holds',
   'authority_hold_effects',
   'web_authority_readiness',
+  'web_organization_authority_holds',
+  'web_organization_authority_domains',
   'app_account_events',
   // Migration 0017: only the attestation claim and settle functions reach them.
   'app_attest_keys',
@@ -764,7 +766,9 @@ describe('functions', () => {
       { routine: 'mint_web_session_token', grantee: 'uts_app' },
       { routine: 'open_browser_tier_a_gate_pass', grantee: 'uts_app' },
       { routine: 'open_tier_a_gate_pass', grantee: 'uts_app' },
+      { routine: 'organization_authority_hold', grantee: 'uts_app' },
       { routine: 'prepare_authority_hold', grantee: 'uts_app' },
+      { routine: 'prepare_fresh_authority_hold', grantee: 'uts_app' },
       { routine: 'prepare_guided_signin_resume', grantee: 'uts_app' },
       { routine: 'read_app_account_events', grantee: 'uts_app' },
       { routine: 'read_browser_session', grantee: 'uts_app' },

@@ -11,8 +11,10 @@ import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 import { keyUtsImportSubjects } from './account-import-key';
+import { utsAccountOperator } from './account-operator';
 import { drainUtsAccounts, type SendUtsImport } from './account-import-drain';
 import { scanUtsAccountPages, scanUtsAccounts } from './account-import-scan';
+import { loadUtsAccountSnapshot } from './account-snapshot';
 import {
   acquireUtsImportDrain,
   claimUtsImport,
@@ -213,6 +215,129 @@ it('rolls back the cursor if page admission fails', async () => {
   expect(await scanUtsAccounts(scan, deadline())).toMatchObject({ state: 'finished', queued: 1 });
 });
 
+it('does not skip a page or settle an import when live registration is temporarily unavailable', async () => {
+  const ids = ['ordinary-mailbox', 'scoped-one', 'scoped-two'];
+  await seedAccounts(ids);
+  const legacy = { issuer: 'https://auth.openai.com', clientId: 'fixture-web', teamId: null };
+  const pair = {
+    sourceEnvironment: 'production',
+    basis: 'public_oidc_subject',
+    legacy,
+    uts: { ...legacy, clientId: 'fixture-uts' },
+    evidence: 'fixture',
+    utsRegistrationVersion: `sha256:${'a'.repeat(64)}`,
+  } as const;
+  await db.insert(user_auth_provider).values(
+    ids.slice(1).map(id => ({
+      kilo_user_id: id,
+      provider: 'openai' as const,
+      provider_account_id: `${legacy.issuer}#${id}`,
+      email: `${id}@example.test`,
+      avatar_url: '',
+      uts_import_proof: {
+        provider: 'openai',
+        providerAccountId: `${legacy.issuer}#${id}`,
+        subject: id,
+        issuer: legacy.issuer,
+        clientId: legacy.clientId,
+        verifiedEmail: null,
+        observedAt: new Date().toISOString(),
+        sourceEnvironment: 'production',
+      },
+    }))
+  );
+  const settings = {
+    NODE_ENV: 'production',
+    VERCEL: '1',
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: 'production',
+    UTS_ACCOUNT_IMPORT_PROVIDERS: 'openai',
+    OPENAI_CLIENT_ID: legacy.clientId,
+  };
+  const saved = Object.keys(settings).map(name => [name, process.env[name]] as const);
+  Object.assign(process.env, settings);
+  const unavailable = { status: 'unavailable', retryAfterMs: 120000 } as const;
+  const qualified = {
+    status: 'read',
+    registrations: { openai: { status: 'attested', pair } },
+  } as const;
+  const read = jest
+    .spyOn(utsAccountOperator, 'readImportContinuity')
+    .mockResolvedValue(unavailable);
+  const send = jest.fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>().mockResolvedValue({
+    result: { outcome: 'imported' },
+    status: 200,
+    retryAfterMs: 0,
+  });
+  try {
+    expect(await loadUtsAccountSnapshot('ordinary-mailbox', 'bulk')).toMatchObject({
+      outcome: 'snapshot',
+    });
+    expect(read).not.toHaveBeenCalled();
+    const scan = { ...all, scan: 'fixture' };
+    const signal = deadline();
+    expect(await scanUtsAccountPages(scan, signal)).toMatchObject({
+      state: 'registration_unavailable',
+      queued: 0,
+      refusals: { uts_registration_unavailable: 1 },
+    });
+    expect(read).toHaveBeenCalledWith(signal);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(await db.select().from(checkpoints)).toEqual([
+      expect.objectContaining({
+        cursor: null,
+        finished: false,
+        queued_count: 0,
+        candidate_count: 0,
+      }),
+    ]);
+    expect(await db.select().from(outbox)).toHaveLength(0);
+
+    read.mockResolvedValue(qualified);
+    expect(await scanUtsAccountPages(scan, deadline())).toMatchObject({
+      state: 'finished',
+      candidates: 3,
+      eligible: 3,
+      queued: 3,
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(await scanUtsAccountPages(scan, deadline())).toMatchObject({
+      state: 'finished',
+      queued: 0,
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+
+    const userId = 'scoped-one';
+    const canary = { mode: 'canary', userId } as const;
+    read.mockResolvedValue(unavailable);
+    expect(await drainUtsAccounts(canary, send, deadline())).toMatchObject({
+      retry_count: 1,
+      conflict_count: 0,
+      refusals: { uts_registration_unavailable: 1 },
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect((await db.select().from(outbox).where(eq(outbox.user_id, userId)))[0]).toMatchObject({
+      status: 'pending',
+      attempts: 1,
+      last_outcome: 'uts_registration_unavailable',
+    });
+
+    read.mockResolvedValue(qualified);
+    await makeDue(userId);
+    expect(await drainUtsAccounts(canary, send, deadline())).toMatchObject({ completed_count: 1 });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect((await db.select().from(outbox).where(eq(outbox.user_id, userId)))[0]).toMatchObject({
+      status: 'completed',
+    });
+  } finally {
+    read.mockRestore();
+    for (const [name, value] of saved) {
+      if (value === undefined) Reflect.deleteProperty(process.env, name);
+      else Reflect.set(process.env, name, value);
+    }
+  }
+});
+
 it.each(['fresh signal', 'new scan'] as const)(
   'reopens a settled eligibility refusal on a %s',
   async signal => {
@@ -227,7 +352,7 @@ it.each(['fresh signal', 'new scan'] as const)(
       await settleUtsImport(
         lease,
         first,
-        { status: 'refused', reason: 'unverified_primary_email' },
+        { status: 'refused', reason: 'mailbox_proof_refresh_required' },
         0
       )
     ).toBe('refused');

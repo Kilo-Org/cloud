@@ -44,7 +44,7 @@ const receive = (request: AccountImportRequest) =>
 async function signIn(email: string, provider: 'google' | 'email', methodSubject: string) {
   const result = await owner.query<{ outcome: string; session_account: string | null }>(
     `SELECT outcome, session_account FROM uts.sign_in_with_method('development', $1, $2, $3, true, NULL,
-      CASE WHEN $1 = 'email' THEN 'email_code' ELSE 'oauth' END::uts.auth_method,
+      CASE WHEN $1::uts.sign_in_provider = 'email' THEN 'email_code' ELSE 'oauth' END::uts.auth_method,
       $4, NULL, NULL, NULL, NULL, NULL, $5)`,
     [provider, methodSubject, email, randomBytes(32), `uts_${'y'.repeat(26)}`]
   );

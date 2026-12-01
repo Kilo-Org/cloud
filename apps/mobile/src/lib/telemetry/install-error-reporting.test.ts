@@ -277,6 +277,41 @@ describe('installErrorReporting', () => {
     expect(sentryMock.captureException).toHaveBeenCalledTimes(1);
   });
 
+  // A user-added remote MCP server gets the same protocol answer on its own
+  // URL (whatever path the person configured), and the SDK carries on over
+  // POST exactly as it does for the Kilo endpoint.
+  it('leaves a configured remote MCP server’s SSE probe as a breadcrumb', async () => {
+    const install = await loadInstallErrorReporting();
+    install();
+    const { registerRemoteMcpServerUrls } = await import('./install-error-reporting');
+    registerRemoteMcpServerUrls(() => ['https://tools.example.com/connect']);
+
+    baseFetch.mockResolvedValue(new Response('', { status: 405 }));
+
+    const response = await globalThis.fetch('https://tools.example.com/connect', {
+      method: 'GET',
+    });
+
+    expect(response.status).toBe(405);
+    expect(sentryMock.captureException).not.toHaveBeenCalled();
+    expect(sentryMock.addBreadcrumb).toHaveBeenCalledTimes(1);
+  });
+
+  it('still reports a failing POST and an unconfigured 405 beside a configured server', async () => {
+    const install = await loadInstallErrorReporting();
+    install();
+    const { registerRemoteMcpServerUrls } = await import('./install-error-reporting');
+    registerRemoteMcpServerUrls(() => ['https://tools.example.com/connect']);
+
+    baseFetch.mockResolvedValue(new Response('', { status: 405 }));
+    await globalThis.fetch('https://tools.example.com/other', { method: 'GET' });
+    expect(sentryMock.captureException).toHaveBeenCalledTimes(1);
+
+    baseFetch.mockResolvedValue(new Response('', { status: 503 }));
+    await globalThis.fetch('https://tools.example.com/connect', { method: 'POST' });
+    expect(sentryMock.captureException).toHaveBeenCalledTimes(2);
+  });
+
   // The exclusion is scoped to the app's own sink: the control plane still
   // reports. The global wrapper skips `/api/trpc` (the tRPC links own those),
   // so the reporter that owns a control-plane call is the one lib/trpc.ts

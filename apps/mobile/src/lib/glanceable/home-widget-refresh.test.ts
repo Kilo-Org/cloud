@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => {
   const getOperationEpoch = vi.fn(() => 0);
   return {
     captureException: vi.fn(),
+    addBreadcrumb: vi.fn(),
     widgetCredential: vi.fn(),
     configure,
     clear,
@@ -43,7 +44,10 @@ const mocks = vi.hoisted(() => {
   };
 });
 
-vi.mock('@sentry/react-native', () => ({ captureException: mocks.captureException }));
+vi.mock('@sentry/react-native', () => ({
+  captureException: mocks.captureException,
+  addBreadcrumb: mocks.addBreadcrumb,
+}));
 
 vi.mock('expo', () => ({ requireOptionalNativeModule: () => mocks.native }));
 
@@ -117,6 +121,7 @@ beforeEach(() => {
   _resetHomeWidgetRefreshForTests();
   mocks.widgetCredential.mockReset();
   mocks.captureException.mockReset();
+  mocks.addBreadcrumb.mockReset();
   mocks.configure.mockReset().mockResolvedValue(undefined);
   mocks.clear.mockReset().mockResolvedValue(undefined);
   mocks.getOperationEpoch.mockReturnValue(0);
@@ -133,7 +138,7 @@ beforeEach(() => {
 });
 
 describe('syncHomeWidgetRefresh', () => {
-  it('asks once for a refused credential and reports it once until the session changes', async () => {
+  it('asks once for a refused credential and breadcrumbs it once until the session changes', async () => {
     mocks.widgetCredential.mockRejectedValue(
       trpcError('UNAUTHORIZED', 'Widget credential is no longer authorized')
     );
@@ -143,10 +148,14 @@ describe('syncHomeWidgetRefresh', () => {
     await syncHomeWidgetRefresh(CONTEXT);
 
     expect(mocks.widgetCredential).toHaveBeenCalledTimes(1);
-    expect(mocks.captureException).toHaveBeenCalledTimes(1);
-    expect(mocks.captureException.mock.calls[0]?.[1]).toMatchObject({
+    // The revocation is the expected end of the session, handled by the
+    // latch: one breadcrumb for the trail, no issue of its own.
+    expect(mocks.captureException).not.toHaveBeenCalled();
+    expect(mocks.addBreadcrumb).toHaveBeenCalledTimes(1);
+    expect(mocks.addBreadcrumb.mock.calls[0]?.[0]).toMatchObject({
+      category: 'home_widget',
       level: 'warning',
-      tags: {
+      data: {
         'error.subsystem': 'home_widget',
         'error.operation': 'widget_credential_revoked',
       },
@@ -234,7 +243,8 @@ describe('syncHomeWidgetRefresh', () => {
     await syncHomeWidgetRefresh(CONTEXT);
     await syncHomeWidgetRefresh(CONTEXT);
     expect(mocks.widgetCredential).toHaveBeenCalledTimes(1);
-    expect(mocks.captureException).toHaveBeenCalledTimes(1);
+    expect(mocks.captureException).not.toHaveBeenCalled();
+    expect(mocks.addBreadcrumb).toHaveBeenCalledTimes(1);
 
     mocks.orgConfirmationEpoch += 1;
     mocks.widgetCredential.mockResolvedValue({

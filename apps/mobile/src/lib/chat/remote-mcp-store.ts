@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 import { createSecureStorePreference } from '@/lib/hooks/secure-store-preference';
 import { REMOTE_MCP_SERVERS_KEY } from '@/lib/storage-keys';
+import { registerRemoteMcpServerUrls } from '@/lib/telemetry/install-error-reporting';
 
 import { isReservedMcpServerId } from './mcp-server-namespace';
 import { clearRemoteMcpOAuth, forgetRemoteMcpOAuth } from './remote-mcp-oauth-store';
@@ -267,6 +268,11 @@ const store = createSecureStorePreference<StoredRemoteMcpServer[]>({
   serialize: value => JSON.stringify(value),
   mergeOnLoad: mergeRemoteMcpServers,
 });
+
+// The telemetry install layer exempts only the SSE probe (a GET answered 405)
+// of an endpoint the app configured; hand it the live list instead of letting
+// the bootstrap module import this store.
+registerRemoteMcpServerUrls(() => listRemoteMcpServers().map(server => server.url));
 
 /** The stored servers, in the order they were added. */
 export function listRemoteMcpServers(): StoredRemoteMcpServer[] {

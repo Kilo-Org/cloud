@@ -249,32 +249,85 @@ const HTTP_URL_PATTERN = /^https?:\/\//iu;
 const EXPECTED_HTTP_STATUSES: ReadonlySet<number> = new Set([401, 402, 404, 409, 429]);
 
 const FORBIDDEN_STATUS = 403;
+const BAD_REQUEST_STATUS = 400;
 
 /**
- * The one procedure whose `FORBIDDEN` the screen already presents: the personal
- * branch listing answers it only when the provider installation no longer
- * grants the repository, which the screen renders as a permanent note with no
- * retry, and the app can only learn about the lost grant by asking.
- * Organization-scoped procedures are not exempt: their `FORBIDDEN` also comes
- * from the organization access middleware, including a transient support-access
- * lookup failure, so it still names a state worth reporting.
+ * The procedures whose `FORBIDDEN` a screen already presents as the answer, so
+ * the same refusal filed here would name no defect:
+ * - `cloudAgentNext.listRepositoryBranches`: the personal branch listing
+ *   answers it only when the provider installation no longer grants the
+ *   repository, which the screen renders as a permanent note with no retry,
+ *   and the app can only learn about the lost grant by asking.
+ * - `cloudAgentNext.sendMessage` (and its organization twin): the session SDK
+ *   renders its failed-send indicator above the composer for every failure.
+ * - The reviewer/security config writes: their save hooks map the refusal to
+ *   localized copy and treat `FORBIDDEN` as terminal (no retry is offered).
+ * - `codeReviews.get` / `githubPrReview.listChecks`: the screens classify
+ *   `FORBIDDEN` into a rendered permission state.
+ * - `user.unlinkAuthProvider`: the login-methods screen maps the refusal to
+ *   its own catalog copy and state.
+ * Organization-scoped procedures not listed stay reported: their `FORBIDDEN`
+ * also comes from the organization access middleware, including a transient
+ * support-access lookup failure, so it still names a state worth reporting
+ * unless the named caller already renders the refusal as its answer.
  */
-const HANDLED_FORBIDDEN_PROCEDURE = 'cloudAgentNext.listRepositoryBranches';
+const HANDLED_FORBIDDEN_PROCEDURES: ReadonlySet<string> = new Set([
+  'cloudAgentNext.listRepositoryBranches',
+  'cloudAgentNext.sendMessage',
+  'organizations.cloudAgentNext.sendMessage',
+  'organizations.reviewAgent.toggleReviewAgent',
+  'organizations.reviewAgent.patchReviewConfig',
+  'organizations.securityAgent.saveConfig',
+  'codeReviews.get',
+  'githubPrReview.listChecks',
+  'user.unlinkAuthProvider',
+]);
+
+/**
+ * The procedures whose business `BAD_REQUEST` a caller already renders: the
+ * cloud session send/prepare flows (the failed-send indicator and the
+ * prepare form's inline failure copy) and the sandbox status row (its
+ * unavailable line). A validation `BAD_REQUEST` from the same procedure is a
+ * client/server contract defect, so it is never expected: the typed tell is
+ * the Zod context ({@link TrpcErrorContext.invalidFields} /
+ * {@link TrpcErrorContext.formErrorCount}) the server sends only for a schema
+ * failure.
+ */
+const HANDLED_BAD_REQUEST_PROCEDURES: ReadonlySet<string> = new Set([
+  'cloudAgentNext.sendMessage',
+  'organizations.cloudAgentNext.sendMessage',
+  'cloudAgentNext.prepareSession',
+  'organizations.cloudAgentNext.prepareSession',
+  'cloudAgentNext.getSandboxStatus',
+  'organizations.cloudAgentNext.getSandboxStatus',
+]);
 
 /**
  * True when a status is an expected answer: one of
  * {@link EXPECTED_HTTP_STATUSES}, a 403 with no tRPC error code, a
- * `FORBIDDEN` from {@link HANDLED_FORBIDDEN_PROCEDURE}, or a 403 whose body
- * carries the account-blocked marker (`data.accountBlocked`), which the app
- * answers with the blocked-account explanation — the same refusal the 401 path
- * exempted before the dedicated error shape landed. Production 403s come
- * from the edge firewall (OFAC-sanctioned regions, IP blocks), whose body is not
- * a tRPC error. A 403 from a tRPC procedure carries its code (`FORBIDDEN`) and
- * names app code, so it is still reported unless the caller renders the refusal.
+ * `FORBIDDEN` from {@link HANDLED_FORBIDDEN_PROCEDURES}, a business
+ * `BAD_REQUEST` (no Zod validation context) from
+ * {@link HANDLED_BAD_REQUEST_PROCEDURES}, or a 403 whose body carries the
+ * account-blocked marker (`data.accountBlocked`), which the app answers with
+ * the blocked-account explanation — the same refusal the 401 path exempted
+ * before the dedicated error shape landed. Production 403s come from the
+ * edge firewall (OFAC-sanctioned regions, IP blocks), whose body is not a
+ * tRPC error. A 403 from a tRPC procedure carries its code (`FORBIDDEN`) and
+ * names app code, so it is still reported unless the caller renders the
+ * refusal.
  */
 function isExpectedStatus(status: number, trpc: TrpcErrorContext): boolean {
   if (EXPECTED_HTTP_STATUSES.has(status)) {
     return true;
+  }
+  if (status === BAD_REQUEST_STATUS) {
+    return (
+      trpc.code === 'BAD_REQUEST' &&
+      trpc.path !== undefined &&
+      HANDLED_BAD_REQUEST_PROCEDURES.has(trpc.path) &&
+      trpc.invalidFields === undefined &&
+      trpc.formErrorCount === undefined
+    );
   }
   if (status !== FORBIDDEN_STATUS) {
     return false;
@@ -285,7 +338,11 @@ function isExpectedStatus(status: number, trpc: TrpcErrorContext): boolean {
   if (trpc.code === undefined) {
     return true;
   }
-  return trpc.code === 'FORBIDDEN' && trpc.path === HANDLED_FORBIDDEN_PROCEDURE;
+  return (
+    trpc.code === 'FORBIDDEN' &&
+    trpc.path !== undefined &&
+    HANDLED_FORBIDDEN_PROCEDURES.has(trpc.path)
+  );
 }
 
 /**
@@ -807,11 +864,22 @@ function expectedByCaller(
 }
 
 /**
+ * The device-auth poll's expired answer: the endpoint answers 410 when the
+ * code outlived its lifetime, and the poll renders that as its terminal
+ * "code expired" state (`classifyPollResponse`), so the answer names no
+ * defect. Scoped to the one path whose caller owns the status; a 410 from
+ * anywhere else still reports.
+ */
+const DEVICE_AUTH_TOKEN_PATH = '/api/device-auth/token';
+const DEVICE_AUTH_EXPIRED_STATUS = 410;
+
+/**
  * True when a failed response is an expected answer: the caller's protocol
  * answer ({@link NetworkErrorFetchOptions.isExpectedAnswer}, such as the MCP
  * client's optional SSE probe), a status the app handles
- * ({@link isExpectedStatus}; for a tRPC batch, the inner status), or a terminal
- * refusal on a sign-in route, which the auth layer reports once.
+ * ({@link isExpectedStatus}; for a tRPC batch, the inner status), the
+ * device-auth poll's expired answer, or a terminal refusal on a sign-in
+ * route, which the auth layer reports once.
  */
 function isExpectedResponse(
   context: NetworkErrorContext,
@@ -829,6 +897,9 @@ function isExpectedResponse(
     return true;
   }
   const path = normalizeUrlPath(context.url);
+  if (status === DEVICE_AUTH_EXPIRED_STATUS && path === DEVICE_AUTH_TOKEN_PATH) {
+    return true;
+  }
   return isAuthTerminalRoute(path) && classifyAuthResponse({ path, status }).kind === 'terminal';
 }
 

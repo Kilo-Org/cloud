@@ -1149,6 +1149,167 @@ describe('createNetworkErrorFetch status policy', () => {
     ]);
   });
 
+  it.each([
+    'cloudAgentNext.sendMessage',
+    'organizations.cloudAgentNext.sendMessage',
+    'organizations.reviewAgent.toggleReviewAgent',
+    'organizations.reviewAgent.patchReviewConfig',
+    'organizations.securityAgent.saveConfig',
+    'codeReviews.get',
+    'githubPrReview.listChecks',
+    'user.unlinkAuthProvider',
+  ])('records a caller-rendered FORBIDDEN on %s as a breadcrumb', async procedure => {
+    // Each named screen presents this refusal itself (a failed-send
+    // indicator, a permission state, or terminal save copy), so the network
+    // report would only restate an answer the person already read.
+    await respond(
+      `https://example.com/api/trpc/${procedure}`,
+      Response.json(
+        {
+          error: {
+            message: 'denied',
+            code: -32_003,
+            data: { code: 'FORBIDDEN', httpStatus: 403, path: procedure },
+          },
+        },
+        { status: 403 }
+      )
+    );
+
+    expect(events).toHaveLength(0);
+    expect(breadcrumbs.map(breadcrumb => breadcrumb.message)).toEqual([
+      `POST /api/trpc/${procedure} -> 403`,
+    ]);
+  });
+
+  it('still reports a 500 from a procedure whose FORBIDDEN is rendered', async () => {
+    const procedure = 'organizations.reviewAgent.toggleReviewAgent';
+    await respond(
+      `https://example.com/api/trpc/${procedure}`,
+      Response.json(
+        {
+          error: {
+            message: 'boom',
+            code: -32_603,
+            data: { code: 'INTERNAL_SERVER_ERROR', httpStatus: 500, path: procedure },
+          },
+        },
+        { status: 500 }
+      )
+    );
+
+    expect(events.map(event => event.fingerprint)).toEqual([
+      ['network-error', 'trpc', procedure, 'http.500'],
+    ]);
+    expect(breadcrumbs).toHaveLength(0);
+  });
+
+  it.each([
+    'cloudAgentNext.sendMessage',
+    'cloudAgentNext.prepareSession',
+    'organizations.cloudAgentNext.prepareSession',
+    'cloudAgentNext.getSandboxStatus',
+  ])('records a business BAD_REQUEST on %s as a breadcrumb', async procedure => {
+    // No Zod context: the server decided, and the flow renders that decision
+    // (failed-send indicator, prepare form copy, sandbox unavailable line).
+    await respond(
+      `https://example.com/api/trpc/${procedure}`,
+      Response.json(
+        {
+          error: {
+            message: 'not allowed',
+            code: -32_600,
+            data: { code: 'BAD_REQUEST', httpStatus: 400, path: procedure },
+          },
+        },
+        { status: 400 }
+      )
+    );
+
+    expect(events).toHaveLength(0);
+    expect(breadcrumbs.map(breadcrumb => breadcrumb.message)).toEqual([
+      `POST /api/trpc/${procedure} -> 400`,
+    ]);
+  });
+
+  it('still reports a validation BAD_REQUEST on a handled procedure', async () => {
+    // The Zod context is the typed tell of a schema failure: the client sent
+    // input the server refuses by shape, which is a contract defect even
+    // though the same procedure's business refusal is rendered.
+    const procedure = 'cloudAgentNext.prepareSession';
+    await respond(
+      `https://example.com/api/trpc/${procedure}`,
+      Response.json(
+        {
+          error: {
+            message: 'bad input',
+            code: -32_600,
+            data: {
+              code: 'BAD_REQUEST',
+              httpStatus: 400,
+              path: procedure,
+              zodError: { fieldErrors: { mode: ['Required'] }, formErrors: [] },
+            },
+          },
+        },
+        { status: 400 }
+      )
+    );
+
+    expect(events.map(event => event.fingerprint)).toEqual([
+      ['network-error', 'trpc', procedure, 'http.400'],
+    ]);
+    expect(breadcrumbs).toHaveLength(0);
+  });
+
+  it('still reports a business BAD_REQUEST on a procedure nobody renders', async () => {
+    await respond(
+      'https://example.com/api/trpc/user.getMe',
+      Response.json(
+        {
+          error: {
+            message: 'not allowed',
+            code: -32_600,
+            data: { code: 'BAD_REQUEST', httpStatus: 400, path: 'user.getMe' },
+          },
+        },
+        { status: 400 }
+      )
+    );
+
+    expect(events).toHaveLength(1);
+    expect(breadcrumbs).toHaveLength(0);
+  });
+
+  it('records the device-auth poll’s 410 expired answer as a breadcrumb', async () => {
+    // `classifyPollResponse` renders 410 from this one path as the terminal
+    // "code expired" state, so the answer is the flow working, not a failure.
+    await respond(
+      'https://example.com/api/device-auth/token',
+      new Response('', { status: 410 }),
+      false
+    );
+
+    expect(events).toHaveLength(0);
+    expect(breadcrumbs.map(breadcrumb => breadcrumb.message)).toEqual([
+      'POST /api/device-auth/token -> 410',
+    ]);
+  });
+
+  it('still reports a 410 from another path and a 500 from the device-auth poll', async () => {
+    await respond('https://example.com/api/other', new Response('', { status: 410 }), false);
+    await respond(
+      'https://example.com/api/device-auth/token',
+      new Response('', { status: 500 }),
+      false
+    );
+
+    expect(events.map(event => event.fingerprint)).toEqual([
+      ['network-error', 'fetch', '/api/other', 'http.410'],
+      ['network-error', 'fetch', '/api/device-auth/token', 'http.500'],
+    ]);
+  });
+
   it.each([400, 500])('still reports a %i exactly once', async status => {
     await respond('https://example.com/api/trpc/user.getMe', new Response('', { status }));
     // The direct body and the batch item are two processes' first report of

@@ -16,6 +16,7 @@
 
 import * as Sentry from '@sentry/react-native';
 
+import { sameRemoteMcpEndpoint } from '@/lib/chat/remote-mcp-url';
 import { KILO_MCP_URL, LATENCY_INGEST_URL } from '@/lib/config';
 import { setBreadcrumbSink, setTelemetrySink } from '@/lib/telemetry/error-sink';
 import { createNetworkErrorFetch, type NetworkErrorContext } from '@/lib/telemetry/network-errors';
@@ -74,23 +75,44 @@ const MCP_ENDPOINT_URL: string | undefined =
   KILO_MCP_URL === undefined ? undefined : `${KILO_MCP_URL}/mcp`;
 
 /**
+ * The configured remote MCP server URLs, registered by the store that owns
+ * them (`remote-mcp-store`) so this bootstrap module never imports it: the
+ * store pulls secure storage and UI copy into the telemetry install path.
+ * Read at answer time, so an edited server list applies to the next probe.
+ * Absent until the store loads, which any discovery does before it probes.
+ */
+let remoteMcpServerUrls: (() => readonly string[]) | undefined = undefined;
+
+/** Registers the reader of the configured remote MCP server URLs. */
+export function registerRemoteMcpServerUrls(provider: () => readonly string[]): void {
+  remoteMcpServerUrls = provider;
+}
+
+/**
  * True for the one MCP answer that is a protocol fact, not a defect: the
- * Streamable HTTP client opens an optional SSE stream with a GET, and a 405 is
- * the documented "this server offers no stream", on which the SDK returns and
- * carries on over POST. Reporting it filed an issue per discovery
- * (KILO-APP-3VA). Every other answer from the endpoint — a failing POST — still
- * names app code and is reported.
+ * Streamable HTTP client opens an optional SSE stream with a GET, and a 405
+ * is the documented "this server offers no stream", on which the SDK returns
+ * and carries on over POST. Reporting it filed an issue per discovery
+ * (KILO-APP-3VA). The endpoint must be one the app itself configured — the
+ * Kilo MCP endpoint above or a stored remote server — so a 405 from any
+ * other URL still names app code and is reported, as is every other answer
+ * from a configured endpoint (a failing POST included).
  */
 function isMcpSseProbe(context: NetworkErrorContext): boolean {
   // An unnamed method is the GET fetch sends, the way the failure message
   // names it.
   const method = context.method ?? 'GET';
-  return (
-    method === 'GET' &&
-    context.status === 405 &&
-    MCP_ENDPOINT_URL !== undefined &&
-    stripQueryString(context.url) === MCP_ENDPOINT_URL
-  );
+  if (method !== 'GET' || context.status !== 405) {
+    return false;
+  }
+  if (MCP_ENDPOINT_URL !== undefined && stripQueryString(context.url) === MCP_ENDPOINT_URL) {
+    return true;
+  }
+  try {
+    return remoteMcpServerUrls?.().some(url => sameRemoteMcpEndpoint(url, context.url)) ?? false;
+  } catch {
+    return false;
+  }
 }
 
 // Fast Refresh re-evaluates this module, which would reset a module-local

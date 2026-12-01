@@ -44,7 +44,6 @@ import {
   type DeployTokenRevokeOutcome,
   type DeployTokenRevokeRequest,
 } from '../../src/dos/DeployTokenDO';
-import { SignerDO } from '../../src/dos/SignerDO';
 import { getDenialStub, getDeployTokenStub, getSignerStub } from '../../src/dos/stubs';
 import { handleRequest } from '../../src/http';
 import { InfisicalClient } from '../../src/infisical/client';
@@ -52,6 +51,7 @@ import { loadPolicies } from '../../src/policy/load';
 import type { CloudflareDeployGrant } from '../../src/policy/schema';
 import type { MintAuthority } from '../../src/tokens/mint';
 import { stubOfflineNetwork } from './manager';
+import { failManagerSigning } from './manager-signer-faults';
 import { resetDenialObject, resetDeployTokenObject } from './reset';
 import { createProvider, providerFetch, signToken, type TestProvider } from './support';
 import { config, env } from './test-env';
@@ -885,25 +885,67 @@ describe('mint', () => {
     );
   });
 
-  it('gives back a run slot when the manager assertion cannot be signed before any Cloudflare create', async () => {
+  it('recovers a retryable manager signer failure on a fresh stub in the original deploy mint', async () => {
     const cloudflare = installFakes(github);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { namespace, attempts } = failManagerSigning(
+      Object.assign(new Error('signer reset'), { retryable: true }),
+      1
+    );
+    const result = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
+      new DeployTokenDO(state, { ...env, STS_SIGNER_DO: namespace }).mint({
+        environment: 'staging',
+        caller: CALLER,
+        grant: bouncerGrant(),
+        requestedAt: Date.now(),
+      })
+    );
+
+    expect(result).toMatchObject({ status: 'minted' });
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1]).not.toBe(attempts[0]);
+    expect(cloudflare.creates()).toHaveLength(1);
+    expect((await tokenEvents()).map(event => event.type)).toEqual([
+      'ai.kilo.sts.deploy_token.minted',
+    ]);
+  });
+
+  it.each([
+    { failure: 'signer retries are exhausted', overloaded: false, tries: 3 },
+    { failure: 'the signer is overloaded', overloaded: true, tries: 1 },
+  ])('gives back a run slot when $failure before create', async ({ overloaded, tries }) => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
     // Two of this run attempt's three tokens are already made: one slot is left.
     issued((await mint(runsClaims('700'))).result);
     issued((await mint(runsClaims('700'))).result);
     expect(cloudflare.creates()).toHaveLength(2);
-    // Past both cache lifetimes (minting credential and manager login token), so the next mint
-    // signs a new login JWT.
-    advanceClock(10 * 60 * 1000 + 1000);
-    const signer = vi
-      .spyOn(SignerDO.prototype, 'signManagerToken')
-      .mockRejectedValueOnce(Object.assign(new Error('signer reset'), { retryable: true }));
-    const failed = await mint(runsClaims('700'));
-    expect(failed.result).toEqual({
+    const grant = authority.policies.get('staging', 'ci-deploy-runs')?.dynamic[0];
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('no run grant');
+    const { namespace, attempts } = failManagerSigning(
+      Object.assign(new Error('signer failed'), { retryable: true, overloaded }),
+      tries
+    );
+    // Use a cold client so the existing minting-credential and login caches cannot mask the fault.
+    const failed = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
+      new DeployTokenDO(state, { ...env, STS_SIGNER_DO: namespace }).mint({
+        environment: 'staging',
+        caller: {
+          ...CALLER,
+          workload: 'ci-deploy-runs',
+          run: { jobWorkflowRef: RUNS_WORKFLOW, runId: '700', runAttempt: '1' },
+        },
+        grant,
+        requestedAt: Date.now(),
+      })
+    );
+    expect(failed).toEqual({
       status: 'unavailable',
       retryAfterSeconds: DEPLOY_TOKEN_RETRY_AFTER_SECONDS,
     });
-    expect(signer).toHaveBeenCalledTimes(1);
+    expect(attempts).toHaveLength(tries);
+    expect(new Set(attempts).size).toBe(tries);
     expect(cloudflare.creates()).toHaveLength(2);
     // The reservation was given back: the failed attempt left no row for the run.
     expect(
@@ -917,7 +959,7 @@ describe('mint', () => {
             .toArray()[0]?.count
       )
     ).toBe(2);
-    // The signer recovers: the slot was given back, so the last token is minted exactly once.
+    // The next request can use the freed slot to mint the last token exactly once.
     expect((await mint(runsClaims('700'))).result).toMatchObject({ status: 'ok' });
     expect(cloudflare.creates()).toHaveLength(3);
     // The freed slot was not an extra allowance: the run now holds maxPerRun tokens.

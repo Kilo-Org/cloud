@@ -208,6 +208,8 @@ export class BundleDO extends DurableObject<Env> {
           secrets: Object.entries(secrets).map(([name, secret]) => ({
             name,
             version: secret.version,
+            sharedTarget: secret.sharedTarget,
+            source: secret.source,
           })),
           missing,
           run: parsedRun.data,
@@ -243,8 +245,13 @@ export class BundleDO extends DurableObject<Env> {
   }
 
   /** Called by the refresher. An unchanged ETag rewrites freshness and the stale flag only. */
-  async putBundle(raw: WorkloadBundle): Promise<PutBundleResult> {
-    return await this.#putBundle(WorkloadBundleSchema.parse(raw));
+  async putBundle(raw: WorkloadBundle, generation?: number): Promise<PutBundleResult> {
+    const bundle = WorkloadBundleSchema.parse(raw);
+    const fence =
+      generation === undefined
+        ? undefined
+        : VersionedWorkloadBundleSchema.shape.generation.parse(generation);
+    return await this.#putBundle(bundle, fence);
   }
 
   async putBundleV2(raw: VersionedWorkloadBundle): Promise<PutBundleResult> {
@@ -350,9 +357,8 @@ export class BundleDO extends DurableObject<Env> {
   }
 
   /**
-   * A stored copy built under the current policy serves as is. One built under another policy, for
-   * example during a manager outage after a deploy, is cut down to the current grants first, so a
-   * removed grant is never served (design 4.4: STS refuses any read the policy does not list).
+   * The current policy and resolver version serve as is. Older copies are projected onto current
+   * grants and cannot deliver literal interpolation syntax accepted by an earlier resolver.
    */
   async #serve(
     row: BundleRow,
@@ -375,8 +381,16 @@ export class BundleDO extends DurableObject<Env> {
     const missing: string[] = [];
     for (const name of policy.secrets) {
       const secret = stored[name];
-      if (secret === undefined) missing.push(name);
-      else secrets[name] = secret;
+      const required = secret?.aliasTarget ?? secret?.sharedTarget;
+      if (
+        secret === undefined ||
+        secret.value.includes('${') ||
+        (required !== undefined && policy.aliases?.[name] !== required)
+      ) {
+        missing.push(name);
+      } else {
+        secrets[name] = secret;
+      }
     }
     const etag =
       validator?.etag ??
@@ -407,7 +421,7 @@ export class BundleDO extends DurableObject<Env> {
     }
     const sealed = beforeSeal?.etag === etag ? null : await sealJson(keys.sealKey, bundle.secrets);
 
-    // Sealing yields to other pushes. Check freshness and the v2 fence again where they commit.
+    // Sealing yields to other pushes. Check freshness and generation again where they commit.
     return this.ctx.storage.transactionSync(() => {
       const existing = sealed === null ? beforeSeal : this.#readBundle();
       if (existing !== null && this.#isSuperseded(existing, fetchedAt, generation)) {
@@ -421,7 +435,7 @@ export class BundleDO extends DurableObject<Env> {
         kv.get<number>(BUNDLE_GENERATION_KEY) !== undefined &&
         !kv.get<boolean>(BUNDLE_LAST_WRITE_LEGACY_KEY)
       ) {
-        // Remember which protocol wrote this row without reopening the v2 replay window.
+        // Remember the row has no generation without reopening the replay window.
         kv.put(BUNDLE_LAST_WRITE_LEGACY_KEY, true);
       }
 
@@ -465,11 +479,11 @@ export class BundleDO extends DurableObject<Env> {
       const fence = kv.get<number>(BUNDLE_GENERATION_KEY);
       if (fence !== undefined) {
         if (generation <= fence) return true;
-        // Between v2 writes, generation is authoritative even if a folder's freshness regresses.
+        // Between writes with generations, a folder's freshness can legitimately regress.
         if (!kv.get<boolean>(BUNDLE_LAST_WRITE_LEGACY_KEY)) return false;
       }
     }
-    // Legacy writes have only timestamps. Ties can carry changed shared secrets or stale state.
+    // Writes without a generation have only timestamps. Ties can carry changed secrets or state.
     return fetchedAt < Date.parse(existing.fetchedAt);
   }
 

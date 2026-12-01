@@ -1,3 +1,4 @@
+import { withDORetry } from '@kilocode/worker-utils';
 import {
   LEASE_GRANT_MAX_TTL_SECONDS,
   LEASE_MIN_TTL_SECONDS,
@@ -213,7 +214,11 @@ export class LeaseDO extends DurableObject<Env> {
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     this.#stream = `sts:${config.environment}:leases`;
     this.#client = new InfisicalClient(config.manager, () =>
-      getSignerStub(env, config).signManagerToken()
+      withDORetry(
+        () => getSignerStub(env, config),
+        stub => stub.signManagerToken(),
+        'sts.signManagerToken'
+      )
     );
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.#db, migrations);

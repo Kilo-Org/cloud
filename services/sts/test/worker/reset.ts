@@ -44,7 +44,7 @@ export async function resetRefresherObject(stub: DurableObjectStub): Promise<voi
   await resetObject(
     stub,
     ['manager_folder', 'policy_state', 'refresher_state'],
-    ['refresher-seal-key', 'manager-generation']
+    ['refresher-seal-key', 'policy-aliases-v1', 'manager-generation']
   );
 }
 

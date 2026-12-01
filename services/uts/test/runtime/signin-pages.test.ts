@@ -92,7 +92,7 @@ describe('sign-in page policy', () => {
       '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>'
     );
     expect(html).toContain(
-      '<div class="cf-turnstile" data-sitekey="0x4AAAAAAA-test_key" data-action="email-sign-in" data-response-field-name="cf-turnstile-response"></div>'
+      '<div class="cf-turnstile" data-sitekey="0x4AAAAAAA-test_key" data-action="email-sign-in" data-response-field-name="cf-turnstile-response" data-theme="dark"></div>'
     );
     for (const page of [
       signInPage(choices({ email: RECORDING_EMAIL })),
@@ -120,9 +120,9 @@ describe('passkey fallback markup', () => {
     const html = await signInPage(choices({ email: RECORDING_EMAIL })).text();
     expect(html).toContain('<body data-page="sign-in" data-rp-id="app.kilo.ai">');
     expect(html).toContain(
-      '<p id="passkey-unavailable" role="alert" hidden>This browser cannot use a Kilo passkey on this page. Sign in another way below.</p>'
+      '<p id="passkey-unavailable" class="notice notice-warning" role="alert" hidden>This browser cannot use a Kilo passkey on this page. Sign in another way below.</p>'
     );
-    expect(html).toContain('<div data-passkey>');
+    expect(html).toContain('<div class="stack" data-passkey>');
   });
 
   it('tells a sign-in page without other methods to change the browser', async () => {
@@ -133,7 +133,9 @@ describe('passkey fallback markup', () => {
   it('marks the passkey-only controls of the add and approve pages', async () => {
     const passkeys = await passkeysPage(RP_ID).text();
     expect(passkeys).toContain('This browser cannot add a passkey for your Kilo account');
-    expect(passkeys).toMatch(/<div data-passkey>\n<label for="passkey-name">/);
+    expect(passkeys).toMatch(
+      /<div class="stack" data-passkey>\n<div class="field">\n<label for="passkey-name">/
+    );
     const link = await deviceApprovalPage(
       'ABCD-EFGH',
       'link',

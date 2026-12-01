@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from '@jest/globals';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { eq, inArray, sql } from 'drizzle-orm';
 import {
+  kilocode_users,
   organizations,
   uts_web_authority_outbox,
   uts_web_authority_versions,
@@ -8,6 +10,8 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser as seedUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
+  captureDeletedUserAuthority,
+  primaryEmailAuthorityEvent,
   enqueueSsoAuthority,
   enqueueUserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -18,6 +22,7 @@ import { blockUser } from './block';
 
 const lookupSso = async () => null;
 const flag = process.env.UTS_WEB_AUTHORITY_OUTBOX;
+const scrub = process.env.UTS_WEB_AUTHORITY_SCRUB;
 const actor = 'system:proof';
 const fixtureIds: string[] = [];
 
@@ -30,6 +35,8 @@ async function insertTestUser() {
 afterEach(async () => {
   if (flag === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
   else process.env.UTS_WEB_AUTHORITY_OUTBOX = flag;
+  if (scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
+  else process.env.UTS_WEB_AUTHORITY_SCRUB = scrub;
   const ids = fixtureIds.splice(0);
   if (ids.length === 0) return;
   await db.delete(uts_web_authority_outbox).where(inArray(uts_web_authority_outbox.subject, ids));
@@ -108,6 +115,100 @@ describe('Web lifecycle authority outbox', () => {
     });
     expect(deliveries[1]).toEqual(operation);
     expect(deliveries[2]).toMatchObject({ version: operation.version + 1, kind: 'unblock' });
+  });
+
+  it.each(['retry', 'invalid_event'] as const)(
+    'sends a block before an older mailbox %s',
+    async disposition => {
+      process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+      const user = await insertTestUser();
+      await db.transaction(tx =>
+        enqueueUserAuthority(
+          tx,
+          user.id,
+          primaryEmailAuthorityEvent('fixture@example.invalid', actor)
+        )
+      );
+      await drainWebAuthority({
+        lookupSso,
+        send: async () =>
+          disposition === 'retry'
+            ? { state: 'retry', retryAfter: 120 }
+            : { state: 'dead', reason: disposition },
+      });
+      await blockUser({ kiloUserId: user.id, reason: 'fixture' });
+      const sent: string[] = [];
+      await expect(
+        drainWebAuthority({
+          lookupSso,
+          send: async row => {
+            sent.push(row.kind);
+            return { state: 'done' };
+          },
+        })
+      ).resolves.toMatchObject({ claimed: 1, done: 1 });
+      expect(sent).toEqual(['revoke']);
+    }
+  );
+
+  it('scrubs personal payloads while capture is paused and sends the terminal row on resume', async () => {
+    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+    process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
+    const user = await insertTestUser();
+    await db.transaction(tx =>
+      enqueueUserAuthority(
+        tx,
+        user.id,
+        primaryEmailAuthorityEvent('fixture@example.invalid', actor)
+      )
+    );
+    delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+    await db.transaction(tx => captureDeletedUserAuthority(tx, user.id, actor));
+    await expect(
+      drainWebAuthority({
+        lookupSso,
+        send: async () => {
+          throw new Error('must not send while paused');
+        },
+      })
+    ).resolves.toEqual({ enabled: false });
+    await expect(
+      db
+        .select()
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, user.id))
+    ).resolves.toEqual([
+      expect.objectContaining({ kind: 'revoke', body: { actor, reason: 'account_deleted' } }),
+    ]);
+    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+    await expect(
+      drainWebAuthority({ lookupSso, send: async () => ({ state: 'done' }) })
+    ).resolves.toMatchObject({ done: 1 });
+  });
+
+  it('rolls back the account write when sticky scrub cannot reach an existing authority table', async () => {
+    delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+    process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
+    const user = await insertTestUser();
+    await expect(
+      db.transaction(async tx => {
+        await tx.execute(
+          sql`ALTER TABLE web_uts_authority.uts_web_authority_outbox RENAME TO unavailable_outbox_fixture`
+        );
+        await tx
+          .update(kilocode_users)
+          .set({ google_user_name: 'not committed' })
+          .where(eq(kilocode_users.id, user.id));
+        await captureDeletedUserAuthority(tx, user.id, actor);
+      })
+    ).rejects.toThrow();
+    await expect(
+      db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, user.id) })
+    ).resolves.toMatchObject({ google_user_name: user.google_user_name });
+    const { rows } = await db.execute(
+      sql`SELECT to_regclass('web_uts_authority.uts_web_authority_outbox') IS NOT NULL AS restored`
+    );
+    expect(rows[0]?.restored).toBe(true);
   });
 
   it('supersedes pending personal payloads on deletion and cannot queue against the tombstone', async () => {
@@ -193,6 +294,60 @@ describe('Web lifecycle authority outbox', () => {
     expect(rows.filter(row => row.kind === 'membership').map(row => row.body)).toMatchObject([
       { app_organization_id: parent.id, role: null },
       { app_organization_id: child.id, role: null },
+    ]);
+  });
+
+  it('never freezes a superseded SSO intent during organization deletion', async () => {
+    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Synthetic org', user.id, 0);
+    fixtureIds.push(org.id);
+    const domain = 'scope.example.invalid';
+    await db.transaction(tx => enqueueSsoAuthority(tx, org.id, { actor, domain, released: false }));
+    const observedLookup = Promise.withResolvers<void>();
+    const returnLookup = Promise.withResolvers<void>();
+    const sent: string[] = [];
+    const dispatch = drainWebAuthority({
+      async lookupSso() {
+        observedLookup.resolve();
+        await returnLookup.promise;
+        return { id: 'org_fixture', connectionIds: ['conn_fixture'], verifiedDomains: [domain] };
+      },
+      async send(row) {
+        sent.push(row.kind);
+        return { state: 'done' };
+      },
+    });
+    await observedLookup.promise;
+    await db.transaction(async tx => {
+      const version = await tx.execute(
+        sql`SELECT pg_backend_pid() AS pid FROM web_uts_authority.uts_web_authority_versions WHERE subject = ${org.id} FOR UPDATE`
+      );
+      const pid = version.rows[0]?.pid;
+      if (typeof pid !== 'number') throw new Error('missing version lock owner');
+      returnLookup.resolve();
+      for (let attempt = 0; attempt < 40; attempt++) {
+        await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
+        const { rows } = await tx.execute(
+          sql`SELECT 1 FROM pg_stat_activity WHERE ${pid} = ANY(pg_blocking_pids(pid)) LIMIT 1`
+        );
+        if (rows.length > 0) {
+          await tx.execute(sql`SET LOCAL lock_timeout = '250ms'`);
+          await markOrganizationAsDeleted(org.id, tx);
+          return;
+        }
+        await sleep(15);
+      }
+      throw new Error('dispatcher did not reach the organization-version lock');
+    });
+    await expect(dispatch).resolves.toMatchObject({ expired: 1 });
+    expect(sent).toEqual([]);
+    await expect(
+      db.select().from(uts_web_authority_outbox).where(eq(uts_web_authority_outbox.subject, org.id))
+    ).resolves.toEqual([
+      expect.objectContaining({
+        body: expect.objectContaining({ released: true, organizationDeleted: true }),
+      }),
     ]);
   });
 });

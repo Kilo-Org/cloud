@@ -32,6 +32,7 @@ import {
 } from '@kilocode/web-shared/lib/drizzle';
 import { isWebSessionCurrent } from '@kilocode/web-shared/lib/web-session-revocation';
 import {
+  advanceUserAuthorityVersion,
   credentialRemovalAuthorityEvent,
   enqueueUserAuthority,
   webAuthorityEnabled,
@@ -438,6 +439,7 @@ async function verifyRegistrationWithAuthorization(
     if (!inserted) {
       throw new PasskeyVerificationError('VERIFICATION_FAILED');
     }
+    await advanceUserAuthorityVersion(tx, kiloUserId);
     return inserted;
   });
 }

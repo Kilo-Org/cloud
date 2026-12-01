@@ -170,6 +170,44 @@ export async function enqueueOrganizationAuthority(
   await enqueue(tx, 'organization', [{ subject, ...event }]);
 }
 
+export async function advanceUserAuthorityVersion(tx: DrizzleTransaction, subject: string) {
+  if (!webAuthorityEnabled()) return;
+  await tx.execute(sql`
+    INSERT INTO ${uts_web_authority_versions} AS v (stream, subject, source_version)
+    SELECT 'user', u.id, 1 + greatest(floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint,
+      floor(extract(epoch FROM u.updated_at) * 1000)::bigint)
+    FROM ${kilocode_users} u WHERE u.id = ${subject}
+    ON CONFLICT (stream, subject) DO UPDATE
+      SET source_version = greatest(v.source_version + 1, excluded.source_version)
+      WHERE NOT v.deleted
+  `);
+}
+
+export async function captureDeletedUserAuthority(
+  tx: DrizzleTransaction,
+  subject: string,
+  actor: string
+) {
+  const event = { kind: 'revoke', subject, body: { actor, reason: 'account_deleted' } } as const;
+  if (webAuthorityEnabled()) {
+    await enqueue(tx, 'user', [event]);
+    return;
+  }
+  if (process.env.UTS_WEB_AUTHORITY_SCRUB !== 'on') return;
+  try {
+    await tx.transaction(savepoint => enqueue(savepoint, 'user', [event]));
+  } catch (error) {
+    const cause = error instanceof Error && error.cause ? error.cause : error;
+    if (typeof cause !== 'object' || cause === null || !('code' in cause) || cause.code !== '42P01')
+      throw error;
+    const { rows } = await tx.execute(sql`
+      SELECT to_regclass('web_uts_authority.uts_web_authority_versions') IS NULL
+        AND to_regclass('web_uts_authority.uts_web_authority_outbox') IS NULL AS absent
+    `);
+    if (rows[0]?.absent !== true) throw error;
+  }
+}
+
 async function enqueue(
   tx: DrizzleTransaction,
   stream: 'user' | 'organization',
@@ -232,6 +270,7 @@ async function enqueue(
 }
 
 export async function readUserAuthorityVersion(tx: DrizzleTransaction, subject: string) {
+  if (!webAuthorityEnabled()) return undefined;
   const [version] = await tx
     .select({
       deleted: uts_web_authority_versions.deleted,

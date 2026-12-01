@@ -8,6 +8,8 @@ import PostHogClient from '@kilocode/web-shared/lib/posthog';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
+  advanceUserAuthorityVersion,
+  captureDeletedUserAuthority,
   enqueueUserAuthority,
   providerRemovalEvent,
   webAuthorityEnabled,
@@ -2324,10 +2326,7 @@ export async function anonymizeCloudUserData(
     .update(security_advisor_scans)
     .set({ kilo_user_id: 'deleted', public_ip: null })
     .where(eq(security_advisor_scans.kilo_user_id, userId));
-  await enqueueUserAuthority(tx, userId, {
-    kind: 'revoke',
-    body: { actor: 'system:account-deletion', reason: 'account_deleted' },
-  });
+  await captureDeletedUserAuthority(tx, userId, 'system:account-deletion');
 }
 
 export async function softDeleteUser(userId: string) {
@@ -2673,10 +2672,15 @@ export async function linkAuthProviderToUser(
     return failureResult('PROVIDER-ALREADY-LINKED');
   }
 
-  const [newAuthProvider] = await db
-    .insert(user_auth_provider)
-    .values(authProviderData)
-    .returning();
+  const insert = (executor: typeof db | DrizzleTransaction) =>
+    executor.insert(user_auth_provider).values(authProviderData).returning();
+  const [newAuthProvider] = webAuthorityEnabled()
+    ? await db.transaction(async tx => {
+        const rows = await insert(tx);
+        if (rows.length > 0) await advanceUserAuthorityVersion(tx, kiloUserId);
+        return rows;
+      })
+    : await insert(db);
 
   if (!newAuthProvider) {
     return failureResult('LINKING-FAILED');

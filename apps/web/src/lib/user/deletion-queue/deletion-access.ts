@@ -11,7 +11,7 @@ import { createDeletionInProgressBlockedReason } from '@kilocode/db/user-soft-de
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
-  enqueueUserAuthority,
+  captureDeletedUserAuthority,
   userAuthorityActor,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
@@ -69,11 +69,9 @@ export async function disableUserAccessForDeletion(
     );
 
   await tx.delete(native_attested_keys).where(eq(native_attested_keys.kilo_user_id, params.userId));
-  await enqueueUserAuthority(tx, params.userId, {
-    kind: 'revoke',
-    body: {
-      actor: userAuthorityActor(params.requestedByKiloUserId, 'account-deletion'),
-      reason: 'account_deleted',
-    },
-  });
+  await captureDeletedUserAuthority(
+    tx,
+    params.userId,
+    userAuthorityActor(params.requestedByKiloUserId, 'account-deletion')
+  );
 }

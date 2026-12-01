@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { OrganizationDomainState } from '@workos-inc/node';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { drainWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
+import { webAuthorityEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
 import { getWorkOsClient } from '@/lib/workos';
 
@@ -35,6 +36,7 @@ async function lookupSso(appOrganizationId: string) {
 }
 
 export async function GET(request: Request) {
+  if (!webAuthorityEnabled()) return NextResponse.json({ enabled: false });
   const secret = await readServerSecret('CRON_SECRET').catch(() => '');
   if (!isCronAuthorizationValid(request.headers.get('authorization'), secret)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });

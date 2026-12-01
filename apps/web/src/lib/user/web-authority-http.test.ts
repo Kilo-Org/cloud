@@ -6,7 +6,6 @@ import {
   kilocode_users,
   organizations,
   passkey_credentials,
-  user_auth_provider,
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
@@ -24,7 +23,7 @@ import {
   primaryEmailAuthorityEvent,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { blockUser } from './block';
-import { unlinkAuthProviderFromUser } from './index';
+import { linkAuthProviderToUser, unlinkAuthProviderFromUser } from './index';
 import { disableUserAccessForDeletion } from './deletion-queue/deletion-access';
 import { unblockBulkBlockedUsers } from '@/lib/abuse/bulkBlock';
 import { deletePasskey } from '@/lib/auth/passkey';
@@ -160,14 +159,16 @@ proof('Web primary to local UTS receiver', () => {
     process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await setupUser();
     const legacySubject = randomUUID();
-    await db.insert(user_auth_provider).values({
+    const linking = {
       kilo_user_id: user.id,
-      provider: 'github',
+      provider: 'github' as const,
       provider_account_id: legacySubject,
       email: user.google_user_email,
       avatar_url: '',
       hosted_domain: null,
-    });
+      display_name: null,
+    };
+    await expect(linkAuthProviderToUser(linking)).resolves.toMatchObject({ success: true });
     const old = await snapshot(user.id);
     await expect(unlinkAuthProviderFromUser(user.id, 'github')).resolves.toMatchObject({
       success: true,
@@ -179,7 +180,13 @@ proof('Web primary to local UTS receiver', () => {
     );
     await expect(drain()).resolves.toMatchObject({ done: 1 });
     await expect(rawImport(old)).resolves.toMatchObject({ status: 409, body: { error: 'stale' } });
-    await expect(rawImport(fresh)).resolves.toMatchObject({
+    await expect(linkAuthProviderToUser(linking)).resolves.toMatchObject({ success: true });
+    const relinked = await snapshot(user.id);
+    expect(relinked.source_version).toBeGreaterThan(fresh.source_version);
+    expect(relinked.verified_identities).toContainEqual(
+      expect.objectContaining({ provider_subject: legacySubject })
+    );
+    await expect(rawImport(relinked)).resolves.toMatchObject({
       status: 200,
       body: { outcome: 'imported', account_id: user.id },
     });

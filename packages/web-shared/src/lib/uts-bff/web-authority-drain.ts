@@ -114,7 +114,7 @@ export function createWebAuthoritySender({
         answer.outcome !== 'retry_later' &&
         answer.outcome !== 'refused'
       ) {
-        return kind === 'membership' && answer.outcome !== 'applied'
+        return kind === 'membership' && answer.outcome === 'no_subject'
           ? { state: 'dead', reason: 'membership_reconciliation_required' }
           : { state: 'done' };
       }
@@ -185,6 +185,12 @@ async function materializeSso(
     return { state: 'retry' };
   }
   const frozen = await db.transaction(async tx => {
+    const [version] = await tx
+      .select({ id: uts_web_authority_versions.subject })
+      .from(uts_web_authority_versions)
+      .where(versionWhere)
+      .for('update');
+    if (!version) return false;
     const updated = await tx
       .update(uts_web_authority_outbox)
       .set({ body: body.data })
@@ -208,15 +214,29 @@ async function claim(leaseId: string): Promise<ClaimedRow[]> {
   const result = await db.execute(sql`
     WITH due AS (
       SELECT q.operation_id FROM ${uts_web_authority_outbox} q
+      CROSS JOIN LATERAL (SELECT q.kind = 'revoke' AND q.body->>'reason' IN ('account_deleted', 'access_block') AS containment) lane
       WHERE q.dead_reason IS NULL AND q.due_at <= now()
       AND NOT EXISTS (
         SELECT 1 FROM ${uts_web_authority_outbox} previous
         WHERE previous.stream = q.stream AND previous.subject = q.subject
           AND previous.source_version < q.source_version
-          AND previous.dead_reason IS DISTINCT FROM 'membership_reconciliation_required'
-          AND previous.dead_reason IS DISTINCT FROM 'credential_recovery_required'
+          AND previous.dead_reason IS NULL
+          AND (NOT lane.containment OR (previous.kind = 'revoke' AND previous.body->>'reason' IN ('account_deleted', 'access_block')))
       )
-      ORDER BY q.due_at, q.operation_id
+      AND (lane.containment OR NOT EXISTS (
+        SELECT 1 FROM ${uts_web_authority_outbox} urgent
+        WHERE urgent.stream = q.stream AND urgent.subject = q.subject
+          AND urgent.kind = 'revoke' AND urgent.body->>'reason' IN ('account_deleted', 'access_block')
+          AND urgent.dead_reason IS NULL AND urgent.due_at <= now()
+          AND NOT EXISTS (
+            SELECT 1 FROM ${uts_web_authority_outbox} pending
+            WHERE pending.stream = urgent.stream AND pending.subject = urgent.subject
+              AND pending.source_version < urgent.source_version
+              AND pending.kind = 'revoke' AND pending.body->>'reason' IN ('account_deleted', 'access_block')
+              AND pending.dead_reason IS NULL
+          )
+      ))
+      ORDER BY lane.containment DESC, q.due_at, q.operation_id
       LIMIT ${batchSize} FOR UPDATE OF q SKIP LOCKED
     )
     UPDATE ${uts_web_authority_outbox} q SET lease_id = ${leaseId},

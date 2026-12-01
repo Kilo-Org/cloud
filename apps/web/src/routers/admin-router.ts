@@ -745,8 +745,8 @@ export const adminRouter = createTRPCRouter({
       .mutation(async ({ input, ctx }) => {
         setAdminAuditTarget(userActionTarget(input.userId));
         const rotation = newPepperRotation();
-        const target = await db.transaction(async tx => {
-          const [updated] = await tx
+        const update = (executor: typeof db | DrizzleTransaction) =>
+          executor
             .update(kilocode_users)
             .set({ api_token_pepper: rotation.pepper })
             .where(eq(kilocode_users.id, input.userId))
@@ -754,13 +754,17 @@ export const adminRouter = createTRPCRouter({
               id: kilocode_users.id,
               google_user_email: kilocode_users.google_user_email,
             });
-          if (updated)
-            await enqueueUserAuthority(tx, input.userId, {
-              kind: 'revoke-api-credentials',
-              body: { actor: `admin:${ctx.user.id}`, reason: 'staff_api_reset' },
-            });
-          return updated;
-        });
+        const target = webAuthorityEnabled()
+          ? await db.transaction(async tx => {
+              const [updated] = await update(tx);
+              if (updated)
+                await enqueueUserAuthority(tx, input.userId, {
+                  kind: 'revoke-api-credentials',
+                  body: { actor: `admin:${ctx.user.id}`, reason: 'staff_api_reset' },
+                });
+              return updated;
+            })
+          : (await update(db))[0];
 
         // The owner learns that support reset the token, never from where.
         if (target) {

@@ -538,6 +538,7 @@ export const SubjectOperationRowSchema = z.strictObject({
   credential_target_ref: sha256.nullable(),
   credential_recovery_required: z.boolean(),
   mailbox_action: z.enum(['confirm_with_existing_method', 'assisted_recovery']).nullable(),
+  mailbox_move_digest: sha256.nullable(),
 });
 
 export const SubjectTombstoneRowSchema = z.strictObject({

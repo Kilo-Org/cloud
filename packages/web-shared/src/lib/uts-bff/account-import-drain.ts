@@ -128,7 +128,8 @@ export async function drainUtsAccounts(
         } else if (source.outcome !== 'snapshot') {
           decision =
             source.reason === 'sso_policy_misconfigured' ||
-            source.reason === 'mailbox_proof_pending'
+            source.reason === 'mailbox_proof_pending' ||
+            source.reason === 'mailbox_proof_correction_pending'
               ? {
                   settlement: { status: 'pending', reason: source.reason, retryMs: backoff },
                   refusal: source.reason,

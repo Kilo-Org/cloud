@@ -55,7 +55,8 @@ export async function scanUtsAccounts(scan: UtsImportScan, deadline: AbortSignal
       // Leave eligibility to the next fresh snapshot once the challenge has expired.
       if (
         source.reason === 'account_deletion_requested' ||
-        source.reason === 'mailbox_proof_pending'
+        source.reason === 'mailbox_proof_pending' ||
+        source.reason === 'mailbox_proof_correction_pending'
       )
         admissionIds.push(row.id);
     }

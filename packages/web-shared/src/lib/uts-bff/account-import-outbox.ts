@@ -215,6 +215,7 @@ export type UtsImportSettlement =
         | 'sso_connection_unknown'
         | 'sso_policy_misconfigured'
         | 'mailbox_proof_pending'
+        | 'mailbox_proof_correction_pending'
         | 'work_budget'
         | 'throttled'
         | 'unexpected_reply'

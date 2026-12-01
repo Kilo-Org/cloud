@@ -604,4 +604,40 @@ describe('control-plane file log archive', () => {
     await uploader.uploadNow();
     expect(requests).toBe(1);
   });
+
+  it('uploads a fresh final archive without waiting for a stalled periodic upload', async () => {
+    const files = await fixture();
+    const periodicStarted = Promise.withResolvers<AbortSignal>();
+    let finalBody: Buffer | undefined;
+    let calls = 0;
+    const uploader = createControlFileLogUploader({
+      uploadUrl: 'https://control.example/logs',
+      uploadGrant: 'synthetic-grant',
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      fetch: async (_url, init) => {
+        if (++calls === 1) {
+          if (!init.signal) throw new Error('Missing abort signal');
+          periodicStarted.resolve(init.signal);
+          return new Promise<Response>(() => {});
+        }
+        finalBody = Buffer.from(await new Response(init.body).arrayBuffer());
+        return new Response(null, { status: 204 });
+      },
+    });
+    uploaders.push(uploader);
+    uploader.start(60_000);
+    const periodicSignal = await periodicStarted.promise;
+    await writeFile(files.wrapperLogPath, 'wrapper shutdown marker\n');
+
+    await uploader.finalize(500);
+
+    expect(periodicSignal.aborted).toBe(true);
+    expect(calls).toBe(2);
+    if (finalBody === undefined) throw new Error('Expected a fresh final archive');
+    const archive = await extract(finalBody, files.root);
+    expect(archive.get('kilocode-control-wrapper.log')?.toString()).toBe(
+      'wrapper shutdown marker\n'
+    );
+  });
 });

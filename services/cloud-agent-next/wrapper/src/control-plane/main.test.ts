@@ -476,6 +476,23 @@ describe('createControlPlaneLifecycle', () => {
     await state.lifecycle.shutdown(0, 'sandbox shutdown');
     expect(state.stopCalls()).toBe(1);
   });
+
+  it('starts the final archive while runtime teardown is still pending', async () => {
+    const teardown = Promise.withResolvers<void>();
+    const state = createLifecycle({ stop: () => teardown.promise });
+    state.process.emit('SIGTERM');
+    try {
+      await Bun.sleep(0);
+      expect(state.connectionState.closed()).toBe(1);
+      expect(state.stopCalls()).toBe(1);
+      expect(state.finalizes().fileLogs).toBe(1);
+      expect(state.exits).toEqual([]);
+    } finally {
+      teardown.resolve();
+    }
+    await Bun.sleep(0);
+    expect(state.exits).toEqual([1]);
+  });
 });
 
 function nativeStatusSnapshot(): NativeStatusSnapshot {

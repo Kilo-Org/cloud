@@ -253,16 +253,22 @@ export function createControlFileLogUploader(options: Options): ControlFileLogUp
     const deadlineAt = Date.now() + timeoutMs;
     // Let a periodic upload finish instead of replacing a healthy PUT with a
     // second one. The final window extends the attempt's own periodic deadline,
-    // so storage that is slower than the periodic budget still gets the PUT.
+    // while reserving half the shutdown window for a fresh archive if needed.
+    const queued = queuedUpload;
+    queued?.abort.abort();
+    await queued?.promise;
     const inFlight = activeUpload;
     if (inFlight) {
-      inFlight.extendDeadline(timeoutMs);
+      const periodicBudgetMs = Math.floor(timeoutMs / 2);
+      inFlight.extendDeadline(periodicBudgetMs);
       await withTimeoutAndAbort(inFlight.promise, {
-        timeoutMs,
+        timeoutMs: periodicBudgetMs,
         timeoutMessage: 'Final control file log upload timed out',
         abortMessage: 'Final control file log upload aborted',
       }).catch(() => undefined);
       if (inFlight.delivered) return;
+      inFlight.abort.abort();
+      await inFlight.promise;
     }
     const remaining = deadlineAt - Date.now();
     if (remaining <= 0) throw new Error('Final control file log upload timed out');

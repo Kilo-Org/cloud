@@ -199,17 +199,18 @@ export function createControlPlaneLifecycle(
     log(`control-plane wrapper stopping exitCode=${exitCode} reason=${reason}`);
     const sentryFlush = flushSentry ? deps.sentry?.flush() : undefined;
     deps.connection.close();
-    await settle(() => deps.stop?.() ?? Promise.resolve());
+    const runtimeStop = settle(() => deps.stop?.() ?? Promise.resolve());
     const detail = diagnosticDetail(reason);
     deps.diagnostics.onDiagnostic('wrapper.lifecycle', {
       phase,
       exitCode,
       ...(detail ? { detail } : {}),
     });
-    await settle(() => deps.diagnostics.finalize(DIAGNOSTICS_FINALIZE_TIMEOUT_MS));
-    // The uploader owns its final deadline so archive collection and a slow
-    // storage write stay inside one bound.
-    await settle(() => deps.fileLogs.finalize());
+    await Promise.all([
+      runtimeStop,
+      settle(() => deps.diagnostics.finalize(DIAGNOSTICS_FINALIZE_TIMEOUT_MS)),
+      settle(() => deps.fileLogs.finalize()),
+    ]);
     if (sentryFlush) await settle(() => sentryFlush);
     deps.exit(exitCode);
   }

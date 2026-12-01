@@ -60,7 +60,6 @@ import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from './service-
  */
 export type InternalDeps = {
   authoritySyncEnabled: boolean;
-  bulkImportEnabled: boolean;
   credentialRemovalEnabled?: boolean;
   authorityHoldEnabled?: boolean;
   bulkRequested?: boolean;

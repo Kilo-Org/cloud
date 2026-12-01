@@ -95,8 +95,17 @@ export type SsoOrganizationSyncInput = SyncCommon & {
 export type CredentialRemovalInput = Caller & { request: CredentialRemovalRequest };
 
 export type SyncRow =
-  | { outcome: 'applied' | 'already_applied' | 'no_subject'; feedEntries: FeedEntry[]; mailboxAction?: 'confirm_with_existing_method' }
-  | { outcome: 'refused'; error: 'credential_recovery_required'; feedEntries: FeedEntry[]; mailboxAction?: 'assisted_recovery' }
+  | {
+      outcome: 'applied' | 'already_applied' | 'no_subject';
+      feedEntries: FeedEntry[];
+      mailboxAction?: 'confirm_with_existing_method';
+    }
+  | {
+      outcome: 'refused';
+      error: 'credential_recovery_required';
+      feedEntries: FeedEntry[];
+      mailboxAction?: 'assisted_recovery';
+    }
   | {
       outcome: 'retry_later';
       error: 'connection_conflict' | 'domain_conflict' | 'email_taken';
@@ -180,9 +189,15 @@ const CredentialRemovalRowSchema = z.discriminatedUnion('outcome', [
 ]);
 
 const EmailRowSchema = z.union([
-  MembershipRowSchema.extend({ mailbox_action: z.literal('confirm_with_existing_method').nullable() }),
-  z.object({ outcome: z.literal('refused'), error: z.literal('credential_recovery_required'),
-    feed_entries: StatementFeedEntriesSchema, mailbox_action: z.literal('assisted_recovery').nullable() }),
+  MembershipRowSchema.extend({
+    mailbox_action: z.literal('confirm_with_existing_method').nullable(),
+  }),
+  z.object({
+    outcome: z.literal('refused'),
+    error: z.literal('credential_recovery_required'),
+    feed_entries: StatementFeedEntriesSchema,
+    mailbox_action: z.literal('assisted_recovery').nullable(),
+  }),
   z.object({ outcome: z.literal('retry_later'), error: z.literal('email_taken') }),
 ]);
 
@@ -294,11 +309,18 @@ export function identityStoreSubjects(
         case 'retry_later':
           return row;
         case 'refused':
-          return { outcome: row.outcome, error: row.error, feedEntries: row.feed_entries,
-            ...(row.mailbox_action === null ? {} : { mailboxAction: row.mailbox_action }) };
+          return {
+            outcome: row.outcome,
+            error: row.error,
+            feedEntries: row.feed_entries,
+            ...(row.mailbox_action === null ? {} : { mailboxAction: row.mailbox_action }),
+          };
         default:
-          return { outcome: row.outcome, feedEntries: row.feed_entries,
-            ...(row.mailbox_action === null ? {} : { mailboxAction: row.mailbox_action }) };
+          return {
+            outcome: row.outcome,
+            feedEntries: row.feed_entries,
+            ...(row.mailbox_action === null ? {} : { mailboxAction: row.mailbox_action }),
+          };
       }
     },
 

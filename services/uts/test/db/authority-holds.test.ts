@@ -84,7 +84,14 @@ type EmailEffect = Extract<AuthorityHoldPrepare['effects'][number], { kind: 'ema
 function changeEmail(subject: string, primary_email: string, source_version: number): EmailEffect {
   return {
     kind: 'email',
-    body: { operation_id: randomUUID(), actor, subject, source_version, primary_email, move: { kind: 'unconfirmed' } },
+    body: {
+      operation_id: randomUUID(),
+      actor,
+      subject,
+      source_version,
+      primary_email,
+      move: { kind: 'unconfirmed' },
+    },
   } as const;
 }
 

@@ -251,6 +251,7 @@ async function createVercelSession(input: {
   contained?: boolean;
   worktreeId?: string;
   encryptedSecrets?: Record<string, unknown>;
+  billing?: Record<string, unknown>;
 }): Promise<DurableObjectStub<SandboxSessionV2>> {
   const sessionStub = sessions.getByName(sessionDoName(USER_ID, input.sessionId));
   await runInDurableObject(sessionStub, instance => {
@@ -269,6 +270,7 @@ async function createVercelSession(input: {
     message: promptPayload(messageId()),
     sandboxSelection: {
       provider: input.provider ?? 'vercel',
+      ...(input.billing ? { billing: input.billing } : {}),
       ...((input.provider ?? 'vercel') === 'vercel'
         ? {
             byoc: {
@@ -1401,6 +1403,16 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         seal,
         provider: providerName,
         contained: true,
+        // The Worker pins the paying organization for Containers; Vercel names it in the BYOC pin.
+        ...(providerName === 'cloudflare-containers'
+          ? {
+              billing: {
+                sandboxId,
+                subject: { type: 'org', id: ORG_ID },
+                actor: { type: 'user', id: USER_ID },
+              },
+            }
+          : {}),
       });
       await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
       const { credential, allocationId } = launchIdentity(provider);
@@ -1429,6 +1441,27 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         organizationID: ORG_ID,
         expiresAt: expect.any(Number),
       });
+
+      // Only a listed sandbox owner or paying organization needs the proof.
+      const enforceFor = (ids: string) =>
+        runInDurableObject(sandboxStub, instance => {
+          instance['env'].RUNTIME_PROXY_ORIGIN_ENFORCE_IDS = ids;
+        });
+      try {
+        for (const ids of ['', 'user_other']) {
+          await enforceFor(ids);
+          expect(await sessionStub.resolveRuntimeCredentialProxyGrant(handle)).not.toBeNull();
+          expect(await sync.authorizeUpload(upload)).toMatchObject({ userID: USER_ID });
+        }
+        for (const ids of [`user_other,${USER_ID}`, ORG_ID]) {
+          await enforceFor(ids);
+          expect(await sessionStub.resolveRuntimeCredentialProxyGrant(handle)).toBeNull();
+          expect(await sync.authorizeUpload(upload)).toBeNull();
+        }
+      } finally {
+        // The Durable Object shares the test Worker's env object.
+        await enforceFor('*');
+      }
 
       // An allocation that started before origin proofs stays exempt until it stops.
       await runInDurableObject(sandboxStub, instance => {

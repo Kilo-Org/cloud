@@ -5984,10 +5984,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
     presented: unknown
   ): Promise<boolean> {
     const proof = typeof presented === 'string' ? presented : undefined;
+    const pin = this.providerPin;
+    const payer = pin?.billing?.subject;
     const admitted = await runtimeProxyOriginAdmitted({
       storage: this.ctx.storage.kv,
       env: this.env,
       ctx: this.ctx,
+      owner: {
+        userId: (await this.requireOwner()) ?? undefined,
+        orgId: payer?.type === 'org' ? payer.id : pin?.byoc?.organizationId,
+      },
       allocationId,
       outboundId: this.outboundContainerIdFor(),
       presented: proof,

@@ -4,6 +4,7 @@ import {
   runtimeCredentialProxyFacadeBaseUrl,
 } from '../../runtime-credential-proxy.js';
 import { runtimeProxyOriginProof } from '../../runtime-credential-proxy-origin.js';
+import { isOrgInList } from '../../sandbox-id.js';
 import type { CloudAgentNextSecretsEnv } from '../../secrets.js';
 import { constantTimeEqual } from './accepted-handles.js';
 
@@ -19,6 +20,9 @@ type OriginStorage = {
   put(key: string, value: unknown): void;
   delete(key: string): boolean;
 };
+
+/** The sandbox owner and paying organization that `RUNTIME_PROXY_ORIGIN_ENFORCE_IDS` matches. */
+export type RuntimeProxyOriginOwner = { userId?: string; orgId?: string };
 
 /** Call atomically with the allocation write, only when its identity changes. */
 export function markRuntimeProxyOriginAllocation(
@@ -43,18 +47,27 @@ function isLocalFacade(workerUrl: string | undefined): boolean {
 
 /**
  * Whether a runtime credential proxy request came through this sandbox's
- * egress. Without containment, or with a local facade, no platform egress adds
- * a proof, so nothing is required. Otherwise a missing or wrong proof fails
- * closed.
+ * egress. Only an owner in `RUNTIME_PROXY_ORIGIN_ENFORCE_IDS` (`*` for
+ * everyone) needs a proof. Without containment, or with a local facade, no
+ * platform egress adds a proof, so nothing is required. Otherwise a missing or
+ * wrong proof fails closed.
  */
 export async function runtimeProxyOriginAdmitted(input: {
   storage: OriginStorage;
-  env: CloudAgentNextSecretsEnv & { WORKER_URL?: string };
+  env: CloudAgentNextSecretsEnv & {
+    WORKER_URL?: string;
+    RUNTIME_PROXY_ORIGIN_ENFORCE_IDS?: string;
+  };
   ctx?: SecretsExecutionContext;
+  owner: RuntimeProxyOriginOwner;
   allocationId: string;
   outboundId: string | null;
   presented: string | undefined;
 }): Promise<boolean> {
+  const enforceIds = input.env.RUNTIME_PROXY_ORIGIN_ENFORCE_IDS;
+  const enforced =
+    isOrgInList(enforceIds, input.owner.userId) || isOrgInList(enforceIds, input.owner.orgId);
+  if (!enforced) return true;
   if (input.outboundId === null || isLocalFacade(input.env.WORKER_URL)) return true;
   if (input.storage.get(RUNTIME_PROXY_ORIGIN_ALLOCATION_KEY) !== input.allocationId) return true;
   if (typeof input.presented !== 'string' || input.presented.length === 0) return false;

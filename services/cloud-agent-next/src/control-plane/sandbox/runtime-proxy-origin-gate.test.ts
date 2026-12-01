@@ -5,7 +5,8 @@ import {
   runtimeProxyOriginAdmitted,
 } from './runtime-proxy-origin-gate.js';
 
-const env = { NEXTAUTH_SECRET: 'origin-gate-secret' };
+const env = { NEXTAUTH_SECRET: 'origin-gate-secret', RUNTIME_PROXY_ORIGIN_ENFORCE_IDS: '*' };
+const owner = { userId: 'user-1', orgId: 'org-1' };
 
 function memoryStorage() {
   const values = new Map<string, unknown>();
@@ -26,6 +27,7 @@ describe('runtimeProxyOriginAdmitted', () => {
       runtimeProxyOriginAdmitted({
         storage,
         env,
+        owner,
         allocationId: 'alloc-1',
         outboundId: 'egress-1',
         presented,
@@ -39,7 +41,14 @@ describe('runtimeProxyOriginAdmitted', () => {
   it('exempts allocations without platform egress or from before origin proofs', async () => {
     const storage = memoryStorage();
     const check = (allocationId: string, outboundId: string | null) =>
-      runtimeProxyOriginAdmitted({ storage, env, allocationId, outboundId, presented: undefined });
+      runtimeProxyOriginAdmitted({
+        storage,
+        env,
+        owner,
+        allocationId,
+        outboundId,
+        presented: undefined,
+      });
     expect(await check('alloc-1', 'egress-1')).toBe(true);
     markRuntimeProxyOriginAllocation(storage, 'alloc-2');
     expect(await check('alloc-1', 'egress-1')).toBe(true);
@@ -56,6 +65,7 @@ describe('runtimeProxyOriginAdmitted', () => {
       runtimeProxyOriginAdmitted({
         storage,
         env: { ...env, WORKER_URL: workerUrl },
+        owner,
         allocationId: 'alloc-1',
         outboundId: 'egress-1',
         presented: undefined,
@@ -67,5 +77,26 @@ describe('runtimeProxyOriginAdmitted', () => {
     expect(await check('https://localhost:8794')).toBe(false);
     expect(await check('https://127.0.0.1:8794')).toBe(false);
     expect(await check('https://cloud-agent.example.com')).toBe(false);
+  });
+
+  it('requires a proof only from an owner or paying organization in the enforcement list', async () => {
+    const storage = memoryStorage();
+    markRuntimeProxyOriginAllocation(storage, 'alloc-1');
+    const check = (ids: string | undefined, candidate: { userId?: string; orgId?: string }) =>
+      runtimeProxyOriginAdmitted({
+        storage,
+        env: { ...env, RUNTIME_PROXY_ORIGIN_ENFORCE_IDS: ids },
+        owner: candidate,
+        allocationId: 'alloc-1',
+        outboundId: 'egress-1',
+        presented: undefined,
+      });
+    expect(await check(undefined, owner)).toBe(true);
+    expect(await check(' , ', owner)).toBe(true);
+    expect(await check('user-2,org-2', owner)).toBe(true);
+    expect(await check('user-2, user-1', owner)).toBe(false);
+    expect(await check('org-1', owner)).toBe(false);
+    expect(await check('org-1', { userId: 'user-1' })).toBe(true);
+    expect(await check('*', {})).toBe(false);
   });
 });

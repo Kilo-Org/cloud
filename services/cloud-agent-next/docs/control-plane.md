@@ -2102,7 +2102,11 @@ and replaces any value from the sandbox. On Vercel, each runtime-proxy injection
 it with the handle, including Session Sync. Session Sync forwards the proof through its
 authorization binding to the same Sandbox DO check. The Sandbox
 DO denies a handle without its own proof, so a copied handle fails from another host or through
-another sandbox. Allocations that started before this check are exempt until they stop. A local
+another sandbox. The check applies only when `RUNTIME_PROXY_ORIGIN_ENFORCE_IDS` lists the sandbox
+owner's user ID or the paying organization ID (the Containers billing payer or the Vercel BYOC
+organization); `*` enforces for everyone, and empty or unset enforces nothing. The Sandbox DO reads
+the list on each request, so removing an ID stops enforcement at once, also for running
+allocations. Allocations that started before this check are exempt until they stop. A local
 HTTP development facade (`http://host.docker.internal:<port>`) is also exempt: local workerd
 intercepts container egress only on ports 80 and 443, so local facade requests never get a proof.
 HTTPS local facades still require a proof. The facade removes the header before the upstream call.
@@ -2974,8 +2978,11 @@ before merging the enforcement release. A PR merge alone is not the deployment g
    Allocations do not require proof yet. Session Sync still omits the proof when
    it calls the authorization binding, so its deployment order does not matter.
 2. **Enforcement:** Deploy Session Sync proof forwarding before Cloud Agent.
-   Cloud Agent then marks new allocations and requires their platform proof.
-   Existing allocations remain exempt until they stop.
+   Cloud Agent then marks new allocations and requires their platform proof
+   for owners in `RUNTIME_PROXY_ORIGIN_ENFORCE_IDS`. Existing allocations remain
+   exempt until they stop. Production `wrangler.jsonc` does not set the list, so
+   the release enforces nothing until an operator sets it. Enroll a test user or
+   organization first, then set `*`.
 
 Before the enforcement release, verify that every active Cloud Agent version has
 the compatibility readers and outbound proof injection. Search Worker logs for

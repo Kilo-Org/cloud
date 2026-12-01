@@ -184,13 +184,20 @@ async function recordedHours(since = '') {
 const NOW = new Date('2026-11-10T12:15:00.000Z');
 const FIRST_TEST_HOUR = '2026-11-10T06:00:00.000Z';
 
+async function recordHours(hours: string[]) {
+  for (let index = 0; index < hours.length; index += 5_000) {
+    await db
+      .insert(usage_hourly_hours)
+      .values(hours.slice(index, index + 5_000).map(hour => ({ hour, rows: 0 })));
+  }
+}
+
 /**
  * Records every hour eligible at `NOW` before `FIRST_TEST_HOUR` as built, so a
  * run at `NOW` only has the hours from `FIRST_TEST_HOUR` on to build.
  */
 async function recordHoursBeforeTestHours() {
-  const older = eligibleUsageHourlyHours(NOW).filter(hour => hour < FIRST_TEST_HOUR);
-  await db.insert(usage_hourly_hours).values(older.map(hour => ({ hour, rows: 0 })));
+  await recordHours(eligibleUsageHourlyHours(NOW).filter(hour => hour < FIRST_TEST_HOUR));
 }
 
 /** Shifts `Date.now()` forward by `ms` from the moment this is called. */
@@ -538,54 +545,97 @@ describe('usage hourly rollup', () => {
     }).toEqual({ models: 2, providers: 2, projects: 2 });
   });
 
-  test('eligible hours run from the backfill start to the latest settled hour, newest first', () => {
-    expect(USAGE_HOURLY_START).toBe('2026-11-01T00:00:00.000Z');
+  test('eligible hours run from the backfill start to the latest settled hour, months newest first and hours oldest first', () => {
+    expect(USAGE_HOURLY_START).toBe('2025-04-01T00:00:00.000Z');
     const at1215 = eligibleUsageHourlyHours(new Date('2026-11-10T12:15:00.000Z'));
     expect(at1215.slice(0, 3)).toEqual([
-      '2026-11-10T08:00:00.000Z',
-      '2026-11-10T07:00:00.000Z',
-      '2026-11-10T06:00:00.000Z',
+      '2026-11-01T00:00:00.000Z',
+      '2026-11-01T01:00:00.000Z',
+      '2026-11-01T02:00:00.000Z',
     ]);
-    expect(at1215.at(-1)).toBe('2026-11-01T00:00:00.000Z');
-    expect(at1215).toHaveLength(9 * 24 + 9);
+    expect(at1215[9 * 24 + 8]).toBe('2026-11-10T08:00:00.000Z');
+    // The previous month follows the current month's last settled hour.
+    expect(at1215.slice(9 * 24 + 9, 9 * 24 + 11)).toEqual([
+      '2026-10-01T00:00:00.000Z',
+      '2026-10-01T01:00:00.000Z',
+    ]);
+    expect(at1215.at(-1)).toBe('2025-04-30T23:00:00.000Z');
+    // Every hour from the start to the latest settled hour, once.
+    expect(at1215).toHaveLength(
+      (Date.parse('2026-11-10T09:00:00.000Z') - Date.parse(USAGE_HOURLY_START)) / 3_600_000
+    );
+    expect(new Set(at1215).size).toBe(at1215.length);
+
+    const months = [...new Set(at1215.map(hour => hour.slice(0, 7)))];
+    expect(months).toHaveLength(20);
+    expect(months[0]).toBe('2026-11');
+    expect(months[1]).toBe('2026-10');
+    expect(months.at(-1)).toBe('2025-04');
+    expect(months).toEqual([...months].sort().reverse());
+    // Each month is one contiguous run, oldest hour first.
+    for (const month of months) {
+      const run = at1215.filter(hour => hour.startsWith(month));
+      expect(run).toEqual([...run].sort());
+      expect(at1215.indexOf(run[0]) + run.length - 1).toBe(at1215.indexOf(run.at(-1) as string));
+    }
 
     // An hour is eligible exactly three hours after it ends.
-    expect(eligibleUsageHourlyHours(new Date('2026-11-10T11:59:59.999Z'))[0]).toBe(
+    expect(eligibleUsageHourlyHours(new Date('2026-11-10T11:59:59.999Z')).at(-1)).toBe(
+      '2025-04-30T23:00:00.000Z'
+    );
+    expect(eligibleUsageHourlyHours(new Date('2026-11-10T11:59:59.999Z'))[9 * 24 + 7]).toBe(
       '2026-11-10T07:00:00.000Z'
     );
-    expect(eligibleUsageHourlyHours(new Date('2026-11-10T12:00:00.000Z'))[0]).toBe(
-      '2026-11-10T08:00:00.000Z'
+    expect(eligibleUsageHourlyHours(new Date('2026-11-10T11:59:59.999Z'))).toHaveLength(
+      at1215.length - 1
     );
 
     // Nothing is eligible until the first hour has settled.
-    expect(eligibleUsageHourlyHours(new Date('2026-11-01T03:59:59.999Z'))).toEqual([]);
-    expect(eligibleUsageHourlyHours(new Date('2026-11-01T04:00:00.000Z'))).toEqual([
-      '2026-11-01T00:00:00.000Z',
+    expect(eligibleUsageHourlyHours(new Date('2025-04-01T03:59:59.999Z'))).toEqual([]);
+    expect(eligibleUsageHourlyHours(new Date('2025-04-01T04:00:00.000Z'))).toEqual([
+      '2025-04-01T00:00:00.000Z',
     ]);
-    expect(eligibleUsageHourlyHours(new Date('2026-10-20T00:00:00.000Z'))).toEqual([]);
+    expect(eligibleUsageHourlyHours(new Date('2025-03-20T00:00:00.000Z'))).toEqual([]);
   });
 
-  test('builds unrecorded eligible hours newest first, recording empty hours and reading nothing before the start', async () => {
-    await insertUsage({ created_at: '2026-10-31T23:30:00.000Z', requested_model: 'too/old' });
-    await insertUsage({ created_at: '2026-11-01T00:30:00.000Z', requested_model: 'first/hour' });
+  test('builds unrecorded eligible hours by month newest first and hour oldest first, recording empty hours and reading nothing before the start', async () => {
+    await insertUsage({ created_at: '2025-03-31T23:30:00.000Z', requested_model: 'too/old' });
+    await insertUsage({ created_at: '2025-04-01T00:30:00.000Z', requested_model: 'first/hour' });
+    await insertUsage({ created_at: '2026-09-30T23:30:00.000Z', requested_model: 'sep/last' });
+    await insertUsage({ created_at: '2026-10-01T00:30:00.000Z', requested_model: 'oct/first' });
     await insertUsage({ created_at: '2026-11-10T06:30:00.000Z' });
     await insertUsage({ created_at: '2026-11-10T07:30:00.000Z' });
     await rebuildUsageHourlyHour('2026-11-10T07:00:00.000Z', { db });
     // Recorded hours are not rebuilt for usage that arrives after their build.
     await insertUsage({ created_at: '2026-11-10T07:40:00.000Z' });
     await insertUsage({ created_at: '2026-11-10T09:30:00.000Z', requested_model: 'unsettled' });
-    // Every other hour except the first is already built.
-    const older = eligibleUsageHourlyHours(NOW).filter(
-      hour => hour > USAGE_HOURLY_START && hour < FIRST_TEST_HOUR
+    // Every other hour except these is already built.
+    const unbuilt = new Set([
+      USAGE_HOURLY_START,
+      '2026-09-30T22:00:00.000Z',
+      '2026-09-30T23:00:00.000Z',
+      '2026-10-01T00:00:00.000Z',
+      '2026-10-01T01:00:00.000Z',
+      '2026-11-10T06:00:00.000Z',
+      '2026-11-10T08:00:00.000Z',
+    ]);
+    // 07:00 was built above.
+    await recordHours(
+      eligibleUsageHourlyHours(NOW).filter(
+        hour => !unbuilt.has(hour) && hour !== '2026-11-10T07:00:00.000Z'
+      )
     );
-    await db.insert(usage_hourly_hours).values(older.map(hour => ({ hour, rows: 0 })));
 
     const summary = await buildUsageHourlyHours({ db, now: NOW, deadline: Date.now() + 60_000 });
 
     expect(summary).toEqual({
       built: [
-        expect.objectContaining({ hourStart: '2026-11-10T08:00:00.000Z', rows: 0, slices: 12 }),
         expect.objectContaining({ hourStart: '2026-11-10T06:00:00.000Z', rows: 1, slices: 12 }),
+        expect.objectContaining({ hourStart: '2026-11-10T08:00:00.000Z', rows: 0, slices: 12 }),
+        expect.objectContaining({ hourStart: '2026-10-01T00:00:00.000Z', rows: 1, slices: 12 }),
+        expect.objectContaining({ hourStart: '2026-10-01T01:00:00.000Z', rows: 0, slices: 12 }),
+        expect.objectContaining({ hourStart: '2026-09-30T22:00:00.000Z', rows: 0, slices: 12 }),
+        expect.objectContaining({ hourStart: '2026-09-30T23:00:00.000Z', rows: 1, slices: 12 }),
         expect.objectContaining({ hourStart: USAGE_HOURLY_START, rows: 1, slices: 12 }),
       ],
       failed: [],
@@ -594,7 +644,7 @@ describe('usage hourly rollup', () => {
       stoppedBy: null,
       durationMs: expect.any(Number),
     });
-    expect(await recordedHours(FIRST_TEST_HOUR)).toEqual([
+    expect(await recordedHours('2026-11-10T06:00:00.000Z')).toEqual([
       { hour: '2026-11-10T06:00:00.000Z', rows: 1 },
       { hour: '2026-11-10T07:00:00.000Z', rows: 1 },
       { hour: '2026-11-10T08:00:00.000Z', rows: 0 },
@@ -607,6 +657,8 @@ describe('usage hourly rollup', () => {
       }))
     ).toEqual([
       { hour: USAGE_HOURLY_START, model: 'first/hour', requests: 1 },
+      { hour: '2026-09-30T23:00:00.000Z', model: 'sep/last', requests: 1 },
+      { hour: '2026-10-01T00:00:00.000Z', model: 'oct/first', requests: 1 },
       { hour: '2026-11-10T06:00:00.000Z', model: 'acme/model', requests: 1 },
       { hour: '2026-11-10T07:00:00.000Z', model: 'acme/model', requests: 1 },
     ]);
@@ -614,6 +666,44 @@ describe('usage hourly rollup', () => {
     const next = await buildUsageHourlyHours({ db, now: NOW, deadline: Date.now() + 60_000 });
     expect(next.built).toEqual([]);
     expect(next.remaining).toEqual([]);
+  });
+
+  test('a backlog in an older month does not delay the current month', async () => {
+    // September 2026 is entirely unbuilt; every other month is built except
+    // the last three eligible hours of November.
+    const september = new Set(
+      eligibleUsageHourlyHours(NOW).filter(hour => hour.startsWith('2026-09'))
+    );
+    expect(september.size).toBe(30 * 24);
+    await recordHours(
+      eligibleUsageHourlyHours(NOW).filter(hour => !september.has(hour) && hour < FIRST_TEST_HOUR)
+    );
+    // The clock jumps past the deadline while the third hour is written.
+    let transactions = 0;
+    const slowDb = {
+      select: db.select.bind(db),
+      transaction: ((callback: Parameters<DrizzleDatabase['transaction']>[0]) => {
+        transactions++;
+        if (transactions === 3 * 13) jumpClockForward(120_000);
+        return db.transaction(callback);
+      }) as DrizzleDatabase['transaction'],
+    } as unknown as DrizzleDatabase;
+
+    const summary = await buildUsageHourlyHours({
+      db: slowDb,
+      now: NOW,
+      deadline: Date.now() + 60_000,
+    });
+
+    expect(summary.built.map(hour => hour.hourStart)).toEqual([
+      '2026-11-10T06:00:00.000Z',
+      '2026-11-10T07:00:00.000Z',
+      '2026-11-10T08:00:00.000Z',
+    ]);
+    expect(summary.stoppedBy).toBe('deadline');
+    expect(summary.remaining).toHaveLength(september.size);
+    expect(summary.remaining[0]).toBe('2026-09-01T00:00:00.000Z');
+    expect(summary.remaining.at(-1)).toBe('2026-09-30T23:00:00.000Z');
   });
 
   test('stops starting new hours once the deadline has passed', async () => {
@@ -674,11 +764,11 @@ describe('usage hourly rollup', () => {
       deadline: Date.now() + 60_000,
     });
 
-    expect(summary.built.map(hour => hour.hourStart)).toEqual(['2026-11-10T08:00:00.000Z']);
-    expect(summary.remaining).toEqual(['2026-11-10T07:00:00.000Z', '2026-11-10T06:00:00.000Z']);
+    expect(summary.built.map(hour => hour.hourStart)).toEqual(['2026-11-10T06:00:00.000Z']);
+    expect(summary.remaining).toEqual(['2026-11-10T07:00:00.000Z', '2026-11-10T08:00:00.000Z']);
     expect(summary.stoppedBy).toBe('deadline');
     expect(await recordedHours(FIRST_TEST_HOUR)).toEqual([
-      { hour: '2026-11-10T08:00:00.000Z', rows: 0 },
+      { hour: '2026-11-10T06:00:00.000Z', rows: 0 },
     ]);
   });
 
@@ -715,7 +805,7 @@ describe('usage hourly rollup', () => {
     expect(await recordedHours()).toEqual([]);
   });
 
-  test('an hour that runs out of its own budget does not stop older hours from being built', async () => {
+  test('an hour that runs out of its own budget does not stop later hours from being built', async () => {
     await recordHoursBeforeTestHours();
     await insertUsage({ created_at: '2026-11-10T07:30:00.000Z' });
     let transactions = 0;
@@ -734,22 +824,22 @@ describe('usage hourly rollup', () => {
       deadline: Date.now() + 2 * HOUR_BUDGET_MS + 60_000,
     });
 
-    expect(summary.overBudget).toEqual(['2026-11-10T08:00:00.000Z']);
+    expect(summary.overBudget).toEqual(['2026-11-10T06:00:00.000Z']);
     expect(summary.built.map(hour => hour.hourStart)).toEqual([
       '2026-11-10T07:00:00.000Z',
-      '2026-11-10T06:00:00.000Z',
+      '2026-11-10T08:00:00.000Z',
     ]);
     expect(summary.remaining).toEqual([]);
     expect(summary.stoppedBy).toBeNull();
     expect(await recordedHours(FIRST_TEST_HOUR)).toEqual([
-      { hour: '2026-11-10T06:00:00.000Z', rows: 0 },
       { hour: '2026-11-10T07:00:00.000Z', rows: 1 },
+      { hour: '2026-11-10T08:00:00.000Z', rows: 0 },
     ]);
   });
 
-  test('a failed hour is reported and does not stop older hours from being built', async () => {
+  test('a failed hour is reported and does not stop later hours from being built', async () => {
     await recordHoursBeforeTestHours();
-    await insertUsage({ created_at: '2026-11-10T06:30:00.000Z' });
+    await insertUsage({ created_at: '2026-11-10T08:30:00.000Z' });
     let transactions = 0;
     const flakyDb = {
       select: db.select.bind(db),
@@ -766,16 +856,16 @@ describe('usage hourly rollup', () => {
       deadline: Date.now() + 60_000,
     });
 
-    expect(summary.failed).toEqual(['2026-11-10T08:00:00.000Z']);
+    expect(summary.failed).toEqual(['2026-11-10T06:00:00.000Z']);
     expect(summary.built.map(hour => hour.hourStart)).toEqual([
       '2026-11-10T07:00:00.000Z',
-      '2026-11-10T06:00:00.000Z',
+      '2026-11-10T08:00:00.000Z',
     ]);
     expect(summary.remaining).toEqual([]);
     expect(summary.stoppedBy).toBeNull();
     expect(await recordedHours(FIRST_TEST_HOUR)).toEqual([
-      { hour: '2026-11-10T06:00:00.000Z', rows: 1 },
       { hour: '2026-11-10T07:00:00.000Z', rows: 0 },
+      { hour: '2026-11-10T08:00:00.000Z', rows: 1 },
     ]);
   });
 

@@ -6,11 +6,11 @@ import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/uti
 import { HOUR_SETTLE_MS } from '@/lib/leaderboard-usage-hourly-rollup';
 
 /**
- * The first hour built into `usage_hourly`. Hours before it are never built; to
- * backfill earlier months, move this back and make sure their `usage_hourly`
- * partitions exist.
+ * The first hour built into `usage_hourly`. Hours before it are never built.
+ * Migration 0399 created the `usage_hourly` partitions from 2025-04; to
+ * backfill earlier months, move this back and make sure their partitions exist.
  */
-export const USAGE_HOURLY_START = '2026-11-01T00:00:00.000Z';
+export const USAGE_HOURLY_START = '2025-04-01T00:00:00.000Z';
 
 const HOUR_MS = 60 * 60 * 1000;
 const INSERT_BATCH_SIZE = 1_000;
@@ -80,16 +80,36 @@ const MEASURE_NAMES = [
   'generation_time_count',
 ] as const satisfies readonly (keyof Measures)[];
 
+/** The first and last eligible hour starts at `now`, in epoch milliseconds, or null if none. */
+function eligibleRange(now: Date): { firstMs: number; lastMs: number } | null {
+  const firstMs = Date.parse(USAGE_HOURLY_START);
+  const lastMs = Math.floor((now.getTime() - HOUR_SETTLE_MS) / HOUR_MS) * HOUR_MS - HOUR_MS;
+  return lastMs >= firstMs ? { firstMs, lastMs } : null;
+}
+
 /**
- * The hours that may be built at `now`, newest first, as ISO strings: every
- * hour from `USAGE_HOURLY_START` that has settled for `HOUR_SETTLE_MS`.
+ * The hours that may be built at `now`, as ISO strings, in build order: every
+ * hour from `USAGE_HOURLY_START` that has settled for `HOUR_SETTLE_MS`, grouped
+ * by UTC month. Months run newest first, and hours within a month oldest first.
+ * The usage dashboard's coverage grows by whole months ending at the previous
+ * month, so a backfill finishes the newest month before starting an older one,
+ * and the current month always comes first so it stays fresh.
  */
 export function eligibleUsageHourlyHours(now: Date): string[] {
-  const startMs = Date.parse(USAGE_HOURLY_START);
-  const latestEndMs = Math.floor((now.getTime() - HOUR_SETTLE_MS) / HOUR_MS) * HOUR_MS;
+  const range = eligibleRange(now);
+  if (!range) return [];
+  const first = new Date(range.firstMs);
+  const last = new Date(range.lastMs);
   const hours: string[] = [];
-  for (let endMs = latestEndMs; endMs - HOUR_MS >= startMs; endMs -= HOUR_MS) {
-    hours.push(new Date(endMs - HOUR_MS).toISOString());
+  let monthIndex = last.getUTCFullYear() * 12 + last.getUTCMonth();
+  const firstMonthIndex = first.getUTCFullYear() * 12 + first.getUTCMonth();
+  for (; monthIndex >= firstMonthIndex; monthIndex--) {
+    const monthStartMs = Date.UTC(Math.floor(monthIndex / 12), monthIndex % 12, 1);
+    const nextMonthStartMs = Date.UTC(Math.floor((monthIndex + 1) / 12), (monthIndex + 1) % 12, 1);
+    const toMs = Math.min(range.lastMs, nextMonthStartMs - HOUR_MS);
+    for (let ms = Math.max(range.firstMs, monthStartMs); ms <= toMs; ms += HOUR_MS) {
+      hours.push(new Date(ms).toISOString());
+    }
   }
   return hours;
 }
@@ -487,8 +507,11 @@ export type UsageHourlyBuildSummary = {
 
 /**
  * Builds the eligible hours that are not recorded in `usage_hourly_hours` yet,
- * newest first, stopping at `deadline`, even partway through an hour.
- * Newest first means a backlog of missed hours never delays the latest hour.
+ * months newest first and hours oldest first within a month, stopping at
+ * `deadline`, even partway through an hour. The current month comes first, so a
+ * backlog in an older month never delays the latest hours; in steady state only
+ * the last few hours of the current month are unbuilt, and they are built
+ * oldest first.
  * Each hour is built once and written whole, so readers never see a partly
  * built hour. Neither a failed hour nor one that runs out of `HOUR_BUDGET_MS`
  * stops the run, so one bad hour cannot keep the other hours from being built.
@@ -504,19 +527,20 @@ export async function buildUsageHourlyHours({
   deadline: number;
 }): Promise<UsageHourlyBuildSummary> {
   const startedAt = Date.now();
+  const range = eligibleRange(now);
   const eligible = eligibleUsageHourlyHours(now);
-  const recorded =
-    eligible.length === 0
-      ? []
-      : await db
-          .select({ hour: usage_hourly_hours.hour })
-          .from(usage_hourly_hours)
-          .where(
-            and(
-              gte(usage_hourly_hours.hour, eligible[eligible.length - 1]),
-              lte(usage_hourly_hours.hour, eligible[0])
-            )
-          );
+  // One range query covers every eligible hour, however far back the backfill goes.
+  const recorded = range
+    ? await db
+        .select({ hour: usage_hourly_hours.hour })
+        .from(usage_hourly_hours)
+        .where(
+          and(
+            gte(usage_hourly_hours.hour, new Date(range.firstMs).toISOString()),
+            lte(usage_hourly_hours.hour, new Date(range.lastMs).toISOString())
+          )
+        )
+    : [];
   const recordedMs = new Set(recorded.map(row => Date.parse(row.hour)));
   const toBuild = eligible.filter(hourStart => !recordedMs.has(Date.parse(hourStart)));
 

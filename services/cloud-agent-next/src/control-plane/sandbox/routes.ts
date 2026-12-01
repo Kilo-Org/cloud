@@ -569,9 +569,9 @@ export async function ensureRoute(
 /** Ready routes after `hello`: a restart starts a new attempt, else re-notify. */
 export async function onWrapperConnected(ctx: RouteContext, restarted: boolean): Promise<void> {
   for (const route of await listRoutes(ctx.db)) {
-    if (route.state === 'failed' && route.reason === 'preparation_timeout') {
+    if (route.state === 'failed') {
       const current = await readRoute(ctx.db, route.sessionId);
-      if (current?.state === 'failed' && current.reason === 'preparation_timeout') {
+      if (current?.state === 'failed') {
         ctx.releasePreparation(route.sessionId);
       }
       continue;

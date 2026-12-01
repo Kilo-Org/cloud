@@ -488,8 +488,8 @@ notification, so a lost notification never leaves it waiting.
 | `release` (session deleted) | Remove the route; send `session.release`. |
 | `cancelWorkspace(sessionId, requestedAt)` | Workspace Stop during preparation. A fresh call retires every route that exists now, persists each retired session's `workspace_stopped` payload before deleting the route, notifies the Session DO, and stops the allocation when no newer route remains. The Sandbox alarm replays unacknowledged payloads. The same `requestedAt` is idempotent and preserves routes that started afterwards. |
 
-On wrapper connection, the Sandbox DO resends `session.release` for routes that failed with
-`preparation_timeout`. This cancels preparation that continued while the wrapper was disconnected.
+On wrapper connection, the Sandbox DO resends `session.release` for failed routes. This cancels
+preparation that continued while the wrapper was disconnected.
 
 ### Forwarding
 
@@ -1175,7 +1175,8 @@ caches and toolchains remain available to sessions restored from the environment
 
 Repeated preparation for the same attempt shares its pending result. A new attempt cancels the old
 preparation and waits for it to finish before starting. Release cancels clone, fetch, setup and start
-commands, and commit reads. Commit reads and Git origin normalization have a 30-second limit per command.
+commands, and commit reads. Commit reads, Git origin normalization, and Git commands that remove
+credentials before an environment snapshot have a 30-second limit per command.
 
 Eligible managed GitHub HTTPS preparation clone and fetch, and only those invocations, pass two
 invocation-scoped options together: `proactiveAuth=basic` so the first request carries the existing

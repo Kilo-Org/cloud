@@ -25,6 +25,10 @@ Manage shared web env var additions and rotations with `pnpm web:env set <VARIAB
 
 Before enabling issuance, qualify the UTS browser sign-in and the matching inference credential reader, including revocation. When stopping issuance after activation, leave the reader and `manage` mode available for existing credentials.
 
+### UTS account import
+
+- `UTS_ACCOUNT_IMPORT_SCRUB` - Set to `on` before enabling the first producer. Keep it on through pauses and rollbacks while import rows can still contain Web account IDs. Unset disables the import cleanup on account deletion and refuses live Web import work. See the [UTS import runbook](docs/uts-account-import.md). [SERVER]
+
 ### Admin MFA step-up
 
 - `ADMIN_STEP_UP_ENABLED` - Switch for the passkey step-up proof on staff actions. The literal string `true` (not `TRUE`) requires a proof on admin tRPC procedures, `adminOnly` REST routes, admin pages, and staff actions inside endpoints that also serve ordinary users (such as acting on an organization without a membership). Unset or any other value turns off only that proof: every staff action still re-reads the current admin role and block state, requires a browser session (an API token or other bearer credential never gets staff authority), and checks `ADMIN_ALLOWED_NETWORKS`. The support-access writes `admin.supportAccess.request`, `approve` and `emergencyIssue` require a fresh proof bound to their organization whatever this value is, and fail closed without it. The bootstrap requests `stepUp.getStatus` and `POST /api/auth/step-up` (passkey options and verify) need no earlier proof, but still check the role, network and session. Ordinary user and organization-member permissions do not change. [SERVER]
@@ -726,7 +730,6 @@ Abrupt OOM/SIGKILL failures and synthetic session failure events are not capture
 - `IS_IN_AUTOMATED_TEST` - Set to `1` to put the app in automated-test mode (e.g. skip Turnstile challenges). [SERVER]
 - `CANDIDATE_TAG` - Tag string used by `scripts/test-rollout-bucket.mjs` to test rollout bucket assignment. [SERVER]
 - `PERCENT` - Percentage value (0-100) used by `scripts/test-rollout-bucket.mjs` when testing rollout bucket logic. [SERVER]
-- `SNOWFLAKE_MAX_POLL_ATTEMPTS` - Max poll attempts for Snowflake job completion in `services/kiloclaw-billing/src/snowflake.ts`. [SERVER]
 - `CF_AE_TOKEN` - Cloudflare Account/Enterprise API token for the local dev CLI (`dev/local/cli.ts`). `[SECRET]`
 - `KILO_PORT_OFFSET` - Port offset for the local dev tmux dashboard; applied by `dev/local/cli.ts` and `dev/local/services.ts` to prevent port conflicts. [SERVER]
 - `COMPOSE_PROJECT_NAME` - Docker Compose project for the local infrastructure; written to `dev/.env` by `dev/local/infra-env.ts` so a worktree with a port offset owns its own containers and volumes. [SERVER]

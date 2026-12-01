@@ -5,13 +5,8 @@ import type { ZodType } from 'zod';
 import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import type { RedisKey } from '@kilocode/web-shared/lib/redis-keys';
-import {
-  executeSnowflakeStatement,
-  getMissingSnowflakeEnvKeys,
-  resolveSnowflakeConfig,
-} from '@/lib/snowflake';
 
-const CORS_HEADERS = {
+export const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET',
   'Access-Control-Allow-Headers': 'Content-Type',
@@ -36,8 +31,6 @@ type PublicReportOptions<Usage> = {
   load: () => Promise<Usage>;
   schema: ZodType<Usage>;
   source: string;
-  /** Answers 503 without loading when the source is not configured. */
-  unavailable?: () => string | null;
 };
 
 function successResponse<Usage>(usage: Usage): NextResponse {
@@ -113,17 +106,6 @@ export function createPublicReport<Usage>(options: PublicReportOptions<Usage>) {
   );
 
   return async function GET(): Promise<NextResponse> {
-    const unavailable = options.unavailable?.();
-    if (unavailable) {
-      return NextResponse.json(
-        { error: unavailable },
-        {
-          status: 503,
-          headers: { ...CORS_HEADERS, 'Cache-Control': 'no-store' },
-        }
-      );
-    }
-
     const usage = await getCachedReport();
     if (usage === null) {
       return NextResponse.json(
@@ -137,34 +119,6 @@ export function createPublicReport<Usage>(options: PublicReportOptions<Usage>) {
 
     return successResponse(usage);
   };
-}
-
-/** A public report loaded with one Snowflake statement. */
-export function createPublicSnowflakeReport<Usage>({
-  query,
-  parseRows,
-  ...options
-}: Omit<PublicReportOptions<Usage>, 'load' | 'unavailable'> & {
-  query: string;
-  parseRows: (rows: string[][]) => Usage | Promise<Usage>;
-}) {
-  return createPublicReport({
-    ...options,
-    unavailable: () =>
-      getMissingSnowflakeEnvKeys().length > 0 ? 'Snowflake is not configured' : null,
-    load: async () => {
-      const config = await resolveSnowflakeConfig();
-      if (!config) {
-        throw new Error('Snowflake is not configured');
-      }
-      const rows = await executeSnowflakeStatement({
-        config,
-        statement: query,
-        timeoutSeconds: 30,
-      });
-      return await parseRows(rows);
-    },
-  });
 }
 
 export function publicReportOptions(): NextResponse {

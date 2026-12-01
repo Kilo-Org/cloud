@@ -52,8 +52,9 @@ export type InternalDeps = {
   authoritySyncEnabled: boolean;
   credentialRemovalEnabled?: boolean;
   importSsoPolicyEnabled?: boolean;
+  bulkImportEnabled: boolean;
   serviceTokens: ServiceTokenVerifier;
-  /** The production canary: the one app user id the account import admits, if any. */
+  /** The production import pin when bulk imports are disabled. */
   canary: AccountCanary;
   /** Null until the environment binds its identity store. */
   subjects: SubjectDeps | null;
@@ -268,8 +269,12 @@ export async function handleInternalRequest(
   if (route.kind === 'import') {
     const parsed = AccountImportRequestSchema.safeParse(body);
     if (!parsed.success) return invalidRequest();
-    // The import is pinned to the canary account after its body checks and before any store work.
     if (!accountCanaryAdmits(deps.canary, parsed.data.app_user_id)) {
+      if (deps.bulkImportEnabled) {
+        return jsonResponse({ error: 'bulk_import_not_ready' }, 503, {
+          'Retry-After': String(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS),
+        });
+      }
       logAccountCanaryRefused(scope);
       return accountCanaryRefused();
     }

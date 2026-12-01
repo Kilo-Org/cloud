@@ -82,6 +82,40 @@ describe('fetchByokPrivateProviderModels', () => {
     expect(urls).toEqual([`${BASE_URL}/models`, `${BASE_URL}/models?after_id=b&limit=1000`]);
   });
 
+  test('inserts /models before the query of a base URL and keeps the query on later pages', async () => {
+    const urls = mockPages(
+      { data: models('a'), has_more: true, last_id: 'a' },
+      { data: models('b'), has_more: false }
+    );
+
+    const result = await fetchByokPrivateProviderModels({
+      baseUrl: 'https://acme.openai.azure.com/openai/v1?api-version=preview',
+      credentials: CREDENTIALS,
+    });
+
+    expect(internalIds(result)).toEqual(['a', 'b']);
+    expect(urls).toEqual([
+      'https://acme.openai.azure.com/openai/v1/models?api-version=preview',
+      'https://acme.openai.azure.com/openai/v1/models?api-version=preview&after_id=a&limit=1000',
+    ]);
+  });
+
+  test('keeps the base URL query as entered on later pages', async () => {
+    const urls = mockPages(
+      { data: models('a'), has_more: true, last_id: 'a' },
+      { data: models('b'), has_more: false }
+    );
+
+    await fetchByokPrivateProviderModels({
+      baseUrl: 'https://llm.example.com/v1?tags=a,b&name=x%20y',
+      credentials: CREDENTIALS,
+    });
+
+    expect(urls[1]).toBe(
+      'https://llm.example.com/v1/models?tags=a,b&name=x%20y&after_id=a&limit=1000'
+    );
+  });
+
   test('follows a relative or same-origin next link and merges duplicates', async () => {
     const urls = mockPages(
       { data: models('a'), next: '/v1/models?page=2' },

@@ -7,12 +7,21 @@ import {
   computeAllowedModelIds,
   computeEnabledProviderSlugs,
   deriveProviderAllowListFromLegacyDenyList,
+  modelDenyListChanges,
   setModelsAllowed,
   toggleModelAllowed,
   toggleProviderEnabled,
 } from '@/components/organizations/providers-and-models/allowLists.domain';
 
 describe('allowLists.domain', () => {
+  test('model deny list changes name only the models the draft enabled or disabled', () => {
+    expect(modelDenyListChanges(['a/x', 'b/y'], ['b/y:free', 'c/z'])).toEqual({
+      enable: ['a/x'],
+      disable: ['c/z'],
+    });
+    expect(modelDenyListChanges(['b/y', 'a/x'], ['a/x', 'b/y'])).toBeUndefined();
+  });
+
   test('provider allow list excludes newly synced providers', () => {
     const enabled = computeEnabledProviderSlugs(['a'], ['a', 'b']);
     expect([...enabled].sort()).toEqual(['a']);

@@ -157,7 +157,10 @@ const config: ExpoConfig = {
   // `ios.requireFullScreen` below is a resizing preference, not a scope.
   orientation: 'default',
   icon: './assets/images/logo.png',
-  scheme: 'kiloapp',
+  scheme:
+    process.env.EXPO_PUBLIC_MOBILE_TOKEN_ISSUER === 'uts'
+      ? ['kiloapp', 'com.kilocode.kiloapp']
+      : 'kiloapp',
   userInterfaceStyle: 'automatic',
   // iOS and Android only (apps/mobile/AGENTS.md): there is no web target, and
   // the dev server's web page is not a product surface. Left undeclared, Expo

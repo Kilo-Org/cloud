@@ -266,6 +266,238 @@ describe('createByokPrivateProviderDirectProvider', () => {
 
     expect(model.reasoning_options?.length).toBeGreaterThan(0);
   });
+
+  it("uses a model's declared reasoning options instead of the guess", async () => {
+    const base = definition();
+    const reasoning_options = [
+      { type: 'effort' as const, values: ['low' as const, 'high' as const] },
+    ];
+    const declared = await firstModel(
+      definition({
+        models: [
+          {
+            ...base.models[0],
+            internal_id: 'claude-sonnet-4-6',
+            flags: ['reasoning'],
+            reasoning_options,
+          },
+        ],
+      })
+    );
+    expect(declared.reasoning_options).toEqual(reasoning_options);
+  });
+});
+
+describe('private provider request URLs', () => {
+  async function upstreamOf(privateProvider: ByokPrivateProviderDefinition) {
+    const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+    return provider.resolveUpstream({
+      credential: JSON.stringify(API_KEY),
+      model: await firstModel(privateProvider),
+      stream: false,
+    });
+  }
+
+  it('inserts the API path before the query of a base URL', async () => {
+    const upstream = await upstreamOf(
+      definition({ base_url: 'https://acme.openai.azure.com/openai/v1?api-version=preview' })
+    );
+
+    expect(upstream).toMatchObject({
+      apiUrl: 'https://acme.openai.azure.com/openai/v1?api-version=preview',
+      apiUrlOverrides: {
+        chat_completions:
+          'https://acme.openai.azure.com/openai/v1/chat/completions?api-version=preview',
+        messages: 'https://acme.openai.azure.com/openai/v1/messages?api-version=preview',
+        responses: 'https://acme.openai.azure.com/openai/v1/responses?api-version=preview',
+      },
+      // The overrides are complete URLs; the gateway merges the client's query into them.
+      disableUrlSuffix: true,
+    });
+  });
+
+  it('uses the base URL as the full request URL when the API path is turned off', async () => {
+    const base_url =
+      'https://acme.openai.azure.com/openai/deployments/gpt/chat/completions?api-version=2025-04-01';
+    const upstream = await upstreamOf(
+      definition({ base_url, api_kinds: ['chat_completions'], disable_url_suffix: true })
+    );
+
+    expect(upstream).toMatchObject({
+      apiUrl: base_url,
+      apiUrlOverrides: {},
+      disableUrlSuffix: true,
+    });
+  });
+
+  it('lets a model turn the full request URL off', async () => {
+    const base = definition();
+    const upstream = await upstreamOf(
+      definition({
+        disable_url_suffix: true,
+        api_kinds: ['chat_completions'],
+        models: [{ ...base.models[0], disable_url_suffix: false }],
+      })
+    );
+
+    expect(upstream).toMatchObject({ apiUrlOverrides: {}, disableUrlSuffix: false });
+  });
+});
+
+describe('private provider request options', () => {
+  const base = definition();
+
+  it('sets the configured headers in lowercase, replacing gateway headers of the same name', async () => {
+    const { extraHeaders } = await transform(
+      definition({
+        extra_headers: {
+          'OpenAI-Organization': 'org-1',
+          'Anthropic-Version': '2024-01-01',
+          'X-Title': 'Acme',
+        },
+      }),
+      messagesRequest()
+    );
+
+    expect(extraHeaders).toEqual({
+      'openai-organization': 'org-1',
+      'anthropic-version': '2024-01-01',
+      'x-title': 'Acme',
+    });
+  });
+
+  it('adds configured anthropic-beta flags to the ones the gateway set', async () => {
+    const privateProvider = definition({ extra_headers: { 'anthropic-beta': 'context-1m' } });
+    const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+    const extraHeaders: Record<string, string> = { 'anthropic-beta': 'gateway-flag' };
+    provider.transformRequest({
+      provider: { type: 'direct-byok', apiKey: 'k' } as Provider & { apiKey: string },
+      model: `${PROVIDER_ID}/acme/coder`,
+      request: chatRequest(),
+      originalHeaders: EmptyFraudDetectionHeaders,
+      extraHeaders,
+      userByok: null,
+      kilo_user_id: 'user-1',
+      organization_id: 'org-1',
+      session_id: null,
+      directByokModel: await firstModel(privateProvider),
+    });
+
+    expect(extraHeaders['anthropic-beta']).toBe('gateway-flag,context-1m');
+    // Only the configured header name is sent.
+    expect(extraHeaders).not.toHaveProperty('x-anthropic-beta');
+  });
+
+  it('never sets a header outside the allow-list, even from an unvalidated definition', async () => {
+    const { extraHeaders } = await transform(
+      definition({
+        extra_headers: { Authorization: 'Bearer stolen', 'x-api-key': 'stolen', 'x-title': 'ok' },
+      }),
+      chatRequest()
+    );
+
+    expect(extraHeaders).toEqual({ 'x-title': 'ok' });
+  });
+
+  it("uses a model's headers instead of the private provider's", async () => {
+    const { extraHeaders } = await transform(
+      definition({
+        extra_headers: { 'x-title': 'provider', 'openai-project': 'p' },
+        models: [{ ...base.models[0], extra_headers: { 'x-title': 'model' } }],
+      }),
+      chatRequest()
+    );
+
+    expect(extraHeaders).toEqual({ 'x-title': 'model' });
+  });
+
+  it('removes paths, then merges extra body fields', async () => {
+    const request = chatRequest();
+    if (request.kind !== 'chat_completions') throw new Error('expected Chat Completions');
+    request.body.tools = [
+      { type: 'function', function: { name: 'a', strict: true, parameters: {} } },
+      { type: 'function', function: { name: 'b', strict: false, parameters: {} } },
+    ];
+    request.body.temperature = 1;
+    const { body } = await transform(
+      definition({
+        remove_from_body: ['tools.*.function.strict', 'temperature'],
+        extra_body: { temperature: 0.2, provider: { order: ['acme'] } },
+      }),
+      request
+    );
+
+    expect(body.tools).toEqual([
+      { type: 'function', function: { name: 'a', parameters: {} } },
+      { type: 'function', function: { name: 'b', parameters: {} } },
+    ]);
+    expect(body.temperature).toBe(0.2);
+    expect(body.provider).toEqual({ order: ['acme'] });
+  });
+
+  it('removes the tracking ids after merging, so extra body fields cannot add them back', async () => {
+    const { body } = await transform(
+      definition({
+        // Bypasses the schema, which rejects these fields.
+        extra_body: {
+          user: 'x',
+          safety_identifier: 'x',
+          session_id: 'x',
+          prompt_cache_key: 'x',
+          metadata: { user_id: 'x', team: 'core' },
+        },
+      }),
+      chatRequest()
+    );
+
+    expect(body).not.toHaveProperty('user');
+    expect(body).not.toHaveProperty('safety_identifier');
+    expect(body).not.toHaveProperty('session_id');
+    expect(body).not.toHaveProperty('prompt_cache_key');
+    expect(body.metadata).toEqual({ team: 'core' });
+  });
+
+  it('merges a copy, so later transforms never change the definition', async () => {
+    const privateProvider = definition({ extra_body: { provider: { order: ['acme'] } } });
+    const { body } = await transform(privateProvider, chatRequest());
+    (body.provider as { order: string[] }).order.push('mutated');
+
+    expect(privateProvider.extra_body).toEqual({ provider: { order: ['acme'] } });
+  });
+
+  it("uses a model's body options instead of the private provider's", async () => {
+    const { body } = await transform(
+      definition({
+        extra_body: { temperature: 0.2 },
+        models: [{ ...base.models[0], extra_body: { top_p: 0.5 } }],
+      }),
+      chatRequest()
+    );
+
+    expect(body).not.toHaveProperty('temperature');
+    expect(body.top_p).toBe(0.5);
+  });
+
+  it('maps reasoning efforts for each API', async () => {
+    const map = definition({ reasoning_effort_map: { xhigh: 'high' } });
+    const chat = chatRequest();
+    if (chat.kind !== 'chat_completions') throw new Error('expected Chat Completions');
+    chat.body.reasoning = { effort: 'xhigh' };
+    expect((await transform(map, chat)).body.reasoning).toEqual({ effort: 'high' });
+
+    const messages = messagesRequest();
+    (messages.body as Record<string, unknown>).output_config = { effort: 'xhigh' };
+    expect((await transform(map, messages)).body.output_config).toEqual({ effort: 'high' });
+
+    const modelMap = definition({
+      reasoning_effort_map: { xhigh: 'high' },
+      models: [{ ...base.models[0], reasoning_effort_map: { xhigh: 'medium' } }],
+    });
+    const chat2 = chatRequest();
+    if (chat2.kind !== 'chat_completions') throw new Error('expected Chat Completions');
+    chat2.body.reasoning = { effort: 'xhigh' };
+    expect((await transform(modelMap, chat2)).body.reasoning).toEqual({ effort: 'medium' });
+  });
 });
 
 describe('private provider model lists', () => {

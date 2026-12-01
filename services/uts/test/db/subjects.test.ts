@@ -452,6 +452,91 @@ describe('credential removal authority', () => {
     ).toEqual([{ credential_id: native }]);
   });
 
+  it.each([8, 9])(
+    'contains a snapshot at version %s that arrived after Web removed the final passkey',
+    async sourceVersion => {
+      const key = passkey();
+      const google = identity('google');
+      const request = importRequest({
+        verified_identities: [imported(google)],
+        source_version: sourceVersion,
+      });
+      expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+      const id = request.app_user_id;
+      await credentials(id);
+      const event = { kind: 'passkey', credential_id: key.credential_id } as const;
+      const op = randomUUID();
+      const answer = await removal(id, event, 8, op);
+      expect(answer).toMatchObject({
+        outcome: 'refused',
+        error: 'credential_recovery_required',
+        feedEntries: expect.arrayContaining([expect.objectContaining({ kind: 'subject', id })]),
+      });
+      expect(await removal(id, event, 8, op)).toEqual(answer);
+      expect(await accountRow(id)).toMatchObject({
+        status: 'blocked',
+        revoked_before: expect.any(Date),
+      });
+      expect(await signInAs(request, google)).toBe('account_blocked');
+      const audit = await owner.query(
+        `SELECT event #> '{data,attributes}' AS attributes FROM uts.audit_events
+      WHERE account_id = $1 AND event_type = 'ai.kilo.uts.credential_removal.synced'`,
+        [id]
+      );
+      expect(audit.rows).toEqual([
+        {
+          attributes: expect.objectContaining({
+            removed: false,
+            strongestClassLost: 'passkey',
+            downgradeAssurance: 'not_attested',
+          }),
+        },
+      ]);
+    }
+  );
+
+  it('uses qualifying SSO, not just a stored provider label, to preserve strength in either order', async () => {
+    const org = randomUUID();
+    const domain = `fixture-${randomUUID()}.example.com`;
+    const workosOrg = `org_${randomUUID()}`;
+    const connection = `conn_${randomUUID()}`;
+    await syncSso(org, workosOrg, [connection], 1, [domain]);
+    const removed = identity('workos');
+    for (const qualifies of [false, true]) {
+      for (const removeFirst of [false, true]) {
+        const request = importRequest({ source_version: 9 });
+        const current = imported(identity('workos'));
+        request.verified_identities.push({
+          ...current,
+          workos_connection_id: connection,
+          verified_email: qualifies ? `fixture@${domain}` : 'unmatched@example.com',
+        });
+        request.sso_authority = {
+          app_organization_id: org,
+          workos_organization_id: workosOrg,
+          workos_connection_id: connection,
+          role: 'member',
+        };
+        const id = request.app_user_id;
+        if (removeFirst) {
+          expect(await removal(id, removed, 8)).toMatchObject({ outcome: 'no_subject' });
+          expect(await importAccount(request)).toEqual(
+            qualifies
+              ? { outcome: 'imported' }
+              : { outcome: 'refused', error: 'credential_recovery_required' }
+          );
+        } else {
+          expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+          expect(await removal(id, removed, 8)).toMatchObject(
+            qualifies
+              ? { outcome: 'already_applied' }
+              : { outcome: 'refused', error: 'credential_recovery_required' }
+          );
+        }
+      }
+    }
+  });
+
   it('does not silently downgrade the Tier A requirement when the last strongest method is removed', async () => {
     const key = passkey();
     const google = identity('google');

@@ -397,6 +397,67 @@ describe('getProvider for a private provider model id', () => {
       },
     ]);
   });
+
+  test('applies the stored request URL, headers and body options', async () => {
+    const user = await insertTestUser();
+    const base = privateProvider();
+    const organizationId = await organizationWithKeys(user, [
+      {
+        providerId: PRIVATE_PROVIDER_ID,
+        privateProvider: privateProvider({
+          base_url: 'https://acme.openai.azure.com/openai/v1?api-version=preview',
+          extra_headers: { 'OpenAI-Project': 'proj-1' },
+          extra_body: { temperature: 0.2 },
+          remove_from_body: ['stream_options'],
+          reasoning_effort_map: { xhigh: 'high' },
+          models: [
+            {
+              ...base.models[0],
+              base_url:
+                'https://acme.openai.azure.com/openai/deployments/coder/chat/completions?api-version=2025-04-01',
+              disable_url_suffix: true,
+            },
+          ],
+        }),
+      },
+    ]);
+
+    const { result } = await route(user, organizationId, `${PRIVATE_PROVIDER_ID}/acme/coder`);
+
+    const served = await onlyRoute(result);
+    expect(served.provider).toMatchObject({
+      apiUrl:
+        'https://acme.openai.azure.com/openai/deployments/coder/chat/completions?api-version=2025-04-01',
+      apiUrlOverrides: {},
+      disableUrlSuffix: true,
+    });
+    const body: Record<string, unknown> = {
+      model: `${PRIVATE_PROVIDER_ID}/acme/coder`,
+      messages: [],
+      stream_options: { include_usage: true },
+      reasoning: { effort: 'xhigh' },
+      user: 'kilo-user-hash',
+    };
+    const extraHeaders: Record<string, string> = {};
+    await served.provider.transformRequest({
+      provider: served.provider,
+      model: `${PRIVATE_PROVIDER_ID}/acme/coder`,
+      request: { kind: 'chat_completions', body } as unknown as GatewayRequest,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      extraHeaders,
+      userByok: served.userByok,
+      kilo_user_id: user.id,
+      organization_id: organizationId,
+      session_id: null,
+    });
+    expect(body).toEqual({
+      model: 'coder-v2',
+      messages: [],
+      reasoning: { effort: 'high' },
+      temperature: 0.2,
+    });
+    expect(extraHeaders).toEqual({ 'openai-project': 'proj-1' });
+  });
 });
 
 describe('getProvider for private provider models that set their own catalog mode', () => {

@@ -284,7 +284,11 @@ try {
   assert.deepEqual(await postRevocation(emailPath, move, UTS_AUTHORITY_SCOPE, disabled), {
     status: 200,
     retry: null,
-    body: { outcome: 'already_applied', operation_id: move.operation_id, mailbox_action: 'confirm_with_existing_method' },
+    body: {
+      outcome: 'already_applied',
+      operation_id: move.operation_id,
+      mailbox_action: 'confirm_with_existing_method',
+    },
   });
   const sessions = await admin.query(
     'SELECT status::text, amr::text AS method FROM uts.browser_sessions WHERE account_id = $1 ORDER BY method',

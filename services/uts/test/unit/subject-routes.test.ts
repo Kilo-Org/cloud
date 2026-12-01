@@ -116,7 +116,6 @@ function deps(stub: Stub = {}): InternalDeps & {
   };
   return {
     authoritySyncEnabled: true,
-    bulkImportEnabled: false,
     credentialRemovalEnabled: true,
     serviceTokens: tokens,
     canary: { environment: 'development', appUserId: null },
@@ -299,7 +298,6 @@ describe('admission', () => {
     const answer = await call(post('/internal/subjects/revoke', operationBody(), REVOKE), {
       serviceTokens: tokens,
       authoritySyncEnabled: false,
-      bulkImportEnabled: false,
       canary: { environment: 'development', appUserId: null },
       subjects: null,
     });
@@ -573,7 +571,7 @@ describe('import, authority sync and app events', () => {
 
       const bulkDeps: InternalDeps = {
         ...unopened,
-        bulkImportEnabled: true,
+        bulkRequested: true,
         canary: { environment: 'production', appUserId: null },
       };
       expect(
@@ -593,7 +591,7 @@ describe('import, authority sync and app events', () => {
             { ...importBody, app_user_id: canaryId },
             'web uts:accounts.import'
           ),
-          { ...canaryDeps, bulkImportEnabled: true }
+          { ...canaryDeps, bulkRequested: true }
         )
       ).toMatchObject({ status: 200, body: { outcome: 'imported' } });
       expect(
@@ -627,7 +625,12 @@ describe('import, authority sync and app events', () => {
       await call(
         post(
           '/internal/authority/email',
-          { ...common, subject: 'u', primary_email: 'a@example.com', move: { kind: 'unconfirmed' } },
+          {
+            ...common,
+            subject: 'u',
+            primary_email: 'a@example.com',
+            move: { kind: 'unconfirmed' },
+          },
           sync
         ),
         deps()

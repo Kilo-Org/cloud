@@ -1,9 +1,15 @@
-import type {
-  AccountImportRequest,
-  AppUserCreatedEvent,
-  CredentialRemovalRequest,
-  SubjectOperation,
-  UtsEnvironment,
+import {
+  type AccountImportRequest,
+  type AppUserCreatedEvent,
+  type AuthorityHoldAction,
+  type AuthorityHoldAnswer,
+  type AuthorityHoldPrepare,
+  type AuthorityHoldReference,
+  AuthorityHoldRefusalSchema,
+  AuthorityHoldStateSchema,
+  type CredentialRemovalRequest,
+  type SubjectOperation,
+  type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { IdentityStore } from '../db/client';
@@ -84,6 +90,12 @@ export type SyncRow =
       error: 'connection_conflict' | 'domain_conflict' | 'email_taken';
     };
 
+export type AuthorityHoldInput = Caller &
+  (
+    | { action: 'prepare'; request: AuthorityHoldPrepare }
+    | { action: Exclude<AuthorityHoldAction, 'prepare'>; request: AuthorityHoldReference }
+  );
+
 export type SubjectStore = {
   applyOperation(input: OperationInput): Promise<OperationRow>;
   importAccount(input: ImportInput): Promise<ImportRow>;
@@ -91,6 +103,7 @@ export type SubjectStore = {
   syncCredentialRemoval(input: CredentialRemovalInput): Promise<SyncRow>;
   syncMembership(input: MembershipSyncInput): Promise<SyncRow>;
   syncSsoOrganization(input: SsoOrganizationSyncInput): Promise<SyncRow>;
+  authorityHold(input: AuthorityHoldInput): Promise<AuthorityHoldAnswer>;
   readAppEvents(limit: number): Promise<AppUserCreatedEvent[]>;
   ackAppEvents(eventIds: readonly string[]): Promise<number>;
 };
@@ -140,6 +153,11 @@ const MembershipRowSchema = z.object({
   outcome: z.enum(['applied', 'already_applied', 'no_subject']),
   feed_entries: StatementFeedEntriesSchema,
 });
+
+const HoldRowSchema = z.union([
+  AuthorityHoldStateSchema.strip(),
+  AuthorityHoldRefusalSchema.strip(),
+]);
 
 const CredentialRemovalRowSchema = z.discriminatedUnion('outcome', [
   MembershipRowSchema,
@@ -297,6 +315,30 @@ export function identityStoreSubjects(store: IdentityStore): SubjectStore {
         SsoRowSchema
       );
       return row.outcome === 'retry_later' ? row : { outcome: row.outcome, feedEntries: [] };
+    },
+
+    async authorityHold(input) {
+      const { environment, workload, action, request } = input;
+      if (action === 'prepare') {
+        return await one(
+          `SELECT result.*, $3::uuid AS intent_id FROM uts.prepare_authority_hold($1, $2, $3, $4, $5, $6, $7) AS result`,
+          [
+            environment,
+            workload,
+            request.intent_id,
+            request.subject,
+            request.predecessor_version,
+            request.mutation_digest,
+            JSON.stringify(request.effects),
+          ],
+          HoldRowSchema
+        );
+      }
+      return await one(
+        `SELECT result.*, $4::uuid AS intent_id FROM uts.resolve_authority_hold($1, $2, $3, $4, $5, $6) AS result`,
+        [environment, workload, action, request.intent_id, request.subject, request.batch_digest],
+        HoldRowSchema
+      );
     },
 
     async readAppEvents(limit) {

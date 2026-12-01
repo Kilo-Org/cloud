@@ -527,6 +527,29 @@ export const CredentialRemovalFenceRowSchema = z.strictObject({
   source_version: z.bigint(),
 });
 
+export const AuthorityHoldRowSchema = z.strictObject({
+  intent_id: uuid,
+  subject: z.string(),
+  predecessor_version: z.bigint(),
+  last_version: z.bigint(),
+  batch_digest: sha256,
+  state: z.enum(['prepared', 'committed', 'aborted']),
+  applied_count: z.number().int().nonnegative(),
+  saved_status: z.enum(enums.ACCOUNT_STATUSES).nullable(),
+  saved_blocked_at: timestamp.nullable(),
+  created_at: timestamp,
+  resolved_at: timestamp.nullable(),
+});
+
+export const AuthorityHoldEffectRowSchema = z.strictObject({
+  operation_id: uuid,
+  intent_id: uuid,
+  position: z.number().int().positive(),
+  effect_kind: z.string(),
+  effect_digest: sha256,
+  settled_result: z.json().nullable(),
+});
+
 export const AppAccountEventRowSchema = z.strictObject({
   event_id: uuid,
   event_type: z.literal('user.created'),
@@ -679,6 +702,8 @@ export const IDENTITY_STORE_TABLES = {
   subject_operations: SubjectOperationRowSchema,
   subject_tombstones: SubjectTombstoneRowSchema,
   credential_removal_fences: CredentialRemovalFenceRowSchema,
+  authority_holds: AuthorityHoldRowSchema,
+  authority_hold_effects: AuthorityHoldEffectRowSchema,
   app_account_events: AppAccountEventRowSchema,
   audit_events: AuditEventRowSchema,
   audit_relay_watermarks: AuditRelayWatermarkRowSchema,

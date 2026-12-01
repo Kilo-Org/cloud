@@ -2,6 +2,8 @@ import {
   AccountImportRequestSchema,
   AppEventsAckRequestSchema,
   AppEventsReadRequestSchema,
+  type AuthorityHoldAction,
+  AuthorityHoldActionSchema,
   type AuthorityKind,
   AuthorityKindSchema,
   type SubjectOperation,
@@ -13,6 +15,7 @@ import {
   UTS_APP_EVENTS_ACK_PATH,
   UTS_APP_EVENTS_READ_PATH,
   UTS_APP_EVENTS_SCOPE,
+  UTS_AUTHORITY_HOLD_PATH_PREFIX,
   UTS_AUTHORITY_PATH_PREFIX,
   UTS_AUTHORITY_SCOPE,
   UTS_INTERNAL_WORKLOADS,
@@ -36,6 +39,7 @@ import {
   ackAppEvents,
   readAppEvents,
   runAccountImport,
+  runAuthorityHold,
   runAuthoritySync,
   runSubjectOperation,
 } from './operations';
@@ -51,6 +55,7 @@ import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from './service-
 export type InternalDeps = {
   authoritySyncEnabled: boolean;
   credentialRemovalEnabled?: boolean;
+  authorityHoldEnabled?: boolean;
   serviceTokens: ServiceTokenVerifier;
   /** The production canary: the one app user id the account import admits, if any. */
   canary: AccountCanary;
@@ -62,12 +67,19 @@ type Route =
   | { kind: 'operation'; operation: SubjectOperation }
   | { kind: 'import' }
   | { kind: 'authority'; authority: AuthorityKind }
+  | { kind: 'hold'; action: AuthorityHoldAction }
   | { kind: 'events_read' }
   | { kind: 'events_ack' };
 
 const AUTHORITY_SYNC_PAUSED_RETRY_SECONDS = 60;
 
 function routeOf(pathname: string): Route | null {
+  if (pathname.startsWith(UTS_AUTHORITY_HOLD_PATH_PREFIX)) {
+    const action = AuthorityHoldActionSchema.safeParse(
+      pathname.slice(UTS_AUTHORITY_HOLD_PATH_PREFIX.length)
+    );
+    return action.success ? { kind: 'hold', action: action.data } : null;
+  }
   if (pathname.startsWith(UTS_SUBJECT_OPERATIONS_PATH_PREFIX)) {
     const name = pathname.slice(UTS_SUBJECT_OPERATIONS_PATH_PREFIX.length);
     const operation = SubjectOperationSchema.safeParse(name);
@@ -91,6 +103,7 @@ function scopeOf(route: Route): string {
     case 'import':
       return UTS_ACCOUNT_IMPORT_SCOPE;
     case 'authority':
+    case 'hold':
       return UTS_AUTHORITY_SCOPE;
     case 'events_read':
     case 'events_ack':
@@ -195,6 +208,12 @@ async function routeResponse(
       return operationResponse(await runSubjectOperation(deps, route.operation, body, workload));
     case 'authority':
       return authorityResponse(await runAuthoritySync(deps, route.authority, body, workload));
+    case 'hold': {
+      const result = await runAuthorityHold(deps, route.action, body, workload);
+      if (result.outcome === 'invalid_request') return invalidRequest();
+      if (result.outcome === 'unavailable') return unavailable(result.retryAfterSeconds);
+      return jsonResponse(result, result.outcome === 'refused' ? 409 : 200);
+    }
     case 'events_read': {
       const parsed = AppEventsReadRequestSchema.safeParse(body);
       if (!parsed.success) return invalidRequest();
@@ -229,6 +248,9 @@ export async function handleInternalRequest(
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
   if ((route.kind === 'import' || route.kind === 'authority') && !deps.authoritySyncEnabled) {
+    return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
+  }
+  if (route.kind === 'hold' && (!deps.authoritySyncEnabled || !deps.authorityHoldEnabled)) {
     return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
   }
   if (

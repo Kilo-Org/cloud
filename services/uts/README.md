@@ -1448,9 +1448,11 @@ status, the verified provider identities with their link times, the SSO tie
 with the WebAuthn user handle it was created under; the relying-party id is the Worker's), and the
 source version. Every check runs before the first write: `imported` or `already_imported`;
 `409 retry_later sso_connection_unknown` until the organization's SSO sync arrives; `409 refused`
-with `deleted`, `stale`, `identity_taken`, `email_taken`, `passkey_taken` or
-`sso_authority_mismatch` (also for a WorkOS identity without an SSO tie, on a connection of
-another organization, or on an inactive connection).
+with `deleted`, `stale`, `credential_recovery_required`, `identity_taken`, `email_taken`,
+`passkey_taken` or `sso_authority_mismatch` (also for a WorkOS identity without an SSO tie, on a
+connection of another organization, or on an inactive connection). The independent
+`UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE` switch enables the required-domain import check; it stays
+off by default. Broad admission must always enforce the synced SSO policy.
 
 **Credential removal.** The Web authority scope can additionally send `credential-removal`
 when `UTS_CREDENTIAL_REMOVAL_SYNC_MODE=on`. Leave it unset on deployment. The event identifies
@@ -1458,10 +1460,12 @@ one legacy identity or passkey, not all methods on the account. An import that c
 subject must carry the exact original Web subject as `legacy_provider_subject` alongside the
 verified replacement. Imports older than a credential removal are stale; an import at the same
 version cannot carry the removed method. A removal of an already imported method revokes the
-account's sessions and user credentials, and sends the usual sign-in-method notice. Other methods
-keep their original cooling-off times. If there is no usable method left or the import has no
-trusted provenance, UTS contains the account and returns `409 credential_recovery_required`.
-Treat this as requiring recovery, not a successful migration or an ordinary access unblock.
+account's sessions and user credentials and sends the usual sign-in-method notice. An email sync
+that removes the old email method revokes email-origin browser sessions without waiting for the
+removal event. Other methods keep their original cooling-off times. A current snapshot with no
+remaining method after a removal, loss of the strongest required proof class, and unproven import
+provenance require recovery, not another retry or an ordinary unblock. Current Web removal events
+attest no deliberate downgrade. A deliberate downgrade requires its own target-bound Tier A flow.
 
 **Before enabling migration beyond the canary:** Do not admit migrated traffic solely because
 an import succeeded or an outbox is drained. An asynchronous event cannot protect requests in

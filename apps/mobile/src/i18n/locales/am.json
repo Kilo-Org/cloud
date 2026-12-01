@@ -4983,9 +4983,9 @@
     "topModels": "ዋና ሞዴሎች",
     "topFeatures": "ዋና ባህሪያት",
     "emptyTitle": "በዚህ ጊዜ ውስጥ ምንም አጠቃቀም የለም",
-    "unavailableTitle": "አጠቃቀም አይገኝም",
-    "unavailableDescription": "ለዚህ የሥራ አካባቢ አጠቃቀም አልተዋቀረም። እዚህ አጠቃቀም ለማየት የሚጠብቁ ከሆነ ድጋፍን ያግኙ።",
     "orgSelfNotice": "በዚህ ድርጅት ውስጥ የራስዎን አጠቃቀም እያዩ ነው።",
+    "historyPartialNotice": "ከ{{date}} በፊት ያለው አጠቃቀም እስካሁን አይገኝም፣ ስለዚህ እነዚህ ድምሮች ያልተሟሉ ሊሆኑ ይችላሉ።",
+    "historyNotBuiltNotice": "የአጠቃቀም ታሪክ እስካሁን አይገኝም።",
     "viewDetails": "የአጠቃቀም ዝርዝሮችን ይመልከቱ",
     "orgSelfEntryTitle": "የእርስዎ አጠቃቀም"
   },

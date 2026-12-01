@@ -4983,9 +4983,9 @@
     "topModels": "Topmodellen",
     "topFeatures": "Topfuncties",
     "emptyTitle": "Geen gebruik in deze periode",
-    "unavailableTitle": "Gebruik niet beschikbaar",
-    "unavailableDescription": "Gebruik is niet ingesteld voor deze workspace. Neem contact op met de ondersteuning als je hier gebruik verwacht te zien.",
     "orgSelfNotice": "Je ziet je eigen gebruik in deze organisatie.",
+    "historyPartialNotice": "Gebruik vóór {{date}} is nog niet beschikbaar, dus deze totalen zijn mogelijk onvolledig.",
+    "historyNotBuiltNotice": "De gebruiksgeschiedenis is nog niet beschikbaar.",
     "viewDetails": "Gebruiksdetails bekijken",
     "orgSelfEntryTitle": "Jouw gebruik"
   },

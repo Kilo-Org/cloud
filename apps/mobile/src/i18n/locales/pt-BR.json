@@ -5171,9 +5171,9 @@
     "topModels": "Principais modelos",
     "topFeatures": "Principais recursos",
     "emptyTitle": "Nenhum uso neste período",
-    "unavailableTitle": "Uso indisponível",
-    "unavailableDescription": "O uso não está configurado para este workspace. Entre em contato com o suporte se você espera ver o uso aqui.",
     "orgSelfNotice": "Você está vendo seu próprio uso nesta organização.",
+    "historyPartialNotice": "O uso antes de {{date}} ainda não está disponível, então estes totais podem estar incompletos.",
+    "historyNotBuiltNotice": "O histórico de uso ainda não está disponível.",
     "viewDetails": "Ver detalhes de uso",
     "orgSelfEntryTitle": "Seu uso"
   },

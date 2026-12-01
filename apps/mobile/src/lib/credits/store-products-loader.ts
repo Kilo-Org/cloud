@@ -148,10 +148,7 @@ function storeEnvironmentResponseCode(
  * catalog or the app to fix. The breadcrumb keeps the typed Billing code next
  * to whatever else the session reports.
  */
-function recordStoreEnvironmentBreadcrumb(
-  storefront: Storefront,
-  responseCode: number
-): void {
+function recordStoreEnvironmentBreadcrumb(storefront: Storefront, responseCode: number): void {
   addTelemetryBreadcrumb({
     category: 'credits.store-products',
     message: 'Store credit pack query failed for the store environment',

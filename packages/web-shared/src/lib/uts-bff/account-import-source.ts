@@ -3,7 +3,7 @@ import { AccountImportRequestSchema } from '@kilocode/uts-contracts';
 import { loadUtsAccountSnapshot, type AccountSnapshotRefusal } from './account-snapshot';
 
 export async function classifyUtsImport(userId: string) {
-  const source = await loadUtsAccountSnapshot(userId);
+  const source = await loadUtsAccountSnapshot(userId, 'bulk');
   if (source.outcome !== 'snapshot') return source;
   return AccountImportRequestSchema.safeParse(source.snapshot).success
     ? source

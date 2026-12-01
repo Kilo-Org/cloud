@@ -2,7 +2,10 @@ import 'server-only';
 import { createHash } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { kilocode_users, passkey_credentials, user_auth_provider } from '@kilocode/db/schema';
-import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
+import {
+  isSoftDeletedBlockedReason,
+  isDeletionInProgressBlockedReason,
+} from '@kilocode/db/user-soft-delete';
 import {
   aaguidOrNull,
   googleEmailIsAuthoritative,
@@ -21,12 +24,22 @@ import { utsAuthMethodProofSchema } from './auth-method-proof';
 
 type ImportedIdentity = AccountImportRequest['verified_identities'][number];
 
+// The resend window outlives both a sign-in code and its confirmation reservation.
+const DELETION_INTENT_HOLD_MS = 60 * 60_000;
+
 type IdentityRefusal =
   | 'unsupported_provider'
   | 'workos_authority_unsynced'
   | 'unverified_email_method';
 export type AccountSnapshotRefusal =
-  | { outcome: 'no_available_account'; reason: 'account_missing' | 'account_deleting' }
+  | {
+      outcome: 'no_available_account';
+      reason:
+        | 'account_missing'
+        | 'account_deleted'
+        | 'account_deletion_requested'
+        | 'account_deletion_in_progress';
+    }
   | { outcome: 'unverified_primary_email'; reason: 'unverified_primary_email' }
   | {
       outcome: 'unsupported_snapshot';
@@ -113,7 +126,8 @@ export function isUtsAccountCanary(
 
 /** Read the account and its credentials together, without holding a Web DB transaction over HTTP. */
 export async function loadUtsAccountSnapshot(
-  userId: string
+  userId: string,
+  mode: 'manual' | 'bulk' = 'manual'
 ): Promise<{ outcome: 'snapshot'; snapshot: AccountImportRequest } | AccountSnapshotRefusal> {
   return db.transaction(
     async tx => {
@@ -131,11 +145,20 @@ export async function loadUtsAccountSnapshot(
       if (!user) {
         return { outcome: 'no_available_account', reason: 'account_missing' } as const;
       }
+      if (isSoftDeletedBlockedReason(user.blocked_reason)) {
+        return { outcome: 'no_available_account', reason: 'account_deleted' } as const;
+      }
+      if (isDeletionInProgressBlockedReason(user.blocked_reason)) {
+        return { outcome: 'no_available_account', reason: 'account_deletion_in_progress' } as const;
+      }
+      const requestedAt = Date.parse(user.account_deletion_requested_at ?? '');
       if (
-        user.account_deletion_requested_at ||
-        isGoneOrDeletingBlockedReason(user.blocked_reason)
+        user.account_deletion_requested_at &&
+        (mode === 'manual' ||
+          !Number.isFinite(requestedAt) ||
+          Date.now() - requestedAt < DELETION_INTENT_HOLD_MS)
       ) {
-        return { outcome: 'no_available_account', reason: 'account_deleting' } as const;
+        return { outcome: 'no_available_account', reason: 'account_deletion_requested' } as const;
       }
       const primaryEmail = getDeliveredEmailAddress(user.google_user_email);
       const domain = getLowerDomainFromEmail(primaryEmail);

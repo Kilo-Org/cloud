@@ -25,10 +25,6 @@ Manage shared web env var additions and rotations with `pnpm web:env set <VARIAB
 
 Before enabling issuance, qualify the UTS browser sign-in and the matching inference credential reader, including revocation. When stopping issuance after activation, leave the reader and `manage` mode available for existing credentials.
 
-### UTS account import
-
-`UTS_ACCOUNT_IMPORT_BACKFILL` and `UTS_ACCOUNT_IMPORT_DRAIN` are independently off by default. See the [UTS account import runbook](docs/uts-account-import.md) for the supported modes, canary pin, resumable scan, and release gates. Do not enable the bulk receiver or sender as part of deployment.
-
 ### Admin MFA step-up
 
 - `ADMIN_STEP_UP_ENABLED` - Switch for the passkey step-up proof on staff actions. The literal string `true` (not `TRUE`) requires a proof on admin tRPC procedures, `adminOnly` REST routes, admin pages, and staff actions inside endpoints that also serve ordinary users (such as acting on an organization without a membership). Unset or any other value turns off only that proof: every staff action still re-reads the current admin role and block state, requires a browser session (an API token or other bearer credential never gets staff authority), and checks `ADMIN_ALLOWED_NETWORKS`. The support-access writes `admin.supportAccess.request`, `approve` and `emergencyIssue` require a fresh proof bound to their organization whatever this value is, and fail closed without it. The bootstrap requests `stepUp.getStatus` and `POST /api/auth/step-up` (passkey options and verify) need no earlier proof, but still check the role, network and session. Ordinary user and organization-member permissions do not change. [SERVER]

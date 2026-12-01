@@ -4,6 +4,16 @@ import { buildModernKiloTokenPayload } from '@kilocode/worker-utils/kilo-token-p
 import { getProfileOrganizations } from '@kilocode/web-shared/lib/organizations/organizations';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
+import {
+  utsEnvironmentTransport,
+  type UtsEnvironmentTransportConfig,
+} from '@kilocode/web-shared/lib/user/uts-environment-transport';
+import {
+  createUtsFixture,
+  emptyRevocationList,
+  type UtsFixture,
+  type UtsFixtureFeed,
+} from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
 import { createDeviceAuthViewerToken } from '@/lib/device-auth/device-auth-viewer-token';
 import { createPagesAuthCode } from '@/lib/pages-auth/pages-auth-code';
 import { getUserAuthProviders } from '@/lib/user';
@@ -22,6 +32,10 @@ jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
   getProfileOrganizations: jest.fn(),
 }));
 
+jest.mock('@kilocode/web-shared/lib/user/uts-environment-transport', () => ({
+  utsEnvironmentTransport: jest.fn(),
+}));
+
 jest.mock('@/lib/user', () => ({
   getUserAuthProviders: jest.fn(),
 }));
@@ -35,6 +49,9 @@ const NEXTAUTH_TEST_SECRET = 'synthetic-pages-auth-exchange-secret';
 const NOW = new Date('2026-03-01T12:00:00.000Z');
 const PAGES = 'pages';
 const PAGES_DEV = 'pages-dev';
+const PAGES_DEV_SCOPE = 'pages-dev:tools.use';
+const SESSION_ID = '22e88d44-944f-40ff-ad96-1effbeeecd25';
+const mockUtsTransport = jest.mocked(utsEnvironmentTransport);
 const SECRET = 'p'.repeat(40);
 const DEV_SECRET = 'd'.repeat(40);
 const STATE = 'S'.repeat(43);
@@ -97,6 +114,7 @@ describe('POST /api/pages-auth/exchange', () => {
       NEXTAUTH_SECRET: NEXTAUTH_TEST_SECRET,
       PAGES_AUTH_SECRET: SECRET,
       PAGES_DEV_AUTH_SECRET: DEV_SECRET,
+      PAGES_DEV_UTS_AUTH: '',
     });
     jest.clearAllMocks();
     jest.useFakeTimers();
@@ -536,6 +554,150 @@ describe('POST /api/pages-auth/exchange', () => {
 
       expect(response.status).toBe(400);
       expect(await response.json()).toEqual({ error: 'invalid_request' });
+    });
+  });
+
+  describe('Pages-dev UTS token flow', () => {
+    let issuer: UtsFixture;
+    let feed: UtsFixtureFeed;
+
+    beforeAll(async () => {
+      issuer = await createUtsFixture([]);
+    });
+
+    beforeEach(() => {
+      feed = { list: emptyRevocationList(), available: true };
+      const configured: UtsEnvironmentTransportConfig = {
+        status: 'configured',
+        transport: {
+          ...issuer.transport(feed),
+          scopeRegistry: (audience, scope) =>
+            audience === PAGES_DEV && scope === PAGES_DEV_SCOPE
+              ? { requiresSession: true, patEligible: false }
+              : null,
+        },
+      };
+      mockUtsTransport.mockReturnValue(configured);
+      process.env.PAGES_DEV_UTS_AUTH = 'true';
+    });
+
+    function claims(overrides: Record<string, unknown> = {}) {
+      return {
+        aud: PAGES_DEV,
+        scope: PAGES_DEV_SCOPE,
+        client_id: 'kilo-web',
+        sub: 'user-1',
+        sid: SESSION_ID,
+        exp: Math.floor(Date.now() / 1000) + 300,
+        ...overrides,
+      };
+    }
+
+    function exchangeUts(token: string, secret = DEV_SECRET) {
+      return exchange({ token, audience: PAGES_DEV }, secret);
+    }
+
+    async function expectInvalidToken(response: Response, status = 401) {
+      expect(response.status).toBe(status);
+      expect(await response.json()).toEqual({ error: 'invalid_token' });
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('www-authenticate')).toBe(
+        status === 401 ? 'Bearer error="invalid_token"' : null
+      );
+      expect(mockedFindUserById).not.toHaveBeenCalled();
+    }
+
+    test('is off when unset and requires the deployment secret before reaching the verifier', async () => {
+      const token = await issuer.token(claims());
+      delete process.env.PAGES_DEV_UTS_AUTH;
+      await expectInvalidToken(await exchangeUts(token), 400);
+      process.env.PAGES_DEV_UTS_AUTH = 'true';
+      const response = await exchangeUts(token, SECRET);
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ error: 'invalid_client' });
+      expect(mockUtsTransport).not.toHaveBeenCalled();
+    });
+
+    test('exchanges only identity and keeps legacy bearer and code paths working during overlap', async () => {
+      const token = await issuer.token(claims());
+      const response = await exchangeUts(token);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual({
+        user: { id: 'user-1', name: 'Ada Lovelace', verified_email: 'ada@kilo.test' },
+        organizations,
+      });
+      expect(mockedFindUserById).toHaveBeenCalledWith('user-1');
+      expect((await exchangeUts(tokenFor({ audience: PAGES_DEV }))).status).toBe(200);
+      const code = await codeFor(PAGES_DEV);
+      const codeResponse = await exchange({ code, audience: PAGES_DEV, state: STATE }, DEV_SECRET);
+      expect(codeResponse.status).toBe(200);
+    });
+
+    test('does not use UTS for the other Pages deployment', async () => {
+      const token = await issuer.token(claims({ aud: PAGES, scope: 'pages:tools.use' }));
+      await expectInvalidToken(await exchange({ token, audience: PAGES }), 400);
+      expect(mockUtsTransport).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ['multiple audiences', { aud: [PAGES_DEV, PAGES] }],
+      ['other issuer', { iss: 'https://untrusted.test' }],
+      ['other environment', { env: 'production' }],
+      ['no session', { sid: undefined }],
+      ['overlong lifetime', { iat: NOW.getTime() / 1000 - 1 }],
+      [
+        'expired within verifier clock allowance',
+        { iat: NOW.getTime() / 1000 - 300, exp: NOW.getTime() / 1000 - 1 },
+      ],
+    ])('refuses a validly signed token with %s', async (_name, overrides) => {
+      await expectInvalidToken(await exchangeUts(await issuer.token(claims(overrides))));
+    });
+
+    test.each([
+      ['other audience', { aud: 'kilo-api' }],
+      ['other scope', { scope: 'pages-dev:profile.read' }],
+      ['other client', { client_id: 'kilo-cli' }],
+      ['organization', { org: SESSION_ID }],
+      ['delegated actor', { act: { sub: 'actor-1' } }],
+      ['delegated request', { req: 'delegate-1' }],
+      ['bot', { bot_user: true }],
+    ])('keeps the insufficient-scope response for %s', async (_name, overrides) => {
+      const response = await exchangeUts(await issuer.token(claims(overrides)));
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({
+        error: 'insufficient_scope',
+        scope: PAGES_DEV_SCOPE,
+      });
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('www-authenticate')).toBe(
+        `Bearer error="insufficient_scope", scope="${PAGES_DEV_SCOPE}"`
+      );
+      expect(mockedFindUserById).not.toHaveBeenCalled();
+    });
+
+    test('refuses a foreign signature and a revoked session', async () => {
+      feed.list.revoked_sids.push(SESSION_ID);
+      await expectInvalidToken(await exchangeUts(await issuer.foreignToken(claims())));
+      await expectInvalidToken(await exchangeUts(await issuer.token(claims())));
+    });
+
+    test('treats an unavailable feed as retryable, not a token refusal', async () => {
+      feed.available = false;
+      const response = await exchangeUts(await issuer.token(claims()));
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('retry-after')).toMatch(/^[1-9]\d*$/);
+      expect(mockedFindUserById).not.toHaveBeenCalled();
+    });
+
+    test('treats an unconfigured environment as retryable without running the legacy verifier', async () => {
+      mockUtsTransport.mockReturnValue({ status: 'unconfigured', reason: 'test' });
+      const response = await exchangeUts(await issuer.token(claims()));
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe('60');
+      expect(mockedFindUserById).not.toHaveBeenCalled();
     });
   });
 });

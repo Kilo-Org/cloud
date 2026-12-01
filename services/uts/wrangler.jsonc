@@ -46,6 +46,11 @@
     // belongs to the later rotation phase, after STS delivers UTS_HYPERDRIVE_SWITCH_TOKEN, the login
     // seeds sit in /db-switch/uts and the origins are pinned (README, "Login rotation").
     "LOGIN_ROTATION": "off",
+    // The authority gate of the single-account canary: until it is on, the import and authority
+    // routes answer 503 (src/subjects/routes.ts). The import stays pinned to the separate
+    // production UTS_ACCOUNT_IMPORT_CANARY_ID pin, unset here, so this admits at most that one
+    // account (README, "Single-account canary"). Staging sets no mode.
+    "UTS_AUTHORITY_SYNC_MODE": "on",
     // GitHub, Google, GitLab, Discord and LinkedIn sign-in. Their SIGNIN_<PROVIDER>_CLIENT_SECRET
     // values sit in production's /workloads/uts bundle, the only source of runtime secrets; a
     // rollback removes a provider's client id (README, "Production sign-in providers").

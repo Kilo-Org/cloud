@@ -96,9 +96,7 @@ function stallUntilAborted(): Promise<AbortSignal> {
     return new Promise((_resolve, reject) => {
       init.signal.addEventListener('abort', () => {
         const reason =
-          init.signal.reason instanceof Error
-            ? init.signal.reason
-            : new Error('transport aborted');
+          init.signal.reason instanceof Error ? init.signal.reason : new Error('transport aborted');
         reject(reason);
       });
     });
@@ -113,9 +111,9 @@ it('ends a stalled hosted read at the control-plane deadline', async () => {
   const context = { mobileAuthEpoch: currentAuthEpoch() };
 
   const reached = stallUntilAborted();
-  const outcome = expect(
-    client.user.getMe.query(undefined, { context })
-  ).rejects.toMatchObject({ cause: expect.any(RequestDeadlineError) });
+  const outcome = expect(client.user.getMe.query(undefined, { context })).rejects.toMatchObject({
+    cause: expect.any(RequestDeadlineError),
+  });
   // The client schedules the request on a timer; fire it without spending the
   // deadline so the stalled transport is still the only thing in flight.
   await vi.advanceTimersByTimeAsync(1);

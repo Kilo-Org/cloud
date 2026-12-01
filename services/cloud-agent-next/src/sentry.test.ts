@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as Sentry from '@sentry/cloudflare';
 import type { ErrorEvent } from '@sentry/core';
+import {
+  RuntimeAuthorizationExpiredError,
+  RuntimeAuthorizationRevokedError,
+} from '@kilocode/worker-utils/runtime-authorization';
 import { getTRPCErrorFromUnknown, TRPCError } from '@trpc/server';
 import { HTTPException } from 'hono/http-exception';
+import { ZodError } from 'zod';
 import { logger, withLogTags } from './logger.js';
 import {
   captureCloudAgentException,
@@ -97,6 +102,33 @@ describe('Cloud Agent exception policy', () => {
       )
     ).toBe(true);
     expect(shouldCaptureCloudAgentException(new HTTPException(500))).toBe(true);
+  });
+
+  it.each([new RuntimeAuthorizationRevokedError(), new RuntimeAuthorizationExpiredError()])(
+    'drops $name only on the Durable Object side',
+    error => {
+      expect(shouldCaptureCloudAgentException(error, 'session')).toBe(false);
+      expect(shouldCaptureCloudAgentException(error, 'worker')).toBe(true);
+      const trpcError = getTRPCErrorFromUnknown(error);
+      expect(trpcError.code).toBe('INTERNAL_SERVER_ERROR');
+      expect(shouldCaptureCloudAgentException(trpcError, 'worker')).toBe(true);
+      const event: ErrorEvent = {
+        type: undefined,
+        exception: { values: [{ type: error.name, value: error.message }] },
+      };
+      const hint = { originalException: error };
+      expect(cloudAgentSentryOptions(telemetryEnv, 'session').beforeSend?.(event, hint)).toBeNull();
+      expect(cloudAgentSentryOptions(telemetryEnv).beforeSend?.(event, hint)).not.toBeNull();
+    }
+  );
+
+  it.each([
+    ['sandbox-control', new ZodError([])],
+    ['sandbox-container', new Error('container lease update timed out')],
+    ['session', new Error('Session message hydration is unavailable')],
+    ['session', new Error('Runtime credential proxy scope resolution unavailable')],
+  ] as const)('still reports %s failures without an excluded class: %s', (component, error) => {
+    expect(shouldCaptureCloudAgentException(error, component)).toBe(true);
   });
 
   it('disables reporting when configuration is missing or malformed', () => {

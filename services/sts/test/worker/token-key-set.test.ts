@@ -111,7 +111,8 @@ function storedAlarm(): Promise<number | null> {
  * would; the shard then tells the key-set object before it answers. Returns the shard's keys.
  */
 async function changeRing(index: number, rewrite: (ring: KeyRing) => KeyRing): Promise<string[]> {
-  await runInDurableObject(shard(index), async (_instance, state) => {
+  await runInDurableObject(shard(index), async (instance, state) => {
+    await instance.getJwks();
     const ring = await state.storage.get<KeyRing>('token-key-ring');
     if (ring === undefined) throw new Error('expected a stored ring');
     await state.storage.put('token-key-ring', rewrite(ring));

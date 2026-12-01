@@ -32,28 +32,34 @@ export function getBundleStub(
   workload: string
 ): DurableObjectStub<BundleDO> {
   const namespace = scoped(config, env.STS_BUNDLE_DO);
-  return namespace.get(namespace.idFromName(bundleObjectName(config.environment, workload)));
+  return namespace.getByName(bundleObjectName(config.environment, workload));
+}
+
+export function getBundleId(env: Env, config: StsConfig, workload: string): DurableObjectId {
+  return scoped(config, env.STS_BUNDLE_DO).idFromName(
+    bundleObjectName(config.environment, workload)
+  );
 }
 
 export function getRefresherStub(env: Env, config: StsConfig): DurableObjectStub<RefresherDO> {
   const namespace = scoped(config, env.STS_REFRESHER_DO);
-  return namespace.get(namespace.idFromName(config.environment));
+  return namespace.getByName(config.environment);
 }
 
 export function getSignerStub(env: Env, config: StsConfig): DurableObjectStub<SignerDO> {
   const namespace = scoped(config, env.STS_SIGNER_DO);
-  return namespace.get(namespace.idFromName(config.environment));
+  return namespace.getByName(config.environment);
 }
 
 export function getDenialStub(env: Env, config: StsConfig): DurableObjectStub<DenialDO> {
   const namespace = scoped(config, env.STS_DENIAL_DO);
-  return namespace.get(namespace.idFromName(config.environment));
+  return namespace.getByName(config.environment);
 }
 
 /** The environment's lease object: its lease records and the `sts:<environment>:leases` stream. */
 export function getLeaseStub(env: Env, config: StsConfig): DurableObjectStub<LeaseDO> {
   const namespace = scoped(config, env.STS_LEASE_DO);
-  return namespace.get(namespace.idFromName(config.environment));
+  return namespace.getByName(config.environment);
 }
 
 /**
@@ -62,7 +68,7 @@ export function getLeaseStub(env: Env, config: StsConfig): DurableObjectStub<Lea
  */
 export function getDeployTokenStub(env: Env, config: StsConfig): DurableObjectStub<DeployTokenDO> {
   const namespace = scoped(config, env.STS_DEPLOY_TOKEN_DO);
-  return namespace.get(namespace.idFromName(config.environment));
+  return namespace.getByName(config.environment);
 }
 
 /**
@@ -72,6 +78,14 @@ export function getDeployTokenStub(env: Env, config: StsConfig): DurableObjectSt
  */
 export function pickTokenSignerShard(): number {
   return crypto.getRandomValues(new Uint32Array(1))[0] % TOKEN_SIGNER_SHARDS;
+}
+
+function tokenSignerName(config: StsConfig, shard: number): string {
+  return `${config.environment}:${shard}`;
+}
+
+export function getTokenSignerId(env: Env, config: StsConfig, shard: number): DurableObjectId {
+  return scoped(config, env.STS_TOKEN_SIGNER_DO).idFromName(tokenSignerName(config, shard));
 }
 
 /**
@@ -84,11 +98,15 @@ export function getTokenSignerStub(
   shard: number
 ): DurableObjectStub<TokenSignerDO> {
   const namespace = scoped(config, env.STS_TOKEN_SIGNER_DO);
-  return namespace.get(namespace.idFromName(`${config.environment}:${shard}`));
+  return namespace.getByName(tokenSignerName(config, shard));
 }
 
 /** The environment's service-token key set: one document of every shard's public keys. */
 export function getTokenKeySetStub(env: Env, config: StsConfig): DurableObjectStub<TokenKeySetDO> {
   const namespace = scoped(config, env.STS_TOKEN_KEY_SET_DO);
-  return namespace.get(namespace.idFromName(config.environment));
+  return namespace.getByName(config.environment);
+}
+
+export function getTokenKeySetId(env: Env, config: StsConfig): DurableObjectId {
+  return scoped(config, env.STS_TOKEN_KEY_SET_DO).idFromName(config.environment);
 }

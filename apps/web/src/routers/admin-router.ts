@@ -5,6 +5,7 @@ import {
   superadminProcedure,
 } from '@/lib/trpc/admin-procedures';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { adminUtsAccountRouter } from './admin/uts-account-router';
 import {
   userCanExportApiRequestLogs,
   userCanViewSessions,
@@ -598,6 +599,7 @@ export const adminRouter = createTRPCRouter({
       canExportApiRequestLogs: userCanExportApiRequestLogs(currentUser),
     };
   }),
+  utsAccount: adminUtsAccountRouter,
   impactReferrals: adminImpactReferralsRouter,
   webhookTriggers: adminWebhookTriggersRouter,
   github: createTRPCRouter({

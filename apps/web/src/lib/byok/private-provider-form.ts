@@ -1,9 +1,11 @@
 import {
+  BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES,
   BYOK_PRIVATE_PROVIDER_MAX_MODELS,
   CustomLlmApiKindSchema,
   getCustomLlmClientApiKind,
   ByokPrivateProviderCredentialsSchema,
   ByokPrivateProviderDefinitionSchema,
+  ReasoningEffortSchema,
   type ByokPrivateProviderCredentials,
   type ByokPrivateProviderDefinition,
   type ByokPrivateModel,
@@ -11,6 +13,9 @@ import {
   type CustomLlmApiKind,
   type CustomLlmProvider,
   type DirectByokModelFlag,
+  type ReasoningEffort,
+  type ReasoningEffortMap,
+  type ReasoningOption,
 } from '@kilocode/db/schema-types';
 import type * as z from 'zod';
 import { formatZodIssues } from '@/lib/zod/format-zod-error';
@@ -32,6 +37,10 @@ export function privateProviderClientProviderLabel(provider: CustomLlmProvider):
   return API_KIND_LABELS[getCustomLlmClientApiKind(provider)];
 }
 
+export const PRIVATE_PROVIDER_EXTRA_HEADER_NAMES = BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES;
+
+export const PRIVATE_PROVIDER_REASONING_EFFORTS = ReasoningEffortSchema.options;
+
 export const PRIVATE_PROVIDER_REASONING_FORMAT_LABELS = {
   'reasoning-details': 'OpenRouter reasoning_details',
   'reasoning-content': 'reasoning_content',
@@ -45,6 +54,11 @@ export const PRIVATE_PROVIDER_CREDENTIALS_TYPE_LABELS = {
   aws_bedrock: 'AWS access keys',
   service_account: 'Google service account JSON',
 } as const satisfies Record<ByokPrivateProviderCredentialsType, string>;
+
+export type HeaderRow = { name: string; value: string };
+
+/** An effort the upstream rejects and the effort sent instead; empty until chosen. */
+export type EffortMapRow = { from: ReasoningEffort | ''; to: ReasoningEffort | '' };
 
 export type PrivateModelRow = {
   /** A stable React key; not saved. */
@@ -65,6 +79,16 @@ export type PrivateModelRow = {
   send_prompt_cache_key: boolean | null;
   /** Null follows the key's catalog mode. */
   serve_catalog_models: boolean | null;
+  /** The request option overrides below replace the private provider's entirely; null follows it. */
+  disable_url_suffix: boolean | null;
+  extra_headers: HeaderRow[] | null;
+  /** JSON text; an empty override sends no extra body fields. */
+  extra_body: string | null;
+  /** One path per line. */
+  remove_from_body: string | null;
+  reasoning_effort_map: EffortMapRow[] | null;
+  /** Null guesses the options from the model ID. */
+  reasoning_options: ReasoningOption[] | null;
 };
 
 export type PrivateProviderForm = {
@@ -74,6 +98,13 @@ export type PrivateProviderForm = {
   client_provider: CustomLlmProvider;
   reasoning_format: ByokPrivateProviderReasoningFormat;
   send_prompt_cache_key: boolean;
+  disable_url_suffix: boolean;
+  extra_headers: HeaderRow[];
+  /** JSON text; empty sets none. */
+  extra_body: string;
+  /** One path per line. */
+  remove_from_body: string;
+  reasoning_effort_map: EffortMapRow[];
   models: PrivateModelRow[];
 };
 
@@ -104,6 +135,33 @@ const MAX_MODEL_ID_LENGTH = 200;
 
 let nextRowKey = 0;
 
+function toHeaderRows(headers: Record<string, string>): HeaderRow[] {
+  return Object.entries(headers).map(([name, value]) => ({ name, value }));
+}
+
+function toEffortMapRows(map: ReasoningEffortMap): EffortMapRow[] {
+  return PRIVATE_PROVIDER_REASONING_EFFORTS.flatMap(from => {
+    const to = map[from];
+    return to ? [{ from, to }] : [];
+  });
+}
+
+function toExtraBodyText(body: Record<string, unknown>): string {
+  return JSON.stringify(body, null, 2);
+}
+
+/** One path per line, trimmed; blank lines are skipped. */
+function parseRemoveFromBody(text: string): string[] {
+  return text
+    .split('\n')
+    .map(line => line.trim())
+    .filter(line => line !== '');
+}
+
+function optional<T, U>(value: T | undefined, convert: (value: T) => U): U | null {
+  return value === undefined ? null : convert(value);
+}
+
 export function toPrivateModelRow(model?: ByokPrivateModel): PrivateModelRow {
   nextRowKey += 1;
   return {
@@ -120,6 +178,12 @@ export function toPrivateModelRow(model?: ByokPrivateModel): PrivateModelRow {
     reasoning_format: model?.reasoning_format ?? null,
     send_prompt_cache_key: model?.send_prompt_cache_key ?? null,
     serve_catalog_models: model?.serve_catalog_models ?? null,
+    disable_url_suffix: model?.disable_url_suffix ?? null,
+    extra_headers: optional(model?.extra_headers, toHeaderRows),
+    extra_body: optional(model?.extra_body, toExtraBodyText),
+    remove_from_body: optional(model?.remove_from_body, paths => paths.join('\n')),
+    reasoning_effort_map: optional(model?.reasoning_effort_map, toEffortMapRows),
+    reasoning_options: model?.reasoning_options ?? null,
   };
 }
 
@@ -134,6 +198,11 @@ export function toPrivateProviderForm(
       client_provider: 'openrouter',
       reasoning_format: 'reasoning-details',
       send_prompt_cache_key: false,
+      disable_url_suffix: false,
+      extra_headers: [],
+      extra_body: '',
+      remove_from_body: '',
+      reasoning_effort_map: [],
       models: [toPrivateModelRow()],
     };
   }
@@ -144,6 +213,11 @@ export function toPrivateProviderForm(
     client_provider: definition.client_provider,
     reasoning_format: definition.reasoning_format,
     send_prompt_cache_key: definition.send_prompt_cache_key ?? false,
+    disable_url_suffix: definition.disable_url_suffix ?? false,
+    extra_headers: toHeaderRows(definition.extra_headers ?? {}),
+    extra_body: definition.extra_body ? toExtraBodyText(definition.extra_body) : '',
+    remove_from_body: (definition.remove_from_body ?? []).join('\n'),
+    reasoning_effort_map: toEffortMapRows(definition.reasoning_effort_map ?? {}),
     models: definition.models.map(toPrivateModelRow),
   };
 }
@@ -157,11 +231,153 @@ export function setPrivateModelFlag(
   return enabled ? [...others, flag] : others;
 }
 
+export const DEFAULT_REASONING_OPTIONS: ReasoningOption[] = [
+  { type: 'effort', values: ['low', 'medium', 'high'] },
+];
+
+type ReasoningOptionValue = Extract<ReasoningOption, { type: 'effort' }>['values'][number];
+
+function isEffort(value: ReasoningOptionValue): value is ReasoningEffort {
+  return ReasoningEffortSchema.safeParse(value).success;
+}
+
+function joinReasoningOptions(values: ReasoningOptionValue[], toggle: boolean): ReasoningOption[] {
+  return [
+    ...(values.length > 0 ? [{ type: 'effort' as const, values }] : []),
+    ...(toggle ? [{ type: 'toggle' as const }] : []),
+  ];
+}
+
+function getEffortOptionValues(options: readonly ReasoningOption[]): ReasoningOptionValue[] {
+  return options.flatMap(option => (option.type === 'effort' ? option.values : []));
+}
+
+/** The reasoning efforts an explicit option list offers; `default` and null values are not shown. */
+export function getReasoningOptionEfforts(options: readonly ReasoningOption[]): ReasoningEffort[] {
+  return getEffortOptionValues(options).filter(isEffort);
+}
+
+export function hasReasoningToggleOption(options: readonly ReasoningOption[]): boolean {
+  return options.some(option => option.type === 'toggle');
+}
+
+/** Whether the list offers anything; an effort option without values offers nothing. */
+export function hasReasoningOptionChoice(options: readonly ReasoningOption[]): boolean {
+  return hasReasoningToggleOption(options) || getEffortOptionValues(options).length > 0;
+}
+
+export function setReasoningOptionEffort(
+  options: readonly ReasoningOption[],
+  effort: ReasoningEffort,
+  enabled: boolean
+): ReasoningOption[] {
+  const values = getEffortOptionValues(options);
+  const efforts = new Set(values.filter(isEffort));
+  if (enabled) efforts.add(effort);
+  else efforts.delete(effort);
+  return joinReasoningOptions(
+    [
+      ...values.filter(value => !isEffort(value)),
+      ...PRIVATE_PROVIDER_REASONING_EFFORTS.filter(candidate => efforts.has(candidate)),
+    ],
+    hasReasoningToggleOption(options)
+  );
+}
+
+export function setReasoningToggleOption(
+  options: readonly ReasoningOption[],
+  enabled: boolean
+): ReasoningOption[] {
+  return joinReasoningOptions(getEffortOptionValues(options), enabled);
+}
+
 function toNumber(value: string): number {
   return value.trim() === '' ? Number.NaN : Number(value);
 }
 
-function toPrivateModel(row: PrivateModelRow): Record<string, unknown> {
+type Fail = (field: string, message: string) => void;
+
+function buildHeaders(rows: readonly HeaderRow[], fail: Fail): Record<string, string> | undefined {
+  const headers: Record<string, string> = {};
+  const seen = new Set<string>();
+  let valid = true;
+  for (const row of rows) {
+    const name = row.name.trim();
+    const value = row.value.trim();
+    if (name === '' && value === '') continue;
+    const problem =
+      name === ''
+        ? 'choose a header name for each value'
+        : value === ''
+          ? `enter a value for ${name}`
+          : seen.has(name.toLowerCase())
+            ? `${name} is set more than once`
+            : null;
+    if (problem) {
+      fail('extra_headers', problem);
+      valid = false;
+      continue;
+    }
+    seen.add(name.toLowerCase());
+    headers[name] = value;
+  }
+  return valid ? headers : undefined;
+}
+
+function buildExtraBody(text: string, fail: Fail): Record<string, unknown> | undefined {
+  if (text.trim() === '') return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    fail(
+      'extra_body',
+      `not valid JSON (${error instanceof Error ? error.message : 'syntax error'})`
+    );
+    return undefined;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    fail('extra_body', 'must be a JSON object, such as {"top_k": 40}');
+    return undefined;
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function buildEffortMap(rows: readonly EffortMapRow[], fail: Fail): ReasoningEffortMap | undefined {
+  const map: ReasoningEffortMap = {};
+  let valid = true;
+  for (const row of rows) {
+    if (row.from === '' && row.to === '') continue;
+    const problem =
+      row.from === '' || row.to === ''
+        ? 'choose both efforts of each row'
+        : map[row.from]
+          ? `${row.from} is mapped more than once`
+          : null;
+    if (problem) {
+      fail('reasoning_effort_map', problem);
+      valid = false;
+      continue;
+    }
+    if (row.from !== '' && row.to !== '') map[row.from] = row.to;
+  }
+  return valid ? map : undefined;
+}
+
+function toPrivateModel(row: PrivateModelRow, fail: Fail): Record<string, unknown> {
+  const extraHeaders = row.extra_headers && buildHeaders(row.extra_headers, fail);
+  const extraBody = row.extra_body === null ? undefined : buildExtraBody(row.extra_body, fail);
+  const effortMap = row.reasoning_effort_map && buildEffortMap(row.reasoning_effort_map, fail);
+  let reasoningOptions: ReasoningOption[] | undefined;
+  if (row.reasoning_options && row.flags.includes('reasoning')) {
+    if (hasReasoningOptionChoice(row.reasoning_options)) reasoningOptions = row.reasoning_options;
+    else {
+      fail(
+        'reasoning_options',
+        'select an effort or the on/off option, or follow the guess from the model ID'
+      );
+    }
+  }
   return {
     id: row.id.trim(),
     internal_id: row.internal_id.trim(),
@@ -175,6 +391,14 @@ function toPrivateModel(row: PrivateModelRow): Record<string, unknown> {
     ...(row.client_provider && { client_provider: row.client_provider }),
     ...(row.reasoning_format && { reasoning_format: row.reasoning_format }),
     ...(row.send_prompt_cache_key !== null && { send_prompt_cache_key: row.send_prompt_cache_key }),
+    ...(row.disable_url_suffix !== null && { disable_url_suffix: row.disable_url_suffix }),
+    ...(extraHeaders && { extra_headers: extraHeaders }),
+    ...(extraBody && { extra_body: extraBody }),
+    ...(row.remove_from_body !== null && {
+      remove_from_body: parseRemoveFromBody(row.remove_from_body),
+    }),
+    ...(effortMap && { reasoning_effort_map: effortMap }),
+    ...(reasoningOptions && { reasoning_options: reasoningOptions }),
   };
 }
 
@@ -185,6 +409,12 @@ const FIELD_LABELS: Record<string, string> = {
   client_provider: 'Preferred client API',
   reasoning_format: 'Reasoning format',
   send_prompt_cache_key: 'Send prompt cache key',
+  disable_url_suffix: 'Use the base URL as the full request URL',
+  extra_headers: 'Extra headers',
+  extra_body: 'Extra body fields',
+  remove_from_body: 'Remove from body',
+  reasoning_effort_map: 'Reasoning effort map',
+  reasoning_options: 'Reasoning options',
   models: 'Models',
   id: 'Model ID',
   internal_id: 'Upstream model ID',
@@ -193,16 +423,46 @@ const FIELD_LABELS: Record<string, string> = {
   serve_catalog_models: 'Kilo catalog model ID',
 };
 
-function describeIssue(issue: z.core.$ZodIssue, form: PrivateProviderForm): string {
-  const [first, index, field] = issue.path;
-  if (first === 'models' && typeof index === 'number') {
-    const modelId = form.models[index]?.id.trim();
-    const model = `Model ${index + 1}${modelId ? ` (${modelId})` : ''}`;
-    const label = typeof field === 'string' ? (FIELD_LABELS[field] ?? field) : undefined;
-    return label ? `${model}, ${label}: ${issue.message}` : `${model}: ${issue.message}`;
+function describeModel(form: PrivateProviderForm, index: number): string {
+  const modelId = form.models[index]?.id.trim();
+  return `Model ${index + 1}${modelId ? ` (${modelId})` : ''}`;
+}
+
+/** The label of a field, with the entry that a nested issue is about when its message lacks it. */
+function describeField(
+  field: string,
+  rest: readonly PropertyKey[],
+  message: string,
+  removeFromBody: string
+): string {
+  const label = FIELD_LABELS[field] ?? field;
+  const [entry] = rest;
+  if (field === 'remove_from_body' && typeof entry === 'number') {
+    const path = parseRemoveFromBody(removeFromBody)[entry];
+    return path === undefined ? label : `${label}, ${path}`;
   }
-  if (typeof first === 'string' && issue.path.length === 1) {
-    return `${FIELD_LABELS[first] ?? first}: ${issue.message}`;
+  if (
+    (field === 'extra_headers' || field === 'extra_body') &&
+    typeof entry === 'string' &&
+    !message.includes(entry)
+  ) {
+    return `${label}, ${entry}`;
+  }
+  return label;
+}
+
+function describeIssue(issue: z.core.$ZodIssue, form: PrivateProviderForm): string {
+  const [first, index, field, ...rest] = issue.path;
+  if (first === 'models' && typeof index === 'number') {
+    const model = describeModel(form, index);
+    if (typeof field !== 'string') return `${model}: ${issue.message}`;
+    const removeFromBody = form.models[index]?.remove_from_body ?? '';
+    return `${model}, ${describeField(field, rest, issue.message, removeFromBody)}: ${issue.message}`;
+  }
+  if (typeof first === 'string') {
+    const rest = issue.path.slice(1);
+    const label = describeField(first, rest, issue.message, form.remove_from_body);
+    return `${label}: ${issue.message}`;
   }
   return formatZodIssues([issue]).join('\n');
 }
@@ -212,6 +472,18 @@ export type BuildResult<T> = { success: true; data: T } | { success: false; erro
 export function buildPrivateProviderDefinition(
   form: PrivateProviderForm
 ): BuildResult<ByokPrivateProviderDefinition> {
+  const localErrors: string[] = [];
+  const failProvider: Fail = (field, message) =>
+    localErrors.push(`${FIELD_LABELS[field]}: ${message}`);
+  const extraHeaders = buildHeaders(form.extra_headers, failProvider);
+  const extraBody = buildExtraBody(form.extra_body, failProvider);
+  const effortMap = buildEffortMap(form.reasoning_effort_map, failProvider);
+  const removeFromBody = parseRemoveFromBody(form.remove_from_body);
+  const models = form.models.map((row, index) =>
+    toPrivateModel(row, (field, message) =>
+      localErrors.push(`${describeModel(form, index)}, ${FIELD_LABELS[field]}: ${message}`)
+    )
+  );
   const result = ByokPrivateProviderDefinitionSchema.safeParse({
     name: form.name,
     base_url: form.base_url.trim(),
@@ -219,13 +491,18 @@ export function buildPrivateProviderDefinition(
     client_provider: form.client_provider,
     reasoning_format: form.reasoning_format,
     ...(form.send_prompt_cache_key && { send_prompt_cache_key: true }),
-    models: form.models.map(toPrivateModel),
+    ...(form.disable_url_suffix && { disable_url_suffix: true }),
+    ...(extraHeaders && Object.keys(extraHeaders).length > 0 && { extra_headers: extraHeaders }),
+    ...(extraBody && Object.keys(extraBody).length > 0 && { extra_body: extraBody }),
+    ...(removeFromBody.length > 0 && { remove_from_body: removeFromBody }),
+    ...(effortMap && Object.keys(effortMap).length > 0 && { reasoning_effort_map: effortMap }),
+    models,
   });
-  if (result.success) return result;
-  return {
-    success: false,
-    errors: [...new Set(result.error.issues.map(i => describeIssue(i, form)))],
-  };
+  if (result.success && localErrors.length === 0) return result;
+  const schemaErrors = result.success
+    ? []
+    : result.error.issues.map(issue => describeIssue(issue, form));
+  return { success: false, errors: [...new Set([...localErrors, ...schemaErrors])] };
 }
 
 function hasCredentialsInput(form: PrivateProviderCredentialsForm): boolean {
@@ -294,7 +571,13 @@ function isUntouchedRow(row: PrivateModelRow): boolean {
     row.base_url.trim() === '' &&
     row.reasoning_format === null &&
     row.send_prompt_cache_key === null &&
-    row.serve_catalog_models === null
+    row.serve_catalog_models === null &&
+    row.disable_url_suffix === null &&
+    row.extra_headers === null &&
+    row.extra_body === null &&
+    row.remove_from_body === null &&
+    row.reasoning_effort_map === null &&
+    row.reasoning_options === null
   );
 }
 
@@ -383,7 +666,10 @@ function sameApiKinds(a: readonly CustomLlmApiKind[], b: readonly CustomLlmApiKi
 function pinProviderSettings(
   row: PrivateModelRow,
   from: PrivateProviderForm,
-  to: Pick<PrivateProviderForm, 'base_url' | 'api_kinds' | 'client_provider' | 'reasoning_format'>
+  to: Pick<
+    PrivateProviderForm,
+    'base_url' | 'api_kinds' | 'client_provider' | 'reasoning_format' | 'disable_url_suffix'
+  >
 ): PrivateModelRow {
   if (isUntouchedRow(row)) return row;
   const oldBaseUrl = from.base_url.trim();
@@ -405,13 +691,18 @@ function pinProviderSettings(
       row.reasoning_format === null && from.reasoning_format !== to.reasoning_format
         ? from.reasoning_format
         : row.reasoning_format,
+    disable_url_suffix:
+      row.disable_url_suffix === null && from.disable_url_suffix && !to.disable_url_suffix
+        ? true
+        : row.disable_url_suffix,
   };
 }
 
 /**
  * Fills the form from a models.dev proposal once. Keeps a name the user entered and a base URL when
  * the proposal has none; the proposed models are added like imported ones. The models already in
- * the form keep the settings they had, as overrides where the provider's settings change.
+ * the form keep the settings they had, as overrides where the provider's settings change. A
+ * proposal sets no request options, so the extra headers, body fields, and effort map stay.
  */
 export function applyModelsDevProposal(
   form: PrivateProviderForm,
@@ -424,6 +715,7 @@ export function applyModelsDevProposal(
     api_kinds: definition.api_kinds,
     client_provider: definition.client_provider,
     reasoning_format: definition.reasoning_format,
+    disable_url_suffix: false,
   };
   return {
     ...form,

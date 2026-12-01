@@ -507,6 +507,8 @@ export type ControlPlaneSendResult =
   | { type: 'session-not-found' }
   | { type: 'queue-full' };
 
+export type RuntimeTokenPreflightOutcome = string | null | { type: 'revoked' };
+
 /**
  * Create/register failure in the legacy `AdmissionFailure` shape (M2): the
  * boundary is always `registration`, and only validation failures use
@@ -1728,17 +1730,29 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return readStoredHistoryLineage(this.db, rootKiloSessionId, kiloSessionId) != null;
   }
 
-  /**
-   * C1c model preflight: renew and return the backing runtime token for one
-   * destination. Only a caller from an earlier Worker version omits it.
-   */
-  async getRuntimeToken(destination?: RuntimeTokenDestination): Promise<string | null> {
+  /** Only a caller that opts in receives a revoked result. Successful results never change shape. */
+  async getRuntimeToken(destination?: RuntimeTokenDestination): Promise<string | null>;
+  async getRuntimeToken(
+    destination: RuntimeTokenDestination,
+    revocation: 'return-revoked'
+  ): Promise<RuntimeTokenPreflightOutcome>;
+  async getRuntimeToken(
+    destination?: RuntimeTokenDestination,
+    revocation?: 'return-revoked'
+  ): Promise<RuntimeTokenPreflightOutcome> {
     const target = RuntimeTokenDestinationSchema.optional().parse(destination);
     const secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx).catch(
       () => null
     );
     if (!secret) throw new Error('NEXTAUTH_SECRET is not configured on the worker');
-    return this.getStoredRuntimeToken(secret, target);
+    try {
+      return await this.getStoredRuntimeToken(secret, target);
+    } catch (error) {
+      if (revocation === 'return-revoked' && error instanceof RuntimeAuthorizationRevokedError) {
+        return { type: 'revoked' };
+      }
+      throw error;
+    }
   }
 
   private async getStoredRuntimeToken(

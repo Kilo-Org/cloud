@@ -402,6 +402,38 @@ test('the change gate ignores a changelog-only commit and releases a bundle inpu
   }
 });
 
+test('the release gate includes each MCP workspace dependency and its build config', () => {
+  const { root, repo } = releaseRepo();
+  try {
+    const inputs = [
+      'packages/service-token-client/src/worker.ts',
+      'packages/sts-contracts/src/token.ts',
+      'packages/uts-contracts/src/exchange.ts',
+      'packages/verify/src/verifier.ts',
+      'packages/session-ingest-contracts/src/message-id.ts',
+      'packages/worker-utils/src/cloud-agent-authority.ts',
+      'scripts/secrets-migration/batch-copy/secret-export.mjs',
+      'services/kilo-mcp/wrangler.jsonc',
+      '.github/workflows/kilo-mcp-release.yml',
+      '.nvmrc',
+      'package.json',
+    ];
+    const base = commitFiles(repo, { 'README.md': 'base\n' }, 'base');
+    git(repo, ['tag', 'kilo-mcp-release/2026-01-01-aaaaaaa', base]);
+    commitFiles(repo, { 'packages/unrelated/src/index.ts': 'fixture\n' }, 'unrelated package');
+    assert.equal(runCheck(repo).outputs.candidate, 'false');
+    for (const input of inputs) {
+      git(repo, ['checkout', '--detach', base]);
+      commitFiles(repo, { [input]: 'fixture\n' }, 'changed release input');
+      const result = runCheck(repo);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.outputs.candidate, 'true', input);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('a git failure fails the check instead of reading as an empty history', () => {
   const root = mkdtempSync(join(tmpdir(), 'kilo-mcp-check-'));
   const dir = join(root, 'not-a-repository');

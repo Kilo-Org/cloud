@@ -77,7 +77,7 @@ const mockUser: User = {
   external_id: null,
   personal_account_disabled: false,
   anthropic_user_profile_id: null,
-  user_numeric_id: null,
+  user_numeric_id: 1,
 };
 
 describe('Token Functions', () => {

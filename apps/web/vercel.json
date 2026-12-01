@@ -242,9 +242,9 @@
       "path": "/api/cron/prune-spend-alert-hourly",
       "requestMethod": "GET"
     },
-    "leaderboard-usage-hourly-rollup": {
-      "schedule": "*/15 * * * *",
-      "path": "/api/cron/leaderboard-usage-hourly-rollup",
+    "usage-hourly-rollup": {
+      "schedule": "2-59/5 * * * *",
+      "path": "/api/cron/usage-hourly-rollup",
       "requestMethod": "GET"
     },
     "code-review-outcome-aggregate": {
@@ -255,11 +255,6 @@
     "backfill-users": {
       "schedule": "20 2 * * *",
       "path": "/api/cron/backfill-users",
-      "requestMethod": "GET"
-    },
-    "backfill-numeric-ids": {
-      "schedule": "50 * * * *",
-      "path": "/api/cron/backfill-numeric-ids",
       "requestMethod": "GET"
     },
     "recover-code-reviews": {

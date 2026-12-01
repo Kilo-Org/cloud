@@ -23,9 +23,10 @@ afterEach(() => {
 /** Puts a stand-in for the o11y bundle object whose `getBundle` answers with `answer`. */
 function standInBundleObject(answer: () => Promise<BundleResult>): void {
   const namespace = env.STS_BUNDLE_DO;
-  const get = namespace.get.bind(namespace);
-  vi.spyOn(namespace, 'get').mockImplementation(
-    id => ({ id: get(id).id, getBundle: answer }) as unknown as DurableObjectStub<BundleDO>
+  const getByName = namespace.getByName.bind(namespace);
+  vi.spyOn(namespace, 'getByName').mockImplementation(
+    name =>
+      ({ id: getByName(name).id, getBundle: answer }) as unknown as DurableObjectStub<BundleDO>
   );
 }
 
@@ -61,13 +62,12 @@ describe('SecretsBroker', () => {
       stale: false,
     });
 
-    // Wraps the real stub so the test sees the real RPC result and its workerd disposer. The bundle
-    // object reads `id` through the same namespace to check its own name.
+    // Wraps the real stub so the test sees the real RPC result and its workerd disposer.
     const disposals: Array<Mock<() => void>> = [];
     const namespace = env.STS_BUNDLE_DO;
-    const get = namespace.get.bind(namespace);
-    vi.spyOn(namespace, 'get').mockImplementation(id => {
-      const real = get(id);
+    const getByName = namespace.getByName.bind(namespace);
+    vi.spyOn(namespace, 'getByName').mockImplementation(name => {
+      const real = getByName(name);
       const wrapper = {
         id: real.id,
         getBundle: async (workload: string, environment: string, request: BundleRequest) => {

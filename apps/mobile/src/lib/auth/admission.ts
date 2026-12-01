@@ -236,6 +236,15 @@ async function requestIntegrityTokenWithReplacement(
   return requestIntegrityToken(projectNumber, requestHash);
 }
 
+export async function requestPlayIntegrityToken(requestHash: string): Promise<string> {
+  const projectNumber = PLAY_INTEGRITY_PROJECT_NUMBER;
+  if (!projectNumber) {
+    throw new Error('Play Integrity project number is not configured');
+  }
+  const token = await requestIntegrityTokenWithReplacement(projectNumber, requestHash);
+  return token;
+}
+
 /**
  * Produce an Android Play Integrity payload for the challenge.
  *

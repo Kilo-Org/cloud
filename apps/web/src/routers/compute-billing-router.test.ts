@@ -31,7 +31,22 @@ jest.mock('@/lib/code-reviews/compute-billing', () => ({
 }));
 
 const createCaller = createCallerFactory(computeBillingRouter);
-const range = { startDate: '2026-10-01T00:00:00.000Z', endDate: '2026-11-01T00:00:00.000Z' };
+
+// `compute_usage_charge` is partitioned by month and the Jest worker setup only
+// creates the current month plus the next two, so fixtures stay in the current
+// month instead of a fixed one.
+const clock = new Date();
+const monthStartMs = Date.UTC(clock.getUTCFullYear(), clock.getUTCMonth(), 1);
+const nextMonthStartMs = Date.UTC(clock.getUTCFullYear(), clock.getUTCMonth() + 1, 1);
+function monthDay(day: number, hour = 12, minute = 0): string {
+  return new Date(
+    monthStartMs + ((day - 1) * 24 + hour) * 3_600_000 + minute * 60_000
+  ).toISOString();
+}
+const range = {
+  startDate: new Date(monthStartMs).toISOString(),
+  endDate: new Date(nextMonthStartMs).toISOString(),
+};
 
 async function fixture() {
   const owner = await insertTestUser();
@@ -60,7 +75,7 @@ async function charge(input: {
   unlinked?: boolean;
 }) {
   const id = crypto.randomUUID();
-  const date = input.day ?? '2026-10-24T12:00:00.000Z';
+  const date = input.day ?? monthDay(15);
   const seconds = input.seconds ?? 120;
   if (!input.unlinked) {
     await db.insert(container_usage_interval).values({
@@ -181,7 +196,7 @@ describe('session compute charges', () => {
       userId: owner.id,
       sessionId: root,
       seconds: 200,
-      day: '2026-11-02T00:00:00.000Z',
+      day: monthDay(16, 0),
     });
     await charge({ skuId, userId: owner.id, sessionId: sibling, seconds: 300 });
     await charge({ skuId, userId: owner.id, sessionId: otherWorkspace, seconds: 900 });
@@ -269,7 +284,7 @@ describe('session compute charges', () => {
     await db
       .insert(cloud_billing_sku)
       .values({ id: largeSku, name: 'Large', unit: 'second', rate_cents_per_unit: '0.0333' });
-    const start = Date.parse('2026-11-10T13:00:00.000Z');
+    const start = Date.parse(monthDay(10, 13));
     for (let index = 0; index < 11; index++) {
       await run({
         skuId,
@@ -424,7 +439,7 @@ describe('customer compute billing PostgreSQL queries', () => {
       userId: owner.id,
       sessionId: 'workspace_review_b',
       seconds: 60,
-      day: '2026-11-01T12:00:00.000Z',
+      day: monthDay(16),
     });
     await charge({ skuId, userId: outsider.id, sessionId: 'workspace_review_a', seconds: 999 });
     await charge({
@@ -462,7 +477,7 @@ describe('customer compute billing PostgreSQL queries', () => {
         db,
         { type: 'user', id: owner.id },
         ['workspace_review_a', 'workspace_review_b'],
-        '2026-11-01 12:00:00+00'
+        monthDay(16)
       )
     ).resolves.toBe(6_000);
   });
@@ -499,7 +514,7 @@ describe('customer compute billing PostgreSQL queries', () => {
       userId: owner.id,
       sessionId: 'workspace_test',
       seconds: 60,
-      day: '2026-10-25T00:01:00.000Z',
+      day: monthDay(16, 0, 1),
     });
     await charge({ skuId, userId: owner.id, seconds: 30 });
     await charge({ skuId, userId: owner.id, unlinked: true, seconds: 10 });

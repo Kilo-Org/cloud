@@ -4985,9 +4985,9 @@
     "topModels": "Əsas modellər",
     "topFeatures": "Əsas funksiyalar",
     "emptyTitle": "Bu dövrdə istifadə yoxdur",
-    "unavailableTitle": "İstifadə mövcud deyil",
-    "unavailableDescription": "Bu iş sahəsi üçün istifadə qurulmayıb. Burada istifadəni görməyi gözləyirsinizsə, dəstək xidməti ilə əlaqə saxlayın.",
     "orgSelfNotice": "Bu təşkilatda öz istifadənizi görürsünüz.",
+    "historyPartialNotice": "{{date}} tarixindən əvvəlki istifadə hələ mövcud deyil, ona görə bu cəmlər tam olmaya bilər.",
+    "historyNotBuiltNotice": "İstifadə tarixçəsi hələ mövcud deyil.",
     "viewDetails": "İstifadə təfərrüatlarına baxın",
     "orgSelfEntryTitle": "Sizin istifadəniz"
   },

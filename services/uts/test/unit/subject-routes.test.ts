@@ -13,6 +13,7 @@ import { type InternalDeps, handleInternalRequest } from '../../src/subjects/rou
 import type { ServiceTokenVerifier } from '../../src/subjects/service-tokens';
 import type {
   OperationRow,
+  CredentialRemovalInput,
   SsoOrganizationSyncInput,
   SubjectStore,
   SyncRow,
@@ -48,14 +49,17 @@ type Stub = {
   operation?: OperationRow | Error;
   publish?: 'published' | 'unpublished';
   sso?: SyncRow | Error;
+  credentialRemoval?: SyncRow;
 };
 
 function deps(stub: Stub = {}): InternalDeps & {
   published: FeedEntry[][];
   ssoSyncs: SsoOrganizationSyncInput[];
+  removals: CredentialRemovalInput[];
 } {
   const published: FeedEntry[][] = [];
   const ssoSyncs: SsoOrganizationSyncInput[] = [];
+  const removals: CredentialRemovalInput[] = [];
   const store: SubjectStore = {
     async applyOperation() {
       if (stub.operation instanceof Error) throw stub.operation;
@@ -66,6 +70,10 @@ function deps(stub: Stub = {}): InternalDeps & {
     },
     async syncPrimaryEmail() {
       return { outcome: 'retry_later', error: 'email_taken' };
+    },
+    async syncCredentialRemoval(input) {
+      removals.push(input);
+      return stub.credentialRemoval ?? { outcome: 'applied', feedEntries: [entry] };
     },
     async syncMembership() {
       return { outcome: 'applied', feedEntries: [entry] };
@@ -98,7 +106,17 @@ function deps(stub: Stub = {}): InternalDeps & {
     subjects: work => work(store),
     publish,
   };
-  return { authoritySyncEnabled: true, serviceTokens: tokens, subjects, published, ssoSyncs };
+  return {
+    authoritySyncEnabled: true,
+    credentialRemovalEnabled: true,
+    bulkImportEnabled: false,
+    serviceTokens: tokens,
+    canary: { environment: 'development', appUserId: null },
+    subjects,
+    published,
+    ssoSyncs,
+    removals,
+  };
 }
 
 function post(path: string, body: unknown, bearer: string | null) {
@@ -147,6 +165,7 @@ describe('admission', () => {
       '/internal/authority/email',
       '/internal/authority/membership',
       '/internal/authority/sso-organization',
+      '/internal/authority/credential-removal',
     ]) {
       const request = post(path, {}, 'web uts:accounts.import');
       expect(await call(request, routeDeps)).toEqual({
@@ -244,6 +263,8 @@ describe('admission', () => {
     const answer = await call(post('/internal/subjects/revoke', operationBody(), REVOKE), {
       serviceTokens: tokens,
       authoritySyncEnabled: false,
+      bulkImportEnabled: false,
+      canary: { environment: 'development', appUserId: null },
       subjects: null,
     });
     expect(answer).toMatchObject({ status: 503, retryAfter: '60' });
@@ -340,6 +361,81 @@ describe('subject operation outcomes', () => {
   });
 });
 
+describe('credential removal authority', () => {
+  const path = '/internal/authority/credential-removal';
+  const bearer = 'web uts:authority.sync';
+  const body = {
+    operation_id: randomUUID(),
+    subject: 'web-account',
+    actor: 'user:web-account',
+    source_version: 8,
+    credential: { kind: 'identity', provider: 'linkedin', provider_subject: 'legacy-subject' },
+    assurance: { kind: 'not_attested' },
+  };
+
+  it('does not open the authority route unless its own receiver is on', async () => {
+    const routeDeps = { ...deps(), credentialRemovalEnabled: false, serviceTokens: vi.fn(tokens) };
+    expect(await call(post(path, body, bearer), routeDeps)).toMatchObject({
+      status: 503,
+      retryAfter: '60',
+    });
+    expect(routeDeps.serviceTokens).not.toHaveBeenCalled();
+    expect(routeDeps.removals).toEqual([]);
+  });
+
+  it('requires Web authority and a strict exact-target payload before writing', async () => {
+    const routeDeps = deps();
+    expect((await call(post(path, body, null), routeDeps)).status).toBe(401);
+    expect((await call(post(path, body, REVOKE), routeDeps)).status).toBe(403);
+    expect((await call(post(path, body, 'o11y uts:authority.sync'), routeDeps)).status).toBe(403);
+    for (const invalid of [
+      { ...body, assurance: undefined },
+      { ...body, assurance: { kind: 'confirmed_downgrade', proof_class: 'passkey' } },
+      { ...body, subject: `uts_${'a'.repeat(26)}` },
+      { ...body, source_version: Number.MAX_SAFE_INTEGER + 1 },
+      { ...body, credential: { ...body.credential, credential_id: 'a'.repeat(32) } },
+      { ...body, credential: { kind: 'passkey', credential_id: 'invalid=' } },
+      {
+        ...body,
+        credential: { kind: 'identity', provider: 'linkedin', email: 'user@example.com' },
+      },
+    ]) {
+      expect((await call(post(path, invalid, bearer), routeDeps)).status).toBe(400);
+    }
+    expect(routeDeps.removals).toEqual([]);
+    expect(await call(post(path, body, bearer), routeDeps)).toMatchObject({
+      status: 200,
+      body: { outcome: 'applied', operation_id: body.operation_id },
+    });
+    expect(routeDeps.removals).toEqual([
+      { environment: 'development', workload: 'web', request: body },
+    ]);
+    expect(routeDeps.published).toEqual([[entry]]);
+  });
+
+  it('publishes containment before returning a terminal recovery refusal', async () => {
+    const credentialRemoval = {
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+      feedEntries: [entry],
+    } satisfies SyncRow;
+    const routeDeps = deps({ credentialRemoval });
+    expect(await call(post(path, body, bearer), routeDeps)).toEqual({
+      status: 409,
+      retryAfter: null,
+      body: {
+        outcome: 'refused',
+        error: 'credential_recovery_required',
+        operation_id: body.operation_id,
+      },
+    });
+    expect(routeDeps.published).toEqual([[entry]]);
+    expect(
+      await call(post(path, body, bearer), deps({ credentialRemoval, publish: 'unpublished' }))
+    ).toMatchObject({ status: 503, retryAfter: '2' });
+  });
+});
+
 describe('import, authority sync and app events', () => {
   it('maps each answer to its status', async () => {
     const importBody = {
@@ -366,6 +462,128 @@ describe('import, authority sync and app events', () => {
         )
       ).status
     ).toBe(400);
+
+    // Production admits only the one configured app user id, after the body checks and before any
+    // store work; an absent id fails closed.
+    const canaryId = 'oauth/google:canary';
+    const canaryDeps: InternalDeps = {
+      ...deps(),
+      canary: { environment: 'production', appUserId: canaryId },
+    };
+    const unopened: InternalDeps = {
+      ...canaryDeps,
+      subjects: {
+        ...(canaryDeps.subjects as SubjectDeps),
+        subjects: () => {
+          throw new Error('the store must not open for a refused import');
+        },
+      },
+    };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const outsider = await call(
+        post(
+          '/internal/accounts/import',
+          { ...importBody, app_user_id: 'oauth/google:other' },
+          'web uts:accounts.import'
+        ),
+        unopened
+      );
+      expect(outsider).toEqual({
+        status: 403,
+        retryAfter: null,
+        body: { error: 'account_not_allowed' },
+      });
+      expect(JSON.stringify(outsider.body)).not.toContain('oauth/google');
+      expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+        { event: 'uts.account_canary.refused', scope: 'uts:accounts.import' },
+      ]);
+      expect(warn.mock.calls.map(([line]) => String(line)).join('\n')).not.toContain(
+        'oauth/google'
+      );
+
+      expect(
+        (
+          await call(
+            post(
+              '/internal/accounts/import',
+              { ...importBody, app_user_id: `uts_${'e'.repeat(26)}` },
+              'web uts:accounts.import'
+            ),
+            unopened
+          )
+        ).status
+      ).toBe(400);
+
+      expect(
+        (
+          await call(post('/internal/accounts/import', importBody, 'web uts:accounts.import'), {
+            ...unopened,
+            canary: { environment: 'production', appUserId: null },
+          })
+        ).status
+      ).toBe(403);
+
+      expect(
+        await call(
+          post(
+            '/internal/accounts/import',
+            { ...importBody, app_user_id: canaryId },
+            'web uts:accounts.import'
+          ),
+          canaryDeps
+        )
+      ).toMatchObject({ status: 200, body: { outcome: 'imported' } });
+
+      const bulkDeps: InternalDeps = {
+        ...unopened,
+        bulkImportEnabled: true,
+        canary: { environment: 'production', appUserId: null },
+      };
+      expect(
+        await call(
+          post('/internal/accounts/import', importBody, 'web uts:accounts.import'),
+          bulkDeps
+        )
+      ).toEqual({
+        status: 503,
+        retryAfter: '60',
+        body: { error: 'bulk_import_not_ready' },
+      });
+      expect(
+        await call(
+          post(
+            '/internal/accounts/import',
+            { ...importBody, app_user_id: canaryId },
+            'web uts:accounts.import'
+          ),
+          { ...canaryDeps, bulkImportEnabled: true }
+        )
+      ).toMatchObject({ status: 200, body: { outcome: 'imported' } });
+      expect(
+        await call(post('/internal/accounts/import', importBody, 'web uts:accounts.import'), {
+          ...bulkDeps,
+          authoritySyncEnabled: false,
+        })
+      ).toMatchObject({ status: 503 });
+      expect(
+        await call(post('/internal/accounts/import', importBody, 'web uts:accounts.read'), bulkDeps)
+      ).toMatchObject({ status: 403 });
+
+      // Outside production the import admits any account id, as before.
+      expect(
+        await call(
+          post(
+            '/internal/accounts/import',
+            { ...importBody, app_user_id: 'oauth/google:other' },
+            'web uts:accounts.import'
+          ),
+          { ...canaryDeps, canary: { environment: 'development', appUserId: null } }
+        )
+      ).toMatchObject({ status: 200, body: { outcome: 'imported' } });
+    } finally {
+      warn.mockRestore();
+    }
 
     const sync = 'web uts:authority.sync';
     const common = { operation_id: randomUUID(), actor: 'system:scim', source_version: 4 };

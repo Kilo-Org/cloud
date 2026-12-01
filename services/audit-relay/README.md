@@ -86,6 +86,14 @@ Each queue has its own `-dlq`. The stream is `credential-issuance:<environment>:
 
 Reconcile the outbox high-water mark and exact sequence coverage in R2, and the event UUID sets after hot-copy deduplication. A replay of the same batch is one immutable archive object; the hot copy is at-least-once and must be deduplicated on the original event `id`. A hole scan alone cannot prove a missing tail. On rollback, pause the affected outbox enrollment and close Web admission if affected; keep the existing consumers, DLQs and archive intact to drain accepted receipts.
 
+## Production paging rollback
+
+Use the [pinned Worker deployment workflow](../../.github/workflows/worker-version-deploy.yml)
+with `audit-relay` version `20965d66-3279-4c01-82a0-4883ead86290`. It uses `SECRETS_SOURCE=sts`
+and reads the canonical paging name. Do not unset `SECRETS_SOURCE` or deploy an older version
+that reads the staging-only paging name. This does not replace the archive and custody
+constraints above.
+
 ## Configuration and local checks
 
 Production and staging bind separate queues, DLQs, log datasets and R2 buckets. STS supplies the ingest credential and the one on-call webhook; keep Worker traces disabled because tracing an outgoing webhook would record its secret URL. Do not send a test message to the live paging hook.

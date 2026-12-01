@@ -1,4 +1,5 @@
 export * from './account';
+export * from './account-operator';
 export * from './attestation';
 export * from './bot-token';
 export * from './browser-sessions';

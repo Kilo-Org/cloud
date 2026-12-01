@@ -1,7 +1,21 @@
-import { leaderboard_usage_hourly, leaderboard_usage_hours } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { insertUsageHourly, recordUsageHours } from '@/tests/helpers/usage-hourly.helper';
 
-type LeaderboardUsageInsert = typeof leaderboard_usage_hourly.$inferInsert;
+type LeaderboardUsageRow = {
+  hour_start?: string;
+  usage_date?: string;
+  provider?: string | null;
+  requested_model?: string | null;
+  model?: string | null;
+  inference_provider?: string | null;
+  mode?: string | null;
+  is_user_byok?: boolean;
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_hit_tokens?: number;
+  cost_microdollars?: number;
+  request_count?: number;
+  error_count?: number;
+};
 
 /** A UTC date `daysAgo` days before today, as `YYYY-MM-DD`. */
 export function utcDaysAgo(daysAgo: number): string {
@@ -13,46 +27,41 @@ export function utcDaysAgo(daysAgo: number): string {
 
 /** Records the first `count` hours of a UTC day as built. */
 export async function recordLeaderboardHours(usageDate: string, count = 24): Promise<void> {
-  await db
-    .insert(leaderboard_usage_hours)
-    .values(
-      Array.from({ length: count }, (_, hour) => ({
-        hour_start: new Date(
-          Date.parse(`${usageDate}T00:00:00.000Z`) + hour * 3_600_000
-        ).toISOString(),
-        rows: 0,
-      }))
-    )
-    .onConflictDoNothing();
+  const start = Date.parse(`${usageDate}T00:00:00.000Z`);
+  await recordUsageHours(
+    new Date(start).toISOString(),
+    new Date(start + count * 3_600_000).toISOString()
+  );
 }
 
 /**
- * Inserts hourly rollup rows, defaulting to noon yesterday with ordinary public
- * usage, and records the first `recordedHours` hours of each day they fall in;
- * all 24 by default, so the day is complete.
+ * Inserts `usage_hourly` rows, defaulting to noon yesterday with ordinary
+ * public usage, and records the first `recordedHours` hours of each day they
+ * fall in; all 24 by default, so the day is complete.
  */
 export async function insertLeaderboardUsage(
-  rows: (Partial<LeaderboardUsageInsert> & { usage_date?: string })[],
+  rows: LeaderboardUsageRow[],
   { recordedHours = 24 }: { recordedHours?: number } = {}
 ): Promise<void> {
-  const values = rows.map(({ usage_date = utcDaysAgo(1), ...row }) => ({
-    hour_start: `${usage_date}T12:00:00.000Z`,
-    provider: 'openrouter',
-    requested_model: 'acme/model',
-    model: 'acme/model',
-    inference_provider: 'acme',
-    mode: 'code',
-    is_user_byok: false,
-    input_tokens: 10_000_000,
-    output_tokens: 2_000_000,
-    cache_hit_tokens: 0,
-    cost_microdollars: 0,
-    request_count: 100,
-    error_count: 0,
-    ...row,
-  }));
-  await db.insert(leaderboard_usage_hourly).values(values);
-  for (const usageDate of new Set(values.map(value => value.hour_start.slice(0, 10)))) {
-    await recordLeaderboardHours(usageDate, recordedHours);
+  const days = new Set<string>();
+  for (const { usage_date = utcDaysAgo(1), hour_start, ...row } of rows) {
+    const hour = hour_start ?? `${usage_date}T12:00:00.000Z`;
+    days.add(hour.slice(0, 10));
+    await insertUsageHourly({
+      hour,
+      provider: row.provider === undefined ? 'openrouter' : row.provider,
+      requestedModel: row.requested_model === undefined ? 'acme/model' : row.requested_model,
+      model: row.model === undefined ? 'acme/model' : row.model,
+      inferenceProvider: row.inference_provider === undefined ? 'acme' : row.inference_provider,
+      mode: row.mode === undefined ? 'code' : row.mode,
+      isUserByok: row.is_user_byok ?? false,
+      inputTokens: row.input_tokens ?? 10_000_000,
+      outputTokens: row.output_tokens ?? 2_000_000,
+      cacheHitTokens: row.cache_hit_tokens ?? 0,
+      cost: row.cost_microdollars ?? 0,
+      requestCount: row.request_count ?? 100,
+      errorCount: row.error_count ?? 0,
+    });
   }
+  for (const day of days) await recordLeaderboardHours(day, recordedHours);
 }

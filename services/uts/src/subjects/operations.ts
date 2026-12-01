@@ -319,6 +319,38 @@ export async function runAuthorityHold(
   }
 }
 
+export async function runAuthorityHold(
+  deps: SubjectDeps,
+  action: AuthorityHoldAction,
+  body: unknown,
+  workload: string
+): Promise<
+  | AuthorityHoldAnswer
+  | { outcome: 'invalid_request' }
+  | { outcome: 'unavailable'; retryAfterSeconds: number }
+> {
+  const caller = { environment: deps.environment, workload };
+  try {
+    if (action === 'prepare') {
+      const parsed = AuthorityHoldPrepareSchema.safeParse(body);
+      if (!parsed.success) return { outcome: 'invalid_request' };
+      return await deps.subjects(store =>
+        store.authorityHold({ ...caller, action, request: parsed.data })
+      );
+    }
+    const parsed = AuthorityHoldReferenceSchema.safeParse(body);
+    if (!parsed.success) return { outcome: 'invalid_request' };
+    return await deps.subjects(store =>
+      store.authorityHold({ ...caller, action, request: parsed.data })
+    );
+  } catch (error) {
+    const failure = storeFailure(error, 'authority.hold');
+    return failure.kind === 'invalid_request'
+      ? { outcome: 'invalid_request' }
+      : { outcome: 'unavailable', retryAfterSeconds: failure.retryAfterSeconds };
+  }
+}
+
 export type AppEventsResult =
   | { outcome: 'read'; events: AppUserCreatedEvent[] }
   | { outcome: 'acknowledged'; acknowledged: number }

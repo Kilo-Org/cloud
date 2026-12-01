@@ -58,7 +58,17 @@ function verifier(environment: 'production' | 'staging' = 'production') {
 describe('shipped landing policies', () => {
   it.each([
     [CI_WORKLOAD, '/ci', ['KILO_ORG_ID', 'KILO_TOKEN']],
-    [VERCEL_WORKLOAD, '/workloads', ['IMPACT_ACCOUNT_SID', 'IMPACT_AUTH_TOKEN', 'PYLON_API_TOKEN']],
+    [
+      VERCEL_WORKLOAD,
+      '/workloads',
+      [
+        'ENTERPRISE_WEBHOOK_URL',
+        'IMPACT_ACCOUNT_SID',
+        'IMPACT_AUTH_TOKEN',
+        'LAUNCH_PARTNER_WEBHOOK_URL',
+        'PYLON_API_TOKEN',
+      ],
+    ],
   ])('grants %s only the named production bundle', (workload, root, secrets) => {
     const policy = policyIndex.get('production', workload);
     expect(policy).not.toBeNull();

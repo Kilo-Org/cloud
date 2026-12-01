@@ -3701,6 +3701,9 @@ const RUNTIME_TOKEN_SOURCE = 'vars.DEPLOY_TOKEN_SOURCE_RUNTIME';
 const CATALOG_TOKEN_SOURCE = 'vars.DEPLOY_TOKEN_SOURCE_CATALOG';
 const STS_ONLY_STEPS = new Set([
   'Check DEPLOY_TOKEN_SOURCE',
+  'Checkout publisher tooling from the workflow revision',
+  'Checkout runtime preparation tooling from the workflow revision',
+  'Wait for the pinned runtime publisher before minting credentials',
   'Get a runtime token from STS',
   'Get a deploy token from STS',
   'Get temporary R2 credentials',
@@ -3736,6 +3739,12 @@ function asSecretJob(job) {
         );
       const mapped = JSON.parse(text);
       if (mapped.env !== undefined) delete mapped.env.RUNTIME_R2_SESSION_TOKEN;
+      if (mapped.id === 'runtime') {
+        mapped.run = mapped.run.replace(
+          'timeout --kill-after=10s 55m pnpm --dir "$GITHUB_WORKSPACE/.wrangler/runtime-deploy-workflow/services/cloud-agent-next" exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA" "$PWD"',
+          'pnpm exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA"'
+        );
+      }
       return mapped;
     });
   return copy;

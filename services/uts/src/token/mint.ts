@@ -7,8 +7,7 @@ import {
   audienceOfScope,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { DEFAULT_DO_RETRY_CONFIG, withDORetry } from '@kilocode/worker-utils';
-import { SIGNING_CONTINUATION_MS } from '../dos/signing-continuations';
+import { withDORetry } from '@kilocode/worker-utils';
 import { getSignerStub } from '../dos/stubs';
 import type { SignManyResult } from '../dos/UtsSignerDO';
 import type { Env, UtsConfig } from '../env';
@@ -72,44 +71,18 @@ export type SignOutcome =
 
 export type SignerAccess = (
   grantId: string,
-  claims: readonly UtsAccessTokenClaims[],
-  continuation?: 'committed_issuance'
+  claims: readonly UtsAccessTokenClaims[]
 ) => Promise<SignOutcome>;
 
-function signOutcome(result: SignManyResult & Partial<Disposable>, signer: number): SignOutcome {
-  try {
-    if (result.status === 'signed') return { status: 'signed', tokens: result.tokens };
-    if (result.status === 'unavailable') return { status: 'unavailable' };
-    console.error(
-      JSON.stringify({ event: 'uts.mint.sign_refused', signer, reason: result.reason })
-    );
-    return { status: 'misconfigured' };
-  } finally {
-    result[Symbol.dispose]?.();
-  }
-}
-
 export function signerAccess(env: Env, config: UtsConfig): SignerAccess {
-  return async (grantId, claims, mode) => {
+  return async (grantId, claims) => {
     const signer = await signerForGrant(grantId);
+    let result: SignManyResult;
     try {
-      if (mode === undefined) {
-        return signOutcome(await getSignerStub(env, config, signer).signMany(claims), signer);
-      }
-
-      const continuation = {
-        key: crypto.getRandomValues(new Uint8Array(32)),
-        expiresAt: Date.now() + SIGNING_CONTINUATION_MS,
-      };
-      return await withDORetry(
+      result = await withDORetry(
         () => getSignerStub(env, config, signer),
-        async stub => signOutcome(await stub.signCommittedBatch(claims, continuation), signer),
-        'uts.mint.continue_issuance',
-        {
-          ...DEFAULT_DO_RETRY_CONFIG,
-          maxAttempts: 2,
-          scope: { deadlineAt: continuation.expiresAt },
-        }
+        async (stub): Promise<SignManyResult> => await stub.signMany(claims),
+        'uts.signer.sign_many'
       );
     } catch (error) {
       console.error(
@@ -117,6 +90,12 @@ export function signerAccess(env: Env, config: UtsConfig): SignerAccess {
       );
       return { status: 'unavailable' };
     }
+    if (result.status === 'signed') return { status: 'signed', tokens: result.tokens };
+    if (result.status === 'unavailable') return result;
+    console.error(
+      JSON.stringify({ event: 'uts.mint.sign_refused', signer, reason: result.reason })
+    );
+    return { status: 'misconfigured' };
   };
 }
 

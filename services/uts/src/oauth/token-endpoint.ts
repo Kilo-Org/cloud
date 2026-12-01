@@ -258,8 +258,7 @@ export async function signMinted(
   deps: Pick<TokenDeps, 'config' | 'sign' | 'scopes'>,
   client: MintClient,
   grantId: string,
-  minted: Minted,
-  continuation?: 'committed_issuance'
+  minted: Minted
 ): Promise<SignedMint | Response> {
   const clientId = client.clientId;
   if (clientScopeRefusal(minted.scopes, client, deps.scopes) !== null) {
@@ -277,10 +276,7 @@ export async function signMinted(
   const nowMs = Date.now();
   const nowSeconds = Math.floor(nowMs / 1000);
   const claims = accessTokenClaims(deps.config, clientId, grantId, minted, nowSeconds);
-  const signed =
-    continuation === undefined
-      ? await deps.sign(grantId, claims)
-      : await deps.sign(grantId, claims, continuation);
+  const signed = await deps.sign(grantId, claims);
   if (signed.status === 'unavailable') return temporarilyUnavailable();
   if (signed.status === 'misconfigured') return oauthError('server_error', 500);
   return { claims, tokens: signed.tokens, nowMs };
@@ -310,10 +306,7 @@ export async function completeMint(
   refresh: { token: string; expiresAt: Date } | null,
   flow: CompletionFlow['flow']
 ): Promise<Response> {
-  // These third-party statements consume the code or refresh token. Retry only the signing.
-  const continuation =
-    client.kind === 'third_party' && flow !== 'device_code' ? 'committed_issuance' : undefined;
-  const signed = await signMinted(deps, client, grantId, minted, continuation);
+  const signed = await signMinted(deps, client, grantId, minted);
   if (signed instanceof Response) {
     if (flow === 'authorization_code' && deps.recordMintCompletion !== undefined) {
       // This is coverage evidence only. No signed response was prepared and no receipt is written.

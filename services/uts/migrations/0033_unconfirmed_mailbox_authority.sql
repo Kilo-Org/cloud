@@ -133,13 +133,28 @@ DECLARE
   actual_email text;
   actual_version bigint;
   guards_current_mailbox boolean;
+  removed_destination_method boolean;
+  recovery_required boolean;
+  email_amr constant uts.auth_method[] := ARRAY['email_link', 'email_code']::uts.auth_method[];
+  ended integer := 0;
+  ended_grants integer := 0;
+  ended_families integer := 0;
+  denied_codes integer := 0;
+  removed_codes integer := 0;
+  item record;
 BEGIN
   SELECT account.primary_email, account.email_version INTO actual_email, actual_version
   FROM uts.accounts AS account WHERE account.id = p_subject;
   IF actual_version > p_source_version OR EXISTS (
     SELECT 1 FROM uts.pending_mailbox_moves AS current_move WHERE current_move.subject = p_subject
       AND current_move.source_version >= p_source_version
-  ) THEN
+  ) OR (actual_version IS NULL AND EXISTS (
+    SELECT 1 FROM uts.subject_tombstones AS tombstone WHERE tombstone.subject = p_subject
+      AND tombstone.operation = 'email_sync' AND tombstone.source_version > p_source_version
+  ) AND NOT EXISTS (
+    SELECT 1 FROM uts.subject_tombstones AS tombstone WHERE tombstone.subject = p_subject
+      AND tombstone.reason = 'account_deleted'
+  )) THEN
     RETURN QUERY SELECT 'already_applied'::text, NULL::text, '[]'::jsonb, NULL::text;
     RETURN;
   END IF;
@@ -158,26 +173,79 @@ BEGIN
   error := settled.error;
   feed_entries := settled.feed_entries;
   guards_current_mailbox := outcome = 'applied'
-    OR (outcome = 'already_applied' AND actual_email IS NOT DISTINCT FROM p_primary_email);
+    OR (outcome = 'already_applied' AND actual_email IS NOT DISTINCT FROM p_primary_email)
+    OR (outcome = 'refused' AND error = 'credential_recovery_required');
   IF guards_current_mailbox THEN
-    SELECT account.primary_email INTO STRICT actual_email FROM uts.accounts AS account WHERE account.id = p_subject;
-    IF NOT uts.has_usable_sign_in_method(p_subject, actual_email) THEN
-      PERFORM uts.revoke_everything_of(p_subject, 'scim_mailbox_move', interval '70 minutes');
-      PERFORM uts.contain_credential_recovery(p_subject);
-      feed_entries := uts.feed_entries_of_statement();
-      UPDATE uts.subject_operations AS operation SET feed_entries = sync_unconfirmed_mailbox_move_unheld.feed_entries,
-        credential_recovery_required = true WHERE operation.operation_id = p_operation_id;
-      PERFORM uts.write_workload_audit_event(p_environment, 'ai.kilo.uts.primary_email.sessions_revoked',
-        3002, 2, p_subject, p_workload, jsonb_build_object('operationId', p_operation_id, 'recoveryRequired', true));
-      outcome := 'refused';
-      error := 'credential_recovery_required';
+    -- Sync holds the account row through this transaction, including a same-address acknowledgement.
+    DELETE FROM uts.sign_in_methods AS method
+    WHERE method.account_id = p_subject AND method.provider = 'email' AND method.provider_subject = p_primary_email;
+    removed_destination_method := FOUND;
+    IF outcome <> 'refused' THEN
+      recovery_required := NOT uts.has_usable_sign_in_method(p_subject, p_primary_email);
+      IF recovery_required THEN
+        PERFORM uts.revoke_everything_of(p_subject, 'scim_mailbox_move', interval '70 minutes');
+        PERFORM uts.contain_credential_recovery(p_subject);
+        outcome := 'refused';
+        error := 'credential_recovery_required';
+      ELSIF removed_destination_method THEN
+        -- Apply the same email-auth revocation contract as the ordinary move in 0029.
+        WITH revoked AS (
+          UPDATE uts.browser_sessions AS session
+          SET status = 'revoked', revoked_at = now(), revoke_reason = 'scim_mailbox_move'
+          WHERE session.account_id = p_subject AND session.status = 'active' AND session.amr && email_amr
+          RETURNING session.id
+        ), fed AS (
+          INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+          SELECT 'session', revoked.id::text, now() + interval '20 minutes' FROM revoked
+          ON CONFLICT ON CONSTRAINT revocations_kind_subject_key DO NOTHING
+        )
+        SELECT count(*)::integer INTO ended FROM revoked;
+        FOR item IN
+          SELECT credential.id FROM uts.refresh_grants AS credential
+          JOIN uts.device_sessions AS session ON session.id = credential.device_session_id
+          WHERE credential.account_id = p_subject AND credential.status = 'active' AND session.amr && email_amr
+          ORDER BY credential.parent_grant_id NULLS FIRST, credential.id
+        LOOP
+          IF uts.end_grant('first_party', item.id, 'scim_mailbox_move') IS NOT NULL THEN
+            ended_grants := ended_grants + 1;
+          END IF;
+        END LOOP;
+        UPDATE uts.device_sessions AS session
+        SET status = 'revoked', revoked_at = now(), revoke_reason = 'scim_mailbox_move'
+        WHERE session.account_id = p_subject AND session.status = 'active' AND session.amr && email_amr;
+        FOR item IN
+          SELECT family.id FROM uts.third_party_grant_families AS family
+          WHERE family.account_id = p_subject AND family.status = 'active' AND family.amr && email_amr
+        LOOP
+          IF uts.end_grant('third_party', item.id, 'scim_mailbox_move') IS NOT NULL THEN
+            ended_families := ended_families + 1;
+          END IF;
+        END LOOP;
+        UPDATE uts.device_codes AS code
+        SET status = 'denied', denied_at = now(), approved_at = NULL, gate_pass_id = NULL,
+          auth_time = NULL, amr = NULL
+        WHERE code.account_id = p_subject AND code.status = 'approved' AND code.amr && email_amr;
+        GET DIAGNOSTICS denied_codes = ROW_COUNT;
+        DELETE FROM uts.authorization_codes AS code
+        WHERE code.account_id = p_subject AND code.status = 'issued' AND code.amr && email_amr;
+        GET DIAGNOSTICS removed_codes = ROW_COUNT;
+      END IF;
+      IF recovery_required OR removed_destination_method THEN
+        feed_entries := uts.feed_entries_of_statement();
+        UPDATE uts.subject_operations AS operation SET feed_entries = sync_unconfirmed_mailbox_move_unheld.feed_entries,
+          credential_recovery_required = recovery_required WHERE operation.operation_id = p_operation_id;
+        PERFORM uts.write_workload_audit_event(p_environment, 'ai.kilo.uts.primary_email.sessions_revoked',
+          3002, 2, p_subject, p_workload, jsonb_build_object('operationId', p_operation_id,
+            'endedEmailSessions', ended, 'endedEmailDeviceGrants', ended_grants,
+            'endedEmailThirdPartyFamilies', ended_families, 'deniedEmailDeviceCodes', denied_codes,
+            'removedEmailAuthorizationCodes', removed_codes, 'recoveryRequired', recovery_required));
+      END IF;
     END IF;
   END IF;
-  IF guards_current_mailbox OR (outcome = 'refused' AND error = 'credential_recovery_required')
-    OR (outcome = 'no_subject' AND NOT EXISTS (
-      SELECT 1 FROM uts.subject_tombstones AS tombstone
-      WHERE tombstone.subject = p_subject AND tombstone.reason = 'account_deleted'
-    )) THEN
+  IF guards_current_mailbox OR (outcome = 'no_subject' AND NOT EXISTS (
+    SELECT 1 FROM uts.subject_tombstones AS tombstone
+    WHERE tombstone.subject = p_subject AND tombstone.reason = 'account_deleted'
+  )) THEN
     INSERT INTO uts.pending_mailbox_moves AS pending (subject, primary_email, source_version)
     VALUES (p_subject, p_primary_email, p_source_version)
     ON CONFLICT (subject) DO UPDATE SET primary_email = EXCLUDED.primary_email, source_version = EXCLUDED.source_version
@@ -287,6 +355,18 @@ BEGIN
         ) THEN
           DELETE FROM uts.pending_mailbox_moves AS pending WHERE pending.subject = subject_value
             AND pending.primary_email = primary_address AND pending.source_version < version_value;
+        -- A receipt alone is not enough: terminally deleted subjects record one without a tombstone.
+        ELSIF result.outcome = 'no_subject' AND EXISTS (
+          SELECT 1 FROM uts.subject_tombstones AS tombstone
+          WHERE tombstone.operation_id = op AND tombstone.subject = subject_value
+            AND tombstone.operation = 'email_sync' AND tombstone.source_version = version_value
+        ) AND NOT EXISTS (
+          SELECT 1 FROM uts.subject_tombstones AS tombstone WHERE tombstone.subject = subject_value
+            AND tombstone.operation_id <> op AND (tombstone.reason = 'account_deleted'
+              OR (tombstone.operation = 'email_sync' AND tombstone.source_version >= version_value))
+        ) THEN
+          DELETE FROM uts.pending_mailbox_moves AS pending WHERE pending.subject = subject_value
+            AND pending.primary_email <> requested_address AND pending.source_version < version_value;
         END IF;
       END IF;
       outcome := result.outcome;

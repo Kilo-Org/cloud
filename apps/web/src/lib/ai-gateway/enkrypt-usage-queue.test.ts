@@ -140,7 +140,7 @@ describe('Enkrypt usage from the gateway through the usage queue', () => {
       };
       await handleQueue(
         {
-          queue: 'usage-ingest-processing-eu',
+          queue: 'usage-ingest-enkrypt-eu',
           messages: [delivery],
           ackAll: jest.fn(),
           retryAll: jest.fn(),

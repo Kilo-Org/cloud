@@ -1122,8 +1122,8 @@ test('deploy callers forward only the rollback secrets needed by the selected Wo
         .slice(3, -2)
         .replaceAll('needs.detect-workers', 'needs["detect-workers"]')
         .replaceAll(
-          '.deploy-cloud-agent-after-session-ingest',
-          '["deploy-cloud-agent-after-session-ingest"]'
+          /\.(deploy-cloud-agent-after-session-ingest|deploy-uts-feed-after-uts)\b/g,
+          '["$1"]'
         ),
       context
     );
@@ -1174,6 +1174,28 @@ test('deploy callers forward only the rollback secrets needed by the selected Wo
       for (const [name, raw] of Object.entries(inputs)) {
         assert.equal(evaluate(raw, context), delivered.includes(name) ? secrets[name] : '', name);
       }
+    }
+    for (const [matrix, cloudAgent, uts, expected] of [
+      ['[]', 'false', 'false', ''],
+      ['', 'false', 'false', ''],
+      ['[]', 'true', 'false', secrets.CLOUDFLARE_API_TOKEN],
+      ['[]', 'false', 'true', secrets.CLOUDFLARE_API_TOKEN],
+    ]) {
+      const context = {
+        vars: { [`DEPLOY_TOKEN_SOURCE_${environment}`]: 'secret' },
+        needs: {
+          'check-changes': { outputs: { should_deploy: 'true' } },
+          'detect-workers': {
+            outputs: {
+              matrix,
+              'deploy-cloud-agent-after-session-ingest': cloudAgent,
+              'deploy-uts-feed-after-uts': uts,
+            },
+          },
+        },
+        secrets,
+      };
+      assert.equal(evaluate(inputs.CLOUDFLARE_API_TOKEN, context), expected);
     }
   }
   const release = production.jobs['kilo-mcp-release'].secrets;

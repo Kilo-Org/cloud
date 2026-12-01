@@ -50,6 +50,7 @@ import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from './service-
  */
 export type InternalDeps = {
   authoritySyncEnabled: boolean;
+  credentialRemovalEnabled?: boolean;
   serviceTokens: ServiceTokenVerifier;
   /** The production canary: the one app user id the account import admits, if any. */
   canary: AccountCanary;
@@ -161,6 +162,8 @@ function authorityResponse(result: AuthorityResult): Response {
       return jsonResponse(result, 409, {
         'Retry-After': String(UTS_AUTHORITY_CONFLICT_RETRY_SECONDS),
       });
+    case 'refused':
+      return jsonResponse(result, 409);
     case 'invalid_request':
       return invalidRequest();
     case 'unavailable':
@@ -226,6 +229,13 @@ export async function handleInternalRequest(
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
   if ((route.kind === 'import' || route.kind === 'authority') && !deps.authoritySyncEnabled) {
+    return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
+  }
+  if (
+    route.kind === 'authority' &&
+    route.authority === 'credential-removal' &&
+    !deps.credentialRemovalEnabled
+  ) {
     return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
   }
   const scope = scopeOf(route);

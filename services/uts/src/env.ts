@@ -158,6 +158,8 @@ export type Env = {
   LOGIN_ROTATION?: string;
   /** `on` admits account import and authority sync; every other value leaves them paused. */
   UTS_AUTHORITY_SYNC_MODE?: string;
+  /** `on` additionally admits Web credential removals; absent or `off` keeps them paused. */
+  UTS_CREDENTIAL_REMOVAL_SYNC_MODE?: string;
   /**
    * The one app user id the production account import and read endpoints admit, the same
    * `UTS_ACCOUNT_IMPORT_CANARY_ID` Web uses. Absent in production refuses both endpoints.

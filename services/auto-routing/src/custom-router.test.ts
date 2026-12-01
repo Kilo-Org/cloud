@@ -644,6 +644,21 @@ describe('public custom router decide', () => {
     expect((await verifyAutoDecision(decisionId, 'other-secret', Date.now())).ok).toBe(false);
   });
 
+  it('keeps routing provenance out of the public response and the raw token, fresh or cached', async () => {
+    for (let turn = 0; turn < 2; turn++) {
+      const response = await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody({ clientEntries: [] }));
+      const text = await response.text();
+      const { decisionId } = JSON.parse(text) as { decisionId: string };
+      const tokenPayload = atob(decisionId.split('.')[1].replaceAll('-', '+').replaceAll('_', '/'));
+      for (const surface of [text, tokenPayload]) {
+        expect(surface).not.toContain('labelSource');
+        expect(surface).not.toContain('"routing"');
+        expect(surface).not.toContain('candidateCount');
+      }
+    }
+    expect(classifyNormalizedInput).toHaveBeenCalledTimes(1);
+  });
+
   it('drops client entries the CLI did not list', async () => {
     const { decision } = await decisionOf(
       await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody({ clientEntries: [] }))
@@ -1779,6 +1794,7 @@ describe('internal custom router decide', () => {
       stale: false,
       fallback: false,
     });
+    expect(body.decision).not.toHaveProperty('routing');
   });
 
   it('keeps the saved Efficient custom ID on its canonical table and cache scope', async () => {

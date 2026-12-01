@@ -831,6 +831,17 @@ describe('the UTS configs themselves', () => {
     expect(utsConfigProblems(withLocal)).toEqual([]);
   });
 
+  it('configures Apple credentials for production with its sign-in switch off', () => {
+    const mint = configAt(MINT_CONFIG).config;
+    expect(mint.vars).toMatchObject({
+      SIGNIN_APPLE_ENABLED: 'false',
+      SIGNIN_APPLE_CLIENT_ID: 'ai.kilo.web',
+      SIGNIN_APPLE_TEAM_ID: expect.any(String),
+      SIGNIN_APPLE_KEY_ID: expect.any(String),
+    });
+    expect(mint.env?.staging?.vars?.SIGNIN_APPLE_ENABLED).toBeUndefined();
+  });
+
   it('leave the home-widget exchange off in every mint block, and fail a malformed or production switch', () => {
     const mint = configAt(MINT_CONFIG).config;
     expect(mint.vars?.HOME_WIDGET_GRANT_ENABLED).toBeUndefined();

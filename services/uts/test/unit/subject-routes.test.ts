@@ -3,6 +3,7 @@ import {
   type AppUserCreatedEvent,
   SubjectOperationAnswerSchema,
   UTS_SUBJECT_OPERATIONS,
+  UTS_UNCONFIRMED_MAILBOX_PATH,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { IdentityStoreError } from '../../src/db/client';
@@ -621,18 +622,19 @@ describe('import, authority sync and app events', () => {
 
     const sync = 'web uts:authority.sync';
     const common = { operation_id: randomUUID(), actor: 'system:scim', source_version: 4 };
+    const legacy = { ...common, subject: 'u', primary_email: 'a@example.com' };
     expect(
       await call(
-        post(
-          '/internal/authority/email',
-          {
-            ...common,
-            subject: 'u',
-            primary_email: 'a@example.com',
-            move: { kind: 'unconfirmed' },
-          },
-          sync
-        ),
+        post('/internal/authority/email', { ...legacy, move: { kind: 'unconfirmed' } }, sync),
+        deps()
+      )
+    ).toMatchObject({ status: 400 });
+    expect(await call(post(UTS_UNCONFIRMED_MAILBOX_PATH, legacy, sync), deps())).toMatchObject({
+      status: 400,
+    });
+    expect(
+      await call(
+        post(UTS_UNCONFIRMED_MAILBOX_PATH, { ...legacy, move: { kind: 'unconfirmed' } }, sync),
         deps()
       )
     ).toMatchObject({

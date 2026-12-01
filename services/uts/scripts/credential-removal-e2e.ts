@@ -8,6 +8,7 @@ import {
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_AUTHORITY_PATH_PREFIX,
   UTS_AUTHORITY_SCOPE,
+  UTS_UNCONFIRMED_MAILBOX_PATH,
 } from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { isLoopbackHost } from './connection';
@@ -150,7 +151,7 @@ try {
     1
   );
   const email = `${randomUUID()}@example.test`;
-  const synced = await post(`${UTS_AUTHORITY_PATH_PREFIX}email`, {
+  const synced = await post(UTS_UNCONFIRMED_MAILBOX_PATH, {
     operation_id: randomUUID(),
     subject,
     actor: 'system:e2e',
@@ -269,7 +270,7 @@ try {
     primary_email: `${randomUUID()}@example.test`,
     move: { kind: 'unconfirmed' },
   };
-  const emailPath = `${UTS_AUTHORITY_PATH_PREFIX}email`;
+  const emailPath = UTS_UNCONFIRMED_MAILBOX_PATH;
   assert.deepEqual(await post(emailPath, move), {
     status: 503,
     retry: '2',
@@ -288,6 +289,7 @@ try {
       outcome: 'already_applied',
       operation_id: move.operation_id,
       mailbox_action: 'confirm_with_existing_method',
+      mailbox_move: 'unconfirmed',
     },
   });
   const sessions = await admin.query(
@@ -333,21 +335,22 @@ try {
   );
   const pausedOperation = randomUUID();
   const pausedNewEmail = `${randomUUID()}@example.test`;
+  const pausedMove = {
+    operation_id: pausedOperation,
+    subject: pausedSubject,
+    actor: 'system:e2e',
+    source_version: 4,
+    primary_email: pausedNewEmail,
+  };
   assert.deepEqual(
-    await post(
-      `${UTS_AUTHORITY_PATH_PREFIX}email`,
-      {
-        operation_id: pausedOperation,
-        subject: pausedSubject,
-        actor: 'system:e2e',
-        source_version: 4,
-        primary_email: pausedNewEmail,
-        move: { kind: 'unconfirmed' },
-      },
-      { url: disabled }
-    ),
-    { status: 200, retry: null, body: { outcome: 'applied', operation_id: pausedOperation } }
+    await post(emailPath, { ...pausedMove, move: { kind: 'unconfirmed' } }, { url: disabled }),
+    { status: 503, retry: '2', body: { error: 'temporarily_unavailable' } }
   );
+  assert.deepEqual(await post(`${UTS_AUTHORITY_PATH_PREFIX}email`, pausedMove, { url: disabled }), {
+    status: 200,
+    retry: null,
+    body: { outcome: 'applied', operation_id: pausedOperation },
+  });
   const pausedOutcome = await admin.query(
     `SELECT account.primary_email, account.status::text, session.status::text AS session_status
      FROM uts.accounts AS account JOIN uts.browser_sessions AS session ON session.account_id = account.id

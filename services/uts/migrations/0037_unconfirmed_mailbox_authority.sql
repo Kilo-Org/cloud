@@ -10,6 +10,7 @@ CREATE TABLE uts.pending_mailbox_moves (
 CREATE INDEX pending_mailbox_moves_email_idx ON uts.pending_mailbox_moves (primary_email);
 ALTER TABLE uts.subject_operations ADD COLUMN mailbox_action text
   CHECK (mailbox_action IN ('confirm_with_existing_method', 'assisted_recovery'));
+ALTER TABLE uts.subject_operations ADD COLUMN mailbox_move_digest uts.sha256;
 
 -- Import consumes its ordinary membership fences. The exact no-subject receipt must still
 -- survive, independently of import and of the seven-day general operation replay window.
@@ -228,21 +229,56 @@ $$;
 CREATE FUNCTION uts.sync_unconfirmed_mailbox_move(
   p_environment text, p_operation_id uuid, p_subject text, p_primary_email text,
   p_actor text, p_workload text, p_source_version bigint, p_revoke_email_access boolean
-) RETURNS TABLE (outcome text, error text, feed_entries jsonb, mailbox_action text)
+) RETURNS TABLE (outcome text, error text, feed_entries jsonb, mailbox_action text, mailbox_move text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
+DECLARE
+  body jsonb := jsonb_build_object('operation_id', p_operation_id, 'subject', p_subject,
+    'primary_email', p_primary_email, 'actor', p_actor, 'source_version', p_source_version,
+    'move', jsonb_build_object('kind', 'unconfirmed'));
+  digest_value bytea := uts.authority_effect_digest('email', body);
+  receipt uts.subject_operations%ROWTYPE;
+  held_replay boolean;
 BEGIN
   PERFORM uts.require_inputs('uts.sync_unconfirmed_mailbox_move',
     p_workload = 'web' AND p_operation_id IS NOT NULL AND p_subject IS NOT NULL AND p_subject !~ '^uts_');
+  PERFORM uts.lock_subject(p_subject);
+  SELECT * INTO receipt FROM uts.subject_operations AS operation WHERE operation.operation_id = p_operation_id;
+  SELECT EXISTS (
+    SELECT 1 FROM uts.authority_hold_effects AS effect
+    JOIN uts.authority_holds AS hold ON hold.intent_id = effect.intent_id
+    WHERE effect.operation_id = p_operation_id AND effect.effect_digest = digest_value
+      AND hold.subject = p_subject AND hold.state <> 'aborted' AND effect.settled_result IS NOT NULL
+  ) INTO held_replay;
+  IF p_revoke_email_access IS NOT TRUE AND receipt.mailbox_move_digest IS DISTINCT FROM digest_value
+    AND NOT held_replay THEN
+    RAISE EXCEPTION 'unconfirmed mailbox moves are paused' USING ERRCODE = '40001';
+  END IF;
+  IF receipt.operation_id IS NOT NULL AND receipt.mailbox_move_digest IS DISTINCT FROM digest_value THEN
+    RAISE EXCEPTION 'operation id does not name this unconfirmed mailbox move' USING ERRCODE = '22023';
+  END IF;
   SELECT effect.outcome, effect.error, effect.feed_entries INTO outcome, error, feed_entries
   FROM uts.apply_authority_hold_effect(p_environment, p_workload, 'email',
-    jsonb_build_object('operation_id', p_operation_id, 'subject', p_subject, 'primary_email', p_primary_email,
-      'actor', p_actor, 'source_version', p_source_version, 'move', jsonb_build_object('kind', 'unconfirmed')),
-    p_revoke_email_access) AS effect;
+    body, p_revoke_email_access) AS effect;
   SELECT operation.mailbox_action INTO mailbox_action FROM uts.subject_operations AS operation
   WHERE operation.operation_id = p_operation_id AND operation.target = p_subject;
+  IF outcome IN ('applied', 'already_applied', 'no_subject') OR
+    (outcome = 'refused' AND error = 'credential_recovery_required') THEN
+    mailbox_move := 'unconfirmed';
+    IF receipt.operation_id IS NULL AND NOT held_replay THEN
+      IF NOT EXISTS (SELECT 1 FROM uts.subject_operations AS operation WHERE operation.operation_id = p_operation_id) THEN
+        PERFORM uts.record_operation(p_operation_id, 'email_sync', p_subject, p_source_version, feed_entries);
+      END IF;
+      UPDATE uts.subject_operations AS operation SET mailbox_move_digest = digest_value
+      WHERE operation.operation_id = p_operation_id AND operation.operation = 'email_sync'
+        AND operation.target = p_subject AND operation.source_version = p_source_version
+        AND operation.mailbox_move_digest IS NULL;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'operation id does not name this unconfirmed mailbox move' USING ERRCODE = '22023';
+      END IF;
+    END IF;
+  END IF;
   RETURN NEXT;
 END
 $$;
-REVOKE EXECUTE ON FUNCTION uts.sync_primary_email(text, uuid, text, text, text, text, bigint, boolean) FROM uts_app;
 GRANT EXECUTE ON FUNCTION uts.sync_unconfirmed_mailbox_move(text, uuid, text, text, text, text, bigint, boolean) TO uts_app;

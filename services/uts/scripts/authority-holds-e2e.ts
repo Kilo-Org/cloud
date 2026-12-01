@@ -7,8 +7,8 @@ import {
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_AUTHORITY_HOLD_PATH_PREFIX,
-  UTS_AUTHORITY_PATH_PREFIX,
   UTS_AUTHORITY_SCOPE,
+  UTS_UNCONFIRMED_MAILBOX_PATH,
 } from '@kilocode/uts-contracts';
 import { isLoopbackHost } from './connection';
 
@@ -77,7 +77,7 @@ const batch = {
   ],
 } satisfies AuthorityHoldPrepare;
 const hold = UTS_AUTHORITY_HOLD_PATH_PREFIX;
-const emailPath = `${UTS_AUTHORITY_PATH_PREFIX}email`;
+const emailPath = UTS_UNCONFIRMED_MAILBOX_PATH;
 assert.equal((await post(`${hold}prepare`, batch, UTS_ACCOUNT_IMPORT_SCOPE)).status, 403);
 assert.equal((await post(`${hold}prepare`, batch, UTS_AUTHORITY_SCOPE, 'o11y')).status, 403);
 assert.equal((await post(UTS_ACCOUNT_IMPORT_PATH, snapshot, UTS_ACCOUNT_IMPORT_SCOPE)).status, 200);

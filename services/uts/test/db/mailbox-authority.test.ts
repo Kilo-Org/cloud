@@ -51,6 +51,51 @@ async function signIn(email: string, provider: 'google' | 'email', methodSubject
   return result.rows[0];
 }
 
+it('does not apply a fresh unconfirmed move while disabled or adopt a legacy receipt', async () => {
+  const original = snapshot();
+  expect(await receive(original)).toEqual({ outcome: 'imported' });
+  const legacy = {
+    ...caller,
+    actor,
+    operationId: randomUUID(),
+    subject: original.app_user_id,
+    sourceVersion: 5,
+    primaryEmail: `new-${original.primary_email}`,
+    revokeEmailAccess: false,
+  };
+  await expect(subjects.syncPrimaryEmail({ ...legacy, move: 'unconfirmed' })).rejects.toMatchObject(
+    {
+      sqlState: '40001',
+    }
+  );
+  expect(
+    (await owner.query('SELECT primary_email FROM uts.accounts WHERE id = $1', [legacy.subject]))
+      .rows
+  ).toEqual([{ primary_email: original.primary_email }]);
+  expect(await subjects.syncPrimaryEmail(legacy)).toEqual({ outcome: 'applied', feedEntries: [] });
+  await expect(
+    subjects.syncPrimaryEmail({ ...legacy, move: 'unconfirmed', revokeEmailAccess: true })
+  ).rejects.toMatchObject({ sqlState: '22023' });
+  const sameAddress = {
+    ...legacy,
+    operationId: randomUUID(),
+    sourceVersion: 6,
+    move: 'unconfirmed',
+  } as const;
+  expect(await subjects.syncPrimaryEmail({ ...sameAddress, revokeEmailAccess: true })).toEqual({
+    outcome: 'already_applied',
+    feedEntries: [],
+    mailboxMove: 'unconfirmed',
+  });
+  expect(await subjects.syncPrimaryEmail(sameAddress)).toMatchObject({
+    outcome: 'already_applied',
+    mailboxMove: 'unconfirmed',
+  });
+  await expect(
+    subjects.syncPrimaryEmail({ ...sameAddress, actor: 'system:other', revokeEmailAccess: true })
+  ).rejects.toMatchObject({ sqlState: '22023' });
+});
+
 it('reserves an unconfirmed moved address for the same account without enrolling it', async () => {
   const original = snapshot();
   const subject = original.app_user_id;
@@ -70,14 +115,17 @@ it('reserves an unconfirmed moved address for the same account without enrolling
     subject,
     sourceVersion: 5,
     primaryEmail: email,
+    move: 'unconfirmed' as const,
     revokeEmailAccess: true,
   };
   expect(await subjects.syncPrimaryEmail(move)).toMatchObject({
     outcome: 'applied',
+    mailboxMove: 'unconfirmed',
     mailboxAction: 'confirm_with_existing_method',
   });
   expect(await subjects.syncPrimaryEmail({ ...move, revokeEmailAccess: false })).toMatchObject({
     outcome: 'already_applied',
+    mailboxMove: 'unconfirmed',
     mailboxAction: 'confirm_with_existing_method',
   });
   expect(await signIn(email, 'email', email)).toEqual({
@@ -114,7 +162,13 @@ it('reserves an unconfirmed moved address for the same account without enrolling
 it('fences a pending mailbox before import without permitting a duplicate or an older address', async () => {
   const original = snapshot();
   const email = `${randomUUID()}@example.test`;
-  const base = { ...caller, actor, subject: original.app_user_id, revokeEmailAccess: true };
+  const base = {
+    ...caller,
+    actor,
+    subject: original.app_user_id,
+    move: 'unconfirmed',
+    revokeEmailAccess: true,
+  } as const;
   expect(
     await subjects.syncPrimaryEmail({
       ...base,
@@ -122,7 +176,7 @@ it('fences a pending mailbox before import without permitting a duplicate or an 
       sourceVersion: 5,
       primaryEmail: email,
     })
-  ).toMatchObject({ outcome: 'no_subject' });
+  ).toMatchObject({ outcome: 'no_subject', mailboxMove: 'unconfirmed' });
   expect(
     await subjects.syncPrimaryEmail({
       ...base,
@@ -130,7 +184,7 @@ it('fences a pending mailbox before import without permitting a duplicate or an 
       sourceVersion: 4,
       primaryEmail: original.primary_email,
     })
-  ).toMatchObject({ outcome: 'already_applied' });
+  ).toMatchObject({ outcome: 'already_applied', mailboxMove: 'unconfirmed' });
   expect(await signIn(email, 'email', email)).toMatchObject({ outcome: 'link_required' });
   expect(await receive({ ...snapshot(), primary_email: email, source_version: 8 })).toEqual({
     outcome: 'refused',

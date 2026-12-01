@@ -583,7 +583,6 @@ async function main() {
       actor: 'system:e2e',
       source_version: 1,
       subject: ACCOUNT,
-      move: { kind: 'unconfirmed' },
       primary_email: 'stale@example.com',
     },
     'uts:authority.sync'

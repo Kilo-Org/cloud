@@ -785,6 +785,7 @@ describe('functions', () => {
       { routine: 'start_sign_in_flow', grantee: 'uts_app' },
       { routine: 'sync_credential_removal', grantee: 'uts_app' },
       { routine: 'sync_org_membership', grantee: 'uts_app' },
+      { routine: 'sync_primary_email', grantee: 'uts_app' },
       { routine: 'sync_sso_organization', grantee: 'uts_app' },
       { routine: 'sync_unconfirmed_mailbox_move', grantee: 'uts_app' },
       { routine: 'take_guided_provider_callback', grantee: 'uts_app' },

@@ -169,9 +169,11 @@ export type AuthorityResult =
   | { outcome: 'invalid_request' }
   | { outcome: 'unavailable'; retryAfterSeconds: number };
 
+export type AuthoritySyncKind = AuthorityKind | 'email-unconfirmed';
+
 async function syncOf(
   deps: SubjectDeps,
-  kind: AuthorityKind,
+  kind: AuthoritySyncKind,
   body: unknown,
   workload: string,
   revokeEmailAccess: boolean
@@ -185,10 +187,12 @@ async function syncOf(
       const row = await deps.subjects(store => store.syncCredentialRemoval({ ...caller, request }));
       return { operationId: request.operation_id, row };
     }
-    case 'email': {
+    case 'email':
+    case 'email-unconfirmed': {
       const parsed = EmailSyncRequestSchema.safeParse(body);
       if (!parsed.success) return null;
       const request = parsed.data;
+      if ((kind === 'email-unconfirmed') !== (request.move !== undefined)) return null;
       const row = await deps.subjects(store =>
         store.syncPrimaryEmail({
           ...caller,
@@ -197,6 +201,7 @@ async function syncOf(
           sourceVersion: request.source_version,
           subject: request.subject,
           primaryEmail: request.primary_email,
+          move: request.move?.kind,
           revokeEmailAccess,
         })
       );
@@ -243,7 +248,7 @@ async function syncOf(
 
 export async function runAuthoritySync(
   deps: SubjectDeps,
-  kind: AuthorityKind,
+  kind: AuthoritySyncKind,
   body: unknown,
   workload: string,
   revokeEmailAccess = false
@@ -271,12 +276,14 @@ export async function runAuthoritySync(
       error: row.error,
       operation_id: operationId,
       ...(row.mailboxAction === undefined ? {} : { mailbox_action: row.mailboxAction }),
+      ...(row.mailboxMove === undefined ? {} : { mailbox_move: row.mailboxMove }),
     };
   }
   return {
     outcome: row.outcome,
     operation_id: operationId,
     ...(row.mailboxAction === undefined ? {} : { mailbox_action: row.mailboxAction }),
+    ...(row.mailboxMove === undefined ? {} : { mailbox_move: row.mailboxMove }),
   };
 }
 

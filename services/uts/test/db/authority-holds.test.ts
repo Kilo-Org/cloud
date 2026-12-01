@@ -103,6 +103,7 @@ async function deliverEmail(body: EmailEffect['body'], revokeEmailAccess = true)
     sourceVersion: body.source_version,
     subject: body.subject,
     primaryEmail: body.primary_email,
+    move: body.move?.kind,
     revokeEmailAccess,
   });
 }
@@ -157,6 +158,9 @@ it('keeps sign-in, PAT lookup and import closed until exact ordered effects and 
   expect(await act('commit', ref)).toEqual({ outcome: 'refused', error: 'effects_pending' });
   await expect(deliverEmail(email.body, false)).rejects.toMatchObject({ sqlState: '40001' });
   expect(await act('status', ref)).toMatchObject({ outcome: 'prepared', applied_count: 0 });
+  expect(
+    (await owner.query('SELECT primary_email FROM uts.accounts WHERE id = $1', [subject])).rows
+  ).toEqual([{ primary_email: fixture.primary_email }]);
   const deliverBlock = () =>
     subjects.applyOperation({
       ...caller,
@@ -171,8 +175,14 @@ it('keeps sign-in, PAT lookup and import closed until exact ordered effects and 
   await expect(
     deliverEmail({ ...email.body, primary_email: 'wrong@example.test' })
   ).rejects.toMatchObject({ sqlState: '22023' });
-  expect(await deliverEmail(email.body)).toMatchObject({ outcome: 'applied' });
-  expect(await deliverEmail(email.body)).toMatchObject({ outcome: 'already_applied' });
+  expect(await deliverEmail(email.body)).toMatchObject({
+    outcome: 'applied',
+    mailboxMove: 'unconfirmed',
+  });
+  expect(await deliverEmail(email.body, false)).toMatchObject({
+    outcome: 'already_applied',
+    mailboxMove: 'unconfirmed',
+  });
   expect(await act('abort', ref)).toEqual({ outcome: 'refused', error: 'effects_started' });
   expect(await act('status', ref)).toMatchObject({ outcome: 'prepared', applied_count: 1 });
   expect(await workingPat(hash)).toBe(false);

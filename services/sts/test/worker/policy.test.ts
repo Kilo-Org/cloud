@@ -1456,6 +1456,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:compute-balance-alert.send': ['container-usage-meter'],
     'web:scim.sync': ['cloudflare-scim-sync'],
     'web:user-data-exports.ready': ['user-data-export'],
+    'web:security-notifications.dispatch': ['cloudflare-security-sync'],
     'web:security-notifications.lifecycle': ['security-auto-analysis'],
     'web:auto-routing.pool-pins.write': ['auto-routing-benchmark'],
     'web:usage.receipts.read': ['auto-routing-benchmark'],
@@ -1502,6 +1503,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'container-usage-meter',
     'cloudflare-scim-sync',
     'user-data-export',
+    'cloudflare-security-sync',
     'security-auto-analysis',
     'auto-routing-benchmark',
     'auto-routing',
@@ -1543,12 +1545,14 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope]: 'ungranted relay mint proof',
     'audit-relay:credential-issuance.publish': 'C4 receipt ingress; no mint grant until enrollment',
   };
+  it('addresses Security Sync notification dispatch only to Web', () => {
+    expect(policyFor('production', 'cloudflare-security-sync')?.audiences).toEqual(['web']);
+  });
+
   /** Registered C1 scopes that no policy grants yet, each with the reason and what grants it. */
   const CLOUD_AGENT_NEXT_UNGRANTED =
     'registered for C1 rows 36/47; the web and kilo-code-review-worker grants land with the cloud-agent-next receiver (p4) and senders (p2); binding callers stay under held row 34';
   const UNGRANTED: Readonly<Record<string, string>> = {
-    'web:security-notifications.dispatch':
-      'cloudflare-security-sync stays a registration until its STS binding lands (#12999)',
     'cloud-agent-next:session.prepare': CLOUD_AGENT_NEXT_UNGRANTED,
     'cloud-agent-next:session.update': CLOUD_AGENT_NEXT_UNGRANTED,
     'cloud-agent-next:session.cleanup': CLOUD_AGENT_NEXT_UNGRANTED,

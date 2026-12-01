@@ -1,7 +1,5 @@
-# The cloudflare-security-sync Worker (services/security-sync/wrangler.jsonc). Production only: the
-# config has no staging block, and its `dev` block binds no STS. Its only runtime secret,
-# INTERNAL_API_SECRET, resolves from /shared. The Worker's SECRETS_SOURCE stays `secrets-store`
-# until the separate cutover.
+# Production Worker binding. The dispatch scope is for the Web notification route;
+# the existing legacy sender remains selected independently.
 workload: cloudflare-security-sync
 environments:
   - production
@@ -9,3 +7,7 @@ identity:
   kind: worker-binding
 secrets:
   - INTERNAL_API_SECRET
+audiences:
+  - web
+scopes:
+  - web:security-notifications.dispatch

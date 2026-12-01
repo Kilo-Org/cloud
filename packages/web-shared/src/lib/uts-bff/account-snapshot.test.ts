@@ -182,7 +182,7 @@ it.each(['workos', 'openai'] as const)(
     try {
       expect(await loadUtsAccountSnapshot(user.id)).toEqual({
         outcome: 'no_available_account',
-        reason: 'account_deleting',
+        reason: 'account_deletion_requested',
       });
       await db
         .update(kilocode_users)

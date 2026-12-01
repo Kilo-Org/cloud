@@ -15,7 +15,7 @@ import {
 import type { SourceRefusal } from './account-import-source';
 import { loadUtsAccountSnapshot } from './account-snapshot';
 
-const MAX_BATCH = 100;
+const MAX_BATCH = 300;
 const MIN_RETRY_MS = 30_000;
 
 type Refusal = SourceRefusal | UtsImportConflict | 'deleted';
@@ -115,13 +115,16 @@ export async function drainUtsAccounts(
         if (claim === null) break;
         counts.claimed_count++;
         const backoff = MIN_RETRY_MS * 2 ** Math.min(claim.attempts - 1, 5);
-        const source = await loadUtsAccountSnapshot(claim.userId);
+        const source = await loadUtsAccountSnapshot(claim.userId, 'bulk');
         let decision: Decision;
         if (source.outcome === 'no_available_account') {
-          decision = {
-            settlement: { status: 'deleted', reason: source.reason },
-            refusal: source.reason,
-          };
+          decision =
+            source.reason === 'account_missing' || source.reason === 'account_deleted'
+              ? { settlement: { status: 'deleted', reason: source.reason }, refusal: source.reason }
+              : {
+                  settlement: { status: 'pending', reason: source.reason, retryMs: backoff },
+                  refusal: source.reason,
+                };
         } else if (source.outcome !== 'snapshot') {
           decision =
             source.reason === 'sso_policy_misconfigured'

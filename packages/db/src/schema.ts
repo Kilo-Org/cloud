@@ -12,6 +12,7 @@ export {
 } from './environment-setup-run-data';
 import {
   pgTable,
+  pgSchema,
   pgView,
   pgSequence,
   bigint,
@@ -2755,7 +2756,7 @@ export const pending_auth_links = pgTable(
     avatar_url: text().notNull(),
     display_name: text(),
     hosted_domain: text(),
-    uts_import_proof: jsonb(),
+    uts_import_handoff_id: uuid(),
     email_code_allowed: boolean().notNull(),
     email_code_send_count: integer().default(0).notNull(),
     email_code_challenge_id: uuid(),
@@ -3700,6 +3701,10 @@ export const organizations = pgTable(
       sql`${table.parent_organization_id} IS NULL OR ${table.parent_organization_id} <> ${table.id}`
     ),
     index('IDX_organizations_sso_domain').on(table.sso_domain),
+    index('IDX_organizations_live_normalized_sso_domain')
+      .on(sql`lower(${table.sso_domain})`)
+      .where(sql`${table.deleted_at} IS NULL AND ${table.sso_domain} IS NOT NULL`)
+      .concurrently(),
     index('IDX_organizations_parent_organization_id').on(table.parent_organization_id),
     index('IDX_organizations_next_credit_expiration_at')
       .on(table.next_credit_expiration_at)
@@ -13545,11 +13550,14 @@ export const support_access_grant_events = pgTable(
 export type SupportAccessGrantEvent = typeof support_access_grant_events.$inferSelect;
 export type NewSupportAccessGrantEvent = typeof support_access_grant_events.$inferInsert;
 
-// The ID is the idempotency/tombstone key, not a foreign key: it must survive source deletion.
-export const uts_account_import_outbox = pgTable(
+// Replica lease setup grants access only to public relations; import work is primary-only.
+export const web_uts_import_schema = pgSchema('web_uts_import');
+
+export const uts_account_import_outbox = web_uts_import_schema.table(
   'uts_account_import_outbox',
   {
-    user_id: text().primaryKey(),
+    subject_key: text().primaryKey(),
+    user_id: text().unique(),
     status: text({ enum: ['pending', 'completed', 'deleted', 'refused', 'conflict'] })
       .notNull()
       .default('pending'),
@@ -13566,12 +13574,16 @@ export const uts_account_import_outbox = pgTable(
       sql`${table.status} IN ('pending', 'completed', 'deleted', 'refused', 'conflict')`
     ),
     check(
+      'uts_import_outbox_deleted_id_check',
+      sql`(${table.status} = 'deleted') = (${table.user_id} IS NULL)`
+    ),
+    check(
       'uts_import_outbox_claim_check',
       sql`(${table.status} = 'pending' OR ${table.claim_id} IS NULL)
           AND (NOT ${table.signaled_during_claim} OR ${table.claim_id} IS NOT NULL)`
     ),
     index('uts_import_outbox_due_idx')
-      .on(table.available_at, table.user_id)
+      .on(table.available_at, table.subject_key)
       .where(sql`${table.status} = 'pending'`),
     index('uts_import_outbox_oldest_idx')
       .on(table.enqueued_at)
@@ -13579,12 +13591,12 @@ export const uts_account_import_outbox = pgTable(
   ]
 );
 
-export const uts_account_import_checkpoint = pgTable(
+export const uts_account_import_checkpoint = web_uts_import_schema.table(
   'uts_account_import_checkpoint',
   {
     mode: text({ enum: ['dry-run', 'canary', 'all'] }).notNull(),
     scan: text().notNull(),
-    cursor: text(),
+    cursor: integer(),
     finished: boolean().notNull().default(false),
     candidate_count: bigint({ mode: 'number' }).notNull().default(0),
     eligible_count: bigint({ mode: 'number' }).notNull().default(0),
@@ -13597,7 +13609,7 @@ export const uts_account_import_checkpoint = pgTable(
   ]
 );
 
-export const uts_account_import_drain_state = pgTable(
+export const uts_account_import_drain_state = web_uts_import_schema.table(
   'uts_account_import_drain_state',
   {
     singleton: boolean().primaryKey().default(true),
@@ -13606,4 +13618,19 @@ export const uts_account_import_drain_state = pgTable(
     next_dispatch_at: timestamp({ withTimezone: true, mode: 'date' }).notNull().defaultNow(),
   },
   table => [check('uts_import_drain_state_singleton_check', sql`${table.singleton}`)]
+);
+
+export const uts_auth_import_handoffs = web_uts_import_schema.table(
+  'uts_auth_import_handoffs',
+  {
+    id: uuid().primaryKey(),
+    user_id: text(),
+    observation: jsonb(),
+    settlement: jsonb(),
+    expires_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+  },
+  table => [
+    index('IDX_uts_auth_import_handoffs_expiry').on(table.expires_at),
+    index('IDX_uts_auth_import_handoffs_user').on(table.user_id),
+  ]
 );

@@ -35,7 +35,6 @@ import {
 } from '@/lib/auth/legacy-browser-attempt';
 import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';
 import { recordAcceptedUtsAccountImport } from '@/lib/auth/uts-account-import';
-import { utsAuthMethodObservationSchema } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { authFailureRedirectUrl, ssoSignInRedirectUrl } from '@/lib/auth/redirect-urls';
 import {
   createPendingLinkForDifferentOAuth,
@@ -109,9 +108,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     const { account, verifiedEmail, githubMailboxProof } = facts.data;
     const location = legacyBrowserReturnPath(facts.data.returnPath, setup.appOrigin);
     const provider = account.provider;
-    const observation = utsAuthMethodObservationSchema.safeParse(
-      facts.data.utsImportObservation
-    ).data;
+    const handoffId = z.uuid().safeParse(facts.data.utsImportHandoffId).data;
     if (provider === 'openai' && reauth) return refused(409, 'fresh_sign_in_required');
     const existingId = await findUserIdByAuthProvider(provider, account.provider_account_id);
     if (proof.user_id !== null && proof.user_id !== existingId)
@@ -273,7 +270,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       );
       if (!response.ok) return refused(409, 'fresh_sign_in_required');
       claim = undefined;
-      await recordAcceptedUtsAccountImport(user.id, account, observation);
+      await recordAcceptedUtsAccountImport(user.id, account, handoffId);
       return response;
     }
     const result = await createOrUpdateUser(
@@ -296,7 +293,7 @@ export async function POST(request: NextRequest): Promise<Response> {
               account,
               result,
               new URL(location, setup.appOrigin).searchParams.get('callbackPath'),
-              observation
+              handoffId
             )
           : null;
       if (pending) {
@@ -325,7 +322,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     );
     if (!response.ok) return refused(409, 'fresh_sign_in_required');
     claim = undefined;
-    await recordAcceptedUtsAccountImport(result.user.id, account, observation);
+    await recordAcceptedUtsAccountImport(result.user.id, account, handoffId);
     if (result.deferredSignInEvent) {
       try {
         PostHogClient().capture(result.deferredSignInEvent);

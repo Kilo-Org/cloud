@@ -3,11 +3,19 @@
 -- an explicit +00 because a bare date is read in the session time zone.
 --
 -- CREATE TABLE ... PARTITION OF takes an ACCESS EXCLUSIVE lock on `usage_hourly`, which the rollup
--- and the dashboard read and write. The lock is held only while this short transaction runs, but
--- the request queues behind a long-running reader and then blocks everything behind it. Each
--- month therefore takes the lock with a short wait and retries inside the block: a failed attempt
--- releases its request, so traffic is never blocked for longer than the timeout. Existing
--- partitions are skipped without taking the lock, so a retry of this migration is a no-op.
+-- and the dashboard read and write, and the lock is held until the transaction ends. Drizzle runs
+-- all pending migrations in one transaction, so the DDL gets its own short transaction, as in
+-- 0397: otherwise the lock would last until later migrations finish, and the 1s lock_timeout
+-- would leak into them. Each month takes the lock with a short wait and retries inside the
+-- block: a failed attempt releases its request, so traffic is never blocked for longer than the
+-- timeout. Existing partitions are skipped without taking the lock, so a retry of this migration
+-- is a no-op.
+COMMIT;
+--> statement-breakpoint
+BEGIN;
+--> statement-breakpoint
+SET LOCAL lock_timeout = '1s';
+--> statement-breakpoint
 DO $$
 DECLARE
 	partition_start date;
@@ -15,7 +23,6 @@ DECLARE
 	partition_name text;
 	attempt int;
 BEGIN
-	PERFORM set_config('lock_timeout', '1s', true);
 	FOR partition_start IN
 		SELECT month::date FROM generate_series('2025-04-01'::timestamp, '2026-10-01'::timestamp, interval '1 month') AS month
 	LOOP
@@ -44,3 +51,7 @@ BEGIN
 		END LOOP;
 	END LOOP;
 END $$;
+--> statement-breakpoint
+COMMIT;
+--> statement-breakpoint
+BEGIN;

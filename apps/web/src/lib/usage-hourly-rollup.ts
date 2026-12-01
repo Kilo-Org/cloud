@@ -89,24 +89,27 @@ function eligibleRange(now: Date): { firstMs: number; lastMs: number } | null {
 
 /**
  * The hours that may be built at `now`, as ISO strings, in build order: every
- * hour from `USAGE_HOURLY_START` that has settled for `HOUR_SETTLE_MS`, grouped
- * by UTC month. Months run newest first, and hours within a month oldest first.
- * The usage dashboard's coverage grows by whole months ending at the previous
- * month, so a backfill finishes the newest month before starting an older one,
- * and the current month always comes first so it stays fresh.
+ * hour from `USAGE_HOURLY_START` that has settled for `HOUR_SETTLE_MS`.
+ *
+ * The latest hour comes first, so an hour that is slow or keeps failing, or a
+ * backlog, never keeps the freshest data from being built. The rest is grouped by UTC month. Months run
+ * newest first, and hours within a month oldest first. The usage dashboard's
+ * coverage grows by whole months ending at the previous month, so a backfill
+ * finishes the newest month before starting an older one, and the current
+ * month always comes first so it stays fresh.
  */
 export function eligibleUsageHourlyHours(now: Date): string[] {
   const range = eligibleRange(now);
   if (!range) return [];
   const first = new Date(range.firstMs);
   const last = new Date(range.lastMs);
-  const hours: string[] = [];
+  const hours: string[] = [new Date(range.lastMs).toISOString()];
   let monthIndex = last.getUTCFullYear() * 12 + last.getUTCMonth();
   const firstMonthIndex = first.getUTCFullYear() * 12 + first.getUTCMonth();
   for (; monthIndex >= firstMonthIndex; monthIndex--) {
     const monthStartMs = Date.UTC(Math.floor(monthIndex / 12), monthIndex % 12, 1);
     const nextMonthStartMs = Date.UTC(Math.floor((monthIndex + 1) / 12), (monthIndex + 1) % 12, 1);
-    const toMs = Math.min(range.lastMs, nextMonthStartMs - HOUR_MS);
+    const toMs = Math.min(range.lastMs - HOUR_MS, nextMonthStartMs - HOUR_MS);
     for (let ms = Math.max(range.firstMs, monthStartMs); ms <= toMs; ms += HOUR_MS) {
       hours.push(new Date(ms).toISOString());
     }
@@ -507,11 +510,12 @@ export type UsageHourlyBuildSummary = {
 
 /**
  * Builds the eligible hours that are not recorded in `usage_hourly_hours` yet,
- * months newest first and hours oldest first within a month, stopping at
- * `deadline`, even partway through an hour. The current month comes first, so a
- * backlog in an older month never delays the latest hours; in steady state only
- * the last few hours of the current month are unbuilt, and they are built
- * oldest first.
+ * in the order of `eligibleUsageHourlyHours`, stopping at `deadline`, even
+ * partway through an hour: the latest hour, then months newest first and hours
+ * oldest first within a month. Neither a backlog in an older month nor a stuck
+ * older hour delays the latest hour; in steady state only the last few hours of
+ * the current month are unbuilt, and they are built latest first, then oldest
+ * first.
  * Each hour is built once and written whole, so readers never see a partly
  * built hour. Neither a failed hour nor one that runs out of `HOUR_BUDGET_MS`
  * stops the run, so one bad hour cannot keep the other hours from being built.

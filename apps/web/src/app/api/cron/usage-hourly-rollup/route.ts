@@ -17,9 +17,15 @@ export const maxDuration = 300;
 const BUILD_BUDGET_MS = 200_000;
 
 // During a backfill `remaining` holds every unbuilt hour, ~14k from the start
-// date, which would make the log line and the response hundreds of kilobytes.
-// It is in build order, so the first hours are the next ones to build.
-const REMAINING_HOURS_LISTED = 10;
+// date, and a widespread failure fills `failed` or `overBudget` the same way,
+// which would make the log line and the response hundreds of kilobytes. Each
+// list is cut to its first entries, with the full count next to it. `remaining`
+// is in build order, so its first hours are the next ones to build.
+const LISTED_HOURS = 10;
+
+function listed<T>(items: T[]): { items: T[]; count: number } {
+  return { items: items.slice(0, LISTED_HOURS), count: items.length };
+}
 
 /**
  * Builds `usage_hourly`, the hourly usage rollup that replaces the Snowflake
@@ -46,11 +52,21 @@ export async function GET(request: Request) {
     deadline: Date.now() + BUILD_BUDGET_MS,
   });
 
-  const { remaining, ...rest } = summary;
+  const built = listed(summary.built);
+  const failed = listed(summary.failed);
+  const overBudget = listed(summary.overBudget);
+  const remaining = listed(summary.remaining);
   const reported = {
-    ...rest,
-    remaining: remaining.slice(0, REMAINING_HOURS_LISTED),
-    remainingCount: remaining.length,
+    built: built.items,
+    builtCount: built.count,
+    failed: failed.items,
+    failedCount: failed.count,
+    overBudget: overBudget.items,
+    overBudgetCount: overBudget.count,
+    remaining: remaining.items,
+    remainingCount: remaining.count,
+    stoppedBy: summary.stoppedBy,
+    durationMs: summary.durationMs,
   };
 
   // Console only: these logs are for investigating, not alerting.

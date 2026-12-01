@@ -382,18 +382,31 @@ describe('hourly usage partitions', () => {
   });
 
   test('the backfill migration can be applied again and routes rows of its months', async () => {
-    const migration = readFileSync(
+    const migrationFile = readFileSync(
       join(
         process.cwd(),
         '../../packages/db/src/migrations/0399_usage_hourly_partitions_from_2025_04.sql'
       ),
       'utf8'
     );
+    const statements = migrationFile.split('--> statement-breakpoint').map(s => s.trim());
+    // Drizzle runs all pending migrations in one transaction, so the partition DDL
+    // and its lock_timeout must be fenced into their own.
+    expect(
+      statements.map(statement =>
+        statement
+          .replace(/^--.*$/gm, '')
+          .trim()
+          .split(/\s/)[0]
+          .replace(/;$/, '')
+      )
+    ).toEqual(['COMMIT', 'BEGIN', 'SET', 'DO', 'COMMIT', 'BEGIN']);
+    const partitionStatements = statements.slice(2, 4);
     const rollback = new Error('rollback hourly usage partitions');
     await expect(
       db.transaction(async tx => {
         await tx.execute(sql`SET LOCAL TIME ZONE 'America/Los_Angeles'`);
-        await tx.execute(sql.raw(migration));
+        for (const statement of partitionStatements) await tx.execute(sql.raw(statement));
         await tx.execute(sql`SET LOCAL TIME ZONE 'UTC'`);
         await tx.execute(sql`
           INSERT INTO usage_hourly (

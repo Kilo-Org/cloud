@@ -4,6 +4,7 @@ import { eq } from 'drizzle-orm';
 import { kilocode_users, passkey_credentials, user_auth_provider } from '@kilocode/db/schema';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import {
+  ACCOUNT_IMPORT_MAX_PASSKEYS,
   aaguidOrNull,
   googleEmailIsAuthoritative,
   type AccountImportRequest,
@@ -138,9 +139,10 @@ export async function loadUtsAccountSnapshot(userId: string) {
           name: true,
           created_at: true,
         },
-        limit: 17,
+        limit: ACCOUNT_IMPORT_MAX_PASSKEYS + 1,
       });
-      if (credentials.length > 16) {
+      // Read one row past the cap so an over-limit account is refused, never truncated.
+      if (credentials.length > ACCOUNT_IMPORT_MAX_PASSKEYS) {
         return { outcome: 'unsupported_snapshot' } as const;
       }
       const passkeys: AccountImportRequest['passkeys'] = [];

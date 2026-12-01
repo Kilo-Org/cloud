@@ -1,7 +1,9 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { STS_ISSUERS, serviceSubject } from '@kilocode/sts-contracts';
 import {
+  ACCOUNT_IMPORT_MAX_PASSKEYS,
   UTS_ACCOUNT_CHECK_SCOPE,
+  UTS_ACCOUNT_IMPORT_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_ENDPOINTS,
   createUtsAccountOperator,
@@ -217,4 +219,63 @@ it('imports one exact Web subject and refuses email/provider collisions without 
     UTS_ACCOUNT_IMPORT_SCOPE,
     UTS_ACCOUNT_CHECK_SCOPE,
   ]);
+
+  // The measured maximum travels whole; one more is refused by the receiver, never truncated.
+  const capUser = randomUUID();
+  canary.appUserId = capUser;
+  const capPasskeys = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      credential_id: randomBytes(32).toString('base64url'),
+      public_key: randomBytes(64).toString('base64url'),
+      sign_count: index,
+      transports: ['internal'],
+      backup_eligible: true,
+      backed_up: true,
+      aaguid: null,
+      name: `Cap passkey ${index}`,
+      user_handle: createHash('sha256').update(capUser).digest('base64url'),
+      created_at: '2025-03-04T05:06:07.000Z',
+    }));
+  expect(
+    await operator.importAccount({
+      ...snapshot,
+      app_user_id: capUser,
+      primary_email: 'passkey.cap.fixture@example.test',
+      verified_identities: [],
+      passkeys: capPasskeys(ACCOUNT_IMPORT_MAX_PASSKEYS),
+    })
+  ).toEqual({ outcome: 'imported' });
+  expect(
+    (
+      await owner.query(
+        'SELECT count(*)::int AS passkeys FROM uts.passkey_credentials WHERE account_id = $1',
+        [capUser]
+      )
+    ).rows
+  ).toEqual([{ passkeys: ACCOUNT_IMPORT_MAX_PASSKEYS }]);
+
+  const overCapUser = randomUUID();
+  canary.appUserId = overCapUser;
+  const overCapResponse = await handleInternalRequest(
+    new Request(`${UTS_ENDPOINTS.production.issuer}${UTS_ACCOUNT_IMPORT_PATH}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${tokens.get(UTS_ACCOUNT_IMPORT_SCOPE)}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        ...snapshot,
+        app_user_id: overCapUser,
+        primary_email: 'passkey.overcap.fixture@example.test',
+        verified_identities: [],
+        passkeys: capPasskeys(ACCOUNT_IMPORT_MAX_PASSKEYS + 1),
+      }),
+    }),
+    UTS_ACCOUNT_IMPORT_PATH,
+    { authoritySyncEnabled: true, serviceTokens, canary, subjects }
+  );
+  expect(overCapResponse?.status).toBe(400);
+  expect((await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [overCapUser])).rows).toEqual(
+    []
+  );
 });

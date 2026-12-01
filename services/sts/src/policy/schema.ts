@@ -546,6 +546,7 @@ export const PolicySchema = z.strictObject({
   environments: z.array(StsEnvironmentSchema).min(1).max(2),
   identity: PolicyIdentitySchema,
   secrets: z.array(SecretNameSchema).max(256),
+  localOnlySecrets: z.array(SecretNameSchema).max(256).optional(),
   /** Services this workload may mint a token for; empty mints nothing (default deny). */
   audiences: z.array(AudienceSchema.max(63)).max(64).default([]),
   /** Scopes it may hold, each from `STS_SCOPE_REGISTRY` and under one of `audiences`. */
@@ -605,6 +606,7 @@ export function effectivePolicy(
         audiences: grant?.audiences ?? [],
         scopes: grant?.scopes ?? [],
         secrets: grant?.secrets ?? [],
+        localOnlySecrets: policy.localOnlySecrets?.filter(name => grant?.secrets.includes(name)),
         ...(grant?.aliases === undefined ? {} : { aliases: grant.aliases }),
         environmentGrants: {},
       };
@@ -620,6 +622,9 @@ export function effectivePolicy(
       audiences: [...new Set(grants.flatMap(grant => grant.audiences))],
       scopes: [...new Set(grants.flatMap(grant => grant.scopes))],
       secrets: [...new Set(grants.flatMap(grant => grant.secrets))],
+      localOnlySecrets: policy.localOnlySecrets?.filter(name =>
+        grants.some(grant => grant.secrets.includes(name))
+      ),
       ...(Object.keys(aliases).length === 0 ? {} : { aliases }),
       environmentGrants: {},
     };
@@ -1077,6 +1082,15 @@ function appliedPolicyProblems(
   const problems: string[] = [...grantProblems(policy, registry), ...dynamicProblems(policy, pins)];
   if (hasDuplicates(policy.environments)) problems.push('environments contains a duplicate');
   if (hasDuplicates(policy.secrets)) problems.push('secrets contains a duplicate');
+  if (hasDuplicates(policy.localOnlySecrets ?? [])) {
+    problems.push('localOnlySecrets contains a duplicate');
+  }
+  for (const name of policy.localOnlySecrets ?? []) {
+    if (!policy.secrets.includes(name)) problems.push(`local-only secret ${name} is not granted`);
+    if (policy.aliases?.[name] !== undefined) {
+      problems.push(`local-only secret ${name} cannot have a shared alias`);
+    }
+  }
   for (const [name, target] of Object.entries(policy.aliases ?? {})) {
     if (!policy.secrets.includes(name)) problems.push(`alias ${name} is not granted in secrets`);
     if (name === target) problems.push(`alias ${name} cannot reference itself`);

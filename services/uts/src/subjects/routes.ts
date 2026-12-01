@@ -1,15 +1,16 @@
 import {
+  type AccountImportContinuity,
   AccountImportRequestSchema,
   AppEventsAckRequestSchema,
   AppEventsReadRequestSchema,
   type AuthorityHoldAction,
   AuthorityHoldActionSchema,
-  type AuthorityKind,
   AuthorityKindSchema,
   type SubjectOperation,
   type SubjectOperationAnswer,
   type SubjectOperationResult,
   SubjectOperationSchema,
+  UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_APP_EVENTS_ACK_PATH,
@@ -20,8 +21,12 @@ import {
   UTS_AUTHORITY_SCOPE,
   UTS_INTERNAL_WORKLOADS,
   UTS_AUTHORITY_CONFLICT_RETRY_SECONDS,
+  UTS_EXACT_IMPORT_REPLAY,
+  UTS_EXACT_MAILBOX_REPLAY,
+  UTS_IMPORT_REPLAY_HEADER,
   UTS_SUBJECT_OPERATIONS,
   UTS_SUBJECT_OPERATIONS_PATH_PREFIX,
+  UTS_UNCONFIRMED_MAILBOX_PATH,
 } from '@kilocode/uts-contracts';
 import {
   type AccountCanary,
@@ -39,6 +44,7 @@ import {
 import {
   type AppEventsResult,
   type AuthorityResult,
+  type AuthoritySyncKind,
   type ImportResult,
   SSO_SYNC_RETRY_SECONDS,
   type SubjectDeps,
@@ -65,17 +71,20 @@ export type InternalDeps = {
   bulkRequested: boolean;
   bulk?: BulkImportDeps | null;
   importSsoPolicyEnabled?: boolean;
+  guidedReplayEnabled?: boolean;
   serviceTokens: ServiceTokenVerifier;
   /** The production import pin when bulk imports are disabled. */
   canary: AccountCanary;
   /** Null until the environment binds its identity store. */
   subjects: SubjectDeps | null;
+  readImportContinuity?: () => Promise<AccountImportContinuity>;
 };
 
 type Route =
   | { kind: 'operation'; operation: SubjectOperation }
   | { kind: 'import' }
-  | { kind: 'authority'; authority: AuthorityKind }
+  | { kind: 'import_continuity' }
+  | { kind: 'authority'; authority: AuthoritySyncKind }
   | { kind: 'hold'; action: AuthorityHoldAction }
   | { kind: 'readiness'; heartbeat: boolean }
   | { kind: 'events_read' }
@@ -98,12 +107,16 @@ function routeOf(pathname: string): Route | null {
     const operation = SubjectOperationSchema.safeParse(name);
     return operation.success ? { kind: 'operation', operation: operation.data } : null;
   }
+  if (pathname === UTS_UNCONFIRMED_MAILBOX_PATH) {
+    return { kind: 'authority', authority: 'email-unconfirmed' };
+  }
   if (pathname.startsWith(UTS_AUTHORITY_PATH_PREFIX)) {
     const name = pathname.slice(UTS_AUTHORITY_PATH_PREFIX.length);
     const authority = AuthorityKindSchema.safeParse(name);
     return authority.success ? { kind: 'authority', authority: authority.data } : null;
   }
   if (pathname === UTS_ACCOUNT_IMPORT_PATH) return { kind: 'import' };
+  if (pathname === UTS_ACCOUNT_IMPORT_CONTINUITY_PATH) return { kind: 'import_continuity' };
   if (pathname === UTS_APP_EVENTS_READ_PATH) return { kind: 'events_read' };
   if (pathname === UTS_APP_EVENTS_ACK_PATH) return { kind: 'events_ack' };
   return null;
@@ -114,6 +127,7 @@ function scopeOf(route: Route): string {
     case 'operation':
       return UTS_SUBJECT_OPERATIONS[route.operation].scope;
     case 'import':
+    case 'import_continuity':
       return UTS_ACCOUNT_IMPORT_SCOPE;
     case 'authority':
     case 'hold':
@@ -217,7 +231,7 @@ function eventsResponse(result: AppEventsResult): Response {
   }
 }
 
-type RoutedRoute = Exclude<Route, { kind: 'import' | 'readiness' }>;
+type RoutedRoute = Exclude<Route, { kind: 'import' | 'import_continuity' | 'readiness' }>;
 
 async function routeResponse(
   route: RoutedRoute,
@@ -306,22 +320,59 @@ export async function handleInternalRequest(
   }
   const workloads: readonly string[] = UTS_INTERNAL_WORKLOADS;
   if (!workloads.includes(check.workload)) return workloadRefused(scope, check.workload);
-  if (deps.subjects === null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
   const body: unknown = await request.json().catch(() => undefined);
+  if (route.kind === 'import_continuity') {
+    if (
+      typeof body !== 'object' ||
+      body === null ||
+      Array.isArray(body) ||
+      Object.keys(body).length !== 0
+    ) {
+      return invalidRequest();
+    }
+    if (deps.readImportContinuity === undefined) return unavailable(NO_VERIFIER_RETRY_SECONDS);
+    return jsonResponse(await deps.readImportContinuity(), 200, { 'Cache-Control': 'no-store' });
+  }
   if (route.kind === 'readiness') {
     if (!BulkReadinessRequestSchema.safeParse(body).success) return invalidRequest();
     return (await deps.bulk?.ready(route.heartbeat))
       ? jsonResponse({ outcome: 'ready' }, 200, { 'Cache-Control': 'no-store' })
       : bulkNotReady();
   }
+  if (deps.subjects === null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
   if (route.kind === 'import') {
     const parsed = AccountImportRequestSchema.safeParse(body);
     if (!parsed.success) return invalidRequest();
+    const requestedMode = request.headers.get(UTS_IMPORT_REPLAY_HEADER);
+    let replayMode: typeof UTS_EXACT_IMPORT_REPLAY | typeof UTS_EXACT_MAILBOX_REPLAY | undefined;
+    if (requestedMode !== null) {
+      if (requestedMode === UTS_EXACT_IMPORT_REPLAY) {
+        if (
+          !parsed.data.verified_identities.some(
+            identity => identity.legacy_provider_subject !== undefined
+          )
+        )
+          return invalidRequest();
+        replayMode = requestedMode;
+      } else if (requestedMode === UTS_EXACT_MAILBOX_REPLAY) {
+        if (
+          parsed.data.passkeys.length === 0 &&
+          !parsed.data.verified_identities.some(
+            identity => identity.provider !== 'email' && identity.provider !== 'workos'
+          )
+        )
+          return invalidRequest();
+        replayMode = requestedMode;
+      } else {
+        return invalidRequest();
+      }
+      if (!deps.guidedReplayEnabled) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
+    }
     const pinned = accountCanaryAdmits(deps.canary, parsed.data.app_user_id);
     if (deps.bulkRequested && (!pinned || deps.canary.environment !== 'production')) {
       if (!deps.bulk) return bulkNotReady();
       return importResponse(
-        await runAccountImport(deps.bulk.subjects, parsed.data, check.workload)
+        await runAccountImport(deps.bulk.subjects, parsed.data, check.workload, { replayMode })
       );
     }
     if (!pinned) {
@@ -329,12 +380,10 @@ export async function handleInternalRequest(
       return accountCanaryRefused();
     }
     return importResponse(
-      await runAccountImport(
-        deps.subjects,
-        parsed.data,
-        check.workload,
-        deps.importSsoPolicyEnabled
-      )
+      await runAccountImport(deps.subjects, parsed.data, check.workload, {
+        enforceSsoPolicy: deps.importSsoPolicyEnabled,
+        replayMode,
+      })
     );
   }
   return await routeResponse(

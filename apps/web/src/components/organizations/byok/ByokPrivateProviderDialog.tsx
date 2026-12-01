@@ -1392,32 +1392,32 @@ function ByokPrivateProviderForm({
             )}
           </p>
           {form.request_format === 'standard' ? (
-          <div className="space-y-1 sm:col-span-2">
-            <label
-              htmlFor="private-provider-disable-url-suffix"
-              className="flex items-center gap-2 text-sm"
-            >
-              <Checkbox
-                id="private-provider-disable-url-suffix"
-                checked={form.disable_url_suffix}
-                onCheckedChange={checked => updateForm({ disable_url_suffix: checked === true })}
-              />
-              Use the base URL as the full request URL
-            </label>
-            <p className="text-muted-foreground text-xs">
-              Sends requests to the base URL as it is, without adding an API path. Use it for
-              deployment URLs such as Azure OpenAI&apos;s, for example{' '}
-              <code>
-                https://example.openai.azure.com/openai/deployments/gpt/chat/completions?api-version=2025-04-01
-              </code>
-              . It needs exactly one supported API.
-            </p>
-            {form.disable_url_suffix && form.api_kinds.length !== 1 ? (
-              <p className="text-xs text-amber-600 dark:text-amber-500">
-                Select exactly one supported API below.
+            <div className="space-y-1 sm:col-span-2">
+              <label
+                htmlFor="private-provider-disable-url-suffix"
+                className="flex items-center gap-2 text-sm"
+              >
+                <Checkbox
+                  id="private-provider-disable-url-suffix"
+                  checked={form.disable_url_suffix}
+                  onCheckedChange={checked => updateForm({ disable_url_suffix: checked === true })}
+                />
+                Use the base URL as the full request URL
+              </label>
+              <p className="text-muted-foreground text-xs">
+                Sends requests to the base URL as it is, without adding an API path. Use it for
+                deployment URLs such as Azure OpenAI&apos;s, for example{' '}
+                <code>
+                  https://example.openai.azure.com/openai/deployments/gpt/chat/completions?api-version=2025-04-01
+                </code>
+                . It needs exactly one supported API.
               </p>
-            ) : null}
-          </div>
+              {form.disable_url_suffix && form.api_kinds.length !== 1 ? (
+                <p className="text-xs text-amber-600 dark:text-amber-500">
+                  Select exactly one supported API below.
+                </p>
+              ) : null}
+            </div>
           ) : null}
           <p className="text-muted-foreground text-xs sm:col-span-2">
             Kilo does not verify or enforce the private provider&apos;s data retention or zero data

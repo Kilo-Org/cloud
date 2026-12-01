@@ -3778,7 +3778,11 @@ export const ByokPrivateProviderDefinitionSchema = z
         });
       }
       // The request format fixes the URL, the body and the response handling, so these would do nothing.
-      for (const field of ['reasoning_format', 'send_prompt_cache_key', 'disable_url_suffix'] as const) {
+      for (const field of [
+        'reasoning_format',
+        'send_prompt_cache_key',
+        'disable_url_suffix',
+      ] as const) {
         if (model[field] === undefined) continue;
         ctx.addIssue({
           code: 'custom',

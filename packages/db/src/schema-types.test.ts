@@ -538,7 +538,12 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
           request_format: 'vertex-mistral',
           disable_url_suffix: false,
           models: [
-            { id: 'm', internal_id: 'mistral-medium-3', context_length: 1, max_completion_tokens: 1 },
+            {
+              id: 'm',
+              internal_id: 'mistral-medium-3',
+              context_length: 1,
+              max_completion_tokens: 1,
+            },
           ],
         })
       );

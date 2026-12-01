@@ -111,7 +111,7 @@ function canonicalIdentity(policy: Policy): string {
               .map(([workflow, events]) => `${workflow}:${sortedList(events)}`)
               .sort()
               .join(';')}`;
-      return `github-oidc|${identity.repository}|${identity.repositoryId}|${identity.repositoryOwnerId}|${identity.environment ?? ''}|${sortedList(identity.refs)}|${sortedList(identity.jobWorkflowRefs)}|${sortedList(identity.events)}${identity.legacySubject === true ? '|legacy-subject' : ''}${overrides}`;
+      return `github-oidc|${identity.repository}|${identity.repositoryId}|${identity.repositoryOwnerId}|${identity.environment ?? ''}|${sortedList(identity.refs)}|${sortedList(identity.jobWorkflowRefs)}|${sortedList(identity.workflowRefs ?? [])}|${sortedList(identity.events)}${identity.legacySubject === true ? '|legacy-subject' : ''}${overrides}`;
     }
     case 'vercel-oidc':
       return `vercel-oidc|${identity.teamSlug}|${identity.teamId}|${identity.projectId}|${identity.projectName}|${sortedList(identity.environments.map(vercelEnvironmentKey))}`;

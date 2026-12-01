@@ -298,6 +298,13 @@ function meetsGithubBindings(
   const ref = claim(payload, 'ref');
   if (ref === null || !identity.refs.includes(ref)) return false;
   if (!jobWorkflowRef.endsWith(`@${ref}`)) return false;
+  // A called workflow's job_workflow_ref is the same whatever caller invoked it, so a policy that
+  // pins callers also requires the top-level workflow_ref to be one of them. Direct dispatch of the
+  // job workflow itself carries the same value in both claims.
+  if (identity.workflowRefs !== undefined) {
+    const workflowRef = claim(payload, 'workflow_ref');
+    if (workflowRef === null || !identity.workflowRefs.includes(workflowRef)) return false;
+  }
   const event = claim(payload, 'event_name');
   const events = identity.jobWorkflowEvents?.[jobWorkflowRef] ?? identity.events;
   if (!events.some(listed => listed === event)) return false;

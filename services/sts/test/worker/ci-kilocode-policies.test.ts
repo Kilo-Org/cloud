@@ -21,6 +21,8 @@ type Expected = {
   /** The one ref the policy accepts; every workflow file is pinned to it. */
   ref: string;
   workflows: string[];
+  /** Top-level `workflow_ref` callers a policy pins in addition to its job workflow files. */
+  workflowRefs?: string[];
   events: string[];
   jobWorkflowEvents?: Record<string, string[]>;
   secrets: string[];
@@ -111,6 +113,7 @@ const EXPECTED: Expected[] = [
     environment: 'automation',
     ref: MAIN,
     workflows: ['smoke-test.yml'],
+    workflowRefs: ['smoke-test.yml', 'publish.yml'],
     events: ['workflow_dispatch'],
     secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
   },
@@ -122,7 +125,8 @@ function claims(
   environment: string,
   file: string,
   event: string,
-  ref = MAIN
+  ref = MAIN,
+  caller = file
 ): Record<string, string> {
   return {
     sub: `repo:Kilo-Org@${OWNER_ID}/kilocode@${REPOSITORY_ID}:environment:${environment}`,
@@ -134,7 +138,7 @@ function claims(
     ref,
     event_name: event,
     job_workflow_ref: pinned(file, ref),
-    workflow_ref: pinned(file, ref),
+    workflow_ref: pinned(caller, ref),
     run_id: '4242',
   };
 }
@@ -193,6 +197,9 @@ describe('shipped Kilo-Org/kilocode policies', () => {
           environment: expected.environment,
           refs: [expected.ref],
           jobWorkflowRefs: expected.workflows.map(file => pinned(file, expected.ref)),
+          ...(expected.workflowRefs === undefined
+            ? {}
+            : { workflowRefs: expected.workflowRefs.map(file => pinned(file, expected.ref)) }),
           events: expected.events,
           legacySubject: true,
         },
@@ -300,6 +307,22 @@ describe('shipped Kilo-Org/kilocode policies', () => {
       const body = claims(policy.environment, 'x.yml', event, policy.ref);
       body.job_workflow_ref = pinned(file, policy.ref);
       expect(await verify(body), file).toMatchObject({
+        status: 'denied',
+        reason: 'identity_rejected',
+      });
+    }
+  });
+
+  it('admits the smoke bundle only to the pinned caller or a direct dispatch', async () => {
+    const { verify } = await fixture('production');
+    const base = claims('automation', 'smoke-test.yml', 'workflow_dispatch');
+    expect(await verify(base)).toMatchObject({ status: 'verified', workload: 'ci-kilocode-smoke' });
+    expect(await verify({ ...base, workflow_ref: pinned('publish.yml') })).toMatchObject({
+      status: 'verified',
+      workload: 'ci-kilocode-smoke',
+    });
+    for (const caller of ['ci.yml', 'kilo-v2.yml', 'other.yml', 'docs-sync.yml']) {
+      expect(await verify({ ...base, workflow_ref: pinned(caller) }), caller).toMatchObject({
         status: 'denied',
         reason: 'identity_rejected',
       });

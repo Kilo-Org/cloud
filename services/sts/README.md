@@ -746,11 +746,9 @@ These kilocode-side rules hold these policies to what they name:
 - None of these workflow files may gain an `on: workflow_call` trigger. A called workflow's jobs
   carry its own `job_workflow_ref` with the caller's `ref` and `event_name`, so any workflow on
   `main` that called it with a listed event would get the bundle. `smoke-test.yml` is the one
-  exception: it is deliberately reusable (called by `publish.yml` and dispatched by hand), and the
-  policy pins its own file, so the bundle only reaches its `bench-checkout` job. That job mints a
-  Kilo Maintainer installation token scoped to `Kilo-Org/kilo-bench` with `contents: read`, uses it
-  in one checkout step and uploads the tree as an artifact; the `smoke-test` job that runs
-  kilo-bench's scripts has no `id-token` permission and never sees the bundle or the token.
+  exception: it is deliberately reusable (called by `publish.yml` and dispatched by hand), and its
+  policy pins `workflowRefs` to that file and `publish.yml`, so a correctly signed token from any
+  other caller is refused even with a listed `job_workflow_ref`.
 - The GitHub environments `automation`, `release-keys` and `release-jetbrains` admit deployments
   from `main` only, except `automation`, which admits `main` and `v2` (a deployment branch policy;
   `automation` read back on 2026-11-27). STS trusts the `environment` claim; the branch rule is
@@ -1071,11 +1069,14 @@ How a token finds its policy, in this order:
 3. **Exact bindings.** On that policy, `sub` must equal the immutable-format subject
    `repo:<owner>@<owner id>/<repo>@<repository id>:environment:<environment>` (a policy without an
    `environment`: `repo:...:ref:<ref>`), `ref` must be in `refs`, the matched `jobWorkflowRefs`
-   entry must be pinned to that same `ref`, and `event_name` must be in its allowlist (the policy's
-   `events`, unless `jobWorkflowEvents` replaces it for that exact entry). A failure is refused
-   `identity_rejected` and audited under the policy's workload. A `legacySubject` policy
-   also accepts GitHub's default subject `repo:<owner>/<repo>:environment:<environment>` (or
-   `:ref:<ref>`); the id claims and every other binding still apply.
+   entry must be pinned to that same `ref`, `event_name` must be in its allowlist (the policy's
+   `events`, unless `jobWorkflowEvents` replaces it for that exact entry), and when the policy lists
+   `workflowRefs` the top-level `workflow_ref` claim must be one of its entries (for a called
+   reusable workflow that is the caller's file; for direct dispatch it is the job workflow itself).
+   A failure is refused `identity_rejected` and audited under the policy's workload. A
+   `legacySubject` policy also accepts GitHub's default subject
+   `repo:<owner>/<repo>:environment:<environment>` (or `:ref:<ref>`); the id claims and every other
+   binding still apply.
 
 Rules the loader enforces:
 
@@ -1085,10 +1086,12 @@ Rules the loader enforces:
   token's own `ref`. A called reusable workflow is its own entry: its jobs carry its own
   `job_workflow_ref`, at the ref it was called with, while `ref` and `event_name` come from the
   calling run, so a run on one listed ref that calls a workflow pinned to another listed ref is
-  refused. STS does not check the caller (`workflow_ref`) or compare commits (`workflow_sha`,
-  `job_workflow_sha`): any workflow on a listed ref that calls a listed reusable workflow at that
-  ref, with a listed event and in the policy's environment, gets the bundle, so list a reusable
-  workflow only when every caller on that ref may hold it.
+  refused. A called reusable workflow's `job_workflow_ref` is the same whatever caller invoked it,
+  so a policy that lists a reusable workflow also lists `workflowRefs` unless every workflow on that
+  ref may hold its bundle: each entry is the top-level `workflow_ref` a token may carry (the caller
+  file, or the job workflow itself for direct dispatch), in the same
+  `<owner>/<repo>/.github/workflows/<file>@<ref>` form. STS does not compare commits (`workflow_sha`,
+  `job_workflow_sha`).
 - `events` is an allowlist of `push`, `schedule`, `workflow_dispatch` and `workflow_run`. No event
   that a fork author can start (`pull_request`, `pull_request_target`, `issues`, `issue_comment`,
   `pull_request_review`, `discussion`, `merge_group` and the rest) can be listed. A policy that
@@ -1104,6 +1107,10 @@ Rules the loader enforces:
 - A policy that grants `production` binds an `environment` and accepts only `refs/heads/main`,
   unless it equals an entry of `GITHUB_PRODUCTION_REF_EXCEPTIONS` in every field (today only
   `ci-kilocode-app-key-v2`); a policy with token grants binds an `environment`.
+- `workflowRefs`, when present, lists the top-level `workflow_ref` claims the policy accepts, each
+  as `<owner>/<repo>/.github/workflows/<file>@<ref>` in the policy's repository with a ref from
+  `refs`. It narrows a policy that names a reusable workflow; a token with a listed
+  `job_workflow_ref` but an unlisted caller is refused.
 - The workload is named `ci-<job>`, and its secrets live in `/ci/<workload>` (then `/shared`). No
   other kind of policy may use a `ci-` name, so a workload's name alone fixes its folder and a
   stored bundle never moves between `/workloads` and `/ci`.

@@ -129,6 +129,14 @@ export const GithubIdentitySchema = z.strictObject({
   environment: GithubEnvironmentSchema.optional(),
   refs: z.array(RefSchema).min(1).max(32).default([GITHUB_PRODUCTION_REF]),
   jobWorkflowRefs: z.array(JobWorkflowRefSchema).min(1).max(32),
+  /**
+   * The top-level `workflow_ref` values a token may carry, when a reusable job's caller must be
+   * pinned too. A called workflow's `job_workflow_ref` is the same whatever caller ran it, so
+   * without this list any workflow at a listed ref and environment could call it and receive its
+   * bundle. Each entry names a workflow file at a listed ref; direct dispatch of the job workflow
+   * itself is listed as that same file. Absent means the caller is not part of the identity.
+   */
+  workflowRefs: z.array(JobWorkflowRefSchema).min(1).max(32).optional(),
   events: GithubEventListSchema,
   /** Replaces `events` for the named entries in `jobWorkflowRefs`. */
   jobWorkflowEvents: z.record(JobWorkflowRefSchema, GithubEventListSchema).optional(),
@@ -968,7 +976,7 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
     problems.push('a github-oidc policy that accepts workflow_run cannot grant production');
   }
   const workflowPrefix = `${identity.repository}/.github/workflows/`;
-  for (const entry of identity.jobWorkflowRefs) {
+  for (const entry of [...identity.jobWorkflowRefs, ...(identity.workflowRefs ?? [])]) {
     if (!entry.startsWith(workflowPrefix)) {
       problems.push(`job workflow ${entry} is not a workflow file of ${identity.repository}`);
     }
@@ -976,6 +984,9 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
     if (!identity.refs.includes(ref)) {
       problems.push(`job workflow ${entry} runs on a ref that identity.refs does not list`);
     }
+  }
+  if (identity.workflowRefs !== undefined && hasDuplicates(identity.workflowRefs)) {
+    problems.push('identity.workflowRefs contains a duplicate');
   }
   if (policy.environments.includes('production')) {
     if (identity.environment === undefined) {

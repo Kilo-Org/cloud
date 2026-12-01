@@ -739,7 +739,8 @@ function scopeGrantCount(sandboxId: string): Promise<number> {
 
 async function openBrowserTerminal(
   sessionStub: DurableObjectStub<SandboxSessionV2>,
-  wrapper: FakeWrapper
+  wrapper: FakeWrapper,
+  ptyId = 'pty_1'
 ): Promise<{
   socket: WebSocket;
   closed: Promise<ChannelClose>;
@@ -751,18 +752,18 @@ async function openBrowserTerminal(
     type: 'terminal.result',
     requestId: createFrame.requestId,
     ok: true,
-    result: { pty: pty('pty_1', createFrame.session.directory) },
+    result: { pty: pty(ptyId, createFrame.session.directory) },
   });
   await created;
 
   const browserUpgrade = sessionStub.fetch(
-    new Request('https://control.test/terminal/browser?ptyId=pty_1', {
+    new Request(`https://control.test/terminal/browser?ptyId=${ptyId}`, {
       headers: { Upgrade: 'websocket' },
     })
   );
   const connectFrame = await awaitFrame(wrapper, 'terminal.connect');
   const wrapperUpgrade = await sessionStub.fetch(
-    new Request('https://control.test/terminal/wrapper?ptyId=pty_1', {
+    new Request(`https://control.test/terminal/wrapper?ptyId=${ptyId}`, {
       headers: {
         Upgrade: 'websocket',
         Authorization: `Bearer ${connectFrame.payload.capability}`,
@@ -807,11 +808,27 @@ async function openStreamSocket(
 describe('control-plane session organization close on the Session DO', () => {
   it('releases the organization route even when terminal revocation fails', async () => {
     const { sessionId, sandboxId, sessionStub, wrapper } = await startTerminalSession();
-    const failure = await runInDurableObject(sessionStub, async instance => {
+    await runInDurableObject(sessionStub, instance => {
       const terminals = Reflect.get(instance, 'terminals');
       terminals.revoke = async () => {
         throw new Error('terminal storage unavailable');
       };
+    });
+    await expect(sessionStub.closeOrgStreams(ORG_ID)).resolves.toBe(0);
+    expect(await readSandboxRoute(sandboxId, sessionId)).toBeNull();
+    expect(await scopeGrantCount(sandboxId)).toBe(0);
+    expect(await awaitFrame(wrapper, 'session.release')).toMatchObject({ sessionId });
+    wrapper.close();
+  });
+
+  it('reports organization route release failures to the caller', async () => {
+    const { sessionId, sandboxId, sessionStub, wrapper } = await startTerminalSession();
+    const failure = await runInDurableObject(sessionStub, async instance => {
+      const peer = new FakeSandboxPeer();
+      peer.release = async () => {
+        throw new Error('route release failed');
+      };
+      instance.sandboxPeerFor = () => peer;
       try {
         await instance.closeOrgStreams(ORG_ID);
         return null;
@@ -819,27 +836,29 @@ describe('control-plane session organization close on the Session DO', () => {
         return error instanceof Error ? error.message : 'unknown';
       }
     });
-    expect(failure).toBe('terminal storage unavailable');
-    expect(await readSandboxRoute(sandboxId, sessionId)).toBeNull();
-    expect(await scopeGrantCount(sandboxId)).toBe(0);
-    expect(await awaitFrame(wrapper, 'session.release')).toMatchObject({ sessionId });
+    expect(failure).toBe('route release failed');
+    expect(await readSandboxRoute(sandboxId, sessionId)).toEqual({ state: 'ready' });
+    expect(await scopeGrantCount(sandboxId)).toBe(1);
     wrapper.close();
   });
 
   it('settles expired messages when terminal alarm maintenance fails', async () => {
     const { sessionStub, wrapper } = await startTerminalSession();
+    const { payload } = await awaitFrame(wrapper, 'session.prompt');
+    const messageMatch = eq(controlPlaneMessages.message_id, payload.messageId);
+    await waitFor(async () => {
+      const message = await runInDurableObject(sessionStub, (_instance, state) =>
+        drizzle(state.storage).select().from(controlPlaneMessages).where(messageMatch).get()
+      );
+      expect(message).toMatchObject({ state: 'accepted', accepted_at: expect.any(Number) });
+    });
     const settled = await runInDurableObject(sessionStub, async (instance, state) => {
       const terminals = Reflect.get(instance, 'terminals');
       terminals.maintainAuthorization = async () => {
         throw new Error('terminal storage unavailable');
       };
       const db = drizzle(state.storage);
-      const message = db.select().from(controlPlaneMessages).get();
-      if (!message) throw new Error('Initial message missing');
-      db.update(controlPlaneMessages)
-        .set({ state: 'accepted', accepted_at: 0 })
-        .where(eq(controlPlaneMessages.message_id, message.message_id))
-        .run();
+      db.update(controlPlaneMessages).set({ accepted_at: 0 }).where(messageMatch).run();
       await instance.alarm();
       return db
         .select({ state: controlPlaneMessages.state, reason: controlPlaneMessages.reason })
@@ -850,11 +869,60 @@ describe('control-plane session organization close on the Session DO', () => {
     wrapper.close();
   });
 
+  it('retires the organization route and grant while several PTY closes are pending', async () => {
+    const { sessionId, sandboxId, sessionStub, wrapper } = await startTerminalSession();
+    const ptyIds = ['pty_1', 'pty_2', 'pty_3', 'pty_4'];
+    const terminals: Awaited<ReturnType<typeof openBrowserTerminal>>[] = [];
+    for (const ptyId of ptyIds) {
+      terminals.push(await openBrowserTerminal(sessionStub, wrapper, ptyId));
+    }
+    expect(await readSandboxRoute(sandboxId, sessionId)).toEqual({ state: 'ready' });
+    expect(await scopeGrantCount(sandboxId)).toBe(1);
+
+    try {
+      const revoked = sessionStub.closeOrgStreams(ORG_ID);
+      const deadline = AbortSignal.timeout(4_000);
+      const budget = new Promise<never>((_resolve, reject) => {
+        deadline.addEventListener('abort', () => reject(new Error('Route retirement timed out')));
+      });
+      await expect(Promise.race([revoked, budget])).resolves.toBe(ptyIds.length);
+      expect(await readSandboxRoute(sandboxId, sessionId)).toBeNull();
+      expect(await scopeGrantCount(sandboxId)).toBe(0);
+      for (const terminal of terminals) {
+        await expect(terminal.closed).resolves.toMatchObject({ code: 1000 });
+        await expect(terminal.peerClosed).resolves.toMatchObject({ code: 1008 });
+      }
+
+      for (const ptyId of ptyIds) {
+        const close = await awaitFrame(wrapper, 'terminal.close');
+        expect(close.payload.ptyId).toBe(ptyId);
+        wrapper.send({
+          type: 'terminal.result',
+          requestId: close.requestId,
+          ok: true,
+          result: { success: true },
+        });
+      }
+      await waitFor(async () => {
+        const pending = await runInDurableObject(sessionStub, (_instance, state) =>
+          state.storage.list({ prefix: 'control_terminal_revocation:' }).then(rows => rows.size)
+        );
+        expect(pending).toBe(0);
+      });
+    } finally {
+      wrapper.close();
+    }
+  });
+
   it('closes terminal browser and stream sockets for the session organization', async () => {
     const { sessionId, sandboxId, sessionStub, wrapper } = await startTerminalSession();
     const terminal = await openBrowserTerminal(sessionStub, wrapper);
     const stream = await openStreamSocket(sessionStub);
     expect(await readSandboxRoute(sandboxId, sessionId)).toEqual({ state: 'ready' });
+    const released = Promise.withResolvers<string>();
+    wrapper.onFrame(frame => {
+      if (frame.type === 'session.release') released.resolve(frame.sessionId);
+    });
 
     const revoked = sessionStub.closeOrgStreams(ORG_ID);
     const close = await awaitFrame(wrapper, 'terminal.close');
@@ -884,7 +952,7 @@ describe('control-plane session organization close on the Session DO', () => {
     // The session's route is released: its row and organization-attributed
     // grant are gone, and the wrapper is told to end that session's runtime.
     expect(await readSandboxRoute(sandboxId, sessionId)).toBeNull();
-    expect(await awaitFrame(wrapper, 'session.release')).toMatchObject({ sessionId });
+    await expect(released.promise).resolves.toBe(sessionId);
 
     const record = await runInDurableObject(sessionStub, (_instance, state) =>
       state.storage.get<{ state: string }>('control_terminal:pty_1')

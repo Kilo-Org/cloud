@@ -10,6 +10,10 @@ import { LOG_UPLOAD_MAX_WINDOW_REQUESTS } from '../../src/log-upload-policy.js';
 import { registerControlLogRoutes } from '../../src/sandbox-control/log-routes.js';
 import type * as SandboxControlDiagnostics from '../../src/sandbox-control/diagnostics.js';
 import { mintControlLogUploadGrant } from '../../src/sandbox-control/sandbox-transfer-grant.js';
+import {
+  CONTROL_FINAL_LOG_ARCHIVE_NAME,
+  CONTROL_LOG_ARCHIVE_NAME,
+} from '../../src/shared/control-diagnostics.js';
 
 /** The denied-upload diagnostics the Sandbox DO emits, observed directly. */
 const diagnostics = vi.hoisted(() => ({
@@ -41,7 +45,7 @@ const uploads = [
   { name: 'archive', contentType: 'application/gzip', body: 'synthetic archive bytes' },
 ] as const;
 
-async function fixture(kind: AllocationKind = 'connected') {
+async function fixture(kind: AllocationKind = 'connected', bucket = env.R2_BUCKET) {
   const identity = {
     sandboxId: `sbx_log_${crypto.randomUUID()}`,
     allocationId: crypto.randomUUID(),
@@ -75,8 +79,12 @@ async function fixture(kind: AllocationKind = 'connected') {
   const secret = await resolveSecret(env.NEXTAUTH_SECRET);
   if (!secret) throw new Error('Missing test secret');
   const grant = mintControlLogUploadGrant(identity, secret);
-  function upload(spec: (typeof uploads)[number], body: BodyInit = spec.body) {
-    const filename = spec.name === 'archive' ? 'files.tar.gz' : `${crypto.randomUUID()}.json`;
+  function upload(
+    spec: (typeof uploads)[number],
+    body: BodyInit = spec.body,
+    archiveName = CONTROL_LOG_ARCHIVE_NAME
+  ) {
+    const filename = spec.name === 'archive' ? archiveName : `${crypto.randomUUID()}.json`;
     const suffix = filename.endsWith('.json') ? filename.slice(0, -5) : filename;
     const prefix = `${identity.sandboxId}/${identity.allocationId}/${identity.wrapperInstanceId}`;
     return {
@@ -88,7 +96,7 @@ async function fixture(kind: AllocationKind = 'connected') {
           headers: { Authorization: `Bearer ${grant}`, 'Content-Type': spec.contentType },
           body,
         },
-        env
+        { ...env, R2_BUCKET: bucket }
       ),
     };
   }
@@ -204,11 +212,13 @@ describe('control log allocation revocation', () => {
     async kind => {
       const f = await fixture(kind);
       await seedExhaustedBudget(f);
-      const upload = f.upload(uploads[1]);
-      const response = await upload.response;
-      expect(response.status).toBe(429);
-      expect(await response.text()).toBe('Log upload rate exceeded');
-      expect(await env.R2_BUCKET.head(upload.key)).toBeNull();
+      for (const name of [CONTROL_LOG_ARCHIVE_NAME, CONTROL_FINAL_LOG_ARCHIVE_NAME]) {
+        const upload = f.upload(uploads[1], undefined, name);
+        const response = await upload.response;
+        expect(response.status).toBe(429);
+        expect(await response.text()).toBe('Log upload rate exceeded');
+        expect(await env.R2_BUCKET.head(upload.key)).toBeNull();
+      }
     }
   );
 
@@ -232,7 +242,7 @@ describe('control log allocation revocation', () => {
     async kind => {
       const f = await fixture(kind);
       await seedExhaustedBudget(f);
-      const archiveUpload = f.upload(uploads[1]);
+      const archiveUpload = f.upload(uploads[1], undefined, CONTROL_FINAL_LOG_ARCHIVE_NAME);
       expect((await archiveUpload.response).status).toBe(204);
       expect(await (await env.R2_BUCKET.get(archiveUpload.key))?.text()).toBe(uploads[1].body);
 
@@ -243,6 +253,50 @@ describe('control log allocation revocation', () => {
       expect(await env.R2_BUCKET.head(batchUpload.key)).toBeNull();
     }
   );
+
+  it('keeps the final archive when a periodic R2 write starts first and finishes last', async () => {
+    const periodicStarted = Promise.withResolvers<void>();
+    const finishPeriodic = Promise.withResolvers<void>();
+    const bucket = new Proxy(env.R2_BUCKET, {
+      get(target, property, receiver) {
+        if (property !== 'put') return Reflect.get(target, property, receiver);
+        return async (
+          key: string,
+          value: Parameters<R2Bucket['put']>[1],
+          options?: R2PutOptions
+        ) => {
+          if (!key.endsWith(`/${CONTROL_LOG_ARCHIVE_NAME}`) || !(value instanceof Uint8Array)) {
+            return target.put(key, value, options);
+          }
+          const { readable, writable } = new FixedLengthStream(value.byteLength);
+          const writer = writable.getWriter();
+          const write = target.put(key, readable, options);
+          periodicStarted.resolve();
+          await finishPeriodic.promise;
+          await writer.write(value);
+          await writer.close();
+          return write;
+        };
+      },
+    });
+    const f = await fixture('connected', bucket);
+    const periodic = f.upload(uploads[1], 'periodic bytes');
+    let finalKey: string;
+    try {
+      await periodicStarted.promise;
+      await f.setAllocation('stopping');
+      const final = f.upload(uploads[1], 'final bytes', CONTROL_FINAL_LOG_ARCHIVE_NAME);
+      finalKey = final.key;
+      expect((await final.response).status).toBe(204);
+      expect(await env.R2_BUCKET.head(periodic.key)).toBeNull();
+      expect(await (await env.R2_BUCKET.get(finalKey))?.text()).toBe('final bytes');
+    } finally {
+      finishPeriodic.resolve();
+      expect((await periodic.response).status).toBe(204);
+    }
+    expect(await (await env.R2_BUCKET.get(periodic.key))?.text()).toBe('periodic bytes');
+    expect(await (await env.R2_BUCKET.get(finalKey))?.text()).toBe('final bytes');
+  });
 
   it.each(uploads)('stores a $name body that completes after the provider stops', async spec => {
     const f = await fixture();

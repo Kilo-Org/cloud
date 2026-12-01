@@ -51,7 +51,7 @@ describe('reportAuthBranch', () => {
 
   it('records an ended session as a breadcrumb once its refused refresh filed the epoch terminal event', () => {
     const { events, breadcrumbs } = installSinks();
-    reportAuthTerminalFailure(REFRESH, 401, { error: 'INVALID_REFRESH_TOKEN' });
+    reportAuthTerminalFailure(REFRESH, 401, { body: { error: 'INVALID_REFRESH_TOKEN' } });
 
     reportAuthBranch({ cause: 'session_ended' });
 
@@ -85,12 +85,12 @@ describe('reportAuthBranch', () => {
     const { events, breadcrumbs } = installSinks();
 
     // Session A ends on an expired refresh token...
-    reportAuthTerminalFailure(REFRESH, 401, { error: 'INVALID_REFRESH_TOKEN' });
+    reportAuthTerminalFailure(REFRESH, 401, { body: { error: 'INVALID_REFRESH_TOKEN' } });
     reportAuthBranch({ cause: 'session_ended' });
     // ...the person signs in again...
     bumpAuthEpoch();
     // ...and session B ends on a blocked account.
-    reportAuthTerminalFailure(REFRESH, 401, { error: 'USER_BLOCKED' });
+    reportAuthTerminalFailure(REFRESH, 401, { body: { error: 'USER_BLOCKED' } });
     reportAuthBranch({ cause: 'session_ended' });
 
     // B's own terminal refusal is filed rather than suppressed by A's, so the
@@ -109,7 +109,7 @@ describe('reportAuthBranch', () => {
   it('keeps the session_ended event when the refusal was unclassifiable', () => {
     const { events } = installSinks();
     // A body this process cannot classify records no claim...
-    reportAuthTerminalFailure(REFRESH, 401, { error: 'SOMETHING_NEW' });
+    reportAuthTerminalFailure(REFRESH, 401, { body: { error: 'SOMETHING_NEW' } });
 
     // ...so the sign-out branch stays the only record of the session ending.
     reportAuthBranch({ cause: 'session_ended' });

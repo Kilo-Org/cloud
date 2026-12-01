@@ -467,13 +467,16 @@ async function doRefresh(): Promise<RefreshOutcome> {
         body: refusalBody,
       });
       if (classified.kind === 'terminal') {
+        // Report before the awaited clear: this refusal belongs to the epoch
+        // that was current when it was classified, and a sign-in that bumps
+        // the epoch while the credential deletion is pending must not have its
+        // own later refusal deduped against this one. The parsed body tells the
+        // route's three 401 refusals apart (expired, revoked, blocked), so the
+        // report is keyed by the class it names rather than by status alone.
+        reportAuthTerminalFailure(REFRESH_PATH, classified.status, { body: refusalBody });
         if (classified.clearCredential) {
           await clearStoredCredentialsAtEpoch(sessionVersion);
         }
-        // The parsed body is what tells this route's three 401 refusals apart
-        // (expired, revoked, blocked), so the report is keyed by the class it
-        // names rather than by status alone.
-        reportAuthTerminalFailure(REFRESH_PATH, classified.status, refusalBody);
         // The 401 body is the only place this route names a blocked account.
         // The refused outcome carries it so the unauthorized handler can
         // explain the session end instead of only signing out.

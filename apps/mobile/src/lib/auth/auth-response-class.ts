@@ -200,7 +200,11 @@ export type AuthRefusalClass =
   | 'session_revoked'
   | 'user_blocked'
   | 'attempt_refused'
-  | 'attempt_forbidden';
+  | 'attempt_blocked'
+  | 'admission_required';
+
+/** What the answer itself names: its parsed body, its server error code, or both. */
+export type AuthRefusalAnswer = { readonly body?: unknown; readonly code?: string };
 
 const REFRESH_REFUSAL_CLASS: Readonly<Record<string, AuthRefusalClass>> = {
   INVALID_REFRESH_TOKEN: 'invalid_refresh_token',
@@ -208,29 +212,39 @@ const REFRESH_REFUSAL_CLASS: Readonly<Record<string, AuthRefusalClass>> = {
   USER_BLOCKED: 'user_blocked',
 };
 
+// The 403 codes an attempt route writes for a refusal of the person rather than
+// of the attempt's credential: a blocked account, and a device that did not
+// pass admission. Both repeat identically on retry, so both are classified;
+// every other code stays unknown and keeps its event.
+const ATTEMPT_FORBIDDEN_CLASS: Readonly<Record<string, AuthRefusalClass>> = {
+  BLOCKED: 'attempt_blocked',
+  ADMISSION_REQUIRED: 'admission_required',
+};
+
 /**
  * The refusal class an answer names, or undefined when this process cannot
- * tell: the refresh route's 401 is classified from its typed refusal body
- * (never from raw text), a 401 or 403 on an attempt route refuses that
- * attempt's credential, and every other terminal status stays unknown.
+ * tell: the refresh route's 401 is classified from its typed refusal body,
+ * an attempt route's 401 refuses that attempt's credential, and its 403 is
+ * classified only from a bounded server code — a bodyless or unrecognized 403
+ * stays unknown. Never reads raw body text.
  */
 function refusalClassOf(
   route: string,
   status: number,
-  body: unknown
+  answer: AuthRefusalAnswer | undefined
 ): AuthRefusalClass | undefined {
   if (route === STORED_CREDENTIAL_ROUTE) {
     if (status !== 401) {
       return undefined;
     }
-    const parsed = RefreshRefusalBodySchema.safeParse(body);
+    const parsed = RefreshRefusalBodySchema.safeParse(answer?.body);
     return parsed.success ? REFRESH_REFUSAL_CLASS[parsed.data.error] : undefined;
   }
   if (status === 401) {
     return 'attempt_refused';
   }
-  if (status === 403) {
-    return 'attempt_forbidden';
+  if (status === 403 && answer?.code !== undefined) {
+    return ATTEMPT_FORBIDDEN_CLASS[answer.code];
   }
   return undefined;
 }
@@ -266,9 +280,9 @@ export function resetAuthTerminalReports(): void {
 export function claimAuthTerminalFailureReport(
   route: string,
   status: number,
-  refusalBody?: unknown
+  answer?: AuthRefusalAnswer
 ): boolean {
-  const refusal = refusalClassOf(route, status, refusalBody);
+  const refusal = refusalClassOf(route, status, answer);
   if (refusal === undefined) {
     return true;
   }
@@ -305,18 +319,18 @@ export function hasCurrentEpochRefreshTerminalReport(): boolean {
  * refuses the code, ticket, ID token or passkey the attempt presented. Every
  * other terminal refusal names a defect and stays at error. Same tags and
  * fingerprint either way, so one route and status keeps one issue and only its
- * severity moves; the refusal class rides in the tags. `refusalBody` is the
- * already-parsed answer body (never raw text), used only to tell the refresh
- * route's three 401 refusals apart. Never throws; a no-op until a telemetry
- * sink is installed.
+ * severity moves; the refusal class rides in the tags. `answer` is the
+ * already-parsed refusal body (never raw text) and the server error code, used
+ * only to tell refusals the same status cannot. Never throws; a no-op until a
+ * telemetry sink is installed.
  */
 export function reportAuthTerminalFailure(
   route: AuthTerminalRoute,
   status: number,
-  refusalBody?: unknown
+  answer?: AuthRefusalAnswer
 ): void {
-  const refusal = refusalClassOf(route, status, refusalBody);
-  if (!claimAuthTerminalFailureReport(route, status, refusalBody)) {
+  const refusal = refusalClassOf(route, status, answer);
+  if (!claimAuthTerminalFailureReport(route, status, answer)) {
     // This epoch already filed the one event for this refusal: a repeat is a
     // breadcrumb on that signal's trail, not a second event. The kept event
     // preserves the refusal class (and, for a 403, the admission signal) in

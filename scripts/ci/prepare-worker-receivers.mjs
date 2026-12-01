@@ -8,6 +8,13 @@ const receivers = new Map([
     'services/auto-routing-benchmark',
     { selectors: ['ADMIN_CREDENTIAL_ACCEPT', 'CASE_ADMIT_CREDENTIAL_ACCEPT'] },
   ],
+  [
+    'services/cloud-agent-next',
+    {
+      selectors: ['INTERNAL_CREDENTIAL_ACCEPT', 'INTERNAL_ROUTES_CREDENTIAL_ACCEPT'],
+      origin: 'https://cloud-agent-next.kilosessions.ai',
+    },
+  ],
   ['services/code-review-infra', { selectors: ['BACKEND_CREDENTIAL_ACCEPT'] }],
   ['services/kilo-chat', { selectors: ['INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT'] }],
   ['services/o11y', { selectors: ['ADMIN_CREDENTIAL_ACCEPT', 'API_METRICS_CREDENTIAL_ACCEPT'] }],

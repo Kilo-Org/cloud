@@ -17,6 +17,24 @@ import {
 import { describeChildHistoryFailure } from './child-session-history-failure';
 import { buildTerminalErrorCopyText } from './terminal-error-copy-text';
 
+it.each(['sandbox_unreachable', 'The sandbox service did not respond. Try again.'])(
+  'shows the sandbox connection error for a failed first send without preparation history (%s)',
+  message => {
+    const expected = i18n.t('agentChat.preparation.errorConnectionLost');
+    const statusIndicator = { type: 'error', message };
+
+    expect(sessionStatusErrorMessage(statusIndicator)).toBe(expected);
+    expect(
+      resolveSessionTerminalError({
+        error: null,
+        statusIndicator,
+        messageCount: 0,
+        hasFailedPreparation: false,
+      })
+    ).toMatchObject({ message: expected, retryable: true });
+  }
+);
+
 describe('classifyTerminalError', () => {
   it.each([
     ['You are not authorized to use the Cloud Agent.', 'permission'],

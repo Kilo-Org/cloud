@@ -105,6 +105,7 @@ import {
   type PreparationOutcome,
 } from '../../session/preparation-history.js';
 import type {
+  CloudStatusData,
   CommandsAvailableData,
   PreparationAttempt,
   PreparingStep,
@@ -2090,13 +2091,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (reduction.rejected === 'queue-full') return 'queue-full';
     }
     if (reduction.changed.length > 0) {
-      this.ctx.storage.transactionSync(() => {
-        this.persistMessages(reduction.changed);
-        if (this.readRetainedTransportFailure() !== null) {
-          this.db.delete(events).where(eq(events.entity_id, CLOUD_STATUS_ENTITY_ID)).run();
-        }
+      const clearedTransportFailure = await this.ctx.storage.transaction(async () => {
+        await this.persistMessages(reduction.changed);
+        if (this.readRetainedTransportFailure() === null) return false;
+        this.db.delete(events).where(eq(events.entity_id, CLOUD_STATUS_ENTITY_ID)).run();
+        return true;
       });
       this.messages = reduction.messages;
+      if (clearedTransportFailure) this.emitCloudStatus(null);
       for (const message of reduction.changed) this.emitQueued(message);
       this.ensureReportAnchor(reduction.changed[0]);
       if (this.messages.length === 1 && this.metadata !== null) {
@@ -4229,7 +4231,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         now
       );
       this.messages = reduction.messages;
-      this.persistMessages(reduction.changed);
+      await this.persistMessages(reduction.changed);
       for (const message of reduction.changed) {
         this.emitSent(message);
         logControlDiagnostic('session_message_committed', {
@@ -4288,7 +4290,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       .filter(message => message.state === 'queued')
       .map(message => ({ ...message, container }));
     if (captured.length === 0) return;
-    this.persistMessages(captured);
+    await this.persistMessages(captured);
     const byId = new Map(captured.map(message => [message.messageId, message]));
     this.messages = this.messages.map(message => byId.get(message.messageId) ?? message);
   }
@@ -4827,7 +4829,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       this.settlementFor(message, facts, answerPrompt.messageId)
     );
     this.messages = messages;
-    this.persistMessages(changed);
+    await this.persistMessages(changed);
     if (changed.some(message => previousStates.get(message.messageId) === 'accepted'))
       await this.settleRootStatus();
     for (const message of changed) {
@@ -4995,11 +4997,18 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return true;
   }
 
-  private emitCloudStatus(status: {
-    type: 'preparing' | 'ready' | 'finalizing' | 'error';
-    step?: string;
-    message?: string;
-  }): void {
+  private emitCloudStatus(status: CloudStatusData['cloudStatus']): void {
+    if (status === null) {
+      this.broadcast({
+        id: 0,
+        execution_id: '',
+        session_id: this.sessionId,
+        stream_event_type: 'cloud.status',
+        payload: JSON.stringify({ cloudStatus: null }),
+        timestamp: Date.now(),
+      });
+      return;
+    }
     this.emitSynthetic('cloud.status', { cloudStatus: status }, CLOUD_STATUS_ENTITY_ID);
   }
 
@@ -5277,14 +5286,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return parsed.success ? parsed.data : { state: 'unknown' };
   }
 
-  private persistMessages(messages: readonly SessionMessage[]): void {
+  private async persistMessages(messages: readonly SessionMessage[]): Promise<void> {
     for (const message of messages) {
       const row = messageToRow(message);
-      this.db
+      await this.db
         .insert(controlPlaneMessages)
         .values(row)
-        .onConflictDoUpdate({ target: controlPlaneMessages.message_id, set: row })
-        .run();
+        .onConflictDoUpdate({ target: controlPlaneMessages.message_id, set: row });
     }
   }
 

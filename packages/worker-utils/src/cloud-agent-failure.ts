@@ -3,7 +3,7 @@ import type { CloudAgentSessionFailureStage } from '@kilocode/db/schema';
 
 export type { CloudAgentSessionFailureStage } from '@kilocode/db/schema';
 
-export const SANDBOX_UNREACHABLE_MESSAGE = 'The sandbox service did not respond. Try again.';
+export { SANDBOX_UNREACHABLE_MESSAGE } from '@kilocode/app-shared/cloud-agent';
 
 export const CLOUD_AGENT_FAILURE_STAGES = [
   'pre_dispatch',

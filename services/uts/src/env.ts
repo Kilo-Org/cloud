@@ -158,6 +158,10 @@ export type Env = {
   LOGIN_ROTATION?: string;
   /** `on` admits account import and authority sync; every other value leaves them paused. */
   UTS_AUTHORITY_SYNC_MODE?: string;
+  /** `on` additionally admits Web credential removals; absent or `off` keeps them paused. */
+  UTS_CREDENTIAL_REMOVAL_SYNC_MODE?: string;
+  /** `on` enforces the synced SSO domain policy at the account import boundary. */
+  UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE?: string;
   /** Requests bulk receipt; this release refuses it until lifecycle readiness can be proved. */
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
   /**

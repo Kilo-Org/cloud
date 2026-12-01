@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Hasi saioa ChatGPT-rekin)",
         "xiaomi": "Xiaomi (erabileraren araberako fakturazioa)",
-        "zai": "Z.ai (erabileraren araberako fakturazioa)",
-        "bedrockByok": "Amazon Bedrock (zuzenean)",
-        "vertexByok": "Google Vertex AI (zuzenean)"
+        "zai": "Z.ai (erabileraren araberako fakturazioa)"
       },
       "modelMappings": "Eredu-esleipenak",
       "modelMappingsDescription": "Bideratu atebideko eredu bat inplementazio-izen pertsonalizatu batera.",

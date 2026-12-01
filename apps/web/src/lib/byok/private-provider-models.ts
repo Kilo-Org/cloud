@@ -1,4 +1,5 @@
-import { ByokPrivateModelIdSchema, type ByokPrivateModel } from '@kilocode/db/schema-types';
+import { ByokPrivateModelIdSchema } from '@kilocode/db/schema-types';
+import type { ImportedByokPrivateModel, ImportedModelGuess } from '@/lib/byok/types';
 import { normalizeRawModel, type RawModel } from '@/lib/providers/direct-byok/models-dev';
 
 const MAX_MODEL_ID_LENGTH = 200;
@@ -70,17 +71,27 @@ function includesImage(value: unknown): boolean {
   return Array.isArray(value) && value.includes('image');
 }
 
-function supportsImageInput(entry: JsonObject): boolean {
+/**
+ * Whether the entry accepts image input: true or false when it carries modality or capability
+ * information this reads, undefined when it says nothing.
+ */
+function imageInputStated(entry: JsonObject): boolean | undefined {
   const modalities = entry.modalities;
-  return (
-    includesImage(field(entry, 'architecture', 'input_modalities')) ||
-    includesImage(entry.input_modalities) ||
-    includesImage(modalities) ||
-    includesImage(field(modalities, 'input')) ||
-    field(entry, 'capabilities', 'vision') === true ||
-    field(entry, 'capabilities', 'image_input') === true ||
-    field(entry, 'capabilities', 'image_input', 'supported') === true
-  );
+  const lists = [
+    field(entry, 'architecture', 'input_modalities'),
+    entry.input_modalities,
+    modalities,
+    field(modalities, 'input'),
+  ];
+  const capabilities = [
+    field(entry, 'capabilities', 'vision'),
+    field(entry, 'capabilities', 'image_input'),
+    field(entry, 'capabilities', 'image_input', 'supported'),
+  ];
+  if (lists.some(includesImage) || capabilities.some(value => value === true)) return true;
+  const stated =
+    lists.some(Array.isArray) || capabilities.some(value => typeof value === 'boolean');
+  return stated ? false : undefined;
 }
 
 function isChatModel(entry: JsonObject, id: string): boolean {
@@ -151,7 +162,7 @@ function toRawModel(entry: JsonObject, internalId: string): RawModel {
       ['top_provider', 'max_completion_tokens'],
       ['output_token_limit'],
     ]),
-    input_modalities: supportsImageInput(entry) ? ['text', 'image'] : ['text'],
+    input_modalities: imageInputStated(entry) === true ? ['text', 'image'] : ['text'],
     // As for OpenAI-compatible direct BYOK providers: `/models` rarely says, and the flag only
     // offers reasoning efforts that the model's family supports.
     flags: ['reasoning'],
@@ -162,9 +173,13 @@ function toRawModel(entry: JsonObject, internalId: string): RawModel {
  * Reads the models of an OpenAI-compatible `GET /models` response (`{ data: [...] }` or a bare
  * array) into private provider models. Entries without an id and models that cannot chat are skipped;
  * missing names and limits get the direct BYOK defaults, which the user can correct before saving.
+ * `guessed` names the values the entry did not state: the reasoning flag always, the vision flag
+ * when the entry says nothing about image input, and a missing name or limit.
  */
-export function parseByokPrivateProviderModelsResponse(response: unknown): ByokPrivateModel[] {
-  const models: ByokPrivateModel[] = [];
+export function parseByokPrivateProviderModelsResponse(
+  response: unknown
+): ImportedByokPrivateModel[] {
+  const models: ImportedByokPrivateModel[] = [];
   const ids = new Set<string>();
   const internalIds = new Set<string>();
   for (const entry of modelEntries(response)) {
@@ -182,7 +197,15 @@ export function parseByokPrivateProviderModelsResponse(response: unknown): ByokP
     const baseId = toByokPrivateModelId(internalId);
     if (!baseId) continue;
     const id = uniqueModelId(baseId, ids);
-    const model = normalizeRawModel(toRawModel(entry, internalId));
+    const raw = toRawModel(entry, internalId);
+    const model = normalizeRawModel(raw);
+    const guessed: ImportedModelGuess[] = [
+      ...(raw.name === undefined ? (['name'] as const) : []),
+      ...(raw.context_length === undefined ? (['context_length'] as const) : []),
+      ...(raw.max_completion_tokens === undefined ? (['max_completion_tokens'] as const) : []),
+      ...(imageInputStated(entry) === undefined ? (['vision'] as const) : []),
+      'reasoning',
+    ];
     const name = model.name.trim().slice(0, MAX_NAME_LENGTH);
 
     ids.add(id);
@@ -194,6 +217,7 @@ export function parseByokPrivateProviderModelsResponse(response: unknown): ByokP
       ...(model.flags && { flags: model.flags }),
       context_length: model.context_length,
       max_completion_tokens: model.max_completion_tokens,
+      guessed,
     });
   }
   return models;

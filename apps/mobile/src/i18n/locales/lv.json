@@ -461,9 +461,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Pierakstīties ar ChatGPT)",
         "xiaomi": "Xiaomi (maksa pēc patēriņa)",
-        "zai": "Z.ai (maksa pēc patēriņa)",
-        "bedrockByok": "Amazon Bedrock (tieši)",
-        "vertexByok": "Google Vertex AI (tieši)"
+        "zai": "Z.ai (maksa pēc patēriņa)"
       },
       "modelMappings": "Modeļu kartējumi",
       "modelMappingsDescription": "Novirzi vārtejas modeli uz pielāgotu izvietojuma nosaukumu.",

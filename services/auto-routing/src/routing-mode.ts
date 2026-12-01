@@ -59,17 +59,28 @@ export async function getConfiguredAutoRoutingMode(
   });
 }
 
-export async function getAutoRoutingMode(
+export type AutoRoutingModeSource = 'org' | 'user' | 'default';
+
+export async function resolveAutoRoutingMode(
   env: AutoRoutingModeEnv,
   owner: { userId: string; organizationId: string | null }
-): Promise<AutoRoutingMode> {
+): Promise<{ mode: AutoRoutingMode; source: AutoRoutingModeSource }> {
   const [orgMode, userMode] = await Promise.all([
     owner.organizationId
       ? getConfiguredAutoRoutingMode(env, { ownerType: 'org', ownerId: owner.organizationId })
       : null,
     getConfiguredAutoRoutingMode(env, { ownerType: 'user', ownerId: owner.userId }),
   ]);
-  return orgMode ?? userMode ?? DEFAULT_AUTO_ROUTING_MODE;
+  if (orgMode) return { mode: orgMode, source: 'org' };
+  if (userMode) return { mode: userMode, source: 'user' };
+  return { mode: DEFAULT_AUTO_ROUTING_MODE, source: 'default' };
+}
+
+export async function getAutoRoutingMode(
+  env: AutoRoutingModeEnv,
+  owner: { userId: string; organizationId: string | null }
+): Promise<AutoRoutingMode> {
+  return (await resolveAutoRoutingMode(env, owner)).mode;
 }
 
 export async function setAutoRoutingMode(

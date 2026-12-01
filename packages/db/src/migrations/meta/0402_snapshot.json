@@ -1,6 +1,6 @@
 {
-  "id": "f56cc33b-12a3-4c9b-a197-e16beda4c883",
-  "prevId": "63665f90-feea-47e9-bedf-c51be50fea02",
+  "id": "68f0ff10-7aaf-4ab1-bfd4-621e424478c3",
+  "prevId": "62810895-141e-47db-907d-3220b282edfb",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -25078,152 +25078,6 @@
       },
       "isRLSEnabled": false
     },
-    "public.leaderboard_usage_hourly": {
-      "name": "leaderboard_usage_hourly",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "pg_catalog.gen_random_uuid()"
-        },
-        "hour_start": {
-          "name": "hour_start",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "provider": {
-          "name": "provider",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "requested_model": {
-          "name": "requested_model",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "model": {
-          "name": "model",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "inference_provider": {
-          "name": "inference_provider",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "mode": {
-          "name": "mode",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "is_user_byok": {
-          "name": "is_user_byok",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "input_tokens": {
-          "name": "input_tokens",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "output_tokens": {
-          "name": "output_tokens",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "cache_hit_tokens": {
-          "name": "cache_hit_tokens",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "cost_microdollars": {
-          "name": "cost_microdollars",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "request_count": {
-          "name": "request_count",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "error_count": {
-          "name": "error_count",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {
-        "IDX_leaderboard_usage_hourly_hour_start": {
-          "name": "IDX_leaderboard_usage_hourly_hour_start",
-          "columns": [
-            {
-              "expression": "hour_start",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.leaderboard_usage_hours": {
-      "name": "leaderboard_usage_hours",
-      "schema": "",
-      "columns": {
-        "hour_start": {
-          "name": "hour_start",
-          "type": "timestamp with time zone",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "rows": {
-          "name": "rows",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "built_at": {
-          "name": "built_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.magic_link_tokens": {
       "name": "magic_link_tokens",
       "schema": "",
@@ -30713,12 +30567,6 @@
         "hosted_domain": {
           "name": "hosted_domain",
           "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "uts_import_handoff_id": {
-          "name": "uts_import_handoff_id",
-          "type": "uuid",
           "primaryKey": false,
           "notNull": false
         },

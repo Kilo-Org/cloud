@@ -80,7 +80,7 @@ const eligibleModels = [
   'anthropic/claude-sonnet-5.5',
   'anthropic/claude-haiku-5.5',
   'anthropic/claude-fable-5.1',
-  'bedrock-byok/global.anthropic.claude-sonnet-5-5',
+  'private-a1b2c3d4e5/global.anthropic.claude-sonnet-5-5',
   'claude-haiku-5-5@20261005',
   'anthropic/claude-fable-5.2',
   'anthropic/claude-sonnet-5.6',
@@ -90,8 +90,8 @@ const eligibleModels = [
   'anthropic/claude-newfamily-6',
   'anthropic/claude-opus-latest',
   '~anthropic/claude-sonnet-latest',
-  'bedrock-byok/global.anthropic.claude-sonnet-latest',
-  'vertex-byok/claude-sonnet-latest',
+  'private-a1b2c3d4e5/global.anthropic.claude-sonnet-latest',
+  'private-a1b2c3d4e5/claude-sonnet-latest',
 ];
 
 describe('dropThinkingBlocksOnPrefixMismatch', () => {

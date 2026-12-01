@@ -77,6 +77,7 @@ type SyncCommon = Caller & { operationId: string; actor: string; sourceVersion: 
 export type EmailSyncInput = SyncCommon & {
   subject: string;
   primaryEmail: string;
+  move?: 'unconfirmed';
   revokeEmailAccess?: boolean;
 };
 export type MembershipSyncInput = SyncCommon & {
@@ -95,8 +96,19 @@ export type SsoOrganizationSyncInput = SyncCommon & {
 export type CredentialRemovalInput = Caller & { request: CredentialRemovalRequest };
 
 export type SyncRow =
-  | { outcome: 'applied' | 'already_applied' | 'no_subject'; feedEntries: FeedEntry[] }
-  | { outcome: 'refused'; error: 'credential_recovery_required'; feedEntries: FeedEntry[] }
+  | {
+      outcome: 'applied' | 'already_applied' | 'no_subject';
+      feedEntries: FeedEntry[];
+      mailboxAction?: 'confirm_with_existing_method';
+      mailboxMove?: 'unconfirmed';
+    }
+  | {
+      outcome: 'refused';
+      error: 'credential_recovery_required';
+      feedEntries: FeedEntry[];
+      mailboxAction?: 'assisted_recovery';
+      mailboxMove?: 'unconfirmed';
+    }
   | {
       outcome: 'retry_later';
       error: 'connection_conflict' | 'domain_conflict' | 'email_taken';
@@ -180,7 +192,17 @@ const CredentialRemovalRowSchema = z.discriminatedUnion('outcome', [
 ]);
 
 const EmailRowSchema = z.union([
-  CredentialRemovalRowSchema,
+  MembershipRowSchema.extend({
+    mailbox_action: z.literal('confirm_with_existing_method').nullable(),
+    mailbox_move: z.literal('unconfirmed').nullable(),
+  }),
+  z.object({
+    outcome: z.literal('refused'),
+    error: z.literal('credential_recovery_required'),
+    feed_entries: StatementFeedEntriesSchema,
+    mailbox_action: z.literal('assisted_recovery').nullable(),
+    mailbox_move: z.literal('unconfirmed').nullable(),
+  }),
   z.object({ outcome: z.literal('retry_later'), error: z.literal('email_taken') }),
 ]);
 
@@ -275,7 +297,9 @@ export function identityStoreSubjects(
 
     async syncPrimaryEmail(input) {
       const row = await one(
-        'SELECT result.outcome, result.error, result.feed_entries FROM uts.sync_primary_email($1, $2, $3, $4, $5, $6, $7, $8) AS result',
+        input.move === 'unconfirmed'
+          ? 'SELECT result.outcome, result.error, result.feed_entries, result.mailbox_action, result.mailbox_move FROM uts.sync_unconfirmed_mailbox_move($1, $2, $3, $4, $5, $6, $7, $8) AS result'
+          : 'SELECT result.outcome, result.error, result.feed_entries, NULL::text AS mailbox_action, NULL::text AS mailbox_move FROM uts.sync_primary_email($1, $2, $3, $4, $5, $6, $7, $8) AS result',
         [
           input.environment,
           input.operationId,
@@ -292,9 +316,20 @@ export function identityStoreSubjects(
         case 'retry_later':
           return row;
         case 'refused':
-          return { outcome: row.outcome, error: row.error, feedEntries: row.feed_entries };
+          return {
+            outcome: row.outcome,
+            error: row.error,
+            feedEntries: row.feed_entries,
+            ...(row.mailbox_action === null ? {} : { mailboxAction: row.mailbox_action }),
+            ...(row.mailbox_move === null ? {} : { mailboxMove: row.mailbox_move }),
+          };
         default:
-          return { outcome: row.outcome, feedEntries: row.feed_entries };
+          return {
+            outcome: row.outcome,
+            feedEntries: row.feed_entries,
+            ...(row.mailbox_action === null ? {} : { mailboxAction: row.mailbox_action }),
+            ...(row.mailbox_move === null ? {} : { mailboxMove: row.mailbox_move }),
+          };
       }
     },
 

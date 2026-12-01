@@ -56,10 +56,13 @@ const RoutingRecordCandidateSchema = z.object({
  * `false` even when the engine serves it at a different reasoning variant. It is null when there
  * was no incumbent: the session's first pick, or one whose stored state expired.
  *
- * `mode`, `freshPick` and `candidates` describe the engine's fresh ranking for this decision.
- * `freshPick` is that ranking's winner; the decision's model or variant differs from it when the
- * decision kept the incumbent (`sticky`). A `sticky` label source ranks the stored route with no
- * confidence, so its `override` is never `low_confidence`.
+ * `candidates` is the first `MAX_ROUTING_RECORD_CANDIDATES` entries in engine order after
+ * eligibility filters, variant mapping and any request repricing. `candidateCount` is that full
+ * set's size before the reporting cap. The list is not re-sorted by the effective mode
+ * (`mode.effective`): `best_accuracy` and `cheapest` choose across the full set, so their
+ * `freshPick` may be outside the reported prefix. A kept incumbent may also be outside it;
+ * the decision's model and variant remain authoritative for the chosen pair. A `sticky` label
+ * source ranks the stored route with no confidence, so its `override` is never `low_confidence`.
  */
 export const AutoRoutingRecordSchema = z.object({
   labelSource: AutoRoutingLabelSourceSchema,
@@ -84,10 +87,22 @@ export type AutoRoutingRecord = z.infer<typeof AutoRoutingRecordSchema>;
 
 const unknownWhenInvalid = <T extends z.ZodType>(schema: T) => schema.nullable().catch(null);
 
+const ConsumerRoutingCandidatesSchema = z
+  .array(unknownWhenInvalid(RoutingRecordCandidateSchema))
+  .max(MAX_ROUTING_RECORD_CANDIDATES)
+  .transform(entries => {
+    const valid = entries.filter(entry => entry !== null);
+    return entries.length > 0 && valid.length === 0 ? null : valid;
+  });
+
 /**
  * How a consumer reads the record: each missing or invalid field becomes unknown on its own, and
  * a record that is not an object reads as `undefined`, like a missing one. A record can therefore
  * never reject the decision around it or change routing.
+ * Within a bounded candidate array, malformed entries are omitted and valid siblings retain
+ * their order. Over-limit arrays and nonempty arrays with no valid entries read as null, as do
+ * missing, null or non-array values. An explicit empty array stays empty. Recovery never changes
+ * `candidateCount`, which describes the engine's full set rather than this partial report.
  */
 export const OptionalAutoRoutingRecordSchema = z
   .object({
@@ -107,9 +122,7 @@ export const OptionalAutoRoutingRecordSchema = z
         variant: unknownWhenInvalid(z.string().min(1)),
       })
     ),
-    candidates: unknownWhenInvalid(
-      z.array(RoutingRecordCandidateSchema).max(MAX_ROUTING_RECORD_CANDIDATES)
-    ),
+    candidates: unknownWhenInvalid(ConsumerRoutingCandidatesSchema),
     candidateCount: unknownWhenInvalid(z.number().int().nonnegative()),
   })
   .optional()

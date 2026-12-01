@@ -966,6 +966,23 @@ provider, SSO or email sign-in ends in a browser session (`__Host-uts_session`, 
 returns to the page that offered it, so an authorization request then issues its code
 (`src/signin/handoff.ts`).
 
+With `UTS_GUIDED_ACCOUNT_MIGRATION=on`, a verified sign-in with an unknown subject offers **Use
+previous sign-in** at the configured `UTS_GUIDED_WEB_ORIGIN`. It does not create an account or
+attach a method by email. Existing methods and the signed-in confirmation for adding a method
+keep working. Account creation remains an explicit choice on Web during the overlap. Leave the
+flag unset until Web is ready to guide returning users and is the only enrollment authority,
+including for addresses already present only in UTS. An absent or invalid Web origin does not
+restore automatic account creation.
+
+For reconnects, Web authenticates the account before it requests a guided attempt. Only the Web
+workload can start a reconnect, retrieve the observation, and authorize a return to a pending
+sign-in. The callback sends a receipt only in a POST body; Web may retry that receipt while the
+attempt is active. Each pending sign-in has its own short-lived browser cookie and opaque selector.
+After import, a Web form POST with the exact browser cookie and completion capability returns to
+that sign-in once; a top-level GET cannot spend it. Web never supplies the client's redirect.
+WorkOS reconnects require a single synced active connection for the same organization and a
+verified company domain; Web checks that the account is still a member before import.
+
 In production the passkey's relying-party id is the app host (`WEBAUTHN_RP_ID`), so on the issuer
 host a passkey ceremony needs the browser's WebAuthn related-origin support (design 5.14). Staging
 uses its own passkey domain, the issuer host itself, so its ceremonies need no related origin. The
@@ -1181,6 +1198,10 @@ and no usable bundle it is not offered and its routes answer 503 with `Retry-Aft
 | Anthropic | `SIGNIN_ANTHROPIC_CLIENT_ID`, `SIGNIN_ANTHROPIC_ASSERTION_{AUDIENCE,ISSUER,SUBJECT,KEY_ID}` | `SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY` (P-256) |
 | WorkOS SSO | `SIGNIN_WORKOS_CLIENT_ID` | `SIGNIN_WORKOS_API_KEY` |
 | Email | `UTS_MAILGUN_DOMAIN` (the sending domain), `UTS_MAIL_FROM` (`Name <local@domain>` on that domain), `UTS_TURNSTILE_SITE_KEY`; outside production also `UTS_MAIL_ALLOWED_RECIPIENTS` | `SIGNIN_EMAIL_HASH_KEY` (32 bytes, base64url), `UTS_MAILGUN_SENDING_KEY` (a Domain Sending Key: messages on that domain only), `UTS_TURNSTILE_SECRET_KEY` |
+
+Apple is off unless `SIGNIN_APPLE_ENABLED` is exactly `true`. While off, it is not listed on the
+sign-in page and its start and callback routes return 404, even if all credentials are present.
+Production configures the credentials with this switch off.
 
 The five mail settings (`UTS_MAILGUN_SENDING_KEY`, `UTS_MAILGUN_DOMAIN`, `UTS_MAIL_FROM`,
 `UTS_TURNSTILE_SITE_KEY`, `UTS_TURNSTILE_SECRET_KEY`) are one switch for the sign-in mail and the

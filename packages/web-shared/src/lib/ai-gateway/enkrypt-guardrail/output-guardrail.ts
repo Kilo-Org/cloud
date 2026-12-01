@@ -453,9 +453,9 @@ export async function guardEnkryptOutput({
           });
         }
       })();
-      // The call counts are written as soon as the scan finishes, rather than after the usage
-      // records, so a slow usage write never hides the calls from the rate limit.
-      after(scanned.then(calls.flush));
+      // The call counts are written as each call starts; this keeps the function alive until they
+      // are.
+      after(scanned.then(calls.written));
       const logged = scanned.then(records => recordOutputUsageRecords(records ?? []));
       after(logged);
       captureRequestLogs?.(async (shouldCaptureResponse = true) => {
@@ -548,7 +548,7 @@ export async function guardEnkryptOutput({
     };
   })();
   const scansFinished = scanned.then(({ usageRecords }) => usageRecords);
-  after(scansFinished.then(calls.flush, calls.flush));
+  after(scansFinished.then(calls.written, calls.written));
   const recorded = scansFinished.then(recordOutputUsageRecords);
   after(recorded);
   captureRequestLogs?.(async (shouldCaptureResponse = true) => {

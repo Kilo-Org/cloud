@@ -2,6 +2,7 @@ import { setImmediate as flushPromises } from 'node:timers/promises';
 import {
   countEnkryptCalls,
   createEnkryptCallRateLimiter,
+  createEnkryptCallRecorder,
   ENKRYPT_CALL_COUNT_TTL_SECONDS,
   ENKRYPT_CALL_RATE_REFRESH_MS,
   ENKRYPT_CALL_COUNT_WINDOW_MINUTES,
@@ -143,32 +144,72 @@ describe('Enkrypt call counter', () => {
     expect(getRedisClient).not.toHaveBeenCalled();
   });
 
-  it('counts each fetch in the minute it starts, and writes them all on flush', async () => {
-    jest.useFakeTimers({ now: NOW, doNotFake: ['queueMicrotask', 'nextTick'] });
+  it('writes calls as they start, batching those of a tick and those during a write', async () => {
     const { store, counts, pipelines } = memoryStore();
-    const response = new Response('{}');
-    const baseFetch = jest.fn(async () => response);
-    const counter = countEnkryptCalls(baseFetch as unknown as typeof fetch, store);
+    const exec = Promise.withResolvers<void>();
+    const pipeline = store.pipeline.bind(store);
+    let held = true;
+    store.pipeline = () => {
+      const commands = pipeline();
+      return {
+        ...commands,
+        exec: async () => {
+          if (held) await exec.promise;
+          return commands.exec();
+        },
+      };
+    };
+    const recorder = createEnkryptCallRecorder(store, { recorded: () => {} });
 
-    await expect(counter.fetch(DETECT_URL, { method: 'POST' })).resolves.toBe(response);
-    await counter.fetch(DETECT_URL, { method: 'POST' });
-    jest.setSystemTime(NOW + MINUTE);
-    await counter.fetch(DETECT_URL, { method: 'POST' });
-    expect(pipelines()).toBe(0);
-
-    await counter.flush();
-    expect(baseFetch).toHaveBeenCalledTimes(3);
+    const first = recorder.add(MINUTE_OF_NOW);
+    expect(recorder.add(MINUTE_OF_NOW)).toBe(first);
+    await flushPromises();
     expect(pipelines()).toBe(1);
+
+    // Calls that start while the first write is in flight wait for the next one.
+    const second = recorder.add(MINUTE_OF_NOW);
+    expect(recorder.add(MINUTE_OF_NOW + 1)).toBe(second);
+    await flushPromises();
+    expect(pipelines()).toBe(1);
+
+    held = false;
+    exec.resolve();
+    await Promise.all([first, second]);
+    expect(pipelines()).toBe(2);
     expect(Object.fromEntries(counts)).toEqual({
-      [`enkrypt:calls:v1:${MINUTE_OF_NOW}`]: 2,
+      [`enkrypt:calls:v1:${MINUTE_OF_NOW}`]: 3,
       [`enkrypt:calls:v1:${MINUTE_OF_NOW + 1}`]: 1,
     });
+  });
 
-    await counter.flush();
-    expect(pipelines()).toBe(1);
+  it('counts each fetch in the minute it starts, and resolves once their writes settled', async () => {
+    jest.useFakeTimers({ now: NOW, doNotFake: ['queueMicrotask', 'nextTick', 'setImmediate'] });
+    const added: number[] = [];
+    const write = Promise.withResolvers<void>();
+    const recorder = {
+      add: (minute: number) => {
+        added.push(minute);
+        return write.promise;
+      },
+    };
+    const response = new Response('{}');
+    const baseFetch = jest.fn(async () => response);
+    const counter = countEnkryptCalls(baseFetch as unknown as typeof fetch, recorder);
+
+    await expect(counter.written()).resolves.toBeUndefined();
+    await expect(counter.fetch(DETECT_URL, { method: 'POST' })).resolves.toBe(response);
+    jest.setSystemTime(NOW + MINUTE);
     await counter.fetch(DETECT_URL, { method: 'POST' });
-    await counter.flush();
-    expect(counts.get(`enkrypt:calls:v1:${MINUTE_OF_NOW + 1}`)).toBe(2);
+    expect(baseFetch).toHaveBeenCalledTimes(2);
+    expect(added).toEqual([MINUTE_OF_NOW, MINUTE_OF_NOW + 1]);
+
+    let written = false;
+    void counter.written().then(() => (written = true));
+    await flushPromises();
+    expect(written).toBe(false);
+    write.resolve();
+    await flushPromises();
+    expect(written).toBe(true);
   });
 
   it('returns the complete minutes before the current one, oldest first, zero when empty', async () => {
@@ -388,18 +429,21 @@ describe('Enkrypt call rate limiter', () => {
   });
 });
 
-it('does not include the malformed Redis URL in refresh or flush warnings', async () => {
+it('does not include the malformed Redis URL in refresh or write warnings', async () => {
   const url = 'not-a-redis-url/fixture-token';
   const buildClient = async () => new Redis({ url, token: 'fixture-redis-token' });
   jest.mocked(getRedisClient).mockImplementationOnce(buildClient);
   jest.mocked(getDeferredRedisClient).mockImplementationOnce(buildClient);
   const limiter = createEnkryptCallRateLimiter(undefined, () => NOW);
-  const counter = countEnkryptCalls(async () => new Response(), undefined, limiter);
+  const counter = countEnkryptCalls(
+    async () => new Response(),
+    createEnkryptCallRecorder(undefined, limiter)
+  );
 
   expect(limiter.tryAcquire(2)).toBe(true);
   await flushPromises();
   await counter.fetch(DETECT_URL);
-  await counter.flush();
+  await counter.written();
 
   expect(jest.mocked(warnExceptInTest).mock.calls).toEqual([
     ['[enkrypt-guardrail] call rate count read failed; using the last count'],
@@ -407,33 +451,46 @@ it('does not include the malformed Redis URL in refresh or flush warnings', asyn
   ]);
 });
 
-describe('Enkrypt call counter and rate limiter', () => {
+describe('Enkrypt call recorder and rate limiter', () => {
   it('tells the limiter about calls only once their counts are written', async () => {
-    jest.useFakeTimers({ now: NOW, doNotFake: ['queueMicrotask', 'nextTick'] });
     const limiter = { recorded: jest.fn() };
-    const baseFetch = jest.fn(async () => new Response('{}'));
     const { store } = memoryStore();
-    const counter = countEnkryptCalls(baseFetch as unknown as typeof fetch, store, limiter);
-    await counter.fetch('https://enkrypt.invalid');
-    await counter.flush();
-    expect(limiter.recorded).toHaveBeenCalledWith(new Map([[MINUTE_OF_NOW, 1]]));
+    const recorder = createEnkryptCallRecorder(store, limiter);
+    void recorder.add(MINUTE_OF_NOW);
+    await recorder.add(MINUTE_OF_NOW);
+    expect(limiter.recorded).toHaveBeenCalledWith(new Map([[MINUTE_OF_NOW, 2]]));
 
-    const failing: EnkryptCallCountStore = {
+    let down = true;
+    const flaky: EnkryptCallCountStore = {
       ...store,
-      pipeline: () => ({
-        incrby: () => {},
-        expire: () => {},
-        exec: () => Promise.reject(new Error('redis down')),
-      }),
+      pipeline: () => {
+        const commands = store.pipeline();
+        return {
+          ...commands,
+          exec: () => (down ? Promise.reject(new Error('redis down')) : commands.exec()),
+        };
+      },
     };
-    const failingCounter = countEnkryptCalls(
-      baseFetch as unknown as typeof fetch,
-      failing,
-      limiter
-    );
-    await failingCounter.fetch('https://enkrypt.invalid');
-    await failingCounter.flush();
+    const flakyRecorder = createEnkryptCallRecorder(flaky, limiter);
+    await expect(flakyRecorder.add(MINUTE_OF_NOW)).resolves.toBeUndefined();
     expect(limiter.recorded).toHaveBeenCalledTimes(1);
-    jest.useRealTimers();
+
+    // A failed write does not hold back the next one.
+    down = false;
+    await flakyRecorder.add(MINUTE_OF_NOW);
+    expect(limiter.recorded).toHaveBeenLastCalledWith(new Map([[MINUTE_OF_NOW, 1]]));
+  });
+
+  it('keeps writing after a write rejects unexpectedly', async () => {
+    const { store, counts } = memoryStore();
+    const recorded = jest.fn().mockImplementationOnce(() => {
+      throw new Error('unexpected');
+    });
+    const recorder = createEnkryptCallRecorder(store, { recorded });
+
+    await expect(recorder.add(MINUTE_OF_NOW)).resolves.toBeUndefined();
+    await recorder.add(MINUTE_OF_NOW);
+    expect(recorded).toHaveBeenCalledTimes(2);
+    expect(counts.get(enkryptCallsMinuteRedisKey(MINUTE_OF_NOW))).toBe(2);
   });
 });

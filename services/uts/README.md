@@ -1445,8 +1445,8 @@ without committing the pin. Check the account, confirm the target, and choose **
 Web reads the account, linked identities and passkeys in one snapshot. It refuses accounts
 pending deletion, SSO-managed accounts and unsupported credential snapshots, including any
 account without a linked identity that verified the exact primary mailbox. Google proves a mailbox
-only for Gmail or when the linked credential carries a hosted-domain claim. Only Google, GitHub,
-GitLab, Discord and verified email identities have a known common subject format for this canary;
+only for Gmail or when the linked credential carries a hosted-domain claim. By default only
+Google, GitHub, GitLab, Discord and verified email identities retain their existing import rules;
 an account with any other identity is refused, not partially imported.
 It uses the Web user's `updated_at` in epoch milliseconds as the source version. No sync scope
 or background sender is granted; do not use this canary for a broader rollout or to reconcile a
@@ -1462,6 +1462,26 @@ undo an import already committed or revoke a canary token. Revoke any canary cre
 review an existing imported account separately; do not delete or merge a conflicting account as
 part of rollback. The STS grants and UTS caller admission can be reverted independently to close
 the service paths as well.
+
+**Provider continuity.** Keep the Web `UTS_ACCOUNT_IMPORT_PROVIDERS` approval list and UTS
+`UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS` unset until the exact production registrations have
+approved, recorded owned-account evidence of subject equality. The second setting is a JSON
+object keyed by `apple`, `anthropic` (Web calls it `claude`), `openai`, `anaconda`, or `gitlab`.
+Each entry names `sourceEnvironment: "production"`, an `evidence` reference to the reviewed record,
+and the `legacy` and `uts` registrations, each `{ issuer, clientId, teamId }` (`teamId` is `null`
+except for Apple). The entry's `basis` must be `same_registration` for Apple (same team, Services
+ID and app grouping) or Claude (same app and issuer), `public_oidc_subject` for OpenAI and
+Anaconda (equal public `sub` on distinct clients), or `gitlab_rest_id_equals_oidc_sub` for GitLab
+(same decimal REST ID and OIDC `sub` on distinct clients). Client IDs alone are not evidence.
+GitLab REST email does not prove a mailbox; another method must still verify the primary email.
+
+The production Web service reads the current pair over an authenticated `uts:accounts.import`
+request. It requires an accepted production-origin legacy observation from the exact legacy
+registration. UTS compares the supplied pair to its own parsed sign-in registration again before
+writing; a change or missing scope returns `provider_continuity_mismatch` and writes nothing.
+An unset GitLab entry leaves its original import path unchanged. A `gitlab: null` attestation
+entry refuses that path without authorizing a new one. No setting bypasses the canary or bulk
+readiness restriction.
 
 **Bulk import receiver.** A production import outside the canary remains refused. Setting
 `UTS_ACCOUNT_IMPORT_BULK_RECEIVER=on` does not bypass the pin: the receiver reports

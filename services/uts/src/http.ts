@@ -31,6 +31,7 @@ import { noticeEmailTransport, platformFetch } from './signin/email/delivery';
 import type { SignInMailer } from './signin/email/mailer';
 import { mailSettingsFor } from './signin/providers/config';
 import { subjectDeps } from './subjects/deps';
+import { importContinuityFor } from './subjects/import-continuity';
 import { handleInternalRequest } from './subjects/routes';
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
 import type { MetadataFetcher } from './third-party/metadata';
@@ -225,12 +226,14 @@ export async function handleRequest(
     environment: config.environment,
     appUserId: env.UTS_ACCOUNT_IMPORT_CANARY_ID ?? null,
   };
+  const importContinuity = importContinuityFor(env, config, secrets);
   const internal = await handleInternalRequest(request, pathname, {
     authoritySyncEnabled: env.UTS_AUTHORITY_SYNC_MODE === 'on',
     bulkImportEnabled: env.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on',
     serviceTokens: mint.serviceTokens,
     canary,
-    subjects: subjectDeps(env, ctx, config),
+    subjects: subjectDeps(env, ctx, config, importContinuity),
+    readImportContinuity: importContinuity.read,
   });
   if (internal !== null) return internal;
   const replica = env.IDENTITY_STORE_REPLICA;

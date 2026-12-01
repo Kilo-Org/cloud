@@ -1,4 +1,8 @@
 import {
+  AccountImportContinuitySchema,
+  UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
+} from './account-import-continuity';
+import {
   AccountCheckAnswerSchema,
   AccountImportAnswerSchema,
   AccountImportRequestSchema,
@@ -98,6 +102,12 @@ export function createUtsAccountOperator({
 
   return {
     deliverAccountImport,
+    async readImportContinuity(this: void) {
+      const response = await send(UTS_ACCOUNT_IMPORT_CONTINUITY_PATH, UTS_ACCOUNT_IMPORT_SCOPE, {});
+      return response?.status === 200
+        ? (AccountImportContinuitySchema.safeParse(response.body).data ?? null)
+        : null;
+    },
     async importAccount(snapshot: AccountImportRequest) {
       return (await deliverAccountImport(snapshot)).result;
     },

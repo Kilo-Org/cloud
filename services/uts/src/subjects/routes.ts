@@ -1,4 +1,5 @@
 import {
+  type AccountImportContinuity,
   AccountImportRequestSchema,
   AppEventsAckRequestSchema,
   AppEventsReadRequestSchema,
@@ -8,6 +9,7 @@ import {
   type SubjectOperationAnswer,
   type SubjectOperationResult,
   SubjectOperationSchema,
+  UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_APP_EVENTS_ACK_PATH,
@@ -56,11 +58,13 @@ export type InternalDeps = {
   canary: AccountCanary;
   /** Null until the environment binds its identity store. */
   subjects: SubjectDeps | null;
+  readImportContinuity?: () => Promise<AccountImportContinuity>;
 };
 
 type Route =
   | { kind: 'operation'; operation: SubjectOperation }
   | { kind: 'import' }
+  | { kind: 'import_continuity' }
   | { kind: 'authority'; authority: AuthorityKind }
   | { kind: 'events_read' }
   | { kind: 'events_ack' };
@@ -79,6 +83,7 @@ function routeOf(pathname: string): Route | null {
     return authority.success ? { kind: 'authority', authority: authority.data } : null;
   }
   if (pathname === UTS_ACCOUNT_IMPORT_PATH) return { kind: 'import' };
+  if (pathname === UTS_ACCOUNT_IMPORT_CONTINUITY_PATH) return { kind: 'import_continuity' };
   if (pathname === UTS_APP_EVENTS_READ_PATH) return { kind: 'events_read' };
   if (pathname === UTS_APP_EVENTS_ACK_PATH) return { kind: 'events_ack' };
   return null;
@@ -89,6 +94,7 @@ function scopeOf(route: Route): string {
     case 'operation':
       return UTS_SUBJECT_OPERATIONS[route.operation].scope;
     case 'import':
+    case 'import_continuity':
       return UTS_ACCOUNT_IMPORT_SCOPE;
     case 'authority':
       return UTS_AUTHORITY_SCOPE;
@@ -180,7 +186,7 @@ function eventsResponse(result: AppEventsResult): Response {
   }
 }
 
-type RoutedRoute = Exclude<Route, { kind: 'import' }>;
+type RoutedRoute = Exclude<Route, { kind: 'import' | 'import_continuity' }>;
 
 async function routeResponse(
   route: RoutedRoute,
@@ -250,8 +256,20 @@ export async function handleInternalRequest(
   }
   const workloads: readonly string[] = UTS_INTERNAL_WORKLOADS;
   if (!workloads.includes(check.workload)) return workloadRefused(scope, check.workload);
-  if (deps.subjects === null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
   const body: unknown = await request.json().catch(() => undefined);
+  if (route.kind === 'import_continuity') {
+    if (
+      typeof body !== 'object' ||
+      body === null ||
+      Array.isArray(body) ||
+      Object.keys(body).length !== 0
+    ) {
+      return invalidRequest();
+    }
+    if (deps.readImportContinuity === undefined) return unavailable(NO_VERIFIER_RETRY_SECONDS);
+    return jsonResponse(await deps.readImportContinuity(), 200, { 'Cache-Control': 'no-store' });
+  }
+  if (deps.subjects === null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
   if (route.kind === 'import') {
     const parsed = AccountImportRequestSchema.safeParse(body);
     if (!parsed.success) return invalidRequest();

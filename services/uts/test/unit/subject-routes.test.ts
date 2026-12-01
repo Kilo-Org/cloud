@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import {
   type AppUserCreatedEvent,
   SubjectOperationAnswerSchema,
+  UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
+  UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_SUBJECT_OPERATIONS,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
@@ -139,6 +141,27 @@ async function call(request: Request, routeDeps: InternalDeps) {
     body: await response.json(),
   };
 }
+
+it('only reads receiver continuity for a scoped Web workload without caller-supplied registration', async () => {
+  const path = UTS_ACCOUNT_IMPORT_CONTINUITY_PATH;
+  const read = vi.fn(async () => ({ openai: { status: 'unattested' as const } }));
+  const routeDeps = { ...deps(), subjects: null, readImportContinuity: read };
+  expect((await call(post(path, {}, null), routeDeps)).status).toBe(401);
+  expect((await call(post(path, {}, REVOKE), routeDeps)).status).toBe(403);
+  expect((await call(post(path, {}, `other ${UTS_ACCOUNT_IMPORT_SCOPE}`), routeDeps)).status).toBe(
+    403
+  );
+  const web = `web ${UTS_ACCOUNT_IMPORT_SCOPE}`;
+  expect(
+    (await call(post(path, { provider: 'openai', clientId: 'caller-choice' }, web), routeDeps))
+      .status
+  ).toBe(400);
+  expect(read).not.toHaveBeenCalled();
+  const response = await handleInternalRequest(post(path, {}, web), path, routeDeps);
+  expect(response?.headers.get('Cache-Control')).toBe('no-store');
+  expect(await response?.json()).toEqual({ openai: { status: 'unattested' } });
+  expect(read).toHaveBeenCalledTimes(1);
+});
 
 describe('admission', () => {
   it('leaves other paths to the next handler and takes POST only', async () => {

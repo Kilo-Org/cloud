@@ -1,3 +1,4 @@
+import { importContinuityProvider } from '@kilocode/uts-contracts';
 import type {
   AccountImportRequest,
   AppUserCreatedEvent,
@@ -7,6 +8,7 @@ import type {
 import { z } from 'zod';
 import type { IdentityStore } from '../db/client';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
+import type { ImportContinuity } from './import-continuity';
 
 /**
  * The identity-import, authority-sync and subject-operation statements (migration
@@ -54,7 +56,8 @@ export type ImportRow =
         | 'identity_taken'
         | 'email_taken'
         | 'passkey_taken'
-        | 'sso_authority_mismatch';
+        | 'sso_authority_mismatch'
+        | 'provider_continuity_mismatch';
     };
 
 type SyncCommon = Caller & { operationId: string; actor: string; sourceVersion: number };
@@ -151,7 +154,10 @@ const AppEventRowSchema = z.object({
 const CountSchema = z.object({ acknowledged: z.number().int().nonnegative() });
 
 /** Every subject statement over one identity-store connection. */
-export function identityStoreSubjects(store: IdentityStore): SubjectStore {
+export function identityStoreSubjects(
+  store: IdentityStore,
+  continuity?: ImportContinuity
+): SubjectStore {
   async function one<Row extends z.ZodType>(
     text: string,
     values: readonly unknown[],
@@ -190,6 +196,15 @@ export function identityStoreSubjects(store: IdentityStore): SubjectStore {
     },
 
     async importAccount({ environment, workload, request, rpId }) {
+      const admitted = continuity
+        ? await continuity.admits(request)
+        : !request.verified_identities.some(
+            identity =>
+              identity.continuity !== undefined ||
+              (environment === 'production' &&
+                importContinuityProvider(identity.provider) !== undefined)
+          );
+      if (!admitted) return { outcome: 'refused', error: 'provider_continuity_mismatch' };
       return await one(
         'SELECT result.outcome, result.error FROM uts.import_account($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) AS result',
         [

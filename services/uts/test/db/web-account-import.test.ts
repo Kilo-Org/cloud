@@ -1,6 +1,9 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { STS_ISSUERS, serviceSubject } from '@kilocode/sts-contracts';
 import {
+  type ImportContinuityAttestation,
+  type ImportContinuityProvider,
+  UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
   UTS_ACCOUNT_CHECK_SCOPE,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_ENDPOINTS,
@@ -12,6 +15,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { handleAccountCheckRequest, replicaAccountCheck } from '../../src/account/check';
 import { IdentityStore } from '../../src/db/client';
 import type { UtsConfig } from '../../src/env';
+import { importContinuityFor } from '../../src/subjects/import-continuity';
 import { deployedStsCallers, resetStsCallerVerifier } from '../../src/sts-callers';
 import { handleInternalRequest } from '../../src/subjects/routes';
 import type { SubjectDeps } from '../../src/subjects/operations';
@@ -27,9 +31,9 @@ afterAll(async () => {
   await database.drop();
 });
 
-it('imports one exact Web subject and refuses email/provider collisions without merging', async () => {
+it('imports exact Web subjects, refuses collisions and rechecks live provider pairs before SQL', async () => {
   const owner = await database.connectAsOwner();
-  const store = identityStoreSubjects(new IdentityStore(await database.connect('uts_app_a')));
+  const identityStore = new IdentityStore(await database.connect('uts_app_a'));
   const context: ExecutionContext = { waitUntil() {}, passThroughOnException() {}, props: {} };
   const kid = 'local-import-test';
   const key = await generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true });
@@ -42,6 +46,33 @@ it('imports one exact Web subject and refuses email/provider collisions without 
     managerBaseUrl: null,
     loginRotation: { status: 'off' },
   };
+  const vars = {
+    SIGNIN_OPENAI_CLIENT_ID: 'fixture-openai-uts',
+    SIGNIN_ANACONDA_CLIENT_ID: 'fixture-anaconda-uts',
+    SIGNIN_GITLAB_CLIENT_ID: 'fixture-gitlab-uts',
+    SIGNIN_APPLE_CLIENT_ID: 'fixture-apple-services',
+    SIGNIN_APPLE_TEAM_ID: 'fixture-team',
+    SIGNIN_APPLE_KEY_ID: 'fixture-key',
+    SIGNIN_ANTHROPIC_CLIENT_ID: 'fixture-claude',
+    SIGNIN_ANTHROPIC_ASSERTION_AUDIENCE: 'fixture-audience',
+    SIGNIN_ANTHROPIC_ASSERTION_ISSUER: 'fixture-assertion-issuer',
+    SIGNIN_ANTHROPIC_ASSERTION_SUBJECT: 'fixture-assertion-subject',
+    SIGNIN_ANTHROPIC_ASSERTION_KEY_ID: 'fixture-key',
+  };
+  const makeContinuity = (
+    extra: Partial<typeof vars> & { UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS?: string } = {}
+  ) =>
+    importContinuityFor({ ...vars, ...extra }, config, async () => ({
+      status: 'read',
+      values: {
+        SIGNIN_OPENAI_CLIENT_SECRET: 'fixture-secret',
+        SIGNIN_ANACONDA_CLIENT_SECRET: 'fixture-secret',
+        SIGNIN_GITLAB_CLIENT_SECRET: 'fixture-secret',
+        SIGNIN_APPLE_PRIVATE_KEY: 'fixture-key',
+        SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY: 'fixture-key',
+      },
+    }));
+  let continuity = makeContinuity();
   // The production canary both routes enforce; each scenario below sets its one id.
   const canary = { environment: 'production' as const, appUserId: null as string | null };
   const { serviceTokens } = deployedStsCallers(config, context, () => async () => ({
@@ -52,7 +83,7 @@ it('imports one exact Web subject and refuses email/provider collisions without 
   const subjects: SubjectDeps = {
     environment: config.environment,
     rpId: config.relyingParty.rpId,
-    subjects: work => work(store),
+    subjects: work => work(identityStoreSubjects(identityStore, continuity)),
     publish: async () => {
       throw new Error('An account import must not publish revocations');
     },
@@ -101,6 +132,7 @@ it('imports one exact Web subject and refuses email/provider collisions without 
         serviceTokens,
         canary,
         subjects,
+        readImportContinuity: continuity.read,
       });
       if (imported === null) throw new Error('No UTS test route matched');
       lastStatus = imported.status;
@@ -218,4 +250,202 @@ it('imports one exact Web subject and refuses email/provider collisions without 
     UTS_ACCOUNT_IMPORT_SCOPE,
     UTS_ACCOUNT_CHECK_SCOPE,
   ]);
+
+  const fixtureProviders = [
+    [
+      'openai',
+      'https://auth.openai.com',
+      'fixture-openai-web',
+      vars.SIGNIN_OPENAI_CLIENT_ID,
+      'public-openai',
+      null,
+    ],
+    [
+      'anaconda',
+      'https://auth.anaconda.com/api/auth',
+      'fixture-anaconda-web',
+      vars.SIGNIN_ANACONDA_CLIENT_ID,
+      'public-anaconda',
+      null,
+    ],
+    [
+      'gitlab',
+      'https://gitlab.com',
+      'fixture-gitlab-web',
+      vars.SIGNIN_GITLAB_CLIENT_ID,
+      '917',
+      null,
+    ],
+    [
+      'apple',
+      'https://appleid.apple.com',
+      vars.SIGNIN_APPLE_CLIENT_ID,
+      vars.SIGNIN_APPLE_CLIENT_ID,
+      'apple-key',
+      vars.SIGNIN_APPLE_TEAM_ID,
+    ],
+    [
+      'anthropic',
+      'https://identity.anthropic.com/users',
+      vars.SIGNIN_ANTHROPIC_CLIENT_ID,
+      vars.SIGNIN_ANTHROPIC_CLIENT_ID,
+      'claude-key',
+      null,
+    ],
+  ] as const;
+  const pairs: Partial<Record<ImportContinuityProvider, ImportContinuityAttestation>> = {};
+  for (const [provider, issuer, webClient, utsClient, , teamId] of fixtureProviders) {
+    pairs[provider] = {
+      sourceEnvironment: 'production',
+      basis:
+        provider === 'gitlab'
+          ? 'gitlab_rest_id_equals_oidc_sub'
+          : webClient === utsClient
+            ? 'same_registration'
+            : 'public_oidc_subject',
+      evidence: `fixture-${provider}`,
+      legacy: { issuer, clientId: webClient, teamId },
+      uts: { issuer, clientId: utsClient, teamId },
+    };
+  }
+  const fixtureAttestations = JSON.stringify(pairs);
+  const unauthenticated = await handleInternalRequest(
+    new Request('https://uts-import.test.invalid' + UTS_ACCOUNT_IMPORT_CONTINUITY_PATH, {
+      method: 'POST',
+      body: '{}',
+    }),
+    UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
+    {
+      authoritySyncEnabled,
+      bulkImportEnabled: false,
+      serviceTokens,
+      canary,
+      subjects,
+      readImportContinuity: continuity.read,
+    }
+  );
+  expect(unauthenticated?.status).toBe(401);
+  expect(await operator.readImportContinuity()).toMatchObject({
+    openai: { status: 'unattested' },
+    anaconda: { status: 'unattested' },
+    gitlab: { status: 'unattested' },
+  });
+
+  const denied = { outcome: 'refused', error: 'provider_continuity_mismatch' };
+  for (const [provider, , , , subject] of fixtureProviders) {
+    const pair = pairs[provider];
+    if (pair === undefined) throw new Error('fixture pair missing');
+    const id = randomUUID();
+    canary.appUserId = id;
+    const primary = `${provider}.fixture@example.test`;
+    const method = {
+      provider,
+      provider_subject: subject,
+      verified_email: null,
+      workos_connection_id: null,
+      linked_at: '2025-03-04T05:06:07.000Z',
+    };
+    const signedSnapshot = {
+      ...snapshot,
+      app_user_id: id,
+      primary_email: primary,
+      passkeys: [],
+      verified_identities: [
+        { ...method, continuity: pair },
+        {
+          ...method,
+          provider: 'email' as const,
+          provider_subject: primary,
+          verified_email: primary,
+        },
+      ],
+    };
+    continuity = makeContinuity();
+    expect(await operator.importAccount(signedSnapshot)).toEqual(denied);
+    if (provider === 'gitlab') {
+      const rawId = randomUUID();
+      const rawEmail = 'legacy.gitlab.fixture@example.test';
+      canary.appUserId = rawId;
+      const raw = {
+        ...signedSnapshot,
+        app_user_id: rawId,
+        primary_email: rawEmail,
+        verified_identities: [
+          { ...method, provider_subject: '918' },
+          {
+            ...method,
+            provider: 'email' as const,
+            provider_subject: rawEmail,
+            verified_email: rawEmail,
+          },
+        ],
+      };
+      expect(await operator.importAccount(raw)).toEqual({ outcome: 'imported' });
+      continuity = makeContinuity({ UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: '{"gitlab":null}' });
+      expect(await operator.importAccount(raw)).toEqual(denied);
+      canary.appUserId = id;
+    }
+    continuity = makeContinuity({ UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: fixtureAttestations });
+    expect((await operator.readImportContinuity())?.[provider]).toEqual({
+      status: 'attested',
+      pair,
+    });
+    expect(
+      await operator.importAccount({ ...signedSnapshot, verified_identities: [method] })
+    ).toEqual(denied);
+    expect(
+      await operator.importAccount({
+        ...signedSnapshot,
+        verified_identities: [{ ...method, continuity: pair }],
+      })
+    ).toEqual(denied);
+    if (provider === 'gitlab') {
+      continuity = makeContinuity({
+        UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: JSON.stringify({
+          ...pairs,
+          gitlab: { ...pair, basis: 'public_oidc_subject' },
+        }),
+      });
+      expect((await operator.readImportContinuity())?.gitlab).toEqual({ status: 'unattested' });
+      expect(await operator.importAccount(signedSnapshot)).toEqual(denied);
+      continuity = makeContinuity({
+        UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: fixtureAttestations,
+      });
+      expect(
+        await operator.importAccount({
+          ...signedSnapshot,
+          verified_identities: [{ ...method, continuity: pair, verified_email: primary }],
+        })
+      ).toEqual(denied);
+    }
+    const shifted =
+      provider === 'apple'
+        ? { SIGNIN_APPLE_TEAM_ID: 'rotated-team' }
+        : provider === 'anthropic'
+          ? { SIGNIN_ANTHROPIC_CLIENT_ID: 'rotated-claude-client' }
+          : provider === 'openai'
+            ? { SIGNIN_OPENAI_CLIENT_ID: 'rotated-openai-client' }
+            : provider === 'anaconda'
+              ? { SIGNIN_ANACONDA_CLIENT_ID: 'rotated-anaconda-client' }
+              : { SIGNIN_GITLAB_CLIENT_ID: 'rotated-gitlab-client' };
+    continuity = makeContinuity({
+      UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: fixtureAttestations,
+      ...shifted,
+    });
+    expect((await operator.readImportContinuity())?.[provider]).toEqual({ status: 'mismatch' });
+    expect(await operator.importAccount(signedSnapshot)).toEqual(denied);
+    expect(lastStatus).toBe(409);
+    expect(await operator.checkAccount(id)).toEqual({ exists: false });
+
+    continuity = makeContinuity({ UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: fixtureAttestations });
+    expect(await operator.importAccount(signedSnapshot)).toEqual({ outcome: 'imported' });
+    expect(
+      (
+        await owner.query(
+          'SELECT provider_subject, verified_email FROM uts.sign_in_methods WHERE account_id = $1 AND provider = $2',
+          [id, provider]
+        )
+      ).rows
+    ).toEqual([{ provider_subject: subject, verified_email: null }]);
+  }
 });

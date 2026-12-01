@@ -160,6 +160,8 @@ export type Env = {
   UTS_AUTHORITY_SYNC_MODE?: string;
   /** Requests bulk receipt; this release refuses it until lifecycle readiness can be proved. */
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
+  /** Exact production registration pairs with approved owned-account evidence. Unset disables continuity. */
+  UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS?: string;
   /**
    * The one app user id the production account read and import admit.
    * This is the same `UTS_ACCOUNT_IMPORT_CANARY_ID` Web uses.

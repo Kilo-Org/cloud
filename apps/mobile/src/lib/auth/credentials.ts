@@ -470,7 +470,10 @@ async function doRefresh(): Promise<RefreshOutcome> {
         if (classified.clearCredential) {
           await clearStoredCredentialsAtEpoch(sessionVersion);
         }
-        reportAuthTerminalFailure(REFRESH_PATH, classified.status);
+        // The parsed body is what tells this route's three 401 refusals apart
+        // (expired, revoked, blocked), so the report is keyed by the class it
+        // names rather than by status alone.
+        reportAuthTerminalFailure(REFRESH_PATH, classified.status, refusalBody);
         // The 401 body is the only place this route names a blocked account.
         // The refused outcome carries it so the unauthorized handler can
         // explain the session end instead of only signing out.

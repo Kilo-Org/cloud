@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   authTerminalFingerprint,
   claimAuthTerminalFailureReport,
   classifyAuthResponse,
+  hasCurrentEpochRefreshTerminalReport,
   parseRetryAfterMs,
   reportAuthTerminalFailure,
   resetAuthTerminalReports,
@@ -14,6 +16,8 @@ import {
   type TelemetryBreadcrumb,
   type TelemetryEvent,
 } from '@/lib/telemetry/error-sink';
+
+const refreshRoute = '/api/auth/native/refresh';
 
 describe('parseRetryAfterMs', () => {
   afterEach(() => {
@@ -241,8 +245,76 @@ describe('terminal failure reporting', () => {
       'auth.outcome': 'terminal',
       'auth.route': '/api/auth/native/token',
       'http.status': 401,
+      'auth.refusal': 'attempt_refused',
     });
     expect(events[0]?.fingerprint).toEqual(['auth-terminal', '/api/auth/native/token', '401']);
+  });
+
+  it('tells the refresh route 401 refusals apart instead of spending one slot', () => {
+    const events: TelemetryEvent[] = [];
+    setTelemetrySink(event => {
+      events.push(event);
+    });
+
+    reportAuthTerminalFailure(refreshRoute, 401, { error: 'INVALID_REFRESH_TOKEN' });
+    reportAuthTerminalFailure(refreshRoute, 401, { error: 'INVALID_REFRESH_TOKEN' });
+    reportAuthTerminalFailure(refreshRoute, 401, { error: 'SESSION_REVOKED' });
+    reportAuthTerminalFailure(refreshRoute, 401, { error: 'USER_BLOCKED' });
+
+    // An ordinary expiry must never spend the report a revocation or block
+    // owes; a repeat of one class still collapses into its own event.
+    expect(events.map(event => event.tags?.['auth.refusal'])).toEqual([
+      'invalid_refresh_token',
+      'session_revoked',
+      'user_blocked',
+    ]);
+  });
+
+  it('files the same refusal again in a new auth epoch', () => {
+    const events: TelemetryEvent[] = [];
+    setTelemetrySink(event => {
+      events.push(event);
+    });
+
+    reportAuthTerminalFailure(refreshRoute, 401, { error: 'INVALID_REFRESH_TOKEN' });
+    reportAuthTerminalFailure(refreshRoute, 401, { error: 'INVALID_REFRESH_TOKEN' });
+    bumpAuthEpoch();
+    reportAuthTerminalFailure(refreshRoute, 401, { error: 'INVALID_REFRESH_TOKEN' });
+
+    // The second sign-in is a new session: its refusal is a new event.
+    expect(events).toHaveLength(2);
+  });
+
+  it('never collapses a refusal it cannot classify', () => {
+    const events: TelemetryEvent[] = [];
+    setTelemetrySink(event => {
+      events.push(event);
+    });
+
+    reportAuthTerminalFailure(refreshRoute, 401, { error: 'SOMETHING_NEW' });
+    reportAuthTerminalFailure(refreshRoute, 401, { error: 'SOMETHING_NEW' });
+    reportAuthTerminalFailure(refreshRoute, 401);
+
+    // An unknown cause records no claim, so it can neither hide a later known
+    // refusal nor be hidden by one.
+    expect(events).toHaveLength(3);
+    reportAuthTerminalFailure(refreshRoute, 401, { error: 'USER_BLOCKED' });
+    expect(events).toHaveLength(4);
+    expect(events[3]?.tags?.['auth.refusal']).toBe('user_blocked');
+  });
+
+  it('reports whether this epoch filed a refresh terminal event', () => {
+    expect(hasCurrentEpochRefreshTerminalReport()).toBe(false);
+
+    reportAuthTerminalFailure('/api/auth/native/token', 401);
+    // An attempt-route refusal is not the refused refresh that ends a session.
+    expect(hasCurrentEpochRefreshTerminalReport()).toBe(false);
+
+    reportAuthTerminalFailure(refreshRoute, 401, { error: 'SESSION_REVOKED' });
+    expect(hasCurrentEpochRefreshTerminalReport()).toBe(true);
+
+    bumpAuthEpoch();
+    expect(hasCurrentEpochRefreshTerminalReport()).toBe(false);
   });
 
   it('files a refused passkey ceremony as a warning', () => {
@@ -295,22 +367,33 @@ describe('terminal failure reporting', () => {
     }).not.toThrow();
   });
 
-  it('claims the first report of a route and status and refuses every repeat', () => {
+  it('claims the first report of a refusal class and refuses every repeat', () => {
     resetAuthTerminalReports();
-    expect(claimAuthTerminalFailureReport('/api/auth/native/refresh', 401)).toBe(true);
-    expect(claimAuthTerminalFailureReport('/api/auth/native/refresh', 401)).toBe(false);
+    expect(claimAuthTerminalFailureReport(refreshRoute, 401, { error: 'SESSION_REVOKED' })).toBe(
+      true
+    );
+    expect(claimAuthTerminalFailureReport(refreshRoute, 401, { error: 'SESSION_REVOKED' })).toBe(
+      false
+    );
+    // A different class of the same route and status is a different refusal.
+    expect(claimAuthTerminalFailureReport(refreshRoute, 401, { error: 'USER_BLOCKED' })).toBe(true);
     expect(claimAuthTerminalFailureReport('/api/auth/native/token', 401)).toBe(true);
+    // An unclassifiable answer is always claimable: it keeps its event.
+    expect(claimAuthTerminalFailureReport(refreshRoute, 401)).toBe(true);
+    expect(claimAuthTerminalFailureReport(refreshRoute, 401)).toBe(true);
   });
 
-  it('lets a claim spend the report, so a later report of it files nothing', () => {
+  it('lets a claim spend the report, so a later report of it files only a breadcrumb', () => {
     const events: TelemetryEvent[] = [];
     setTelemetrySink(event => {
       events.push(event);
     });
     resetAuthTerminalReports();
 
-    expect(claimAuthTerminalFailureReport('/api/auth/native/refresh', 401)).toBe(true);
-    reportAuthTerminalFailure('/api/auth/native/refresh', 401);
+    expect(claimAuthTerminalFailureReport(refreshRoute, 401, { error: 'SESSION_REVOKED' })).toBe(
+      true
+    );
+    reportAuthTerminalFailure(refreshRoute, 401, { error: 'SESSION_REVOKED' });
 
     expect(events).toHaveLength(0);
   });

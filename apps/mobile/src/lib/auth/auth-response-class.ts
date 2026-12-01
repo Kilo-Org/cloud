@@ -14,6 +14,7 @@
 
 import * as z from 'zod';
 
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { addTelemetryBreadcrumb, captureTelemetry } from '@/lib/telemetry/error-sink';
 
 /**
@@ -178,55 +179,158 @@ export function authTerminalFingerprint(route: string, status: number): string[]
   return ['auth-terminal', route, String(status)];
 }
 
-// One report per terminal failure per app process, keyed by the same route and
-// status the fingerprint names. The retry loop is what produced a report per
-// try; once it stops, this is the belt-and-braces that keeps a late duplicate
-// from opening a second event for the same dead credential.
+// One report per terminal failure per auth epoch, keyed by the route, status
+// and the bounded refusal class the answer names. The retry loop is what
+// produced a report per try; once it stops, this is the belt-and-braces that
+// keeps a late duplicate from opening a second event for the same refusal.
+//
+// The class is part of the key because one status carries materially different
+// refusals: the refresh route's 401 names INVALID_REFRESH_TOKEN, SESSION_REVOKED
+// or USER_BLOCKED, and an ordinary expiry must never spend the report a later
+// revocation or block owes. The epoch is part of it because a new sign-in opens
+// a new session whose refusals are new events, so a previous session's report
+// can never suppress this one's. An answer this process cannot classify is
+// never claimed at all: an unknown cause keeps its event.
 const reportedTerminalFailures = new Set<string>();
+let reportedTerminalFailuresEpoch = -1;
 
-/** Test seam: forget the process's terminal reports. */
+/** The bounded refusal classes the terminal reporter tells apart. */
+export type AuthRefusalClass =
+  | 'invalid_refresh_token'
+  | 'session_revoked'
+  | 'user_blocked'
+  | 'attempt_refused'
+  | 'attempt_forbidden';
+
+const REFRESH_REFUSAL_CLASS: Readonly<Record<string, AuthRefusalClass>> = {
+  INVALID_REFRESH_TOKEN: 'invalid_refresh_token',
+  SESSION_REVOKED: 'session_revoked',
+  USER_BLOCKED: 'user_blocked',
+};
+
+/**
+ * The refusal class an answer names, or undefined when this process cannot
+ * tell: the refresh route's 401 is classified from its typed refusal body
+ * (never from raw text), a 401 or 403 on an attempt route refuses that
+ * attempt's credential, and every other terminal status stays unknown.
+ */
+function refusalClassOf(
+  route: string,
+  status: number,
+  body: unknown
+): AuthRefusalClass | undefined {
+  if (route === STORED_CREDENTIAL_ROUTE) {
+    if (status !== 401) {
+      return undefined;
+    }
+    const parsed = RefreshRefusalBodySchema.safeParse(body);
+    return parsed.success ? REFRESH_REFUSAL_CLASS[parsed.data.error] : undefined;
+  }
+  if (status === 401) {
+    return 'attempt_refused';
+  }
+  if (status === 403) {
+    return 'attempt_forbidden';
+  }
+  return undefined;
+}
+
+// The claims of the current epoch. A sign-in or sign-out bumps the shared auth
+// epoch, and the first claim after that starts the new session's set, so the
+// reset rides the existing auth lifecycle seam rather than a test-only call.
+function currentEpochTerminalReports(): Set<string> {
+  const epoch = currentAuthEpoch();
+  if (epoch !== reportedTerminalFailuresEpoch) {
+    reportedTerminalFailures.clear();
+    reportedTerminalFailuresEpoch = epoch;
+  }
+  return reportedTerminalFailures;
+}
+
+/** Test seam: forget the current epoch's terminal reports. */
 export function resetAuthTerminalReports(): void {
   reportedTerminalFailures.clear();
+  reportedTerminalFailuresEpoch = -1;
 }
 
 /**
- * Claim the one report this process may file for this route and status: true
- * on the first call, false on every repeat.
+ * Claim the one report this epoch may file for this refusal: true on the first
+ * call, false on every repeat of the same route, status and refusal class. An
+ * answer with no known class is always claimed, so an unknown cause is never
+ * collapsed with a distinguishable refusal or with itself.
  *
  * The call itself marks the failure as reported, so it is not a question to ask
- * out of curiosity: a claim spends the process's single report for that
- * failure, and a `reportAuthTerminalFailure` after it files nothing.
+ * out of curiosity: a claim spends this epoch's single report for that refusal,
+ * and a `reportAuthTerminalFailure` after it files only a breadcrumb.
  */
-export function claimAuthTerminalFailureReport(route: string, status: number): boolean {
-  const key = `${route}:${status}`;
-  if (reportedTerminalFailures.has(key)) {
+export function claimAuthTerminalFailureReport(
+  route: string,
+  status: number,
+  refusalBody?: unknown
+): boolean {
+  const refusal = refusalClassOf(route, status, refusalBody);
+  if (refusal === undefined) {
+    return true;
+  }
+  const claims = currentEpochTerminalReports();
+  const key = `${route}:${status}:${refusal}`;
+  if (claims.has(key)) {
     return false;
   }
-  reportedTerminalFailures.add(key);
+  claims.add(key);
   return true;
 }
 
 /**
- * Report one terminal sign-in failure, at most once per process, with the
- * stable fingerprint above. Two answers are expected rather than defects, and
- * they are filed at warning level: the expiry of the stored credential on the
- * refresh route, and a 401 on an attempt route, which refuses the code,
- * ticket, ID token or passkey the attempt presented. Every other terminal
- * refusal names a defect and stays at error. Same tags and fingerprint either
- * way, so one route and status keeps one issue and only its severity moves.
- * Never throws; a no-op until a telemetry sink is installed.
+ * True when this epoch already filed a terminal event for the refresh route,
+ * which is how the sign-out branch knows the refused refresh that ended the
+ * session owns an event of its own. An answer no class covered records no
+ * claim, so the sign-out keeps its event in that case too.
  */
-export function reportAuthTerminalFailure(route: AuthTerminalRoute, status: number): void {
-  if (!claimAuthTerminalFailureReport(route, status)) {
-    // This process already filed the one event for this route and status: a
-    // repeat of the same refusal is a breadcrumb on that signal's trail, not
-    // a second event. The kept event preserves the refusal class (and, for a
-    // 403, the admission signal) in its tags and fingerprint.
+export function hasCurrentEpochRefreshTerminalReport(): boolean {
+  const prefix = `${STORED_CREDENTIAL_ROUTE}:`;
+  for (const key of currentEpochTerminalReports()) {
+    if (key.startsWith(prefix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Report one terminal sign-in failure, at most once per epoch and refusal
+ * class, with the stable fingerprint above. Two answers are expected rather
+ * than defects, and they are filed at warning level: the expiry of the stored
+ * credential on the refresh route, and a 401 on an attempt route, which
+ * refuses the code, ticket, ID token or passkey the attempt presented. Every
+ * other terminal refusal names a defect and stays at error. Same tags and
+ * fingerprint either way, so one route and status keeps one issue and only its
+ * severity moves; the refusal class rides in the tags. `refusalBody` is the
+ * already-parsed answer body (never raw text), used only to tell the refresh
+ * route's three 401 refusals apart. Never throws; a no-op until a telemetry
+ * sink is installed.
+ */
+export function reportAuthTerminalFailure(
+  route: AuthTerminalRoute,
+  status: number,
+  refusalBody?: unknown
+): void {
+  const refusal = refusalClassOf(route, status, refusalBody);
+  if (!claimAuthTerminalFailureReport(route, status, refusalBody)) {
+    // This epoch already filed the one event for this refusal: a repeat is a
+    // breadcrumb on that signal's trail, not a second event. The kept event
+    // preserves the refusal class (and, for a 403, the admission signal) in
+    // its tags and fingerprint.
     addTelemetryBreadcrumb({
       category: 'auth',
       message: 'auth terminal failure (repeat)',
       level: 'warning',
-      data: { 'auth.route': route, 'http.status': status, 'auth.outcome': 'terminal' },
+      data: {
+        'auth.route': route,
+        'http.status': status,
+        'auth.outcome': 'terminal',
+        ...(refusal === undefined ? {} : { 'auth.refusal': refusal }),
+      },
     });
     return;
   }
@@ -239,6 +343,7 @@ export function reportAuthTerminalFailure(route: AuthTerminalRoute, status: numb
       'auth.outcome': 'terminal',
       'auth.route': route,
       'http.status': status,
+      ...(refusal === undefined ? {} : { 'auth.refusal': refusal }),
     },
     contexts: { auth: { route, status, outcome: 'terminal' } },
     fingerprint: authTerminalFingerprint(route, status),

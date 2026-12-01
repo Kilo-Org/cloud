@@ -512,12 +512,12 @@ it('answers a tagged provider outside the bulk allowlist without probing secrets
     basis: 'same_registration' as const,
     evidence: 'fixture-anthropic',
     legacy: {
-      issuer: 'https://console.anthropic.com',
+      issuer: 'https://identity.anthropic.com/users',
       clientId: 'fixture-anthropic-uts',
       teamId: null,
     },
     uts: {
-      issuer: 'https://console.anthropic.com',
+      issuer: 'https://identity.anthropic.com/users',
       clientId: 'fixture-anthropic-uts',
       teamId: null,
     },
@@ -526,6 +526,10 @@ it('answers a tagged provider outside the bulk allowlist without probing secrets
   const env = {
     IDENTITY_STORE: { connectionString: database.url('uts_app_a') },
     SIGNIN_ANTHROPIC_CLIENT_ID: 'fixture-anthropic-uts',
+    SIGNIN_ANTHROPIC_ASSERTION_AUDIENCE: 'https://auth.claude.com/v1/oauth/token',
+    SIGNIN_ANTHROPIC_ASSERTION_ISSUER: 'fixture-anthropic-uts',
+    SIGNIN_ANTHROPIC_ASSERTION_SUBJECT: 'fixture-anthropic-uts',
+    SIGNIN_ANTHROPIC_ASSERTION_KEY_ID: 'fixture-anthropic-key',
     UTS_AUTHORITY_SYNC_MODE: 'on',
     UTS_CREDENTIAL_REMOVAL_SYNC_MODE: 'on',
     UTS_AUTHORITY_HOLD_MODE: 'on',

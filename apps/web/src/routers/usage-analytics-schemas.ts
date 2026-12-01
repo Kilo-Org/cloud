@@ -28,7 +28,7 @@ export const MAX_FILTER_VALUE_LENGTH = 256;
 /**
  * Pools the benchmark charges view renders at once. A caller's own benchmark
  * spend comes from pools they confirmed, so this is far above any realistic
- * count while keeping the grouped Snowflake result bounded.
+ * count while keeping the grouped result bounded.
  */
 export const MAX_BENCHMARK_POOLS = 100;
 
@@ -279,6 +279,32 @@ export const BenchmarkPoolChargeSchema = z.object({
   otherModelsRequestCount: z.number(),
 });
 export type BenchmarkPoolCharge = z.infer<typeof BenchmarkPoolChargeSchema>;
+
+/**
+ * The scope whose history `getCoverage` checks: the caller's own account by
+ * default, or the organizations the dashboard shows. `organizationIds` takes
+ * precedence, as in the analytics filters.
+ */
+export const CoverageInputSchema = z
+  .object({
+    organizationId: z.uuid().optional(),
+    organizationIds: z.array(z.uuid()).max(MAX_SCOPE_ORGANIZATION_IDS).optional(),
+  })
+  .optional();
+
+/**
+ * The half-open window of built usage history every analytics query is clamped
+ * to: `startDate` inclusive, `endDate` exclusive. Both are null when no history
+ * is built yet. `historyIncomplete` is true when the scope's account or
+ * organization already existed before the window starts, so it likely has
+ * usage that is not built yet.
+ */
+export const CoverageOutputSchema = z.object({
+  startDate: z.iso.datetime().nullable(),
+  endDate: z.iso.datetime().nullable(),
+  historyIncomplete: z.boolean(),
+});
+export type CoverageOutput = z.infer<typeof CoverageOutputSchema>;
 
 export const BenchmarkChargesOutputSchema = z.object({
   /** `empty` means the caller has no benchmark charges in this window. */

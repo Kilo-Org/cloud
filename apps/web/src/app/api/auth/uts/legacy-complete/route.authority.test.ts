@@ -19,6 +19,11 @@ import { recordAuthEvent } from '@/lib/auth/auth-audit';
 import { scheduleNewSignInCheck } from '@/lib/auth/new-sign-in-check';
 import { getImpactTrackingContextFromAuthFlow } from '@/lib/user/next-auth-options';
 import {
+  discardUtsAuthHandoff,
+  recordAcceptedUtsAccountImport,
+} from '@/lib/auth/uts-account-import';
+import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
   readBrowserAuthority,
   readBrowserContinuation,
   consumeBrowserContinuation,
@@ -28,6 +33,13 @@ import {
   publishBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 
+jest.mock('@/lib/auth/uts-account-import', () => ({
+  discardUtsAuthHandoff: jest.fn(),
+  recordAcceptedUtsAccountImport: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  resolveSsoAuthorityForDomain: jest.fn(),
+}));
 jest.mock('@/lib/user', () => ({
   createOrUpdateUser: jest.fn(),
   findUserIdByAuthProvider: jest.fn(),
@@ -162,6 +174,32 @@ beforeEach(() => {
   jest.mocked(createOrUpdateUser).mockResolvedValue({ success: true, user: account, isNew: false });
   jest.mocked(publishBrowserAuthority).mockResolvedValue(publishedCookies);
 });
+
+test.each(['BLOCKED', 'SSO-REQUIRED'] as const)(
+  'discards a scoped proof handoff after %s',
+  async error => {
+    const handoffId = '8351b4fe-fa96-47d5-ab13-d449828c8e36';
+    jest.mocked(readBrowserContinuation).mockResolvedValueOnce({
+      ...proof,
+      facts: { ...proof.facts, utsImportHandoffId: handoffId },
+    });
+    jest.mocked(findUserById).mockResolvedValueOnce({
+      ...account,
+      google_user_email: 'fixture@example.test',
+      blocked_reason: error === 'BLOCKED' ? 'Fixture access block' : null,
+    });
+    jest.mocked(resolveSsoAuthorityForDomain).mockResolvedValueOnce({
+      status: 'required',
+      domain: 'example.test',
+      sourceOrganizationId: authority.generation,
+    });
+    const response = await complete();
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error });
+    expect(discardUtsAuthHandoff).toHaveBeenCalledWith(handoffId);
+    expect(recordAcceptedUtsAccountImport).not.toHaveBeenCalled();
+  }
+);
 
 test('the handler reserves the original stored generation before account effects or publication', async () => {
   const response = await complete();

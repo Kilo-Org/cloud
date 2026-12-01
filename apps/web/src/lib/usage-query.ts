@@ -30,6 +30,18 @@ function defaultTimeoutForScope(scope: 'user' | 'org' | 'admin'): number {
   return parseTimeoutEnv('USAGE_QUERY_TIMEOUT_USER_MS', 5_000);
 }
 
+const QUERY_CANCELED = '57014';
+
+/** Whether `error`, or an error it wraps, is PostgreSQL cancelling a statement, as `statement_timeout` does. */
+function isStatementTimeout(error: unknown): boolean {
+  let current = error;
+  for (let depth = 0; depth < 3 && typeof current === 'object' && current !== null; depth++) {
+    if ('code' in current && current.code === QUERY_CANCELED) return true;
+    current = 'cause' in current ? current.cause : undefined;
+  }
+  return false;
+}
+
 export async function timedUsageQuery<T>(
   params: UsageQueryParams,
   queryFn: (tx: DbInstance) => Promise<T>
@@ -60,6 +72,7 @@ export async function timedUsageQuery<T>(
         queryLabel: params.queryLabel,
         scope: params.scope,
         period: params.period,
+        reason: isStatementTimeout(error) ? 'timeout' : 'query_failed',
         ...(!params.omitErrorMessage && {
           message: error instanceof Error ? error.message : String(error),
         }),
@@ -80,6 +93,7 @@ export async function timedUsageQuery<T>(
         period: params.period,
         durationMs,
         rowCount,
+        timeoutMs,
       })
     );
   }

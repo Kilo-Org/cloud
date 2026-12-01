@@ -1,6 +1,6 @@
 {
-  "id": "1bb76f9b-03d3-415d-88c4-fee9462f8b14",
-  "prevId": "a657a4ca-bc64-4a66-bcca-e6694bd006bf",
+  "id": "836dc3af-ea2d-43a8-a151-a7fe94fc79f5",
+  "prevId": "2ad336fa-268d-4a98-b5b2-1c795477806f",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -45048,6 +45048,13 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": true
+        },
+        "cancelled": {
+          "name": "cancelled",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         }
       },
       "indexes": {
@@ -45881,6 +45888,16 @@
       "startWith": "1",
       "minValue": "1",
       "maxValue": "2147483647",
+      "cache": "1",
+      "cycle": false
+    },
+    "web_uts_import.uts_auth_import_receipt_seq": {
+      "name": "uts_auth_import_receipt_seq",
+      "schema": "web_uts_import",
+      "increment": "1",
+      "startWith": "1",
+      "minValue": "1",
+      "maxValue": "9223372036854775807",
       "cache": "1",
       "cycle": false
     }

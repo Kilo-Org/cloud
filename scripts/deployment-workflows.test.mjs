@@ -4507,11 +4507,28 @@ test('ci-deploy-cloud-staging reads only the zones of staging custom domains', (
     )
   );
   const [grant] = policy.dynamic;
-  const routes = deployableWorkers().flatMap(({ config }) => {
+  const workers = deployableWorkers();
+  const routes = workers.flatMap(({ config }) => {
     const staging = config.env?.staging;
     return [...(staging?.routes ?? []), ...(staging?.route === undefined ? [] : [staging.route])];
   });
-  assert.ok(routes.length > 0, 'staging custom domains were read');
+  assert.deepEqual(routes.map(route => route.pattern).sort(), [
+    'audit-relay-staging.kiloapps.io',
+    'sts-staging.kiloapps.io',
+    'uts-feed-staging.kiloapps.io',
+    'uts-staging.kiloapps.io',
+  ]);
+  const productionHosts = workers
+    .flatMap(({ config }) => [...(config.routes ?? []), ...(config.route ? [config.route] : [])])
+    .map(route => (typeof route === 'string' ? route : route.pattern).split('/')[0]);
+  for (const { pattern } of routes) {
+    assert.ok(
+      productionHosts.every(host =>
+        host.startsWith('*.') ? !pattern.endsWith(host.slice(1)) : pattern !== host
+      ),
+      `${pattern} must not match a production route`
+    );
+  }
   const zones = new Set(
     routes.map(route => {
       assert.ok(route.custom_domain === true, `${route.pattern} must not publish a zone route`);

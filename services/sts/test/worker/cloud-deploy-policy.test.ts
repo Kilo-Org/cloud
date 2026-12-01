@@ -168,12 +168,12 @@ describe('Kilo-Org/cloud deploy policies', () => {
     });
     expect(
       staging?.grant === 'cloudflare-deploy' &&
-        staging.permissionGroups.map(group => [group.name, group.scope])
+        staging.permissionGroups.map(group => [group.id, group.name, group.scope])
     ).toEqual([
-      ['Workers Scripts Write', 'account'],
-      ['Queues Write', 'account'],
-      ['Workers Routes Read', 'zone'],
-      ['Zone Read', 'zone'],
+      ['e086da7e2179491d91ee5f35b3ca210a', 'Workers Scripts Write', 'account'],
+      ['366f57075ffc42689627bcf8242a1b6d', 'Queues Write', 'account'],
+      ['2072033d694d415a936eaeb94e6405b8', 'Workers Routes Read', 'zone'],
+      ['c8fed203ed3043cba015a93ad1616f1f', 'Zone Read', 'zone'],
     ]);
   });
 

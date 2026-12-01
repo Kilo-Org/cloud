@@ -11,14 +11,16 @@ import {
   UTS_INTERNAL_AUDIENCE,
   type AccountImportRequest,
   type AccountImportAnswer,
+  type ImportReplayMode,
+  type UTS_EXACT_MAILBOX_REPLAY,
 } from './subjects';
 import { UTS_ENDPOINTS } from './environment';
 
 type OperatorScope = typeof UTS_ACCOUNT_IMPORT_SCOPE | typeof UTS_ACCOUNT_CHECK_SCOPE;
 
 export type AccountImportResult =
-  | { outcome: 'imported' }
-  | { outcome: 'already_imported'; replay_attestation?: typeof UTS_EXACT_IMPORT_REPLAY }
+  | { outcome: 'imported'; replay_attestation?: typeof UTS_EXACT_MAILBOX_REPLAY }
+  | { outcome: 'already_imported'; replay_attestation?: ImportReplayMode }
   | Extract<AccountImportAnswer, { outcome: 'refused' | 'retry_later' }>
   | { outcome: 'unsupported_snapshot' | 'unavailable' };
 
@@ -52,7 +54,7 @@ export function createUtsAccountOperator({
     scope: OperatorScope,
     data: object,
     deadline?: AbortSignal,
-    exactReplay = false
+    exactReplay?: ImportReplayMode
   ) {
     try {
       deadline?.throwIfAborted();
@@ -63,7 +65,7 @@ export function createUtsAccountOperator({
         headers: {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
-          ...(exactReplay ? { [UTS_IMPORT_REPLAY_HEADER]: UTS_EXACT_IMPORT_REPLAY } : {}),
+          ...(exactReplay ? { [UTS_IMPORT_REPLAY_HEADER]: exactReplay } : {}),
         },
         body: JSON.stringify(data),
         redirect: 'error',
@@ -86,12 +88,12 @@ export function createUtsAccountOperator({
   async function deliverImport(
     snapshot: AccountImportRequest,
     deadline?: AbortSignal,
-    exactReplay = false
+    exactReplay?: ImportReplayMode
   ): Promise<AccountImportDelivery> {
     const request = AccountImportRequestSchema.safeParse(snapshot);
     if (
       !request.success ||
-      (exactReplay &&
+      (exactReplay === UTS_EXACT_IMPORT_REPLAY &&
         !request.data.verified_identities.some(
           identity => identity.legacy_provider_subject !== undefined
         ))
@@ -109,11 +111,9 @@ export function createUtsAccountOperator({
     let result: AccountImportResult = { outcome: 'unavailable' };
     if (answer?.outcome === 'imported' || answer?.outcome === 'already_imported') {
       if (response?.status === 200 && answer.account_id === request.data.app_user_id) {
-        if (answer.outcome === 'already_imported' && answer.replay_attestation !== undefined) {
-          if (exactReplay)
-            result = { outcome: answer.outcome, replay_attestation: answer.replay_attestation };
-        } else {
-          result = { outcome: answer.outcome };
+        const { account_id: _accountId, ...receipt } = answer;
+        if (!receipt.replay_attestation || receipt.replay_attestation === exactReplay) {
+          result = receipt;
         }
       }
     } else if (response?.status === 409) {
@@ -126,7 +126,10 @@ export function createUtsAccountOperator({
     deliverAccountImport(snapshot: AccountImportRequest, deadline?: AbortSignal) {
       return deliverImport(snapshot, deadline);
     },
-    async importAccount(snapshot: AccountImportRequest, { exactReplay = false } = {}) {
+    async importAccount(
+      snapshot: AccountImportRequest,
+      { exactReplay }: { exactReplay?: ImportReplayMode } = {}
+    ) {
       return (await deliverImport(snapshot, undefined, exactReplay)).result;
     },
     async checkAccount(appUserId: string) {

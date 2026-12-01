@@ -18,7 +18,7 @@ import {
   type AccountImportRequest,
 } from '@kilocode/uts-contracts';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
@@ -250,9 +250,10 @@ export async function loadUtsAccountSnapshot(userId: string): Promise<LegacySnap
 
 export async function loadGuidedUtsAccountSnapshot(
   userId: string,
-  guided: GuidedRead
+  guided: GuidedRead,
+  transaction?: DrizzleTransaction
 ): Promise<GuidedSnapshotReview> {
-  const result = await readAccountSnapshot(userId, guided);
+  const result = await readAccountSnapshot(userId, guided, transaction);
   if (
     result.outcome === 'unverified_primary_email' ||
     (result.outcome === 'snapshot' && !('current' in result))
@@ -261,12 +262,23 @@ export async function loadGuidedUtsAccountSnapshot(
   return result;
 }
 
+function withAccountRead<T>(
+  transaction: DrizzleTransaction | undefined,
+  read: (tx: DrizzleTransaction) => Promise<T>
+): Promise<T> {
+  return transaction
+    ? read(transaction)
+    : db.transaction(read, { isolationLevel: 'repeatable read', accessMode: 'read only' });
+}
+
 function readAccountSnapshot(
   userId: string,
-  guided?: GuidedRead
+  guided?: GuidedRead,
+  transaction?: DrizzleTransaction
 ): Promise<GuidedSnapshotReview | LegacySnapshotReview> {
-  return db.transaction(
-    async tx => {
+  return withAccountRead(
+    transaction,
+    async (tx): Promise<GuidedSnapshotReview | LegacySnapshotReview> => {
       const user = await tx.query.kilocode_users.findFirst({
         where: eq(kilocode_users.id, userId),
         columns: {
@@ -478,7 +490,6 @@ function readAccountSnapshot(
       if (!AccountImportRequestSchema.safeParse(snapshot).success)
         return { outcome: 'unsupported_snapshot', reason: 'unsupported_provider' };
       return { outcome: 'snapshot', snapshot, current } as const;
-    },
-    { isolationLevel: 'repeatable read', accessMode: 'read only' }
+    }
   );
 }

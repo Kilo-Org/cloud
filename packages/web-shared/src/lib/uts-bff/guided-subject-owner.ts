@@ -112,24 +112,14 @@ export async function guidedSubjectOwnedElsewhere(
   );
 }
 
-export async function reserveGuidedSubjects(
+export async function reserveGuidedSubjects<T extends object>(
   userId: string,
   attemptId: string,
-  observations: readonly GuidedProviderSubject[]
+  observations: readonly GuidedProviderSubject[],
+  sessionPepper: string | null,
+  revalidate: (tx: DrizzleTransaction) => Promise<T | 'stale' | 'conflict'>
 ) {
-  if (observations.length === 0) return 'reserved' as const;
   return db.transaction(async tx => {
-    const [user] = await tx
-      .select({
-        blocked_reason: kilocode_users.blocked_reason,
-        blocked_at: kilocode_users.blocked_at,
-        deleting: kilocode_users.account_deletion_requested_at,
-      })
-      .from(kilocode_users)
-      .where(eq(kilocode_users.id, userId))
-      .for('share');
-    if (!user || isBlockedAccount(user) || user.deleting) return 'stale' as const;
-
     const digests = new Set<string>();
     for (const observation of observations) {
       const legacy = resolveLegacySubject(observation);
@@ -142,10 +132,24 @@ export async function reserveGuidedSubjects(
       digests.add(row.digest);
     }
     const ordered = [...digests].sort();
+    for (const digest of ordered) {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${digest}, 0))`);
+    }
+    const [user] = await tx
+      .select({
+        blocked_reason: kilocode_users.blocked_reason,
+        blocked_at: kilocode_users.blocked_at,
+        deleting: kilocode_users.account_deletion_requested_at,
+        sessionPepper: kilocode_users.web_session_pepper,
+      })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, userId))
+      .for('share');
+    if (!user || isBlockedAccount(user) || user.deleting || user.sessionPepper !== sessionPepper)
+      return 'stale' as const;
     const newDigests: string[] = [];
     let replayed = false;
     for (const digest of ordered) {
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${digest}, 0))`);
       const [holder] = await tx
         .select({
           kilo_user_id: uts_guided_subject_reservations.kilo_user_id,
@@ -167,6 +171,8 @@ export async function reserveGuidedSubjects(
     for (const subject of observations) {
       if (await guidedSubjectOwnedElsewhere(tx, userId, subject)) return 'conflict' as const;
     }
+    const current = await revalidate(tx);
+    if (current === 'stale' || current === 'conflict') return current;
     if (newDigests.length > 0) {
       await tx.insert(uts_guided_subject_reservations).values(
         newDigests.map(subject_digest => ({
@@ -187,7 +193,7 @@ export async function reserveGuidedSubjects(
             eq(uts_guided_subject_reservations.attempt_id, attemptId)
           )
         );
-    return 'reserved' as const;
+    return current;
   });
 }
 

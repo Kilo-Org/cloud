@@ -15,6 +15,17 @@ import {
   type GuidedProviderSubject,
 } from './guided-subject-owner';
 
+async function reserve(
+  userId: string,
+  attemptId: string,
+  observations: readonly GuidedProviderSubject[]
+) {
+  const result = await reserveGuidedSubjects(userId, attemptId, observations, null, async () => ({
+    ok: true,
+  }));
+  return typeof result === 'string' ? result : 'reserved';
+}
+
 async function expectBlockedBy(holderPid: number) {
   for (let i = 0; i < 200; i++) {
     const { rows } = await db.execute(sql`SELECT 1 FROM pg_stat_activity
@@ -66,7 +77,7 @@ it.each(['legacy', 'guided'] as const)(
         });
         const holderPid = await Promise.race([written.promise, writing]);
         if (holderPid === undefined) throw new Error('Missing holder');
-        const reservation = reserveGuidedSubjects(moving.id, attemptId, [proof]);
+        const reservation = reserve(moving.id, attemptId, [proof]);
         try {
           await expectBlockedBy(holderPid);
         } finally {
@@ -81,9 +92,7 @@ it.each(['legacy', 'guided'] as const)(
         ).toBeUndefined();
       } else {
         const neverDispatched = randomUUID();
-        await expect(reserveGuidedSubjects(moving.id, neverDispatched, [proof])).resolves.toBe(
-          'reserved'
-        );
+        await expect(reserve(moving.id, neverDispatched, [proof])).resolves.toBe('reserved');
         await settleGuidedSubjectReservation(moving.id, neverDispatched, 'not_dispatched');
         const snapshotReady = Promise.withResolvers<void>();
         const insert = Promise.withResolvers<void>();
@@ -99,9 +108,7 @@ it.each(['legacy', 'guided'] as const)(
         const staleResult = expect(oldSnapshot).rejects.toMatchObject({ cause: { code: '40001' } });
         try {
           await Promise.race([snapshotReady.promise, oldSnapshot]);
-          await expect(reserveGuidedSubjects(moving.id, attemptId, [proof])).resolves.toBe(
-            'reserved'
-          );
+          await expect(reserve(moving.id, attemptId, [proof])).resolves.toBe('reserved');
         } finally {
           insert.resolve();
           await staleResult;
@@ -111,16 +118,12 @@ it.each(['legacy', 'guided'] as const)(
         ).rejects.toMatchObject({
           cause: { code: '23505', constraint: 'uts_guided_subject_owner' },
         });
-        await expect(reserveGuidedSubjects(moving.id, randomUUID(), [proof])).resolves.toBe('held');
+        await expect(reserve(moving.id, randomUUID(), [proof])).resolves.toBe('held');
         await settleGuidedSubjectReservation(moving.id, randomUUID(), 'not_dispatched');
-        await expect(reserveGuidedSubjects(moving.id, attemptId, [proof])).resolves.toBe(
-          'reserved'
-        );
+        await expect(reserve(moving.id, attemptId, [proof])).resolves.toBe('reserved');
         await settleGuidedSubjectReservation(moving.id, attemptId, 'not_dispatched');
         await settleGuidedSubjectReservation(moving.id, attemptId, 'quarantined');
-        await expect(reserveGuidedSubjects(other.id, randomUUID(), [proof])).resolves.toBe(
-          'conflict'
-        );
+        await expect(reserve(other.id, randomUUID(), [proof])).resolves.toBe('conflict');
         await settleGuidedSubjectReservation(moving.id, attemptId, 'confirmed');
         await settleGuidedSubjectReservation(moving.id, attemptId, 'not_dispatched');
         expect(
@@ -145,7 +148,7 @@ it.each(['legacy', 'guided'] as const)(
         );
       expect(methods).toEqual(winner === 'legacy' ? [{ owner: other.id }] : []);
       await expect(
-        reserveGuidedSubjects(other.id, randomUUID(), [
+        reserve(other.id, randomUUID(), [
           { ...proof, registration: 'different-fixture-registration' },
         ])
       ).resolves.toBe('reserved');

@@ -5,12 +5,14 @@ import {
   createUtsAccountOperator,
   GuidedClaimRequestSchema,
   UTS_EXACT_IMPORT_REPLAY,
+  UTS_EXACT_MAILBOX_REPLAY,
   UtsGuidedProviderSchema,
   type UtsGuidedProvider as Provider,
 } from '@kilocode/uts-contracts';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { sendSignInCodeEmail } from '@kilocode/web-shared/lib/email';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
+import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { readLegacyMigrationSession } from '@kilocode/web-shared/lib/user/server';
 import {
   loadGuidedUtsAccountSnapshot,
@@ -34,7 +36,11 @@ import {
   prepareGuidedResume,
   startGuidedProvider,
 } from './guided-migration-client';
-import { createGuidedPasskeyOptions, verifyGuidedPasskey } from './passkey';
+import {
+  createGuidedPasskeyOptions,
+  PasskeyVerificationError,
+  verifyGuidedPasskey,
+} from './passkey';
 import { authenticationResponseSchema } from './passkey-response';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import type { PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/server';
@@ -103,6 +109,7 @@ type Context = {
   provider: string;
   expiresAt: number;
   methodKey?: string;
+  sessionPepper: string | null;
   workos?: GuidedWorkosBinding;
   authenticatedAt: number;
   email: string;
@@ -129,6 +136,7 @@ async function readContext(flowId?: string): Promise<Context | null> {
   return {
     userId,
     sessionId: auth.webSessionId,
+    sessionPepper: auth.webSessionPepper ?? null,
     provider: legacy.provider,
     methodKey: legacy.methodKey,
     workos: legacy.workos,
@@ -139,27 +147,38 @@ async function readContext(flowId?: string): Promise<Context | null> {
   };
 }
 
-async function review(context: Context, flow?: Flow) {
-  return loadGuidedUtsAccountSnapshot(context.userId, {
-    replacements: flow?.replacements ?? [],
-    confirmedPrimaryEmail: flow?.confirmed ? context.email : undefined,
-    workos: context.workos,
-  });
+async function review(context: Context, flow?: Flow, tx?: DrizzleTransaction) {
+  return loadGuidedUtsAccountSnapshot(
+    context.userId,
+    {
+      replacements: flow?.replacements ?? [],
+      confirmedPrimaryEmail: flow?.confirmed ? context.email : undefined,
+      workos: context.workos,
+    },
+    tx
+  );
+}
+
+function canProveGuidedPasskey(context: Context, current: GuidedSnapshotAuthority): boolean {
+  return (
+    current.hasPasskeys &&
+    (current.company
+      ? context.provider === 'workos' &&
+        context.methodKey !== undefined &&
+        current.methodKeys.includes(context.methodKey)
+      : context.provider === 'passkey')
+  );
 }
 
 function strongest(context: Context, current: GuidedSnapshotAuthority, flow?: Flow): boolean {
   const now = Date.now();
   if (context.authenticatedAt > now || context.expiresAt <= now) return false;
-  if (current.hasPasskeys && current.company) {
+  if (current.hasPasskeys)
     return (
-      context.provider === 'workos' &&
-      context.methodKey !== undefined &&
-      current.methodKeys.includes(context.methodKey) &&
+      canProveGuidedPasskey(context, current) &&
       flow?.provedPasskeyId !== undefined &&
       current.passkeyIds.includes(flow.provedPasskeyId)
     );
-  }
-  if (current.hasPasskeys) return context.provider === 'passkey';
   if (current.company && context.provider !== 'workos') return false;
   return context.methodKey !== undefined && current.methodKeys.includes(context.methodKey);
 }
@@ -253,9 +272,7 @@ export async function getGuidedMigrationScreen(flowId?: string): Promise<GuidedM
   if (flow?.importing || flow?.attempt?.state.phase === 'claiming') return { kind: 'settling' };
   if (
     active(account) &&
-    account.current.company &&
-    account.current.hasPasskeys &&
-    context.provider === 'workos' &&
+    canProveGuidedPasskey(context, account.current) &&
     !strongest(context, account.current, flow)
   ) {
     const pending = account.outcome === 'guided' ? account.pending[0] : undefined;
@@ -394,14 +411,7 @@ export async function handleGuidedMigrationAction(
         (action.completionToken !== undefined || flow.attempt.state.phase === 'claiming')))
   );
   if (action.action === 'passkey-options' || action.action === 'passkey-verify') {
-    if (
-      !account.current.company ||
-      !account.current.hasPasskeys ||
-      context.provider !== 'workos' ||
-      context.methodKey === undefined ||
-      !account.current.methodKeys.includes(context.methodKey)
-    )
-      return { kind: 'another-method' };
+    if (!canProveGuidedPasskey(context, account.current)) return { kind: 'another-method' };
     if (action.action === 'passkey-options') {
       const { options, challengeId } = await createGuidedPasskeyOptions();
       return (await save({ ...flow, passkeyChallengeId: challengeId }))
@@ -414,7 +424,10 @@ export async function handleGuidedMigrationAction(
       action.assertion,
       new URL(NEXTAUTH_URL).origin,
       context.userId
-    );
+    ).catch(error => {
+      if (error instanceof PasskeyVerificationError) return null;
+      throw error;
+    });
     if (!owner || !account.current.passkeyIds.includes(owner)) return { kind: 'failed' };
     return {
       kind: (await save({ ...flow, provedPasskeyId: owner, passkeyChallengeId: undefined }))
@@ -618,45 +631,56 @@ export async function handleGuidedMigrationAction(
   if (flow.attempt) return { kind: 'failed' };
   const fresh = await readContext(flowId);
   if (!fresh || fresh.key !== context.key) return { kind: 'failed' };
-  const final = await review(fresh, flow);
-  if (final.outcome === 'identity_taken') return { kind: 'conflict' };
-  if (
-    final.outcome !== 'snapshot' ||
-    final.current.fingerprint !== flow.fingerprint ||
-    !strongest(fresh, final.current, flow) ||
-    (flow.replacements.length > 0 && !flow.confirmed)
-  )
-    return { kind: 'failed' };
-  const hasExactAliases = flow.replacements.every(replacement =>
-    final.snapshot.verified_identities.some(
-      identity =>
-        identity.provider === replacement.provider &&
-        identity.provider_subject === replacement.subject &&
-        identity.legacy_provider_subject === replacement.oldSubject &&
-        (replacement.provider !== 'workos' ||
-          identity.workos_connection_id === replacement.workosConnectionId)
-    )
-  );
-  if (!hasExactAliases) return { kind: 'failed' };
   const connection = guidedUtsConnection();
   if (!connection || (!flow.importing && !(await save({ ...flow, importing: true }))))
     return { kind: 'settling' };
-  const reservation = await reserveGuidedSubjects(context.userId, flow.id, flow.replacements);
-  if (reservation === 'conflict') {
-    if (!(await save({ ...flow, importing: false }))) return { kind: 'settling' };
-    return { kind: 'conflict' };
-  }
-  if (reservation === 'stale') return { kind: 'another-method' };
-  if (reservation === 'held') return { kind: 'settling' };
-  const result = await createUtsAccountOperator(connection).importAccount(
-    final.snapshot,
-    flow.replacements.length > 0 ? { exactReplay: true } : undefined
+  const snapshot = await reserveGuidedSubjects(
+    fresh.userId,
+    flow.id,
+    flow.replacements,
+    fresh.sessionPepper,
+    async tx => {
+      const final = await review(fresh, flow, tx);
+      if (final.outcome === 'identity_taken') return 'conflict';
+      if (
+        final.outcome !== 'snapshot' ||
+        final.current.fingerprint !== flow.fingerprint ||
+        !strongest(fresh, final.current, flow) ||
+        (flow.replacements.length > 0 && !flow.confirmed)
+      )
+        return 'stale';
+      const hasExactAliases = flow.replacements.every(replacement =>
+        final.snapshot.verified_identities.some(
+          identity =>
+            identity.provider === replacement.provider &&
+            identity.provider_subject === replacement.subject &&
+            identity.legacy_provider_subject === replacement.oldSubject &&
+            (replacement.provider !== 'workos' ||
+              identity.workos_connection_id === replacement.workosConnectionId)
+        )
+      );
+      return hasExactAliases ? final.snapshot : 'stale';
+    }
   );
+  if (snapshot === 'conflict' || snapshot === 'stale') {
+    if (!(await save({ ...flow, importing: false }))) return { kind: 'settling' };
+    return { kind: snapshot === 'conflict' ? 'conflict' : 'another-method' };
+  }
+  if (snapshot === 'held') return { kind: 'settling' };
+  const exactReplay =
+    flow.replacements.length > 0
+      ? UTS_EXACT_IMPORT_REPLAY
+      : flow.confirmed && fresh.email === snapshot.primary_email
+        ? UTS_EXACT_MAILBOX_REPLAY
+        : undefined;
+  const result = await createUtsAccountOperator(connection).importAccount(snapshot, {
+    exactReplay,
+  });
   const done =
-    result.outcome === 'imported' ||
-    (flow.replacements.length > 0 &&
-      result.outcome === 'already_imported' &&
-      result.replay_attestation === UTS_EXACT_IMPORT_REPLAY);
+    (result.outcome === 'imported' && exactReplay !== UTS_EXACT_MAILBOX_REPLAY) ||
+    (exactReplay !== undefined &&
+      (result.outcome === 'imported' || result.outcome === 'already_imported') &&
+      result.replay_attestation === exactReplay);
   if (flow.replacements.length > 0) {
     await settleGuidedSubjectReservation(
       context.userId,
@@ -671,7 +695,7 @@ export async function handleGuidedMigrationAction(
   if (
     result.outcome === 'unavailable' ||
     result.outcome === 'retry_later' ||
-    (result.outcome === 'already_imported' && !done)
+    ((result.outcome === 'already_imported' || result.outcome === 'imported') && !done)
   )
     return { kind: 'settling' };
   if (!(await save({ ...flow, importing: false, done }))) return { kind: 'settling' };

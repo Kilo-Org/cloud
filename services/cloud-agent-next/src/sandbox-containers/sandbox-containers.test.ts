@@ -143,6 +143,8 @@ class FakeContainer {
   // Raw `/proc/1/cmdline` bytes for identity fixtures. Overrides `mainProcess`.
   cmdlineRaw?: string;
   stopAfterStart = false;
+  stopOnSignal = true;
+  private exitedOnSignal = false;
 
   startBehavior: StartBehavior = 'ok';
   destroyBehavior: DestroyBehavior = 'ok';
@@ -156,6 +158,7 @@ class FakeContainer {
     if (this.startBehavior === 'reject') throw new Error('container start failed');
     this.running = true;
     this.exitError = undefined;
+    this.exitedOnSignal = false;
     const entrypoint = options?.entrypoint ?? [];
     if (entrypoint.includes(CONTROL_SUPERVISOR_PATH)) {
       this.mainProcess = this.identityAfterStart;
@@ -228,6 +231,14 @@ class FakeContainer {
     this.running = false;
   }
 
+  signal(signo: number): void {
+    this.calls.push(`signal:${signo}`);
+    if (this.stopOnSignal) {
+      this.exitedOnSignal = true;
+      this.running = false;
+    }
+  }
+
   async interceptOutboundHttps(addr: string, _binding: Fetcher): Promise<void> {
     this.calls.push('https-intercept');
     this.httpsIntercepts.push(addr);
@@ -252,7 +263,7 @@ class FakeContainer {
   async monitor(): Promise<void> {
     this.monitorCalls += 1;
     if (this.exitError) throw this.exitError;
-    if (!this.stopAfterStart) await new Promise<void>(() => {});
+    if (!this.stopAfterStart && !this.exitedOnSignal) await new Promise<void>(() => {});
   }
 
   async inspect(): Promise<ContainerInfo> {
@@ -2620,6 +2631,117 @@ describe('SandboxContainers observe', () => {
 });
 
 describe('SandboxContainers stop', () => {
+  it('signals the native supervisor after fencing the allocation and waits for its exit', async () => {
+    vi.useFakeTimers();
+    const { instance, container, readRecord } = setup({
+      record: { ...idleRecord, state: 'running', allocationRef: REF_A },
+      running: true,
+    });
+    container.mainProcess = 'supervisor';
+    const exited = Promise.withResolvers<void>();
+    const signal = vi.spyOn(container, 'signal').mockImplementation(() => {
+      expect(readRecord()).toMatchObject({ state: 'stopping', allocationRef: REF_A });
+    });
+    const monitor = vi.spyOn(container, 'monitor').mockReturnValue(exited.promise);
+
+    const stop = instance.stop(REF_A);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(signal).toHaveBeenCalledExactlyOnceWith(15);
+    expect(monitor).toHaveBeenCalledTimes(1);
+    expect(container.destroyCalls).toBe(0);
+    expect(readRecord()).toMatchObject({ state: 'stopping', allocationRef: REF_A });
+
+    container.running = false;
+    exited.resolve();
+
+    await expect(stop).resolves.toBe('terminal');
+    expect(container.destroyCalls).toBe(0);
+    expect(readRecord()).toEqual(idleRecord);
+  });
+
+  it('destroys when the signaled supervisor misses the deadline without signaling again on retry', async () => {
+    vi.useFakeTimers();
+    const { instance, container, readRecord } = setup({
+      record: { ...idleRecord, state: 'running', allocationRef: REF_A },
+      running: true,
+    });
+    container.mainProcess = 'supervisor';
+    container.stopOnSignal = false;
+    container.destroyBehavior = 'hang';
+
+    const stop = instance.stop(REF_A);
+    await vi.advanceTimersByTimeAsync(9_999);
+
+    expect(container.calls.filter(call => call === 'signal:15')).toHaveLength(1);
+    expect(container.destroyCalls).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(container.destroyCalls).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expect(stop).resolves.toBe('retryable');
+    expect(readRecord()).toMatchObject({ state: 'stopping', allocationRef: REF_A });
+
+    container.destroyBehavior = 'ok';
+    await expect(instance.stop(REF_A)).resolves.toBe('terminal');
+    expect(container.calls.filter(call => call === 'signal:15')).toHaveLength(1);
+    expect(container.destroyCalls).toBe(2);
+    expect(readRecord()).toEqual(idleRecord);
+  });
+
+  it('destroys immediately if the platform cannot signal a confirmed supervisor', async () => {
+    const { instance, container, readRecord } = setup({
+      record: { ...idleRecord, state: 'running', allocationRef: REF_A },
+      running: true,
+    });
+    container.mainProcess = 'supervisor';
+    const signal = vi.spyOn(container, 'signal').mockImplementation(() => {
+      throw new Error('signal unavailable');
+    });
+
+    await expect(instance.stop(REF_A)).resolves.toBe('terminal');
+    expect(signal).toHaveBeenCalledExactlyOnceWith(15);
+    expect(container.monitorCalls).toBe(0);
+    expect(container.destroyCalls).toBe(1);
+    expect(readRecord()).toEqual(idleRecord);
+  });
+
+  it('destroys if the platform cannot confirm the signaled supervisor exited', async () => {
+    const { instance, container } = setup({
+      record: { ...idleRecord, state: 'running', allocationRef: REF_A },
+      running: true,
+    });
+    container.mainProcess = 'supervisor';
+    container.stopOnSignal = false;
+    vi.spyOn(container, 'monitor').mockRejectedValueOnce(new Error('monitor unavailable'));
+
+    await expect(instance.stop(REF_A)).resolves.toBe('terminal');
+    expect(container.calls).toContain('signal:15');
+    expect(container.runningAtDestroy).toEqual([true]);
+  });
+
+  it('does not signal when the PID 1 read takes the whole shutdown budget', async () => {
+    vi.useFakeTimers();
+    const { instance, container } = setup({
+      record: { ...idleRecord, state: 'running', allocationRef: REF_A },
+      running: true,
+    });
+    const pending = Promise.withResolvers<ExecProcess>();
+    const exec = vi.spyOn(container, 'exec').mockReturnValue(pending.promise);
+    const signal = vi.spyOn(container, 'signal');
+
+    const stop = instance.stop(REF_A);
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(exec).toHaveBeenCalledExactlyOnceWith(['cat', '/proc/1/cmdline']);
+    expect(container.destroyCalls).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(stop).resolves.toBe('terminal');
+    expect(signal).not.toHaveBeenCalled();
+    expect(container.destroyCalls).toBe(1);
+  });
+
   it('destroys without snapshotting and keeps an already stored snapshot untouched', async () => {
     const { instance, container, readRecord } = setup({
       record: {
@@ -2636,6 +2758,7 @@ describe('SandboxContainers stop', () => {
     expect(result).toBe('terminal');
     expect(container.snapshotCalls).toBe(0);
     expect(container.destroyCalls).toBe(1);
+    expect(container.calls).not.toContain('signal:15');
     expect(readRecord()).toEqual({
       state: 'idle',
       allocationRef: null,
@@ -2848,10 +2971,12 @@ describe('SandboxContainers force destroy', () => {
       record: { ...idleRecord, state: 'running', allocationRef: REF_A },
     });
     container.running = true;
+    container.mainProcess = 'supervisor';
 
     await instance.forceDestroyForControlPlane();
 
     expect(container.destroyCalls).toBe(1);
+    expect(container.calls).not.toContain('signal:15');
     expect(container.running).toBe(false);
     await expect(instance.observe(REF_A)).resolves.toEqual({
       running: false,

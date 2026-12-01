@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   type AccountImportRequest,
   type CredentialRemovalRequest,
@@ -53,6 +54,19 @@ async function post(
     body: await result.json(),
     retry: result.headers.get('Retry-After'),
   };
+}
+
+async function postRevocation(route: string, body: unknown, scope = UTS_AUTHORITY_SCOPE) {
+  let answer = await post(route, body, { scope });
+  for (
+    let attempt = 0;
+    answer.status === 503 && answer.retry === '2' && attempt < 6;
+    attempt += 1
+  ) {
+    await delay(2_000);
+    answer = await post(route, body, { scope });
+  }
+  return answer;
 }
 
 async function expectImport(body: AccountImportRequest, expected: unknown, status = 200) {
@@ -148,7 +162,7 @@ try {
       operation_id: removal.operation_id,
     },
   };
-  assert.deepEqual(await post(path, removal), contained);
+  assert.deepEqual(await postRevocation(path, removal), contained);
   assert.deepEqual(await post(path, removal), contained);
   const actual = await admin.query(
     `SELECT account.status::text, account.primary_email, account.revoked_before IS NOT NULL AS revoked,
@@ -174,7 +188,7 @@ try {
     ).rowCount,
     1
   );
-  const deleted = await post(
+  const deleted = await postRevocation(
     '/internal/subjects/revoke',
     {
       operation_id: randomUUID(),
@@ -183,7 +197,7 @@ try {
       source_version: 8,
       reason: 'account_deleted',
     },
-    { scope: 'uts:subjects.revoke' }
+    'uts:subjects.revoke'
   );
   assert.equal(deleted.status, 200);
   await expectImport(

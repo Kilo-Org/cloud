@@ -32,6 +32,10 @@ import {
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  enqueueSsoAuthority,
+  webAuthorityEnabled,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
 const OrgIdSchema = OrganizationIdInputSchema;
 
@@ -148,6 +152,21 @@ export const organizationSsoRouter = createTRPCRouter({
         message: 'Created WorkOS SSO organization',
         metadata: { workosOrganizationId: createdOrg.id },
       });
+      if (webAuthorityEnabled()) {
+        await db.transaction(async tx => {
+          const [current] = await tx
+            .select({ domain: organizations.sso_domain, deletedAt: organizations.deleted_at })
+            .from(organizations)
+            .where(eq(organizations.id, organizationId))
+            .for('update');
+          await enqueueSsoAuthority(tx, organizationId, {
+            actor: `user:${opts.ctx.user.id}`,
+            domain: current?.domain ?? null,
+            released: !current || current.deletedAt !== null,
+            workosOrganizationId: createdOrg.id,
+          });
+        });
+      }
       // Only the identifier, never the WorkOS object. Its timestamps are `Date`
       // instances, which plain tRPC JSON carries as ISO strings, so returning it
       // would hand the client a type the wire does not match. The caller
@@ -241,7 +260,13 @@ export const organizationSsoRouter = createTRPCRouter({
 
       // Release whatever domain the organization records, and audit it.
       await db.transaction(async tx => {
-        await releaseSsoDomain(tx, organizationId, opts.ctx.user);
+        const domain = await releaseSsoDomain(tx, organizationId, opts.ctx.user);
+        await enqueueSsoAuthority(tx, organizationId, {
+          actor: `user:${opts.ctx.user.id}`,
+          domain,
+          released: true,
+          workosOrganizationId: workOSOrg?.id,
+        });
       });
 
       if (!workOSOrg) {
@@ -348,6 +373,11 @@ export const organizationSsoRouter = createTRPCRouter({
           organization_id: organizationId,
           tx,
         });
+        await enqueueSsoAuthority(tx, organizationId, {
+          actor: `user:${opts.ctx.user.id}`,
+          domain: ssoDomain,
+          released: false,
+        });
       });
 
       return successResult({ message: 'SSO domain updated successfully' });
@@ -366,7 +396,13 @@ export const organizationSsoRouter = createTRPCRouter({
       await ensureOrganizationAccess(opts.ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
 
       await db.transaction(async tx => {
-        await releaseSsoDomain(tx, organizationId, opts.ctx.user);
+        const released = await releaseSsoDomain(tx, organizationId, opts.ctx.user);
+        if (released)
+          await enqueueSsoAuthority(tx, organizationId, {
+            actor: `user:${opts.ctx.user.id}`,
+            domain: null,
+            released: false,
+          });
       });
 
       return successResult({ message: 'SSO domain cleared successfully' });

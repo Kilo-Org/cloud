@@ -263,6 +263,7 @@ describe('admission', () => {
     const answer = await call(post('/internal/subjects/revoke', operationBody(), REVOKE), {
       serviceTokens: tokens,
       authoritySyncEnabled: false,
+      bulkImportEnabled: false,
       canary: { environment: 'development', appUserId: null },
       subjects: null,
     });

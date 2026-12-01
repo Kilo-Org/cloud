@@ -2972,6 +2972,17 @@ test('deployment gate only deploys changes since the last complete run', () => {
     commit('wiring suite');
     assert.equal(runGate(deployedSha).should_deploy, 'false');
 
+    const beforeRoster = git('rev-parse', 'HEAD');
+    mkdirSync(join(directory, 'scripts', 'ci'));
+    const receiverRoster = join(directory, 'scripts', 'ci', 'worker-receiver-cohort.json');
+    writeFileSync(receiverRoster, '{"retained":[],"cohort":["services/o11y"]}\n');
+    commit('update only the Worker receiver roster');
+    assert.equal(runGate(beforeRoster).should_deploy, 'true');
+    const afterRoster = git('rev-parse', 'HEAD');
+    writeFileSync(receiverRoster, '{"retained":[],"cohort":[]}\n');
+    commit('remove a Worker from only the receiver roster');
+    assert.equal(runGate(afterRoster).should_deploy, 'true');
+
     const originalPin = git('rev-parse', 'HEAD');
     writeFileSync(installer, 'VERCEL_VERSION: 59.5.1\n');
     commit('update only the CLI pin');

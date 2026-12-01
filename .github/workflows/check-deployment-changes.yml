@@ -203,7 +203,8 @@ jobs:
             .github/workflows/decide-vercel-apps.yml \
             scripts/vercel-live-commit.mjs \
             scripts/vercel-app-decision.mjs \
-            scripts/affected-workspaces.mjs; then
+            scripts/affected-workspaces.mjs \
+            scripts/ci/worker-receiver-cohort.json; then
             echo "No deployment needed: only files outside the deploy inputs changed." >> "$GITHUB_STEP_SUMMARY"
             echo "should_deploy=false" >> "$GITHUB_OUTPUT"
             exit 0

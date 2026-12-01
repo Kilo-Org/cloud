@@ -981,9 +981,9 @@ holds or encrypted shared entries (design 4.4) come first.
 ## STS service tokens for publish and write
 
 Design section 6.5 replaces `USAGE_INGEST_PUBLISH_SECRET` and `USAGE_WRITER_SECRET` with STS
-service tokens. The production publish receiver accepts both credentials in `dual`; the production
-queue writer defaults to `legacy`. The named staging writer already selects `sts`. The scopes
-come from `@kilocode/sts-contracts`; the canary scopes are not reused.
+service tokens. The production publish receiver accepts both credentials in `dual`. The queue
+writer selects `sts` in production and staging; absent or `legacy` still selects the legacy
+credential. The scopes come from `@kilocode/sts-contracts`; the canary scopes are not reused.
 
 | Leg | Caller (STS workload) | Receiver | Scope (audience) |
 |---|---|---|---|

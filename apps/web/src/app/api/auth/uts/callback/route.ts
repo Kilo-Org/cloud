@@ -9,6 +9,7 @@ import { recordAuthEvent } from '@/lib/auth/auth-audit';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
+  browserCohortSubjectCookieName,
   browserSessionCohortSecret,
   clearedBrowserCohortSubject,
   readBrowserCohortSubject,
@@ -49,7 +50,9 @@ export async function GET(request: NextRequest): Promise<Response> {
   const cookieHeader = request.headers.get('cookie');
   const callbackState = request.nextUrl.searchParams.get('state');
   const subjectClear =
-    callbackState !== null && /^[A-Za-z0-9_-]{43}$/.test(callbackState)
+    callbackState !== null &&
+    /^[A-Za-z0-9_-]{43}$/.test(callbackState) &&
+    cookieValues(cookieHeader, browserCohortSubjectCookieName(secure, callbackState)).length > 0
       ? clearedBrowserCohortSubject(secure, callbackState)
       : undefined;
   const withCookies = (cookies: readonly string[]) =>

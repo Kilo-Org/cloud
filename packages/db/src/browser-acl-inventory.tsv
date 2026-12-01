@@ -636,7 +636,7 @@ apps/web/src/routers/claude-billing-router.test.ts	0922073bf8458b43eabf298366313
 apps/web/src/routers/claude-billing-router.ts	d7dab20d1e67d85cb1ab8b84d34936ae67010eb130631e4f1894bce597c3eb62	none
 apps/web/src/routers/cli-sessions-router.test.ts	459435c3bad6edd5e39b93bd53e6676bc8f7af73e99c24e6550a209d27da1429	none
 apps/web/src/routers/cloud-agent-next-child-lifecycle.test.ts	358519ab5407e90d6c9e00309df79eb6f16b94b86a91a0d912c468df71a5eb2c	none
-apps/web/src/routers/cloud-agent-next-router.test.ts	aac72aaacff889cf21e098aa6ab63c317e6a13ae7ce1082ff0a0dffd5dcc7cec	none
+apps/web/src/routers/cloud-agent-next-router.test.ts	eb51e606b886ffd415fd30fa49965dc8d8fae969a364548e279467956a231426	none
 apps/web/src/routers/code-indexing/code-indexing-router.ts	6d115f25cff07780492c9c8dd28d772d55e7018f30f9066d3f2fb151de0437a2	none
 apps/web/src/routers/code-reviews-router.test.ts	fcd6637ef309925114ab098ede5cb48c1e31a38619b30eccd36dc0278fd0f31d	none
 apps/web/src/routers/credits-router.test.ts	9c0e99f0639e6f22622d09669e8fea1b6c34475c6c26e8d43017cd652b92e6b8	none
@@ -654,7 +654,7 @@ apps/web/src/routers/kiloclaw-start-kilo-cli-run.test.ts	24e5108eeab62ceacfd73a5
 apps/web/src/routers/organizations/organization-admin-router.test.ts	d13f492dbbe8cd0d09e36ccd2bd211420a8026d762c0a5ed1d937c6239190d34	none
 apps/web/src/routers/organizations/organization-admin-router.ts	33792d6b87a27063ad7858c2c320d94ed2fc4d9ff88bc723bb710dfa8cd88f61	none
 apps/web/src/routers/organizations/organization-audit-log-router.test.ts	7c5e033b7a3a1ab74e4d884b8bb771cf0501ecdc982a204c2b8f02b4bbecf61d	none
-apps/web/src/routers/organizations/organization-cloud-agent-next-router.test.ts	f35ee40c89467edb388d13248b43018d05390f1ec3817124437028294dfff1da	none
+apps/web/src/routers/organizations/organization-cloud-agent-next-router.test.ts	558bb724d44d39fd493a09b28c9c022fb58e5bb31b7961dbd2e4a9c34c289e9a	none
 apps/web/src/routers/organizations/organization-code-reviews-gitlab-rotate.test.ts	c75be38b066331f0f8fb0bf676461f018fc416503942a95519297391876817ed	none
 apps/web/src/routers/organizations/organization-code-reviews-router.test.ts	657470caf6ae84fb66dcfa92ca574d5babd60c199ccc0dd08e669c3fd340704c	none
 apps/web/src/routers/organizations/organization-funds-router.test.ts	7cc05bf042c382ade5e8c67451395b0878b28bafe21ff610970b41c7030944b5	none

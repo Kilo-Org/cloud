@@ -3,7 +3,6 @@ import { and, eq, gte, lte, sql } from 'drizzle-orm';
 import { usage_hourly, usage_hourly_hours } from '@kilocode/db/schema';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { HOUR_SETTLE_MS } from '@/lib/leaderboard-usage-hourly-rollup';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 
 /**
@@ -12,6 +11,16 @@ import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
  * backfill earlier months, move this back and make sure their partitions exist.
  */
 export const USAGE_HOURLY_START = '2025-04-01T00:00:00.000Z';
+
+/**
+ * How long after an hour ends before it is built. This must stay longer than
+ * the usage-ingest queue's whole retry window (`max_retries` in
+ * `services/usage-ingest/wrangler.jsonc` with the backoff in
+ * `services/usage-ingest/src/retry-policy.ts`, about 2h15m worst case), or the
+ * hour is built before its retried rows land. Rows later than that, such as
+ * dead-letter-queue replays, are still not counted.
+ */
+export const HOUR_SETTLE_MS = 3 * 60 * 60 * 1000;
 
 const HOUR_MS = 60 * 60 * 1000;
 const INSERT_BATCH_SIZE = 1_000;

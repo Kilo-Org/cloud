@@ -36,6 +36,22 @@ export function canonicalizeDenyList(raw: ReadonlyArray<string>): string[] {
   return sortUniqueStrings(raw.map(entry => normalizeModelId(entry)));
 }
 
+/**
+ * The models a draft enabled and disabled compared with the deny list it started from, or
+ * `undefined` when it changed none. The server applies only these, so models the page was not
+ * told about, or that changed on the server since it loaded, keep their saved state.
+ */
+export function modelDenyListChanges(
+  initialModelDenyList: ReadonlyArray<string>,
+  draftModelDenyList: ReadonlyArray<string>
+): { enable: string[]; disable: string[] } | undefined {
+  const initial = new Set(canonicalizeDenyList(initialModelDenyList));
+  const draft = new Set(canonicalizeDenyList(draftModelDenyList));
+  const enable = [...initial].filter(modelId => !draft.has(modelId));
+  const disable = [...draft].filter(modelId => !initial.has(modelId));
+  return enable.length === 0 && disable.length === 0 ? undefined : { enable, disable };
+}
+
 export function canonicalizeProviderAllowList(raw: ReadonlyArray<string> | undefined): string[] {
   if (!raw) return [];
   return sortUniqueStrings(normalizeInferenceProviderIds(raw));

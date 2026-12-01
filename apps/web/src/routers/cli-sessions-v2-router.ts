@@ -2112,6 +2112,7 @@ export const cliSessionsV2Router = createTRPCRouter({
           return await fetchSessionMessagesPage(input.session_id, ctx.user.id, {
             limit: input.limit,
             ...(input.cursor !== undefined ? { before: input.cursor } : {}),
+            ...(ctx.controlPlaneProgress && { progress: ctx.controlPlaneProgress }),
           });
         } catch (error) {
           // Match the existing `getSessionMessages` error contract: surface a
@@ -2125,6 +2126,8 @@ export const cliSessionsV2Router = createTRPCRouter({
             error instanceof Error ? error.message : error
           );
           throw sessionIngestTrpcError('Failed to fetch session messages page', error);
+        } finally {
+          if (ctx.controlPlaneProgress) ctx.controlPlaneProgress.pendingPhase = undefined;
         }
       })();
 

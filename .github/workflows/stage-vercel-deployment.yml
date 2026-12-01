@@ -3,6 +3,10 @@ name: Stage Vercel Deployment
 on:
   workflow_call:
     inputs:
+      use_sts:
+        description: 'Read the Vercel project token from STS instead of the caller secret'
+        required: true
+        type: boolean
       target_environment:
         description: 'Vercel environment to deploy to: production or staging'
         required: true
@@ -35,18 +39,15 @@ on:
     secrets:
       VERCEL_PROJECT_TOKEN:
         description: 'Legacy source: Vercel token scoped to the project being deployed'
-        required: true
+        required: false
 
 permissions:
   contents: read
 
 jobs:
-  # The repository variable VERCEL_CI_SECRET_SOURCE (production) or
-  # VERCEL_CI_SECRET_SOURCE_STAGING (staging) selects the source, `sts` or the
-  # legacy GitHub secret; any other value, including unset, keeps the legacy
-  # secret. The STS arm runs only on main, the ref its policies pin, and has no
-  # fallback: a failed read fails the job. Both arms use the checked CLI handoff
-  # from install-vercel-cli.yml; neither installs packages in this OIDC job.
+  # The caller selects the credential source before passing any secrets. The
+  # STS arm also checks main here and has no fallback. Both arms use the checked
+  # CLI handoff from install-vercel-cli.yml and neither installs packages here.
   # ci-vercel-stage-<environment>-<project>, one per Vercel environment and
   # project, each bound to GitHub environment <environment>-vercel-<project> and
   # holding only that project's token, so this job's OIDC token opens no other
@@ -61,7 +62,7 @@ jobs:
     timeout-minutes: 30
     # The STS policy names this environment; its branch policy keeps it to main.
     # The legacy arm keeps the environment it always ran in.
-    environment: ${{ (vars[inputs.target_environment == 'staging' && 'VERCEL_CI_SECRET_SOURCE_STAGING' || 'VERCEL_CI_SECRET_SOURCE'] == 'sts' && github.ref == 'refs/heads/main') && format('{0}-vercel-{1}', inputs.target_environment, inputs.vercel_project) || inputs.target_environment }}
+    environment: ${{ inputs.use_sts && github.ref == 'refs/heads/main' && format('{0}-vercel-{1}', inputs.target_environment, inputs.vercel_project) || inputs.target_environment }}
     permissions:
       contents: read
       id-token: write
@@ -71,7 +72,6 @@ jobs:
 
     env:
       TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
-      SECRET_SOURCE: ${{ vars[inputs.target_environment == 'staging' && 'VERCEL_CI_SECRET_SOURCE_STAGING' || 'VERCEL_CI_SECRET_SOURCE'] }}
       VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
 
     steps:
@@ -93,7 +93,7 @@ jobs:
       # project without a policy in this environment stops here.
       - name: Resolve the Vercel project
         id: project
-        if: env.SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main'
+        if: inputs.use_sts && github.ref == 'refs/heads/main'
         env:
           VERCEL_PROJECT: ${{ inputs.vercel_project }}
         run: |
@@ -113,7 +113,7 @@ jobs:
       # any error, so a refused or failed read stops the stage job.
       - name: Read the Vercel project token from STS
         id: sts
-        if: env.SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main'
+        if: inputs.use_sts && github.ref == 'refs/heads/main'
         uses: ./sts-action/.github/actions/sts-bundle
         with:
           workload: ${{ format('ci-vercel-stage-{0}-{1}', inputs.target_environment, inputs.vercel_project) }}
@@ -180,8 +180,8 @@ jobs:
         id: deploy
         env:
           VERCEL_BIN: ${{ runner.temp }}/vercel-cli/bin/vercel
-          VERCEL_PROJECT_ID: ${{ (env.SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main') && vars[steps.project.outputs.project_id_var] || !(env.SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main') && vars[inputs.vercel_project_id_var] || '' }}
-          VERCEL_PROJECT_TOKEN: ${{ (env.SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main') && steps.sts.outputs[steps.project.outputs.token_key] || !(env.SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main') && secrets.VERCEL_PROJECT_TOKEN || '' }}
+          VERCEL_PROJECT_ID: ${{ inputs.use_sts && vars[steps.project.outputs.project_id_var] || !inputs.use_sts && vars[inputs.vercel_project_id_var] || '' }}
+          VERCEL_PROJECT_TOKEN: ${{ inputs.use_sts && steps.sts.outputs[steps.project.outputs.token_key] || !inputs.use_sts && secrets.VERCEL_PROJECT_TOKEN || '' }}
           SOURCE_SHA: ${{ inputs.source_sha }}
           WORKFLOW_FINGERPRINT: ${{ steps.fingerprint.outputs.sha }}
         run: |

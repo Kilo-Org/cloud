@@ -319,7 +319,9 @@ app.get(internalReceiver.metadataPath, async c => {
   if (typeof document !== 'object' || document === null || !('scopes_supported' in document)) {
     return response;
   }
-  const scopes = Array.isArray(document.scopes_supported) ? document.scopes_supported : [];
+  const scopes: unknown[] = Array.isArray(document.scopes_supported)
+    ? document.scopes_supported
+    : [];
   return Response.json(
     { ...document, scopes_supported: [...scopes, LOW_BALANCE_DISPATCH_ROUTE.scope] },
     { headers: { 'cache-control': 'public, max-age=300' } }

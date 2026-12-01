@@ -30,19 +30,17 @@ export type SecurityWorkerSender = { sender: ServiceSenderAuth; variable: string
 
 const securitySyncIsProduction =
   process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
-const securitySyncAuth =
-  SECURITY_SYNC_SENDER_AUTH || (securitySyncIsProduction ? 'sts' : undefined);
 const securitySyncUrl =
   securitySyncIsProduction &&
-  securitySyncAuth === 'sts' &&
+  SECURITY_SYNC_SENDER_AUTH === 'sts' &&
   URL.parse(SECURITY_SYNC_WORKER_URL)?.origin !== 'https://security-sync.kilosessions.ai'
     ? ''
     : SECURITY_SYNC_WORKER_URL;
 
-/** The Web production default is STS; `legacy` is the explicit rollback. */
+/** Production STS is opt-in; legacy remains the default and the rollback. */
 export const SECURITY_SYNC_WORKER_SENDER: SecurityWorkerSender = {
   sender: resolveServiceSenderAuth({
-    auth: securitySyncAuth,
+    auth: SECURITY_SYNC_SENDER_AUTH,
     url: securitySyncUrl,
     runtime: process.env,
   }),

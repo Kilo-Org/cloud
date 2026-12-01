@@ -4,7 +4,7 @@ import { classifyFailure } from '../oauth/errors';
 import { sha256 } from '../token/credentials';
 import type { SignInDeps } from './deps';
 import { returnPathOf, signInChoices } from './flows';
-import { confirmAppPage, signInPage, unavailablePage } from './pages';
+import { confirmAppPage, messagePage, signInPage, unavailablePage } from './pages';
 import { isSameOriginPost } from './requests';
 import { sessionCookieValue } from './session';
 import type { BrowserSession } from './store';
@@ -51,7 +51,20 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     if (session === null) {
       // A provider, SSO or email sign-in returns to this authorization request.
       const { pathname, search } = new URL(request.url);
-      const choices = signInChoices(deps.methods, returnPathOf(`${pathname}${search}`));
+      const requested = `${pathname}${search}`;
+      const returnTo = returnPathOf(requested);
+      if (returnTo !== requested) {
+        return {
+          status: 'interaction',
+          response: messagePage(
+            'Sign-in request too long',
+            'Return to the app and start sign-in again.',
+            400,
+            null
+          ),
+        };
+      }
+      const choices = signInChoices(deps.methods, returnTo);
       return { status: 'interaction', response: signInPage(choices) };
     }
     if (pending.client.kind === 'third_party') {
@@ -70,7 +83,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     if (!isSameOriginPost(request)) {
       return {
         status: 'interaction',
-        response: confirmAppPage(pending.client.name, pending.redirectUri),
+        response: confirmAppPage(pending.client.name, pending.redirectUri, pending.scopes),
       };
     }
     return { status: 'approved', approval };

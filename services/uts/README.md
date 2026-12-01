@@ -330,8 +330,9 @@ A registered public first-party client may authorize up to 32 of its registered 
 `/authorize` or `/device_authorization`. The browser authorization still holds at most eight
 audiences. A device authorization has no organization selector, so it refuses scopes that require
 an organization. Third-party and confidential Web authorizations keep their eight-scope cap.
-A client with a grant of more than eight scopes must select at most eight in each code exchange,
-device poll or refresh. Issuing a subset leaves the grant's approved scope set intact.
+A client with a grant of more than eight scopes must select a subset of at most eight in each code
+exchange, device poll or refresh. Omitting both `scope` and `resource` for a larger grant returns
+`invalid_scope`. Issuing a subset leaves the grant's approved scope set intact.
 
 Each call verifies at most one DPoP proof before the grant read. The grant statement records the
 proof's `jti` in `uts.dpop_proofs` under the RFC 7638 thumbprint of the proof's key (primary key

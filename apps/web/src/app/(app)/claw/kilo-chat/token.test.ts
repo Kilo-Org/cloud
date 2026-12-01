@@ -167,6 +167,52 @@ it('a Chat refusal before or during Event never blocks or becomes Event legacy',
   expect(mockFetch.mock.calls.map(call => call[0])).toEqual([CHAT, EVENT]);
 });
 
+it('a stale off-mode mint cannot publish or satisfy Chat after the mode changes', async () => {
+  const oldChat = deferred();
+  mockFetch.mockReturnValueOnce(oldChat.promise);
+  const stale = getKiloChatToken('legacy');
+
+  mockFetch.mockReturnValueOnce(Promise.resolve(uts('uts-token')));
+  expect(await getKiloChatToken('uts')).toBe('uts-token');
+
+  oldChat.resolve(legacy('legacy-old', 'legacy'));
+  expect(await stale).toBe('uts-token');
+  expect(await getKiloChatToken('uts')).toBe('uts-token');
+  expect(mockFetch).toHaveBeenCalledTimes(2);
+});
+
+it('an old flight settling cannot clear the newer flight', async () => {
+  const oldChat = deferred();
+  const newChat = deferred();
+  mockFetch.mockReturnValueOnce(oldChat.promise).mockReturnValueOnce(newChat.promise);
+  const stale = getKiloChatToken('legacy');
+  const fresh = getKiloChatToken('uts');
+
+  oldChat.resolve(legacy('legacy-old', 'legacy'));
+  newChat.resolve(uts('uts-token'));
+  expect(await fresh).toBe('uts-token');
+  expect(await stale).toBe('uts-token');
+
+  // A later caller still sees the cached new-mode token; no third mint.
+  expect(await getKiloChatToken('uts')).toBe('uts-token');
+  expect(mockFetch).toHaveBeenCalledTimes(2);
+});
+
+it('a resumed share restarts when the mode changes while it waited', async () => {
+  const event = deferred();
+  mockFetch
+    .mockReturnValueOnce(event.promise)
+    .mockReturnValueOnce(Promise.resolve(uts('uts-token')))
+    .mockReturnValueOnce(Promise.resolve(legacy('legacy-new', 'legacy')));
+  const cold = getKiloChatEventServiceToken('legacy');
+  const chat = getKiloChatToken('uts');
+
+  event.resolve(legacy('legacy-old', 'legacy'));
+  expect(await chat).toBe('uts-token');
+  expect(await cold).toBe('legacy-new');
+  expect(mockFetch).toHaveBeenCalledTimes(3);
+});
+
 it('fails closed on pins without the issuer hints', async () => {
   mockFetch.mockResolvedValueOnce(tokenResponse('untagged-chat', 10 * 60 * 1000));
   expect(await getKiloChatToken()).toBe('untagged-chat');

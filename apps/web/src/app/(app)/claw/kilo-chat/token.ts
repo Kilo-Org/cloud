@@ -8,6 +8,10 @@
  * module scope. Chat may carry the legacy Kilo JWT or a UTS access token,
  * depending on `KILO_CHAT_TOKEN_ISSUER`; Event always takes the legacy JWT its
  * reader verifies. While Chat is legacy too, one mint serves both clients.
+ *
+ * Every mode change advances a generation. A request remembers the generation it
+ * started in: it may publish only while that generation is current, and a caller
+ * that resumes after a change starts again rather than using the old result.
  */
 
 import { kiloChatTokenResponseSchema } from '@/lib/kilo-chat/token-schema';
@@ -31,6 +35,8 @@ let chatFailedAt: number = 0;
 let eventFailedAt: number = 0;
 /** Which mint this deployment currently selects for Chat, as the server last told the client. */
 let currentHint: TokenIssuer | null = null;
+/** Bumped on every mode change and on an explicit clear; stale work cannot publish across it. */
+let generation: number = 0;
 const RETRY_BACKOFF_MS = 5_000;
 /**
  * Refresh this fraction of the issued token's lifetime before it expires, bounded by five
@@ -73,27 +79,29 @@ async function fetchToken(path: string): Promise<CachedToken> {
   };
 }
 
-function loadChat(): Promise<string> {
+function loadChat(flightGeneration: number): Promise<string> {
   if (inflightChat === null) {
     enforceCooldown(chatFailedAt);
     inflightChat = fetchToken('/api/kilo-chat/token')
       .then(entry => {
-        chatCache = entry;
-        chatFailedAt = 0;
+        if (flightGeneration === generation) {
+          chatCache = entry;
+          chatFailedAt = 0;
+        }
         return entry.token;
       })
       .catch(error => {
-        chatFailedAt = Date.now();
+        if (flightGeneration === generation) chatFailedAt = Date.now();
         throw error;
       })
       .finally(() => {
-        inflightChat = null;
+        if (flightGeneration === generation) inflightChat = null;
       });
   }
   return inflightChat;
 }
 
-function loadEvent(): Promise<string> {
+function loadEvent(flightGeneration: number): Promise<string> {
   if (inflightEvent === null) {
     enforceCooldown(eventFailedAt);
     inflightEvent = fetchToken('/api/kilo-chat/event-token')
@@ -101,19 +109,39 @@ function loadEvent(): Promise<string> {
         // The Event reader verifies only the legacy JWT. Anything else is refused rather than
         // handed to a client that cannot use it.
         if (entry.issuer !== 'legacy') throw new Error('Event token was not a legacy token');
-        eventCache = entry;
-        eventFailedAt = 0;
+        if (flightGeneration === generation) {
+          eventCache = entry;
+          eventFailedAt = 0;
+        }
         return entry.token;
       })
       .catch(error => {
-        eventFailedAt = Date.now();
+        if (flightGeneration === generation) eventFailedAt = Date.now();
         throw error;
       })
       .finally(() => {
-        inflightEvent = null;
+        if (flightGeneration === generation) inflightEvent = null;
       });
   }
   return inflightEvent;
+}
+
+/**
+ * The server hint picks whether a cold start may join the other client's in-flight mint. It never
+ * decides which token a client may use: the mint's explicit issuer fields still gate every share.
+ * A hint change also advances the generation and drops both caches, so a token minted under the
+ * previous mode never satisfies a client that asked under the new one.
+ */
+function applyHint(hint: TokenIssuer | null): void {
+  if (hint === currentHint) return;
+  currentHint = hint;
+  generation += 1;
+  chatCache = null;
+  eventCache = null;
+  inflightChat = null;
+  inflightEvent = null;
+  chatFailedAt = 0;
+  eventFailedAt = 0;
 }
 
 /** Waits for an in-flight request; its failure belongs to its own endpoint only. */
@@ -126,27 +154,11 @@ async function settle(promise: Promise<string>): Promise<void> {
 }
 
 /**
- * The server hint picks whether a cold start may join the other client's in-flight mint. It never
- * decides which token a client may use: the mint's explicit issuer fields still gate every share.
- * A hint change also drops both caches, so a token minted under the previous mode never satisfies
- * a client that asked under the new one.
- */
-function applyHint(hint: TokenIssuer | null): void {
-  if (hint === currentHint) return;
-  currentHint = hint;
-  chatCache = null;
-  eventCache = null;
-  inflightChat = null;
-  inflightEvent = null;
-  chatFailedAt = 0;
-  eventFailedAt = 0;
-}
-
-/**
  * Clears both in-memory caches so the next Chat and Event calls refetch. Call this when a
  * dependent service rejected the token (e.g. 401/403).
  */
 export function clearKiloChatToken(): void {
+  generation += 1;
   chatCache = null;
   eventCache = null;
   inflightChat = null;
@@ -162,20 +174,22 @@ export function clearKiloChatToken(): void {
  */
 export async function getKiloChatToken(hint: TokenIssuer | null = null): Promise<string> {
   applyHint(hint);
+  const requested = generation;
   if (isFresh(chatCache)) return chatCache.token;
   if (hint === 'legacy' && inflightEvent !== null) {
     await settle(inflightEvent);
+    if (requested !== generation) return getKiloChatToken(currentHint);
     if (isFresh(eventCache) && eventCache.chatIssuer === 'legacy') {
       chatCache = { token: eventCache.token, refreshAt: eventCache.refreshAt, issuer: 'legacy' };
       return chatCache.token;
     }
-    return loadChat();
+    return startChat(requested);
   }
   if (isFresh(eventCache) && eventCache.chatIssuer === 'legacy') {
     chatCache = { token: eventCache.token, refreshAt: eventCache.refreshAt, issuer: 'legacy' };
     return chatCache.token;
   }
-  return loadChat();
+  return startChat(requested);
 }
 
 /**
@@ -186,18 +200,40 @@ export async function getKiloChatEventServiceToken(
   hint: TokenIssuer | null = null
 ): Promise<string> {
   applyHint(hint);
+  const requested = generation;
   if (isFresh(eventCache)) return eventCache.token;
   if (hint === 'legacy' && inflightChat !== null) {
     await settle(inflightChat);
+    if (requested !== generation) return getKiloChatEventServiceToken(currentHint);
     if (isFresh(chatCache) && chatCache.issuer === 'legacy') {
       eventCache = { ...chatCache, chatIssuer: 'legacy' };
       return eventCache.token;
     }
-    return loadEvent();
+    return startEvent(requested);
   }
   if (isFresh(chatCache) && chatCache.issuer === 'legacy') {
     eventCache = { ...chatCache, chatIssuer: 'legacy' };
     return eventCache.token;
   }
-  return loadEvent();
+  return startEvent(requested);
+}
+
+async function startChat(requested: number): Promise<string> {
+  try {
+    const token = await loadChat(requested);
+    return requested === generation ? token : getKiloChatToken(currentHint);
+  } catch (error) {
+    if (requested !== generation) return getKiloChatToken(currentHint);
+    throw error;
+  }
+}
+
+async function startEvent(requested: number): Promise<string> {
+  try {
+    const token = await loadEvent(requested);
+    return requested === generation ? token : getKiloChatEventServiceToken(currentHint);
+  } catch (error) {
+    if (requested !== generation) return getKiloChatEventServiceToken(currentHint);
+    throw error;
+  }
 }

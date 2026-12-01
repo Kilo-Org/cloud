@@ -33,12 +33,11 @@ afterEach(() => {
 describe('the Session Sync credential', () => {
   it('asks for the exact registered origin and scope of the selected environment', async () => {
     token.mockResolvedValue('session-sync-credential');
-    const { mobileSessionSyncCredential, sessionSyncResourceOrigin } = await load({
+    const { mobileSessionSyncCredential } = await load({
       dev: true,
       webBaseUrl: 'http://localhost:3000',
       sessionSyncUrl: 'http://localhost:8817',
     });
-    expect(sessionSyncResourceOrigin()).toBe('http://localhost:8817');
     await expect(mobileSessionSyncCredential(EPOCH)).resolves.toBe('session-sync-credential');
     expect(token).toHaveBeenCalledExactlyOnceWith(
       'session-sync:grants.exchange',
@@ -53,7 +52,7 @@ describe('the Session Sync credential', () => {
       webBaseUrl: 'http://localhost:3000',
       sessionSyncUrl: 'http://localhost:9999',
     });
-    const refusal = await mobileSessionSyncCredential(EPOCH).catch(error => error);
+    const refusal = await mobileSessionSyncCredential(EPOCH).catch((error: unknown) => error);
     expect(refusal).toBeInstanceOf(MobileUtsError);
     expect((refusal as InstanceType<typeof MobileUtsError>).code).toBe('resource_not_available');
     expect(token).not.toHaveBeenCalled();
@@ -65,7 +64,7 @@ describe('the Session Sync credential', () => {
       webBaseUrl: 'https://app.kilo.ai',
       sessionSyncUrl: undefined,
     });
-    const refusal = await mobileSessionSyncCredential(EPOCH).catch(error => error);
+    const refusal = await mobileSessionSyncCredential(EPOCH).catch((error: unknown) => error);
     expect(refusal).toBeInstanceOf(MobileUtsError);
     expect((refusal as InstanceType<typeof MobileUtsError>).code).toBe('resource_not_available');
     expect(token).not.toHaveBeenCalled();

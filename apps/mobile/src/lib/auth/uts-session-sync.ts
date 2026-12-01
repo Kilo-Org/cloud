@@ -2,13 +2,13 @@ import { audienceOfScope, resourceOriginOf } from '@kilocode/uts-contracts';
 
 import { SESSION_SYNC_URL } from '@/lib/config';
 import { mobileAccessToken } from './uts-session';
-import { SESSION_SYNC_SCOPE, mobileUtsConfig } from './uts-config';
+import { mobileUtsConfig, SESSION_SYNC_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
 
 const SESSION_SYNC_AUDIENCE = audienceOfScope(SESSION_SYNC_SCOPE);
 
 /** The Session Sync origin the selected environment registers, or null when it names none. */
-export function sessionSyncResourceOrigin(): string | null {
+function sessionSyncResourceOrigin(): string | null {
   return resourceOriginOf(mobileUtsConfig().environment, SESSION_SYNC_AUDIENCE);
 }
 
@@ -31,5 +31,6 @@ export async function mobileSessionSyncCredential(epoch: number): Promise<string
   if (origin === null || SESSION_SYNC_URL === undefined || originOf(SESSION_SYNC_URL) !== origin) {
     throw new MobileUtsError('resource_not_available');
   }
-  return mobileAccessToken(SESSION_SYNC_SCOPE, origin, epoch);
+  const credential = await mobileAccessToken(SESSION_SYNC_SCOPE, origin, epoch);
+  return credential;
 }

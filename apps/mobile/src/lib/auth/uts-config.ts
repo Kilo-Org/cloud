@@ -8,6 +8,7 @@ import {
   resourceOriginOf,
   UTS_ENDPOINTS,
   UTS_MAX_TOKENS_PER_CALL,
+  type UtsEnvironment,
   UtsEnvironmentSchema,
 } from '@kilocode/uts-contracts';
 import { WEB_BASE_URL } from '@/lib/config';

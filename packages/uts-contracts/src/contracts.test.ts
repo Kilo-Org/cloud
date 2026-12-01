@@ -29,6 +29,7 @@ import {
   AccountCheckAnswerSchema,
   AccountCheckRequestSchema,
   AccountImportRequestSchema,
+  aaguidOrNull,
   AppUserCreatedEventSchema,
   reasonAllowed,
   SsoDomainSchema,
@@ -695,6 +696,56 @@ describe('subject operation contracts', () => {
     ).toBe(false);
     expect(
       AccountImportRequestSchema.safeParse({ ...base, primary_email: 'User@example.com' }).success
+    ).toBe(false);
+  });
+
+  it('keep passkey AAGUID metadata only when it is a strict RFC 9562 UUID', () => {
+    const passkey = {
+      credential_id: 'a'.repeat(22),
+      public_key: 'cHVibGljLWtleQ',
+      sign_count: 3,
+      transports: ['internal'],
+      backup_eligible: true,
+      backed_up: true,
+      aaguid: '2e5f3c1a-9b8d-4e6f-8a7b-1c2d3e4f5a6b' as string | null,
+      name: 'Passkey',
+      user_handle: 'd'.repeat(22),
+      created_at: '2025-01-01T00:00:00Z',
+    };
+    const request = {
+      app_user_id: 'oauth/google:1',
+      primary_email: 'user@example.com',
+      status: 'active',
+      verified_identities: [
+        {
+          provider: 'google',
+          provider_subject: '1',
+          verified_email: 'user@example.com',
+          workos_connection_id: null,
+          linked_at: '2025-01-01T00:00:00Z',
+        },
+      ],
+      sso_authority: null,
+      passkeys: [passkey],
+      source_version: 1,
+    };
+    // Web stores this metadata as text; enrollment and import both keep only strict RFC values.
+    expect(aaguidOrNull('11111111-1111-1111-1111-111111111111')).toBeNull();
+    expect(aaguidOrNull(passkey.aaguid)).toBe(passkey.aaguid);
+    expect(aaguidOrNull(null)).toBeNull();
+    expect(AccountImportRequestSchema.safeParse(request).success).toBe(true);
+    expect(
+      AccountImportRequestSchema.safeParse({ ...request, passkeys: [{ ...passkey, aaguid: null }] })
+        .success
+    ).toBe(true);
+    // A malformed string never travels: it is nulled while building the snapshot, and an import
+    // body that still carries one is refused rather than stored.
+    expect(aaguidOrNull('not-a-uuid')).toBeNull();
+    expect(
+      AccountImportRequestSchema.safeParse({
+        ...request,
+        passkeys: [{ ...passkey, aaguid: 'not-a-uuid' }],
+      }).success
     ).toBe(false);
   });
 

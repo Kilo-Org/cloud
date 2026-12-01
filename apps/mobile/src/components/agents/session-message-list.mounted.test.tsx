@@ -9,6 +9,8 @@ import { ICON_TARGET_BOX_CLASS } from '@/lib/a11y/tap-target';
 import { MAX_RESUME_OLDER_LOADS } from '@/lib/session-resume';
 import { SurfaceClearsSideInsets } from '@/lib/screen-insets';
 import { stubTextPart, stubUserMessage } from '@kilocode/cloud-agent-sdk/test-helpers';
+import { RecyclerViewManager } from '@shopify/flash-list/dist/recyclerview/RecyclerViewManager';
+import { type RecyclerViewProps } from '@shopify/flash-list/dist/recyclerview/RecyclerViewProps';
 
 const flashListProps = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
 const scrollMock = vi.hoisted(() => ({ scrollToEnd: vi.fn(), scrollToIndex: vi.fn() }));
@@ -32,6 +34,10 @@ vi.mock('react-native', () => ({
   AccessibilityInfo: { announceForAccessibility: vi.fn() },
   I18nManager: { isRTL: false, doLeftAndRightSwapInRTL: true },
   Keyboard: { addListener: vi.fn(() => ({ remove: vi.fn() })) },
+  PixelRatio: {
+    roundToNearestPixel: (value: number) => value,
+    getPixelSizeForLayoutSize: (value: number) => value,
+  },
   Platform: platform,
   Pressable: 'Pressable',
   View: 'View',
@@ -676,15 +682,21 @@ describe('SessionMessageList anchor reporting', () => {
     mounted.push(renderer);
   }
 
-  function fireViewability(tokens: readonly AnchorViewToken[]): void {
+  function anchorViewabilityHandler() {
     const handler = flashListProps.current?.onViewableItemsChanged as
-      | ((info: { viewableItems: unknown[] }) => void)
+      | RecyclerViewProps<SessionTranscriptItem>['onViewableItemsChanged']
       | undefined;
-    if (handler === undefined) {
+    if (handler == null) {
       throw new Error('viewability callback is not wired');
     }
+    return handler;
+  }
+
+  function fireViewability(tokens: readonly AnchorViewToken[]): void {
+    const handler = anchorViewabilityHandler();
     act(() => {
       handler({
+        changed: [],
         viewableItems: tokens.map(token => ({
           item: token.item,
           index: token.index,
@@ -730,6 +742,36 @@ describe('SessionMessageList anchor reporting', () => {
 
     expect(onAnchorChange).toHaveBeenCalledTimes(1);
     expect(onAnchorChange).toHaveBeenCalledWith('msg-1');
+  });
+
+  it('reports the remaining row when delayed FlashList viewability outlives a data shrink', () => {
+    vi.useFakeTimers();
+    const onAnchorChange = vi.fn<(messageId: string) => void>();
+    const items = [resumeItem('msg-1'), resumeItem('msg-2')];
+    mountAnchorList({ items, onAnchorChange });
+
+    const props: RecyclerViewProps<SessionTranscriptItem> = {
+      data: items,
+      keyExtractor: getSessionTranscriptItemKey,
+      renderItem: () => null,
+      viewabilityConfig: { itemVisiblePercentThreshold: 50 },
+      onViewableItemsChanged: anchorViewabilityHandler(),
+    };
+    const manager = new RecyclerViewManager(props);
+    manager.updateLayoutParams({ width: 320, height: 600 }, 0);
+    manager.modifyChildrenLayout(
+      items.map((_, index) => ({ index, dimensions: { width: 320, height: 50 } })),
+      items.length
+    );
+
+    manager.computeItemViewability();
+    expect(onAnchorChange).not.toHaveBeenCalled();
+    manager.updateProps({ ...props, data: items.slice(0, 1) });
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+
+    expect(onAnchorChange.mock.calls).toEqual([['msg-1']]);
   });
 
   it('reports nothing while the topmost viewable row is unchanged', () => {

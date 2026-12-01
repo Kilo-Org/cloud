@@ -4,6 +4,7 @@ import {
   TicketResponseSchema,
   TokenResponseSchema,
   UTS_DEVICE_SIGN_OUT_PATH,
+  UTS_SCOPE_REGISTRY,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { describe, expect, it } from 'vitest';
@@ -72,6 +73,16 @@ function withCookie(url: string): Request {
   return new Request(url, { headers: { Cookie: `__Host-uts_session=${COOKIE}` } });
 }
 
+const personalCliScopes = Object.entries(UTS_SCOPE_REGISTRY)
+  .filter(
+    ([, entry]) =>
+      entry.issuance === 'grant' &&
+      entry.allowedClients.includes('kilo-cli') &&
+      !entry.requiresOrgClaim
+  )
+  .map(([scope]) => scope)
+  .sort();
+
 describe('sign-in hand-off', () => {
   const authorizeUrl = `${config.endpoints.issuer}/authorize`;
 
@@ -90,14 +101,72 @@ describe('sign-in hand-off', () => {
     expect(store.calls).toEqual([]);
   });
 
+  it('preserves every authorized scope in an email sign-in continuation or refuses it explicitly', async () => {
+    const store = fakeSignIn();
+    const handoff = signInHandoff(
+      {
+        ...store.deps,
+        methods: {
+          ...store.deps.methods,
+          email: {
+            status: 'on',
+            hashKey: new Uint8Array(32),
+            delivery: { kind: 'recording', mailer: async () => 'sent' },
+          },
+        },
+      },
+      null
+    );
+    expect(personalCliScopes.length).toBeGreaterThan(8);
+    const cli = { ...pending(), scopes: personalCliScopes };
+    const query = new URLSearchParams({
+      client_id: 'kilo-cli',
+      redirect_uri: cli.redirectUri,
+      response_type: 'code',
+      code_challenge: Buffer.alloc(32, 1).toString('base64url'),
+      code_challenge_method: 'S256',
+      dpop_jkt: Buffer.alloc(32, 2).toString('base64url'),
+      scope: personalCliScopes.join(' '),
+    });
+    const url = new URL(authorizeUrl);
+    url.search = query.toString();
+    const continued = await handoff(new Request(url), cli);
+    if (continued.status !== 'interaction') throw new Error('expected the sign-in page');
+    const path = `${url.pathname}${url.search}`;
+    expect(continued.response.status).toBe(200);
+    expect(await continued.response.text()).toContain(
+      `name="return_to" value="${path.replaceAll('&', '&amp;')}"`
+    );
+
+    // The authorization state is under its character cap but too long when URL-encoded.
+    url.searchParams.set('state', 'é'.repeat(900));
+    const refused = await handoff(new Request(url), cli);
+    if (refused.status !== 'interaction') throw new Error('expected the refusal page');
+    expect(refused.response.status).toBe(400);
+    const body = await refused.response.text();
+    expect(body).toContain('Sign-in request too long');
+    expect(body).not.toContain('name="return_to"');
+    expect(store.calls).toEqual([]);
+  });
+
   it('shows a first-party loopback request the confirm page on GET, then approves its same-origin POST for the session, whatever its sign-in age (RFC 8252 section 8.6)', async () => {
     const live = session(60);
     const store = fakeSignIn({ readSession: async () => live });
     const handoff = signInHandoff(store.deps, null);
-    const cli = { ...pending(), orgHint: '0e6b1f0c-8d6d-4a51-9d63-1f7a4d2b9c11' };
+    const cli = {
+      ...pending(),
+      scopes: personalCliScopes,
+      orgHint: '0e6b1f0c-8d6d-4a51-9d63-1f7a4d2b9c11',
+    };
     const shown = await handoff(withCookie(authorizeUrl), cli);
     if (shown.status !== 'interaction') throw new Error('expected the confirm page, not a code');
-    expect(await shown.response.text()).toContain('id="confirm-app"');
+    const body = await shown.response.text();
+    const confirmButton = body.indexOf('id="confirm-app"');
+    expect(confirmButton).toBeGreaterThan(0);
+    const beforeConfirm = body.slice(0, confirmButton);
+    for (const scope of cli.scopes) {
+      expect(beforeConfirm).toContain(`<li><code>${scope}</code></li>`);
+    }
     // `form-action` names the loopback origin itself, not every `http:` target.
     expect(shown.response.headers.get('Content-Security-Policy')).toContain(
       "form-action 'self' http://127.0.0.1:4100;"
@@ -458,6 +527,38 @@ describe('device authorization', () => {
       )
     ).toBe('invalid_scope');
     expect(store.calls).toEqual([]);
+  });
+
+  it('stores more than eight registered personal scopes but refuses unknown, org and oversized sets', async () => {
+    const store = fakeSignIn({
+      createDeviceCode: async () => ({
+        outcome: 'created',
+        expiresAt: new Date(Date.now() + 600_000),
+        interval: 5,
+      }),
+    });
+    const scopes = personalCliScopes;
+    expect(scopes.length).toBeGreaterThan(8);
+    const deps = deviceDeps(store.deps);
+    for (const refused of [
+      'gateway:unknown.read',
+      'kilo-api:organizations.write',
+      Array.from({ length: 33 }, (_, index) => `gateway:permission${index}`).join(' '),
+    ]) {
+      const response = await handleDeviceAuthorization(
+        request({ client_id: 'kilo-cli', scope: refused }),
+        deps
+      );
+      expect(await errorOf(response)).toBe('invalid_scope');
+    }
+    expect(store.calls).toEqual([]);
+    const response = await handleDeviceAuthorization(
+      request({ client_id: 'kilo-cli', scope: scopes.join(' ') }),
+      deps
+    );
+    expect(response.status).toBe(200);
+    expect(store.calls).toHaveLength(1);
+    expect(store.calls[0].input[0]).toMatchObject({ scopes });
   });
 
   it('draws another user code when one is taken, and gives up after three', async () => {

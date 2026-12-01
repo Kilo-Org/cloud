@@ -953,7 +953,11 @@ export const cloudAgentNextRouter = createTRPCRouter({
       await assertUserOwnsSession(ctx.user.id, input.sessionId);
       const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
       const client = createCloudAgentNextClient(authToken);
-      return await client.answerQuestion(input);
+      try {
+        return await client.answerQuestion(input);
+      } catch (error) {
+        rethrowCloudAgentError(error);
+      }
     }),
 
   rejectQuestion: baseProcedure
@@ -963,7 +967,11 @@ export const cloudAgentNextRouter = createTRPCRouter({
       await assertUserOwnsSession(ctx.user.id, input.sessionId);
       const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
       const client = createCloudAgentNextClient(authToken);
-      return await client.rejectQuestion(input);
+      try {
+        return await client.rejectQuestion(input);
+      } catch (error) {
+        rethrowCloudAgentError(error);
+      }
     }),
 
   answerPermission: baseProcedure
@@ -1078,9 +1086,13 @@ export const cloudAgentNextRouter = createTRPCRouter({
           message: 'Session not found or access denied',
         });
       });
-      return await createCloudAgentNextClient(
-        await createCloudAgentControlToken(ctx.user, ctx.headersList)
-      ).getSandboxStatus(input.cloudAgentSessionId);
+      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+      const client = createCloudAgentNextClient(authToken);
+      return await withControlPlaneReadBudget({
+        clock: ctx,
+        message: 'Sandbox status is temporarily unavailable. Try again.',
+        read: () => client.getSandboxStatus(input.cloudAgentSessionId),
+      });
     }),
 
   /**

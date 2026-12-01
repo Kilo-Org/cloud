@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Bejelentkezés ChatGPT-fiókkal)",
         "xiaomi": "Xiaomi (használat alapú fizetés)",
-        "zai": "Z.ai (használat alapú fizetés)",
-        "bedrockByok": "Amazon Bedrock (közvetlen)",
-        "vertexByok": "Google Vertex AI (közvetlen)"
+        "zai": "Z.ai (használat alapú fizetés)"
       },
       "modelMappings": "Modell-megfeleltetések",
       "modelMappingsDescription": "Gateway-modell átirányítása egyéni deployment névre.",
@@ -4985,9 +4983,9 @@
     "topModels": "Leggyakoribb modellek",
     "topFeatures": "Leggyakoribb funkciók",
     "emptyTitle": "Nincs használat ebben az időszakban",
-    "unavailableTitle": "A használat nem érhető el",
-    "unavailableDescription": "Ehhez a munkaterülethez nincs beállítva a használat. Ha itt használati adatokat vár, forduljon az ügyfélszolgálathoz.",
     "orgSelfNotice": "A saját használatodat látod ebben a szervezetben.",
+    "historyPartialNotice": "A(z) {{date}} előtti használat még nem érhető el, ezért ezek az összesítések hiányosak lehetnek.",
+    "historyNotBuiltNotice": "A használati előzmények még nem érhetők el.",
     "viewDetails": "Használati részletek megtekintése",
     "orgSelfEntryTitle": "Saját használatod"
   },

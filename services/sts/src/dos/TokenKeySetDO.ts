@@ -13,7 +13,7 @@ import {
 import { KidSchema, readConfig, type Env, type StsConfig } from '../env';
 import { callWithDeadline } from '../rpc';
 import type { TokenJwk } from '../tokens/key-ring';
-import { getTokenKeySetStub, getTokenSignerStub } from './stubs';
+import { getTokenKeySetId, getTokenSignerStub } from './stubs';
 import type { TokenJwks } from './TokenSignerDO';
 
 /** KV storage key prefix of the stored documents: one per revoked-kid list (see `documentName`). */
@@ -118,8 +118,6 @@ export class TokenKeySetDO extends DurableObject<Env> {
    * count that moved by the end means the shard changed after its answer, so the build is stale.
    */
   readonly #changes: number[] = Array.from({ length: TOKEN_SIGNER_SHARDS }, () => 0);
-  /** The alarm time this instance last read or set (null: none); undefined until first read. */
-  #alarmAt: number | null | undefined = undefined;
   /** The highest store order this instance gave or loaded. */
   #lastStored = 0;
 
@@ -127,7 +125,7 @@ export class TokenKeySetDO extends DurableObject<Env> {
     super(ctx, env);
     const config = readConfig(env);
     // Addressed by a name that is not this environment's key set: every call fails.
-    if (!ctx.id.equals(getTokenKeySetStub(env, config).id)) {
+    if (!ctx.id.equals(getTokenKeySetId(env, config))) {
       throw new Error('token key set addressed by an unknown name');
     }
     this.#config = config;
@@ -176,18 +174,15 @@ export class TokenKeySetDO extends DurableObject<Env> {
     const shard = ShardSchema.parse(shardInput);
     this.#changes[shard] += 1;
     // A change starts a new run of retries for every list.
-    let marked = false;
     for (const document of [...this.#documents.values()]) {
       if (document.stale && document.retry === null) continue;
       await this.#store({ ...document, stale: true, retry: null });
-      marked = true;
     }
-    if (marked) await this.#scheduleAlarm(Date.now());
+    // A previous attempt may have marked the lists stale before it set the alarm.
+    if (this.#documents.size > 0) await this.#scheduleAlarm(Date.now());
   }
 
   async alarm(): Promise<void> {
-    // A fired alarm is no longer stored.
-    this.#alarmAt = null;
     for (const document of [...this.#documents.values()]) await this.#refresh(document);
   }
 
@@ -365,16 +360,9 @@ export class TokenKeySetDO extends DurableObject<Env> {
     }
   }
 
-  /**
-   * Sets the alarm for `at` unless one is set for no later, even one already past that has not
-   * run yet (it runs as soon as it can, and `alarm()` clears the kept time); the kept time spares a
-   * storage read.
-   */
+  /** Brings the alarm forward without postponing an already due refresh. */
   async #scheduleAlarm(at: number): Promise<void> {
-    if (this.#alarmAt === undefined) this.#alarmAt = await this.ctx.storage.getAlarm();
-    const current = this.#alarmAt;
-    if (current !== null && current <= at) return;
-    await this.ctx.storage.setAlarm(at);
-    this.#alarmAt = at;
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current > at) await this.ctx.storage.setAlarm(at);
   }
 }

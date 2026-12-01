@@ -36,16 +36,7 @@ export type BundleProvenance = z.infer<typeof BundleProvenanceSchema>;
  * What the refresher hands a bundle object. `stale` is true when it was built from a manager copy
  * the refresher could not confirm at its last read; `policyHash` is the workload's own policy hash.
  */
-export type WorkloadBundle = {
-  workload: string;
-  secrets: BundleSecrets;
-  missing: string[];
-  fetchedAt: string;
-  policyHash: string;
-  stale: boolean;
-};
-
-export const WorkloadBundleSchema: z.ZodType<WorkloadBundle> = z.strictObject({
+export const WorkloadBundleSchema = z.strictObject({
   workload: WorkloadNameSchema,
   secrets: BundleSecretsSchema,
   missing: z.array(SecretNameSchema),
@@ -53,6 +44,15 @@ export const WorkloadBundleSchema: z.ZodType<WorkloadBundle> = z.strictObject({
   policyHash: z.string().min(1),
   stale: z.boolean(),
 });
+
+export type WorkloadBundle = z.infer<typeof WorkloadBundleSchema>;
+
+export const VersionedWorkloadBundleSchema = WorkloadBundleSchema.extend({
+  // Failures and partial CI updates can keep fetchedAt unchanged.
+  generation: z.int().nonnegative(),
+});
+
+export type VersionedWorkloadBundle = z.infer<typeof VersionedWorkloadBundleSchema>;
 
 type LegacyWorkloadBundle = Omit<WorkloadBundle, 'secrets'> & {
   secrets: Record<string, z.infer<typeof LegacyBundleSecretSchema>>;
@@ -80,7 +80,8 @@ export function legacyBundle(bundle: WorkloadBundle): LegacyBundlePayload {
       }
     }
   }
-  const legacy = { ...bundle, secrets, missing };
+  const { workload, fetchedAt, policyHash, stale } = bundle;
+  const legacy = { workload, secrets, missing, fetchedAt, policyHash, stale };
   return provenance === undefined ? { bundle: legacy } : { bundle: legacy, provenance };
 }
 
@@ -116,13 +117,25 @@ export function restoreBundleProvenance(
 
 export type PutBundleResult =
   | { status: 'stored'; changed: boolean; etag: string }
+  | { status: 'superseded' }
   | { status: 'mismatch' };
 
+type FillFailure = { status: 'no_policy' } | { status: 'unavailable' };
+
 /** What a fill asks the refresher for: a bundle, or why there is none. */
-export type FillResult =
-  | ({ status: 'built' } & LegacyBundlePayload)
-  | { status: 'no_policy' }
-  | { status: 'unavailable' };
+export type FillResult = ({ status: 'built' } & LegacyBundlePayload) | FillFailure;
+
+export type VersionedFillResult =
+  | { status: 'built'; bundle: VersionedWorkloadBundle }
+  | FillFailure
+  | { status: 'retry_soon' };
+
+export const BuildBundleRequestSchema = z.strictObject({
+  workload: WorkloadNameSchema,
+  fillId: z.int().positive(),
+});
+
+export type BuildBundleRequest = z.infer<typeof BuildBundleRequestSchema>;
 
 export const BundleTargetSchema = z.strictObject({
   workload: WorkloadNameSchema,

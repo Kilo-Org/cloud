@@ -345,23 +345,30 @@ describe('the container (§1)', () => {
     });
   });
 
-  it('re-applies the inactivity timeout inside blockConcurrencyWhile when the container runs', async () => {
-    await withProxy({ containerRunning: true }, async proxy => {
-      expect(proxy.log.slice(0, 2)).toEqual([
-        'blockConcurrencyWhile',
-        `setInactivityTimeout:${INACTIVITY_TIMEOUT_MS}:blocked`,
+  it('re-applies the inactivity timeout once per object instance, outside the storage gate', async () => {
+    const vars = { MIGRATION_SESSION_SAMPLE_MINUTES: '0' };
+    await withProxy({ containerRunning: true, vars }, async proxy => {
+      expect(proxy.log).toEqual(['blockConcurrencyWhile']);
+      await proxy.object.alarm();
+      await proxy.object.alarm();
+      expect(proxy.log.filter(entry => entry.startsWith('setInactivityTimeout:'))).toEqual([
+        `setInactivityTimeout:${INACTIVITY_TIMEOUT_MS}:free`,
       ]);
+
+      proxy.container.running = true;
       proxy.log.length = 0;
       await proxy.restart();
-      expect(proxy.log).toEqual([
-        'blockConcurrencyWhile',
-        `setInactivityTimeout:${INACTIVITY_TIMEOUT_MS}:blocked`,
+      expect(proxy.log).toEqual(['blockConcurrencyWhile']);
+      await proxy.object.alarm();
+      expect(proxy.log.filter(entry => entry.startsWith('setInactivityTimeout:'))).toEqual([
+        `setInactivityTimeout:${INACTIVITY_TIMEOUT_MS}:free`,
       ]);
     });
   });
 
   it('does not touch the timeout when no container runs', async () => {
-    await withProxy({ containerRunning: false }, async proxy => {
+    await withProxy({ vars: { MIGRATION_SESSION_SAMPLE_MINUTES: '0' } }, async proxy => {
+      await proxy.object.alarm();
       expect(proxy.log).toEqual(['blockConcurrencyWhile']);
     });
   });

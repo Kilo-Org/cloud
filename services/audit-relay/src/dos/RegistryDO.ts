@@ -9,5 +9,5 @@ export class RegistryDO extends DurableObject<Env> {
 }
 
 export function getRegistryDOStub(env: Pick<Env, 'AUDIT_REGISTRY'>): DurableObjectStub<RegistryDO> {
-  return env.AUDIT_REGISTRY.get(env.AUDIT_REGISTRY.idFromName('registry'));
+  return env.AUDIT_REGISTRY.getByName('registry');
 }

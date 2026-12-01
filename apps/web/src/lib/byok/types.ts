@@ -4,6 +4,7 @@ import {
   type ByokPrivateProviderCredentials,
   ByokPrivateProviderDefinitionSchema,
   ByokPrivateProviderReasoningFormatSchema,
+  ByokPrivateProviderRequestFormatSchema,
   ByokPrivateModelSchema,
   CustomLlmApiKindSchema,
   CustomLlmProviderSchema,
@@ -110,8 +111,30 @@ export const ListByokPrivateProviderModelsInputSchema = OrganizationIdSchema.ext
   id: BYOKKeyIdSchema.optional(),
 }).refine(input => input.credentials || input.id, 'Enter credentials to import models');
 
+/** A model value an import filled in itself, rather than reading it from the source. */
+export const ImportedModelGuessSchema = z.enum([
+  'name',
+  'context_length',
+  'max_completion_tokens',
+  'vision',
+  'reasoning',
+]);
+
+export type ImportedModelGuess = z.infer<typeof ImportedModelGuessSchema>;
+
+/**
+ * A model an import proposes. `guessed` lists the values the source did not state, such as a
+ * default context window: updating a model the user already has leaves those as they are. It is not
+ * part of the saved model.
+ */
+export const ImportedByokPrivateModelSchema = ByokPrivateModelSchema.extend({
+  guessed: z.array(ImportedModelGuessSchema).optional(),
+});
+
+export type ImportedByokPrivateModel = z.infer<typeof ImportedByokPrivateModelSchema>;
+
 export const ListByokPrivateProviderModelsResponseSchema = z.object({
-  models: z.array(ByokPrivateModelSchema),
+  models: z.array(ImportedByokPrivateModelSchema),
   /** The list may hold more models than were read: a page limit or a failed later page cut it short. */
   truncated: z.boolean(),
 });
@@ -144,10 +167,11 @@ export const ProposeByokPrivateProviderFromModelsDevInputSchema = OrganizationId
 export const ProposedByokPrivateProviderDefinitionSchema = z.object({
   name: z.string(),
   base_url: z.string(),
+  request_format: ByokPrivateProviderRequestFormatSchema.optional(),
   api_kinds: z.array(CustomLlmApiKindSchema).min(1),
   client_provider: CustomLlmProviderSchema,
   reasoning_format: ByokPrivateProviderReasoningFormatSchema,
-  models: z.array(ByokPrivateModelSchema.extend({ base_url: z.string().optional() })),
+  models: z.array(ImportedByokPrivateModelSchema.extend({ base_url: z.string().optional() })),
 });
 
 export type ProposedByokPrivateProviderDefinition = z.infer<

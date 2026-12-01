@@ -1,4 +1,3 @@
-import { withDORetry } from '@kilocode/worker-utils';
 import {
   LEASE_GRANT_MAX_TTL_SECONDS,
   LEASE_MIN_TTL_SECONDS,
@@ -55,8 +54,8 @@ import {
 import * as schema from '../db/lease-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { InfisicalClient, type DynamicSecretRef } from '../infisical/client';
+import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { sweepReplica, type ReplicaSweep } from '../leases/replica-sweep';
-import { getSignerStub } from './stubs';
 
 type LeaseDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type LeaseRow = typeof schema.lease.$inferSelect;
@@ -213,13 +212,7 @@ export class LeaseDO extends DurableObject<Env> {
     this.#db = drizzle(ctx.storage, { schema });
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     this.#stream = `sts:${config.environment}:leases`;
-    this.#client = new InfisicalClient(config.manager, () =>
-      withDORetry(
-        () => getSignerStub(env, config),
-        stub => stub.signManagerToken(),
-        'sts.signManagerToken'
-      )
-    );
+    this.#client = new InfisicalClient(config.manager, () => signManagerAssertion(env, config));
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.#db, migrations);
     });
@@ -837,7 +830,7 @@ export class LeaseDO extends DurableObject<Env> {
     if (rowDue !== null) target = Math.min(target, Math.max(now + 1_000, rowDue));
     const sweepDue = this.#nextSweepAt(now);
     if (sweepDue !== null) target = Math.min(target, Math.max(now + 1_000, sweepDue));
-    await this.#moveAlarmTo(target, now);
+    await this.#moveAlarmTo(target);
   }
 
   /**
@@ -847,15 +840,13 @@ export class LeaseDO extends DurableObject<Env> {
    */
   async #scheduleSweepAlarm(now: number): Promise<void> {
     const sweepDue = this.#nextSweepAt(now);
-    if (sweepDue !== null) await this.#moveAlarmTo(Math.max(now + 1_000, sweepDue), now);
+    if (sweepDue !== null) await this.#moveAlarmTo(Math.max(now + 1_000, sweepDue));
   }
 
-  /** Moves the alarm to `target` when none is set, it is later, or it already passed. */
-  async #moveAlarmTo(target: number, now: number): Promise<void> {
+  /** Brings the alarm forward without postponing an already due sweep or upkeep run. */
+  async #moveAlarmTo(target: number): Promise<void> {
     if (target === Number.POSITIVE_INFINITY) return;
     const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > target || current < now) {
-      await this.ctx.storage.setAlarm(target);
-    }
+    if (current === null || current > target) await this.ctx.storage.setAlarm(target);
   }
 }

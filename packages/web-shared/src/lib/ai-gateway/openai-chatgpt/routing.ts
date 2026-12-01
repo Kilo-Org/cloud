@@ -11,7 +11,15 @@ import type {
   GatewayRequest,
   GatewayResponsesRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import type {
+  GatewayChatApiKind,
+  Provider,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import {
+  delegatedBillingUnsupportedApiMessage,
+  type DelegatedBillingUnsupportedApi,
+} from '@kilocode/web-shared/lib/ai-gateway/delegated-billing-unsupported-api';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { OPENAI_CHATGPT_RECONNECT_MESSAGE, resolveOpenAiChatGptAccessToken } from './refresh';
 import { openAiChatGptConnectorGone } from './connector';
 import {
@@ -164,6 +172,15 @@ async function resolveOpenAiChatGptUpstreamModel(modelId: string): Promise<strin
   return model.replace(OPENAI_MODEL_PREFIX, '');
 }
 
+/** The delegated flow serves only the Responses API. */
+const OPENAI_CHATGPT_SUPPORTED_CHAT_APIS = [
+  'responses',
+] as const satisfies readonly GatewayChatApiKind[];
+
+function servesApiKind(apiKind: GatewayChatApiKind): boolean {
+  return OPENAI_CHATGPT_SUPPORTED_CHAT_APIS.some(served => served === apiKind);
+}
+
 /**
  * The api.openai.com model a ChatGPT connection could serve the request with, before the
  * connection and served-model checks; null when the request can never take the delegated route.
@@ -172,7 +189,7 @@ export async function getOpenAiChatGptCandidateModel(
   apiKind: GatewayRequest['kind'],
   requestedModel: string
 ): Promise<string | null> {
-  if (apiKind !== 'responses') return null;
+  if (!servesApiKind(apiKind)) return null;
   return resolveOpenAiChatGptUpstreamModel(requestedModel);
 }
 
@@ -492,7 +509,7 @@ export function buildOpenAiChatGptProvider(
     disableUrlSuffix: false,
     apiKey,
     apiKeyHeader: null,
-    supportedChatApis: ['responses'],
+    supportedChatApis: OPENAI_CHATGPT_SUPPORTED_CHAT_APIS,
     responseTransforms: null,
     async transformRequest(context) {
       if (context.request.kind !== 'responses') return;
@@ -638,5 +655,45 @@ export async function checkOpenAiChatGptByok(
     };
   }
 
+  return null;
+}
+
+/**
+ * A refusal when a ChatGPT connection the caller may use would serve this model had the request
+ * used the Responses API, or null. Routing asks only when no other route the caller pays for
+ * takes the request, so the request fails instead of quietly running on Kilo credits. It reads the
+ * stored connection state only: it never refreshes the credential or calls the upstream, so a
+ * connection whose credential has died still refuses rather than prompting a reconnect for a
+ * request the route cannot carry. The ownership, served-model and partner-key gates match
+ * `checkOpenAiChatGptByok`, so requests the connection could never serve keep their route.
+ */
+export async function checkOpenAiChatGptUnsupportedApi(
+  input: OpenAiChatGptRoutingInput
+): Promise<DelegatedBillingUnsupportedApi | null> {
+  const apiKind = input.request.kind;
+  if (servesApiKind(apiKind)) return null;
+  const owners = openAiChatGptOwnerCandidates(input);
+  if (owners.length === 0) return null;
+  // Every Kilo-paid request reaches this check, so the model is filtered before the partner key
+  // is read: a failed secret read must not fail a request no connection could ever serve.
+  const upstreamModel = await resolveOpenAiChatGptUpstreamModel(input.requestedModel);
+  if (!upstreamModel) return null;
+  if ((await readOpenAiChatGptPartnerKey()) === null) return null;
+  if (!(await isOpenAiModelServed(upstreamModel))) return null;
+
+  for (const owner of owners) {
+    if (!(await readServableStoredConnection(owner, logSharedConnectorGone))) continue;
+    return {
+      kind: 'unsupported-api-kind',
+      supportedApiKinds: OPENAI_CHATGPT_SUPPORTED_CHAT_APIS,
+      message: delegatedBillingUnsupportedApiMessage({
+        payer: 'A connected ChatGPT subscription',
+        model: input.requestedModel,
+        apiKind,
+        supportedApiKinds: OPENAI_CHATGPT_SUPPORTED_CHAT_APIS,
+        manage: `Manage the ChatGPT connection at ${APP_URL}/byok.`,
+      }),
+    };
+  }
   return null;
 }

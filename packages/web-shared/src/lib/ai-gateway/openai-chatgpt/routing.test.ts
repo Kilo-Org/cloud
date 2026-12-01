@@ -10,6 +10,10 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store', () => ({
     scope: 'shared_services',
   }),
 }));
+jest.mock('./upstream', () => {
+  const actual = jest.requireActual<typeof upstreamModule>('./upstream');
+  return { ...actual, readOpenAiChatGptPartnerKey: jest.fn(actual.readOpenAiChatGptPartnerKey) };
+});
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector', () => ({
   openAiChatGptConnectorGone: jest.fn(),
 }));
@@ -68,6 +72,7 @@ import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detec
 import {
   buildOpenAiChatGptProvider,
   checkOpenAiChatGptByok,
+  checkOpenAiChatGptUnsupportedApi,
   getOpenAiChatGptByokModelIds,
   openAiChatGptOwnerCandidates,
   OPENAI_ON_BEHALF_OF_TOKEN_HEADER,
@@ -76,8 +81,10 @@ import {
 } from './routing';
 import type { OpenAiChatGptConnection } from './types';
 import type { OpenAiChatGptOwner, OpenAiChatGptStoredConnection } from './store';
-import { OPENAI_CHATGPT_API_URL } from './upstream';
+import { OPENAI_CHATGPT_API_URL, readOpenAiChatGptPartnerKey } from './upstream';
+import type * as upstreamModule from './upstream';
 import { resetReportWindowsForTest } from '@kilocode/web-shared/lib/ai-gateway/report-window';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
 
 const PARTNER_KEY = 'partner-project-key';
 const DELEGATED_TOKEN = 'delegated-access-token';
@@ -1618,5 +1625,166 @@ describe('shared-services routing', () => {
     sharedConnectorGone('gone-connector');
     await checkOpenAiChatGptByok(input);
     expect(goneLines()).toEqual([expectedLine, otherConnectorLine, expectedLine]);
+  });
+});
+
+describe('checkOpenAiChatGptUnsupportedApi', () => {
+  const SHARED_OWNER: OpenAiChatGptOwner = { organizationId: ORG_ID, scope: 'shared_services' };
+  const chatInput = (overrides: Partial<OpenAiChatGptRoutingInput> = {}) =>
+    routingInput({ request: chatCompletionsRequest(REQUESTED_MODEL), ...overrides });
+
+  it('refuses a Chat Completions request the connection would serve over Responses, without refreshing', async () => {
+    await expect(checkOpenAiChatGptUnsupportedApi(chatInput())).resolves.toEqual({
+      kind: 'unsupported-api-kind',
+      supportedApiKinds: ['responses'],
+      message: `A connected ChatGPT subscription pays for requests to ${REQUESTED_MODEL}, and it serves them only through the Responses API (/responses). This request used the Chat Completions API (/chat/completions), so it was refused rather than billed to Kilo credits. Send it with the Responses API (/responses). Manage the ChatGPT connection at ${APP_URL}/byok.`,
+    });
+    expect(getOpenAiChatGptStoredConnection).toHaveBeenCalledWith(USER_OWNER);
+    expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('refuses a Messages request for an eligible OpenAI model', async () => {
+    const result = await checkOpenAiChatGptUnsupportedApi(
+      routingInput({
+        request: {
+          kind: 'messages',
+          body: { model: REQUESTED_MODEL, max_tokens: 20, messages: [] },
+        } as GatewayRequest,
+      })
+    );
+    expect(result).toMatchObject({
+      kind: 'unsupported-api-kind',
+      supportedApiKinds: ['responses'],
+    });
+    expect(result?.message).toContain('Anthropic Messages API (/messages)');
+  });
+
+  it('refuses for a latest alias whose target the connection serves', async () => {
+    await expect(
+      checkOpenAiChatGptUnsupportedApi(
+        chatInput({
+          request: chatCompletionsRequest('~openai/gpt-luna-latest'),
+          requestedModel: '~openai/gpt-luna-latest',
+        })
+      )
+    ).resolves.toMatchObject({ kind: 'unsupported-api-kind' });
+    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5.6-luna');
+  });
+
+  it('refuses even when the stored credential would fail to refresh', async () => {
+    jest.mocked(resolveOpenAiChatGptAccessToken).mockResolvedValue({ kind: 'terminal' });
+
+    await expect(checkOpenAiChatGptUnsupportedApi(chatInput())).resolves.toMatchObject({
+      kind: 'unsupported-api-kind',
+    });
+    expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('never refuses a Responses request, which the connection serves', async () => {
+    await expect(checkOpenAiChatGptUnsupportedApi(routingInput())).resolves.toBeNull();
+    expect(getOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a gpt-oss model', 'openai/gpt-oss-120b'],
+    ['a gpt-oss alias', '~openai/gpt-oss-latest'],
+    ['a non-OpenAI model', 'anthropic/claude-sonnet-5'],
+  ])('leaves %s on its existing route without reading the connection', async (_name, model) => {
+    await expect(
+      checkOpenAiChatGptUnsupportedApi(
+        chatInput({ request: chatCompletionsRequest(model), requestedModel: model })
+      )
+    ).resolves.toBeNull();
+    expect(getOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
+  });
+
+  it('never reads the partner key for a model or caller no connection could serve', async () => {
+    jest.mocked(readOpenAiChatGptPartnerKey).mockClear();
+    for (const input of [
+      chatInput({
+        request: chatCompletionsRequest('anthropic/claude-sonnet-5'),
+        requestedModel: 'anthropic/claude-sonnet-5',
+      }),
+      chatInput({ userId: null }),
+    ]) {
+      await expect(checkOpenAiChatGptUnsupportedApi(input)).resolves.toBeNull();
+    }
+    expect(readOpenAiChatGptPartnerKey).not.toHaveBeenCalled();
+  });
+
+  it('leaves a model the project does not serve on its existing route', async () => {
+    jest.mocked(isOpenAiModelServed).mockResolvedValue(false);
+
+    await expect(checkOpenAiChatGptUnsupportedApi(chatInput())).resolves.toBeNull();
+    expect(getOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
+  });
+
+  it('leaves the request on its existing route without the deployment partner key', async () => {
+    process.env.OPENAI_CHATGPT_API_KEY = '';
+
+    await expect(checkOpenAiChatGptUnsupportedApi(chatInput())).resolves.toBeNull();
+    expect(getOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['no stored connection', null],
+    ['a disabled connection', storedConnection({ isEnabled: false })],
+    [
+      'a connection marked as failed',
+      storedConnection({ connection: { ...connectedConnection(), status: 'error' } }),
+    ],
+  ] as const)('leaves the request on its existing route with %s', async (_name, stored) => {
+    jest.mocked(getOpenAiChatGptStoredConnection).mockResolvedValue(stored);
+
+    await expect(checkOpenAiChatGptUnsupportedApi(chatInput())).resolves.toBeNull();
+  });
+
+  it('leaves an anonymous caller on its existing route', async () => {
+    await expect(checkOpenAiChatGptUnsupportedApi(chatInput({ userId: null }))).resolves.toBeNull();
+    expect(getOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
+  });
+
+  it('reads only the member connection for an organization member request', async () => {
+    jest
+      .mocked(getOpenAiChatGptStoredConnection)
+      .mockImplementation(async owner =>
+        'kiloUserId' in owner && owner.organizationId === null ? storedConnection() : null
+      );
+
+    // The member's personal connection never takes the organization's requests.
+    await expect(
+      checkOpenAiChatGptUnsupportedApi(chatInput({ organizationId: ORG_ID }))
+    ).resolves.toBeNull();
+    expect(getOpenAiChatGptStoredConnection).toHaveBeenCalledWith(ORG_OWNER);
+    expect(getOpenAiChatGptStoredConnection).not.toHaveBeenCalledWith(USER_OWNER);
+    expect(getOpenAiChatGptStoredConnection).not.toHaveBeenCalledWith(SHARED_OWNER);
+  });
+
+  it('refuses a service request the organization shared-services connection would serve', async () => {
+    jest
+      .mocked(getOpenAiChatGptStoredConnection)
+      .mockImplementation(async owner =>
+        owner.scope === 'shared_services' ? storedConnection() : null
+      );
+
+    await expect(
+      checkOpenAiChatGptUnsupportedApi(chatInput({ organizationId: ORG_ID, botId: 'reviewer' }))
+    ).resolves.toMatchObject({ kind: 'unsupported-api-kind' });
+    expect(getOpenAiChatGptStoredConnection).toHaveBeenCalledWith(SHARED_OWNER);
+    expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the caller own connection when the shared connector is gone', async () => {
+    jest
+      .mocked(getOpenAiChatGptStoredConnection)
+      .mockImplementation(async owner =>
+        owner.scope === 'shared_services' ? storedConnection() : null
+      );
+    jest.mocked(openAiChatGptConnectorGone).mockResolvedValue(true);
+
+    await expect(
+      checkOpenAiChatGptUnsupportedApi(chatInput({ organizationId: ORG_ID, botId: 'reviewer' }))
+    ).resolves.toBeNull();
+    expect(getOpenAiChatGptStoredConnection).toHaveBeenCalledWith(ORG_OWNER);
   });
 });

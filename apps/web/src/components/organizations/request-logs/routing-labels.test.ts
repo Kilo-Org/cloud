@@ -26,6 +26,44 @@ describe('describeStep', () => {
     });
   });
 
+  test('explains a ChatGPT subscription refusing another API', () => {
+    expect(
+      describeStep({
+        step: 'chatgpt',
+        outcome: 'rejected',
+        reason: 'unsupported-api-kind',
+        supported_api_kinds: ['responses'],
+      })
+    ).toEqual({
+      title: 'ChatGPT subscription',
+      detail:
+        'The ChatGPT subscription pays for this model only through the Responses API, so the request was refused instead of using Kilo credits.',
+      tone: 'rejected',
+    });
+    expect(describeStep({ step: 'chatgpt', outcome: 'rejected', reason: 'reconnect' }).detail).toBe(
+      'The ChatGPT connection must be reconnected.'
+    );
+  });
+
+  test('explains a Claude organization refusing another API', () => {
+    expect(
+      describeStep({
+        step: 'claude-billing',
+        outcome: 'rejected',
+        reason: 'unsupported-api-kind',
+        supported_api_kinds: ['messages'],
+      }).detail
+    ).toBe(
+      'The linked Claude organization pays for this model only through the Anthropic Messages API, so the request was refused instead of using Kilo credits.'
+    );
+    expect(
+      describeStep({ step: 'claude-billing', outcome: 'rejected', reason: 'unavailable' }).detail
+    ).toBe('Claude organization billing is unavailable.');
+    expect(rejectedResultLabel({ kind: 'delegated-billing-unsupported-api-kind' })).toBe(
+      'Rejected: the ChatGPT subscription or Claude organization does not serve this API'
+    );
+  });
+
   test('names the gateway Kilo routed through', () => {
     expect(describeStep({ step: 'kilo', outcome: 'selected', gateway: 'openrouter' })).toEqual({
       title: 'Kilo credits',

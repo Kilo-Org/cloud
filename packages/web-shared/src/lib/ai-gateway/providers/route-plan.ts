@@ -342,7 +342,9 @@ export function isKeyPlanStep(step: RoutePlanStep): step is KeyPlanStep {
  * - A key the request ignores serves after every other key.
  * - BYOK requests are never billed to Kilo, so when no key serves a catalog id that a catalog-mode
  *   key serves over another API kind, the request fails with the unsupported-API error.
- * - Kilo's paid route comes last.
+ * - Kilo's paid route comes last. When routing reaches it, a ChatGPT connection that would serve
+ *   the model over the Responses API refuses a request over another API instead
+ *   (`checkOpenAiChatGptUnsupportedApi`), so the request is not billed to Kilo credits.
  */
 export async function planRoutes(inputs: RoutePlanInputs): Promise<RoutePlanStep[]> {
   const keySteps = await planKeySteps(inputs);

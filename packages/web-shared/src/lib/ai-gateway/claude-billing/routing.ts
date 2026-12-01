@@ -16,6 +16,10 @@ import { ClaudeBillingConnectionStatus } from '@kilocode/db/schema-types';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
+  delegatedBillingUnsupportedApiMessage,
+  type DelegatedBillingUnsupportedApi,
+} from '@kilocode/web-shared/lib/ai-gateway/delegated-billing-unsupported-api';
+import {
   claudeBillingEffectiveConnection,
   getGrantedClaudeBillingConnection,
   type ClaudeBillingOwner,
@@ -89,7 +93,12 @@ export type ClaudeBillingRoutingResult =
    * cannot bill. Never serve it another way, and never retry: only an
    * organization owner reconnecting it changes the outcome.
    */
-  | { kind: 'reconnect'; message: string };
+  | { kind: 'reconnect'; message: string }
+  /**
+   * The link would pay for the request, but not over the API the request used. Never serve it
+   * another way: the request names the API the link serves.
+   */
+  | DelegatedBillingUnsupportedApi;
 
 /**
  * The connection a request may use. A request in an organization, whether a
@@ -206,8 +215,8 @@ export function buildClaudeBillingProvider(
 }
 
 /**
- * Resolves a Claude billing connection as a provider, an unavailable result, or
- * null when the request cannot be served by one. A connection is read before
+ * Resolves a Claude billing connection as a provider, an unavailable result, an
+ * unsupported-API refusal, or null when the request cannot be served by one. A connection is read before
  * anything about Kilo's configuration: once an owner has a connection, a missing
  * or broken operator credential fails the request instead of quietly serving it
  * on Kilo's credits. A connection that cannot bill fails the request instead of
@@ -256,8 +265,15 @@ export async function checkClaudeBilling(
   }
   if (!servesApiKind(input.request)) {
     return {
-      kind: 'unavailable',
-      message: `Use the Messages API with your Claude link. ${MANAGE_CONNECTION_POINTER}`,
+      kind: 'unsupported-api-kind',
+      supportedApiKinds: CLAUDE_BILLING_SUPPORTED_CHAT_APIS,
+      message: delegatedBillingUnsupportedApiMessage({
+        payer: 'Your linked Claude organization',
+        model: input.requestedModel,
+        apiKind: input.request.kind,
+        supportedApiKinds: CLAUDE_BILLING_SUPPORTED_CHAT_APIS,
+        manage: MANAGE_CONNECTION_POINTER,
+      }),
     };
   }
   if (!isClaudeOperatorConfigured()) {

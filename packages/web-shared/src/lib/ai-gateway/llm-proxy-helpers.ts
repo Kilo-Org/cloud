@@ -343,6 +343,19 @@ export function apiKindNotSupportedResponse(
   );
 }
 
+/**
+ * Returned when the caller's ChatGPT subscription or Claude link would pay for the request, but not
+ * over the request's API. The request was refused before any upstream call or charge, and the
+ * message owns its complete text, naming the API the link serves.
+ */
+export function delegatedBillingApiKindNotSupportedResponse(message: string) {
+  warnExceptInTest(`[delegatedBillingApiKindNotSupportedResponse] ${message}`);
+  return NextResponse.json(
+    { error: message, error_type: ProxyErrorType.api_kind_not_supported, message },
+    { status: 400 }
+  );
+}
+
 const BYOK_MODEL_PERMISSION_DENIED_MESSAGE =
   '[BYOK] Your API key does not have permission to access this model. Please check your API key permissions.';
 

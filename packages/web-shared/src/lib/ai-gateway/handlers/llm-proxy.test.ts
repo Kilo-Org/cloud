@@ -3325,6 +3325,31 @@ describe('POST /api/v1/chat/completions request handling', () => {
     expect(body.error).toContain('/byok');
     expect(mockedUpstreamRequest).not.toHaveBeenCalled();
   });
+  it('refuses an API a ChatGPT subscription or Claude link does not serve before any upstream call', async () => {
+    const message =
+      'A connected ChatGPT subscription pays for requests to openai/gpt-5-nano, and it serves them only through the Responses API (/responses).';
+    mockedGetProvider.mockResolvedValue({
+      kind: 'delegated-billing-unsupported-api-kind',
+      message,
+    });
+
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('openai/gpt-5-nano')) as never
+    );
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('Retry-After')).toBeNull();
+    expect(await response.json()).toEqual({
+      error: message,
+      error_type: 'api_kind_not_supported',
+      message,
+    });
+    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    expect(mockedAccountForMicrodollarUsage).not.toHaveBeenCalled();
+    expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
+  });
+
   it('answers an inaccessible custom LLM like an unknown model instead of falling back', async () => {
     mockedGetProvider.mockResolvedValue({ kind: 'custom-llm-unavailable' });
 

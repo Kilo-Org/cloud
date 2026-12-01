@@ -459,12 +459,68 @@ describe('Claude customer-billed routing', () => {
       { kind: 'responses', body: { model: 'anthropic/claude-sonnet-4.6', input: 'hello' } },
     ],
     ['Chat Completions', request('chat_completions')],
-  ])('does not switch payer for the %s API', async (_name, gatewayRequest) => {
-    expect(await checkClaudeBilling({ ...input(), request: gatewayRequest })).toMatchObject({
-      kind: 'unavailable',
-      message: `Use the Messages API with your Claude link. Manage the connection at ${APP_URL}/byok.`,
+  ])('does not switch payer for the %s API', async (name, gatewayRequest) => {
+    const path = gatewayRequest.kind === 'responses' ? '/responses' : '/chat/completions';
+    expect(await checkClaudeBilling({ ...input(), request: gatewayRequest })).toEqual({
+      kind: 'unsupported-api-kind',
+      supportedApiKinds: ['messages'],
+      message: `Your linked Claude organization pays for requests to ~anthropic/latest, and it serves them only through the Anthropic Messages API (/messages). This request used the ${name} API (${path}), so it was refused rather than billed to Kilo credits. Send it with the Anthropic Messages API (/messages). Manage the connection at ${APP_URL}/byok.`,
     });
     expect(getClaudeOperatorToken).not.toHaveBeenCalled();
+    expect(isClaudeOperatorConfigured).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unsupported API for an organization link, whoever the requester', async () => {
+    organizationOnly();
+    const chat = { ...input(), request: request('chat_completions') };
+
+    for (const organizationRequest of [
+      { ...chat, organizationId: ORGANIZATION_ID },
+      { ...chat, organizationId: ORGANIZATION_ID, userId: 'bot-user' },
+    ]) {
+      expect(await checkClaudeBilling(organizationRequest)).toMatchObject({
+        kind: 'unsupported-api-kind',
+        supportedApiKinds: ['messages'],
+      });
+    }
+    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledWith(
+      organizationOwner(),
+      expect.anything()
+    );
+    expect(getClaudeOperatorToken).not.toHaveBeenCalled();
+  });
+
+  it('leaves an unsupported API on its existing route without an applicable link', async () => {
+    const chat = { ...input(), request: request('chat_completions') };
+
+    jest.mocked(getGrantedClaudeBillingConnection).mockResolvedValue(null);
+    expect(await checkClaudeBilling(chat)).toBeNull();
+
+    jest
+      .mocked(getGrantedClaudeBillingConnection)
+      .mockResolvedValue(granted({ ...row, status: 'removed' }));
+    expect(await checkClaudeBilling(chat)).toBeNull();
+
+    // A personal link never takes an organization's requests.
+    jest.mocked(getGrantedClaudeBillingConnection).mockReset();
+    jest
+      .mocked(getGrantedClaudeBillingConnection)
+      .mockImplementation(async owner => (owner.kind === 'personal' ? granted(row) : null));
+    expect(await checkClaudeBilling({ ...chat, organizationId: ORGANIZATION_ID })).toBeNull();
+
+    expect(await checkClaudeBilling({ ...chat, userId: null })).toBeNull();
+    expect(getClaudeOperatorToken).not.toHaveBeenCalled();
+  });
+
+  it('leaves an unsupported API for a non-Claude model on its existing route', async () => {
+    expect(
+      await checkClaudeBilling({
+        ...input(),
+        request: request('chat_completions'),
+        requestedModel: 'openai/gpt-model',
+      })
+    ).toBeNull();
+    expect(getGrantedClaudeBillingConnection).not.toHaveBeenCalled();
   });
 
   it('keeps unrelated models on their existing route', async () => {

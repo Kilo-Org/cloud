@@ -81,6 +81,8 @@ const REJECTED_RESULT_LABELS: Record<string, string> = {
   'byok-private-provider-unavailable': 'Rejected: the private provider is unavailable',
   'direct-byok-catalog-only':
     'Rejected: the key or private provider only serves Kilo catalog model IDs',
+  'delegated-billing-unsupported-api-kind':
+    'Rejected: the ChatGPT subscription or Claude organization does not serve this API',
 };
 
 const NOT_SENT_LABELS: Record<RequestLogNotSentReason, string> = {
@@ -260,12 +262,20 @@ function describeProviderModelId(step: RequestLogRoutingStep): string {
   return "The requested model is not a BYOK provider's own model ID.";
 }
 
+/** Why a ChatGPT subscription or Claude organization refused a request over another API. */
+function describeUnsupportedDelegatedApi(payer: string, step: RequestLogRoutingStep): string {
+  const supported = step.supported_api_kinds?.map(apiKindLabel).join(' or ');
+  return `${payer} pays for this model ${supported ? `only through the ${supported} API` : 'but not over this API'}, so the request was refused instead of using Kilo credits.`;
+}
+
 function describeChatGpt(step: RequestLogRoutingStep): string {
   switch (step.outcome) {
     case 'selected':
       return 'Served by the connected ChatGPT subscription.';
     case 'rejected':
-      return 'The ChatGPT connection must be reconnected.';
+      return step.reason === 'unsupported-api-kind'
+        ? describeUnsupportedDelegatedApi('The ChatGPT subscription', step)
+        : 'The ChatGPT connection must be reconnected.';
     case 'deferred':
       return 'A higher-ranked BYOK key serves this model, so the connection was not checked.';
     default:
@@ -359,7 +369,9 @@ export function describeStep(
         detail:
           step.outcome === 'selected'
             ? 'Paid by the linked Claude organization.'
-            : 'Claude organization billing is unavailable.',
+            : step.reason === 'unsupported-api-kind'
+              ? describeUnsupportedDelegatedApi('The linked Claude organization', step)
+              : 'Claude organization billing is unavailable.',
         tone,
       };
     case 'byok-key':

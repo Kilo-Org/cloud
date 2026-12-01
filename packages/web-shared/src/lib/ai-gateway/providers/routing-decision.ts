@@ -134,6 +134,13 @@ const RoutingDecisionStepSchema = z.union([
     outcome: z.literal('skipped'),
     reason: z.literal('unavailable'),
   }),
+  /** The connection would serve the model over another API, and no other route the caller pays for serves it. */
+  z.object({
+    step: z.literal('chatgpt'),
+    outcome: z.literal('rejected'),
+    reason: z.literal('unsupported-api-kind'),
+    supported_api_kinds: z.array(GatewayChatApiKindSchema),
+  }),
   /** A catalog-mode key that serves ranks above the connection, so it is not checked. */
   z.object({
     step: z.literal('chatgpt'),
@@ -145,6 +152,12 @@ const RoutingDecisionStepSchema = z.union([
     step: z.literal('claude-billing'),
     outcome: z.literal('rejected'),
     reason: z.enum(['unavailable', 'reconnect']),
+  }),
+  z.object({
+    step: z.literal('claude-billing'),
+    outcome: z.literal('rejected'),
+    reason: z.literal('unsupported-api-kind'),
+    supported_api_kinds: z.array(GatewayChatApiKindSchema),
   }),
   z.object({
     step: z.literal('claude-billing'),
@@ -230,6 +243,7 @@ const RoutingDecisionResultSchema = z.discriminatedUnion('kind', [
       'custom-llm-unavailable',
       'byok-private-provider-unavailable',
       'direct-byok-catalog-only',
+      'delegated-billing-unsupported-api-kind',
     ]),
   }),
 ]);

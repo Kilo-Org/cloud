@@ -33,7 +33,10 @@ import type * as directByokModule from '@kilocode/web-shared/lib/ai-gateway/prov
 import type * as encryptionModule from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
 import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
 import { getByokKeyDefaultRank } from '@kilocode/web-shared/lib/ai-gateway/byok/route-order';
-import { checkOpenAiChatGptByok } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
+import {
+  checkOpenAiChatGptByok,
+  checkOpenAiChatGptUnsupportedApi,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
 import type * as chatGptRoutingModule from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
 import {
   canRouteToVercel,
@@ -95,6 +98,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing', () => ({
     '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing'
   ),
   checkOpenAiChatGptByok: jest.fn(),
+  checkOpenAiChatGptUnsupportedApi: jest.fn(),
   getOpenAiChatGptCandidateModel: jest.fn(async (apiKind: GatewayChatApiKind) =>
     apiKind === 'responses' ? 'gpt-test' : null
   ),
@@ -226,6 +230,7 @@ beforeEach(() => {
   jest.mocked(getModelInferenceUserByokProviders).mockResolvedValue(['moonshotai', 'anthropic']);
   jest.mocked(getModelGatewayUserByokProviders).mockResolvedValue(['openrouter']);
   jest.mocked(checkOpenAiChatGptByok).mockReset().mockResolvedValue(null);
+  jest.mocked(checkOpenAiChatGptUnsupportedApi).mockReset().mockResolvedValue(null);
   jest.mocked(canRouteToVercel).mockResolvedValue(true);
   jest.mocked(shouldRouteToVercel).mockResolvedValue(true);
   jest.mocked(decryptApiKey).mockClear();
@@ -1259,6 +1264,248 @@ describe('getProvider route order with a ChatGPT connection', () => {
       candidate('direct-byok', 'zai-coding', 1, 'skipped', { priority: 1, reason: 'disabled' }),
       candidate('vercel-byok', 'moonshotai', 2, 'selected', { priority: 2 }),
     ]);
+  });
+});
+
+describe('getProvider with a delegated billing link over an unsupported API', () => {
+  const OPENAI_MODEL = 'openai/gpt-test';
+  const chatGptRefusal = {
+    kind: 'unsupported-api-kind',
+    supportedApiKinds: ['responses'],
+    message: 'Use the Responses API with this ChatGPT subscription.',
+  } as const;
+
+  function openAiChatRequest(): GatewayRequest {
+    return { kind: 'chat_completions', body: { model: OPENAI_MODEL, messages: [] } };
+  }
+
+  test.each([false, true])(
+    'refuses instead of reaching Kilo-paid inference (organization=%s)',
+    async organization => {
+      const user = await insertTestUser();
+      const org = organization ? await createTestOrganization('ChatGPT API', user.id, 0) : null;
+      jest.mocked(checkOpenAiChatGptUnsupportedApi).mockResolvedValue(chatGptRefusal);
+      jest.mocked(shouldRouteToVercel).mockClear();
+      const decisions: ProviderRoutingDecision[] = [];
+
+      const result = await getProvider(
+        getProviderInput({
+          requestedModel: OPENAI_MODEL,
+          request: openAiChatRequest(),
+          user,
+          organizationId: org?.id,
+          botId: organization ? 'reviewer' : undefined,
+          onDecision: decision => decisions.push(decision),
+        })
+      );
+
+      expect(result).toEqual({
+        kind: 'delegated-billing-unsupported-api-kind',
+        message: chatGptRefusal.message,
+      });
+      expect(checkOpenAiChatGptUnsupportedApi).toHaveBeenCalledWith(
+        expect.objectContaining({
+          requestedModel: OPENAI_MODEL,
+          userId: user.id,
+          organizationId: org?.id,
+          botId: organization ? 'reviewer' : undefined,
+        })
+      );
+      expect(checkOpenAiChatGptByok).not.toHaveBeenCalled();
+      expect(shouldRouteToVercel).not.toHaveBeenCalled();
+      expect(decisions).toHaveLength(1);
+      expect(decisions[0].steps.at(-1)).toEqual({
+        step: 'chatgpt',
+        outcome: 'rejected',
+        reason: 'unsupported-api-kind',
+        supported_api_kinds: ['responses'],
+      });
+      expect(decisions[0].result).toEqual({ kind: 'delegated-billing-unsupported-api-kind' });
+      expect(
+        KiloRoutingDecisionRecordSchema.safeParse({
+          schema_version: 1,
+          usage_id: crypto.randomUUID(),
+          created_at: new Date().toISOString(),
+          ...decisions[0],
+        }).success
+      ).toBe(true);
+    }
+  );
+
+  test('keeps the Kilo route when no ChatGPT connection would serve the request', async () => {
+    const user = await insertTestUser();
+    jest.mocked(shouldRouteToVercel).mockClear();
+
+    const result = await getProvider(
+      getProviderInput({
+        requestedModel: OPENAI_MODEL,
+        request: openAiChatRequest(),
+        user,
+        organizationId: undefined,
+      })
+    );
+
+    expect(checkOpenAiChatGptUnsupportedApi).toHaveBeenCalledTimes(1);
+    expect((await onlyRoute(result)).userByok).toBeNull();
+    expect(shouldRouteToVercel).toHaveBeenCalled();
+  });
+
+  test('serves the request with a key the owner pays for, never consulting the refusal', async () => {
+    const user = await insertTestUser();
+    await insertKeys(user, [{ providerId: 'moonshotai' }]);
+    jest.mocked(checkOpenAiChatGptUnsupportedApi).mockResolvedValue(chatGptRefusal);
+
+    const result = await getProvider(
+      getProviderInput({
+        requestedModel: OPENAI_MODEL,
+        request: openAiChatRequest(),
+        user,
+        organizationId: undefined,
+      })
+    );
+
+    expect(await onlyRoute(result)).toMatchObject({ userByok: [{ providerId: 'moonshotai' }] });
+    expect(checkOpenAiChatGptUnsupportedApi).not.toHaveBeenCalled();
+  });
+
+  test('keeps the BYOK key error when a catalog-mode key serves the model over another API', async () => {
+    const user = await insertTestUser();
+    await insertKeys(user, [{ providerId: 'zai-coding', catalogMode: true }]);
+    jest
+      .mocked(findDirectByokCatalogModels)
+      .mockResolvedValue([catalogModel('zai-coding', ['responses'])]);
+    jest.mocked(checkOpenAiChatGptUnsupportedApi).mockResolvedValue(chatGptRefusal);
+
+    const result = await getProvider(
+      getProviderInput({
+        requestedModel: OPENAI_MODEL,
+        request: openAiChatRequest(),
+        user,
+        organizationId: undefined,
+      })
+    );
+
+    expect(result).toMatchObject({
+      kind: 'direct-byok-unsupported-api-kind',
+      providerId: 'zai-coding',
+    });
+    expect(checkOpenAiChatGptUnsupportedApi).not.toHaveBeenCalled();
+  });
+
+  test('keeps a managed-only measurement on Kilo’s route', async () => {
+    const user = await insertTestUser();
+    jest.mocked(checkOpenAiChatGptUnsupportedApi).mockResolvedValue(chatGptRefusal);
+
+    const result = await getProvider(
+      getProviderInput({
+        requestedModel: OPENAI_MODEL,
+        request: openAiChatRequest(),
+        user,
+        organizationId: undefined,
+        managedRoutesOnly: true,
+      })
+    );
+
+    expect((await onlyRoute(result)).userByok).toBeNull();
+    expect(checkOpenAiChatGptUnsupportedApi).not.toHaveBeenCalled();
+  });
+
+  test('still serves a Responses request through the ChatGPT connection', async () => {
+    const user = await insertTestUser();
+    jest.mocked(checkOpenAiChatGptByok).mockResolvedValue({
+      kind: 'provider',
+      provider: { ...OPENROUTER, type: 'openai-chatgpt' },
+      userByok: null,
+      bypassAccessCheck: false,
+      skipBalanceCheck: true,
+    });
+
+    const result = await getProvider(
+      getProviderInput({
+        requestedModel: OPENAI_MODEL,
+        request: { kind: 'responses', body: { model: OPENAI_MODEL, input: 'hi' } },
+        user,
+        organizationId: undefined,
+      })
+    );
+
+    expect((await onlyRoute(result)).provider.type).toBe('openai-chatgpt');
+    expect(checkOpenAiChatGptUnsupportedApi).not.toHaveBeenCalled();
+  });
+
+  test.each([false, true])(
+    'refuses a Chat Completions request for a connected Claude link before keys or Kilo (organization=%s)',
+    async organization => {
+      const user = await insertTestUser({
+        google_user_email: `claude-chat-${crypto.randomUUID()}@example.com`,
+      });
+      const org = organization ? await createTestOrganization('Claude API', user.id, 0) : null;
+      await db.insert(claude_billing_connections).values({
+        kilo_user_id: org ? null : user.id,
+        organization_id: org?.id ?? null,
+        user_profile_id: `uprof_${crypto.randomUUID()}`,
+        status: 'connected',
+        connection_id: `ocon_${crypto.randomUUID()}`,
+        connected_at: new Date().toISOString(),
+        created_by: user.id,
+      });
+      await insertKeys(user, [{ providerId: 'anthropic' }], org?.id);
+      jest.mocked(getStoredByokKeys).mockClear();
+      jest.mocked(shouldRouteToVercel).mockClear();
+      const model = 'anthropic/claude-sonnet-4.6';
+      const decisions: ProviderRoutingDecision[] = [];
+
+      const result = await getProvider(
+        getProviderInput({
+          requestedModel: model,
+          request: { kind: 'chat_completions', body: { model, messages: [] } },
+          user,
+          organizationId: org?.id,
+          onDecision: decision => decisions.push(decision),
+        })
+      );
+
+      expect(result).toMatchObject({
+        kind: 'delegated-billing-unsupported-api-kind',
+        message: expect.stringContaining('Anthropic Messages API (/messages)'),
+      });
+      expect(decisions[0].steps.at(-1)).toEqual({
+        step: 'claude-billing',
+        outcome: 'rejected',
+        reason: 'unsupported-api-kind',
+        supported_api_kinds: ['messages'],
+      });
+      expect(getStoredByokKeys).not.toHaveBeenCalled();
+      expect(decryptApiKey).not.toHaveBeenCalled();
+      expect(shouldRouteToVercel).not.toHaveBeenCalled();
+    }
+  );
+
+  test('keeps a Chat Completions Claude request on its route for an organization without a link', async () => {
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Claude no link', user.id, 0);
+    // The member's personal link never takes the organization's requests.
+    await db.insert(claude_billing_connections).values({
+      kilo_user_id: user.id,
+      organization_id: null,
+      user_profile_id: `uprof_${crypto.randomUUID()}`,
+      status: 'connected',
+      connection_id: `ocon_${crypto.randomUUID()}`,
+      connected_at: new Date().toISOString(),
+      created_by: user.id,
+    });
+    const model = 'anthropic/claude-sonnet-4.6';
+
+    const result = await getProvider(
+      getProviderInput({
+        requestedModel: model,
+        request: { kind: 'chat_completions', body: { model, messages: [] } },
+        user,
+        organizationId: org.id,
+      })
+    );
+
+    expect((await onlyRoute(result)).provider.type).not.toBe('claude-billing');
   });
 });
 

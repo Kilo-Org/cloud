@@ -495,9 +495,49 @@ describe('getProvider ChatGPT connection routing order', () => {
     expect(decrypt.mock.calls).toEqual([['anthropic']]);
   });
 
-  test('an ineligible chat_completions request resolves exactly as before', async () => {
+  test('a chat_completions request an enabled connection would serve over Responses is refused, never billed to Kilo', async () => {
     const env = replaceEnv({ OPENAI_CHATGPT_API_KEY: 'partner-project-key' });
     jest.mocked(getOpenAiChatGptStoredConnection).mockResolvedValue(storedConnection());
+
+    const result = await getProvider(getProviderInput(providerInput('openai/gpt-5-nano')));
+
+    expect(result).toEqual({
+      kind: 'delegated-billing-unsupported-api-kind',
+      message: expect.stringContaining(
+        'it serves them only through the Responses API (/responses). This request used the Chat Completions API (/chat/completions), so it was refused rather than billed to Kilo credits.'
+      ),
+    });
+    expect(shouldRouteToVercel).not.toHaveBeenCalled();
+    expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalled();
+    env.restore();
+  });
+
+  test('a chat_completions request keeps the Vercel openai BYOK route the owner pays for', async () => {
+    const env = replaceEnv({ OPENAI_CHATGPT_API_KEY: 'partner-project-key' });
+    jest.mocked(getOpenAiChatGptStoredConnection).mockResolvedValue(storedConnection());
+    jest.mocked(shouldRouteToVercel).mockResolvedValue(true);
+    storeKeys({ decryptedAPIKey: 'user-vercel-key', providerId: 'openai' });
+
+    const result = await getProvider(getProviderInput(providerInput('openai/gpt-5-nano')));
+
+    expect(await onlyRoute(result)).toEqual({
+      provider: VERCEL_AI_GATEWAY,
+      userByok: [{ decryptedAPIKey: 'user-vercel-key', providerId: 'openai' }],
+      isFree: false,
+      bypassAccessCheck: false,
+    });
+    expect(getOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
+    env.restore();
+  });
+
+  test.each([
+    ['without a connection', null],
+    ['with a disabled connection', 'disabled'],
+  ] as const)('a chat_completions request %s resolves exactly as before', async (_name, state) => {
+    const env = replaceEnv({ OPENAI_CHATGPT_API_KEY: 'partner-project-key' });
+    jest
+      .mocked(getOpenAiChatGptStoredConnection)
+      .mockResolvedValue(state ? storedConnection({ isEnabled: false }) : null);
 
     const result = await getProvider(getProviderInput(providerInput('openai/gpt-5-nano')));
 
@@ -507,6 +547,17 @@ describe('getProvider ChatGPT connection routing order', () => {
       isFree: false,
       bypassAccessCheck: false,
     });
+    expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalled();
+    env.restore();
+  });
+
+  test('a chat_completions request without the partner key resolves exactly as before', async () => {
+    const env = replaceEnv({});
+    jest.mocked(getOpenAiChatGptStoredConnection).mockResolvedValue(storedConnection());
+
+    const result = await getProvider(getProviderInput(providerInput('openai/gpt-5-nano')));
+
+    expect(await onlyRoute(result)).toMatchObject({ provider: OPENROUTER, userByok: null });
     expect(getOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
     env.restore();
   });

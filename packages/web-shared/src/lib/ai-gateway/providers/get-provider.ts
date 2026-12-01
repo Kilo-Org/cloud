@@ -69,7 +69,10 @@ import type {
   DirectByokModel,
   DirectByokProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
-import { checkOpenAiChatGptByok } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
+import {
+  checkOpenAiChatGptByok,
+  checkOpenAiChatGptUnsupportedApi,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
 import { checkClaudeBilling } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/routing';
 import { isKiloCatalogModelId } from '@kilocode/web-shared/lib/ai-gateway/byok/servable-catalog-model';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
@@ -191,7 +194,17 @@ export type GetProviderResult =
   /** The id is a custom LLM the caller may not use, or its stored credentials are unusable. */
   | { kind: 'custom-llm-unavailable' }
   | DirectByokCatalogOnlyResult
-  | DirectByokUnsupportedApiKindResult;
+  | DirectByokUnsupportedApiKindResult
+  | DelegatedBillingUnsupportedApiKindResult;
+
+/**
+ * The caller's ChatGPT subscription or Claude link would pay for the request, but not over the
+ * request's API. The request fails with that API mismatch instead of running on Kilo credits.
+ */
+export type DelegatedBillingUnsupportedApiKindResult = {
+  kind: 'delegated-billing-unsupported-api-kind';
+  message: string;
+};
 
 /**
  * No key serves the catalog id over the request's API, but a catalog-mode direct BYOK key serves it
@@ -758,6 +771,15 @@ async function selectProvider(
     decision.step({ step: 'claude-billing', outcome: 'rejected', reason: 'reconnect' });
     return { kind: 'claude-billing-reconnect', message: claudeBilling.message };
   }
+  if (claudeBilling?.kind === 'unsupported-api-kind') {
+    decision.step({
+      step: 'claude-billing',
+      outcome: 'rejected',
+      reason: 'unsupported-api-kind',
+      supported_api_kinds: [...claudeBilling.supportedApiKinds],
+    });
+    return { kind: 'delegated-billing-unsupported-api-kind', message: claudeBilling.message };
+  }
   if (claudeBilling?.kind === 'unavailable') {
     decision.step({ step: 'claude-billing', outcome: 'rejected', reason: 'unavailable' });
     return {
@@ -948,6 +970,27 @@ async function selectProvider(
       }
       case 'kilo': {
         recordNoKeyServed();
+        // Kilo pays for this route and its partner. A ChatGPT connection that would serve the
+        // model over the Responses API takes the request instead, by refusing it.
+        const chatGptUnsupported = await checkOpenAiChatGptUnsupportedApi({
+          request,
+          requestedModel,
+          userId: isAnonymousContext(user) ? null : user.id,
+          organizationId,
+          botId,
+        });
+        if (chatGptUnsupported) {
+          decision.step({
+            step: 'chatgpt',
+            outcome: 'rejected',
+            reason: 'unsupported-api-kind',
+            supported_api_kinds: [...chatGptUnsupported.supportedApiKinds],
+          });
+          return {
+            kind: 'delegated-billing-unsupported-api-kind',
+            message: chatGptUnsupported.message,
+          };
+        }
         const {
           kiloIgnoredProviders = [],
           boundedSpending = false,

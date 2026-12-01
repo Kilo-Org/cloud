@@ -33,6 +33,7 @@ import {
   chatGptReconnectResponse,
   claudeBillingReconnectResponse,
   claudeBillingUnavailableResponse,
+  delegatedBillingApiKindNotSupportedResponse,
   directByokCatalogOnlyMessage,
   directByokCatalogOnlyResponse,
   efficientPoolBlockedResponse,
@@ -228,6 +229,11 @@ export async function resolveProviderAndPolicy(
     return reject(
       claudeBillingUnavailableResponse(getProviderResult.message, getProviderResult.retryable)
     );
+  }
+  if (getProviderResult.kind === 'delegated-billing-unsupported-api-kind') {
+    // A ChatGPT subscription or Claude link would pay for this model, but not over this API.
+    // Serving it on Kilo credits would change who pays without telling them.
+    return reject(delegatedBillingApiKindNotSupportedResponse(getProviderResult.message));
   }
   if (getProviderResult.kind === 'byok-private-provider-unavailable' && orgAutoRouteTarget) {
     // The organization chose the target itself, so it may learn why its private provider cannot serve it.

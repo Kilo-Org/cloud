@@ -49,18 +49,21 @@ async function assertModelFromStoredContext(
   if (hasModernRuntimeAuthorization(metadata)) {
     // The owning DO renews short-lived backing tokens within the existing delegation.
     const destination = modelValidationAudience(input.env, metadata.identity.orgId);
-    const runtimeToken = await withDORetry(
+    const outcome = await withDORetry(
       () => getSandboxSessionStub(input.env, input.userId, input.cloudAgentSessionId),
-      stub => stub.getRuntimeToken(destination),
+      async stub => stub.getRuntimeToken(destination, 'return-revoked'),
       'getRuntimeTokenForModelPreflight'
     );
-    if (!runtimeToken) {
+    if (!outcome || typeof outcome !== 'string') {
       throw new TRPCError({
         code: 'FORBIDDEN',
-        message: 'Model catalog authentication unavailable',
+        message:
+          typeof outcome === 'object' && outcome?.type === 'revoked'
+            ? 'Runtime authorization denied'
+            : 'Model catalog authentication unavailable',
       });
     }
-    token = runtimeToken;
+    token = outcome;
   }
   await assertKiloModelAvailable({
     env: input.env,

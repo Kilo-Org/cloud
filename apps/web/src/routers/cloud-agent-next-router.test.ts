@@ -2176,6 +2176,16 @@ describe('cloudAgentNextRouter Worker error codes', () => {
     });
   });
 
+  it('returns forbidden for a revoked send without trying to send again', async () => {
+    const error = workerError('FORBIDDEN', 403, 'Runtime authorization denied');
+    const thrown = await callWithWorkerError('sendMessage', error).catch((e: unknown) => e);
+
+    expect(thrown).toBeInstanceOf(TRPCError);
+    expect(thrown).toMatchObject({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
+    expect(getHTTPStatusCodeFromError(thrown as TRPCError)).toBe(403);
+    expect(mockSendMessage).toHaveBeenCalledTimes(1);
+  });
+
   describe.each(procedures)('%s', procedure => {
     it.each([
       ['BAD_REQUEST', 400, 'Session sandbox cleanup is scheduled'],

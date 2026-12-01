@@ -320,7 +320,9 @@ export async function handleInternalRequest(
     const pinned = accountCanaryAdmits(deps.canary, parsed.data.app_user_id);
     if (deps.bulkRequested && (!pinned || deps.canary.environment !== 'production')) {
       if (!deps.bulk) return bulkNotReady();
-      return importResponse(await runAccountImport(deps.bulk.subjects, parsed.data, check.workload));
+      return importResponse(
+        await runAccountImport(deps.bulk.subjects, parsed.data, check.workload)
+      );
     }
     if (!pinned) {
       logAccountCanaryRefused(scope);

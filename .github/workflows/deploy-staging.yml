@@ -52,11 +52,12 @@ jobs:
       id-token: write
     uses: ./.github/workflows/decide-vercel-apps.yml
     with:
+      use_sts: ${{ vars.VERCEL_DECISION_SECRET_SOURCE == 'sts' }}
       target_environment: staging
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
     secrets:
-      VERCEL_APP_TOKEN: ${{ secrets.VERCEL_TOKEN_APP }}
-      VERCEL_AI_GATEWAY_TOKEN: ${{ secrets.VERCEL_TOKEN_AI_GATEWAY }}
+      VERCEL_APP_TOKEN: ${{ vars.VERCEL_DECISION_SECRET_SOURCE != 'sts' && secrets.VERCEL_TOKEN_APP || '' }}
+      VERCEL_AI_GATEWAY_TOKEN: ${{ vars.VERCEL_DECISION_SECRET_SOURCE != 'sts' && secrets.VERCEL_TOKEN_AI_GATEWAY || '' }}
 
   # One checkout and one install gate both database checks: the startup probe
   # runs first, so an unreachable database fails here before the migrations try
@@ -185,6 +186,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
+      use_sts: ${{ vars.VERCEL_CI_SECRET_SOURCE_STAGING == 'sts' && github.ref == 'refs/heads/main' }}
       target_environment: staging
       vercel_project: app
       vercel_project_id_var: VERCEL_PROJECT_ID_APP
@@ -192,7 +194,7 @@ jobs:
       vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
     secrets:
-      VERCEL_PROJECT_TOKEN: ${{ secrets.VERCEL_TOKEN_APP }}
+      VERCEL_PROJECT_TOKEN: ${{ (vars.VERCEL_CI_SECRET_SOURCE_STAGING != 'sts' || github.ref != 'refs/heads/main') && secrets.VERCEL_TOKEN_APP || '' }}
 
   deploy-ai-gateway:
     needs: [check-changes, decide-apps, vercel-cli]
@@ -209,6 +211,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
+      use_sts: ${{ vars.VERCEL_CI_SECRET_SOURCE_STAGING == 'sts' && github.ref == 'refs/heads/main' }}
       target_environment: staging
       vercel_project: ai-gateway
       vercel_project_id_var: VERCEL_PROJECT_ID_AI_GATEWAY
@@ -216,7 +219,7 @@ jobs:
       vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
     secrets:
-      VERCEL_PROJECT_TOKEN: ${{ secrets.VERCEL_TOKEN_AI_GATEWAY }}
+      VERCEL_PROJECT_TOKEN: ${{ (vars.VERCEL_CI_SECRET_SOURCE_STAGING != 'sts' || github.ref != 'refs/heads/main') && secrets.VERCEL_TOKEN_AI_GATEWAY || '' }}
 
   # Worker change detection reads only the SHAs check-changes publishes, so this
   # call runs beside the Vercel staging deploys instead of after them: the matrix

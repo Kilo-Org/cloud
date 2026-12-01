@@ -34,6 +34,10 @@ import {
   pendingLegacyBrowserProof,
 } from '@/lib/auth/legacy-browser-attempt';
 import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';
+import {
+  discardUtsAuthHandoff,
+  recordAcceptedUtsAccountImport,
+} from '@/lib/auth/uts-account-import';
 import { authFailureRedirectUrl, ssoSignInRedirectUrl } from '@/lib/auth/redirect-urls';
 import {
   createPendingLinkForDifferentOAuth,
@@ -67,11 +71,12 @@ export async function POST(request: NextRequest): Promise<Response> {
       json: { status: 'unavailable' },
       retryAfterSeconds,
     });
-  const refused = (status: number, error: string, location?: string) =>
-    browserSessionResponse({
-      status,
-      json: { status: 'refused', error, location },
-    });
+  let handoffId: string | undefined;
+  let denied = false;
+  const refused = (status: number, error: string, location?: string) => {
+    if (status === 403) denied = true;
+    return browserSessionResponse({ status, json: { status: 'refused', error, location } });
+  };
   const secure = setup.appOrigin.startsWith('https://');
   let claim: { authority: BrowserAuthority; receipt: string } | undefined;
   try {
@@ -107,6 +112,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     const { account, verifiedEmail, githubMailboxProof } = facts.data;
     const location = legacyBrowserReturnPath(facts.data.returnPath, setup.appOrigin);
     const provider = account.provider;
+    handoffId = z.uuid().safeParse(facts.data.utsImportHandoffId).data;
     if (provider === 'openai' && reauth) return refused(409, 'fresh_sign_in_required');
     const existingId = await findUserIdByAuthProvider(provider, account.provider_account_id);
     if (proof.user_id !== null && proof.user_id !== existingId)
@@ -132,11 +138,13 @@ export async function POST(request: NextRequest): Promise<Response> {
         current.browserSessionFamily !== 'uts' ||
         current.user.id !== holder?.id
       ) {
+        denied = true;
         return refused(409, 'different_browser_account');
       }
       if (!(await consumeBrowserContinuation(receipt, authority, 'legacy_sign_in', null))) {
         return refused(409, 'fresh_sign_in_required');
       }
+      denied = true;
       return browserSessionResponse({
         status: 200,
         json: {
@@ -268,6 +276,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       );
       if (!response.ok) return refused(409, 'fresh_sign_in_required');
       claim = undefined;
+      await recordAcceptedUtsAccountImport(user.id, account, handoffId);
       return response;
     }
     const result = await createOrUpdateUser(
@@ -289,11 +298,13 @@ export async function POST(request: NextRequest): Promise<Response> {
           ? await createPendingLinkForDifferentOAuth(
               account,
               result,
-              new URL(location, setup.appOrigin).searchParams.get('callbackPath')
+              new URL(location, setup.appOrigin).searchParams.get('callbackPath'),
+              handoffId
             )
           : null;
       if (pending) {
         await setPendingLinkCookie(pending.secret);
+        handoffId = undefined;
         return refused(409, result.error, pendingLinkPageUrl);
       }
       const failure = authFailureRedirectUrl(
@@ -318,6 +329,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     );
     if (!response.ok) return refused(409, 'fresh_sign_in_required');
     claim = undefined;
+    await recordAcceptedUtsAccountImport(result.user.id, account, handoffId);
     if (result.deferredSignInEvent) {
       try {
         PostHogClient().capture(result.deferredSignInEvent);
@@ -329,6 +341,7 @@ export async function POST(request: NextRequest): Promise<Response> {
   } catch {
     return claim === undefined ? unavailable() : refused(409, 'fresh_sign_in_required');
   } finally {
+    if (denied || claim !== undefined) await discardUtsAuthHandoff(handoffId);
     if (claim !== undefined) {
       await releaseBrowserAuthority(claim.authority, claim.receipt).catch(() =>
         warnExceptInTest('Could not release the original Web sign-in claim')

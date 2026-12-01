@@ -186,8 +186,8 @@ apps/mobile/src/glanceable-android/session-push.test.ts	befb2009754ab8b1e604f044
 apps/mobile/src/glanceable-android/session-restore.test.ts	2d234899776f27bb0ce315fe926e3f00afc9c333c26e7acdf67ec39eaca1058e	none
 apps/mobile/src/glanceable-ios/adopt-activity.ts	82f3b8ee0f1ff4e08e48638cf6f9c25107c4a7ce414953278b87b64982c9d664	none
 apps/mobile/src/glanceable-ios/ios-sink.native.test.ts	341d558c6c137b2398be0006d1876902659915d521c1ef1e82c00a4450737f26	none
-apps/mobile/src/glanceable-ios/ios-sink.test.ts	000c19c7e695e2f0202cf26a279d5ba4663cb32f02642d143d5fc9dfdad987a4	none
-apps/mobile/src/glanceable-ios/ios-sink.ts	911851c0c32c729d9f37f806fb579c2c468cc217e5a87bead7031a671bd36205	none
+apps/mobile/src/glanceable-ios/ios-sink.test.ts	018ad50bf61d90504fdf5d4a7ab20dcc11a0233dcb45804515441f7bdd5da8ee	none
+apps/mobile/src/glanceable-ios/ios-sink.ts	8a794d46126b4b01f6212d4a4a9972f0c61e1bfedac7a0f87e8c33fc3b5bea8d	none
 apps/mobile/src/glanceable-ios/register.test.ts	46faf42105482cbe18c5509b54b5cf10e75b5292c74a0410a2e17d9ac6bc81a0	none
 apps/mobile/src/glanceable-ios/register.ts	22ae85cdf094f553a706f352fcba7989118d19d0fff052a908f5f211bf959d0f	none
 apps/mobile/src/glanceable-ios/session-follow.test.ts	5ae218e0217cc7f2d52f708794b859e064452a53215bdc35309ebd2a19d259e4	none

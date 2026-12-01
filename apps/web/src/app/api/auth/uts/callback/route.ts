@@ -11,6 +11,8 @@ import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-c
 import {
   browserCohortSubjectCookieName,
   browserSessionCohortSecret,
+  browserSessionCohortStage,
+  browserSessionStaffSubject,
   clearedBrowserCohortSubject,
   readBrowserCohortSubject,
 } from '@/lib/auth/browser-session-cohort';
@@ -118,6 +120,17 @@ export async function GET(request: NextRequest): Promise<Response> {
       return { kind: 'stale' as const };
     }
     expectedSubject ??= stateSubject ?? undefined;
+    if (
+      reauthSubject === null &&
+      expectedSubject === undefined &&
+      browserSessionCohortStage() !== 'off' &&
+      (await browserSessionStaffSubject(
+        selected.kind === 'current' ? authority.user_id : null
+      )) !== null
+    ) {
+      // A staff browser must never complete a fresh launch without its subject binding.
+      return { kind: 'stale' as const };
+    }
     attempt.reservation = { operation, authority };
     return {
       kind: 'ready' as const,

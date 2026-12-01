@@ -752,6 +752,11 @@ export const IDENTITY_STORE_TABLES = {
     primary_email: z.string(),
     source_version: z.bigint(),
   }),
+  guided_mailbox_import_proofs: z.strictObject({
+    account_id: z.string(),
+    mailbox_fingerprint: sha256,
+    email_version: z.bigint(),
+  }),
   unconfirmed_mailbox_receipts: z.strictObject({
     operation_id: uuid,
     subject: z.string(),

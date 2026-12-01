@@ -304,8 +304,7 @@ jobs:
   # requires every one of the three.
   deploy-workers:
     needs: [check-changes, db-gate, detect-workers]
-    # Guard: this workflow_dispatch is reachable from a fork, and the reusable
-    # workflow inherits repo secrets. Only the canonical repo may run it.
+    # Guard: only the canonical repo may run this deploy or use its rollback token.
     if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
     # The ceiling of the called jobs: only its `-sts` deploy jobs request id-token, and their
     # tokens name deploy-workers.yml, so they match the ci-deploy-cloud-staging policy and never
@@ -321,7 +320,21 @@ jobs:
       deploy_cloud_agent_after_session_ingest: ${{ needs.detect-workers.outputs.deploy-cloud-agent-after-session-ingest }}
       deploy_uts_feed_after_uts: ${{ needs.detect-workers.outputs.deploy-uts-feed-after-uts }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
-    secrets: inherit
+    secrets:
+      CLOUDFLARE_API_TOKEN: >-
+        ${{ (vars.DEPLOY_TOKEN_SOURCE_STAGING || vars.DEPLOY_TOKEN_SOURCE) != 'sts' &&
+        ((needs.detect-workers.outputs.matrix != '' && needs.detect-workers.outputs.matrix != '[]') ||
+        needs.detect-workers.outputs.deploy-cloud-agent-after-session-ingest == 'true' ||
+        needs.detect-workers.outputs.deploy-uts-feed-after-uts == 'true') && secrets.CLOUDFLARE_API_TOKEN || '' }}
+      CLOUD_AGENT_RUNTIME_R2_ACCESS_KEY_ID: >-
+        ${{ (vars.DEPLOY_TOKEN_SOURCE_STAGING || vars.DEPLOY_TOKEN_SOURCE) != 'sts' &&
+        contains(needs.detect-workers.outputs.matrix, '"services/cloud-agent-next"') && secrets.CLOUD_AGENT_RUNTIME_R2_ACCESS_KEY_ID || '' }}
+      CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY: >-
+        ${{ (vars.DEPLOY_TOKEN_SOURCE_STAGING || vars.DEPLOY_TOKEN_SOURCE) != 'sts' &&
+        contains(needs.detect-workers.outputs.matrix, '"services/cloud-agent-next"') && secrets.CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY || '' }}
+      SENTRY_AUTH_TOKEN: >-
+        ${{ (vars.SENTRY_CI_SECRET_SOURCE_STAGING != 'sts' || github.ref != 'refs/heads/main') &&
+        contains(needs.detect-workers.outputs.matrix, '"services/cloud-agent-next"') && secrets.SENTRY_AUTH_TOKEN || '' }}
 
   record-deployment:
     needs: [check-changes, decide-apps, db-gate, deploy-app, deploy-ai-gateway, deploy-workers]

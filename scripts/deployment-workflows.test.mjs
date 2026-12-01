@@ -4953,6 +4953,14 @@ test('config changes in more than five Workers outside the approved cohort canno
           STS_RESOURCE_ORIGIN: 'https://ai-attribution.kiloapps.io',
         },
       ],
+      [
+        'services/auto-routing-benchmark',
+        {
+          ADMIN_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+          CASE_ADMIT_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+          CLIENT_EVAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+        },
+      ],
       ['services/notifications', { LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: 'legacy-and-sts' }],
     ]) {
       const path = pathFor(worker);

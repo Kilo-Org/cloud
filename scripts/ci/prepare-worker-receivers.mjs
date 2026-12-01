@@ -13,7 +13,13 @@ const receivers = new Map([
   ['services/auto-routing', { selectors: ['INTERNAL_CREDENTIAL_ACCEPT'] }],
   [
     'services/auto-routing-benchmark',
-    { selectors: ['ADMIN_CREDENTIAL_ACCEPT', 'CASE_ADMIT_CREDENTIAL_ACCEPT'] },
+    {
+      selectors: [
+        'ADMIN_CREDENTIAL_ACCEPT',
+        'CASE_ADMIT_CREDENTIAL_ACCEPT',
+        'CLIENT_EVAL_CREDENTIAL_ACCEPT',
+      ],
+    },
   ],
   [
     'services/cloud-agent-next',

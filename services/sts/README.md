@@ -606,28 +606,33 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `cloudflare-scim-sync` | `web`: `web:scim.sync` | in its file | production |
 | `user-data-export` | `web`: `web:user-data-exports.ready` | in its file | production |
 | `security-auto-analysis` | `web`: `web:security-notifications.lifecycle` | in its file | production |
+| `cloudflare-security-sync` | `web`: `web:security-notifications.dispatch` | in its file | production |
 | `auto-routing-benchmark` | `web`: `web:auto-routing.pool-pins.write`, `web:usage.receipts.read`, `web:auto-routing.production-profile.read`, `web:usage.benchmark-grader.record` | in its file | production |
-| `auto-routing` | `web`: `web:usage.classifier.record`; `auto-routing-benchmark`: `auto-routing-benchmark:routing-tables.read` | in its file | production |
+| `auto-routing` | `web`: `web:usage.classifier.record`; `auto-routing-benchmark`: `auto-routing-benchmark:routing-tables.read`, `auto-routing-benchmark:client-eval.execute`; `ai-gateway`: `ai-gateway:auto-routing.denied-models.read` | in its file | production |
 | `cloud-agent-next` | `web`: `web:byoc-credentials.read`, `web:byoc-credentials.write`, `web:hosted-workspace-pull-requests.refresh`, `web:bot-session.callback`, `web:security-analysis.callback`, `web:code-review.agent-callback`; `webhook-agent-ingest`: `webhook-agent-ingest:execution.callback`; `security-auto-analysis`: `security-auto-analysis:analysis.callback`, `security-auto-analysis:remediation.callback` | in its file | production |
 | `kilo-code-review-worker` | `web`: `web:code-review.status-callback`; `cloud-agent-next`: `cloud-agent-next:session.prepare`, `cloud-agent-next:session.update`, `cloud-agent-next:balance.bypass` | in its file | production |
 
-For the Web proof, staging grants `web` only the UTS feed read scope and the current client key.
-Production grants `web` the `uts` audience's two D151 account scopes (`uts:accounts.import` and
-`uts:accounts.read`), not the feed. The `bouncer` grants are production only because Bouncer
-(`Kilo-Org/bouncer`) runs in production only and accepts only production STS tokens.
-`bouncer:signup.history` is registered for the signup-history import job,
-and no policy grants it yet. The phase 2 C1 grants are production only except the two AI gateway
-scopes for the web app, which run in staging too. Each scope's docblock in
-`packages/sts-contracts/src/scopes.ts` names its senders, and the policy tests pin them. Every C1
-scope has exactly one sender except `auto-routing-benchmark:routing-tables.read`, which has
-three (`web`, `ai-gateway` and `auto-routing`): all three read the same read-only tables, and the
-token's subject names the caller. The policy tests also fail for a registered C1 scope that no
-policy grants, unless they list it as ungranted with a reason; today that is
-`web:security-notifications.dispatch`, whose sender `cloudflare-security-sync` stays a
-registration until its STS binding lands (#12999). The two region scopes go to `ai-gateway`
-alone: only the gateway runs in the US region (the web app runs in Frankfurt only), and STS
-refuses the `web` workload its own audience. `session-ingest:session-access.invalidate` is an STS
-scope; UTS's user scopes under the same audience are a separate registry.
+Staging grants `web` the UTS feed read scope. Only the staging custom target and production
+read the two Web UTS credential names listed above. Production grants `web` the `uts`
+audience's two account scopes (`uts:accounts.import` and `uts:accounts.read`), not the feed.
+The `bouncer` grants are production only because Bouncer (`Kilo-Org/bouncer`) runs in production
+only and accepts only production STS tokens. `bouncer:signup.history` is registered for the
+signup-history import job, and no policy grants it yet. The phase 2 C1 grants are production
+only except the two AI gateway scopes for the web app, which run in staging too. Each scope's
+docblock in `packages/sts-contracts/src/scopes.ts` names its senders, and the policy tests pin
+the authorized set. Web and Code Review share the Cloud Agent session-prepare and balance-bypass
+scopes; `web`, `ai-gateway` and `auto-routing` all read Benchmark routing tables. The token's
+subject names the caller.
+The two region scopes go to `ai-gateway` alone: only the gateway runs in the US region (the web
+app runs in Frankfurt only), and STS refuses the `web` workload its own audience.
+`session-ingest:session-access.invalidate` is an STS scope; UTS's user scopes under the same
+audience are a separate registry.
+
+Production Worker dual acceptance is selected by `scripts/ci/worker-receiver-cohort.json`. A
+rollout may add up to five Workers. Move a Worker to `retained` only after its deployment and
+health check pass. The deployment compares membership with the last complete production release
+and selects added and removed Workers for deployment, except for Workers with automatic deployment
+disabled. This does not switch any sender.
 
 The AI gateway also calls the Notifications Worker's `/internal/*` routes, for organization
 low-balance pushes (`POST /internal/v1/dispatch` with kind `low_balance`: `dispatchLowBalancePush`,

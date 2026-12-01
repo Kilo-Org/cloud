@@ -80,39 +80,16 @@ const MEASURE_NAMES = [
   'generation_time_count',
 ] as const satisfies readonly (keyof Measures)[];
 
-/** The first and last eligible hour starts at `now`, in epoch milliseconds, or null if none. */
-function eligibleRange(now: Date): { firstMs: number; lastMs: number } | null {
-  const firstMs = Date.parse(USAGE_HOURLY_START);
-  const lastMs = Math.floor((now.getTime() - HOUR_SETTLE_MS) / HOUR_MS) * HOUR_MS - HOUR_MS;
-  return lastMs >= firstMs ? { firstMs, lastMs } : null;
-}
-
 /**
- * The hours that may be built at `now`, as ISO strings, in build order: every
+ * The hours that may be built at `now`, newest first, as ISO strings: every
  * hour from `USAGE_HOURLY_START` that has settled for `HOUR_SETTLE_MS`.
- *
- * The latest hour comes first, so an hour that is slow or keeps failing, or a
- * backlog, never keeps the freshest data from being built. The rest is grouped by UTC month. Months run
- * newest first, and hours within a month oldest first. The usage dashboard's
- * coverage grows by whole months ending at the previous month, so a backfill
- * finishes the newest month before starting an older one, and the current
- * month always comes first so it stays fresh.
  */
 export function eligibleUsageHourlyHours(now: Date): string[] {
-  const range = eligibleRange(now);
-  if (!range) return [];
-  const first = new Date(range.firstMs);
-  const last = new Date(range.lastMs);
-  const hours: string[] = [new Date(range.lastMs).toISOString()];
-  let monthIndex = last.getUTCFullYear() * 12 + last.getUTCMonth();
-  const firstMonthIndex = first.getUTCFullYear() * 12 + first.getUTCMonth();
-  for (; monthIndex >= firstMonthIndex; monthIndex--) {
-    const monthStartMs = Date.UTC(Math.floor(monthIndex / 12), monthIndex % 12, 1);
-    const nextMonthStartMs = Date.UTC(Math.floor((monthIndex + 1) / 12), (monthIndex + 1) % 12, 1);
-    const toMs = Math.min(range.lastMs - HOUR_MS, nextMonthStartMs - HOUR_MS);
-    for (let ms = Math.max(range.firstMs, monthStartMs); ms <= toMs; ms += HOUR_MS) {
-      hours.push(new Date(ms).toISOString());
-    }
+  const startMs = Date.parse(USAGE_HOURLY_START);
+  const latestEndMs = Math.floor((now.getTime() - HOUR_SETTLE_MS) / HOUR_MS) * HOUR_MS;
+  const hours: string[] = [];
+  for (let endMs = latestEndMs; endMs - HOUR_MS >= startMs; endMs -= HOUR_MS) {
+    hours.push(new Date(endMs - HOUR_MS).toISOString());
   }
   return hours;
 }
@@ -510,12 +487,10 @@ export type UsageHourlyBuildSummary = {
 
 /**
  * Builds the eligible hours that are not recorded in `usage_hourly_hours` yet,
- * in the order of `eligibleUsageHourlyHours`, stopping at `deadline`, even
- * partway through an hour: the latest hour, then months newest first and hours
- * oldest first within a month. Neither a backlog in an older month nor a stuck
- * older hour delays the latest hour; in steady state only the last few hours of
- * the current month are unbuilt, and they are built latest first, then oldest
- * first.
+ * newest first, stopping at `deadline`, even partway through an hour.
+ * Newest first means a backlog of missed hours, or of unbuilt months during the
+ * backfill, never delays the latest hour. It also finishes whole months newest
+ * first, which is how the usage dashboard's coverage grows.
  * Each hour is built once and written whole, so readers never see a partly
  * built hour. Neither a failed hour nor one that runs out of `HOUR_BUDGET_MS`
  * stops the run, so one bad hour cannot keep the other hours from being built.
@@ -531,20 +506,19 @@ export async function buildUsageHourlyHours({
   deadline: number;
 }): Promise<UsageHourlyBuildSummary> {
   const startedAt = Date.now();
-  const range = eligibleRange(now);
   const eligible = eligibleUsageHourlyHours(now);
-  // One range query covers every eligible hour, however far back the backfill goes.
-  const recorded = range
-    ? await db
-        .select({ hour: usage_hourly_hours.hour })
-        .from(usage_hourly_hours)
-        .where(
-          and(
-            gte(usage_hourly_hours.hour, new Date(range.firstMs).toISOString()),
-            lte(usage_hourly_hours.hour, new Date(range.lastMs).toISOString())
-          )
-        )
-    : [];
+  const recorded =
+    eligible.length === 0
+      ? []
+      : await db
+          .select({ hour: usage_hourly_hours.hour })
+          .from(usage_hourly_hours)
+          .where(
+            and(
+              gte(usage_hourly_hours.hour, eligible[eligible.length - 1]),
+              lte(usage_hourly_hours.hour, eligible[0])
+            )
+          );
   const recordedMs = new Set(recorded.map(row => Date.parse(row.hour)));
   const toBuild = eligible.filter(hourStart => !recordedMs.has(Date.parse(hourStart)));
 

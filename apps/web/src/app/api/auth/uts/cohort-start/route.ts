@@ -68,7 +68,11 @@ export async function GET(request: NextRequest): Promise<Response> {
         text: 'Could not check your sign-in. Try again.',
       });
     }
-    if (selected.kind === 'current' && selected.authority.user_id !== user.id) {
+    if (
+      selected.kind === 'current'
+        ? selected.authority.user_id !== user.id
+        : selected.kind !== 'unbound' && selected.kind !== 'initial'
+    ) {
       return browserSessionResponse({
         status: 409,
         text: 'Your sign-in has changed. Reload the account page.',
@@ -99,7 +103,8 @@ export async function GET(request: NextRequest): Promise<Response> {
       secret,
       attempt,
       cohortId: assignment.id,
-      subject: staff,
+      subject: user.id,
+      requiresStaff: staff !== null,
       provider: null,
       returnPath,
     });

@@ -14,9 +14,13 @@ import {
   type BrowserAuthority,
   type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 
 jest.mock('@/lib/auth/auth-audit', () => ({
   recordAuthEvent: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  getUserFromSessionForCredentialIssuance: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/server-secret', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/server-secret'),
@@ -84,6 +88,7 @@ beforeEach(() => {
   issuer = 'retry';
   authority = initial;
   proof = startProof;
+  jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValue({ user: null } as never);
   jest
     .mocked(readBrowserAuthority)
     .mockImplementation(async () =>
@@ -144,6 +149,7 @@ afterEach(() => {
 test('a retry sticks to its code and generation; terminal failure releases only that claim', async () => {
   const retry = await callback();
   expect(retry.status).toBe(503);
+  expect(getUserFromSessionForCredentialIssuance).not.toHaveBeenCalled();
   expect(retry.headers.get('retry-after')).toBe('7');
   expect(retry.headers.getSetCookie()).toEqual([]);
   expect(releaseBrowserAuthority).not.toHaveBeenCalled();
@@ -160,6 +166,7 @@ test('a retry sticks to its code and generation; terminal failure releases only 
   const operation = createHash('sha256').update(state).update('\0').update(code).digest('hex');
   expect(releaseBrowserAuthority).toHaveBeenCalledWith(authority, operation);
   expect(consumeBrowserContinuation).toHaveBeenCalledTimes(2);
+  expect(getUserFromSessionForCredentialIssuance).not.toHaveBeenCalled();
 });
 
 test('a late callback for a newer generation cannot exchange or release its reservation', async () => {
@@ -273,4 +280,5 @@ test('a reauth callback uses only the reauth subject and the existing issue clai
   expect(lastReservation).toMatchObject({ kind: 'ready', reauthSubject: launchedSubject });
   expect(lastReservation).not.toHaveProperty('expectedSubject');
   expect(readBrowserContinuation).not.toHaveBeenCalled();
+  expect(getUserFromSessionForCredentialIssuance).not.toHaveBeenCalled();
 });

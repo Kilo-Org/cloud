@@ -10,11 +10,13 @@ import {
   type BrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import { GET as start } from './route';
 
 const APP = 'https://app.example.test';
 const SECRET = 'synthetic-cohort-secret';
+const SUBJECT = 'oauth/github:cohort-setup';
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session');
@@ -48,11 +50,15 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: jest.fn(),
 }));
 
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  getUserFromSessionForCredentialIssuance: jest.fn(),
+}));
+
 const authority = {
   binding_hash: 'binding-fixture',
   generation: 'd1d235bd-0ca4-46b0-bc85-074fcacbb2f3',
-  user_id: null,
-  family: null,
+  user_id: SUBJECT,
+  family: 'nextauth',
   state: 'live',
   reservation_hash: null,
   reservation_action: null,
@@ -77,7 +83,8 @@ function signedCohortCookie(): { id: string; cookie: string } {
 
 function proof(input: {
   returnPath: string;
-  subject: string | null;
+  subject: string;
+  requiresStaff?: boolean;
   cohortId: string;
   attempt?: string;
   provider?: string | null;
@@ -89,6 +96,7 @@ function proof(input: {
     attempt,
     cohortId: input.cohortId,
     subject: input.subject,
+    requiresStaff: input.requiresStaff ?? false,
     provider: input.provider ?? null,
     returnPath: input.returnPath,
   }).split(';')[0];
@@ -121,6 +129,9 @@ beforeEach(() => {
   delete process.env.VERCEL;
   delete process.env.VERCEL_ENV;
   delete process.env.VERCEL_TARGET_ENV;
+  jest
+    .mocked(getUserFromSessionForCredentialIssuance)
+    .mockResolvedValue({ user: { id: SUBJECT } } as never);
   live();
 });
 
@@ -139,6 +150,7 @@ test('with no cohort stage a direct launch behaves exactly as before', async () 
     { kind: 'uts_start' },
     600
   );
+  expect(getUserFromSessionForCredentialIssuance).not.toHaveBeenCalled();
 });
 
 test.each(['staff', 'canary'])(
@@ -147,7 +159,7 @@ test.each(['staff', 'canary'])(
     process.env.UTS_BROWSER_SESSION_COHORT = stage;
     expect((await start(navigation('?callbackPath=%2Fprofile'))).status).toBe(403);
     const { id, cookie } = signedCohortCookie();
-    const launched = proof({ returnPath: '/profile', subject: null, cohortId: id });
+    const launched = proof({ returnPath: '/profile', subject: SUBJECT, cohortId: id });
     expect(
       (await start(navigation(`?callbackPath=%2Fprofile&attempt=${launched.attempt}`))).status
     ).toBe(403);
@@ -160,7 +172,7 @@ test('a proof for another browser, path, attempt or duplicated path is refused',
   process.env.UTS_BROWSER_SESSION_COHORT = 'all';
   const { id, cookie } = signedCohortCookie();
   const foreign = signedCohortCookie();
-  const valid = proof({ returnPath: '/profile', subject: null, cohortId: id });
+  const valid = proof({ returnPath: '/profile', subject: SUBJECT, cohortId: id });
   const cases: Array<[string, string[]]> = [
     [`?callbackPath=%2Fprofile&attempt=${valid.attempt}`, [foreign.cookie, valid.cookie]],
     [`?callbackPath=%2Fprivate&attempt=${valid.attempt}`, [cookie, valid.cookie]],
@@ -182,7 +194,7 @@ test('a valid attempt proof starts the launch once and records the selected prov
   const { id, cookie } = signedCohortCookie();
   const launched = proof({
     returnPath: '/profile',
-    subject: null,
+    subject: SUBJECT,
     cohortId: id,
     provider: 'google',
   });
@@ -195,7 +207,7 @@ test('a valid attempt proof starts the launch once and records the selected prov
     authority,
     {
       kind: 'uts_start',
-      facts: expect.objectContaining({ launch_cohort_id: id, selected_provider: 'google' }),
+      facts: { launch_cohort_id: id, selected_provider: 'google', expected_subject: SUBJECT },
     },
     600
   );
@@ -205,7 +217,7 @@ test.each(['staff', 'off'])(
   'a selected staff launch remains subject-bound with stage %s',
   async stage => {
     process.env.UTS_BROWSER_SESSION_COHORT = stage;
-    const subject = '2ad2e1dd-0a2b-4d71-8d33-6e6fb2a1c6f0';
+    const subject = SUBJECT;
     jest.mocked(findUserById).mockResolvedValue({ id: subject, is_admin: true } as never);
     jest.mocked(readBrowserAuthority).mockResolvedValue({
       kind: 'current',
@@ -213,7 +225,13 @@ test.each(['staff', 'off'])(
       credential: 'credential-fixture',
     });
     const { id, cookie } = signedCohortCookie();
-    const launched = proof({ returnPath: '/profile', subject, cohortId: id, provider: 'github' });
+    const launched = proof({
+      returnPath: '/profile',
+      subject,
+      cohortId: id,
+      requiresStaff: true,
+      provider: 'github',
+    });
     const response = await start(
       navigation(`?callbackPath=%2Fprofile&attempt=${launched.attempt}`, [cookie, launched.cookie])
     );
@@ -266,6 +284,26 @@ test.each(['staff', 'off'])(
   }
 );
 
+test('a non-staff proof survives a freeze but never substitutes for the current session', async () => {
+  const { id, cookie } = signedCohortCookie();
+  const launched = proof({ returnPath: '/profile', subject: SUBJECT, cohortId: id });
+  const query = `?callbackPath=%2Fprofile&attempt=${launched.attempt}`;
+  const cookies = [cookie, launched.cookie];
+  jest
+    .mocked(getUserFromSessionForCredentialIssuance)
+    .mockResolvedValueOnce({ user: null } as never);
+  expect((await start(navigation(query, cookies, { 'x-user-id': SUBJECT }))).status).toBe(403);
+  expect(storeBrowserContinuation).not.toHaveBeenCalled();
+  expect((await start(navigation(query, cookies))).status).toBe(303);
+  expect(findUserById).not.toHaveBeenCalled();
+  expect(storeBrowserContinuation).toHaveBeenCalledWith(
+    'synthetic-state',
+    authority,
+    { kind: 'uts_start', facts: { launch_cohort_id: id, expected_subject: SUBJECT } },
+    600
+  );
+});
+
 test('during a freeze an attempted launch without its proof or key does not fall through', async () => {
   const attempt = browserCohortAttemptId();
   const request = navigation(`?callbackPath=%2Fprofile&attempt=${attempt}`);
@@ -295,6 +333,7 @@ test('reauth stays independent of the cohort and its proof', async () => {
     { kind: 'uts_start', user_id: subject },
     600
   );
+  expect(getUserFromSessionForCredentialIssuance).not.toHaveBeenCalled();
 });
 
 test('a stage without the cohort key fails closed', async () => {

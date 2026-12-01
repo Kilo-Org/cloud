@@ -18,6 +18,7 @@ import {
   storeBrowserContinuation,
   type BrowserAuthorityRead,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import {
   browserSessionCohortSecret,
   browserSessionCohortStage,
@@ -45,18 +46,28 @@ async function cohortLaunch(
   const launch = readBrowserCohortLaunch({ secure, secret, cookieHeader, attempt });
   const cohortId = readBrowserCohortId(cookieHeader, secure, secret);
   const returnPaths = request.nextUrl.searchParams.getAll('callbackPath');
-  const identity = selected.kind === 'current' ? selected.authority.user_id : null;
   if (
     launch === null ||
     cohortId === null ||
     launch.cohortId !== cohortId ||
     returnPaths.length !== 1 ||
-    returnPaths[0] !== launch.returnPath ||
-    (launch.subject !== null && launch.subject !== identity)
+    returnPaths[0] !== launch.returnPath
   ) {
     return null;
   }
-  if (launch.subject !== null && (await browserSessionStaffSubject(launch.subject)) === null) {
+  if (
+    selected.kind === 'current'
+      ? selected.authority.user_id !== launch.subject
+      : selected.kind !== 'unbound' && selected.kind !== 'initial'
+  ) {
+    return null;
+  }
+  const { user } = await getUserFromSessionForCredentialIssuance();
+  if (
+    user?.id !== launch.subject ||
+    (launch.requiresStaff &&
+      (selected.kind !== 'current' || (await browserSessionStaffSubject(user.id)) === null))
+  ) {
     return null;
   }
   return launch;
@@ -168,8 +179,9 @@ export async function GET(request: NextRequest): Promise<Response> {
       const state = new URL(pending.location).searchParams.get('state');
       if (state !== null) {
         const facts = {
-          ...(launch?.cohortId == null ? {} : { launch_cohort_id: launch.cohortId }),
-          ...(launch?.subject == null ? {} : { expected_subject: launch.subject }),
+          ...(launch === null
+            ? {}
+            : { launch_cohort_id: launch.cohortId, expected_subject: launch.subject }),
           ...(launch?.provider == null ? {} : { selected_provider: launch.provider }),
         };
         await storeBrowserContinuation(

@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import {
   readBrowserAuthority,
@@ -5,12 +6,12 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
-import { readBrowserCohortLaunch } from '@/lib/auth/browser-session-cohort';
+import { browserCohortBucket, readBrowserCohortLaunch } from '@/lib/auth/browser-session-cohort';
 import { GET as cohortStart } from './route';
 
 const APP = 'https://app.example.test';
 const SECRET = 'synthetic-cohort-secret';
-const SUBJECT = '2ad2e1dd-0a2b-4d71-8d33-6e6fb2a1c6f0';
+const SUBJECT = 'oauth/github:cohort-setup';
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session');
@@ -69,6 +70,7 @@ beforeEach(() => {
   delete process.env.VERCEL_ENV;
   delete process.env.VERCEL_TARGET_ENV;
   jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'unbound' });
+  jest.mocked(findUserById).mockResolvedValue(null);
   jest
     .mocked(getUserFromSessionForCredentialIssuance)
     .mockResolvedValue({ user: { id: SUBJECT } } as never);
@@ -89,29 +91,52 @@ test('with no stage it forwards to the start route unchanged', async () => {
   expect(response.headers.getSetCookie()).toEqual([]);
 });
 
-test('a selected browser gets one attempt-bound launch and the signed assignment', async () => {
-  process.env.UTS_BROWSER_SESSION_COHORT = 'all';
-  const response = await cohortStart(navigation('?callbackPath=%2Fprofile'));
-  expect(response.status).toBe(303);
-  const location = new URL(response.headers.get('location') ?? '');
-  expect(location.pathname).toBe('/api/auth/uts/start');
-  const attempt = location.searchParams.get('attempt') ?? '';
-  expect(attempt).toHaveLength(43);
-  const cookies = response.headers.getSetCookie();
-  expect(cookies.some(value => value.startsWith('__Host-kilo-web-cohort='))).toBe(true);
-  const launch = cookies.find(value =>
-    value.startsWith(`__Host-kilo-web-cohort-start-${attempt}=`)
-  );
-  expect(launch).toBeDefined();
-  expect(
-    readBrowserCohortLaunch({
-      secure: true,
-      secret: SECRET,
-      cookieHeader: launch?.split(';')[0] ?? '',
+test.each(['canary', 'all'] as const)(
+  'a selected non-staff browser at %s gets an attempt bound to its own account',
+  async stage => {
+    process.env.UTS_BROWSER_SESSION_COHORT = stage;
+    jest.mocked(readBrowserAuthority).mockResolvedValue({
+      kind: 'current',
+      authority: { ...authority, user_id: SUBJECT, family: 'nextauth' },
+      credential: 'credential-fixture',
+    });
+    const canaryId = Array.from({ length: 256 }, (_, index) =>
+      index.toString(36).padStart(43, '0')
+    ).find(id => browserCohortBucket(id) < 10);
+    if (canaryId === undefined) throw new Error('Expected an eligible canary fixture');
+    const mac = createHmac('sha256', SECRET)
+      .update(`kilo-web browser cohort v1:${canaryId}`)
+      .digest('base64url');
+    const assignment = `__Host-kilo-web-cohort=${canaryId}.${mac}`;
+    const response = await cohortStart(navigation('?callbackPath=%2Fprofile', assignment));
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(location.pathname).toBe('/api/auth/uts/start');
+    const attempt = location.searchParams.get('attempt') ?? '';
+    expect(attempt).toHaveLength(43);
+    const cookies = response.headers.getSetCookie();
+    expect(cookies).toHaveLength(1);
+    const launch = cookies.find(value =>
+      value.startsWith(`__Host-kilo-web-cohort-start-${attempt}=`)
+    );
+    expect(launch).toBeDefined();
+    expect(
+      readBrowserCohortLaunch({
+        secure: true,
+        secret: SECRET,
+        cookieHeader: launch?.split(';')[0] ?? '',
+        attempt,
+      })
+    ).toEqual({
       attempt,
-    })
-  ).toMatchObject({ attempt, provider: null, returnPath: '/profile', subject: null });
-});
+      cohortId: canaryId,
+      provider: null,
+      returnPath: '/profile',
+      subject: SUBJECT,
+      requiresStaff: false,
+    });
+  }
+);
 
 test('an active stage does not mint launch proofs for signed-out browsers', async () => {
   process.env.UTS_BROWSER_SESSION_COHORT = 'all';
@@ -162,7 +187,7 @@ test('a verified staff browser is launched for its own subject', async () => {
       cookieHeader: launch?.split(';')[0] ?? '',
       attempt,
     })
-  ).toMatchObject({ subject: SUBJECT });
+  ).toMatchObject({ subject: SUBJECT, requiresStaff: true });
 });
 
 test('reauth, ambiguous paths and a missing cohort key are refused', async () => {

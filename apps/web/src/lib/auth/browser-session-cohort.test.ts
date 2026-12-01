@@ -122,6 +122,7 @@ test('each launch proof is one attempt and binds id, provider, subject and retur
     attempt: first,
     cohortId,
     subject: SUBJECT,
+    requiresStaff: true,
     provider: 'github',
     returnPath: '/users/after-sign-in?callbackPath=%2Fprofile',
   });
@@ -138,6 +139,7 @@ test('each launch proof is one attempt and binds id, provider, subject and retur
     attempt: first,
     cohortId,
     subject: SUBJECT,
+    requiresStaff: true,
     provider: 'github',
     returnPath: '/users/after-sign-in?callbackPath=%2Fprofile',
   });
@@ -187,7 +189,8 @@ test('two attempt proofs live side by side in one browser', () => {
       secret: SECRET,
       attempt,
       cohortId,
-      subject: null,
+      subject: SUBJECT,
+      requiresStaff: false,
       provider: null,
       returnPath,
     }).split(';')[0] ?? '';

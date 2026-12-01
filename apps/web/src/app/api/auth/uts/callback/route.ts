@@ -4,11 +4,13 @@ import {
   browserSessionResponse,
   browserSessionSetup,
   completeBrowserSignIn,
+  nextAuthSessionCookieWrite,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { recordAuthEvent } from '@/lib/auth/auth-audit';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
+  browserReservationIsLive,
   consumeBrowserContinuation,
   ownsBrowserReservation,
   publishBrowserAuthority,
@@ -18,6 +20,7 @@ import {
   type BrowserAuthority,
   type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 
 const ROUTE = '/api/auth/uts/callback';
 
@@ -66,32 +69,59 @@ export async function GET(request: NextRequest): Promise<Response> {
       .update(code)
       .update(reauth ? '\0reauth' : '')
       .digest('hex');
-    // A bound issue claim can be resumed only for the same subject on the original generation.
-    // The authority transaction commits that claim together with consumption of the continuation.
-    const boundSubject = !reauth && selected.kind === 'current' ? authority.user_id : null;
-    const bound =
-      boundSubject === null
-        ? null
-        : { subject: boundSubject, operation: `${ordinaryOperation}\0cohort\0${boundSubject}` };
+    // The issue claim keeps the verified subject after the continuation is consumed.
+    const forSubject = (subject: string | null) =>
+      subject === null ? null : { subject, operation: `${ordinaryOperation}\0cohort\0${subject}` };
+    let bound = !reauth && selected.kind === 'current' ? forSubject(authority.user_id) : null;
+    const ordinaryOwned = ownsBrowserReservation(authority, ordinaryOperation, 'issue');
+    const initial = !reauth && selected.kind === 'initial';
+    const mayBeBoundRetry =
+      initial &&
+      !ordinaryOwned &&
+      browserReservationIsLive(authority) &&
+      (cookieValues(cookieHeader, setup.cookies.session).length > 0 ||
+        cookieHeader?.split(';').some(pair => nextAuthSessionCookieWrite(pair) === 'issue'));
+    const readInitialSubject = async () => {
+      const auth = await getUserFromSessionForCredentialIssuance();
+      if (auth.authFailedResponse?.status === 503) throw new Error('Cannot verify prior session');
+      return forSubject(auth.user?.id ?? null);
+    };
+    if (mayBeBoundRetry) bound = await readInitialSubject();
+
     let operation = ordinaryOperation;
     if (bound !== null && ownsBrowserReservation(authority, bound.operation, 'issue')) {
       operation = bound.operation;
-    } else if (!ownsBrowserReservation(authority, ordinaryOperation, 'issue')) {
+    } else if (!ordinaryOwned) {
       const onClaim = (row: BrowserContinuation) =>
         callbackOperation(row, ordinaryOperation, bound);
-      const consumed = await consumeBrowserContinuation(
-        state,
-        authority,
-        'uts_start',
-        'issue',
-        reauth ? ordinaryOperation : { pending: ordinaryOperation, onClaim }
-      );
+      const consume = () =>
+        consumeBrowserContinuation(
+          state,
+          authority,
+          'uts_start',
+          'issue',
+          reauth ? ordinaryOperation : { pending: ordinaryOperation, onClaim }
+        );
+      let consumed = await consume();
       if (!consumed) {
         const pending = await readBrowserContinuation(state, 'uts_start');
-        return pending?.generation === authority.generation &&
-          (reauth || (pending.binding_hash === authority.binding_hash && onClaim(pending) !== null))
-          ? { kind: 'retry' as const }
-          : { kind: 'stale' as const };
+        if (
+          pending?.generation !== authority.generation ||
+          (!reauth && pending.binding_hash !== authority.binding_hash)
+        ) {
+          return { kind: 'stale' as const };
+        }
+        if (initial && !mayBeBoundRetry && pending.user_id == null && onClaim(pending) === null) {
+          // A pre-authority session can authenticate beside an initial binding. Verify that
+          // credential only for a bound claim, then use the same atomic claim and scope checks.
+          bound = await readInitialSubject();
+          if (onClaim(pending) !== null) consumed = await consume();
+        }
+        if (!consumed) {
+          return reauth || onClaim(pending) !== null
+            ? { kind: 'retry' as const }
+            : { kind: 'stale' as const };
+        }
       }
       if (reauth) {
         if ((consumed.user_id ?? null) !== reauthSubject) {

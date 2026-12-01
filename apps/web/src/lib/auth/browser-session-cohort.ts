@@ -40,7 +40,7 @@ const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const CANARY_PERCENT = 10;
 const COHORT_LIFETIME_SECONDS = 180 * 24 * 60 * 60;
 const ATTEMPT_LIFETIME_SECONDS = 600;
-const LAUNCH_VERSION = 1;
+const LAUNCH_VERSION = 2;
 const LAUNCH_LABEL = `kilo-web cohort launch v${LAUNCH_VERSION}.`;
 const COHORT_LABEL = 'kilo-web browser cohort v1:';
 
@@ -208,8 +208,10 @@ const launchSchema = z.strictObject({
   a: z.string().regex(TOKEN_PATTERN),
   /** The browser's stable cohort id: the proof is useless in another browser. */
   i: z.string().regex(TOKEN_PATTERN),
-  /** The intended subject, when the launch is a verified staff browser. */
-  s: z.uuid().nullable(),
+  /** The authenticated account that started setup. */
+  s: z.string().min(1),
+  /** Whether the launch relied on a verified staff identity. */
+  f: z.boolean(),
   /** The provider the visitor selected, when an OAuth form chose it. */
   p: z.string().nullable(),
   /** The return path this launch was chosen for. */
@@ -219,7 +221,8 @@ const launchSchema = z.strictObject({
 export type BrowserCohortLaunch = {
   attempt: string;
   cohortId: string;
-  subject: string | null;
+  subject: string;
+  requiresStaff: boolean;
   provider: string | null;
   returnPath: string;
 };
@@ -249,7 +252,8 @@ export function mintBrowserCohortLaunch(input: {
   secret: string;
   attempt: string;
   cohortId: string;
-  subject: string | null;
+  subject: string;
+  requiresStaff: boolean;
   provider: string | null;
   returnPath: string;
   now?: number;
@@ -260,6 +264,7 @@ export function mintBrowserCohortLaunch(input: {
     a: input.attempt,
     i: input.cohortId,
     s: input.subject,
+    f: input.requiresStaff,
     p: input.provider,
     r: input.returnPath,
   } satisfies z.infer<typeof launchSchema>);
@@ -289,6 +294,7 @@ export function readBrowserCohortLaunch(input: {
     attempt: parsed.data.a,
     cohortId: parsed.data.i,
     subject: parsed.data.s,
+    requiresStaff: parsed.data.f,
     provider: parsed.data.p,
     returnPath: parsed.data.r,
   };

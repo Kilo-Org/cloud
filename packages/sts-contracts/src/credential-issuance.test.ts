@@ -36,6 +36,7 @@ describe('Web credential issuance labels', () => {
     const nativeSignIn = receipt(
       labels({ route: 'native_token', flow: 'native_sign_in', kind: 'refresh' })
     );
+    const legacyPoll = receipt(labels({ route: 'device_auth_codes', flow: 'device_code' }));
     const nativeExchange = receipt(labels({ route: 'native_exchange', flow: 'native_exchange' }));
     const refreshedAccess = receipt(
       labels({ route: 'native_refresh', flow: 'refresh_token', change: 'validity_extended' })

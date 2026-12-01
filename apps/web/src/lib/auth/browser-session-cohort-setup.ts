@@ -31,7 +31,7 @@ export async function currentBrowserStaffSubject(
 ): Promise<string | null> {
   const authority = selected ?? (await readBrowserAuthority(cookieHeader, secure));
   return authority.kind === 'current'
-    ? await browserSessionStaffSubject(authority.user_id)
+    ? await browserSessionStaffSubject(authority.authority.user_id)
     : null;
 }
 

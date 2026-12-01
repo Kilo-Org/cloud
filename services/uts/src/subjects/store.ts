@@ -8,7 +8,6 @@ import {
   AuthorityHoldRefusalSchema,
   AuthorityHoldStateSchema,
   type CredentialRemovalRequest,
-  importContinuityProvider,
   type SubjectOperation,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
@@ -271,16 +270,20 @@ export function identityStoreSubjects(
     },
 
     async importAccount({ environment, workload, request, rpId, enforceSsoPolicy }) {
-      const admission = continuity
-        ? await continuity.admits(request)
-        : request.verified_identities.some(
-              identity =>
-                identity.continuity !== undefined ||
-                (environment === 'production' &&
-                  importContinuityProvider(identity.provider) !== undefined)
-            )
-          ? 'refused'
-          : 'admitted';
+      // A bulk writer leaves identities outside its additional-provider allowlist to the
+      // import statement, which answers `unsupported_provider` as it always has.
+      const governed =
+        additionalBulkProviders === undefined
+          ? request
+          : {
+              ...request,
+              verified_identities: request.verified_identities.filter(
+                identity =>
+                  identity.continuity !== undefined ||
+                  additionalBulkProviders.includes(identity.provider)
+              ),
+            };
+      const admission = continuity ? await continuity.admits(governed) : 'admitted';
       if (admission === 'unavailable') return { outcome: 'unavailable' };
       if (admission === 'refused')
         return { outcome: 'refused', error: 'provider_continuity_mismatch' };

@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { isGitHubTaskDestination, prepareGitHubTaskRequest } from './github-task-outbound.js';
 
-const git = 'https://github.com/example-org/cloud-agent-security-test-a.git/git-receive-pack';
-const uploadPack = 'https://github.com/example-org/cloud-agent-security-test-a.git/git-upload-pack';
-const api = 'https://api.github.com/repos/example-org/cloud-agent-security-test-a/pulls';
+const git = 'https://github.com/example-org/example-task-repo-a.git/git-receive-pack';
+const uploadPack = 'https://github.com/example-org/example-task-repo-a.git/git-upload-pack';
+const api = 'https://api.github.com/repos/example-org/example-task-repo-a/pulls';
 const encoder = new TextEncoder();
 const packet = (line: string) =>
   `${(encoder.encode(line).length + 4).toString(16).padStart(4, '0')}${line}`;
@@ -108,7 +108,7 @@ describe('GitHub task outbound body boundary', () => {
   });
 
   it('prepares LFS JSON and denies unscoped upload batches', async () => {
-    const url = 'https://github.com/example-org/cloud-agent-security-test-a.git/info/lfs/objects/batch';
+    const url = 'https://github.com/example-org/example-task-repo-a.git/info/lfs/objects/batch';
     const body = { operation: 'download', objects: [{ oid: 'a'.repeat(64), size: 17 }] };
     const prepared = await prepareGitHubTaskRequest(
       new Request(url, {
@@ -139,7 +139,7 @@ describe('GitHub task outbound body boundary', () => {
     const read = vi.fn();
     const cancel = vi.fn();
     const body = new ReadableStream<Uint8Array>({ pull: read, cancel }, { highWaterMark: 0 });
-    const url = `https://github.com/example-org/cloud-agent-security-test-a.git/info/lfs/kilo-upload/${'a'.repeat(64)}?size=17&ref=refs%2Fheads%2Fkilo%2Ftask`;
+    const url = `https://github.com/example-org/example-task-repo-a.git/info/lfs/kilo-upload/${'a'.repeat(64)}?size=17&ref=refs%2Fheads%2Fkilo%2Ftask`;
     const prepared = await prepareGitHubTaskRequest(
       new Request(url, {
         method: 'PUT',
@@ -177,7 +177,7 @@ describe('GitHub task outbound body boundary', () => {
   it('rejects an API body whose route the policy cannot read', async () => {
     expect(
       await prepareGitHubTaskRequest(
-        new Request('https://github.com/example-org/cloud-agent-security-test-a.git/unknown', {
+        new Request('https://github.com/example-org/example-task-repo-a.git/unknown', {
           method: 'POST',
           body: '{}',
         })

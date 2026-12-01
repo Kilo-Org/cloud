@@ -2,8 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { githubLfsDownloadUrl, githubLfsUploadUrl } from '@kilocode/worker-utils/github-task-lfs';
 import { forwardGitHubTaskLfs } from './github-task-lfs.js';
 
-const batchUrl =
-  'https://github.com/example-org/cloud-agent-security-test-a.git/info/lfs/objects/batch';
+const batchUrl = 'https://github.com/example-org/example-task-repo-a.git/info/lfs/objects/batch';
 const object = { oid: 'a'.repeat(64), size: 17 };
 const storageUrl = `https://github-cloud.s3.amazonaws.com/alambic/media/${object.oid}?signed=synthetic-storage-secret`;
 const authorization = 'Basic synthetic-upstream-secret';
@@ -84,7 +83,7 @@ describe('GitHub task LFS forwarding', () => {
   });
 
   // Shape captured from a real GitHub upload batch response; values are synthetic.
-  const githubVerify = (oid = object.oid, repository = 'example-org/cloud-agent-security-test-a') => ({
+  const githubVerify = (oid = object.oid, repository = 'example-org/example-task-repo-a') => ({
     href: `https://lfs.github.com/${repository}/objects/${oid}/verify`,
     header: {
       Authorization: 'RemoteAuth synthetic-verify-secret',
@@ -133,7 +132,7 @@ describe('GitHub task LFS forwarding', () => {
   });
 
   it.each([
-    ['another repository', githubVerify(object.oid, 'example-org/cloud-agent-security-test-b')],
+    ['another repository', githubVerify(object.oid, 'example-org/example-task-repo-b')],
     ['another object', githubVerify('b'.repeat(64))],
     ['an extra header', { ...githubVerify(), header: { ...githubVerify().header, Cookie: 'x' } }],
     [
@@ -192,7 +191,7 @@ describe('GitHub task LFS forwarding', () => {
       if (mode === 'header')
         Object.assign(actions.upload, { header: { 'x-amz-copy-source': '/other/object' } });
       if (mode === 'verify-repository')
-        actions.verify.href = actions.verify.href.replace('test-a', 'test-b');
+        actions.verify.href = actions.verify.href.replace('repo-a', 'repo-b');
       if (mode === 'download') Object.assign(actions, { download: actions.upload });
       const resultActions = mode === 'verify-only' ? { verify: actions.verify } : actions;
       const upstream = vi

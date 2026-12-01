@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { forwardGitHubTaskArchive } from './github-task-archive.js';
 
-const repository = 'example-org/cloud-agent-security-test-a';
+const repository = 'example-org/example-task-repo-a';
 const authorization = 'Bearer synthetic-upstream-token';
 const api = (kind = 'zipball') => `https://api.github.com/repos/${repository}/${kind}/main`;
 const storage = (format = 'legacy.zip') =>
@@ -77,7 +77,7 @@ describe('managed GitHub repository archives', () => {
   );
 
   it.each([
-    storage().replace('test-a', 'test-b'),
+    storage().replace('repo-a', 'repo-b'),
     storage().replace('example-org', 'other-org'),
     storage().replace('codeload.github.com', 'codeload.github.com.evil.test'),
     storage().replace('https:', 'http:'),
@@ -86,7 +86,7 @@ describe('managed GitHub repository archives', () => {
     storage().replace('codeload.github.com', ['user:password', 'codeload.github.com'].join('@')),
     storage().replace('legacy.zip', 'legacy.tar.gz'),
     storage().replace('legacy.zip/main', 'releases/download/file.zip'),
-    storage().replace('test-a', 'test-a-extra'),
+    storage().replace('repo-a', 'repo-a-extra'),
     `${storage()}#fragment`,
     '/relative/location',
   ])('rejects unsafe archive redirect %s before the second request', async location => {

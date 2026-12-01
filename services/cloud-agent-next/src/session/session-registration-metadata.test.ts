@@ -529,7 +529,7 @@ describe('session registration GitHub task authorization', () => {
   });
 
   it('keeps legacy authorization for hosted and AWS workspaces', async () => {
-    const integrationId = '123e4567-e89b-42d3-a456-426614174022';
+    const integrationId = '12345678-1234-4234-8234-123456789abc';
     const hosted = await build({
       identity: { sessionId: 'workspace_hosted', userId: 'user_fixture', orgId: 'org-fixture' },
       repository: { ...github, githubIntegrationId: integrationId, branch: 'release/1' },

@@ -250,19 +250,32 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       // including the catch below — fences against this moment, so a sign-out
       // or newer sign-in during bootstrap can never be followed by the
       // preloaded token being restored into React state or the token owner.
-      const epoch = currentAuthEpoch();
+      let epoch = currentAuthEpoch();
       let lockedDuringRead = false;
       try {
         if (MOBILE_USES_UTS) {
           if (sequence !== restoreSequence.current) {
             return;
           }
-          // Only the selected native arm loads SecureStore for UTS.
-          const { restoreMobileGrant, publishMobileGrant } = await import('@/lib/auth/uts-session');
+          // A provider can remount while a prior form's nonabortable commit is
+          // writing. Wait for the transition to settle before taking its epoch.
+          const restore = await chainSave('auth-transition', async () => {
+            const store = await import('@/lib/auth/uts-session');
+            return { store, epoch: currentAuthEpoch() };
+          });
+          epoch = restore.epoch;
+          const isRestoreCurrent = () =>
+            sequence === restoreSequence.current &&
+            isCurrentAuthEpoch(restore.epoch) &&
+            !isSignedOutReference.current &&
+            !isSignOutActive();
+          if (!isRestoreCurrent()) {
+            return;
+          }
           let session: MobileUtsSession | null = null;
           let ended = false;
           try {
-            session = await restoreMobileGrant();
+            session = await restore.store.restoreMobileGrant(restore.epoch, isRestoreCurrent);
           } catch (error) {
             if (!(error instanceof MobileUtsError) || error.code !== 'invalid_grant') {
               throw error;
@@ -270,19 +283,14 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
             session = null;
             ended = true;
           }
-          if (
-            sequence !== restoreSequence.current ||
-            !isCurrentAuthEpoch(epoch) ||
-            isSignedOutReference.current ||
-            isSignOutActive()
-          ) {
+          if (!isRestoreCurrent()) {
             return;
           }
           setRestoreFailed(false);
           setSessionEnded(ended);
           if (session) {
             markRestoredAuthenticatedOwner();
-            publishMobileGrant(session, epoch);
+            restore.store.publishMobileGrant(session, restore.epoch);
           } else {
             clearSystemSearchIndexOnSignedOutLaunch();
           }

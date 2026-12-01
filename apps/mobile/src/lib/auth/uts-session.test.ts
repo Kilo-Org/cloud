@@ -96,7 +96,7 @@ describe('mobile UTS grant ownership', () => {
     deps.requestUtsTokens.mockResolvedValue(issued(PROFILE_SCOPE));
     await persistMobileGrant(newSession(), new AbortController().signal);
     expect([...deps.store.keys()]).toEqual([grantKey]);
-    const restored = await restoreMobileGrant();
+    const restored = await restoreMobileGrant(currentAuthEpoch(), () => true);
     expect(restored?.subject).toEqual(subject);
     const form = new URLSearchParams({
       scope: PROFILE_SCOPE,
@@ -150,13 +150,35 @@ describe('mobile UTS grant ownership', () => {
     remove();
   });
 
+  it('does not let a refused restore clear a replacement owner at the same epoch', async () => {
+    const epoch = currentAuthEpoch();
+    const original = newSession();
+    await persistMobileGrant(original, new AbortController().signal);
+    publishMobileGrant(original, epoch);
+    const requested = Promise.withResolvers<undefined>();
+    const response = Promise.withResolvers<unknown>();
+    deps.requestUtsTokens.mockImplementationOnce(async () => {
+      requested.resolve(undefined);
+      const body = await response.promise;
+      return body;
+    });
+    const restoring = restoreMobileGrant(epoch, () => true);
+    await requested.promise;
+    const replacement = newSession();
+    replacement.tokens.set(PROFILE_SCOPE, { value: 'replacement', expiresAt: Date.now() + 60_000 });
+    publishMobileGrant(replacement, epoch);
+    response.reject(new MobileUtsError('invalid_grant'));
+    await expect(restoring).rejects.toMatchObject({ code: 'invalid_grant' });
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).resolves.toBe('replacement');
+  });
+
   it('never restores a locally retired grant and completes pending revoke before storing another', async () => {
     const session = newSession();
     await persistMobileGrant(session, new AbortController().signal);
     publishMobileGrant(session, currentAuthEpoch());
     deps.revokeMobileGrant.mockRejectedValueOnce(new Error('offline'));
     await retireMobileGrant();
-    expect(await restoreMobileGrant()).toBeNull();
+    expect(await restoreMobileGrant(currentAuthEpoch(), () => true)).toBeNull();
     expect(deps.requestUtsTokens).not.toHaveBeenCalled();
     expect(deps.store.get(grantKey)).not.toContain(key);
     await persistMobileGrant(

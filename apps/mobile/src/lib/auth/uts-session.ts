@@ -85,14 +85,33 @@ async function refresh(key: string, refreshToken: string, scope: string) {
   return readScopedTokens(response, [scope]);
 }
 
-export async function restoreMobileGrant(): Promise<MobileUtsSession | null> {
+export async function restoreMobileGrant(
+  epoch: number,
+  isRestoreCurrent: () => boolean
+): Promise<MobileUtsSession | null> {
+  const owner = active;
   const record = await readRecord();
   if (record === null || record.kind === 'revoking') {
     return null;
   }
   const { key, refreshToken } = record;
-  const { subject, tokens } = await refresh(key, refreshToken, PROFILE_SCOPE);
-  return { key, refreshToken, subject, tokens };
+  try {
+    const { subject, tokens } = await refresh(key, refreshToken, PROFILE_SCOPE);
+    return { key, refreshToken, subject, tokens };
+  } catch (error) {
+    if (
+      error instanceof MobileUtsError &&
+      error.code === 'invalid_grant' &&
+      owner?.epoch === epoch &&
+      owner.session.refreshToken === refreshToken &&
+      active === owner &&
+      isCurrentAuthEpoch(epoch) &&
+      isRestoreCurrent()
+    ) {
+      active = undefined;
+    }
+    throw error;
+  }
 }
 
 function assertSignInNotCancelled(signal: AbortSignal): void {
@@ -117,14 +136,16 @@ export async function persistMobileGrant(
     await clearRevokedRecord(previous.refreshToken);
   }
   const { key, refreshToken } = session;
-  // A cancellation during this write can leave only a revocation obligation,
-  // never a restorable session. The final write starts the irrevocable commit.
+  // An abandoned staged record only carries a revocation obligation.
   await writeStoredValue(
     storeKey(),
     JSON.stringify({ kind: 'revoking', refreshToken }),
     storageOptions
   );
   assertSignInNotCancelled(signal);
+  // The final native write cannot be interrupted. Once it starts, the auth
+  // transition owns completion even if the form unmounts. A remount waits
+  // for that transition before restoring the account.
   await writeStoredValue(
     storeKey(),
     JSON.stringify({ kind: 'grant', key, refreshToken }),

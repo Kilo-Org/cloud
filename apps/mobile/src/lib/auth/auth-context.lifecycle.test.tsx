@@ -575,7 +575,10 @@ async function loadAuthModule() {
 /** Mount the AuthProvider and extract the auth context value via a
  *  consumer child. The context is captured synchronously once the
  *  component mounts inside act. */
-async function mountAndGetContext(authModule?: typeof AuthContextModule): Promise<{
+async function mountAndGetContext(
+  authModule?: typeof AuthContextModule,
+  waitForBootstrap = true
+): Promise<{
   ctx: AuthContextValue;
   getCtx: () => AuthContextValue;
   unmount: () => void;
@@ -599,7 +602,9 @@ async function mountAndGetContext(authModule?: typeof AuthContextModule): Promis
   // bounded retry backoff of a transient SecureStore failure (250/500/1000 ms),
   // so settle on `isLoading` rather than on a single tick — a healthy read
   // still finishes on the first pass.
-  await settleBootstrap(() => capturedCtx);
+  if (waitForBootstrap) {
+    await settleBootstrap(() => capturedCtx);
+  }
 
   // oxlint-disable-next-line @typescript-eslint/no-unnecessary-condition -- safety net for test failures
   if (!capturedCtx) {
@@ -3679,10 +3684,13 @@ describe('session restoration after provider remount', () => {
   });
 });
 
-it('keeps an aborted UTS sign-in unrestorable when retirement and revoke cannot complete', async () => {
+const utsStorageKey = 'mobile.uts.credentials.v1.development';
+
+function mockUtsCredentialStore(beforeWrite?: (write: number) => Promise<void>) {
   vi.stubEnv('EXPO_PUBLIC_MOBILE_TOKEN_ISSUER', 'uts');
   const originalRead = hoisted.secureStore.getItemAsync.getMockImplementation();
   const originalWrite = hoisted.secureStore.setItemAsync.getMockImplementation();
+  const originalDelete = hoisted.secureStore.deleteItemAsync.getMockImplementation();
   onTestFinished(() => {
     vi.unstubAllEnvs();
     if (originalRead) {
@@ -3691,35 +3699,57 @@ it('keeps an aborted UTS sign-in unrestorable when retirement and revoke cannot 
     if (originalWrite) {
       hoisted.secureStore.setItemAsync.mockImplementation(originalWrite);
     }
+    if (originalDelete) {
+      hoisted.secureStore.deleteItemAsync.mockImplementation(originalDelete);
+    }
   });
-  const staged = Promise.withResolvers<undefined>();
-  const unblock = Promise.withResolvers<undefined>();
-  const storageKey = 'mobile.uts.credentials.v1.development';
+  uts.authorize.mockReset();
+  uts.renew.mockReset();
+  uts.revoke.mockReset().mockResolvedValue(undefined);
   const records = new Map<string, string>();
-  const refreshToken = `kilo_rt_${'A'.repeat(65)}`;
-  uts.authorize.mockResolvedValue({
-    key: 'a'.repeat(64),
-    refreshToken,
-    subject: { userId: 'owned-fixture' },
-    tokens: new Map(),
-  });
-  uts.revoke.mockRejectedValue(new Error('offline'));
   hoisted.secureStore.getItemAsync.mockImplementation(async (name: string) => {
     await Promise.resolve();
     return records.get(name) ?? null;
   });
   let writes = 0;
   hoisted.secureStore.setItemAsync.mockImplementation(async (name: string, value: string) => {
-    if (name === storageKey) {
+    if (name === utsStorageKey) {
       writes += 1;
-      if (writes > 1) {
-        throw new Error('keychain unavailable after the first write');
-      }
-      staged.resolve(undefined);
-      await unblock.promise;
+      await beforeWrite?.(writes);
     }
     records.set(name, value);
   });
+  hoisted.secureStore.deleteItemAsync.mockImplementation(async (name: string) => {
+    await Promise.resolve();
+    records.delete(name);
+  });
+  return { records, writes: () => writes };
+}
+
+function mockUtsAuthorization(userId: string, marker = 'A') {
+  const refreshToken = `kilo_rt_${marker.repeat(65)}`;
+  const subject = { userId, grantId: '00000000-0000-8000-8000-000000000001' };
+  uts.authorize.mockResolvedValue({
+    key: 'a'.repeat(64),
+    refreshToken,
+    subject,
+    tokens: new Map(),
+  });
+  return { refreshToken, subject };
+}
+
+it('keeps an aborted UTS sign-in unrestorable when retirement and revoke cannot complete', async () => {
+  const staged = Promise.withResolvers<undefined>();
+  const unblock = Promise.withResolvers<undefined>();
+  const storage = mockUtsCredentialStore(async write => {
+    if (write > 1) {
+      throw new Error('keychain unavailable after the first write');
+    }
+    staged.resolve(undefined);
+    await unblock.promise;
+  });
+  const { refreshToken } = mockUtsAuthorization('owned-fixture');
+  uts.revoke.mockRejectedValue(new Error('offline'));
 
   const first = await mountAndGetContext();
   const controller = new AbortController();
@@ -3731,7 +3761,7 @@ it('keeps an aborted UTS sign-in unrestorable when retirement and revoke cannot 
     await signIn;
   });
   expect(first.getCtx()).toMatchObject({ isSigningOut: false, utsUserId: undefined });
-  expect(writes).toBe(1);
+  expect(storage.writes()).toBe(1);
   expect(uts.revoke).toHaveBeenCalledWith(refreshToken);
   first.unmount();
 
@@ -3743,4 +3773,89 @@ it('keeps an aborted UTS sign-in unrestorable when retirement and revoke cannot 
   });
   expect(uts.renew).not.toHaveBeenCalled();
   restarted.unmount();
+});
+
+it('reconciles a provider remount while the second UTS sign-in write completes', async () => {
+  const writingCommit = Promise.withResolvers<undefined>();
+  const finishCommit = Promise.withResolvers<undefined>();
+  const storage = mockUtsCredentialStore(async write => {
+    if (write === 2) {
+      writingCommit.resolve(undefined);
+      await finishCommit.promise;
+    }
+  });
+  const { subject } = mockUtsAuthorization('committed-fixture');
+  const now = Math.floor(Date.now() / 1000);
+  uts.renew.mockResolvedValue({
+    issued_tokens: [
+      {
+        audience: 'kilo-api',
+        scope: 'kilo-api:profile.read',
+        expires_in: 600,
+        access_token: makeToken({
+          iss: 'http://localhost:8800',
+          sub: subject.userId,
+          sid: subject.grantId,
+          aud: 'kilo-api',
+          scope: 'kilo-api:profile.read',
+          env: 'development',
+          client_id: 'kilo-mobile',
+          jti: '00000000-0000-4000-8000-000000000002',
+          iat: now,
+          exp: now + 600,
+        }),
+      },
+    ],
+  });
+  const mod = await loadAuthModule();
+  const first = await mountAndGetContext(mod);
+  const controller = new AbortController();
+  const signIn = first.ctx.signInWithUts(controller.signal);
+  await act(async () => {
+    await writingCommit.promise;
+    controller.abort();
+    first.unmount();
+  });
+  const remounted = await mountAndGetContext(mod, false);
+  expect(remounted.getCtx()).toMatchObject({ isLoading: true, utsUserId: undefined });
+  expect(uts.renew).not.toHaveBeenCalled();
+  await act(async () => {
+    finishCommit.resolve(undefined);
+    await signIn;
+  });
+  await settleBootstrap(remounted.getCtx);
+  expect(remounted.getCtx()).toMatchObject({ isSigningOut: false, utsUserId: subject.userId });
+  expect(storage.writes()).toBe(2);
+  expect(uts.renew).toHaveBeenCalledTimes(1);
+  expect(uts.revoke).not.toHaveBeenCalled();
+  remounted.unmount();
+});
+
+it('permits fresh sign-in after a same-module remount finds a revoked UTS grant', async () => {
+  const { records } = mockUtsCredentialStore();
+  const old = mockUtsAuthorization('revoked-fixture');
+  const mod = await loadAuthModule();
+  const first = await mountAndGetContext(mod);
+  await act(async () => {
+    await first.ctx.signInWithUts(new AbortController().signal);
+  });
+  expect(first.getCtx().utsUserId).toBe(old.subject.userId);
+  first.unmount();
+
+  // Use the constructor from the provider's fresh module registry.
+  const { MobileUtsError } = await import('./uts-error');
+  uts.renew.mockRejectedValueOnce(new MobileUtsError('invalid_grant'));
+  const remounted = await mountAndGetContext(mod);
+  expect(remounted.getCtx()).toMatchObject({ sessionEnded: true, utsUserId: undefined });
+  const replacement = mockUtsAuthorization('replacement-fixture', 'B');
+  await act(async () => {
+    await remounted.getCtx().signInWithUts(new AbortController().signal);
+  });
+  expect(remounted.getCtx()).toMatchObject({
+    sessionEnded: false,
+    utsUserId: replacement.subject.userId,
+  });
+  expect(uts.revoke).toHaveBeenCalledExactlyOnceWith(old.refreshToken);
+  expect(records.get(utsStorageKey)).toContain(replacement.refreshToken);
+  remounted.unmount();
 });

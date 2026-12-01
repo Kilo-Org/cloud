@@ -13587,6 +13587,7 @@ export const uts_mailbox_proof_corrections = web_uts_import_schema.table(
   },
   table => [
     index('IDX_uts_mailbox_proof_corrections_user').on(table.user_id),
+    index('IDX_uts_mailbox_proof_corrections_method').on(table.provider, table.provider_account_id),
     foreignKey({
       name: 'FK_uts_mailbox_proof_corrections_method',
       columns: [table.provider, table.provider_account_id],

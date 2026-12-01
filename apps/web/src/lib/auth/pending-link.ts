@@ -86,14 +86,15 @@ export async function cleanupExpiredPendingAuthLinks(): Promise<number> {
   await settleExpiredUtsAuthHandoffs();
   // Expiring a receipt removes its staged data, not the last unresolved mailbox fence.
   // Keep only the newest expired fence per linked method until a newer proof supersedes it.
+  // Only the settlement transaction can clear an accepted handoff's settlement.
   await db.execute(sql`
-    UPDATE ${uts_auth_import_handoffs} SET observation = NULL, settlement = NULL
+    UPDATE ${uts_auth_import_handoffs} SET observation = NULL
     WHERE id IN (
       SELECT id FROM ${uts_auth_import_handoffs}
       WHERE expires_at <= now() AND receipt_at IS NOT NULL
-        AND (observation IS NOT NULL OR settlement IS NOT NULL)
+        AND observation IS NOT NULL AND settlement IS NULL
       ORDER BY expires_at LIMIT 128
-    )
+    ) AND ${uts_auth_import_handoffs.settlement} IS NULL AND ${uts_auth_import_handoffs.expires_at} <= now()
   `);
   await db.execute(sql`
     DELETE FROM ${uts_auth_import_handoffs} WHERE id IN (
@@ -105,7 +106,7 @@ export async function cleanupExpiredPendingAuthLinks(): Promise<number> {
           AND (newer.receipt_at, newer.id) > (h.receipt_at, h.id)
       ))
       ORDER BY h.expires_at LIMIT 128
-    )
+    ) AND ${uts_auth_import_handoffs.settlement} IS NULL AND ${uts_auth_import_handoffs.expires_at} <= now()
   `);
 
   return result.rowCount ?? 0;

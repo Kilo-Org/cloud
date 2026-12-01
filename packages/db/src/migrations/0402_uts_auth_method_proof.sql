@@ -28,4 +28,5 @@ ALTER TABLE "web_uts_import"."uts_mailbox_proof_corrections" ADD CONSTRAINT "FK_
 CREATE INDEX "IDX_uts_auth_import_handoffs_expiry" ON "web_uts_import"."uts_auth_import_handoffs" USING btree ("expires_at");--> statement-breakpoint
 CREATE INDEX "IDX_uts_auth_import_handoffs_user" ON "web_uts_import"."uts_auth_import_handoffs" USING btree ("user_id");--> statement-breakpoint
 CREATE INDEX "IDX_uts_auth_import_handoffs_method" ON "web_uts_import"."uts_auth_import_handoffs" USING btree ("receipt_provider","receipt_method","receipt_at");--> statement-breakpoint
-CREATE INDEX "IDX_uts_mailbox_proof_corrections_user" ON "web_uts_import"."uts_mailbox_proof_corrections" USING btree ("user_id");
+CREATE INDEX "IDX_uts_mailbox_proof_corrections_user" ON "web_uts_import"."uts_mailbox_proof_corrections" USING btree ("user_id");--> statement-breakpoint
+CREATE INDEX "IDX_uts_mailbox_proof_corrections_method" ON "web_uts_import"."uts_mailbox_proof_corrections" USING btree ("provider","provider_account_id");

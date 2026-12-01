@@ -491,17 +491,22 @@ async function settleHandoff(id: string, expired = false): Promise<void> {
     if (!(await lockProofOwner(tx, candidate.userId))) return;
     const candidateSettlement = settlementSchema.safeParse(candidate.settlement).data;
     if (!candidateSettlement || (!expired && !candidate.observation)) return;
-    await tx
+    const [acceptedMethod] = await tx
       .select({ owner: user_auth_provider.kilo_user_id })
       .from(user_auth_provider)
       .where(
         and(
           eq(user_auth_provider.kilo_user_id, candidate.userId),
           eq(user_auth_provider.provider, candidateSettlement.method.provider),
-          eq(user_auth_provider.provider_account_id, candidateSettlement.method.provider_account_id)
+          eq(
+            user_auth_provider.provider_account_id,
+            candidateSettlement.method.provider_account_id
+          ),
+          sql`date_trunc('milliseconds', ${user_auth_provider.created_at}) <= ${candidateSettlement.acceptedAt}::timestamptz`
         )
       )
       .for('update');
+    if (!acceptedMethod) return;
     const [row] = await tx
       .select()
       .from(handoffs)

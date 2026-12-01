@@ -1,6 +1,6 @@
 {
-  "id": "1fd66895-f9ac-41f1-b8aa-67d8bb11aeb2",
-  "prevId": "68f0ff10-7aaf-4ab1-bfd4-621e424478c3",
+  "id": "33c0729d-1997-4901-b1d2-41498a58106d",
+  "prevId": "b6da2a9d-ee2a-47d1-86a8-c4cb42029697",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -45071,6 +45071,27 @@
           "columns": [
             {
               "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_uts_mailbox_proof_corrections_method": {
+          "name": "IDX_uts_mailbox_proof_corrections_method",
+          "columns": [
+            {
+              "expression": "provider",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "provider_account_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"

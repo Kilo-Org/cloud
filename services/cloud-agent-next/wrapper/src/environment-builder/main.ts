@@ -165,6 +165,12 @@ async function main(): Promise<void> {
     clearTimeout(deadline);
   }
   log(`environment builder finished outcome=${result.outcome}`);
+  if (result.outcome === 'failed') {
+    const detail = result.detail === undefined ? '' : ` detail=${JSON.stringify(result.detail)}`;
+    log(
+      `environment build failed environmentId=${input.environmentId} buildId=${input.buildId} step=${result.step} reason=${result.reason}${detail}`
+    );
+  }
   reporter.stop();
   await reporter.flush();
   try {

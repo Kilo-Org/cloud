@@ -1337,6 +1337,9 @@ describe('createPreparationManager', () => {
     expect(
       harness.logs.some(line => line.includes('Reading the repository commit timed out'))
     ).toBe(true);
+    expect(harness.logs.filter(line => line.includes('reason=commit_read_timeout'))).toEqual([
+      'control-plane commit read failed reason=commit_read_timeout',
+    ]);
     expect(progressSteps(harness.frames)).not.toContain('setup');
   });
 

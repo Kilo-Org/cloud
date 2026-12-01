@@ -1096,7 +1096,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
     const attemptId = (await readRouteRow(stub, SESSION))?.attempt_id;
     if (!attemptId) throw new Error('route attempt was not created');
 
-    const records = await runInDurableObject(stub, async (_instance, state) => {
+    const { records, expiryLines } = await runInDurableObject(stub, async (_instance, state) => {
       const db = drizzle(state.storage, { logger: false });
       const ctx = {
         db,
@@ -1145,21 +1145,28 @@ describe('SandboxControlV2 routes and forwarding', () => {
           attemptDeadlineAt: 5_000,
         });
         await failExpiredRoutes(ctx);
+        await failExpiredRoutes(ctx);
         writeRoute(db, {
           ...route,
           attemptId: `${attemptId}-reported`,
           attemptDeadlineAt: 10_000,
         });
         await onRouteFailed(ctx, SESSION, 'workspace_setup_failed', 'git_clone_timeout', true);
+        return {
+          records: captured,
+          expiryLines: info.mock.calls
+            .map(([message]) => message)
+            .filter(message => typeof message === 'string' && message.startsWith('route expired ')),
+        };
       } finally {
         withFields.mockRestore();
         info.mockRestore();
         warn.mockRestore();
         error.mockRestore();
       }
-      return captured;
     });
 
+    expect(expiryLines).toEqual([`route expired sessionId=${SESSION} reason=preparation_timeout`]);
     expect(records).toEqual(
       expect.arrayContaining([
         expect.objectContaining({

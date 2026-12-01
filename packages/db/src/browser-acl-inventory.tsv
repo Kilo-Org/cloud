@@ -995,7 +995,7 @@ services/cloud-agent-next/src/control-plane/sandbox/preview-target.test.ts	7497c
 services/cloud-agent-next/src/control-plane/sandbox/provider-adapters-egress.test.ts	29700d555e46376aefb33e026a2353599670f08b866e55ea603793c7d32b0f51	none
 services/cloud-agent-next/src/control-plane/sandbox/provider-adapters.test.ts	74abc0ffc389808644383589bb0297d2b502cc56af943f02b709aaa1fe1e9e8c	none
 services/cloud-agent-next/src/control-plane/sandbox/provider-adapters.ts	016f10c03ac483311a5a4118da8de0aeaac8d9fa955e1a3b372880c928dc2cb3	none
-services/cloud-agent-next/src/control-plane/sandbox/routes.ts	5eff30520cc03d10349393220bb225c1d82c720a5f17ac206e88cfa1eae2e448	none
+services/cloud-agent-next/src/control-plane/sandbox/routes.ts	793d21a2c65234ebcdb916286d0ed0a9d362775fa8b1e9300066141b6a6340a2	none
 services/cloud-agent-next/src/control-plane/sandbox/runtime-contract.ts	65a3da9f81b081b44280b6808a93c308df9a1dd5ae2cd91011a19aabf768e11e	none
 services/cloud-agent-next/src/control-plane/sandbox/sandbox-do.ts	91205f40ba1364ed079711d82edef9a35328496d9dbf25051af7fcf2c54cc27e	none
 services/cloud-agent-next/src/control-plane/sandbox/scope-%67rants.ts	ef87fdf6654b0d4fbf95474e990ac1d538ba1da5312a40e2de08a0018ce6bd31	none
@@ -1118,7 +1118,7 @@ services/cloud-agent-next/test/integration/network-secrets.test.ts	46904b62ac990
 services/cloud-agent-next/test/integration/sandbox-control-v2-credentials.test.ts	491e52b651649aad099c0e856b5949379927796878592bba3e1fd2c358c4176e	none
 services/cloud-agent-next/test/integration/sandbox-control-v2-environment-snapshots.test.ts	14f93c31fe1d7ab45b5a487ac6313dce450a1cf79ec13fae23fc1d6d2a87a3db	none
 services/cloud-agent-next/test/integration/sandbox-control-v2-migrations.test.ts	e56d4ea3b7ad03efc42003d038c7f5cd1b3e5cfac7e12b6a19b2779cbcb3b69a	none
-services/cloud-agent-next/test/integration/sandbox-control-v2-routes.test.ts	a4466b6c771f194ac614b0dd0ed00dd9dfb9a84917ee5bd0bf104f58be781ff5	none
+services/cloud-agent-next/test/integration/sandbox-control-v2-routes.test.ts	3b7ab10f237b03a2922f86d70e6f680dd85d836acdc186d9a6d7527f476c57e2	none
 services/cloud-agent-next/test/integration/sandbox-control-v2-runtime-proxy.test.ts	323bece61d513f1488a086030e6775272c34b4a765d937eeea3f5b89f01f7a32	none
 services/cloud-agent-next/test/integration/sandbox-control-v2.test.ts	8d562fc0ccc5f134d9bd1c6f090a3ba2e814cca0b443582378b1c7410468e37d	none
 services/cloud-agent-next/test/integration/sandbox-runtime-startup.test.ts	e30c8f9b8462b849d3d38b3d2f4f7e9df7b526520eb1640edfdd717afe0d168c	none
@@ -1139,7 +1139,7 @@ services/cloud-agent-next/wrapper/src/control-plane/main-cert-refusal.test.ts	23
 services/cloud-agent-next/wrapper/src/control-plane/main.test.ts	776fa350378721e411e75c3612d70ae07460199955f674316a6910da17a361c7	none
 services/cloud-agent-next/wrapper/src/control-plane/main.ts	8fbaa6d95264a71983f0e508679ccbdedddb34869f90a2cdc9efb5b30ba95f8b	none
 services/cloud-agent-next/wrapper/src/control-plane/prepare-roots.test.ts	7f9029b22575e4f6ac6cdfed8acad5fe433ba4b3a3abba4c1a35401458545cfa	none
-services/cloud-agent-next/wrapper/src/control-plane/prepare.test.ts	abf72b37e6df5db5a626bd512d73b6a326cd9774594e75d83b3880045106cc3a	none
+services/cloud-agent-next/wrapper/src/control-plane/prepare.test.ts	fb1608220ac77f6bdf8a49bc81328ad9290f35e84485fd51104cfc4f22ea5609	none
 services/cloud-agent-next/wrapper/src/control-plane/prepare.ts	becba7e8b9ccc894c0ce179bea9d469016409344daf0dad6ae4588af23e2f672	none
 services/cloud-agent-next/wrapper/src/control-plane/preview-tunnel-streams.ts	17d039544c2b77cfa51183b9cffb8c2f575ddfeaa53f8c29639b9dc4a4099580	none
 services/cloud-agent-next/wrapper/src/control-plane/preview-tunnel.real.test.ts	47f0988ea86d61e3585ed1d216afaa5938d122c71045706901e51cbf28a159e3	none

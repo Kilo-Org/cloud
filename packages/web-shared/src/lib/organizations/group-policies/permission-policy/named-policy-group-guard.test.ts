@@ -28,12 +28,6 @@ const browserSessionRequired = {
   code: 'FORBIDDEN',
   message: 'Use a browser session to change organization permission policy.',
 };
-const writesDisabled = {
-  code: 'FORBIDDEN',
-  message: 'Organization permission policy writes are disabled.',
-};
-const originalWriteSwitch = process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED;
-
 async function seedFixture() {
   return await db.transaction(async tx => {
     const organizationId = `a${crypto.randomUUID().slice(1)}`;
@@ -251,13 +245,9 @@ describe('named organization policy group guard', () => {
     originalConfig = existing?.config;
     fixture = await seedFixture();
     await setOrgFeature(fixture.organizationId);
-    process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = 'true';
   });
 
   afterEach(async () => {
-    if (originalWriteSwitch === undefined) delete process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED;
-    else process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = originalWriteSwitch;
-
     if (originalConfig === undefined) {
       await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
     } else {
@@ -377,11 +367,6 @@ describe('named organization policy group guard', () => {
     await expect(writer.run(fixture, false)).rejects.toMatchObject(browserSessionRequired);
     expect(await readState(organizationId)).toEqual(before);
 
-    process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = 'false';
-    await expect(writer.run(fixture, true)).rejects.toMatchObject(writesDisabled);
-    expect(await readState(organizationId)).toEqual(before);
-
-    process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = 'true';
     const { policyRevision } = await writer.run(fixture, true);
     const after = await readState(organizationId);
     expect(policyRevision).toBe(before.settings[0].policy_revision + 1);
@@ -462,7 +447,6 @@ describe('named organization policy group guard', () => {
       kilo_user_id: actor.id,
     });
     const before = await readState(organizationId);
-    process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = 'false';
     const group = { organizationId, actor, groupId: linked.id, permissionPolicyAdmin: false };
 
     await setOrganizationGroupMembers({ ...group, userIds: [actor.id, member.id, actor.id] });

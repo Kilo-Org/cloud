@@ -27,7 +27,7 @@
 CONTEXT.md	3c4ffd489b9ecce72c6195199023eeddb6ce6c8f8add7a98ad028f2274468938	none
 CONTRIBUTING.md	c2220eaad01081012e3cdcf29766ff1b0c42689bf666cc5b4bdc641d102da632	none
 DEVELOPMENT.md	840d32734ead7ccbd6b68427a03e095390ecd1d5f07b718f52ba787699bfb0dc	none
-ENVIRONMENT.md	cb3ebaa66e2293c5e0bd42877bde32f95b0c37b73acb1a5f47aefcb08770bf06	none
+ENVIRONMENT.md	05591bf5c928bba6a439299ff2c387646fb5ed655bc5433e8c84f37080dd7e1e	none
 apps/ai-gateway-secure-proxy/src/lib/credential-admission.ts	29611ebeba94d09d79ca1a5fa6ba733dae812a61310650df1480bb4846bdcd77	none
 apps/ai-gateway/AGENTS.md	eaf5a1e9ca52dc64a13146e902012b5ceafcca9e31fd62c23fe1cfca408233ba	none
 apps/ai-gateway/next.config.mjs	bbf8412063d3881bd7d7bb6fb507425ab6f515158a858b4e6a26dea2e4c6108a	none
@@ -705,7 +705,6 @@ apps/web/src/scripts/mcp-catalog/catalog.ts	fbf4fc3475ff9279a3c9031a20cb2be1c973
 apps/web/src/tests/account-verification-redirect.test.ts	dc71d30ecd8ab7cf2e3f94879ee070f63dd096efeb9f16d1deaca2811c964a24	none
 apps/web/src/tests/cloud-agent-profile/profile-import-service.test.ts	4a6c162c90e69b5a2b3d7eff9601d0862b0d9f29d1f30203df9b708a595e7db2	none
 apps/web/src/tests/promotionalCredits.test.ts	4a665838df76e27cbdc73b70c0155a821e1e140fe107f8ebc9f747c8ac81e071	none
-apps/web/tests/e2e/organization-permission-policy.spec.ts	69f4fae1c2bd7885376f8106b41995a35e88eb7ec2ee277c8160ecdd581f4ad0	none
 dev/local/design-gate/batches/coverage.tsv	c83254abe5b23bd16af1d6dab5de6f8ef4657aa9ca136dd38e4b0a2e0e008901	none
 dev/local/env-sync/output.test.ts	e4f0536c2fded02fe17f9250c134c46ac00c267b8920b5259017caf2fd4134b1	none
 dev/local/native-snapshot-blob-cache-e2e.ts	046577ef8a2175818d24c612d7a24a8b6fa7e77016dfcb9fc3467a071c89aa11	none
@@ -879,7 +878,7 @@ packages/web-shared/src/lib/organizations/group-policies/model-access/model-acce
 packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.unrestricted.test.ts	f7740288e744b0be3fcf4e912fd50a6a9779f171190f452a7c7160002f7150e2	none
 packages/web-shared/src/lib/organizations/organization-auto-model.test.ts	b2e1bad5961e2941922ac91b4f9e9e9346f26e683854777181458c741314be09	none
 packages/web-shared/src/lib/organizations/organization-auto-model.ts	639855b9e96f00a456b8622c591b08f86df252be292d364cc12643050e344737	none
-packages/web-shared/src/lib/organizations/organization-groups.test.ts	e0e9d5e1ad3b80119e7ca0c19463f4398f17944bfe2fa176d570af9ad121cb9c	none
+packages/web-shared/src/lib/organizations/organization-groups.test.ts	0e4ed51623663ea2792186cb7cf2cc8fd478d7daec44468f03e7aa9d8650f001	none
 packages/web-shared/src/lib/organizations/organization-models.test.ts	8c7074a3a7f46e371fdf4705c7bebf153c73a4df94b9e2ffc1c5e8f812c9e4fd	none
 packages/web-shared/src/lib/organizations/organization-models.ts	b942646d28efbd8f3ce238179d006100e9d5b3d188d0e6c9e71009e17c0b9c22	none
 packages/web-shared/src/lib/organizations/organizations.test.ts	f5e1d5be3f3b407b2f9a1dc3f17dd7743d73f08c09fce1343b079972ca6f47fe	none

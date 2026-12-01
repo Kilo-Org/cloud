@@ -215,7 +215,8 @@ function GroupsPageContent({
             actions={
               showNamedPolicies && (
                 <Button
-                  variant="ghost"
+                  variant="outline"
+                  size="sm"
                   onClick={() => drawer.open({ type: 'permission-policy-diagnostics' })}
                 >
                   Inspect member policy

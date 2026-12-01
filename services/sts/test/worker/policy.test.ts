@@ -13,7 +13,10 @@ import { resolveWorkloadSecrets } from '../../src/bundle/resolve';
 import { loadPolicies } from '../../src/policy/load';
 import { policyFor, policyIndex } from '../../src/policy';
 import { PolicySnapshotSchema, bundleFolder, vercelStsEnvironments } from '../../src/policy/schema';
-import { WEB_PRODUCTION_SECRET_NAMES } from '../../../../apps/web/src/production-secret-names';
+import {
+  WEB_CUSTOM_STAGING_SECRET_NAMES,
+  WEB_PRODUCTION_SECRET_NAMES,
+} from '../../../../apps/web/src/production-secret-names';
 
 const REGISTRY = {
   gateway: { scopes: ['gateway:models.read', 'gateway:usage.write'] },
@@ -60,7 +63,13 @@ const DATABASE_URL_SECRETS = [
 
 /** Secrets shared by the web and ai-gateway policies in staging and production. */
 const APP_SECRETS = ['INTERNAL_API_SECRET', ...DATABASE_URL_SECRETS];
-const WEB_STAGING_SECRETS = [...APP_SECRETS, 'UTS_KILO_WEB_CLIENT_KEY'];
+const WEB_CUSTOM_STAGING_SECRETS = [
+  ...APP_SECRETS,
+  'UTS_KILO_WEB_CLIENT_KEY',
+  ...WEB_CUSTOM_STAGING_SECRET_NAMES,
+];
+/** Staging STS serves the union of its Vercel targets; only the custom target grants the cohort key. */
+const WEB_STAGING_SECRETS = WEB_CUSTOM_STAGING_SECRETS;
 const WEB_PRODUCTION_SECRETS = [
   ...APP_SECRETS,
   'CLOUD_AGENT_DISPATCH_HEALTH_SECRET',
@@ -148,6 +157,8 @@ const WEB_PRODUCTION_SECRETS = [
   'UPSTASH_REDIS_REST_TOKEN',
   'USER_DELETION_AUDIT_HMAC_KEY',
   'USER_DELETION_ENCRYPTION_KEY',
+  'UTS_BROWSER_COHORT_KEY',
+  'UTS_KILO_WEB_CLIENT_KEY',
   'WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY',
   'WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON',
   'WORKOS_API_KEY',
@@ -1427,6 +1438,25 @@ describe('dual-accept grants of the shipped policies', () => {
     expect(policyFor('production', 'web')?.secrets.toSorted()).toEqual(
       WEB_PRODUCTION_SECRET_NAMES.toSorted()
     );
+  });
+
+  it('grants the cohort key in production and only the staging custom target', () => {
+    const cohort = 'UTS_BROWSER_COHORT_KEY';
+    expect(policyFor('production', 'web')?.secrets).toContain(cohort);
+    expect(policyFor('production', 'web')?.secrets).toContain('UTS_KILO_WEB_CLIENT_KEY');
+    expect(
+      policyIndex.get('staging', 'web', 'custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b')?.secrets
+    ).toEqual(WEB_CUSTOM_STAGING_SECRETS);
+    // The staging policy is its targets' union; the preview target grants nothing.
+    expect(policyFor('staging', 'web')?.secrets).toEqual(WEB_STAGING_SECRETS);
+    expect(policyIndex.get('staging', 'web', 'preview')).toBeNull();
+    for (const environment of STS_ENVIRONMENTS) {
+      const holders = policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.secrets.includes(cohort))
+        .map(policy => policy.workload);
+      expect(holders).toEqual(['web']);
+    }
   });
 });
 

@@ -373,6 +373,8 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
       filters,
       personalScope: effectivePersonalScope,
       viewAs: effectiveViewAs,
+      // The backfill notice at the top says when history is incomplete.
+      allowPartialHistory: true,
     }),
     [
       effectiveOrgId,

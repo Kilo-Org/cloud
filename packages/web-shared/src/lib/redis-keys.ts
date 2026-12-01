@@ -81,9 +81,3 @@ export const watchPrCiInboxRedisKey = (input: {
 
 /** Held while a run of the cron `name` is in progress; see `withCronRunLock`. */
 export const cronRunLockRedisKey = (name: string) => redisKey(`cron-run-lock:v1:${name}`);
-
-export const LEADERBOARD_MODEL_USAGE_REDIS_KEY = redisKey('public-api:leaderboard-model-usage:v1');
-
-export const LEADERBOARD_MODEL_PROVIDER_USAGE_REDIS_KEY = redisKey(
-  'public-api:leaderboard-model-provider-usage:v1'
-);

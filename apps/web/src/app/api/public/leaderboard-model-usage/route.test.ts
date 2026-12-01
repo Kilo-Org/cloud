@@ -74,10 +74,8 @@ describe('GET /api/public/leaderboard-model-usage', () => {
       { usageDate: utcDaysAgo(1), model: 'model', mode: 'code', tokens: 15 },
       { usageDate: utcDaysAgo(7), model: 'model', mode: 'code', tokens: 20 },
     ]);
-    expect(redisClient.get).toHaveBeenCalledWith('public-api:leaderboard-model-usage:v1');
-    expect(redisClient.set).toHaveBeenCalledWith('public-api:leaderboard-model-usage:v1', expect.any(String), {
-      ex: 3600,
-    });
+    expect(redisClient.get).not.toHaveBeenCalled();
+    expect(redisClient.set).not.toHaveBeenCalled();
   });
 
   test('sums the hours of each UTC day', async () => {

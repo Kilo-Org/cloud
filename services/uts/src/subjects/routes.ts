@@ -51,6 +51,7 @@ import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from './service-
 export type InternalDeps = {
   authoritySyncEnabled: boolean;
   credentialRemovalEnabled?: boolean;
+  importSsoPolicyEnabled?: boolean;
   serviceTokens: ServiceTokenVerifier;
   /** The production canary: the one app user id the account import admits, if any. */
   canary: AccountCanary;
@@ -269,7 +270,14 @@ export async function handleInternalRequest(
       logAccountCanaryRefused(scope);
       return accountCanaryRefused();
     }
-    return importResponse(await runAccountImport(deps.subjects, parsed.data, check.workload));
+    return importResponse(
+      await runAccountImport(
+        deps.subjects,
+        parsed.data,
+        check.workload,
+        deps.importSsoPolicyEnabled
+      )
+    );
   }
   return await routeResponse(route, body, deps.subjects, check.workload);
 }

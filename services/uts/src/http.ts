@@ -228,6 +228,7 @@ export async function handleRequest(
   const internal = await handleInternalRequest(request, pathname, {
     authoritySyncEnabled: env.UTS_AUTHORITY_SYNC_MODE === 'on',
     credentialRemovalEnabled: env.UTS_CREDENTIAL_REMOVAL_SYNC_MODE === 'on',
+    importSsoPolicyEnabled: env.UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE === 'on',
     serviceTokens: mint.serviceTokens,
     canary,
     subjects: subjectDeps(env, ctx, config),

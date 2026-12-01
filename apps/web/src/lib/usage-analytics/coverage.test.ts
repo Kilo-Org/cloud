@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { clearUsageCoverageCacheForTest, getUsageCoverage } from '@/lib/usage-analytics/coverage';
+import { USAGE_HOURLY_START } from '@/lib/usage-hourly-rollup';
 import { recordUsageHours } from '@/tests/helpers/usage-hourly.helper';
 
 async function forgetHour(hour: string): Promise<void> {
@@ -66,14 +67,17 @@ describe('getUsageCoverage', () => {
   });
 
   test('ignores hours recorded before the rollup start', async () => {
+    const rollupStartMs = Date.parse(USAGE_HOURLY_START);
+    const hourBefore = new Date(rollupStartMs - 60 * 60 * 1000).toISOString();
+    const dayAfter = new Date(rollupStartMs + 24 * 60 * 60 * 1000).toISOString();
     await db.execute(
-      sql`INSERT INTO usage_hourly_hours (hour, rows) VALUES ('2026-10-31T23:00:00Z', 0)`
+      sql`INSERT INTO usage_hourly_hours (hour, rows) VALUES (${hourBefore}::timestamptz, 0)`
     );
-    await recordUsageHours('2026-11-01T00:00:00.000Z', '2026-11-02T00:00:00.000Z');
+    await recordUsageHours(USAGE_HOURLY_START, dayAfter);
 
     await expect(getUsageCoverage()).resolves.toEqual({
-      startDate: '2026-11-01T00:00:00.000Z',
-      endDate: '2026-11-02T00:00:00.000Z',
+      startDate: USAGE_HOURLY_START,
+      endDate: dayAfter,
     });
   });
 

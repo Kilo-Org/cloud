@@ -28,7 +28,7 @@ const MEMBER_ORGANIZATION_NAME = 'Usage lab member org';
 
 // Mirrors `USAGE_HOURLY_START` and `HOUR_SETTLE_MS` in
 // apps/web/src/lib/usage-hourly-rollup.ts, which a seed cannot import.
-const USAGE_HOURLY_START_MS = Date.parse('2026-11-01T00:00:00.000Z');
+const USAGE_HOURLY_START_MS = Date.parse('2025-04-01T00:00:00.000Z');
 const HOUR_SETTLE_MS = 3 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -53,14 +53,14 @@ function printUsage(): void {
   console.log('    screen reads their own usage and the members screen shows limits only.');
   console.log('Writes only local rows; never calls a provider.');
   console.log('');
-  console.log('Every hour from 2026-11-01 (the first hour of the rollup) to the latest settled');
+  console.log('Every hour from 2025-04-01 (the first hour of the rollup) to the latest settled');
   console.log('hour is recorded in usage_hourly_hours, hours without usage included, so the');
   console.log('dashboard treats the whole range as covered. Usage rows exist only for the last');
   console.log('--days days. The usage-hourly-rollup cron never rebuilds a recorded hour.');
   console.log('Rerunning replaces the rows of these accounts instead of adding to them.');
   console.log('');
   console.log('Options:');
-  console.log('  --days <count>   Days of usage to write, never before 2026-11-01. Default 90.');
+  console.log('  --days <count>   Days of usage to write, never before 2025-04-01. Default 90.');
   console.log('');
   console.log('Examples:');
   console.log('  pnpm dev:seed usage:usage-rows ada@example.com');

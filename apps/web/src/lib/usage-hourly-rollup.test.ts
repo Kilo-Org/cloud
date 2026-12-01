@@ -1,6 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
-import { eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 
 import {
   kilocode_users,
@@ -398,47 +398,36 @@ describe('usage hourly rollup', () => {
     expect(rows.map(row => [row.model, row.request_count])).toEqual([['x'.repeat(256), 2]]);
   });
 
-  test('keeps anonymous usage and usage of users without a numeric id under a NULL user', async () => {
-    const withoutNumericId = await insertTestUser({ user_numeric_id: null });
+  test('keeps anonymous usage and usage of unknown users under a NULL user', async () => {
     await insertUsage({ created_at: '2026-11-10T08:00:00.000Z' });
     await insertUsage({
-      created_at: '2026-11-10T08:20:00.000Z',
-      kilo_user_id: withoutNumericId.id,
-    });
-    await insertUsage({
       created_at: '2026-11-10T08:40:00.000Z',
-      kilo_user_id: withoutNumericId.id,
+      kilo_user_id: 'anon:192.0.2.3',
       requested_model: 'other/model',
     });
     await insertUsage({ created_at: '2026-11-10T08:50:00.000Z', kilo_user_id: 'deleted-user' });
     await insertUsage({ created_at: '2026-11-10T08:55:00.000Z', kilo_user_id: 'anon:192.0.2.1' });
     await insertUsage({ created_at: '2026-11-10T08:56:00.000Z', kilo_user_id: 'anon:192.0.2.2' });
-    // Only users known to `kilocode_users` could have a numeric id.
-    expect(await db.select().from(kilocode_users)).toHaveLength(2);
+    expect(await db.select().from(kilocode_users)).toHaveLength(1);
 
     const written = await rebuildUsageHourlyHour('2026-11-10T08:00:00.000Z', { db });
 
-    expect(written).toMatchObject({ rows: 3, skippedRows: 0, userlessRows: 5 });
+    expect(written).toMatchObject({ rows: 3, skippedRows: 0, userlessRows: 4 });
     expect(
       (await rollupRows()).map(row => [row.user_numeric_id, row.requested_model, row.request_count])
     ).toEqual(
       expect.arrayContaining([
         [userNumericId, 'acme/model', 1],
-        [null, 'acme/model', 4],
+        [null, 'acme/model', 3],
         [null, 'other/model', 1],
       ])
     );
     expect(await recordedHours()).toEqual([{ hour: '2026-11-10T08:00:00.000Z', rows: 3 }]);
   });
 
-  test('counts usage of organizations without a numeric id as skipped, not as personal usage', async () => {
-    const organization = await createOrganization('Unnumbered Org');
-    await db
-      .update(organizations)
-      .set({ organization_numeric_id: null })
-      .where(eq(organizations.id, organization.id));
+  test('counts usage of unknown organizations as skipped, not as personal usage', async () => {
     await insertUsage({ created_at: '2026-11-10T08:00:00.000Z' });
-    await insertUsage({ created_at: '2026-11-10T08:30:00.000Z', organization_id: organization.id });
+    await insertUsage({ created_at: '2026-11-10T08:30:00.000Z', organization_id: randomUUID() });
 
     const written = await rebuildUsageHourlyHour('2026-11-10T08:00:00.000Z', { db });
 

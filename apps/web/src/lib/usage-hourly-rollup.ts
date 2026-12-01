@@ -106,11 +106,11 @@ async function aggregateSlice(
   // `real`; they are rounded per row so the sums are whole milliseconds.
   // Grouping by the text user and organization ids before mapping them to
   // numeric ids probes `kilocode_users` and `organizations` once per group
-  // instead of once per usage row. Usage without a user numeric id, such as
-  // anonymous `anon:` usage, is kept with a NULL user so global totals stay
-  // complete. Usage whose organization has no numeric id comes back with
-  // `unmapped` set and is only counted, not stored, so it never turns into
-  // personal usage.
+  // instead of once per usage row. Usage whose user is not in `kilocode_users`,
+  // such as anonymous `anon:` usage, is kept with a NULL user so global totals
+  // stay complete. Usage whose organization is not in `organizations` comes
+  // back with `unmapped` set and is only counted, not stored, so it never turns
+  // into personal usage.
   return await db.transaction(async tx => {
     await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${SLICE_STATEMENT_TIMEOUT_MS}'`));
     await tx.execute(sql.raw(`SET LOCAL work_mem = '${SLICE_WORK_MEM}'`));
@@ -297,7 +297,7 @@ async function resolveLookupIds(
 
 export type UsageHourlyHourBuild = {
   rows: number;
-  /** Usage rows left out because their organization has no numeric id. */
+  /** Usage rows left out because their organization is not in `organizations`. */
   skippedRows: number;
   /** Usage rows kept with a NULL user, such as anonymous usage. */
   userlessRows: number;

@@ -122,11 +122,18 @@ export const SSO_SYNC_RETRY_SECONDS = 60;
 export async function runAccountImport(
   deps: SubjectDeps,
   request: AccountImportRequest,
-  workload: string
+  workload: string,
+  enforceSsoPolicy = false
 ): Promise<ImportResult> {
   try {
     const row = await deps.subjects(store =>
-      store.importAccount({ environment: deps.environment, workload, request, rpId: deps.rpId })
+      store.importAccount({
+        environment: deps.environment,
+        workload,
+        request,
+        rpId: deps.rpId,
+        enforceSsoPolicy,
+      })
     );
     switch (row.outcome) {
       case 'imported':

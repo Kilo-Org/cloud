@@ -38,6 +38,7 @@ import {
   bulkReadinessDeps,
 } from './subjects/bulk-readiness';
 import { subjectDeps } from './subjects/deps';
+import { importContinuityFor } from './subjects/import-continuity';
 import { handleInternalRequest } from './subjects/routes';
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
 import type { MetadataFetcher } from './third-party/metadata';
@@ -244,6 +245,7 @@ export async function handleRequest(
     );
     if (guided !== null) return guided;
   }
+  const importContinuity = importContinuityFor(env, config, secrets);
   const internal = await handleInternalRequest(request, pathname, {
     authoritySyncEnabled: env.UTS_AUTHORITY_SYNC_MODE === 'on',
     credentialRemovalEnabled: env.UTS_CREDENTIAL_REMOVAL_SYNC_MODE === 'on',
@@ -253,13 +255,14 @@ export async function handleRequest(
       pathname === UTS_ACCOUNT_IMPORT_PATH ||
       pathname === BULK_READINESS_PATH ||
       pathname === BULK_HEARTBEAT_PATH
-        ? bulkReadinessDeps(env, config, ctx)
+        ? bulkReadinessDeps(env, config, ctx, importContinuity)
         : null,
     importSsoPolicyEnabled: env.UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE === 'on',
     guidedReplayEnabled: config.guidedMigration !== undefined,
     serviceTokens: mint.serviceTokens,
     canary,
-    subjects: subjectDeps(env, ctx, config),
+    subjects: subjectDeps(env, ctx, config, importContinuity),
+    readImportContinuity: importContinuity.read,
   });
   if (internal !== null) return internal;
   const replica = env.IDENTITY_STORE_REPLICA;

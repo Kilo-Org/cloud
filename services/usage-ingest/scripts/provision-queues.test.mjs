@@ -294,7 +294,7 @@ async function createFixture(
 }
 
 for (const environment of ['staging', 'production'])
-  describe(environment, () => {
+  describe(environment, { concurrency: 2 }, () => {
     const suffix = environment === 'staging' ? '-staging' : '';
     const globalSource = `usage-ingest-processing${suffix}`;
     const globalDlq = `usage-ingest-processing-dlq${suffix}`;
@@ -713,7 +713,7 @@ for (const environment of ['staging', 'production'])
       assert.ok(f.queues.has(source) && f.queues.has(dlq));
     });
 
-    describe('stall hedge configuration', () => {
+    describe('stall hedge configuration', { concurrency: 1 }, () => {
       const hedged = (t, existing) => createFixture(t, existing, environment, { hedged: true });
       const writes = f => f.calls.filter(c => c.method !== 'GET');
 
@@ -949,7 +949,7 @@ for (const environment of ['staging', 'production'])
         });
     });
 
-    describe('dedicated tagged queue (Enkrypt and Exa fallback)', () => {
+    describe('dedicated tagged queue (Enkrypt and Exa fallback)', { concurrency: 1 }, () => {
       const enkryptSource = `usage-ingest-enkrypt${suffix}-eu`;
       const enkryptDlq = `usage-ingest-enkrypt-dlq${suffix}-eu`;
       const committed = (t, existing) =>

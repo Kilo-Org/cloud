@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { STS_ISSUERS, serviceSubject } from '@kilocode/sts-contracts';
 import { type AccountImportRequest, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
@@ -11,6 +11,7 @@ import {
   bulkReadinessDeps,
 } from '../../src/subjects/bulk-readiness';
 import { subjectDeps } from '../../src/subjects/deps';
+import { importContinuityFor } from '../../src/subjects/import-continuity';
 import { handleInternalRequest } from '../../src/subjects/routes';
 import { TestDatabase } from './harness';
 
@@ -297,4 +298,313 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
   expect((await owner.query('SELECT id FROM uts.accounts ORDER BY id')).rows).toEqual(
     [ordinary.app_user_id, workos.app_user_id].sort().map(id => ({ id }))
   );
+});
+
+it('reads one request-scoped registration for the admitted bulk receiver', async () => {
+  const context: ExecutionContext = { waitUntil() {}, passThroughOnException() {}, props: {} };
+  const config: UtsConfig = {
+    environment: 'production',
+    endpoints: UTS_ENDPOINTS.production,
+    jurisdiction: 'eu',
+    relyingParty: { rpId: 'app.kilo.ai', origins: ['https://app.kilo.ai'] },
+    managerBaseUrl: null,
+    loginRotation: { status: 'off' },
+    guidedMigration: { webOrigin: 'https://app.kilo.ai' },
+  };
+  const vars = {
+    SIGNIN_OPENAI_CLIENT_ID: 'fixture-openai-uts',
+    SIGNIN_OPENAI_CLIENT_SECRET: 'fixture-secret',
+  };
+  const version = `sha256:${createHash('sha256').update('reviewed-openai').digest('hex')}`;
+  const pair = {
+    sourceEnvironment: 'production' as const,
+    basis: 'public_oidc_subject' as const,
+    evidence: 'fixture-openai',
+    legacy: { issuer: 'https://auth.openai.com', clientId: 'fixture-openai-web', teamId: null },
+    uts: {
+      issuer: 'https://auth.openai.com',
+      clientId: vars.SIGNIN_OPENAI_CLIENT_ID,
+      teamId: null,
+    },
+    utsRegistrationVersion: version,
+  };
+  const qualified = {
+    UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: JSON.stringify({ openai: pair }),
+    UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: JSON.stringify({ openai: version }),
+  };
+  const env = {
+    IDENTITY_STORE: { connectionString: database.url('uts_app_a') },
+    UTS_AUTHORITY_SYNC_MODE: 'on',
+    UTS_CREDENTIAL_REMOVAL_SYNC_MODE: 'on',
+    UTS_AUTHORITY_HOLD_MODE: 'on',
+    UTS_WEB_AUTHORITY_CALLERS: 'on',
+    UTS_ACCOUNT_IMPORT_BULK_RECEIVER: 'on',
+    UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS: 'openai',
+    ...qualified,
+  } as Env;
+  const continuity = (secretState: 'fresh' | 'unavailable' = 'fresh') =>
+    importContinuityFor({ ...vars, ...qualified }, config, async () =>
+      secretState === 'fresh'
+        ? {
+            status: 'read',
+            values: { SIGNIN_OPENAI_CLIENT_SECRET: 'fixture-secret' },
+          }
+        : { status: 'unavailable' }
+    );
+  async function importWith(
+    reader: ReturnType<typeof continuity>,
+    claim: typeof pair,
+    id = randomUUID()
+  ) {
+    const bulk = bulkReadinessDeps(env, config, context, reader);
+    if (bulk === null) throw new Error('bulk receiver was not admitted');
+    expect(await bulk.ready(true)).toBe(true);
+    const email = `bulk-continuity-${id}@example.test`;
+    return await bulk.subjects.subjects(store =>
+      store.importAccount({
+        environment: 'production',
+        workload: 'web',
+        rpId: config.relyingParty.rpId,
+        request: {
+          app_user_id: id,
+          primary_email: email,
+          status: 'active',
+          verified_identities: [
+            {
+              provider: 'openai',
+              provider_subject: `openai-${id}`,
+              verified_email: null,
+              workos_connection_id: null,
+              linked_at: '2025-03-04T05:06:07.000Z',
+              continuity: claim,
+            },
+            {
+              provider: 'email',
+              provider_subject: email,
+              verified_email: email,
+              workos_connection_id: null,
+              linked_at: '2025-03-04T05:06:07.000Z',
+            },
+          ],
+          sso_authority: null,
+          passkeys: [],
+          source_version: 1,
+        },
+      })
+    );
+  }
+
+  expect(await importWith(continuity(), pair)).toMatchObject({ outcome: 'imported' });
+  expect(
+    await importWith(continuity(), { ...pair, utsRegistrationVersion: `sha256:${'f'.repeat(64)}` })
+  ).toEqual({ outcome: 'refused', error: 'provider_continuity_mismatch' });
+  expect(await importWith(continuity('unavailable'), pair)).toEqual({ outcome: 'unavailable' });
+});
+
+it('keeps the GitLab legacy path on bulk until the registry names GitLab', async () => {
+  const context: ExecutionContext = { waitUntil() {}, passThroughOnException() {}, props: {} };
+  const config: UtsConfig = {
+    environment: 'production',
+    endpoints: UTS_ENDPOINTS.production,
+    jurisdiction: 'eu',
+    relyingParty: { rpId: 'app.kilo.ai', origins: ['https://app.kilo.ai'] },
+    managerBaseUrl: null,
+    loginRotation: { status: 'off' },
+    guidedMigration: { webOrigin: 'https://app.kilo.ai' },
+  };
+  const vars = {
+    SIGNIN_GITLAB_CLIENT_ID: 'fixture-gitlab-uts',
+    SIGNIN_GITLAB_CLIENT_SECRET: 'fixture-secret',
+  };
+  const version = `sha256:${createHash('sha256').update('reviewed-gitlab').digest('hex')}`;
+  const pair = {
+    sourceEnvironment: 'production' as const,
+    basis: 'gitlab_rest_id_equals_oidc_sub' as const,
+    evidence: 'fixture-gitlab',
+    legacy: { issuer: 'https://gitlab.com', clientId: 'fixture-gitlab-web', teamId: null },
+    uts: { issuer: 'https://gitlab.com', clientId: vars.SIGNIN_GITLAB_CLIENT_ID, teamId: null },
+    utsRegistrationVersion: version,
+  };
+  const env = (qualified: boolean) =>
+    ({
+      IDENTITY_STORE: { connectionString: database.url('uts_app_a') },
+      UTS_AUTHORITY_SYNC_MODE: 'on',
+      UTS_CREDENTIAL_REMOVAL_SYNC_MODE: 'on',
+      UTS_AUTHORITY_HOLD_MODE: 'on',
+      UTS_WEB_AUTHORITY_CALLERS: 'on',
+      UTS_ACCOUNT_IMPORT_BULK_RECEIVER: 'on',
+      ...(qualified
+        ? {
+            UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: JSON.stringify({ gitlab: pair }),
+            UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: JSON.stringify({ gitlab: version }),
+          }
+        : {}),
+    }) as Env;
+  const qualifications = {
+    UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: JSON.stringify({ gitlab: pair }),
+    UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: JSON.stringify({ gitlab: version }),
+  };
+  const continuity = (qualified: boolean) =>
+    importContinuityFor({ ...vars, ...(qualified ? qualifications : {}) }, config, async () => ({
+      status: 'read',
+      values: { SIGNIN_GITLAB_CLIENT_SECRET: 'fixture-secret' },
+    }));
+  async function importGitlab(qualified: boolean, gitlabSubject = String(randomUUID().length)) {
+    const bulk = bulkReadinessDeps(env(qualified), config, context, continuity(qualified));
+    if (bulk === null) throw new Error('bulk receiver was not admitted');
+    expect(await bulk.ready(true)).toBe(true);
+    const id = randomUUID();
+    const email = `bulk-gitlab-${id}@example.test`;
+    return await bulk.subjects.subjects(store =>
+      store.importAccount({
+        environment: 'production',
+        workload: 'web',
+        rpId: config.relyingParty.rpId,
+        request: {
+          app_user_id: id,
+          primary_email: email,
+          status: 'active',
+          verified_identities: [
+            {
+              provider: 'gitlab',
+              provider_subject: gitlabSubject,
+              verified_email: null,
+              workos_connection_id: null,
+              linked_at: '2025-03-04T05:06:07.000Z',
+            },
+            {
+              provider: 'email',
+              provider_subject: email,
+              verified_email: email,
+              workos_connection_id: null,
+              linked_at: '2025-03-04T05:06:07.000Z',
+            },
+          ],
+          sso_authority: null,
+          passkeys: [],
+          source_version: 1,
+        },
+      })
+    );
+  }
+  const untagged = String(Math.floor(Math.random() * 1e9));
+  expect(await importGitlab(false, untagged)).toMatchObject({ outcome: 'imported' });
+  expect(await importGitlab(true, untagged)).toEqual({
+    outcome: 'refused',
+    error: 'provider_continuity_mismatch',
+  });
+});
+
+it('answers a tagged provider outside the bulk allowlist without probing secrets or writing', async () => {
+  const context: ExecutionContext = { waitUntil() {}, passThroughOnException() {}, props: {} };
+  const config: UtsConfig = {
+    environment: 'production',
+    endpoints: UTS_ENDPOINTS.production,
+    jurisdiction: 'eu',
+    relyingParty: { rpId: 'app.kilo.ai', origins: ['https://app.kilo.ai'] },
+    managerBaseUrl: null,
+    loginRotation: { status: 'off' },
+    guidedMigration: { webOrigin: 'https://app.kilo.ai' },
+  };
+  const version = `sha256:${createHash('sha256').update('reviewed-anthropic').digest('hex')}`;
+  const pair = {
+    sourceEnvironment: 'production' as const,
+    basis: 'same_registration' as const,
+    evidence: 'fixture-anthropic',
+    legacy: {
+      issuer: 'https://identity.anthropic.com/users',
+      clientId: 'fixture-anthropic-uts',
+      teamId: null,
+    },
+    uts: {
+      issuer: 'https://identity.anthropic.com/users',
+      clientId: 'fixture-anthropic-uts',
+      teamId: null,
+    },
+    utsRegistrationVersion: version,
+  };
+  const env = {
+    IDENTITY_STORE: { connectionString: database.url('uts_app_a') },
+    SIGNIN_ANTHROPIC_CLIENT_ID: 'fixture-anthropic-uts',
+    SIGNIN_ANTHROPIC_ASSERTION_AUDIENCE: 'https://auth.claude.com/v1/oauth/token',
+    SIGNIN_ANTHROPIC_ASSERTION_ISSUER: 'fixture-anthropic-uts',
+    SIGNIN_ANTHROPIC_ASSERTION_SUBJECT: 'fixture-anthropic-uts',
+    SIGNIN_ANTHROPIC_ASSERTION_KEY_ID: 'fixture-anthropic-key',
+    UTS_AUTHORITY_SYNC_MODE: 'on',
+    UTS_CREDENTIAL_REMOVAL_SYNC_MODE: 'on',
+    UTS_AUTHORITY_HOLD_MODE: 'on',
+    UTS_WEB_AUTHORITY_CALLERS: 'on',
+    UTS_ACCOUNT_IMPORT_BULK_RECEIVER: 'on',
+    UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS: 'openai',
+    UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: JSON.stringify({ anthropic: pair }),
+    UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: JSON.stringify({ anthropic: version }),
+  } as Env;
+  let secretReads = 0;
+  const continuity = importContinuityFor(env, config, async () => {
+    secretReads += 1;
+    return { status: 'unavailable' };
+  });
+  const bulk = bulkReadinessDeps(env, config, context, continuity);
+  if (bulk === null) throw new Error('bulk receiver was not admitted');
+  const owner = await database.connectAsOwner();
+  const importTagged = async () => {
+    const id = randomUUID();
+    const email = `bulk-excluded-${id}@example.test`;
+    const result = await bulk.subjects.subjects(store =>
+      store.importAccount({
+        environment: 'production',
+        workload: 'web',
+        rpId: config.relyingParty.rpId,
+        request: {
+          app_user_id: id,
+          primary_email: email,
+          status: 'active',
+          verified_identities: [
+            {
+              provider: 'anthropic',
+              provider_subject: `anthropic-${id}`,
+              verified_email: null,
+              workos_connection_id: null,
+              linked_at: '2025-03-04T05:06:07.000Z',
+              continuity: pair,
+            },
+            {
+              provider: 'email',
+              provider_subject: email,
+              verified_email: email,
+              workos_connection_id: null,
+              linked_at: '2025-03-04T05:06:07.000Z',
+            },
+          ],
+          sso_authority: null,
+          passkeys: [],
+          source_version: 1,
+        },
+      })
+    );
+    const writes = await owner.query(
+      `SELECT (SELECT count(*)::int FROM uts.accounts WHERE id = $1) AS accounts,
+              (SELECT count(*)::int FROM uts.sign_in_methods WHERE account_id = $1) AS methods,
+              (SELECT count(*)::int FROM uts.audit_events WHERE account_id = $1) AS audits`,
+      [id]
+    );
+    expect(writes.rows).toEqual([{ accounts: 0, methods: 0, audits: 0 }]);
+    return result;
+  };
+
+  expect(await bulk.ready(true)).toBe(true);
+  expect({ result: await importTagged(), secretReads }).toEqual({
+    result: { outcome: 'refused', error: 'unsupported_provider' },
+    secretReads: 0,
+  });
+
+  await owner.query(
+    "UPDATE uts.web_authority_readiness SET fresh_until = clock_timestamp() - interval '1 second'"
+  );
+  expect({ result: await importTagged(), secretReads }).toEqual({
+    result: { outcome: 'not_ready' },
+    secretReads: 0,
+  });
+
+  await database.endConnections();
 });

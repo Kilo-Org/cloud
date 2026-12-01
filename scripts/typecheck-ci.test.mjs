@@ -574,6 +574,21 @@ const sdkArtifact = 'harness-sdk-dist';
 const harnessProducer = 'prepare-harness-sdk';
 const trpcProducer = 'prepare-trpc';
 
+test('native build prerequisites and the source SBOM skip checkout mirror refresh', () => {
+  const native = workflows['mobile-native-build.yml'];
+  const sbom = loadWorkflow(
+    readFileSync(new URL('../.github/workflows/sbom.yml', import.meta.url), 'utf8')
+  );
+  for (const job of [
+    native.jobs[harnessProducer],
+    native.jobs[trpcProducer],
+    sbom.jobs['source-sbom'],
+  ]) {
+    const checkout = job.steps.find(step => step.uses?.startsWith('useblacksmith/checkout@'));
+    assert.equal(checkout?.env?.BLACKSMITH_VM_ID, '');
+  }
+});
+
 test('kilo-app CI builds the harness SDK once and every suite downloads it', () => {
   const jobs = workflows['kilo-app-ci.yml'].jobs;
   // The harness SDK and the tRPC declarations are built by two jobs, not by two

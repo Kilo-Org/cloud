@@ -31,7 +31,7 @@ import { loadOrCreateKey } from '../crypto/key-store';
 import * as schema from '../db/refresher-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { InfisicalClient, type ManagerFolder } from '../infisical/client';
-import { signManagerAssertionForFill } from '../infisical/sign-manager-assertion';
+import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { policyIndex } from '../policy';
 import type { PolicyIndex, PolicySnapshotEntry } from '../policy/load';
 import { PolicySnapshotSchema, bundleFolder, type Policy } from '../policy/schema';
@@ -151,7 +151,7 @@ export class RefresherDO extends DurableObject<Env> {
     this.#stream = `sts:${this.#config.environment}:refresher`;
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     this.#client = new InfisicalClient(this.#config.manager, () =>
-      signManagerAssertionForFill(this.env, this.#config)
+      signManagerAssertion(this.env, this.#config)
     );
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.#db, migrations);

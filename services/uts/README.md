@@ -966,6 +966,20 @@ provider, SSO or email sign-in ends in a browser session (`__Host-uts_session`, 
 returns to the page that offered it, so an authorization request then issues its code
 (`src/signin/handoff.ts`).
 
+With `UTS_GUIDED_ACCOUNT_MIGRATION=on`, a verified sign-in with an unknown subject offers **Use
+previous sign-in** at the configured `UTS_GUIDED_WEB_ORIGIN`. It does not create an account or
+attach a method by email. Existing methods and the signed-in confirmation for adding a method
+keep working. Account creation remains an explicit choice on Web during the overlap. Leave the
+flag unset until Web is ready to guide returning users and is the only enrollment authority,
+including for addresses already present only in UTS. An absent or invalid Web origin does not
+restore automatic account creation.
+
+For reconnects, Web authenticates the account before it requests a guided attempt. Only the Web
+workload can use the `uts:accounts.guided.start` and `uts:accounts.guided.claim` actions. The
+browser returns to Web without a launch credential, provider subject, or account identifier.
+WorkOS reconnects require a single synced active connection for the same organization and a
+verified company domain; Web checks that the account is still a member before import.
+
 In production the passkey's relying-party id is the app host (`WEBAUTHN_RP_ID`), so on the issuer
 host a passkey ceremony needs the browser's WebAuthn related-origin support (design 5.14). Staging
 uses its own passkey domain, the issuer host itself, so its ceremonies need no related origin. The

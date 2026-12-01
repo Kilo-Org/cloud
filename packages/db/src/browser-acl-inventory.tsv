@@ -642,7 +642,7 @@ apps/web/src/routers/claude-billing-router.test.ts	0922073bf8458b43eabf298366313
 apps/web/src/routers/claude-billing-router.ts	d7dab20d1e67d85cb1ab8b84d34936ae67010eb130631e4f1894bce597c3eb62	none
 apps/web/src/routers/cli-sessions-router.test.ts	459435c3bad6edd5e39b93bd53e6676bc8f7af73e99c24e6550a209d27da1429	none
 apps/web/src/routers/cloud-agent-next-child-lifecycle.test.ts	358519ab5407e90d6c9e00309df79eb6f16b94b86a91a0d912c468df71a5eb2c	none
-apps/web/src/routers/cloud-agent-next-router.test.ts	eb51e606b886ffd415fd30fa49965dc8d8fae969a364548e279467956a231426	none
+apps/web/src/routers/cloud-agent-next-router.test.ts	11e091a0e7d304adc58bc6acc3f59eb1ea2d6b2eb1b4ea8b9ecca60e1aaf39f6	none
 apps/web/src/routers/code-indexing/code-indexing-router.ts	6d115f25cff07780492c9c8dd28d772d55e7018f30f9066d3f2fb151de0437a2	none
 apps/web/src/routers/code-reviews-router.test.ts	fcd6637ef309925114ab098ede5cb48c1e31a38619b30eccd36dc0278fd0f31d	none
 apps/web/src/routers/credits-router.test.ts	9c0e99f0639e6f22622d09669e8fea1b6c34475c6c26e8d43017cd652b92e6b8	none
@@ -1013,7 +1013,7 @@ services/cloud-agent-next/src/control-plane/sandbox/worktree-deletion.ts	32a857a
 services/cloud-agent-next/src/control-plane/session/registration.ts	bd3342f762a559c2580f32853904bd07b04b4c09c53d42aa5dbfcb66a77b7824	none
 services/cloud-agent-next/src/control-plane/session/runtime-proxy-fence.test.ts	443591cad0df9238960af1fe5c42b256c09ffb2c57d5360c9eabb53cc7edc74a	none
 services/cloud-agent-next/src/control-plane/session/runtime-proxy-fence.ts	7b2e7f7c366de33ddf5b83d6f79e7030a437ca4466f53c6bbed40cec3d1ec4de	none
-services/cloud-agent-next/src/control-plane/session/session-do.ts	2dde54399531f38e18331a5f98b69ab065d8658472dcfb9d3c13119fcb67de10	none
+services/cloud-agent-next/src/control-plane/session/session-do.ts	668ccce568b3877bdd25ddd9f7093c7b0d79fb8243f2e07438245569ca6d0458	none
 services/cloud-agent-next/src/control-plane/workspace/workspace-do.test.ts	35f31559b2848fc832de8077b8617d86e0762fa76c7d95d5752b55da25edde19	none
 services/cloud-agent-next/src/control-plane/workspace/workspace-do.ts	029e24d1ea50f13020f950cae194e1dd6d57d280e997ed20585c8662dcf9d238	none
 services/cloud-agent-next/src/e2e-surface/access-credentials.test.ts	a2c59d9cde413476a80a62d0da9c2c06be65f81343ebe49b5228442cc70b26e7	none

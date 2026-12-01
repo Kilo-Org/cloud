@@ -65,7 +65,11 @@ export type ImportRow =
 
 type SyncCommon = Caller & { operationId: string; actor: string; sourceVersion: number };
 
-export type EmailSyncInput = SyncCommon & { subject: string; primaryEmail: string };
+export type EmailSyncInput = SyncCommon & {
+  subject: string;
+  primaryEmail: string;
+  revokeEmailAccess?: boolean;
+};
 export type MembershipSyncInput = SyncCommon & {
   subject: string;
   orgId: string;
@@ -235,7 +239,7 @@ export function identityStoreSubjects(store: IdentityStore): SubjectStore {
 
     async syncPrimaryEmail(input) {
       const row = await one(
-        'SELECT result.outcome, result.error, result.feed_entries FROM uts.sync_primary_email($1, $2, $3, $4, $5, $6, $7) AS result',
+        'SELECT result.outcome, result.error, result.feed_entries FROM uts.sync_primary_email($1, $2, $3, $4, $5, $6, $7, $8) AS result',
         [
           input.environment,
           input.operationId,
@@ -244,6 +248,7 @@ export function identityStoreSubjects(store: IdentityStore): SubjectStore {
           input.actor,
           input.workload,
           input.sourceVersion,
+          input.revokeEmailAccess ?? false,
         ],
         EmailRowSchema
       );

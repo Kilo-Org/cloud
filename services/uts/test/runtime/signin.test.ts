@@ -4,6 +4,7 @@ import {
   TicketResponseSchema,
   TokenResponseSchema,
   UTS_DEVICE_SIGN_OUT_PATH,
+  UTS_SCOPE_REGISTRY,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { describe, expect, it } from 'vitest';
@@ -424,6 +425,46 @@ describe('device authorization', () => {
       )
     ).toBe('invalid_scope');
     expect(store.calls).toEqual([]);
+  });
+
+  it('stores more than eight registered personal scopes but refuses unknown, org and oversized sets', async () => {
+    const store = fakeSignIn({
+      createDeviceCode: async () => ({
+        outcome: 'created',
+        expiresAt: new Date(Date.now() + 600_000),
+        interval: 5,
+      }),
+    });
+    const scopes = Object.entries(UTS_SCOPE_REGISTRY)
+      .filter(
+        ([, entry]) =>
+          entry.issuance === 'grant' &&
+          entry.allowedClients.includes('kilo-cli') &&
+          !entry.requiresOrgClaim
+      )
+      .map(([scope]) => scope)
+      .sort();
+    expect(scopes.length).toBeGreaterThan(8);
+    const deps = deviceDeps(store.deps);
+    for (const refused of [
+      'gateway:unknown.read',
+      'kilo-api:organizations.write',
+      Array.from({ length: 33 }, (_, index) => `gateway:permission${index}`).join(' '),
+    ]) {
+      const response = await handleDeviceAuthorization(
+        request({ client_id: 'kilo-cli', scope: refused }),
+        deps
+      );
+      expect(await errorOf(response)).toBe('invalid_scope');
+    }
+    expect(store.calls).toEqual([]);
+    const response = await handleDeviceAuthorization(
+      request({ client_id: 'kilo-cli', scope: scopes.join(' ') }),
+      deps
+    );
+    expect(response.status).toBe(200);
+    expect(store.calls).toHaveLength(1);
+    expect(store.calls[0].input[0]).toMatchObject({ scopes });
   });
 
   it('draws another user code when one is taken, and gives up after three', async () => {

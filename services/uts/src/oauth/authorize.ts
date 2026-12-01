@@ -35,7 +35,13 @@ import {
 } from './clients';
 import { jktOfParameter } from './dpop';
 import { classifyFailure, oauthError, temporarilyUnavailable } from './errors';
-import { audiencesOfResources, paramsOf, parseScopes, targetMismatch } from './params';
+import {
+  audiencesOfResources,
+  MAX_PUBLIC_CLIENT_GRANT_SCOPES,
+  paramsOf,
+  parseScopes,
+  targetMismatch,
+} from './params';
 import { CodeChallengeSchema } from './pkce';
 
 /**
@@ -51,12 +57,6 @@ import { CodeChallengeSchema } from './pkce';
  * one, and its parameters stay those of the URL.
  */
 
-/**
- * An authorization holds at most 8 scopes, the most one token call mints, so a token request that
- * names no scope (every granted scope, RFC 6749 section 6) always fits one call. At most 8 scopes
- * also means at most 8 audiences, the most a code stores.
- */
-const MAX_AUTHORIZED_SCOPES = UTS_MAX_TOKENS_PER_CALL;
 /** `state` round-trips unchanged; a longer value is refused rather than cut. */
 const MAX_STATE_LENGTH = 1024;
 
@@ -258,12 +258,14 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   }
 
   const scopeParam = params.one('scope');
+  const maxScopes =
+    client.kind === 'first_party' ? MAX_PUBLIC_CLIENT_GRANT_SCOPES : UTS_MAX_TOKENS_PER_CALL;
   const requested =
-    scopeParam.status === 'present' ? parseScopes(scopeParam.value, MAX_AUTHORIZED_SCOPES) : null;
+    scopeParam.status === 'present' ? parseScopes(scopeParam.value, maxScopes) : null;
   if (requested === null) {
-    return refuse('invalid_scope', 'scope must name at most 8 UTS scopes once each');
+    return refuse('invalid_scope', `scope must name at most ${maxScopes} UTS scopes once each`);
   }
-  const scopes = [...requested].sort();
+  const scopes = requested.sort();
   if (clientScopeRefusal(scopes, client, deps.scopes) !== null) {
     return refuse('invalid_scope', 'a requested scope is not registered for this client');
   }
@@ -284,6 +286,9 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     return refuse('invalid_target', 'resource must be the UTS issuer');
   }
   let audiences = [...new Set(scopes.map(audienceOfScope))];
+  if (audiences.length > UTS_MAX_TOKENS_PER_CALL) {
+    return refuse('invalid_target', 'the authorization names too many audiences');
+  }
   if (resources.length > 0) {
     const named = audiencesOfResources(resources, deps.config.environment);
     if (named === null || targetMismatch(scopes, named)) {

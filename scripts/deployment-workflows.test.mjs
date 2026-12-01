@@ -18,6 +18,7 @@ import { runInNewContext } from 'node:vm';
 
 import { load } from 'js-yaml';
 
+import { prepareWorkerReceivers } from './ci/prepare-worker-receivers.mjs';
 import { jsoncToJson } from './jsonc.mjs';
 
 function workflow(name) {
@@ -4638,6 +4639,110 @@ const WORKER_DEPLOY_JOBS = [
   'deploy-uts',
   'deploy-uts-feed-after-uts',
 ].flatMap(id => [id, `${id}-sts`]);
+
+test('production Worker receiver config is prepared before any bundle or upload', () => {
+  for (const id of WORKER_DEPLOY_JOBS.filter(id => !id.startsWith('deploy-uts'))) {
+    const { steps } = workers.jobs[id];
+    const prepare = steps.findIndex(step => step.name === 'Prepare production receiver cohort');
+    assert.ok(prepare >= 0 && prepare < steps.findIndex(step => step.id === 'bundle'), id);
+    assert.equal(steps[prepare].if, "inputs.target_environment == 'production'", id);
+    assert.equal(steps[prepare]['continue-on-error'], undefined, id);
+    assert.match(steps[prepare].run, /prepare-worker-receivers\.mjs .+ production$/, id);
+  }
+});
+
+test('config changes in more than five Workers outside the approved cohort cannot admit STS', () => {
+  const selected = 'services/o11y';
+  const retained = 'services/user-data-export';
+  const outside = new Map([
+    ['services/auto-routing', 'INTERNAL_CREDENTIAL_ACCEPT'],
+    ['services/auto-routing-benchmark', 'CASE_ADMIT_CREDENTIAL_ACCEPT'],
+    ['services/code-review-infra', 'BACKEND_CREDENTIAL_ACCEPT'],
+    ['services/kilo-chat', 'INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT'],
+    ['services/security-auto-analysis', 'INTERNAL_CREDENTIAL_ACCEPT'],
+    ['services/session-ingest', 'SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT'],
+    ['services/session-sync', 'INTERNAL_CREDENTIAL_ACCEPT'],
+  ]);
+  const rollout = { retained: [retained], cohort: [selected] };
+  const root = mkdtempSync(join(tmpdir(), 'worker-receiver-cohort-'));
+  const generated = 'wrangler.runtime-generated.json';
+  const source = 'wrangler.jsonc';
+  const pathFor = (worker, config = source) => join(root, worker, config);
+  const parse = path => JSON.parse(jsoncToJson(readFileSync(path, 'utf8')));
+  try {
+    for (const worker of [selected, retained, ...outside.keys()]) {
+      const wrangler = readFileSync(new URL(`../${worker}/${source}`, import.meta.url), 'utf8');
+      mkdirSync(join(root, worker), { recursive: true });
+      writeFileSync(pathFor(worker), wrangler);
+    }
+    writeFileSync(pathFor(selected, generated), readFileSync(pathFor(selected)));
+    const staging = readFileSync(pathFor(selected, generated));
+    prepareWorkerReceivers(selected, 'staging', rollout, root);
+    assert.deepEqual(readFileSync(pathFor(selected, generated)), staging);
+    const before = parse(pathFor(selected, generated));
+    prepareWorkerReceivers(`./${selected}/`, 'production', rollout, root);
+    assert.deepEqual(parse(pathFor(selected, generated)), {
+      ...before,
+      vars: {
+        ...before.vars,
+        ADMIN_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+        API_METRICS_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+        STS_ENVIRONMENT: 'production',
+      },
+    });
+    assert.deepEqual(parse(pathFor(selected)), parse(pathFor(selected, generated)));
+
+    const previous = parse(pathFor(retained));
+    prepareWorkerReceivers(retained, 'production', rollout, root);
+    assert.deepEqual(parse(pathFor(retained)), {
+      ...previous,
+      vars: {
+        ...previous.vars,
+        INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+        STS_ENVIRONMENT: 'production',
+        STS_RESOURCE_ORIGIN: 'https://user-data-export.kilosessions.ai',
+      },
+    });
+
+    for (const [worker, selector] of outside) {
+      const path = pathFor(worker);
+      const config = parse(path);
+      const changed = JSON.stringify({
+        ...config,
+        vars: { ...config.vars, COHORT_TEST_UNRELATED_CHANGE: 'value' },
+      });
+      writeFileSync(path, changed);
+      prepareWorkerReceivers(worker, 'production', rollout, root);
+      assert.equal(readFileSync(path, 'utf8'), changed, worker);
+
+      writeFileSync(
+        path,
+        JSON.stringify({
+          ...config,
+          vars: { ...config.vars, [selector]: 'legacy-and-sts' },
+        })
+      );
+      assert.throws(() => prepareWorkerReceivers(worker, 'production', rollout, root), /cohort/);
+    }
+    assert.throws(
+      () =>
+        prepareWorkerReceivers(
+          selected,
+          'production',
+          { ...rollout, cohort: [...outside.keys()] },
+          root
+        ),
+      /at most five/
+    );
+    assert.throws(
+      () =>
+        prepareWorkerReceivers(selected, 'production', { ...rollout, cohort: [retained] }, root),
+      /duplicate/
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('every Worker deploy path gates its upload on the built bundle hash', () => {
   // The matrix selects candidates by source change; most of them would upload a

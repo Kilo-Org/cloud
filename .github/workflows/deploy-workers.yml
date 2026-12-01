@@ -330,6 +330,12 @@ jobs:
             pnpm exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA"
           fi
 
+      - name: Prepare production receiver cohort
+        if: inputs.target_environment == 'production'
+        env:
+          WORKER_DIR: ${{ inputs.worker }}
+        run: node scripts/ci/prepare-worker-receivers.mjs "$WORKER_DIR" production
+
       # The deployed version is a function of the uploaded script, the config
       # beside it and the routes, custom domains and cron triggers the deploy
       # applies, so a Worker that matches all three buys nothing from an upload:
@@ -725,6 +731,12 @@ jobs:
             pnpm exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA"
           fi
 
+      - name: Prepare production receiver cohort
+        if: inputs.target_environment == 'production'
+        env:
+          WORKER_DIR: ${{ matrix.worker }}
+        run: node scripts/ci/prepare-worker-receivers.mjs "$WORKER_DIR" production
+
       # The deployed version is a function of the uploaded script, the config
       # beside it and the routes, custom domains and cron triggers the deploy
       # applies, so a Worker that matches all three buys nothing from an upload:
@@ -907,6 +919,10 @@ jobs:
           done
           exit 1
 
+      - name: Prepare production receiver cohort
+        if: inputs.target_environment == 'production'
+        run: node scripts/ci/prepare-worker-receivers.mjs services/session-ingest production
+
       # The deployed version is a function of the uploaded script, the config
       # beside it and the routes, custom domains and cron triggers the deploy
       # applies, so a Worker that matches all three buys nothing from an upload:
@@ -1032,6 +1048,10 @@ jobs:
           if [ -f scripts/prepare-runtime-deploy.ts ] || [ -f runtime-targets.json ]; then
             pnpm exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA"
           fi
+
+      - name: Prepare production receiver cohort
+        if: inputs.target_environment == 'production'
+        run: node scripts/ci/prepare-worker-receivers.mjs services/cloud-agent-next production
 
       # The deployed version is a function of the uploaded script, the config
       # beside it and the routes, custom domains and cron triggers the deploy
@@ -1509,6 +1529,12 @@ jobs:
           TOKEN_ID: ${{ steps.sts_runtime.outputs.token_id }}
         run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
 
+      - name: Prepare production receiver cohort
+        if: inputs.target_environment == 'production'
+        env:
+          WORKER_DIR: ${{ inputs.worker }}
+        run: node scripts/ci/prepare-worker-receivers.mjs "$WORKER_DIR" production
+
       - name: Get a deploy token from STS
         id: sts
         env:
@@ -1805,6 +1831,12 @@ jobs:
           TOKEN_ID: ${{ steps.sts_runtime.outputs.token_id }}
         run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
 
+      - name: Prepare production receiver cohort
+        if: inputs.target_environment == 'production'
+        env:
+          WORKER_DIR: ${{ matrix.worker }}
+        run: node scripts/ci/prepare-worker-receivers.mjs "$WORKER_DIR" production
+
       - name: Get a deploy token from STS
         id: sts
         env:
@@ -2024,6 +2056,10 @@ jobs:
           done
           exit 1
 
+      - name: Prepare production receiver cohort
+        if: inputs.target_environment == 'production'
+        run: node scripts/ci/prepare-worker-receivers.mjs services/session-ingest production
+
       # Masks the token and hands it on only as a step output. A refusal fails the job: it never
       # falls back to the secret; rolling back means setting the environment's
       # DEPLOY_TOKEN_SOURCE_* variable to `secret`.
@@ -2236,6 +2272,10 @@ jobs:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
           TOKEN_ID: ${{ steps.sts_runtime.outputs.token_id }}
         run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
+
+      - name: Prepare production receiver cohort
+        if: inputs.target_environment == 'production'
+        run: node scripts/ci/prepare-worker-receivers.mjs services/cloud-agent-next production
 
       - name: Get a deploy token from STS
         id: sts

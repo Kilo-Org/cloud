@@ -18,6 +18,11 @@ declare global {
     // The glanceable snapshot request's credential switch
     // (`lib/glanceable-snapshot-auth.ts`, ENVIRONMENT.md): unset means `legacy`.
     GLANCEABLE_SNAPSHOT_SENDER_AUTH?: string;
+    // The gateway low-balance dispatch contract's own switch (`src/index.ts`). Absent from
+    // `wrangler.jsonc` (single-config production); a production-only overlay sets
+    // `legacy-and-sts` to admit `notifications:low-balance.dispatch` from `ai-gateway` on
+    // POST /internal/v1/dispatch (kind `low_balance` only) and to advertise it in discovery.
+    LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT?: string;
     // Local dev / E2E push sink mode. Absent from `wrangler.jsonc` (which
     // is single-config production); supplied via `.dev.vars` by
     // `pnpm dev:env`. The runtime check is string equality on `'log'`.

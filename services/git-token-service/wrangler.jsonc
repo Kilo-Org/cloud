@@ -26,11 +26,8 @@
     // to the legacy source. Rollback is this value back to `secrets-store`; the bindings below stay
     // bound until the cutover removes them.
     "SECRETS_SOURCE": "sts",
-    // Production-only comparison of each admitted legacy read against the STS bundle. Unset
-    // disables it; only the exact string `true` enables it, and a disabled flag starts no read and
-    // changes no response. `vars` are non-inheritable (Wrangler environments), so `env.dev` and
-    // `env.*` stay off unless a block opts in.
-    "SECRETS_COMPARE_ENABLED": "true",
+    // Keep serving from STS without reading legacy credentials in the background.
+    "SECRETS_COMPARE_ENABLED": "false",
   },
   "observability": {
     "enabled": true,

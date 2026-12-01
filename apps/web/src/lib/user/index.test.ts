@@ -1,9 +1,11 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { shareClaudeBillingConnection } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
+import { enqueueUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import {
   payment_methods,
   kilocode_users,
+  uts_account_import_outbox,
   user_affiliate_attributions,
   user_affiliate_events,
   user_auth_provider,
@@ -5640,6 +5642,36 @@ describe('User', () => {
         .from(bouncer_usage_event_outbox)
         .where(eq(bouncer_usage_event_outbox.user_id, user2.id));
       expect(remainingForOtherUser).toHaveLength(1);
+    });
+
+    it('scrubs the raw UTS import ID without reopening the deletion fence', async () => {
+      const user = await insertTestUser({ id: `oauth/deletion-fixture-${randomUUID()}` });
+      await enqueueUtsAccountImport(user.id);
+      const [queued] = await db
+        .select()
+        .from(uts_account_import_outbox)
+        .where(eq(uts_account_import_outbox.user_id, user.id));
+      if (!queued) throw new Error('Missing import fixture');
+      const sameFence = eq(uts_account_import_outbox.subject_key, queued.subject_key);
+      try {
+        await softDeleteUser(user.id);
+        await enqueueUtsAccountImport(user.id);
+        const [deleted] = await db.select().from(uts_account_import_outbox).where(sameFence);
+        expect(deleted).toMatchObject({
+          subject_key: queued.subject_key,
+          user_id: null,
+          status: 'deleted',
+          claim_id: null,
+        });
+        expect(
+          await db
+            .select()
+            .from(uts_account_import_outbox)
+            .where(eq(uts_account_import_outbox.user_id, user.id))
+        ).toHaveLength(0);
+      } finally {
+        await db.delete(uts_account_import_outbox).where(sameFence);
+      }
     });
 
     it('should anonymize organization audit logs', async () => {

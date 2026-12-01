@@ -255,7 +255,12 @@ export async function handleInternalRequest(
   if (route.kind === 'import') {
     const parsed = AccountImportRequestSchema.safeParse(body);
     if (!parsed.success) return invalidRequest();
-    if (!deps.bulkImportEnabled && !accountCanaryAdmits(deps.canary, parsed.data.app_user_id)) {
+    if (!accountCanaryAdmits(deps.canary, parsed.data.app_user_id)) {
+      if (deps.bulkImportEnabled) {
+        return jsonResponse({ error: 'bulk_import_not_ready' }, 503, {
+          'Retry-After': String(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS),
+        });
+      }
       logAccountCanaryRefused(scope);
       return accountCanaryRefused();
     }

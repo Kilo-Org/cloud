@@ -1,4 +1,5 @@
 import { eq, inArray } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, pending_auth_links, user_auth_provider } from '@kilocode/db/schema';
 import {
@@ -25,6 +26,7 @@ import {
   resolveStoredPendingLinkForUser,
 } from './pending-link';
 import type * as UserModule from '@/lib/user';
+import { scheduleUtsAuthObservation } from './uts-account-import';
 
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   sendNewSignInMethodEmail: jest.fn(async () => ({ sent: true })),
@@ -164,13 +166,15 @@ describe('pending auth link attach rule', () => {
         verifiedEmail: identity.google_user_email,
         observedAt: new Date(Date.now() - 30_000).toISOString(),
       } as const;
+      const handoffId = randomUUID();
       const { secret } = await createPendingLink({
         kiloUserId: owner.id,
         kind: 'explicit_link',
         identity,
         emailCodeAllowed: false,
-        utsImportObservation: proof,
+        utsImportHandoffId: handoffId,
       });
+      await scheduleUtsAuthObservation(handoffId, owner.id, async () => proof);
       await expect(completePendingLink(secret, other.id)).resolves.toEqual({
         status: 'failed',
         reason: 'WRONG_ACCOUNT',

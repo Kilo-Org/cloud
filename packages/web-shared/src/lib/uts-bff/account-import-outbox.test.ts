@@ -6,10 +6,12 @@ import {
   uts_account_import_checkpoint as checkpoints,
   uts_account_import_drain_state as drainState,
 } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
+import { keyUtsImportSubjects } from './account-import-key';
 import { drainUtsAccounts, type SendUtsImport } from './account-import-drain';
-import { scanUtsAccounts } from './account-import-scan';
+import { scanUtsAccountPages, scanUtsAccounts } from './account-import-scan';
 import {
   acquireUtsImportDrain,
   claimUtsImport,
@@ -21,12 +23,12 @@ const all = { mode: 'all' } as const;
 const deadline = () => AbortSignal.timeout(10_000);
 const fixtureUsers = new Set<string>();
 
-async function seedAccounts(ids: string[], verified = true) {
+async function seedAccounts(ids: string[], verified = true, database: DrizzleConnection = db) {
   for (const id of ids) fixtureUsers.add(id);
   const rows = ids.map(id => defineTestUserInsert({ id, google_user_email: `${id}@example.test` }));
-  await db.insert(kilocode_users).values(rows);
+  await database.insert(kilocode_users).values(rows);
   if (verified) {
-    await db.insert(user_auth_provider).values(
+    await database.insert(user_auth_provider).values(
       rows.map(row => ({
         kilo_user_id: row.id,
         provider: 'email' as const,
@@ -43,8 +45,13 @@ afterEach(async () => {
     .delete(checkpoints)
     .where(inArray(checkpoints.scan, ['fixture', 'new-pass', 'canary-fixture']));
   await db.delete(drainState).where(eq(drainState.singleton, true));
-  const ids = [...fixtureUsers, 'claim-fixture', 'deleted-fixture'];
-  await db.delete(outbox).where(inArray(outbox.user_id, ids));
+  const subjects = await keyUtsImportSubjects([...fixtureUsers]);
+  await db.delete(outbox).where(
+    inArray(
+      outbox.subject_key,
+      subjects.map(row => row.subject_key)
+    )
+  );
   await db
     .delete(user_auth_provider)
     .where(inArray(user_auth_provider.kilo_user_id, [...fixtureUsers]));
@@ -52,20 +59,43 @@ afterEach(async () => {
   fixtureUsers.clear();
 });
 
+async function makeDue(id: string) {
+  await db
+    .update(drainState)
+    .set({ next_dispatch_at: sql`now() - interval '1 second'` })
+    .where(eq(drainState.singleton, true));
+  await db
+    .update(outbox)
+    .set({ available_at: sql`now() - interval '1 second'` })
+    .where(eq(outbox.user_id, id));
+}
+
 it('advances independent bounded dry and real scans, and resumes using the committed keyset', async () => {
   const ids = Array.from({ length: 102 }, (_, index) => `scan-${String(index).padStart(3, '0')}`);
-  await seedAccounts(ids);
-  await seedAccounts(['scan-999-unproved'], false);
+  const ready = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const behind = db.transaction(async tx => {
+    await seedAccounts(['behind-cursor'], true, tx);
+    ready.resolve();
+    await release.promise;
+  });
   const dry = { mode: 'dry-run', scan: 'fixture' } as const;
   const real = { ...all, scan: 'fixture' };
-  const parallel = await Promise.all([
-    scanUtsAccounts(dry, deadline()),
-    scanUtsAccounts(dry, deadline()),
-  ]);
-  expect(parallel.map(page => page.candidates).sort((a, b) => a - b)).toEqual([0, 100]);
-  expect(parallel.every(page => page.queued === 0)).toBe(true);
-  expect(await db.select().from(outbox)).toHaveLength(0);
-  await seedAccounts(['behind-cursor']);
+  try {
+    await Promise.race([ready.promise, behind]);
+    await seedAccounts(ids);
+    await seedAccounts(['scan-999-unproved'], false);
+    const parallel = await Promise.all([
+      scanUtsAccounts(dry, deadline()),
+      scanUtsAccounts(dry, deadline()),
+    ]);
+    expect(parallel.map(page => page.candidates).sort((a, b) => a - b)).toEqual([0, 100]);
+    expect(parallel.every(page => page.queued === 0)).toBe(true);
+    expect(await db.select().from(outbox)).toHaveLength(0);
+  } finally {
+    release.resolve();
+    await behind;
+  }
   expect(await scanUtsAccounts(dry, deadline())).toMatchObject({
     state: 'finished',
     candidates: 3,
@@ -78,15 +108,11 @@ it('advances independent bounded dry and real scans, and resumes using the commi
     state: 'finished',
   });
 
-  expect(await scanUtsAccounts(real, deadline())).toMatchObject({
-    candidates: 100,
-    eligible: 100,
-    queued: 100,
-  });
-  expect(await scanUtsAccounts(real, deadline())).toMatchObject({
-    candidates: 4,
-    eligible: 3,
-    queued: 3,
+  expect(await scanUtsAccountPages(real, deadline())).toMatchObject({
+    pages: 2,
+    candidates: 104,
+    eligible: 103,
+    queued: 103,
     state: 'finished',
   });
   expect(await db.select().from(outbox)).toHaveLength(103);
@@ -195,6 +221,7 @@ it.each(['fresh signal', 'new scan'] as const)(
 );
 
 it('keeps a fresh signal behind a refused in-flight claim and never revives final outcomes', async () => {
+  await seedAccounts(['claim-fixture']);
   await enqueueUtsAccountImport('claim-fixture');
   const winners = await Promise.all([acquireUtsImportDrain(), acquireUtsImportDrain()]);
   const lease = winners.find(result => result !== null);
@@ -230,6 +257,7 @@ it('keeps a fresh signal behind a refused in-flight claim and never revives fina
 });
 
 it('reclaims expired leases and prevents an old claim from settling a recovered tombstone', async () => {
+  await seedAccounts(['deleted-fixture']);
   await enqueueUtsAccountImport('deleted-fixture');
   const oldLease = await acquireUtsImportDrain();
   if (!oldLease) throw new Error('missing claim lease');
@@ -257,6 +285,144 @@ it('reclaims expired leases and prevents an old claim from settling a recovered 
   await enqueueUtsAccountImport('deleted-fixture');
   expect(await claimUtsImport(lease, all)).toBeNull();
   expect(await db.select({ status: outbox.status }).from(outbox)).toEqual([{ status: 'deleted' }]);
+});
+
+it('records a verified rescan on another connection before the stale refusal settles', async () => {
+  const id = 'concurrent-proof';
+  await seedAccounts([id], false);
+  await enqueueUtsAccountImport(id);
+  const lease = await acquireUtsImportDrain();
+  if (!lease) throw new Error('missing lease');
+  const claim = await claimUtsImport(lease, all);
+  if (!claim) throw new Error('missing claim');
+  await db.transaction(
+    async older => {
+      const methods = () =>
+        older.select().from(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, id));
+      expect(await methods()).toHaveLength(0);
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: id,
+        provider: 'email',
+        provider_account_id: `${id}@example.test`,
+        email: `${id}@example.test`,
+        avatar_url: '',
+      });
+      expect(await scanUtsAccounts({ ...all, scan: 'new-pass' }, deadline())).toMatchObject({
+        eligible: 1,
+        queued: 0,
+      });
+      expect(await methods()).toHaveLength(0);
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' }
+  );
+  expect(
+    await settleUtsImport(
+      lease,
+      claim,
+      { status: 'refused', reason: 'unverified_primary_email' },
+      0
+    )
+  ).toBe('pending');
+  expect(await claimUtsImport(lease, all)).toMatchObject({ userId: id, attempts: 1 });
+});
+
+it('retries an abandoned deletion challenge without sending while the challenge is live', async () => {
+  const id = 'unconfirmed-deletion';
+  await seedAccounts([id]);
+  await enqueueUtsAccountImport(id);
+  await db
+    .update(kilocode_users)
+    .set({ account_deletion_requested_at: new Date().toISOString() })
+    .where(eq(kilocode_users.id, id));
+  const send = jest
+    .fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>()
+    .mockResolvedValue({ result: { outcome: 'imported' }, status: 200, retryAfterMs: 0 });
+  expect(await drainUtsAccounts(all, send, deadline())).toMatchObject({
+    retry_count: 1,
+    refusals: { account_deletion_requested: 1 },
+  });
+  expect(send).not.toHaveBeenCalled();
+  await db
+    .update(kilocode_users)
+    .set({ account_deletion_requested_at: new Date(Date.now() - 7_200_000).toISOString() })
+    .where(eq(kilocode_users.id, id));
+  await makeDue(id);
+  expect(await drainUtsAccounts(all, send, deadline())).toMatchObject({ completed_count: 1 });
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it('reloads current source versions after a delayed stale result', async () => {
+  const id = 'stale-refresh';
+  await seedAccounts([id]);
+  await enqueueUtsAccountImport(id);
+  const send = jest
+    .fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>()
+    .mockResolvedValueOnce({
+      result: { outcome: 'refused', error: 'stale' },
+      status: 409,
+      retryAfterMs: 0,
+    })
+    .mockResolvedValueOnce({ result: { outcome: 'imported' }, status: 200, retryAfterMs: 0 });
+  expect(await drainUtsAccounts(all, send, deadline())).toMatchObject({ retry_count: 1 });
+  const version = Date.now() + 5_000;
+  await db
+    .update(kilocode_users)
+    .set({ updated_at: new Date(version).toISOString() })
+    .where(eq(kilocode_users.id, id));
+  const [delayed] = await db.select().from(outbox).where(eq(outbox.user_id, id));
+  expect(delayed.available_at.getTime()).toBeGreaterThan(Date.now() + 20_000);
+  await makeDue(id);
+  expect(await drainUtsAccounts(all, send, deadline())).toMatchObject({ completed_count: 1 });
+  expect(send.mock.calls[1][0].source_version).toBe(version);
+});
+
+it('does not send confirmed source deletions and keeps destination conflicts terminal', async () => {
+  const ids = ['confirmed-deletion', 'identity-conflict'];
+  await seedAccounts(ids);
+  for (const id of ids) await enqueueUtsAccountImport(id);
+  await db
+    .update(kilocode_users)
+    .set({ blocked_reason: createSoftDeletedBlockedReason() })
+    .where(eq(kilocode_users.id, ids[0]));
+  const send = jest.fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>().mockResolvedValue({
+    result: { outcome: 'refused', error: 'identity_taken' },
+    status: 409,
+    retryAfterMs: 0,
+  });
+  expect(await drainUtsAccounts(all, send, deadline())).toMatchObject({
+    conflict_count: 1,
+    refusals: { account_deleted: 1, identity_taken: 1 },
+  });
+  expect(send.mock.calls.map(([snapshot]) => snapshot.app_user_id)).toEqual([ids[1]]);
+  for (const id of ids) await enqueueUtsAccountImport(id);
+  expect(await db.select({ status: outbox.status, userId: outbox.user_id }).from(outbox)).toEqual(
+    expect.arrayContaining([
+      { status: 'deleted', userId: null },
+      { status: 'conflict', userId: ids[1] },
+    ])
+  );
+});
+
+it('recovers a lost acknowledgement by replaying the same source ID', async () => {
+  const id = 'ack-replay';
+  await seedAccounts([id]);
+  await enqueueUtsAccountImport(id);
+  const accepted = new Set<string>();
+  const send: SendUtsImport = async snapshot => {
+    if (accepted.has(snapshot.app_user_id))
+      return { result: { outcome: 'already_imported' }, status: 200, retryAfterMs: 0 };
+    accepted.add(snapshot.app_user_id);
+    throw new Error('fixture lost acknowledgement');
+  };
+  await expect(drainUtsAccounts(all, send, deadline())).rejects.toThrow(
+    'fixture lost acknowledgement'
+  );
+  await makeDue(id);
+  expect(await drainUtsAccounts(all, send, deadline())).toMatchObject({ completed_count: 1 });
+  expect(accepted).toEqual(new Set([id]));
+  expect(
+    await db.select({ status: outbox.status, result: outbox.last_outcome }).from(outbox)
+  ).toEqual([{ status: 'completed', result: 'already_imported' }]);
 });
 
 it('stops the shared drainer on a throttled reply and honors the database-wide cooldown', async () => {

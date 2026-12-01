@@ -1,10 +1,12 @@
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
-import { scanUtsAccounts } from '@kilocode/web-shared/lib/uts-bff/account-import-scan';
+import { createUtsAccountImportCron } from '@/lib/uts-account-import-cron';
+import type { UtsImportConfig } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import { scanUtsAccountPages } from '@kilocode/web-shared/lib/uts-bff/account-import-scan';
 import { drainUtsAccounts } from '@kilocode/web-shared/lib/uts-bff/account-import-drain';
 import { GET } from './route';
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-scan', () => ({
-  scanUtsAccounts: jest.fn(),
+  scanUtsAccountPages: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-drain', () => ({
   drainUtsAccounts: jest.fn(),
@@ -13,6 +15,10 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-drain', () => ({
 const originalSecret = process.env.CRON_SECRET;
 const syntheticSecret = 'synthetic-cron-secret';
 const validAuthorization = `Bearer ${syntheticSecret}`;
+const canary = { mode: 'canary', userId: 'fixture' } as const;
+const config = jest.fn<UtsImportConfig, []>();
+const authorityReady = jest.fn(async () => false);
+const cron = createUtsAccountImportCron({ config, authorityReady, send: jest.fn() });
 const request = (authorization?: string) =>
   new Request('http://127.0.0.1/api/cron/uts-account-import?mode=all&userId=fixture', {
     headers: authorization === undefined ? {} : { authorization },
@@ -20,6 +26,8 @@ const request = (authorization?: string) =>
 
 beforeEach(() => {
   process.env.CRON_SECRET = syntheticSecret;
+  jest.clearAllMocks();
+  config.mockReturnValue({ scan: null, drain: canary });
 });
 afterEach(() => {
   if (originalSecret === undefined) delete process.env.CRON_SECRET;
@@ -30,8 +38,8 @@ afterEach(() => {
 it.each([undefined, 'Bearer wrong', syntheticSecret])(
   'rejects incorrect cron authorization',
   async authorization => {
-    expect((await GET(request(authorization))).status).toBe(401);
-    expect(scanUtsAccounts).not.toHaveBeenCalled();
+    expect((await cron(request(authorization))).status).toBe(401);
+    expect(scanUtsAccountPages).not.toHaveBeenCalled();
     expect(drainUtsAccounts).not.toHaveBeenCalled();
   }
 );
@@ -45,14 +53,55 @@ it('denies authorization when the selected secret source fails, even if env matc
       { fromSts: () => true }
     )
   );
-  expect((await GET(request(validAuthorization))).status).toBe(401);
+  expect((await cron(request(validAuthorization))).status).toBe(401);
 });
 
-it('does no work when unconfigured and does not accept a selector or mode from the URL', async () => {
-  const response = await GET(request(validAuthorization));
-  expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ backfill_mode: 'off', drain_enabled: false });
-  expect(response.headers.get('Cache-Control')).toBe('no-store');
-  expect(scanUtsAccounts).not.toHaveBeenCalled();
+it('short-circuits when off, including before secret access or telemetry', async () => {
+  const read = jest.fn(async () => syntheticSecret);
+  installServerSecretRead(read);
+  const log = jest.spyOn(console, 'info').mockImplementation(() => {});
+  try {
+    const response = await GET(request());
+    expect(response.status).toBe(204);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(read).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
+    expect(scanUtsAccountPages).not.toHaveBeenCalled();
+    expect(drainUtsAccounts).not.toHaveBeenCalled();
+  } finally {
+    log.mockRestore();
+  }
+});
+
+it('does not claim any broad drain work while receiver readiness is absent', async () => {
+  config.mockReturnValue({ scan: null, drain: { mode: 'all' } });
+  const response = await cron(request(validAuthorization));
+  expect(await response.json()).toMatchObject({
+    drain_enabled: true,
+    drain_authority_ready: false,
+  });
+  expect(authorityReady).toHaveBeenCalledTimes(1);
   expect(drainUtsAccounts).not.toHaveBeenCalled();
+});
+
+it('keeps a configured canary independent of broad readiness and ignores request selectors', async () => {
+  jest.mocked(drainUtsAccounts).mockResolvedValue({
+    claimed_count: 0,
+    completed_count: 0,
+    retry_count: 0,
+    throttled_count: 0,
+    sender_failure_count: 0,
+    invariant_failure_count: 0,
+    conflict_count: 0,
+    readmitted_count: 0,
+    oldest_pending_seconds: 0,
+    refusals: {},
+  });
+  expect((await cron(request(validAuthorization))).status).toBe(200);
+  expect(authorityReady).not.toHaveBeenCalled();
+  expect(drainUtsAccounts).toHaveBeenCalledWith(
+    canary,
+    expect.any(Function),
+    expect.any(AbortSignal)
+  );
 });

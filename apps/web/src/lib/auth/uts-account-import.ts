@@ -1,8 +1,14 @@
 import 'server-only';
 import type { Account } from 'next-auth';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
-import { and, eq, sql } from 'drizzle-orm';
-import { user_auth_provider } from '@kilocode/db/schema';
+import { and, eq, gt, isNull, or, sql } from 'drizzle-orm';
+import {
+  kilocode_users,
+  user_auth_provider,
+  uts_auth_import_handoffs as handoffs,
+} from '@kilocode/db/schema';
+import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
+import { runAfterResponse } from '@/lib/after-response';
 import {
   ANACONDA_CLIENT_ID,
   APPLE_CLIENT_ID,
@@ -26,6 +32,7 @@ import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address
 import { enqueueUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
+  utsAuthMethodObservationSchema,
   utsAuthMethodProofSchema,
   type UtsAuthMethodObservation,
 } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
@@ -84,11 +91,25 @@ function readProofEnabled(): boolean {
   );
 }
 
+const oauthReceipts = new WeakMap<Account, string>();
+
+/** Called upon receipt of NextAuth's authenticated provider result, before Web settlement. */
+export function noteUtsAuthMethodReceipt(account: Account | null): void {
+  if (account?.type === 'oauth' && readProofEnabled()) {
+    oauthReceipts.set(account, new Date().toISOString());
+  }
+}
+
+export function utsAuthMethodReceipt(account: Account): string | undefined {
+  return oauthReceipts.get(account);
+}
+
 export async function observeUtsAuthMethod(
   method: Method,
   account: Account,
   profile: unknown,
-  githubEmails: () => Promise<unknown>
+  githubEmails: () => Promise<unknown>,
+  observedAt: string
 ): Promise<UtsAuthMethodObservation | undefined> {
   const provider = method.provider;
   if (
@@ -99,7 +120,6 @@ export async function observeUtsAuthMethod(
   )
     return undefined;
 
-  const observedAt = new Date().toISOString();
   const registration = registrations[provider];
   const claims = authenticatedClaimSchema.safeParse(profile).data;
   if (account.provider !== provider || !registration.clientId || !claims) return { observedAt };
@@ -167,57 +187,153 @@ export async function observeUtsAuthMethod(
   return result.success ? result.data : { observedAt };
 }
 
-// Run only after legacy auth accepted the operation. Do not turn a proof/queue failure into an
-// auth failure, or enqueue over the network from a callback. A later success can try again.
+type ReadObservation = () => Promise<UtsAuthMethodObservation | undefined>;
+const settlementSchema = z.strictObject({
+  userId: z.string().min(1),
+  method: z.strictObject({
+    provider: utsAuthMethodProofSchema.shape.provider,
+    provider_account_id: z.string().min(1),
+  }),
+  acceptedAt: z.iso.datetime(),
+  enqueue: z.boolean(),
+});
+type Settlement = { userId: string; method: Method; acceptedAt: string; enqueue: boolean };
+type HandoffUpdate = { observation: UtsAuthMethodObservation } | { settlement: Settlement };
+
+function lazyEnabled(): boolean {
+  return (
+    process.env.UTS_ACCOUNT_IMPORT_LAZY === 'on' && utsBrowserSessionServingEnvironment() !== null
+  );
+}
+
+async function persistAcceptedProof(
+  { userId, method, acceptedAt, enqueue }: Settlement,
+  observed?: UtsAuthMethodObservation
+): Promise<void> {
+  if (observed !== undefined) {
+    const asserted = utsAuthMethodProofSchema.safeParse(observed).data;
+    if (
+      asserted &&
+      (asserted.provider !== method.provider ||
+        asserted.providerAccountId !== method.provider_account_id)
+    )
+      return;
+    const proof = asserted ?? { observedAt: observed.observedAt };
+    // Bind the observed address to the stored method without rewriting legacy email.
+    const json = JSON.stringify(proof);
+    const proofForMethod =
+      'verifiedEmail' in proof && proof.verifiedEmail !== null
+        ? sql`CASE WHEN lower(btrim(${user_auth_provider.email})) = ${proof.verifiedEmail}
+                 THEN ${json}::jsonb
+                 ELSE jsonb_set(${json}::jsonb, '{verifiedEmail}', 'null'::jsonb) END`
+        : sql`${json}::jsonb`;
+    await db
+      .update(user_auth_provider)
+      .set({ uts_import_proof: proofForMethod })
+      .where(
+        and(
+          eq(user_auth_provider.kilo_user_id, userId),
+          eq(user_auth_provider.provider, method.provider),
+          eq(user_auth_provider.provider_account_id, method.provider_account_id),
+          sql`date_trunc('milliseconds', ${user_auth_provider.created_at}) <= ${acceptedAt}::timestamptz`,
+          sql`(${user_auth_provider.uts_import_proof}->>'observedAt' IS NULL OR
+        ${user_auth_provider.uts_import_proof}->>'observedAt' <= ${proof.observedAt})`
+        )
+      );
+  }
+  if (enqueue && lazyEnabled()) await enqueueUtsAccountImport(userId);
+}
+
+// Provider observation and accepted session publication can land on different servers in
+// either order. Only the writer that joins the two halves consumes the correlation.
+async function advanceHandoff(
+  id: string,
+  userId: string | null,
+  update: HandoffUpdate
+): Promise<void> {
+  const joined = await db.transaction(async tx => {
+    if (userId !== null) {
+      const [owner] = await tx
+        .select({
+          reason: kilocode_users.blocked_reason,
+          deleting: kilocode_users.account_deletion_requested_at,
+        })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, userId))
+        .for('share');
+      if (!owner || owner.deleting || isGoneOrDeletingBlockedReason(owner.reason)) return null;
+    }
+    const now = sql`now()`;
+    const [row] = await tx
+      .insert(handoffs)
+      .values({ id, user_id: userId, expires_at: sql`now() + interval '20 minutes'`, ...update })
+      .onConflictDoUpdate({
+        target: handoffs.id,
+        set: { user_id: userId ?? sql`${handoffs.user_id}`, ...update },
+        setWhere: and(
+          gt(handoffs.expires_at, now),
+          userId === null ? undefined : or(isNull(handoffs.user_id), eq(handoffs.user_id, userId)),
+          isNull('observation' in update ? handoffs.observation : handoffs.settlement)
+        ),
+      })
+      .returning();
+    const settlement = settlementSchema.safeParse(row?.settlement).data;
+    const proof = utsAuthMethodObservationSchema.safeParse(row?.observation).data;
+    if (!settlement || !proof || row?.user_id !== settlement.userId) return null;
+    await tx.delete(handoffs).where(eq(handoffs.id, id));
+    return { settlement, proof };
+  });
+  if (joined) await persistAcceptedProof(joined.settlement, joined.proof);
+}
+
+export async function scheduleUtsAuthObservation(
+  id: string,
+  userId: string | null,
+  read: ReadObservation
+): Promise<void> {
+  if (!readProofEnabled()) return;
+  await runAfterResponse(async () => {
+    try {
+      const observation = await read();
+      if (observation !== undefined) await advanceHandoff(id, userId, { observation });
+    } catch {
+      warnExceptInTest('Could not stage an authenticated Web account import observation');
+    }
+  });
+}
+
+/** Registers post-response work only once legacy auth has accepted the operation. */
 export async function recordAcceptedUtsAccountImport(
   userId: string,
   method: Method,
-  observation?: UtsAuthMethodObservation | (() => Promise<UtsAuthMethodObservation | undefined>)
+  observation?: UtsAuthMethodObservation | ReadObservation | string
 ): Promise<void> {
   if (method.provider === 'fake-login') return;
   const record = observation !== undefined && readProofEnabled();
-  const enqueue =
-    process.env.UTS_ACCOUNT_IMPORT_LAZY === 'on' && utsBrowserSessionServingEnvironment() !== null;
+  const enqueue = lazyEnabled();
   if (!record && !enqueue) return;
 
-  const acceptedAt = new Date().toISOString();
-  try {
-    const observed = record
-      ? typeof observation === 'function'
-        ? await observation()
-        : observation
-      : undefined;
-    if (observed !== undefined) {
-      const asserted = utsAuthMethodProofSchema.safeParse(observed).data;
-      const proof =
-        asserted?.provider === method.provider &&
-        asserted.providerAccountId === method.provider_account_id
-          ? asserted
-          : { observedAt: observed.observedAt };
-      // Bind the observed address to the stored method's address without rewriting legacy email.
-      const json = JSON.stringify(proof);
-      const proofForMethod =
-        'verifiedEmail' in proof && proof.verifiedEmail !== null
-          ? sql`CASE WHEN lower(btrim(${user_auth_provider.email})) = ${proof.verifiedEmail}
-                     THEN ${json}::jsonb
-                     ELSE jsonb_set(${json}::jsonb, '{verifiedEmail}', 'null'::jsonb) END`
-          : sql`${json}::jsonb`;
-      await db
-        .update(user_auth_provider)
-        .set({ uts_import_proof: proofForMethod })
-        .where(
-          and(
-            eq(user_auth_provider.kilo_user_id, userId),
-            eq(user_auth_provider.provider, method.provider),
-            eq(user_auth_provider.provider_account_id, method.provider_account_id),
-            sql`date_trunc('milliseconds', ${user_auth_provider.created_at}) <= ${acceptedAt}::timestamptz`,
-            sql`(${user_auth_provider.uts_import_proof}->>'observedAt' IS NULL OR
-              ${user_auth_provider.uts_import_proof}->>'observedAt' <= ${proof.observedAt})`
-          )
-        );
+  const settlement = {
+    userId,
+    method: { provider: method.provider, provider_account_id: method.provider_account_id },
+    acceptedAt: new Date().toISOString(),
+    enqueue,
+  };
+  await runAfterResponse(async () => {
+    try {
+      if (record && typeof observation === 'string') {
+        await advanceHandoff(observation, userId, { settlement });
+      } else {
+        const proof =
+          record && typeof observation === 'function'
+            ? await observation()
+            : record && typeof observation === 'object'
+              ? observation
+              : undefined;
+        await persistAcceptedProof(settlement, proof);
+      }
+    } catch {
+      warnExceptInTest('Could not record an accepted Web sign-in for account import');
     }
-    if (enqueue) await enqueueUtsAccountImport(userId);
-  } catch {
-    warnExceptInTest('Could not record an accepted Web sign-in for account import');
-  }
+  });
 }

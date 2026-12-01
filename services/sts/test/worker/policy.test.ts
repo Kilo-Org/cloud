@@ -1501,6 +1501,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'auto-routing-benchmark:admin.write': ['web'],
     'auto-routing-benchmark:routing-tables.read': ['ai-gateway', 'auto-routing', 'web'],
     'auto-routing-benchmark:case-inference': ['ai-gateway'],
+    'ai-gateway:auto-routing.denied-models.read': ['auto-routing'],
+    'web:bot-token.watch.mint': ['bouncer-watch'],
   };
   /** The Workers that send C1 tokens over a production-only worker binding and hold no other grant. */
   const ACTIVATED = [
@@ -1643,11 +1645,11 @@ describe('phase 2 C1 grants of the shipped policies', () => {
 });
 
 describe('Bouncer Watch credentials', () => {
-  it('grants only the Watch Worker its production bot mint scope and replica URL, with no lease', () => {
-    const mintScope = 'uts:bot-token.mint';
+  it('grants only the Watch Worker its production bot mint scopes and replica URL, with no lease', () => {
+    const mintScopes = ['uts:bot-token.mint', 'web:bot-token.watch.mint'];
     expect(policyFor('production', 'bouncer-watch')).toMatchObject({
-      audiences: ['uts'],
-      scopes: [mintScope],
+      audiences: ['uts', 'web'],
+      scopes: mintScopes,
       identity: { kind: 'worker-binding' },
       secrets: [
         'BOUNCER_WATCH_AXIOM_QUERY_TOKEN',
@@ -1660,11 +1662,13 @@ describe('Bouncer Watch credentials', () => {
     });
     expect(policyFor('staging', 'bouncer-watch')).toBeNull();
     for (const environment of STS_ENVIRONMENTS) {
-      const holders = policyIndex
-        .forEnvironment(environment)
-        .filter(policy => policy.scopes.includes(mintScope))
-        .map(policy => policy.workload);
-      expect(holders).toEqual(environment === 'production' ? ['bouncer-watch'] : []);
+      for (const scope of mintScopes) {
+        const holders = policyIndex
+          .forEnvironment(environment)
+          .filter(policy => policy.scopes.includes(scope))
+          .map(policy => policy.workload);
+        expect(holders).toEqual(environment === 'production' ? ['bouncer-watch'] : []);
+      }
     }
   });
 });

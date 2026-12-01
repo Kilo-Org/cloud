@@ -7,6 +7,7 @@ import {
   STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE,
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
   STS_AUTO_ROUTING_DECIDE,
+  STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
   STS_BOUNCER_DECIDE,
   STS_BOUNCER_SIGNUP_DECIDE,
   STS_BOUNCER_SIGNUP_HISTORY,
@@ -74,6 +75,7 @@ import {
   STS_WEB_USAGE_RECORD_CLASSIFIER,
   STS_WEB_USAGE_RECORD_REGION_HANDOFF,
   STS_WEB_USER_DATA_EXPORT_READY,
+  STS_WEB_WATCH_BOT_TOKEN_MINT,
   isRegisteredStsScope,
   stsScopeRegistryProblems,
   type StsScopeRegistry,
@@ -250,6 +252,7 @@ describe('STS scope registry', () => {
           'web:code-review.agent-callback',
           'web:code-review.status-callback',
           'web:mcp-catalog-token.mint',
+          'web:bot-token.watch.mint',
         ],
       },
       'usage-ingest': { scopes: ['usage-ingest:sts.canary', 'usage-ingest:usage.publish'] },
@@ -317,6 +320,7 @@ describe('STS scope registry', () => {
       'auto-routing': {
         scopes: ['auto-routing:admin.read', 'auto-routing:admin.write', 'auto-routing:decide'],
       },
+      'ai-gateway': { scopes: ['ai-gateway:auto-routing.denied-models.read'] },
       'auto-routing-benchmark': {
         scopes: [
           'auto-routing-benchmark:routing-tables.read',
@@ -484,6 +488,11 @@ describe('STS scope registry', () => {
     ['auto-routing:admin.write', 'auto-routing', STS_AUTO_ROUTING_ADMIN_WRITE],
     ['auto-routing:decide', 'auto-routing', STS_AUTO_ROUTING_DECIDE],
     [
+      'ai-gateway:auto-routing.denied-models.read',
+      'ai-gateway',
+      STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
+    ],
+    [
       'auto-routing-benchmark:routing-tables.read',
       'auto-routing-benchmark',
       STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
@@ -504,6 +513,7 @@ describe('STS scope registry', () => {
       STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE,
     ],
     ['web:mcp-catalog-token.mint', 'web', STS_WEB_MCP_CATALOG_TOKEN_MINT],
+    ['web:bot-token.watch.mint', 'web', STS_WEB_WATCH_BOT_TOKEN_MINT],
     [
       'community-contributions-dashboard:opencode.sync',
       'community-contributions-dashboard',

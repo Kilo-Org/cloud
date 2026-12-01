@@ -580,7 +580,6 @@ describe('store environment query failures', () => {
         level: 'warning',
         data: {
           'credits.storefront': 'play',
-          'credits.store-error-code': 'query-product',
           'credits.store-error-response-code': responseCode,
         },
       });
@@ -590,25 +589,7 @@ describe('store environment query failures', () => {
     }
   );
 
-  it("treats expo-iap's own code spelling of the same environment failures the same way", async () => {
-    const cause = Object.assign(new Error('Billing Unavailable'), {
-      name: '[expo-iap]: PurchaseError',
-      code: 'billing-unavailable',
-    });
-
-    const failure = await loadAndReportPlay(cause);
-
-    expect(events).toEqual([]);
-    expect(breadcrumbs).toHaveLength(1);
-    expect(breadcrumbs[0]?.data).toEqual({
-      'credits.storefront': 'play',
-      'credits.store-error-code': 'billing-unavailable',
-    });
-    expect(failure.key).toBe(STORE_FAILURE_PLAY_KEY);
-    expect(failure.cause).toBe(cause);
-  });
-
-  it.each([4, 5])(
+  it.each([4, 5, -1])(
     'still reports Billing response code %i, which is not an environment condition',
     async responseCode => {
       await loadAndReportPlay(playQueryFailure(responseCode));
@@ -621,6 +602,20 @@ describe('store environment query failures', () => {
 
   it('still reports a query failure that carries no Billing response code', async () => {
     await loadAndReportPlay(playQueryFailure());
+
+    expect(events).toHaveLength(1);
+    expect(events[0]?.level).toBe('error');
+    expect(breadcrumbs).toEqual([]);
+  });
+
+  it('still reports a non-Play failure even when it carries a matching numeric code', async () => {
+    const failure = await loadStoreCreditProducts({
+      storefront: 'app_store',
+      fetchStoreProducts: vi.fn().mockRejectedValue(playQueryFailure(-2)),
+      loadBackendProducts: loadBackendProducts(),
+    }).catch((error: unknown) => error);
+
+    reportAppError(failure, { source: 'query', queryKey: ['credits', 'store-products'] });
 
     expect(events).toHaveLength(1);
     expect(events[0]?.level).toBe('error');

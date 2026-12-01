@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -14,9 +14,39 @@ test('the real PR catalog command rejects a missing summary before writing or ru
     const fixture = join(scratch, 'catalog.json');
     const hook = join(scratch, 'fixture.cjs');
     const cliMarker = join(scratch, 'kilo-invoked');
+    const env = {
+      ...process.env,
+      POSTGRES_SCRIPT_URL: 'postgres://catalog-dump.invalid:5432/catalog',
+    };
+    const probe = spawnSync(
+      process.execPath,
+      [
+        '--import',
+        'tsx',
+        '-e',
+        `
+          require('./src/lib/load-env');
+          require('dotenv').config({ path: '.env.test' });
+          const { rootRouter } = require('./src/routers/root-router');
+          const { buildCatalogRows, collectCatalogLeaves, readCommittedSummaries } =
+            require('./src/scripts/mcp-catalog/catalog');
+          const { rows } = buildCatalogRows(collectCatalogLeaves(rootRouter), readCommittedSummaries());
+          console.log('CATALOG_REGRESSION_PATH=' + (rows[0]?.path ?? ''));
+        `,
+      ],
+      {
+        cwd: join(root, 'apps/web'),
+        env: { ...env, IS_SCRIPT: 'true', TSX_TSCONFIG_PATH: 'tsconfig.scripts.json' },
+        encoding: 'utf8',
+        timeout: 60_000,
+      }
+    );
+    assert.ifError(probe.error);
+    assert.equal(probe.status, 0, probe.stderr);
+    const missing = /^CATALOG_REGRESSION_PATH=([\w.]+)$/m.exec(probe.stdout)?.[1];
+    assert.ok(missing, 'the live router must have a procedure with a committed summary');
     const rows = JSON.parse(readFileSync(catalog, 'utf8'));
-    const missing = Object.keys(rows).find(path => typeof rows[path].summary === 'string');
-    assert.ok(missing);
+    assert.equal(typeof rows[missing]?.summary, 'string');
     delete rows[missing].summary;
     const before = JSON.stringify(rows);
     writeFileSync(fixture, before);
@@ -34,9 +64,8 @@ test('the real PR catalog command rejects a missing summary before writing or ru
       require('node:module').syncBuiltinESMExports();
     `
     );
-    writeFileSync(join(scratch, 'kilo'), '#!/bin/sh\ntouch "$CATALOG_CLI_MARKER"\nexit 87\n', {
-      mode: 0o700,
-    });
+    const kilo = join(scratch, 'kilo');
+    writeFileSync(kilo, '#!/bin/sh\ntouch "$CATALOG_CLI_MARKER"\nexit 87\n', { mode: 0o700 });
     const result = spawnSync(
       'pnpm',
       [
@@ -50,10 +79,10 @@ test('the real PR catalog command rejects a missing summary before writing or ru
       {
         cwd: root,
         env: {
-          ...process.env,
+          ...env,
           CATALOG_CLI_MARKER: cliMarker,
+          KILO_BIN: kilo,
           NODE_OPTIONS: `--require=${JSON.stringify(hook)}`,
-          PATH: `${scratch}${delimiter}${process.env.PATH}`,
         },
         encoding: 'utf8',
         timeout: 60_000,

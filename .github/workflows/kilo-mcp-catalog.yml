@@ -193,18 +193,17 @@ jobs:
           RESULT_KIND: ${{ steps.dump.outcome == 'failure' && 'dump-failed' || 'drift' }}
           SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.id == github.event.repository.id }}
           CATALOG_BASE_REF: ${{ github.event.pull_request.base.ref }}
-          CATALOG_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           CATALOG_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           mkdir -p "$RUNNER_TEMP/catalog-pr-result"
           node <<'NODE'
           const fs = require('node:fs');
           const { execFileSync } = require('node:child_process');
-          const [baseSha, headSha] = execFileSync('git', ['rev-parse', 'HEAD^1', 'HEAD^2'], { encoding: 'utf8' }).trim().split('\n');
-          if (baseSha !== process.env.CATALOG_BASE_SHA || headSha !== process.env.CATALOG_HEAD_SHA) {
-            throw Error('Catalog checkout no longer matches the pull request base and head');
+          const [mergeSha, baseSha, headSha] = execFileSync('git', ['rev-parse', 'HEAD', 'HEAD^1', 'HEAD^2'], { encoding: 'utf8' }).trim().split('\n');
+          if (mergeSha !== process.env.GITHUB_SHA || headSha !== process.env.CATALOG_HEAD_SHA) {
+            throw Error('Catalog checkout does not match the tested pull request merge');
           }
-          const result = { pr: Number(process.env.PR_NUMBER), kind: process.env.RESULT_KIND, baseRef: process.env.CATALOG_BASE_REF, baseSha, headSha };
+          const result = { pr: Number(process.env.PR_NUMBER), kind: process.env.RESULT_KIND, baseRef: process.env.CATALOG_BASE_REF, mergeSha, baseSha, headSha };
           if (process.env.SAME_REPOSITORY === 'true') {
             result.files = {};
             for (const path of ['services/kilo-mcp/catalog.json', '.kilo/skills/kilo-mcp/SKILL.md']) {

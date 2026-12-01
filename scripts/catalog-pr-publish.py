@@ -18,7 +18,7 @@ SKILL = '.kilo/skills/kilo-mcp/SKILL.md'
 ZIP_LIMIT = 2_000_000
 PAYLOAD_LIMIT = 4_000_000
 FILE_LIMITS = {CATALOG: 3_000_000, SKILL: 128_000}
-RESULT_FIELDS = {'pr', 'kind', 'baseRef', 'baseSha', 'headSha'}
+RESULT_FIELDS = {'pr', 'kind', 'baseRef', 'mergeSha', 'baseSha', 'headSha'}
 CREATE_COMMIT = '''
 mutation($input: CreateCommitOnBranchInput!) {
   createCommitOnBranch(input: $input) { commit { oid } }
@@ -104,6 +104,26 @@ def current_pr(pull, run, mode):
     )
 
 
+def verified_tested_merge(repo_path, pull, result, api):
+    base_ref = pull['base']['ref']
+    merge_sha = result['mergeSha']
+    if result.get('baseRef') != base_ref or pull.get('merge_commit_sha') != merge_sha:
+        return False
+    merge = json.loads(api(f'{repo_path}/git/commits/{merge_sha}'))
+    if (
+        merge.get('sha') != merge_sha
+        or [parent.get('sha') for parent in merge.get('parents', [])] != [result['baseSha'], result['headSha']]
+    ):
+        raise ValueError('catalog result does not match the real tested merge parents')
+    # The PR's base.sha can lag the actual branch tip.
+    ref = json.loads(api(f'{repo_path}/git/ref/heads/{quote(base_ref, safe="")}'))
+    return (
+        ref.get('ref') == f'refs/heads/{base_ref}'
+        and ref.get('object', {}).get('type') == 'commit'
+        and ref['object'].get('sha') == result['baseSha']
+    )
+
+
 def publish(event, mode, api=gh):
     run = admitted_run(event, mode)
     if run is None:
@@ -128,21 +148,23 @@ def publish(event, mode, api=gh):
     ):
         raise ValueError('catalog artifact metadata did not match')
     result = read_result(api(f'{repo_path}/actions/artifacts/{artifact["id"]}/zip'))
-    if result.get('headSha') != run['head_sha'] or not re.fullmatch(r'[a-f0-9]{40}', result.get('baseSha') or ''):
-        raise ValueError('catalog result does not match the triggering head or identify a base')
+    if result.get('headSha') != run['head_sha'] or any(
+        not isinstance(sha := result.get(key), str) or not re.fullmatch(r'[a-f0-9]{40}', sha)
+        for key in ('mergeSha', 'baseSha')
+    ):
+        raise ValueError('catalog result does not identify the triggering head and tested merge')
     number = result['pr']
     pull = json.loads(api(f'{repo_path}/pulls/{number}'))
     if pull.get('number') != number or not current_pr(pull, run, mode):
         raise ValueError('current PR does not match the triggering run')
-    if (result.get('baseRef'), result['baseSha']) != (pull['base']['ref'], pull['base']['sha']):
-        print('Catalog publication skipped: base moved; the check will rerun on the current base.')
+    if not verified_tested_merge(repo_path, pull, result, api):
+        print('Catalog publication skipped: tested merge or base moved; rerun on the current base.')
         return
-    associated = run.get('pull_requests') or []
+    associated = attempt.get('pull_requests') or []
     if mode == 'commit':
         if not any(
             pr.get('number') == number and pr.get('head', {}).get('sha') == result['headSha']
             and pr.get('base', {}).get('ref') == result['baseRef']
-            and pr.get('base', {}).get('sha') == result['baseSha']
             for pr in associated
         ) or result.get('kind') != 'drift':
             raise ValueError('catalog commit must match the exact PR base and head associated with the run')

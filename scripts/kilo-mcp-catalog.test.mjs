@@ -606,6 +606,10 @@ function validate(workflow) {
     result.env.SAME_REPOSITORY,
     '${{ github.event.pull_request.head.repo.id == github.event.repository.id }}'
   );
+  assert.equal(result.env.CATALOG_BASE_REF, '${{ github.event.pull_request.base.ref }}');
+  assert.equal(result.env.CATALOG_BASE_SHA, undefined);
+  assert.match(result.run, /'rev-parse', 'HEAD', 'HEAD\^1', 'HEAD\^2'/);
+  assert.match(result.run, /mergeSha !== process\.env\.GITHUB_SHA/);
   const uploadResult = findStep(
     pr,
     step => step.name === 'Upload catalog publisher result',

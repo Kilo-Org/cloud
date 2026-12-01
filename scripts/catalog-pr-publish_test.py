@@ -12,6 +12,8 @@ CATALOG = PUBLISHER['CATALOG']
 SKILL = PUBLISHER['SKILL']
 REPO_ID = PUBLISHER['REPO_ID']
 SHA = 'a' * 40
+BASE_SHA = 'b' * 40
+MERGE_SHA = 'd' * 40
 
 
 def archive(result, filename='result.json', file_type=stat.S_IFREG):
@@ -26,7 +28,7 @@ def archive(result, filename='result.json', file_type=stat.S_IFREG):
 
 class CatalogPublisherTests(unittest.TestCase):
     def setUp(self):
-        base = {'ref': 'main', 'sha': 'b' * 40}
+        base = {'ref': 'main', 'sha': 'e' * 40}  # Event and PR metadata can lag the tested base ref.
         self.event = {'action': 'completed', 'workflow_run': {
             'id': 10001, 'run_attempt': 2, 'event': 'pull_request', 'status': 'completed',
             'conclusion': 'failure', 'path': PUBLISHER['WORKFLOW_PATH'], 'workflow_id': 123,
@@ -35,12 +37,15 @@ class CatalogPublisherTests(unittest.TestCase):
             'pull_requests': [{'number': 42, 'base': copy.copy(base), 'head': {'sha': SHA}}],
         }}
         self.pull = {
-            'number': 42, 'state': 'open',
+            'number': 42, 'state': 'open', 'merge_commit_sha': MERGE_SHA,
             'base': {**base, 'repo': {'id': REPO_ID, 'default_branch': 'main'}},
             'head': {'ref': 'topic/catalog', 'sha': SHA, 'repo': {'id': REPO_ID}},
         }
-        self.result = {'pr': 42, 'kind': 'drift', 'baseRef': base['ref'], 'baseSha': base['sha'],
-                       'headSha': SHA, 'files': {CATALOG: '{}', SKILL: 'valid content'}}
+        self.result = {'pr': 42, 'kind': 'drift', 'baseRef': base['ref'], 'mergeSha': MERGE_SHA,
+                       'baseSha': BASE_SHA, 'headSha': SHA,
+                       'files': {CATALOG: '{}', SKILL: 'valid content'}}
+        self.merge = {'sha': MERGE_SHA, 'parents': [{'sha': BASE_SHA}, {'sha': SHA}]}
+        self.base_tip = BASE_SHA
         self.zip = None
         self.branch = {'protected': False, 'commit': {'sha': SHA}}
         self.workflow_id = 123
@@ -63,6 +68,11 @@ class CatalogPublisherTests(unittest.TestCase):
             return self.zip if self.zip is not None else archive(self.result)
         elif path.endswith('/pulls/42'):
             response = self.pull
+        elif path.endswith(f'/git/commits/{MERGE_SHA}'):
+            response = self.merge
+        elif path.endswith(('/git/ref/heads/main', '/git/ref/heads/topic%2Fpredecessor')):
+            response = {'ref': f'refs/heads/{self.pull["base"]["ref"]}',
+                        'object': {'type': 'commit', 'sha': self.base_tip}}
         elif path.endswith('/branches/topic%2Fcatalog'):
             response = self.branch
         elif path == 'graphql':
@@ -104,14 +114,32 @@ class CatalogPublisherTests(unittest.TestCase):
         self.publish()
         self.assertEqual(len(self.writes()), 1)
 
-    def test_changed_base_is_skipped_for_both_sha_and_ref(self):
-        for field, value in [('sha', 'c' * 40), ('ref', 'topic/new-parent')]:
+    def test_advanced_base_ref_is_skipped_even_if_pr_snapshot_still_names_tested_base(self):
+        self.pull['base']['sha'] = BASE_SHA
+        self.event['workflow_run']['pull_requests'][0]['base']['sha'] = BASE_SHA
+        self.base_tip = 'c' * 40
+        self.publish()
+        self.assertTrue(any(path.endswith('/git/ref/heads/main') for path, _ in self.calls))
+        self.assertEqual(self.writes(), [])
+
+    def test_pr_retarget_or_rebuilt_merge_is_skipped(self):
+        for target, field in [(self.pull['base'], 'ref'), (self.pull, 'merge_commit_sha')]:
             with self.subTest(field=field):
-                base = self.pull['base']
-                old = base[field]
-                base[field] = value
+                old = target[field]
+                target[field] = 'f' * 40
                 self.publish()
-                base[field] = old
+                target[field] = old
+                self.assertEqual(self.writes(), [])
+
+    def test_rejects_mismatch_with_real_merge_parents(self):
+        for parent_index in (0, 1):
+            with self.subTest(parent=parent_index):
+                real_parent = self.merge['parents'][parent_index]
+                old = real_parent['sha']
+                real_parent['sha'] = 'f' * 40
+                with self.assertRaisesRegex(ValueError, 'real tested merge parents'):
+                    self.publish()
+                real_parent['sha'] = old
                 self.assertEqual(self.writes(), [])
 
     def test_default_branch_cannot_be_the_catalog_write_target(self):

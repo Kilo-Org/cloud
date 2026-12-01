@@ -27,6 +27,7 @@ type Column = {
 const SAMPLE_OVERRIDES: Record<string, unknown> = {
   'audit_events.event': auditEvent(),
   'subject_operations.feed_entries': '[]',
+  'subject_operations.mailbox_action': 'confirm_with_existing_method',
   'credential_removal_fences.legacy_class': 'passkey',
   'app_account_events.event_type': 'user.created',
   'authority_holds.state': 'prepared',

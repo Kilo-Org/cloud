@@ -547,6 +547,8 @@ export const SubjectOperationRowSchema = z.strictObject({
   expires_at: timestamp,
   credential_target_ref: sha256.nullable(),
   credential_recovery_required: z.boolean(),
+  mailbox_action: z.enum(['confirm_with_existing_method', 'assisted_recovery']).nullable(),
+  mailbox_move_digest: sha256.nullable(),
 });
 
 export const SubjectTombstoneRowSchema = z.strictObject({
@@ -747,6 +749,11 @@ export const IDENTITY_STORE_TABLES = {
   credential_removal_fences: CredentialRemovalFenceRowSchema,
   authority_holds: AuthorityHoldRowSchema,
   authority_hold_effects: AuthorityHoldEffectRowSchema,
+  pending_mailbox_moves: z.strictObject({
+    subject: z.string(),
+    primary_email: z.string(),
+    source_version: z.bigint(),
+  }),
   web_authority_readiness: z.strictObject({
     environment: z.enum(['development', 'staging', 'production']),
     fresh_until: timestamp,

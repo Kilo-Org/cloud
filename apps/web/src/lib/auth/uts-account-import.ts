@@ -32,7 +32,7 @@ import {
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { z } from 'zod';
 
-type Method = { provider: AuthProviderId; provider_account_id: string; google_user_email: string };
+type Method = { provider: AuthProviderId; provider_account_id: string };
 
 const registrations = {
   google: { issuer: 'https://accounts.google.com', clientId: GOOGLE_CLIENT_ID },
@@ -52,23 +52,29 @@ const githubPrimarySchema = z.array(
 );
 
 const authenticatedClaimSchema = z.object({
-  id: z.unknown(),
-  sub: z.unknown(),
-  email: z.unknown(),
-  email_verified: z.unknown(),
-  verified: z.unknown(),
-  hd: z.unknown(),
-  connection_id: z.unknown(),
-  organization_id: z.unknown(),
+  id: z.unknown().optional(),
+  sub: z.unknown().optional(),
+  iss: z.unknown().optional(),
+  email: z.unknown().optional(),
+  email_verified: z.unknown().optional(),
+  verified: z.unknown().optional(),
+  hd: z.unknown().optional(),
+  connection_id: z.unknown().optional(),
+  organization_id: z.unknown().optional(),
 });
 
 export function verifiedGitHubPrimary(payload: unknown): string | null {
   const result = githubPrimarySchema.safeParse(payload);
   if (!result.success) return null;
-  const primary = result.data.filter(entry => entry.primary);
-  return primary.length === 1 && primary[0].verified
-    ? getDeliveredEmailAddress(primary[0].email)
-    : null;
+  let email: string | null = null;
+  let seenPrimary = false;
+  for (const entry of result.data) {
+    if (!entry.primary) continue;
+    if (seenPrimary) return null;
+    seenPrimary = true;
+    if (entry.verified) email = getDeliveredEmailAddress(entry.email);
+  }
+  return email;
 }
 
 function readProofEnabled(): boolean {
@@ -97,6 +103,16 @@ export async function observeUtsAuthMethod(
   const registration = registrations[provider];
   const claims = authenticatedClaimSchema.safeParse(profile).data;
   if (account.provider !== provider || !registration.clientId || !claims) return { observedAt };
+  if (
+    (provider === 'google' ||
+      provider === 'apple' ||
+      provider === 'openai' ||
+      provider === 'claude' ||
+      provider === 'anaconda') &&
+    claims.iss !== registration.issuer
+  ) {
+    return { observedAt };
+  }
 
   // NextAuth passes the authenticated raw profile separately from the mapped user. Keep the
   // original identifier, and require it to agree with the legacy mapping before using it.
@@ -140,8 +156,7 @@ export async function observeUtsAuthMethod(
     providerAccountId: method.provider_account_id,
     subject,
     ...registration,
-    verifiedEmail:
-      verifiedEmail === getDeliveredEmailAddress(method.google_user_email) ? verifiedEmail : null,
+    verifiedEmail,
     ...(provider === 'google' ? { googleHostedDomain } : {}),
     ...(provider === 'apple' ? { appleTeamId: APPLE_TEAM_ID } : {}),
     ...(provider === 'workos'
@@ -156,7 +171,7 @@ export async function observeUtsAuthMethod(
 // auth failure, or enqueue over the network from a callback. A later success can try again.
 export async function recordAcceptedUtsAccountImport(
   userId: string,
-  method: Pick<Method, 'provider' | 'provider_account_id'>,
+  method: Method,
   observation?: UtsAuthMethodObservation | (() => Promise<UtsAuthMethodObservation | undefined>)
 ): Promise<void> {
   if (method.provider === 'fake-login') return;
@@ -173,12 +188,12 @@ export async function recordAcceptedUtsAccountImport(
         : observation
       : undefined;
     if (observed !== undefined) {
+      const asserted = utsAuthMethodProofSchema.safeParse(observed).data;
       const proof =
-        'provider' in observed &&
-        (observed.provider !== method.provider ||
-          observed.providerAccountId !== method.provider_account_id)
-          ? { observedAt: observed.observedAt }
-          : observed;
+        asserted?.provider === method.provider &&
+        asserted.providerAccountId === method.provider_account_id
+          ? asserted
+          : { observedAt: observed.observedAt };
       // Bind the observed address to the stored method's address without rewriting legacy email.
       const json = JSON.stringify(proof);
       const proofForMethod =
@@ -196,8 +211,8 @@ export async function recordAcceptedUtsAccountImport(
             eq(user_auth_provider.provider, method.provider),
             eq(user_auth_provider.provider_account_id, method.provider_account_id),
             sql`date_trunc('milliseconds', ${user_auth_provider.created_at}) <= ${acceptedAt}::timestamptz`,
-            sql`${user_auth_provider.uts_import_proof}->>'observedAt' IS NULL OR
-              ${user_auth_provider.uts_import_proof}->>'observedAt' <= ${proof.observedAt}`
+            sql`(${user_auth_provider.uts_import_proof}->>'observedAt' IS NULL OR
+              ${user_auth_provider.uts_import_proof}->>'observedAt' <= ${proof.observedAt})`
           )
         );
     }

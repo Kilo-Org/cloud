@@ -10,6 +10,8 @@ The scheduled Web route is `GET /api/cron/uts-account-import`; it requires the e
 | --- | --- | --- |
 | `UTS_ACCOUNT_IMPORT_BACKFILL` | Unset or `off` | `dry-run` reads and classifies a page, with no dispatch or queue writes; `canary` considers the single pinned account; `all` scans in indexed Web account ID order. |
 | `UTS_ACCOUNT_IMPORT_DRAIN` | Unset or `off` | `canary` dispatches only the pinned account, even if other rows are due; `all` dispatches the shared queue. A dry run suppresses dispatch; a canary backfill never opens an `all` sender. |
+| `UTS_ACCOUNT_IMPORT_RECORD_PROOF` | Unset or `off` | `on` records sanitized observations of OAuth methods that complete a legacy Web sign-in or link. It does not enqueue. |
+| `UTS_ACCOUNT_IMPORT_LAZY` | Unset or `off` | `on` adds accepted legacy Web sign-ins and links to the durable queue. It does not send requests to UTS. |
 | `UTS_ACCOUNT_IMPORT_CANARY_ID` | No cohort | Set the one approved account in secure runtime configuration; a missing or invalid pin disables the cron's canary configuration. Never log or commit the pin. |
 | `UTS_ACCOUNT_IMPORT_SCAN` | `initial` | Name a new scan explicitly to start from the beginning, including arrivals behind the old cursor. Use a non-sensitive label, at most 64 lowercase letters, digits, underscores or hyphens, starting with a letter or digit. Reusing a name resumes that mode's checkpoint, or leaves its finished scan stopped. Use a fresh name when the canary pin changes. |
 | `UTS_ACCOUNT_IMPORT_BULK_RECEIVER` | Unset or `off` | Separate UTS Worker control. Only set to `on` after the authority gates and approval. Check that the receiver and Web deployment point to the same lane. |

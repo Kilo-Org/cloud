@@ -74,6 +74,9 @@ export function AccountCredentialsCard({
       field.focus();
     }
   }, []);
+  const focusCopy = useCallback((button: HTMLButtonElement | null) => {
+    button?.focus();
+  }, []);
 
   // Cache only redacted list metadata, scoped to this mounted card. The create result lives only
   // in component state so React Query never retains a disclosed credential.
@@ -388,6 +391,7 @@ export function AccountCredentialsCard({
             />
             <div className="flex gap-2">
               <Button
+                ref={focusCopy}
                 className="min-h-11"
                 onClick={async () => {
                   try {

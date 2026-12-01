@@ -96,7 +96,8 @@ export type PendingAuthorization = {
   audiences: readonly string[];
   /** The organization the client asked for (`org`), which the user may change. */
   orgHint: string | null;
-  maxAgeSeconds?: number;
+  /** A confidential Web recovery must establish a sign-in after this Unix millisecond. */
+  freshAfterMs?: number;
 };
 
 type ApprovalSubject = {
@@ -315,17 +316,30 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     return refuse('invalid_request', 'org must be one organization id');
   }
 
-  const maxAge = params.one('max_age');
-  const reauth = client.kind === 'confidential_web' && maxAge.status !== 'absent';
-  if (
-    reauth &&
-    (maxAge.status !== 'present' ||
-      maxAge.value !== String(UTS_BROWSER_REAUTH_MAX_AGE_SECONDS) ||
-      scopes.length !== 1 ||
-      scopes[0] !== UTS_BROWSER_SESSION_READ_SCOPE ||
-      orgHint !== null)
-  )
-    return refuse('invalid_request', 'invalid browser reauthentication request');
+  let freshAfterMs: number | undefined;
+  if (client.kind === 'confidential_web') {
+    const maxAge = params.one('max_age');
+    const freshness = params.one('fresh_after');
+    if (maxAge.status !== 'absent' || freshness.status !== 'absent') {
+      const fence =
+        freshness.status === 'present' && /^[1-9]\d{12}$/.test(freshness.value)
+          ? Number(freshness.value)
+          : NaN;
+      const now = Date.now();
+      if (
+        maxAge.status !== 'present' ||
+        maxAge.value !== String(UTS_BROWSER_REAUTH_MAX_AGE_SECONDS) ||
+        !Number.isFinite(fence) ||
+        fence <= now - UTS_BROWSER_REAUTH_MAX_AGE_SECONDS * 1000 ||
+        fence > now + 60_000 ||
+        scopes.length !== 1 ||
+        scopes[0] !== UTS_BROWSER_SESSION_READ_SCOPE ||
+        orgHint !== null
+      )
+        return refuse('invalid_request', 'invalid browser reauthentication request');
+      freshAfterMs = fence;
+    }
+  }
 
   const decision = await deps.handoff(request, {
     client,
@@ -333,7 +347,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     scopes,
     audiences,
     orgHint,
-    ...(reauth ? { maxAgeSeconds: UTS_BROWSER_REAUTH_MAX_AGE_SECONDS } : {}),
+    ...(freshAfterMs === undefined ? {} : { freshAfterMs }),
   });
   if (decision.status === 'interaction') return decision.response;
   if (decision.status === 'denied') return fail('access_denied', 'the user denied the request');

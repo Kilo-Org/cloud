@@ -227,6 +227,9 @@ describe('completeBrowserSignIn', () => {
     const prior = await signIn();
     const pending = start('/profile', true);
     expect(pending.location.searchParams.get('max_age')).toBe('600');
+    expect(pending.location.searchParams.get('fresh_after')).toMatch(/^\d{13}$/);
+    expect(pending.location.searchParams.has('login_hint')).toBe(false);
+    expect(pending.location.toString()).not.toContain(SUBJECT);
     const outcome = await completeBrowserSignIn(
       setup,
       callbackRequest({

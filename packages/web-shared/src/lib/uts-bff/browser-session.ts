@@ -239,7 +239,7 @@ const TransactionSchema = z.strictObject({
   verifier: RandomValueSchema,
   return_to: z.string(),
   exp: z.int().positive(),
-  reauth: z.literal(true).optional(),
+  reauth: z.int().positive().optional(),
 });
 type Transaction = z.infer<typeof TransactionSchema>;
 
@@ -317,13 +317,14 @@ export function startBrowserSignIn(
   returnTo: string | null,
   reauth = false
 ): { location: string; setCookie: string } {
+  const startedAt = Date.now();
   const transaction: Transaction = {
     v: 1,
     state: randomValue(),
     verifier: randomValue(),
     return_to: (returnTo === null ? null : safeReturnPath(returnTo)) ?? '/',
-    exp: Math.floor(Date.now() / 1000) + TRANSACTION_LIFETIME_SECONDS,
-    ...(reauth ? { reauth: true } : {}),
+    exp: Math.floor(startedAt / 1000) + TRANSACTION_LIFETIME_SECONDS,
+    ...(reauth ? { reauth: startedAt } : {}),
   };
   const query = new URLSearchParams({
     response_type: 'code',
@@ -335,7 +336,10 @@ export function startBrowserSignIn(
     code_challenge: createHash('sha256').update(transaction.verifier).digest('base64url'),
     code_challenge_method: 'S256',
   });
-  if (reauth) query.set('max_age', String(UTS_BROWSER_REAUTH_MAX_AGE_SECONDS));
+  if (reauth) {
+    query.set('max_age', String(UTS_BROWSER_REAUTH_MAX_AGE_SECONDS));
+    query.set('fresh_after', String(startedAt));
+  }
   return {
     location: `${setup.issuer}${UTS_AUTHORIZE_PATH}?${query}`,
     setCookie: cookie(
@@ -531,10 +535,12 @@ export async function completeBrowserSignIn(
   }
 
   const reservation =
-    reserve === undefined ? undefined : await reserve(state, code, transaction.reauth);
+    reserve === undefined
+      ? undefined
+      : await reserve(state, code, transaction.reauth === undefined ? undefined : true);
   if (reservation?.kind === 'retry') return retry('browser_authority_unavailable', null);
   if (reservation?.kind === 'stale') return restart('stale_authority');
-  if (transaction.reauth && reservation?.reauthSubject === undefined)
+  if (transaction.reauth !== undefined && reservation?.reauthSubject === undefined)
     return restart('stale_authority');
 
   const exchange = await setup.client.exchangeCode({
@@ -554,10 +560,12 @@ export async function completeBrowserSignIn(
     };
   }
   const { handle, session } = exchange.value;
-  if (reservation?.reauthSubject !== undefined) {
+  if (transaction.reauth !== undefined) {
     const now = Math.floor(Date.now() / 1000);
     if (
-      session.subject !== reservation.reauthSubject ||
+      session.subject !== reservation?.reauthSubject ||
+      // UTS enforces millisecond freshness; the BFF's signed-in response has second precision.
+      session.auth_time < Math.floor(transaction.reauth / 1000) ||
       session.auth_time <= now - UTS_BROWSER_REAUTH_MAX_AGE_SECONDS ||
       session.auth_time > now
     ) {

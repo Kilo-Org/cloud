@@ -164,6 +164,40 @@ describe('sign-in hand-off', () => {
     });
   });
 
+  it.each(['oauth', 'email_code', 'passkey'] as const)(
+    'prompts for browser recovery despite an already-recent issuer account and accepts a new %s sign-in on the same URL',
+    async method => {
+      const cutoff = Date.now() - 1_000;
+      const url = `${authorizeUrl}?max_age=600&fresh_after=${cutoff}`;
+      let live: BrowserSession = {
+        ...session(0),
+        accountId: 'oauth/other-account',
+        authTime: new Date(cutoff - 1),
+      };
+      const handoff = signInHandoff(fakeSignIn({ readSession: async () => live }).deps, null);
+      const web: PendingAuthorization = {
+        ...pending(),
+        client: { kind: 'confidential_web', clientId: 'kilo-web', name: 'Kilo web app' },
+        redirectUri: 'https://app.kilo.ai/api/auth/uts/callback',
+        scopes: ['uts:browser-session.read'],
+        audiences: ['uts'],
+        freshAfterMs: cutoff,
+      };
+      const input = withCookie(url);
+      const shown = await handoff(input, web);
+      if (shown.status !== 'interaction') throw new Error('expected an interactive sign-in');
+      const html = await shown.response.text();
+      expect(html).toContain('Sign in with a passkey');
+      expect(html).not.toContain(live.accountId);
+
+      live = { ...session(0), amr: [method], authTime: new Date(cutoff + 1) };
+      expect(await handoff(withCookie(url), web)).toMatchObject({
+        status: 'approved',
+        approval: { accountId: live.accountId, amr: [method] },
+      });
+    }
+  );
+
   it('denies a third-party client when no consent screen is wired, and runs no statement', async () => {
     const store = fakeSignIn();
     const result = await signInHandoff(store.deps, null)(withCookie(authorizeUrl), {

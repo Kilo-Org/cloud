@@ -1,4 +1,5 @@
 import type { ConsentStep } from '../third-party/consent';
+import { UTS_BROWSER_REAUTH_MAX_AGE_SECONDS } from '@kilocode/uts-contracts';
 import type { AuthorizationHandoff } from '../oauth/authorize';
 import { classifyFailure } from '../oauth/errors';
 import { sha256 } from '../token/credentials';
@@ -48,10 +49,12 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
         response: unavailablePage(classifyFailure(error, 'authorize') === 'retryable'),
       };
     }
-    const maxAge = pending.maxAgeSeconds;
+    const freshAfter = pending.freshAfterMs;
     if (
       session === null ||
-      (maxAge !== undefined && session.authTime.getTime() <= Date.now() - maxAge * 1000)
+      (freshAfter !== undefined &&
+        (session.authTime.getTime() <= freshAfter ||
+          session.authTime.getTime() <= Date.now() - UTS_BROWSER_REAUTH_MAX_AGE_SECONDS * 1000))
     ) {
       // A provider, SSO or email sign-in returns to this authorization request.
       const { pathname, search } = new URL(request.url);

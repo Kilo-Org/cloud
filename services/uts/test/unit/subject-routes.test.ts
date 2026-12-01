@@ -5,6 +5,7 @@ import {
   UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_SUBJECT_OPERATIONS,
+  UTS_UNCONFIRMED_MAILBOX_PATH,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { IdentityStoreError } from '../../src/db/client';
@@ -738,4 +739,24 @@ describe('import, authority sync and app events', () => {
       (await call(post('/internal/app-events/read', { limit: 101 }, events), deps())).status
     ).toBe(400);
   });
+});
+
+it('requires the unconfirmed mailbox discriminator only on the protected route', async () => {
+  const token = 'web uts:authority.sync';
+  const ordinary = {
+    operation_id: randomUUID(),
+    actor: 'system:scim',
+    source_version: 4,
+    subject: 'u',
+    primary_email: 'next@example.com',
+  };
+  const unconfirmed = { ...ordinary, move: { kind: 'unconfirmed' } };
+  const legacy = '/internal/authority/email';
+  expect((await call(post(legacy, unconfirmed, token), deps())).status).toBe(400);
+  expect((await call(post(UTS_UNCONFIRMED_MAILBOX_PATH, ordinary, token), deps())).status).toBe(
+    400
+  );
+  expect((await call(post(UTS_UNCONFIRMED_MAILBOX_PATH, unconfirmed, token), deps())).status).toBe(
+    409
+  );
 });

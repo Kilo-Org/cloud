@@ -5,7 +5,6 @@ import {
   AppEventsReadRequestSchema,
   type AuthorityHoldAction,
   AuthorityHoldActionSchema,
-  type AuthorityKind,
   AuthorityKindSchema,
   type SubjectOperation,
   type SubjectOperationAnswer,
@@ -24,6 +23,7 @@ import {
   UTS_AUTHORITY_CONFLICT_RETRY_SECONDS,
   UTS_SUBJECT_OPERATIONS,
   UTS_SUBJECT_OPERATIONS_PATH_PREFIX,
+  UTS_UNCONFIRMED_MAILBOX_PATH,
 } from '@kilocode/uts-contracts';
 import {
   type AccountCanary,
@@ -41,6 +41,7 @@ import {
 import {
   type AppEventsResult,
   type AuthorityResult,
+  type AuthoritySyncKind,
   type ImportResult,
   SSO_SYNC_RETRY_SECONDS,
   type SubjectDeps,
@@ -79,7 +80,7 @@ type Route =
   | { kind: 'operation'; operation: SubjectOperation }
   | { kind: 'import' }
   | { kind: 'import_continuity' }
-  | { kind: 'authority'; authority: AuthorityKind }
+  | { kind: 'authority'; authority: AuthoritySyncKind }
   | { kind: 'hold'; action: AuthorityHoldAction }
   | { kind: 'readiness'; heartbeat: boolean }
   | { kind: 'events_read' }
@@ -101,6 +102,9 @@ function routeOf(pathname: string): Route | null {
     const name = pathname.slice(UTS_SUBJECT_OPERATIONS_PATH_PREFIX.length);
     const operation = SubjectOperationSchema.safeParse(name);
     return operation.success ? { kind: 'operation', operation: operation.data } : null;
+  }
+  if (pathname === UTS_UNCONFIRMED_MAILBOX_PATH) {
+    return { kind: 'authority', authority: 'email-unconfirmed' };
   }
   if (pathname.startsWith(UTS_AUTHORITY_PATH_PREFIX)) {
     const name = pathname.slice(UTS_AUTHORITY_PATH_PREFIX.length);

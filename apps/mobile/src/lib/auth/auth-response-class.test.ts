@@ -8,7 +8,12 @@ import {
   reportAuthTerminalFailure,
   resetAuthTerminalReports,
 } from '@/lib/auth/auth-response-class';
-import { setTelemetrySink, type TelemetryEvent } from '@/lib/telemetry/error-sink';
+import {
+  setBreadcrumbSink,
+  setTelemetrySink,
+  type TelemetryBreadcrumb,
+  type TelemetryEvent,
+} from '@/lib/telemetry/error-sink';
 
 describe('parseRetryAfterMs', () => {
   afterEach(() => {
@@ -184,10 +189,14 @@ describe('terminal failure reporting', () => {
     );
   });
 
-  it('reports each terminal failure once, not once per retry', () => {
+  it('reports each terminal failure once, not once per retry, and repeats leave breadcrumbs', () => {
     const events: TelemetryEvent[] = [];
+    const breadcrumbs: TelemetryBreadcrumb[] = [];
     setTelemetrySink(event => {
       events.push(event);
+    });
+    setBreadcrumbSink(breadcrumb => {
+      breadcrumbs.push(breadcrumb);
     });
 
     reportAuthTerminalFailure('/api/auth/native/token', 401);
@@ -196,8 +205,13 @@ describe('terminal failure reporting', () => {
 
     expect(events).toHaveLength(1);
     expect(events[0]?.fingerprint).toEqual(['auth-terminal', '/api/auth/native/token', '401']);
+    expect(breadcrumbs).toHaveLength(2);
+    expect(breadcrumbs[0]).toMatchObject({
+      category: 'auth',
+      data: { 'auth.route': '/api/auth/native/token', 'http.status': 401 },
+    });
+    setBreadcrumbSink(null);
   });
-
   it('reports a distinct terminal failure separately', () => {
     const events: TelemetryEvent[] = [];
     setTelemetrySink(event => {

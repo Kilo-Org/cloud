@@ -30,9 +30,15 @@ const AUTH_BRANCH_BY_CAUSE = {
  * store: only a branch and a cause.
  *
  * A sign-out the user asked for is expected, so it is a breadcrumb for the
- * next event, not an event of its own. Every other branch is one issue per
- * cause and branch: without the fingerprint Sentry groups the event by its
- * stack and titles it with the sink's frame name.
+ * next event, not an event of its own. An ended session is a breadcrumb too:
+ * every `session_ended` sign-out follows a refused refresh, and that refusal
+ * already filed the process's one terminal-failure event
+ * (`reportAuthTerminalFailure`, fingerprinted by route and status), so a
+ * second event here would count the same refusal twice. A session no
+ * credential can renew has no terminal HTTP answer behind it, so its branch
+ * event is the only signal and stays an event, one issue per cause and
+ * branch: without the fingerprint Sentry groups the event by its stack and
+ * titles it with the sink's frame name.
  */
 export function reportAuthBranch(input: { cause: AuthSignOutCause }): void {
   const branch = AUTH_BRANCH_BY_CAUSE[input.cause];
@@ -40,7 +46,7 @@ export function reportAuthBranch(input: { cause: AuthSignOutCause }): void {
     'auth.cause': input.cause,
     'auth.branch': branch,
   };
-  if (input.cause === 'user') {
+  if (input.cause !== 'session_unrenewable') {
     addTelemetryBreadcrumb({
       category: 'auth',
       message: 'auth branch',

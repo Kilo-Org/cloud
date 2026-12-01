@@ -14,7 +14,7 @@
 
 import * as z from 'zod';
 
-import { captureTelemetry } from '@/lib/telemetry/error-sink';
+import { addTelemetryBreadcrumb, captureTelemetry } from '@/lib/telemetry/error-sink';
 
 /**
  * The one route whose 401 proves the *stored* credential is gone.
@@ -218,6 +218,16 @@ export function claimAuthTerminalFailureReport(route: string, status: number): b
  */
 export function reportAuthTerminalFailure(route: AuthTerminalRoute, status: number): void {
   if (!claimAuthTerminalFailureReport(route, status)) {
+    // This process already filed the one event for this route and status: a
+    // repeat of the same refusal is a breadcrumb on that signal's trail, not
+    // a second event. The kept event preserves the refusal class (and, for a
+    // 403, the admission signal) in its tags and fingerprint.
+    addTelemetryBreadcrumb({
+      category: 'auth',
+      message: 'auth terminal failure (repeat)',
+      level: 'warning',
+      data: { 'auth.route': route, 'http.status': status, 'auth.outcome': 'terminal' },
+    });
     return;
   }
   const expectedRefusal = status === 401;

@@ -40,17 +40,18 @@ describe('reportAuthBranch', () => {
     expect(breadcrumbs).not.toHaveBeenCalled();
   });
 
-  it('files an ended session under its own key', () => {
-    const { events } = installSinks();
+  it('records an ended session as a breadcrumb: the refused refresh already filed its one terminal event', () => {
+    const { events, breadcrumbs } = installSinks();
 
     reportAuthBranch({ cause: 'session_ended' });
 
-    expect(events).toHaveBeenCalledTimes(1);
-    expect(events).toHaveBeenCalledWith({
+    expect(events).not.toHaveBeenCalled();
+    expect(breadcrumbs).toHaveBeenCalledTimes(1);
+    expect(breadcrumbs).toHaveBeenCalledWith({
+      category: 'auth',
+      message: 'auth branch',
       level: 'warning',
-      error: new Error('Auth branch: session_ended (refresh_401)'),
-      tags: { 'auth.cause': 'session_ended', 'auth.branch': 'refresh_401' },
-      fingerprint: ['auth-branch', 'session_ended', 'refresh_401'],
+      data: { 'auth.cause': 'session_ended', 'auth.branch': 'refresh_401' },
     });
   });
 

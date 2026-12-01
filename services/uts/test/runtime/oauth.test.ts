@@ -621,6 +621,7 @@ describe('token endpoint: request shape', () => {
             signIn: unexpectedStore,
             methods: noSignInMethods,
             userCodeSecret: 'A'.repeat(43),
+            scopes: testScopes,
           },
         },
       })

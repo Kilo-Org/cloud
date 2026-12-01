@@ -1,4 +1,4 @@
-import { withDORetry } from '@kilocode/worker-utils';
+import { DEFAULT_DO_RETRY_CONFIG, withDORetry } from '@kilocode/worker-utils';
 import {
   BundleRequestSchema,
   type BundleRequest,
@@ -16,6 +16,8 @@ import { AuditLog } from '../audit/log';
 import { computeBundleEtag } from '../bundle/etag';
 import {
   AUDIT_RETRY_AFTER_SECONDS,
+  BUNDLE_OBJECT_DEADLINE_MS,
+  COLD_FILL_RETRY_AFTER_SECONDS,
   DELIVERY_COUNTER_RETENTION_MS,
   MANAGER_RETRY_AFTER_SECONDS,
   STALE_AFTER_MS,
@@ -50,10 +52,12 @@ import { getBundleId, getRefresherStub } from './stubs';
 type BundleDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type BundleRow = typeof schema.bundle.$inferSelect;
 type BundleRevision = { row: BundleRow; sidecar: unknown };
+type BundleFill = BundleRevision | 'retry_soon' | null;
 type BundleKeys = { sealKey: string; etagKey: string };
 
 /** KV storage key of the seal and ETag keys (see `crypto/key-store.ts`). */
 const BUNDLE_KEYS_NAME = 'bundle-keys';
+const FILL_ID_KEY = 'bundle-fill-id';
 const BUNDLE_GENERATION_KEY = 'bundle-generation';
 const BUNDLE_LAST_WRITE_LEGACY_KEY = 'bundle-last-write-legacy';
 const BUNDLE_PROVENANCE_KEY = 'bundle-provenance-v1';
@@ -124,7 +128,7 @@ export class BundleDO extends DurableObject<Env> {
   readonly #audit: AuditLog;
   readonly #policies: PolicyIndex;
   #keys: Promise<BundleKeys> | null = null;
-  #pendingFill: Promise<BundleRevision | null> | null = null;
+  #pendingFill: Promise<BundleFill> | null = null;
   #refresherCheckedAt = 0;
   // One validation record per target's secret-policy hash; no plaintext is cached.
   #targetValidators?: Map<string, TargetValidator>;
@@ -191,11 +195,12 @@ export class BundleDO extends DurableObject<Env> {
     this.#checkRefresher();
 
     const revision = this.#readRevision() ?? (await this.#fill(target.workload));
-    if (revision === null) {
+    if (revision === null || revision === 'retry_soon') {
       return {
         status: 'unavailable',
         reason: 'manager_unreachable_no_copy',
-        retryAfterSeconds: MANAGER_RETRY_AFTER_SECONDS,
+        retryAfterSeconds:
+          revision === 'retry_soon' ? COLD_FILL_RETRY_AFTER_SECONDS : MANAGER_RETRY_AFTER_SECONDS,
       };
     }
 
@@ -346,7 +351,7 @@ export class BundleDO extends DurableObject<Env> {
   }
 
   /** Concurrent reads of an empty object share one fill. */
-  #fill(workload: string): Promise<BundleRevision | null> {
+  #fill(workload: string): Promise<BundleFill> {
     if (this.#pendingFill !== null) return this.#pendingFill;
     const pending = this.#performFill(workload).finally(() => {
       this.#pendingFill = null;
@@ -355,23 +360,40 @@ export class BundleDO extends DurableObject<Env> {
     return pending;
   }
 
-  async #performFill(workload: string): Promise<BundleRevision | null> {
+  async #performFill(workload: string): Promise<BundleFill> {
     try {
-      const bundle = await withDORetry(
+      const now = Date.now();
+      const kv = this.ctx.storage.kv;
+      const fillId = Math.max(now, (kv.get<number>(FILL_ID_KEY) ?? 0) + 1);
+      kv.put(FILL_ID_KEY, fillId);
+      const request = { workload, fillId };
+      let attempted = false;
+      const fill = await withDORetry(
         () => getRefresherStub(this.env, this.#config),
         async stub => {
-          const result = await stub.buildBundle(workload);
+          const replay = attempted;
+          attempted = true;
+          const result = await stub.buildBundleV2(request);
           try {
-            return result.status === 'built' ? parseBundle(result.bundle, result.provenance) : null;
+            if (result.status === 'built') return result.bundle;
+            // Older receivers return bare unavailable when a replay finds only the claim.
+            return result.status === 'retry_soon' || (replay && result.status === 'unavailable')
+              ? 'retry_soon'
+              : null;
           } finally {
             (result as Partial<Disposable>)[Symbol.dispose]?.();
           }
         },
-        'sts.bundle.fill'
+        'sts.bundle.fill',
+        {
+          ...DEFAULT_DO_RETRY_CONFIG,
+          maxAttempts: 2,
+          scope: { deadlineAt: now + BUNDLE_OBJECT_DEADLINE_MS },
+        }
       );
-      if (bundle === null) return this.#readRevision();
-      // A fill has no ordering token; never replace a push that landed while it ran.
-      return (await this.#writeBundle(bundle, undefined, true)).revision;
+      if (fill === null || fill === 'retry_soon') return this.#readRevision() ?? fill;
+      const generation = VersionedWorkloadBundleSchema.shape.generation.parse(fill.generation);
+      return (await this.#writeBundle(fill, generation)).revision;
     } catch (error) {
       console.warn('sts: bundle fill failed', { workload, reason: errorName(error) });
       return this.#readRevision();
@@ -435,11 +457,7 @@ export class BundleDO extends DurableObject<Env> {
     return row === null ? null : { row, sidecar: this.ctx.storage.kv.get(BUNDLE_PROVENANCE_KEY) };
   }
 
-  async #writeBundle(
-    bundle: WorkloadBundle,
-    generation?: number,
-    onlyIfEmpty = false
-  ): Promise<BundleWrite> {
+  async #writeBundle(bundle: WorkloadBundle, generation?: number): Promise<BundleWrite> {
     const keys = await this.#bundleKeys();
     const etag = await computeBundleEtag(
       keys.etagKey,
@@ -449,10 +467,7 @@ export class BundleDO extends DurableObject<Env> {
     );
     const beforeSeal = this.#readRevision();
     const fetchedAt = Date.parse(bundle.fetchedAt);
-    if (
-      beforeSeal !== null &&
-      (onlyIfEmpty || this.#isSuperseded(beforeSeal.row, fetchedAt, generation))
-    ) {
+    if (beforeSeal !== null && this.#isSuperseded(beforeSeal.row, fetchedAt, generation)) {
       return { status: 'superseded', revision: beforeSeal };
     }
     const legacy = legacyBundle(bundle);
@@ -479,10 +494,7 @@ export class BundleDO extends DurableObject<Env> {
     // Row and sidecar sealing can both yield. Fence the revision and commit all three together.
     return this.ctx.storage.transactionSync(() => {
       const existing = sealed === null ? beforeSeal : this.#readRevision();
-      if (
-        existing !== null &&
-        (onlyIfEmpty || this.#isSuperseded(existing.row, fetchedAt, generation))
-      ) {
+      if (existing !== null && this.#isSuperseded(existing.row, fetchedAt, generation)) {
         return { status: 'superseded', revision: existing };
       }
       const kv = this.ctx.storage.kv;

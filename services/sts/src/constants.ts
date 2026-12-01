@@ -94,6 +94,9 @@ export const AUDIT_RETRY_AFTER_SECONDS = 30;
 /** No bundle and no manager: the caller keeps its last copy and retries after this. */
 export const MANAGER_RETRY_AFTER_SECONDS = 60;
 
+/** An interrupted cold fill can be followed by a new read within the client's first-load window. */
+export const COLD_FILL_RETRY_AFTER_SECONDS = 1;
+
 /** A provider key set or discovery document is unreachable: the caller retries after this. */
 export const VERIFIER_RETRY_AFTER_SECONDS = 30;
 

@@ -13,7 +13,7 @@ import {
   getSignerStub,
 } from '../../src/dos/stubs';
 import { loadPolicies, type PolicyIndex } from '../../src/policy/load';
-import type { BundleProvenance, FillResult, WorkloadBundle } from '../../src/types';
+import type { FillResult, PutBundleResult, VersionedWorkloadBundle } from '../../src/types';
 import {
   LegacyBundleReceiverDO,
   PinnedLegacyWorkloadBundleSchema,
@@ -294,7 +294,7 @@ describe('manager reads', () => {
     ).catch(() => undefined);
 
     const restarted = getRefresherStub(env, config);
-    expect(await restarted.buildBundleV2(request)).toEqual({ status: 'unavailable' });
+    expect(await restarted.buildBundleV2(request)).toEqual({ status: 'retry_soon' });
     expect(manager.loginBodies).toHaveLength(1);
     expect(manager.reads).toHaveLength(3);
 
@@ -341,17 +341,16 @@ describe('manager reads', () => {
     });
   });
 
-  it.each(['accepted', 'lost reply'] as const)(
-    'passes generation out of band and preserves compatibility push recovery (%s)',
-    async outcome => {
-      installManager({ secrets: MANAGER });
-      const legacyCalls: Array<{
+  it.each(['newer push', 'missing v2 method'] as const)(
+    'preserves a committed replica after a lost v2 push reply (%s)',
+    async afterLostReply => {
+      const manager = installManager({ secrets: MANAGER });
+      const attempts: Array<{
         stub: DurableObjectStub<BundleDO>;
-        bundle: WorkloadBundle;
-        provenance: BundleProvenance | undefined;
-        generation: number | undefined;
+        bundle: VersionedWorkloadBundle;
+        status?: PutBundleResult['status'];
       }> = [];
-      const versioned = vi.fn();
+      const legacy = vi.fn();
       await runInDurableObject(getRefresherStub(env, config), async (_instance, state) => {
         const namespace = new Proxy(env.STS_BUNDLE_DO, {
           get(target, property) {
@@ -361,71 +360,69 @@ describe('manager reads', () => {
               if (name !== 'staging:o11y') return stub;
               return new Proxy(stub, {
                 get(stub, method) {
-                  if (method === 'putBundleV2') return versioned;
-                  if (method !== 'putBundle') return Reflect.get(stub, method);
-                  return async (
-                    bundle: WorkloadBundle,
-                    provenance?: BundleProvenance,
-                    generation?: number
-                  ) => {
-                    legacyCalls.push({ stub, bundle, provenance, generation });
-                    const result = await stub.putBundle(
-                      PinnedLegacyWorkloadBundleSchema.parse(bundle),
-                      provenance,
-                      generation
-                    );
-                    if (outcome === 'accepted' || legacyCalls.length > 1) return result;
-                    expect(result.status).toBe('stored');
+                  if (method === 'putBundle') return legacy;
+                  if (method !== 'putBundleV2') return Reflect.get(stub, method);
+                  return async (bundle: VersionedWorkloadBundle) => {
+                    const attempt: (typeof attempts)[number] = { stub, bundle };
+                    attempts.push(attempt);
+                    const index = attempts.length;
+                    if (index === 2) {
+                      if (afterLostReply === 'missing v2 method') {
+                        throw new TypeError('The RPC receiver does not implement "putBundleV2".');
+                      }
+                      manager.setSecrets([
+                        ...MANAGER.filter(entry => entry.name !== 'O11Y_CF_AE_API_TOKEN'),
+                        secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'rotated', {
+                          version: 2,
+                        }),
+                      ]);
+                      await refresher.refreshAll();
+                    }
+                    const result = await stub.putBundleV2(bundle);
+                    attempt.status = result.status;
+                    if (index !== 1) return result;
                     (result as Partial<Disposable>)[Symbol.dispose]?.();
-                    throw Object.assign(new Error('legacy push reply lost'), { retryable: true });
+                    throw Object.assign(new Error('replica reply lost'), { retryable: true });
                   };
                 },
               });
             };
           },
         });
-        await new RefresherDO(state, { ...env, STS_BUNDLE_DO: namespace }).refreshAll();
+        const refresher = new RefresherDO(state, { ...env, STS_BUNDLE_DO: namespace });
+        await refresher.refreshAll();
       });
 
-      expect(versioned).not.toHaveBeenCalled();
-      expect(legacyCalls).toHaveLength(outcome === 'accepted' ? 1 : 2);
-      expect(legacyCalls[0]?.bundle).not.toHaveProperty('generation');
-      expect(legacyCalls[0]?.provenance).toMatchObject({
-        O11Y_CF_AE_API_TOKEN: { source: 'own' },
-        O11Y_SLACK_WEBHOOK_TICKET: { source: 'shared' },
-      });
-      expect(legacyCalls[0]?.generation).toBeTypeOf('number');
-      if (outcome === 'lost reply') {
-        expect(legacyCalls[1]?.stub).not.toBe(legacyCalls[0]?.stub);
-        expect(legacyCalls[1]?.bundle).toEqual(legacyCalls[0]?.bundle);
-        expect(legacyCalls[1]?.provenance).toEqual(legacyCalls[0]?.provenance);
-        expect(legacyCalls[1]?.generation).toBe(legacyCalls[0]?.generation);
-      }
-      const stored = await runInDurableObject(
-        getBundleStub(env, config, 'o11y'),
-        (_object, state) => ({
-          rows: state.storage.sql.exec('SELECT workload FROM bundle').toArray(),
-          generation: state.storage.kv.get('bundle-generation'),
-        })
+      expect(legacy).not.toHaveBeenCalled();
+      expect(attempts[0]?.stub).not.toBe(attempts[1]?.stub);
+      expect(attempts[1]?.bundle).toEqual(attempts[0]?.bundle);
+      const newest = afterLostReply === 'newer push';
+      expect(attempts.map(attempt => attempt.status)).toStrictEqual(
+        newest ? ['stored', 'superseded', 'stored'] : ['stored', undefined]
       );
-      expect(stored).toEqual({
-        rows: [{ workload: 'o11y' }],
-        generation: legacyCalls[0]?.generation,
-      });
+      if (newest) {
+        expect(attempts[2]?.bundle.generation).toBeGreaterThan(attempts[1]?.bundle.generation ?? 0);
+      }
+      const bundle = getBundleStub(env, config, 'o11y');
+      expect(
+        await runInDurableObject(bundle, (_instance, state) =>
+          state.storage.kv.get('bundle-generation')
+        )
+      ).toBe(attempts[newest ? 2 : 0]?.bundle.generation);
       expect((await o11yBundle()).secrets.O11Y_CF_AE_API_TOKEN).toEqual({
-        value: 'ae-token',
-        version: 1,
+        value: newest ? 'rotated' : 'ae-token',
+        version: newest ? 2 : 1,
       });
     }
   );
 
-  it('pushes a strict snapshot to the pinned one-argument pre-fence receiver', async () => {
+  it('stores the strict legacy build payload through the pinned one-argument receiver', async () => {
     const name = bundleObjectName(config.environment, 'o11y');
     await resetRefresherObject(env.COMPAT_REFRESHER_DO.getByName(config.environment));
     await resetBundleObject(env.LEGACY_PUSH_BUNDLE_DO.getByName(name));
     const receiver = env.LEGACY_PUSH_BUNDLE_DO.getByName(name);
     installManager({ secrets: MANAGER });
-    await env.COMPAT_REFRESHER_DO.getByName(config.environment).refreshAll();
+    await env.COMPAT_REFRESHER_DO.getByName(config.environment).pushLegacyBundle('o11y');
 
     // Confirm the push stored a row before readBundle could fall back to a cold fill.
     expect(

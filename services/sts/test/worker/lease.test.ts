@@ -388,12 +388,12 @@ describe('worker-binding lease', () => {
     expect(JSON.stringify(events)).not.toContain('lease_user_');
   });
 
-  it('recovers a retryable manager signer failure on a fresh stub in the original lease create', async () => {
+  it('recovers a lost manager assertion response on a fresh stub in the original lease create', async () => {
     const manager = installLeaseManager();
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { namespace, attempts } = failManagerSigning(
-      Object.assign(new Error('signer reset'), { retryable: true }),
-      1
+    const { namespace, attempts, signedAssertions, legacySign } = failManagerSigning(
+      Object.assign(new Error('signer reply lost'), { retryable: true }),
+      { failures: 1, timing: 'after-signing' }
     );
     const result = await runInDurableObject(getLeaseStub(env, config), (_instance, state) =>
       new LeaseDO(state, { ...env, STS_SIGNER_DO: namespace }).create(objectRequest())
@@ -401,7 +401,10 @@ describe('worker-binding lease', () => {
 
     expect(result).toMatchObject({ status: 'created' });
     expect(attempts).toHaveLength(2);
-    expect(attempts[1]).not.toBe(attempts[0]);
+    expect(attempts[1]?.stub).not.toBe(attempts[0]?.stub);
+    expect(attempts[1]?.identity).toEqual(attempts[0]?.identity);
+    expect(signedAssertions).toHaveLength(2);
+    expect(legacySign).not.toHaveBeenCalled();
     expect(manager.creates()).toHaveLength(1);
     expect((await leaseEvents()).map(event => event.type)).toEqual(['ai.kilo.sts.lease.created']);
   });

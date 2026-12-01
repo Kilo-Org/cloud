@@ -1,5 +1,5 @@
 import { WorkloadNameSchema } from '@kilocode/sts-contracts';
-import { withDORetry } from '@kilocode/worker-utils';
+import { DEFAULT_DO_RETRY_CONFIG, withDORetry } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
 import { eq } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
@@ -23,6 +23,7 @@ import {
 import {
   BACKOFF_BASE_MS,
   BACKOFF_CAP_MS,
+  BUNDLE_OBJECT_DEADLINE_MS,
   POLICY_CHANGE_REFRESH_DELAY_MS,
   REFRESH_INTERVAL_MS,
   RELAY_DELAY_MS,
@@ -35,6 +36,7 @@ import { loadOrCreateKey } from '../crypto/key-store';
 import * as schema from '../db/refresher-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { InfisicalClient, type ManagerEntry, type ManagerFolder } from '../infisical/client';
+import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { policyIndex } from '../policy';
 import type { PolicyIndex, PolicySnapshotEntry } from '../policy/load';
 import {
@@ -52,7 +54,7 @@ import {
   type VersionedWorkloadBundle,
 } from '../types';
 import * as snapshots from './refresher/snapshots';
-import { getBundleStub, getSignerStub } from './stubs';
+import { getBundleStub } from './stubs';
 
 type RefresherDatabase = DrizzleSqliteDODatabase<typeof schema>;
 
@@ -173,11 +175,7 @@ export class RefresherDO extends DurableObject<Env> {
     this.#stream = `sts:${this.#config.environment}:refresher`;
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     this.#client = new InfisicalClient(this.#config.manager, () =>
-      withDORetry(
-        () => getSignerStub(this.env, this.#config),
-        stub => stub.signManagerToken(),
-        'sts.signManagerToken'
-      )
+      signManagerAssertion(this.env, this.#config)
     );
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.#db, migrations);
@@ -217,7 +215,8 @@ export class RefresherDO extends DurableObject<Env> {
 
   async buildBundle(workload: string): Promise<FillResult> {
     const result = await this.#buildBundle(WorkloadNameSchema.parse(workload));
-    return result.status === 'built' ? { status: 'built', ...legacyBundle(result.bundle) } : result;
+    if (result.status === 'built') return { status: 'built', ...legacyBundle(result.bundle) };
+    return result.status === 'retry_soon' ? { status: 'unavailable' } : result;
   }
 
   async buildBundleV2(raw: BuildBundleRequest): Promise<VersionedFillResult> {
@@ -251,25 +250,31 @@ export class RefresherDO extends DurableObject<Env> {
       state.ciFailedAt !== null &&
       now - state.ciFailedAt < REFRESH_INTERVAL_MS;
     if (!ciHeldBack && (state.failures === 0 || now >= state.nextRefreshAt)) {
-      const read =
-        fillId === undefined || this.#claimFill(workload, fillId)
-          ? await this.#readManager()
-          : await this.#pendingRead;
-      if (read?.status === 'ok') return await this.#fillResult(policy, read.view, false);
-      if (read?.status === 'unreachable') await this.#scheduleAlarm(Date.now(), false);
+      const claim = fillId === undefined ? 'claimed' : this.#claimFill(workload, fillId);
+      const pending = claim === 'claimed' ? this.#readManager() : this.#pendingRead;
+      if (pending !== null) {
+        const read = await pending;
+        if (read.status === 'ok') return await this.#fillResult(policy, read.view, false);
+        await this.#scheduleAlarm(Date.now(), false);
+      } else if (claim === 'replay' && stored === null) {
+        // The claim survived but has no observable result. A new logical read may try again.
+        return { status: 'retry_soon' };
+      }
     }
     if (stored === null) return { status: 'unavailable' };
     return await this.#fillResult(policy, stored, true);
   }
 
-  #claimFill(workload: string, fillId: number): boolean {
+  #claimFill(workload: string, fillId: number): 'claimed' | 'replay' | 'superseded' {
     const key = `${FILL_ID_PREFIX}${workload}`;
     const kv = this.ctx.storage.kv;
-    if (fillId <= (kv.get<number>(key) ?? 0)) return false;
+    const previous = kv.get<number>(key) ?? 0;
+    if (fillId === previous) return 'replay';
+    if (fillId < previous) return 'superseded';
     // This stays put if login or a read is interrupted. A retry can join the running read or
     // use the committed snapshot, but cannot start a second manager operation for the same fill.
     kv.put(key, fillId);
-    return true;
+    return 'claimed';
   }
 
   /** One refresh now, regardless of the schedule. The alarm calls it when due. */
@@ -584,23 +589,23 @@ export class RefresherDO extends DurableObject<Env> {
   }
 
   async #pushAll(view: ManagerView): Promise<void> {
+    const deadlineAt = Date.now() + BUNDLE_OBJECT_DEADLINE_MS;
     await Promise.all(
       this.#policies.forEnvironment(this.#config.environment).map(async policy => {
         const bundle = await this.#bundleFor(policy, view, false);
         // A CI policy before the first `/ci` read that succeeded: its object keeps what it has.
         if (bundle === null) return;
         try {
-          const { bundle: snapshot, provenance } = legacyBundle(bundle);
           const status = await withDORetry(
             () => getBundleStub(this.env, this.#config, policy.workload),
             async stub => {
-              // Pre-fence receivers already accept provenance and ignore the third argument.
-              const result = await stub.putBundle(snapshot, provenance, bundle.generation);
+              const result = await stub.putBundleV2(bundle);
               const status = result.status;
               (result as Partial<Disposable>)[Symbol.dispose]?.();
               return status;
             },
-            'sts.bundle.put'
+            'sts.bundle.put',
+            { ...DEFAULT_DO_RETRY_CONFIG, scope: { deadlineAt } }
           );
           if (status === 'mismatch') {
             console.error('sts: bundle push addressed the wrong object', {

@@ -420,6 +420,21 @@ describe('Cloud Agent Sentry error facts', () => {
     ).toMatchObject({ errorClass: 'error' });
   });
 
+  it.each([
+    ['A'.repeat(64), 'A'.repeat(64)],
+    ['A'.repeat(65), 'Error'],
+  ])('enforces the class-name length limit for %s', (name, expected) => {
+    const sanitized = sanitizeSentryEvent(
+      eventWithContext({}),
+      {},
+      {
+        exception: namedError(name),
+      }
+    );
+
+    expect(sanitized?.tags?.errorClass).toBe(expected);
+  });
+
   it('walks at most three cause levels and stops on a cycle', () => {
     const deep = namedError(
       'Level0',
@@ -560,6 +575,8 @@ describe('Cloud Agent Sentry error facts', () => {
       'internal error while processing',
       'Internal error in Durable Object storage write while saving',
       'Internal error in Durable Object storage read caused object to be reset; reference = synthetic',
+      "Durable Object's isolate exceeded its memory limit due to overflowing the storage cache. Application note.",
+      'A call to blockConcurrencyWhile() in a Durable Object waited for too long. Application note.',
       'private application message',
     ]) {
       expect(
@@ -622,6 +639,36 @@ describe('Cloud Agent Sentry error facts', () => {
       expect(JSON.stringify(sanitized)).not.toContain(reference);
     }
   );
+
+  it.each([
+    [
+      "Durable Object's isolate exceeded its memory limit due to overflowing the storage cache. " +
+        'This could be due to writing too many values to storage without stopping to wait for writes to complete, ' +
+        'or due to reading too many values in a single operation (e.g. a large list()). ' +
+        'All objects in the isolate were reset.',
+      'memory_limit_reset',
+    ],
+    [
+      'A call to blockConcurrencyWhile() in a Durable Object waited for too long. ' +
+        'The call was canceled and the Durable Object was reset.',
+      'concurrency_timeout_reset',
+    ],
+  ])('groups the Workerd reset %s without exposing its message', (message, kind) => {
+    const sanitized = sanitizeSentryEvent(
+      eventWithContext({ operation: 'send' }, 'Error', message),
+      {},
+      {
+        exception: Object.assign(new Error(message), { durableObjectReset: true }),
+      }
+    );
+
+    expect(sanitized?.contexts?.cloud_agent).toMatchObject({
+      cfKind: kind,
+      durableObjectReset: true,
+    });
+    expect(sanitized?.fingerprint).toEqual(['cf', kind, 'send']);
+    expect(JSON.stringify(sanitized)).not.toContain(message);
+  });
 
   it('omits a non-boolean flag from a recognized Cloudflare error', () => {
     const remote = 'synthetic-non-boolean-flag';

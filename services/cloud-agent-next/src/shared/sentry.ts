@@ -175,6 +175,7 @@ const TRPC_ERROR_CODES: ReadonlySet<string> = new Set([
 type CloudflareErrorKind =
   | 'cpu_limit_reset'
   | 'memory_limit_reset'
+  | 'concurrency_timeout_reset'
   | 'storage_timeout_reset'
   | 'storage_internal_reset'
   | 'overloaded'
@@ -189,6 +190,13 @@ type CloudflareErrorKind =
 const CLOUDFLARE_ERROR_PREFIXES: readonly (readonly [string, CloudflareErrorKind])[] = [
   ['Durable Object exceeded its CPU time limit and was reset.', 'cpu_limit_reset'],
   ["Durable Object's isolate exceeded its memory limit and was reset.", 'memory_limit_reset'],
+  [
+    "Durable Object's isolate exceeded its memory limit due to overflowing the storage cache. " +
+      'This could be due to writing too many values to storage without stopping to wait for writes to complete, ' +
+      'or due to reading too many values in a single operation (e.g. a large list()). ' +
+      'All objects in the isolate were reset.',
+    'memory_limit_reset',
+  ],
   [
     'Durable Object storage operation exceeded timeout which caused object to be reset.',
     'storage_timeout_reset',
@@ -214,6 +222,11 @@ const CLOUDFLARE_ERROR_PREFIXES: readonly (readonly [string, CloudflareErrorKind
 ];
 
 const CLOUDFLARE_ERROR_EXACT: readonly (readonly [string, CloudflareErrorKind])[] = [
+  [
+    'A call to blockConcurrencyWhile() in a Durable Object waited for too long. ' +
+      'The call was canceled and the Durable Object was reset.',
+    'concurrency_timeout_reset',
+  ],
   ['Network connection lost.', 'network_lost'],
   ['internal error', 'internal_error'],
 ];

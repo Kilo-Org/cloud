@@ -6,10 +6,13 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
-  getAgentInteractionsPerDay,
   getCloudAgentSessionsPerDay,
   getCodeReviewsPerDay,
 } from '@kilocode/web-shared/lib/organizations/organization-usage';
+import {
+  AdoptionInteractionsUnavailableError,
+  getAgentInteractionsPerDay,
+} from '@/lib/organizations/ai-adoption-interactions';
 import { readCachedAIAdoption, writeCachedAIAdoption } from '@/lib/organizations/ai-adoption-cache';
 import {
   agent_configs,
@@ -32,11 +35,18 @@ jest.mock('@/lib/organizations/ai-adoption-cache', () => ({
   writeCachedAIAdoption: jest.fn().mockResolvedValue(undefined),
 }));
 
+jest.mock('@/lib/organizations/ai-adoption-interactions', () => {
+  const actual = jest.requireActual('@/lib/organizations/ai-adoption-interactions');
+  return {
+    ...actual,
+    getAgentInteractionsPerDay: jest.fn().mockResolvedValue([]),
+  };
+});
+
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/organizations/organization-usage');
   return {
     ...actual,
-    getAgentInteractionsPerDay: jest.fn(actual.getAgentInteractionsPerDay),
     getCloudAgentSessionsPerDay: jest.fn(actual.getCloudAgentSessionsPerDay),
     getCodeReviewsPerDay: jest.fn(actual.getCodeReviewsPerDay),
   };
@@ -548,6 +558,84 @@ describe('organizations usage details trpc router', () => {
 
       expect(result).toEqual(cached);
       expect(transaction).not.toHaveBeenCalled();
+    });
+
+    it('checks membership before reading a cached result', async () => {
+      const outsider = await insertTestUser({ is_admin: false });
+      const caller = await createCallerForUser(outsider.id);
+      jest.mocked(readCachedAIAdoption).mockClear();
+
+      await expect(
+        caller.organizations.usageDetails.getAIAdoptionTimeseries(input())
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      expect(readCachedAIAdoption).not.toHaveBeenCalled();
+    });
+
+    it('uses a separate cache key for a different rounded range', async () => {
+      const caller = await createCallerForUser(memberUser.id);
+      jest.mocked(readCachedAIAdoption).mockClear();
+
+      await caller.organizations.usageDetails.getAIAdoptionTimeseries(input());
+      await caller.organizations.usageDetails.getAIAdoptionTimeseries({
+        ...input(),
+        endDate: '2026-11-20T12:05:03.123Z',
+      });
+
+      expect(readCachedAIAdoption).toHaveBeenNthCalledWith(
+        1,
+        {
+          organizationId: testOrganization.id,
+          startDate: '2026-10-21T10:00:00.000Z',
+          endDate: '2026-11-20T11:00:00.000Z',
+        },
+        expect.anything()
+      );
+      expect(readCachedAIAdoption).toHaveBeenNthCalledWith(
+        2,
+        {
+          organizationId: testOrganization.id,
+          startDate: '2026-10-21T10:00:00.000Z',
+          endDate: '2026-11-20T13:00:00.000Z',
+        },
+        expect.anything()
+      );
+    });
+
+    it('does not cache unavailable interactions and retries successfully on the next read', async () => {
+      jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-21T00:00:00.000Z'));
+      jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      jest.mocked(getAgentInteractionsPerDay).mockClear();
+      jest
+        .mocked(getAgentInteractionsPerDay)
+        .mockRejectedValueOnce(new AdoptionInteractionsUnavailableError());
+      jest.mocked(writeCachedAIAdoption).mockClear();
+      const caller = await createCallerForUser(memberUser.id);
+
+      const unavailable = await caller.organizations.usageDetails.getAIAdoptionTimeseries(input());
+
+      expect(unavailable).toEqual({
+        timeseries: [],
+        weeklyTrends: null,
+        userScores: [],
+        isNewOrganization: false,
+        unavailable: true,
+      });
+      expect(writeCachedAIAdoption).not.toHaveBeenCalled();
+
+      const recovered = await caller.organizations.usageDetails.getAIAdoptionTimeseries(input());
+
+      expect(getAgentInteractionsPerDay).toHaveBeenCalledTimes(2);
+      expect(recovered.unavailable).toBe(false);
+      expect(recovered.timeseries.length).toBeGreaterThan(0);
+      expect(writeCachedAIAdoption).toHaveBeenCalledTimes(1);
+      expect(writeCachedAIAdoption).toHaveBeenCalledWith(
+        {
+          organizationId: testOrganization.id,
+          startDate: '2026-10-21T10:00:00.000Z',
+          endDate: '2026-11-20T11:00:00.000Z',
+        },
+        recovered
+      );
     });
 
     it.each([

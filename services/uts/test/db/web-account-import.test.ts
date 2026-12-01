@@ -93,7 +93,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
   const subjects: SubjectDeps = {
     environment: config.environment,
     rpId: config.relyingParty.rpId,
-    subjects: work => work(identityStoreSubjects(identityStore, continuity)),
+    subjects: work => work(identityStoreSubjects(identityStore, undefined, continuity)),
     publish: async () => {
       throw new Error('An account import must not publish revocations');
     },
@@ -138,7 +138,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
       }
       const imported = await handleInternalRequest(request, pathname, {
         authoritySyncEnabled,
-        bulkImportEnabled: false,
+        bulkRequested: false,
         serviceTokens,
         canary,
         subjects,

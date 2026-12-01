@@ -3,6 +3,8 @@ import {
   AccountImportRequestSchema,
   AppEventsAckRequestSchema,
   AppEventsReadRequestSchema,
+  type AuthorityHoldAction,
+  AuthorityHoldActionSchema,
   type AuthorityKind,
   AuthorityKindSchema,
   type SubjectOperation,
@@ -15,6 +17,7 @@ import {
   UTS_APP_EVENTS_ACK_PATH,
   UTS_APP_EVENTS_READ_PATH,
   UTS_APP_EVENTS_SCOPE,
+  UTS_AUTHORITY_HOLD_PATH_PREFIX,
   UTS_AUTHORITY_PATH_PREFIX,
   UTS_AUTHORITY_SCOPE,
   UTS_INTERNAL_WORKLOADS,
@@ -30,6 +33,12 @@ import {
 } from '../account/canary';
 import { jsonResponse } from '../responses';
 import {
+  BULK_HEARTBEAT_PATH,
+  BULK_READINESS_PATH,
+  BulkReadinessRequestSchema,
+  type BulkImportDeps,
+} from './bulk-readiness';
+import {
   type AppEventsResult,
   type AuthorityResult,
   type ImportResult,
@@ -38,6 +47,7 @@ import {
   ackAppEvents,
   readAppEvents,
   runAccountImport,
+  runAuthorityHold,
   runAuthoritySync,
   runSubjectOperation,
 } from './operations';
@@ -53,8 +63,10 @@ import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from './service-
 export type InternalDeps = {
   authoritySyncEnabled: boolean;
   credentialRemovalEnabled?: boolean;
+  authorityHoldEnabled?: boolean;
+  bulkRequested: boolean;
+  bulk?: BulkImportDeps | null;
   importSsoPolicyEnabled?: boolean;
-  bulkImportEnabled: boolean;
   serviceTokens: ServiceTokenVerifier;
   /** The production import pin when bulk imports are disabled. */
   canary: AccountCanary;
@@ -68,12 +80,23 @@ type Route =
   | { kind: 'import' }
   | { kind: 'import_continuity' }
   | { kind: 'authority'; authority: AuthorityKind }
+  | { kind: 'hold'; action: AuthorityHoldAction }
+  | { kind: 'readiness'; heartbeat: boolean }
   | { kind: 'events_read' }
   | { kind: 'events_ack' };
 
 const AUTHORITY_SYNC_PAUSED_RETRY_SECONDS = 60;
 
 function routeOf(pathname: string): Route | null {
+  if (pathname === BULK_HEARTBEAT_PATH || pathname === BULK_READINESS_PATH) {
+    return { kind: 'readiness', heartbeat: pathname === BULK_HEARTBEAT_PATH };
+  }
+  if (pathname.startsWith(UTS_AUTHORITY_HOLD_PATH_PREFIX)) {
+    const action = AuthorityHoldActionSchema.safeParse(
+      pathname.slice(UTS_AUTHORITY_HOLD_PATH_PREFIX.length)
+    );
+    return action.success ? { kind: 'hold', action: action.data } : null;
+  }
   if (pathname.startsWith(UTS_SUBJECT_OPERATIONS_PATH_PREFIX)) {
     const name = pathname.slice(UTS_SUBJECT_OPERATIONS_PATH_PREFIX.length);
     const operation = SubjectOperationSchema.safeParse(name);
@@ -99,6 +122,8 @@ function scopeOf(route: Route): string {
     case 'import_continuity':
       return UTS_ACCOUNT_IMPORT_SCOPE;
     case 'authority':
+    case 'hold':
+    case 'readiness':
       return UTS_AUTHORITY_SCOPE;
     case 'events_read':
     case 'events_ack':
@@ -113,6 +138,12 @@ function unavailable(retryAfterSeconds: number): Response {
 }
 
 const invalidRequest = () => jsonResponse({ error: 'invalid_request' }, 400);
+
+function bulkNotReady(): Response {
+  return jsonResponse({ error: 'bulk_import_not_ready' }, 503, {
+    'Retry-After': String(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS),
+  });
+}
 
 function operationResponse(result: SubjectOperationResult): Response {
   switch (result.outcome) {
@@ -153,6 +184,8 @@ function importResponse(result: ImportResult): Response {
       return jsonResponse(result, 409, { 'Retry-After': String(SSO_SYNC_RETRY_SECONDS) });
     case 'refused':
       return jsonResponse(result, 409);
+    case 'not_ready':
+      return bulkNotReady();
     case 'invalid_request':
       return invalidRequest();
     case 'unavailable':
@@ -190,7 +223,7 @@ function eventsResponse(result: AppEventsResult): Response {
   }
 }
 
-type RoutedRoute = Exclude<Route, { kind: 'import' | 'import_continuity' }>;
+type RoutedRoute = Exclude<Route, { kind: 'import' | 'import_continuity' | 'readiness' }>;
 
 async function routeResponse(
   route: RoutedRoute,
@@ -206,6 +239,12 @@ async function routeResponse(
       return authorityResponse(
         await runAuthoritySync(deps, route.authority, body, workload, revokeEmailAccess)
       );
+    case 'hold': {
+      const result = await runAuthorityHold(deps, route.action, body, workload);
+      if (result.outcome === 'invalid_request') return invalidRequest();
+      if (result.outcome === 'unavailable') return unavailable(result.retryAfterSeconds);
+      return jsonResponse(result, result.outcome === 'refused' ? 409 : 200);
+    }
     case 'events_read': {
       const parsed = AppEventsReadRequestSchema.safeParse(body);
       if (!parsed.success) return invalidRequest();
@@ -235,11 +274,14 @@ export async function handleInternalRequest(
   deps: InternalDeps
 ): Promise<Response | null> {
   const route = routeOf(pathname);
-  if (route === null) return null;
+  if (route === null || (route.kind === 'readiness' && !deps.bulkRequested)) return null;
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
   if ((route.kind === 'import' || route.kind === 'authority') && !deps.authoritySyncEnabled) {
+    return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
+  }
+  if (route.kind === 'hold' && (!deps.authoritySyncEnabled || !deps.authorityHoldEnabled)) {
     return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
   }
   if (
@@ -283,16 +325,24 @@ export async function handleInternalRequest(
     if (deps.readImportContinuity === undefined) return unavailable(NO_VERIFIER_RETRY_SECONDS);
     return jsonResponse(await deps.readImportContinuity(), 200, { 'Cache-Control': 'no-store' });
   }
+  if (route.kind === 'readiness') {
+    if (!BulkReadinessRequestSchema.safeParse(body).success) return invalidRequest();
+    return (await deps.bulk?.ready(route.heartbeat))
+      ? jsonResponse({ outcome: 'ready' }, 200, { 'Cache-Control': 'no-store' })
+      : bulkNotReady();
+  }
   if (deps.subjects === null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
   if (route.kind === 'import') {
     const parsed = AccountImportRequestSchema.safeParse(body);
     if (!parsed.success) return invalidRequest();
-    if (!accountCanaryAdmits(deps.canary, parsed.data.app_user_id)) {
-      if (deps.bulkImportEnabled) {
-        return jsonResponse({ error: 'bulk_import_not_ready' }, 503, {
-          'Retry-After': String(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS),
-        });
-      }
+    const pinned = accountCanaryAdmits(deps.canary, parsed.data.app_user_id);
+    if (deps.bulkRequested && (!pinned || deps.canary.environment !== 'production')) {
+      if (!deps.bulk) return bulkNotReady();
+      return importResponse(
+        await runAccountImport(deps.bulk.subjects, parsed.data, check.workload)
+      );
+    }
+    if (!pinned) {
       logAccountCanaryRefused(scope);
       return accountCanaryRefused();
     }

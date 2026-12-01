@@ -1484,12 +1484,25 @@ credentials remain subject to the revocation feed contract. Reconcile preexistin
 provenance, general memberships (a `no_subject` receipt is not an application), and organization
 SSO policy and domain authority separately before enabling a broader cohort.
 
+**Subject authority holds.** Leave `UTS_AUTHORITY_HOLD_MODE` off until the Web sender is ready.
+Before committing a sensitive change, Web reserves the next contiguous subject versions and
+prepares their complete ordered batch, bound to a digest of the Web mutation. While prepared,
+imports and account admission are refused without altering the permanent access-block decision.
+Deliver the exact effects through their existing routes and scopes, then commit the hold. Once
+enrolled, all Web subject authority effects must use this chain: each predecessor is the last
+committed version, and a standalone event cannot advance it. Aborting requires a durable Web
+decision that the mutation never committed and that no effect started. If the outcome is unknown,
+read the exact hold status and reconcile. Do not release it based on age or a sender lease.
+Pause new Web changes before disabling the switch so outstanding holds can settle. Organization
+domain policy and membership bootstrap require separate readiness before broad intake.
+
 **Single-account canary.** The Web admin user page shows **UTS account canary** to a superadmin
 only for the exact app user id in the production-only `UTS_ACCOUNT_IMPORT_CANARY_ID` setting.
-Production UTS independently requires that pin for both account routes. Absent or mismatched
-pins refuse the request before accessing the identity store. For the single-account
-canary, configure only the approved id in both deployments and enable `UTS_AUTHORITY_SYNC_MODE`
-without committing the pin. Check the account, confirm the target, and choose **Import this account**.
+Production UTS requires the pin for reads and for imports that do not use the qualified bulk
+path. An absent or mismatched pin refuses those requests before accessing the identity store.
+For the single-account canary, configure only the approved id in both deployments and enable
+`UTS_AUTHORITY_SYNC_MODE` without committing the pin. Check the account, confirm the target,
+and choose **Import this account**.
 
 Web reads the account, linked identities and passkeys in one snapshot. It refuses accounts
 pending deletion, SSO-managed accounts and unsupported credential snapshots, including any
@@ -1553,11 +1566,20 @@ propagation. Resume only once approved evidence and serving versions match and o
 requests have drained. This check does not fence overlapping Worker deployments or discover
 provider-side changes that were not recorded as updated evidence.
 
-**Bulk import receiver.** A production import outside the canary remains refused. Setting
-`UTS_ACCOUNT_IMPORT_BULK_RECEIVER=on` does not bypass the pin: the receiver reports
-`bulk_import_not_ready` with `Retry-After`. Broad receipt also needs the installed authority
-hold, the guided-sign-in guard and a current authority-sender readiness signal. Stopping the
-receiver will not undo an import already committed.
+**Bulk account receipt.** Leave `UTS_ACCOUNT_IMPORT_BULK_RECEIVER` off until the Web lifecycle
+sender and precommit holds are qualified. A request outside the canary is eligible only when
+authority sync, credential removal, `UTS_AUTHORITY_HOLD_MODE`, `UTS_WEB_AUTHORITY_CALLERS`, and
+the guided sign-in guard with a valid Web origin are all on. The `web` workload must separately
+receive the necessary STS grants. A signed, scoped `POST /internal/authority/readiness/heartbeat`
+from the healthy Web hold sender records readiness for 150 seconds. The same scope protects
+`POST /internal/authority/readiness/check`; checks do not renew it. Both paths accept only `{}`.
+The import statement checks expiration again, and refuses unsupported providers, unproved
+primary mailboxes and generic imports into a required SSO domain. The pinned account read and
+manual import are independent. `UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS` is empty by default;
+only add an approved UTS provider after confirming registration, method and authority continuity.
+
+Pause bulk receipt by removing its switch, not by turning off the hold or authority-sender
+switches. Stopping the receiver does not reverse already committed imports.
 
 **Authority sync.** `email` moves the primary email forward by version (the audit row names no
 address) and deletes the subject's `email` sign-in methods of other addresses; an address another

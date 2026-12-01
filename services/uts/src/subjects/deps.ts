@@ -14,6 +14,7 @@ export function subjectDeps(
   env: Env,
   context: WaitUntil,
   config: UtsConfig,
+  additionalBulkProviders?: readonly string[],
   importContinuity?: ImportContinuity
 ): SubjectDeps | null {
   const binding = identityStoreBinding(env);
@@ -23,7 +24,7 @@ export function subjectDeps(
     rpId: config.relyingParty.rpId,
     subjects: work =>
       withIdentityStore(binding.connectionString, context, store =>
-        work(identityStoreSubjects(store, importContinuity))
+        work(identityStoreSubjects(store, additionalBulkProviders, importContinuity))
       ),
     publish: feedPublisher(env, config, context),
   };

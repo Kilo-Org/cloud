@@ -1,6 +1,6 @@
 {
-  "id": "1fd66895-f9ac-41f1-b8aa-67d8bb11aeb2",
-  "prevId": "68f0ff10-7aaf-4ab1-bfd4-621e424478c3",
+  "id": "686dbd55-a076-4963-bfbc-5d590d2163db",
+  "prevId": "64cad28c-4d4a-4618-a3c3-8a949a190de9",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -44897,6 +44897,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "settlement_attempted_at": {
+          "name": "settlement_attempted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "expires_at": {
           "name": "expires_at",
           "type": "timestamp with time zone",
@@ -44953,6 +44959,28 @@
             }
           ],
           "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_uts_auth_import_handoffs_settlement_sweep": {
+          "name": "IDX_uts_auth_import_handoffs_settlement_sweep",
+          "columns": [
+            {
+              "expression": "coalesce(\"settlement_attempted_at\", \"expires_at\")",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"web_uts_import\".\"uts_auth_import_handoffs\".\"settlement\" IS NOT NULL",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -45071,6 +45099,27 @@
           "columns": [
             {
               "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_uts_mailbox_proof_corrections_method": {
+          "name": "IDX_uts_mailbox_proof_corrections_method",
+          "columns": [
+            {
+              "expression": "provider",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "provider_account_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"

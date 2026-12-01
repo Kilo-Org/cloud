@@ -597,20 +597,19 @@ describe('POST /api/pages-auth/exchange', () => {
       return exchange({ token, audience: PAGES_DEV }, secret);
     }
 
-    async function expectInvalidToken(response: Response, status = 401) {
-      expect(response.status).toBe(status);
+    // 401 on this route means the Pages client secret was wrong, so a refused token is a 400.
+    async function expectInvalidToken(response: Response) {
+      expect(response.status).toBe(400);
       expect(await response.json()).toEqual({ error: 'invalid_token' });
       expect(response.headers.get('cache-control')).toBe('no-store');
-      expect(response.headers.get('www-authenticate')).toBe(
-        status === 401 ? 'Bearer error="invalid_token"' : null
-      );
+      expect(response.headers.get('www-authenticate')).toBeNull();
       expect(mockedFindUserById).not.toHaveBeenCalled();
     }
 
     test('is off when unset and requires the deployment secret before reaching the verifier', async () => {
       const token = await issuer.token(claims());
       delete process.env.PAGES_DEV_UTS_AUTH;
-      await expectInvalidToken(await exchangeUts(token), 400);
+      await expectInvalidToken(await exchangeUts(token));
       process.env.PAGES_DEV_UTS_AUTH = 'true';
       const response = await exchangeUts(token, SECRET);
       expect(response.status).toBe(401);
@@ -636,7 +635,7 @@ describe('POST /api/pages-auth/exchange', () => {
 
     test('does not use UTS for the other Pages deployment', async () => {
       const token = await issuer.token(claims({ aud: PAGES, scope: 'pages:tools.use' }));
-      await expectInvalidToken(await exchange({ token, audience: PAGES }), 400);
+      await expectInvalidToken(await exchange({ token, audience: PAGES }));
       expect(mockUtsTransport).not.toHaveBeenCalled();
     });
 
@@ -662,18 +661,8 @@ describe('POST /api/pages-auth/exchange', () => {
       ['delegated actor', { act: { sub: 'actor-1' } }],
       ['delegated request', { req: 'delegate-1' }],
       ['bot', { bot_user: true }],
-    ])('keeps the insufficient-scope response for %s', async (_name, overrides) => {
-      const response = await exchangeUts(await issuer.token(claims(overrides)));
-      expect(response.status).toBe(403);
-      expect(await response.json()).toEqual({
-        error: 'insufficient_scope',
-        scope: PAGES_DEV_SCOPE,
-      });
-      expect(response.headers.get('cache-control')).toBe('no-store');
-      expect(response.headers.get('www-authenticate')).toBe(
-        `Bearer error="insufficient_scope", scope="${PAGES_DEV_SCOPE}"`
-      );
-      expect(mockedFindUserById).not.toHaveBeenCalled();
+    ])('refuses a token with %s as an invalid token', async (_name, overrides) => {
+      await expectInvalidToken(await exchangeUts(await issuer.token(claims(overrides))));
     });
 
     test('refuses a foreign signature and a revoked session', async () => {

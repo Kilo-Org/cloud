@@ -142,19 +142,16 @@ test('a proof for another browser, path or duplicated path is refused', async ()
     ).status
   ).toBe(403);
   expect(
-    (
-      await start(
-        navigation('?callbackPath=%2Fprivate', [cohortCookie, proof('/profile', null)])
-      )
-    ).status
+    (await start(navigation('?callbackPath=%2Fprivate', [cohortCookie, proof('/profile', null)])))
+      .status
   ).toBe(403);
   expect(
     (
       await start(
-        navigation(
-          '?callbackPath=%2Fprofile&callbackPath=%2Fprivate',
-          [cohortCookie, proof('/profile', null)]
-        )
+        navigation('?callbackPath=%2Fprofile&callbackPath=%2Fprivate', [
+          cohortCookie,
+          proof('/profile', null),
+        ])
       )
     ).status
   ).toBe(403);

@@ -65,10 +65,9 @@ export function readBrowserCohortId(cookieHeader: string | null, secure: boolean
 
 /** Stable bucket 0–99 for a browser id; the same id always lands in the same bucket. */
 export function browserCohortBucket(id: string): number {
-  return createHash('sha256')
-    .update(`kilo-web browser cohort v1:${id}`)
-    .digest()
-    .readUInt32BE(0) % 100;
+  return (
+    createHash('sha256').update(`kilo-web browser cohort v1:${id}`).digest().readUInt32BE(0) % 100
+  );
 }
 
 function cohortCookie(secure: boolean, id: string): string {

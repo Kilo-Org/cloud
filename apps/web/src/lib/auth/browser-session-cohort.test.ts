@@ -25,7 +25,7 @@ function stage(value?: string) {
 function idInBucket(canary: boolean): string {
   for (let counter = 0; ; counter += 1) {
     const id = createHash('sha256').update(`browser-${counter}`).digest('base64url');
-    if ((browserCohortBucket(id) < 10) === canary) return id;
+    if (browserCohortBucket(id) < 10 === canary) return id;
   }
 }
 
@@ -41,9 +41,9 @@ test('a stage needs both switches and only accepts the three rollout values', ()
   expect(stage('staff')).toBe('staff');
   expect(stage('canary')).toBe('canary');
   expect(stage('all')).toBe('all');
-  expect(
-    browserSessionCohortStage({ UTS_BROWSER_SESSIONS: 'on', VERCEL_ENV: 'preview' })
-  ).toBe('off');
+  expect(browserSessionCohortStage({ UTS_BROWSER_SESSIONS: 'on', VERCEL_ENV: 'preview' })).toBe(
+    'off'
+  );
 });
 
 test('the bucket is stable, bounded and differs across browsers', () => {
@@ -159,21 +159,30 @@ test('a launch proof round-trips and binds id, subject and return path', () => {
   const header = minted.slice(0, minted.indexOf(';'));
   const [name, value] = header.split('=');
   expect(name).toBe(launchName);
+  expect(readBrowserCohortLaunch({ secure: SECURE, secret: SECRET, cookieHeader: header })).toEqual(
+    {
+      cohortId,
+      subject: null,
+      returnPath: '/users/after-sign-in?callbackPath=%2Fprofile',
+    }
+  );
   expect(
-    readBrowserCohortLaunch({ secure: SECURE, secret: SECRET, cookieHeader: header })
-  ).toEqual({
-    cohortId,
-    subject: null,
-    returnPath: '/users/after-sign-in?callbackPath=%2Fprofile',
-  });
-  expect(
-    readBrowserCohortLaunch({ secure: SECURE, secret: SECRET, cookieHeader: header, now: Date.now() + 601_000 })
+    readBrowserCohortLaunch({
+      secure: SECURE,
+      secret: SECRET,
+      cookieHeader: header,
+      now: Date.now() + 601_000,
+    })
   ).toBeNull();
   expect(
     readBrowserCohortLaunch({ secure: SECURE, secret: 'another-secret', cookieHeader: header })
   ).toBeNull();
   expect(
-    readBrowserCohortLaunch({ secure: SECURE, secret: SECRET, cookieHeader: `${header}; ${header}` })
+    readBrowserCohortLaunch({
+      secure: SECURE,
+      secret: SECRET,
+      cookieHeader: `${header}; ${header}`,
+    })
   ).toBeNull();
   const [, signature] = value.split('.');
   const tampered = Buffer.from(

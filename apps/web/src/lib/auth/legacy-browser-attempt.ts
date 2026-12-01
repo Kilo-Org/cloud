@@ -523,7 +523,8 @@ async function runLegacyBrowserAttempt(
         const signup = returned?.get('signup') === 'true';
         // A device request and a pending link continue work the visitor already started, and an
         // organization's SSO entry must keep its connection: all stay on the route that serves them.
-        const deviceConfirmation = returned?.get('callbackPath')?.startsWith('/device-auth') === true;
+        const deviceConfirmation =
+          returned?.get('callbackPath')?.startsWith('/device-auth') === true;
         const pendingLink = cookieValues(cookieHeader, PENDING_LINK_COOKIE).length > 0;
         if (
           stage !== 'off' &&

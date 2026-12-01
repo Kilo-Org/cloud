@@ -588,7 +588,7 @@ test.each([true, false])(
 const cohortId = (inside: boolean) => {
   for (let counter = 0; ; counter += 1) {
     const id = createHash('sha256').update(`cohort-${counter}`).digest('base64url');
-    if ((browserCohortBucket(id) < 10) === inside) return id;
+    if (browserCohortBucket(id) < 10 === inside) return id;
   }
 };
 const cohortCookie = (inside = true) => `${browserCohortCookieName(true)}=${cohortId(inside)}`;
@@ -641,9 +641,9 @@ test('a canary browser keeps its stable bucket and pins the legacy route before 
     'issue',
     cohortCookie(false)
   );
-  expect(outside.headers.getSetCookie().some(value => value.startsWith('__Host-kilo-web-cohort='))).toBe(
-    false
-  );
+  expect(
+    outside.headers.getSetCookie().some(value => value.startsWith('__Host-kilo-web-cohort='))
+  ).toBe(false);
   expect([...stored.values()].map(row => row.facts)).toEqual([
     expect.objectContaining({ provider: 'github', cohort: 'legacy' }),
   ]);

@@ -720,7 +720,8 @@ export type Env = {
   WORKSPACE_SNAPSHOT_IDS?: string;
   /**
    * Comma-separated user or paying organization IDs whose sandboxes require the runtime proxy
-   * origin proof; `*` includes everyone. Empty or unset enforces nothing.
+   * origin proof. `*` includes all owners on providers whose egress adds the proof.
+   * Empty or unset enforces nothing.
    */
   RUNTIME_PROXY_ORIGIN_ENFORCE_IDS?: string;
   /** R2 endpoint for S3-compatible API access (presigned URL generation) */

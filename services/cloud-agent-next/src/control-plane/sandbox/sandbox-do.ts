@@ -5994,6 +5994,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         userId: (await this.requireOwner()) ?? undefined,
         orgId: payer?.type === 'org' ? payer.id : pin?.byoc?.organizationId,
       },
+      provider: this.currentProvider(),
       allocationId,
       outboundId: this.outboundContainerIdFor(),
       presented: proof,

@@ -2095,16 +2095,18 @@ served it. A socket reconnect on the same wrapper keeps the handle valid; alloca
 replacement and authorization revocation invalidate it. Renewal checks current principal and
 organization membership bindings and never extends the delegation lifetime.
 
-A contained handle is also bound to the sandbox egress that sends it. The platform adds
+A contained handle can also be bound to the sandbox egress that sends it. The platform adds
 `x-kilo-runtime-proxy-origin`, an HMAC of the sandbox egress ID, outside the sandbox. The
 Containers outbound handler sets it on facade API requests and Session Sync `/v1/` requests,
 and replaces any value from the sandbox. On Vercel, each runtime-proxy injection rule injects
 it with the handle, including Session Sync. Session Sync forwards the proof through its
 authorization binding to the same Sandbox DO check. The Sandbox
 DO denies a handle without its own proof, so a copied handle fails from another host or through
-another sandbox. The check applies only when `RUNTIME_PROXY_ORIGIN_ENFORCE_IDS` lists the sandbox
-owner's user ID or the paying organization ID (the Containers billing payer or the Vercel BYOC
-organization); `*` enforces for everyone, and empty or unset enforces nothing. The Sandbox DO reads
+another sandbox. The check applies only to providers whose platform egress adds the proof.
+AWS BYOC retains its existing authorization checks until its egress adds the proof.
+`RUNTIME_PROXY_ORIGIN_ENFORCE_IDS` lists the sandbox owner's user ID or the paying organization ID
+(the Containers billing payer or the Vercel BYOC organization). `*` covers every owner on
+Cloudflare Containers and Vercel. Empty or unset enforces nothing. The Sandbox DO reads
 the list on each request, so removing an ID stops enforcement at once, also for running
 allocations. Allocations that started before this check are exempt until they stop. A local
 HTTP development facade (`http://host.docker.internal:<port>`) is also exempt: local workerd
@@ -2979,10 +2981,10 @@ before merging the enforcement release. A PR merge alone is not the deployment g
    it calls the authorization binding, so its deployment order does not matter.
 2. **Enforcement:** Deploy Session Sync proof forwarding before Cloud Agent.
    Cloud Agent then marks new allocations and requires their platform proof
-   for owners in `RUNTIME_PROXY_ORIGIN_ENFORCE_IDS`. Existing allocations remain
-   exempt until they stop. Production `wrangler.jsonc` does not set the list, so
-   the release enforces nothing until an operator sets it. Enroll a test user or
-   organization first, then set `*`.
+   for owners in `RUNTIME_PROXY_ORIGIN_ENFORCE_IDS` on providers whose egress adds it.
+   Existing allocations remain exempt until they stop. Production `wrangler.jsonc`
+   does not set the list, so the release enforces nothing until an operator sets it.
+   Enroll a test user or organization first, then set `*`.
 
 Before the enforcement release, verify that every active Cloud Agent version has
 the compatibility readers and outbound proof injection. Search Worker logs for

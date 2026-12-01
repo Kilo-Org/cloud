@@ -18,6 +18,30 @@ function memoryStorage() {
 }
 
 describe('runtimeProxyOriginAdmitted', () => {
+  it.each([
+    ['cloudflare-containers', false],
+    ['vercel', false],
+    ['aws', true],
+    ['cloudflare', true],
+  ] as const)(
+    'checks %s egress capability under wildcard enforcement',
+    async (provider, allowed) => {
+      const storage = memoryStorage();
+      markRuntimeProxyOriginAllocation(storage, 'alloc-1');
+      expect(
+        await runtimeProxyOriginAdmitted({
+          storage,
+          env,
+          owner,
+          provider,
+          allocationId: 'alloc-1',
+          outboundId: 'egress-1',
+          presented: undefined,
+        })
+      ).toBe(allowed);
+    }
+  );
+
   it('requires this egress proof for an allocation that started with origin proofs', async () => {
     const storage = memoryStorage();
     markRuntimeProxyOriginAllocation(storage, 'alloc-1');
@@ -28,6 +52,7 @@ describe('runtimeProxyOriginAdmitted', () => {
         storage,
         env,
         owner,
+        provider: 'cloudflare-containers',
         allocationId: 'alloc-1',
         outboundId: 'egress-1',
         presented,
@@ -45,6 +70,7 @@ describe('runtimeProxyOriginAdmitted', () => {
         storage,
         env,
         owner,
+        provider: 'cloudflare-containers',
         allocationId,
         outboundId,
         presented: undefined,
@@ -66,6 +92,7 @@ describe('runtimeProxyOriginAdmitted', () => {
         storage,
         env: { ...env, WORKER_URL: workerUrl },
         owner,
+        provider: 'cloudflare-containers',
         allocationId: 'alloc-1',
         outboundId: 'egress-1',
         presented: undefined,
@@ -87,6 +114,7 @@ describe('runtimeProxyOriginAdmitted', () => {
         storage,
         env: { ...env, RUNTIME_PROXY_ORIGIN_ENFORCE_IDS: ids },
         owner: candidate,
+        provider: 'cloudflare-containers',
         allocationId: 'alloc-1',
         outboundId: 'egress-1',
         presented: undefined,

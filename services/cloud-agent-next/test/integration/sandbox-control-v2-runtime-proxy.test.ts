@@ -59,6 +59,7 @@ const sessions = (env as unknown as { SANDBOX_SESSION: SessionNamespace }).SANDB
 
 const USER_ID = 'user_123';
 const ORG_ID = '11111111-1111-4111-8111-111111111111';
+const BYOC = { organizationId: ORG_ID, credentialId: '22222222-2222-4222-8222-222222222222' };
 const WORKER_URL = 'https://control.test';
 const SECRET = env.NEXTAUTH_SECRET as string;
 const FACADE_BASE = runtimeCredentialProxyFacadeBaseUrl(WORKER_URL);
@@ -140,6 +141,9 @@ function metadata(input: {
       branchName: 'kilo/test-branch',
       sandboxId: input.sandboxId,
       sandboxProvider: input.provider ?? 'vercel',
+      ...(input.provider === 'aws'
+        ? { sandboxProviderBinding: { kind: 'aws', source: { kind: 'byoc', ...BYOC } } }
+        : {}),
     },
     lifecycle: { version: 1, timestamp: 1 },
   });
@@ -253,6 +257,7 @@ async function createVercelSession(input: {
   encryptedSecrets?: Record<string, unknown>;
   billing?: Record<string, unknown>;
 }): Promise<DurableObjectStub<SandboxSessionV2>> {
+  const provider = input.provider ?? 'vercel';
   const sessionStub = sessions.getByName(sessionDoName(USER_ID, input.sessionId));
   await runInDurableObject(sessionStub, instance => {
     instance.env.WORKER_URL = WORKER_URL;
@@ -263,22 +268,15 @@ async function createVercelSession(input: {
       kiloSessionIdValue: input.kiloId,
       sandboxId: input.sandboxId,
       kiloToken: input.kiloToken,
-      provider: input.provider,
+      provider,
       worktreeId: input.worktreeId,
       encryptedSecrets: input.encryptedSecrets,
     }),
     message: promptPayload(messageId()),
     sandboxSelection: {
-      provider: input.provider ?? 'vercel',
+      provider,
       ...(input.billing ? { billing: input.billing } : {}),
-      ...((input.provider ?? 'vercel') === 'vercel'
-        ? {
-            byoc: {
-              organizationId: ORG_ID,
-              credentialId: '22222222-2222-4222-8222-222222222222',
-            },
-          }
-        : {}),
+      ...(provider === 'vercel' || provider === 'aws' ? { byoc: BYOC } : {}),
       ...(input.contained === undefined
         ? {}
         : {
@@ -1471,6 +1469,46 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       expect(await sync.authorizeUpload(upload)).toMatchObject({ userID: USER_ID });
     }
   );
+
+  it('serves an AWS BYOC runtime handle without proof under wildcard enforcement', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = await generateSandboxId(sessionId);
+    const provider = createProvider();
+    const sandbox = await installSandbox(sandboxId, provider);
+    const { seal, token } = await sealedRuntimeAuthorization(sessionId);
+    const session = await createVercelSession({
+      sessionId,
+      kiloId: kiloSessionId(),
+      sandboxId,
+      kiloToken: token,
+      seal,
+      provider: 'aws',
+      contained: true,
+    });
+    await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+    const { credential, allocationId } = launchIdentity(provider);
+    const wrapper = await FakeWrapper.connect({ sandboxId, credential });
+    await wrapper.hello({ wrapperId: 'wr_1', allocationId });
+    const frame = await wrapper.next();
+    if (frame?.type !== 'session.prepare' || !frame.credentials?.proxy?.handle)
+      throw new Error('Expected session.prepare with a runtime proxy handle');
+
+    await runInDurableObject(sandbox, instance => {
+      expect(instance['env'].RUNTIME_PROXY_ORIGIN_ENFORCE_IDS).toBe('*');
+      expect(instance.ctx.storage.kv.get(RUNTIME_PROXY_ORIGIN_ALLOCATION_KEY)).toBe(allocationId);
+    });
+    const handle = frame.credentials.proxy.handle;
+    await expect(session.resolveRuntimeCredentialProxyGrant(handle)).resolves.toMatchObject({
+      runtimeAuthorization: { userId: USER_ID, resourceId: sessionId },
+    });
+    const sync = new SessionSyncAuthorization(createExecutionContext(), env as Env);
+    await expect(
+      sync.authorizeUpload({ handle, sessionID: frame.spec.kiloSessionId })
+    ).resolves.toMatchObject({
+      userID: USER_ID,
+      organizationID: ORG_ID,
+    });
+  });
 
   it('delivers a private scoped MCP grant separately from model aliases and never in launch env or persisted route specs', async () => {
     const sessionId = newSessionId();

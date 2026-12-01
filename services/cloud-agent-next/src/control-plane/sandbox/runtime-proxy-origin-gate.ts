@@ -6,6 +6,7 @@ import {
 import { runtimeProxyOriginProof } from '../../runtime-credential-proxy-origin.js';
 import { isOrgInList } from '../../sandbox-id.js';
 import type { CloudAgentNextSecretsEnv } from '../../secrets.js';
+import { PROVIDER_DESCRIPTORS, type AgentSandboxProvider } from '../../shared/sandbox-provider.js';
 import { constantTimeEqual } from './accepted-handles.js';
 
 /**
@@ -45,13 +46,6 @@ function isLocalFacade(workerUrl: string | undefined): boolean {
   return url.protocol === 'http:' && isLocalFacadeUrl(url);
 }
 
-/**
- * Whether a runtime credential proxy request came through this sandbox's
- * egress. Only an owner in `RUNTIME_PROXY_ORIGIN_ENFORCE_IDS` (`*` for
- * everyone) needs a proof. Without containment, or with a local facade, no
- * platform egress adds a proof, so nothing is required. Otherwise a missing or
- * wrong proof fails closed.
- */
 export async function runtimeProxyOriginAdmitted(input: {
   storage: OriginStorage;
   env: CloudAgentNextSecretsEnv & {
@@ -60,10 +54,12 @@ export async function runtimeProxyOriginAdmitted(input: {
   };
   ctx?: SecretsExecutionContext;
   owner: RuntimeProxyOriginOwner;
+  provider: AgentSandboxProvider;
   allocationId: string;
   outboundId: string | null;
   presented: string | undefined;
 }): Promise<boolean> {
+  if (!PROVIDER_DESCRIPTORS[input.provider].addsRuntimeProxyOriginProof) return true;
   const enforceIds = input.env.RUNTIME_PROXY_ORIGIN_ENFORCE_IDS;
   const enforced =
     isOrgInList(enforceIds, input.owner.userId) || isOrgInList(enforceIds, input.owner.orgId);

@@ -1,4 +1,3 @@
-import { withDORetry } from '@kilocode/worker-utils';
 import {
   LEASE_GRANT_MAX_TTL_SECONDS,
   LEASE_MIN_TTL_SECONDS,
@@ -55,8 +54,8 @@ import {
 import * as schema from '../db/lease-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { InfisicalClient, type DynamicSecretRef } from '../infisical/client';
+import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { sweepReplica, type ReplicaSweep } from '../leases/replica-sweep';
-import { getSignerStub } from './stubs';
 
 type LeaseDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type LeaseRow = typeof schema.lease.$inferSelect;
@@ -213,13 +212,7 @@ export class LeaseDO extends DurableObject<Env> {
     this.#db = drizzle(ctx.storage, { schema });
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     this.#stream = `sts:${config.environment}:leases`;
-    this.#client = new InfisicalClient(config.manager, () =>
-      withDORetry(
-        () => getSignerStub(env, config),
-        stub => stub.signManagerToken(),
-        'sts.signManagerToken'
-      )
-    );
+    this.#client = new InfisicalClient(config.manager, () => signManagerAssertion(env, config));
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.#db, migrations);
     });

@@ -44,9 +44,10 @@ import {
   type DeployTokenRevokeOutcome,
   type DeployTokenRevokeRequest,
 } from '../../src/dos/DeployTokenDO';
-import { getDenialStub, getDeployTokenStub, getSignerStub } from '../../src/dos/stubs';
+import { getDenialStub, getDeployTokenStub } from '../../src/dos/stubs';
 import { handleRequest } from '../../src/http';
 import { InfisicalClient } from '../../src/infisical/client';
+import { signManagerAssertion } from '../../src/infisical/sign-manager-assertion';
 import { loadPolicies } from '../../src/policy/load';
 import type { CloudflareDeployGrant } from '../../src/policy/schema';
 import type { MintAuthority } from '../../src/tokens/mint';
@@ -885,12 +886,12 @@ describe('mint', () => {
     );
   });
 
-  it('recovers a retryable manager signer failure on a fresh stub in the original deploy mint', async () => {
+  it('recovers a lost manager assertion response on a fresh stub in the original deploy mint', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { namespace, attempts } = failManagerSigning(
-      Object.assign(new Error('signer reset'), { retryable: true }),
-      1
+    const { namespace, attempts, signedAssertions, legacySign } = failManagerSigning(
+      Object.assign(new Error('signer reply lost'), { retryable: true }),
+      { failures: 1, timing: 'after-signing' }
     );
     const result = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
       new DeployTokenDO(state, { ...env, STS_SIGNER_DO: namespace }).mint({
@@ -903,7 +904,10 @@ describe('mint', () => {
 
     expect(result).toMatchObject({ status: 'minted' });
     expect(attempts).toHaveLength(2);
-    expect(attempts[1]).not.toBe(attempts[0]);
+    expect(attempts[1]?.stub).not.toBe(attempts[0]?.stub);
+    expect(attempts[1]?.identity).toEqual(attempts[0]?.identity);
+    expect(signedAssertions).toHaveLength(2);
+    expect(legacySign).not.toHaveBeenCalled();
     expect(cloudflare.creates()).toHaveLength(1);
     expect((await tokenEvents()).map(event => event.type)).toEqual([
       'ai.kilo.sts.deploy_token.minted',
@@ -923,9 +927,9 @@ describe('mint', () => {
     expect(cloudflare.creates()).toHaveLength(2);
     const grant = authority.policies.get('staging', 'ci-deploy-runs')?.dynamic[0];
     if (grant?.grant !== 'cloudflare-deploy') throw new Error('no run grant');
-    const { namespace, attempts } = failManagerSigning(
+    const { namespace, attempts, signedAssertions, legacySign } = failManagerSigning(
       Object.assign(new Error('signer failed'), { retryable: true, overloaded }),
-      tries
+      { failures: tries, timing: 'before-dispatch' }
     );
     // Use a cold client so the existing minting-credential and login caches cannot mask the fault.
     const failed = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
@@ -945,7 +949,12 @@ describe('mint', () => {
       retryAfterSeconds: DEPLOY_TOKEN_RETRY_AFTER_SECONDS,
     });
     expect(attempts).toHaveLength(tries);
-    expect(new Set(attempts).size).toBe(tries);
+    expect(new Set(attempts.map(({ stub }) => stub)).size).toBe(tries);
+    for (const { identity } of attempts.slice(1)) {
+      expect(identity).toEqual(attempts[0]?.identity);
+    }
+    expect(signedAssertions).toHaveLength(0);
+    expect(legacySign).not.toHaveBeenCalled();
     expect(cloudflare.creates()).toHaveLength(2);
     // The reservation was given back: the failed attempt left no row for the run.
     expect(
@@ -2526,9 +2535,7 @@ describe('minting folder', () => {
         ],
       });
     });
-    const client = new InfisicalClient(config.manager, async () => {
-      return await getSignerStub(env, config).signManagerToken();
-    });
+    const client = new InfisicalClient(config.manager, () => signManagerAssertion(env, config));
     const folder = await client.readFolder('/ci', null);
     expect(folder).toMatchObject({ status: 'fresh', hidden: 0 });
     if (folder.status !== 'fresh') throw new Error('expected a read');

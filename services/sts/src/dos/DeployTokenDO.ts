@@ -1,4 +1,3 @@
-import { withDORetry } from '@kilocode/worker-utils';
 import {
   CLOUDFLARE_DEPLOY_MAX_TTL_SECONDS,
   CloudflareTokenIdSchema,
@@ -67,8 +66,8 @@ import * as schema from '../db/deploy-token-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { GithubRunSchema } from '../identity/verify';
 import { InfisicalClient } from '../infisical/client';
+import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { CloudflareDeployGrantSchema, type CloudflareDeployGrant } from '../policy/schema';
-import { getSignerStub } from './stubs';
 
 type DeployTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type DeployTokenRow = typeof schema.deployToken.$inferSelect;
@@ -322,13 +321,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     this.#db = drizzle(ctx.storage, { schema });
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     this.#stream = `sts:${config.environment}:deploy-tokens`;
-    this.#manager = new InfisicalClient(config.manager, () =>
-      withDORetry(
-        () => getSignerStub(env, config),
-        stub => stub.signManagerToken(),
-        'sts.signManagerToken'
-      )
-    );
+    this.#manager = new InfisicalClient(config.manager, () => signManagerAssertion(env, config));
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.#db, migrations);
       const hold = this.#db

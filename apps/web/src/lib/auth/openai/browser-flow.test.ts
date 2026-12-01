@@ -772,6 +772,7 @@ test.each([
         display_name: null,
         hosted_domain: null,
         created_at: '',
+        uts_import_proof: null,
       },
     ]);
   if (fault === 'ownership race at link write')

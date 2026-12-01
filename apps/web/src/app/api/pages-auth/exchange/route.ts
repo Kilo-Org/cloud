@@ -17,6 +17,8 @@ import { PAGES_DEV_AUDIENCE } from '@kilocode/worker-utils/internal-service-toke
 import { isPagesAuthClient } from '@/lib/pages-auth/pages-auth-clients';
 import { PAGES_AUTH_STATE_PATTERN, verifyPagesAuthCode } from '@/lib/pages-auth/pages-auth-code';
 import { verifyPagesDevUtsToken } from '@/lib/pages-auth/pages-auth-uts';
+import { pagesDirectoryCapabilities } from '@/lib/pages-auth/pages-directory';
+import { createPagesMemberSearchProof } from '@/lib/pages-auth/pages-member-search-proof';
 import { getUserAuthProviders } from '@/lib/user';
 import { hasVerifiedPrimaryAddress } from '@/lib/user/verified-address';
 
@@ -102,7 +104,15 @@ async function userIdFromPagesToken(token: string, audience: string): Promise<st
  *
  * The answer is identity only, and no Kilo token is issued:
  *
- *     { "user": { "id", "name", "verified_email"? }, "organizations": [...] }
+ *     { "user": { "id", "name", "verified_email"? }, "organizations": [...],
+ *       "directory": { "capabilities": [...] }, "member_search_proof"? }
+ *
+ * `directory.capabilities` names what Pages may ask Kilo about people
+ * (`pagesDirectoryCapabilities`). `member_search_proof` is present only when
+ * `member_search` is listed. Pages sends it to
+ * `POST /api/pages-auth/organization-members` to search on this person's
+ * behalf. It is bound to this deployment and person, and good for one Pages
+ * session.
  *
  * `verified_email` is the account's primary address, present only when a
  * sign-in method that verifies addresses carries it
@@ -111,11 +121,12 @@ async function userIdFromPagesToken(token: string, audience: string): Promise<st
  * address. An account with no provider rows has no proof, so it gets no key.
  * The address is in the response body only; nothing here logs it.
  *
- * A caller that is not a configured deployment gets 401 before the code or
- * token is checked. A code that is forged, stale, or minted for another
- * deployment or another `state` gets 400 `invalid_code`. Legacy token refusals are 400
- * `invalid_token`; the UTS exchange keeps the verifier's error response. A body with both or
- * neither of `code` and `token` gets 400 `invalid_request`.
+ * Each status has one meaning, and Pages reads the status to decide what failed. A caller that is
+ * not a configured deployment gets 401 `invalid_client` before the code or token is checked; no
+ * other answer is a 401. A code that is forged, stale, or minted for another deployment or another
+ * `state` gets 400 `invalid_code`. A token refused for any reason, legacy or UTS, gets 400
+ * `invalid_token`. A UTS check that can't run right now gets 503 `temporarily_unavailable` with
+ * `Retry-After`. A body with both or neither of `code` and `token` gets 400 `invalid_request`.
  *
  * The account is read again, since the code was minted up to a minute ago and a
  * token up to five: one that no longer exists, is blocked, or is on a
@@ -143,7 +154,16 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
       audience === PAGES_DEV_AUDIENCE && process.env.PAGES_DEV_UTS_AUTH === 'true'
         ? await verifyPagesDevUtsToken(exchange.token)
         : null;
-    if (uts?.kind === 'refused') return uts.response;
+    if (uts?.kind === 'invalid') return refuse(400, 'invalid_token');
+    if (uts?.kind === 'unavailable') {
+      return NextResponse.json(
+        { error: 'temporarily_unavailable' },
+        {
+          status: 503,
+          headers: { 'Cache-Control': 'no-store', 'Retry-After': String(uts.retryAfterSeconds) },
+        }
+      );
+    }
     const tokenUserId =
       uts?.kind === 'user' ? uts.userId : await userIdFromPagesToken(exchange.token, audience);
     if (!tokenUserId) return refuse(400, 'invalid_token');
@@ -169,6 +189,10 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
     getUserAuthProviders(user.id),
   ]);
   const verified = hasVerifiedPrimaryAddress(user.google_user_email, providers);
+  const capabilities = pagesDirectoryCapabilities();
+  const memberSearchProof = capabilities.includes('member_search')
+    ? await createPagesMemberSearchProof({ userId: user.id, audience })
+    : null;
 
   return NextResponse.json(
     {
@@ -178,6 +202,8 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
         ...(verified ? { verified_email: user.google_user_email } : {}),
       },
       organizations,
+      directory: { capabilities },
+      ...(memberSearchProof === null ? {} : { member_search_proof: memberSearchProof }),
     },
     { headers: { 'Cache-Control': 'no-store' } }
   );

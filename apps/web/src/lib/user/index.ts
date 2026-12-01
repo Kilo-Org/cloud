@@ -123,6 +123,7 @@ import {
   github_app_installations,
   provider_oauth_attempts,
   pending_auth_links,
+  uts_auth_import_handoffs,
   model_eval_ingestions,
   stripe_dispute_actions,
   stripe_dispute_cases,
@@ -1433,6 +1434,7 @@ export async function anonymizeCloudUserData(
     .where(eq(user_auth_provider.kilo_user_id, userId))
     .returning({ email: user_auth_provider.email });
   await tx.delete(pending_auth_links).where(eq(pending_auth_links.kilo_user_id, userId));
+  await tx.delete(uts_auth_import_handoffs).where(eq(uts_auth_import_handoffs.user_id, userId));
   await tx.execute(sql`
     INSERT INTO user_data_export_object_deletions (object_key, multipart_upload_id, available_at)
     SELECT COALESCE(r2_object_key, 'exports/' || id::text || '/kilo-data-export.jsonl.gz'),
@@ -2603,7 +2605,16 @@ type LinkAuthErrors = 'ACCOUNT-ALREADY-LINKED' | 'PROVIDER-ALREADY-LINKED' | 'LI
 /** `linkedAt` is when the link row was written, or null when the identical account was already linked. */
 export type LinkAuthProviderResult = Result<{ linkedAt: string | null }, LinkAuthErrors>;
 
-export type AuthProviderLinking = Omit<UserAuthProvider, 'created_at'>;
+export type AuthProviderLinking = Pick<
+  UserAuthProvider,
+  | 'kilo_user_id'
+  | 'provider'
+  | 'provider_account_id'
+  | 'email'
+  | 'avatar_url'
+  | 'display_name'
+  | 'hosted_domain'
+>;
 
 export async function linkAuthProviderToUser(
   authProviderData: AuthProviderLinking

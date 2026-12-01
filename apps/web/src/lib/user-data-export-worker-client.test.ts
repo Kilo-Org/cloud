@@ -72,29 +72,32 @@ describe('user data export Worker client', () => {
     expect(response?.status).toBe(202);
   });
 
-  it.each(['dispatch', 'download'] as const)('sends a separate STS proof for %s', async operation => {
-    jest.replaceProperty(process, 'env', {
-      ...process.env,
-      VERCEL_ENV: undefined,
-      VERCEL_TARGET_ENV: undefined,
-      USER_DATA_EXPORT_SENDER_AUTH: 'sts',
-    });
-    const serviceProof = 'synthetic-service-proof';
-    mockMint.mockResolvedValue({ kind: 'token', token: serviceProof });
-    const fetchImpl = jest.fn().mockResolvedValue(new Response(null, { status: 202 }));
-    await __test__.postExportWorker(`/internal/exports/${operation}`, 'user-id', {}, fetchImpl);
+  it.each(['dispatch', 'download'] as const)(
+    'sends a separate STS proof for %s',
+    async operation => {
+      jest.replaceProperty(process, 'env', {
+        ...process.env,
+        VERCEL_ENV: undefined,
+        VERCEL_TARGET_ENV: undefined,
+        USER_DATA_EXPORT_SENDER_AUTH: 'sts',
+      });
+      const serviceProof = 'synthetic-service-proof';
+      mockMint.mockResolvedValue({ kind: 'token', token: serviceProof });
+      const fetchImpl = jest.fn().mockResolvedValue(new Response(null, { status: 202 }));
+      await __test__.postExportWorker(`/internal/exports/${operation}`, 'user-id', {}, fetchImpl);
 
-    expect(mockMint).toHaveBeenCalledWith('development', {
-      audience: 'user-data-export',
-      scope: `user-data-export:internal.${operation}`,
-    });
-    const request = fetchImpl.mock.calls[0]?.[1] as RequestInit | undefined;
-    const headers = new Headers(request?.headers);
-    expect(headers.get(INTERNAL_SERVICE_AUTHORIZATION_HEADER)).toBe(`Bearer ${serviceProof}`);
-    expect(headers.get('x-internal-api-key')).toBeNull();
-    const bearer = headers.get('authorization')?.slice(7) ?? '';
-    expect(jwt.decode(bearer)).toMatchObject({ aud: 'user-data-export', kiloUserId: 'user-id' });
-  });
+      expect(mockMint).toHaveBeenCalledWith('development', {
+        audience: 'user-data-export',
+        scope: `user-data-export:internal.${operation}`,
+      });
+      const request = fetchImpl.mock.calls[0]?.[1] as RequestInit | undefined;
+      const headers = new Headers(request?.headers);
+      expect(headers.get(INTERNAL_SERVICE_AUTHORIZATION_HEADER)).toBe(`Bearer ${serviceProof}`);
+      expect(headers.get('x-internal-api-key')).toBeNull();
+      const bearer = headers.get('authorization')?.slice(7) ?? '';
+      expect(jwt.decode(bearer)).toMatchObject({ aud: 'user-data-export', kiloUserId: 'user-id' });
+    }
+  );
 
   it('does not send a legacy credential when STS cannot mint', async () => {
     jest.replaceProperty(process, 'env', {

@@ -258,7 +258,9 @@ describe('export service and user credentials', () => {
     }
 
     const fetchKeys = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
-      if (String(input instanceof Request ? input.url : input) !== `${issuer}/.well-known/jwks.json`) {
+      if (
+        String(input instanceof Request ? input.url : input) !== `${issuer}/.well-known/jwks.json`
+      ) {
         return unexpectedBindingCall();
       }
       return Response.json(keySet);

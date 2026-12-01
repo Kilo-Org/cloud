@@ -170,7 +170,8 @@ export type ExportEnv = UserDataExportSecretsEnv & {
   WORKER_ENV?: string;
   /** The UTS feed Worker's `FeedReader` entrypoint; absent until that Worker is deployed. */
   UTS_FEED?: UtsFeedBinding;
-} & WebInternalAuthEnv & InternalReceiverEnv;
+} & WebInternalAuthEnv &
+  InternalReceiverEnv;
 
 function objectKey(exportId: string): string {
   return `exports/${exportId}/kilo-data-export.jsonl.gz`;

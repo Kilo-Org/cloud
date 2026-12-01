@@ -145,9 +145,15 @@ async function authenticatedUserId(
       }
       if ((await checkLegacy()) !== null) return { status: 'unauthorized' };
     } else {
-      const refusal = await serviceReceiver.admit(request, env, SERVICE_ROUTES[route], checkLegacy, {
-        waitUntil: promise => ctx?.waitUntil(promise),
-      });
+      const refusal = await serviceReceiver.admit(
+        request,
+        env,
+        SERVICE_ROUTES[route],
+        checkLegacy,
+        {
+          waitUntil: promise => ctx?.waitUntil(promise),
+        }
+      );
       if (refusal !== null) {
         return internalApiSecret === undefined
           ? { status: 'refused', response: refusal }

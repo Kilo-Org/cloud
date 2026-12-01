@@ -206,6 +206,79 @@ it.each(['workos', 'openai'] as const)(
   }
 );
 
+it('imports an approved, bound OpenAI method and refuses a mismatched subject', async () => {
+  const user = await insertTestUser({ google_user_email: 'provider-continuity@example.test' });
+  const subject = 'fixture-subject';
+  const accountId = `https://auth.openai.com#${subject}`;
+  const proof = {
+    provider: 'openai',
+    providerAccountId: accountId,
+    subject,
+    issuer: 'https://auth.openai.com',
+    clientId: 'oaiapp_fixture',
+    verifiedEmail: user.google_user_email,
+    observedAt: '2026-01-03T04:05:06.000Z',
+  };
+  await db.insert(user_auth_provider).values({
+    kilo_user_id: user.id,
+    provider: 'openai',
+    provider_account_id: accountId,
+    email: user.google_user_email,
+    avatar_url: '',
+    uts_import_proof: proof,
+  });
+  const names = [
+    'NODE_ENV',
+    'VERCEL',
+    'VERCEL_ENV',
+    'VERCEL_TARGET_ENV',
+    'UTS_ACCOUNT_IMPORT_PROVIDERS',
+    'OPENAI_CLIENT_ID',
+    'UTS_ACCOUNT_IMPORT_OPENAI_CLIENT_ID',
+  ] as const;
+  const saved = names.map(name => [name, process.env[name]] as const);
+  Object.assign(process.env, {
+    NODE_ENV: 'production',
+    VERCEL: '1',
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: 'production',
+    UTS_ACCOUNT_IMPORT_PROVIDERS: 'openai',
+    OPENAI_CLIENT_ID: 'oaiapp_fixture',
+    UTS_ACCOUNT_IMPORT_OPENAI_CLIENT_ID: 'oaiapp_fixture',
+  });
+  try {
+    const source = await loadUtsAccountSnapshot(user.id);
+    expect(source).toMatchObject({
+      outcome: 'snapshot',
+      snapshot: {
+        verified_identities: [
+          {
+            provider: 'openai',
+            provider_subject: subject,
+            verified_email: user.google_user_email,
+          },
+        ],
+      },
+    });
+
+    await db
+      .update(user_auth_provider)
+      .set({ uts_import_proof: { ...proof, subject: 'other-subject' } })
+      .where(eq(user_auth_provider.kilo_user_id, user.id));
+    expect(await loadUtsAccountSnapshot(user.id)).toEqual({
+      outcome: 'unsupported_snapshot',
+      reason: 'subject_mismatch',
+    });
+  } finally {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});
+
 it('requires proof of the exact primary mailbox before importing a Discord account', async () => {
   const user = await insertTestUser({ google_user_email: 'primary+alias@example.test' });
   try {

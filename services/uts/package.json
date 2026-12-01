@@ -10,6 +10,7 @@
     "test:repo": "vitest run --config vitest.node.config.ts --project repo",
     "test:script": "vitest run --config vitest.node.config.ts --project script",
     "test:postgres": "vitest run --config vitest.node.config.ts --project db",
+    "test:issuance-receipts": "tsx scripts/issuance-receipts-e2e.ts",
     "typecheck": "tsgo --noEmit",
     "db:up": "bash scripts/local-db.sh up",
     "db:down": "bash scripts/local-db.sh down",

@@ -2,6 +2,7 @@ import { runInDurableObject } from 'cloudflare:test';
 import { signerOfTokenKid, UtsPublicJwkSchema } from '@kilocode/uts-contracts';
 import { createLocalJWKSet, decodeProtectedHeader, jwtVerify } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SIGNING_CONTINUATION_MS } from '../../src/dos/signing-continuations';
 import { getSignerStub } from '../../src/dos/stubs';
 import type { UtsSignerDO } from '../../src/dos/UtsSignerDO';
 import { SignerStateSchema, type SignerState } from '../../src/keys/lifecycle';
@@ -80,7 +81,7 @@ describe('signer keys', () => {
     }
   });
 
-  it('keeps keys in KV storage and no SQL table', async () => {
+  it('keeps key material in KV, with no signer SQL tables', async () => {
     await published();
     await runInDurableObject(signer(), async (_instance, state) => {
       const tables = state.storage.sql
@@ -192,6 +193,20 @@ describe('RPC surface', () => {
     const stored = await storedState();
     expect(await publishedKids()).toEqual([stored.current.kid, stored.next.kid]);
   });
+
+  it('accepts a committed batch and its continuation over RPC', async () => {
+    const claim = claims();
+    const continuation = {
+      key: crypto.getRandomValues(new Uint8Array(32)),
+      expiresAt: Date.now() + SIGNING_CONTINUATION_MS,
+    };
+    const result = await signer().signCommittedBatch([claim], continuation);
+    try {
+      expect(result).toMatchObject({ status: 'signed', tokens: [expect.any(String)] });
+    } finally {
+      result[Symbol.dispose]?.();
+    }
+  });
 });
 
 describe('signing', () => {
@@ -226,7 +241,7 @@ describe('signing', () => {
     }
   });
 
-  it('signs the claim sets of one mint in one call, in order, under the current kid', async () => {
+  it('keeps the legacy signMany RPC callable on the new signer, with tokens in order', async () => {
     const scopes = ['gateway:models.read', 'gateway:chat.write', 'gateway:usage.read'];
     const result = await signer().signMany(scopes.map(scope => claims({ scope })));
     if (result.status !== 'signed') throw new Error(`not signed: ${result.status}`);
@@ -311,7 +326,189 @@ describe('rotation', () => {
   });
 });
 
+function pauseSigning() {
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const sign = crypto.subtle.sign.bind(crypto.subtle);
+  const spy = vi.spyOn(crypto.subtle, 'sign').mockImplementationOnce(async (...args) => {
+    entered.resolve();
+    await resume.promise;
+    return await sign(...args);
+  });
+  return { entered: entered.promise, release: resume.resolve, spy };
+}
+
+it.each([
+  { operation: 'single', transition: 'remove' },
+  { operation: 'batch', transition: 'remove' },
+  { operation: 'batch', transition: 'rotate' },
+  { operation: 'committed batch', transition: 'remove' },
+] as const)(
+  'rechecks $operation signing after $transition completes during crypto',
+  async ({ operation, transition }) => {
+    const start = await storedState();
+    await runInDurableObject(signer(), async instance => {
+      const { entered, release, spy } = pauseSigning();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(start.next.activatesAt - 1);
+      try {
+        const signing =
+          operation === 'single'
+            ? instance.sign(claims())
+            : operation === 'batch'
+              ? instance.signMany([claims()])
+              : instance.signCommittedBatch([claims()], {
+                  key: crypto.getRandomValues(new Uint8Array(32)),
+                  expiresAt: Date.now() + SIGNING_CONTINUATION_MS,
+                });
+        try {
+          await entered;
+          if (transition === 'remove') {
+            expect(await instance.removeKid(start.current.kid)).toMatchObject({
+              status: 'removed',
+            });
+          } else {
+            clock.mockReturnValue(start.next.activatesAt);
+            await instance.alarm();
+          }
+          const keys = await instance.publicKeys();
+          if (keys.status !== 'ok') throw new Error(`key read answered ${keys.status}`);
+          expect(keys.keys[0].kid).toBe(start.next.kid);
+          const kids = keys.keys.map(key => key.kid);
+          if (transition === 'remove') expect(kids).not.toContain(start.current.kid);
+          else expect(kids).toContain(start.current.kid);
+        } finally {
+          release();
+        }
+        expect(await signing).toMatchObject(
+          transition === 'remove'
+            ? { status: 'unavailable' }
+            : { status: 'signed', kid: start.current.kid }
+        );
+      } finally {
+        spy.mockRestore();
+        clock.mockRestore();
+      }
+    });
+  }
+);
+
+it('returns the winning batch when the first signer RPC overlaps the retry across rotation', async () => {
+  const start = await storedState();
+  const at = start.next.activatesAt;
+  await inObjectAt(at - 1, async instance => {
+    const batch = [claims()];
+    const continuation = {
+      key: crypto.getRandomValues(new Uint8Array(32)),
+      expiresAt: at + SIGNING_CONTINUATION_MS - 1,
+    };
+    const { entered, release, spy } = pauseSigning();
+    try {
+      const first = instance.signCommittedBatch(batch, continuation);
+      await entered;
+      vi.mocked(Date.now).mockReturnValue(at);
+      await instance.alarm();
+      const winner = await instance.signCommittedBatch(batch, continuation);
+      release();
+      expect(winner).toMatchObject({ status: 'signed', kid: start.next.kid });
+      expect(await first).toEqual(winner);
+    } finally {
+      release();
+      spy.mockRestore();
+    }
+  });
+});
+
+it('recovers exactly the same sealed issuance after rotation and restart, but not after removal or expiry', async () => {
+  const start = await storedState();
+  const at = start.next.activatesAt;
+  const batch = await inObjectAt(at - 1, async () => [claims()]);
+  const continuation = {
+    key: crypto.getRandomValues(new Uint8Array(32)),
+    expiresAt: at + SIGNING_CONTINUATION_MS - 1,
+  };
+  const original = await inObjectAt(at - 1, instance =>
+    instance.signCommittedBatch(batch, continuation)
+  );
+  if (original.status !== 'signed') throw new Error(`not signed: ${original.status}`);
+  expect(original.kid).toBe(start.current.kid);
+  const receipt = await runInDurableObject(signer(), (_instance, object) =>
+    object.storage.kv.get<{ iv: ArrayBuffer; ciphertext: ArrayBuffer }>(
+      `signing-receipt:${batch[0].jti}`
+    )
+  );
+  if (receipt === undefined) throw new Error('expected a stored signing receipt');
+  expect(receipt.iv.byteLength).toBe(12);
+  expect(new TextDecoder().decode(receipt.ciphertext)).not.toContain(original.tokens[0]);
+  await alarmAt(at);
+  await restartSigner(SIGNER);
+
+  await inObjectAt(at + 1, async instance => {
+    expect(await instance.signCommittedBatch(batch, continuation)).toEqual(original);
+    expect(
+      await instance.signCommittedBatch([{ ...batch[0], sub: 'changed' }], continuation)
+    ).toEqual({
+      status: 'refused',
+      reason: 'invalid_continuation',
+    });
+    expect(
+      await instance.signCommittedBatch(batch, { ...continuation, key: new Uint8Array(32) })
+    ).toEqual({ status: 'refused', reason: 'invalid_continuation' });
+    expect(await instance.removeKid(original.kid)).toMatchObject({ status: 'removed' });
+    expect(await instance.signCommittedBatch(batch, continuation)).toEqual({
+      status: 'unavailable',
+    });
+  });
+  expect(
+    await inObjectAt(continuation.expiresAt, instance =>
+      instance.signCommittedBatch(batch, continuation)
+    )
+  ).toEqual({ status: 'unavailable' });
+  await alarmAt(continuation.expiresAt);
+  await runInDurableObject(signer(), (_instance, object) => {
+    expect([...object.storage.kv.list({ prefix: 'signing-receipt:' })]).toEqual([]);
+    expect([...object.storage.kv.list({ prefix: 'signing-expiry:' })]).toEqual([]);
+  });
+});
+
 describe('emergency removal', () => {
+  it('does not admit new signatures or stale alarm repairs during a removal', async () => {
+    const start = await storedState();
+    await runInDurableObject(signer(), async (instance, object) => {
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const transaction = object.storage.transaction.bind(object.storage);
+      const pause = vi.spyOn(object.storage, 'transaction').mockImplementationOnce(async work => {
+        entered.resolve();
+        await resume.promise;
+        return await transaction(work);
+      });
+      try {
+        const removal = instance.removeKid(start.current.kid);
+        await entered.promise;
+        const signing = instance.sign(claims());
+        const keys = instance.publicKeys();
+        const repeat = instance.removeKid(start.current.kid);
+        resume.resolve();
+        const [removed, signed, published, repeated] = await Promise.all([
+          removal,
+          signing,
+          keys,
+          repeat,
+        ]);
+        if (removed.status !== 'removed' || published.status !== 'ok') {
+          throw new Error('mutation failed');
+        }
+        expect(signed).toMatchObject({ status: 'signed', kid: start.next.kid });
+        expect(published.keys.map(key => key.kid)).not.toContain(start.current.kid);
+        expect(repeated).toEqual(removed);
+        expect(await object.storage.getAlarm()).toBe(removed.removal.revokeUntil);
+      } finally {
+        resume.resolve();
+        pause.mockRestore();
+      }
+    });
+  });
+
   it('removes the current kid, signs under the published next key, and publishes a new next key', async () => {
     const start = await storedState();
     const result = await signer().removeKid(start.current.kid);
@@ -365,15 +562,31 @@ describe('emergency removal', () => {
 
   it('removes the key once when a retry follows a call that failed on its alarm write', async () => {
     const start = await storedState();
-    // The failed alarm write throws inside the transition, which resets the object.
     await expect(
       runInDurableObject(signer(), async (instance: UtsSignerDO, object) => {
-        vi.spyOn(object.storage, 'setAlarm').mockRejectedValueOnce(new Error('alarm write failed'));
-        await instance.removeKid(start.current.kid);
+        const transaction = object.storage.transaction.bind(object.storage);
+        const inject = vi.spyOn(object.storage, 'transaction').mockImplementationOnce(work =>
+          transaction(async txn => {
+            const fail = vi
+              .spyOn(txn, 'setAlarm')
+              .mockRejectedValueOnce(new Error('alarm write failed'));
+            try {
+              return await work(txn);
+            } finally {
+              fail.mockRestore();
+            }
+          })
+        );
+        try {
+          await instance.removeKid(start.current.kid);
+        } finally {
+          inject.mockRestore();
+        }
       })
     ).rejects.toThrow('alarm write failed');
-    // The key change and its alarm commit together, so the failed call stored nothing.
+    // A failed transaction must not publish a new key or leave one in storage.
     expect(await storedState()).toEqual(start);
+    expect(await publishedKids()).toContain(start.current.kid);
     const retry = await signer().removeKid(start.current.kid);
     if (retry.status !== 'removed') throw new Error(`answered ${retry.status}`);
     const after = await storedState();

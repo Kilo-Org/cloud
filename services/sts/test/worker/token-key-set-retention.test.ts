@@ -1,4 +1,4 @@
-import { createExecutionContext, runInDurableObject } from 'cloudflare:test';
+import { createExecutionContext, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { JWKS_PATH } from '@kilocode/sts-contracts';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -58,7 +58,7 @@ it('keeps the retry backoff when a read arrives after a failed refresh', async (
   vi.spyOn(TokenSignerDO.prototype, 'getJwks').mockRejectedValue(new Error('shard down'));
 
   // The refresh fails: the alarm backs off.
-  await runInDurableObject(keySet(), instance => instance.alarm());
+  expect(await runDurableObjectAlarm(keySet())).toBe(true);
   expect(await storedAlarm()).toBe(refreshAt + TOKEN_KEY_SET_RETRY_MS);
   // A read of the still-fresh document must not pull the alarm back to the passed refresh time.
   expect(await keySet().read([])).toMatchObject({ status: 'ok', stale: false });
@@ -140,7 +140,7 @@ it('keeps the retry backoff across an eviction', async () => {
   const refreshAt = builtAt + TOKEN_JWKS_CACHE_MS - TOKEN_KEY_SET_REFRESH_AHEAD_MS;
   vi.spyOn(Date, 'now').mockReturnValue(refreshAt);
   vi.spyOn(TokenSignerDO.prototype, 'getJwks').mockRejectedValue(new Error('shard down'));
-  await runInDurableObject(keySet(), instance => instance.alarm());
+  expect(await runDurableObjectAlarm(keySet())).toBe(true);
   expect(await storedAlarm()).toBe(refreshAt + TOKEN_KEY_SET_RETRY_MS);
 
   await runInDurableObject(keySet(), (_instance, state) => state.abort('evicted')).catch(

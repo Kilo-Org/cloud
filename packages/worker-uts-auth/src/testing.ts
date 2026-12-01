@@ -90,6 +90,8 @@ export type UtsFixture = {
   calls: { head: number; list: number; bootstrap: number; jwks: number };
   /** While false, every `feed` method answers `unavailable`, as the feed Worker does on failure. */
   setAvailable(available: boolean): void;
+  /** Sets the age of newly signed heads, including the head in the next cold bootstrap. */
+  setHeadAgeSeconds(age: number): void;
   /** A UTS access token signed with the fixture's token key. */
   mint(claims: FixtureClaims): Promise<string>;
   /** The same token, signed with a key the key set does not hold. */
@@ -123,13 +125,14 @@ export async function createUtsFixture(
   const keyAges = { newest: 0, oldest: 0 };
   const calls = { head: 0, list: 0, bootstrap: 0, jwks: 0 };
   let available = true;
+  let headAgeSeconds = 0;
   const unavailable = { status: 'unavailable', retryAfterSeconds: 5 } as const;
 
   const head = () =>
     signJws(
       feedKey,
       { alg: 'EdDSA', typ: 'kilo-feed-head+jwt' },
-      { iat: Math.floor(Date.now() / 1000), list_hash: listHash }
+      { iat: Math.floor(Date.now() / 1000) - headAgeSeconds, list_hash: listHash }
     );
 
   const feed: UtsFeedBinding = {
@@ -178,6 +181,9 @@ export async function createUtsFixture(
     calls,
     setAvailable(value) {
       available = value;
+    },
+    setHeadAgeSeconds(age) {
+      headAgeSeconds = age;
     },
     mint: claims => signJws(tokenKey, header, payload(claims)),
     mintWithUnknownKey: claims => signJws(unknownKey, header, payload(claims)),

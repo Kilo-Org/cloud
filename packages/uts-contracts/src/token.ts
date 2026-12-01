@@ -13,6 +13,17 @@ export const UTS_ACCESS_TOKEN_TYPE = 'at+jwt';
 /** Prefix of a first-party refresh grant (design 5.3), fixed so secret scanners can find one. */
 export const UTS_REFRESH_TOKEN_PREFIX = 'kilo_rt_';
 
+/** Canonical unpadded encodings of the 16-byte grant ID and 32-byte secret. */
+export const FirstPartyRefreshTokenSchema = z
+  .string()
+  .length(UTS_REFRESH_TOKEN_PREFIX.length + 65)
+  .regex(
+    new RegExp(
+      `^${UTS_REFRESH_TOKEN_PREFIX}[A-Za-z0-9_-]{21}[AQgw][A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$`,
+      'u'
+    )
+  );
+
 /** A service that accepts tokens, such as `gateway`: the one value of a token's `aud`. */
 export const UtsAudienceSchema = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/);
 
@@ -25,7 +36,7 @@ export function audienceOfScope(scope: string): string {
 }
 
 /** RFC 8693 `act`: one entry per delegation hop, the outermost entry is the current actor. */
-type Actor = { sub: string; client_id?: string; act?: Actor };
+type Actor = { sub: string; client_id?: string | undefined; act?: Actor | undefined };
 const ActorSchema: z.ZodType<Actor> = z.strictObject({
   sub: z.string().min(1),
   client_id: z.string().min(1).optional(),

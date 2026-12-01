@@ -81,12 +81,27 @@ export type WebClientGrant = (
 /** The home-widget exchange, which src/home-widget/exchange.ts provides. */
 export type HomeWidgetGrant = (request: Request, params: Params) => Promise<Response>;
 
+type CodeAttempt = { flow: 'authorization_code'; refreshKey: string; attemptId: string };
+type CompletionFlow = CodeAttempt | { flow: 'refresh_token' | 'device_code' };
+
+export type MintObservation =
+  | (CodeAttempt & { status: 'not_prepared' })
+  | (CompletionFlow & {
+      status: 'prepared';
+      scopes: readonly string[];
+      returnedRefresh: boolean;
+      time: string;
+    });
+
+export type RecordMintCompletion = (observation: MintObservation) => Promise<void>;
+
 export type TokenDeps = {
   config: UtsConfig;
   grants: GrantsAccess;
   sign: SignerAccess;
   scopes: ScopeRegistry;
   publish: FeedPublish;
+  recordMintCompletion?: RecordMintCompletion;
   /** The device grant, read from the runtime secrets on first use in the request. */
   deviceCodeGrant: () => Promise<DeviceGrantState>;
   /**
@@ -267,19 +282,57 @@ export async function signMinted(
   return { claims, tokens: signed.tokens, nowMs };
 }
 
+async function observeMint(
+  record: RecordMintCompletion,
+  observation: MintObservation
+): Promise<void> {
+  const deadline = Promise.withResolvers<never>();
+  const timer = setTimeout(() => deadline.reject(new Error('receipt deadline')), 500);
+  try {
+    await Promise.race([record(observation), deadline.promise]);
+  } catch {
+    console.error(JSON.stringify({ event: 'uts.credential_issuance.gap', flow: observation.flow }));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Signs the minted tokens and answers the token response. */
 export async function completeMint(
-  deps: Pick<TokenDeps, 'config' | 'sign' | 'scopes'>,
+  deps: Pick<TokenDeps, 'config' | 'sign' | 'scopes' | 'recordMintCompletion'>,
   client: MintClient,
   grantId: string,
   minted: Minted,
-  refresh: { token: string; expiresAt: Date } | null
+  refresh: { token: string; expiresAt: Date } | null,
+  flow: CompletionFlow['flow']
 ): Promise<Response> {
   const signed = await signMinted(deps, client, grantId, minted);
-  if (signed instanceof Response) return signed;
-  return jsonResponse(tokenResponseBody(signed.claims, signed.tokens, refresh, signed.nowMs), 200, {
-    Pragma: 'no-cache',
-  });
+  if (signed instanceof Response) {
+    if (flow === 'authorization_code' && deps.recordMintCompletion !== undefined) {
+      // This is coverage evidence only. No signed response was prepared and no receipt is written.
+      await observeMint(deps.recordMintCompletion, {
+        status: 'not_prepared',
+        flow,
+        refreshKey: grantId,
+        attemptId: minted.tokenIds[0],
+      });
+    }
+    return signed;
+  }
+  const body = tokenResponseBody(signed.claims, signed.tokens, refresh, signed.nowMs);
+  const response = jsonResponse(body, 200, { Pragma: 'no-cache' });
+  if (deps.recordMintCompletion !== undefined) {
+    await observeMint(deps.recordMintCompletion, {
+      status: 'prepared',
+      ...(flow === 'authorization_code'
+        ? { flow, refreshKey: grantId, attemptId: minted.tokenIds[0] }
+        : { flow }),
+      scopes: body.issued_tokens.map(token => token.scope),
+      returnedRefresh: body.refresh_token !== undefined,
+      time: new Date().toISOString(),
+    });
+  }
+  return response;
 }
 
 async function exchangeCode(request: Request, params: Params, deps: TokenDeps): Promise<Response> {
@@ -368,10 +421,14 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
     await deps.publish(result.feedEntries);
     return grantError(result.outcome);
   }
-  return await completeMint(deps, client, grantId, result, {
-    token: refreshToken,
-    expiresAt: result.refreshExpiresAt,
-  });
+  return await completeMint(
+    deps,
+    client,
+    grantId,
+    result,
+    { token: refreshToken, expiresAt: result.refreshExpiresAt },
+    'authorization_code'
+  );
 }
 
 async function refresh(request: Request, params: Params, deps: TokenDeps): Promise<Response> {
@@ -399,7 +456,7 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
       })
     );
     if (result.outcome !== 'issued') return grantError(result.outcome);
-    return await completeMint(deps, client, grantId, result, null);
+    return await completeMint(deps, client, grantId, result, null, 'refresh_token');
   }
 
   const refused = refuseThirdPartyProof(request);
@@ -419,10 +476,14 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
     await deps.publish(result.feedEntries);
     return grantError(result.outcome);
   }
-  return await completeMint(deps, client, result.familyId, result, {
-    token: rotated,
-    expiresAt: result.refreshExpiresAt,
-  });
+  return await completeMint(
+    deps,
+    client,
+    result.familyId,
+    result,
+    { token: rotated, expiresAt: result.refreshExpiresAt },
+    'refresh_token'
+  );
 }
 
 export async function handleToken(request: Request, deps: TokenDeps): Promise<Response> {

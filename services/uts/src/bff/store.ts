@@ -37,6 +37,7 @@ export type WebCodeInput = {
   handleHash: Uint8Array;
   scopes: readonly string[] | null;
   resources: readonly string[] | null;
+  recovery?: { subject: string; freshAfter: Date };
 };
 
 export type WebCodeResult =
@@ -241,21 +242,26 @@ export function identityStoreWebSessions(store: IdentityStore): WebSessionStore 
 
   return {
     async exchangeCode(input) {
+      const values = [
+        input.environment,
+        input.codeHash,
+        input.clientId,
+        input.redirectUri,
+        input.codeChallenge,
+        input.assertion.jkt,
+        input.assertion.jti,
+        input.assertion.expiresAt,
+        input.handleHash,
+        input.scopes,
+        input.resources,
+      ];
       const row = await one(
-        'SELECT * FROM uts.exchange_web_code($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)',
-        [
-          input.environment,
-          input.codeHash,
-          input.clientId,
-          input.redirectUri,
-          input.codeChallenge,
-          input.assertion.jkt,
-          input.assertion.jti,
-          input.assertion.expiresAt,
-          input.handleHash,
-          input.scopes,
-          input.resources,
-        ],
+        input.recovery === undefined
+          ? 'SELECT * FROM uts.exchange_web_code($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)'
+          : 'SELECT * FROM uts.exchange_web_recovery_code($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)',
+        input.recovery === undefined
+          ? values
+          : [...values, input.recovery.subject, input.recovery.freshAfter],
         WebCodeRowSchema
       );
       if (row.outcome !== 'issued') return { outcome: row.outcome };

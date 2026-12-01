@@ -43,8 +43,8 @@
   "services": [
     // STS serves both entry points over the account-internal binding. `props.caller` is what STS
     // authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // kilo-code-review-worker.yaml grants the canonical bundle names and retains the old aliases
-    // for rollback. Status-write token mode is controlled separately.
+    // kilo-code-review-worker.yaml grants only the canonical names. See README.md for the pinned
+    // production rollback version. Status-write token mode is controlled separately.
     {
       "binding": "STS",
       "service": "sts",

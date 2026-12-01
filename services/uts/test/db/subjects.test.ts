@@ -270,8 +270,13 @@ describe('uts.import_account', () => {
       { provider: 'github', added_at: new Date('2024-05-06T07:08:09Z'), sso: false },
       { provider: 'workos', added_at: new Date('2025-05-06T07:08:09Z'), sso: true },
     ]);
-    const passkeys = await owner.query<{ handle: string; gate: string | null; rp_id: string }>(
-      `SELECT encode(user_handle, 'base64') AS handle, gate_pass_id AS gate, rp_id
+    const passkeys = await owner.query<{
+      handle: string;
+      gate: string | null;
+      rp_id: string;
+      aaguid: string | null;
+    }>(
+      `SELECT encode(user_handle, 'base64') AS handle, gate_pass_id AS gate, rp_id, aaguid
        FROM uts.passkey_credentials WHERE account_id = $1`,
       [request.app_user_id]
     );
@@ -280,6 +285,7 @@ describe('uts.import_account', () => {
         handle: Buffer.from(handle, 'base64url').toString('base64'),
         gate: null,
         rp_id: 'localhost',
+        aaguid: null,
       },
     ]);
     const check = identityStoreSsoAuthority(new IdentityStore(app));

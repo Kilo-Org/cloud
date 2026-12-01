@@ -38,7 +38,14 @@ export type ManagerJwks = { keys: ManagerJwk[] };
 const ALGORITHM = 'ES256';
 
 /** Infisical checks the JWT once, at login; a short life limits a leaked login JWT. */
-const LOGIN_JWT_LIFETIME = '2m';
+const LOGIN_JWT_LIFETIME_SECONDS = 120;
+const MAX_ASSERTION_CLOCK_DRIFT_SECONDS = 5;
+
+const ManagerAssertionIdentitySchema = z.strictObject({
+  jti: z.uuid(),
+  issuedAt: z.int().nonnegative(),
+});
+type ManagerAssertionIdentity = z.infer<typeof ManagerAssertionIdentitySchema>;
 
 type SigningState = { key: CryptoKey; kid: string; jwks: ManagerJwks };
 
@@ -54,8 +61,7 @@ const StoredSigningKeySchema = z.strictObject({
 /**
  * Holds the ECDSA P-256 key STS logs in to the manager with (design 4.2, 4.4). The key is generated
  * here and its private half never leaves this object; only the public half is served, at a key-set
- * URL of its own. A stub can call every prototype method, so everything but `signManagerToken` and
- * `getJwks` is ECMAScript-private: no caller reaches the signing key.
+ * URL of its own. Only the signing and JWKS RPCs are public; no caller reaches the signing key.
  */
 export class SignerDO extends DurableObject<Env> {
   readonly #login: ManagerLoginClaims;
@@ -75,19 +81,38 @@ export class SignerDO extends DurableObject<Env> {
   /** A login JWT with the exact issuer, audience and subject this environment's identity trusts. */
   async signManagerToken(): Promise<string> {
     const signing = this.#requireSigning();
-    return await new SignJWT({})
-      .setProtectedHeader({ alg: ALGORITHM, kid: signing.kid, typ: 'JWT' })
-      .setIssuer(this.#login.issuer)
-      .setAudience(this.#login.audience)
-      .setSubject(this.#login.subject)
+    return await this.#managerJwt(signing)
       .setJti(crypto.randomUUID())
       .setIssuedAt()
-      .setExpirationTime(LOGIN_JWT_LIFETIME)
+      .setExpirationTime(`${LOGIN_JWT_LIFETIME_SECONDS}s`)
+      .sign(signing.key);
+  }
+
+  /** Identical claims on retries, even if the first result was signed and then lost. */
+  async signManagerAssertion(identity: ManagerAssertionIdentity): Promise<string> {
+    const { jti, issuedAt } = ManagerAssertionIdentitySchema.parse(identity);
+    const now = Math.floor(Date.now() / 1000);
+    if (Math.abs(now - issuedAt) > MAX_ASSERTION_CLOCK_DRIFT_SECONDS) {
+      throw new RangeError('manager assertion issuedAt is outside the signing window');
+    }
+    const signing = this.#requireSigning();
+    return await this.#managerJwt(signing)
+      .setJti(jti)
+      .setIssuedAt(issuedAt)
+      .setExpirationTime(issuedAt + LOGIN_JWT_LIFETIME_SECONDS)
       .sign(signing.key);
   }
 
   async getJwks(): Promise<ManagerJwks> {
     return this.#requireSigning().jwks;
+  }
+
+  #managerJwt(signing: SigningState): SignJWT {
+    return new SignJWT({})
+      .setProtectedHeader({ alg: ALGORITHM, kid: signing.kid, typ: 'JWT' })
+      .setIssuer(this.#login.issuer)
+      .setAudience(this.#login.audience)
+      .setSubject(this.#login.subject);
   }
 
   #requireSigning(): SigningState {

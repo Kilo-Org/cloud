@@ -5,6 +5,7 @@ import {
   superadminProcedure,
 } from '@/lib/trpc/admin-procedures';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { adminUtsAccountRouter } from './admin/uts-account-router';
 import {
   userCanExportApiRequestLogs,
   userCanViewSessions,
@@ -598,6 +599,7 @@ export const adminRouter = createTRPCRouter({
       canExportApiRequestLogs: userCanExportApiRequestLogs(currentUser),
     };
   }),
+  utsAccount: adminUtsAccountRouter,
   impactReferrals: adminImpactReferralsRouter,
   webhookTriggers: adminWebhookTriggersRouter,
   github: createTRPCRouter({
@@ -1089,17 +1091,15 @@ export const adminRouter = createTRPCRouter({
             .for('update')
             .limit(1);
 
-          const wasBlocked = Boolean(current?.blocked_reason);
-          didTransition = isBlocking !== wasBlocked;
-
           if (input.blocked_reason) {
-            await blockUser({
+            didTransition = await blockUser({
               kiloUserId: input.userId,
               reason: input.blocked_reason,
               blockedByKiloUserId: ctx.user.id,
               dbOrTx: tx,
             });
           } else {
+            didTransition = Boolean(current?.blocked_reason);
             if (isGoneOrDeletingBlockedReason(current?.blocked_reason ?? null)) {
               throw new TRPCError({
                 code: 'FORBIDDEN',

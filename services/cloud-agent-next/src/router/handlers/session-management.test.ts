@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TRPCError } from '@trpc/server';
 import type { WorkerDb } from '@kilocode/db/client';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
@@ -111,7 +112,7 @@ function setup(createdOnPlatform: string | undefined = 'slack', id = sessionId) 
     env: { SANDBOX_SESSION: session, CLOUD_AGENT_SESSION: session, SESSION_INGEST: ingest },
   } as unknown as TRPCContext;
   const caller = router(createSessionManagementHandlers()).createCaller(context);
-  return { stub, session, ingest, caller };
+  return { stub, session, ingest, caller, context };
 }
 
 beforeEach(() => {
@@ -215,6 +216,54 @@ describe('agent board reads', () => {
     await expect(
       harness.caller.getAgentBoard({ cloudAgentSessionId: sessionId })
     ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  });
+});
+
+describe('getSession with a scoped reader identity', () => {
+  it('reads an owned personal session but refuses an owned org session and a foreign personal session before obtaining a DO stub', async () => {
+    const orgSessionId = 'workspace_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const foreignSessionId = 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const rows = new Map([
+      [sessionId, { owner: userId, organizationId: null }],
+      [orgSessionId, { owner: userId, organizationId: '11111111-1111-4111-8111-111111111111' }],
+      [foreignSessionId, { owner: 'another-user', organizationId: null }],
+    ]);
+    access.mockImplementation(
+      async ({ cloudAgentSessionId, kiloUserId, expectedOrganizationId }) => {
+        const row = rows.get(cloudAgentSessionId);
+        if (
+          !row ||
+          row.owner !== kiloUserId ||
+          (expectedOrganizationId !== undefined && expectedOrganizationId !== row.organizationId)
+        ) {
+          throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+        }
+        return { kiloSessionId, organizationId: row.organizationId };
+      }
+    );
+    const { context, session, stub } = setup();
+    const scoped = router(createSessionManagementHandlers()).createCaller({
+      ...context,
+      userId: '',
+      authToken: '',
+      utsSessionReaderUserId: userId,
+    });
+
+    await expect(scoped.getSession({ cloudAgentSessionId: sessionId })).resolves.toMatchObject({
+      sessionId,
+      userId,
+    });
+    expect(stub.getSessionMetadataSummary).toHaveBeenCalledOnce();
+    session.idFromName.mockClear();
+    session.get.mockClear();
+
+    for (const cloudAgentSessionId of [orgSessionId, foreignSessionId]) {
+      await expect(scoped.getSession({ cloudAgentSessionId })).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+    }
+    expect(session.idFromName).not.toHaveBeenCalled();
+    expect(session.get).not.toHaveBeenCalled();
   });
 });
 

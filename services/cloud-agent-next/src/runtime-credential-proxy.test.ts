@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
 import {
   createRuntimeProxyGrant,
@@ -81,6 +81,15 @@ describe('runtime credential proxy', () => {
         })
     ).toBe(true);
     await expect(verifyRuntimeCredentialProxyHandle(env, `${handle}x`)).resolves.toBeNull();
+  });
+
+  it('rejects a different signing algorithm without resolving the runtime signing key', async () => {
+    const get = vi.fn(async () => 'fixture-runtime-signing-key');
+    const env = { NEXTAUTH_SECRET: { get } };
+    const token = jwt.sign({ sub: 'fixture' }, 'fixture-signing-key', { algorithm: 'HS384' });
+
+    await expect(verifyRuntimeCredentialProxyHandle(env, token)).resolves.toBeNull();
+    expect(get).not.toHaveBeenCalled();
   });
 
   it('rejects expired, unsigned, non-HS256, and unknown claims', async () => {

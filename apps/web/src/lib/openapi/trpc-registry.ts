@@ -5,6 +5,7 @@ import type { usageAnalyticsRouter } from '@/routers/usage-analytics-router';
 import {
   BreakdownInputSchema,
   BreakdownOutputSchema,
+  CoverageOutputSchema,
   SummaryOutputSchema,
   TableInputSchema,
   TableOutputSchema,
@@ -44,6 +45,16 @@ function usageAnalyticsProcedure<Key extends UsageAnalyticsProcedureKey>(
 }
 
 export const publicTrpcOpenApiProcedures = [
+  usageAnalyticsProcedure({
+    procedurePath: 'usageAnalytics.getCoverage',
+    method: 'get',
+    tags: ['Usage Analytics'],
+    summary: 'Return the window of available usage history',
+    description:
+      'Returns the half-open window of built usage history. Every other usage analytics query is clamped to it; both bounds are null when no history is available yet.',
+    input: z.object({}),
+    output: CoverageOutputSchema,
+  }),
   usageAnalyticsProcedure({
     procedurePath: 'usageAnalytics.getSummary',
     method: 'get',

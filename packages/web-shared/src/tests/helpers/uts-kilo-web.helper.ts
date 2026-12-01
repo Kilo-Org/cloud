@@ -1,5 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { UTS_CLIENT_ASSERTION_TYPE, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import {
+  UTS_BROWSER_RECOVERY_GRANT_TYPE,
+  UTS_CLIENT_ASSERTION_TYPE,
+  UTS_ENDPOINTS,
+} from '@kilocode/uts-contracts';
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, jwtVerify } from 'jose';
 
 /**
@@ -128,8 +132,9 @@ export function createFakeUts(key: KiloWebTestKey): FakeUts {
       const code = form.get('code') ?? '';
       const pending = codes.get(code);
       const verifier = form.get('code_verifier') ?? '';
+      const grant = form.get('grant_type');
       if (
-        form.get('grant_type') !== 'authorization_code' ||
+        (grant !== 'authorization_code' && grant !== UTS_BROWSER_RECOVERY_GRANT_TYPE) ||
         pending === undefined ||
         pending.redirectUri !== form.get('redirect_uri') ||
         pending.challenge !== sha256(verifier)

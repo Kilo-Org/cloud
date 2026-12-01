@@ -28,6 +28,20 @@ export const UTS_BROWSER_SESSION_READ_PATH = '/account/browser-sessions/read';
  * `access_denied`. The token's `sub` is always the session's subject.
  */
 export const UTS_BROWSER_SESSION_TOKEN_PATH = '/account/browser-sessions/token';
+
+/** The recent-sign-in window of the Tier B credential gate. */
+export const UTS_BROWSER_REAUTH_MAX_AGE_SECONDS = 600;
+
+export const UTS_BROWSER_RECOVERY_REQUEST_PARAM = 'recovery_request';
+export const UTS_BROWSER_RECOVERY_GRANT_TYPE = 'urn:kilo:oauth:grant-type:web-recovery';
+export const KILO_WEB_RECOVERY_REQUEST_TYP = 'kilo-web-recovery+jwt';
+
+export const BrowserRecoveryBindingSchema = z.strictObject({
+  state: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  subject: z.string().min(1).max(255),
+});
+export type BrowserRecoveryBinding = z.infer<typeof BrowserRecoveryBindingSchema>;
+
 /** `POST <issuer>/account/browser-sessions/end`: ends this browser session only. */
 export const UTS_BROWSER_SESSION_END_PATH = '/account/browser-sessions/end';
 /** `POST <issuer>/account/browser-sessions/end-all`: ends every browser session of the subject. */

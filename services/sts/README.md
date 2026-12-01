@@ -384,9 +384,16 @@ rotating the canonical row changes the dependent bundles without editing the ref
 
 Existing callers see the same secret data until a reference is written, except that literal `${`
 values are withheld. The resolver upgrade changes bundle ETags even if every value stays the same.
-If downgrading to an STS version without reference support, restore affected manager rows to
-plain values first. The older version can still read the policy audit snapshot; it needs a
-successful refresh to rebuild its secret caches.
+Before downgrading to an STS version without reference support:
+
+1. Restore all affected manager rows to their intended plain values.
+2. Run a successful refresh on the currently deployed, compatibility-aware version.
+3. Verify with the rollback version's readers that the refresher snapshots and every affected
+   `BundleDO` replica can be opened and return the intended plain values. A pre-alias refresher
+   cannot record a per-workload block on a same-name `/shared` value, so an absent local alias can
+   resolve to a different secret. A successful refresher read alone does not prove replicas were
+   updated.
+4. Roll back only after those checks pass. Do not rely on a refresh after rollback.
 
 ### Internal Durable Objects
 

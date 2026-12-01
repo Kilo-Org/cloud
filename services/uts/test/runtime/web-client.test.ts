@@ -6,6 +6,9 @@ import {
   BrowserSessionTokenSchema,
   DeviceRevokeSchema,
   LegacyBridgeGrantSchema,
+  KILO_WEB_RECOVERY_REQUEST_TYP,
+  UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+  UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_JWT_TOKEN_TYPE,
   type UtsScopeEntry,
@@ -20,12 +23,17 @@ import {
   generateKeyPair,
 } from 'jose';
 import { describe, expect, it, vi } from 'vitest';
-import { legacyBridgeKeys, webClientKeys } from '../../src/bff/client-auth';
+import {
+  browserRecoveryCodeChallenge,
+  legacyBridgeKeys,
+  webClientKeys,
+} from '../../src/bff/client-auth';
 import type { LegacySsoAuthority, WebClientDeps } from '../../src/bff/deps';
 import type { WebSession, WebSessionAccess, WebSessionStore } from '../../src/bff/store';
 import type { PendingAuthorization } from '../../src/oauth/authorize';
 import { authorizationServerMetadata } from '../../src/metadata/authorization-server';
 import { handleOAuthRequest } from '../../src/oauth/routes';
+import { s256Challenge } from '../../src/oauth/pkce';
 import { signInHandoff } from '../../src/signin/handoff';
 import { browserSessionHandleOfExchange, randomCredential } from '../../src/token/credentials';
 import {
@@ -193,6 +201,94 @@ describe('kilo-web client authentication', () => {
     redirect_uri: REDIRECT,
     code_verifier: verifier,
   };
+
+  it('requires both signed recovery proofs and passes the bound challenge and exact freshness to SQL', async () => {
+    const state = randomCredential();
+    const freshAfter = Date.now() - 100;
+    const issuedAt = Math.floor(freshAfter / 1000);
+    const request = await signed(
+      KEY,
+      {
+        iss: 'kilo-web',
+        sub: 'kilo-web',
+        aud: `${ISSUER}/authorize`,
+        iat: issuedAt,
+        exp: issuedAt + UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+        state,
+        fresh_after: freshAfter,
+        code_challenge: await s256Challenge(verifier),
+      },
+      { typ: KILO_WEB_RECOVERY_REQUEST_TYP }
+    );
+    const sessions = fakeSessions({ exchangeCode: async () => ({ outcome: 'invalid_grant' }) });
+    const web = webDeps(sessions);
+    const recovery = { state, subject: SUBJECT };
+    const recoveryFields = { ...exchangeFields, grant_type: UTS_BROWSER_RECOVERY_GRANT_TYPE };
+    const missing = await call(
+      formRequest('/token', {
+        ...recoveryFields,
+        ...(await assertionFields(TOKEN_URL, { recovery })),
+      }),
+      web
+    );
+    const unbound = await call(
+      formRequest('/token', {
+        ...recoveryFields,
+        recovery_request: request,
+        ...(await assertionFields(TOKEN_URL)),
+      }),
+      web
+    );
+    const wrongState = await call(
+      formRequest('/token', {
+        ...recoveryFields,
+        recovery_request: request,
+        ...(await assertionFields(TOKEN_URL, {
+          recovery: { ...recovery, state: randomCredential() },
+        })),
+      }),
+      web
+    );
+    const wrongVerifier = await call(
+      formRequest('/token', {
+        ...recoveryFields,
+        code_verifier: randomCredential(),
+        recovery_request: request,
+        ...(await assertionFields(TOKEN_URL, { recovery })),
+      }),
+      web
+    );
+    const wrongGrant = await call(
+      formRequest('/token', {
+        ...exchangeFields,
+        recovery_request: request,
+        ...(await assertionFields(TOKEN_URL, { recovery })),
+      }),
+      web
+    );
+    for (const refused of [missing, unbound, wrongState, wrongVerifier, wrongGrant]) {
+      expect(await errorOf(refused)).toBe('invalid_grant');
+    }
+    expect(sessions.calls).toEqual([]);
+
+    await call(
+      formRequest('/token', {
+        ...recoveryFields,
+        recovery_request: request,
+        ...(await assertionFields(TOKEN_URL, { recovery })),
+      }),
+      web
+    );
+    expect(sessions.calls).toEqual([
+      {
+        method: 'exchangeCode',
+        input: expect.objectContaining({
+          codeChallenge: await browserRecoveryCodeChallenge(request),
+          recovery: { subject: SUBJECT, freshAfter: new Date(freshAfter) },
+        }),
+      },
+    ]);
+  });
 
   it('answers 503 with Retry-After while the key set is unset or invalid, before any statement', async () => {
     const sessions = fakeSessions();

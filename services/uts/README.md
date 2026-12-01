@@ -943,6 +943,13 @@ organization a request names against the subject itself.
   only), each desktop client to a loopback path, and each mobile client to one reverse-domain
   private-use URI and attestation.
 
+For Web key recovery, apply migration `0028_web_recovery_exchange.sql` before deploying the
+mint Worker, then deploy the Web BFF before enabling the profile or org issuer selectors. The BFF
+signs the recovery request and binds it to OAuth state and PKCE; its exact start time must be met
+by the same account's issuer sign-in before the recovery exchange can change a browser handle.
+Ordinary browser sign-in does not use the new procedure. Recovery uses a separate token grant,
+so an older mint Worker rejects it before exchange rather than issuing a browser handle.
+
 ## Sign-in providers, SSO and email
 
 The sign-in page of an authorization request (and of `/device`, `/signin/passkeys` and

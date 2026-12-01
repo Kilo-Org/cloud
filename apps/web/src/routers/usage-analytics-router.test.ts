@@ -99,14 +99,12 @@ describe('getCoverage', () => {
     });
   });
 
-  test('ends after the latest recorded hour and drops a month with a missing hour', async () => {
-    jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2027-01-15T12:30:00.000Z'));
-    await db.execute(sql`DELETE FROM usage_hourly_hours WHERE hour = '2026-11-20T00:00:00Z'`);
-    await recordUsageHours('2026-12-15T12:00:00.000Z', '2027-01-15T12:00:00.000Z');
+  test('starts after the latest missing hour', async () => {
+    await db.execute(sql`DELETE FROM usage_hourly_hours WHERE hour = '2026-11-20T05:00:00Z'`);
 
     await expect(callerFor().getCoverage()).resolves.toEqual({
-      startDate: '2026-12-01T00:00:00.000Z',
-      endDate: '2027-01-15T12:00:00.000Z',
+      startDate: '2026-11-20T06:00:00.000Z',
+      endDate: BUILT_UNTIL,
     });
   });
 
@@ -143,18 +141,17 @@ describe('coverage clamping', () => {
     ).resolves.toBe(1);
   });
 
-  test('does not count hours in an incomplete older month', async () => {
-    jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2027-01-15T12:30:00.000Z'));
-    await db.execute(sql`DELETE FROM usage_hourly_hours WHERE hour = '2026-11-20T00:00:00Z'`);
-    await recordUsageHours('2026-12-15T12:00:00.000Z', '2027-01-15T12:00:00.000Z');
+  test('does not count hours before a gap in the built hours', async () => {
+    await db.execute(sql`DELETE FROM usage_hourly_hours WHERE hour = '2026-11-20T05:00:00Z'`);
     await usage({ hour: '2026-11-10T10:00:00.000Z', requestCount: 1 });
-    await usage({ hour: '2026-12-10T10:00:00.000Z', requestCount: 10 });
-    await usage({ hour: '2027-01-10T10:00:00.000Z', requestCount: 100 });
+    await usage({ hour: '2026-11-20T04:00:00.000Z', requestCount: 2 });
+    await usage({ hour: '2026-11-20T06:00:00.000Z', requestCount: 10 });
+    await usage({ hour: '2026-12-10T10:00:00.000Z', requestCount: 100 });
 
     await expect(
       summaryRequests({
         startDate: '2026-11-01T00:00:00.000Z',
-        endDate: '2027-01-16T00:00:00.000Z',
+        endDate: '2026-12-16T00:00:00.000Z',
         granularity: 'month',
       })
     ).resolves.toBe(110);

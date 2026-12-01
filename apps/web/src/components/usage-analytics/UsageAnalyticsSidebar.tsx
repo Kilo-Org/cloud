@@ -395,13 +395,6 @@ export function UsageAnalyticsSidebar({
   );
 }
 
-const coverageDateFormat = new Intl.DateTimeFormat(undefined, {
-  timeZone: 'UTC',
-  month: 'short',
-  day: 'numeric',
-  year: 'numeric',
-});
-
 const coverageDateTimeFormat = new Intl.DateTimeFormat(undefined, {
   timeZone: 'UTC',
   month: 'short',
@@ -422,7 +415,7 @@ function CoverageNote({
   if (!coverage) {
     return <p className="text-muted-foreground text-xs">No usage history is available yet.</p>;
   }
-  const start = coverageDateFormat.format(new Date(coverage.startDate));
+  const start = coverageDateTimeFormat.format(new Date(coverage.startDate));
   const end = coverageDateTimeFormat.format(new Date(coverage.endDate));
   return (
     <p className="text-muted-foreground text-xs">

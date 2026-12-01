@@ -74,40 +74,56 @@ it('reuses a ten-minute UTS token instead of refetching it on every call', async
   expect(mockFetch).toHaveBeenCalledTimes(2);
 });
 
-it('while Chat is legacy, one mint serves both clients sequentially in either order', async () => {
+it('while Chat is legacy, Chat-first then Event costs one Chat mint', async () => {
   mockFetch.mockResolvedValue(chatLegacy('legacy-token'));
-  expect(await getKiloChatToken()).toBe('legacy-token');
-  expect(await getKiloChatEventServiceToken()).toBe('legacy-token');
+  expect(await getKiloChatToken('legacy')).toBe('legacy-token');
+  expect(await getKiloChatEventServiceToken('legacy')).toBe('legacy-token');
   expect(mockFetch.mock.calls.map(call => call[0])).toEqual([CHAT]);
-
-  clearKiloChatToken();
-  mockFetch.mockClear();
-  mockFetch.mockResolvedValue(eventLegacy('legacy-token', 'legacy'));
-  expect(await getKiloChatEventServiceToken()).toBe('legacy-token');
-  expect(await getKiloChatToken()).toBe('legacy-token');
-  expect(mockFetch.mock.calls.map(call => call[0])).toEqual([EVENT]);
 });
 
-it('coalesces a cold start into one mint in either order when Chat is legacy', async () => {
+it('while Chat is legacy, Event-first then Chat still costs Chat its own REST mint', async () => {
+  mockFetch
+    .mockResolvedValueOnce(eventLegacy('legacy-token', 'legacy'))
+    .mockResolvedValueOnce(chatLegacy('chat-token'));
+  expect(await getKiloChatEventServiceToken('legacy')).toBe('legacy-token');
+  expect(await getKiloChatToken('legacy')).toBe('chat-token');
+  expect(mockFetch.mock.calls.map(call => call[0])).toEqual([EVENT, CHAT]);
+});
+
+it('coalesces a Chat-first cold start into one mint when Chat is legacy', async () => {
   const chat = deferred();
   mockFetch.mockReturnValue(chat.promise);
 
   const both = Promise.all([getKiloChatToken('legacy'), getKiloChatEventServiceToken('legacy')]);
   chat.resolve(chatLegacy('legacy-token'));
   expect(await both).toEqual(['legacy-token', 'legacy-token']);
-  expect(mockFetch).toHaveBeenCalledTimes(1);
+  expect(mockFetch.mock.calls.map(call => call[0])).toEqual([CHAT]);
+});
 
-  clearKiloChatToken();
-  mockFetch.mockClear();
+it('an Event-first cold start does not hold Chat back: two independent mints when Chat is legacy', async () => {
   const event = deferred();
-  mockFetch.mockReturnValue(event.promise);
-  const bothReverse = Promise.all([
-    getKiloChatEventServiceToken('legacy'),
-    getKiloChatToken('legacy'),
-  ]);
-  event.resolve(eventLegacy('legacy-token', 'legacy'));
-  expect(await bothReverse).toEqual(['legacy-token', 'legacy-token']);
-  expect(mockFetch).toHaveBeenCalledTimes(1);
+  mockFetch.mockImplementation((path: string) =>
+    path === CHAT ? Promise.resolve(chatLegacy('chat-token')) : event.promise
+  );
+  const eventPromise = getKiloChatEventServiceToken('legacy');
+  const chatPromise = getKiloChatToken('legacy');
+  event.resolve(eventLegacy('event-token', 'legacy'));
+  expect(await chatPromise).toBe('chat-token');
+  expect(await eventPromise).toBe('event-token');
+  expect(mockFetch.mock.calls.map(call => call[0])).toEqual([EVENT, CHAT]);
+});
+
+it('a stale legacy hint with a warmed Event token still makes Chat ask REST and propagate', async () => {
+  mockFetch.mockResolvedValueOnce(eventLegacy('legacy-event', 'legacy'));
+  expect(await getKiloChatEventServiceToken('legacy')).toBe('legacy-event');
+
+  // The deployment flipped to UTS while the SSR hint still says legacy. Chat must not reuse the
+  // warmed Event credential; it asks its own REST mint and surfaces the refusal.
+  mockFetch.mockRejectedValueOnce(
+    new Error('Failed to fetch kilo-chat token: 401 {"error":"uts_session_stale"}')
+  );
+  await expect(getKiloChatToken('legacy')).rejects.toThrow('uts_session_stale');
+  expect(mockFetch.mock.calls.map(call => call[0])).toEqual([EVENT, CHAT]);
 });
 
 it('with Chat opted in, Event never waits for the UTS mint and mints legacy independently', async () => {
@@ -266,14 +282,18 @@ it('a rejected Chat token is invalidated without dropping the Event token', asyn
 });
 
 it('a rejected Event token is invalidated without dropping the Chat token', async () => {
-  mockFetch.mockResolvedValue(eventLegacy('legacy-token', 'legacy'));
+  mockFetch.mockImplementation((path: string) =>
+    Promise.resolve(
+      path === EVENT ? eventLegacy('legacy-token', 'legacy') : chatLegacy('chat-token')
+    )
+  );
   expect(await getKiloChatEventServiceToken('legacy')).toBe('legacy-token');
-  expect(await getKiloChatToken('legacy')).toBe('legacy-token');
+  expect(await getKiloChatToken('legacy')).toBe('chat-token');
 
   invalidateKiloChatEventServiceToken();
   mockFetch.mockClear();
   mockFetch.mockResolvedValueOnce(eventLegacy('legacy-token-2', 'legacy'));
-  expect(await getKiloChatToken('legacy')).toBe('legacy-token');
+  expect(await getKiloChatToken('legacy')).toBe('chat-token');
   expect(await getKiloChatEventServiceToken('legacy')).toBe('legacy-token-2');
   expect(mockFetch.mock.calls.map(call => call[0])).toEqual([EVENT]);
 });
@@ -307,4 +327,23 @@ it('an Event flight started before an invalidation cannot republish into the fre
   expect(await stale).toBe('event-old');
   expect(await getKiloChatEventServiceToken('legacy')).toBe('event-new');
   expect(mockFetch).toHaveBeenCalledTimes(2);
+});
+
+it('a held invalidated shared flight with a newer own cache starts no third mint', async () => {
+  const sharedChat = deferred();
+  mockFetch.mockImplementationOnce(() => sharedChat.promise);
+  const chat = getKiloChatToken('legacy');
+  const cold = getKiloChatEventServiceToken('legacy');
+
+  // While Event waits on the shared Chat flight, Chat is invalidated and Event gets a fresh
+  // mint of its own.
+  invalidateKiloChatToken();
+  mockFetch.mockResolvedValueOnce(eventLegacy('event-new', 'legacy'));
+  expect(await getKiloChatEventServiceToken('legacy')).toBe('event-new');
+
+  sharedChat.resolve(chatLegacy('chat-stale'));
+  // The resumed waiter rechecks its own cache after the await instead of minting again.
+  expect(await cold).toBe('event-new');
+  expect(await chat).toBe('chat-stale');
+  expect(mockFetch.mock.calls.map(call => call[0])).toEqual([CHAT, EVENT]);
 });

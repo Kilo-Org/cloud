@@ -7,7 +7,9 @@
  * and, for the Event service, from /api/kilo-chat/event-token, caching both in
  * module scope. Chat may carry the legacy Kilo JWT or a UTS access token,
  * depending on `KILO_CHAT_TOKEN_ISSUER`; Event always takes the legacy JWT its
- * reader verifies. While Chat is legacy too, one mint serves both clients.
+ * reader verifies. Event may share Chat's legacy mint or join its in-flight mint, but Chat
+ * always asks its own route, so a stale SSR hint can never keep it on a token the deployment
+ * no longer mints for it.
  *
  * Every mode change advances a generation. A request remembers the generation it
  * started in: it may publish only while that generation is current, and a caller
@@ -215,39 +217,14 @@ export function clearKiloChatToken(): void {
 
 /**
  * The Chat credential: the UTS `kilo-chat:chat.use` token when opted in, else the legacy JWT.
- * A legacy mint that the Event client already fetched is reused while the deployment still
- * mints Chat legacy. Under an explicit UTS hint no Event result is ever a Chat credential.
+ * Chat never reads the Event cache or waits for the Event flight: a cold Chat always asks its
+ * own REST mint, whose body is the current truth, and propagates its refusal. A stale SSR hint
+ * therefore cannot keep Chat on a legacy token the deployment no longer mints for it.
  */
 export async function getKiloChatToken(hint: TokenIssuer | null = null): Promise<string> {
   applyHint(hint);
   const requested = generation;
   if (isFresh(chatCache)) return chatCache.token;
-  // One mint serves both clients only while Chat is off (legacy). Under a hint that explicitly
-  // says UTS, an Event result is never a Chat credential whatever it labels `chatIssuer`: Chat
-  // asks its own REST mint and propagates its refusal.
-  if (hint !== 'uts') {
-    if (hint === 'legacy' && inflightEvent !== null) {
-      await settle(inflightEvent);
-      if (requested !== generation) return getKiloChatToken(currentHint);
-      if (
-        isFresh(eventCache) &&
-        eventCache.chatIssuer === 'legacy' &&
-        eventCache.chatEpochAt === chatEpoch
-      ) {
-        chatCache = { ...eventCache, chatEpochAt: chatEpoch };
-        return chatCache.token;
-      }
-      return startChat(requested);
-    }
-    if (
-      isFresh(eventCache) &&
-      eventCache.chatIssuer === 'legacy' &&
-      eventCache.chatEpochAt === chatEpoch
-    ) {
-      chatCache = { ...eventCache, chatEpochAt: chatEpoch };
-      return chatCache.token;
-    }
-  }
   return startChat(requested);
 }
 
@@ -261,13 +238,17 @@ export async function getKiloChatEventServiceToken(
 ): Promise<string> {
   applyHint(hint);
   const requested = generation;
-  if (isFresh(eventCache)) return eventCache.token;
+  const cachedEvent = isFresh(eventCache) ? eventCache.token : null;
+  if (cachedEvent !== null) return cachedEvent;
   // The off wire shape is main's unchanged `token`, `expiresAt`, `userId` with no `issuer`, so an
   // untagged Chat entry is the legacy JWT. Only the new UTS result names itself `uts`, and that
   // one is never handed to Event.
   if (hint === 'legacy' && inflightChat !== null) {
     await settle(inflightChat);
     if (requested !== generation) return getKiloChatEventServiceToken(currentHint);
+    // Another Event caller may have filled this client's own cache while we waited.
+    const resumedEvent = isFresh(eventCache) ? eventCache.token : null;
+    if (resumedEvent !== null) return resumedEvent;
     if (isFresh(chatCache) && chatCache.issuer !== 'uts' && chatCache.eventEpochAt === eventEpoch) {
       eventCache = { ...chatCache, chatIssuer: 'legacy', eventEpochAt: eventEpoch };
       return eventCache.token;

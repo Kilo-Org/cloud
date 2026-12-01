@@ -59,7 +59,7 @@ function run(repo, args) {
   return spawnSync(process.execPath, [NOTES, ...args], { cwd: repo, encoding: 'utf8' });
 }
 
-test('the main release tag uses its scoped STS App key or the environment rollback key', () => {
+test('store builds use public config and release tags use the scoped App key', () => {
   const workflow = load(
     readFileSync(
       new URL('../.github/workflows/extension-store-release.yml', import.meta.url),
@@ -91,6 +91,22 @@ test('the main release tag uses its scoped STS App key or the environment rollba
   );
   assert.ok(release.steps.indexOf(read) < release.steps.indexOf(mint));
   assert.doesNotMatch(JSON.stringify(release.steps), /pnpm (install|run)|npm install/);
+  const build = workflow.jobs['build-artifacts'];
+  assert.equal(build.env.VITE_POSTHOG_API_KEY, '${{ vars.VITE_POSTHOG_API_KEY }}');
+  assert.doesNotMatch(JSON.stringify(build), /secrets\.VITE_POSTHOG_API_KEY/);
+  const requireKey = build.steps.find(step => step.name === 'Require PostHog key for store builds');
+  for (const [key, status] of [
+    ['', 1],
+    ['not-a-project-key', 1],
+    ['phc_fixture-project', 0],
+  ]) {
+    const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', requireKey.run], {
+      env: { VITE_POSTHOG_API_KEY: key },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, status);
+    if (key) assert.doesNotMatch(result.stdout + result.stderr, new RegExp(key));
+  }
 });
 
 test('notes cover the default executable packages, not source-only rebuild inputs', () => {

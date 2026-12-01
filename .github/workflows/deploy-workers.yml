@@ -591,10 +591,18 @@ jobs:
             echo "Workspace detection unavailable or selected everything; using the broad rule"
           fi
 
+          RECEIVER_CHANGES=''
+          if [ "$TARGET_ENVIRONMENT" = production ] && \
+            { [ -f scripts/ci/worker-receiver-cohort.json ] || [ -f scripts/ci/prepare-worker-receivers.mjs ]; }; then
+            RECEIVER_CHANGES=$(node scripts/ci/prepare-worker-receivers.mjs --changed "$BASE_SHA") || exit 1
+          fi
+
           CHANGED=()
           for dir in "${DEPLOYABLE[@]}"; do
             if [ "$TARGET_ENVIRONMENT" != "production" ] && ! has_named_environment "$dir/wrangler.jsonc"; then
               echo "Skipping $dir: wrangler.jsonc does not define env.$TARGET_ENVIRONMENT"
+            elif grep -Fxq "$dir" <<< "$RECEIVER_CHANGES"; then
+              CHANGED+=("$dir")
             elif ! git diff --quiet "$BASE_SHA" HEAD -- "$dir/"; then
               CHANGED+=("$dir")
             elif [ "$dir" = services/pages-output ] \

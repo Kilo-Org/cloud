@@ -3386,6 +3386,7 @@ test('a Pages pin move deploys the output shell beside Pages', t => {
           `NARROW=${narrow === undefined ? 'false' : 'true'}`,
           'WORKSPACE_DIRS=$(printf "%s\\n" services/pages services/pages-output)',
           `AFFECTED_DIRS=$(printf "%s\\n" ${(narrow ?? []).join(' ')})`,
+          "RECEIVER_CHANGES=''",
           'has_named_environment() { return 1; }',
           loop,
           'printf "%s\\n" "${CHANGED[@]}"',
@@ -5012,6 +5013,93 @@ test('config changes in more than five Workers outside the approved cohort canno
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('production Worker receiver roster changes validate against the last complete deployment', t => {
+  const script = workers.jobs['detect-changes'].steps.find(step => step.id === 'set-matrix').run;
+  const start = script.indexOf("RECEIVER_CHANGES=''");
+  const end = script.indexOf('DEPLOY_CLOUD_AGENT_AFTER_SESSION_INGEST=false');
+  assert.ok(start >= 0 && end > start);
+  const detect = script.slice(start, end);
+  const directory = mkdtempSync(join(tmpdir(), 'receiver-roster-detection-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const write = (file, contents) => {
+    mkdirSync(join(directory, file, '..'), { recursive: true });
+    writeFileSync(join(directory, file), contents);
+  };
+  const manifest = 'scripts/ci/worker-receiver-cohort.json';
+  const roster = (cohort = [], retained = []) =>
+    write(manifest, JSON.stringify({ retained, cohort }));
+  const git = (...args) => execFileSync('git', args, { cwd: directory, encoding: 'utf8' }).trim();
+  const commit = message => {
+    git('add', '.');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', message);
+    return git('rev-parse', 'HEAD');
+  };
+  const [added, removed, retained, ...other] = [
+    'services/o11y',
+    'services/session-sync',
+    'services/cloud-agent-next',
+    'services/ai-attribution',
+    'services/notifications',
+    'services/kilo-chat',
+  ];
+  git('init', '-q');
+  for (const dir of [added, removed, retained, ...other]) write(`${dir}/wrangler.jsonc`, '{}');
+  const historical = commit('before receiver cohorts');
+  for (const path of ['scripts/ci/prepare-worker-receivers.mjs', 'scripts/jsonc.mjs']) {
+    write(path, readFileSync(new URL(`../${path}`, import.meta.url)));
+  }
+  const detected = (base, target = 'production') =>
+    spawnSync(
+      'bash',
+      [
+        '--noprofile',
+        '--norc',
+        '-eo',
+        'pipefail',
+        '-c',
+        [
+          `BASE_SHA=${base}`,
+          `TARGET_ENVIRONMENT=${target}`,
+          `DEPLOYABLE=(${[added, removed, retained, ...other].join(' ')})`,
+          'NARROW=false',
+          'has_named_environment() { return 0; }',
+          detect,
+          'printf "%s\\n" "${CHANGED[@]}"',
+        ].join('\n'),
+      ],
+      { cwd: directory, encoding: 'utf8' }
+    );
+  const expectMatrix = (result, expected) => {
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), expected.join('\n'));
+  };
+
+  roster();
+  commit('empty initial receiver cohort');
+  expectMatrix(detected(historical), []);
+  roster([removed, retained]);
+  const prior = commit('last complete production cohort');
+  roster([added], [retained]);
+  commit('replace one cohort member and retain the other');
+  expectMatrix(detected(prior), [added, removed]);
+  expectMatrix(detected(prior, 'staging'), []);
+
+  roster([], [added]);
+  commit('reject retained name absent from the deployed baseline');
+  const unapproved = detected(prior);
+  assert.equal(unapproved.status, 1);
+  assert.match(
+    unapproved.stderr,
+    /Retained Worker was not in the last complete production rollout/
+  );
+
+  roster([added, removed, retained, ...other]);
+  commit('reject more than five new Workers');
+  const overCap = detected(historical);
+  assert.equal(overCap.status, 1);
+  assert.match(overCap.stderr, /at most five Workers/);
 });
 
 test('every Worker deploy path gates its upload on the built bundle hash', () => {

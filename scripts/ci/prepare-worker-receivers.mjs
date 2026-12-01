@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { jsoncToJson } from '../jsonc.mjs';
@@ -99,10 +100,30 @@ export function prepareWorkerReceivers(worker, environment, rollout, root = '.')
   }
 }
 
+const rolloutPath = 'scripts/ci/worker-receiver-cohort.json';
+
+function* changedReceivers(base, rollout) {
+  const git = (...args) => execFileSync('git', args, { encoding: 'utf8' });
+  const previous = git('ls-tree', '--name-only', base, '--', rolloutPath)
+    ? selection(JSON.parse(git('show', `${base}:${rolloutPath}`)))
+    : new Set();
+  const active = selection(rollout);
+  for (const member of rollout.retained) {
+    if (!previous.has(member)) {
+      throw new Error(`Retained Worker was not in the last complete production rollout: ${member}`);
+    }
+  }
+  // Only members in the capped cohort can be newly active. Removals also require deployment.
+  for (const member of active) if (!previous.has(member)) yield member;
+  for (const member of previous) if (!active.has(member)) yield member;
+}
+
 if (import.meta.main) {
-  const [, , worker, environment] = process.argv;
-  const rollout = JSON.parse(
-    readFileSync(new URL('./worker-receiver-cohort.json', import.meta.url))
-  );
-  prepareWorkerReceivers(worker, environment, rollout);
+  const [, , worker, target] = process.argv;
+  const rollout = JSON.parse(readFileSync(rolloutPath, 'utf8'));
+  if (worker === '--changed') {
+    for (const member of changedReceivers(target, rollout)) console.log(member);
+  } else {
+    prepareWorkerReceivers(worker, target, rollout);
+  }
 }

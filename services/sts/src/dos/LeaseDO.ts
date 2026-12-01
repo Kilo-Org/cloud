@@ -837,7 +837,7 @@ export class LeaseDO extends DurableObject<Env> {
     if (rowDue !== null) target = Math.min(target, Math.max(now + 1_000, rowDue));
     const sweepDue = this.#nextSweepAt(now);
     if (sweepDue !== null) target = Math.min(target, Math.max(now + 1_000, sweepDue));
-    await this.#moveAlarmTo(target, now);
+    await this.#moveAlarmTo(target);
   }
 
   /**
@@ -847,15 +847,13 @@ export class LeaseDO extends DurableObject<Env> {
    */
   async #scheduleSweepAlarm(now: number): Promise<void> {
     const sweepDue = this.#nextSweepAt(now);
-    if (sweepDue !== null) await this.#moveAlarmTo(Math.max(now + 1_000, sweepDue), now);
+    if (sweepDue !== null) await this.#moveAlarmTo(Math.max(now + 1_000, sweepDue));
   }
 
-  /** Moves the alarm to `target` when none is set, it is later, or it already passed. */
-  async #moveAlarmTo(target: number, now: number): Promise<void> {
+  /** Brings the alarm forward without postponing an already due sweep or upkeep run. */
+  async #moveAlarmTo(target: number): Promise<void> {
     if (target === Number.POSITIVE_INFINITY) return;
     const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > target || current < now) {
-      await this.ctx.storage.setAlarm(target);
-    }
+    if (current === null || current > target) await this.ctx.storage.setAlarm(target);
   }
 }

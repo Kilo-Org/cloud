@@ -108,6 +108,15 @@ it('lets a fill that outlives the deadline finish in the bundle object and serve
   expect(next.ms).toBeLessThan(SLOW_FILL_MS);
 }, 30_000);
 
+it('fills a new replica from a real refresher exposing only the legacy fill method', async () => {
+  const reply = await worker.fetch('http://probe.test/legacy-fill');
+  expect(await reply.json()).toMatchObject({
+    status: 'ok',
+    secrets: { AUDIT_RELAY_AXIOM_TOKEN: { value: 'axiom-token', version: 3 } },
+    fillsBuilt: 1,
+  });
+}, 30_000);
+
 // In each race the first racer's call never answers (the fixture's slow dependencies hang on
 // their first call), so `completed` counting only the second racer's call shows the second racer
 // was served by a call of its own, never by the first racer's.

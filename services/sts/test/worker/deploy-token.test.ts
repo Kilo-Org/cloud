@@ -41,6 +41,8 @@ import {
   DeployTokenDO,
   deployTokenPolicies,
   returnedGrantProblem,
+  type DeployTokenRevokeOutcome,
+  type DeployTokenRevokeRequest,
 } from '../../src/dos/DeployTokenDO';
 import { getDenialStub, getDeployTokenStub, getSignerStub } from '../../src/dos/stubs';
 import { handleRequest } from '../../src/http';
@@ -49,6 +51,7 @@ import { loadPolicies } from '../../src/policy/load';
 import type { CloudflareDeployGrant } from '../../src/policy/schema';
 import type { MintAuthority } from '../../src/tokens/mint';
 import { stubOfflineNetwork } from './manager';
+import { failManagerSigning } from './manager-signer-faults';
 import { resetDenialObject, resetDeployTokenObject } from './reset';
 import { createProvider, providerFetch, signToken, type TestProvider } from './support';
 import { config, env } from './test-env';
@@ -466,7 +469,7 @@ function runsClaims(runId: string, runAttempt = '1'): Record<string, string> {
   };
 }
 
-async function post(path: string, body: string, token?: string): Promise<Response> {
+async function post(path: string, body: string, token?: string, bindings = env): Promise<Response> {
   const ctx = {
     waitUntil: (promise: Promise<unknown>) => {
       pending.push(promise);
@@ -480,7 +483,7 @@ async function post(path: string, body: string, token?: string): Promise<Respons
       headers: token === undefined ? {} : { authorization: `Bearer ${token}` },
       body,
     }),
-    env,
+    bindings,
     ctx as unknown as ExecutionContext,
     authority
   );
@@ -880,6 +883,91 @@ describe('mint', () => {
     expect(reasons).toEqual(
       expect.arrayContaining(['run_limit', 'too_many_active', 'rate_limited'])
     );
+  });
+
+  it('recovers a retryable manager signer failure on a fresh stub in the original deploy mint', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { namespace, attempts } = failManagerSigning(
+      Object.assign(new Error('signer reset'), { retryable: true }),
+      1
+    );
+    const result = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
+      new DeployTokenDO(state, { ...env, STS_SIGNER_DO: namespace }).mint({
+        environment: 'staging',
+        caller: CALLER,
+        grant: bouncerGrant(),
+        requestedAt: Date.now(),
+      })
+    );
+
+    expect(result).toMatchObject({ status: 'minted' });
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1]).not.toBe(attempts[0]);
+    expect(cloudflare.creates()).toHaveLength(1);
+    expect((await tokenEvents()).map(event => event.type)).toEqual([
+      'ai.kilo.sts.deploy_token.minted',
+    ]);
+  });
+
+  it.each([
+    { failure: 'signer retries are exhausted', overloaded: false, tries: 3 },
+    { failure: 'the signer is overloaded', overloaded: true, tries: 1 },
+  ])('gives back a run slot when $failure before create', async ({ overloaded, tries }) => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    // Two of this run attempt's three tokens are already made: one slot is left.
+    issued((await mint(runsClaims('700'))).result);
+    issued((await mint(runsClaims('700'))).result);
+    expect(cloudflare.creates()).toHaveLength(2);
+    const grant = authority.policies.get('staging', 'ci-deploy-runs')?.dynamic[0];
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('no run grant');
+    const { namespace, attempts } = failManagerSigning(
+      Object.assign(new Error('signer failed'), { retryable: true, overloaded }),
+      tries
+    );
+    // Use a cold client so the existing minting-credential and login caches cannot mask the fault.
+    const failed = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
+      new DeployTokenDO(state, { ...env, STS_SIGNER_DO: namespace }).mint({
+        environment: 'staging',
+        caller: {
+          ...CALLER,
+          workload: 'ci-deploy-runs',
+          run: { jobWorkflowRef: RUNS_WORKFLOW, runId: '700', runAttempt: '1' },
+        },
+        grant,
+        requestedAt: Date.now(),
+      })
+    );
+    expect(failed).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: DEPLOY_TOKEN_RETRY_AFTER_SECONDS,
+    });
+    expect(attempts).toHaveLength(tries);
+    expect(new Set(attempts).size).toBe(tries);
+    expect(cloudflare.creates()).toHaveLength(2);
+    // The reservation was given back: the failed attempt left no row for the run.
+    expect(
+      await runInDurableObject(
+        getDeployTokenStub(env, config),
+        (_instance, state) =>
+          state.storage.sql
+            .exec<{ count: number }>(
+              "SELECT count(*) AS count FROM deploy_token WHERE run_id = '700'"
+            )
+            .toArray()[0]?.count
+      )
+    ).toBe(2);
+    // The next request can use the freed slot to mint the last token exactly once.
+    expect((await mint(runsClaims('700'))).result).toMatchObject({ status: 'ok' });
+    expect(cloudflare.creates()).toHaveLength(3);
+    // The freed slot was not an extra allowance: the run now holds maxPerRun tokens.
+    expect((await mint(runsClaims('700'))).result).toMatchObject({
+      status: 'limited',
+      reason: 'run_limit',
+    });
+    expect(cloudflare.creates()).toHaveLength(3);
   });
 
   it('lets a later job of a run that already minted this hour in while another run holds tokens', async () => {
@@ -1328,6 +1416,48 @@ describe('revoke', () => {
         ['ci-deploy-bouncer', 'unknown_token', '1'.repeat(32)],
       ])
     );
+  });
+
+  it('recovers a lost revoke reply with a fresh stub without deleting or auditing twice', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const cloudflare = installFakes(github);
+    const token = issued((await mint()).result);
+    let loseFirstReply = true;
+    const getByName = vi.fn((name: string) => {
+      const stub = env.STS_DEPLOY_TOKEN_DO.getByName(name);
+      if (!loseFirstReply) return stub;
+      loseFirstReply = false;
+      return new Proxy(stub, {
+        get(target, property) {
+          if (property !== 'revoke') return Reflect.get(target, property);
+          return async (input: DeployTokenRevokeRequest) => {
+            const result: DeployTokenRevokeOutcome & Partial<Disposable> =
+              await target.revoke(input);
+            result[Symbol.dispose]?.();
+            throw Object.assign(new Error('reply lost after commit'), { retryable: true });
+          };
+        },
+      });
+    });
+    const namespace = new Proxy(env.STS_DEPLOY_TOKEN_DO, {
+      get(target, property) {
+        return property === 'getByName' ? getByName : Reflect.get(target, property);
+      },
+    });
+    const response = await post(
+      '/v1/ci/cloudflare-deploy-token/revoke',
+      JSON.stringify({ tokenId: token.tokenId }),
+      await signToken(github, JOB_CLAIMS),
+      { ...env, STS_DEPLOY_TOKEN_DO: namespace }
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: 'revoked', tokenId: token.tokenId });
+    expect(getByName.mock.calls).toEqual([[config.environment], [config.environment]]);
+    expect(cloudflare.deletes()).toHaveLength(1);
+    expect(
+      (await tokenEvents()).filter(event => event.type === 'ai.kilo.sts.deploy_token.revoked')
+    ).toHaveLength(1);
   });
 
   it('audits a failed revoke once, retries it from the alarm, and audits the success', async () => {

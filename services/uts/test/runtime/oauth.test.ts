@@ -399,7 +399,9 @@ describe('token endpoint: refresh_token', () => {
       );
       expect(after.status).toBe(400);
       expect(await errorOf(after)).toBe('invalid_scope');
-      expect(stored.calls).toHaveLength(1);
+      expect(stored.calls.map(({ method }) => method)).toEqual(
+        firstPartyClient ? ['refreshFirstParty'] : ['refreshThirdParty']
+      );
       expect(signed).toBe(false);
     }
   );
@@ -501,6 +503,7 @@ describe('token endpoint: refresh_token', () => {
     expect(body.refresh_token).not.toBe(presented);
     const { claims } = await verifiedClaims(body.access_token, 'mcp');
     expect(claims).toMatchObject({ sid: familyId, client_id: THIRD_PARTY });
+    expect(grants.calls.map(({ method }) => method)).toEqual(['refreshThirdParty']);
   });
 
   it('answers 503 for a retryable store failure or a signer that does not answer', async () => {

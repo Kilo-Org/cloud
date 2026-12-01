@@ -11,7 +11,6 @@ import {
 import { handleDevNoticeRequest } from './dev-notices';
 import type { DevUtsFeedDO } from './dev-feed';
 import { getFeedStub, getLoginRotationStub, getSignerStub } from './dos/stubs';
-import type { SignResult } from './dos/UtsSignerDO';
 import { readConfig, type Env, type UtsConfig } from './env';
 import { rotationSecretName } from './manager/client';
 import { rotationManager } from './manager/key-set';
@@ -207,10 +206,12 @@ export async function handleDevRequest(
   if (config.environment !== 'development') return await handleRequest(request, env, ctx);
   const { pathname, searchParams } = new URL(request.url);
   if (pathname === DEV_ISSUANCE_OUTBOX_PATH && request.method === 'GET') {
-    const outbox = issuanceFixtureOutbox(env);
-    return outbox === null
-      ? jsonResponse({ error: 'not_found' }, 404)
-      : jsonResponse(await outbox.read(), 200);
+    const getOutbox = issuanceFixtureOutbox(env);
+    if (getOutbox === null) return jsonResponse({ error: 'not_found' }, 404);
+    return jsonResponse(
+      await withDORetry(getOutbox, stub => stub.read(), 'uts.dev.issuance.read'),
+      200
+    );
   }
   const notices = await handleDevNoticeRequest(request, pathname, env, ctx);
   if (notices !== null) return notices;
@@ -230,7 +231,12 @@ export async function handleDevRequest(
     return await devManagerWrite(request, env, config);
   }
   if (pathname === DEV_ROTATION_PATH) {
-    return jsonResponse(await getLoginRotationStub(env, config).phase(), 200);
+    const phase = await withDORetry(
+      () => getLoginRotationStub(env, config),
+      stub => stub.phase(),
+      'uts.dev.login_rotation.phase'
+    );
+    return jsonResponse(phase, 200);
   }
   if (pathname !== DEV_SIGN_PATH) {
     // `Kilo-Dev-Signing: unavailable` makes every signer call of the request fail after the grant
@@ -261,12 +267,10 @@ export async function handleDevRequest(
   const body = DevSignRequestSchema.safeParse(await request.json().catch(() => undefined));
   if (!body.success) return jsonResponse({ error: 'invalid_request' }, 400);
   const signer = await signerForGrant(body.data.grantId);
-  const result = await withDORetry(
-    () => getSignerStub(env, config, signer),
-    async (stub): Promise<SignResult> => await stub.sign(body.data.claims),
-    'uts.dev.sign'
-  );
+  const result = await getSignerStub(env, config, signer).sign(body.data.claims);
   if (result.status === 'refused') return jsonResponse({ error: result.reason }, 400);
+  if (result.status === 'unavailable')
+    return jsonResponse({ error: 'temporarily_unavailable' }, 503);
   if (result.status === 'misconfigured') return jsonResponse({ error: 'server_error' }, 500);
   return jsonResponse({ signer, kid: result.kid, token: result.token }, 200);
 }

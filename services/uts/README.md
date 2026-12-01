@@ -52,9 +52,9 @@ Each object:
 
 - generates its own Ed25519 keys and keeps them in its KV storage, one record, never in SQL rows
   (a trace would record bound SQL values);
-- exposes only its RPC methods `publicKeys`, `sign`, `signMany` and `removeKid` and the platform's
+- exposes only `publicKeys`, `sign`, `signMany`, `signCommittedBatch`, `removeKid` and the platform's
   `alarm`. Workers RPC serves every public method of the class, so every other member is
-  `#`-private, and no RPC method returns or accepts a private key (`test/runtime/signer.test.ts`
+  `#`-private, and no RPC method returns or accepts a signing key (`test/runtime/signer.test.ts`
   calls the other members through a stub and expects each call to fail);
 - refuses to create keys under any other name or in any other jurisdiction than its environment's,
   and refuses stored keys in any object but that signer's object of its environment: the id must
@@ -67,8 +67,10 @@ Each object:
   at or before now, or an `exp` more than 1 hour ahead, the longest UTS token lifetime.
   `src/keys/claims.ts` is the signer's admission check; the published claim contract is phase 2's
   `AccessTokenClaimsSchema` (`@kilocode/sts-contracts`), and every claim set the signer accepts
-  also passes it. A mint signs its 1 to 8 tokens in one `signMany(claims[])` call: each claim set
+  also passes it. A mint signs its 1 to 8 tokens as one batch: each claim set
   passes the same check, one refused set refuses the batch, and all tokens carry the same `kid`;
+  if removal finishes while a signature is in flight, that signature is discarded and the mint
+  gets a transient failure. A key retired by ordinary rotation is still accepted while published;
 - rotates by alarm: a key signs for 30 days. Each rotation creates the next key at once, to sign
   30 days later, so every signer always publishes a current and a next key, and the next key is
   published at least 7 days before it signs (a new object publishes its first two keys at once, the
@@ -2294,6 +2296,11 @@ tombstone keeps that evidence until the family ends, so a client that returns we
 token a thief replaced still revokes the thief's chain (`test/db/oauth-grants.test.ts`,
 "third-party reuse detection"). First-party grants do not rotate; their DPoP key is the sender
 constraint.
+
+The mint still calls `signMany`. It can switch third-party exchanges and refreshes to retrying
+the same committed issuance only after the release that adds `signCommittedBatch` is live on
+all signers and is the rollback floor. A client that loses the HTTP response still needs to
+authorize again.
 
 ### Hot-path index probes
 

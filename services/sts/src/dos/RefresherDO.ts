@@ -1,5 +1,5 @@
-import { withDORetry } from '@kilocode/worker-utils';
 import { WorkloadNameSchema } from '@kilocode/sts-contracts';
+import { withDORetry } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
 import { eq } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
@@ -43,7 +43,14 @@ import {
   type Policy,
   type SecretAliases,
 } from '../policy/schema';
-import { legacyBundle, type FillResult, type WorkloadBundle } from '../types';
+import {
+  BuildBundleRequestSchema,
+  legacyBundle,
+  type BuildBundleRequest,
+  type FillResult,
+  type VersionedFillResult,
+  type VersionedWorkloadBundle,
+} from '../types';
 import * as snapshots from './refresher/snapshots';
 import { getBundleStub, getSignerStub } from './stubs';
 
@@ -51,6 +58,8 @@ type RefresherDatabase = DrizzleSqliteDODatabase<typeof schema>;
 
 /** KV storage key of the folder seal key (see `crypto/key-store.ts`). */
 const SEAL_KEY_NAME = 'refresher-seal-key';
+const MANAGER_GENERATION_KEY = 'manager-generation';
+const FILL_ID_PREFIX = 'manager-fill:';
 const POLICY_ALIASES_KEY = 'policy-aliases-v1';
 const PolicyAliasesSchema = z.strictObject({ hash: z.string(), aliases: z.array(z.string()) });
 type RefresherState = typeof schema.refresherState.$inferSelect;
@@ -67,6 +76,8 @@ type ManagerView = {
   workloads: FolderCopy;
   shared: FolderCopy;
   fetchedAt: number;
+  generation: number;
+  stale: boolean;
   ci: DatedCopy | null;
 };
 
@@ -136,8 +147,8 @@ function errorName(error: unknown): string {
  * policy and pushes it to that workload's object. Concurrent reads, including the logins they need,
  * merge into one. It also owns the policy-change, reference and duplicate-value audit events. A stub can
  * call every prototype method, so everything but `ensureStarted`, `webhookSecret`,
- * `requestWebhookRefresh`, `buildBundle`, `refreshAll` and `alarm` is ECMAScript-private: no
- * caller reaches the folder seal key or the manager's folders.
+ * `requestWebhookRefresh`, `buildBundle`, `buildBundleV2`, `refreshAll` and `alarm` is
+ * ECMAScript-private: no caller reaches the folder seal key or the manager's folders.
  */
 export class RefresherDO extends DurableObject<Env> {
   /** The policies this object serves; a test fixture's subclass sets its own. */
@@ -182,9 +193,7 @@ export class RefresherDO extends DurableObject<Env> {
     const now = Date.now();
     this.#state(now);
     try {
-      if (await this.#applyPolicyChange()) {
-        this.#requestEarlyRefresh(now, POLICY_CHANGE_REFRESH_DELAY_MS);
-      }
+      await this.#applyPolicyChange(now);
     } catch (error) {
       console.error('sts: policy-change audit append failed', { reason: errorName(error) });
     }
@@ -206,14 +215,24 @@ export class RefresherDO extends DurableObject<Env> {
     await this.#scheduleAlarm(now, false);
   }
 
+  async buildBundle(workload: string): Promise<FillResult> {
+    const result = await this.#buildBundle(WorkloadNameSchema.parse(workload));
+    return result.status === 'built' ? { status: 'built', ...legacyBundle(result.bundle) } : result;
+  }
+
+  async buildBundleV2(raw: BuildBundleRequest): Promise<VersionedFillResult> {
+    const { workload, fillId } = BuildBundleRequestSchema.parse(raw);
+    return await this.#buildBundle(workload, fillId);
+  }
+
   /**
    * Builds one bundle for an empty bundle object. A manager copy from the current cadence is used
    * as is; otherwise this reads the manager, unless a backoff is running or, for a CI bundle, the
    * other folders are current and `/ci` failed within the last refresh interval: a refused `/ci`
    * must not cost a manager read per CI request. With no new read, the last copy is served stale.
    */
-  async buildBundle(workload: string): Promise<FillResult> {
-    const policy = this.#policies.get(this.#config.environment, WorkloadNameSchema.parse(workload));
+  async #buildBundle(workload: string, fillId?: number): Promise<VersionedFillResult> {
+    const policy = this.#policies.get(this.#config.environment, workload);
     if (policy === null) return { status: 'no_policy' };
     const now = Date.now();
     const stored = await this.#storedView();
@@ -232,12 +251,25 @@ export class RefresherDO extends DurableObject<Env> {
       state.ciFailedAt !== null &&
       now - state.ciFailedAt < REFRESH_INTERVAL_MS;
     if (!ciHeldBack && (state.failures === 0 || now >= state.nextRefreshAt)) {
-      const read = await this.#readManager();
-      if (read.status === 'ok') return await this.#fillResult(policy, read.view, false);
-      await this.#scheduleAlarm(Date.now(), false);
+      const read =
+        fillId === undefined || this.#claimFill(workload, fillId)
+          ? await this.#readManager()
+          : await this.#pendingRead;
+      if (read?.status === 'ok') return await this.#fillResult(policy, read.view, false);
+      if (read?.status === 'unreachable') await this.#scheduleAlarm(Date.now(), false);
     }
     if (stored === null) return { status: 'unavailable' };
     return await this.#fillResult(policy, stored, true);
+  }
+
+  #claimFill(workload: string, fillId: number): boolean {
+    const key = `${FILL_ID_PREFIX}${workload}`;
+    const kv = this.ctx.storage.kv;
+    if (fillId <= (kv.get<number>(key) ?? 0)) return false;
+    // This stays put if login or a read is interrupted. A retry can join the running read or
+    // use the committed snapshot, but cannot start a second manager operation for the same fill.
+    kv.put(key, fillId);
+    return true;
   }
 
   /** One refresh now, regardless of the schedule. The alarm calls it when due. */
@@ -258,11 +290,11 @@ export class RefresherDO extends DurableObject<Env> {
     }
     const read = await this.#readManager();
     if (read.status === 'ok') {
-      await this.#pushAll(read.view, false);
+      await this.#pushAll(read.view);
       return;
     }
     const stored = await this.#storedView();
-    if (stored !== null) await this.#pushAll(stored, true);
+    if (stored !== null) await this.#pushAll(stored);
   }
 
   async alarm(): Promise<void> {
@@ -310,6 +342,8 @@ export class RefresherDO extends DurableObject<Env> {
   }
 
   async #performRead(): Promise<ReadOutcome> {
+    // Make an accepted fill's replay fence durable before any manager login or folder reads.
+    await this.ctx.storage.sync();
     const startedAt = Date.now();
     const stored = await this.#storedFolders();
     const outcomes = await Promise.all(
@@ -347,13 +381,6 @@ export class RefresherDO extends DurableObject<Env> {
       copies.set(folder, copy);
       if (folder === '/shared') targets = sharedReferenceTargets(copy);
       for (const reference of newlyRefused) refusals.push(reference);
-      if (outcome.status === 'changed' && outcome.hidden > 0) {
-        console.warn('sts: manager hid secret values from the STS identity', {
-          environment: this.#config.environment,
-          folder,
-          hidden: outcome.hidden,
-        });
-      }
       writes.push({
         folder,
         etag: outcome.status === 'changed' ? outcome.etag : (previous?.etag ?? null),
@@ -363,10 +390,18 @@ export class RefresherDO extends DurableObject<Env> {
             : await snapshots.sealCopy(key, copy),
       });
     }
+    const environment = this.#config.environment;
+    const appendRefusals =
+      refusals.length === 0
+        ? undefined
+        : await this.#audit.prepareAppend(
+            this.#stream,
+            refusals.map(reference => managerReferenceRefusedEvent({ environment, ...reference }))
+          );
     const shared = copies.get('/shared') ?? EMPTY_FOLDER;
     const ciCopy = copies.get('/ci');
     // A fill opening stored copies must see the canonical and dependent rows from the same pass.
-    this.ctx.storage.transactionSync(() => {
+    const generation = this.ctx.storage.transactionSync(() => {
       // On upgrade, save a coherent older CI snapshot before overwriting `/shared`.
       if (ciFailure !== null) this.#saveCiShared(false);
       for (const { folder, etag, sealed } of writes) {
@@ -389,15 +424,40 @@ export class RefresherDO extends DurableObject<Env> {
         }
       }
       if (ciCopy !== undefined) this.#saveCiShared(true);
-      if (ciFailure !== null || ciCopy !== undefined) {
-        this.#db
-          .update(schema.refresherState)
-          .set({ ciFailedAt: ciFailure === null ? null : startedAt })
-          .where(eq(schema.refresherState.id, 1))
-          .run();
-      }
-      this.#recordSuccess(startedAt);
+      this.#db
+        .update(schema.refresherState)
+        .set({
+          failures: 0,
+          nextRefreshAt: startedAt + REFRESH_INTERVAL_MS,
+          ...(ciFailure !== null || ciCopy !== undefined
+            ? { ciFailedAt: ciFailure === null ? null : startedAt }
+            : {}),
+        })
+        .where(eq(schema.refresherState.id, 1))
+        .run();
+      const committedGeneration = this.#advanceGeneration();
+      appendRefusals?.();
+      return committedGeneration;
     });
+
+    for (const [folder, outcome] of reads) {
+      if (outcome.status === 'changed' && outcome.hidden > 0) {
+        console.warn('sts: manager hid secret values from the STS identity', {
+          environment,
+          folder,
+          hidden: outcome.hidden,
+        });
+      }
+    }
+    for (const reference of refusals) {
+      console.error('sts: manager value refused: secret reference syntax', {
+        environment,
+        path: reference.path,
+        name: reference.name,
+        version: reference.version,
+        keptLastGood: reference.keptLastGood,
+      });
+    }
 
     let ci: DatedCopy | null =
       ciCopy === undefined ? null : { copy: ciCopy, shared, fetchedAt: startedAt, stale: false };
@@ -409,7 +469,6 @@ export class RefresherDO extends DurableObject<Env> {
       });
       ci = storedCi(stored, true);
     }
-    await this.#reportRefused(refusals);
     if (ciFailure === null) await this.#reportDuplicateValues(copies.values());
     return {
       status: 'ok',
@@ -417,6 +476,8 @@ export class RefresherDO extends DurableObject<Env> {
         workloads: copies.get('/workloads') ?? EMPTY_FOLDER,
         shared,
         fetchedAt: startedAt,
+        generation,
+        stale: false,
         ci,
       },
     };
@@ -463,29 +524,6 @@ export class RefresherDO extends DurableObject<Env> {
     };
   }
 
-  /** A refused reference is a configuration error in the manager: log it and audit it, once. */
-  async #reportRefused(
-    refused: Array<RefusedReference & { keptLastGood: boolean }>
-  ): Promise<void> {
-    for (const reference of refused) {
-      console.error('sts: manager value refused: secret reference syntax', {
-        environment: this.#config.environment,
-        path: reference.path,
-        name: reference.name,
-        version: reference.version,
-        keptLastGood: reference.keptLastGood,
-      });
-      try {
-        await this.#audit.append(
-          this.#stream,
-          managerReferenceRefusedEvent({ environment: this.#config.environment, ...reference })
-        );
-      } catch (error) {
-        console.error('sts: refused-reference audit append failed', { reason: errorName(error) });
-      }
-    }
-  }
-
   async #reportDuplicateValues(copies: Iterable<FolderCopy>): Promise<void> {
     const inventory = scanDuplicateValues(copies);
     const environment = this.#config.environment;
@@ -506,11 +544,14 @@ export class RefresherDO extends DurableObject<Env> {
   #recordFailure(startedAt: number, detail: string, retryAfterMs: number | null): void {
     const failures = this.#state(startedAt).failures + 1;
     const delay = backoffDelayMs(failures, retryAfterMs);
-    this.#db
-      .update(schema.refresherState)
-      .set({ failures, nextRefreshAt: startedAt + delay })
-      .where(eq(schema.refresherState.id, 1))
-      .run();
+    this.ctx.storage.transactionSync(() => {
+      this.#db
+        .update(schema.refresherState)
+        .set({ failures, nextRefreshAt: startedAt + delay })
+        .where(eq(schema.refresherState.id, 1))
+        .run();
+      this.#advanceGeneration();
+    });
     console.warn('sts: manager read failed; bundle objects keep their copies, marked stale', {
       environment: this.#config.environment,
       detail,
@@ -519,12 +560,11 @@ export class RefresherDO extends DurableObject<Env> {
     });
   }
 
-  #recordSuccess(startedAt: number): void {
-    this.#db
-      .update(schema.refresherState)
-      .set({ failures: 0, nextRefreshAt: startedAt + REFRESH_INTERVAL_MS })
-      .where(eq(schema.refresherState.id, 1))
-      .run();
+  #advanceGeneration(): number {
+    const kv = this.ctx.storage.kv;
+    const generation = Math.max(Date.now(), (kv.get<number>(MANAGER_GENERATION_KEY) ?? 0) + 1);
+    kv.put(MANAGER_GENERATION_KEY, generation);
+    return generation;
   }
 
   /**
@@ -543,20 +583,26 @@ export class RefresherDO extends DurableObject<Env> {
       .run();
   }
 
-  async #pushAll(view: ManagerView, stale: boolean): Promise<void> {
+  async #pushAll(view: ManagerView): Promise<void> {
     await Promise.all(
       this.#policies.forEnvironment(this.#config.environment).map(async policy => {
-        const bundle = await this.#bundleFor(policy, view, stale);
+        const bundle = await this.#bundleFor(policy, view, false);
         // A CI policy before the first `/ci` read that succeeded: its object keeps what it has.
         if (bundle === null) return;
         try {
           const { bundle: snapshot, provenance } = legacyBundle(bundle);
-          const result = await withDORetry(
+          const status = await withDORetry(
             () => getBundleStub(this.env, this.#config, policy.workload),
-            async stub => await stub.putBundle(snapshot, provenance),
+            async stub => {
+              // Pre-fence receivers already accept provenance and ignore the third argument.
+              const result = await stub.putBundle(snapshot, provenance, bundle.generation);
+              const status = result.status;
+              (result as Partial<Disposable>)[Symbol.dispose]?.();
+              return status;
+            },
             'sts.bundle.put'
           );
-          if (result.status === 'mismatch') {
+          if (status === 'mismatch') {
             console.error('sts: bundle push addressed the wrong object', {
               workload: policy.workload,
             });
@@ -571,11 +617,13 @@ export class RefresherDO extends DurableObject<Env> {
     );
   }
 
-  async #fillResult(policy: Policy, view: ManagerView, stale: boolean): Promise<FillResult> {
+  async #fillResult(
+    policy: Policy,
+    view: ManagerView,
+    stale: boolean
+  ): Promise<VersionedFillResult> {
     const bundle = await this.#bundleFor(policy, view, stale);
-    return bundle === null
-      ? { status: 'unavailable' }
-      : { status: 'built', ...legacyBundle(bundle) };
+    return bundle === null ? { status: 'unavailable' } : { status: 'built', bundle };
   }
 
   /** Null for a CI policy while no `/ci` copy exists. */
@@ -583,7 +631,7 @@ export class RefresherDO extends DurableObject<Env> {
     policy: Policy,
     view: ManagerView,
     stale: boolean
-  ): Promise<WorkloadBundle | null> {
+  ): Promise<VersionedWorkloadBundle | null> {
     const own = ownFolder(policy, view);
     if (own === null) return null;
     const { secrets, missing } = resolveWorkloadSecrets(
@@ -598,28 +646,31 @@ export class RefresherDO extends DurableObject<Env> {
       secrets,
       missing,
       fetchedAt: new Date(own.fetchedAt).toISOString(),
+      generation: view.generation,
       policyHash: await this.#policies.workloadHash(this.#config.environment, policy.workload),
-      stale: stale || own.stale,
+      stale: stale || view.stale || own.stale,
     };
   }
 
-  async #applyPolicyChange(): Promise<boolean> {
+  #policyAliases(hash: string | undefined): string[] | null {
+    const baseline = PolicyAliasesSchema.safeParse(this.ctx.storage.kv.get(POLICY_ALIASES_KEY));
+    return baseline.success && baseline.data.hash === hash ? baseline.data.aliases : null;
+  }
+
+  async #applyPolicyChange(earlyRefreshFrom?: number): Promise<void> {
     const hash = await this.#policies.hash(this.#config.environment);
     const state = this.#db
       .select()
       .from(schema.policyState)
       .where(eq(schema.policyState.id, 1))
       .get();
-    const baseline = PolicyAliasesSchema.safeParse(this.ctx.storage.kv.get(POLICY_ALIASES_KEY));
-    const previousAliases =
-      baseline.success && baseline.data.hash === state?.hash ? baseline.data.aliases : null;
-    if (state?.hash === hash && previousAliases !== null) return false;
+    const previousAliases = this.#policyAliases(state?.hash);
+    if (state?.hash === hash && previousAliases !== null) return;
 
     const previous: PolicySnapshotEntry[] = state ? PolicySnapshotSchema.parse(state.snapshot) : [];
     const current = this.#policies.snapshot(this.#config.environment);
     const aliases = this.#policies.aliasApprovals(this.#config.environment);
-    await this.#audit.append(
-      this.#stream,
+    const append = await this.#audit.prepareAppend(this.#stream, [
       policyChangedEvent({
         environment: this.#config.environment,
         policyHash: hash,
@@ -628,17 +679,26 @@ export class RefresherDO extends DurableObject<Env> {
         current,
         previousAliases,
         currentAliases: aliases,
-      })
-    );
+      }),
+    ]);
     this.ctx.storage.transactionSync(() => {
+      const row = this.#db
+        .select({ hash: schema.policyState.hash })
+        .from(schema.policyState)
+        .where(eq(schema.policyState.id, 1))
+        .get();
+      if (row?.hash === hash && this.#policyAliases(hash) !== null) return;
+      append();
       this.#db
         .insert(schema.policyState)
         .values({ id: 1, hash, snapshot: current })
         .onConflictDoUpdate({ target: schema.policyState.id, set: { hash, snapshot: current } })
         .run();
       this.ctx.storage.kv.put(POLICY_ALIASES_KEY, { hash, aliases });
+      if (earlyRefreshFrom !== undefined) {
+        this.#requestEarlyRefresh(earlyRefreshFrom, POLICY_CHANGE_REFRESH_DELAY_MS);
+      }
     });
-    return true;
   }
 
   async #storedFolders(): Promise<Map<schema.SnapshotFolder, StoredFolder>> {
@@ -717,17 +777,22 @@ export class RefresherDO extends DurableObject<Env> {
    * copy where a policy here reads it.
    */
   async #storedView(): Promise<ManagerView | null> {
+    const generation = this.ctx.storage.kv.get<number>(MANAGER_GENERATION_KEY) ?? 0;
+    // Capture refresh status with the generation and folder rows, before decryption yields.
+    const state = this.#state(Date.now());
     const stored = await this.#storedFolders();
     const workloads = stored.get('/workloads');
     const shared = stored.get('/shared');
     if (!workloads?.copy || !shared?.copy) return null;
     const ci = this.#managerFolders().includes('/ci')
-      ? storedCi(stored, this.#state(Date.now()).ciFailedAt !== null)
+      ? storedCi(stored, state.ciFailedAt !== null)
       : null;
     return {
       workloads: workloads.copy,
       shared: shared.copy,
       fetchedAt: Math.min(workloads.fetchedAt, shared.fetchedAt),
+      generation,
+      stale: state.failures > 0,
       ci,
     };
   }

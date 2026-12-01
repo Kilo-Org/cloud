@@ -15,6 +15,7 @@ import { handleRequest } from '../../src/http';
 import { loadPolicies } from '../../src/policy/load';
 import type { MintAuthority } from '../../src/tokens/mint';
 import { stubOfflineNetwork } from './manager';
+import { failManagerSigning } from './manager-signer-faults';
 import { resetDenialObject, resetLeaseObject } from './reset';
 import { createProvider, providerFetch, signToken, type TestProvider } from './support';
 import { config, env } from './test-env';
@@ -385,6 +386,24 @@ describe('worker-binding lease', () => {
     });
     expect(JSON.stringify(events)).not.toContain('synthetic-password');
     expect(JSON.stringify(events)).not.toContain('lease_user_');
+  });
+
+  it('recovers a retryable manager signer failure on a fresh stub in the original lease create', async () => {
+    const manager = installLeaseManager();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { namespace, attempts } = failManagerSigning(
+      Object.assign(new Error('signer reset'), { retryable: true }),
+      1
+    );
+    const result = await runInDurableObject(getLeaseStub(env, config), (_instance, state) =>
+      new LeaseDO(state, { ...env, STS_SIGNER_DO: namespace }).create(objectRequest())
+    );
+
+    expect(result).toMatchObject({ status: 'created' });
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1]).not.toBe(attempts[0]);
+    expect(manager.creates()).toHaveLength(1);
+    expect((await leaseEvents()).map(event => event.type)).toEqual(['ai.kilo.sts.lease.created']);
   });
 
   it('takes the policy default without a lifetime and shortens one above the policy maximum', async () => {

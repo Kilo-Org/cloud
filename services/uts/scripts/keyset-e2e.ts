@@ -276,7 +276,7 @@ function startMint(label: string, urls: E2eStore['urls']): void {
  * by name, which the random shard of a mint Worker isolate never allows. A binding from another
  * `wrangler dev` reaches the objects without their name, so each would refuse to load. The binding
  * takes no jurisdiction because `wrangler.dev.jsonc` sets `DO_JURISDICTION` to `none`, so its
- * `idFromName` names the same objects as the mint Worker's own stubs (src/dos/stubs.ts).
+ * `getByName` addresses the same objects as the mint Worker's own stubs (src/dos/stubs.ts).
  */
 function startKeySetReader(urls: E2eStore['urls']): void {
   const main = join(WORK, 'key-set-reader.js');
@@ -286,7 +286,7 @@ function startKeySetReader(urls: E2eStore['urls']): void {
   async fetch(request, env) {
     const name = new URL(request.url).searchParams.get('name');
     if (name === null) return new Response('ready');
-    const result = await env.UTS_KEY_SET_DO.get(env.UTS_KEY_SET_DO.idFromName(name)).signerKeys();
+    const result = await env.UTS_KEY_SET_DO.getByName(name).signerKeys();
     const body = JSON.stringify(result);
     result[Symbol.dispose]?.();
     return new Response(body, { headers: { 'content-type': 'application/json' } });

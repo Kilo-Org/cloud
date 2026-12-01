@@ -27,6 +27,7 @@ export const UTS_SUBJECT_REVOCATION_ENTRYPOINT = 'SubjectRevocation';
 export const UTS_SUBJECT_OPERATIONS_PATH_PREFIX = '/internal/subjects/';
 export const UTS_ACCOUNT_IMPORT_PATH = '/internal/accounts/import';
 export const UTS_AUTHORITY_PATH_PREFIX = '/internal/authority/';
+export const UTS_UNCONFIRMED_MAILBOX_PATH = `${UTS_AUTHORITY_PATH_PREFIX}email-unconfirmed`;
 export const UTS_APP_EVENTS_READ_PATH = '/internal/app-events/read';
 export const UTS_APP_EVENTS_ACK_PATH = '/internal/app-events/ack';
 
@@ -292,6 +293,8 @@ export const AccountImportAnswerSchema = z.discriminatedUnion('outcome', [
       'email_taken',
       'passkey_taken',
       'sso_authority_mismatch',
+      'unsupported_provider',
+      'unverified_primary_email',
     ]),
   }),
 ]);
@@ -329,6 +332,7 @@ export const EmailSyncRequestSchema = z.strictObject({
   ...AuthorityCommon,
   subject: SubjectSchema,
   primary_email: EmailSchema,
+  move: z.strictObject({ kind: z.literal('unconfirmed') }).optional(),
 });
 
 /** A membership was added, changed (`role`) or removed (`role: null`). */
@@ -417,6 +421,8 @@ export const AuthorityAnswerSchema = z.discriminatedUnion('outcome', [
   z.strictObject({
     outcome: z.enum(['applied', 'already_applied', 'no_subject']),
     operation_id: z.uuid(),
+    mailbox_action: z.literal('confirm_with_existing_method').optional(),
+    mailbox_move: z.literal('unconfirmed').optional(),
   }),
   z.strictObject({
     outcome: z.literal('retry_later'),
@@ -427,6 +433,8 @@ export const AuthorityAnswerSchema = z.discriminatedUnion('outcome', [
     outcome: z.literal('refused'),
     error: z.literal('credential_recovery_required'),
     operation_id: z.uuid(),
+    mailbox_action: z.literal('assisted_recovery').optional(),
+    mailbox_move: z.literal('unconfirmed').optional(),
   }),
 ]);
 

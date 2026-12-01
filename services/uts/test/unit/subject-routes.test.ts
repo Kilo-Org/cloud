@@ -3,6 +3,7 @@ import {
   type AppUserCreatedEvent,
   SubjectOperationAnswerSchema,
   UTS_SUBJECT_OPERATIONS,
+  UTS_UNCONFIRMED_MAILBOX_PATH,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { IdentityStoreError } from '../../src/db/client';
@@ -83,6 +84,14 @@ function deps(stub: Stub = {}): InternalDeps & {
       if (stub.sso instanceof Error) throw stub.sso;
       return stub.sso ?? { outcome: 'already_applied', feedEntries: [] };
     },
+    async authorityHold({ request }) {
+      return {
+        outcome: 'prepared',
+        intent_id: request.intent_id,
+        batch_digest: 'a'.repeat(64),
+        applied_count: 0,
+      };
+    },
     async readAppEvents(limit) {
       const event: AppUserCreatedEvent = {
         event_id: randomUUID(),
@@ -109,7 +118,7 @@ function deps(stub: Stub = {}): InternalDeps & {
   return {
     authoritySyncEnabled: true,
     credentialRemovalEnabled: true,
-    bulkImportEnabled: false,
+    bulkRequested: false,
     serviceTokens: tokens,
     canary: { environment: 'development', appUserId: null },
     subjects,
@@ -149,6 +158,34 @@ async function call(request: Request, routeDeps: InternalDeps) {
     body: await response.json(),
   };
 }
+
+describe('Web authority holds', () => {
+  it('admits only the Web authority scope and rejects mixed subjects or noncontiguous versions', async () => {
+    const path = '/internal/authority/hold/prepare';
+    const bearer = 'web uts:authority.sync';
+    const body = {
+      intent_id: randomUUID(),
+      subject: 'user-1',
+      predecessor_version: 2,
+      mutation_digest: 'b'.repeat(64),
+      effects: [{ kind: 'revoke', body: operationBody() }],
+    };
+    expect((await call(post(path, body, bearer), deps())).status).toBe(503);
+    const enabled = { ...deps(), authorityHoldEnabled: true };
+    expect((await call(post(path, body, REVOKE), enabled)).status).toBe(403);
+    expect((await call(post(path, body, 'o11y uts:authority.sync'), enabled)).status).toBe(403);
+    expect(
+      (await call(post(path, { ...body, subject: 'unrelated' }, bearer), enabled)).status
+    ).toBe(400);
+    expect(
+      (await call(post(path, { ...body, predecessor_version: 1 }, bearer), enabled)).status
+    ).toBe(400);
+    expect((await call(post(path, body, bearer), enabled)).body).toMatchObject({
+      outcome: 'prepared',
+      intent_id: body.intent_id,
+    });
+  });
+});
 
 describe('admission', () => {
   it('leaves other paths to the next handler and takes POST only', async () => {
@@ -263,7 +300,7 @@ describe('admission', () => {
     const answer = await call(post('/internal/subjects/revoke', operationBody(), REVOKE), {
       serviceTokens: tokens,
       authoritySyncEnabled: false,
-      bulkImportEnabled: false,
+      bulkRequested: false,
       canary: { environment: 'development', appUserId: null },
       subjects: null,
     });
@@ -537,7 +574,7 @@ describe('import, authority sync and app events', () => {
 
       const bulkDeps: InternalDeps = {
         ...unopened,
-        bulkImportEnabled: true,
+        bulkRequested: true,
         canary: { environment: 'production', appUserId: null },
       };
       expect(
@@ -557,7 +594,7 @@ describe('import, authority sync and app events', () => {
             { ...importBody, app_user_id: canaryId },
             'web uts:accounts.import'
           ),
-          { ...canaryDeps, bulkImportEnabled: true }
+          { ...canaryDeps, bulkRequested: true }
         )
       ).toMatchObject({ status: 200, body: { outcome: 'imported' } });
       expect(
@@ -680,4 +717,24 @@ describe('import, authority sync and app events', () => {
       (await call(post('/internal/app-events/read', { limit: 101 }, events), deps())).status
     ).toBe(400);
   });
+});
+
+it('requires the unconfirmed mailbox discriminator only on the protected route', async () => {
+  const token = 'web uts:authority.sync';
+  const ordinary = {
+    operation_id: randomUUID(),
+    actor: 'system:scim',
+    source_version: 4,
+    subject: 'u',
+    primary_email: 'next@example.com',
+  };
+  const unconfirmed = { ...ordinary, move: { kind: 'unconfirmed' } };
+  const legacy = '/internal/authority/email';
+  expect((await call(post(legacy, unconfirmed, token), deps())).status).toBe(400);
+  expect((await call(post(UTS_UNCONFIRMED_MAILBOX_PATH, ordinary, token), deps())).status).toBe(
+    400
+  );
+  expect((await call(post(UTS_UNCONFIRMED_MAILBOX_PATH, unconfirmed, token), deps())).status).toBe(
+    409
+  );
 });

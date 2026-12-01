@@ -3,6 +3,10 @@ import {
   type AccountImportRequest,
   type AppUserCreatedEvent,
   type AuthorityAnswer,
+  type AuthorityHoldAction,
+  type AuthorityHoldAnswer,
+  AuthorityHoldPrepareSchema,
+  AuthorityHoldReferenceSchema,
   type AuthorityKind,
   CredentialRemovalRequestSchema,
   EmailSyncRequestSchema,
@@ -114,6 +118,7 @@ export async function runSubjectOperation(
 export type ImportResult =
   | AccountImportAnswer
   | { outcome: 'invalid_request' }
+  | { outcome: 'not_ready' }
   | { outcome: 'unavailable'; retryAfterSeconds: number };
 
 /** Seconds an import waits for the SSO sync it needs. */
@@ -164,9 +169,11 @@ export type AuthorityResult =
   | { outcome: 'invalid_request' }
   | { outcome: 'unavailable'; retryAfterSeconds: number };
 
+export type AuthoritySyncKind = AuthorityKind | 'email-unconfirmed';
+
 async function syncOf(
   deps: SubjectDeps,
-  kind: AuthorityKind,
+  kind: AuthoritySyncKind,
   body: unknown,
   workload: string,
   revokeEmailAccess: boolean
@@ -180,10 +187,12 @@ async function syncOf(
       const row = await deps.subjects(store => store.syncCredentialRemoval({ ...caller, request }));
       return { operationId: request.operation_id, row };
     }
-    case 'email': {
+    case 'email':
+    case 'email-unconfirmed': {
       const parsed = EmailSyncRequestSchema.safeParse(body);
       if (!parsed.success) return null;
       const request = parsed.data;
+      if ((kind === 'email-unconfirmed') !== (request.move !== undefined)) return null;
       const row = await deps.subjects(store =>
         store.syncPrimaryEmail({
           ...caller,
@@ -192,6 +201,7 @@ async function syncOf(
           sourceVersion: request.source_version,
           subject: request.subject,
           primaryEmail: request.primary_email,
+          move: request.move?.kind,
           revokeEmailAccess,
         })
       );
@@ -238,7 +248,7 @@ async function syncOf(
 
 export async function runAuthoritySync(
   deps: SubjectDeps,
-  kind: AuthorityKind,
+  kind: AuthoritySyncKind,
   body: unknown,
   workload: string,
   revokeEmailAccess = false
@@ -261,9 +271,52 @@ export async function runAuthoritySync(
     return { outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS };
   }
   if (row.outcome === 'refused') {
-    return { outcome: 'refused', error: row.error, operation_id: operationId };
+    return {
+      outcome: 'refused',
+      error: row.error,
+      operation_id: operationId,
+      ...(row.mailboxAction === undefined ? {} : { mailbox_action: row.mailboxAction }),
+      ...(row.mailboxMove === undefined ? {} : { mailbox_move: row.mailboxMove }),
+    };
   }
-  return { outcome: row.outcome, operation_id: operationId };
+  return {
+    outcome: row.outcome,
+    operation_id: operationId,
+    ...(row.mailboxAction === undefined ? {} : { mailbox_action: row.mailboxAction }),
+    ...(row.mailboxMove === undefined ? {} : { mailbox_move: row.mailboxMove }),
+  };
+}
+
+export async function runAuthorityHold(
+  deps: SubjectDeps,
+  action: AuthorityHoldAction,
+  body: unknown,
+  workload: string
+): Promise<
+  | AuthorityHoldAnswer
+  | { outcome: 'invalid_request' }
+  | { outcome: 'unavailable'; retryAfterSeconds: number }
+> {
+  const caller = { environment: deps.environment, workload };
+  try {
+    if (action === 'prepare') {
+      const parsed = AuthorityHoldPrepareSchema.safeParse(body);
+      if (!parsed.success) return { outcome: 'invalid_request' };
+      return await deps.subjects(store =>
+        store.authorityHold({ ...caller, action, request: parsed.data })
+      );
+    }
+    const parsed = AuthorityHoldReferenceSchema.safeParse(body);
+    if (!parsed.success) return { outcome: 'invalid_request' };
+    return await deps.subjects(store =>
+      store.authorityHold({ ...caller, action, request: parsed.data })
+    );
+  } catch (error) {
+    const failure = storeFailure(error, 'authority.hold');
+    return failure.kind === 'invalid_request'
+      ? { outcome: 'invalid_request' }
+      : { outcome: 'unavailable', retryAfterSeconds: failure.retryAfterSeconds };
+  }
 }
 
 export type AppEventsResult =

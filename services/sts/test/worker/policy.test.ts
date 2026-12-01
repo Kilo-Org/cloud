@@ -1648,8 +1648,10 @@ describe('Bouncer Watch credentials', () => {
         'BOUNCER_WATCH_SLACK_BOT_TOKEN',
         'BOUNCER_WATCH_SLACK_FISHY_WEBHOOK_URL',
       ],
+      aliases: { BOUNCER_WATCH_REPLICA_URL: 'POSTGRES_REPLICA_EU_URL' },
       dynamic: [],
     });
+    expect(policyFor('staging', 'bouncer-watch')).toBeNull();
     for (const environment of STS_ENVIRONMENTS) {
       const holders = policyIndex
         .forEnvironment(environment)
@@ -2083,8 +2085,12 @@ scopes: ['gateway:models.read']
     });
     const production = policyFor('production', 'web');
     if (production === null) throw new Error('expected the production Web policy');
-    const { audiences, scopes, secrets, dynamic, ...productionIdentity } = production;
+    const { audiences, scopes, secrets, dynamic, aliases, ...productionIdentity } = production;
     expect(productionIdentity).toEqual(shared);
+    expect(aliases).toEqual({
+      CALLBACK_TOKEN_SECRET: 'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
+      IMPACT_ADVOCATE_AUTH_TOKEN: 'IMPACT_AUTH_TOKEN',
+    });
     // Preserve the ordered production grants, including no dynamic grants.
     expect(JSON.stringify([audiences, scopes, secrets, dynamic])).toBe(
       JSON.stringify([WEB_PRODUCTION_AUDIENCES, WEB_PRODUCTION_SCOPES, WEB_PRODUCTION_SECRETS, []])

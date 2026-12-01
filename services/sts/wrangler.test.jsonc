@@ -46,6 +46,7 @@
       { "name": "STS_LEASE_DO", "class_name": "LeaseDO" },
       { "name": "STS_DEPLOY_TOKEN_DO", "class_name": "DeployTokenDO" },
       { "name": "LEGACY_PUSH_BUNDLE_DO", "class_name": "LegacyBundleReceiverDO" },
+      { "name": "COMPAT_REFRESHER_DO", "class_name": "CompatRefresherDO" },
     ],
   },
   "migrations": [
@@ -55,6 +56,6 @@
     { "tag": "v4", "new_sqlite_classes": ["LeaseDO"] },
     { "tag": "v5", "new_sqlite_classes": ["DeployTokenDO"] },
     { "tag": "v6", "new_sqlite_classes": ["TokenKeySetDO"] },
-    { "tag": "v7", "new_sqlite_classes": ["LegacyBundleReceiverDO"] },
+    { "tag": "v7", "new_sqlite_classes": ["LegacyBundleReceiverDO", "CompatRefresherDO"] },
   ],
 }

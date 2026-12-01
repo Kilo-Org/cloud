@@ -131,7 +131,11 @@ const SessionShape = {
   expires_at: EpochSeconds,
 };
 
-type SsoFields = { amr: string[]; sso_connection?: string; sso_organization?: string };
+type SsoFields = {
+  amr: string[];
+  sso_connection?: string | undefined;
+  sso_organization?: string | undefined;
+};
 const ssoOnlyWithSso = (fields: SsoFields) =>
   fields.amr.includes('sso') ||
   (fields.sso_connection === undefined && fields.sso_organization === undefined);

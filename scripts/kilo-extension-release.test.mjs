@@ -93,13 +93,17 @@ test('the main release tag uses its scoped STS App key or the environment rollba
   assert.doesNotMatch(JSON.stringify(release.steps), /pnpm (install|run)|npm install/);
 });
 
-test('the notes paths cover every package the store build bundles', () => {
+test('notes cover the default executable packages, not source-only rebuild inputs', () => {
   const config = readFileSync(CONFIG, 'utf8');
-  const bundled = [...config.matchAll(/'packages\/([^/']+)\/src\/\*\*'/g)].map(
+  const sourcePaths = [...config.matchAll(/'packages\/([^/']+)\/src\/\*\*'/g)].map(
     match => `packages/${match[1]}/src/`
   );
-  assert.ok(bundled.length > 0, 'the sources allowlist names at least one package');
-  assert.deepEqual(NOTES_PATHS.filter(path => path.startsWith('packages/')).sort(), bundled.sort());
+  const sourceOnly = 'packages/uts-contracts/src/';
+  assert.ok(sourcePaths.includes(sourceOnly), 'the source archive preserves the opt-in contracts');
+  assert.deepEqual(
+    NOTES_PATHS.filter(path => path.startsWith('packages/')).sort(),
+    sourcePaths.filter(path => path !== sourceOnly).sort()
+  );
   assert.ok(NOTES_PATHS.includes('apps/extension/'), 'the extension itself is a release path');
 });
 
@@ -161,6 +165,11 @@ test('body links the pull requests the store build shipped', () => {
       { 'packages/cloud-agent-sdk/src/x.test.ts': 'export const test = 1;\n' },
       'test(cloud-agent-sdk): cover a dropped stream (#19)'
     );
+    commitFiles(
+      repo,
+      { 'packages/uts-contracts/src/clients.ts': 'export const client = 1;\n' },
+      'feat(uts-contracts): add an opt-in client (#20)'
+    );
 
     const result = run(repo, ['body', '--from', 'kilo-extension-release/1.0.0']);
     assert.equal(result.status, 0, result.stderr);
@@ -173,7 +182,7 @@ test('body links the pull requests the store build shipped', () => {
       '- feat(extension): add side panel button ([#12](https://github.com/Kilo-Org/cloud/pull/12))\n' +
         '- fix(cloud-agent-sdk): retry a dropped stream ([#13](https://github.com/Kilo-Org/cloud/pull/13))\n'
     );
-    for (const unshipped of ['(#17)', '(#18)', '(#19)']) {
+    for (const unshipped of ['(#17)', '(#18)', '(#19)', '(#20)']) {
       assert.ok(!result.stdout.includes(unshipped), `${unshipped} ships nothing`);
     }
   } finally {

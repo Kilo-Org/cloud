@@ -1,4 +1,5 @@
 import {
+  KILO_EXTENSION_CLIENT_ID,
   type OAuthErrorCode,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_BROWSER_SESSION_READ_SCOPE,
@@ -172,7 +173,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   const webClient = firstPartyClient(clientIdParam.value);
   let client: AuthorizingClient;
   if (identity.kind === 'first_party') {
-    if (!isRegisteredRedirect(identity.client, redirectUri)) {
+    if (!isRegisteredRedirect(identity.client, redirectUri, deps.config)) {
       return directError('invalid_request', 'redirect_uri is not registered for this client');
     }
     if (!clientServedIn(identity.client, deps.attestation.kind)) {
@@ -315,6 +316,9 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   if (orgParam.status === 'repeated' || (orgParam.status === 'present' && orgHint === null)) {
     return refuse('invalid_request', 'org must be one organization id');
   }
+  if (client.clientId === KILO_EXTENSION_CLIENT_ID && orgHint !== null) {
+    return refuse('invalid_request', 'extension authorization is personal only');
+  }
 
   let freshAfterMs: number | undefined;
   if (client.kind === 'confidential_web') {
@@ -352,6 +356,9 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   if (decision.status === 'interaction') return decision.response;
   if (decision.status === 'denied') return fail('access_denied', 'the user denied the request');
   const { approval } = decision;
+  if (client.clientId === KILO_EXTENSION_CLIENT_ID && approval.orgId !== null) {
+    return fail('access_denied', 'extension authorization is personal only');
+  }
   // Without an organization no organization scope can pass, so no code is stored for it.
   if (approval.orgId === null && orgScopeRefusal(scopes, null, null, deps.scopes) !== null) {
     return fail('invalid_scope', 'a requested scope needs an organization');

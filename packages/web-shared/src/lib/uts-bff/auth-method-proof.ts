@@ -1,4 +1,7 @@
 import { z } from 'zod';
+export { googleEmailIsAuthoritative } from '@kilocode/uts-contracts';
+
+export const MAILBOX_OBSERVATION_WINDOW_MS = 10_000;
 
 const nonempty = z.string().min(1).max(512);
 const observedAt = z.iso.datetime({ precision: 3 });

@@ -1,6 +1,6 @@
 {
-  "id": "19dd8c81-aa5d-4e55-aea2-65804642a737",
-  "prevId": "836dc3af-ea2d-43a8-a151-a7fe94fc79f5",
+  "id": "686dbd55-a076-4963-bfbc-5d590d2163db",
+  "prevId": "64cad28c-4d4a-4618-a3c3-8a949a190de9",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -25078,152 +25078,6 @@
       },
       "isRLSEnabled": false
     },
-    "public.leaderboard_usage_hourly": {
-      "name": "leaderboard_usage_hourly",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "pg_catalog.gen_random_uuid()"
-        },
-        "hour_start": {
-          "name": "hour_start",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "provider": {
-          "name": "provider",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "requested_model": {
-          "name": "requested_model",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "model": {
-          "name": "model",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "inference_provider": {
-          "name": "inference_provider",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "mode": {
-          "name": "mode",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "is_user_byok": {
-          "name": "is_user_byok",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "input_tokens": {
-          "name": "input_tokens",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "output_tokens": {
-          "name": "output_tokens",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "cache_hit_tokens": {
-          "name": "cache_hit_tokens",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "cost_microdollars": {
-          "name": "cost_microdollars",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "request_count": {
-          "name": "request_count",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "error_count": {
-          "name": "error_count",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {
-        "IDX_leaderboard_usage_hourly_hour_start": {
-          "name": "IDX_leaderboard_usage_hourly_hour_start",
-          "columns": [
-            {
-              "expression": "hour_start",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.leaderboard_usage_hours": {
-      "name": "leaderboard_usage_hours",
-      "schema": "",
-      "columns": {
-        "hour_start": {
-          "name": "hour_start",
-          "type": "timestamp with time zone",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "rows": {
-          "name": "rows",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "built_at": {
-          "name": "built_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.magic_link_tokens": {
       "name": "magic_link_tokens",
       "schema": "",
@@ -45043,6 +44897,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "settlement_attempted_at": {
+          "name": "settlement_attempted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "expires_at": {
           "name": "expires_at",
           "type": "timestamp with time zone",
@@ -45055,6 +44915,36 @@
           "primaryKey": false,
           "notNull": true,
           "default": false
+        },
+        "receipt_provider": {
+          "name": "receipt_provider",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "receipt_method": {
+          "name": "receipt_method",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "receipt_at": {
+          "name": "receipt_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "receipt_order": {
+          "name": "receipt_order",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "hold_until": {
+          "name": "hold_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -45073,6 +44963,28 @@
           "method": "btree",
           "with": {}
         },
+        "IDX_uts_auth_import_handoffs_settlement_sweep": {
+          "name": "IDX_uts_auth_import_handoffs_settlement_sweep",
+          "columns": [
+            {
+              "expression": "coalesce(\"settlement_attempted_at\", \"expires_at\")",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"web_uts_import\".\"uts_auth_import_handoffs\".\"settlement\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "IDX_uts_auth_import_handoffs_user": {
           "name": "IDX_uts_auth_import_handoffs_user",
           "columns": [
@@ -45087,170 +44999,156 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "web_uts_authority.uts_web_authority_outbox": {
-      "name": "uts_web_authority_outbox",
-      "schema": "web_uts_authority",
-      "columns": {
-        "operation_id": {
-          "name": "operation_id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
         },
-        "stream": {
-          "name": "stream",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "subject": {
-          "name": "subject",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "source_version": {
-          "name": "source_version",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "kind": {
-          "name": "kind",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "body": {
-          "name": "body",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "attempts": {
-          "name": "attempts",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "due_at": {
-          "name": "due_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "lease_id": {
-          "name": "lease_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "dead_reason": {
-          "name": "dead_reason",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        }
-      },
-      "indexes": {
-        "uts_web_authority_outbox_due_idx": {
-          "name": "uts_web_authority_outbox_due_idx",
+        "IDX_uts_auth_import_handoffs_method": {
+          "name": "IDX_uts_auth_import_handoffs_method",
           "columns": [
             {
-              "expression": "due_at",
+              "expression": "receipt_provider",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             },
             {
-              "expression": "operation_id",
+              "expression": "receipt_method",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "receipt_at",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             }
           ],
           "isUnique": false,
-          "where": "\"web_uts_authority\".\"uts_web_authority_outbox\".\"dead_reason\" IS NULL",
           "concurrently": false,
           "method": "btree",
           "with": {}
         }
       },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "uts_web_authority_outbox_stream_version": {
-          "name": "uts_web_authority_outbox_stream_version",
-          "nullsNotDistinct": false,
-          "columns": [
-            "stream",
-            "subject",
-            "source_version"
-          ]
+      "foreignKeys": {
+        "FK_uts_auth_import_handoffs_method": {
+          "name": "FK_uts_auth_import_handoffs_method",
+          "tableFrom": "uts_auth_import_handoffs",
+          "tableTo": "user_auth_provider",
+          "columnsFrom": [
+            "receipt_provider",
+            "receipt_method"
+          ],
+          "columnsTo": [
+            "provider",
+            "provider_account_id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "web_uts_authority.uts_web_authority_versions": {
-      "name": "uts_web_authority_versions",
-      "schema": "web_uts_authority",
+    "web_uts_import.uts_mailbox_proof_corrections": {
+      "name": "uts_mailbox_proof_corrections",
+      "schema": "web_uts_import",
       "columns": {
-        "stream": {
-          "name": "stream",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "subject": {
-          "name": "subject",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "source_version": {
-          "name": "source_version",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "workos_organization_id": {
-          "name": "workos_organization_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "deleted": {
-          "name": "deleted",
-          "type": "boolean",
-          "primaryKey": false,
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
           "notNull": true,
-          "default": false
+          "default": "gen_random_uuid()"
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "provider": {
+          "name": "provider",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "provider_account_id": {
+          "name": "provider_account_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expected_verified_email": {
+          "name": "expected_verified_email",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "observed_at": {
+          "name": "observed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
         }
       },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {
-        "uts_web_authority_versions_stream_subject_pk": {
-          "name": "uts_web_authority_versions_stream_subject_pk",
+      "indexes": {
+        "IDX_uts_mailbox_proof_corrections_user": {
+          "name": "IDX_uts_mailbox_proof_corrections_user",
           "columns": [
-            "stream",
-            "subject"
-          ]
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_uts_mailbox_proof_corrections_method": {
+          "name": "IDX_uts_mailbox_proof_corrections_method",
+          "columns": [
+            {
+              "expression": "provider",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "provider_account_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
+      "foreignKeys": {
+        "FK_uts_mailbox_proof_corrections_method": {
+          "name": "FK_uts_mailbox_proof_corrections_method",
+          "tableFrom": "uts_mailbox_proof_corrections",
+          "tableTo": "user_auth_provider",
+          "columnsFrom": [
+            "provider",
+            "provider_account_id"
+          ],
+          "columnsTo": [
+            "provider",
+            "provider_account_id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
@@ -46028,7 +45926,6 @@
   },
   "enums": {},
   "schemas": {
-    "web_uts_authority": "web_uts_authority",
     "web_uts_import": "web_uts_import"
   },
   "sequences": {

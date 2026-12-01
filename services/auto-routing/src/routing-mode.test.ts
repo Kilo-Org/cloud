@@ -3,6 +3,7 @@ import { DEFAULT_AUTO_ROUTING_MODE, type AutoRoutingMode } from '@kilocode/auto-
 import {
   AutoRoutingModeConfigDO,
   getAutoRoutingMode,
+  resolveAutoRoutingMode,
   getConfiguredAutoRoutingMode,
   setAutoRoutingMode,
 } from './routing-mode';
@@ -145,7 +146,10 @@ describe('platform routing mode precedence', () => {
       await expect(
         getAutoRoutingMode(env, { userId: 'user-1', organizationId: 'org-1' })
       ).resolves.toBe('best_accuracy');
-      expect(warn).toHaveBeenCalledOnce();
+      await expect(
+        resolveAutoRoutingMode(env, { userId: 'user-1', organizationId: 'org-1' })
+      ).resolves.toEqual({ mode: 'best_accuracy', source: 'user' });
+      expect(warn).toHaveBeenCalledTimes(2);
     } finally {
       warn.mockRestore();
     }

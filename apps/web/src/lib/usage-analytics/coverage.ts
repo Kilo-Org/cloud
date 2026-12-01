@@ -4,7 +4,7 @@ import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { USAGE_HOURLY_START } from '@/lib/usage-hourly-rollup';
 import { timedUsageQuery } from '@/lib/usage-query';
 
-// Hours are built by a 15-minute cron, so a short cache delays new data by at
+// Hours are built by a 5-minute cron, so a short cache delays new data by at
 // most this much on top of the build lag.
 const COVERAGE_CACHE_MS = 5 * 60 * 1000;
 
@@ -58,14 +58,22 @@ async function loadUsageCoverage(): Promise<UsageCoverage | null> {
   return { startDate: row.start_hour, endDate: row.end_hour };
 }
 
-let cached: { expiresAt: number; coverage: Promise<UsageCoverage | null> } | null = null;
+let cached: { loadedAt: number; coverage: Promise<UsageCoverage | null> } | null = null;
 
-/** The current usage coverage, cached for a few minutes per server instance. */
-export async function getUsageCoverage(): Promise<UsageCoverage | null> {
+/**
+ * The current usage coverage, cached for a few minutes per server instance.
+ * `maxAgeMs` asks for a fresher answer, for a decision that a stale window
+ * would get wrong.
+ */
+export async function getUsageCoverage({
+  maxAgeMs = COVERAGE_CACHE_MS,
+}: { maxAgeMs?: number } = {}): Promise<UsageCoverage | null> {
   const now = Date.now();
-  if (cached && cached.expiresAt > now) return cached.coverage;
+  if (cached && now - cached.loadedAt < Math.min(maxAgeMs, COVERAGE_CACHE_MS)) {
+    return cached.coverage;
+  }
   const coverage = loadUsageCoverage();
-  const entry = { expiresAt: now + COVERAGE_CACHE_MS, coverage };
+  const entry = { loadedAt: now, coverage };
   cached = entry;
   coverage.catch(() => {
     if (cached === entry) cached = null;

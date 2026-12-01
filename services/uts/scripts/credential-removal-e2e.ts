@@ -8,7 +8,6 @@ import {
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_AUTHORITY_PATH_PREFIX,
   UTS_AUTHORITY_SCOPE,
-  UTS_UNCONFIRMED_MAILBOX_PATH,
 } from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { isLoopbackHost } from './connection';
@@ -151,13 +150,12 @@ try {
     1
   );
   const email = `${randomUUID()}@example.test`;
-  const synced = await post(UTS_UNCONFIRMED_MAILBOX_PATH, {
+  const synced = await post(`${UTS_AUTHORITY_PATH_PREFIX}email`, {
     operation_id: randomUUID(),
     subject,
     actor: 'system:e2e',
     source_version: 7,
     primary_email: email,
-    move: { kind: 'unconfirmed' },
   });
   assert.equal(synced.status, 200);
   await admin.query(
@@ -219,6 +217,40 @@ try {
     409
   );
 
+  const lateSubject = `late-removal-e2e:${randomUUID()}`;
+  await expectImport(
+    {
+      ...snapshot,
+      app_user_id: lateSubject,
+      primary_email: `${randomUUID()}@example.test`,
+      source_version: 9,
+      verified_identities: [
+        {
+          provider: 'google',
+          provider_subject: randomUUID(),
+          verified_email: null,
+          workos_connection_id: null,
+          linked_at: '2025-01-02T03:04:05Z',
+        },
+      ],
+    },
+    { outcome: 'imported', account_id: lateSubject }
+  );
+  const lateRemoval = {
+    ...first,
+    operation_id: randomUUID(),
+    subject: lateSubject,
+    source_version: 8,
+    credential: { kind: 'passkey', credential_id: randomBytes(32).toString('base64url') },
+  };
+  const lateAnswer = await postRevocation(path, lateRemoval);
+  assert.equal(lateAnswer.status, 409);
+  assert.deepEqual(lateAnswer.body, {
+    outcome: 'refused',
+    error: 'credential_recovery_required',
+    operation_id: lateRemoval.operation_id,
+  });
+
   const mailboxSubject = `mailbox-move-e2e:${randomUUID()}`;
   const oldEmail = `${randomUUID()}@example.test`;
   await expectImport(
@@ -268,9 +300,8 @@ try {
     actor: 'system:e2e',
     source_version: 5,
     primary_email: `${randomUUID()}@example.test`,
-    move: { kind: 'unconfirmed' },
   };
-  const emailPath = UTS_UNCONFIRMED_MAILBOX_PATH;
+  const emailPath = `${UTS_AUTHORITY_PATH_PREFIX}email`;
   assert.deepEqual(await post(emailPath, move), {
     status: 503,
     retry: '2',
@@ -285,12 +316,7 @@ try {
   assert.deepEqual(await postRevocation(emailPath, move, UTS_AUTHORITY_SCOPE, disabled), {
     status: 200,
     retry: null,
-    body: {
-      outcome: 'already_applied',
-      operation_id: move.operation_id,
-      mailbox_action: 'confirm_with_existing_method',
-      mailbox_move: 'unconfirmed',
-    },
+    body: { outcome: 'already_applied', operation_id: move.operation_id },
   });
   const sessions = await admin.query(
     'SELECT status::text, amr::text AS method FROM uts.browser_sessions WHERE account_id = $1 ORDER BY method',
@@ -335,22 +361,20 @@ try {
   );
   const pausedOperation = randomUUID();
   const pausedNewEmail = `${randomUUID()}@example.test`;
-  const pausedMove = {
-    operation_id: pausedOperation,
-    subject: pausedSubject,
-    actor: 'system:e2e',
-    source_version: 4,
-    primary_email: pausedNewEmail,
-  };
   assert.deepEqual(
-    await post(emailPath, { ...pausedMove, move: { kind: 'unconfirmed' } }, { url: disabled }),
-    { status: 503, retry: '2', body: { error: 'temporarily_unavailable' } }
+    await post(
+      `${UTS_AUTHORITY_PATH_PREFIX}email`,
+      {
+        operation_id: pausedOperation,
+        subject: pausedSubject,
+        actor: 'system:e2e',
+        source_version: 4,
+        primary_email: pausedNewEmail,
+      },
+      { url: disabled }
+    ),
+    { status: 200, retry: null, body: { outcome: 'applied', operation_id: pausedOperation } }
   );
-  assert.deepEqual(await post(`${UTS_AUTHORITY_PATH_PREFIX}email`, pausedMove, { url: disabled }), {
-    status: 200,
-    retry: null,
-    body: { outcome: 'applied', operation_id: pausedOperation },
-  });
   const pausedOutcome = await admin.query(
     `SELECT account.primary_email, account.status::text, session.status::text AS session_status
      FROM uts.accounts AS account JOIN uts.browser_sessions AS session ON session.account_id = account.id

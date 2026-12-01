@@ -304,9 +304,11 @@ import {
   buildControlPlaneSessionRegistration,
   controlPlaneSessionCreateInputSchema,
   controlPlaneSessionRegisterInputSchema,
+  registrationBuilderRejectionReason,
   type ControlPlaneSessionCreateInput,
   type ControlPlaneSessionRegisterInput,
 } from './registration.js';
+import type { RegistrationRejectionReason } from './registration-rejection.js';
 import {
   controlPlaneSandboxSelectionSchema,
   type ControlPlanePrepareInputWithSelection,
@@ -507,6 +509,8 @@ export type ControlPlaneSendResult =
   | { type: 'session-not-found' }
   | { type: 'queue-full' };
 
+export type RuntimeTokenPreflightOutcome = string | null | { type: 'revoked' };
+
 /**
  * Create/register failure in the legacy `AdmissionFailure` shape (M2): the
  * boundary is always `registration`, and only validation failures use
@@ -527,7 +531,7 @@ export type ControlPlaneSessionCreateResult =
 /** Sibling registration result: no message is admitted, so there is no ack shape. */
 export type ControlPlaneSessionRegisterResult =
   | { success: true }
-  | ControlPlaneSessionCreateFailure;
+  | (ControlPlaneSessionCreateFailure & { rejectionReason: RegistrationRejectionReason });
 
 export type ControlPlaneSessionSnapshot =
   | { type: 'session-not-found' }
@@ -1420,17 +1424,25 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   ): Promise<ControlPlaneSessionRegisterResult> {
     await this.initialized;
     const parsed = controlPlaneSessionRegisterInputSchema.safeParse(input);
-    if (!parsed.success) return createFailure('BAD_REQUEST', 'Invalid session register input');
+    if (!parsed.success) {
+      return {
+        ...createFailure('BAD_REQUEST', 'Invalid session register input'),
+        rejectionReason: 'invalid_input',
+      };
+    }
     const { metadata, sandboxSelection, runtimeAuthorizationSeal, initialCommands } = parsed.data;
     // N3: a repeated register (for example a `withDORetry` replay carrying the
     // seal) must not touch the seal again. Match the stored intent and replay
     // success before unsealing; a different intent is rejected.
     if (this.metadata !== null && this.registration !== null) {
       if (!this.matchesExistingRegistration(metadata, undefined, sandboxSelection)) {
-        return createFailure(
-          'BAD_REQUEST',
-          'Registration does not match the existing session intent'
-        );
+        return {
+          ...createFailure(
+            'BAD_REQUEST',
+            'Registration does not match the existing session intent'
+          ),
+          rejectionReason: 'intent_mismatch',
+        };
       }
       return { success: true };
     }
@@ -1453,10 +1465,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         }
       );
     } catch (error) {
-      return createFailure('BAD_REQUEST', errorMessage(error));
+      return {
+        ...createFailure('BAD_REQUEST', errorMessage(error)),
+        rejectionReason: registrationBuilderRejectionReason(error),
+      };
     }
     const sealed = await this.unsealAuthorization(runtimeAuthorizationSeal, metadata);
-    if (sealed.type === 'failure') return sealed.failure;
+    if (sealed.type === 'failure') {
+      return { ...sealed.failure, rejectionReason: sealed.rejectionReason };
+    }
     await this.enqueue(async () => {
       // Finish seeding before metadata can make a registration retry return success.
       if (initialCommands !== undefined) await this.cacheAvailableCommands(initialCommands);
@@ -1728,17 +1745,29 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return readStoredHistoryLineage(this.db, rootKiloSessionId, kiloSessionId) != null;
   }
 
-  /**
-   * C1c model preflight: renew and return the backing runtime token for one
-   * destination. Only a caller from an earlier Worker version omits it.
-   */
-  async getRuntimeToken(destination?: RuntimeTokenDestination): Promise<string | null> {
+  /** Only a caller that opts in receives a revoked result. Successful results never change shape. */
+  async getRuntimeToken(destination?: RuntimeTokenDestination): Promise<string | null>;
+  async getRuntimeToken(
+    destination: RuntimeTokenDestination,
+    revocation: 'return-revoked'
+  ): Promise<RuntimeTokenPreflightOutcome>;
+  async getRuntimeToken(
+    destination?: RuntimeTokenDestination,
+    revocation?: 'return-revoked'
+  ): Promise<RuntimeTokenPreflightOutcome> {
     const target = RuntimeTokenDestinationSchema.optional().parse(destination);
     const secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx).catch(
       () => null
     );
     if (!secret) throw new Error('NEXTAUTH_SECRET is not configured on the worker');
-    return this.getStoredRuntimeToken(secret, target);
+    try {
+      return await this.getStoredRuntimeToken(secret, target);
+    } catch (error) {
+      if (revocation === 'return-revoked' && error instanceof RuntimeAuthorizationRevokedError) {
+        return { type: 'revoked' };
+      }
+      throw error;
+    }
   }
 
   private async getStoredRuntimeToken(
@@ -1937,20 +1966,29 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     metadata: SessionMetadata
   ): Promise<
     | { type: 'ok'; authorization: RuntimeAuthorization | undefined }
-    | { type: 'failure'; failure: ControlPlaneSessionCreateFailure }
+    | {
+        type: 'failure';
+        failure: ControlPlaneSessionCreateFailure;
+        rejectionReason: RegistrationRejectionReason;
+      }
   > {
     if (seal === undefined) return { type: 'ok', authorization: undefined };
     if (this.runtimeAuthorization !== undefined) {
       return {
         type: 'failure',
         failure: createFailure('BAD_REQUEST', 'Runtime authorization already installed'),
+        rejectionReason: 'authorization_already_installed',
       };
     }
     const secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx).catch(
       () => null
     );
     if (!secret) {
-      return { type: 'failure', failure: createFailure('INTERNAL', 'Authentication unavailable') };
+      return {
+        type: 'failure',
+        failure: createFailure('INTERNAL', 'Authentication unavailable'),
+        rejectionReason: 'authorization_unavailable',
+      };
     }
     let authorization: RuntimeAuthorization;
     try {
@@ -1964,12 +2002,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       return {
         type: 'failure',
         failure: createFailure('BAD_REQUEST', 'Invalid runtime authorization'),
+        rejectionReason: 'authorization_invalid',
       };
     }
     if (authorization.state !== 'active') {
       return {
         type: 'failure',
         failure: createFailure('BAD_REQUEST', 'Runtime authorization revoked'),
+        rejectionReason: 'authorization_revoked',
       };
     }
     return { type: 'ok', authorization };

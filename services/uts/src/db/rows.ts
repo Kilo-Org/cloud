@@ -416,13 +416,23 @@ const GuidedProviderAttemptRowSchema = z.strictObject({
   sso_verified_domain: z.string().nullable(),
   completion_hash: sha256.nullable(),
   claimed_at: timestamp.nullable(),
+  flow_id: uuid.nullable(),
 });
 
 const GuidedSigninContinuationRowSchema = z.strictObject({
   environment: z.string(),
+  flow_id: uuid,
   binder_hash: sha256,
   return_to: z.string(),
   expires_at: timestamp,
+});
+
+const GuidedResumeGrantRowSchema = z.strictObject({
+  environment: z.string(),
+  intent_id: uuid,
+  flow_id: uuid,
+  account_id: z.string(),
+  resume_hash: sha256,
 });
 
 export const AccountUserCodeFailureRowSchema = z.strictObject({
@@ -537,8 +547,6 @@ export const SubjectOperationRowSchema = z.strictObject({
   expires_at: timestamp,
   credential_target_ref: sha256.nullable(),
   credential_recovery_required: z.boolean(),
-  mailbox_action: z.enum(['confirm_with_existing_method', 'assisted_recovery']).nullable(),
-  mailbox_move_digest: sha256.nullable(),
 });
 
 export const SubjectTombstoneRowSchema = z.strictObject({
@@ -719,6 +727,7 @@ export const IDENTITY_STORE_TABLES = {
   sign_in_flows: SignInFlowRowSchema,
   guided_provider_attempts: GuidedProviderAttemptRowSchema,
   guided_signin_continuations: GuidedSigninContinuationRowSchema,
+  guided_resume_grants: GuidedResumeGrantRowSchema,
   account_user_code_failures: AccountUserCodeFailureRowSchema,
   network_user_code_failures: NetworkUserCodeFailureRowSchema,
   network_email_code_failures: NetworkEmailCodeFailureRowSchema,
@@ -742,6 +751,19 @@ export const IDENTITY_STORE_TABLES = {
     subject: z.string(),
     primary_email: z.string(),
     source_version: z.bigint(),
+  }),
+  guided_mailbox_import_proofs: z.strictObject({
+    account_id: z.string(),
+    mailbox_fingerprint: sha256,
+    email_version: z.bigint(),
+  }),
+  unconfirmed_mailbox_receipts: z.strictObject({
+    operation_id: uuid,
+    subject: z.string(),
+    effect_digest: sha256,
+    outcome: z.enum(['applied', 'already_applied', 'no_subject', 'refused']),
+    mailbox_action: z.enum(['confirm_with_existing_method', 'assisted_recovery']).nullable(),
+    expires_at: timestamp,
   }),
   absent_membership_receipts: z.strictObject({
     operation_id: uuid,

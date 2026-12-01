@@ -86,6 +86,7 @@ environmentGrants:
     audiences:
       - bouncer
       - code-review
+      - user-data-export
       - session-ingest
       - security-sync
       - security-auto-analysis
@@ -105,6 +106,8 @@ environmentGrants:
       - code-review:review.status-read
       - code-review:review.cancel
       - code-review:review.retry-fresh
+      - user-data-export:internal.dispatch
+      - user-data-export:internal.download
       - session-ingest:session-access.invalidate
       - security-sync:manual-sync.enqueue
       - security-sync:dismiss-finding.enqueue
@@ -214,7 +217,6 @@ environmentGrants:
       - USER_DELETION_ENCRYPTION_KEY
       - WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY
       - WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON
-      - WEB_SNOWFLAKE_PRIVATE_KEY_PEM
       - WORKOS_API_KEY
     aliases:
       CALLBACK_TOKEN_SECRET: CODE_REVIEW_CALLBACK_TOKEN_SECRET

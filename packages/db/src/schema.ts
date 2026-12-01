@@ -2969,48 +2969,6 @@ export const microdollar_usage_daily_repairs = pgTable(
 
 export type MicrodollarUsageDailyRepair = typeof microdollar_usage_daily_repairs.$inferSelect;
 
-// Global per-hour usage rollup behind the public leaderboard routes, with no
-// user or organization dimension. Each UTC hour is built whole from recent
-// usage by the `leaderboard-usage-hourly-rollup` cron. Leaderboard filters are
-// applied when reading, so the stored dimensions stay unfiltered.
-export const leaderboard_usage_hourly = pgTable(
-  'leaderboard_usage_hourly',
-  {
-    id: uuid()
-      .notNull()
-      .default(sql`pg_catalog.gen_random_uuid()`)
-      .primaryKey(),
-    hour_start: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
-    provider: text(),
-    requested_model: text(),
-    model: text(),
-    inference_provider: text(),
-    mode: text(),
-    // Usage without a metadata row, or with a NULL flag, counts as not BYOK.
-    is_user_byok: boolean().notNull(),
-    input_tokens: bigint({ mode: 'number' }).notNull(),
-    output_tokens: bigint({ mode: 'number' }).notNull(),
-    cache_hit_tokens: bigint({ mode: 'number' }).notNull(),
-    cost_microdollars: bigint({ mode: 'number' }).notNull(),
-    request_count: bigint({ mode: 'number' }).notNull(),
-    error_count: bigint({ mode: 'number' }).notNull(),
-  },
-  // No unique index over the dimensions: they are unbounded text, and one value
-  // too wide for a B-tree entry would fail the hour's write and drop its day.
-  // The rollup merges each hour in memory and replaces it under a lock instead.
-  table => [index('IDX_leaderboard_usage_hourly_hour_start').on(table.hour_start)]
-);
-
-export type LeaderboardUsageHourly = typeof leaderboard_usage_hourly.$inferSelect;
-
-// One row per UTC hour built into `leaderboard_usage_hourly`, including hours
-// with no usage, so readers can tell a complete day from a partly built one.
-export const leaderboard_usage_hours = pgTable('leaderboard_usage_hours', {
-  hour_start: timestamp({ withTimezone: true, mode: 'string' }).primaryKey(),
-  rows: integer().notNull(),
-  built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
-});
-
 // One row per UTC hour of `microdollar_usage` joined with its metadata, grouped by user,
 // organization and the dimensions below. Replaces Snowflake MICRODOLLAR_USAGE_HOURLY. A busy
 // hour holds roughly 80k rows, about 40-45M rows a month.
@@ -3023,7 +2981,7 @@ export const leaderboard_usage_hours = pgTable('leaderboard_usage_hours', {
 // inserted row of a table that is rebuilt hourly, and the lookup rows are never deleted.
 //
 // No primary key or unique index over the dimensions. The rollup replaces each hour (delete, then
-// insert) under an advisory lock instead, as `leaderboard_usage_hourly` does.
+// insert) under an advisory lock instead.
 export const usage_hourly = pgTable(
   'usage_hourly',
   {
@@ -8071,6 +8029,17 @@ export const device_auth_requests = pgTable(
 );
 
 export type DeviceAuthRequest = typeof device_auth_requests.$inferSelect;
+
+export const web_desktop_auth_schema = pgSchema('web_desktop_auth');
+
+export const desktop_poll_token_provenance = web_desktop_auth_schema.table(
+  'desktop_poll_token_provenance',
+  {
+    credential_hash: text().primaryKey(),
+    expires_at: timestamp({ withTimezone: true, mode: 'date' }).notNull(),
+  },
+  table => [index('IDX_desktop_poll_token_provenance_expires_at').on(table.expires_at)]
+);
 
 export const device_sessions = pgTable(
   'device_sessions',
@@ -13633,11 +13602,51 @@ export const uts_auth_import_handoffs = web_uts_import_schema.table(
     user_id: text(),
     observation: jsonb(),
     settlement: jsonb(),
+    settlement_attempted_at: timestamp({ withTimezone: true, mode: 'string' }),
     expires_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
     cancelled: boolean().notNull().default(false),
+    receipt_provider: text().$type<AuthProviderId>(),
+    receipt_method: text(),
+    receipt_at: timestamp({ withTimezone: true, mode: 'string' }),
+    receipt_order: text(),
+    hold_until: timestamp({ withTimezone: true, mode: 'string' }),
   },
   table => [
     index('IDX_uts_auth_import_handoffs_expiry').on(table.expires_at),
+    index('IDX_uts_auth_import_handoffs_settlement_sweep')
+      .on(sql`coalesce(${table.settlement_attempted_at}, ${table.expires_at})`, table.id)
+      .where(sql`${table.settlement} IS NOT NULL`),
     index('IDX_uts_auth_import_handoffs_user').on(table.user_id),
+    index('IDX_uts_auth_import_handoffs_method').on(
+      table.receipt_provider,
+      table.receipt_method,
+      table.receipt_at
+    ),
+    foreignKey({
+      name: 'FK_uts_auth_import_handoffs_method',
+      columns: [table.receipt_provider, table.receipt_method],
+      foreignColumns: [user_auth_provider.provider, user_auth_provider.provider_account_id],
+    }).onDelete('cascade'),
+  ]
+);
+
+export const uts_mailbox_proof_corrections = web_uts_import_schema.table(
+  'uts_mailbox_proof_corrections',
+  {
+    id: uuid().defaultRandom().primaryKey(),
+    user_id: text().notNull(),
+    provider: text().notNull().$type<AuthProviderId>(),
+    provider_account_id: text().notNull(),
+    expected_verified_email: text().notNull(),
+    observed_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+  },
+  table => [
+    index('IDX_uts_mailbox_proof_corrections_user').on(table.user_id),
+    index('IDX_uts_mailbox_proof_corrections_method').on(table.provider, table.provider_account_id),
+    foreignKey({
+      name: 'FK_uts_mailbox_proof_corrections_method',
+      columns: [table.provider, table.provider_account_id],
+      foreignColumns: [user_auth_provider.provider, user_auth_provider.provider_account_id],
+    }).onDelete('cascade'),
   ]
 );

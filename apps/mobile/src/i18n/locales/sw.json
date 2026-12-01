@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Ingia na ChatGPT)",
         "xiaomi": "Xiaomi (malipo kwa matumizi)",
-        "zai": "Z.ai (malipo kwa matumizi)",
-        "bedrockByok": "Amazon Bedrock (moja kwa moja)",
-        "vertexByok": "Google Vertex AI (moja kwa moja)"
+        "zai": "Z.ai (malipo kwa matumizi)"
       },
       "modelMappings": "Ulinganishaji wa modeli",
       "modelMappingsDescription": "Elekeza modeli ya gateway kwenye jina maalum la deployment.",

@@ -975,11 +975,11 @@ including for addresses already present only in UTS. An absent or invalid Web or
 restore automatic account creation.
 
 For reconnects, Web authenticates the account before it requests a guided attempt. Only the Web
-workload can use the `uts:accounts.guided.start` and `uts:accounts.guided.claim` actions. The
-callback sends a one-use receipt in a POST body to Web; Web needs both that browser's receipt and
-the authenticated session that started the attempt. No receipt or provider subject is sent in a
-URL. On return, the original browser can resume its pending sign-in through UTS; the continuation
-stays at the issuer and Web does not select the client's redirect.
+workload can start a reconnect, retrieve the observation, and authorize a return to a pending
+sign-in. The callback sends a receipt only in a POST body; Web may retry that receipt while the
+attempt is active. Each pending sign-in has its own short-lived browser cookie and opaque selector.
+After import, a Web form POST with the exact browser cookie and completion capability returns to
+that sign-in once; a top-level GET cannot spend it. Web never supplies the client's redirect.
 WorkOS reconnects require a single synced active connection for the same organization and a
 verified company domain; Web checks that the account is still a member before import.
 
@@ -1198,6 +1198,10 @@ and no usable bundle it is not offered and its routes answer 503 with `Retry-Aft
 | Anthropic | `SIGNIN_ANTHROPIC_CLIENT_ID`, `SIGNIN_ANTHROPIC_ASSERTION_{AUDIENCE,ISSUER,SUBJECT,KEY_ID}` | `SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY` (P-256) |
 | WorkOS SSO | `SIGNIN_WORKOS_CLIENT_ID` | `SIGNIN_WORKOS_API_KEY` |
 | Email | `UTS_MAILGUN_DOMAIN` (the sending domain), `UTS_MAIL_FROM` (`Name <local@domain>` on that domain), `UTS_TURNSTILE_SITE_KEY`; outside production also `UTS_MAIL_ALLOWED_RECIPIENTS` | `SIGNIN_EMAIL_HASH_KEY` (32 bytes, base64url), `UTS_MAILGUN_SENDING_KEY` (a Domain Sending Key: messages on that domain only), `UTS_TURNSTILE_SECRET_KEY` |
+
+Apple is off unless `SIGNIN_APPLE_ENABLED` is exactly `true`. While off, it is not listed on the
+sign-in page and its start and callback routes return 404, even if all credentials are present.
+Production configures the credentials with this switch off.
 
 The five mail settings (`UTS_MAILGUN_SENDING_KEY`, `UTS_MAILGUN_DOMAIN`, `UTS_MAIL_FROM`,
 `UTS_TURNSTILE_SITE_KEY`, `UTS_TURNSTILE_SECRET_KEY`) are one switch for the sign-in mail and the
@@ -1496,16 +1500,15 @@ domain policy and membership bootstrap require separate readiness before broad i
 only for the exact app user id in the production-only `UTS_ACCOUNT_IMPORT_CANARY_ID` setting.
 Production UTS requires the pin for reads and for imports that do not use the qualified bulk
 path. An absent or mismatched pin refuses those requests before accessing the identity store.
-Leave both pins unset and
-`UTS_AUTHORITY_SYNC_MODE` off until START. Configure only the preapproved id in both production
-deployments without committing its value, and enable the UTS authority gate in a separate config
-change. Check the account, confirm the exact target, and choose **Import this account** once.
+For the single-account canary, configure only the approved id in both deployments and enable
+`UTS_AUTHORITY_SYNC_MODE` without committing the pin. Check the account, confirm the target,
+and choose **Import this account**.
 
 Web reads the account, linked identities and passkeys in one snapshot. It refuses accounts
 pending deletion, SSO-managed accounts and unsupported credential snapshots, including any
 account without a linked identity that verified the exact primary mailbox. Google proves a mailbox
-only for Gmail or when the linked credential carries a hosted-domain claim. Only Google, GitHub,
-GitLab, Discord and verified email identities have a known common subject format for this canary;
+only for Gmail or when the linked credential carries a hosted-domain claim. By default only
+Google, GitHub, GitLab, Discord and verified email identities retain their existing import rules;
 an account with any other identity is refused, not partially imported.
 It uses the Web user's `updated_at` in epoch milliseconds as the source version. No sync scope
 or background sender is granted; do not use this canary for a broader rollout or to reconcile a
@@ -1521,6 +1524,47 @@ undo an import already committed or revoke a canary token. Revoke any canary cre
 review an existing imported account separately; do not delete or merge a conflicting account as
 part of rollback. The STS grants and UTS caller admission can be reverted independently to close
 the service paths as well.
+
+**Provider continuity.** Keep the Web `UTS_ACCOUNT_IMPORT_PROVIDERS` approval list and UTS
+`UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS` unset until the exact production registrations have
+approved, recorded owned-account evidence of subject equality. The second setting is a JSON
+object keyed by `apple`, `anthropic` (Web calls it `claude`), `openai`, `anaconda`, or `gitlab`.
+Each entry names `sourceEnvironment: "production"`, an `evidence` reference to the reviewed record,
+and the `legacy` and `uts` registrations, each `{ issuer, clientId, teamId }` (`teamId` is `null`
+except for Apple). The entry's `basis` must be `same_registration` for Apple (same team, Services
+ID and app grouping) or Claude (same app and issuer), `public_oidc_subject` for OpenAI and
+Anaconda (equal public `sub` on distinct clients), or `gitlab_rest_id_equals_oidc_sub` for GitLab
+(same decimal REST ID and OIDC `sub` on distinct clients). Client IDs alone are not evidence.
+GitLab REST email does not prove a mailbox; another method must still verify the primary email.
+
+Each approved pair carries `utsRegistrationVersion`, the `sha256:<64 lowercase hex>` digest of
+the immutable reviewed evidence for the UTS registration, including its subject namespace
+settings. Set `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS` independently on UTS as a JSON
+object mapping providers to the versions that deployment serves. A missing serving version is
+invalid evidence; a different version is a mismatch even if issuer, client ID, and team are unchanged.
+
+The production Web service reads the current pair over an authenticated `uts:accounts.import`
+request. It requires an accepted production-origin legacy observation from the exact legacy
+registration. UTS compares the supplied pair to its own parsed sign-in registration again before
+writing; a change or missing scope returns `provider_continuity_mismatch` and writes nothing.
+An unavailable secret or service verifier returns retryable `503` with `Retry-After` before any
+write. The scanner holds its page checkpoint on transient registration outages; the drainer keeps
+the claim pending. Invalid evidence and tuple mismatches are separate from transport outages.
+
+An approved registration is read only for a locally eligible account that needs it, once per
+scan or drain invocation under its deadline, outside the Web snapshot transaction. Web rechecks
+its primary snapshot after waiting. In production, an untagged or non-production callback never
+verifies a mailbox, even with all provider approvals off. A fresh production observation or a
+separately verified primary mailbox can restore eligibility without dropping the sign-in method.
+
+The original GitLab path remains available only while neither registration setting names GitLab.
+A `gitlab: null` attestation entry refuses that path without authorizing a new one. No setting
+bypasses the canary or bulk readiness restriction.
+
+Pause imports before rotating registration settings, without stopping lifecycle authority
+propagation. Resume only once approved evidence and serving versions match and old in-flight
+requests have drained. This check does not fence overlapping Worker deployments or discover
+provider-side changes that were not recorded as updated evidence.
 
 **Bulk account receipt.** Leave `UTS_ACCOUNT_IMPORT_BULK_RECEIVER` off until the Web lifecycle
 sender and precommit holds are qualified. A request outside the canary is eligible only when

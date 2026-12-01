@@ -138,6 +138,7 @@ export async function POST(request: NextRequest): Promise<Response> {
         current.browserSessionFamily !== 'uts' ||
         current.user.id !== holder?.id
       ) {
+        denied = true;
         return refused(409, 'different_browser_account');
       }
       if (!(await consumeBrowserContinuation(receipt, authority, 'legacy_sign_in', null))) {

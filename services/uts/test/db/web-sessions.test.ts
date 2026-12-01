@@ -174,7 +174,6 @@ it('denies an acknowledged authority hold at token mint and code exchange', asyn
             subject,
             actor: 'system:test',
             primary_email: 'new@example.test',
-            move: { kind: 'unconfirmed' },
             source_version: 1,
           },
         },

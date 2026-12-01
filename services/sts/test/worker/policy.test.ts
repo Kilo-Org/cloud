@@ -150,7 +150,6 @@ const WEB_PRODUCTION_SECRETS = [
   'USER_DELETION_ENCRYPTION_KEY',
   'WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY',
   'WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON',
-  'WEB_SNOWFLAKE_PRIVATE_KEY_PEM',
   'WORKOS_API_KEY',
 ];
 
@@ -160,6 +159,7 @@ const WEB_PRODUCTION_AUDIENCES = [
   'o11y',
   'bouncer',
   'code-review',
+  'user-data-export',
   'session-ingest',
   'security-sync',
   'security-auto-analysis',
@@ -181,6 +181,8 @@ const WEB_PRODUCTION_SCOPES = [
   'code-review:review.status-read',
   'code-review:review.cancel',
   'code-review:review.retry-fresh',
+  'user-data-export:internal.dispatch',
+  'user-data-export:internal.download',
   'session-ingest:session-access.invalidate',
   'security-sync:manual-sync.enqueue',
   'security-sync:dismiss-finding.enqueue',
@@ -1480,6 +1482,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'code-review:review.status-read': ['web'],
     'code-review:review.cancel': ['web'],
     'code-review:review.retry-fresh': ['web'],
+    'user-data-export:internal.dispatch': ['web'],
+    'user-data-export:internal.download': ['web'],
     'session-ingest:session-access.invalidate': ['web'],
     'security-sync:manual-sync.enqueue': ['web'],
     'security-sync:dismiss-finding.enqueue': ['web'],
@@ -1527,6 +1531,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:accounts.read': 'UTS',
     'uts:accounts.guided.start': 'UTS guided reconnect; grant requires rollout approval',
     'uts:accounts.guided.claim': 'UTS guided reconnect; grant requires rollout approval',
+    'uts:accounts.guided.resume': 'UTS guided reconnect; grant requires rollout approval',
     'ai-gateway-secure-proxy:request.forward': 'phase 4',
     'usage-ingest:usage.publish': 'phase 4',
     'web:usage.record': 'phase 4',
@@ -1689,7 +1694,11 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
   });
 
   it.each(STS_ENVIRONMENTS)('registers but does not grant guided reconnect in %s', environment => {
-    const guided = ['uts:accounts.guided.start', 'uts:accounts.guided.claim'];
+    const guided = [
+      'uts:accounts.guided.start',
+      'uts:accounts.guided.claim',
+      'uts:accounts.guided.resume',
+    ];
     expect(STS_SCOPE_REGISTRY.uts.scopes).toEqual(expect.arrayContaining(guided));
     const grants = policyIndex
       .forEnvironment(environment)

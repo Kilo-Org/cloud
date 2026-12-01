@@ -186,6 +186,12 @@ type CommonArgs = {
   filters: UsageFilters;
   /** Personal-context narrowing; ignored when `organizationId` is set. */
   personalScope?: PersonalScope;
+  /**
+   * Accept totals that leave out history not built yet. Only for views that
+   * say so themselves, such as the dashboard's backfill notice; without it a
+   * range starting before built history fails instead of looking complete.
+   */
+  allowPartialHistory?: boolean;
   /** Org-scope narrowing; ignored when `organizationId` is not set. */
   viewAs?: ViewAs;
 };
@@ -222,6 +228,7 @@ function commonFilters(args: CommonArgs) {
     organizationIds,
     personalScope: args.personalScope ?? 'personal-only',
     viewAs: args.viewAs ?? 'self',
+    allowPartialHistory: args.allowPartialHistory,
     ...pickFiltersInput(args.filters),
   };
 }

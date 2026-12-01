@@ -61,3 +61,22 @@ describe('the account check on the read replica', () => {
     await expect(check('oauth/test')).rejects.toBeInstanceOf(IdentityStoreError);
   });
 });
+
+/**
+ * The reader connections close in the background, so their server backends can outlive the client
+ * sockets. A drop must wait for them: otherwise `DROP DATABASE ... WITH (FORCE)` fails with
+ * SQLSTATE 42501 because the non-superuser test admin cannot terminate a reader login's backend.
+ */
+describe('the test database teardown', () => {
+  it('drops a clone whose login backends have just closed their sockets', async () => {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const clone = await TestDatabase.create('empty');
+      const readers = await Promise.all(
+        Array.from({ length: 8 }, () => clone.connect('uts_reader_a'))
+      );
+      await Promise.all(readers.map(reader => reader.query('SELECT 1')));
+      await Promise.all(readers.map(reader => reader.end()));
+      await clone.drop();
+    }
+  });
+});

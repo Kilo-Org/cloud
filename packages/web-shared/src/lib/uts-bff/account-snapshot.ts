@@ -1,12 +1,19 @@
 import 'server-only';
 import { createHash } from 'node:crypto';
-import { eq } from 'drizzle-orm';
-import { kilocode_users, passkey_credentials, user_auth_provider } from '@kilocode/db/schema';
+import { and, eq, isNotNull, sql } from 'drizzle-orm';
+import {
+  kilocode_users,
+  passkey_credentials,
+  user_auth_provider,
+  uts_auth_import_handoffs as proofHolds,
+  uts_mailbox_proof_corrections,
+} from '@kilocode/db/schema';
 import {
   isSoftDeletedBlockedReason,
   isDeletionInProgressBlockedReason,
 } from '@kilocode/db/user-soft-delete';
 import {
+  AccountImportRequestSchema,
   aaguidOrNull,
   googleEmailIsAuthoritative,
   type AccountImportRequest,
@@ -30,8 +37,12 @@ import {
   type ContinuityProof,
   type ProviderContinuityRefusal,
 } from './account-import-provider-continuity';
-import { continuityContextFromEnv } from './account-import-provider-registration';
-import { utsAuthMethodProofSchema } from './auth-method-proof';
+import {
+  continuityContextFromEnv,
+  createUtsImportContinuityReader,
+  type UtsImportContinuityReader,
+} from './account-import-provider-registration';
+import { MAILBOX_OBSERVATION_WINDOW_MS, utsAuthMethodProofSchema } from './auth-method-proof';
 
 type ImportedIdentity = AccountImportRequest['verified_identities'][number];
 
@@ -44,6 +55,11 @@ type IdentityRefusal =
   | 'unverified_email_method'
   | ProviderContinuityRefusal;
 export type AccountSnapshotRefusal =
+  | {
+      outcome: 'temporarily_unavailable';
+      reason: 'uts_registration_unavailable';
+      retryAfterMs: number;
+    }
   | {
       outcome: 'no_available_account';
       reason:
@@ -60,10 +76,20 @@ export type AccountSnapshotRefusal =
         | 'invalid_primary_email'
         | 'sso_domain_required'
         | 'sso_policy_misconfigured'
+        | 'mailbox_proof_pending'
+        | 'mailbox_proof_correction_pending'
         | 'too_many_identities'
+        | 'invalid_snapshot_contract'
         | 'too_many_passkeys'
         | 'unsupported_passkey';
     };
+
+export type AccountSnapshotResult =
+  | { outcome: 'snapshot'; snapshot: AccountImportRequest }
+  | AccountSnapshotRefusal;
+type SnapshotRead = AccountSnapshotResult | { outcome: 'needs_registration' };
+
+type MethodChecks = { needsRegistration: boolean; refreshesPrimary: boolean; primaryEmail: string };
 
 /** The stored proof observation, or null when it is absent or no longer a valid assertion. */
 function continuityProofFor(stored: unknown): ContinuityProof | null {
@@ -81,6 +107,7 @@ function continuityProofFor(stored: unknown): ContinuityProof | null {
     verifiedEmail: proof.verifiedEmail,
     workosConnectionId: proof.workosConnectionId ?? null,
     workosOrganizationId: proof.workosOrganizationId ?? null,
+    sourceEnvironment: proof.sourceEnvironment,
     observedAt: proof.observedAt,
   };
 }
@@ -95,11 +122,19 @@ function identityFor(
     | 'created_at'
     | 'uts_import_proof'
   >,
-  storedProof: unknown,
-  continuity: ContinuityContext
+  continuity: ContinuityContext,
+  checks: MethodChecks
 ): ImportedIdentity | IdentityRefusal {
   const { provider } = row;
-  if (isContinuityProvider(provider)) {
+  if (
+    isContinuityProvider(provider) &&
+    (provider !== 'gitlab' || continuity.approvedProviders.has(provider))
+  ) {
+    // Approval is the only switch for continuity. Without it, keep the exact pre-PR reason
+    // codes so flag-off refusal telemetry and dashboards do not change.
+    if (!continuity.approvedProviders.has(provider)) {
+      return provider === 'workos' ? 'workos_authority_unsynced' : 'unsupported_provider';
+    }
     const decision = resolveContinuityIdentity(
       {
         provider,
@@ -107,10 +142,14 @@ function identityFor(
         email: row.email,
         createdAt: new Date(row.created_at).toISOString(),
       },
-      continuityProofFor(storedProof),
+      continuityProofFor(row.uts_import_proof),
       continuity
     );
     if (decision.status === 'importable') return decision.identity;
+    if (decision.status === 'needs_registration') {
+      checks.needsRegistration = true;
+      return decision.identity;
+    }
     if (decision.status === 'refused') return decision.reason;
     return 'unsupported_provider';
   }
@@ -126,6 +165,7 @@ function identityFor(
   let subject = row.provider_account_id;
   let hostedDomain = row.hosted_domain;
   let verifiedEmail: string | null = null;
+  let nonProductionProof = false;
   if (provider === 'email' || row.uts_import_proof === null) {
     verifiedEmail = verifiedProviderEmail(row);
   } else {
@@ -141,12 +181,18 @@ function identityFor(
     ) {
       verifiedEmail = verified;
       hostedDomain = proof.googleHostedDomain ?? null;
+      nonProductionProof =
+        continuity.sourceEnvironment === 'production' && proof.sourceEnvironment !== 'production';
     }
   }
   if (provider === 'google' && verifiedEmail !== null) {
     const hasHostedDomain =
       !!hostedDomain && hostedDomain !== hosted_domain_specials.non_workspace_google_account;
     if (!googleEmailIsAuthoritative(verifiedEmail, hasHostedDomain)) verifiedEmail = null;
+  }
+  if (nonProductionProof) {
+    if (verifiedEmail === checks.primaryEmail) checks.refreshesPrimary = true;
+    verifiedEmail = null;
   }
   if (provider === 'email') {
     subject = getDeliveredEmailAddress(subject);
@@ -175,8 +221,38 @@ export function isUtsAccountCanary(
 /** Read the account and its credentials together, without holding a Web DB transaction over HTTP. */
 export async function loadUtsAccountSnapshot(
   userId: string,
-  mode: 'manual' | 'bulk' = 'manual'
-): Promise<{ outcome: 'snapshot'; snapshot: AccountImportRequest } | AccountSnapshotRefusal> {
+  mode: 'manual' | 'bulk' = 'manual',
+  readContinuity: UtsImportContinuityReader = createUtsImportContinuityReader()
+): Promise<AccountSnapshotResult> {
+  const continuity = continuityContextFromEnv(process.env, {
+    openai: OPENAI_ISSUER,
+    claude: CLAUDE_OIDC_ISSUER,
+  });
+  const first = await readSnapshot(userId, mode, continuity);
+  if (first.outcome !== 'needs_registration') return first;
+  const result = await readContinuity();
+  if (result.status === 'unavailable') {
+    return {
+      outcome: 'temporarily_unavailable',
+      reason: 'uts_registration_unavailable',
+      retryAfterMs: result.retryAfterMs,
+    };
+  }
+  if (result.status === 'invalid') {
+    return { outcome: 'unsupported_snapshot', reason: 'uts_registration_evidence_invalid' };
+  }
+  // Re-read primary authority after the remote wait; a new hold or withdrawal must still win.
+  const qualified = await readSnapshot(userId, mode, { ...continuity, uts: result.registrations });
+  if (qualified.outcome === 'needs_registration')
+    throw new Error('Missing continuity qualification');
+  return qualified;
+}
+
+function readSnapshot(
+  userId: string,
+  mode: 'manual' | 'bulk',
+  continuity: ContinuityContext
+): Promise<SnapshotRead> {
   return db.transaction(
     async tx => {
       const user = await tx.query.kilocode_users.findFirst({
@@ -211,6 +287,17 @@ export async function loadUtsAccountSnapshot(
       const authority = await readUserAuthorityVersion(tx, user.id);
       if (authority?.deleted)
         return { outcome: 'no_available_account', reason: 'account_deleted' } as const;
+      // Receipt cleanup and disabling producers do not retire an accepted correction obligation.
+      const correction = await tx.query.uts_mailbox_proof_corrections.findFirst({
+        where: eq(uts_mailbox_proof_corrections.user_id, userId),
+        columns: { id: true },
+      });
+      if (correction) {
+        return {
+          outcome: 'unsupported_snapshot',
+          reason: 'mailbox_proof_correction_pending',
+        } as const;
+      }
       const primaryEmail = getDeliveredEmailAddress(user.google_user_email);
       const domain = getLowerDomainFromEmail(primaryEmail);
       // A one-time import cannot reproduce the authority of an SSO-managed account.
@@ -239,15 +326,38 @@ export async function loadUtsAccountSnapshot(
       if (methods.length > 32) {
         return { outcome: 'unsupported_snapshot', reason: 'too_many_identities' } as const;
       }
-      const continuity = continuityContextFromEnv(process.env, {
-        openai: OPENAI_ISSUER,
-        claude: CLAUDE_OIDC_ISSUER,
-      });
-      const preserveLegacySubjects = webAuthorityEnabled();
+      const holds = await tx
+        .select({
+          provider: proofHolds.receipt_provider,
+          method: proofHolds.receipt_method,
+          pending: sql<boolean>`bool_or(${proofHolds.hold_until} > now())`,
+          observedAt: sql<string>`max(${proofHolds.receipt_at})::text`,
+        })
+        .from(proofHolds)
+        .where(
+          and(
+            eq(proofHolds.user_id, userId),
+            eq(proofHolds.cancelled, false),
+            isNotNull(proofHolds.receipt_at)
+          )
+        )
+        .groupBy(proofHolds.receipt_provider, proofHolds.receipt_method);
+      if (holds.some(hold => hold.pending)) {
+        return { outcome: 'unsupported_snapshot', reason: 'mailbox_proof_pending' } as const;
+      }
       const identities: ImportedIdentity[] = [];
+      const checks = { needsRegistration: false, refreshesPrimary: false, primaryEmail };
+      const preserveLegacySubjects = webAuthorityEnabled();
       for (const row of methods) {
-        const identity = identityFor(row, row.uts_import_proof, continuity);
+        const identity = identityFor(row, continuity, checks);
         if (typeof identity === 'string') {
+          if (identity === 'uts_registration_unavailable') {
+            return {
+              outcome: 'temporarily_unavailable',
+              reason: identity,
+              retryAfterMs: 0,
+            } as const;
+          }
           return { outcome: 'unsupported_snapshot', reason: identity } as const;
         }
         if (
@@ -257,11 +367,30 @@ export async function loadUtsAccountSnapshot(
         ) {
           identity.legacy_provider_subject = row.provider_account_id;
         }
+        const hold = holds.find(
+          candidate =>
+            candidate.provider === row.provider && candidate.method === row.provider_account_id
+        );
+        const proof = hold && utsAuthMethodProofSchema.safeParse(row.uts_import_proof).data;
+        if (
+          hold &&
+          (!proof ||
+            Date.parse(proof.observedAt) <=
+              Date.parse(hold.observedAt) + MAILBOX_OBSERVATION_WINDOW_MS)
+        ) {
+          identity.verified_email = null;
+        }
         identities.push(identity);
       }
       // UTS may attach a newly verified identity using primary_email. Never seed that link
       // with an address Web only received as unverified profile data.
       if (!identities.some(identity => identity.verified_email === primaryEmail)) {
+        if (checks.refreshesPrimary) {
+          return {
+            outcome: 'unsupported_snapshot',
+            reason: 'mailbox_proof_refresh_required',
+          } as const;
+        }
         return {
           outcome: 'unverified_primary_email',
           reason: 'unverified_primary_email',
@@ -316,6 +445,11 @@ export async function loadUtsAccountSnapshot(
         passkeys,
         source_version: authority?.version ?? Date.parse(user.updated_at),
       } satisfies AccountImportRequest;
+      if (checks.needsRegistration) {
+        return AccountImportRequestSchema.safeParse(snapshot).success
+          ? ({ outcome: 'needs_registration' } as const)
+          : ({ outcome: 'unsupported_snapshot', reason: 'invalid_snapshot_contract' } as const);
+      }
       return { outcome: 'snapshot', snapshot } as const;
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' }

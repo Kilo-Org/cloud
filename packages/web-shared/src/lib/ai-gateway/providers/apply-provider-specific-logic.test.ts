@@ -334,7 +334,7 @@ describe('applyProviderSpecificLogic recursive tool schemas', () => {
 });
 
 describe('applyProviderSpecificLogic top-level tool schema combinators', () => {
-  async function applyToTool(model: string) {
+  async function applyToTool(model: string, modelFamilyId?: string) {
     const request = makeMessagesRequest(model);
     request.body.tools = [
       {
@@ -349,7 +349,7 @@ describe('applyProviderSpecificLogic top-level tool schema combinators', () => {
     ];
 
     await applyProviderSpecificLogic({
-      provider: makeProvider(null),
+      provider: { ...makeProvider(null), ...(modelFamilyId !== undefined && { modelFamilyId }) },
       requestedModel: model,
       requestToMutate: request,
       extraHeaders: {},
@@ -365,6 +365,15 @@ describe('applyProviderSpecificLogic top-level tool schema combinators', () => {
 
     return request.body.tools[0];
   }
+
+  it('classifies a private provider model by the model family id its provider names', async () => {
+    const claude = await applyToTool('private-a1b2c3d4e5/prod-sonnet', 'claude-sonnet-5-5@default');
+    const other = await applyToTool('private-a1b2c3d4e5/claude-lookalike', 'vendor/model');
+
+    expect(claude).toMatchObject({ input_schema: { required: ['notebook_id'] } });
+    expect(claude).not.toHaveProperty('input_schema.oneOf');
+    expect(other).toHaveProperty('input_schema.oneOf');
+  });
 
   it('removes top-level combinators for Claude models', async () => {
     const tool = await applyToTool('anthropic/claude-opus-5.5');

@@ -644,7 +644,8 @@ export class RefresherDO extends DurableObject<Env> {
       policy.secrets,
       own.copy,
       own.shared,
-      policy.aliases
+      policy.aliases,
+      policy.localOnlySecrets
     );
     return {
       workload: policy.workload,

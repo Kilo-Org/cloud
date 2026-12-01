@@ -42,13 +42,27 @@ const KNOWN_DELETION_ERROR_CODES: ReadonlyArray<readonly [string, string]> = [
   ['worktree_deleting', 'worktree_deleting'],
 ];
 
+function safeDeletionErrorClass(error: unknown): string {
+  if (!(error instanceof Error)) return 'UnknownError';
+  const name = error.name === 'Error' ? error.constructor.name : error.name;
+  return SAFE_ERROR_CLASS.test(name) ? name : 'UnknownError';
+}
+
 /** Bounded, sanitized cause fields. Never forwards a raw error message. */
 function safeDeletionError(error: unknown): { errorClass: string; errorCode?: string } {
-  const errorClass =
-    error instanceof Error && SAFE_ERROR_CLASS.test(error.name) ? error.name : 'UnknownError';
   const message = error instanceof Error ? error.message : '';
   const errorCode = KNOWN_DELETION_ERROR_CODES.find(([needle]) => message.includes(needle))?.[1];
-  return { errorClass, ...(errorCode ? { errorCode } : {}) };
+  return { errorClass: safeDeletionErrorClass(error), ...(errorCode ? { errorCode } : {}) };
+}
+
+function deletionSqlState(error: unknown): string | undefined {
+  let current = error;
+  for (let depth = 0; depth < 5 && current !== null && typeof current === 'object'; depth++) {
+    const code = 'code' in current ? current.code : undefined;
+    if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) return code;
+    current = 'cause' in current ? current.cause : undefined;
+  }
+  return undefined;
 }
 
 async function mapDeletionRoots<T, R>(
@@ -123,6 +137,8 @@ export async function deleteWorktreeResources(
   let locationCount: number | undefined;
   let unreachableRootCount = 0;
   let errorCode: string | undefined;
+  let errorClass: string | undefined;
+  let sqlState: string | undefined;
   let retryable: boolean | undefined;
   logControlDiagnostic('worktree_deletion', { worktreeId: params.worktreeId, phase: 'started' });
   try {
@@ -449,6 +465,8 @@ export async function deleteWorktreeResources(
     }
     outcome = 'pending';
     errorCode = 'WORKTREE_DELETION_PENDING';
+    errorClass = safeDeletionErrorClass(error);
+    sqlState = deletionSqlState(error);
     retryable = true;
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
@@ -472,6 +490,8 @@ export async function deleteWorktreeResources(
         locationCount,
         unreachableRootCount,
         errorCode,
+        errorClass,
+        sqlState,
         retryable,
         durationMs: Date.now() - startedAt,
         ...phaseDurations,

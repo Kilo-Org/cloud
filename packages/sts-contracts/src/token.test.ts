@@ -49,6 +49,8 @@ import {
   STS_SESSION_SYNC_INTERNAL_CALL,
   STS_USAGE_PUBLISH,
   STS_USAGE_RECORD,
+  STS_USER_DATA_EXPORT_DISPATCH,
+  STS_USER_DATA_EXPORT_DOWNLOAD,
   STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK,
   STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL,
   STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
@@ -265,6 +267,7 @@ describe('STS scope registry', () => {
           'uts:accounts.read',
           'uts:accounts.guided.start',
           'uts:accounts.guided.claim',
+          'uts:accounts.guided.resume',
         ],
       },
       'ai-gateway-secure-proxy': { scopes: ['ai-gateway-secure-proxy:request.forward'] },
@@ -300,6 +303,9 @@ describe('STS scope registry', () => {
           'code-review:review.cancel',
           'code-review:review.retry-fresh',
         ],
+      },
+      'user-data-export': {
+        scopes: ['user-data-export:internal.dispatch', 'user-data-export:internal.download'],
       },
       'session-ingest': { scopes: ['session-ingest:session-access.invalidate'] },
       'model-eval-ingest': { scopes: ['model-eval-ingest:internal.call'] },
@@ -355,6 +361,10 @@ describe('STS scope registry', () => {
     expect(isRegisteredStsScope('web', 'bouncer:decide')).toBe(false);
     expect(isRegisteredStsScope('web', 'code-review:review.dispatch')).toBe(false);
     expect(isRegisteredStsScope('code-review', 'web:code-review.status-callback')).toBe(false);
+    expect(isRegisteredStsScope('web', 'user-data-export:internal.dispatch')).toBe(false);
+    expect(isRegisteredStsScope('user-data-export', 'user-data-export:exports.dispatch')).toBe(
+      false
+    );
     // UTS's user scopes under the session-ingest audience are not STS scopes.
     expect(isRegisteredStsScope('session-ingest', 'session-ingest:sessions.read')).toBe(false);
     expect(isRegisteredStsScope('web', 'community-contributions-dashboard:opencode.sync')).toBe(
@@ -448,6 +458,8 @@ describe('STS scope registry', () => {
     ['code-review:review.status-read', 'code-review', STS_CODE_REVIEW_STATUS_READ],
     ['code-review:review.cancel', 'code-review', STS_CODE_REVIEW_CANCEL],
     ['code-review:review.retry-fresh', 'code-review', STS_CODE_REVIEW_RETRY_FRESH],
+    ['user-data-export:internal.dispatch', 'user-data-export', STS_USER_DATA_EXPORT_DISPATCH],
+    ['user-data-export:internal.download', 'user-data-export', STS_USER_DATA_EXPORT_DOWNLOAD],
     [
       'session-ingest:session-access.invalidate',
       'session-ingest',

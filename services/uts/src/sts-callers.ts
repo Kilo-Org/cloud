@@ -7,6 +7,7 @@ import {
   UTS_AUTHORITY_SCOPE,
   UTS_BOT_TOKEN_MINT_SCOPE,
   UTS_GUIDED_CLAIM_SCOPE,
+  UTS_GUIDED_RESUME_SCOPE,
   UTS_GUIDED_START_SCOPE,
   UTS_INTERNAL_WORKLOADS,
   UTS_SUBJECT_OPERATIONS,
@@ -68,7 +69,11 @@ function internalAdmission(
   tokenScope: string,
   webAuthorityEnabled: boolean
 ): boolean {
-  if (routeScope === UTS_GUIDED_START_SCOPE || routeScope === UTS_GUIDED_CLAIM_SCOPE) {
+  if (
+    routeScope === UTS_GUIDED_START_SCOPE ||
+    routeScope === UTS_GUIDED_CLAIM_SCOPE ||
+    routeScope === UTS_GUIDED_RESUME_SCOPE
+  ) {
     return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
   }
   if (STS_CALLER_WORKLOADS[environment].internal.includes(workload)) return true;
@@ -99,6 +104,7 @@ const UTS_STS_SCOPES = [
     UTS_AUTHORITY_SCOPE,
     UTS_GUIDED_START_SCOPE,
     UTS_GUIDED_CLAIM_SCOPE,
+    UTS_GUIDED_RESUME_SCOPE,
     UTS_APP_EVENTS_SCOPE,
     UTS_BOT_TOKEN_MINT_SCOPE,
   ]),

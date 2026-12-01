@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   AuthorityHoldStateSchema,
   type AuthorityHoldPrepare,
@@ -7,8 +8,8 @@ import {
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_AUTHORITY_HOLD_PATH_PREFIX,
+  UTS_AUTHORITY_PATH_PREFIX,
   UTS_AUTHORITY_SCOPE,
-  UTS_UNCONFIRMED_MAILBOX_PATH,
 } from '@kilocode/uts-contracts';
 import { isLoopbackHost } from './connection';
 
@@ -30,7 +31,7 @@ async function post(route: string, body: unknown, scope = UTS_AUTHORITY_SCOPE, w
     signal: AbortSignal.timeout(5000),
   });
   const payload: unknown = await response.json();
-  return { status: response.status, payload };
+  return { status: response.status, payload, retryAfter: response.headers.get('Retry-After') };
 }
 
 const subject = `authority-hold-e2e:${randomUUID()}`;
@@ -58,7 +59,6 @@ const email = {
   actor: 'system:e2e',
   source_version: 9,
   primary_email: `${randomUUID()}@example.test`,
-  move: { kind: 'unconfirmed' as const },
 };
 const second = {
   ...email,
@@ -77,7 +77,7 @@ const batch = {
   ],
 } satisfies AuthorityHoldPrepare;
 const hold = UTS_AUTHORITY_HOLD_PATH_PREFIX;
-const emailPath = UTS_UNCONFIRMED_MAILBOX_PATH;
+const emailPath = `${UTS_AUTHORITY_PATH_PREFIX}email`;
 assert.equal((await post(`${hold}prepare`, batch, UTS_ACCOUNT_IMPORT_SCOPE)).status, 403);
 assert.equal((await post(`${hold}prepare`, batch, UTS_AUTHORITY_SCOPE, 'o11y')).status, 403);
 assert.equal((await post(UTS_ACCOUNT_IMPORT_PATH, snapshot, UTS_ACCOUNT_IMPORT_SCOPE)).status, 200);
@@ -158,13 +158,23 @@ const mailboxRef = {
 };
 const recovery = {
   status: 409,
+  retryAfter: null,
   payload: {
     outcome: 'refused',
     error: 'credential_recovery_required',
     operation_id: mailboxChange.operation_id,
   },
 };
-assert.deepEqual(await post(emailPath, mailboxChange), recovery);
+let mailboxReceipt = await post(emailPath, mailboxChange);
+for (
+  let attempt = 0;
+  mailboxReceipt.status === 503 && mailboxReceipt.retryAfter === '2' && attempt < 6;
+  attempt += 1
+) {
+  await delay(2000);
+  mailboxReceipt = await post(emailPath, mailboxChange);
+}
+assert.deepEqual(mailboxReceipt, recovery);
 assert.deepEqual(await post(emailPath, mailboxChange), recovery);
 const resolvedMailbox = await post(`${hold}commit`, mailboxRef);
 assert.equal(resolvedMailbox.status, 200);

@@ -256,7 +256,7 @@ function decodeTransaction(value: string): Transaction | null {
 /** The session cookie: the UTS handle, then the pepper binding. */
 type SessionCookie = { handle: string; binding: string };
 
-function decodeSessionCookie(value: string): SessionCookie | null {
+export function decodeBrowserSessionCookie(value: string): SessionCookie | null {
   const [handle, binding, ...rest] = value.split('.');
   if (rest.length > 0 || handle === undefined || binding === undefined) return null;
   if (!RandomValueSchema.safeParse(handle).success) return null;
@@ -280,7 +280,7 @@ function requestSessionCookies(
 ): RequestSessionCookies {
   const values = cookieValues(cookieHeader, setup.cookies.session);
   if (values.length === 0) return { status: 'none' };
-  const decoded = values.map(decodeSessionCookie);
+  const decoded = values.map(decodeBrowserSessionCookie);
   const [only] = decoded;
   if (decoded.length === 1 && only) return { status: 'one', cookie: only };
   return {

@@ -10,6 +10,8 @@ import {
   UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_CLIENT_ASSERTION_TYPE,
+  type UTS_PATS_MANAGE_SCOPE,
+  type UTS_BOT_KEYS_MANAGE_SCOPE,
   UTS_TOKEN_PATH,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -21,10 +23,10 @@ import {
 
 /**
  * The server-side `kilo-web` client of UTS (design 5.1, 5.5; `@kilocode/uts-contracts`
- * `browser-sessions.ts`): the code exchange that starts a browser session, `read`, the bootstrap
- * `token` that keeps the session's idle clock moving, and `end`. Every call is a form POST with
- * its own client assertion for the exact URL called, and never follows a redirect, so a handle or
- * an assertion reaches only the environment's issuer. The BFF holds no refresh token: the opaque
+ * `browser-sessions.ts`): code exchange, `read`, `token` (bootstrap or account API), and `end`.
+ * Every call is a form POST with its own client assertion for the exact URL called, and never
+ * follows a redirect, so a handle or an assertion reaches only the environment's issuer.
+ * The BFF holds no refresh token: the opaque
  * session handle plus this client's key is the only way to use a session.
  */
 
@@ -78,6 +80,10 @@ export type KiloWebOutcome<T> =
       httpStatus: number | null;
     };
 
+type AccountTokenTarget =
+  | { scope: typeof UTS_PATS_MANAGE_SCOPE; org?: never }
+  | { scope: typeof UTS_BOT_KEYS_MANAGE_SCOPE; org: string };
+
 export type KiloWebClient = {
   exchangeCode(input: {
     code: string;
@@ -88,6 +94,8 @@ export type KiloWebClient = {
   readSession(handle: string): Promise<KiloWebOutcome<BrowserSession>>;
   /** Mints the bootstrap scope and drops the token; UTS moves the idle clock at most every 5 min. */
   touchSession(handle: string): Promise<KiloWebOutcome<null>>;
+  /** An account API bearer for server-to-server use only. */
+  mintAccountToken(handle: string, target: AccountTokenTarget): Promise<KiloWebOutcome<string>>;
   /** Ends only this session (its `sid` goes to the revocation feed). Safe to repeat. */
   endSession(handle: string): Promise<KiloWebOutcome<null>>;
 };
@@ -323,6 +331,24 @@ export function createKiloWebClient(config: {
         if (answer.kind !== 'ok') return answer;
         return answer.value.scope === UTS_BROWSER_SESSION_READ_SCOPE
           ? { kind: 'ok', value: null }
+          : malformed();
+      }),
+
+    mintAccountToken: (handle, target) =>
+      onHandle(handle, async () => {
+        const answer = await call(
+          UTS_BROWSER_SESSION_TOKEN_PATH,
+          {
+            session_handle: handle,
+            scope: target.scope,
+            resource: config.issuer,
+            ...(target.org === undefined ? {} : { org: target.org }),
+          },
+          BrowserSessionTokenSchema
+        );
+        if (answer.kind !== 'ok') return answer;
+        return answer.value.scope === target.scope
+          ? { kind: 'ok', value: answer.value.access_token }
           : malformed();
       }),
 

@@ -27,7 +27,7 @@
 CONTEXT.md	3c4ffd489b9ecce72c6195199023eeddb6ce6c8f8add7a98ad028f2274468938	none
 CONTRIBUTING.md	bbc20b02d892a4215cba33a8af9f0c4f114048be0462376167abe5d37b7de330	none
 DEVELOPMENT.md	840d32734ead7ccbd6b68427a03e095390ecd1d5f07b718f52ba787699bfb0dc	none
-ENVIRONMENT.md	38487fa983072dc16d2e561bb2bc5f17b79fe00c2c193a9eadce7a8493da1533	none
+ENVIRONMENT.md	55d4bbb5c451c0b0447f8455b6f3920aeefa68b02df57136d378298de245c2bd	none
 apps/ai-gateway-secure-proxy/src/lib/credential-admission.ts	29611ebeba94d09d79ca1a5fa6ba733dae812a61310650df1480bb4846bdcd77	none
 apps/ai-gateway/AGENTS.md	eaf5a1e9ca52dc64a13146e902012b5ceafcca9e31fd62c23fe1cfca408233ba	none
 apps/ai-gateway/next.config.mjs	bbf8412063d3881bd7d7bb6fb507425ab6f515158a858b4e6a26dea2e4c6108a	none
@@ -887,7 +887,7 @@ packages/web-shared/src/lib/user/kilo-api-uts-transport.test.ts	2609d0910924df93
 packages/web-shared/src/lib/user/server.kilo-api-bearer.test.ts	20fecce9255a0b5fee18a0181d7494d9a4eee5ecaff2a29b3f379cd9afc9b444	none
 packages/web-shared/src/lib/user/server.ts	def71a7021ecf4f2211c8aa69498638e903ddec01a75aa72bc07a4f12dbbf5f6	none
 packages/web-shared/src/lib/uts-bff/browser-session.test.ts	cf4de4dac8f47e254ee16898d97f016a340a16824f3d78bd300e390bc6555013	none
-packages/web-shared/src/lib/uts-bff/kilo-web-client.ts	a56e4a38a5da0952516de16ba473478a62705bf44dbdc97ea66770641ba63990	none
+packages/web-shared/src/lib/uts-bff/kilo-web-client.ts	a410b52e0de12b1ca72597022ddaf636a0116aaaff1e0b87716c2dc45ad96eaa	none
 packages/web-shared/src/lib/uts-bff/kilo-web-key.test.ts	f6bb17ae75e9f2ac91a4a39998667106eb34d210d49dbd15a5964068e90550c2	none
 packages/web-shared/src/lib/uts-bff/kilo-web-key.ts	6ac99e03fc5afe9b87c2530e6fa605d38f8585c49de6528347a7d34c32a2e5f1	none
 packages/web-shared/src/routers/organizations/utils.test.ts	2785d575d421db24b8338e96f557cb8e6d1fb1b35b6dafc0990db302ea613d5b	none

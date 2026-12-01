@@ -259,19 +259,23 @@ describe('Cloud Agent Sentry privacy', () => {
 
 const DEBUG_ID = '2f361bcc-1d43-4fa2-b8d4-c6db9a131c85';
 
-function eventWithContext(cloudAgent: Record<string, unknown>, type = 'TypeError'): ErrorEvent {
+function eventWithContext(
+  cloudAgent: Record<string, unknown>,
+  type = 'TypeError',
+  value = 'private-exception-message'
+): ErrorEvent {
   return {
     type: undefined,
     contexts: { cloud_agent: cloudAgent },
-    exception: { values: [{ type, value: 'private-exception-message' }] },
+    exception: { values: [{ type, value }] },
   };
 }
 
 /** Mirrors pg-protocol: the wire label is set as an own `name`. */
 class DatabaseError extends Error {
-  readonly code: string;
+  readonly code: unknown;
 
-  constructor(code: string) {
+  constructor(code: unknown) {
     super('private-database-message');
     this.name = 'error';
     this.code = code;
@@ -337,6 +341,25 @@ describe('Cloud Agent Sentry source-map metadata', () => {
     });
     expect(JSON.stringify(sanitized)).not.toContain('synthetic-');
     expect(JSON.stringify(sanitized)).not.toContain('private-');
+  });
+
+  it.each([
+    'https://synthetic-user:synthetic-credential@frames.invalid/app.js',
+    '/https://synthetic-user:synthetic-credential@frames.invalid/app.js',
+    '//frames.invalid/app.js',
+    '/source with spaces.js',
+    `/${'x'.repeat(256)}`,
+  ])('omits an unsafe frame abs_path (%s)', absPath => {
+    const sanitized = sanitizeSentryEvent({
+      type: undefined,
+      exception: {
+        values: [{ stacktrace: { frames: [{ filename: 'index.js', abs_path: absPath }] } }],
+      },
+    });
+    expect(sanitized?.exception?.values?.[0]?.stacktrace?.frames).toEqual([
+      { filename: 'index.js' },
+    ]);
+    expect(JSON.stringify(sanitized)).not.toContain(absPath);
   });
 });
 
@@ -466,6 +489,19 @@ describe('Cloud Agent Sentry error facts', () => {
     ).toMatchObject({ errorClass: 'DatabaseError', sqlState: 'EPIPE' });
   });
 
+  it.each(['40p01', '4000', '400001', 40001])('omits malformed Pg SQLSTATE %s', code => {
+    const sanitized = sanitizeSentryEvent(
+      eventWithContext({}),
+      {},
+      {
+        exception: new DatabaseError(code),
+      }
+    );
+    expect(sanitized?.contexts?.cloud_agent).toEqual({ errorClass: 'DatabaseError' });
+    expect(sanitized?.tags).not.toHaveProperty('sqlState');
+    expect(sanitized?.fingerprint).toEqual(['{{ default }}', 'DatabaseError']);
+  });
+
   it('accepts every installed tRPC error code through the sanitizer', () => {
     const context = { component: 'worker' };
     const codes = Object.keys(TRPC_ERROR_CODES_BY_KEY) as (keyof typeof TRPC_ERROR_CODES_BY_KEY)[];
@@ -480,8 +516,10 @@ describe('Cloud Agent Sentry error facts', () => {
 
   it('maps only known Cloudflare platform text and keeps flags from the deepest cause', () => {
     const context = { component: 'worker' };
+    const reference = 'synthetic-cloudflare-reference-67a2';
     const kinds: [string, string][] = [
       ['Durable Object exceeded its CPU time limit and was reset.', 'cpu_limit_reset'],
+      ["Durable Object's isolate exceeded its memory limit and was reset.", 'memory_limit_reset'],
       [
         'Durable Object storage operation exceeded timeout which caused object to be reset.',
         'storage_timeout_reset',
@@ -492,20 +530,30 @@ describe('Cloud Agent Sentry error facts', () => {
         'storage_internal_reset',
       ],
       ['Durable Object is overloaded. Please back off.', 'overloaded'],
+      [
+        'Your account is generating too much load on Durable Objects. Please back off and try again later.',
+        'account_overload',
+      ],
       ['Durable Object reset because its code was updated.', 'code_updated_reset'],
       [
         'The RPC receiver does not implement the method listWorkspaceArtifacts',
         'rpc_method_missing',
       ],
       ['Network connection lost.', 'network_lost'],
-      ['internal error; reference = 42', 'internal_error'],
+      [`internal error; reference = ${reference}`, 'internal_error'],
       ['internal error', 'internal_error'],
     ];
     for (const [message, kind] of kinds) {
-      expect(
-        sanitizeSentryEvent(eventWithContext(context), {}, { exception: new Error(message) })
-          ?.contexts?.cloud_agent
-      ).toMatchObject({ cfKind: kind });
+      const sanitized = sanitizeSentryEvent(
+        eventWithContext(context, 'Error', message),
+        {},
+        {
+          exception: new Error(message),
+        }
+      );
+      expect(sanitized?.contexts?.cloud_agent).toMatchObject({ cfKind: kind });
+      expect(sanitized?.fingerprint).toEqual(['cf', kind, 'unknown']);
+      expect(JSON.stringify(sanitized)).not.toContain(reference);
     }
     for (const message of [
       'Network connection lost. Retry later.',
@@ -607,6 +655,39 @@ describe('Cloud Agent Sentry error facts', () => {
     expect(
       sanitizeSentryEvent(eventWithContext({ component: 'worker' }))?.fingerprint
     ).toBeUndefined();
+  });
+
+  it('separates stackless failures of the same class by validated causes, tRPC code, RPC, and operation', () => {
+    function fingerprint(
+      causeName: string,
+      code: TRPCError['code'],
+      rpcMethod: string,
+      operation: string
+    ) {
+      return sanitizeSentryEvent(
+        eventWithContext({ operation }, 'TRPCError'),
+        {},
+        {
+          exception: new TRPCError({ code, cause: namedError(causeName) }),
+          rpcMethod,
+          rpcOp: 'rpc',
+        }
+      )?.fingerprint;
+    }
+
+    const base = fingerprint('TypeError', 'INTERNAL_SERVER_ERROR', 'read', 'send');
+    expect(base).toEqual([
+      '{{ default }}',
+      'TRPCError',
+      'cause:TypeError',
+      'trpc:INTERNAL_SERVER_ERROR',
+      'rpc:read',
+      'operation:send',
+    ]);
+    expect(fingerprint('RangeError', 'INTERNAL_SERVER_ERROR', 'read', 'send')).not.toEqual(base);
+    expect(fingerprint('TypeError', 'TIMEOUT', 'read', 'send')).not.toEqual(base);
+    expect(fingerprint('TypeError', 'INTERNAL_SERVER_ERROR', 'write', 'send')).not.toEqual(base);
+    expect(fingerprint('TypeError', 'INTERNAL_SERVER_ERROR', 'read', 'receive')).not.toEqual(base);
   });
 
   it('ignores unreadable error properties instead of dropping the sanitized event', () => {

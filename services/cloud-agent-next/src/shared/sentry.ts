@@ -174,9 +174,11 @@ const TRPC_ERROR_CODES: ReadonlySet<string> = new Set([
 
 type CloudflareErrorKind =
   | 'cpu_limit_reset'
+  | 'memory_limit_reset'
   | 'storage_timeout_reset'
   | 'storage_internal_reset'
   | 'overloaded'
+  | 'account_overload'
   | 'code_updated_reset'
   | 'network_lost'
   | 'rpc_method_missing'
@@ -186,6 +188,7 @@ type CloudflareErrorKind =
 // reference prefix so ordinary application text cannot select it.
 const CLOUDFLARE_ERROR_PREFIXES: readonly (readonly [string, CloudflareErrorKind])[] = [
   ['Durable Object exceeded its CPU time limit and was reset.', 'cpu_limit_reset'],
+  ["Durable Object's isolate exceeded its memory limit and was reset.", 'memory_limit_reset'],
   [
     'Durable Object storage operation exceeded timeout which caused object to be reset.',
     'storage_timeout_reset',
@@ -193,6 +196,10 @@ const CLOUDFLARE_ERROR_PREFIXES: readonly (readonly [string, CloudflareErrorKind
   ['Internal error while starting up Durable Object storage', 'storage_internal_reset'],
   ['Internal error in Durable Object storage caused object to be reset', 'storage_internal_reset'],
   ['Durable Object is overloaded', 'overloaded'],
+  [
+    'Your account is generating too much load on Durable Objects. Please back off and try again later.',
+    'account_overload',
+  ],
   ['Durable Object reset because its code was updated', 'code_updated_reset'],
   ['The RPC receiver does not implement the method ', 'rpc_method_missing'],
   ['internal error; reference = ', 'internal_error'],
@@ -305,8 +312,7 @@ function deriveErrorFacts(
   const causeClasses = chain
     .slice(1)
     .map(errorClassName)
-    .filter((name): name is string => name !== undefined)
-    .join(',');
+    .filter((name): name is string => name !== undefined);
   const acceptedRpcMethod = rpcOp === 'rpc' ? boundedName(rpcMethod) : undefined;
 
   let sqlState: string | undefined;
@@ -344,7 +350,7 @@ function deriveErrorFacts(
   }
 
   const strings: CloudAgentErrorStrings = { errorClass };
-  if (causeClasses) strings.causeClasses = causeClasses;
+  if (causeClasses.length) strings.causeClasses = causeClasses.join(',');
   if (trpcCode) strings.trpcCode = trpcCode;
   if (sqlState) strings.sqlState = sqlState;
   if (cfKind) strings.cfKind = cfKind;
@@ -355,7 +361,14 @@ function deriveErrorFacts(
     ? ['pg', sqlState, operation]
     : cfKind
       ? ['cf', cfKind, operation]
-      : ['{{ default }}', errorClass];
+      : [
+          '{{ default }}',
+          errorClass,
+          ...causeClasses.map(name => `cause:${name}`),
+          ...(trpcCode ? [`trpc:${trpcCode}`] : []),
+          ...(acceptedRpcMethod ? [`rpc:${acceptedRpcMethod}`] : []),
+          ...(contextOperation ? [`operation:${contextOperation}`] : []),
+        ];
 
   return { strings, flags, fingerprint };
 }

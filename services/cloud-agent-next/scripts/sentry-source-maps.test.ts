@@ -379,7 +379,11 @@ console.log(JSON.stringify(events));
       allocationId: 'allocation_smoke',
       errorClass: 'CloudAgentFixtureError',
     });
-    expect(named?.fingerprint).toEqual(['{{ default }}', 'CloudAgentFixtureError']);
+    expect(named?.fingerprint).toEqual([
+      '{{ default }}',
+      'CloudAgentFixtureError',
+      'operation:unhandled_rejection',
+    ]);
     expect(JSON.stringify(named)).not.toContain('private-source-map-message');
   }, 15_000);
 

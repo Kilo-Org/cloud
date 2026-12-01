@@ -2794,6 +2794,13 @@
       "when": 1796116175018,
       "tag": "0398_usage_hourly",
       "breakpoints": true
+    },
+    {
+      "idx": 399,
+      "version": "7",
+      "when": 1796118521272,
+      "tag": "0399_usage_hourly_partitions_from_2025_04",
+      "breakpoints": true
     }
   ]
 }

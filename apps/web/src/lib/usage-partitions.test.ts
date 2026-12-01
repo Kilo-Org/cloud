@@ -6,6 +6,8 @@ import {
   provisionExaUsageLogPartitions,
   provisionUsageHourlyPartitions,
 } from '@/lib/usage-partitions';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -346,6 +348,88 @@ describe('hourly usage partitions', () => {
           WHERE hour = '2026-12-31 23:00:00+00'
         `);
         expect(routed.rows).toEqual([{ partition: 'usage_hourly_2026_12' }]);
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  });
+
+  test('the backfill migration created a partition for every month from 2025-04 through 2026-10', async () => {
+    const expected = Array.from({ length: 19 }, (_, index) => {
+      const from = new Date(Date.UTC(2025, 3 + index, 1)).toISOString().slice(0, 7);
+      const to = new Date(Date.UTC(2025, 4 + index, 1)).toISOString().slice(0, 7);
+      return {
+        name: `usage_hourly_${from.replace('-', '_')}`,
+        bounds: `FOR VALUES FROM ('${from}-01 00:00:00+00') TO ('${to}-01 00:00:00+00')`,
+      };
+    });
+    const rollback = new Error('rollback hourly usage partitions');
+    await expect(
+      db.transaction(async tx => {
+        // Bounds print in the session time zone.
+        await tx.execute(sql`SET LOCAL TIME ZONE 'UTC'`);
+        const result = await tx.execute<{ name: string; bounds: string }>(sql`
+          SELECT child.relname AS name, pg_get_expr(child.relpartbound, child.oid) AS bounds
+          FROM pg_inherits
+          JOIN pg_class child ON child.oid = pg_inherits.inhrelid
+          WHERE pg_inherits.inhparent = 'public.usage_hourly'::regclass
+            AND child.relname BETWEEN 'usage_hourly_2025_04' AND 'usage_hourly_2026_10'
+          ORDER BY child.relname
+        `);
+        expect(result.rows).toEqual(expected);
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  });
+
+  test('the backfill migration can be applied again and routes rows of its months', async () => {
+    const migrationFile = readFileSync(
+      join(
+        process.cwd(),
+        '../../packages/db/src/migrations/0399_usage_hourly_partitions_from_2025_04.sql'
+      ),
+      'utf8'
+    );
+    const statements = migrationFile.split('--> statement-breakpoint').map(s => s.trim());
+    // Drizzle runs all pending migrations in one transaction, so the partition DDL
+    // and its lock_timeout must be fenced into their own.
+    expect(
+      statements.map(statement =>
+        statement
+          .replace(/^--.*$/gm, '')
+          .trim()
+          .split(/\s/)[0]
+          .replace(/;$/, '')
+      )
+    ).toEqual(['COMMIT', 'BEGIN', 'SET', 'DO', 'COMMIT', 'BEGIN']);
+    const partitionStatements = statements.slice(2, 4);
+    const rollback = new Error('rollback hourly usage partitions');
+    await expect(
+      db.transaction(async tx => {
+        await tx.execute(sql`SET LOCAL TIME ZONE 'America/Los_Angeles'`);
+        for (const statement of partitionStatements) await tx.execute(sql.raw(statement));
+        await tx.execute(sql`SET LOCAL TIME ZONE 'UTC'`);
+        await tx.execute(sql`
+          INSERT INTO usage_hourly (
+            hour, input_tokens, output_tokens, cache_write_tokens, cache_hit_tokens,
+            cost_microdollars, market_cost_microdollars, latency_ms_sum, generation_time_ms_sum,
+            user_numeric_id, request_count, error_count, cancelled_count, latency_count,
+            generation_time_count, is_user_byok, is_free
+          ) SELECT
+            hour, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, false, false
+          FROM (VALUES
+            ('2025-04-01 00:00:00+00'::timestamptz),
+            ('2025-04-30 23:00:00+00'),
+            ('2026-10-31 23:00:00+00')
+          ) AS hours(hour)
+        `);
+        const routed = await tx.execute(sql`
+          SELECT hour, tableoid::regclass::text AS partition FROM usage_hourly ORDER BY hour
+        `);
+        expect(routed.rows.map(row => row.partition)).toEqual([
+          'usage_hourly_2025_04',
+          'usage_hourly_2025_04',
+          'usage_hourly_2026_10',
+        ]);
         throw rollback;
       })
     ).rejects.toBe(rollback);

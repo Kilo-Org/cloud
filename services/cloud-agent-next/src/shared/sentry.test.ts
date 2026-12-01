@@ -558,6 +558,8 @@ describe('Cloud Agent Sentry error facts', () => {
     for (const message of [
       'Network connection lost. Retry later.',
       'internal error while processing',
+      'Internal error in Durable Object storage write while saving',
+      'Internal error in Durable Object storage read caused object to be reset; reference = synthetic',
       'private application message',
     ]) {
       expect(
@@ -597,6 +599,50 @@ describe('Cloud Agent Sentry error facts', () => {
         }
       )?.contexts?.cloud_agent
     ).toEqual({ component: 'worker', errorClass: 'Error' });
+  });
+
+  it.each(['write', 'deleteAll()'])(
+    'groups the Workerd storage %s reset without its reference',
+    storageOp => {
+      const reference = 'synthetic-workerd-storage-reference';
+      const message = `Internal error in Durable Object storage ${storageOp} caused object to be reset; reference = ${reference}`;
+      const sanitized = sanitizeSentryEvent(
+        eventWithContext({ operation: 'send' }, 'Error', message),
+        {},
+        {
+          exception: Object.assign(new Error(message), { durableObjectReset: true }),
+        }
+      );
+
+      expect(sanitized?.contexts?.cloud_agent).toMatchObject({
+        cfKind: 'storage_internal_reset',
+        durableObjectReset: true,
+      });
+      expect(sanitized?.fingerprint).toEqual(['cf', 'storage_internal_reset', 'send']);
+      expect(JSON.stringify(sanitized)).not.toContain(reference);
+    }
+  );
+
+  it('omits a non-boolean flag from a recognized Cloudflare error', () => {
+    const remote = 'synthetic-non-boolean-flag';
+    const sanitized = sanitizeSentryEvent(
+      eventWithContext({}),
+      {},
+      {
+        exception: Object.assign(new Error('Durable Object is overloaded.'), {
+          overloaded: true,
+          remote,
+        }),
+      }
+    );
+
+    expect(sanitized?.contexts?.cloud_agent).toMatchObject({
+      cfKind: 'overloaded',
+      overloaded: true,
+    });
+    const serialized = JSON.stringify(sanitized);
+    expect(serialized).not.toContain('"remote"');
+    expect(serialized).not.toContain(remote);
   });
 
   it('accepts an RPC method only from an RPC capture with a bounded name', () => {

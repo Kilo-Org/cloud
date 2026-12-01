@@ -195,6 +195,14 @@ const CLOUDFLARE_ERROR_PREFIXES: readonly (readonly [string, CloudflareErrorKind
   ],
   ['Internal error while starting up Durable Object storage', 'storage_internal_reset'],
   ['Internal error in Durable Object storage caused object to be reset', 'storage_internal_reset'],
+  [
+    'Internal error in Durable Object storage write caused object to be reset; reference = ',
+    'storage_internal_reset',
+  ],
+  [
+    'Internal error in Durable Object storage deleteAll() caused object to be reset; reference = ',
+    'storage_internal_reset',
+  ],
   ['Durable Object is overloaded', 'overloaded'],
   [
     'Your account is generating too much load on Durable Objects. Please back off and try again later.',

@@ -280,8 +280,8 @@ apps/mobile/src/lib/agent-profile-forms.ts	93d681e22c32df1ce74cf684f89e08727c540
 apps/mobile/src/lib/appsflyer.test.ts	be991394b3d81be6223d72accd58541c83b06eea51ed25c670cc2e8815669f6c	none
 apps/mobile/src/lib/artifacts/artifacts-file-provider-contract.test.ts	ffc9d5af098465d262f41b45d72d69887e5073582fa99a4ea38f6fe71499ea81	none
 apps/mobile/src/lib/artifacts/artifacts-provider-contract.test.ts	51e415c658107e7b4f216563da1d81b7ac97c47fead0f6f613aab752aef446e6	none
-apps/mobile/src/lib/auth/auth-context.lifecycle.test.tsx	ea9a3c03366b622f5d031251c74e780ce4a40c091eb25a6a321c6b9aebff749b	none
-apps/mobile/src/lib/auth/auth-context.tsx	2baf5ffd20dd1bd0dc285b04c9e46808db62c6ce105fdde0273036ad41a4e8c3	none
+apps/mobile/src/lib/auth/auth-context.lifecycle.test.tsx	c5011fb2a99325797106c5885b86e350a154fa47f68179abfdf8df444596c4d0	none
+apps/mobile/src/lib/auth/auth-context.tsx	aa79e1c57c67c07f48d34cece101a3022ca1972db2cc1a342d9a6dc994d511ca	none
 apps/mobile/src/lib/auth/passkey-management.test.ts	2bcdf9d9735360d07b25cccf67a7e565173cd16fe968c5619a33eebf01e4d79e	none
 apps/mobile/src/lib/auth/passkey-management.ts	467efa86ff3a21f4a0620f95e3c8bd27b7006b6265d7b4d65694703671ebcc56	none
 apps/mobile/src/lib/auth/push-registration-reconciliation.ts	0cbdea8e829a4804eb049087df40908cc28d4a634263ef6b803a85a06fdc8d21	none

@@ -288,6 +288,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           }
           setRestoreFailed(false);
           setSessionEnded(ended);
+          setAuthEpoch(restore.epoch);
           if (session) {
             markRestoredAuthenticatedOwner();
             restore.store.publishMobileGrant(session, restore.epoch);

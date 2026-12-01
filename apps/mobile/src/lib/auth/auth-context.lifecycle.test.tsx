@@ -3775,7 +3775,7 @@ it('keeps an aborted UTS sign-in unrestorable when retirement and revoke cannot 
   restarted.unmount();
 });
 
-it('reconciles a provider remount while the second UTS sign-in write completes', async () => {
+function pauseSecondUtsWrite() {
   const writingCommit = Promise.withResolvers<undefined>();
   const finishCommit = Promise.withResolvers<undefined>();
   const storage = mockUtsCredentialStore(async write => {
@@ -3784,6 +3784,11 @@ it('reconciles a provider remount while the second UTS sign-in write completes',
       await finishCommit.promise;
     }
   });
+  return { writingCommit, finishCommit, storage };
+}
+
+it('reconciles a provider remount while the second UTS sign-in write completes', async () => {
+  const { writingCommit, finishCommit, storage } = pauseSecondUtsWrite();
   const { subject } = mockUtsAuthorization('committed-fixture');
   const now = Math.floor(Date.now() / 1000);
   uts.renew.mockResolvedValue({
@@ -3817,6 +3822,7 @@ it('reconciles a provider remount while the second UTS sign-in write completes',
     first.unmount();
   });
   const remounted = await mountAndGetContext(mod, false);
+  const initialEpoch = remounted.getCtx().authEpoch;
   expect(remounted.getCtx()).toMatchObject({ isLoading: true, utsUserId: undefined });
   expect(uts.renew).not.toHaveBeenCalled();
   await act(async () => {
@@ -3824,10 +3830,43 @@ it('reconciles a provider remount while the second UTS sign-in write completes',
     await signIn;
   });
   await settleBootstrap(remounted.getCtx);
-  expect(remounted.getCtx()).toMatchObject({ isSigningOut: false, utsUserId: subject.userId });
+  const { currentAuthEpoch } = await import('./auth-epoch');
+  expect(remounted.getCtx()).toMatchObject({
+    authEpoch: currentAuthEpoch(),
+    isSigningOut: false,
+    utsUserId: subject.userId,
+  });
+  expect(remounted.getCtx().authEpoch).toBeGreaterThan(initialEpoch);
   expect(storage.writes()).toBe(2);
   expect(uts.renew).toHaveBeenCalledTimes(1);
   expect(uts.revoke).not.toHaveBeenCalled();
+  remounted.unmount();
+});
+
+it('does not restore the committed account when sign-out is queued ahead of the remount', async () => {
+  const { writingCommit, finishCommit, storage } = pauseSecondUtsWrite();
+  const { refreshToken } = mockUtsAuthorization('signed-out-fixture');
+  const mod = await loadAuthModule();
+  const first = await mountAndGetContext(mod);
+  const controller = new AbortController();
+  const signIn = first.ctx.signInWithUts(controller.signal);
+  await act(async () => {
+    await writingCommit.promise;
+    controller.abort();
+    first.unmount();
+  });
+  const signOut = first.ctx.signOut();
+  const remounted = await mountAndGetContext(mod, false);
+  expect(remounted.getCtx()).toMatchObject({ isLoading: true, utsUserId: undefined });
+  await act(async () => {
+    finishCommit.resolve(undefined);
+    await Promise.all([signIn, signOut]);
+  });
+  await settleBootstrap(remounted.getCtx);
+  expect(remounted.getCtx()).toMatchObject({ restoreFailed: false, utsUserId: undefined });
+  expect(uts.revoke).toHaveBeenCalledExactlyOnceWith(refreshToken);
+  expect(uts.renew).not.toHaveBeenCalled();
+  expect(storage.records.has(utsStorageKey)).toBe(false);
   remounted.unmount();
 });
 

@@ -70,7 +70,7 @@ beforeEach(() => {
   delete process.env.VERCEL_ENV;
   delete process.env.VERCEL_TARGET_ENV;
   jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'unbound' });
-  jest.mocked(findUserById).mockResolvedValue(null);
+  jest.mocked(findUserById).mockResolvedValue(undefined);
   jest
     .mocked(getUserFromSessionForCredentialIssuance)
     .mockResolvedValue({ user: { id: SUBJECT } } as never);

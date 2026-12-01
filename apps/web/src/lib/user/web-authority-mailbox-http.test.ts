@@ -1,19 +1,26 @@
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { eq, sql } from 'drizzle-orm';
 import { importPKCS8, SignJWT } from 'jose';
+import { NextRequest } from 'next/server';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
+  device_refresh_tokens,
+  device_sessions,
   kilocode_users,
   organizations,
   user_auth_provider,
   uts_web_authority_outbox as outbox,
   uts_web_authority_versions as versions,
 } from '@kilocode/db/schema';
+import { APPLE_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { insertTestUserAndGoogleAuth } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  insertTestUser,
+  insertTestUserAndGoogleAuth,
+} from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { loadUtsAccountSnapshot } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import {
@@ -24,7 +31,9 @@ import {
   createWebAuthoritySender,
   drainWebAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
+import { POST as appleNotification } from '@/app/api/auth/apple-notifications/route';
 import { upsertDirectoryUser } from '@/lib/scim/directory-sync';
+import { createSessionCallerForUser } from '@/routers/test-utils';
 import { resetAccountToMagicLink } from './account-recovery';
 import { linkAuthProviderToUser, unlinkAuthProviderFromUser } from './index';
 
@@ -137,7 +146,7 @@ async function fixture({ github = false, collision = true } = {}) {
       .update(outbox)
       .set({ due_at: sql`now()` })
       .where(eq(outbox.operation_id, operationId));
-  const receiver = (query: string) =>
+  const receiver: Receiver = (query, variables = {}) =>
     execFileSync(
       'psql',
       [
@@ -146,6 +155,7 @@ async function fixture({ github = false, collision = true } = {}) {
         'ON_ERROR_STOP=1',
         '-v',
         `subject=${user.id}`,
+        ...Object.entries(variables).flatMap(([name, value]) => ['-v', `${name}=${value}`]),
         '-h',
         '127.0.0.1',
         '-p',
@@ -160,6 +170,157 @@ async function fixture({ github = false, collision = true } = {}) {
   return { user, conflicting, correction, holder, move, queued, due, receiver };
 }
 const mailbox = `SELECT primary_email FROM uts.accounts WHERE id = :'subject';`;
+type Receiver = (query: string, variables?: Record<string, string>) => string;
+type QueuedOperation = typeof outbox.$inferSelect;
+type Fixture = {
+  user: Pick<typeof kilocode_users.$inferSelect, 'id'>;
+  conflicting: string;
+  move: (email: string) => Promise<unknown>;
+  queued: () => Promise<QueuedOperation[]>;
+  receiver: Receiver;
+};
+
+function receiverCredentials(receiver: Receiver) {
+  const ids = receiver(`
+    WITH browser AS (
+      INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
+      VALUES (:'subject', sha256(uuid_send(gen_random_uuid())), now(), '{oauth}',
+        now() + interval '1 hour', now() + interval '1 day') RETURNING id
+    ), device AS (
+      INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform, auth_time, amr)
+      VALUES (:'subject', 'mobile', 'fixture phone', 'android', now(), '{oauth}') RETURNING id
+    ), mobile AS (
+      INSERT INTO uts.refresh_grants (account_id, device_session_id, client_id, client_class,
+        token_hash, dpop_jkt, allowed_scopes, idle_expires_at, expires_at)
+      SELECT :'subject', id, 'kilo-mobile', 'mobile', sha256(uuid_send(gen_random_uuid())),
+        sha256(uuid_send(gen_random_uuid())), '{uts:pats.manage}', now() + interval '1 hour',
+        now() + interval '1 day' FROM device RETURNING id
+    ), gate AS (
+      INSERT INTO uts.gate_passes (account_id, browser_session_id, tier, action, satisfied_by, expires_at)
+      SELECT :'subject', id, 'b', 'pat_create', '{recent_sign_in}', now() + interval '5 minutes'
+      FROM browser RETURNING id
+    ), pat AS (
+      INSERT INTO uts.personal_access_tokens (account_id, name, token_hash, last_four, audience,
+        scope, gate_pass_id, expires_at)
+      SELECT :'subject', 'fixture PAT', sha256(uuid_send(gen_random_uuid())), 'test',
+        'uts', 'uts:probe.read', id, now() + interval '1 day' FROM gate RETURNING id
+    ) SELECT browser.id, mobile.id, pat.id FROM browser, mobile, pat;
+  `);
+  const [browser, mobile, pat] = ids.split('|');
+  if (!browser || !mobile || !pat) throw new Error('missing receiver credentials');
+  return { browser, mobile, pat };
+}
+
+function receiverState(receiver: Receiver) {
+  return JSON.parse(
+    receiver(`SELECT json_build_object(
+    'browser', (SELECT coalesce(revoke_reason::text, status::text)
+      FROM uts.browser_sessions WHERE account_id = :'subject'),
+    'mobile', (SELECT coalesce(revoke_reason::text, status::text)
+      FROM uts.refresh_grants WHERE account_id = :'subject'),
+    'pat', (SELECT coalesce(revoke_reason::text, status::text)
+      FROM uts.personal_access_tokens WHERE account_id = :'subject'),
+    'revoked', revoked_before IS NOT NULL,
+    'status', status,
+    'providers', (SELECT json_agg(provider ORDER BY provider::text)
+      FROM uts.sign_in_methods WHERE account_id = :'subject')
+  ) FROM uts.accounts WHERE id = :'subject';`)
+  );
+}
+
+async function retryingMailbox({ conflicting, move, queued }: Fixture) {
+  await move(conflicting);
+  await expect(drain()).resolves.toMatchObject({ claimed: 1, retry: 1 });
+  const [row] = await queued();
+  if (!row) throw new Error('missing retrying mailbox');
+  expect(row).toMatchObject({
+    kind: 'email',
+    body: { move: { kind: 'unconfirmed' }, prewrite_mailbox_conflict: true },
+    attempts: 1,
+    lease_id: null,
+  });
+  return row;
+}
+
+async function deliverAndReadReceipt(
+  { receiver, user }: Fixture,
+  operation: QueuedOperation,
+  effects: readonly (readonly [kind: string, id: string])[],
+  credentialRef: string | null = null
+) {
+  await expect(
+    drain(row => {
+      expect(row).toMatchObject({
+        operation_id: operation.operation_id,
+        source_version: Number(operation.source_version),
+        kind: operation.kind,
+        body: operation.body,
+      });
+      return send(row);
+    })
+  ).resolves.toMatchObject({ claimed: 1, done: 1, retry: 0, dead: 0, expired: 0 });
+  expect(
+    JSON.parse(
+      receiver(
+        `SELECT coalesce((SELECT jsonb_build_object(
+      'operation', receipt.operation, 'target', receipt.target,
+      'version', receipt.source_version, 'credential', encode(receipt.credential_target_ref, 'hex'),
+      'recoveryRequired', receipt.credential_recovery_required,
+      'effects', (SELECT coalesce(jsonb_agg(jsonb_build_array(entry->>'kind', entry->>'id')
+        ORDER BY entry->>'kind', entry->>'id'), '[]'::jsonb)
+        FROM jsonb_array_elements(receipt.feed_entries) entry)
+    ) FROM uts.subject_operations receipt WHERE operation_id = :'operation'), 'null'::jsonb);`,
+        {
+          operation: operation.operation_id,
+        }
+      )
+    )
+  ).toEqual({
+    operation:
+      operation.kind === 'credential-removal'
+        ? 'credential_removal_sync'
+        : operation.kind.replaceAll('-', '_'),
+    target: user.id,
+    version: Number(operation.source_version),
+    credential: credentialRef,
+    recoveryRequired: false,
+    effects,
+  });
+}
+
+async function postAppleConsentRevoked(sub: string) {
+  const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const kid = 'synthetic-apple-notification';
+  const payload = await new SignJWT({
+    events: JSON.stringify({ type: 'consent-revoked', sub, event_time: Date.now() }),
+  })
+    .setProtectedHeader({ alg: 'RS256', kid })
+    .setIssuer('https://appleid.apple.com')
+    .setAudience(APPLE_CLIENT_ID)
+    .setIssuedAt()
+    .setExpirationTime('60s')
+    .sign(privateKey);
+  const keySet = jest.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+    expect(url).toBe('https://appleid.apple.com/auth/keys');
+    return Response.json({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid }] });
+  });
+  try {
+    const body = new URLSearchParams({ payload });
+    const response = await appleNotification(
+      new NextRequest('http://127.0.0.1/api/auth/apple-notifications', {
+        method: 'POST',
+        body,
+      })
+    );
+    expect({ status: response.status, body: await response.json() }).toEqual({
+      status: 200,
+      body: { ok: true },
+    });
+    expect(keySet).toHaveBeenCalledTimes(1);
+  } finally {
+    keySet.mockRestore();
+  }
+}
 
 proof('signed Web authority mailbox retries', () => {
   const flags = ['UTS_WEB_AUTHORITY_OUTBOX', 'UTS_WEB_AUTHORITY_SCRUB'] as const;
@@ -467,5 +628,209 @@ proof('signed Web authority mailbox retries', () => {
         })
       ).resolves.toMatchObject({ claimed: 1, done: 1 });
     }
+  });
+
+  it('dispatches the signed Apple revocation batch in order while leaving the mailbox queued', async () => {
+    const f = await fixture();
+    const { user, queued, receiver } = f;
+    const sub = randomUUID();
+    const credentialRef = createHash('sha256').update(`identity:apple:${sub}`).digest('hex');
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: user.id,
+      provider: 'apple',
+      provider_account_id: sub,
+      email: user.google_user_email,
+      avatar_url: '',
+    });
+    receiver(
+      `INSERT INTO uts.sign_in_methods
+      (account_id, provider, provider_subject, verified_email, legacy_credential_ref)
+      SELECT id, 'apple', :'apple', primary_email, uts.identity_credential_ref('apple', :'apple')
+      FROM uts.accounts WHERE id = :'subject';`,
+      { apple: sub }
+    );
+    const [webDevice] = await db
+      .insert(device_sessions)
+      .values({ kilo_user_id: user.id })
+      .returning();
+    const refreshHash = randomUUID();
+    await db.insert(device_refresh_tokens).values({
+      device_session_id: webDevice.id,
+      token_hash: refreshHash,
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+    });
+    const { browser, mobile, pat } = receiverCredentials(receiver);
+    const active = {
+      browser: 'active',
+      mobile: 'active',
+      pat: 'active',
+      revoked: false,
+      status: 'active',
+      providers: ['apple', 'google'],
+    };
+    expect(receiverState(receiver)).toEqual(active);
+    const first = await retryingMailbox(f);
+
+    await postAppleConsentRevoked(sub);
+    expect(
+      await db.query.user_auth_provider.findFirst({
+        where: eq(user_auth_provider.provider_account_id, sub),
+      })
+    ).toBeUndefined();
+    expect(
+      await db.query.device_sessions.findFirst({ where: eq(device_sessions.id, webDevice.id) })
+    ).toMatchObject({ revoked_reason: 'apple_provider_revoked' });
+    expect(
+      await db.query.device_refresh_tokens.findFirst({
+        where: eq(device_refresh_tokens.token_hash, refreshHash),
+      })
+    ).toBeUndefined();
+    const [, endBrowser, endDevice, unlink] = await queued();
+    if (!endBrowser || !endDevice || !unlink) throw new Error('missing Apple operations');
+    const appleActor = 'system:apple-notification';
+    expect(await queued()).toMatchObject([
+      first,
+      {
+        kind: 'end-browser-sessions',
+        body: { actor: appleActor, reason: 'apple_consent_revoked' },
+      },
+      { kind: 'end-device-sessions', body: { actor: appleActor, reason: 'apple_consent_revoked' } },
+      {
+        kind: 'credential-removal',
+        body: {
+          actor: appleActor,
+          credential: { kind: 'identity', provider: 'apple', provider_subject: sub },
+          assurance: { kind: 'not_attested' },
+        },
+      },
+    ]);
+
+    await deliverAndReadReceipt(f, endBrowser, [['session', browser]]);
+    expect(receiverState(receiver)).toEqual({ ...active, browser: 'apple_consent_revoked' });
+    expect(await queued()).toEqual([first, endDevice, unlink]);
+    await deliverAndReadReceipt(f, endDevice, [['grant', mobile]]);
+    expect(receiverState(receiver)).toEqual({
+      ...active,
+      browser: 'apple_consent_revoked',
+      mobile: 'apple_consent_revoked',
+    });
+    expect(await queued()).toEqual([first, unlink]);
+    await deliverAndReadReceipt(
+      f,
+      unlink,
+      [
+        ['pat', pat],
+        ['subject', user.id],
+      ],
+      credentialRef
+    );
+    expect(receiverState(receiver)).toEqual({
+      ...active,
+      browser: 'apple_consent_revoked',
+      mobile: 'apple_consent_revoked',
+      pat: 'credential_change',
+      revoked: true,
+      providers: ['google'],
+    });
+    expect(
+      receiver(`SELECT encode(target_ref, 'hex'), encode(effective_ref, 'hex'), source_version
+      FROM uts.credential_removal_fences WHERE subject = :'subject';`)
+    ).toBe(`${credentialRef}|${credentialRef}|${unlink.source_version}`);
+    expect(await queued()).toEqual([first]);
+    expect(receiver(mailbox)).toBe(user.google_user_email);
+  });
+
+  it.each([
+    [
+      'signOutBrowserSessions',
+      'end-browser-sessions',
+      'staff_signout',
+      'web_session_pepper',
+      'session',
+    ],
+    ['resetAPIKey', 'revoke-api-credentials', 'staff_api_reset', 'api_token_pepper', 'pat'],
+  ] as const)(
+    'dispatches staff %s without changing other credentials or the queued mailbox',
+    async (action, kind, reason, pepper, feedKind) => {
+      const f = await fixture();
+      const { user, queued, receiver } = f;
+      const { browser, pat } = receiverCredentials(receiver);
+      const active = {
+        browser: 'active',
+        mobile: 'active',
+        pat: 'active',
+        revoked: false,
+        status: 'active',
+        providers: ['google'],
+      };
+      expect(receiverState(receiver)).toEqual(active);
+      const first = await retryingMailbox(f);
+
+      const admin = await insertTestUser({ is_admin: true });
+      const caller = await createSessionCallerForUser(admin.id);
+      await expect(caller.admin.users[action]({ userId: user.id })).resolves.toEqual({
+        success: true,
+      });
+      const [web] = await db
+        .select({
+          rotated: sql<boolean>`
+      ${kilocode_users[pepper]} IS DISTINCT FROM ${user[pepper]}
+    `,
+        })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, user.id));
+      expect(web?.rotated).toBe(true);
+      const [, operation] = await queued();
+      if (!operation) throw new Error('missing staff operation');
+      expect(operation).toMatchObject({ kind, body: { actor: `admin:${admin.id}`, reason } });
+
+      await deliverAndReadReceipt(f, operation, [
+        [feedKind, feedKind === 'session' ? browser : pat],
+      ]);
+      expect(receiverState(receiver)).toEqual({
+        ...active,
+        [feedKind === 'session' ? 'browser' : 'pat']: reason,
+      });
+      expect(await queued()).toEqual([first]);
+      expect(receiver(mailbox)).toBe(user.google_user_email);
+    }
+  );
+
+  it('keeps a positive membership effect ahead of an explicit session revocation', async () => {
+    const f = await fixture();
+    const { user, correction, move, queued, receiver } = f;
+    const { browser } = receiverCredentials(receiver);
+    const first = await retryingMailbox(f);
+    const org = randomUUID();
+    await db.transaction(tx =>
+      enqueueUserAuthority(
+        tx,
+        user.id,
+        { kind: 'membership', body: { actor, app_organization_id: org, role: 'member' } },
+        { kind: 'end-browser-sessions', body: { actor, reason: 'staff_signout' } }
+      )
+    );
+    const [, addition, signout] = await queued();
+    if (!addition || !signout) throw new Error('missing ordered effects');
+    await expect(drain()).resolves.toMatchObject({ claimed: 0 });
+    expect(await queued()).toEqual([first, addition, signout]);
+    expect(receiverState(receiver)).toMatchObject({ browser: 'active' });
+
+    await move(correction);
+    await expect(
+      drain(row => {
+        expect(row.operation_id).toBe(addition.operation_id);
+        return send(row);
+      })
+    ).resolves.toMatchObject({ claimed: 1, done: 1 });
+    expect(receiver(`SELECT status FROM uts.org_memberships WHERE account_id = :'subject';`)).toBe(
+      'active'
+    );
+    expect(receiverState(receiver)).toMatchObject({ browser: 'active' });
+    await deliverAndReadReceipt(f, signout, [['session', browser]]);
+    expect(receiverState(receiver)).toMatchObject({ browser: 'staff_signout' });
+    await expect(drain()).resolves.toMatchObject({ claimed: 1, done: 1 });
+    expect(receiver(mailbox)).toBe(correction);
+    expect(await queued()).toEqual([]);
   });
 });

@@ -320,7 +320,8 @@ function authorityCandidates(subjects: SQL) {
       q.kind = 'revoke' AND coalesce(q.body->>'reason' IN ('account_deleted', 'access_block'), false) AS urgent,
       q.stream = 'user' AND (
         (q.kind = 'revoke' AND coalesce(q.body->>'reason' IN ('account_recovery', 'account_reset'), false))
-        OR q.kind = 'credential-removal' OR (q.kind = 'membership' AND q.body @> '{"role":null}'::jsonb)
+        OR q.kind IN ('credential-removal', 'end-browser-sessions', 'end-device-sessions', 'revoke-api-credentials')
+        OR (q.kind = 'membership' AND q.body @> '{"role":null}'::jsonb)
       ) AS security_effect
     ) lane
     WHERE ${subjects} AND q.dead_reason IS NULL

@@ -259,14 +259,13 @@ source as described in Exa usage rollout — and let the consumer drain.
 
 `usage_record_completion` is a persistence event for lasting
 diagnosis and log-derived counts/latency. `entrypoint` is `gateway`,
-`writer_endpoint`, or `unknown`; `writer_caller` is `queue`, `queue_vercel`,
+`writer_endpoint`, or `unknown`; `writer_caller` is `queue`,
 `region_handoff`, or `unknown`. These finite fields separate concurrent paths:
 
 | Persistence path | `entrypoint` | `writer_caller` |
 |---|---|---|
 | Frankfurt gateway direct write or SFO local fallback | `gateway` | `unknown` |
 | Queue consumer through HTTP writer | `writer_endpoint` | `queue` |
-| Retired staging Vercel queue consumer, in older deployments only | `writer_endpoint` | `queue_vercel` |
 | SFO gateway handoff through HTTP writer | `writer_endpoint` | `region_handoff` |
 | HTTP writer without a classified caller, including classifier/grader writes | `writer_endpoint` | `unknown` |
 | Unclassified local caller | `unknown` | `unknown` |
@@ -274,12 +273,14 @@ diagnosis and log-derived counts/latency. `entrypoint` is `gateway`,
 The Queue consumer explicitly opts into `x-usage-write-source: queue`; the SFO
 handoff client sets `region_handoff`. Other shared-client users, including the
 classifier and benchmark grader, omit the marker. After internal API authentication,
-the writer route accepts only `queue`, `queue_vercel`, or `region_handoff`; missing
+the writer route accepts only `queue` or `region_handoff`; missing
 or other values map to `unknown` without logging the raw header. This is caller-supplied diagnostic
-context, not an authorization or accounting input. Older clients remain compatible.
+context, not an authorization or accounting input. Unclassified clients remain accepted.
 The staging Vercel queue prototype is retired and new gateway builds no longer
-publish to it. The writer keeps accepting `queue_vercel` so older staging
-deployments that still contain its consumer can finish any retained work.
+publish to it. The retired `queue_vercel` marker is treated as `unknown`, including bypassing queue
+admission like other unclassified callers. Deploy this cleanup only after the old
+staging queue has no retained work and supported rollback builds no longer contain
+the Vercel prototype consumer. Do not roll back to that consumer after this cleanup.
 `execution_region` identifies the persistence function's region when available:
 SFO HTTP handoffs record `fra1`; a local fallback in SFO records `sfo1`.
 Missing or unrecognized `VERCEL_REGION` values are reported as `unknown`.
@@ -515,8 +516,8 @@ or authorize a production rollout, capacity increase, or replay.
 ### Writer admission protection
 
 The Frankfurt LLM HTTP writer (`/api/internal/usage/record`) authenticates and
-validates the request before applying one admission guard to `queue` and
-`queue_vercel` callers. Both transports share a
+validates the request before applying one admission guard to `queue`
+callers. These calls share a
 per-runtime active-call limit of `max(1, pool.options.max - 2)`, currently **8**
 with the unchanged pool maximum of 10. The writer returns HTTP **429** before usage
 database work as follows:

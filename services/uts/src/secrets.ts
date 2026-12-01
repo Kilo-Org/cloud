@@ -54,7 +54,9 @@ export type UtsSecretValues = Readonly<Partial<Record<UtsSecretName, string>>>;
  * limit); the methods that need a secret answer 503 and a retry may succeed. No reader ever falls
  * back to the legacy Worker secrets, which stay set until they are deleted.
  */
-export type UtsSecrets = { status: 'read'; values: UtsSecretValues } | { status: 'unavailable' };
+export type UtsSecrets =
+  | { status: 'read'; values: UtsSecretValues; stale?: true }
+  | { status: 'unavailable' };
 
 export type SecretsEnv = {
   /**
@@ -212,7 +214,7 @@ export async function readUtsSecrets(
       loggedBundle = version;
       logRead({ stale: snapshot.stale, fetched_at: snapshot.fetchedAt }, values);
     }
-    return { status: 'read', values };
+    return { status: 'read', values, ...(snapshot.stale ? { stale: true } : {}) };
   } catch (error) {
     if (!(error instanceof SecretUnavailableError)) throw error;
     logUnavailable(error.reason);

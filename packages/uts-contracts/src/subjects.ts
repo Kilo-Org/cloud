@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+  ImportContinuityAttestationSchema,
+  importContinuityProvider,
+} from './account-import-continuity';
 import { UTS_OAUTH_PROVIDERS } from './signin-methods';
 
 /**
@@ -193,10 +197,17 @@ export const ImportedIdentitySchema = z
     verified_email: EmailSchema.nullable(),
     workos_connection_id: WorkosIdSchema.nullable(),
     linked_at: PastTimeSchema,
+    continuity: ImportContinuityAttestationSchema.optional(),
   })
   .refine(
     identity => (identity.provider === 'workos') === (identity.workos_connection_id !== null),
     'a WorkOS identity names its connection, and only a WorkOS identity does'
+  )
+  .refine(
+    identity =>
+      identity.continuity === undefined ||
+      importContinuityProvider(identity.provider) !== undefined,
+    'a continuity claim belongs to a scoped provider'
   );
 
 /**
@@ -304,6 +315,7 @@ export const AccountImportAnswerSchema = z.discriminatedUnion('outcome', [
       'email_taken',
       'passkey_taken',
       'sso_authority_mismatch',
+      'provider_continuity_mismatch',
       'unsupported_provider',
       'unverified_primary_email',
     ]),

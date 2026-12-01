@@ -1,6 +1,7 @@
 import {
   UTS_AUTHORIZE_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
+  UTS_GUIDED_WEB_PATH,
   UTS_OAUTH_PROVIDERS,
   UTS_PASSKEYS_PAGE_PATH,
   UTS_SIGNED_IN_PATH,
@@ -16,7 +17,15 @@ import { continuedReturnPath, plainReturnPath } from './device/continuation';
 import { clientReturnOrigin } from './form-action';
 import { anonymousWriteRetryAfter } from './limits';
 import { requestNetwork } from './network';
-import { type SignInChoices, continuePage, messagePage, unavailablePage } from './pages';
+import {
+  type SignInChoices,
+  continuePage,
+  escapeHtml,
+  messagePage,
+  page,
+  unavailablePage,
+} from './pages';
+import type { GuidedSignInAccess } from './guided-store';
 import type { SignInConfig } from './providers/config';
 import type { FlowValues, IdentityResult } from './providers/exchange';
 import type { FlowIntent, FlowProvider, ProviderSignInAccess } from './providers/store';
@@ -31,6 +40,7 @@ export type SignInMethods = {
   settings: SignInConfig;
   store: ProviderSignInAccess;
   email: EmailSignIn;
+  guided?: GuidedSignInAccess;
 };
 
 const PROVIDER_NAMES: Readonly<Record<UtsOAuthProvider, string>> = {
@@ -48,6 +58,7 @@ const PROVIDER_NAMES: Readonly<Record<UtsOAuthProvider, string>> = {
 /** What the sign-in page offers: every configured method, returning to `returnTo`. */
 export function signInChoices(methods: SignInMethods, returnTo: string): SignInChoices {
   const { settings, config } = methods;
+  const guidedOrigin = config.guidedMigration?.webOrigin;
   return {
     returnTo,
     clientOrigin: clientReturnOrigin(returnTo, config.environment),
@@ -64,6 +75,7 @@ export function signInChoices(methods: SignInMethods, returnTo: string): SignInC
           },
     sso: settings.sso.status === 'on',
     device: null,
+    ...(guidedOrigin ? { guidedPreviousSignIn: true } : {}),
   };
 }
 
@@ -307,6 +319,39 @@ export function newAccountId(): string {
   return `uts_${text}`;
 }
 
+export function legacyNewAccountId(config: UtsConfig): string {
+  // An empty id instructs the SQL settlement to accept existing methods only.
+  return config.guidedMigration === undefined ? newAccountId() : '';
+}
+
+export const guidedContinuationCookieName = (flowId: string) => `__Host-uts_guided_${flowId}`;
+
+export async function guidedMigrationPage(
+  methods: SignInMethods,
+  returnTo: string
+): Promise<Response> {
+  const origin = methods.config.guidedMigration?.webOrigin;
+  if (!origin || methods.guided === undefined) return unavailablePage(true);
+  const binder = randomCredential();
+  const flowId = crypto.randomUUID();
+  try {
+    const hash = await sha256(binder);
+    await methods.guided(store => store.saveContinuation(flowId, hash, returnTo));
+  } catch (error) {
+    return unavailablePage(classifyFailure(error, 'guided_save_continuation') === 'retryable');
+  }
+  const target = new URL(UTS_GUIDED_WEB_PATH, origin);
+  target.searchParams.set('flow', flowId);
+  const response = page(
+    'Finish moving your account',
+    'guided-migration',
+    `<p>We're moving to a new sign-in system. Use your previous sign-in method once to move your account.</p><a class="button" href="${escapeHtml(target.toString())}">Use previous sign-in</a>`,
+    409
+  );
+  response.headers.append('Set-Cookie', flowCookie(guidedContinuationCookieName(flowId), binder));
+  return response;
+}
+
 /** The page of a refused sign-in, with a way back to where the sign-in started. */
 export function refusalPage(refusal: SignInRefusal, returnTo: string | null): Response {
   const { status, message } = REFUSALS[refusal];
@@ -518,7 +563,7 @@ export async function finishFlow(
         provider,
         identity: identity.identity,
         sessionTokenHash: await sha256(sessionToken),
-        newAccountId: newAccountId(),
+        newAccountId: legacyNewAccountId(methods.config),
         network: requestNetwork(request),
       })
     );
@@ -535,6 +580,8 @@ export async function finishFlow(
       const back = continuedReturnPath(result.returnTo);
       return redirectWithCookies(back.returnTo, [cleared, ...back.cookies]);
     }
+    case 'migration_required':
+      return withCleared(await guidedMigrationPage(methods, result.returnTo));
     case 'invalid_state':
       logSignInOutcome('flow', provider, result.outcome);
       return withCleared(refusalPage('invalid_state', null));

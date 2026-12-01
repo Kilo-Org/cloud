@@ -90,14 +90,34 @@ it('while Chat is legacy, Event-first then Chat still costs Chat its own REST mi
   expect(mockFetch.mock.calls.map(call => call[0])).toEqual([EVENT, CHAT]);
 });
 
-it('coalesces a Chat-first cold start into one mint when Chat is legacy', async () => {
+it('a held Chat mint never gates Event: two concurrent cold mints when Chat is legacy', async () => {
   const chat = deferred();
-  mockFetch.mockReturnValue(chat.promise);
+  mockFetch.mockImplementation((path: string) =>
+    path === CHAT ? chat.promise : Promise.resolve(eventLegacy('event-token', 'legacy'))
+  );
 
-  const both = Promise.all([getKiloChatToken('legacy'), getKiloChatEventServiceToken('legacy')]);
-  chat.resolve(chatLegacy('legacy-token'));
-  expect(await both).toEqual(['legacy-token', 'legacy-token']);
-  expect(mockFetch.mock.calls.map(call => call[0])).toEqual([CHAT]);
+  const chatPromise = getKiloChatToken('legacy');
+  const eventPromise = getKiloChatEventServiceToken('legacy');
+  // Event finishes from its own endpoint while the Chat flight is still held.
+  expect(await eventPromise).toBe('event-token');
+  chat.resolve(chatLegacy('chat-token'));
+  expect(await chatPromise).toBe('chat-token');
+  expect(mockFetch.mock.calls.map(call => call[0])).toEqual([CHAT, EVENT]);
+});
+
+it('a held opted-in Chat behind a stale legacy hint does not block a cold Event mint', async () => {
+  const chat = deferred();
+  mockFetch.mockImplementation((path: string) =>
+    path === CHAT ? chat.promise : Promise.resolve(eventLegacy('event-token', 'uts'))
+  );
+
+  // The SSR hint is stale: it still says legacy while the deployment is opted into UTS Chat.
+  const chatPromise = getKiloChatToken('legacy');
+  const eventPromise = getKiloChatEventServiceToken('legacy');
+  expect(await eventPromise).toBe('event-token');
+  chat.resolve(uts('uts-token'));
+  expect(await chatPromise).toBe('uts-token');
+  expect(mockFetch.mock.calls.map(call => call[0])).toEqual([CHAT, EVENT]);
 });
 
 it('an Event-first cold start does not hold Chat back: two independent mints when Chat is legacy', async () => {
@@ -173,7 +193,8 @@ it('a Chat refusal before or during Event never blocks or becomes Event legacy',
   await expect(getKiloChatToken()).rejects.toThrow('Failed to fetch kilo-chat token');
   expect(await getKiloChatEventServiceToken()).toBe('legacy-token');
 
-  // During: a cold start with a legacy hint; the Chat mint rejects and Event falls through.
+  // During: a cold start with a legacy hint; Event asks its own endpoint and never waits for the
+  // Chat mint that is about to reject.
   clearKiloChatToken();
   mockFetch.mockClear();
   const chat = deferred();
@@ -329,21 +350,46 @@ it('an Event flight started before an invalidation cannot republish into the fre
   expect(mockFetch).toHaveBeenCalledTimes(2);
 });
 
-it('a held invalidated shared flight with a newer own cache starts no third mint', async () => {
+it('an older Event flight outranks a later legacy Chat mint and cannot survive invalidation', async () => {
+  const oldEvent = deferred();
+  mockFetch.mockImplementation((path: string) =>
+    path === CHAT ? Promise.resolve(chatLegacy('chat-legacy')) : oldEvent.promise
+  );
+
+  const first = getKiloChatEventServiceToken('legacy');
+  // A legacy Chat mint completes after the Event flight started.
+  expect(await getKiloChatToken('legacy')).toBe('chat-legacy');
+
+  // A second Event caller joins its own in-flight mint; it does not publish the newer Chat
+  // credential around it.
+  const second = getKiloChatEventServiceToken('legacy');
+
+  // Event rejects the credential it settles on and invalidates that flight: the cross-cache
+  // token was accepted under the previous Event fence, so the fresh Event mint is used instead.
+  invalidateKiloChatEventServiceToken();
+  mockFetch.mockImplementationOnce(() => Promise.resolve(eventLegacy('event-new', 'legacy')));
+  expect(await getKiloChatEventServiceToken('legacy')).toBe('event-new');
+
+  oldEvent.resolve(eventLegacy('event-old', 'legacy'));
+  expect(await first).toBe('event-old');
+  expect(await second).toBe('event-old');
+  // The invalidated flight never replaces the newer current Event credential.
+  expect(await getKiloChatEventServiceToken('legacy')).toBe('event-new');
+  expect(mockFetch.mock.calls.map(call => call[0])).toEqual([EVENT, CHAT, EVENT]);
+});
+
+it('a held Chat flight interrupted by Chat invalidation does not block or seed Event', async () => {
   const sharedChat = deferred();
   mockFetch.mockImplementationOnce(() => sharedChat.promise);
   const chat = getKiloChatToken('legacy');
-  const cold = getKiloChatEventServiceToken('legacy');
 
-  // While Event waits on the shared Chat flight, Chat is invalidated and Event gets a fresh
-  // mint of its own.
-  invalidateKiloChatToken();
   mockFetch.mockResolvedValueOnce(eventLegacy('event-new', 'legacy'));
   expect(await getKiloChatEventServiceToken('legacy')).toBe('event-new');
 
+  // Chat is invalidated while its mint is held; Event already has its own credential.
+  invalidateKiloChatToken();
   sharedChat.resolve(chatLegacy('chat-stale'));
-  // The resumed waiter rechecks its own cache after the await instead of minting again.
-  expect(await cold).toBe('event-new');
   expect(await chat).toBe('chat-stale');
+  expect(await getKiloChatEventServiceToken('legacy')).toBe('event-new');
   expect(mockFetch.mock.calls.map(call => call[0])).toEqual([CHAT, EVENT]);
 });

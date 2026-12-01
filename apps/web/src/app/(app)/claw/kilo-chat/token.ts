@@ -7,9 +7,9 @@
  * and, for the Event service, from /api/kilo-chat/event-token, caching both in
  * module scope. Chat may carry the legacy Kilo JWT or a UTS access token,
  * depending on `KILO_CHAT_TOKEN_ISSUER`; Event always takes the legacy JWT its
- * reader verifies. Event may share Chat's legacy mint or join its in-flight mint, but Chat
- * always asks its own route, so a stale SSR hint can never keep it on a token the deployment
- * no longer mints for it.
+ * reader verifies. Event may reuse a completed legacy Chat mint, but never waits on a Chat
+ * flight, and Chat never consumes Event: both ask their own route, so a stale SSR hint can never
+ * keep either client on a token the deployment no longer mints for it.
  *
  * Every mode change advances a generation. A request remembers the generation it
  * started in: it may publish only while that generation is current, and a caller
@@ -149,10 +149,10 @@ function loadEvent(flightGeneration: number): Promise<string> {
 }
 
 /**
- * The server hint picks whether a cold start may join the other client's in-flight mint. It never
- * decides which token a client may use: the mint's explicit issuer fields still gate every share.
- * A hint change also advances the generation and drops both caches, so a token minted under the
- * previous mode never satisfies a client that asked under the new one.
+ * The server hint records which mint the deployment currently selects for Chat. It never decides
+ * which token a client may use: the mint's explicit issuer fields still gate every reuse. A hint
+ * change also advances the generation and drops both caches, so a token minted under the previous
+ * mode never satisfies a client that asked under the new one.
  */
 function applyHint(hint: TokenIssuer | null): void {
   if (hint === currentHint) return;
@@ -164,15 +164,6 @@ function applyHint(hint: TokenIssuer | null): void {
   inflightEvent = null;
   chatFailedAt = 0;
   eventFailedAt = 0;
-}
-
-/** Waits for an in-flight request; its failure belongs to its own endpoint only. */
-async function settle(promise: Promise<string>): Promise<void> {
-  try {
-    await promise;
-  } catch {
-    // The other client's refusal never fails this one; it falls through to its own mint.
-  }
 }
 
 /**
@@ -232,6 +223,13 @@ export async function getKiloChatToken(hint: TokenIssuer | null = null): Promise
  * The Event service's legacy credential. It keeps working when the Chat mint is opted into UTS
  * or refuses; it never returns a Chat UTS token and never turns a failed Chat mint into legacy.
  * The off Chat mint keeps main's untagged wire shape, so an untagged Chat entry is a legacy JWT.
+ *
+ * Event never waits on a Chat flight: while Chat opts in, that flight is a UTS mint with no
+ * Event-usable result, and a stale SSR hint can make it look legacy. A cold Event start therefore
+ * asks its own endpoint, which always answers with the legacy JWT. It still reuses a Chat mint
+ * that already finished and was positively identified as legacy, but only after its own fresh
+ * cache and its own in-flight mint. The tradeoff is asymmetric on purpose: a sequential Chat-first
+ * page still costs one mint, while concurrent cold starts may cost one mint per endpoint.
  */
 export async function getKiloChatEventServiceToken(
   hint: TokenIssuer | null = null
@@ -240,22 +238,18 @@ export async function getKiloChatEventServiceToken(
   const requested = generation;
   const cachedEvent = isFresh(eventCache) ? eventCache.token : null;
   if (cachedEvent !== null) return cachedEvent;
+  // Join an Event flight this caller did not start, even if a Chat mint has finished since: the
+  // own flight is the closer truth and publishing around it would let an older caller win.
+  if (inflightEvent !== null) return startEvent(requested);
   // The off wire shape is main's unchanged `token`, `expiresAt`, `userId` with no `issuer`, so an
   // untagged Chat entry is the legacy JWT. Only the new UTS result names itself `uts`, and that
-  // one is never handed to Event.
-  if (hint === 'legacy' && inflightChat !== null) {
-    await settle(inflightChat);
-    if (requested !== generation) return getKiloChatEventServiceToken(currentHint);
-    // Another Event caller may have filled this client's own cache while we waited.
-    const resumedEvent = isFresh(eventCache) ? eventCache.token : null;
-    if (resumedEvent !== null) return resumedEvent;
-    if (isFresh(chatCache) && chatCache.issuer !== 'uts' && chatCache.eventEpochAt === eventEpoch) {
-      eventCache = { ...chatCache, chatIssuer: 'legacy', eventEpochAt: eventEpoch };
-      return eventCache.token;
-    }
-    return startEvent(requested);
-  }
-  if (isFresh(chatCache) && chatCache.issuer !== 'uts' && chatCache.eventEpochAt === eventEpoch) {
+  // one is never handed to Event. The fences must still be the ones the mint was accepted under.
+  if (
+    isFresh(chatCache) &&
+    chatCache.issuer !== 'uts' &&
+    chatCache.chatEpochAt === chatEpoch &&
+    chatCache.eventEpochAt === eventEpoch
+  ) {
     eventCache = { ...chatCache, chatIssuer: 'legacy', eventEpochAt: eventEpoch };
     return eventCache.token;
   }

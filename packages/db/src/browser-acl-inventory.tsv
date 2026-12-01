@@ -5,8 +5,8 @@
 # Percent-escape the first character of each marker within a path so it is not embedded in this file.
 .github/actions/sts-bundle/README.md	5c6f5281421ef5af6af48e685eb10f9e98d36aec7b93d7f50e2c44b12aedfa88	none
 .github/actions/sts-bundle/action.yml	c115e294cf060c64fdfffaaa82949126446120117c30dd406578ba9e6c7cff8e	none
-.github/workflows/deploy-production.yml	27b4a8d594c4a61ada93d2ce1dc301cce3dbb70eb85e2dfa479a5b8b10d1adee	none
-.github/workflows/deploy-staging.yml	e2c4d983760df2a4f8f7fcbbe34d60bb74673512caeabf8b2b7c69add1a85cf8	none
+.github/workflows/deploy-production.yml	1771bc3dc4e545ebf4414806f8e5b35f4b5781e9983a8314ab90be374633e3d5	none
+.github/workflows/deploy-staging.yml	e9b01394203db31bbbca02890807b7a5b26fd2d07e16624d26a85624565307b4	none
 .github/workflows/deploy-workers.yml	9d2f6a92d6b82a71664f84bf123e3f2a9bfbc455381d294214e07628676fbb72	none
 .github/workflows/kilo-mcp-release.yml	beaf4d161faa3c81739cc84f82388fd2ebafb3e6d29a32378932c4c0d2f52253	none
 .plans/contributor-champion-credits.md	755e95413d89df1ce7c56cc44f2736534f19ddad1cd74422ac0e5503752c58e1	none
@@ -918,7 +918,7 @@ patches/expo-share-intent@9.0.0.patch	f538865672438dd17f5213a728ec53af4158fdf93d
 patches/expo-speech-recognition@58.0.1.patch	02130142acc13fd4dbef9c1936578f8aca97fa76e36d2a0cab7a0efb86f5b620	none
 pnpm-workspace.yaml	0c0b774260e4e32c9723b555ae78d58fd6a94ba50507dd2d8c3f9336235462e0	none
 scripts/ci/r2-temp-credentials.sh	c9af6966f7711c087dce4d84d97ec20786705301145d4d258c9c70c13c177924	none
-scripts/deployment-workflows.test.mjs	dec07df606bc869b0a6cac7298797f1b5dd9ae468419aee65c416abc241d8661	none
+scripts/deployment-workflows.test.mjs	27a8955dbdff806da5b02d2afd28c0f2ed852dd9a349dc33e33b147135e3b4b6	none
 scripts/kilo-app-release-notes.mjs	2852170aa8e363dc4fe7bb813504911451c0bae4b8c438a5a838aa55a842a1ef	none
 scripts/main-workflow-failure.test.mjs	6146d7b74797069695d56c8e9e2cd1c4f1f778887b71b3b93ef7b1e74ffd93a7	none
 scripts/secrets-migration/batch-copy/ci-copy-admission.mjs	226f385ba516679f72d6b02dcde38ab5297f01ae4bef5a920cb2d09f81610bfb	none

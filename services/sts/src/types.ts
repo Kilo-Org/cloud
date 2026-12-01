@@ -127,7 +127,8 @@ export type FillResult = ({ status: 'built' } & LegacyBundlePayload) | FillFailu
 
 export type VersionedFillResult =
   | { status: 'built'; bundle: VersionedWorkloadBundle }
-  | FillFailure;
+  | FillFailure
+  | { status: 'retry_soon' };
 
 export const BuildBundleRequestSchema = z.strictObject({
   workload: WorkloadNameSchema,

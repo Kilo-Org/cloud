@@ -17,6 +17,7 @@ import { computeBundleEtag } from '../bundle/etag';
 import {
   AUDIT_RETRY_AFTER_SECONDS,
   BUNDLE_OBJECT_DEADLINE_MS,
+  COLD_FILL_RETRY_AFTER_SECONDS,
   DELIVERY_COUNTER_RETENTION_MS,
   MANAGER_RETRY_AFTER_SECONDS,
   STALE_AFTER_MS,
@@ -51,6 +52,7 @@ import { getBundleId, getRefresherStub } from './stubs';
 type BundleDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type BundleRow = typeof schema.bundle.$inferSelect;
 type BundleRevision = { row: BundleRow; sidecar: unknown };
+type BundleFill = BundleRevision | 'retry_soon' | null;
 type BundleKeys = { sealKey: string; etagKey: string };
 
 /** KV storage key of the seal and ETag keys (see `crypto/key-store.ts`). */
@@ -126,7 +128,7 @@ export class BundleDO extends DurableObject<Env> {
   readonly #audit: AuditLog;
   readonly #policies: PolicyIndex;
   #keys: Promise<BundleKeys> | null = null;
-  #pendingFill: Promise<BundleRevision | null> | null = null;
+  #pendingFill: Promise<BundleFill> | null = null;
   #refresherCheckedAt = 0;
   // One validation record per target's secret-policy hash; no plaintext is cached.
   #targetValidators?: Map<string, TargetValidator>;
@@ -193,11 +195,12 @@ export class BundleDO extends DurableObject<Env> {
     this.#checkRefresher();
 
     const revision = this.#readRevision() ?? (await this.#fill(target.workload));
-    if (revision === null) {
+    if (revision === null || revision === 'retry_soon') {
       return {
         status: 'unavailable',
         reason: 'manager_unreachable_no_copy',
-        retryAfterSeconds: MANAGER_RETRY_AFTER_SECONDS,
+        retryAfterSeconds:
+          revision === 'retry_soon' ? COLD_FILL_RETRY_AFTER_SECONDS : MANAGER_RETRY_AFTER_SECONDS,
       };
     }
 
@@ -348,7 +351,7 @@ export class BundleDO extends DurableObject<Env> {
   }
 
   /** Concurrent reads of an empty object share one fill. */
-  #fill(workload: string): Promise<BundleRevision | null> {
+  #fill(workload: string): Promise<BundleFill> {
     if (this.#pendingFill !== null) return this.#pendingFill;
     const pending = this.#performFill(workload).finally(() => {
       this.#pendingFill = null;
@@ -357,19 +360,26 @@ export class BundleDO extends DurableObject<Env> {
     return pending;
   }
 
-  async #performFill(workload: string): Promise<BundleRevision | null> {
+  async #performFill(workload: string): Promise<BundleFill> {
     try {
       const now = Date.now();
       const kv = this.ctx.storage.kv;
       const fillId = Math.max(now, (kv.get<number>(FILL_ID_KEY) ?? 0) + 1);
       kv.put(FILL_ID_KEY, fillId);
       const request = { workload, fillId };
-      const bundle = await withDORetry(
+      let attempted = false;
+      const fill = await withDORetry(
         () => getRefresherStub(this.env, this.#config),
         async stub => {
+          const replay = attempted;
+          attempted = true;
           const result = await stub.buildBundleV2(request);
           try {
-            return result.status === 'built' ? result.bundle : null;
+            if (result.status === 'built') return result.bundle;
+            // Older receivers return bare unavailable when a replay finds only the claim.
+            return result.status === 'retry_soon' || (replay && result.status === 'unavailable')
+              ? 'retry_soon'
+              : null;
           } finally {
             (result as Partial<Disposable>)[Symbol.dispose]?.();
           }
@@ -381,9 +391,9 @@ export class BundleDO extends DurableObject<Env> {
           scope: { deadlineAt: now + BUNDLE_OBJECT_DEADLINE_MS },
         }
       );
-      if (bundle === null) return this.#readRevision();
-      const generation = VersionedWorkloadBundleSchema.shape.generation.parse(bundle.generation);
-      return (await this.#writeBundle(bundle, generation)).revision;
+      if (fill === null || fill === 'retry_soon') return this.#readRevision() ?? fill;
+      const generation = VersionedWorkloadBundleSchema.shape.generation.parse(fill.generation);
+      return (await this.#writeBundle(fill, generation)).revision;
     } catch (error) {
       console.warn('sts: bundle fill failed', { workload, reason: errorName(error) });
       return this.#readRevision();

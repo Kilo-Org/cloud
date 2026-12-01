@@ -920,11 +920,103 @@ describe('empty bundle objects', () => {
     }
   );
 
+  it.each(['current', 'phase A-shaped'] as const)(
+    'recovers from a restart after a durable cold fill claim (%s result)',
+    async receiverVersion => {
+      const manager = installManager({
+        secrets: [secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'ae-token')],
+      });
+      const attempts: BuildBundleRequest[] = [];
+      const namespace = new Proxy(env.STS_REFRESHER_DO, {
+        get(target, property) {
+          if (property !== 'getByName') return Reflect.get(target, property);
+          return (name: string) => {
+            const stub = target.getByName(name);
+            return {
+              ensureStarted: async () => {},
+              async buildBundleV2(request: BuildBundleRequest): Promise<VersionedFillResult> {
+                attempts.push(request);
+                if (attempts.length === 1) {
+                  let interrupted = false;
+                  await expect(
+                    runInDurableObject(stub, (receiver, state) => {
+                      const sync = state.storage.sync.bind(state.storage);
+                      vi.spyOn(state.storage, 'sync').mockImplementationOnce(async () => {
+                        await sync();
+                        interrupted = true;
+                        state.abort('test restart after durable fill claim');
+                      });
+                      return receiver.buildBundleV2(request);
+                    })
+                  ).rejects.toThrow();
+                  expect(interrupted).toBe(true);
+                  throw Object.assign(new Error('fill transport interrupted'), { retryable: true });
+                }
+                if (attempts.length === 2) {
+                  expect(
+                    await runInDurableObject(stub, (_instance, state) => ({
+                      claim: state.storage.kv.get('manager-fill:o11y'),
+                      folders: state.storage.sql
+                        .exec('SELECT folder FROM manager_folder')
+                        .toArray(),
+                    }))
+                  ).toEqual({ claim: request.fillId, folders: [] });
+                  expect(manager.loginBodies).toHaveLength(0);
+                  expect(manager.reads).toHaveLength(0);
+                  const result = await stub.buildBundleV2(request);
+                  expect(result).toEqual({ status: 'retry_soon' });
+                  // Exercise the deployed receiver's bare failure shape at the sender boundary.
+                  return receiverVersion === 'phase A-shaped' ? { status: 'unavailable' } : result;
+                }
+                return await stub.buildBundleV2(request);
+              },
+            };
+          };
+        },
+      });
+
+      const bundle = getBundleStub(env, config, 'o11y');
+      const readWithFault = () =>
+        runInDurableObject(bundle, (_instance, state) =>
+          new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace }).getBundle(
+            'o11y',
+            'staging',
+            {}
+          )
+        );
+
+      expect(await readWithFault()).toEqual({
+        status: 'unavailable',
+        reason: 'manager_unreachable_no_copy',
+        retryAfterSeconds: 1,
+      });
+      expect(attempts).toHaveLength(2);
+      expect(attempts[1]).toEqual(attempts[0]);
+      expect(manager.loginBodies).toHaveLength(0);
+      expect(manager.reads).toHaveLength(0);
+
+      expect(await readWithFault()).toMatchObject({
+        status: 'ok',
+        stale: false,
+        secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1 } },
+      });
+      expect(attempts).toHaveLength(3);
+      expect(attempts[2]?.fillId).toBeGreaterThan(attempts[0]?.fillId ?? 0);
+      expect(manager.loginBodies).toHaveLength(1);
+      expect(manager.reads.map(entry => entry.folder).sort()).toEqual([
+        '/ci',
+        '/shared',
+        '/workloads',
+      ]);
+    }
+  );
+
   it.each([
-    { generation: undefined, value: 'push', version: 2, source: 'own' },
-    { generation: 1, value: 'push', version: 2, source: 'own' },
-    { generation: 3, value: 'fill', version: 3, source: 'shared' },
-  ])('serves the winning equal-time revision when fill generation is $generation', async row => {
+    { fill: 'unavailable', value: 'push', version: 2, source: 'own' },
+    { fill: 'retry_soon', value: 'push', version: 2, source: 'own' },
+    { fill: 1, value: 'push', version: 2, source: 'own' },
+    { fill: 3, value: 'fill', version: 3, source: 'shared' },
+  ] as const)('serves the winning equal-time revision when the fill result is $fill', async row => {
     const stub = getBundleStub(env, config, 'o11y');
     const snapshot = await workloadBundle({});
     await runInDurableObject(stub, async (receiver, state) => {
@@ -943,17 +1035,17 @@ describe('empty bundle objects', () => {
                   },
                 })
               ).toMatchObject({ status: 'stored' });
-              if (row.generation === undefined) return { status: 'unavailable' };
+              if (typeof row.fill !== 'number') return { status: row.fill };
               return {
                 status: 'built',
                 bundle: {
                   ...snapshot,
-                  generation: row.generation,
+                  generation: row.fill,
                   secrets: {
                     O11Y_CF_AE_API_TOKEN: {
                       id: 'ae',
                       value: 'fill',
-                      version: row.generation,
+                      version: row.fill,
                       source: 'shared',
                     },
                   },

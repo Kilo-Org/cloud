@@ -215,7 +215,8 @@ export class RefresherDO extends DurableObject<Env> {
 
   async buildBundle(workload: string): Promise<FillResult> {
     const result = await this.#buildBundle(WorkloadNameSchema.parse(workload));
-    return result.status === 'built' ? { status: 'built', ...legacyBundle(result.bundle) } : result;
+    if (result.status === 'built') return { status: 'built', ...legacyBundle(result.bundle) };
+    return result.status === 'retry_soon' ? { status: 'unavailable' } : result;
   }
 
   async buildBundleV2(raw: BuildBundleRequest): Promise<VersionedFillResult> {
@@ -249,25 +250,31 @@ export class RefresherDO extends DurableObject<Env> {
       state.ciFailedAt !== null &&
       now - state.ciFailedAt < REFRESH_INTERVAL_MS;
     if (!ciHeldBack && (state.failures === 0 || now >= state.nextRefreshAt)) {
-      const read =
-        fillId === undefined || this.#claimFill(workload, fillId)
-          ? await this.#readManager()
-          : await this.#pendingRead;
-      if (read?.status === 'ok') return await this.#fillResult(policy, read.view, false);
-      if (read?.status === 'unreachable') await this.#scheduleAlarm(Date.now(), false);
+      const claim = fillId === undefined ? 'claimed' : this.#claimFill(workload, fillId);
+      const pending = claim === 'claimed' ? this.#readManager() : this.#pendingRead;
+      if (pending !== null) {
+        const read = await pending;
+        if (read.status === 'ok') return await this.#fillResult(policy, read.view, false);
+        await this.#scheduleAlarm(Date.now(), false);
+      } else if (claim === 'replay' && stored === null) {
+        // The claim survived but has no observable result. A new logical read may try again.
+        return { status: 'retry_soon' };
+      }
     }
     if (stored === null) return { status: 'unavailable' };
     return await this.#fillResult(policy, stored, true);
   }
 
-  #claimFill(workload: string, fillId: number): boolean {
+  #claimFill(workload: string, fillId: number): 'claimed' | 'replay' | 'superseded' {
     const key = `${FILL_ID_PREFIX}${workload}`;
     const kv = this.ctx.storage.kv;
-    if (fillId <= (kv.get<number>(key) ?? 0)) return false;
+    const previous = kv.get<number>(key) ?? 0;
+    if (fillId === previous) return 'replay';
+    if (fillId < previous) return 'superseded';
     // This stays put if login or a read is interrupted. A retry can join the running read or
     // use the committed snapshot, but cannot start a second manager operation for the same fill.
     kv.put(key, fillId);
-    return true;
+    return 'claimed';
   }
 
   /** One refresh now, regardless of the schedule. The alarm calls it when due. */

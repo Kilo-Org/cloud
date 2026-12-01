@@ -294,7 +294,7 @@ describe('manager reads', () => {
     ).catch(() => undefined);
 
     const restarted = getRefresherStub(env, config);
-    expect(await restarted.buildBundleV2(request)).toEqual({ status: 'unavailable' });
+    expect(await restarted.buildBundleV2(request)).toEqual({ status: 'retry_soon' });
     expect(manager.loginBodies).toHaveLength(1);
     expect(manager.reads).toHaveLength(3);
 

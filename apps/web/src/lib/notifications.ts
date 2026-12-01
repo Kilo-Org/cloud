@@ -1,6 +1,15 @@
-import { type User } from '@kilocode/db/schema';
+import { captureException } from '@sentry/nextjs';
+import { and, eq, gte, inArray, lt } from 'drizzle-orm';
+import { microdollar_usage, type User } from '@kilocode/db/schema';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
+import { autocompleteUsedNovember2026RedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { type BalanceForUser, getBalanceForUser } from '@kilocode/web-shared/lib/user/balance';
-import { FIRST_TOPUP_BONUS_AMOUNT, APP_URL } from '@kilocode/web-shared/lib/constants';
+import {
+  FIRST_TOPUP_BONUS_AMOUNT,
+  APP_URL,
+  AUTOCOMPLETE_MODEL,
+} from '@kilocode/web-shared/lib/constants';
 import { getUserOrganizationsWithSeats } from '@kilocode/web-shared/lib/organizations/organizations';
 import type { UserOrganizationWithSeats } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { summarizeUserPayments } from '@kilocode/web-shared/lib/creditTransactions';
@@ -85,14 +94,6 @@ export const normalUnconditionalNotifications: KiloNotification[] = [
     },
     showIn: ['extension', 'cli'],
   },
-  {
-    id: 'autocomplete-removed-dec-2026',
-    title: 'Autocomplete Is Being Removed',
-    message:
-      'Autocomplete is being removed from Kilo because Mistral and Inception are ending support for the models it relies on.',
-    showIn: ['extension'],
-    expiresAt: '2026-12-31T08:00:00Z',
-  },
 ];
 
 export async function generateUserNotifications(
@@ -123,6 +124,7 @@ export async function generateUserNotifications(
     generateAutoTopUpNotification,
     generateAutoTopUpOrgsNotification,
     generateKiloPassNotification,
+    generateAutocompleteRemovedNotification,
   ];
 
   const resolvedConditionalNotifications = (
@@ -265,4 +267,79 @@ async function generateKiloPassNotification(
       showIn: ['cli', 'extension'],
     },
   ];
+}
+
+const AUTOCOMPLETE_REMOVED_NOTIFICATION: KiloNotification = {
+  id: 'autocomplete-removed-dec-2026',
+  title: 'Autocomplete Is Being Removed',
+  message:
+    'Autocomplete is being removed from Kilo because Mistral and Inception are ending support for the models it relies on.',
+  showIn: ['extension'],
+  expiresAt: '2026-12-31T08:00:00Z',
+};
+
+// The upstream model ids the FIM handler recorded in `microdollar_usage.model` for Codestral and
+// Mercury Edit autocomplete. Chat models such as `mistralai/codestral-2508` or `inception/mercury-*`
+// are deliberately excluded.
+const AUTOCOMPLETE_USAGE_MODELS = [AUTOCOMPLETE_MODEL, 'mercury-edit-2'];
+const AUTOCOMPLETE_USAGE_START = '2026-11-01T00:00:00Z';
+const AUTOCOMPLETE_USAGE_END = '2026-12-01T00:00:00Z';
+const AUTOCOMPLETE_USAGE_CACHE_TTL_SECONDS = 60 * 24 * 60 * 60;
+
+async function readCachedAutocompleteUsage(userId: string): Promise<boolean | null> {
+  try {
+    const redis = await getRedisClient();
+    const cached = await redis.get<string>(autocompleteUsedNovember2026RedisKey(userId));
+    if (cached === 'true') return true;
+    if (cached === 'false') return false;
+    return null;
+  } catch (error) {
+    console.warn('Autocomplete notification cache read failed', { error });
+    return null;
+  }
+}
+
+async function writeCachedAutocompleteUsage(userId: string, used: boolean): Promise<void> {
+  try {
+    const redis = await getRedisClient();
+    await redis.set(autocompleteUsedNovember2026RedisKey(userId), String(used), {
+      ex: AUTOCOMPLETE_USAGE_CACHE_TTL_SECONDS,
+    });
+  } catch (error) {
+    console.warn('Autocomplete notification cache write failed', { error });
+  }
+}
+
+async function generateAutocompleteRemovedNotification(
+  user: User,
+  _ctx: NotificationContext
+): Promise<KiloNotification[]> {
+  const { expiresAt } = AUTOCOMPLETE_REMOVED_NOTIFICATION;
+  if (expiresAt && new Date(expiresAt) <= new Date()) return [];
+
+  let used = await readCachedAutocompleteUsage(user.id);
+  if (used === null) {
+    try {
+      const rows = await readDb
+        .select({ id: microdollar_usage.id })
+        .from(microdollar_usage)
+        .where(
+          and(
+            eq(microdollar_usage.kilo_user_id, user.id),
+            gte(microdollar_usage.created_at, AUTOCOMPLETE_USAGE_START),
+            lt(microdollar_usage.created_at, AUTOCOMPLETE_USAGE_END),
+            inArray(microdollar_usage.model, AUTOCOMPLETE_USAGE_MODELS),
+            eq(microdollar_usage.has_error, false)
+          )
+        )
+        .limit(1);
+      used = rows.length > 0;
+    } catch (error) {
+      captureException(error, { tags: { source: 'autocomplete_removed_notification' } });
+      return [];
+    }
+    await writeCachedAutocompleteUsage(user.id, used);
+  }
+
+  return used ? [AUTOCOMPLETE_REMOVED_NOTIFICATION] : [];
 }

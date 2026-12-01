@@ -17,6 +17,7 @@ const receivers = new Map([
   ],
   ['services/code-review-infra', { selectors: ['BACKEND_CREDENTIAL_ACCEPT'] }],
   ['services/kilo-chat', { selectors: ['INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT'] }],
+  ['services/notifications', { selectors: ['LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT'] }],
   ['services/o11y', { selectors: ['ADMIN_CREDENTIAL_ACCEPT', 'API_METRICS_CREDENTIAL_ACCEPT'] }],
   [
     'services/security-auto-analysis',

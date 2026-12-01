@@ -272,8 +272,7 @@ function bearerScopeClaim(request: Request): string | null {
  * whose legacy check is the same shared-secret read as before.
  */
 function dispatchRouteFor(request: Request, env: Env): DispatchRoute {
-  return lowBalanceStsEnabled(env) &&
-    bearerScopeClaim(request) === LOW_BALANCE_DISPATCH_ROUTE.scope
+  return lowBalanceStsEnabled(env) && bearerScopeClaim(request) === LOW_BALANCE_DISPATCH_ROUTE.scope
     ? LOW_BALANCE_DISPATCH_ROUTE
     : WEB_ROUTES.dispatch;
 }

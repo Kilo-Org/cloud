@@ -4766,6 +4766,7 @@ test('config changes in more than five Workers outside the approved cohort canno
     ['services/auto-routing-benchmark', 'CASE_ADMIT_CREDENTIAL_ACCEPT'],
     ['services/code-review-infra', 'BACKEND_CREDENTIAL_ACCEPT'],
     ['services/kilo-chat', 'INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT'],
+    ['services/notifications', 'LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT'],
     ['services/security-auto-analysis', 'INTERNAL_CREDENTIAL_ACCEPT'],
     ['services/session-ingest', 'SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT'],
     ['services/session-sync', 'INTERNAL_CREDENTIAL_ACCEPT'],
@@ -4810,6 +4811,25 @@ test('config changes in more than five Workers outside the approved cohort canno
         STS_RESOURCE_ORIGIN: 'https://user-data-export.kilosessions.ai',
       },
     });
+
+    const notifications = 'services/notifications';
+    const notificationsBefore = readFileSync(pathFor(notifications));
+    const notificationsConfig = parse(pathFor(notifications));
+    prepareWorkerReceivers(
+      notifications,
+      'production',
+      { ...rollout, cohort: [notifications] },
+      root
+    );
+    assert.deepEqual(parse(pathFor(notifications)), {
+      ...notificationsConfig,
+      vars: {
+        ...notificationsConfig.vars,
+        LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+        STS_ENVIRONMENT: 'production',
+      },
+    });
+    writeFileSync(pathFor(notifications), notificationsBefore);
 
     for (const [worker, selector] of outside) {
       const path = pathFor(worker);

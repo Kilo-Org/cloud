@@ -148,7 +148,10 @@ describe('POST /internal/v1/dispatch with the gateway switch dormant', () => {
       })
     ).toMatchObject({ status: 200 });
     expect(
-      await send(web, { body: OTHER_KIND_BODY, credentials: { 'X-Internal-Secret': LEGACY_SECRET } })
+      await send(web, {
+        body: OTHER_KIND_BODY,
+        credentials: { 'X-Internal-Secret': LEGACY_SECRET },
+      })
     ).toMatchObject({ status: 200 });
     expect(dispatchCore).toHaveBeenCalledTimes(4);
   });
@@ -252,7 +255,10 @@ describe('POST /internal/v1/dispatch with the gateway switch dual', () => {
       })
     ).toMatchObject({ status: 200 });
     expect(
-      await send(web, { body: OTHER_KIND_BODY, credentials: { 'X-Internal-Secret': LEGACY_SECRET } })
+      await send(web, {
+        body: OTHER_KIND_BODY,
+        credentials: { 'X-Internal-Secret': LEGACY_SECRET },
+      })
     ).toMatchObject({ status: 200 });
     expect(dispatchCore).toHaveBeenCalledTimes(2);
   });

@@ -22,6 +22,8 @@ secrets:
 audiences:
   - web
   - auto-routing-benchmark
+  - ai-gateway
 scopes:
   - web:usage.classifier.record
   - auto-routing-benchmark:routing-tables.read
+  - ai-gateway:auto-routing.denied-models.read

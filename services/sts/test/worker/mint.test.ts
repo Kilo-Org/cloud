@@ -8,6 +8,7 @@ import {
   STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE,
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
   STS_AUTO_ROUTING_DECIDE,
+  STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
   STS_BOUNCER_DECIDE,
   STS_BOUNCER_SIGNUP_DECIDE,
   STS_BOUNCER_SIGNUP_HISTORY,
@@ -1376,6 +1377,7 @@ describe('phase 2 C1 grants under the shipped policies', () => {
     [STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ, 'ai-gateway'],
     [STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ, 'auto-routing'],
     [STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE, 'ai-gateway'],
+    [STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ, 'auto-routing'],
   ] as const;
   const production = defaultMintAuthority.policies
     .forEnvironment('production')

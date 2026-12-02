@@ -34,7 +34,7 @@ export const utsCredential = (
  * Agent procedure a client may call is a mutation and takes the write scope. The server enforces
  * the same split; a procedure outside both lists is refused there, never here.
  */
-const CLOUD_AGENT_READ_PROCEDURES: Readonly<Record<string, true>> = {
+const CLOUD_AGENT_READ_PROCEDURES = {
   'activeSessions.list': true,
   'activeSessions.listInstances': true,
   'cliSessionsV2.get': true,
@@ -50,7 +50,7 @@ const CLOUD_AGENT_READ_PROCEDURES: Readonly<Record<string, true>> = {
   'cloudAgentNext.refreshWorktreeChanges': true,
 };
 
-const MODEL_PREFERENCE_WRITE_PROCEDURES: Readonly<Record<string, true>> = {
+const MODEL_PREFERENCE_WRITE_PROCEDURES = {
   'modelPreferences.addFavorite': true,
   'modelPreferences.clearLastSelected': true,
   'modelPreferences.removeFavorite': true,
@@ -59,7 +59,7 @@ const MODEL_PREFERENCE_WRITE_PROCEDURES: Readonly<Record<string, true>> = {
 };
 
 export function cloudAgentScopeFor(path: string): ExtensionUtsScope {
-  return CLOUD_AGENT_READ_PROCEDURES[path.replace(/^organizations\./, '')] === true
+  return Object.hasOwn(CLOUD_AGENT_READ_PROCEDURES, path.replace(/^organizations\./, ''))
     ? 'kilo-api:cloud-agent.sessions.read'
     : 'kilo-api:cloud-agent.sessions.write';
 }
@@ -67,7 +67,7 @@ export function cloudAgentScopeFor(path: string): ExtensionUtsScope {
 /** The scope of one `/api/trpc` procedure the extension calls. */
 export function trpcScopeFor(path: string): ExtensionUtsScope {
   if (path.startsWith('modelPreferences.')) {
-    return MODEL_PREFERENCE_WRITE_PROCEDURES[path] === true
+    return Object.hasOwn(MODEL_PREFERENCE_WRITE_PROCEDURES, path)
       ? 'kilo-api:model-preferences.write'
       : 'kilo-api:model-preferences.read';
   }

@@ -1,5 +1,5 @@
 import { browser, storage } from '#imports';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { utsCredential } from '@/src/shared/account-credential';
 import { clearStoredAuth } from '@/src/shared/auth';
@@ -7,6 +7,7 @@ import type { UtsAuthFailure } from '@/src/shared/uts-auth-wire';
 import { sessionChanges } from '@/src/shared/uts-session-store';
 import { checkUtsSession, signInUts, signOutUts } from '@/src/shared/uts-session';
 import type { UtsSessionStatus } from '@/src/shared/uts-session';
+import type { StoredAuth } from '@/src/shared/auth';
 import type { UtsTarget } from '@/src/shared/uts-target';
 import { Shell, ShellHeader } from './auth-shell';
 import { SignedInView } from './auth-views';
@@ -172,6 +173,13 @@ export function UtsApp({
   readonly legacyDetected?: boolean;
 }): JSX.Element {
   const [phase, setPhase] = useState<Phase>({ kind: 'checking' });
+  const signedIn = phase.kind === 'signedIn' ? phase : null;
+  const auth = useMemo((): StoredAuth | undefined =>
+    signedIn === null
+      ? undefined
+      : { token: `uts:${signedIn.subject}`, userEmail: signedIn.email },
+    [signedIn]
+  );
   const mounted = useRef(false);
   const operation = useRef<AbortController | null>(null);
 
@@ -227,8 +235,7 @@ export function UtsApp({
     };
   }, [phase, run]);
 
-  if (phase.kind === 'signedIn') {
-    const auth = { token: `uts:${phase.subject}`, userEmail: phase.email };
+  if (phase.kind === 'signedIn' && auth !== undefined) {
     return (
       <SignedInView
         auth={auth}

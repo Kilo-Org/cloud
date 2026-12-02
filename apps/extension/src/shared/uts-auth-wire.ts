@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one wire module: authorize, mint, profile and revoke share its claim checks */
 import {
   FirstPartyRefreshTokenSchema,
 
@@ -180,8 +181,7 @@ async function tokenProof(target: UtsTarget, keys: DeviceKeys): Promise<string> 
 function post(
   target: UtsTarget,
   path: string,
-  fields: Record<string, string>,
-  headers?: HeadersInit
+  { fields, headers }: { fields: Record<string, string>; headers?: HeadersInit }
 ): Promise<Response> {
   const body = new URLSearchParams({ ...fields, client_id: KILO_EXTENSION_CLIENT_ID });
   for (const resource of targetResources(target)) {
@@ -243,15 +243,12 @@ export interface MintedTokens {
 export async function mintTokens(
   target: UtsTarget,
   keys: DeviceKeys,
-  fields: GrantRequest,
-  scopes: readonly ExtensionUtsScope[]
+  { fields, scopes }: { fields: GrantRequest; scopes: readonly ExtensionUtsScope[] }
 ): Promise<MintedTokens> {
-  const response = await post(
-    target,
-    UTS_TOKEN_PATH,
-    { ...fields, scope: scopes.join(' ') },
-    { DPoP: await tokenProof(target, keys) }
-  );
+  const response = await post(target, UTS_TOKEN_PATH, {
+    fields: { ...fields, scope: scopes.join(' ') },
+    headers: { DPoP: await tokenProof(target, keys) },
+  });
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     const refusal = OAuthErrorSchema.safeParse(body);
@@ -334,8 +331,7 @@ export async function readProfile(
 
 export async function revokeGrant(target: UtsTarget, refreshToken: string): Promise<void> {
   const response = await post(target, UTS_REVOKE_PATH, {
-    token: refreshToken,
-    token_type_hint: 'refresh_token',
+    fields: { token: refreshToken, token_type_hint: 'refresh_token' },
   });
   if (response.status !== 200) {
     throw new UtsAuthError('issuer');

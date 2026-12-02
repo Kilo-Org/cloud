@@ -40,11 +40,11 @@ export function ProductionEntry({ target }: { readonly target: UtsTarget }): JSX
        * The legacy token is never read for a decision about the account; only its presence
        * changes the reconnect copy. An unreadable key is treated as absent.
        */
-      const legacyAuth = await loadStoredAuth(storage).catch(() => undefined);
+      const legacyAuth = await loadStoredAuth(storage).catch(() => null);
       if (active.current) {
         setEntry({
           kind: 'next',
-          legacyDetected: hasUtsSession ? false : legacyAuth !== undefined,
+          legacyDetected: hasUtsSession ? false : legacyAuth !== null,
         });
       }
     },

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one suite covers the extension session's commit, refresh and per-scope token supply */
 import { UTS_REFRESH_TOKEN_PREFIX, encodeBase64Url } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -241,9 +242,12 @@ describe('extension account session commitment', () => {
 
     const gateway = await utsAccessToken(dev, 'kilo-gateway:inference', new AbortController().signal);
 
-    expect(network.urls.length).toBe(requestsAfterSignIn);
+    expect(network.urls).toHaveLength(requestsAfterSignIn);
+    const [, encoded] = z
+      .tuple([z.literal('header'), z.string(), z.literal('signature')])
+      .parse(gateway.split('.'));
     const payload = attributesSchema.parse(
-      JSON.parse(Buffer.from(gateway.split('.')[1] ?? '', 'base64url').toString('utf8'))
+      JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'))
     );
     expect(payload).toStrictEqual({
       aud: 'kilo-gateway',

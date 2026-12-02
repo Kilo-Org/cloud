@@ -43,17 +43,15 @@ async function checkStoredSession(target: UtsTarget): Promise<UtsSessionStatus> 
   if (current.kind === 'revoking') {
     return { kind: 'revocationPending' };
   }
-  const keys = current.keys;
+  const { keys } = current;
   if (keys === undefined) {
     return { canSignOut: true, kind: 'unavailable' };
   }
   try {
-    const minted = await mintTokens(
-      target,
-      keys,
-      { grant_type: 'refresh_token', refresh_token: current.refreshToken },
-      EXTENSION_UTS_SCOPE_LIST
-    );
+    const minted = await mintTokens(target, keys, {
+      fields: { grant_type: 'refresh_token', refresh_token: current.refreshToken },
+      scopes: EXTENSION_UTS_SCOPE_LIST,
+    });
     if (
       minted.account.grantId !== current.account.grantId ||
       minted.account.subject !== current.account.subject
@@ -114,12 +112,10 @@ export function signInUts(
       const code = await authorize(target, identity, keys, signal);
       signal.throwIfAborted();
       // Let the bounded exchange finish so we can revoke a grant the issuer already created.
-      const minted = await mintTokens(
-        target,
-        keys,
-        { grant_type: 'authorization_code', ...code },
-        EXTENSION_UTS_SCOPE_LIST
-      );
+      const minted = await mintTokens(target, keys, {
+        fields: { grant_type: 'authorization_code', ...code },
+        scopes: EXTENSION_UTS_SCOPE_LIST,
+      });
       const { account, refreshToken } = minted;
       if (refreshToken === undefined) {
         throw new UtsAuthError('issuer');
@@ -172,7 +168,7 @@ export function signInUts(
  * otherwise a fresh mint from the stored grant. Concurrent callers share the session lock, and
  * a rotated refresh credential is written back before the token is returned.
  */
-export async function utsAccessToken(
+export function utsAccessToken(
   target: UtsTarget,
   scope: ExtensionUtsScope,
   signal: AbortSignal
@@ -195,21 +191,16 @@ export async function utsAccessToken(
     if (current === undefined || current.kind !== 'active' || keys === undefined) {
       throw new UtsAuthError('expired');
     }
-    let minted;
-    try {
-      minted = await mintTokens(
-        target,
-        keys,
-        { grant_type: 'refresh_token', refresh_token: current.refreshToken },
-        [scope]
-      );
-    } catch (error) {
+    const minted = await mintTokens(target, keys, {
+      fields: { grant_type: 'refresh_token', refresh_token: current.refreshToken },
+      scopes: [scope],
+    }).catch(async (error: unknown) => {
       if (error instanceof UtsAuthError && error.reason === 'expired') {
         clearAccessTokens(target.environment);
         await writeSession(target.environment);
       }
       throw error;
-    }
+    });
     if (minted.refreshToken !== undefined && minted.refreshToken !== current.refreshToken) {
       await writeSession(target.environment, {
         account: current.account,

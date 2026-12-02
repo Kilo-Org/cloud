@@ -8,11 +8,10 @@ import type { BatchRequest, Change, Principal } from '../src/protocol';
 
 export const testEnv = env as Env;
 
+const TEST_GRANT_SECRET = 'session-sync-test-secret-0123456789abcdef';
+
 async function secret(): Promise<string> {
-  const binding = testEnv.SESSION_SYNC_SECRET;
-  const value = typeof binding === 'string' ? binding : await binding?.get();
-  if (!value) throw new Error('SESSION_SYNC_SECRET is not configured for tests');
-  return value;
+  return TEST_GRANT_SECRET;
 }
 
 /** Mints a sync grant in the exact format that `authorize` accepts. */

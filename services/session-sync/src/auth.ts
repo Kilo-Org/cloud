@@ -34,19 +34,14 @@ import {
 } from './protocol';
 import { rateLimit } from './rate-limit';
 import { jsonResponse, requestMetrics, timed } from './metrics';
-import {
-  compareAdmittedSecret,
-  readSessionSyncSecret,
-  type SessionSyncSecretsEnv,
-} from './secrets';
+import { readSessionSyncSecret, type SessionSyncSecretsEnv } from './secrets';
 import { exchangeCloudAgentUpload, type CloudAgentUploadEnv } from './cloud-agent-upload';
 
 export type { Principal };
 
 /**
- * The runtime secrets are read only through `src/secrets.ts`, which selects the source with
- * `SECRETS_SOURCE`; `SessionSyncSecretsEnv` types them all as optional so a direct read fails
- * type-checking instead of silently skipping the flag.
+ * The runtime secrets are read only through `src/secrets.ts` as the STS bundle;
+ * `SessionSyncSecretsEnv` types the binding as optional so a direct read fails type-checking.
  */
 export type AuthEnv = CloudAgentUploadEnv &
   SessionSyncSecretsEnv & {
@@ -163,12 +158,12 @@ function requireSecret(value: string, minBytes: number): string {
 
 /** Shared signing key; ticket audiences remain distinct from sync grants. */
 export async function syncSigningKey(
-  env: Pick<AuthEnv, 'SESSION_SYNC_SECRET' | 'SECRETS_SOURCE' | 'STS'>,
+  env: Pick<AuthEnv, 'STS'>,
   ctx?: SecretsExecutionContext
 ): Promise<Uint8Array> {
   return new TextEncoder().encode(
     requireSecret(
-      await readSessionSyncSecret(env, 'SESSION_SYNC_SECRET', ctx, MIN_GRANT_SECRET_BYTES),
+      await readSessionSyncSecret(env, 'SESSION_SYNC_SECRET', ctx),
       MIN_GRANT_SECRET_BYTES
     )
   );
@@ -403,11 +398,11 @@ export async function exchange(
 
   try {
     const nextAuthSecret = requireSecret(
-      await readSessionSyncSecret(env, 'NEXTAUTH_SECRET', ctx, MIN_GRANT_SECRET_BYTES),
+      await readSessionSyncSecret(env, 'NEXTAUTH_SECRET', ctx),
       MIN_GRANT_SECRET_BYTES
     );
     const grantSecret = requireSecret(
-      await readSessionSyncSecret(env, 'SESSION_SYNC_SECRET', ctx, MIN_GRANT_SECRET_BYTES),
+      await readSessionSyncSecret(env, 'SESSION_SYNC_SECRET', ctx),
       MIN_GRANT_SECRET_BYTES
     );
     // The body's organization selects the route, so a personal token cannot reach an organization
@@ -455,7 +450,6 @@ export async function exchange(
       .setIssuedAt(now)
       .setExpirationTime(exp)
       .sign(new TextEncoder().encode(grantSecret));
-    compareAdmittedSecret(env, ctx, 'SESSION_SYNC_SECRET', grantSecret, MIN_GRANT_SECRET_BYTES);
 
     return jsonResponse(
       {
@@ -547,7 +541,7 @@ export async function authorizeTranscript(
   let secret: string;
   try {
     secret = requireSecret(
-      await readSessionSyncSecret(env, 'NEXTAUTH_SECRET', ctx, MIN_GRANT_SECRET_BYTES),
+      await readSessionSyncSecret(env, 'NEXTAUTH_SECRET', ctx),
       MIN_GRANT_SECRET_BYTES
     );
   } catch (error) {

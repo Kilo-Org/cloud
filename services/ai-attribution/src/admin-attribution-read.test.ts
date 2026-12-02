@@ -23,6 +23,7 @@ jest.mock('./dos/AttributionTracker.do', () => {
 import type { HonoContext } from './ai-attribution.worker';
 import { AttributionTrackerDO } from './dos/AttributionTracker.do';
 import type { AttributionsMetadataSelect } from './db/sqlite-schema';
+import { stsBinding } from './test-support/sts';
 
 const ADMIN_SECRET = 'test-admin-secret';
 const TARGET = { organization_id: 'org-1', project_id: 'project-1', file_path: 'src/index.ts' };
@@ -66,7 +67,7 @@ function metadata(branch: string, id: number): AttributionsMetadataSelect {
 const env = () =>
   ({
     ENVIRONMENT: 'development',
-    ADMIN_SECRET: { get: async () => ADMIN_SECRET },
+    STS: stsBinding({ AI_ATTRIBUTION_ADMIN_SECRET: ADMIN_SECRET }),
   }) as unknown as HonoContext['Bindings'];
 
 describe('AttributionTrackerDO reads', () => {

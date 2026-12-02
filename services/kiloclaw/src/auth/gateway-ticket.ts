@@ -13,7 +13,7 @@ import type { KiloClawEnv } from '../types';
 const clients = new WeakMap<MintBinding, ServiceTokens>();
 
 export async function consumeGatewayTicket(env: KiloClawEnv, input: unknown) {
-  const { GATEWAY_STS: sts, UTS_ACCESS_TICKETS: uts } = env;
+  const { STS: sts, UTS_ACCESS_TICKETS: uts } = env;
   if (!sts || !uts) return 'unavailable';
   const parsed = KiloClawAccessConsumeSchema.safeParse(input);
   if (!parsed.success) return 'denied';

@@ -117,7 +117,7 @@
     },
     { "binding": "KILO_CHAT", "service": "kilo-chat", "entrypoint": "KiloChatService" },
     {
-      "binding": "GATEWAY_STS",
+      "binding": "STS",
       "service": "sts",
       "entrypoint": "SecretsBroker",
       "props": { "caller": "kiloclaw" },

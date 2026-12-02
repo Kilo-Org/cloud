@@ -128,7 +128,7 @@ function fixture(legacyHost = false) {
   }));
   const env = {
     UTS_KILOCLAW_ACCESS_TICKETS: 'true',
-    GATEWAY_STS: { mint },
+    STS: { mint },
     UTS_ACCESS_TICKETS: { fetch: consume },
     GATEWAY_TOKEN_SECRET: 'synthetic-gateway-fixture',
     KILOCLAW_INSTANCE_HOST_SUFFIX: '.claw.test:8443',
@@ -209,7 +209,8 @@ describe('access ticket and scoped gateway route', () => {
     ]) {
       expect((await app.request(url, { headers: { cookie } }, env)).status).toBe(401);
     }
-    for (const invalid of [`${GATEWAY_SESSION_COOKIE}=?`, `${cookie}; ${cookie}`]) {
+    const invalidCookies = [`${GATEWAY_SESSION_COOKIE}=?`, `${cookie}; ${cookie}`, `bad=1, ${cookie}`];
+    for (const invalid of invalidCookies) {
       expect((await app.request(root, { headers: { cookie: invalid } }, env)).status).toBe(401);
     }
     database.isGatewayAccountEligible.mockResolvedValue(false);

@@ -514,7 +514,7 @@ async function redeemTicket(c: Context<AppEnv>, url: URL, ticket: unknown, insta
   if (
     c.env.UTS_KILOCLAW_ACCESS_TICKETS !== 'true' ||
     !secret ||
-    !c.env.GATEWAY_STS ||
+    !c.env.STS ||
     !c.env.UTS_ACCESS_TICKETS
   )
     return unavailable();

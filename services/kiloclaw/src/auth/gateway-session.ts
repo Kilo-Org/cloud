@@ -15,15 +15,16 @@ export const GATEWAY_SESSION_FORMAT = /^[A-Za-z0-9_-]{43}$/;
 
 export function readGatewaySessionCookie(headers: Headers): string | undefined {
   const cookies = headers.get('cookie');
-  if (!cookies?.includes(`${GATEWAY_SESSION_COOKIE}=`)) return undefined;
+  const prefix = `${GATEWAY_SESSION_COOKIE}=`;
+  if (!cookies?.includes(prefix)) return undefined;
   let session: string | undefined;
   for (const entry of cookies.split(';')) {
     const cookie = entry.trimStart();
-    if (!cookie.startsWith(`${GATEWAY_SESSION_COOKIE}=`)) continue;
+    if (!cookie.startsWith(prefix)) continue;
     if (session !== undefined) return '';
-    session = cookie.slice(GATEWAY_SESSION_COOKIE.length + 1);
+    session = cookie.slice(prefix.length);
   }
-  return session;
+  return session ?? '';
 }
 
 export function gatewaySessionScope(

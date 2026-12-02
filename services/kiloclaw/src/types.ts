@@ -21,9 +21,8 @@ export type KiloClawEnv = {
   KV_CLAW_CACHE: KVNamespace;
   SNAPSHOT_RESTORE_QUEUE?: Queue<SnapshotRestoreMessage>;
 
-  STS?: BundleBinding;
+  STS?: BundleBinding & MintBinding;
   SECRETS_COMPARE_ENABLED?: string;
-  GATEWAY_STS?: MintBinding;
   UTS_ACCESS_TICKETS?: Fetcher;
   UTS_KILOCLAW_ACCESS_TICKETS?: string;
 

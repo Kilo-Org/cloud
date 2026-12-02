@@ -234,9 +234,7 @@ describe('uts.mint_workflow_token', () => {
 
     const second = await member();
     const secondGrant = await liveGrant(second, { orgId: ORG });
-    await owner.query("UPDATE uts.org_memberships SET status = 'removed' WHERE account_id = $1", [
-      second,
-    ]);
+    await owner.query('DELETE FROM uts.org_memberships WHERE account_id = $1', [second]);
     expect((await mint(second, secondGrant)).outcome).toBe('membership_denied');
 
     const third = await member();

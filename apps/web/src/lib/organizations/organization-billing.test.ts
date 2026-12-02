@@ -95,9 +95,11 @@ describe('getOrCreateStripeCustomerIdForOrganization', () => {
     };
 
     const mockCreateStripeCustomer = async (params: {
+      name: string;
       metadata: { organizationId: string };
     }): Promise<Stripe.Customer> => {
       expect(params).toEqual({
+        name: 'Test Organization',
         metadata: {
           organizationId: testOrganization.id,
         },
@@ -179,9 +181,11 @@ describe('getOrCreateStripeCustomerIdForOrganization', () => {
     };
 
     const mockCreateStripeCustomer = async (params: {
+      name: string;
       metadata: { organizationId: string };
     }): Promise<Stripe.Customer> => {
       expect(params).toEqual({
+        name: 'Org Without User',
         metadata: {
           organizationId: orgWithoutUser.id,
         },
@@ -264,9 +268,11 @@ describe('getOrCreateStripeCustomerIdForOrganization', () => {
     };
 
     const mockCreateStripeCustomer = async (params: {
+      name: string;
       metadata: { organizationId: string };
     }): Promise<Stripe.Customer> => {
       expect(params).toEqual({
+        name: 'Fresh Organization',
         metadata: {
           organizationId: freshOrg.id,
         },

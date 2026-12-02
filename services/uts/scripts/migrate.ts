@@ -28,7 +28,7 @@ function readTarget(): z.infer<typeof targetSchema> {
   const config = join(home, '.config');
   const policyDir = join(config, 'kilo');
   const file = join(policyDir, 'uts-migration-target.json');
-  const checkout = realpathSync(fileURLToPath(new URL('../../../', import.meta.url)));
+  const checkout = realpathSync(fileURLToPath(new URL('../../../', import.meta.url).href));
   if (file.startsWith(`${checkout}${sep}`) || realpathSync(file) !== file) {
     throw new Error('The operator policy must be outside the checkout and not use symlinks');
   }

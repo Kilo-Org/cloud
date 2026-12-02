@@ -74,6 +74,7 @@ function worktree(values: Partial<CloudAgentWorktree> = {}): CloudAgentWorktree 
     deletion_completed_at: null,
     runtime_locations: [location],
     deletion_manifest: null,
+    deletion_sole_root_session_id: null,
     deleted_session_ids: [],
     ...values,
   };

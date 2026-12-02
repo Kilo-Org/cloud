@@ -105,7 +105,8 @@ async function createGrant(
   const orgParam = params.one('org');
   const org = orgParam.status === 'present' ? OrgSchema.safeParse(orgParam.value) : null;
   const targetParam = params.one('target');
-  const target = targetParam.status === 'present' ? UtsWorkGrantTargetSchema.safeParse(targetParam.value) : null;
+  const target =
+    targetParam.status === 'present' ? UtsWorkGrantTargetSchema.safeParse(targetParam.value) : null;
   if (
     purpose === null ||
     !purpose.success ||
@@ -125,9 +126,16 @@ async function createGrant(
     );
   }
   const orgId = org?.data ?? null;
-  const binding = target?.data === undefined ? null : workSourceEnrollment({
-    environment: deps.config.environment, purpose: purpose.data, scopes, orgId, target: target.data,
-  });
+  const binding =
+    target?.data === undefined
+      ? null
+      : workSourceEnrollment({
+          environment: deps.config.environment,
+          purpose: purpose.data,
+          scopes,
+          orgId,
+          target: target.data,
+        });
   if (target?.data === undefined ? scopes.some(isWorkGrantScope) : binding === null) {
     return oauthError('invalid_scope', 400, 'the target and scopes do not name one work source');
   }
@@ -136,9 +144,13 @@ async function createGrant(
     return oauthError('invalid_scope', 400, 'a scope cannot be held by a workflow grant');
   }
   const input = {
-    environment: deps.config.environment, handleHash, assertion, purpose: purpose.data,
+    environment: deps.config.environment,
+    handleHash,
+    assertion,
+    purpose: purpose.data,
     requestingWorkload: binding?.actor ?? UTS_WORKFLOW_PURPOSES[purpose.data],
-    scopes: [...scopes].sort(), orgId,
+    scopes: [...scopes].sort(),
+    orgId,
   };
   let result;
   try {
@@ -146,7 +158,13 @@ async function createGrant(
       if (deps.workSources === undefined) return jsonResponse({ error: 'not_found' }, 404);
       if (deps.workSources === null) return temporarilyUnavailable();
       const { source, subjectAudience, principal } = binding.rule;
-      result = await deps.workSources.create({ ...input, source, subjectAudience, principal, target: target.data });
+      result = await deps.workSources.create({
+        ...input,
+        source,
+        subjectAudience,
+        principal,
+        target: target.data,
+      });
     } else {
       if (deps.grants === null) return temporarilyUnavailable();
       result = await deps.grants(store => store.create(input));

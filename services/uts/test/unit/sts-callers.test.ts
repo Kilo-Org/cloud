@@ -208,7 +208,7 @@ describe('deployed STS callers', () => {
   });
 
   it.each(['production', 'staging'] as const)(
-    'admits the broker on the exchange scope only in %s',
+    'admits only the exchange actors and scopes configured for %s',
     async environment => {
       const stsCallers = exchangeOf(callers(environment));
       const broker = await stsToken(UTS_TOKEN_EXCHANGE_ACTOR, UTS_TOKEN_EXCHANGE_STS_SCOPE, {
@@ -223,7 +223,11 @@ describe('deployed STS callers', () => {
       });
       expect(await stsCallers(otherScope)).toEqual({ status: 'invalid' });
       const web = await stsToken('web', UTS_TOKEN_EXCHANGE_STS_SCOPE, { environment });
-      expect(await stsCallers(web)).toEqual({ status: 'invalid' });
+      expect(await stsCallers(web)).toEqual(
+        environment === 'production'
+          ? { status: 'verified', caller: { workload: 'web', scope: UTS_TOKEN_EXCHANGE_STS_SCOPE } }
+          : { status: 'invalid' }
+      );
     }
   );
 

@@ -25,7 +25,9 @@ import type { WorkSources } from './work-source-store';
 const actorRules = Object.entries(UTS_EXCHANGE_POLICY);
 
 export function isWorkGrantScope(scope: string): boolean {
-  return actorRules.some(([, rules]) => rules?.some(rule => rule.source !== 'access_token' && rule.targetScope === scope));
+  return actorRules.some(([, rules]) =>
+    rules?.some(rule => rule.source !== 'access_token' && rule.targetScope === scope)
+  );
 }
 
 export function workSourceEnrollment(input: {
@@ -36,18 +38,31 @@ export function workSourceEnrollment(input: {
   target: string;
 }): { actor: string; rule: WorkGrantExchangeRule } | null {
   const { environment, purpose, scopes, orgId, target } = input;
-  if (purpose === 'security-auto-analysis' && !UtsFindingTargetSchema.safeParse(target).success) return null;
+  if (purpose === 'security-auto-analysis' && !UtsFindingTargetSchema.safeParse(target).success)
+    return null;
   for (const [actor, rules] of actorRules) {
     if (!rules) continue;
     const eligible = (rule: WorkGrantExchangeRule) =>
-      rule.purpose === purpose && rule.environments.includes(environment) &&
+      rule.purpose === purpose &&
+      rule.environments.includes(environment) &&
       (rule.organization === 'optional' || (rule.organization === 'required') === (orgId !== null));
-    const first = rules.find((rule): rule is WorkGrantExchangeRule =>
-      rule.source !== 'access_token' && eligible(rule) && rule.targetScope === scopes[0]);
+    const first = rules.find(
+      (rule): rule is WorkGrantExchangeRule =>
+        rule.source !== 'access_token' && eligible(rule) && rule.targetScope === scopes[0]
+    );
     if (!first) continue;
-    if (scopes.every(scope => rules.some(rule =>
-      rule.source === first.source && rule.subjectAudience === first.subjectAudience &&
-      rule.principal === first.principal && eligible(rule) && rule.targetScope === scope))) {
+    if (
+      scopes.every(scope =>
+        rules.some(
+          rule =>
+            rule.source === first.source &&
+            rule.subjectAudience === first.subjectAudience &&
+            rule.principal === first.principal &&
+            eligible(rule) &&
+            rule.targetScope === scope
+        )
+      )
+    ) {
       return { actor, rule: first };
     }
   }
@@ -77,7 +92,11 @@ export async function exchangeWorkSource(input: {
   try {
     let stored = await service.store.exchange({ ...lookup, resolvedSubject: null });
     if (stored.outcome === 'resolve_principal') {
-      const request = SecurityPrincipalRequestSchema.parse({ org: stored.org_id, target, grant_id: grantId });
+      const request = SecurityPrincipalRequestSchema.parse({
+        org: stored.org_id,
+        target,
+        grant_id: grantId,
+      });
       const resolved = await service.resolvePrincipal(request);
       if (resolved.status === 'unavailable') return temporarilyUnavailable();
       if (resolved.status !== 'resolved') return invalid();
@@ -108,8 +127,11 @@ export async function exchangeWorkSource(input: {
     if (signed.status === 'unavailable') return temporarilyUnavailable();
     if (signed.status === 'misconfigured') return oauthError('server_error', 500);
     const response: TokenExchangeResponse = {
-      access_token: signed.tokens[0], issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
-      token_type: 'Bearer', expires_in: lifetime, scope,
+      access_token: signed.tokens[0],
+      issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
+      token_type: 'Bearer',
+      expires_in: lifetime,
+      scope,
     };
     return jsonResponse(response, 200, { Pragma: 'no-cache' });
   } catch (error) {
@@ -119,18 +141,28 @@ export async function exchangeWorkSource(input: {
 
 export async function handleWorkSourceRevoke(
   request: Request,
-  deps: { config: UtsConfig; callers: ServiceTokenVerifier; store: WorkSources; publish: FeedPublish }
+  deps: {
+    config: UtsConfig;
+    callers: ServiceTokenVerifier;
+    store: WorkSources;
+    publish: FeedPublish;
+  }
 ): Promise<Response> {
   if (request.method !== 'POST') {
     return oauthError('invalid_request', 405, 'use POST', { Allow: 'POST' });
   }
-  const caller = await deps.callers(request.headers.get('Authorization'), UTS_WORK_GRANT_REVOKE_SCOPE);
+  const caller = await deps.callers(
+    request.headers.get('Authorization'),
+    UTS_WORK_GRANT_REVOKE_SCOPE
+  );
   switch (caller.status) {
     case 'missing':
     case 'invalid':
       return jsonResponse({ error: 'invalid_token' }, 401, { 'WWW-Authenticate': 'Bearer' });
     case 'unavailable':
-      return jsonResponse({ error: 'temporarily_unavailable' }, 503, { 'Retry-After': String(caller.retryAfterSeconds) });
+      return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
+        'Retry-After': String(caller.retryAfterSeconds),
+      });
     case 'insufficient_scope':
     case 'workload_refused':
       return jsonResponse({ error: 'insufficient_scope' }, 403);
@@ -139,8 +171,10 @@ export async function handleWorkSourceRevoke(
   if (!body.success) return oauthError('invalid_request', 400, 'grant_id and target are required');
   try {
     const result = await deps.store.revoke({
-      environment: deps.config.environment, actor: caller.workload,
-      grantId: body.data.grant_id, target: body.data.target,
+      environment: deps.config.environment,
+      actor: caller.workload,
+      grantId: body.data.grant_id,
+      target: body.data.target,
     });
     if (result.outcome === 'not_found') return jsonResponse({ error: 'not_found' }, 404);
     if ((await deps.publish(result.feed_entries)) !== 'published') return temporarilyUnavailable();

@@ -134,9 +134,14 @@ export function scopeRegistryProblems(registry: Readonly<Record<string, UtsScope
     }
     for (const target of entry.delegatesTo) {
       const targetEntry = Object.hasOwn(registry, target) ? registry[target] : undefined;
-      const runtimeTarget = Object.values(UTS_EXCHANGE_POLICY).some(
-        rules => rules?.some(rule => rule.source === 'access_token' && rule.renewable &&
-          rule.targetScope === target && rule.subjectAudience === entry.audience)
+      const runtimeTarget = Object.values(UTS_EXCHANGE_POLICY).some(rules =>
+        rules?.some(
+          rule =>
+            rule.source === 'access_token' &&
+            rule.renewable &&
+            rule.targetScope === target &&
+            rule.subjectAudience === entry.audience
+        )
       );
       if (
         targetEntry === undefined ||

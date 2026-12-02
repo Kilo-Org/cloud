@@ -81,6 +81,7 @@ const FUNCTION_ONLY_TABLES = [
   'authority_holds',
   'authority_hold_effects',
   'work_sources',
+  'runtime_delegations',
   'web_authority_readiness',
   'web_organization_authority_holds',
   'web_organization_authority_domains',

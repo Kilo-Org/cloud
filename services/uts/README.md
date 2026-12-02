@@ -635,6 +635,30 @@ UTS STS bundle. Without the pepper, exchange and renewal fail closed. Rotating i
 outstanding delegation IDs for renewal. Local development can use the synthetic STS signer and
 the local UTS secret bundle.
 
+## Work-source exchange
+
+A run, installation or sandbox has a revocable UTS grant for an exact resource. The Web backend
+enrolls it through `POST /account/workflow-grants` using a live browser session and its signed
+client assertion, the `purpose`, the requested `scope` values, the exact `target`, and the `org`
+when the resource belongs to an organization. Save the returned grant ID on the authorized
+resource and revoke it when that authorization ends. A replacement or resumed resource gets a
+new grant ID.
+
+The declared actor sends an STS bearer for audience `uts` and scope `uts:token-exchange` to
+`POST /token` with the RFC 8693 exchange grant type, the grant ID as `subject_token`,
+`subject_token_type=urn:kilocode:params:oauth:token-type:work-grant`, the exact `target`, one
+`scope`, and its destination `resource` origin. The signed access token binds the grant ID (`sid`),
+`target`, subject, organization, and actor (`act.sub`). Receivers must verify these against the
+actual resource and current execution. Neither an account ID nor a token issued by exchange is
+an eligible work source.
+
+`POST /internal/work-grants/revoke` accepts `{grant_id,target}` from the same actor with STS
+`uts:work-grant.revoke`. A matching revoke returns `204` after publication to the revocation feed.
+A retry after a lost answer republishes the same grant revocation. A browser grant owner can also
+use the existing device-revoke route. Enrollment and mint are off until `UTS_WORK_SOURCES=on` in
+the deployed configuration; enable only after the migration, exact STS policies, and paired
+resource checks ship.
+
 ## CI token exchange
 
 A GitHub Actions job trades its GitHub OIDC token for one UTS access token at `POST /token`

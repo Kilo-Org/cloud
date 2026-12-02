@@ -21,7 +21,12 @@ const Created = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.enum(['invalid_session', 'org_denied', 'assertion_replay']) }),
 ]);
 const Exchanged = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('issued'), token_id: z.uuid(), subject_id: z.string().min(1), org_id: z.uuid().nullable() }),
+  z.object({
+    outcome: z.literal('issued'),
+    token_id: z.uuid(),
+    subject_id: z.string().min(1),
+    org_id: z.uuid().nullable(),
+  }),
   z.object({ outcome: z.literal('resolve_principal'), org_id: z.uuid() }),
   z.object({ outcome: z.literal('invalid_grant') }),
 ]);
@@ -55,9 +60,21 @@ export function workSources(connectionString: string, context: WaitUntil): WorkS
     async create(input: WorkflowGrantInput & Source) {
       const row = await one(
         'SELECT * FROM uts.create_work_source($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)',
-        [input.environment, input.handleHash, input.assertion.jkt, input.assertion.jti,
-          input.assertion.expiresAt, input.purpose, input.requestingWorkload, input.scopes,
-          input.orgId, input.source, input.subjectAudience, input.target, input.principal],
+        [
+          input.environment,
+          input.handleHash,
+          input.assertion.jkt,
+          input.assertion.jti,
+          input.assertion.expiresAt,
+          input.purpose,
+          input.requestingWorkload,
+          input.scopes,
+          input.orgId,
+          input.source,
+          input.subjectAudience,
+          input.target,
+          input.principal,
+        ],
         Created
       );
       return row.outcome === 'created'
@@ -68,8 +85,18 @@ export function workSources(connectionString: string, context: WaitUntil): WorkS
       const { environment, grantId, actor, rule, target, resolvedSubject } = input;
       return one(
         'SELECT * FROM uts.exchange_work_source($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)',
-        [environment, grantId, actor, rule.source, rule.subjectAudience, rule.purpose,
-          rule.targetScope, target, rule.principal, resolvedSubject],
+        [
+          environment,
+          grantId,
+          actor,
+          rule.source,
+          rule.subjectAudience,
+          rule.purpose,
+          rule.targetScope,
+          target,
+          rule.principal,
+          resolvedSubject,
+        ],
         Exchanged
       );
     },
@@ -82,4 +109,3 @@ export function workSources(connectionString: string, context: WaitUntil): WorkS
     },
   };
 }
-

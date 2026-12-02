@@ -157,7 +157,9 @@ function workflowGrantDeps(
     keys: () => webClientKeys(env),
     grants: binding.kind === 'ready' ? workflowGrantAccess(binding.connectionString, ctx) : null,
     ...(env.UTS_WORK_SOURCES === 'on' && config.environment !== 'staging'
-      ? { workSources: binding.kind === 'ready' ? workSources(binding.connectionString, ctx) : null }
+      ? {
+          workSources: binding.kind === 'ready' ? workSources(binding.connectionString, ctx) : null,
+        }
       : {}),
     scopes: mint.scopes,
     policies: workflowTokenPolicies(env, mint.scopes),

@@ -1805,7 +1805,9 @@ describe('the shipped kilo-mcp policy', () => {
         .forEnvironment(environment)
         .filter(policy => policy.scopes.includes('uts:token-exchange'));
       expect(exchangeCallers.map(policy => policy.workload).sort()).toEqual(
-        environment === 'production' ? [...WORKFLOW_EXCHANGE_WORKERS, 'cloud-agent-next', 'kilo-mcp'].sort() : []
+        environment === 'production'
+          ? [...WORKFLOW_EXCHANGE_WORKERS, 'cloud-agent-next', 'kilo-mcp'].sort()
+          : []
       );
       for (const policy of exchangeCallers) {
         expect(policy.identity).toEqual({ kind: 'worker-binding' });
@@ -1816,9 +1818,11 @@ describe('the shipped kilo-mcp policy', () => {
 
   it.each(STS_ENVIRONMENTS)('allows exact configured work-grant revokers in %s', environment => {
     expect(
-      policyIndex.forEnvironment(environment)
+      policyIndex
+        .forEnvironment(environment)
         .filter(policy => policy.scopes.includes('uts:work-grant.revoke'))
-        .map(policy => policy.workload).sort()
+        .map(policy => policy.workload)
+        .sort()
     ).toEqual(environment === 'production' ? [...WORKFLOW_EXCHANGE_WORKERS].sort() : []);
   });
 });

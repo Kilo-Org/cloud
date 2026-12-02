@@ -46,11 +46,7 @@ export const STS_CALLER_WORKLOADS: Readonly<
   development: { exchange: exchangeActors('development'), internal: [...UTS_INTERNAL_WORKLOADS] },
 };
 
-/**
- * The one workload production admits on a scope of its empty internal allow-list: the web app,
- * and only on the identity import and the read-only account check. Every other `/internal/` route
- * stays closed there; the broker exchange is the only other way in.
- */
+/** The narrow production admissions for the Web identity routes. */
 const PRODUCTION_WEB_WORKLOAD = 'web';
 const PRODUCTION_WEB_SCOPES: ReadonlySet<string> = new Set([
   UTS_ACCOUNT_IMPORT_SCOPE,
@@ -61,12 +57,7 @@ const WEB_AUTHORITY_SCOPES: ReadonlySet<string> = new Set([
   ...Object.values(UTS_SUBJECT_OPERATIONS).map(operation => operation.scope),
 ]);
 
-/**
- * Whether an environment admits `workload` for a route: its internal allow-list, or in production
- * the web app on exactly one of the two identity-import scopes. Production also requires the
- * token's one scope to be exactly the route's (`verify` already enforces it), so a token minted
- * for another scope never opens these routes.
- */
+/** Work-source revocation and guided sign-in require their exact caller and scope. */
 function internalAdmission(
   environment: UtsEnvironment,
   workload: string,
@@ -75,8 +66,11 @@ function internalAdmission(
   webAuthorityEnabled: boolean
 ): boolean {
   if (routeScope === UTS_WORK_GRANT_REVOKE_SCOPE) {
-    return tokenScope === routeScope && utsExchangeRules(workload).some(rule =>
-      rule.source !== 'access_token' && rule.environments.includes(environment)
+    return (
+      tokenScope === routeScope &&
+      utsExchangeRules(workload).some(
+        rule => rule.source !== 'access_token' && rule.environments.includes(environment)
+      )
     );
   }
   if (

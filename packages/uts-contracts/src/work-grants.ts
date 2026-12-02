@@ -7,7 +7,11 @@ export const UTS_SECURITY_PRINCIPAL_PATH = '/api/internal/security-analysis/reso
 export const UTS_SECURITY_PRINCIPAL_SCOPE = 'web:security-analysis.principal.resolve';
 
 /** The receiver compares the signed target with its own persisted resource identifier. */
-export const UtsWorkGrantTargetSchema = z.string().min(1).max(512).regex(/^[^\s\p{Cc}]+$/u);
+export const UtsWorkGrantTargetSchema = z
+  .string()
+  .min(1)
+  .max(512)
+  .regex(/^[^\s\p{Cc}]+$/u);
 export const UtsFindingTargetSchema = z.templateLiteral(['finding:', z.uuid()]);
 
 export const WorkGrantRevokeSchema = z.strictObject({
@@ -20,4 +24,6 @@ export const SecurityPrincipalRequestSchema = z.strictObject({
   target: UtsFindingTargetSchema,
   grant_id: z.uuid(),
 });
-export const SecurityPrincipalResponseSchema = z.strictObject({ subject: z.string().min(1).max(255) });
+export const SecurityPrincipalResponseSchema = z.strictObject({
+  subject: z.string().min(1).max(255),
+});

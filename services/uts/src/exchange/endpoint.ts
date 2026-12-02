@@ -37,6 +37,8 @@ import type { RuntimeDelegations } from './delegations';
  * (`kilo-mcp:catalog.read`, audience `kilo-mcp`) and needs a `kilo-api` token for the same user to
  * call the two global model queries. It authenticates with its STS token and receives a token that
  * carries the subject, its client, grant (`sid`) and organization, with `act: { sub: "kilo-mcp" }`.
+ * Workload sources instead name a UTS grant and its exact persisted target, with no subject JWT.
+ * The steps below describe the access-token branch.
  *
  * Steps, each refusing before the next costs anything:
  * 1. the caller: an STS token for the audience `uts` with the scope `uts:token-exchange`, of an
@@ -109,7 +111,14 @@ type SubjectCheck =
   | { status: 'unavailable' };
 
 const FORBIDDEN_PARAMS = ['actor_token', 'actor_token_type', 'audience', 'client_id'] as const;
-const FORBIDDEN_WORK_PARAMS = ['session_deadline', 'user_id', 'account_id', 'sub', 'org', 'payer'] as const;
+const FORBIDDEN_WORK_PARAMS = [
+  'session_deadline',
+  'user_id',
+  'account_id',
+  'sub',
+  'org',
+  'payer',
+] as const;
 
 function invalidClient(description: string): Response {
   return oauthError('invalid_client', 401, description, { 'WWW-Authenticate': 'Bearer' });
@@ -206,8 +215,11 @@ export async function handleTokenExchange(
   // 2. The form.
   const subjectToken = one(params, 'subject_token');
   const subjectType = one(params, 'subject_token_type');
-  const work = subjectType === UTS_WORK_GRANT_TOKEN_TYPE &&
-    rules.some(rule => rule.source !== 'access_token' && rule.environments.includes(config.environment));
+  const work =
+    subjectType === UTS_WORK_GRANT_TOKEN_TYPE &&
+    rules.some(
+      rule => rule.source !== 'access_token' && rule.environments.includes(config.environment)
+    );
   const requestedType = params.one('requested_token_type');
   const resource = one(params, 'resource');
   const scope = one(params, 'scope');
@@ -227,8 +239,12 @@ export async function handleTokenExchange(
     );
   }
   const scopeEntry = deps.scopes(scope);
-  const policy = rules.find(rule => rule.targetScope === scope &&
-    rule.environments.includes(config.environment) && (rule.source !== 'access_token') === work);
+  const policy = rules.find(
+    rule =>
+      rule.targetScope === scope &&
+      rule.environments.includes(config.environment) &&
+      (rule.source !== 'access_token') === work
+  );
   if (
     scopeEntry === null ||
     policy === undefined ||
@@ -246,16 +262,37 @@ export async function handleTokenExchange(
   if (policy.source !== 'access_token') {
     const parsedId = z.uuid().safeParse(subjectToken);
     const target = UtsWorkGrantTargetSchema.safeParse(one(params, 'target'));
-    if (!parsedId.success || !target.success || FORBIDDEN_WORK_PARAMS.some(name => params.one(name).status !== 'absent')) {
-      return oauthError('invalid_request', 400, 'a work grant identifier and exact target are required');
+    if (
+      !parsedId.success ||
+      !target.success ||
+      FORBIDDEN_WORK_PARAMS.some(name => params.one(name).status !== 'absent')
+    ) {
+      return oauthError(
+        'invalid_request',
+        400,
+        'a work grant identifier and exact target are required'
+      );
     }
     const service = exchange.work;
-    if (service === undefined) return oauthError('invalid_grant', 400, 'work source exchange is disabled');
-    const subjectWait = exchangeRetryAfter(exchange.windows, 'subject', parsedId.data, exchange.now());
+    if (service === undefined)
+      return oauthError('invalid_grant', 400, 'work source exchange is disabled');
+    const subjectWait = exchangeRetryAfter(
+      exchange.windows,
+      'subject',
+      parsedId.data,
+      exchange.now()
+    );
     if (subjectWait !== null) return slowDown('subject', subjectWait);
     return await exchangeWorkSource({
-      config, now: nowSeconds, maximumLifetime: scopeEntry.maxLifetimeSeconds,
-      actor, rule: policy, grantId: parsedId.data, target: target.data, service, sign: deps.sign,
+      config,
+      now: nowSeconds,
+      maximumLifetime: scopeEntry.maxLifetimeSeconds,
+      actor,
+      rule: policy,
+      grantId: parsedId.data,
+      target: target.data,
+      service,
+      sign: deps.sign,
     });
   }
   let deadline: number | undefined;

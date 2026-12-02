@@ -487,21 +487,47 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     consentText: null,
   },
   'cloud-agent-next:review-session.start': workGrantScope('cloud-agent-next:review-session.start'),
-  'cloud-agent-next:review-session.resume': workGrantScope('cloud-agent-next:review-session.resume'),
-  'cloud-agent-next:security-analysis.control': workGrantScope('cloud-agent-next:security-analysis.control'),
-  'kilo-gateway:security-analysis.inference': workGrantScope('kilo-gateway:security-analysis.inference'),
-  'cloud-agent-next:webhook.creator.execute': workGrantScope('cloud-agent-next:webhook.creator.execute', true),
-  'cloud-agent-next:webhook.personal.execute': workGrantScope('cloud-agent-next:webhook.personal.execute'),
-  'cloud-agent-next:webhook.org-bot.execute': workGrantScope('cloud-agent-next:webhook.org-bot.execute', true),
+  'cloud-agent-next:review-session.resume': workGrantScope(
+    'cloud-agent-next:review-session.resume'
+  ),
+  'cloud-agent-next:security-analysis.control': workGrantScope(
+    'cloud-agent-next:security-analysis.control'
+  ),
+  'kilo-gateway:security-analysis.inference': workGrantScope(
+    'kilo-gateway:security-analysis.inference'
+  ),
+  'cloud-agent-next:webhook.creator.execute': workGrantScope(
+    'cloud-agent-next:webhook.creator.execute',
+    true
+  ),
+  'cloud-agent-next:webhook.personal.execute': workGrantScope(
+    'cloud-agent-next:webhook.personal.execute'
+  ),
+  'cloud-agent-next:webhook.org-bot.execute': workGrantScope(
+    'cloud-agent-next:webhook.org-bot.execute',
+    true
+  ),
   'kilo-gateway:slack.inference': workGrantScope('kilo-gateway:slack.inference'),
   'kilo-gateway:github-bot.inference': workGrantScope('kilo-gateway:github-bot.inference'),
   'cloud-agent-next:slack.session.launch': workGrantScope('cloud-agent-next:slack.session.launch'),
-  'cloud-agent-next:slack.session.continue': workGrantScope('cloud-agent-next:slack.session.continue'),
-  'cloud-agent-next:github-bot.session.launch': workGrantScope('cloud-agent-next:github-bot.session.launch'),
-  'cloud-agent-next:github-bot.session.continue': workGrantScope('cloud-agent-next:github-bot.session.continue'),
-  'cloud-agent-next:discord.session.launch': workGrantScope('cloud-agent-next:discord.session.launch'),
-  'cloud-agent-next:discord.session.continue': workGrantScope('cloud-agent-next:discord.session.continue'),
-  'kilo-gateway:kiloclaw.runtime.inference': workGrantScope('kilo-gateway:kiloclaw.runtime.inference'),
+  'cloud-agent-next:slack.session.continue': workGrantScope(
+    'cloud-agent-next:slack.session.continue'
+  ),
+  'cloud-agent-next:github-bot.session.launch': workGrantScope(
+    'cloud-agent-next:github-bot.session.launch'
+  ),
+  'cloud-agent-next:github-bot.session.continue': workGrantScope(
+    'cloud-agent-next:github-bot.session.continue'
+  ),
+  'cloud-agent-next:discord.session.launch': workGrantScope(
+    'cloud-agent-next:discord.session.launch'
+  ),
+  'cloud-agent-next:discord.session.continue': workGrantScope(
+    'cloud-agent-next:discord.session.continue'
+  ),
+  'kilo-gateway:kiloclaw.runtime.inference': workGrantScope(
+    'kilo-gateway:kiloclaw.runtime.inference'
+  ),
 };
 
 type AccessTokenExchangeRule = {
@@ -528,57 +554,134 @@ function workGrantRules(
   input: Omit<WorkGrantExchangeRule, 'targetScope' | 'environments'>,
   ...scopes: string[]
 ): WorkGrantExchangeRule[] {
-  return scopes.map(targetScope => ({ ...input, targetScope, environments: ['production', 'development'] }));
+  return scopes.map(targetScope => ({
+    ...input,
+    targetScope,
+    environments: ['production', 'development'],
+  }));
 }
 
 /** An authenticated actor may exchange only one of these exact sources for its named scope. */
 export const UTS_EXCHANGE_POLICY: Readonly<Partial<Record<string, readonly ExchangeRule[]>>> = {
-  [UTS_TOKEN_EXCHANGE_ACTOR]: [{
-    source: 'access_token',
-    subjectAudience: KILO_MCP_AUDIENCE,
-    targetScope: KILO_API_MCP_READ_SCOPE,
-    renewable: false,
-    environments: ['production', 'staging', 'development'],
-  }],
-  [UTS_RUNTIME_DELEGATION_ACTOR]: [{
-    source: 'access_token',
-    subjectAudience: KILO_API_AUDIENCE,
-    targetScope: KILO_GATEWAY_INFERENCE_SCOPE,
-    renewable: true,
-    environments: ['production', 'development'],
-  }],
-  'kilo-code-review-worker': workGrantRules({
-    source: 'installation', purpose: 'code-review', subjectAudience: 'code-review',
-    principal: 'session', organization: 'optional',
-  }, 'cloud-agent-next:review-session.start', 'cloud-agent-next:review-session.resume'),
-  'security-auto-analysis': workGrantRules({
-    source: 'run', purpose: 'security-auto-analysis', subjectAudience: 'security-auto-analysis',
-    principal: 'security_actor', organization: 'optional',
-  }, 'cloud-agent-next:security-analysis.control', 'kilo-gateway:security-analysis.inference'),
+  [UTS_TOKEN_EXCHANGE_ACTOR]: [
+    {
+      source: 'access_token',
+      subjectAudience: KILO_MCP_AUDIENCE,
+      targetScope: KILO_API_MCP_READ_SCOPE,
+      renewable: false,
+      environments: ['production', 'staging', 'development'],
+    },
+  ],
+  [UTS_RUNTIME_DELEGATION_ACTOR]: [
+    {
+      source: 'access_token',
+      subjectAudience: KILO_API_AUDIENCE,
+      targetScope: KILO_GATEWAY_INFERENCE_SCOPE,
+      renewable: true,
+      environments: ['production', 'development'],
+    },
+  ],
+  'kilo-code-review-worker': workGrantRules(
+    {
+      source: 'installation',
+      purpose: 'code-review',
+      subjectAudience: 'code-review',
+      principal: 'session',
+      organization: 'optional',
+    },
+    'cloud-agent-next:review-session.start',
+    'cloud-agent-next:review-session.resume'
+  ),
+  'security-auto-analysis': workGrantRules(
+    {
+      source: 'run',
+      purpose: 'security-auto-analysis',
+      subjectAudience: 'security-auto-analysis',
+      principal: 'security_actor',
+      organization: 'optional',
+    },
+    'cloud-agent-next:security-analysis.control',
+    'kilo-gateway:security-analysis.inference'
+  ),
   'cloudflare-webhook-agent-ingest': [
-    ...workGrantRules({
-      source: 'installation', purpose: 'webhook-trigger', subjectAudience: 'webhook-agent-ingest',
-      principal: 'session', organization: 'required',
-    }, 'cloud-agent-next:webhook.creator.execute'),
-    ...workGrantRules({
-      source: 'installation', purpose: 'webhook-trigger', subjectAudience: 'webhook-agent-ingest',
-      principal: 'session', organization: 'personal',
-    }, 'cloud-agent-next:webhook.personal.execute'),
-    ...workGrantRules({
-      source: 'installation', purpose: 'webhook-trigger', subjectAudience: 'webhook-agent-ingest',
-      principal: 'webhook_bot', organization: 'required',
-    }, 'cloud-agent-next:webhook.org-bot.execute'),
+    ...workGrantRules(
+      {
+        source: 'installation',
+        purpose: 'webhook-trigger',
+        subjectAudience: 'webhook-agent-ingest',
+        principal: 'session',
+        organization: 'required',
+      },
+      'cloud-agent-next:webhook.creator.execute'
+    ),
+    ...workGrantRules(
+      {
+        source: 'installation',
+        purpose: 'webhook-trigger',
+        subjectAudience: 'webhook-agent-ingest',
+        principal: 'session',
+        organization: 'personal',
+      },
+      'cloud-agent-next:webhook.personal.execute'
+    ),
+    ...workGrantRules(
+      {
+        source: 'installation',
+        purpose: 'webhook-trigger',
+        subjectAudience: 'webhook-agent-ingest',
+        principal: 'webhook_bot',
+        organization: 'required',
+      },
+      'cloud-agent-next:webhook.org-bot.execute'
+    ),
   ],
   web: [
-    ...workGrantRules({ source: 'installation', purpose: 'slack-bot', subjectAudience: KILO_API_AUDIENCE, principal: 'session', organization: 'optional' },
-      'kilo-gateway:slack.inference', 'cloud-agent-next:slack.session.launch', 'cloud-agent-next:slack.session.continue'),
-    ...workGrantRules({ source: 'installation', purpose: 'github-bot', subjectAudience: KILO_API_AUDIENCE, principal: 'session', organization: 'optional' },
-      'kilo-gateway:github-bot.inference', 'cloud-agent-next:github-bot.session.launch', 'cloud-agent-next:github-bot.session.continue'),
-    ...workGrantRules({ source: 'installation', purpose: 'discord-bot', subjectAudience: KILO_API_AUDIENCE, principal: 'session', organization: 'optional' },
-      'cloud-agent-next:discord.session.launch', 'cloud-agent-next:discord.session.continue'),
+    ...workGrantRules(
+      {
+        source: 'installation',
+        purpose: 'slack-bot',
+        subjectAudience: KILO_API_AUDIENCE,
+        principal: 'session',
+        organization: 'optional',
+      },
+      'kilo-gateway:slack.inference',
+      'cloud-agent-next:slack.session.launch',
+      'cloud-agent-next:slack.session.continue'
+    ),
+    ...workGrantRules(
+      {
+        source: 'installation',
+        purpose: 'github-bot',
+        subjectAudience: KILO_API_AUDIENCE,
+        principal: 'session',
+        organization: 'optional',
+      },
+      'kilo-gateway:github-bot.inference',
+      'cloud-agent-next:github-bot.session.launch',
+      'cloud-agent-next:github-bot.session.continue'
+    ),
+    ...workGrantRules(
+      {
+        source: 'installation',
+        purpose: 'discord-bot',
+        subjectAudience: KILO_API_AUDIENCE,
+        principal: 'session',
+        organization: 'optional',
+      },
+      'cloud-agent-next:discord.session.launch',
+      'cloud-agent-next:discord.session.continue'
+    ),
   ],
-  kiloclaw: workGrantRules({ source: 'sandbox', purpose: 'kiloclaw-instance', subjectAudience: 'kiloclaw', principal: 'session', organization: 'optional' },
-    'kilo-gateway:kiloclaw.runtime.inference'),
+  kiloclaw: workGrantRules(
+    {
+      source: 'sandbox',
+      purpose: 'kiloclaw-instance',
+      subjectAudience: 'kiloclaw',
+      principal: 'session',
+      organization: 'optional',
+    },
+    'kilo-gateway:kiloclaw.runtime.inference'
+  ),
 };
 
 export function utsExchangeRules(actor: string): readonly ExchangeRule[] {

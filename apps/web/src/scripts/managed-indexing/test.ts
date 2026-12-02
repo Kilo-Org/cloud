@@ -38,7 +38,6 @@ type AuthConfig = {
   organizationId: string | null;
 };
 
-const DEFAULT_GIT_BRANCH = 'main';
 const DEFAULT_SEARCHES = [
   { name: 'Organization Role Changes', query: 'organization change role permissions member' },
   { name: 'Token Usage Tracking', query: 'tracking spend on token usage billing' },
@@ -153,13 +152,27 @@ export function requireTypeScriptFiles(dir: string): string[] {
   return files;
 }
 
-/** Whether the manifest lists every path this run uploaded. */
-export function manifestHasFiles(
+/**
+ * Uploaded paths the manifest does not cover, one per distinct content hash. The manifest is
+ * keyed by hash, so byte-identical uploads share one entry — under either of their paths —
+ * and a healthy index then covers every distinct hash exactly once.
+ */
+export function manifestMissingUploads(
   manifest: { files: Record<string, string> },
-  filePaths: readonly string[]
-): boolean {
-  const indexed = new Set(Object.values(manifest.files));
-  return filePaths.every(filePath => indexed.has(filePath));
+  uploads: ReadonlyArray<{ fileHash: string; filePath: string }>
+): string[] {
+  const pathsByHash = new Map<string, string[]>();
+  for (const { fileHash, filePath } of uploads) {
+    pathsByHash.set(fileHash, [...(pathsByHash.get(fileHash) ?? []), filePath]);
+  }
+  const missing: string[] = [];
+  for (const [fileHash, filePaths] of pathsByHash) {
+    const indexedPath = manifest.files[fileHash];
+    if (indexedPath === undefined || !filePaths.includes(indexedPath)) {
+      missing.push(...filePaths.slice(0, 1));
+    }
+  }
+  return missing;
 }
 
 function findTypeScriptFiles(dir: string): string[] {
@@ -339,6 +352,7 @@ async function performSearch(
   query: string,
   organizationId: string | null,
   projectId: string,
+  gitBranch: string,
   baseUrl: string,
   authToken: string
 ): Promise<SearchResult[]> {
@@ -349,11 +363,14 @@ async function performSearch(
       Authorization: `Bearer ${authToken}`,
       'Content-Type': 'application/json',
     },
+    // This run's branch is both the preferred and the fallback branch, so the search can
+    // only see files this run uploaded to it, never an older index on another branch.
     body: JSON.stringify({
       ...(organizationId && { organizationId }),
       projectId,
       query,
-      fallbackBranch: DEFAULT_GIT_BRANCH,
+      preferBranch: gitBranch,
+      fallbackBranch: gitBranch,
     }),
   });
 
@@ -474,11 +491,12 @@ async function indexFiles(
   console.log(`   ⏭️  ${skippedCount} files already indexed (skipped)`);
   console.log('');
 
-  const uploadedPaths: string[] = [];
+  // Every uploaded path stays recorded for cleanup; the manifest is later checked per hash.
+  const uploaded: Array<{ fileHash: string; filePath: string }> = [];
   if (filesToUpload.length === 0) {
     console.log('✅ All files are already indexed!');
     console.log('');
-    return uploadedPaths;
+    return [];
   }
 
   console.log('📤 Indexing files (up to 10 concurrent requests)...');
@@ -514,19 +532,19 @@ async function indexFiles(
         console.log(`❌ ${result.error}`);
       }
 
-      return { relPath, result };
+      return { relPath, fileHash: computeFileHash(file), result };
     });
   });
 
   const uploads = await Promise.all(uploadPromises);
   const failed = uploads.filter(upload => !upload.result.success);
-  for (const { relPath, result } of uploads) {
-    if (result.success) uploadedPaths.push(relPath);
+  for (const { relPath, fileHash, result } of uploads) {
+    if (result.success) uploaded.push({ fileHash, filePath: relPath });
   }
 
   console.log('');
   console.log(`📊 Indexing complete:`);
-  console.log(`   ✅ Success: ${uploadedPaths.length} files`);
+  console.log(`   ✅ Success: ${uploaded.length} files`);
   console.log(`   ⏭️  Skipped: ${skippedCount} files`);
   console.log(`   📦 Total chunks: ${totalChunks}`);
   console.log('');
@@ -549,9 +567,8 @@ async function indexFiles(
     tokens.manifest
   );
 
-  if (!manifestHasFiles(manifest, uploadedPaths)) {
-    const indexed = new Set(Object.values(manifest.files));
-    const missing = uploadedPaths.filter(filePath => !indexed.has(filePath));
+  const missing = manifestMissingUploads(manifest, uploaded);
+  if (missing.length > 0) {
     throw new Error(
       `Manifest is missing ${missing.length} uploaded file(s): ${missing.join(', ')}`
     );
@@ -560,22 +577,27 @@ async function indexFiles(
   console.log(`   Distinct files: ${Object.keys(manifest.files).length}`);
   console.log(`   Fetch time: ${Date.now() - startTime}ms`);
   console.log('');
-  return uploadedPaths;
+  return uploaded.map(({ filePath }) => filePath);
 }
 
 async function runSearches(
   organizationId: string | null,
   projectId: string,
+  gitBranch: string,
+  uploadedPaths: readonly string[],
   baseUrl: string,
   authToken: string
 ): Promise<void> {
   console.log('\n🔍 Starting code search...');
   console.log(`   Organization ID: ${organizationId}`);
   console.log(`   Project ID: ${projectId}`);
+  console.log(`   Git Branch: ${gitBranch}`);
   console.log(`   Base URL: ${baseUrl}`);
 
   const searchTimings: Array<{ query: string; name: string; timeMs: number }> = [];
   const failures: string[] = [];
+  const uploaded = new Set(uploadedPaths);
+  let matchedUploadedFile = false;
 
   for (const search of DEFAULT_SEARCHES) {
     try {
@@ -584,6 +606,7 @@ async function runSearches(
         search.query,
         organizationId,
         projectId,
+        gitBranch,
         baseUrl,
         authToken
       );
@@ -592,6 +615,9 @@ async function runSearches(
       searchTimings.push({ query: search.query, name: search.name, timeMs: elapsedTime });
 
       displaySearchResults(search.name, search.query, results);
+      if (results.some(result => result.gitBranch === gitBranch && uploaded.has(result.filePath))) {
+        matchedUploadedFile = true;
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       failures.push(`${search.name}: ${message}`);
@@ -607,6 +633,10 @@ async function runSearches(
     console.log(`   Query: "${timing.query}"`);
     console.log(`   Time: ${timing.timeMs}ms`);
     console.log('   ─────────────────────────────────────────────────────────────────');
+  }
+
+  if (!matchedUploadedFile) {
+    failures.push('no search returned a match from an uploaded fixture file on the run branch');
   }
 
   if (failures.length > 0) {
@@ -631,15 +661,33 @@ export async function run(
   // Every operation, with its own exact scope: enabled, then the index work, then delete.
   await fetchEnabled(auth);
 
+  // A manifest refusal inside indexFiles throws before this point, with no cleanup: a later
+  // run's fresh project and branch never touch whatever that refused run left behind.
   const uploadedPaths = await indexFiles(auth, targets.projectId, targets.gitBranch, folderPath);
-
-  await runSearches(auth.organizationId, targets.projectId, auth.baseUrl, auth.tokens.search);
 
   // Clean up only what this run uploaded; an empty list would delete the whole branch.
   if (uploadedPaths.length === 0) {
     throw new Error('No file was uploaded this run; refusing to delete anything');
   }
+
+  // Once the final manifest has passed, the uploads are this run's to remove even when a
+  // search fails; the search failure is rethrown after cleanup, so the run still fails.
+  let searchFailure: unknown;
+  try {
+    await runSearches(
+      auth.organizationId,
+      targets.projectId,
+      targets.gitBranch,
+      uploadedPaths,
+      auth.baseUrl,
+      auth.tokens.search
+    );
+  } catch (error) {
+    searchFailure = error;
+    console.error('❌ Search failed; cleaning up this run’s uploads before failing the run');
+  }
   await deleteFiles(auth, targets.projectId, targets.gitBranch, uploadedPaths);
+  if (searchFailure !== undefined) throw searchFailure;
 
   console.log('\n✨ Test complete!');
 }

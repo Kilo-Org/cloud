@@ -196,6 +196,30 @@ describe('BYOK KMS STS sender', () => {
     }
   );
 
+  test('does not send a KMS request when the mint consumes the retry budget', async () => {
+    const { fakeFetch } = installFakeKms();
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(0);
+    const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    mint.mockImplementation(() => {
+      started.resolve();
+      return Promise.withResolvers<string>().promise;
+    });
+    try {
+      const request = createByokDataKey({ context, actorUserId });
+      await started.promise;
+      clock.mockReturnValue(8000);
+      controller.abort(new DOMException('fixture deadline', 'TimeoutError'));
+      await expect(request).rejects.toThrow('BYOK KMS STS credential unavailable');
+      expect(fakeFetch).not.toHaveBeenCalled();
+      expect(mint).toHaveBeenCalledTimes(1);
+    } finally {
+      timeout.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
   test('refuses a redirect without sending the credential to its target', async () => {
     mint.mockResolvedValue('create-fixture');
     const { fakeFetch } = installFakeKms();

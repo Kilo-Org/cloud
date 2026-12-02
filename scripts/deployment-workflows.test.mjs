@@ -126,36 +126,6 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
   assert.deepEqual(violations, []);
 });
 
-test('the disabled docs workflow reads the webhook bundle only for a qualifying main run', () => {
-  const job = workflow('auto-docs').jobs['call-valtown'];
-  assert.match(job.if, /github\.ref == 'refs\/heads\/main'/);
-  assert.deepEqual(job.environment, { name: 'production', deployment: false });
-  assert.equal(job.permissions['id-token'], 'write');
-  const checkout = job.steps.find(step => step.name === 'Checkout the STS action');
-  const read = job.steps.find(step => step.id === 'sts');
-  const send = job.steps.find(step => step.name === 'Build and send webhook payload');
-  assert.equal(checkout.uses, 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b');
-  assert.equal(checkout.with['persist-credentials'], false);
-  assert.equal(checkout.with['sparse-checkout'], '.github/actions/sts-bundle');
-  assert.equal(read.uses, './.github/actions/sts-bundle');
-  assert.equal(
-    read.if,
-    "steps.pr.outputs.should_send == 'true' && vars.AUTO_DOCS_SECRET_SOURCE == 'sts'"
-  );
-  assert.equal(checkout.if, read.if);
-  assert.deepEqual(read.with, {
-    workload: 'ci-auto-docs',
-    secrets: 'DOC_WEBHOOK_URL\nDOC_WEBHOOK_SECRET\n',
-  });
-  assert.equal(read['continue-on-error'], undefined);
-  for (const key of ['DOC_WEBHOOK_URL', 'DOC_WEBHOOK_SECRET']) {
-    assert.equal(
-      send.env[key],
-      `\${{ steps.sts.outputs.${key} || (vars.AUTO_DOCS_SECRET_SOURCE != 'sts' && secrets.${key}) || '' }}`
-    );
-  }
-});
-
 // The upload's predeploy, skipped when the bundle gate already built the entry
 // (a Pages Worker's `predeploy` is its `build`, so a repeat would double it).
 const PREDEPLOY =
@@ -1060,68 +1030,29 @@ test('web promotion waits for a completed or deliberately skipped gateway rollou
   }
 });
 
-test('Vercel callers pass rollback secrets only to the selected legacy arm', () => {
-  const evaluate = (raw, context) => runInNewContext(raw.slice(3, -2), context);
-  const tokenNames = {
-    VERCEL_TOKEN_APP: 'app-fixture',
-    VERCEL_TOKEN_AI_GATEWAY: 'gateway-fixture',
-    VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY: 'proxy-fixture',
-    VERCEL_TOKEN: 'team-fixture',
-    AXIOM_ANNOTATION_TOKEN: 'axiom-fixture',
-  };
-  const decision = {
-    VERCEL_APP_TOKEN: 'VERCEL_TOKEN_APP',
-    VERCEL_AI_GATEWAY_TOKEN: 'VERCEL_TOKEN_AI_GATEWAY',
-  };
-  const promote = {
-    VERCEL_TOKEN: 'VERCEL_TOKEN',
-    AXIOM_ANNOTATION_TOKEN: 'AXIOM_ANNOTATION_TOKEN',
-  };
-  const sources = ['', 'secret', 'sts'];
-  const combinations = sources.flatMap(production =>
-    sources.flatMap(staging => sources.map(decision => ({ production, staging, decision })))
-  );
-  for (const [document, id, selector, mapping] of [
-    [production, 'decide-apps', 'decision', decision],
-    [staging, 'decide-apps', 'decision', decision],
-    [production, 'stage-app', 'production', { VERCEL_PROJECT_TOKEN: 'VERCEL_TOKEN_APP' }],
-    [
-      production,
-      'stage-ai-gateway',
-      'production',
-      { VERCEL_PROJECT_TOKEN: 'VERCEL_TOKEN_AI_GATEWAY' },
-    ],
-    [staging, 'deploy-app', 'staging', { VERCEL_PROJECT_TOKEN: 'VERCEL_TOKEN_APP' }],
-    [staging, 'deploy-ai-gateway', 'staging', { VERCEL_PROJECT_TOKEN: 'VERCEL_TOKEN_AI_GATEWAY' }],
-    [redeploy, 'stage-app', 'production', { VERCEL_PROJECT_TOKEN: 'VERCEL_TOKEN_APP' }],
-    [
-      secureProxy,
-      'stage-secure-proxy',
-      'production',
-      { VERCEL_PROJECT_TOKEN: 'VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY' },
-    ],
-    [production, 'promote-app', 'production', promote],
-    [production, 'promote-ai-gateway', 'production', promote],
-    [redeploy, 'promote-app', 'production', promote],
-    [secureProxy, 'promote-secure-proxy', 'production', { VERCEL_TOKEN: 'VERCEL_TOKEN' }],
+test('Vercel callers do not forward repository deployment credentials', () => {
+  for (const document of [production, redeploy, secureProxy]) {
+    for (const [id, job] of Object.entries(document.jobs)) {
+      if (!/\/(decide-vercel-apps|stage-vercel-deployment|promote-vercel-deployment)\.yml$/.test(job.uses ?? '')) continue;
+      assert.equal(job.with.use_sts, true, id);
+      assert.equal(job.secrets, undefined, id);
+    }
+  }
+});
+
+test('Vercel stage and promote accept only the canonical main ref', () => {
+  for (const [name, id] of [
+    ['stage-vercel-deployment', 'stage'],
+    ['promote-vercel-deployment', 'promote'],
   ]) {
-    const job = document.jobs[id];
-    assert.deepEqual(Object.keys(job.secrets).sort(), Object.keys(mapping).sort(), id);
-    for (const selection of combinations) {
-      const source = selection[selector];
-      const vars = {
-        VERCEL_CI_SECRET_SOURCE: selection.production,
-        VERCEL_CI_SECRET_SOURCE_STAGING: selection.staging,
-        VERCEL_DECISION_SECRET_SOURCE: selection.decision,
-      };
-      for (const ref of ['refs/heads/main', 'refs/heads/feature']) {
-        const selected = source === 'sts' && (selector === 'decision' || ref === 'refs/heads/main');
-        const context = { vars, github: { ref }, secrets: tokenNames };
-        assert.equal(evaluate(job.with.use_sts, context), selected, id);
-        for (const [alias, name] of Object.entries(mapping)) {
-          assert.equal(evaluate(job.secrets[alias], context), selected ? '' : tokenNames[name], id);
-        }
-      }
+    const condition = workflow(name).jobs[id].if;
+    for (const [repository, ref, expected] of [
+      ['Kilo-Org/cloud', 'refs/heads/main', true],
+      ['Kilo-Org/cloud', 'refs/heads/feature', false],
+      ['Kilo-Org/cloud', 'refs/tags/main', false],
+      ['fork/cloud', 'refs/heads/main', false],
+    ]) {
+      assert.equal(runInNewContext(condition, { github: { repository, ref } }), expected);
     }
   }
 });
@@ -1247,7 +1178,7 @@ test('ai-gateway deploys with each scheduled release and its promotion waits for
   const promoteAiGateway = production.jobs['promote-ai-gateway'];
   assert.deepEqual(promoteAiGateway.needs, ['stage-ai-gateway', 'db-gate', 'vercel-cli']);
   assert.deepEqual(promoteAiGateway.with, {
-    use_sts: "${{ vars.VERCEL_CI_SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main' }}",
+    use_sts: true,
     deployment_url: '${{ needs.stage-ai-gateway.outputs.deployment_url }}',
     axiom_annotation_dataset: 'vercel',
     axiom_expected_project: 'kilocode-ai-gateway',

@@ -180,15 +180,6 @@ const EXPECTED: Expected[] = [
     mint: STS_WEB_MCP_CATALOG_TOKEN_MINT,
     carveOut: false,
   },
-  {
-    workload: 'ci-auto-docs',
-    stsEnvironment: 'production',
-    environment: 'production',
-    workflow: 'auto-docs.yml',
-    events: ['push', 'workflow_dispatch'],
-    secrets: ['DOC_WEBHOOK_URL', 'DOC_WEBHOOK_SECRET'],
-    carveOut: false,
-  },
 ];
 
 /** Every GitHub environment a cloud job can name, plus none. */

@@ -20,7 +20,6 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | `.github/workflows/kilo-app-release.yml` | `preflight` | `ci-kilo-app-release-preflight` | `EXPO_TOKEN` |
 | `.github/workflows/kilo-app-release.yml` | `build-and-submit` | `ci-kilo-app-release` | `EXPO_TOKEN`, `KILOCODE_MAINTAINER_APP_KEY` |
 | `.github/workflows/kilo-app-changelog-history.yml` | `rewrite` | `ci-kilo-app-changelog-history` | `MCP_CATALOG_TOKEN_SECRET` |
-| `.github/workflows/auto-docs.yml` | `call-valtown` (disabled) | `ci-auto-docs` | `DOC_WEBHOOK_URL`, `DOC_WEBHOOK_SECRET` |
 
 Each policy (`services/sts/policy/`) pins its one workflow file at `refs/heads/main`, the GitHub
 environment and events it runs on; values live in Infisical production under `/ci/<workload>`

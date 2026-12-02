@@ -57,7 +57,7 @@ jobs:
     # credential. It is only ever called by guarded caller jobs, but the guard is
     # also applied here so the workflow cannot run outside the canonical repo
     # even if a caller skips its own guard.
-    if: github.repository == 'Kilo-Org/cloud'
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 30
     # The STS policy names this environment; its branch policy keeps it to main.

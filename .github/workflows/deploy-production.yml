@@ -57,12 +57,9 @@ jobs:
       id-token: write
     uses: ./.github/workflows/decide-vercel-apps.yml
     with:
-      use_sts: ${{ vars.VERCEL_DECISION_SECRET_SOURCE == 'sts' }}
+      use_sts: true
       target_environment: production
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
-    secrets:
-      VERCEL_APP_TOKEN: ${{ vars.VERCEL_DECISION_SECRET_SOURCE != 'sts' && secrets.VERCEL_TOKEN_APP || '' }}
-      VERCEL_AI_GATEWAY_TOKEN: ${{ vars.VERCEL_DECISION_SECRET_SOURCE != 'sts' && secrets.VERCEL_TOKEN_AI_GATEWAY || '' }}
 
   # One checkout and one install gate both database checks: the startup probe
   # runs first, so an unreachable database fails here before the migrations try
@@ -133,22 +130,18 @@ jobs:
       !cancelled() &&
       needs.check-changes.outputs.should_deploy == 'true' &&
       needs.decide-apps.outputs.app != 'false'
-    # Ceiling for the called workflow: its stage job reads the STS bundle when
-    # the family variable selects it, and keeps the legacy secret otherwise.
     permissions:
       contents: read
       id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
-      use_sts: ${{ vars.VERCEL_CI_SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main' }}
+      use_sts: true
       target_environment: production
       vercel_project: app
       vercel_project_id_var: VERCEL_PROJECT_ID_APP
       vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
       vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
-    secrets:
-      VERCEL_PROJECT_TOKEN: ${{ (vars.VERCEL_CI_SECRET_SOURCE != 'sts' || github.ref != 'refs/heads/main') && secrets.VERCEL_TOKEN_APP || '' }}
 
   stage-ai-gateway:
     needs: [check-changes, decide-apps, vercel-cli]
@@ -158,22 +151,18 @@ jobs:
       !cancelled() &&
       needs.check-changes.outputs.should_deploy == 'true' &&
       needs.decide-apps.outputs.ai_gateway != 'false'
-    # Ceiling for the called workflow: its stage job reads the STS bundle when
-    # the family variable selects it, and keeps the legacy secret otherwise.
     permissions:
       contents: read
       id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
-      use_sts: ${{ vars.VERCEL_CI_SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main' }}
+      use_sts: true
       target_environment: production
       vercel_project: ai-gateway
       vercel_project_id_var: VERCEL_PROJECT_ID_AI_GATEWAY
       vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
       vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
-    secrets:
-      VERCEL_PROJECT_TOKEN: ${{ (vars.VERCEL_CI_SECRET_SOURCE != 'sts' || github.ref != 'refs/heads/main') && secrets.VERCEL_TOKEN_AI_GATEWAY || '' }}
 
   promote-app:
     needs: [stage-app, db-gate, stage-ai-gateway, promote-ai-gateway, vercel-cli]
@@ -189,35 +178,28 @@ jobs:
           (needs.stage-ai-gateway.result == 'skipped' && needs.promote-ai-gateway.result == 'skipped')
         )
       }}
-    # Ceiling for the called workflow: its promote job reads the STS bundle when
-    # the family variable selects it, and keeps the legacy secrets otherwise.
     permissions:
       contents: read
       id-token: write
     uses: ./.github/workflows/promote-vercel-deployment.yml
     with:
-      use_sts: ${{ vars.VERCEL_CI_SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main' }}
+      use_sts: true
       deployment_url: ${{ needs.stage-app.outputs.deployment_url }}
       axiom_annotation_dataset: kilocode-app
       vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
       vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
-    secrets:
-      AXIOM_ANNOTATION_TOKEN: ${{ (vars.VERCEL_CI_SECRET_SOURCE != 'sts' || github.ref != 'refs/heads/main') && secrets.AXIOM_ANNOTATION_TOKEN || '' }}
-      VERCEL_TOKEN: ${{ (vars.VERCEL_CI_SECRET_SOURCE != 'sts' || github.ref != 'refs/heads/main') && secrets.VERCEL_TOKEN || '' }}
 
   promote-ai-gateway:
     needs: [stage-ai-gateway, db-gate, vercel-cli]
     # stage-ai-gateway skips when there is nothing to deploy, which skips this job too.
     # Guard: privileged workflow — only the canonical repo may run it.
     if: github.repository == 'Kilo-Org/cloud'
-    # Ceiling for the called workflow: its promote job reads the STS bundle when
-    # the family variable selects it, and keeps the legacy secrets otherwise.
     permissions:
       contents: read
       id-token: write
     uses: ./.github/workflows/promote-vercel-deployment.yml
     with:
-      use_sts: ${{ vars.VERCEL_CI_SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main' }}
+      use_sts: true
       deployment_url: ${{ needs.stage-ai-gateway.outputs.deployment_url }}
       # The gateway has no dedicated Axiom dataset. Its logs reach Axiom through
       # the Axiom Vercel integration's drain, which feeds the shared `vercel`
@@ -226,9 +208,6 @@ jobs:
       axiom_expected_project: kilocode-ai-gateway
       vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
       vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
-    secrets:
-      AXIOM_ANNOTATION_TOKEN: ${{ (vars.VERCEL_CI_SECRET_SOURCE != 'sts' || github.ref != 'refs/heads/main') && secrets.AXIOM_ANNOTATION_TOKEN || '' }}
-      VERCEL_TOKEN: ${{ (vars.VERCEL_CI_SECRET_SOURCE != 'sts' || github.ref != 'refs/heads/main') && secrets.VERCEL_TOKEN || '' }}
 
   # Worker change detection reads only the SHAs check-changes publishes, so this
   # call runs beside the Vercel staging chain instead of after it: the matrix is

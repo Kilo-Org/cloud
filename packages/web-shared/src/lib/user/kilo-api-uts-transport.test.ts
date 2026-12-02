@@ -99,10 +99,14 @@ describe('UTS deployment selection', () => {
     expect(kiloApiUtsTransport(config, 'not an origin').status).toBe('unconfigured');
   });
 
-  test('does not configure Web for a feed whose owner allowlist omits it', () => {
+  test('configures the production Web resource without minting a workload token', () => {
     const production = utsEnvironmentTransportFor('production', STS_ISSUERS.production);
-    expect(kiloApiUtsTransport(production, 'https://app.kilo.ai').status).toBe('unconfigured');
+    expect(kiloApiUtsTransport(production, 'https://app.kilo.ai')).toMatchObject({
+      status: 'configured',
+      transport: { resource: 'https://app.kilo.ai', issuer: UTS_ENDPOINTS.production.issuer },
+    });
     expect(readToken).not.toHaveBeenCalled();
+    expect(readTokenFrom).not.toHaveBeenCalled();
   });
 
   test.each(Object.values(KILO_API_UTS_SCOPES))('uses the owner entry for %s', scope => {
@@ -123,6 +127,7 @@ describe('authenticated feed transport', () => {
   test.each([
     ['development', 'staging'],
     ['staging', 'staging'],
+    ['production', 'production'],
   ] as const)('%s uses the owner workload token minted from %s', async (env, stsEnvironment) => {
     readToken.mockResolvedValue(FEED_TOKEN);
     const fetcher = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('signed-head'));

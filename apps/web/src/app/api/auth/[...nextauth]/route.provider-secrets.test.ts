@@ -27,7 +27,8 @@ beforeEach(() => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
     NEXTAUTH_URL: origin,
-    VERCEL_TARGET_ENV: 'preview',
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: 'production',
   });
   readSecret.mockClear();
   installServerSecretRead(Object.assign(readSecret, { fromSts: () => true }));
@@ -118,14 +119,13 @@ test('GET /api/auth/providers lists providers without reading their credentials'
   expect(secretsRead()).toEqual(['NEXTAUTH_SECRET']);
 });
 
-test('GET /api/auth/signin/github still redirects to the sign-in page without OAuth credentials', async () => {
+test('GET /api/auth/signin/github goes to the UTS entry instead of a NextAuth session', async () => {
   const response = await request(['signin', 'github']);
 
-  expect(response.status).toBe(302);
+  expect(response.status).toBe(303);
   const location = new URL(response.headers.get('location') ?? '', origin);
-  expect(location.pathname).toBe('/users/sign_in');
-  expect(location.searchParams.get('callbackUrl')).toBe(origin);
-  expect(secretsRead()).toEqual(['NEXTAUTH_SECRET']);
+  expect(location.pathname).toBe('/api/auth/uts/start');
+  expect(secretsRead()).toEqual([]);
 });
 
 test('GET /api/auth/csrf does not select a provider even with a provider-like path segment', async () => {

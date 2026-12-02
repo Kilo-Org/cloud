@@ -639,7 +639,7 @@ it('refuses a prepared dispatch after a nonmember organization claims the mailbo
     await db.delete(authorityVersions).where(eq(authorityVersions.subject, org.id));
     await db
       .delete(organization_memberships)
-      .where(eq(organization_memberships.organization_id, org.id));
+      .where(eq(organizationMemberships.organization_id, org.id));
     await db.delete(organizations).where(eq(organizations.id, org.id));
   }
 });
@@ -670,7 +670,7 @@ it('refuses nonempty bootstrap rosters without contacting UTS but still accepts 
     await db.delete(authorityVersions).where(eq(authorityVersions.subject, org.id));
     await db
       .delete(organization_memberships)
-      .where(eq(organization_memberships.organization_id, org.id));
+      .where(eq(organizationMemberships.organization_id, org.id));
     await db.delete(organizations).where(eq(organizations.id, org.id));
   }
 });

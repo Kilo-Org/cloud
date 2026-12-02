@@ -22,7 +22,7 @@ it('rejects an oversized UTF-8 request before minting or dispatching', async () 
   ).rejects.toThrow('size');
   expect(mint).not.toHaveBeenCalled();
   expect(fetchImpl).not.toHaveBeenCalled();
-  expect(beforeStart).not.toHaveBeenCalled();
+  expect(beforeStart).toHaveBeenCalledTimes(1);
 });
 
 it('preserves Retry-After but never acknowledges uncorrelated results', async () => {

@@ -30,8 +30,9 @@ import { resolveConnectionTicket } from '../dos/connection-ticket';
 export type KiloJwtAuthVariables = {
   user_id: string;
   deletionAudience?: boolean;
-  utsRoute?: 'read' | 'write' | 'share';
+  utsRoute?: 'read' | 'write' | 'share' | 'ingest';
   userBearer?: 'uts';
+  utsUploadOrganizationId?: string | null;
 };
 
 type KiloJwtAuthEnv = { Bindings: Env; Variables: KiloJwtAuthVariables };
@@ -41,6 +42,7 @@ const userGate = createUtsUserGate({
   routes: {
     read: { scope: 'session-ingest:sessions.read', requiresSession: true, org: 'forbidden' },
     write: { scope: 'session-ingest:sessions.write', requiresSession: true, org: 'forbidden' },
+    ingest: { scope: 'session-ingest:sessions.write', requiresSession: true, org: 'optional' },
     share: { scope: 'session-ingest:sessions.share', requiresSession: true, org: 'forbidden' },
   },
 });
@@ -58,6 +60,7 @@ export function userBearerMetadata(env: Env): Response | null {
 export function selectUtsUserRoute(route: NonNullable<KiloJwtAuthVariables['utsRoute']>) {
   const method = route === 'read' ? 'GET' : 'POST';
   return createMiddleware<KiloJwtAuthEnv>((c, next) => {
+    if (route === 'ingest' && c.env.SESSION_INGEST_UTS_INGEST !== 'legacy-and-uts') return next();
     const mode = c.env.USER_BEARER_ACCEPT;
     if (mode && mode !== 'legacy-only' && c.req.raw.method === method) c.set('utsRoute', route);
     return next();
@@ -186,6 +189,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       }
       c.set('user_id', userId);
       c.set('userBearer', 'uts');
+      if (route === 'ingest') c.set('utsUploadOrganizationId', decision.caller.org);
       return next();
     }
   }

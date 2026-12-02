@@ -36,6 +36,7 @@ export type DirectIngestRequest = {
   contentLength: string | undefined;
   kiloUserId: string;
   sessionId: string;
+  expectedOrganizationId?: string | null;
   ingestVersion: number;
   ingestedAt: number;
   ingestRequestId: string;
@@ -302,6 +303,12 @@ export async function handleDirectIngestRequest(
       metrics: { declaredBytes: contentLength, actualBytes, items: validation.validItemCount },
       startedAt,
     });
+  }
+
+  if (request.expectedOrganizationId !== undefined) {
+    for (const item of validation.items) {
+      if (item.type === 'kilo_meta') delete item.data.orgId;
+    }
   }
 
   let ingestResult: DirectIngestResult;
@@ -655,6 +662,9 @@ function legacyQueueParams(request: DirectIngestRequest, r2Key: string) {
     kiloUserId: request.kiloUserId,
     sessionId: request.sessionId,
     ingestVersion: request.ingestVersion,
+    ...(request.expectedOrganizationId !== undefined && {
+      expectedOrganizationId: request.expectedOrganizationId,
+    }),
   };
 }
 

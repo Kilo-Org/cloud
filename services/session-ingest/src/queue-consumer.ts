@@ -1,4 +1,4 @@
-import { eq, and } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 
@@ -22,11 +22,13 @@ import {
   dispatchRemoteSessionAttentionSignal,
   isEligibleForRemoteSessionAttention,
 } from './remote-session-notifications';
+import { resolveAccessibleKiloSession } from './services/session-access';
 
 export interface IngestQueueMessage {
   r2Key: string;
   kiloUserId: string;
   sessionId: string;
+  expectedOrganizationId?: string | null;
   ingestVersion: number;
   ingestedAt: number;
 }
@@ -110,7 +112,19 @@ async function loadSessionOrCleanupStaging(
   env: Env,
   msg: IngestQueueMessage
 ): Promise<IngestSessionRow | null> {
-  const { r2Key, kiloUserId, sessionId } = msg;
+  const { r2Key, kiloUserId, sessionId, expectedOrganizationId } = msg;
+
+  if (
+    expectedOrganizationId !== undefined &&
+    !(await resolveAccessibleKiloSession(env, {
+      kiloUserId,
+      kiloSessionId: sessionId,
+      expectedOrganizationId,
+    }))
+  ) {
+    await env.SESSION_INGEST_R2.delete(r2Key);
+    return null;
+  }
 
   const db = getWorkerDb(env.HYPERDRIVE.connectionString);
   const sessionRows = await db
@@ -121,7 +135,15 @@ async function loadSessionOrCleanupStaging(
     })
     .from(cli_sessions_v2)
     .where(
-      and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, kiloUserId))
+      and(
+        eq(cli_sessions_v2.session_id, sessionId),
+        eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+        expectedOrganizationId === null
+          ? isNull(cli_sessions_v2.organization_id)
+          : expectedOrganizationId !== undefined
+            ? eq(cli_sessions_v2.organization_id, expectedOrganizationId)
+            : undefined
+      )
     )
     .limit(1);
 
@@ -335,6 +357,9 @@ function createIngestChunker(
     }
 
     const item = parsed.data;
+    if (msg.expectedOrganizationId !== undefined && item.type === 'kilo_meta') {
+      delete item.data.orgId;
+    }
     const { item_id } = getItemIdentity(item);
 
     const itemDataJson = JSON.stringify(item.data);

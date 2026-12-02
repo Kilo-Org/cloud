@@ -1,7 +1,11 @@
 import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
 import { cli_sessions_v2, kilocode_users, organizations } from '@kilocode/db/schema';
 import { clearSecretCacheForTest, signKiloToken } from '@kilocode/worker-utils';
-import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
+import {
+  createUtsFixture,
+  FIXTURE_REVOKED_SESSION,
+  type UtsFixture,
+} from '@kilocode/worker-uts-auth/testing';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -14,7 +18,7 @@ vi.mock('cloudflare:workers', () => ({
   WorkerEntrypoint: class WorkerEntrypoint {},
 }));
 
-const { cache, getAccess, putValidated, consumeTicket } = vi.hoisted(() => {
+const { cache, getAccess, putValidated, consumeTicket, ingest } = vi.hoisted(() => {
   type CacheEntry = {
     sessionId: string;
     organizationId: string | null;
@@ -28,6 +32,7 @@ const { cache, getAccess, putValidated, consumeTicket } = vi.hoisted(() => {
       cache.set(entry.sessionId, entry);
     }),
     consumeTicket: vi.fn(),
+    ingest: vi.fn(() => ({ accepted: true, changes: [] })),
   };
 });
 
@@ -44,6 +49,7 @@ vi.mock('../../src/dos/SessionIngestDO', () => ({
       getSharedSessionStream: stream,
       captureShareInfo: () => Date.now(),
       deleteShareInfo: () => undefined,
+      ingest,
     };
   },
 }));
@@ -54,17 +60,21 @@ vi.mock('../../src/dos/UserConnectionDO', () => ({
 
 const nonce = crypto.randomUUID();
 const userId = `oauth/r9a-${nonce}`;
+const otherUserId = `oauth/r9a-other-${nonce}`;
 const orgId = crypto.randomUUID();
+const otherOrgId = crypto.randomUUID();
 const legacySecret = crypto.randomUUID();
 const internalSecret = crypto.randomUUID();
 const shareSecret = crypto.randomUUID();
 const shareBody = { method: 'POST', body: JSON.stringify({ include_new_messages: true }) };
+const diffItem = { type: 'session_diff', data: [{ file: 'fixture.ts', additions: 1 }] };
 
 let client: DrizzleClient;
 let connectionString: string;
 let fixture: UtsFixture;
 let legacyBearer: string;
 let readBearer: string;
+let writeBearer: string;
 let shareBearer: string;
 
 beforeAll(async () => {
@@ -78,13 +88,16 @@ beforeAll(async () => {
   client = createDrizzleClient({ connectionString, poolConfig: { max: 4 }, ssl: false });
   await client.db.execute(sql`
     INSERT INTO kilocode_users (id, google_user_email, google_user_name, google_user_image_url, stripe_customer_id, api_token_pepper)
-    VALUES (${userId}, ${`r9a-${nonce}@example.invalid`}, 'Fixture Owner', '', ${`cus_${nonce}`}, 'r9a-pepper');
+    VALUES (${userId}, ${`r9a-${nonce}@example.invalid`}, 'Fixture Owner', '', ${`cus_${nonce}`}, 'r9a-pepper'),
+           (${otherUserId}, ${`other-r9a-${nonce}@example.invalid`}, 'Fixture Peer', '', ${`cus_other_${nonce}`}, 'r9a-pepper');
   `);
   await client.db.execute(sql`
-    INSERT INTO organizations (id, name, created_by_kilo_user_id) VALUES (${orgId}, 'Fixture Org', ${userId});
+    INSERT INTO organizations (id, name, created_by_kilo_user_id)
+    VALUES (${orgId}, 'Fixture Org', ${userId}), (${otherOrgId}, 'Other Fixture Org', ${userId});
   `);
   await client.db.execute(sql`
-    INSERT INTO organization_memberships (organization_id, kilo_user_id, role) VALUES (${orgId}, ${userId}, 'owner');
+    INSERT INTO organization_memberships (organization_id, kilo_user_id, role)
+    VALUES (${orgId}, ${userId}, 'owner'), (${otherOrgId}, ${userId}, 'owner');
   `);
   fixture = await createUtsFixture('development');
   ({ token: legacyBearer } = await signKiloToken({
@@ -99,6 +112,7 @@ beforeAll(async () => {
     scope: 'session-ingest:sessions.read',
     sub: userId,
   });
+  writeBearer = await mintWriteBearer();
   shareBearer = await fixture.mint({
     aud: 'session-ingest',
     scope: 'session-ingest:sessions.share',
@@ -111,8 +125,11 @@ afterAll(async () => {
   if (!client) return;
   try {
     await client.db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, userId));
+    await client.db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, otherUserId));
     await client.db.delete(organizations).where(eq(organizations.id, orgId));
+    await client.db.delete(organizations).where(eq(organizations.id, otherOrgId));
     await client.db.delete(kilocode_users).where(eq(kilocode_users.id, userId));
+    await client.db.delete(kilocode_users).where(eq(kilocode_users.id, otherUserId));
   } finally {
     await client.pool.end();
   }
@@ -131,6 +148,8 @@ function makeEnv(overrides: Partial<Env> = {}): Env {
     INTERNAL_API_SECRET_PROD: { get: async () => internalSecret },
     SESSION_SHARE_JWT_SECRET_PROD: { get: async () => shareSecret },
     SESSION_SHARE_TOKEN_MIN_IAT: '0',
+    DIRECT_INGEST_PERCENT: '100',
+    DIRECT_INGEST_MAX_BYTES: '4194304',
     USER_BEARER_ACCEPT: 'legacy-and-uts',
     WORKER_ENV: 'development',
     UTS_FEED: fixture.feed,
@@ -142,11 +161,15 @@ function makeEnv(overrides: Partial<Env> = {}): Env {
   } as Env;
 }
 
-async function seedSession(publicId: string | null = null): Promise<string> {
+async function seedSession(
+  publicId: string | null = null,
+  owner = userId,
+  organizationId: string | null = null
+): Promise<string> {
   const id = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
   await client.db
     .insert(cli_sessions_v2)
-    .values({ session_id: id, kilo_user_id: userId, public_id: publicId });
+    .values({ session_id: id, kilo_user_id: owner, public_id: publicId, organization_id: organizationId });
   return id;
 }
 
@@ -154,6 +177,30 @@ function request(path: string, bearer: string | null, init: RequestInit = {}, en
   const headers = new Headers(init.headers);
   if (bearer !== null) headers.set('Authorization', `Bearer ${bearer}`);
   return app.request(`http://localhost:8821${path}`, { ...init, headers }, env);
+}
+
+async function mintWriteBearer(claims: { org?: string; sid?: string } = {}) {
+  return fixture.mint({
+    aud: 'session-ingest',
+    scope: 'session-ingest:sessions.write',
+    sub: userId,
+    ...claims,
+  });
+}
+
+function upload(
+  id: string,
+  bearer: string,
+  ingestMode = 'legacy-and-uts',
+  items: unknown[] = [diffItem]
+) {
+  const body = JSON.stringify({ data: items });
+  return request(
+    `/api/session/${id}/ingest`,
+    bearer,
+    { method: 'POST', body, headers: { 'Content-Length': String(body.length) } },
+    makeEnv({ SESSION_INGEST_UTS_INGEST: ingestMode || undefined })
+  );
 }
 
 async function reclassify(id: string) {
@@ -178,7 +225,7 @@ function lookupShareToken(response: Response): Promise<string> {
 }
 
 describe('Session Ingest user bearer boundaries', () => {
-  it('refuses UTS ingest before legacy or feed I/O', async () => {
+  it('refuses UTS ingest before legacy or feed I/O when upload admission is off', async () => {
     const id = await seedSession();
     const legacyRead = vi.fn(async () => {
       throw new Error('unexpected legacy secret read');
@@ -186,7 +233,7 @@ describe('Session Ingest user bearer boundaries', () => {
     const calls = { ...fixture.calls };
     const response = await request(
       `/api/session/${id}/ingest`,
-      readBearer,
+      writeBearer,
       { method: 'POST' },
       makeEnv({
         NEXTAUTH_SECRET_PROD: { get: legacyRead },
@@ -195,6 +242,69 @@ describe('Session Ingest user bearer boundaries', () => {
     expect(response.status).toBe(401);
     expect(legacyRead).not.toHaveBeenCalled();
     expect(fixture.calls).toEqual(calls);
+  });
+
+  it('accepts an owned personal diff upload under the scoped write credential', async () => {
+    const id = await seedSession();
+    const response = await upload(id, writeBearer);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ success: true });
+    expect(ingest).toHaveBeenCalledWith([diffItem], userId, id, 0, expect.any(Number));
+  });
+
+  it('refuses a read bearer, a revoked grant and a different owner before ingest', async () => {
+    const own = await seedSession();
+    const peer = await seedSession(null, otherUserId);
+    const revoked = await mintWriteBearer({ sid: FIXTURE_REVOKED_SESSION });
+
+    expect((await upload(own, readBearer)).status).toBe(403);
+    expect((await upload(own, revoked)).status).toBe(401);
+    expect((await upload(peer, writeBearer)).status).toBe(404);
+    expect(ingest).not.toHaveBeenCalled();
+  });
+
+  it('requires the verified tenant to match even when the owner has access to both organizations', async () => {
+    const personal = await seedSession();
+    const sameOrg = await seedSession(null, userId, orgId);
+    const otherOrg = await seedSession(null, userId, otherOrgId);
+    const orgBearer = await mintWriteBearer({ org: orgId });
+
+    expect((await upload(personal, orgBearer)).status).toBe(404);
+    expect((await upload(otherOrg, orgBearer)).status).toBe(404);
+    expect((await upload(sameOrg, writeBearer)).status).toBe(404);
+    expect(ingest).not.toHaveBeenCalled();
+    expect((await upload(sameOrg, orgBearer)).status).toBe(200);
+    expect(ingest).toHaveBeenCalledWith([diffItem], userId, sameOrg, 0, expect.any(Number));
+  });
+
+  it('refuses a UTS upload after the session moves despite a warm personal cache', async () => {
+    const id = await seedSession();
+    expect((await upload(id, legacyBearer)).status).toBe(200);
+    await reclassify(id);
+    ingest.mockClear();
+
+    expect((await upload(id, writeBearer)).status).toBe(404);
+    expect(ingest).not.toHaveBeenCalled();
+  });
+
+  it('keeps organization writes out of a scoped upload but leaves legacy input unchanged', async () => {
+    const id = await seedSession();
+    const metadata = { type: 'kilo_meta', data: { platform: 'cli', orgId } };
+    const items = [metadata, diffItem];
+
+    const scoped = await upload(id, writeBearer, 'legacy-and-uts', items);
+    const legacyOff = await upload(id, legacyBearer, '', items);
+    const legacyDual = await upload(id, legacyBearer, 'legacy-and-uts', items);
+    expect(scoped.status).toBe(200);
+    expect(legacyOff.status).toBe(200);
+    expect(legacyDual.status).toBe(200);
+    expect(await legacyDual.text()).toBe(await legacyOff.text());
+    expect(ingest.mock.calls).toEqual([
+      [[{ type: 'kilo_meta', data: { platform: 'cli' } }, diffItem], userId, id, 0, expect.any(Number)],
+      [items, userId, id, 0, expect.any(Number)],
+      [items, userId, id, 0, expect.any(Number)],
+    ]);
   });
 
   it('refuses UTS before internal auth or consuming a valid web ticket', async () => {

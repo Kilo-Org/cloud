@@ -1,10 +1,9 @@
-/* eslint-disable max-lines -- the reconnect entry shares the mounted account settings fixtures */
+/* eslint-disable max-lines -- the mounted account settings fixtures share one renderer scaffold */
 import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { AccountSettingsScreen } from '@/components/account-settings-screen';
-import { MobileUtsError } from '@/lib/auth/uts-error';
 import { PREFERENCE_SETTINGS_SOURCES } from '@/lib/settings-search/preference-sources';
 import { renderWithProviders } from '@/test/render-with-providers';
 import type * as ReactQuery from '@tanstack/react-query';
@@ -13,12 +12,9 @@ const push = vi.hoisted(() => vi.fn());
 const setLanguagePickerBridge = vi.hoisted(() => vi.fn());
 const confirm = vi.hoisted(() => vi.fn());
 const signOutWeb = vi.hoisted(() => vi.fn());
-const reconnectError = vi.hoisted(() => vi.fn());
-vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'ActivityIndicator' }));
 const connection = vi.hoisted(() => ({
   enabled: false,
   token: undefined as string | undefined,
-  reconnect: vi.fn(),
 }));
 vi.mock('@/lib/auth/token-issuer', () => ({
   get MOBILE_USES_UTS() {
@@ -29,7 +25,6 @@ vi.mock('@/lib/auth/auth-context', () => ({
   useAuth: () => ({
     token: connection.token,
     isSigningOut: false,
-    reconnectWithUts: connection.reconnect,
   }),
 }));
 // The signed-in account read: a test flips one field to reach the state it
@@ -96,7 +91,7 @@ vi.mock('@/lib/hooks/use-trusted-hosts', () => ({
 }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock('@/lib/a11y/announcing-toast', () => ({
-  announcingToast: { success: vi.fn(), error: reconnectError },
+  announcingToast: { success: vi.fn(), error: vi.fn() },
 }));
 vi.mock('@/components/ui/dialog', () => ({
   useConfirmDialog: () => ({ confirm, dialog: null }),
@@ -160,63 +155,6 @@ beforeEach(() => {
 });
 
 describe('AccountSettingsScreen', () => {
-  it('offers reconnect only for opted-in incumbent sessions and starts it on press', async () => {
-    const title = i18n.t('login.reconnectThisAccount');
-    connection.token = 'fixture-incumbent';
-    const disabled = await mountAccount();
-    expect(findConfigureRows(disabled).some(row => row.props.title === title)).toBe(false);
-
-    connection.enabled = true;
-    connection.token = undefined;
-    const managed = await mountAccount();
-    expect(findConfigureRows(managed).some(row => row.props.title === title)).toBe(false);
-
-    connection.token = 'fixture-incumbent';
-    connection.reconnect.mockResolvedValue(undefined);
-    const incumbent = await mountAccount();
-    await act(async () => {
-      (findConfigureRow(incumbent, title).props.onPress as () => void)();
-      await Promise.resolve();
-    });
-    expect(connection.reconnect).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal));
-  });
-
-  it('keeps the browser hint stable in progress and offers a retry after a wrong browser account', async () => {
-    connection.enabled = true;
-    connection.token = 'fixture-incumbent';
-    const attempt = Promise.withResolvers<undefined>();
-    connection.reconnect.mockReturnValueOnce(attempt.promise).mockResolvedValueOnce(undefined);
-    const renderer = await mountAccount();
-    const title = i18n.t('login.reconnectThisAccount');
-    const browserHint: unknown = findConfigureRow(renderer, title).props.subtitle;
-    const press = findConfigureRow(renderer, title).props.onPress as () => void;
-    act(() => {
-      press();
-    });
-    expect(findConfigureRow(renderer, title).props).toMatchObject({
-      disabled: true,
-      subtitle: browserHint,
-      trailing: { props: { animating: true } },
-    });
-    await act(async () => {
-      attempt.reject(new MobileUtsError('account_mismatch'));
-      await Promise.resolve();
-    });
-    expect(reconnectError).toHaveBeenCalledWith(
-      expect.stringMatching(/clear the cookies for the Kilo sign-in site/i)
-    );
-    expect(findConfigureRow(renderer, title).props).toMatchObject({
-      disabled: false,
-      subtitle: browserHint,
-    });
-    await act(async () => {
-      press();
-      await Promise.resolve();
-    });
-    expect(connection.reconnect).toHaveBeenCalledTimes(2);
-    expect(reconnectError).toHaveBeenCalledTimes(1);
-  });
-
   it('renders the Language, Trusted hosts, Passkeys, and Device sessions rows', async () => {
     const renderer = await mountAccount();
 

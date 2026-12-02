@@ -252,6 +252,7 @@ describe('POST /push/user/:userId in production', () => {
     expect(request.url).toBe(`https://kiloclaw/api/platform/gmail-oidc-email?userId=${TEST_USER}`);
     expect(request.headers.get('authorization')).toBe('Bearer service-token');
     expect(request.headers.has('x-internal-api-key')).toBe(false);
+    expect(request.headers.has('x-kilo-caller')).toBe(false);
     expect(request.redirect).toBe('manual');
   });
 

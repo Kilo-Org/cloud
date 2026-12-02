@@ -17,7 +17,10 @@ export async function kiloclawAuth(
       return {
         mode: 'legacy',
         init: {
-          headers: { 'x-internal-api-key': await readGmailPushSecret(env, 'INTERNAL_API_SECRET', ctx) },
+          headers: {
+            'x-internal-api-key': await readGmailPushSecret(env, 'INTERNAL_API_SECRET', ctx),
+            'x-kilo-caller': 'cloudflare-gmail-push',
+          },
           redirect: 'follow',
         },
       };

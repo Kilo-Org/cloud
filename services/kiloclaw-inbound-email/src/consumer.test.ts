@@ -40,6 +40,7 @@ describe('deliverInboundEmail', () => {
     const request = fetchMock.mock.calls[0][0] as Request;
     expect(request.url).toBe('https://kiloclaw/api/platform/inbound-email');
     expect(request.headers.get('x-internal-api-key')).toBe('internal-secret');
+    expect(request.headers.get('x-kilo-caller')).toBe('kiloclaw-inbound-email');
     expect(await request.json()).toEqual(message);
   });
 
@@ -122,6 +123,7 @@ describe('handleQueue in production', () => {
     expect(request.method).toBe('POST');
     expect(request.headers.get('authorization')).toBe('Bearer service-token');
     expect(request.headers.has('x-internal-api-key')).toBe(false);
+    expect(request.headers.has('x-kilo-caller')).toBe(false);
     expect(request.redirect).toBe('manual');
     await expect(request.json()).resolves.toEqual(message);
   });

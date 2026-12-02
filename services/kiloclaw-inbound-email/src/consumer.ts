@@ -22,6 +22,7 @@ export async function deliverInboundEmail(
     headers.set('authorization', `Bearer ${result.token}`);
   } else {
     headers.set('x-internal-api-key', await readKiloclawInboundEmailSecret(env, 'INTERNAL_API_SECRET', ctx));
+    headers.set('x-kilo-caller', 'kiloclaw-inbound-email');
   }
   const response = await env.KILOCLAW.fetch(
     new Request('https://kiloclaw/api/platform/inbound-email', {

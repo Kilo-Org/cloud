@@ -1073,6 +1073,7 @@ async function requestKiloClaw<T>(
     const internalApiSecret = await readKiloclawBillingSecret(env, 'INTERNAL_API_SECRET', context.ctx);
     if (!internalApiSecret) throw new Error('INTERNAL_API_SECRET is not configured');
     headers.set('x-internal-api-key', internalApiSecret);
+    headers.set('x-kilo-caller', 'kiloclaw-billing');
   }
 
   const billingCallId = crypto.randomUUID();

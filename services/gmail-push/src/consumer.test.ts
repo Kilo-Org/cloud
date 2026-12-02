@@ -781,6 +781,7 @@ describe('handleQueue', () => {
       ]);
       for (const [req] of calls) {
         expect(req.headers.get('x-internal-api-key')).toBe('bundle-internal-secret');
+        expect(req.headers.get('x-kilo-caller')).toBe('cloudflare-gmail-push');
       }
       expect(globalThis.fetch).toHaveBeenCalledOnce();
       expect(msg.ack).toHaveBeenCalledOnce();

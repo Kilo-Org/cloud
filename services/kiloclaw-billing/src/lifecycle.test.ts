@@ -1852,6 +1852,7 @@ describe('interrupted auto-resume sweep', () => {
       if (request instanceof Request) {
         expect(request.headers.get('authorization')).toBe(mode === 'sts' ? 'Bearer service-token' : null);
         expect(request.headers.has('x-internal-api-key')).toBe(mode !== 'sts');
+        expect(request.headers.get('x-kilo-caller')).toBe(mode === 'sts' ? null : 'kiloclaw-billing');
         expect(request.redirect).toBe(mode === 'sts' ? 'manual' : 'follow');
         await expect(request.json()).resolves.toEqual({
           userId: 'user-1',

@@ -53,12 +53,12 @@ beforeEach(() => {
   jest.clearAllMocks();
   // These routes describe the legacy NextAuth path, which a serving deployment replaces with the
   // scoped browser authority.
-  process.env.VERCEL_TARGET_ENV = 'preview';
+  jest.replaceProperty(process, 'env', { ...process.env, VERCEL_TARGET_ENV: 'preview' });
   mockNextAuthHttpHandler.mockResolvedValue(new Response(null, { status: 200 }));
 });
 
 afterEach(() => {
-  delete process.env.VERCEL_TARGET_ENV;
+  jest.restoreAllMocks();
 });
 
 describe('GET /api/auth/[...nextauth]', () => {

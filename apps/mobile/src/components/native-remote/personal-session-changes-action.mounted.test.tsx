@@ -3,7 +3,14 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { type PersonalSessionDiff } from '@/lib/session-ingest-diff';
 import { waitFor } from '@/test/render-with-providers';
 import { act, TestRenderer } from '@/test/renderer';
-import { diffStoreRead, flush, mount, press, text } from './native-remote-test-utils';
+import {
+  diffStoreRead,
+  flush,
+  mount,
+  press,
+  SessionDiffRetryableError,
+  text,
+} from './native-remote-test-utils';
 import { nativeRemoteFixture, readySession, summary } from './native-remote.test-helpers';
 import { PersonalSessionChangesAction } from './personal-session-changes-action';
 
@@ -174,7 +181,7 @@ function directAction(queryClient: QueryClient, revalidationKey: string) {
   );
 }
 
-function useRetryFakeTimers() {
+function installRetryFakeTimers() {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   onTestFinished(() => {
     vi.useRealTimers();
@@ -187,14 +194,9 @@ async function advanceTimers(ms: number) {
   });
 }
 
-it('offers Changes when ingest lands after the last live update read was unavailable', async () => {
-  useRetryFakeTimers();
-  diffStoreRead
-    .mockReset()
-    .mockResolvedValueOnce({ kind: 'unavailable' })
-    .mockResolvedValueOnce({ kind: 'unavailable' })
-    .mockResolvedValueOnce({ kind: 'files', files: [] });
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+async function mountRetryAction() {
+  installRetryFakeTimers();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 2 } } });
   const mounted = Promise.withResolvers<TestRenderer.ReactTestRenderer>();
   await act(async () => {
     mounted.resolve(TestRenderer.create(directAction(queryClient, 'frame-1')));
@@ -206,6 +208,16 @@ it('offers Changes when ingest lands after the last live update read was unavail
       renderer.unmount();
     });
   });
+  return { renderer, queryClient };
+}
+
+it('offers Changes when ingest lands after the last live update read was unavailable', async () => {
+  diffStoreRead
+    .mockReset()
+    .mockResolvedValueOnce({ kind: 'unavailable' })
+    .mockResolvedValueOnce({ kind: 'unavailable' })
+    .mockResolvedValueOnce({ kind: 'files', files: [] });
+  const { renderer, queryClient } = await mountRetryAction();
   expect(diffStoreRead).toHaveBeenCalledExactlyOnceWith('ses-first');
   expect(text(renderer.root)).not.toContain('agentChat.sessionChanges.viewChanges');
   await act(async () => {
@@ -223,25 +235,49 @@ it('offers Changes when ingest lands after the last live update read was unavail
   expect(text(renderer.root)).toContain('agentChat.sessionChanges.viewChanges');
 });
 
-it('stops retrying an unavailable diff after the bounded delays', async () => {
-  useRetryFakeTimers();
-  diffStoreRead.mockReset().mockResolvedValue({ kind: 'unavailable' });
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const mounted = Promise.withResolvers<TestRenderer.ReactTestRenderer>();
-  await act(async () => {
-    mounted.resolve(TestRenderer.create(directAction(queryClient, 'frame-1')));
-    await vi.advanceTimersByTimeAsync(0);
-  });
-  const renderer = await mounted.promise;
-  onTestFinished(() => {
-    act(() => {
-      renderer.unmount();
-    });
-  });
+it.each(['unavailable', 'pending'] as const)(
+  'bounds retries while the diff read is %s',
+  async result => {
+    diffStoreRead.mockReset();
+    if (result === 'unavailable') {
+      diffStoreRead.mockResolvedValue({ kind: 'unavailable' });
+    } else {
+      diffStoreRead.mockRejectedValue(new SessionDiffRetryableError());
+    }
+    const { renderer } = await mountRetryAction();
+    expect(diffStoreRead).toHaveBeenCalledExactlyOnceWith('ses-first');
+    await advanceTimers(15_000);
+    expect(diffStoreRead).toHaveBeenCalledTimes(5);
+    expect(text(renderer.root)).not.toContain('agentChat.sessionChanges.viewChanges');
+    await advanceTimers(60_000);
+    expect(diffStoreRead).toHaveBeenCalledTimes(5);
+  }
+);
+
+it('offers Changes when a pending diff publication completes without another live update', async () => {
+  diffStoreRead
+    .mockReset()
+    .mockRejectedValueOnce(new SessionDiffRetryableError())
+    .mockRejectedValueOnce(new SessionDiffRetryableError())
+    .mockRejectedValueOnce(new SessionDiffRetryableError())
+    .mockResolvedValueOnce({ kind: 'files', files: [] });
+  const { renderer } = await mountRetryAction();
   expect(diffStoreRead).toHaveBeenCalledExactlyOnceWith('ses-first');
-  await advanceTimers(15_000);
-  expect(diffStoreRead).toHaveBeenCalledTimes(5);
   expect(text(renderer.root)).not.toContain('agentChat.sessionChanges.viewChanges');
+  await advanceTimers(6_999);
+  expect(diffStoreRead).toHaveBeenCalledTimes(3);
+  expect(text(renderer.root)).not.toContain('agentChat.sessionChanges.viewChanges');
+  await advanceTimers(1);
+  expect(diffStoreRead).toHaveBeenCalledTimes(4);
+  expect(diffStoreRead).toHaveBeenNthCalledWith(4, 'ses-first');
+  expect(text(renderer.root)).toContain('agentChat.sessionChanges.viewChanges');
+});
+
+it('keeps Changes hidden without retrying a terminal diff read failure', async () => {
+  diffStoreRead.mockReset().mockRejectedValue(new Error('Session diff read failed: invalid_data'));
+  const { renderer } = await mountRetryAction();
+  expect(diffStoreRead).toHaveBeenCalledExactlyOnceWith('ses-first');
   await advanceTimers(60_000);
-  expect(diffStoreRead).toHaveBeenCalledTimes(5);
+  expect(diffStoreRead).toHaveBeenCalledExactlyOnceWith('ses-first');
+  expect(text(renderer.root)).not.toContain('agentChat.sessionChanges.viewChanges');
 });

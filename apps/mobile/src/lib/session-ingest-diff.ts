@@ -14,6 +14,13 @@ export type PersonalSessionDiff =
   | { kind: 'too_large' }
   | { kind: 'unavailable' };
 
+/** The stored diff is not published yet; a later read may succeed. */
+export class SessionDiffRetryableError extends Error {
+  constructor() {
+    super('Session diff read failed: retryable_failure');
+  }
+}
+
 const sessionDiffResponseSchema = z.object({
   success: z.literal(true),
   kiloSessionId: z.string(),
@@ -69,6 +76,9 @@ export function fetchPersonalSessionDiff(
       }
       if (diff.kind === 'too_large') {
         return { kind: 'too_large' };
+      }
+      if (diff.kind === 'retryable_failure') {
+        throw new SessionDiffRetryableError();
       }
       throw new Error(`Session diff read failed: ${diff.kind}`);
     },

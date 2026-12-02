@@ -11,9 +11,11 @@ import { type PersonalSessionDiff } from '@/lib/session-ingest-diff';
 const diffStoreRead = vi.hoisted(() =>
   vi.fn<(sessionId: string) => Promise<PersonalSessionDiff>>()
 );
-export { diffStoreRead };
+const SessionDiffRetryableError = vi.hoisted(() => class extends Error {});
+export { diffStoreRead, SessionDiffRetryableError };
 vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ utsUserId: 'fixture-account' }) }));
 vi.mock('@/lib/session-ingest-diff', () => ({
+  SessionDiffRetryableError,
   personalSessionDiffQuery: (userId: string, sessionId: string) => ({
     queryKey: [userId, sessionId],
     queryFn: () => diffStoreRead(sessionId),

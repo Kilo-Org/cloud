@@ -2,7 +2,7 @@ import { CONTROL_PLANE_DEADLINE_MS, RequestDeadlineError } from '@kilocode/event
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { setSignOutTeardownActive } from './auth/auth-transition-state';
-import { fetchPersonalSessionDiff } from './session-ingest-diff';
+import { fetchPersonalSessionDiff, SessionDiffRetryableError } from './session-ingest-diff';
 
 const deps = vi.hoisted(() => ({ fetch: vi.fn(), credential: vi.fn() }));
 vi.mock('expo/fetch', () => ({ fetch: deps.fetch }));
@@ -15,10 +15,7 @@ const SESSION_ID = 'ses_0123456789abcdefghijklmnop';
 const FILE = { file: 'src/a.ts', additions: 2, deletions: 1, status: 'modified', patch: '@@' };
 
 function answer(status: number, body: unknown) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'content-type': 'application/json' },
-  });
+  return Response.json(body, { status });
 }
 
 afterEach(() => {
@@ -93,7 +90,7 @@ describe('the personal session diff read', () => {
     );
   });
 
-  it('fails a stored answer the contract has no rendering for', async () => {
+  it('fails a pending diff publication as a retryable read', async () => {
     deps.credential.mockResolvedValue({ origin: ORIGIN, token: 'diff-token' });
     deps.fetch.mockResolvedValue(
       answer(200, {
@@ -103,9 +100,24 @@ describe('the personal session diff read', () => {
       })
     );
 
-    await expect(fetchPersonalSessionDiff(SESSION_ID)).rejects.toThrow(
-      'Session diff read failed: retryable_failure'
+    const pending = fetchPersonalSessionDiff(SESSION_ID);
+    await expect(pending).rejects.toBeInstanceOf(SessionDiffRetryableError);
+    await expect(pending).rejects.toThrow('Session diff read failed: retryable_failure');
+  });
+
+  it('fails a stored answer the contract has no rendering for', async () => {
+    deps.credential.mockResolvedValue({ origin: ORIGIN, token: 'diff-token' });
+    deps.fetch.mockResolvedValue(
+      answer(200, {
+        success: true,
+        kiloSessionId: SESSION_ID,
+        diff: { kind: 'invalid_data' },
+      })
     );
+
+    const malformed = fetchPersonalSessionDiff(SESSION_ID);
+    await expect(malformed).rejects.toThrow('Session diff read failed: invalid_data');
+    await expect(malformed).rejects.not.toBeInstanceOf(SessionDiffRetryableError);
   });
 
   it('reads no diff when the build holds no credential for the origin', async () => {
@@ -116,10 +128,10 @@ describe('the personal session diff read', () => {
   });
 
   it('does not dispatch after the caller aborts while credentials are pending', async () => {
-    const entered = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<undefined>();
     const credential = Promise.withResolvers<{ origin: string; token: string }>();
     deps.credential.mockImplementation(() => {
-      entered.resolve();
+      entered.resolve(undefined);
       return credential.promise;
     });
     const controller = new AbortController();
@@ -134,10 +146,10 @@ describe('the personal session diff read', () => {
   });
 
   it('does not dispatch when sign-out starts without first changing the auth epoch', async () => {
-    const entered = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<undefined>();
     const credential = Promise.withResolvers<{ origin: string; token: string }>();
     deps.credential.mockImplementation(() => {
-      entered.resolve();
+      entered.resolve(undefined);
       return credential.promise;
     });
     const pending = fetchPersonalSessionDiff(SESSION_ID);
@@ -151,7 +163,7 @@ describe('the personal session diff read', () => {
 
   it('times out a credential lookup without reaching HTTP', async () => {
     vi.useFakeTimers();
-    deps.credential.mockReturnValue(new Promise(() => {}));
+    deps.credential.mockReturnValue(Promise.withResolvers<unknown>().promise);
     const outcome = expect(fetchPersonalSessionDiff(SESSION_ID)).rejects.toBeInstanceOf(
       RequestDeadlineError
     );
@@ -164,14 +176,19 @@ describe('the personal session diff read', () => {
     vi.useFakeTimers();
     deps.credential.mockResolvedValue({ origin: ORIGIN, token: 'diff-token' });
     const body = Promise.withResolvers<AbortSignal>();
-    deps.fetch.mockImplementationOnce(async (_url: string, init: RequestInit) => ({
-      ok: true,
-      json: () => {
-        if (!init.signal) throw new Error('missing signal');
-        body.resolve(init.signal);
-        return new Promise(() => {});
-      },
-    }));
+    deps.fetch.mockImplementationOnce(async (_url: string, init: RequestInit) => {
+      await Promise.resolve();
+      return {
+        ok: true,
+        json: () => {
+          if (!init.signal) {
+            throw new Error('missing signal');
+          }
+          body.resolve(init.signal);
+          return Promise.withResolvers<unknown>().promise;
+        },
+      };
+    });
     const controller = new AbortController();
     const cancelled = new Error('caller cancelled');
     const pending = fetchPersonalSessionDiff(SESSION_ID, controller.signal);
@@ -180,8 +197,11 @@ describe('the personal session diff read', () => {
         ? expect(pending).rejects.toBe(cancelled)
         : expect(pending).rejects.toBeInstanceOf(RequestDeadlineError);
     const signal = await body.promise;
-    if (mode === 'caller') controller.abort(cancelled);
-    else await vi.advanceTimersByTimeAsync(CONTROL_PLANE_DEADLINE_MS);
+    if (mode === 'caller') {
+      controller.abort(cancelled);
+    } else {
+      await vi.advanceTimersByTimeAsync(CONTROL_PLANE_DEADLINE_MS);
+    }
     await outcome;
     expect(signal.aborted).toBe(true);
   });

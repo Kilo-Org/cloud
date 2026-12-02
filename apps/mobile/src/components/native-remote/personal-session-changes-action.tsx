@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
 import { useAuth } from '@/lib/auth/auth-context';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { personalSessionDiffQuery } from '@/lib/session-ingest-diff';
+import { personalSessionDiffQuery, SessionDiffRetryableError } from '@/lib/session-ingest-diff';
 
 const DIFF_READ_DELAYS_MS = [0, 1_000, 2_000, 4_000, 8_000];
 
@@ -39,6 +39,7 @@ export function PersonalSessionChangesAction({
   const { data, isSuccess, refetch } = useQuery({
     ...personalSessionDiffQuery(utsUserId, sessionId),
     enabled: false,
+    retry: false,
   });
   const validationKey = `${utsUserId ?? ''}:${currentAuthEpoch()}:${sessionId}:${revalidationKey ?? ''}`;
   const [gate, setGate] = useState({ key: validationKey, validated: false });
@@ -63,7 +64,13 @@ export function PersonalSessionChangesAction({
       await queryClient.cancelQueries({ queryKey, exact: true });
       lifetime.signal.throwIfAborted();
       const result = await refetch();
-      if (lifetime.signal.aborted || !result.isSuccess) {
+      if (lifetime.signal.aborted) {
+        return;
+      }
+      if (!result.isSuccess) {
+        if (result.error instanceof SessionDiffRetryableError) {
+          return validate(attempt + 1);
+        }
         return;
       }
       if (result.data.kind === 'unavailable') {

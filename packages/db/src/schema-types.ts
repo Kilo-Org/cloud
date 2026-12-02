@@ -954,6 +954,8 @@ export const AdminActionAuditAction = z.enum([
   'organization.sso.config.delete',
   'organization.sso.admin_portal_link.generate',
   'organization.sso.sign_in_methods_policy.set',
+  'organization.directory.bind',
+  'organization.directory.unbind',
   'internal_bot_user.create',
   'internal_bot_user.ensure_ci_bot',
   'internal_bot_user.provision_ci_bots',
@@ -2195,6 +2197,8 @@ export const AuditLogAction = z.enum([
   'organization.sso.auto_provision', // ✅
   'organization.sso.set_domain', // ✅
   'organization.sso.remove_domain', // ✅
+  'organization.directory.bind',
+  'organization.directory.unbind',
   'organization.domain_claim.create',
   'organization.domain_claim.verify',
   'organization.domain_claim.lose_verification',

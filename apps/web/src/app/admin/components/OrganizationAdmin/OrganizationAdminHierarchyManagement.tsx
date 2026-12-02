@@ -2,14 +2,16 @@
 
 import { useDeferredValue, useState, type FormEvent } from 'react';
 import Link from 'next/link';
-import { Building2, Loader2, Plus, Search, Unlink } from 'lucide-react';
+import { Building2, Link2, Loader2, Plus, Search, Unlink } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   useAdminOrganizationHierarchy,
   useAdminOrganizationDetails,
+  useBindDirectoryGroup,
   useCreateAdminOrganization,
   useSearchAdminOrganizations,
   useSetParentOrganization,
+  useUnbindDirectoryGroup,
 } from '@/app/admin/api/organizations/hooks';
 import {
   AlertDialog,
@@ -42,6 +44,9 @@ type OrganizationSearchResult = {
 type OrganizationSummary = {
   id: string;
   name: string;
+  directory_id: string | null;
+  directory_group_id: string | null;
+  directory_idp_id: string | null;
 };
 
 type OrganizationAdminHierarchyManagementProps = {
@@ -55,8 +60,12 @@ export function OrganizationAdminHierarchyManagement({
   const organizationDetailsQuery = useAdminOrganizationDetails(organizationId);
   const setParentOrganization = useSetParentOrganization(organizationId);
   const createOrganization = useCreateAdminOrganization(organizationId);
+  const bindDirectoryGroup = useBindDirectoryGroup(organizationId);
+  const unbindDirectoryGroup = useUnbindDirectoryGroup(organizationId);
   const [newChildName, setNewChildName] = useState('');
   const [childSearch, setChildSearch] = useState('');
+  const [bindingChild, setBindingChild] = useState<OrganizationSummary | null>(null);
+  const [directoryGroupId, setDirectoryGroupId] = useState('');
   const [isAddExistingDialogOpen, setIsAddExistingDialogOpen] = useState(false);
   const [isCreateNewDialogOpen, setIsCreateNewDialogOpen] = useState(false);
   const [pendingChild, setPendingChild] = useState<OrganizationSearchResult | null>(null);
@@ -70,6 +79,7 @@ export function OrganizationAdminHierarchyManagement({
   const childOrganizations = hierarchyQuery.data?.children ?? [];
   const organizationName = organizationDetailsQuery.data?.name ?? organizationId;
   const canManageChildren = hierarchyQuery.data?.parent === null;
+  const directoryManaged = Boolean(hierarchyQuery.data?.directory_id);
   const searchResults = organizationSearchQuery.data ?? [];
 
   const handleCreateChild = (event: FormEvent<HTMLFormElement>) => {
@@ -136,6 +146,53 @@ export function OrganizationAdminHierarchyManagement({
     setIsAddExistingDialogOpen(false);
   };
 
+  const openBindDirectoryGroup = (child: OrganizationSummary) => {
+    setBindingChild(child);
+    setDirectoryGroupId('');
+  };
+
+  const handleBindDirectoryGroup = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!bindingChild) return;
+
+    const groupId = directoryGroupId.trim();
+    if (!groupId) {
+      toast.error('Directory group ID is required');
+      return;
+    }
+
+    bindDirectoryGroup.mutate(
+      {
+        organizationId: bindingChild.id,
+        directoryGroupId: groupId,
+      },
+      {
+        onSuccess: () => {
+          toast.success(`Bound "${bindingChild.name}" to directory group ${groupId}`);
+          setBindingChild(null);
+          setDirectoryGroupId('');
+        },
+        onError: error => {
+          toast.error(error.message || 'Failed to bind directory group');
+        },
+      }
+    );
+  };
+
+  const handleUnbindDirectoryGroup = (child: OrganizationSummary) => {
+    unbindDirectoryGroup.mutate(
+      { organizationId: child.id },
+      {
+        onSuccess: () => {
+          toast.success(`Unbound "${child.name}" from its directory group`);
+        },
+        onError: error => {
+          toast.error(error.message || 'Failed to unbind directory group');
+        },
+      }
+    );
+  };
+
   return (
     <>
       <Card>
@@ -194,16 +251,47 @@ export function OrganizationAdminHierarchyManagement({
                     >
                       {childOrganization.name}
                     </Link>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => handleDetachChild(childOrganization)}
-                      disabled={setParentOrganization.isPending}
-                    >
-                      <Unlink className="mr-2 size-4" />
-                      Detach
-                    </Button>
+                    <div className="flex items-center gap-2">
+                      {directoryManaged ? (
+                        childOrganization.directory_group_id ? (
+                          <>
+                            <span className="text-muted-foreground max-w-48 truncate font-mono text-xs">
+                              Group {childOrganization.directory_group_id}
+                            </span>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => handleUnbindDirectoryGroup(childOrganization)}
+                              disabled={unbindDirectoryGroup.isPending}
+                            >
+                              <Unlink className="mr-2 size-4" />
+                              Unbind group
+                            </Button>
+                          </>
+                        ) : (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => openBindDirectoryGroup(childOrganization)}
+                          >
+                            <Link2 className="mr-2 size-4" />
+                            Bind group
+                          </Button>
+                        )
+                      ) : null}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => handleDetachChild(childOrganization)}
+                        disabled={setParentOrganization.isPending}
+                      >
+                        <Unlink className="mr-2 size-4" />
+                        Detach
+                      </Button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -298,6 +386,55 @@ export function OrganizationAdminHierarchyManagement({
                   <Plus className="mr-2 size-4" />
                 )}
                 Create Organization
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={bindingChild !== null}
+        onOpenChange={open => {
+          if (!open) {
+            setBindingChild(null);
+          }
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Bind Directory Group</DialogTitle>
+            <DialogDescription>
+              Bind {bindingChild?.name ?? 'this organization'} to a WorkOS directory group so
+              directory sync manages its memberships.
+            </DialogDescription>
+          </DialogHeader>
+          <form className="grid gap-4" onSubmit={handleBindDirectoryGroup}>
+            <div className="grid gap-2">
+              <Label htmlFor="directory-group-id">Directory group ID</Label>
+              <Input
+                id="directory-group-id"
+                value={directoryGroupId}
+                onChange={event => setDirectoryGroupId(event.target.value)}
+                autoComplete="off"
+                placeholder="directory_group_..."
+              />
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setBindingChild(null)}
+                disabled={bindDirectoryGroup.isPending}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={bindDirectoryGroup.isPending}>
+                {bindDirectoryGroup.isPending ? (
+                  <Loader2 className="mr-2 size-4 animate-spin" />
+                ) : (
+                  <Link2 className="mr-2 size-4" />
+                )}
+                Bind Group
               </Button>
             </DialogFooter>
           </form>

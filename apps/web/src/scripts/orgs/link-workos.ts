@@ -1,4 +1,8 @@
 import { LinkWorkosRefused, linkWorkos } from '@/lib/organizations/link-workos';
+import {
+  WorkOsOrganizationLinkError,
+  linkWorkOsOrganization,
+} from '@/lib/organizations/workos-organization-link';
 
 export async function run(organizationId: string, workosOrgId: string) {
   if (!organizationId || !workosOrgId) {
@@ -19,8 +23,11 @@ export async function run(organizationId: string, workosOrgId: string) {
       console.error('Organization not found:', organizationId);
       process.exit(1);
     }
+    await linkWorkOsOrganization(organizationId, workosOrgId);
   } catch (error) {
-    if (!(error instanceof LinkWorkosRefused)) throw error;
+    if (!(error instanceof LinkWorkosRefused) && !(error instanceof WorkOsOrganizationLinkError)) {
+      throw error;
+    }
     console.error(error.message);
     process.exit(1);
   }

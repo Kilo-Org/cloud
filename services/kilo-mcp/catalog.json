@@ -20390,6 +20390,8 @@
               "organization.sso.auto_provision",
               "organization.sso.set_domain",
               "organization.sso.remove_domain",
+              "organization.directory.bind",
+              "organization.directory.unbind",
               "organization.domain_claim.create",
               "organization.domain_claim.verify",
               "organization.domain_claim.lose_verification",
@@ -34224,6 +34226,7 @@
           "type": "string",
           "enum": [
             "sso",
+            "dsync",
             "domain-verification"
           ]
         }

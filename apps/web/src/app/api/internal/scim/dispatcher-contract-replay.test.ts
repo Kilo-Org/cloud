@@ -31,6 +31,16 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
   deleteStripeCustomer: jest.fn().mockResolvedValue(undefined),
 }));
 
+jest.mock('@/lib/workos', () => ({
+  getWorkOsClient: jest.fn(async () => ({
+    organizations: {
+      getOrganization: jest.fn(async () => {
+        throw Object.assign(new Error('WorkOS organization not found'), { status: 404 });
+      }),
+    },
+  })),
+}));
+
 // WorkOS is unreachable in tests, and the domain gate asks it which domains
 // the organization verified. The recorded directory has one: the Okta tenant
 // hostname, which the app captured as the organization's SSO domain. It does
@@ -38,14 +48,15 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
 // `anaconda.com` — so the user binds are still refused, matching the recorded
 // run.
 jest.mock('@/lib/scim/directory-verified-domains', () => {
-  // Both classes: `directory-sync` branches on
-  // `instanceof VerifiedDomainOwnerMissingError`, and an omitted export is
-  // `undefined` there, which throws a TypeError for every rejected lookup.
-  class VerifiedDomainLookupError extends Error {}
-  class VerifiedDomainOwnerMissingError extends Error {}
+  // The recorded WorkOS organization shares no DNS-verified domain with an
+  // existing root, so adoption's pure filter would find none. That filter stays
+  // real because directory adoption uses it on the organization it already
+  // fetched; the account-bind lookup returns the captured tenant hostname.
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@/lib/scim/directory-verified-domains'
+  );
   return {
-    VerifiedDomainLookupError,
-    VerifiedDomainOwnerMissingError,
+    ...actual,
     listVerifiedDomains: jest.fn().mockResolvedValue(['integrator-6483000.okta.com']),
   };
 });

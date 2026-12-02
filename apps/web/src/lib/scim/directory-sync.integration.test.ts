@@ -22,10 +22,14 @@ import { ensureAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/
 
 import {
   addUserToOrganization,
+  createOrganization,
   markOrganizationAsDeleted,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
-import { deleteTransactionalEmailLogForUsers } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  deleteTransactionalEmailLogForUsers,
+  insertTestUser,
+} from '@kilocode/web-shared/tests/helpers/user.helper';
 
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
 import { createOrUpdateUser } from '@/lib/user';
@@ -53,22 +57,18 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
   deleteStripeCustomer: jest.fn().mockResolvedValue(undefined),
 }));
 
-// WorkOS is not reachable in tests either (`.env.test` carries an invalid
-// key), and the domain gate now asks it which domains the organization
-// verified. Default to none, so the existing cases still exercise
-// the refusal path, and let a case opt into a verified set.
-// Both error classes are exported, not just the lookup one: `directory-sync`
-// branches on `instanceof VerifiedDomainOwnerMissingError` first, and an
-// omitted export is `undefined` at that site, which throws
-// `TypeError: Right-hand side of 'instanceof' is not callable` for *every*
-// rejected lookup. A test asserting only `instanceof Error` would stay green
-// on that TypeError while exercising none of the classification.
+// WorkOS is not reachable in tests either (`.env.test` carries an invalid key),
+// and the domain gate now asks it which domains the organization verified.
+// Default to none, so the existing cases still exercise the refusal path, and
+// let a case opt into a verified set. The pure filters stay real: adoption
+// uses them on the WorkOS organization it already fetched, and a fake filter
+// would stop testing the DNS-only rule.
 jest.mock('@/lib/scim/directory-verified-domains', () => {
-  class VerifiedDomainLookupError extends Error {}
-  class VerifiedDomainOwnerMissingError extends Error {}
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@/lib/scim/directory-verified-domains'
+  );
   return {
-    VerifiedDomainLookupError,
-    VerifiedDomainOwnerMissingError,
+    ...actual,
     listVerifiedDomains: jest.fn().mockResolvedValue([]),
   };
 });
@@ -83,14 +83,25 @@ const organizationBilling = jest.requireMock<{
   getOrCreateStripeCustomerIdForOrganization: jest.Mock;
 }>('@/lib/organizations/organization-billing');
 
+jest.mock('@/lib/workos', () => ({
+  getWorkOsClient: jest.fn(),
+}));
+
+const getWorkOsClient = jest.requireMock<{ getWorkOsClient: jest.Mock }>(
+  '@/lib/workos'
+).getWorkOsClient;
+let getWorkOsOrganization: jest.Mock;
+
 import {
   addDirectoryMembership,
   assertDirectoryMailboxProof,
+  bindDirectorySubOrganization,
   deleteDirectoryOrganization,
   deleteDirectorySubOrganization,
   DirectorySyncConflictError,
   removeDirectoryMembership,
   revokeAllDirectoryMemberships,
+  unbindDirectorySubOrganization,
   upsertDirectoryOrganization,
   upsertDirectorySubOrganization,
   upsertDirectoryUser,
@@ -129,6 +140,10 @@ beforeEach(() => {
   verifiedDomains.listVerifiedDomains.mockResolvedValue([]);
   organizationBilling.getOrCreateStripeCustomerIdForOrganization.mockClear();
   jest.mocked(createAnthropicUserProfile).mockReset();
+  getWorkOsOrganization = jest
+    .fn()
+    .mockRejectedValue(Object.assign(new Error('WorkOS organization not found'), { status: 404 }));
+  getWorkOsClient.mockResolvedValue({ organizations: { getOrganization: getWorkOsOrganization } });
 });
 
 afterEach(async () => {
@@ -281,6 +296,206 @@ describe('upsertDirectoryOrganization', () => {
     expect(row.directory_id).toBe(directoryId);
     expect(row.external_org_id).toBe(workOSOrganizationId);
     expect(row.parent_organization_id).toBeNull();
+  });
+
+  test('adopts the organization the WorkOS organization already names', async () => {
+    const existing = await createOrganization(`SSO Adopted ${suffix}`, null);
+    trackOrganization(existing.id);
+    getWorkOsOrganization.mockResolvedValue({
+      id: workOSOrganizationId,
+      externalId: existing.id,
+    });
+
+    const adopted = await upsertDirectoryOrganization(directoryId, {
+      workOSOrganizationId,
+      name: `Ignored ${suffix}`,
+    });
+
+    expect(adopted).toEqual({ id: existing.id, created: false });
+    expect(getWorkOsOrganization).toHaveBeenCalledWith(workOSOrganizationId);
+
+    const [row] = await db
+      .select({
+        external_org_id: organizations.external_org_id,
+        directory_id: organizations.directory_id,
+      })
+      .from(organizations)
+      .where(eq(organizations.id, existing.id));
+    expect(row).toEqual({ external_org_id: workOSOrganizationId, directory_id: directoryId });
+  });
+
+  test('does not adopt a parented organization the WorkOS organization names', async () => {
+    const parentId = await seedOrganization();
+    const child = await createChildOrganization(`Parented ${suffix}`, parentId);
+    trackOrganization(child.id);
+    const otherWorkOsOrganizationId = `org_parented_${suffix}`;
+    getWorkOsOrganization.mockResolvedValue({
+      id: otherWorkOsOrganizationId,
+      externalId: child.id,
+    });
+
+    const created = await upsertDirectoryOrganization(`directory_parented_${suffix}`, {
+      workOSOrganizationId: otherWorkOsOrganizationId,
+      name: `Directory Root ${suffix}`,
+    });
+
+    expect(created.created).toBe(true);
+    expect(created.id).not.toBe(child.id);
+  });
+
+  test('adopts an unbound root whose SSO domain the WorkOS organization verified through DNS', async () => {
+    const verifiedDomain = `adopt-dns-${suffix}.test`;
+    const existing = await createOrganization(`DNS Adopted ${suffix}`, null);
+    trackOrganization(existing.id);
+    await db
+      .update(organizations)
+      .set({ sso_domain: verifiedDomain.toUpperCase() })
+      .where(eq(organizations.id, existing.id));
+    getWorkOsOrganization.mockResolvedValue({
+      id: workOSOrganizationId,
+      externalId: null,
+      domains: [
+        {
+          domain: verifiedDomain.toUpperCase(),
+          state: 'verified',
+          verificationStrategy: 'dns',
+        },
+      ],
+    });
+
+    const adopted = await upsertDirectoryOrganization(directoryId, {
+      workOSOrganizationId,
+      name: `Ignored ${suffix}`,
+    });
+
+    expect(adopted).toEqual({ id: existing.id, created: false });
+    const [row] = await db
+      .select({
+        external_org_id: organizations.external_org_id,
+        directory_id: organizations.directory_id,
+      })
+      .from(organizations)
+      .where(eq(organizations.id, existing.id));
+    expect(row).toEqual({ external_org_id: workOSOrganizationId, directory_id: directoryId });
+  });
+
+  test('does not adopt a root whose matching domain was verified manually', async () => {
+    const manuallyVerifiedDomain = `adopt-manual-${suffix}.test`;
+    const existing = await createOrganization(`Manual Domain ${suffix}`, null);
+    trackOrganization(existing.id);
+    await db
+      .update(organizations)
+      .set({ sso_domain: manuallyVerifiedDomain })
+      .where(eq(organizations.id, existing.id));
+    getWorkOsOrganization.mockResolvedValue({
+      id: workOSOrganizationId,
+      externalId: null,
+      domains: [
+        {
+          domain: manuallyVerifiedDomain,
+          state: 'verified',
+          verificationStrategy: 'manual',
+        },
+      ],
+    });
+
+    const created = await upsertDirectoryOrganization(directoryId, {
+      workOSOrganizationId,
+      name: `Directory Root ${suffix}`,
+    });
+
+    expect(created.created).toBe(true);
+    expect(created.id).not.toBe(existing.id);
+    const [row] = await db
+      .select({
+        external_org_id: organizations.external_org_id,
+        directory_id: organizations.directory_id,
+      })
+      .from(organizations)
+      .where(eq(organizations.id, existing.id));
+    expect(row).toEqual({ external_org_id: null, directory_id: null });
+  });
+
+  test('does not adopt a bound or parented root matching a verified domain', async () => {
+    const boundDomain = `adopt-bound-${suffix}.test`;
+    const bound = await createOrganization(`Bound Root ${suffix}`, null);
+    trackOrganization(bound.id);
+    await db
+      .update(organizations)
+      .set({ sso_domain: boundDomain, directory_id: `directory_other_${suffix}` })
+      .where(eq(organizations.id, bound.id));
+    const boundWorkOsOrganizationId = `org_bound_${suffix}`;
+    getWorkOsOrganization.mockResolvedValueOnce({
+      id: boundWorkOsOrganizationId,
+      externalId: null,
+      domains: [{ domain: boundDomain, state: 'verified', verificationStrategy: 'dns' }],
+    });
+
+    const createdFromBound = await upsertDirectoryOrganization(`directory_bound_${suffix}`, {
+      workOSOrganizationId: boundWorkOsOrganizationId,
+      name: `Bound Directory Root ${suffix}`,
+    });
+    expect(createdFromBound.created).toBe(true);
+    expect(createdFromBound.id).not.toBe(bound.id);
+    trackOrganization(createdFromBound.id);
+
+    const parentedDomain = `adopt-parented-domain-${suffix}.test`;
+    const parent = await createOrganization(`Parent Root ${suffix}`, null);
+    trackOrganization(parent.id);
+    const parented = await createOrganization(`Parented Root ${suffix}`, null);
+    trackOrganization(parented.id);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id, sso_domain: parentedDomain })
+      .where(eq(organizations.id, parented.id));
+    const parentedWorkOsOrganizationId = `org_parented_domain_${suffix}`;
+    getWorkOsOrganization.mockResolvedValueOnce({
+      id: parentedWorkOsOrganizationId,
+      externalId: null,
+      domains: [{ domain: parentedDomain, state: 'verified', verificationStrategy: 'dns' }],
+    });
+
+    const createdFromParented = await upsertDirectoryOrganization(
+      `directory_parented_domain_${suffix}`,
+      {
+        workOSOrganizationId: parentedWorkOsOrganizationId,
+        name: `Parented Directory Root ${suffix}`,
+      }
+    );
+    expect(createdFromParented.created).toBe(true);
+    expect(createdFromParented.id).not.toBe(parented.id);
+    trackOrganization(createdFromParented.id);
+  });
+
+  test('refuses a verified domain claimed by more than one unbound root', async () => {
+    const ambiguousDomain = `adopt-ambiguous-${suffix}.test`;
+    const first = await createOrganization(`Ambiguous First ${suffix}`, null);
+    const second = await createOrganization(`Ambiguous Second ${suffix}`, null);
+    trackOrganization(first.id);
+    trackOrganization(second.id);
+    await db
+      .update(organizations)
+      .set({ sso_domain: ambiguousDomain })
+      .where(inArray(organizations.id, [first.id, second.id]));
+    const ambiguousDirectoryId = `directory_ambiguous_${suffix}`;
+    getWorkOsOrganization.mockResolvedValue({
+      id: workOSOrganizationId,
+      externalId: null,
+      domains: [{ domain: ambiguousDomain, state: 'verified', verificationStrategy: 'dns' }],
+    });
+
+    await expect(
+      upsertDirectoryOrganization(ambiguousDirectoryId, {
+        workOSOrganizationId,
+        name: `Ambiguous Directory Root ${suffix}`,
+      })
+    ).rejects.toMatchObject({ code: 'directory_organization_ambiguous' });
+
+    const boundRoots = await db
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(eq(organizations.directory_id, ambiguousDirectoryId));
+    expect(boundRoots).toEqual([]);
   });
 
   test('is idempotent: a replayed event returns the same organization', async () => {
@@ -1464,6 +1679,94 @@ describe('upsertDirectoryUser', () => {
 });
 
 describe('directory membership', () => {
+  test('adds the member to a manually bound child without creating another', async () => {
+    const parentId = await seedOrganization();
+    const child = await createChildOrganization(`Manually Bound ${suffix}`, parentId);
+    trackOrganization(child.id);
+
+    await expect(
+      bindDirectorySubOrganization({
+        organizationId: child.id,
+        directoryId,
+        directoryGroupId,
+        directoryIdpId,
+        expectedParentOrganizationId: parentId,
+        requiredParentOrganizationId: parentId,
+      })
+    ).resolves.toMatchObject({ updated: true });
+
+    // A group event finds the binding and refreshes the child rather than
+    // auto-creating a second sub-organization for the same group.
+    await expect(
+      upsertDirectorySubOrganization(directoryGroupId, {
+        directoryId,
+        directoryIdpId,
+        name: `Renamed ${suffix}`,
+      })
+    ).resolves.toEqual({ id: child.id, created: false });
+
+    const userId = await seedUser();
+    const result = await addDirectoryMembership({ directoryGroupId, externalId });
+    expect(result.organizationId).toBe(child.id);
+    expect(result.parentOrganizationId).toBe(parentId);
+
+    const children = await db
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(eq(organizations.parent_organization_id, parentId));
+    expect(children).toEqual([{ id: child.id }]);
+
+    const memberships = await db
+      .select({ organizationId: organization_memberships.organization_id })
+      .from(organization_memberships)
+      .where(eq(organization_memberships.kilo_user_id, userId));
+    expect(memberships.map(row => row.organizationId).toSorted()).toEqual(
+      [parentId, child.id].toSorted()
+    );
+  });
+
+  test('unbinding clears the child so the group resolves elsewhere', async () => {
+    const parentId = await seedOrganization();
+    const child = await createChildOrganization(`Unbound ${suffix}`, parentId);
+    trackOrganization(child.id);
+    await bindDirectorySubOrganization({
+      organizationId: child.id,
+      directoryId,
+      directoryGroupId,
+      directoryIdpId,
+      expectedParentOrganizationId: parentId,
+      requiredParentOrganizationId: parentId,
+    });
+
+    await expect(unbindDirectorySubOrganization(child.id)).resolves.toEqual({
+      directoryGroupId,
+      directoryIdpId,
+    });
+
+    const [row] = await db
+      .select({
+        directory_id: organizations.directory_id,
+        directory_group_id: organizations.directory_group_id,
+        directory_idp_id: organizations.directory_idp_id,
+      })
+      .from(organizations)
+      .where(eq(organizations.id, child.id));
+    expect(row).toEqual({
+      directory_id: null,
+      directory_group_id: null,
+      directory_idp_id: null,
+    });
+
+    const recreated = await upsertDirectorySubOrganization(directoryGroupId, {
+      directoryId,
+      directoryIdpId,
+      name: `Recreated ${suffix}`,
+    });
+    trackOrganization(recreated.id);
+    expect(recreated.created).toBe(true);
+    expect(recreated.id).not.toBe(child.id);
+  });
+
   test('adds the member to the sub-organization and its parent', async () => {
     const parentId = await seedOrganization();
     const childId = await seedSubOrganization();
@@ -1988,6 +2291,33 @@ describe('deleteDirectorySubOrganization', () => {
     expect(replay.deleted).toBe(false);
   });
 
+  test('releases a manually bound child instead of deleting it', async () => {
+    const parentId = await seedOrganization();
+    const child = await createChildOrganization(`Bound Child ${suffix}`, parentId);
+    trackOrganization(child.id);
+    await bindDirectorySubOrganization({
+      organizationId: child.id,
+      directoryId,
+      directoryGroupId,
+      directoryIdpId,
+      expectedParentOrganizationId: parentId,
+      requiredParentOrganizationId: parentId,
+      markAdopted: true,
+    });
+
+    await expect(deleteDirectorySubOrganization(directoryGroupId)).resolves.toEqual({
+      id: child.id,
+      deleted: true,
+    });
+
+    const [row] = await db.select().from(organizations).where(eq(organizations.id, child.id));
+    expect(row.deleted_at).toBeNull();
+    expect(row.directory_id).toBeNull();
+    expect(row.directory_group_id).toBeNull();
+    expect(row.directory_idp_id).toBeNull();
+    expect(row.directory_adopted_at).toBeNull();
+  });
+
   test('a soft-deleted group releases its binding for a new sub-organization', async () => {
     const parentId = await seedOrganization();
     const firstChildId = await seedSubOrganization();
@@ -2179,6 +2509,106 @@ describe('deleteDirectoryOrganization', () => {
       .from(organizations)
       .where(eq(organizations.id, groupId));
     expect(groupRow.deletedAt).not.toBeNull();
+  });
+
+  test('releases an adopted root and a manually bound child without deleting them', async () => {
+    const adoptedDomain = `disconnect-adopted-${suffix}.test`;
+    const adoptedRoot = await createOrganization(`Adopted Root ${suffix}`, null);
+    trackOrganization(adoptedRoot.id);
+    await db
+      .update(organizations)
+      .set({ sso_domain: adoptedDomain })
+      .where(eq(organizations.id, adoptedRoot.id));
+    getWorkOsOrganization.mockResolvedValue({
+      id: workOSOrganizationId,
+      externalId: null,
+      domains: [{ domain: adoptedDomain, state: 'verified', verificationStrategy: 'dns' }],
+    });
+    await expect(
+      upsertDirectoryOrganization(directoryId, {
+        workOSOrganizationId,
+        name: `Ignored ${suffix}`,
+      })
+    ).resolves.toEqual({ id: adoptedRoot.id, created: false });
+
+    const manualGroupId = `directory_group_manual_${suffix}`;
+    const manualChild = await createChildOrganization(`Manual Child ${suffix}`, adoptedRoot.id);
+    trackOrganization(manualChild.id);
+    await bindDirectorySubOrganization({
+      organizationId: manualChild.id,
+      directoryId,
+      directoryGroupId: manualGroupId,
+      directoryIdpId: `idp_manual_${suffix}`,
+      expectedParentOrganizationId: adoptedRoot.id,
+      requiredParentOrganizationId: adoptedRoot.id,
+      markAdopted: true,
+    });
+
+    const directoryChild = await upsertDirectorySubOrganization(directoryGroupId, {
+      directoryId,
+      directoryIdpId,
+      name: `Directory Child ${suffix}`,
+    });
+    trackOrganization(directoryChild.id);
+
+    const member = await insertTestUser({
+      google_user_email: `disconnect-member-${suffix}@example.test`,
+    });
+    createdUserIds.push(member.id);
+    await addUserToOrganization(adoptedRoot.id, member.id, 'member');
+    await addUserToOrganization(manualChild.id, member.id, 'member');
+
+    await expect(deleteDirectoryOrganization(directoryId)).resolves.toEqual({
+      id: adoptedRoot.id,
+      deleted: true,
+    });
+
+    const rows = await db
+      .select({
+        id: organizations.id,
+        deletedAt: organizations.deleted_at,
+        directoryId: organizations.directory_id,
+        directoryGroupId: organizations.directory_group_id,
+        directoryIdpId: organizations.directory_idp_id,
+        externalOrgId: organizations.external_org_id,
+        adoptedAt: organizations.directory_adopted_at,
+      })
+      .from(organizations)
+      .where(inArray(organizations.id, [adoptedRoot.id, manualChild.id, directoryChild.id]));
+    const byId = new Map(rows.map(row => [row.id, row]));
+
+    expect(byId.get(adoptedRoot.id)).toEqual({
+      id: adoptedRoot.id,
+      deletedAt: null,
+      directoryId: null,
+      directoryGroupId: null,
+      directoryIdpId: null,
+      externalOrgId: null,
+      adoptedAt: null,
+    });
+    expect(byId.get(manualChild.id)).toEqual({
+      id: manualChild.id,
+      deletedAt: null,
+      directoryId: null,
+      directoryGroupId: null,
+      directoryIdpId: null,
+      externalOrgId: null,
+      adoptedAt: null,
+    });
+    expect(byId.get(directoryChild.id)?.deletedAt).not.toBeNull();
+
+    const memberships = await db
+      .select({ organizationId: organization_memberships.organization_id })
+      .from(organization_memberships)
+      .where(eq(organization_memberships.kilo_user_id, member.id));
+    expect(memberships.map(row => row.organizationId).toSorted()).toEqual(
+      [adoptedRoot.id, manualChild.id].toSorted()
+    );
+
+    await expect(deleteDirectoryOrganization(directoryId)).resolves.toEqual({
+      id: '',
+      deleted: false,
+    });
   });
 
   test('soft-deletes the organization and its groups together', async () => {

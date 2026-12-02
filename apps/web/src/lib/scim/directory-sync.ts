@@ -51,8 +51,10 @@ import {
   markOrganizationAsDeleted,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import type { OrganizationAuthorityEffect } from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
-import { and, eq, inArray, isNotNull, isNull, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, ne, type SQL } from 'drizzle-orm';
 
+import { getWorkOsClient } from '@/lib/workos';
+import { isValidUUID } from '@/lib/utils';
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
 import { deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization } from '@/lib/integrations/github/review-repository-assignments';
 import { disconnectLeavingFamilyReviewLinks } from '@/lib/integrations/github/review-family-cleanup';
@@ -65,6 +67,7 @@ import { cleanupRemovedClaudeProfilesForUser } from '@/lib/claude-billing/delete
 import { extractEmailDomain } from '@/lib/email-domain';
 import { createOrUpdateUser, findUserByNormalizedEmail } from '@/lib/user';
 import {
+  dnsVerifiedDomains,
   listVerifiedDomains,
   VerifiedDomainLookupError,
   VerifiedDomainOwnerMissingError,
@@ -176,13 +179,167 @@ const directoryBindingColumns = {
   externalId: organizations.external_org_id,
 };
 
+/** A WorkOS organization, or null when WorkOS does not have one with that id. */
+async function findWorkOsOrganization(workOsOrganizationId: string) {
+  const workos = await getWorkOsClient();
+  try {
+    return await workos.organizations.getOrganization(workOsOrganizationId);
+  } catch (error) {
+    if (error && typeof error === 'object' && 'status' in error && error.status === 404) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+const unboundRootFilters = and(
+  liveOrganization,
+  isNull(organizations.parent_organization_id),
+  isNull(organizations.external_org_id),
+  isNull(organizations.directory_id),
+  isNull(organizations.directory_group_id)
+);
+
+type UnboundRootCandidate = {
+  id: string;
+  /** Domains the row's `sso_domain` must still match under the row lock. */
+  domains?: readonly string[];
+};
+
+/**
+ * Bind the directory to one unbound root, re-validating it under the locks the
+ * write depends on.
+ *
+ * Only an unbound organization can be adopted: a live, unparented row with no
+ * external organization, directory, or directory group binding. The two
+ * bindings are written together, so a replay cannot find one without the
+ * other. A domain match is re-read under the row lock, because the organization
+ * could have changed its SSO authority since the candidate query.
+ */
+async function adoptUnboundRoot(
+  directoryId: string,
+  workOsOrganizationId: string,
+  candidate: UnboundRootCandidate
+): Promise<{ id: string } | null> {
+  return db.transaction(async tx => {
+    await lockOrganizationHierarchyMutations(tx, [candidate.id]);
+    const [organization] = await tx
+      .select({
+        id: organizations.id,
+        deletedAt: organizations.deleted_at,
+        parentOrganizationId: organizations.parent_organization_id,
+        externalOrgId: organizations.external_org_id,
+        directoryId: organizations.directory_id,
+        directoryGroupId: organizations.directory_group_id,
+        ssoDomain: organizations.sso_domain,
+      })
+      .from(organizations)
+      .where(eq(organizations.id, candidate.id))
+      .for('update');
+    if (
+      !organization ||
+      organization.deletedAt !== null ||
+      organization.parentOrganizationId !== null ||
+      organization.externalOrgId !== null ||
+      organization.directoryId !== null ||
+      organization.directoryGroupId !== null
+    ) {
+      return null;
+    }
+    if (candidate.domains) {
+      const ssoDomain = organization.ssoDomain?.trim().toLowerCase();
+      if (!ssoDomain || !candidate.domains.includes(ssoDomain)) return null;
+    }
+
+    const [bound] = await tx
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(directoryOwner(directoryId))
+      .limit(1);
+    if (bound) return null;
+
+    await tx
+      .update(organizations)
+      .set({
+        external_org_id: workOsOrganizationId,
+        directory_id: directoryId,
+        directory_adopted_at: new Date().toISOString(),
+      })
+      .where(eq(organizations.id, candidate.id));
+    return { id: candidate.id };
+  });
+}
+
+/**
+ * Adopt the Kilo organization an existing WorkOS organization already names.
+ *
+ * Two exact matches are tried, in order. First the WorkOS organization's
+ * `externalId`, which is how an organization configured for SSO before this
+ * binding existed names itself. Then a unique DNS-verified domain equal to an
+ * unbound root's `sso_domain`, which covers a WorkOS organization created
+ * without an external identifier. Domain matching deliberately uses the
+ * Organizations API's verification state, never the `dsync.activated`
+ * payload's bare domains, because only the API reports how a domain was
+ * verified.
+ *
+ * Zero candidates leaves the caller to create an organization. More than one
+ * domain candidate is ambiguous: creating a root would duplicate one of the
+ * existing organizations, so the event is refused terminally for an operator.
+ */
+async function adoptDirectoryOrganization(
+  directoryId: string,
+  workOsOrganizationId: string
+): Promise<{ id: string } | null> {
+  const workosOrganization = await findWorkOsOrganization(workOsOrganizationId);
+  if (!workosOrganization) return null;
+
+  const externalId = workosOrganization.externalId;
+  if (externalId && isValidUUID(externalId)) {
+    const [candidate] = await db
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(and(eq(organizations.id, externalId), unboundRootFilters))
+      .limit(1);
+    if (candidate) {
+      const adopted = await adoptUnboundRoot(directoryId, workOsOrganizationId, candidate);
+      if (adopted) return adopted;
+    }
+  }
+
+  const domains = dnsVerifiedDomains(workosOrganization);
+  if (domains.length === 0) return null;
+
+  const candidates = await db
+    .select({ id: organizations.id })
+    .from(organizations)
+    .where(and(unboundRootFilters, inArray(sql`lower(${organizations.sso_domain})`, domains)))
+    .limit(2);
+
+  if (candidates.length === 0) return null;
+  if (candidates.length > 1) {
+    throw new DirectorySyncConflictError(
+      'directory_organization_ambiguous',
+      `More than one unbound organization claims a DNS-verified domain of WorkOS organization ${workOsOrganizationId}: ${candidates
+        .map(candidate => candidate.id)
+        .join(', ')}`
+    );
+  }
+
+  return adoptUnboundRoot(directoryId, workOsOrganizationId, {
+    ...candidates[0],
+    domains,
+  });
+}
+
 /**
  * Bind a WorkOS directory to a parent organization.
  *
  * Matches an existing organization by `external_org_id`, which is how a
- * customer-created organization is adopted by directory sync, and otherwise
- * creates one. Creating with no `userId` means no owner membership is written:
- * a directory has no Kilo actor to credit, and members arrive through
+ * customer-created organization is adopted by directory sync, then by the
+ * WorkOS organization's external identifier, then by a unique DNS-verified
+ * domain equal to an unbound root's SSO domain. Otherwise it creates one.
+ * Creating with no `userId` means no owner membership is written: a directory
+ * has no Kilo actor to credit, and members arrive through
  * `dsync.group.user_added`.
  *
  * The event's captured domains are applied on every path, so an organization
@@ -215,6 +372,16 @@ export async function upsertDirectoryOrganization(
   if (existing) {
     await captureDirectoryDomain(existing, directoryId, input.capturedDomains);
     return { id: existing.id, created: false };
+  }
+
+  const adopted = await adoptDirectoryOrganization(directoryId, input.workOSOrganizationId);
+  if (adopted) {
+    await captureDirectoryDomain(
+      { id: adopted.id, directoryId, externalId: input.workOSOrganizationId },
+      directoryId,
+      input.capturedDomains
+    );
+    return { id: adopted.id, created: false };
   }
 
   // `createOrganization` owns its own transaction. Save the unique external id
@@ -438,6 +605,245 @@ async function captureDirectoryDomain(
   });
 }
 
+export type BindDirectorySubOrganizationResult = {
+  updated: boolean;
+  /** Set when the write moved the child to another parent, after the commit. */
+  leftFamily: { organizationId: string; previousRootOrganizationId: string | null } | null;
+};
+
+export type BindDirectorySubOrganizationInput = {
+  organizationId: string;
+  directoryId: string;
+  directoryGroupId: string;
+  directoryIdpId: string;
+  /** Applied on update as well as create: groups get renamed. */
+  name?: string;
+  /** Refuse the write when the child's parent changed since the caller read it. */
+  expectedParentOrganizationId?: string | null;
+  /** Refuse the write unless the resolved directory root is this organization. */
+  requiredParentOrganizationId?: string;
+  /** Mark a pre-existing organization an administrator bound, not one sync created. */
+  markAdopted?: boolean;
+};
+
+/**
+ * Write a directory-group binding onto an existing sub-organization.
+ *
+ * Shared by the directory group upsert and the administrative binding
+ * procedure so both take the same locks and validate the same state.
+ *
+ * Rebinding changes the child's inherited policy. A child normally records no
+ * domain of its own, so fencing only its `sso_domain` fences nothing: this
+ * locks the child with its actual old and new roots in ascending id order,
+ * re-reads the live directory root and the child's current parent after those
+ * waits, and only then fences the sorted own/old-root/new-root domains before
+ * writing.
+ *
+ * Returns false when the child or its root is no longer live or the caller's
+ * expected parent no longer holds. A group already bound to another live
+ * organization is a conflict, because the unique index would otherwise reject
+ * the write with a driver error.
+ */
+export async function bindDirectorySubOrganization(
+  input: BindDirectorySubOrganizationInput
+): Promise<BindDirectorySubOrganizationResult> {
+  return db.transaction(async tx => {
+    const [before] = await tx
+      .select({
+        parent_organization_id: organizations.parent_organization_id,
+        deleted_at: organizations.deleted_at,
+      })
+      .from(organizations)
+      .where(eq(organizations.id, input.organizationId));
+    if (!before || before.deleted_at) return { updated: false, leftFamily: null };
+
+    const candidateRoot = await resolveDirectoryOwner(tx, input.directoryId);
+    const candidateOrganizationIds = [
+      ...new Set(
+        [input.organizationId, before.parent_organization_id, candidateRoot.id].filter(
+          (id): id is string => Boolean(id)
+        )
+      ),
+    ].sort();
+    await lockOrganizationHierarchyMutations(tx, candidateOrganizationIds);
+
+    const lockedRows = await tx
+      .select({
+        id: organizations.id,
+        sso_domain: organizations.sso_domain,
+        parent_organization_id: organizations.parent_organization_id,
+        directory_id: organizations.directory_id,
+        directory_idp_id: organizations.directory_idp_id,
+        deleted_at: organizations.deleted_at,
+      })
+      .from(organizations)
+      .where(inArray(organizations.id, candidateOrganizationIds))
+      .orderBy(organizations.id)
+      .for('update');
+    const lockedById = new Map(lockedRows.map(row => [row.id, row]));
+
+    const child = lockedById.get(input.organizationId);
+    if (!child || child.deleted_at) return { updated: false, leftFamily: null };
+    if (child.directory_id !== null && child.directory_id !== input.directoryId) {
+      throw new DirectorySyncConflictError(
+        'sub_organization_bound_to_other_directory',
+        `Organization ${child.id} is already bound to directory ${child.directory_id}`
+      );
+    }
+
+    // Fresh read under the row locks: the root the update binds is the root
+    // whose domain it inherits, not the pre-transaction read.
+    const directoryRoot = await resolveDirectoryOwner(tx, input.directoryId);
+    const newParent = lockedById.get(directoryRoot.id);
+    if (!newParent || newParent.deleted_at) {
+      throw directoryNotFound(input.directoryId);
+    }
+    if (
+      'expectedParentOrganizationId' in input &&
+      child.parent_organization_id !== input.expectedParentOrganizationId
+    ) {
+      return { updated: false, leftFamily: null };
+    }
+    if (
+      input.requiredParentOrganizationId !== undefined &&
+      newParent.id !== input.requiredParentOrganizationId
+    ) {
+      return { updated: false, leftFamily: null };
+    }
+    const oldParent = child.parent_organization_id
+      ? lockedById.get(child.parent_organization_id)
+      : undefined;
+
+    await lockSsoDomainAuthorities(tx, [
+      child.sso_domain,
+      oldParent?.sso_domain,
+      newParent.sso_domain,
+    ]);
+
+    const [conflict] = await tx
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(
+        and(
+          eq(organizations.directory_group_id, input.directoryGroupId),
+          liveOrganization,
+          ne(organizations.id, input.organizationId)
+        )
+      )
+      .limit(1);
+    if (conflict) {
+      throw new DirectorySyncConflictError(
+        'directory_group_already_bound',
+        `Directory group ${input.directoryGroupId} is already bound to organization ${conflict.id}`
+      );
+    }
+
+    if (
+      child.parent_organization_id !== newParent.id ||
+      child.directory_id !== input.directoryId ||
+      child.directory_idp_id !== input.directoryIdpId
+    ) {
+      try {
+        await assertNoHeldOrganizationAuthority(tx, candidateOrganizationIds);
+      } catch (error) {
+        if (!(error instanceof WebOrganizationAuthorityHoldUnavailable)) throw error;
+        throw new DirectorySyncConflictError(
+          'held_organization_rebind_unsupported',
+          'Cannot rebind a directory group with enrolled SSO authority; an operator must resolve the binding'
+        );
+      }
+    }
+
+    const { rowCount } = await tx
+      .update(organizations)
+      .set({
+        ...(input.name === undefined ? {} : { name: input.name }),
+        ...(input.markAdopted ? { directory_adopted_at: new Date().toISOString() } : {}),
+        directory_id: input.directoryId,
+        directory_group_id: input.directoryGroupId,
+        directory_idp_id: input.directoryIdpId,
+        parent_organization_id: newParent.id,
+      })
+      .where(eq(organizations.id, input.organizationId));
+    let leftFamily: BindDirectorySubOrganizationResult['leftFamily'] = null;
+    if (rowCount === 1 && child.parent_organization_id !== newParent.id) {
+      await deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization(input.organizationId, tx);
+      leftFamily = {
+        organizationId: input.organizationId,
+        previousRootOrganizationId: child.parent_organization_id ?? input.organizationId,
+      };
+    }
+    return { updated: rowCount === 1, leftFamily };
+  });
+}
+
+/**
+ * Remove an administrative directory-group binding from a sub-organization.
+ *
+ * The organization stays parented and keeps its memberships; only the bindings
+ * that make directory sync authoritative for it are cleared. Under rule 19, a
+ * sub-organization with no directory group binding is then no longer revoked
+ * by directory events, which is the state an administrator asked for.
+ */
+export async function unbindDirectorySubOrganization(
+  organizationId: string
+): Promise<{ directoryGroupId: string | null; directoryIdpId: string | null } | null> {
+  return db.transaction(async tx => {
+    const [before] = await tx
+      .select({
+        parent_organization_id: organizations.parent_organization_id,
+        deleted_at: organizations.deleted_at,
+      })
+      .from(organizations)
+      .where(eq(organizations.id, organizationId));
+    if (!before || before.deleted_at) return null;
+
+    const candidateOrganizationIds = [
+      ...new Set(
+        [organizationId, before.parent_organization_id].filter((id): id is string => Boolean(id))
+      ),
+    ].sort();
+    await lockOrganizationHierarchyMutations(tx, candidateOrganizationIds);
+
+    const lockedRows = await tx
+      .select({
+        id: organizations.id,
+        sso_domain: organizations.sso_domain,
+        parent_organization_id: organizations.parent_organization_id,
+        deleted_at: organizations.deleted_at,
+        directory_group_id: organizations.directory_group_id,
+        directory_idp_id: organizations.directory_idp_id,
+      })
+      .from(organizations)
+      .where(inArray(organizations.id, candidateOrganizationIds))
+      .orderBy(organizations.id)
+      .for('update');
+    const lockedById = new Map(lockedRows.map(row => [row.id, row]));
+    const child = lockedById.get(organizationId);
+    if (!child || child.deleted_at) return null;
+
+    const parent = child.parent_organization_id
+      ? lockedById.get(child.parent_organization_id)
+      : undefined;
+    await lockSsoDomainAuthorities(tx, [child.sso_domain, parent?.sso_domain]);
+
+    await tx
+      .update(organizations)
+      .set({
+        directory_id: null,
+        directory_group_id: null,
+        directory_idp_id: null,
+        directory_adopted_at: null,
+      })
+      .where(eq(organizations.id, organizationId));
+
+    return {
+      directoryGroupId: child.directory_group_id,
+      directoryIdpId: child.directory_idp_id,
+    };
+  });
+}
+
 /**
  * Bind a WorkOS directory group to a sub-organization under the directory's
  * organization.
@@ -457,106 +863,19 @@ export async function upsertDirectorySubOrganization(
     .limit(1);
 
   const existing = existingRows.at(0);
-  let leftFamily: { organizationId: string; previousRootOrganizationId: string | null } | null =
-    null;
   if (existing) {
-    // Groups get renamed and reconnected, so name and IdP id are refreshed.
-    // Rebinding changes the child's inherited policy. A child normally records
-    // no domain of its own, so fencing only its `sso_domain` fences nothing:
-    // this locks the child with its actual old and new roots in ascending id
-    // order, re-reads the live directory root and the child's current parent
-    // after those waits, and only then fences the sorted own/old-root/new-root
-    // domains before writing.
-    const updated = await db.transaction(async tx => {
-      const [before] = await tx
-        .select({
-          parent_organization_id: organizations.parent_organization_id,
-          deleted_at: organizations.deleted_at,
-        })
-        .from(organizations)
-        .where(eq(organizations.id, existing.id));
-      if (!before || before.deleted_at) return;
+    const [before] = await db
+      .select({ parent_organization_id: organizations.parent_organization_id })
+      .from(organizations)
+      .where(eq(organizations.id, existing.id));
 
-      const candidateRoot = await resolveDirectoryOwner(tx, input.directoryId);
-      const candidateOrganizationIds = [
-        ...new Set(
-          [existing.id, before.parent_organization_id, candidateRoot.id].filter(
-            (id): id is string => Boolean(id)
-          )
-        ),
-      ].sort();
-      await lockOrganizationHierarchyMutations(tx, candidateOrganizationIds);
-
-      const lockedRows = await tx
-        .select({
-          id: organizations.id,
-          sso_domain: organizations.sso_domain,
-          parent_organization_id: organizations.parent_organization_id,
-          deleted_at: organizations.deleted_at,
-          directory_id: organizations.directory_id,
-          directory_idp_id: organizations.directory_idp_id,
-        })
-        .from(organizations)
-        .where(inArray(organizations.id, candidateOrganizationIds))
-        .orderBy(organizations.id)
-        .for('update');
-      const lockedById = new Map(lockedRows.map(row => [row.id, row]));
-
-      const child = lockedById.get(existing.id);
-      if (!child || child.deleted_at) return;
-
-      // Fresh read under the row locks: the root the update binds is the root
-      // whose domain it inherits, not the pre-transaction read.
-      const directoryRoot = await resolveDirectoryOwner(tx, input.directoryId);
-      const newParent = lockedById.get(directoryRoot.id);
-      if (!newParent || newParent.deleted_at) {
-        throw directoryNotFound(input.directoryId);
-      }
-      if (child.parent_organization_id !== before.parent_organization_id) {
-        throw directoryNotFound(input.directoryId);
-      }
-      const oldParent = child.parent_organization_id
-        ? lockedById.get(child.parent_organization_id)
-        : undefined;
-
-      await lockSsoDomainAuthorities(tx, [
-        child.sso_domain,
-        oldParent?.sso_domain,
-        newParent.sso_domain,
-      ]);
-      if (
-        child.parent_organization_id !== newParent.id ||
-        child.directory_id !== input.directoryId ||
-        child.directory_idp_id !== input.directoryIdpId
-      ) {
-        try {
-          await assertNoHeldOrganizationAuthority(tx, candidateOrganizationIds);
-        } catch (error) {
-          if (!(error instanceof WebOrganizationAuthorityHoldUnavailable)) throw error;
-          throw new DirectorySyncConflictError(
-            'held_organization_rebind_unsupported',
-            'Cannot rebind a directory group with enrolled SSO authority; an operator must resolve the binding'
-          );
-        }
-      }
-
-      const { rowCount } = await tx
-        .update(organizations)
-        .set({
-          name: input.name,
-          directory_id: input.directoryId,
-          directory_idp_id: input.directoryIdpId,
-          parent_organization_id: newParent.id,
-        })
-        .where(eq(organizations.id, existing.id));
-      if (rowCount === 1 && child.parent_organization_id !== newParent.id) {
-        await deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization(existing.id, tx);
-        leftFamily = {
-          organizationId: existing.id,
-          previousRootOrganizationId: child.parent_organization_id ?? existing.id,
-        };
-      }
-      return rowCount === 1;
+    const { updated, leftFamily } = await bindDirectorySubOrganization({
+      organizationId: existing.id,
+      directoryId: input.directoryId,
+      directoryGroupId,
+      directoryIdpId: input.directoryIdpId,
+      name: input.name,
+      expectedParentOrganizationId: before?.parent_organization_id ?? null,
     });
     if (leftFamily) {
       await disconnectLeavingFamilyReviewLinks(leftFamily);
@@ -1556,6 +1875,13 @@ export async function revokeAllDirectoryMemberships(
  * `cloud_agent_environments` and `provider_oauth_attempts` rows, so including
  * one here would destroy data no reconnect could restore.
  *
+ * An organization carrying `directory_adopted_at` predates the directory: the
+ * root was adopted by activation, or an administrator bound an existing child.
+ * `markOrganizationAsDeleted` would destroy exactly the records that marker
+ * exists to protect, so those rows only have their directory bindings released.
+ * They stay live with their memberships; an adopted root that was the directory
+ * owner becomes an ordinary root again, and a released child stays under it.
+ *
  * Such a child stays parented to the soft-deleted organization, which resolves
  * `misconfigured` with reason `deleted_parent` and therefore fails closed for
  * authentication and membership admission (Policy Resolution rule 7). Detaching
@@ -1620,6 +1946,7 @@ async function retireDirectoryOrganization(
         parentId: organizations.parent_organization_id,
         groupId: organizations.directory_group_id,
         domain: organizations.sso_domain,
+        adoptedAt: organizations.directory_adopted_at,
       })
       .from(organizations)
       .where(
@@ -1657,10 +1984,35 @@ async function retireDirectoryOrganization(
       tx,
       retiring.map(organization => organization.domain)
     );
+    const releaseBindings = async (organizationId: string, isRoot: boolean) => {
+      await tx
+        .update(organizations)
+        .set({
+          directory_id: null,
+          directory_group_id: null,
+          directory_idp_id: null,
+          directory_adopted_at: null,
+          ...(isRoot ? { external_org_id: null } : {}),
+        })
+        .where(eq(organizations.id, organizationId));
+    };
+
+    // Children first, root last: soft-deleting the root while a group is still
+    // live makes `markOrganizationAsDeleted` enqueue that group's members as
+    // stranded, and the group's own retirement then enqueues them again.
     for (const organization of retiring) {
-      if (organization.id !== root.id) await markOrganizationAsDeleted(organization.id, tx);
+      if (organization.id === root.id) continue;
+      if (organization.adoptedAt !== null) {
+        await releaseBindings(organization.id, false);
+      } else {
+        await markOrganizationAsDeleted(organization.id, tx);
+      }
     }
-    await markOrganizationAsDeleted(root.id, tx);
+    if (root.adoptedAt !== null) {
+      await releaseBindings(root.id, true);
+    } else {
+      await markOrganizationAsDeleted(root.id, tx);
+    }
 
     if (stranded.length > 0) {
       // Left live on purpose, and invisible otherwise.
@@ -1685,12 +2037,22 @@ async function retireDirectoryOrganization(
   return result;
 }
 
-/** Soft-delete the sub-organization bound to a directory group. */
+/**
+ * Retire the sub-organization bound to a directory group.
+ *
+ * A directory-created child is soft-deleted. A child carrying
+ * `directory_adopted_at` was bound by an administrator and predates the
+ * directory, so only its directory bindings are released and its memberships
+ * are left alone.
+ */
 export async function deleteDirectorySubOrganization(
   directoryGroupId: string
 ): Promise<DirectorySyncDeleteResult> {
   const rows = await db
-    .select({ id: organizations.id })
+    .select({
+      id: organizations.id,
+      adoptedAt: organizations.directory_adopted_at,
+    })
     .from(organizations)
     .where(and(eq(organizations.directory_group_id, directoryGroupId), liveOrganization))
     .limit(1);
@@ -1699,6 +2061,19 @@ export async function deleteDirectorySubOrganization(
   // No live row is the idempotent repeat: a replayed deletion is a no-op.
   if (!target) {
     return { id: '', deleted: false };
+  }
+
+  if (target.adoptedAt !== null) {
+    await db
+      .update(organizations)
+      .set({
+        directory_id: null,
+        directory_group_id: null,
+        directory_idp_id: null,
+        directory_adopted_at: null,
+      })
+      .where(eq(organizations.id, target.id));
+    return { id: target.id, deleted: true };
   }
 
   const [row] = await db

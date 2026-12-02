@@ -1,4 +1,5 @@
 import type { NextRequest, NextResponse } from 'next/server';
+import { readScopedUtsBrowserSession } from '@kilocode/web-shared/lib/user/server';
 import { consumeAppShellHandoff } from '@/lib/app-shell/handoff-token';
 import { appShellRedirect } from '@/lib/app-shell/redirect';
 import {
@@ -11,7 +12,6 @@ import {
   bindAppShellSession,
   createAppShellSessionToken,
   loadAppShellUser,
-  readRequestUtsBrowserSession,
 } from '@/lib/app-shell/session';
 
 /**
@@ -24,28 +24,13 @@ import {
  * web page.
  */
 export async function GET(request: NextRequest) {
-  const token = request.nextUrl.searchParams.get('token') ?? '';
-  const handoff = await consumeAppShellHandoff(token);
+  const token = request.nextUrl.searchParams.get('token');
+  if (!token) return noStore(appShellRedirect(APP_SHELL_EXPIRED_PATH));
+  const browser = await readScopedUtsBrowserSession(request.headers.get('cookie'));
+  const handoff = await consumeAppShellHandoff(token, browser);
 
   if (!handoff) {
     return noStore(appShellRedirect(APP_SHELL_EXPIRED_PATH));
-  }
-
-  // A hand-off minted from a UTS browser session is bound to that session, not
-  // only to the account pepper: ending the session at UTS (one device's, not
-  // "sign out everywhere") must end the hand-off too. The session the request
-  // carries now must be the live one the mint recorded, for the same account.
-  let currentUtsSessionId: string | null = null;
-  if (handoff.utsSessionId !== null) {
-    const carried = await readRequestUtsBrowserSession(request.headers.get('cookie'));
-    if (
-      carried === null ||
-      carried.sessionId !== handoff.utsSessionId ||
-      carried.subject !== handoff.userId
-    ) {
-      return noStore(appShellRedirect(APP_SHELL_EXPIRED_PATH));
-    }
-    currentUtsSessionId = carried.sessionId;
   }
 
   // The mint already refuses a blocked account, but the token lives for two
@@ -56,10 +41,7 @@ export async function GET(request: NextRequest) {
     handoff.webSessionPepper,
     handoff.utsSessionId
   );
-  const lookup =
-    handoff.utsSessionId === null
-      ? await loadAppShellUser(session)
-      : await loadAppShellUser(session, { currentUtsSessionId });
+  const lookup = await loadAppShellUser(session, { browser });
   if (lookup.status === 'restricted') {
     return noStore(appShellRedirect(APP_SHELL_ACCOUNT_UNAVAILABLE_PATH));
   }

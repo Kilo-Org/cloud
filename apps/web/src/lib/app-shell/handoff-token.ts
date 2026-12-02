@@ -1,8 +1,9 @@
 import 'server-only';
 import crypto from 'node:crypto';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, or, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { app_shell_handoff_tokens, kilocode_users } from '@kilocode/db/schema';
+import type { ScopedUtsBrowserSession } from '@kilocode/web-shared/lib/user/server';
 import { isAppShellPath } from './shell-paths';
 
 /**
@@ -85,7 +86,8 @@ export async function cleanupExpiredAppShellHandoffTokens(): Promise<number> {
  * rotates the pepper the minted session is bound to, which ends that session.
  */
 export async function consumeAppShellHandoff(
-  token: string
+  token: string,
+  browser?: ScopedUtsBrowserSession | null
 ): Promise<ConsumedAppShellHandoff | null> {
   if (!token) return null;
 
@@ -105,6 +107,13 @@ export async function consumeAppShellHandoff(
         ),
         isNull(app_shell_handoff_tokens.consumed_at),
         sql`${app_shell_handoff_tokens.expires_at} > NOW()`,
+        or(
+          isNull(app_shell_handoff_tokens.uts_session_id),
+          browser ? and(
+            eq(app_shell_handoff_tokens.uts_session_id, browser.sessionId),
+            eq(app_shell_handoff_tokens.kilo_user_id, browser.user.id)
+          ) : undefined
+        ),
         sql`${app_shell_handoff_tokens.web_session_pepper} IS NOT DISTINCT FROM (${accountPepper})`
       )
     )

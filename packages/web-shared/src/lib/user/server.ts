@@ -478,7 +478,8 @@ const ScopedLegacyClaims = z.strictObject({
 async function resolveScopedBrowserSession(
   opts: RequiredPermissions,
   fromDb: typeof db,
-  cookieHeader: string | null
+  cookieHeader: string | null,
+  utsOnly = false
 ): Promise<ScopedBrowserSession | null> {
   if (!acceptsBrowserSessions()) return null;
   const secure = NEXTAUTH_URL.startsWith('https://');
@@ -520,6 +521,7 @@ async function resolveScopedBrowserSession(
       authProvider: result.auth.ssoSourceOrganizationId === undefined ? undefined : 'workos',
     };
   }
+  if (utsOnly) return null;
   if (current.family !== 'nextauth' || current.user_id === null) return ended();
   const secret = await readBrowserSessionSigner();
   const token = ScopedLegacyClaims.safeParse(
@@ -555,6 +557,19 @@ async function resolveScopedBrowserSession(
     expires: new Date(current.expires_at).toISOString(),
     authProvider: token.data.authProvider,
   };
+}
+
+export type ScopedUtsBrowserSession = { user: User; sessionId: string };
+
+/** Resolves only the current scoped UTS authority, never a bearer or a fallback cookie. */
+export async function readScopedUtsBrowserSession(
+  cookieHeader: string | null
+): Promise<ScopedUtsBrowserSession | null> {
+  const resolved = await resolveScopedBrowserSession({ adminOnly: false }, db, cookieHeader, true);
+  if (resolved?.family !== 'uts' || !resolved.auth.user || !resolved.auth.webSessionId) {
+    return null;
+  }
+  return { user: resolved.auth.user, sessionId: resolved.auth.webSessionId };
 }
 
 /**

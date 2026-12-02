@@ -106,20 +106,15 @@ describe('appShell.mintHandoff bound to a UTS browser session', () => {
     delete process.env.APP_SHELL_HANDOFF_ISSUER;
   });
 
-  test('stores the id of the UTS browser session that minted it', async () => {
+  test('moves UTS browser mints out of the legacy tRPC endpoint', async () => {
     const caller = createCaller({
       user,
       scopedUtsBrowserSession: true,
       webSessionId: 'uts-session-1',
     });
 
-    await caller.mintHandoff({ page: 'integration', platform: 'slack' });
-
-    expect(mockMint).toHaveBeenCalledWith({
-      userId: 'user-1',
-      targetPath: '/app-shell/integrations/slack',
-      utsSessionId: 'uts-session-1',
-    });
+    await expect(caller.mintHandoff({ page: 'integration', platform: 'slack' })).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(mockMint).not.toHaveBeenCalled();
   });
 
   test('refuses a legacy session', async () => {

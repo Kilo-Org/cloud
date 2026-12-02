@@ -82,7 +82,12 @@ describe('app shell hand-off tokens', () => {
       utsSessionId: '1be016e1-bc7b-46a9-b54c-4ca712177c4a',
     });
 
-    await expect(consumeAppShellHandoff(token)).resolves.toEqual({
+    await expect(consumeAppShellHandoff(token)).resolves.toBeNull();
+    await expect(consumeAppShellHandoff(token, { sessionId: 'wrong-session', user })).resolves.toBeNull();
+    await expect(consumeAppShellHandoff(token, {
+      sessionId: '1be016e1-bc7b-46a9-b54c-4ca712177c4a',
+      user,
+    })).resolves.toEqual({
       userId: user.id,
       targetPath: '/app-shell/github-app',
       webSessionPepper: 'pepper-at-mint',

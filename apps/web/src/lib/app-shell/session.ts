@@ -7,10 +7,9 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { IS_DEVELOPMENT } from '@kilocode/web-shared/lib/constants';
 import {
-  browserSessionSetup,
-  decodeBrowserSessionCookie,
-} from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+  readScopedUtsBrowserSession,
+  type ScopedUtsBrowserSession,
+} from '@kilocode/web-shared/lib/user/server';
 import { createSignedToken, verifySignedToken } from '@/lib/signed-token';
 import { APP_SHELL_PREFIX } from './shell-paths';
 
@@ -81,7 +80,12 @@ export function parseAppShellSession(payload: Record<string, unknown>): AppShell
 }
 
 export async function createAppShellSessionToken(session: AppShellSession): Promise<string> {
-  return await createSignedToken({ purpose: APP_SHELL_SESSION_PURPOSE, ...session });
+  const { utsSessionId, ...binding } = session;
+  return await createSignedToken({
+    purpose: APP_SHELL_SESSION_PURPOSE,
+    ...binding,
+    ...(utsSessionId === null ? {} : { utsSessionId }),
+  });
 }
 
 /**
@@ -131,34 +135,6 @@ export type AppShellUserLookup =
   | { status: 'revoked' };
 
 /**
- * The UTS browser session the request's `kilo-web-session` cookie names, or
- * null when there is no such cookie, it is malformed or repeated, or UTS no
- * longer answers with a live session. `subject` is the account UTS attributes
- * the session to.
- */
-export type UtsBrowserSessionRef = { sessionId: string; subject: string };
-
-export async function readRequestUtsBrowserSession(
-  cookieHeader: string | null
-): Promise<UtsBrowserSessionRef | null> {
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
-  if (setup === null) return null;
-  const values = cookieValues(cookieHeader, setup.cookies.session);
-  if (values.length !== 1) return null;
-  const credential = decodeBrowserSessionCookie(values[0]);
-  if (!credential) return null;
-  const answer = await setup.client.readSession(credential.handle);
-  return answer.kind === 'ok'
-    ? { sessionId: answer.value.session_id, subject: answer.value.subject }
-    : null;
-}
-
-export type AppShellUserLookupOptions = {
-  /** The UTS browser session the caller already read for this request. */
-  currentUtsSessionId?: string | null;
-};
-
-/**
  * The database row a shell credential names, after those gates, the
  * web-session pepper check and — for a credential minted from a UTS browser
  * session — the session the request currently carries. The hand-off, every
@@ -168,24 +144,24 @@ export type AppShellUserLookupOptions = {
  */
 export async function loadAppShellUser(
   session: AppShellSession,
-  options: AppShellUserLookupOptions = {}
+  source?: { browser: ScopedUtsBrowserSession | null } | { cookieHeader: string | null }
 ): Promise<AppShellUserLookup> {
-  const user = await findUserById(session.userId);
-  if (!user) return { status: 'gone' };
-  if (await isAppShellAccountRestricted(user)) return { status: 'restricted' };
+  let user: User | undefined;
+  if (session.utsSessionId === null) {
+    user = await findUserById(session.userId);
+    if (!user) return { status: 'gone' };
+    if (await isAppShellAccountRestricted(user)) return { status: 'restricted' };
+  } else {
+    const carried = source && 'browser' in source
+      ? source.browser
+      : await readScopedUtsBrowserSession(source ? source.cookieHeader : (await headers()).get('cookie'));
+    if (carried?.sessionId !== session.utsSessionId || carried.user.id !== session.userId) {
+      return { status: 'revoked' };
+    }
+    user = carried.user;
+  }
   if (session.webSessionBinding !== webSessionBinding(user.web_session_pepper)) {
     return { status: 'revoked' };
-  }
-  if (session.utsSessionId !== null) {
-    let current = options.currentUtsSessionId;
-    if (current === undefined) {
-      const carried = await readRequestUtsBrowserSession((await headers()).get('cookie'));
-      if (carried !== null && carried.subject !== session.userId) {
-        return { status: 'revoked' };
-      }
-      current = carried?.sessionId ?? null;
-    }
-    if (current !== session.utsSessionId) return { status: 'revoked' };
   }
   return { status: 'active', user };
 }
@@ -196,14 +172,16 @@ export async function readAppShellSession(): Promise<AppShellSession | null> {
   return await verifyAppShellSessionToken(store.get(APP_SHELL_SESSION_COOKIE)?.value);
 }
 
-/**
- * The signed-in shell user, or null when there is no valid shell session or the
- * account the session names is gone or restricted. Shell pages never fall back
- * to a full web session.
- */
-export async function requireAppShellUser(): Promise<User | null> {
+export type ActiveAppShellSession = { session: AppShellSession; user: User };
+
+/** Resolves a shell actor without replacing the shell cookie's authority with a web login. */
+export async function readActiveAppShellSession(): Promise<ActiveAppShellSession | null> {
   const session = await readAppShellSession();
   if (!session) return null;
   const lookup = await loadAppShellUser(session);
-  return lookup.status === 'active' ? lookup.user : null;
+  return lookup.status === 'active' ? { session, user: lookup.user } : null;
+}
+
+export async function requireAppShellUser(): Promise<User | null> {
+  return (await readActiveAppShellSession())?.user ?? null;
 }

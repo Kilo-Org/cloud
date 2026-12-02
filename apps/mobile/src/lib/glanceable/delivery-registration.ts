@@ -6,6 +6,7 @@ import { addPushToStartTokenListener } from 'expo-widgets';
 import { getActiveAgentsLiveActivity } from '@/glanceable-ios/active-agents-live-activity';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
+import { getManagedAuthOwner } from '@/lib/auth/managed-owner';
 import { unregisterActivityTokensAndTombstone } from '@/lib/auth/logout-cleanup';
 import {
   attemptLogoutReconciliation,
@@ -54,7 +55,6 @@ import {
 import {
   _resetUnregisterSessionForTests,
   deleteActivityTokens,
-  readUnregisterAuthToken,
   unionTokens,
 } from './unregister-session';
 import { canRegisterActivityTokenKind } from './live-activity-switch';
@@ -212,6 +212,12 @@ async function registerAndroidToken(target: Registration): Promise<void> {
  * identities alone rather than attributing them to the wrong account.
  */
 async function readRetiringAccount(): Promise<SessionTokenAccount | null> {
+  if (MOBILE_USES_UTS) {
+    const owner = getManagedAuthOwner();
+    return owner.kind === 'account' && isCurrentAuthEpoch(owner.epoch)
+      ? { userId: owner.userId }
+      : null;
+  }
   const userId = await readStoredValueSafe(ACTIVE_USER_ID_KEY);
   return userId === null || userId.length === 0 ? null : { userId };
 }
@@ -245,6 +251,7 @@ const delivery: GlanceableDelivery = {
   },
 
   async unregisterTokens(lifetime, activityToken, reconnect) {
+    const authEpoch = currentAuthEpoch();
     if (lifetime === 'session') {
       // A session card end retires its own token only; the aggregate card keeps its registration.
       return unregisterSessionActivityToken(activityToken);
@@ -283,6 +290,9 @@ const delivery: GlanceableDelivery = {
       if (recovery) {
         assertActivityRetirementCurrent(recovery.attempt);
       }
+      if (!isCurrentAuthEpoch(authEpoch)) {
+        return { ok: true, tokens: [] };
+      }
       const capturedToken = await nativeToken;
       if (capturedToken) {
         activityTokens.add(capturedToken);
@@ -314,12 +324,7 @@ const delivery: GlanceableDelivery = {
         await retireReconnectActivityTokens(tokens, recovery.attempt, recovery.dispatched);
         return { ok: true, tokens: [] };
       }
-      // Without a session the delete can only answer 401: keep the tokens for an authorized cleanup.
-      const authToken = tokens.length > 0 ? await readUnregisterAuthToken() : null;
-      if (authToken === null) {
-        return { ok: tokens.length === 0, tokens };
-      }
-      const failed = await deleteActivityTokens(tokens, authToken, records);
+      const failed = await deleteActivityTokens(tokens, records);
       if (retiringAccount !== null) {
         /* Retire only the identities whose rows this delete removed; one whose
            token failed still names a row the next cleanup has to delete. */

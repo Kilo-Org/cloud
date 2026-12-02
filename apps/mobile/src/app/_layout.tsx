@@ -219,6 +219,7 @@ function RootLayoutNav({
   const {
     token,
     utsUserId,
+    offlineUtsUserId,
     isLoading: authLoading,
     isSigningOut,
     signOut,
@@ -226,6 +227,7 @@ function RootLayoutNav({
     retryRestore,
   } = useAuth();
   const hasSession = token != null || utsUserId != null;
+  const hasNetworkSession = hasSession && offlineUtsUserId === undefined;
   const { updateRequired } = useForceUpdate();
   const [fontsLoaded, fontsError] = useFonts({
     JetBrainsMono_500Medium,
@@ -278,10 +280,11 @@ function RootLayoutNav({
     isUnreachable: userIdUnreachable,
     isFetching: userIdFetching,
     refetch: refetchUserId,
-  } = useCurrentUserId({ enabled: hasSession });
-  const otherAccount = utsUserId != null && readUserId != null && readUserId !== utsUserId;
-  const userId = otherAccount ? undefined : readUserId;
-  const email = otherAccount ? undefined : readEmail;
+  } = useCurrentUserId({ enabled: hasNetworkSession });
+  const otherAccount =
+    hasNetworkSession && utsUserId != null && readUserId != null && readUserId !== utsUserId;
+  const userId = otherAccount || !hasNetworkSession ? undefined : readUserId;
+  const email = otherAccount || !hasNetworkSession ? undefined : readEmail;
   // A cold start that cannot reach the API has no confirmed account once the
   // read cache holding the last confirmation has expired. The identity hint
   // names the account the restored credentials belong to (see
@@ -294,12 +297,14 @@ function RootLayoutNav({
   );
   const restoredUserId = useRestoredAccountId(
     authenticatedOwner.authEpoch,
-    authenticatedOwner.restored
+    authenticatedOwner.restored,
+    authenticatedOwner.offlineUserId
   );
   const offlineUserId =
-    (!MOBILE_USES_UTS || token !== undefined) && userId === undefined && userIdUnreachable
+    offlineUtsUserId ??
+    ((!MOBILE_USES_UTS || token !== undefined) && userId === undefined && userIdUnreachable
       ? restoredUserId
-      : null;
+      : null);
   const accountUserId = userId ?? offlineUserId ?? undefined;
   const identityLoading = userIdLoading && offlineUserId === null;
   const identityError = otherAccount || (userIdError && offlineUserId === null);
@@ -318,7 +323,7 @@ function RootLayoutNav({
   useBlockedAccountFromAccountRead({
     error: userIdQueryError,
     userId,
-    enabled: hasSession,
+    enabled: hasNetworkSession,
     fetching: userIdFetching,
     // Every query refused while the account was blocked holds a cached
     // failure, so the reveal would show stale error cards until each surface

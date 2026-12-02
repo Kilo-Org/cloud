@@ -1,3 +1,7 @@
+import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutTeardownActive } from '@/lib/auth/auth-transition-state';
+import { getManagedAuthOwner } from '@/lib/auth/managed-owner';
+import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
 import { isUnauthorizedTrpcError } from '@/lib/auth/trpc-unauthorized';
 import { trpcClient } from '@/lib/trpc';
@@ -15,7 +19,7 @@ import { trpcClient } from '@/lib/trpc';
 let refusedToken: string | null = null;
 
 /** The token a delete would send now, or null when the delete cannot authorize. */
-export async function readUnregisterAuthToken(): Promise<string | null> {
+async function readUnregisterAuthToken(): Promise<string | null> {
   try {
     const token = await getAuthTokenForRequest();
     return token === refusedToken ? null : token;
@@ -52,13 +56,26 @@ export function unionTokens(records: readonly Set<string>[]): string[] {
  * from the given record sets. Returns the tokens whose delete failed, so the
  * caller keeps them for a later cleanup.
  */
-// eslint-disable-next-line max-params -- the token, the session gate, and the record sets a delete reconciles
 export async function deleteActivityTokens(
   tokens: readonly string[],
-  authToken: string,
   records: readonly Set<string>[],
   sessionId?: string
 ): Promise<string[]> {
+  if (tokens.length === 0) {
+    return [];
+  }
+  let legacyToken: string | null = null;
+  if (MOBILE_USES_UTS) {
+    const owner = getManagedAuthOwner();
+    if (owner.kind !== 'account' || !isCurrentAuthEpoch(owner.epoch) || isSignOutTeardownActive()) {
+      return [...tokens];
+    }
+  } else {
+    legacyToken = await readUnregisterAuthToken();
+    if (legacyToken === null) {
+      return [...tokens];
+    }
+  }
   const results = await Promise.all(
     tokens.map(async token => {
       try {
@@ -68,7 +85,9 @@ export async function deleteActivityTokens(
         }
         return true;
       } catch (error) {
-        noteUnregisterFailure(authToken, error);
+        if (legacyToken !== null) {
+          noteUnregisterFailure(legacyToken, error);
+        }
         return false;
       }
     })

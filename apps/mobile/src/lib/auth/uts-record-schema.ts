@@ -12,12 +12,14 @@ export const mobileGrantRecordSchema = z.discriminatedUnion('kind', [
     refreshToken: refreshGrantSchema,
     boundUserId: z.string().min(1).optional(),
     legacyRetired: z.literal(true).optional(),
+    legacyCleanupPending: z.literal(true).optional(),
   }),
   z.strictObject({
     kind: z.literal('revoking'),
     refreshToken: refreshGrantSchema,
     legacyRetired: z.literal(true).optional(),
+    legacyCleanupPending: z.literal(true).optional(),
     legacyAllowed: z.literal(true).optional(),
   }),
-  z.strictObject({ kind: z.literal('retired') }),
+  z.strictObject({ kind: z.literal('retired'), legacyCleanupPending: z.literal(true).optional() }),
 ]);

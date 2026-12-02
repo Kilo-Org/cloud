@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { buildAuthHeaders } from './auth-header';
-import { ORGANIZATIONS_SCOPE, PROFILE_SCOPE } from './uts-config';
+import { DELIVERY_SCOPE, ORGANIZATIONS_SCOPE, PROFILE_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
 import { WEB_BASE_URL } from '@/lib/config';
@@ -15,6 +15,15 @@ const operationEpoch = z.number().int();
 const requestUrl = z.string();
 const requestBody = z.string().optional();
 const url = '/api/trpc';
+
+const deliveryPaths: Readonly<Record<string, true>> = {
+  'user.lookupDeliveryRegistrations': true,
+  'user.registerActivityToken': true,
+  'user.unregisterActivityToken': true,
+  'user.getMyPushTokens': true,
+  'user.registerPushToken': true,
+  'user.unregisterPushToken': true,
+};
 
 function scopedBatch(scope: string): TRPCLink<MobileRouter> {
   return httpBatchLink({
@@ -66,11 +75,15 @@ export function createMobileUtsTrpcLink(): TRPCLink<MobileRouter> {
     false: splitLink({
       condition: op => op.path === 'organizations.list',
       true: scopedBatch(ORGANIZATIONS_SCOPE),
-      false: httpLink({
-        url,
-        headers: () => {
-          throw new MobileUtsError('route_not_available');
-        },
+      false: splitLink({
+        condition: op => Object.hasOwn(deliveryPaths, op.path),
+        true: scopedBatch(DELIVERY_SCOPE),
+        false: httpLink({
+          url,
+          headers: () => {
+            throw new MobileUtsError('route_not_available');
+          },
+        }),
       }),
     }),
   });

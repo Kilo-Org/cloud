@@ -2,12 +2,20 @@ import { audienceOfScope, resourceOriginOf, UTS_GRANT_TYPES } from '@kilocode/ut
 import * as SecureStore from 'expo-secure-store';
 import { type infer as Infer } from 'zod';
 
+import { AUTH_TOKEN_KEY, REFRESH_TOKEN_KEY, TOKEN_EXPIRES_AT_KEY } from '@/lib/storage-keys';
+import { WEB_BASE_URL } from '@/lib/config';
 import { isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { readStoredValueWithRetry } from './secure-store-read';
 import { deleteStoredValue, writeStoredValue } from './secure-store-value';
 import { MOBILE_USES_UTS } from './token-issuer';
-import { MOBILE_SCOPES, mobileUtsConfig, mobileUtsRecordKey, PROFILE_SCOPE } from './uts-config';
+import {
+  DELIVERY_SCOPE,
+  MOBILE_SCOPES,
+  mobileUtsConfig,
+  mobileUtsRecordKey,
+  PROFILE_SCOPE,
+} from './uts-config';
 import { MobileUtsError } from './uts-error';
 import {
   readScopedTokens,
@@ -72,6 +80,26 @@ async function writeRecord(record: StoredRecord): Promise<void> {
   await writeStoredValue(storeKey(), JSON.stringify(record), storageOptions);
 }
 
+function cleanupObligation(record: StoredRecord | null) {
+  return record?.legacyCleanupPending === true ? { legacyCleanupPending: true as const } : {};
+}
+
+export async function resumeLegacyCredentialCleanup(): Promise<void> {
+  const record = await readRecord();
+  if (!record?.legacyCleanupPending) {
+    return;
+  }
+  const results = await Promise.allSettled([
+    deleteStoredValue(AUTH_TOKEN_KEY, storageOptions),
+    deleteStoredValue(REFRESH_TOKEN_KEY, storageOptions),
+    deleteStoredValue(TOKEN_EXPIRES_AT_KEY, storageOptions),
+  ]);
+  if (results.every(result => result.status === 'fulfilled')) {
+    const { legacyCleanupPending: _, ...clean } = record;
+    await writeRecord(clean);
+  }
+}
+
 async function clearRevokedRecord(record: StoredGrant): Promise<void> {
   await revokeMobileGrant(record.refreshToken);
   if (record.kind === 'revoking' && record.legacyAllowed === true) {
@@ -79,7 +107,7 @@ async function clearRevokedRecord(record: StoredGrant): Promise<void> {
     return;
   }
   await (retainLegacyRetirement(record)
-    ? writeRecord({ kind: 'retired' })
+    ? writeRecord({ kind: 'retired', ...cleanupObligation(record) })
     : deleteStoredValue(storeKey(), storageOptions));
 }
 
@@ -109,6 +137,7 @@ function isScopeRefusal(error: unknown): error is MobileUtsError {
 
 export type GrantRestore =
   | { kind: 'grant'; session: MobileUtsSession }
+  | { kind: 'offline'; userId: string }
   | { kind: 'absent' }
   | { kind: 'retired' };
 
@@ -135,6 +164,21 @@ export async function restoreMobileGrant(
     }
     return { kind: 'grant', session: { key, refreshToken, subject, tokens } };
   } catch (error) {
+    if (
+      error instanceof MobileUtsError &&
+      error.code === 'network_unavailable' &&
+      record.boundUserId !== undefined
+    ) {
+      if (
+        owner?.epoch === epoch &&
+        active === owner &&
+        isCurrentAuthEpoch(epoch) &&
+        isRestoreCurrent()
+      ) {
+        active = undefined;
+      }
+      return { kind: 'offline', userId: record.boundUserId };
+    }
     if (
       isScopeRefusal(error) &&
       owner?.epoch === epoch &&
@@ -175,7 +219,14 @@ export async function persistReconnectedMobileGrant(
     assertIncumbent();
   }
   const { key, refreshToken } = session;
-  await writeRecord({ kind: 'grant', key, refreshToken, boundUserId, legacyRetired: true });
+  await writeRecord({
+    kind: 'grant',
+    key,
+    refreshToken,
+    boundUserId,
+    legacyRetired: true,
+    legacyCleanupPending: true,
+  });
 }
 
 export async function persistMobileGrant(
@@ -190,7 +241,10 @@ export async function persistMobileGrant(
   await prepareAccount?.();
   assertSignInNotCancelled(signal);
   const previous = await readRecord();
-  const retirement = retainLegacyRetirement(previous) ? { legacyRetired: true as const } : {};
+  const retirement = {
+    ...(retainLegacyRetirement(previous) ? { legacyRetired: true as const } : {}),
+    ...cleanupObligation(previous),
+  };
   if (previous !== null && previous.kind !== 'retired') {
     await clearRevokedRecord(previous);
   }
@@ -201,7 +255,13 @@ export async function persistMobileGrant(
   // The final native write cannot be interrupted. Once it starts, the auth
   // transition owns completion even if the form unmounts. A remount waits
   // for that transition before restoring the account.
-  await writeRecord({ kind: 'grant', key, refreshToken, ...retirement });
+  await writeRecord({
+    kind: 'grant',
+    key,
+    refreshToken,
+    boundUserId: session.subject.userId,
+    ...retirement,
+  });
 }
 
 export function publishMobileGrant(session: MobileUtsSession, epoch: number): void {
@@ -217,7 +277,7 @@ export async function retireMobileGrant(allowLegacy = false): Promise<void> {
       throw error;
     }
     await (MOBILE_USES_UTS && !allowLegacy
-      ? writeRecord({ kind: 'retired' })
+      ? writeRecord({ kind: 'retired', legacyCleanupPending: true })
       : deleteStoredValue(storeKey(), storageOptions));
     active = undefined;
     return;
@@ -226,7 +286,7 @@ export async function retireMobileGrant(allowLegacy = false): Promise<void> {
     if (allowLegacy && record?.kind === 'retired') {
       await deleteStoredValue(storeKey(), storageOptions);
     } else if (record === null && MOBILE_USES_UTS && !allowLegacy) {
-      await writeRecord({ kind: 'retired' });
+      await writeRecord({ kind: 'retired', legacyCleanupPending: true });
     }
     return;
   }
@@ -235,12 +295,46 @@ export async function retireMobileGrant(allowLegacy = false): Promise<void> {
     kind: 'revoking',
     refreshToken: record.refreshToken,
     ...(allowLegacy ? { legacyAllowed: true } : marker),
+    ...cleanupObligation(record),
   };
   await writeRecord(retiring);
   active = undefined;
   // If the network is down, the durable retirement cannot restore the account.
   // The next sign-in retries revocation before it can replace this record.
   await clearRevokedRecord(retiring).catch(() => undefined);
+}
+
+export async function mobileDeliveryRetirementToken(epoch: number): Promise<string> {
+  const owner = active;
+  if (!owner || owner.epoch !== epoch || !isCurrentAuthEpoch(epoch)) {
+    throw new MobileUtsError('superseded');
+  }
+  const { session } = owner;
+  if (
+    resourceOriginOf(mobileUtsConfig().environment, audienceOfScope(DELIVERY_SCOPE)) !==
+    WEB_BASE_URL
+  ) {
+    throw new MobileUtsError('resource_not_available');
+  }
+  const cached = session.tokens.get(DELIVERY_SCOPE);
+  if (cached && Date.now() < cached.expiresAt - 30_000) {
+    return cached.value;
+  }
+  // This is a teardown credential. Do not invoke the normal refusal handler
+  // while sign-out already owns the auth transition.
+  const { subject, tokens } = await refresh(session.key, session.refreshToken, DELIVERY_SCOPE);
+  const renewed = tokens.get(DELIVERY_SCOPE);
+  if (active !== owner || !isCurrentAuthEpoch(epoch)) {
+    throw new MobileUtsError('superseded');
+  }
+  if (
+    !renewed ||
+    subject.userId !== session.subject.userId ||
+    subject.grantId !== session.subject.grantId
+  ) {
+    throw new MobileUtsError('invalid_response');
+  }
+  return renewed.value;
 }
 
 async function renewAccess(owner: Active, scope: string): Promise<string> {

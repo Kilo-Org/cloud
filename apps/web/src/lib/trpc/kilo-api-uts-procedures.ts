@@ -22,6 +22,12 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsSc
   'user.getMe': KILO_API_UTS_SCOPES.profileRead,
   'user.getBalance': KILO_API_UTS_SCOPES.profileRead,
   'organizations.list': KILO_API_UTS_SCOPES.organizationsRead,
+  'user.lookupDeliveryRegistrations': KILO_API_UTS_SCOPES.deliveryManage,
+  'user.registerActivityToken': KILO_API_UTS_SCOPES.deliveryManage,
+  'user.unregisterActivityToken': KILO_API_UTS_SCOPES.deliveryManage,
+  'user.getMyPushTokens': KILO_API_UTS_SCOPES.deliveryManage,
+  'user.registerPushToken': KILO_API_UTS_SCOPES.deliveryManage,
+  'user.unregisterPushToken': KILO_API_UTS_SCOPES.deliveryManage,
   'feedback.submit': KILO_API_UTS_SCOPES.feedbackWrite,
 };
 
@@ -47,6 +53,7 @@ export function kiloApiUtsProcedurePolicy(
     if (unlisted || (scope !== undefined && scope !== next)) return KILO_API_UTS_MIXED_SCOPES;
     scope = next;
   }
+  if (scope === KILO_API_UTS_SCOPES.deliveryManage) return { scope, requiresSession: true };
   return scope === undefined ? undefined : { scope };
 }
 

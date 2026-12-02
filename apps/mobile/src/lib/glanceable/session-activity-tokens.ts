@@ -9,7 +9,7 @@ import { trpcClient } from '@/lib/trpc';
 
 import { getGlanceableDelivery, type GlanceableActivity } from './sink-registry';
 import { activityUpsertsPaused, enqueueTokenMutation } from './token-mutation-queue';
-import { deleteActivityTokens, readUnregisterAuthToken } from './unregister-session';
+import { deleteActivityTokens } from './unregister-session';
 
 /**
  * The push tokens of the followed session cards (`ios_session_activity`,
@@ -258,6 +258,7 @@ export async function collectSessionScopeTokens(): Promise<void> {
 export async function unregisterSessionActivityToken(
   activityToken?: Promise<string | null>
 ): Promise<{ ok: boolean; tokens: string[] }> {
+  const authEpoch = currentAuthEpoch();
   const result = await enqueueTokenMutation(async () => {
     let token: string | null = null;
     try {
@@ -265,15 +266,11 @@ export async function unregisterSessionActivityToken(
     } catch {
       // No token to delete.
     }
-    if (token === null) {
+    if (token === null || !isCurrentAuthEpoch(authEpoch)) {
       return { ok: true, tokens: [] };
     }
     sessionActivityTokens.add(token);
-    const authToken = await readUnregisterAuthToken();
-    if (authToken === null) {
-      return { ok: false, tokens: [token] };
-    }
-    const failed = await deleteActivityTokens([token], authToken, [sessionActivityTokens]);
+    const failed = await deleteActivityTokens([token], [sessionActivityTokens]);
     return { ok: failed.length === 0, tokens: failed };
   });
   return result;

@@ -4,7 +4,7 @@ import { createTRPCClient } from '@trpc/client';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
-import { ORGANIZATIONS_SCOPE, PROFILE_SCOPE } from './uts-config';
+import { DELIVERY_SCOPE, ORGANIZATIONS_SCOPE, PROFILE_SCOPE } from './uts-config';
 import { createMobileUtsTrpcLink } from './uts-trpc';
 
 const deps = vi.hoisted(() => ({ fetch: vi.fn(), mobileAccessToken: vi.fn() }));
@@ -76,6 +76,34 @@ it('never batches different scopes or dispatches unsupported tRPC procedures', a
   bumpAuthEpoch();
   await expect(client.user.getMe.query(undefined, { context })).rejects.toThrow();
   expect(deps.fetch).not.toHaveBeenCalled();
+});
+
+it('sends activity retirement only with the live delivery scope', async () => {
+  const client = createTRPCClient<MobileRouter>({ links: [createMobileUtsTrpcLink()] });
+  deps.fetch.mockClear().mockImplementation(async () => {
+    await Promise.resolve();
+    return Response.json([{ result: { data: { success: true } } }]);
+  });
+  deps.mobileAccessToken.mockClear().mockResolvedValue('delivery-scope');
+  const epoch = currentAuthEpoch();
+  await expect(
+    client.user.unregisterActivityToken.mutate(
+      { token: 'device-activity' },
+      { context: { mobileAuthEpoch: epoch } }
+    )
+  ).resolves.toEqual({ success: true });
+  expect(deps.mobileAccessToken).toHaveBeenCalledExactlyOnceWith(
+    DELIVERY_SCOPE,
+    'http://localhost:3000',
+    epoch
+  );
+  expect(deps.fetch).toHaveBeenCalledExactlyOnceWith(
+    'http://localhost:3000/api/trpc/user.unregisterActivityToken?batch=1',
+    expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: 'Bearer delivery-scope' }),
+      credentials: 'omit',
+    })
+  );
 });
 
 afterEach(() => {

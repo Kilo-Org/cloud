@@ -12,7 +12,7 @@ import {
   rememberSessionTokenIdentity,
 } from './session-token-identity';
 import { activityUpsertsPaused, enqueueTokenMutation } from './token-mutation-queue';
-import { deleteActivityTokens, readUnregisterAuthToken } from './unregister-session';
+import { deleteActivityTokens } from './unregister-session';
 
 /**
  * The push-token rows of the followed sessions on Android
@@ -262,20 +262,12 @@ async function deleteSessionRow(
   generation: number
 ): Promise<readonly string[]> {
   let remaining: readonly string[] = tokens;
+  const authEpoch = currentAuthEpoch();
   await enqueueTokenMutation(async () => {
-    if (generations.get(sessionId) !== generation) {
+    if (generations.get(sessionId) !== generation || !isCurrentAuthEpoch(authEpoch)) {
       return;
     }
-    const authToken = await readUnregisterAuthToken();
-    if (authToken === null) {
-      return;
-    }
-    remaining = await deleteActivityTokens(
-      [...tokens],
-      authToken,
-      [androidSessionActivityTokens],
-      sessionId
-    );
+    remaining = await deleteActivityTokens(tokens, [androidSessionActivityTokens], sessionId);
   });
   return remaining;
 }

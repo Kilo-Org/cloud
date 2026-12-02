@@ -2421,84 +2421,85 @@ export const userRouter = createTRPCRouter({
       .where(eq(user_push_tokens.user_id, ctx.user.id));
   }),
 
-  // ─── Notification Preferences ──────────────────────────────────────
-
-  getNotificationPreferences: baseProcedure
+  lookupDeliveryRegistrations: baseProcedure
     .input(
-      z
-        .object({ reconnectDelivery: z.object({ activityTokens: z.array(z.string()) }).optional() })
-        .optional()
+      z.object({
+        expoToken: z.string().min(1).optional(),
+        activityTokens: z.array(z.string().min(1)).max(100).optional(),
+      })
     )
     .query(async ({ ctx, input }) => {
-      const activityTokens = input?.reconnectDelivery?.activityTokens;
-      if (activityTokens !== undefined) {
-        const reconnectDelivery =
-          activityTokens.length === 0
-            ? {
-                expo: await db
-                  .select({
-                    id: user_push_tokens.id,
-                    updatedAt: sql<string>`extract(epoch from ${user_push_tokens.updated_at})::text`,
-                    token: user_push_tokens.token,
-                    platform: user_push_tokens.platform,
-                    appVersion: user_push_tokens.app_version,
-                    locale: user_push_tokens.locale,
-                  })
-                  .from(user_push_tokens)
-                  .where(eq(user_push_tokens.user_id, ctx.user.id)),
-                activity: [],
-              }
-            : {
-                expo: [],
-                activity: await db
-                  .select({
-                    id: user_activity_tokens.id,
-                    updatedAt: sql<string>`extract(epoch from ${user_activity_tokens.updated_at})::text`,
-                    token: user_activity_tokens.token,
-                  })
-                  .from(user_activity_tokens)
-                  .where(
-                    and(
-                      eq(user_activity_tokens.user_id, ctx.user.id),
-                      inArray(user_activity_tokens.token, activityTokens)
-                    )
-                  ),
-              };
-        return { reconnectDelivery };
-      }
-      const [row] = await db
-        .select({
-          agent_push_enabled: user_notification_preferences.agent_push_enabled,
-          chat_messages_enabled: user_notification_preferences.chat_messages_enabled,
-          agent_attention_enabled: user_notification_preferences.agent_attention_enabled,
-          session_status_enabled: user_notification_preferences.session_status_enabled,
-          kiloclaw_activity_enabled: user_notification_preferences.kiloclaw_activity_enabled,
-          balance_alerts_enabled: user_notification_preferences.balance_alerts_enabled,
-          spend_alerts_enabled: user_notification_preferences.spend_alerts_enabled,
-          security_findings_enabled: user_notification_preferences.security_findings_enabled,
-          notification_previews: user_notification_preferences.notification_previews,
-        })
-        .from(user_notification_preferences)
-        .where(eq(user_notification_preferences.user_id, ctx.user.id))
-        .limit(1);
-      // `agentUpdates` and legacy `agentPushEnabled` both map to the same physical
-      // column `agent_push_enabled`; ship both keys for shipped-client compat.
-      const agentPushEnabled = row?.agent_push_enabled ?? true;
-      const capabilities = await computeNotificationCapabilities(ctx.user.id);
-      return {
-        chatMessages: row?.chat_messages_enabled ?? true,
-        agentAttention: row?.agent_attention_enabled ?? true,
-        agentUpdates: agentPushEnabled,
-        sessionStatus: row?.session_status_enabled ?? true,
-        kiloclawActivity: row?.kiloclaw_activity_enabled ?? true,
-        balanceAlerts: row?.balance_alerts_enabled ?? true,
-        spendAlerts: row?.spend_alerts_enabled ?? true,
-        securityFindings: row?.security_findings_enabled ?? true,
-        notificationPreviews: row?.notification_previews ?? 'generic',
-        agentPushEnabled,
-        capabilities,
-      };
+      const { expoToken, activityTokens } = input;
+      const [expo, activity] = await Promise.all([
+        expoToken === undefined
+          ? []
+          : db
+              .select({
+                id: user_push_tokens.id,
+                updatedAt: sql<string>`extract(epoch from ${user_push_tokens.updated_at})::text`,
+              })
+              .from(user_push_tokens)
+              .where(
+                and(
+                  eq(user_push_tokens.user_id, ctx.user.id),
+                  eq(user_push_tokens.token, expoToken)
+                )
+              ),
+        activityTokens?.length
+          ? db
+              .select({
+                id: user_activity_tokens.id,
+                updatedAt: sql<string>`extract(epoch from ${user_activity_tokens.updated_at})::text`,
+                token: user_activity_tokens.token,
+              })
+              .from(user_activity_tokens)
+              .where(
+                and(
+                  eq(user_activity_tokens.user_id, ctx.user.id),
+                  inArray(user_activity_tokens.token, activityTokens)
+                )
+              )
+          : [],
+      ]);
+      return { expo: expo[0] ?? null, activity };
     }),
+
+  // ─── Notification Preferences ──────────────────────────────────────
+
+  getNotificationPreferences: baseProcedure.query(async ({ ctx }) => {
+    const [row] = await db
+      .select({
+        agent_push_enabled: user_notification_preferences.agent_push_enabled,
+        chat_messages_enabled: user_notification_preferences.chat_messages_enabled,
+        agent_attention_enabled: user_notification_preferences.agent_attention_enabled,
+        session_status_enabled: user_notification_preferences.session_status_enabled,
+        kiloclaw_activity_enabled: user_notification_preferences.kiloclaw_activity_enabled,
+        balance_alerts_enabled: user_notification_preferences.balance_alerts_enabled,
+        spend_alerts_enabled: user_notification_preferences.spend_alerts_enabled,
+        security_findings_enabled: user_notification_preferences.security_findings_enabled,
+        notification_previews: user_notification_preferences.notification_previews,
+      })
+      .from(user_notification_preferences)
+      .where(eq(user_notification_preferences.user_id, ctx.user.id))
+      .limit(1);
+    // `agentUpdates` and legacy `agentPushEnabled` both map to the same physical
+    // column `agent_push_enabled`; ship both keys for shipped-client compat.
+    const agentPushEnabled = row?.agent_push_enabled ?? true;
+    const capabilities = await computeNotificationCapabilities(ctx.user.id);
+    return {
+      chatMessages: row?.chat_messages_enabled ?? true,
+      agentAttention: row?.agent_attention_enabled ?? true,
+      agentUpdates: agentPushEnabled,
+      sessionStatus: row?.session_status_enabled ?? true,
+      kiloclawActivity: row?.kiloclaw_activity_enabled ?? true,
+      balanceAlerts: row?.balance_alerts_enabled ?? true,
+      spendAlerts: row?.spend_alerts_enabled ?? true,
+      securityFindings: row?.security_findings_enabled ?? true,
+      notificationPreviews: row?.notification_previews ?? 'generic',
+      agentPushEnabled,
+      capabilities,
+    };
+  }),
 
   // ─── Notification History ──────────────────────────────────────────
 

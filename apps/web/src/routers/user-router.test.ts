@@ -1758,12 +1758,7 @@ describe('user router - register push token', () => {
     const caller = await createCallerForUser(tokenUser.id);
     const token = 'reconnect-expo';
     await caller.user.registerPushToken({ token, platform: 'ios', appVersion: '1.0.0' });
-    const legacy = await caller.user.getNotificationPreferences();
-    expect(legacy).not.toHaveProperty('reconnectDelivery');
-    const snapshot = await caller.user.getNotificationPreferences({
-      reconnectDelivery: { activityTokens: [] },
-    });
-    const initial = snapshot.reconnectDelivery?.expo.find(row => row.token === token);
+    const { expo: initial } = await caller.user.lookupDeliveryRegistrations({ expoToken: token });
     if (!initial) {
       throw new Error('Expected an Expo registration version');
     }
@@ -1787,13 +1782,11 @@ describe('user router - register push token', () => {
     jest
       .mocked(getUserOrganizationsWithSeats)
       .mockRejectedValueOnce(new Error('Organization lookup unavailable'));
-    const snapshot = await caller.user.getNotificationPreferences({
-      reconnectDelivery: { activityTokens: [] },
-    });
+    const snapshot = await caller.user.lookupDeliveryRegistrations({ expoToken: token });
     await expect(caller.user.getNotificationPreferences()).rejects.toThrow(
       'Organization lookup unavailable'
     );
-    const registration = snapshot.reconnectDelivery?.expo.find(row => row.token === token);
+    const registration = snapshot.expo;
     if (!registration) {
       throw new Error('Registration snapshot unavailable');
     }
@@ -1818,10 +1811,9 @@ describe('user router - register push token', () => {
         .update(user_push_tokens)
         .set({ updated_at: '2000-01-01T00:00:00.000001Z' })
         .where(eq(user_push_tokens.token, token));
-      const snapshot = await caller.user.getNotificationPreferences({
-        reconnectDelivery: { activityTokens: [] },
+      const { expo: registration } = await caller.user.lookupDeliveryRegistrations({
+        expoToken: token,
       });
-      const registration = snapshot.reconnectDelivery?.expo.find(row => row.token === token);
       if (!registration) {
         throw new Error('Registration snapshot unavailable');
       }
@@ -2477,10 +2469,16 @@ describe('user router - register activity token', () => {
       organizationId: null,
     } as const;
     await caller.user.registerActivityToken(activity);
-    const snapshot = await caller.user.getNotificationPreferences({
-      reconnectDelivery: { activityTokens: [token] },
+    const other = await createCallerForUser(otherTokenUser.id);
+    await expect(
+      other.user.lookupDeliveryRegistrations({ activityTokens: [token] })
+    ).resolves.toEqual({
+      expo: null,
+      activity: [],
     });
-    const initial = snapshot.reconnectDelivery?.activity.find(row => row.token === token);
+    const {
+      activity: [initial],
+    } = await caller.user.lookupDeliveryRegistrations({ activityTokens: [token] });
     if (!initial) {
       throw new Error('Expected an activity registration version');
     }

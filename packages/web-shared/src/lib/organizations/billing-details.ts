@@ -1,7 +1,16 @@
 import type Stripe from 'stripe';
 import * as z from 'zod';
 
-/** Every tax ID type Stripe accepts, taken from its create-params union. */
+type StripeTaxIdCreateType = Stripe.TaxIdCreateParams.Type;
+
+/**
+ * Stripe's create-params union adds an open `OtherString` member, so a plain
+ * `satisfies readonly Stripe.TaxIdCreateParams.Type[]` accepts any string. This
+ * keeps only the literal members, making the check reject values Stripe does
+ * not name.
+ */
+type LiteralStripeTaxIdCreateType<T> = T extends string ? (string extends T ? never : T) : never;
+
 export const STRIPE_TAX_ID_TYPES = [
   'ad_nrt',
   'ae_trn',
@@ -111,7 +120,6 @@ export const STRIPE_TAX_ID_TYPES = [
   'tz_vat',
   'ua_vat',
   'ug_tin',
-  'unknown',
   'us_ein',
   'uy_ruc',
   'uz_tin',
@@ -121,7 +129,7 @@ export const STRIPE_TAX_ID_TYPES = [
   'za_vat',
   'zm_tin',
   'zw_tin',
-] as const satisfies readonly Stripe.TaxIdCreateParams['type'][];
+] as const satisfies readonly LiteralStripeTaxIdCreateType<StripeTaxIdCreateType>[];
 
 export const StripeTaxIdTypeSchema = z.enum(STRIPE_TAX_ID_TYPES);
 

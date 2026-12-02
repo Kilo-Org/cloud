@@ -4526,7 +4526,7 @@ test('the STS twins name the right STS for each target environment', () => {
  * production deploy and the production deploy token. Manual-only eligibility is separate from the
  * automatic list so staging and change detection keep their existing scope.
  */
-const PRODUCTION_MANUAL_ONLY_WORKERS = ['user-data-export'];
+const PRODUCTION_MANUAL_ONLY_WORKERS = ['kiloclaw', 'user-data-export'];
 
 /** The services directories deploy-workers.yml excludes from automatic deployment. */
 function excludedWorkerDirs() {
@@ -4859,6 +4859,7 @@ test('pinned Worker validation runs before mint and rejects invalid dispatch inp
 const ROUTE_ZONE_IDS = {
   'kiloapps.io': '9f7103cbcadbe93a052c120f231e8507',
   'kiloapps.ai': '1417bcc629d528e478b1da6615ea3799',
+  'kiloclaw.ai': '3edc43fcb932d0f7678af035a2dc1faf',
   'kilosessions.ai': '947a49e543b03ac79e48ac4d37159165',
   'kilousercontent.com': 'c37507f74abf24160449831e998a03cc',
 };
@@ -4868,7 +4869,15 @@ test('ci-deploy-cloud covers exactly the zones of production routes and custom d
     readFileSync(new URL('../services/sts/policy/ci-deploy-cloud.yaml', import.meta.url), 'utf8')
   );
   const [grant] = policy.dynamic;
-  const routes = deployableWorkers().flatMap(({ config }) => [
+  const configs = deployableWorkers().map(({ config }) => config);
+  for (const worker of PRODUCTION_MANUAL_ONLY_WORKERS) {
+    const source = readFileSync(
+      new URL(`../services/${worker}/wrangler.jsonc`, import.meta.url),
+      'utf8'
+    );
+    configs.push(JSON.parse(jsoncToJson(source)));
+  }
+  const routes = configs.flatMap(config => [
     ...(config.routes ?? []),
     ...(config.route === undefined ? [] : [config.route]),
   ]);

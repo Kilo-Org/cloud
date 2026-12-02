@@ -99,6 +99,7 @@ export async function handleRuntimeDelegation(
       maxLifetimeSeconds: UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
     });
     if (authorized === null) return oauthError('invalid_grant', 400);
+    if (authorized.outcome === 'pepper_unavailable') return temporarilyUnavailable();
     const claims = UtsAccessTokenClaimsSchema.parse({
       iss: deps.config.endpoints.issuer,
       aud: KILO_GATEWAY_AUDIENCE,

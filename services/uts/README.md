@@ -641,10 +641,11 @@ To rotate, publish the next generation and a new high-entropy value together as
 `<next generation>:<pepper>`. As `uts_owner`, call
 `uts.advance_runtime_delegation_pepper(environment, current_generation)` to activate it. This
 only increments the current generation and returns the new generation, or null if the expected
-generation is no longer current. The database refuses the old generation as soon as this change
-commits, even if an isolate still considers its old bundle fresh. Isolates with a mismatched
-generation cannot create delegations until they read the active bundle. Never replace the pepper
-without incrementing its generation.
+generation is no longer current. The database refuses delegations from the old generation as soon
+as this change commits. If the delegation is still valid but the isolate has the wrong generation
+loaded, renewal returns `503` with `Retry-After`. Isolates with a mismatched generation cannot
+create delegations until they read the active bundle. Never replace the pepper without
+incrementing its generation.
 
 ## Work-source exchange
 

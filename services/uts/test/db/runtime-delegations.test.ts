@@ -285,11 +285,13 @@ describe('Cloud Agent runtime delegation', () => {
   it('refuses renewal after a signing-key revocation has left the feed', async () => {
     const subjectKid = kid.replace('uts-token-05-', 'uts-token-04-');
     const { id } = await issue(undefined, subjectKid);
+    await owner.query('ALTER TABLE uts.revocations DISABLE TRIGGER revocations_stamp');
     await owner.query(
       `INSERT INTO uts.revocations (kind, subject_id, revoked_at, feed_expires_at)
        VALUES ('kid', $1, now() - interval '20 minutes', now() - interval '1 minute')`,
       [subjectKid]
     );
+    await owner.query('ALTER TABLE uts.revocations ENABLE TRIGGER revocations_stamp');
     await invalidGrant(await act(id));
     await owner.query('SELECT * FROM uts.maintain_oauth_rows()');
     const remaining = await owner.query(
@@ -300,9 +302,13 @@ describe('Cloud Agent runtime delegation', () => {
     await invalidGrant(await act(id));
   });
 
-  it('fences an isolate that still holds the old pepper as fresh after rotation', async () => {
+  it('retries a valid delegation on a mismatched isolate before and after activation', async () => {
     const { id } = await issue();
     expect((await act(id, { bundle: cachedBundle })).status).toBe(200);
+    const early = await act(id, { bundle: rotatedBundle });
+    expect(early.status).toBe(503);
+    expect(early.headers.get('Retry-After')).toBe('2');
+    expect(await early.json()).toEqual({ error: 'temporarily_unavailable' });
     try {
       const advance = 'SELECT uts.advance_runtime_delegation_pepper($1, 1) AS generation';
       expect((await owner.query(advance, [environment])).rows).toEqual([{ generation: 2 }]);
@@ -310,6 +316,10 @@ describe('Cloud Agent runtime delegation', () => {
       await invalidGrant(await act(id, { bundle: cachedBundle }));
       await invalidGrant(await act(id, { bundle: rotatedBundle }));
       const fresh = await issue(undefined, kid, rotatedBundle);
+      const late = await act(fresh.id, { bundle: cachedBundle });
+      expect(late.status).toBe(503);
+      expect(late.headers.get('Retry-After')).toBe('2');
+      expect(await late.json()).toEqual({ error: 'temporarily_unavailable' });
       expect((await act(fresh.id, { bundle: rotatedBundle })).status).toBe(200);
     } finally {
       await owner.query(
@@ -317,6 +327,17 @@ describe('Cloud Agent runtime delegation', () => {
         [environment]
       );
     }
+  });
+
+  it('does not retry a revoked parent grant on a mismatched isolate', async () => {
+    const { accountId, grantId, id } = await issue();
+    await owner.query("SELECT uts.end_grant('first_party', $1, 'user_revoke')", [grantId]);
+    await invalidGrant(await act(id, { bundle: rotatedBundle }));
+    const audit = await owner.query(
+      "SELECT id FROM uts.audit_events WHERE account_id = $1 AND event_type = 'ai.kilo.uts.token.exchanged'",
+      [accountId]
+    );
+    expect(audit.rowCount).toBe(1);
   });
 
   it.each(['delegation', 'caller'] as const)(

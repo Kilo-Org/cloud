@@ -22,14 +22,9 @@ function rule(provider: string, isOpenWeights: boolean, pattern: string): LabRul
 
 // Matched against the normalized id in order; the first match wins.
 const NAME_RULES: LabRule[] = [
-  rule(
-    'Kilo',
-    false,
-    String.raw`kilo-internal/|kilo-auto|${B}(kilo|kilocode)(-|$)|supernova|kopernik|hephaestus|${B}volta-`
-  ),
   rule('Xiaomi', true, String.raw`mimo|${B}mi-lite|${B}(hunter|healer)-alpha`),
   rule(
-    'stealth',
+    'Stealth',
     false,
     String.raw`giga-?potato|${B}sonic(-|$)|${B}sonoma-|${B}horizon-(alpha|beta)|${B}[a-z][a-z-]*-alpha(-|$)|${B}space-bunny|${B}glyph-cluster|bert-nebulon`
   ),
@@ -104,6 +99,10 @@ const NAME_RULES: LabRule[] = [
   rule('Reflection', true, String.raw`${B}beam-`),
   rule('Xiaohongshu', true, String.raw`${B}dots[.-]?\d|dots-studio|rednote`),
   rule('Thinking Machines', true, String.raw`${B}inkling`),
+
+  // Kilo-internal deployments of a lab's model match that lab above; the rest
+  // are unreleased models under codenames.
+  rule('Stealth', false, String.raw`kilo-internal/|supernova|kopernik|hephaestus|${B}volta-`),
 ];
 
 // Labs of model ids whose name no rule above recognizes, keyed by a path or
@@ -148,7 +147,6 @@ const VENDOR_LABS: Record<string, ModelLab> = {
   google: { provider: 'Google', isOpenWeights: false },
   inception: { provider: 'Inception', isOpenWeights: false },
   inclusionai: { provider: 'InclusionAI', isOpenWeights: true },
-  kilo: { provider: 'Kilo', isOpenWeights: false },
   kwaipilot: { provider: 'Kwaipilot', isOpenWeights: false },
   liquid: { provider: 'Liquid', isOpenWeights: true },
   meituan: { provider: 'Meituan', isOpenWeights: true },
@@ -166,7 +164,7 @@ const VENDOR_LABS: Record<string, ModelLab> = {
   perplexity: { provider: 'Perplexity', isOpenWeights: false },
   poolside: { provider: 'Poolside', isOpenWeights: false },
   qwen: { provider: 'Alibaba', isOpenWeights: true },
-  stealth: { provider: 'stealth', isOpenWeights: false },
+  stealth: { provider: 'Stealth', isOpenWeights: false },
   stepfun: { provider: 'StepFun', isOpenWeights: true },
   'stepfun-ai': { provider: 'StepFun', isOpenWeights: true },
   tencent: { provider: 'Tencent', isOpenWeights: true },

@@ -1286,6 +1286,7 @@ describe('cli-sessions-v2-router', () => {
       // positive limit and never falls back to the legacy unbounded scan.
       expect(fetchSessionMessagesPage).toHaveBeenCalledWith(sessionId, regularUser.id, {
         limit: 50,
+        budgetMs: expect.any(Number),
       });
     });
 

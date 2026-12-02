@@ -1,5 +1,6 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { expect, it, vi } from 'vitest';
+import { PERSONAL_DIFF_PENDING_MS } from '../../src/dos/SessionIngestDO';
 import type { Env } from '../../src/env';
 import { handleDirectIngestRequest } from '../../src/ingest/direct-ingest';
 import { queue } from '../../src/queue-consumer';
@@ -9,7 +10,7 @@ import { INGEST_CHUNK_MAX_ITEMS, MAX_INGEST_ITEM_BYTES } from '../../src/util/in
 const sessionId = (variant: string) => `ses_${variant.padEnd(26, '0')}`;
 const kiloUserId = 'fixture-personal-diff-owner';
 
-const policy = vi.hoisted(() => ({ hosted: false }));
+const policy = vi.hoisted(() => ({ hosted: false, revision: 'first', moveOnPublication: false }));
 vi.mock('@kilocode/db/client', () => {
   const select = () => {
     const chain = {
@@ -19,6 +20,7 @@ vi.mock('@kilocode/db/client', () => {
       limit: async () => [{ sessionId: sessionId('fixture') }],
       for: async () => [
         {
+          revision: policy.revision,
           cloudAgentSessionId: policy.hosted ? 'hosted' : null,
           cloudAgentSessionScopeId: null,
           cloudAgentWorktreeId: null,
@@ -29,7 +31,9 @@ vi.mock('@kilocode/db/client', () => {
   };
   const tx = {
     select,
-    insert: () => ({ values: () => ({ onConflictDoUpdate: async () => {} }) }),
+    insert: () => ({ values: () => ({ onConflictDoUpdate: async () => {
+      if (policy.moveOnPublication) policy.revision = 'moved';
+    } }) }),
   };
   return {
     getWorkerDb: () => ({
@@ -169,6 +173,42 @@ it('does not certify a hosted diff even when the scoped upload is personal', asy
     expect(await stub.readPersonalSessionDiff()).toBeNull();
   } finally {
     policy.hosted = false;
+  }
+});
+
+it('refuses a changed session revision after the scoped publication commits', async () => {
+  const id = sessionId('scoped-revision-race');
+  const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
+  policy.moveOnPublication = true;
+  try {
+    const received = await stub.ingestScoped(
+      [{ type: 'session_diff', data: [file] }], kiloUserId, id, 1, Date.now(), null, undefined, true
+    );
+    expect(received).toMatchObject({ accepted: false, reason: 'scope_changed' });
+    expect(await stub.readPersonalSessionDiff()).toBeNull();
+    expect(await stub.readSessionDiff()).not.toMatchObject({ kind: 'value', files: [file] });
+  } finally {
+    policy.moveOnPublication = false;
+    policy.revision = 'first';
+  }
+});
+
+it('keeps the certified final diff when an upload with more than one diff is delivered again', async () => {
+  const id = sessionId('multi-diff-replay');
+  const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
+  const upload = JSON.stringify({ data: [
+    { type: 'session_diff', orgId: null, data: [{ ...file, file: 'superseded.ts' }] },
+    { type: 'session_diff', orgId: null, data: [file] },
+  ] });
+  const ingestedAt = Date.now();
+  await deliverQueued(id, upload, ingestedAt);
+  expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'value', files: [file] });
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(ingestedAt + PERSONAL_DIFF_PENDING_MS + 1);
+  try {
+    await deliverQueued(id, upload, ingestedAt);
+    expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'value', files: [file] });
+  } finally {
+    clock.mockRestore();
   }
 });
 

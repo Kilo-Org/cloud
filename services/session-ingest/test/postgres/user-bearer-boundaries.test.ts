@@ -14,6 +14,7 @@ import { app } from '../../src/app';
 import { getSessionAccessCacheDO } from '../../src/dos/SessionAccessCacheDO';
 import type { Env } from '../../src/env';
 import { applyMetadataChanges } from '../../src/ingest/metadata';
+import { lockScopedUploadAccess } from '../../src/ingest/scoped-upload';
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class DurableObject {},
@@ -237,6 +238,20 @@ async function reclassify(id: string) {
     .set({ organization_id: orgId })
     .where(eq(cli_sessions_v2.session_id, id));
 }
+
+it('does not treat a tenant round trip as the same live publication revision', async () => {
+  const id = await seedSession();
+  const lock = () => client.db.transaction(tx => lockScopedUploadAccess(tx, userId, id, null));
+  const original = await lock();
+  if (!original) throw new Error('fixture could not acquire the personal session');
+  await reclassify(id);
+  expect(await lock()).toBe(false);
+  await client.db.update(cli_sessions_v2).set({ organization_id: null }).where(eq(cli_sessions_v2.session_id, id));
+  const moved = await lock();
+  if (!moved) throw new Error('fixture could not reacquire the personal session');
+  expect(moved.personalDiffEligible).toBe(true);
+  expect(moved.revision).not.toBe(original.revision);
+});
 
 async function publicIdOf(id: string): Promise<string | null | undefined> {
   const [row] = await client.db

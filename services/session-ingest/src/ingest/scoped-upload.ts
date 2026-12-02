@@ -8,7 +8,7 @@ import {
   parentOrganizationMembershipsTable,
   liveOrganizationCondition,
 } from '@kilocode/worker-utils/organization-membership';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { SessionDataItem } from '../types/session-sync';
 
 export async function lockScopedUploadAccess(
@@ -16,7 +16,7 @@ export async function lockScopedUploadAccess(
   kiloUserId: string,
   sessionId: string,
   organizationId: string | null
-): Promise<{ personalDiffEligible: boolean } | false> {
+): Promise<{ personalDiffEligible: boolean; revision: string } | false> {
   const [account] = await tx
     .select({ id: kilocode_users.id })
     .from(kilocode_users)
@@ -32,6 +32,7 @@ export async function lockScopedUploadAccess(
 
   const [session] = await tx
     .select({
+      revision: sql<string>`${cli_sessions_v2}.xmin::text`,
       cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
       cloudAgentSessionScopeId: cli_sessions_v2.cloud_agent_session_scope_id,
       cloudAgentWorktreeId: cli_sessions_v2.cloud_agent_worktree_id,
@@ -50,6 +51,7 @@ export async function lockScopedUploadAccess(
   if (!session) return false;
   if (organizationId === null) {
     return {
+      revision: session.revision,
       personalDiffEligible:
         session.cloudAgentSessionId === null &&
         session.cloudAgentSessionScopeId === null &&
@@ -58,7 +60,7 @@ export async function lockScopedUploadAccess(
   }
 
   const [direct] = await organizationAccessQuery(tx, { kiloUserId, organizationId }).for('share');
-  if (direct) return { personalDiffEligible: false };
+  if (direct) return { personalDiffEligible: false, revision: session.revision };
 
   const [inherited] = await tx
     .select({ id: parentOrganizationMembershipsTable.id })
@@ -74,7 +76,7 @@ export async function lockScopedUploadAccess(
     )
     .where(and(eq(organizations.id, organizationId), liveOrganizationCondition(organizations)))
     .for('share');
-  return inherited === undefined ? false : { personalDiffEligible: false };
+  return inherited === undefined ? false : { personalDiffEligible: false, revision: session.revision };
 }
 
 export function stripScopedUploadMutations(item: SessionDataItem): void {

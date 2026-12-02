@@ -1,10 +1,22 @@
 import { type NativePendingRequests, type StoredMessage } from '@kilocode/cloud-agent-sdk';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement, Fragment, type ReactNode, type Ref, useImperativeHandle } from 'react';
 import { afterEach, beforeEach, expect, vi } from 'vitest';
 import { act, type ReactTestInstance, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 import { NativeRemoteDemo } from './native-remote-demo';
 import { type NativeRemoteClient } from '@/lib/native-remote/use-native-inventory';
 import { useOpenPartDetail } from '@/components/agents/open-part-detail-context';
+import { type PersonalSessionDiff } from '@/lib/session-ingest-diff';
+
+const diffStoreRead = vi.hoisted(() => vi.fn<(sessionId: string) => Promise<PersonalSessionDiff>>());
+export { diffStoreRead };
+vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ utsUserId: 'fixture-account' }) }));
+vi.mock('@/lib/session-ingest-diff', () => ({
+  personalSessionDiffQuery: (userId: string, sessionId: string) => ({
+    queryKey: [userId, sessionId],
+    queryFn: () => diffStoreRead(sessionId),
+  }),
+}));
 
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('react-i18next', () => ({
@@ -79,11 +91,20 @@ export async function flush() {
   setTimeout(pending.resolve, 0);
   await pending.promise;
 }
-export async function mount(client: NativeRemoteClient, organizationID?: string) {
+export async function mount(
+  client: NativeRemoteClient,
+  organizationID?: string,
+  onViewChanges?: (id: string) => void
+) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const created: ReactTestRenderer[] = [];
   await act(async () => {
     created.push(
-      TestRenderer.create(<NativeRemoteDemo client={client} organizationID={organizationID} />)
+      TestRenderer.create(
+        <QueryClientProvider client={queryClient}>
+          <NativeRemoteDemo client={client} organizationID={organizationID} onViewChanges={onViewChanges} />
+        </QueryClientProvider>
+      )
     );
     await flush();
   });

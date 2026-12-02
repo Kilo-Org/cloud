@@ -15,6 +15,7 @@ import { type NativeRemoteSession } from '@/lib/native-remote/use-native-session
 import { REWRITTEN_INPUT_AUTO_CORRECT } from '@/lib/input-suggestions';
 import { NativeRemoteQuestion } from './native-remote-question';
 import { NativeRemoteMessages } from './native-remote-lists';
+import { PersonalSessionChangesAction } from './personal-session-changes-action';
 
 const connectionKeys = {
   connecting: 'common.starting',
@@ -46,15 +47,7 @@ export function NativeRemoteTranscript({
         {sessionID}
       </Text>
       {onViewChanges ? (
-        <Button
-          variant="outline"
-          testID="native-remote-view-changes"
-          onPress={() => {
-            onViewChanges(sessionID);
-          }}
-        >
-          <Text>{t('agentChat.sessionChanges.viewChanges')}</Text>
-        </Button>
+        <PersonalSessionChangesAction sessionId={sessionID} onViewChanges={onViewChanges} />
       ) : null}
       <Text accessibilityLiveRegion="polite" variant="muted">
         {t('nativeRemote.status', {

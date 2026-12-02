@@ -1,5 +1,6 @@
 import { CONTROL_PLANE_DEADLINE_MS, withDeadline } from '@kilocode/event-service';
 import { type SessionDiffFile, sessionDiffReadSchema } from '@kilocode/session-ingest-contracts';
+import { queryOptions } from '@tanstack/react-query';
 import { fetch } from 'expo/fetch';
 import { z } from 'zod';
 
@@ -18,6 +19,14 @@ const sessionDiffResponseSchema = z.object({
   kiloSessionId: z.string(),
   diff: sessionDiffReadSchema,
 });
+
+export function personalSessionDiffQuery(userId: string | undefined, sessionId: string) {
+  return queryOptions({
+    queryKey: ['session-changes', 'session-ingest-diff', userId, sessionId] as const,
+    queryFn: ({ signal }) => fetchPersonalSessionDiff(sessionId, signal),
+    enabled: userId !== undefined,
+  });
+}
 
 export function fetchPersonalSessionDiff(
   sessionId: string,

@@ -186,10 +186,10 @@ async function ingestStagedSessionItems(
   );
 
   if (parseError) {
-    await chunker.publishPersonalDiff(false);
     throw new MalformedIngestPayloadError(msg.r2Key, parseError, chunker.hasReplayableDiffs());
   }
 
+  await chunker.stageFinalDiff();
   // Handle any remaining items not flushed yet.
   await chunker.flushChunkToSessionDO();
   await chunker.publishPersonalDiff(complete);
@@ -350,6 +350,7 @@ function createIngestChunker(
   let eligible = observeStructure;
   let candidate: { receipt: string; version: string } | undefined;
   let itemIndex = 0;
+  let finalDiff: { item: Extract<SessionDataItem, { type: 'session_diff' }>; index: number } | undefined;
   let replayableDiffs = false;
 
   const flushChunkToSessionDO = async (): Promise<void> => {
@@ -420,6 +421,14 @@ function createIngestChunker(
     } else {
       stripScopedUploadMutations(item);
     }
+    if (item.type === 'session_diff') {
+      finalDiff = { item, index };
+      return true;
+    }
+    return stageItem(item, index);
+  };
+
+  const stageItem = async (item: SessionDataItem, index: number): Promise<boolean> => {
     const { item_id } = getItemIdentity(item);
 
     const itemDataJson = JSON.stringify(item.data);
@@ -531,6 +540,13 @@ function createIngestChunker(
 
   return {
     stage,
+    stageFinalDiff: async () => {
+      if (accepted && finalDiff) {
+        const { item, index } = finalDiff;
+        finalDiff = undefined;
+        await stageItem(item, index);
+      }
+    },
     flushChunkToSessionDO,
     publishPersonalDiff,
     wasAccepted: () => accepted,

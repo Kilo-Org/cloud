@@ -10,7 +10,7 @@ import { useTranslation } from 'react-i18next';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { useAuth } from '@/lib/auth/auth-context';
 import { parseCloudAgentSessionId, parseOrganizationScope } from '@/lib/cloud-agent-scope';
-import { fetchPersonalSessionDiff } from '@/lib/session-ingest-diff';
+import { personalSessionDiffQuery } from '@/lib/session-ingest-diff';
 import { sessionDiffFileToPrReviewFile } from '@/lib/session-changes';
 import { type SessionChangesSnapshot } from '@/lib/session-changes-review';
 import { trpcClient, useTRPC } from '@/lib/trpc';
@@ -84,11 +84,7 @@ export function useSessionChangesData(sessionId: string) {
   });
   const snapshot = changesQuery.data?.snapshot ?? null;
 
-  const legacyDiffQuery = useQuery({
-    queryKey: ['session-changes', 'session-ingest-diff', utsUserId, sessionId] as const,
-    queryFn: ({ signal }) => fetchPersonalSessionDiff(sessionId, signal),
-    enabled: personalDiffAvailable,
-  });
+  const legacyDiffQuery = useQuery(personalSessionDiffQuery(utsUserId, sessionId));
 
   const refreshMutation = useMutation({
     mutationFn: () => {

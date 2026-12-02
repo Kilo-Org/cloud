@@ -415,6 +415,11 @@ describe('queue', () => {
         { waitUntil: vi.fn() } as unknown as ExecutionContext
       );
       expect(ack).toHaveBeenCalledOnce();
+      if (variant === 'truncated') {
+        expect(ingest).not.toHaveBeenCalled();
+        expect(publishPersonalDiff).not.toHaveBeenCalled();
+        return;
+      }
       if (variant !== 'late-org' && variant !== 'extractor-skip') {
         expect(ingest.mock.calls[0]?.[6]).toEqual({ uploadKey: 'staging/diff' });
       }
@@ -426,7 +431,7 @@ describe('queue', () => {
           receipt.receipt,
           receipt.version
         );
-      } else if (variant === 'truncated' || variant === 'extractor-skip') {
+      } else if (variant === 'extractor-skip') {
         expect(publishPersonalDiff).toHaveBeenCalledExactlyOnceWith(receipt.receipt, null);
       } else {
         expect(publishPersonalDiff).not.toHaveBeenCalled();

@@ -39,7 +39,7 @@ export type GitAssertionEnv = InternalReceiverEnv & {
 type Admission =
   | { kind: 'legacy' }
   | { kind: 'sts'; actor: GitAssertionActor; bytes: Uint8Array<ArrayBuffer> }
-  | { kind: 'uts'; actor: GitAssertionActor }
+  | { kind: 'uts'; actor: GitAssertionActor; expiresAt: number }
   | { kind: 'refused'; response: Response };
 
 const routes = new Map(
@@ -147,7 +147,11 @@ export async function admitGitAssertion(
     )
       return refused(401, 'unauthorized');
     observeInternalAuth('git-token-service', route.label, 'sts', workload);
-    return { kind: 'uts', actor: { kiloUserId: decision.caller.userId } };
+    return {
+      kind: 'uts',
+      actor: { kiloUserId: decision.caller.userId },
+      expiresAt: decision.claims.exp,
+    };
   }
 
   const environment = StsEnvironmentSchema.safeParse(env.STS_ENVIRONMENT);

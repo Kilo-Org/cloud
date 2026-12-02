@@ -569,6 +569,26 @@ it('requires both scoped STS workload and a live UTS browser actor before discon
     disconnectStoredGitHubUserAuthorization(userId, expected, session)
   ).rejects.toThrow();
   expect(sent).toHaveLength(1);
+
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        jest.spyOn(Date, 'now').mockReturnValue(claims.exp * 1000);
+        controller.enqueue(new TextEncoder().encode(JSON.stringify(expected)));
+        controller.close();
+      },
+    },
+    { highWaterMark: 0 }
+  );
+  const init: RequestInit & { duplex: 'half' } = {
+    method: 'POST',
+    headers: captured,
+    body,
+    duplex: 'half',
+  };
+  const expired = await worker.fetch(new Request(`${origin}${disconnect}`, init), env);
+  expect(expired.status).toBe(401);
+  expect(expired.headers.get('Cache-Control')).toBe('no-store');
   expect(mockDisconnect).not.toHaveBeenCalled();
 });
 

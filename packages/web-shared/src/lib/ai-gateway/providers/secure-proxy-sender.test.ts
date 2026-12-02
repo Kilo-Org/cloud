@@ -184,20 +184,17 @@ describe('secureProxyCredential', () => {
     ['unset', undefined],
     ['invalid', 'https://secure-proxy.example.com/api/proxy'],
     ['foreign', 'https://other-proxy.example.com'],
-  ])(
-    'refuses an %s expected origin without minting',
-    async (_name, origin) => {
-      jest.spyOn(console, 'warn').mockImplementation(() => {});
-      mockConfig.expectedOrigin = origin;
-      await expect(
-        secureProxyCredential({
-          proxyUrl: PROXY_URL,
-          runtime: PRODUCTION,
-        })
-      ).resolves.toEqual({ kind: 'unavailable', reason: 'proxy_origin_mismatch' });
-      expect(mintedToken).not.toHaveBeenCalled();
-    }
-  );
+  ])('refuses an %s expected origin without minting', async (_name, origin) => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    mockConfig.expectedOrigin = origin;
+    await expect(
+      secureProxyCredential({
+        proxyUrl: PROXY_URL,
+        runtime: PRODUCTION,
+      })
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'proxy_origin_mismatch' });
+    expect(mintedToken).not.toHaveBeenCalled();
+  });
 
   it('refuses a proxy URL of another origin than the expected one', async () => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});

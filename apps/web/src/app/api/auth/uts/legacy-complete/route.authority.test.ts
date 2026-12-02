@@ -233,7 +233,7 @@ test.each([true, false])(
     jest.mocked(readBrowserContinuation).mockResolvedValue(chatGptProof);
     jest
       .mocked(getBrowserSessionState)
-      .mockResolvedValue({ status: 'signed_in', family: 'uts', expires: '2099-01-01T00:00:00Z' });
+      .mockResolvedValue({ status: 'signed_in', family: 'uts', expires: '2099-01-01T00:00:00Z', isNewUser: false });
     jest.mocked(getUserFromAuth).mockResolvedValue({
       user: matches ? account : { ...account, id: 'different-fixture' },
       browserSessionFamily: 'uts',
@@ -337,6 +337,7 @@ test.each([true, false])(
       status: 'signed_in',
       family: 'uts',
       expires: '2099-01-01T00:00:00.000Z',
+      isNewUser: false,
     });
     jest.mocked(getUserFromAuth).mockResolvedValue({
       user: same ? account : { ...account, id: 'other-account-fixture' },

@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
-import { ServiceSenderCredentialError } from '@kilocode/web-shared/lib/service-sender-auth';
 import type * as SessionIngestClient from './session-ingest-client';
 
 // `invalidateOrganizationSessionAccess` under `SESSION_INGEST_SENDER_AUTH`: the real switch, the
@@ -42,7 +41,21 @@ async function credentialFailure(outcome: Promise<unknown>) {
   try {
     await outcome;
   } catch (error) {
-    if (error instanceof ServiceSenderCredentialError) return error.failure;
+    // The class identity differs across jest module registries; the error name
+    // and its typed failure payload are the contract under test.
+    if (error instanceof Error && error.name === 'ServiceSenderCredentialError') {
+      const failure: unknown = 'failure' in error ? error.failure : null;
+      if (
+        typeof failure === 'object' &&
+        failure !== null &&
+        'kind' in failure &&
+        (failure.kind === 'refused' || failure.kind === 'unavailable') &&
+        'reason' in failure &&
+        typeof failure.reason === 'string'
+      ) {
+        return { kind: failure.kind, reason: failure.reason };
+      }
+    }
     throw error;
   }
   throw new Error('expected a credential failure');

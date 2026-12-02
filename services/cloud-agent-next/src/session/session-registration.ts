@@ -70,7 +70,7 @@ import {
   RuntimeAuthorizationRevokedError,
   sealRuntimeAuthorization,
 } from '@kilocode/worker-utils/runtime-authorization';
-import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
+import { resolveRuntimeEnvironment, runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
 
 import { agentSandboxProviderSchema, type Env, type SandboxId } from '../types.js';
 import {
@@ -124,7 +124,6 @@ import { assertKiloModelAvailable } from '../model-validation.js';
 import { modelValidationAudience } from '../model-validation-audience.js';
 import { BOT_SESSION_ID, authorizeBotSession, botDependencyUnavailable, botGrantDenied, type BotWorkGrant } from '../bot-work-grant.js';
 import { dispatchedKilocodeModelId } from '../persistence/model-utils.js';
-import { runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { initialAdmissionFailure } from './admission-failure.js';
 import { logRuntimeAuthorizationDiagnostic } from './runtime-authorization-diagnostics.js';
 import { runtimeAuthorizationLifetime } from './runtime-authorization-lifetime.js';
@@ -1035,6 +1034,7 @@ async function filterUnavailableBuiltinAgentModels(
   builtinAgents: RuntimeBuiltinAgents | undefined,
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
+  sessionId: string,
   runtimeAuthorization: NewSessionAllocation['runtimeAuthorization']
 ): Promise<RuntimeBuiltinAgents | undefined> {
   if (builtinAgents === undefined) return undefined;
@@ -1052,7 +1052,8 @@ async function filterUnavailableBuiltinAgentModels(
       }
       let validation = availability.get(model);
       if (!validation) {
-        validation = assertKiloModelAvailable({
+        const grant = ctx.botWorkGrant;
+        const check = grant ? authorizeBotSession({ env: ctx.env, ctx: ctx.executionCtx, binding: grant.binding, sessionId, phase: 'prepare', modelId: dispatchedKilocodeModelId(model) ?? model }) : assertKiloModelAvailable({
           env: ctx.env,
           ctx: ctx.executionCtx,
           submittedModel: model,
@@ -1065,7 +1066,8 @@ async function filterUnavailableBuiltinAgentModels(
           originalOrganizationId: organizationId,
           createdOnPlatform: input.options?.createdOnPlatform,
           procedure: 'builtin_agent_model_validation',
-        }).then(
+        });
+        validation = check.then(
           () => true,
           (error: unknown) => {
             logger
@@ -1153,9 +1155,10 @@ async function allocateNewSession(
     const grant = ctx.botWorkGrant;
     await authorizeBotSession({ env: ctx.env, ctx: ctx.executionCtx, binding: grant.binding, sessionId, phase: 'prepare', modelId });
     const lifetime = runtimeAuthorizationLifetime(ctx.env).lifetimeMs ?? runtimeAuthorizationMaximumLifetimeMs('cloud-agent-next');
+    const reservation = { binding: grant.binding, sessionId, deadline: Math.floor((Date.now() + lifetime) / 1000) };
     const result = await withDORetry(
       () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
-      stub => stub.reserveBotRuntime({ binding: grant.binding, sessionId, deadline: Math.floor((Date.now() + lifetime) / 1000) }, grant.token),
+      async stub => await stub.reserveBotRuntime(reservation, grant.token),
       'reserveBotRuntime'
     );
     if (result.kind === 'denied') throw botGrantDenied();
@@ -1194,6 +1197,7 @@ async function allocateNewSession(
     input.profile?.resolved?.builtinAgents,
     input,
     ctx,
+    cloudAgentSessionId,
     runtimeAuthorization
   );
 
@@ -1647,7 +1651,7 @@ function buildSessionRegistrationCommand(
       sessionId: allocation.cloudAgentSessionId,
       userId: ctx.userId,
       orgId: input.options?.kilocodeOrganizationId,
-      botId: ctx.botId,
+      botId: ctx.botWorkGrant?.binding.purpose ?? ctx.botId,
       createdOnPlatform: input.options?.createdOnPlatform,
       billingOrigin: options?.billingOrigin,
     },
@@ -2956,6 +2960,7 @@ async function resumeAllocatedSession(
     input.profile?.resolved?.builtinAgents,
     input,
     ctx,
+    allocation.cloudAgentSessionId,
     allocation.runtimeAuthorization
   );
   const billingOrigin = { billingOrigin: options.billingOrigin };

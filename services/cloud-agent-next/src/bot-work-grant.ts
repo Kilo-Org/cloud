@@ -3,6 +3,7 @@ import { decodeJwt } from 'jose';
 import { z } from 'zod';
 import {
   feedReaderSources,
+  resourceOriginOf,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   TokenExchangeResponseSchema,
@@ -71,9 +72,12 @@ function verifierFor(env: Env, audience: string): Verifier<false> {
   const cached = verifiers.get(key);
   if (cached) return cached;
   const sources = feedReaderSources(env.UTS_FEED);
+  const resourceOrigin = resourceOriginOf(environment, audience);
+  if (resourceOrigin === null) throw botDependencyUnavailable();
   const verifier = createVerifier({
     audience,
     environment,
+    resourceMetadataUrl: `${resourceOrigin}/.well-known/oauth-protected-resource`,
     uts: {
       issuer: UTS_ENDPOINTS[environment].issuer,
       jwks: sources.jwks,
@@ -182,7 +186,8 @@ export async function authorizeBotSession(input: {
   const url = new URL('/api/internal/work-grants/authorize-cloud-agent-bot', env.KILOCODE_BACKEND_BASE_URL ?? DEFAULT_BACKEND_URL);
   const development = env.ENVIRONMENT === 'development' &&
     url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-  if ((!development && !WEB_PRODUCTION_ORIGINS.includes(url.origin)) || url.username || url.password) {
+  const production = env.ENVIRONMENT === 'production' && WEB_PRODUCTION_ORIGINS.includes(url.origin);
+  if ((!development && !production) || url.username || url.password) {
     throw botDependencyUnavailable();
   }
   const response = await post(env, input.ctx, url, 'web', 'web:cloud-agent-bot.authorize', {
@@ -261,6 +266,7 @@ export async function requestBotRuntime(input: {
     parsed.data.target !== reservation.sessionId ||
     parsed.data.sub !== reservation.binding.subject ||
     (parsed.data.org ?? null) !== reservation.binding.organizationId ||
+    parsed.data.exp <= Math.floor(Date.now() / 1000) ||
     parsed.data.exp > reservation.deadline
   ) throw botDependencyUnavailable();
   return { delegationId, token: envelope.data.access_token, expiresAt: parsed.data.exp, state: 'active' };

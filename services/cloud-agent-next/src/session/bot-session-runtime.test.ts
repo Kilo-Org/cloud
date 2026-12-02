@@ -24,13 +24,13 @@ const session = vi.hoisted(() => ({
   send: vi.fn(),
 }));
 
-vi.mock('../internal-service-auth.js', async importOriginal => ({
-  ...(await importOriginal<typeof import('../internal-service-auth.js')>()),
+vi.mock(import('../internal-service-auth.js'), async importOriginal => ({
+  ...(await importOriginal()),
   verifyServiceToken: async (_env: Env, credential: string | null) =>
     credential === 'Bearer web-fixture' ? { ok: true, workload: 'web' } : { ok: false, status: 401, reason: 'invalid' },
 }));
-vi.mock('@kilocode/worker-utils/sts-sender', async importOriginal => ({
-  ...(await importOriginal<typeof import('@kilocode/worker-utils/sts-sender')>()),
+vi.mock(import('@kilocode/worker-utils/sts-sender'), async importOriginal => ({
+  ...(await importOriginal()),
   readStsToken: async (_binding: unknown, request: { scope: string }) => ({ kind: 'token', token: `fixture-${request.scope}` }),
 }));
 vi.mock('../router/handlers/session-creation-preflight.js', () => ({
@@ -57,11 +57,12 @@ vi.mock('../sandbox-session/session-stub.js', () => ({
     send: session.send,
   }),
 }));
-vi.mock('../session-identity.js', async importOriginal => ({
-  ...(await importOriginal<typeof import('../session-identity.js')>()),
+vi.mock(import('../session-identity.js'), async importOriginal => ({
+  ...(await importOriginal()),
   generateSessionId: () => sessionId,
 }));
-vi.mock('../sandbox-placement.js', () => ({
+vi.mock(import('../sandbox-placement.js'), async importOriginal => ({
+  ...(await importOriginal()),
   selectControlPlaneSandbox: async () => ({ sandboxId: `sbx-${'a'.repeat(48)}`, provider: 'cloudflare-containers', sandboxKind: 'isolated' }),
 }));
 vi.mock('../telemetry/session-reports.js', () => ({
@@ -191,7 +192,7 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
     const token = await launchToken();
     const prepared = await request('prepareSession', token, prepareBody);
     expect(prepared.status).toBe(200);
-    expect(JSON.stringify([...stored.values()])).not.toContain(token);
+    expect(JSON.stringify([session.metadata, ...stored.values()]).includes(token)).toBe(false);
     const started = await request('initiateFromKilocodeSessionV2', token, { cloudAgentSessionId: sessionId });
     expect(started.status).toBe(200);
     await expect(started.json()).resolves.toMatchObject({ result: { data: { streamUrl: `/stream?cloudAgentSessionId=${sessionId}` } } });

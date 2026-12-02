@@ -1546,7 +1546,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     if (hasBotRuntimeAuthorization(metadata)) {
       const bot = await this.botRuntime.read();
-      if (!bot || bot.reservation.binding.subject !== metadata.identity.userId ||
+      if (!bot || metadata.identity.sessionId !== this.sessionId || bot.reservation.binding.subject !== metadata.identity.userId ||
         bot.reservation.binding.organizationId !== (metadata.identity.orgId ?? null) ||
         bot.lease.state !== 'active' || bot.lease.token !== metadata.auth.kilocodeToken ||
         runtimeAuthorizationSeal !== undefined) {

@@ -1521,6 +1521,12 @@ describe('database URL grants of the shipped policies (decision D67)', () => {
   );
 });
 
+const WORKFLOW_EXCHANGE_WORKERS = [
+  'cloudflare-webhook-agent-ingest',
+  'kilo-code-review-worker',
+  'security-auto-analysis',
+];
+
 describe('phase 2 C1 grants of the shipped policies', () => {
   /**
    * Each phase 2 C1 scope and its exact senders, as documented in scopes.ts.
@@ -1590,7 +1596,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'ai-attribution:admin.read': ['web'],
     'ai-attribution:admin.write': ['web'],
   };
-  /** The Workers that send C1 tokens over a production-only worker binding and hold no other grant. */
+  /** The Workers that send C1 tokens over a production-only worker binding. */
   const ACTIVATED = [
     'container-usage-meter',
     'cloudflare-scim-sync',
@@ -1719,6 +1725,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       const own = Object.entries(SENDERS)
         .filter(([, senders]) => senders.includes(workload))
         .map(([scope]) => scope);
+      if (WORKFLOW_EXCHANGE_WORKERS.includes(workload)) own.push('uts:token-exchange');
       expect(policyFor('production', workload)?.scopes).toEqual(own);
     }
   });
@@ -1783,6 +1790,22 @@ describe('the shipped kilo-mcp policy', () => {
     });
     expect(policyFor('staging', 'kilo-mcp')).toBeNull();
   });
+
+  it.each(STS_ENVIRONMENTS)(
+    'admits exchange only from the exact enrolled Workers in %s',
+    environment => {
+      const exchangeCallers = policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes('uts:token-exchange'));
+      expect(exchangeCallers.map(policy => policy.workload).sort()).toEqual(
+        environment === 'production' ? [...WORKFLOW_EXCHANGE_WORKERS, 'kilo-mcp'].sort() : []
+      );
+      for (const policy of exchangeCallers) {
+        expect(policy.identity).toEqual({ kind: 'worker-binding' });
+        expect(policy.audiences).toContain('uts');
+      }
+    }
+  );
 });
 
 describe('UTS account grants of the shipped web policy (D151)', () => {

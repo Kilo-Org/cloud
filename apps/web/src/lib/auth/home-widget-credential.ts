@@ -177,5 +177,9 @@ export async function authenticateHomeWidget(
     unauthorized();
   }
   await assertCurrentPrincipal(claims);
-  return { userId: claims.widgetUserId, organizationId: claims.organizationId };
+  return {
+    userId: claims.widgetUserId,
+    organizationId: claims.organizationId,
+    grantId: null,
+  };
 }

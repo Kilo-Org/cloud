@@ -1,61 +1,84 @@
 import { NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
+import { and, eq } from 'drizzle-orm';
 import {
   buildHomeWidgetData,
   buildHomeWidgetPresentation,
   homeWidgetRefreshAt,
 } from '@kilocode/app-shared/home-widget';
+import { user_activity_tokens, type User } from '@kilocode/db/schema';
+import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { authenticateHomeWidget } from '@/lib/auth/home-widget-credential';
 import { buildHomeWidgetResponseForUser } from '@/lib/glanceable-agents-snapshot-server';
 import { GET } from '@/app/api/mobile/widgets/route';
 import { POST } from '@/app/api/mobile/widgets/push-token/route';
-import { db } from '@kilocode/web-shared/lib/drizzle';
 
 jest.mock('@/lib/auth/home-widget-credential', () => ({ authenticateHomeWidget: jest.fn() }));
 jest.mock('@/lib/glanceable-agents-snapshot-server', () => ({
   buildHomeWidgetResponseForUser: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
-  db: { insert: jest.fn(), delete: jest.fn() },
-}));
-
-type MockDb = { insert: jest.Mock; delete: jest.Mock };
-const mockDb = db as unknown as MockDb;
 
 const token = 'ab'.repeat(32);
-const principal = {
-  userId: 'oauth/widget-user',
-  organizationId: '11111111-1111-4111-8111-111111111111',
-};
+const grant = '11111111-1111-4111-8111-111111111111';
+const otherGrant = '22222222-2222-4222-8222-222222222222';
 const auth = jest.mocked(authenticateHomeWidget);
 const source = jest.mocked(buildHomeWidgetResponseForUser);
-const values = jest.fn();
-const conflict = jest.fn();
-const returning = jest.fn();
-const where = jest.fn();
 
-beforeEach(() => {
+let user: User;
+let otherUser: User;
+
+function identify(as: User, grantId: string | null): void {
+  auth.mockResolvedValue({ userId: as.id, organizationId: null, grantId });
+}
+
+beforeEach(async () => {
   jest.clearAllMocks();
-  auth.mockResolvedValue(principal);
-  const data = buildHomeWidgetData({ ...principal, now: Date.now(), sessions: [] });
+  user = await insertTestUser();
+  otherUser = await insertTestUser();
+  identify(user, grant);
+  const data = buildHomeWidgetData({ userId: user.id, now: Date.now(), sessions: [] });
   source.mockResolvedValue({
     ...data,
     home: buildHomeWidgetPresentation(data, Date.now()),
     refreshAt: homeWidgetRefreshAt(data, Date.now()),
   });
-  returning.mockResolvedValue([{ id: 'widget-row' }]);
-  conflict.mockReturnValue({ returning });
-  values.mockReturnValue({ onConflictDoUpdate: conflict });
-  mockDb.insert.mockReturnValue({ values });
-  where.mockResolvedValue(undefined);
-  mockDb.delete.mockReturnValue({ where });
 });
+
+afterEach(cleanupDbForTest);
 
 function post(body: unknown): NextRequest {
   return new NextRequest('https://example.test/api/mobile/widgets/push-token', {
     method: 'POST',
-    headers: { Authorization: 'Bearer dedicated-widget-token' },
+    headers: { Authorization: 'Bearer widget-test' },
     body: JSON.stringify(body),
+  });
+}
+
+function widgetRows(rowToken: string) {
+  return db
+    .select()
+    .from(user_activity_tokens)
+    .where(
+      and(
+        eq(user_activity_tokens.token, rowToken),
+        eq(user_activity_tokens.kind, 'ios_widget')
+      )
+    );
+}
+
+async function insertWidgetRow(values: {
+  token: string;
+  userId: string;
+  grantId: string | null;
+}): Promise<void> {
+  await db.insert(user_activity_tokens).values({
+    token: values.token,
+    user_id: values.userId,
+    organization_id: null,
+    kind: 'ios_widget',
+    platform: 'ios',
+    grant_id: values.grantId,
   });
 }
 
@@ -64,12 +87,15 @@ describe('dedicated native widget routes', () => {
     const request = new NextRequest(
       'https://example.test/api/mobile/widgets?organizationId=foreign',
       {
-        headers: { Authorization: 'Bearer dedicated-widget-token' },
+        headers: { Authorization: 'Bearer widget-test' },
       }
     );
     const response = await GET(request);
     expect(auth).toHaveBeenCalledWith(request.headers);
-    expect(source).toHaveBeenCalledWith(principal, expect.any(AbortSignal));
+    expect(source).toHaveBeenCalledWith(
+      { userId: user.id, organizationId: null, grantId: grant },
+      expect.any(AbortSignal)
+    );
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toContain('no-store');
     expect(await response.json()).toMatchObject({
@@ -85,31 +111,80 @@ describe('dedicated native widget routes', () => {
     );
     expect((await POST(post({ token, enabled: true }))).status).toBe(401);
     expect(source).not.toHaveBeenCalled();
-    expect(db.insert).not.toHaveBeenCalled();
+    expect(await widgetRows(token)).toEqual([]);
   });
 
-  it('binds the installation token to the current credential without changing Live Activity rows', async () => {
+  it('binds the installation token to the registering grant', async () => {
     const response = await POST(post({ token, enabled: true }));
     expect(response.status).toBe(200);
-    expect(values).toHaveBeenCalledWith({
-      token,
-      user_id: principal.userId,
-      organization_id: principal.organizationId,
-      kind: 'ios_widget',
-      platform: 'ios',
-    });
-    expect(conflict.mock.calls[0]?.[0]).toMatchObject({ set: { user_id: principal.userId } });
     expect((await response.json()).success).toBe(true);
     expect(response.headers.get('Cache-Control')).toContain('no-store');
-    returning.mockResolvedValue([]);
-    expect((await POST(post({ token, enabled: true }))).status).toBe(409);
+    expect(await widgetRows(token)).toEqual([
+      expect.objectContaining({
+        token,
+        user_id: user.id,
+        organization_id: null,
+        grant_id: grant,
+        kind: 'ios_widget',
+        platform: 'ios',
+      }),
+    ]);
   });
 
-  it('unregisters idempotently without touching Live Activity registration', async () => {
+  it('replaces the installation rows bound to any other grant when a new grant registers', async () => {
+    await insertWidgetRow({ token, userId: otherUser.id, grantId: otherGrant });
+    identify(user, grant);
+
+    expect((await POST(post({ token, enabled: true }))).status).toBe(200);
+
+    expect(await widgetRows(token)).toEqual([
+      expect.objectContaining({ user_id: user.id, grant_id: grant }),
+    ]);
+  });
+
+  it('keeps a legacy row working and lets a later grant take it over', async () => {
+    identify(user, null);
+    expect((await POST(post({ token, enabled: true }))).status).toBe(200);
+    expect((await widgetRows(token)).map(row => row.grant_id)).toEqual([null]);
+
+    identify(user, grant);
+    expect((await POST(post({ token, enabled: true }))).status).toBe(200);
+    expect((await widgetRows(token)).map(row => row.grant_id)).toEqual([grant]);
+  });
+
+  it('refuses to claim a row of another kind for the installation', async () => {
+    await db.insert(user_activity_tokens).values({
+      token,
+      user_id: user.id,
+      organization_id: null,
+      kind: 'ios_activity',
+      platform: 'ios',
+    });
+    expect((await POST(post({ token, enabled: true }))).status).toBe(409);
+    expect(
+      (await db.select().from(user_activity_tokens).where(eq(user_activity_tokens.token, token))).map(
+        row => row.kind
+      )
+    ).toEqual(['ios_activity']);
+  });
+
+  it('unregisters only the rows the same grant registered', async () => {
+    const otherToken = 'cd'.repeat(32);
+    await insertWidgetRow({ token, userId: user.id, grantId: grant });
+    await insertWidgetRow({ token: otherToken, userId: user.id, grantId: otherGrant });
+
+    identify(user, grant);
     expect((await POST(post({ token, enabled: false }))).status).toBe(200);
-    expect(mockDb.delete).toHaveBeenCalledTimes(1);
-    expect(where).toHaveBeenCalledTimes(1);
-    expect(db.insert).not.toHaveBeenCalled();
+    expect(await widgetRows(token)).toEqual([]);
+    expect((await widgetRows(otherToken)).map(row => row.grant_id)).toEqual([otherGrant]);
+  });
+
+  it('never unregisters grant-bound rows through a legacy credential', async () => {
+    await insertWidgetRow({ token, userId: user.id, grantId: grant });
+
+    identify(user, null);
+    expect((await POST(post({ token, enabled: false }))).status).toBe(200);
+    expect((await widgetRows(token)).map(row => row.grant_id)).toEqual([grant]);
   });
 
   it('refuses client-controlled org/kind changes and malformed token payloads', async () => {
@@ -120,6 +195,6 @@ describe('dedicated native widget routes', () => {
     ]) {
       expect((await POST(post(body))).status).toBe(400);
     }
-    expect(db.insert).not.toHaveBeenCalled();
+    expect(await widgetRows(token)).toEqual([]);
   });
 });

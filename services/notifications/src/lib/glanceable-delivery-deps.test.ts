@@ -8,7 +8,7 @@ import { sendWidgetApns } from './apns-widget';
 import type * as ApnsWidgetModule from './apns-widget';
 import { sendPushNotifications, type ExpoPushMessage } from './expo-push';
 import type * as ExpoPushModule from './expo-push';
-import { glanceableDeliveryDeps } from './glanceable-delivery-deps';
+import { glanceableDeliveryDeps, selectWidgetTargets } from './glanceable-delivery-deps';
 import type { AndroidSessionSend, SessionCardSend } from './session-card-delivery';
 
 // Registration reads find no row unless a test sets `fakeDb.rows`; only the
@@ -191,5 +191,67 @@ describe('glanceableDeliveryDeps activity token cleanup', () => {
       fakeDb.rows = [];
       fakeDb.deleteError = undefined;
     }
+  });
+});
+
+describe('selectWidgetTargets', () => {
+  it('keeps only the newest grant-bound row of an installation', () => {
+    const rows = [
+      { token: 'widget-token', grant_id: 'old-grant', updated_at: '2026-11-28T00:00:01.000Z' },
+      { token: 'widget-token', grant_id: 'new-grant', updated_at: '2026-11-28T00:00:02.000Z' },
+    ];
+    expect(selectWidgetTargets(rows)).toEqual([rows[1]]);
+  });
+
+  it('keeps a legacy row that no grant bound', () => {
+    const rows = [
+      { token: 'legacy-token', grant_id: null, updated_at: '2026-11-28T00:00:01.000Z' },
+    ];
+    expect(selectWidgetTargets(rows)).toEqual(rows);
+  });
+
+  it('never delivers a legacy row beside a grant-bound row', () => {
+    const rows = [
+      { token: 'widget-token', grant_id: null, updated_at: '2026-11-28T00:00:02.000Z' },
+      { token: 'widget-token', grant_id: 'grant', updated_at: '2026-11-28T00:00:01.000Z' },
+    ];
+    expect(selectWidgetTargets(rows)).toEqual([rows[1]]);
+  });
+
+  it('keeps one row for each installation', () => {
+    const rows = [
+      { token: 'widget-token', grant_id: 'grant-1', updated_at: '2026-11-28T00:00:01.000Z' },
+      { token: 'other-token', grant_id: 'grant-2', updated_at: '2026-11-28T00:00:02.000Z' },
+    ];
+    expect(selectWidgetTargets(rows)).toEqual(rows);
+  });
+});
+
+describe('glanceableDeliveryDeps widget targets', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(sendWidgetApns).mockResolvedValue(undefined);
+  });
+
+  it('delivers once per installation and never to a replaced grant row', async () => {
+    fakeDb.rows = [
+      { id: 'row-old', token: 'widget-token', grant_id: 'old', updated_at: '2026-11-28T00:00:01.000Z' },
+      { id: 'row-new', token: 'widget-token', grant_id: 'new', updated_at: '2026-11-28T00:00:02.000Z' },
+      { id: 'row-legacy', token: 'legacy-token', grant_id: null, updated_at: '2026-11-28T00:00:00.000Z' },
+    ];
+    const { env } = fakeEnv({ WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      await deps.sendIosWidgetHints?.('user-1', null);
+    } finally {
+      fakeDb.rows = [];
+    }
+
+    expect(sendWidgetApns).toHaveBeenCalledOnce();
+    expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].tokens).toEqual([
+      'widget-token',
+      'legacy-token',
+    ]);
   });
 });

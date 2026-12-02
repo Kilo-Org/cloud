@@ -22,6 +22,31 @@ const deliveryExtrasSchema = z.object({
 });
 
 /**
+ * One target per installation token. A grant-bound row outranks a legacy row,
+ * and among grant-bound rows the newest `updated_at` wins, so a replaced
+ * grant's row is never delivered.
+ */
+export function selectWidgetTargets<
+  T extends { token: string; grant_id: string | null; updated_at: string },
+>(rows: T[]): T[] {
+  const newest = new Map<string, T>();
+  for (const row of rows) {
+    const current = newest.get(row.token);
+    if (current === undefined) {
+      newest.set(row.token, row);
+    } else if (row.grant_id === null) {
+      // A legacy row only wins when no grant bound this installation.
+      if (current.grant_id === null && row.updated_at > current.updated_at) {
+        newest.set(row.token, row);
+      }
+    } else if (current.grant_id === null || row.updated_at > current.updated_at) {
+      newest.set(row.token, row);
+    }
+  }
+  return [...newest.values()];
+}
+
+/**
  * Per-refresh I/O dependencies, shared by every entrypoint through the user DO. `ctx` is that
  * Durable Object's state: secret reads run under its lifetime.
  */
@@ -346,6 +371,7 @@ export function glanceableDeliveryDeps(
           id: user_activity_tokens.id,
           token: user_activity_tokens.token,
           updated_at: user_activity_tokens.updated_at,
+          grant_id: user_activity_tokens.grant_id,
         })
         .from(user_activity_tokens)
         .where(
@@ -355,14 +381,18 @@ export function glanceableDeliveryDeps(
             eq(user_activity_tokens.kind, 'ios_widget')
           )
         );
+      // An installation may still hold a row from a grant that a newer grant
+      // replaced. Deliver only the newest grant-bound row per installation, and
+      // never a legacy row beside one.
+      const targets = selectWidgetTargets(rows);
       const credentials = await readApnsCredentials(env, ctx);
       if (!credentials || (isCurrent && !(await isCurrent()))) return;
       await sendWidgetApns({
         credentials,
-        tokens: rows.map(row => row.token),
+        tokens: targets.map(row => row.token),
         isCurrent,
         onGone: async token => {
-          const row = rows.find(candidate => candidate.token === token);
+          const row = targets.find(candidate => candidate.token === token);
           if (!row) return;
           await withDiagnosticStage('activity_token_cleanup', () =>
             getDbForCall()

@@ -11586,6 +11586,11 @@ export const user_activity_tokens = pgTable(
     // `android_session_ongoing` notification; null for every other kind.
     // Server-only lookup key; never sent in an aggregate payload.
     session_id: text(),
+    // The UTS grant (session id) that registered this row, for widget rows that
+    // hold a scoped grant. Null on rows registered through the legacy widget
+    // credential. A registration by a newer grant replaces the installation's
+    // rows bound to any other grant.
+    grant_id: text(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()

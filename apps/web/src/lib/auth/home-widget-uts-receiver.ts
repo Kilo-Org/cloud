@@ -18,7 +18,13 @@ import { waitUntil } from '@vercel/functions';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 
-export type HomeWidgetPrincipal = { userId: string; organizationId: string | null };
+export type HomeWidgetPrincipal = {
+  userId: string;
+  organizationId: string | null;
+  // The UTS grant (`sid`) that authorized the request; null for a legacy
+  // widget credential, which binds no grant.
+  grantId: string | null;
+};
 
 // UTS sign-in grants derive v8 IDs from codes; only the widget exchange creates
 // v4 grants that sign a direct kilo-mobile token for this scope.
@@ -89,5 +95,5 @@ export async function authenticateUtsHomeWidget(
       throw new TRPCError({ code: 'UNAUTHORIZED' });
     }
   }
-  return { userId, organizationId };
+  return { userId, organizationId, grantId: parsed.data.sid };
 }

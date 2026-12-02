@@ -153,6 +153,19 @@ test('a verified previous method provides only a migration proof in its original
   expect((await proof.complete()).status).toBe(409);
 });
 
+test('a refused previous method keeps the issuer flow and the refusal reason', async () => {
+  jest.mocked(findUserIdByAuthProvider).mockResolvedValue(null);
+  const flow = randomUUID();
+  const proof = await setupProof(`/users/move-account?flow=${flow}`, true, null);
+  const response = await proof.complete();
+  expect(response.status).toBe(409);
+  expect(await response.json()).toEqual({
+    status: 'refused',
+    error: 'fresh_sign_in_required',
+    location: `/users/move-account?result=another-method&flow=${flow}`,
+  });
+});
+
 test('enrollment survives a lost import, retries the exact subject, and resumes only its issuer flow', async () => {
   const address = `new-${randomUUID()}@example.com`;
   const flow = randomUUID();

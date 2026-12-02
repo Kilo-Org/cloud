@@ -1,11 +1,23 @@
 import {
   MIGRATION_PROXY_GITHUB_MINT_PROOF,
+  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
+  STS_GITHUB_RELAY_MIGRATION_PROXY_READ,
 } from '@kilocode/sts-contracts';
 import { createVerifier, type JwksSource } from '@kilocode/verify';
-import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
+import {
+  SignJWT,
+  calculateJwkThumbprint,
+  exportJWK,
+  exportPKCS8,
+  generateKeyPair,
+  jwtVerify,
+} from 'jose';
+import { once } from 'node:events';
+import { createServer, type Server } from 'node:http';
 import { beforeAll, describe, expect, it } from 'vitest';
-import type { MintProofPost } from '../src/mint-proof';
+import { createGithubClient } from '../../migration-proxy/src/github';
+import type { MintPost } from '../src/installation-mint';
 import {
   RELAY_AUTHORIZATION_HEADER,
   bearerIssuer,
@@ -15,6 +27,7 @@ import {
   type RelayRequest,
   type StsVerifier,
 } from '../src/relay';
+import { createRelayServer } from '../src/server';
 
 const PRODUCTION_ISSUER = 'https://sts.test';
 const STAGING_ISSUER = 'https://sts-staging.test';
@@ -165,8 +178,8 @@ async function proofHeaders(
   };
 }
 
-function setupProof(answer: MintProofPost, extra: Partial<RelayDeps> = {}) {
-  const posts: Parameters<MintProofPost>[] = [];
+function setupProof(answer: MintPost, extra: Partial<RelayDeps> = {}) {
+  const posts: Parameters<MintPost>[] = [];
   return {
     ...setup(async () => githubTree(), {
       now: () => PROOF_NOW,
@@ -428,7 +441,7 @@ describe('the migration proxy mint proof control', () => {
   });
 
   it.each(['deadline', 'disconnect'] as const)(
-    'holds the slot through deferred STS verification after %s and does not mint',
+    'never mints for a verification interrupted by %s',
     async interruption => {
       const entered = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
@@ -466,12 +479,8 @@ describe('the migration proxy mint proof control', () => {
       );
       try {
         await entered.promise;
-        expect((await relay(request(PROOF_PATH, headers, { method: 'POST' }))).status).toBe(503);
-        expect(verifications).toBe(1);
         if (interruption === 'deadline') (await deadline.promise)();
         else connection.abort();
-        expect((await relay(request(PROOF_PATH, headers, { method: 'POST' }))).status).toBe(503);
-        expect(verifications).toBe(1);
         expect(posts).toEqual([]);
       } finally {
         release.resolve();
@@ -487,26 +496,27 @@ describe('the migration proxy mint proof control', () => {
   it('aborts a stalled upstream body at the deadline and frees the proof slot', async () => {
     const deadline = Promise.withResolvers<() => void>();
     const reading = Promise.withResolvers<AbortSignal>();
-    let canceled = 0;
+    let stalled = true;
     const { relay, posts } = setupProof(
-      async (_url, { signal }) => ({
-        status: 201,
-        body: new ReadableStream<Uint8Array>({
-          pull(controller) {
-            signal.addEventListener('abort', () => controller.error(new Error('abort')), {
-              once: true,
-            });
-            reading.resolve(signal);
-          },
-        }),
-      }),
+      async (_url, { signal }) => {
+        if (!stalled) return Response.json(PROOF_REPLY, { status: 201 });
+        return {
+          status: 201,
+          body: new ReadableStream<Uint8Array>({
+            pull(controller) {
+              signal.addEventListener('abort', () => controller.error(new Error('abort')), {
+                once: true,
+              });
+              reading.resolve(signal);
+            },
+          }),
+        };
+      },
       {
         armDeadline: (ms, fire) => {
           expect(ms).toBe(10_000);
           deadline.resolve(fire);
-          return () => {
-            canceled += 1;
-          };
+          return () => undefined;
         },
       }
     );
@@ -518,13 +528,252 @@ describe('the migration proxy mint proof control', () => {
     (await deadline.promise)();
     expect((await proof).status).toBe(502);
     expect(signal.aborted).toBe(true);
-    expect(canceled).toBe(1);
     expect(posts).toHaveLength(1);
     const alreadyAborted = await relay(
       request(PROOF_PATH, headers, { method: 'POST', signal: AbortSignal.abort() })
     );
     expect(alreadyAborted.status).toBe(502);
     expect(posts).toHaveLength(1);
+    stalled = false;
+    const next = await relay(request(PROOF_PATH, headers, { method: 'POST' }));
+    expect(next.status).toBe(201);
+  });
+});
+
+const MINT_PATH = '/migration-proxy/mint';
+const MINT_SCOPE = STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope;
+const MINT_PERMISSIONS = { contents: 'read', pull_requests: 'read' };
+const MINT_REPLY = { ...PROOF_REPLY, permissions: MINT_PERMISSIONS };
+
+async function listenLoopback(server: Server): Promise<string> {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (address === null || typeof address === 'string') throw new Error('expected TCP address');
+  return `http://127.0.0.1:${address.port}`;
+}
+
+describe('the staging migration installation mint', () => {
+  it('mints through the real relay HTTP server and reads reviews from loopback GitHub', async () => {
+    const { privateKey, publicKey } = await generateKeyPair('RS256', { extractable: true });
+    const appPem = await exportPKCS8(privateKey);
+    const mintToken = await stsToken(staging, { scope: MINT_SCOPE });
+    const readToken = await stsToken(staging);
+    const paths: string[] = [];
+    const expectedBody = JSON.stringify({
+      repository_ids: [1145038391],
+      permissions: MINT_PERMISSIONS,
+    });
+    const fixtureReply = {
+      ...MINT_REPLY,
+      permissions: { ...MINT_PERMISSIONS, metadata: 'read' },
+    };
+    let assertion = '';
+    await using github = createServer((req, res) => {
+      const { method, url, headers } = req;
+      paths.push(`${method} ${url}`);
+      if (headers[RELAY_AUTHORIZATION_HEADER] !== undefined) {
+        res.writeHead(400).end();
+      } else if (method === 'POST' && url === '/app/installations/186479258/access_tokens') {
+        let raw = '';
+        req.setEncoding('utf8').on('data', (part: string) => {
+          raw += part;
+        });
+        req.on('end', () => {
+          assertion = headers.authorization ?? '';
+          if (raw !== expectedBody || !assertion.startsWith('Bearer ')) {
+            res.writeHead(400).end();
+            return;
+          }
+          void jwtVerify(assertion.slice(7), publicKey, {
+            issuer: '5952011',
+            currentDate: new Date(PROOF_NOW),
+            maxTokenAge: '120s',
+          }).then(
+            () => res.writeHead(201).end(JSON.stringify(fixtureReply)),
+            () => res.writeHead(401).end()
+          );
+        });
+      } else if (
+        method === 'GET' &&
+        url === '/repos/Kilo-Org/cloud/pulls/1/reviews?per_page=100&page=1' &&
+        headers.authorization === `token ${PROOF_TOKEN}`
+      ) {
+        res
+          .writeHead(200)
+          .end(JSON.stringify([{ user: { id: 2 }, state: 'APPROVED', commit_id: SHA }]));
+      } else {
+        res.writeHead(403).end();
+      }
+    });
+    const githubUrl = await listenLoopback(github);
+    const upstream = (url: string, init: RequestInit) => {
+      const { pathname, search } = new URL(url);
+      return fetch(`${githubUrl}${pathname}${search}`, { ...init, redirect: 'manual' });
+    };
+    const { relay, logs } = setup(upstream, {
+      migrationProxyMintPost: upstream,
+      now: () => PROOF_NOW,
+    });
+    await using server = createRelayServer(relay);
+    const relayUrl = await listenLoopback(server);
+    const client = createGithubClient(
+      {
+        appId: '5952011',
+        installationId: '186479258',
+        apiUrl: 'http://127.0.0.1:1',
+        privateKey: async () => appPem,
+        relay: {
+          url: `${relayUrl}/migration-proxy`,
+          token: async () => readToken,
+          invalidate: () => undefined,
+          mint: { token: async () => mintToken, invalidate: () => undefined },
+        },
+      },
+      (url, init) => {
+        if (new URL(url).origin !== relayUrl) throw new Error('proxy must use the relay');
+        return fetch(url, init);
+      },
+      () => PROOF_NOW
+    );
+    const approved = [{ userId: 2, state: 'APPROVED', commitId: SHA }];
+    expect(await Promise.all([client.reviews(1), client.reviews(1)])).toEqual([approved, approved]);
+    expect(paths).toEqual([
+      'POST /app/installations/186479258/access_tokens',
+      'GET /repos/Kilo-Org/cloud/pulls/1/reviews?per_page=100&page=1',
+      'GET /repos/Kilo-Org/cloud/pulls/1/reviews?per_page=100&page=1',
+    ]);
+    expect(
+      logs.map(({ route, caller, environment, status }) => [route, caller, environment, status])
+    ).toEqual([
+      ['mint', 'migration-proxy', 'staging', 201],
+      ['reviews', 'migration-proxy', 'staging', 200],
+      ['reviews', 'migration-proxy', 'staging', 200],
+    ]);
+    const emitted = JSON.stringify(logs);
+    expect(
+      [PROOF_TOKEN, mintToken, readToken, assertion].some(value => emitted.includes(value))
+    ).toBe(false);
+  });
+
+  it('does not let a pending unauthorized verification block an authenticated mint', async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const unauthorized = await proofHeaders(staging, { scope: PROOF_SCOPE });
+    const authorized = await proofHeaders(staging, { scope: MINT_SCOPE });
+    const sts = verifierOf(staging);
+    const { relay } = setup(async () => githubTree(), {
+      now: () => PROOF_NOW,
+      migrationProxyMintPost: async () => Response.json(MINT_REPLY, { status: 201 }),
+      verifiers: [
+        {
+          ...sts,
+          verifier: {
+            ...sts.verifier,
+            async verify(...args) {
+              if (args[0] === unauthorized[RELAY_AUTHORIZATION_HEADER]) {
+                entered.resolve();
+                await release.promise;
+              }
+              return await sts.verifier.verify(...args);
+            },
+          },
+        },
+      ],
+    });
+    const refused = relay(request(MINT_PATH, unauthorized, { method: 'POST' }));
+    try {
+      await entered.promise;
+      const response = await relay(request(MINT_PATH, authorized, { method: 'POST' }));
+      expect(response.status).toBe(201);
+      await response.body?.cancel();
+    } finally {
+      release.resolve();
+    }
+    expect((await refused).status).toBe(403);
+  });
+
+  it.each([
+    ['disabled route', MINT_PATH, {}, {}, false, 403],
+    [
+      'different workload',
+      MINT_PATH,
+      { sub: 'service:web', client_id: 'web', req: 'web' },
+      {},
+      true,
+      403,
+    ],
+    [
+      'read scope',
+      MINT_PATH,
+      { scope: STS_GITHUB_RELAY_MIGRATION_PROXY_READ.scope },
+      {},
+      true,
+      403,
+    ],
+    ['proof scope', MINT_PATH, { scope: PROOF_SCOPE }, {}, true, 403],
+    ['mint scope on proof route', PROOF_PATH, {}, {}, true, 403],
+    ['another installation', `${MINT_PATH}?installation_id=2`, {}, {}, true, 403],
+    ['permission override', MINT_PATH, {}, { hasBody: true }, true, 400],
+  ])(
+    'refuses %s without contacting GitHub',
+    async (_name, path, claims, overrides, enabled, status) => {
+      const posts: string[] = [];
+      const post: MintPost = async url => {
+        posts.push(url);
+        return Response.json(MINT_REPLY, { status: 201 });
+      };
+      const { relay, upstream } = setup(async () => githubTree(), {
+        now: () => PROOF_NOW,
+        migrationProxyMintPost: enabled ? post : undefined,
+        migrationProxyMintProofPost: post,
+      });
+      const headers = await proofHeaders(staging, { scope: MINT_SCOPE, ...claims });
+      const response = await relay(request(path, headers, { method: 'POST', ...overrides }));
+      expect(response.status).toBe(status);
+      expect([...posts, ...upstream]).toEqual([]);
+    }
+  );
+
+  it.each([
+    ['production issuer', () => proofHeaders(production, { scope: MINT_SCOPE }), 401],
+    [
+      'different GitHub App',
+      () => proofHeaders(staging, { scope: MINT_SCOPE }, appAssertion({ iss: '2' })),
+      400,
+    ],
+    ['wrong audience', () => proofHeaders(staging, { scope: MINT_SCOPE, aud: 'web' }), 403],
+  ])('refuses %s before the mint', async (_name, headers, status) => {
+    const posts: string[] = [];
+    const { relay } = setup(async () => githubTree(), {
+      now: () => PROOF_NOW,
+      migrationProxyMintPost: async url => {
+        posts.push(url);
+        return Response.json(MINT_REPLY, { status: 201 });
+      },
+    });
+    const response = await relay(request(MINT_PATH, await headers(), { method: 'POST' }));
+    expect(response.status).toBe(status);
+    expect(posts).toEqual([]);
+  });
+
+  it.each([
+    ['missing review permission', { contents: 'read' }],
+    ['write access', { ...MINT_PERMISSIONS, pull_requests: 'write' }],
+    ['workflow scope', { ...MINT_PERMISSIONS, workflows: 'write' }],
+    ['admin scope', { ...MINT_PERMISSIONS, administration: 'read' }],
+  ])('does not return a token with %s', async (_name, permissions) => {
+    const { relay, logs } = setup(async () => githubTree(), {
+      now: () => PROOF_NOW,
+      migrationProxyMintPost: async () =>
+        Response.json({ ...MINT_REPLY, permissions }, { status: 201 }),
+    });
+    const headers = await proofHeaders(staging, { scope: MINT_SCOPE });
+    const response = await relay(request(MINT_PATH, headers, { method: 'POST' }));
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: 'upstream_unavailable' });
+    expect(logs[0]).toMatchObject({ route: 'mint', reason: 'mint_upstream_refused' });
+    expect(JSON.stringify(logs).includes(PROOF_TOKEN)).toBe(false);
   });
 });
 

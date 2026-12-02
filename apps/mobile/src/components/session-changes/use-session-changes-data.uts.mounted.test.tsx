@@ -71,15 +71,13 @@ beforeEach(() => {
 });
 
 it('loads a personal diff from a cold cache without a Web procedure', async () => {
-  fetchFixture
-    .mockResolvedValueOnce(Response.json({ kind: 'personal' }))
-    .mockResolvedValueOnce(
-      Response.json({
-        success: true,
-        kiloSessionId: 'ses-1',
-        diff: { kind: 'value', files: [file] },
-      })
-    );
+  fetchFixture.mockResolvedValueOnce(Response.json({ kind: 'personal' })).mockResolvedValueOnce(
+    Response.json({
+      success: true,
+      kiloSessionId: 'ses-1',
+      diff: { kind: 'value', files: [file] },
+    })
+  );
   expect(await renderChanges()).toEqual({ kind: 'files', paths: ['src/a.ts'] });
   expect(fetchFixture.mock.calls.map(([url]) => url)).toEqual([`${path}?view=availability`, path]);
 });

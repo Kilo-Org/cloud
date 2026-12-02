@@ -1,15 +1,10 @@
 #!/usr/bin/env node
-// Writes the four Pages Worker secrets from the ci-deploy-pages-dev bundle as Worker secrets right
-// before `wrangler deploy`. The sts-bundle action passes each value through a masked step output;
-// this script keeps it out of argv, writes a mode 0600 bulk file in a private temporary directory,
-// and removes the file after Wrangler reads it. Output is names only.
-//
-// --out FILE and --verify FILE exercise the same payload without Wrangler: write the bulk file,
-// then read it back and compare every name. The deploy step uses the default mode.
+// Reads the four Pages secrets from the deploy workload's STS bundle and writes them with
+// `wrangler secret bulk` in one process. Nothing is written to GITHUB_OUTPUT or to disk: the OIDC
+// token, the bundle and the four values stay in memory, and the bulk document reaches Wrangler only
+// on its stdin. Output is names and status only.
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const SECRET_NAMES = Object.freeze([
@@ -19,85 +14,126 @@ export const SECRET_NAMES = Object.freeze([
   'PAGES_SLACK_SIGNING_SECRET',
 ]);
 
-/** The four non-empty values from `env`, or an error naming the missing keys. */
-export function collectSecrets(env) {
-  const secrets = {};
-  const missing = [];
-  for (const name of SECRET_NAMES) {
-    const value = env[name];
-    if (typeof value !== 'string' || value.length === 0) missing.push(name);
-    else secrets[name] = value;
-  }
-  if (missing.length > 0) throw new Error(`missing or empty: ${missing.join(', ')}`);
-  return secrets;
+const STS_ORIGINS = new Set(['https://sts.kiloapps.io', 'https://sts-staging.kiloapps.io']);
+const DEFAULT_WORKLOAD = 'ci-deploy-cloud';
+const OIDC_TOKEN = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
+function requireString(value, label) {
+  if (typeof value !== 'string' || value.length === 0) throw new Error(`${label} is missing`);
+  return value;
 }
 
-/** Writes the `wrangler secret bulk` document; the caller owns the 0600 directory and file. */
-export function writeBulk(secrets, path) {
-  writeFileSync(path, `${JSON.stringify(secrets)}\n`, { mode: 0o600 });
+/** The STS audience URL for the OIDC request; the audience claim is the STS origin. */
+export function audienceUrl(oidcRequestUrl, stsUrl) {
+  const url = new URL(requireString(oidcRequestUrl, 'ACTIONS_ID_TOKEN_REQUEST_URL'));
+  url.searchParams.set('audience', stsUrl);
+  return url;
 }
 
-/** Reads the document back and compares every name; throws without printing a value. */
-export function verifyBulk(secrets, path) {
-  const stored = JSON.parse(readFileSync(path, 'utf8'));
-  for (const name of SECRET_NAMES) {
-    if (stored?.[name] !== secrets[name]) throw new Error(`bulk file does not match for ${name}`);
+async function answerJson(response, label) {
+  if (response.status !== 200) throw new Error(`${label} returned HTTP ${response.status}`);
+  try {
+    return await response.json();
+  } catch {
+    throw new Error(`${label} returned no JSON`);
   }
-  return SECRET_NAMES;
 }
 
 /**
- * Runs the Worker's installed `wrangler secret bulk` from `cwd` with the values reachable only
- * through the 0600 file. `spawnImpl` is for tests; the secret names are removed from the child
- * environment. The local binary is used directly so pnpm cannot reconcile the workspace first.
+ * Fetches the workload's bundle and returns the four values. Errors never quote the OIDC token, a
+ * bundle body or a value; they name the step and, at most, the missing secret names.
  */
-export function runBulk(secrets, { spawnImpl = spawnSync, cwd = process.cwd() } = {}) {
-  const directory = mkdtempSync(join(tmpdir(), 'pages-worker-secrets-'));
-  const file = join(directory, 'bulk.json');
-  const wrangler = join(cwd, 'node_modules', '.bin', 'wrangler');
-  try {
-    writeBulk(secrets, file);
-    const childEnv = { ...process.env };
-    for (const name of SECRET_NAMES) delete childEnv[name];
-    const result = spawnImpl(wrangler, ['secret', 'bulk', file], {
-      cwd,
-      stdio: 'inherit',
-      env: childEnv,
-    });
-    if (result.error) throw result.error;
-    if (result.status !== 0) throw new Error(`wrangler secret bulk exited ${result.status}`);
-    return SECRET_NAMES;
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
+export async function fetchBundle({
+  oidcRequestUrl,
+  oidcRequestToken,
+  stsUrl,
+  workload = DEFAULT_WORKLOAD,
+  fetchImpl = fetch,
+}) {
+  requireString(oidcRequestToken, 'ACTIONS_ID_TOKEN_REQUEST_TOKEN');
+  const tokenResponse = await fetchImpl(audienceUrl(oidcRequestUrl, stsUrl), {
+    headers: { authorization: `Bearer ${oidcRequestToken}`, accept: 'application/json' },
+  });
+  const { value: oidcToken } = await answerJson(tokenResponse, 'GitHub OIDC token request');
+  if (typeof oidcToken !== 'string' || !OIDC_TOKEN.test(oidcToken)) {
+    throw new Error('GitHub OIDC token request returned no token');
   }
+  const bundleResponse = await fetchImpl(`${stsUrl}/v1/bundle`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${oidcToken}`,
+      'content-type': 'application/json',
+      accept: 'application/json',
+    },
+    body: '{}',
+  });
+  const bundle = await answerJson(bundleResponse, 'STS bundle request');
+  if (
+    bundle?.status !== 'ok' ||
+    bundle.workload !== workload ||
+    bundle.stale !== false ||
+    typeof bundle.secrets !== 'object' ||
+    bundle.secrets === null ||
+    !Array.isArray(bundle.missing)
+  ) {
+    throw new Error(`STS returned no usable ${workload} bundle`);
+  }
+  const secrets = {};
+  const absent = [];
+  for (const name of SECRET_NAMES) {
+    const entry = bundle.secrets[name];
+    const value = entry?.value;
+    if (typeof value !== 'string' || value.length === 0) absent.push(name);
+    else secrets[name] = value;
+  }
+  if (absent.length > 0) throw new Error(`STS bundle lacks: ${absent.join(', ')}`);
+  return secrets;
 }
 
-function main(argv) {
-  const [mode, path] = argv;
-  const secrets = collectSecrets(process.env);
-  let action;
-  if (mode === undefined) {
-    runBulk(secrets);
-    action = 'wrote';
-  } else if (mode === '--out' && path) {
-    writeBulk(secrets, path);
-    action = 'wrote';
-  } else if (mode === '--verify' && path) {
-    verifyBulk(secrets, path);
-    action = 'verified';
-  } else {
-    throw new Error('usage: pages-worker-secrets.mjs [--out FILE | --verify FILE]');
-  }
+/**
+ * Sends the four values to `wrangler secret bulk` on stdin. Both outputs are captured so Wrangler
+ * cannot echo a value into the job log; a failure is reported by exit code only.
+ */
+export function runBulk(secrets, { spawnImpl = spawnSync, cwd = process.cwd(), env = process.env } = {}) {
+  const childEnv = { ...env, WRANGLER_LOG: 'none', WRANGLER_SEND_METRICS: 'false' };
+  for (const name of SECRET_NAMES) delete childEnv[name];
+  const result = spawnImpl(path.join(cwd, 'node_modules', '.bin', 'wrangler'), ['secret', 'bulk'], {
+    cwd,
+    env: childEnv,
+    input: JSON.stringify(secrets),
+    stdio: ['pipe', 'pipe', 'pipe'],
+    encoding: 'utf8',
+  });
+  if (result.error) throw new Error('wrangler could not start');
+  if (result.status !== 0) throw new Error(`wrangler secret bulk exited ${result.status}`);
+  return SECRET_NAMES;
+}
+
+export async function main({ env = process.env, fetchImpl = fetch, spawnImpl = spawnSync } = {}) {
+  const stsUrl = env.STS_URL || 'https://sts.kiloapps.io';
+  if (!STS_ORIGINS.has(stsUrl)) throw new Error('STS_URL is not an STS origin');
+  const workload = env.PAGES_SECRETS_WORKLOAD || DEFAULT_WORKLOAD;
+  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(workload)) throw new Error('workload is not a name');
+  const secrets = await fetchBundle({
+    oidcRequestUrl: requireString(env.ACTIONS_ID_TOKEN_REQUEST_URL, 'ACTIONS_ID_TOKEN_REQUEST_URL'),
+    oidcRequestToken: requireString(
+      env.ACTIONS_ID_TOKEN_REQUEST_TOKEN,
+      'ACTIONS_ID_TOKEN_REQUEST_TOKEN'
+    ),
+    stsUrl,
+    workload,
+    fetchImpl,
+  });
+  runBulk(secrets, { spawnImpl, env });
   process.stdout.write(
-    `pages-worker-secrets: ${action} ${SECRET_NAMES.length} names: ${SECRET_NAMES.join(' ')}\n`
+    `pages-worker-secrets: wrote ${SECRET_NAMES.length} names: ${SECRET_NAMES.join(' ')}\n`
   );
+  return SECRET_NAMES;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try {
-    main(process.argv.slice(2));
-  } catch (error) {
+  main().catch(error => {
     process.stderr.write(`pages-worker-secrets: ${error.message}\n`);
     process.exit(1);
-  }
+  });
 }

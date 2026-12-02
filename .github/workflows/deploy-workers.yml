@@ -1528,27 +1528,25 @@ jobs:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
         run: bash scripts/ci/sts-deploy-token.sh mint
 
-      - name: Read Pages secrets from STS
-        id: pages_secrets
-        if: inputs.worker == 'services/pages' && inputs.target_environment == 'production' && vars.PAGES_SECRETS_SOURCE == 'sts'
-        uses: ./.github/actions/sts-bundle
-        with:
-          workload: ci-deploy-pages-dev
-          secrets: |
-            NOTEBOOK_CLOUD_APP_SESSION_KEYS
-            PAGES_KILO_EXCHANGE_SECRET
-            PAGES_SLACK_BOT_TOKEN
-            PAGES_SLACK_SIGNING_SECRET
+      - name: Check Pages secret source
+        id: pages_source
+        if: inputs.worker == 'services/pages' && inputs.target_environment == 'production'
+        env:
+          PAGES_SECRETS_SOURCE: ${{ vars.PAGES_SECRETS_SOURCE }}
+        run: |
+          if [ "${PAGES_SECRETS_SOURCE-}" != sts ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
 
-      - name: Write Pages Worker secrets
-        if: steps.pages_secrets.outcome == 'success'
+      - name: Sync Pages Worker secrets from STS
+        if: steps.pages_source.outputs.enabled == 'true'
         working-directory: services/pages
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
-          NOTEBOOK_CLOUD_APP_SESSION_KEYS: ${{ steps.pages_secrets.outputs.NOTEBOOK_CLOUD_APP_SESSION_KEYS }}
-          PAGES_KILO_EXCHANGE_SECRET: ${{ steps.pages_secrets.outputs.PAGES_KILO_EXCHANGE_SECRET }}
-          PAGES_SLACK_BOT_TOKEN: ${{ steps.pages_secrets.outputs.PAGES_SLACK_BOT_TOKEN }}
-          PAGES_SLACK_SIGNING_SECRET: ${{ steps.pages_secrets.outputs.PAGES_SLACK_SIGNING_SECRET }}
+          STS_URL: https://sts.kiloapps.io
+          PAGES_SECRETS_WORKLOAD: ci-deploy-cloud
         run: node "$GITHUB_WORKSPACE/scripts/ci/pages-worker-secrets.mjs"
 
       # The deployed version is a function of the uploaded script, the config
@@ -1847,27 +1845,25 @@ jobs:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
         run: bash scripts/ci/sts-deploy-token.sh mint
 
-      - name: Read Pages secrets from STS
-        id: pages_secrets
-        if: matrix.worker == 'services/pages' && inputs.target_environment == 'production' && vars.PAGES_SECRETS_SOURCE == 'sts'
-        uses: ./.github/actions/sts-bundle
-        with:
-          workload: ci-deploy-pages-dev
-          secrets: |
-            NOTEBOOK_CLOUD_APP_SESSION_KEYS
-            PAGES_KILO_EXCHANGE_SECRET
-            PAGES_SLACK_BOT_TOKEN
-            PAGES_SLACK_SIGNING_SECRET
+      - name: Check Pages secret source
+        id: pages_source
+        if: matrix.worker == 'services/pages' && inputs.target_environment == 'production'
+        env:
+          PAGES_SECRETS_SOURCE: ${{ vars.PAGES_SECRETS_SOURCE }}
+        run: |
+          if [ "${PAGES_SECRETS_SOURCE-}" != sts ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
 
-      - name: Write Pages Worker secrets
-        if: steps.pages_secrets.outcome == 'success'
+      - name: Sync Pages Worker secrets from STS
+        if: steps.pages_source.outputs.enabled == 'true'
         working-directory: services/pages
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
-          NOTEBOOK_CLOUD_APP_SESSION_KEYS: ${{ steps.pages_secrets.outputs.NOTEBOOK_CLOUD_APP_SESSION_KEYS }}
-          PAGES_KILO_EXCHANGE_SECRET: ${{ steps.pages_secrets.outputs.PAGES_KILO_EXCHANGE_SECRET }}
-          PAGES_SLACK_BOT_TOKEN: ${{ steps.pages_secrets.outputs.PAGES_SLACK_BOT_TOKEN }}
-          PAGES_SLACK_SIGNING_SECRET: ${{ steps.pages_secrets.outputs.PAGES_SLACK_SIGNING_SECRET }}
+          STS_URL: https://sts.kiloapps.io
+          PAGES_SECRETS_WORKLOAD: ci-deploy-cloud
         run: node "$GITHUB_WORKSPACE/scripts/ci/pages-worker-secrets.mjs"
 
       # The deployed version is a function of the uploaded script, the config

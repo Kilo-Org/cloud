@@ -1,69 +1,135 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { test } from 'node:test';
 import {
   SECRET_NAMES,
-  collectSecrets,
+  audienceUrl,
+  fetchBundle,
+  main,
   runBulk,
-  verifyBulk,
-  writeBulk,
 } from './pages-worker-secrets.mjs';
 
+const STS = 'https://sts.kiloapps.io';
 const values = Object.fromEntries(SECRET_NAMES.map((name, index) => [name, `fake-${index}-value`]));
 
-test('collectSecrets reads exactly the four names and never a value', () => {
-  assert.deepEqual(collectSecrets(values), values);
-  assert.deepEqual(Object.keys(collectSecrets({ ...values, OTHER: 'x' })), SECRET_NAMES);
+function bundle(secrets, extra = {}) {
+  return {
+    status: 'ok',
+    workload: 'ci-deploy-cloud',
+    stale: false,
+    missing: [],
+    secrets: Object.fromEntries(
+      Object.entries(secrets).map(([name, value]) => [name, { value, version: 1 }])
+    ),
+    ...extra,
+  };
+}
+
+function fetchWith(answers) {
+  const calls = [];
+  return {
+    calls,
+    fetchImpl: async (url, init) => {
+      calls.push([String(url), init]);
+      const next = answers.shift();
+      if (!next) throw new Error('unexpected fetch');
+      return { status: 200, json: async () => next };
+    },
+  };
+}
+
+test('audienceUrl carries the STS origin as the audience', () => {
+  assert.equal(
+    audienceUrl('https://example.test/oidc?x=1', STS).toString(),
+    'https://example.test/oidc?x=1&audience=https%3A%2F%2Fsts.kiloapps.io'
+  );
 });
 
-test('collectSecrets names every missing or empty key and prints no value', () => {
-  for (const name of SECRET_NAMES) {
-    assert.throws(
-      () => collectSecrets({ ...values, [name]: '' }),
-      error => error.message === `missing or empty: ${name}`
+test('fetchBundle reads the four values through OIDC and the workload bundle', async () => {
+  const fake = fetchWith([{ value: 'a.b.c' }, bundle(values)]);
+  const secrets = await fetchBundle({
+    oidcRequestUrl: 'https://example.test/oidc',
+    oidcRequestToken: 'request-token',
+    stsUrl: STS,
+    fetchImpl: fake.fetchImpl,
+  });
+  assert.deepEqual(secrets, values);
+  assert.equal(fake.calls.length, 2);
+  assert.match(fake.calls[0][0], /audience=/);
+  assert.equal(fake.calls[0][1].headers.authorization, 'Bearer request-token');
+  assert.equal(fake.calls[1][0], `${STS}/v1/bundle`);
+  assert.equal(fake.calls[1][1].body, '{}');
+  assert.equal(fake.calls[1][1].headers.authorization, 'Bearer a.b.c');
+});
+
+test('fetchBundle names missing keys and refuses stale, foreign or failed bundles', async () => {
+  const missing = fetchWith([{ value: 'a.b.c' }, bundle({ ...values, PAGES_SLACK_BOT_TOKEN: '' })]);
+  await assert.rejects(
+    fetchBundle({
+      oidcRequestUrl: 'https://example.test/oidc',
+      oidcRequestToken: 't',
+      stsUrl: STS,
+      fetchImpl: missing.fetchImpl,
+    }),
+    /lacks: PAGES_SLACK_BOT_TOKEN/
+  );
+  for (const extra of [{ stale: true }, { workload: 'ci-other' }, { status: 'denied' }]) {
+    const fake = fetchWith([{ value: 'a.b.c' }, bundle(values, extra)]);
+    await assert.rejects(
+      fetchBundle({
+        oidcRequestUrl: 'https://example.test/oidc',
+        oidcRequestToken: 't',
+        stsUrl: STS,
+        fetchImpl: fake.fetchImpl,
+      }),
+      /no usable ci-deploy-cloud bundle/
     );
-    const without = { ...values };
-    delete without[name];
-    assert.throws(() => collectSecrets(without), new RegExp(name));
   }
 });
 
-test('write then verify round-trips the bulk document', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'pages-secrets-test-'));
-  try {
-    const file = join(directory, 'bulk.json');
-    writeBulk(values, file);
-    assert.equal(statSync(file).mode & 0o777, 0o600);
-    assert.deepEqual(verifyBulk(values, file), SECRET_NAMES);
-    writeFileSync(file, JSON.stringify({ ...values, PAGES_SLACK_BOT_TOKEN: 'tampered' }));
-    assert.throws(() => verifyBulk(values, file), /does not match for PAGES_SLACK_BOT_TOKEN/);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
-
-test('runBulk gives Wrangler a 0600 file and no secret in its environment', () => {
+test('runBulk sends the values on stdin, keeps them out of the environment and writes nothing', () => {
   let captured;
   const names = runBulk(values, {
     cwd: '/tmp',
+    env: { ...values, CLOUDFLARE_API_TOKEN: 'token', GITHUB_OUTPUT: '/tmp/output' },
     spawnImpl: (command, args, options) => {
-      const file = args.at(-1);
-      captured = {
-        command,
-        args,
-        env: options.env,
-        mode: statSync(file).mode & 0o777,
-        stored: JSON.parse(readFileSync(file, 'utf8')),
-      };
+      captured = { command, args, options };
       return { status: 0 };
     },
   });
   assert.deepEqual(names, SECRET_NAMES);
   assert.equal(captured.command, '/tmp/node_modules/.bin/wrangler');
-  assert.deepEqual(captured.args.slice(0, 2), ['secret', 'bulk']);
-  assert.equal(captured.mode, 0o600);
-  assert.deepEqual(captured.stored, values);
-  for (const name of SECRET_NAMES) assert.equal(captured.env[name], undefined);
+  assert.deepEqual(captured.args, ['secret', 'bulk']);
+  assert.deepEqual(JSON.parse(captured.options.input), values);
+  assert.equal(captured.options.stdio[0], 'pipe');
+  assert.equal(captured.options.env.CLOUDFLARE_API_TOKEN, 'token');
+  assert.equal(captured.options.env.WRANGLER_LOG, 'none');
+  assert.equal(captured.options.env.GITHUB_OUTPUT, '/tmp/output');
+  for (const name of SECRET_NAMES) assert.equal(captured.options.env[name], undefined);
+});
+
+test('main prints names only and leaves GITHUB_OUTPUT untouched', async () => {
+  const fake = fetchWith([{ value: 'a.b.c' }, bundle(values)]);
+  let stdout = '';
+  const original = process.stdout.write;
+  process.stdout.write = chunk => {
+    stdout += chunk;
+    return true;
+  };
+  try {
+    const names = await main({
+      env: {
+        STS_URL: STS,
+        ACTIONS_ID_TOKEN_REQUEST_URL: 'https://example.test/oidc',
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token',
+        GITHUB_OUTPUT: '/tmp/does-not-exist',
+      },
+      fetchImpl: fake.fetchImpl,
+      spawnImpl: () => ({ status: 0 }),
+    });
+    assert.deepEqual(names, SECRET_NAMES);
+  } finally {
+    process.stdout.write = original;
+  }
+  assert.match(stdout, /wrote 4 names: NOTEBOOK_CLOUD_APP_SESSION_KEYS/);
+  for (const value of Object.values(values)) assert.ok(!stdout.includes(value));
 });

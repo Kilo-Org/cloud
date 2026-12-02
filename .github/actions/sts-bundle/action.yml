@@ -57,18 +57,6 @@ outputs:
   EXPO_TOKEN:
     description: 'Expo access token of the kilo-app release (ci-kilo-app-release)'
     value: ${{ steps.bundle.outputs.EXPO_TOKEN }}
-  NOTEBOOK_CLOUD_APP_SESSION_KEYS:
-    description: 'Pages session keyring (ci-deploy-pages-dev, ungranted until its policy lands)'
-    value: ${{ steps.bundle.outputs.NOTEBOOK_CLOUD_APP_SESSION_KEYS }}
-  PAGES_KILO_EXCHANGE_SECRET:
-    description: 'Pages sign-in exchange key shared with the web app (ci-deploy-pages-dev, ungranted until its policy lands)'
-    value: ${{ steps.bundle.outputs.PAGES_KILO_EXCHANGE_SECRET }}
-  PAGES_SLACK_BOT_TOKEN:
-    description: 'Pages Slack bot token (ci-deploy-pages-dev, ungranted until its policy lands)'
-    value: ${{ steps.bundle.outputs.PAGES_SLACK_BOT_TOKEN }}
-  PAGES_SLACK_SIGNING_SECRET:
-    description: 'Pages Slack signing secret (ci-deploy-pages-dev, ungranted until its policy lands)'
-    value: ${{ steps.bundle.outputs.PAGES_SLACK_SIGNING_SECRET }}
 runs:
   using: 'composite'
   steps:

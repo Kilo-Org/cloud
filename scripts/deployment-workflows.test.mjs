@@ -4007,8 +4007,8 @@ const STS_ONLY_STEPS = new Set([
   'Get temporary R2 credentials',
   'Revoke the runtime token',
   'Inherit Secrets Store bindings',
-  'Read Pages secrets from STS',
-  'Write Pages Worker secrets',
+  'Check Pages secret source',
+  'Sync Pages Worker secrets from STS',
   'Revoke the deploy token',
 ]);
 const STORED_DEPLOY_SECRET = /secrets\.(CLOUDFLARE_API_TOKEN|CLOUD_AGENT_RUNTIME_R2_)/;

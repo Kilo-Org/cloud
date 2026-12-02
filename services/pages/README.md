@@ -242,12 +242,13 @@ No secret is in this repository.
 
 `wrangler deploy` keeps the secrets already on the Worker. On the STS deploy path (the `-sts`
 deploy job), when the repository variable `PAGES_SECRETS_SOURCE` is exactly `sts` and the target
-is production, the job first reads the four secrets from the `ci-deploy-pages-dev` STS bundle and
-writes them with `wrangler secret bulk`; a failed read or write stops the job before the upload.
-Left unset, or on the legacy-token path, the job neither reads nor writes them and keeps the
-bindings already on the Worker. `ci-deploy-pages-dev` is registered only until its policy grant
-and the Infisical rows land, so do not set the variable before then. Set or rotate one by hand
-with `wrangler secret put NAME --name pages-dev`.
+is production, one step reads the four secrets from the `ci-deploy-cloud` STS bundle and sends them
+to `wrangler secret bulk` on stdin; nothing is written to a file or a step output. A failed read
+or write stops the job before the upload. Left unset, or on the legacy-token path, the job neither
+reads nor writes them and keeps the bindings already on the Worker. The four names are on the
+`ci-deploy-cloud` policy, but their values are not in Infisical yet, so do not set the variable
+before they are placed under `/ci/ci-deploy-cloud` (or `/shared`). Set or rotate one by hand with
+`wrangler secret put NAME --name pages-dev`.
 
 To rotate the exchange secret, set a new value in both places. Until both
 match, sign-in fails and nothing else changes.

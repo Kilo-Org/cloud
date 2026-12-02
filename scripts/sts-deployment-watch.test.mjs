@@ -31,6 +31,7 @@ import {
   isStale,
   ledgerEntries,
   runsToCheck,
+  scheduledWatermark,
   slackPayload,
   unexpectedDeployments,
   watch,
@@ -54,6 +55,8 @@ const HEALTH_LOG_URL =
 const scheduleRow = (over = {}) => ({
   id: 41,
   run_attempt: 1,
+  event: 'schedule',
+  head_branch: 'main',
   status: 'completed',
   conclusion: 'success',
   run_started_at: '2026-11-27T11:45:00Z',
@@ -62,6 +65,9 @@ const scheduleRow = (over = {}) => ({
 const healthRow = (over = {}) => ({
   id: 51,
   run_attempt: 1,
+  event: 'schedule',
+  head_branch: 'main',
+  status: 'completed',
   conclusion: 'success',
   run_started_at: '2026-11-27T11:40:00Z',
   ...over,
@@ -571,11 +577,14 @@ const ENV = {
   GITHUB_RUN_ID: '9',
 };
 
+const GH = { api: 'https://api.github.com/repos/Kilo-Org/cloud', headers: {} };
+
 const ledgerLine = ({ key, outcome }) =>
   `2026-11-27T11:45:00.0000000Z ${LEDGER_PREFIX}${JSON.stringify({ key, outcome })}`;
 
 function stubFetch({
   scheduleRows = [scheduleRow()],
+  staleScheduleRows = [],
   attempt1 = {},
   attempts = {},
   lastRun = scheduleRow(),
@@ -590,6 +599,7 @@ function stubFetch({
   logBytes = null,
   logChunks = null,
   healthRows = [healthRow()],
+  staleHealthRows = [],
   healthNotify = 'skipped',
   healthFallback = 'skipped',
   healthMarker = 'skipped',
@@ -711,8 +721,12 @@ function stubFetch({
     if (/\/actions\/runs\/\d+$/.test(url))
       return respond(200, { id: Number(url.split('/').at(-1)), run_attempt: currentAttempt });
     if (url.includes('sts-deployment-watch-health.yml/runs'))
-      return respond(200, { workflow_runs: healthRows });
+      return respond(200, {
+        workflow_runs: url.includes('per_page=100') ? healthRows : staleHealthRows,
+      });
     if (url.includes('sts-deployment-watch.yml/runs') && url.includes('event=schedule'))
+      return respond(200, { workflow_runs: staleScheduleRows });
+    if (url.includes('sts-deployment-watch.yml/runs') && url.includes('per_page=100'))
       return respond(200, { workflow_runs: scheduleRows });
     if (url.includes('sts-deployment-watch.yml/runs'))
       return respond(200, {
@@ -725,6 +739,33 @@ function stubFetch({
   };
   return { fetchImpl, calls, requests, state };
 }
+
+test('the scheduled watermark reads the unfiltered history, not a frozen filtered page', async () => {
+  const stale = scheduleRow({ id: 44, run_started_at: '2026-12-02T16:21:19Z' });
+  const fresh = scheduleRow({ id: 48, run_started_at: '2026-12-02T16:45:36Z' });
+  const stub = stubFetch({
+    staleScheduleRows: [stale],
+    scheduleRows: [
+      scheduleRow({ id: 90, event: 'workflow_dispatch' }),
+      scheduleRow({ id: 91, head_branch: 'release' }),
+      fresh,
+      stale,
+    ],
+  });
+  assert.deepEqual(await scheduledWatermark(stub.fetchImpl, GH), {
+    id: '48',
+    startedAt: '2026-12-02T16:45:36Z',
+    rows: 2,
+  });
+  assert.ok(
+    stub.calls.some(url => url.includes('sts-deployment-watch.yml/runs?per_page=100')),
+    'the unfiltered listing was not read'
+  );
+  assert.ok(
+    stub.calls.every(url => !url.includes('event=schedule') && !url.includes('branch=main')),
+    'the frozen filtered listing was read'
+  );
+});
 
 const deploymentsOf =
   (production, staging = []) =>
@@ -1064,6 +1105,29 @@ test('watch fails, so the next run repeats its window, when it cannot check', as
   await assert.rejects(
     watch({ env: { ...ENV, CLOUDFLARE_TOKEN: '' }, fetch: stubFetch().fetchImpl, now: NOW }),
     /CLOUDFLARE_TOKEN is not set/
+  );
+});
+
+test('the health receipt chain reads the unfiltered listing, not a frozen filtered page', async () => {
+  const stub = stubFetch({
+    scheduleRows: [scheduleRow({ run_started_at: '2026-11-27T10:00:00Z' })],
+    staleHealthRows: [],
+    healthRows: [healthRow({ id: 59, run_started_at: '2026-11-27T11:55:00Z' })],
+    healthRunReceipts: { 59: { watermark: '41', outcome: 'quiet', verified: true } },
+  });
+  const outputs = await health({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.notify, 'false');
+  assert.equal(outputs.alreadyPaged, 'true');
+  assert.ok(
+    stub.calls.some(url => url.includes('sts-deployment-watch-health.yml/runs?per_page=100')),
+    'the unfiltered listing was not read'
+  );
+  assert.ok(
+    stub.calls.every(
+      url => !url.includes('sts-deployment-watch-health.yml/runs?status=') &&
+        !url.includes('sts-deployment-watch-health.yml/runs?branch=')
+    ),
+    'the frozen filtered listing was read'
   );
 });
 
@@ -1542,7 +1606,7 @@ test('an exhausted or unreadable scheduled read uses a verified receipt first', 
     healthReceiptLog: { watermark: '41', outcome: 'quiet', verified: true },
   });
   const broken = async (url, init) => {
-    if (url.includes('event=schedule')) throw new Error('scheduled read down');
+    if (url.includes('sts-deployment-watch.yml/runs')) throw new Error('scheduled read down');
     return stub.fetchImpl(url, init);
   };
   const failure = await healthFailure({ env: ENV, fetch: broken });

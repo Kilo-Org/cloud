@@ -111,11 +111,14 @@ const MAX_LOG_BYTES = 4 * 1024 * 1024;
 /** Where GitHub's job-log endpoint redirects: a signed Azure Blob. No other host is followed. */
 const LOG_HOSTS = ['github.com', 'githubusercontent.com', 'blob.core.windows.net'];
 
-/** Newest first, bounded: 20 schedule rows (any status), 5 attempt reads, 5 health rows. */
-const SCHEDULE_RUNS = 'branch=main&event=schedule&per_page=20';
+/**
+ * Newest first, bounded, and unfiltered: after an Actions outage GitHub's filtered run index
+ * (`branch=`, `event=`, `status=`) served pages hours stale while the unfiltered one was current,
+ * so the run history is read here and filtered client-side. Five attempt reads, three receipts.
+ */
+const RUNS_PAGE = 'per_page=100';
+const isScheduledMainRun = run => run.event === 'schedule' && run.head_branch === 'main';
 const SCHEDULE_ATTEMPT_READS = 5;
-const HEALTH_RUNS = 'status=completed&branch=main&per_page=5';
-const LAST_SUCCESS = 'status=success&branch=main&per_page=1';
 const MAX_RECEIPT_CHECKS = 3;
 
 /** A coverage-loss page keyed to its blind interval, so a manual check does not repeat it. */
@@ -402,16 +405,6 @@ function github(env) {
   };
 }
 
-/** The most recent run of one workflow that matches the query, or null. */
-async function lastRun(fetchImpl, gh, workflow, query) {
-  const body = await getJson(
-    fetchImpl,
-    `${gh.api}/actions/workflows/${workflow}/runs?${query}`,
-    gh.headers
-  );
-  return body.workflow_runs?.[0] ?? null;
-}
-
 /** Deploy-span inventory reads the run's historical jobs, as the deploy workflows ran them. */
 function runJobsUrl(gh, runId) {
   return `${gh.api}/actions/runs/${runId}/jobs?filter=all&per_page=100`;
@@ -475,10 +468,10 @@ async function attemptOf(fetchImpl, gh, runId, attempt, options) {
 export async function scheduledWatermark(fetchImpl, gh) {
   const body = await getJson(
     fetchImpl,
-    `${gh.api}/actions/workflows/${WATCH_WORKFLOW}/runs?${SCHEDULE_RUNS}`,
+    `${gh.api}/actions/workflows/${WATCH_WORKFLOW}/runs?${RUNS_PAGE}`,
     gh.headers
   );
-  const rows = body.workflow_runs ?? [];
+  const rows = (body.workflow_runs ?? []).filter(isScheduledMainRun);
   if (rows.length === 0) return { none: true };
   let reads = 0;
   for (const run of rows) {
@@ -726,10 +719,11 @@ async function priorHealthChecks(env, fetchImpl, gh) {
   }
   const body = await getJson(
     fetchImpl,
-    `${gh.api}/actions/workflows/${HEALTH_WORKFLOW}/runs?${HEALTH_RUNS}`,
+    `${gh.api}/actions/workflows/${HEALTH_WORKFLOW}/runs?${RUNS_PAGE}`,
     gh.headers
   );
   for (const row of body.workflow_runs ?? []) {
+    if (!isScheduledMainRun(row) || row.status !== 'completed') continue;
     if (row.conclusion !== 'success' && row.conclusion !== 'failure') continue;
     candidates.push({ id: row.id, attempt: row.run_attempt ?? 1, startedAt: row.run_started_at });
   }

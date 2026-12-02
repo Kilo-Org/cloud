@@ -53,7 +53,7 @@ function resolveProvider(
   );
 }
 
-useFakeByokKms();
+const kms = useFakeByokKms();
 
 describe('getProvider custom LLM credentials', () => {
   beforeEach(async () => {
@@ -86,6 +86,20 @@ describe('getProvider custom LLM credentials', () => {
         },
       },
     });
+  });
+
+  it('reports unavailable credentials when the KMS cannot open them, without another upstream', async () => {
+    await insertCustomLlm({ type: 'api_key', api_key: 'upstream-key' });
+    kms.fail('/decrypt', 503);
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      await expect(resolveProvider()).resolves.toEqual({
+        kind: 'provider-credentials-unavailable',
+      });
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('sends API key credentials straight to base_url', async () => {

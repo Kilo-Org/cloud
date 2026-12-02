@@ -72,6 +72,7 @@ import type {
 import { checkOpenAiChatGptByok } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
 import { checkClaudeBilling } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/routing';
 import { isKiloCatalogModelId } from '@kilocode/web-shared/lib/ai-gateway/byok/servable-catalog-model';
+import { ByokKmsUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import * as z from 'zod';
 import { getReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
@@ -190,6 +191,11 @@ export type GetProviderResult =
   | { kind: 'claude-billing-reconnect'; message: string }
   /** The id is a custom LLM the caller may not use, or its stored credentials are unusable. */
   | { kind: 'custom-llm-unavailable' }
+  /**
+   * The KMS could not open the credential the route needs, after its retries. A later request may
+   * succeed; no other payer serves this one.
+   */
+  | { kind: 'provider-credentials-unavailable' }
   | DirectByokCatalogOnlyResult
   | DirectByokUnsupportedApiKindResult;
 
@@ -205,6 +211,17 @@ export type DirectByokUnsupportedApiKindResult = {
   keyLabel: string;
   supportedApiKinds: GatewayChatApiKind[];
 };
+
+/**
+ * The result for a KMS outage while opening a credential. Any other failure, such as a key that
+ * does not open or a missing KMS configuration, is not temporary and is rethrown.
+ */
+function credentialsUnavailable(error: unknown): GetProviderResult {
+  if (!(error instanceof ByokKmsUnavailableError)) throw error;
+  // The message names the KMS path and status or transport error only, never key material.
+  console.warn('[getProvider] Provider credentials could not be loaded', error.message);
+  return { kind: 'provider-credentials-unavailable' };
+}
 
 async function directByokRoute(
   directByok: DirectByokProvider,
@@ -296,7 +313,12 @@ async function resolveDirectByokModel(
       catalogModelId,
     };
   }
-  const credential = await storedKeys.decrypt(providerId);
+  let credential: BYOKResult;
+  try {
+    credential = await storedKeys.decrypt(providerId);
+  } catch (error) {
+    return credentialsUnavailable(error);
+  }
   let route: ProviderRoute;
   try {
     route = await directByokRoute(directByok, directByokModel, credential, request, false);
@@ -375,7 +397,12 @@ async function resolveCustomLlmProvider(
   if (!(await isEligibleForCustomLlm(customLlm, user, organizationId))) {
     return reject('not-eligible');
   }
-  const credentials = await readCustomLlmCredentials(customLlm);
+  let credentials: CustomLlmCredentials | null;
+  try {
+    credentials = await readCustomLlmCredentials(customLlm);
+  } catch (error) {
+    return credentialsUnavailable(error);
+  }
   if (!credentials) {
     console.error('Custom LLM credentials are missing or invalid', customLlm.public_id);
     return reject('invalid-credentials');
@@ -829,10 +856,7 @@ async function selectProvider(
    * resolved, such as one whose upstream authentication fails, yields to the owner's next serving
    * key. When none resolves, the first failure fails the request, never another payer's route.
    */
-  const takeKey = async (
-    step: KeyPlanStep,
-    planIndex: number
-  ): Promise<GetProviderProviderResult> => {
+  const takeKey = async (step: KeyPlanStep, planIndex: number): Promise<GetProviderResult> => {
     const candidates = [step, ...failoverStepsAfter(planIndex)];
     const failures: unknown[] = [];
     for (const [index, candidate] of candidates.entries()) {
@@ -866,7 +890,7 @@ async function selectProvider(
         ],
       };
     }
-    throw failures[0];
+    return credentialsUnavailable(failures[0]);
   };
 
   // A connection whose credential is terminally dead must fail readably instead of resolving to

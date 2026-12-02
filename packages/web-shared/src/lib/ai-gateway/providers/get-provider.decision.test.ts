@@ -32,7 +32,10 @@ import type * as byokModule from '@kilocode/web-shared/lib/ai-gateway/byok';
 import type * as directByokModule from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import type * as encryptionModule from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
 import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
-import { ByokKmsUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
+import {
+  ByokKmsUnavailableError,
+  KMS_MAX_ATTEMPTS,
+} from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
 import { getByokKeyDefaultRank } from '@kilocode/web-shared/lib/ai-gateway/byok/route-order';
 import { checkOpenAiChatGptByok } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
 import type * as chatGptRoutingModule from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
@@ -220,7 +223,7 @@ const NO_DIRECT_BYOK_MODEL = {
 } as const;
 const CHATGPT_UNAVAILABLE = { step: 'chatgpt', outcome: 'skipped', reason: 'unavailable' } as const;
 
-useFakeByokKms();
+const kms = useFakeByokKms();
 
 beforeEach(() => {
   jest.mocked(findDirectByokCatalogModels).mockResolvedValue([]);
@@ -457,32 +460,6 @@ describe('getProvider routing decision', () => {
 
       expect((await onlyRoute(result)).userByok).toBeNull();
       expect(getStoredByokKeys).not.toHaveBeenCalled();
-    });
-
-    test('fails closed with the KMS outage when the chosen key cannot be opened', async () => {
-      const user = await setUpCatalogKey();
-      const stored = await jest
-        .requireActual<typeof byokModule>('@kilocode/web-shared/lib/ai-gateway/byok')
-        .getStoredByokKeys(db, { type: 'user', id: user.id });
-      const outage = new ByokKmsUnavailableError('BYOK KMS /decrypt failed with status 503');
-      jest.spyOn(console, 'error').mockImplementation(() => {});
-
-      await expect(
-        getProvider(
-          getProviderInput({
-            requestedModel: MODEL,
-            request: request('chat_completions'),
-            user,
-            organizationId: undefined,
-            loadStoredByokKeys: async () => ({
-              ...stored,
-              decrypt: async () => {
-                throw outage;
-              },
-            }),
-          })
-        )
-      ).rejects.toBe(outage);
     });
 
     test('reads the keys itself, once, when none are supplied', async () => {
@@ -1415,6 +1392,63 @@ describe('getProvider BYOK failover candidates', () => {
 
     const outage = () => new ByokKmsUnavailableError('BYOK KMS /decrypt failed with status 503');
 
+    test('reports unavailable credentials when the KMS answers 503, after its retries', async () => {
+      const user = await insertTestUser();
+      await insertKeys(user, [{ providerId: 'moonshotai' }]);
+      kms.fail('/decrypt', 503);
+      jest.spyOn(console, 'warn').mockImplementation(() => {});
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+
+      const decision = await routeAndRecord({
+        requestedModel: MODEL,
+        request: request('chat_completions'),
+        user,
+        organizationId: undefined,
+      });
+
+      expect(decision.result).toEqual({ kind: 'provider-credentials-unavailable' });
+      expect(decision.byok_candidates).toEqual([
+        candidate('vercel-byok', 'moonshotai', 0, 'skipped', { reason: 'unusable-credential' }),
+      ]);
+      expect(kms.requests.filter(({ path }) => path === '/decrypt')).toHaveLength(KMS_MAX_ATTEMPTS);
+    });
+
+    test('still throws when the KMS refuses the key', async () => {
+      const user = await insertTestUser();
+      await insertKeys(user, [{ providerId: 'moonshotai' }]);
+      kms.fail('/decrypt', 403);
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+
+      await expect(
+        getProvider(
+          getProviderInput({
+            requestedModel: MODEL,
+            request: request('chat_completions'),
+            user,
+            organizationId: undefined,
+          })
+        )
+      ).rejects.toThrow('status 403');
+    });
+
+    test('reports unavailable credentials for a provider model id whose key cannot be opened', async () => {
+      const user = await insertTestUser();
+      await insertKeys(user, [{ providerId: 'zai-coding' }]);
+      const { provider, model } = catalogModel('zai-coding', ['chat_completions']);
+      jest.mocked(getDirectByokModel).mockResolvedValueOnce({ provider, model });
+      kms.fail('/decrypt', 503);
+      jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const decision = await routeAndRecord({
+        requestedModel: 'zai-coding/kimi-k2.6',
+        request: request('chat_completions'),
+        user,
+        organizationId: undefined,
+      });
+
+      expect(decision.result).toEqual({ kind: 'provider-credentials-unavailable' });
+    });
+
     test("serves the request with the owner's next key that opens", async () => {
       const result = await routeWithTwoKeys({ moonshotai: outage() });
 
@@ -1425,11 +1459,10 @@ describe('getProvider BYOK failover candidates', () => {
       });
     });
 
-    test('rethrows the outage when no key opens, instead of routing another payer', async () => {
-      const first = outage();
-      await expect(routeWithTwoKeys({ moonshotai: first, openrouter: outage() })).rejects.toBe(
-        first
-      );
+    test('reports unavailable credentials when no key opens, instead of routing another payer', async () => {
+      await expect(
+        routeWithTwoKeys({ moonshotai: outage(), openrouter: outage() })
+      ).resolves.toEqual({ kind: 'provider-credentials-unavailable' });
     });
 
     test('rethrows the first failure when it is not an outage', async () => {

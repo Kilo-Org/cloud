@@ -2,10 +2,8 @@ import type { NextResponse as NextResponseType } from 'next/server';
 import type { User } from '@kilocode/db';
 import {
   getProvider,
-  type GetProviderResult,
   type ProviderRoute,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
-import { ByokKmsUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
 import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type { FailoverRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-failover';
 import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
@@ -118,18 +116,6 @@ type ProviderPolicyResult =
     }
   | { ok: false; response: NextResponseType<unknown> };
 
-/**
- * Answers a KMS outage while opening a stored provider credential with a retryable 503 instead of
- * an unhandled 500. Every other failure, such as a key that does not open or a missing KMS
- * configuration, still throws. Either way routing failed closed: no other payer serves the request.
- */
-function credentialOutageRejection(error: unknown): ProviderPolicyResult {
-  if (!(error instanceof ByokKmsUnavailableError)) throw error;
-  // The message names the KMS path and status or transport error only, never key material.
-  console.warn('[llm-proxy] Provider credentials could not be loaded', error.message);
-  return { ok: false, response: providerCredentialsUnavailableResponse() };
-}
-
 async function resolveAccessCheck(input: ProviderPolicyInput) {
   const { settings } = await input.balanceAndSettingsPromise;
   const { groupDecision, allowedProviders, effectiveProviderConfig, providerPreferencesExhausted } =
@@ -206,31 +192,30 @@ export async function resolveProviderAndPolicy(
     plan: organizationAccount?.plan,
     settings: organizationAccount?.settings,
   });
-  let getProviderResult: GetProviderResult;
-  try {
-    getProviderResult = await getProvider({
-      requestedModel: model,
-      request,
-      user,
-      organizationId: input.organizationId,
-      botId: input.botId,
-      boundedSpending: input.boundedSpending,
-      countryCode: input.countryCode,
-      taskId: input.taskId,
-      getRoutingProviderConfig: async () =>
-        (isAnonymous ? undefined : (await getAccessCheck()).effectiveProviderConfig) ??
-        request.body.provider,
-      getAllowedProviders: async () =>
-        isAnonymous ? undefined : (await getAccessCheck()).allowedProviders,
-      isDirectByokProviderAllowed: isDirectByokServingAllowed,
-      kiloIgnoredProviders: getIgnoredProviders(model, isNonTrialEnterprise),
-      openRouterDisabled: organizationGatewaySettings.openRouterDisabled,
-      managedRoutesOnly: input.managedRoutesOnly,
-      onDecision: decision => input.providerMetadataCapture?.captureRoutingDecision(decision),
-      loadStoredByokKeys: input.loadStoredByokKeys,
-    });
-  } catch (error) {
-    return credentialOutageRejection(error);
+  const getProviderResult = await getProvider({
+    requestedModel: model,
+    request,
+    user,
+    organizationId: input.organizationId,
+    botId: input.botId,
+    boundedSpending: input.boundedSpending,
+    countryCode: input.countryCode,
+    taskId: input.taskId,
+    getRoutingProviderConfig: async () =>
+      (isAnonymous ? undefined : (await getAccessCheck()).effectiveProviderConfig) ??
+      request.body.provider,
+    getAllowedProviders: async () =>
+      isAnonymous ? undefined : (await getAccessCheck()).allowedProviders,
+    isDirectByokProviderAllowed: isDirectByokServingAllowed,
+    kiloIgnoredProviders: getIgnoredProviders(model, isNonTrialEnterprise),
+    openRouterDisabled: organizationGatewaySettings.openRouterDisabled,
+    managedRoutesOnly: input.managedRoutesOnly,
+    onDecision: decision => input.providerMetadataCapture?.captureRoutingDecision(decision),
+    loadStoredByokKeys: input.loadStoredByokKeys,
+  });
+  if (getProviderResult.kind === 'provider-credentials-unavailable') {
+    // Routing failed closed: no other payer serves the request, and a retry may succeed.
+    return reject(providerCredentialsUnavailableResponse());
   }
   if (getProviderResult.kind === 'chatgpt-reconnect') {
     // The person's enabled ChatGPT connection is terminally dead. Fail readably
@@ -396,12 +381,7 @@ export async function resolveProviderAndPolicy(
   };
 
   const [resolveFirstRoute, ...resolveFailoverRoutes] = getProviderResult.routes;
-  let route: ProviderRoute;
-  try {
-    route = await resolveFirstRoute();
-  } catch (error) {
-    return credentialOutageRejection(error);
-  }
+  const route = await resolveFirstRoute();
   const rejection = await routeRejection(route);
   if (rejection) return reject(rejection);
 

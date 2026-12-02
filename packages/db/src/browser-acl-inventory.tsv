@@ -839,7 +839,7 @@ packages/web-shared/src/lib/ai-gateway/handlers/embedding-models.test.ts	b97782b
 packages/web-shared/src/lib/ai-gateway/handlers/embeddings.test.ts	f66dcdf6653d3a52e3a4c5adad35b06662848c1dd03dd5b617758e94b01bd5c6	none
 packages/web-shared/src/lib/ai-gateway/handlers/fim-completions.ts	ba4538bfe4af3d7f18de7da963c45ae343afde1e5b88f57f884d3286bfeb7f56	none
 packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-verifier.ts	3efa8f1237fcc0d5ce9f5bf28e473b04d32a695c28c37928b44728693a5fb5c8	none
-packages/web-shared/src/lib/ai-gateway/handlers/llm-proxy.test.ts	b865829bdb554c7a220f6348741b77cf5dfa0d07957fcc5666a39d22988aaf59	none
+packages/web-shared/src/lib/ai-gateway/handlers/llm-proxy.test.ts	a8a88fd16ed91bb79c932107252bd17909cceab41a89f35c766ac3d5f993af44	none
 packages/web-shared/src/lib/ai-gateway/handlers/models-by-provider-catalog-cache.test.ts	ab064c1c8b4ef8fdc676ce1f475f11bec8d1b8159429077b8d1a9938678d0684	none
 packages/web-shared/src/lib/ai-gateway/handlers/models-by-provider.test.ts	e4025b9205d85dadefdf69fc8e7a2efac77047e1453a42f45a9f35c70d1d07ec	none
 packages/web-shared/src/lib/ai-gateway/llm-proxy-helpers.ts	92fcb2b79cbaa4e6b231edf278664f56cd8bc5850b2ad2c1ac2b892c776e42bc	none

@@ -228,6 +228,7 @@ const RoutingDecisionResultSchema = z.discriminatedUnion('kind', [
       'claude-billing-unavailable',
       'claude-billing-reconnect',
       'custom-llm-unavailable',
+      'provider-credentials-unavailable',
       'byok-private-provider-unavailable',
       'direct-byok-catalog-only',
     ]),

@@ -186,6 +186,12 @@ export const KILO_API_BENCHMARK_CATALOG_SCOPE = 'kilo-api:benchmark-catalog.read
  */
 export const SESSION_INGEST_INSTANCES_READ_SCOPE = 'session-ingest:instances.read';
 
+/**
+ * One personal session's rename relay: after the Web rename commits the title, the BFF notifies
+ * the owning CLI. The receiver checks the committed title and the personal owner before delivery.
+ */
+export const SESSION_INGEST_RENAME_NOTIFY_SCOPE = 'session-ingest:sessions.rename-notify';
+
 /** Scopes that change credentials. No PAT or bot key may carry one, so a PAT never makes a PAT. */
 export const UTS_CREDENTIAL_SCOPES: readonly string[] = [
   UTS_PATS_MANAGE_SCOPE,
@@ -369,6 +375,9 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     accountOnly: true,
   }),
   'session-ingest:sessions.share': firstPartyScope('session-ingest', [BFF], {
+    requiresSession: true,
+  }),
+  [SESSION_INGEST_RENAME_NOTIFY_SCOPE]: firstPartyScope('session-ingest', [BFF], {
     requiresSession: true,
   }),
   'cloud-agent-next:sessions.read': firstPartyScope('cloud-agent-next', [BFF], {

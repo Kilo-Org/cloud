@@ -13,13 +13,27 @@ import { app } from '../../src/app';
 import { getSessionAccessCacheDO } from '../../src/dos/SessionAccessCacheDO';
 import type { Env } from '../../src/env';
 import { applyMetadataChanges } from '../../src/ingest/metadata';
+import { UserConnectionDO as UserConnection } from '../../src/dos/UserConnectionDO';
 
-vi.mock('cloudflare:workers', () => ({
-  DurableObject: class DurableObject {},
-  WorkerEntrypoint: class WorkerEntrypoint {},
-}));
+vi.mock('cloudflare:workers', () => {
+  class WorkerBase {
+    constructor(
+      protected ctx: DurableObjectState,
+      protected env: Env
+    ) {}
+  }
+  return { DurableObject: WorkerBase, WorkerEntrypoint: WorkerBase };
+});
 
-const { cache, getAccess, putValidated, consumeTicket, ingest, ingestScoped } = vi.hoisted(() => {
+const {
+  cache,
+  getAccess,
+  putValidated,
+  consumeTicket,
+  ingest,
+  ingestScoped,
+  notifyPersonalSessionRenamed,
+} = vi.hoisted(() => {
   type CacheEntry = {
     sessionId: string;
     organizationId: string | null;
@@ -35,6 +49,7 @@ const { cache, getAccess, putValidated, consumeTicket, ingest, ingestScoped } = 
     consumeTicket: vi.fn(),
     ingest: vi.fn(() => ({ accepted: true, changes: [] })),
     ingestScoped: vi.fn(() => ({ accepted: true, changes: [] })),
+    notifyPersonalSessionRenamed: vi.fn(async () => ({ delivered: true })),
   };
 });
 
@@ -57,9 +72,16 @@ vi.mock('../../src/dos/SessionIngestDO', () => ({
   },
 }));
 
-vi.mock('../../src/dos/UserConnectionDO', () => ({
-  getUserConnectionDO: () => ({ fetch: () => new Response(null, { status: 204 }) }),
-}));
+vi.mock('../../src/dos/UserConnectionDO', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    getUserConnectionDO: () => ({
+      fetch: () => new Response(null, { status: 204 }),
+      notifyPersonalSessionRenamed,
+    }),
+  };
+});
 
 const nonce = crypto.randomUUID();
 const userId = `oauth/r9a-${nonce}`;
@@ -237,6 +259,172 @@ function lookupShareToken(response: Response): Promise<string> {
     .json()
     .then(body => z.object({ share_token: z.string() }).parse(body).share_token);
 }
+
+function mutationBearer(scope: string, overrides: Record<string, unknown> = {}) {
+  return fixture.mint({
+    aud: 'session-ingest',
+    scope,
+    client_id: 'kilo-web',
+    sub: userId,
+    ...overrides,
+  });
+}
+
+const rename = (title: string) => ({ method: 'POST', body: JSON.stringify({ title }) });
+const renameEnv = () => makeEnv({ SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts' });
+
+describe('Session Ingest personal rename relay', () => {
+  it('advertises and admits the rename scope only while its receiver selector is enabled', async () => {
+    const off = await request('/.well-known/oauth-protected-resource', null);
+    expect((await off.json()).scopes_supported).not.toContain(
+      'session-ingest:sessions.rename-notify'
+    );
+
+    const on = await request(
+      '/.well-known/oauth-protected-resource',
+      null,
+      {},
+      makeEnv({ SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts' })
+    );
+    expect((await on.json()).scopes_supported).toContain('session-ingest:sessions.rename-notify');
+
+    const id = await seedSession();
+    const renameBearer = await mutationBearer('session-ingest:sessions.rename-notify');
+    const path = `/api/session/${id}/rename-notify`;
+    expect((await request(path, renameBearer, rename('T'))).status).toBe(401);
+    expect((await request(path, renameBearer, rename('T'), renameEnv())).status).toBe(200);
+    expect((await request(path, shareBearer, rename('T'), renameEnv())).status).toBe(403);
+  });
+
+  it('relays only the committed personal title to the verified user’s CLI', async () => {
+    const title = 'Committed personal title';
+    const id = await seedSession();
+    await client.db
+      .update(cli_sessions_v2)
+      .set({ title })
+      .where(eq(cli_sessions_v2.session_id, id));
+    const foreign = await seedSession(null, otherUserId);
+    await client.db
+      .update(cli_sessions_v2)
+      .set({ title })
+      .where(eq(cli_sessions_v2.session_id, foreign));
+    const org = await seedSession(null, userId, orgId);
+    await client.db
+      .update(cli_sessions_v2)
+      .set({ title })
+      .where(eq(cli_sessions_v2.session_id, org));
+
+    const renameBearer = await mutationBearer('session-ingest:sessions.rename-notify');
+    const env = renameEnv();
+    const connectionId = crypto.randomUUID();
+    const send = vi.fn();
+    const socket = {
+      readyState: WebSocket.OPEN,
+      deserializeAttachment: () => ({
+        role: 'cli',
+        connectionId,
+        kiloUserId: userId,
+        heartbeatAt: Date.now(),
+        sessions: [{ id, title: 'Old title', status: 'idle' }],
+      }),
+      send,
+    };
+    const put = vi.fn(async (): Promise<void> => undefined);
+    const connection = new UserConnection(
+      {
+        getWebSockets: () => [socket],
+        storage: { put, kv: { get: () => undefined } },
+      } as never,
+      env
+    );
+    notifyPersonalSessionRenamed.mockImplementation(
+      connection.notifyPersonalSessionRenamed.bind(connection)
+    );
+    const notify = (sessionId: string, currentTitle = title, bearer = renameBearer) =>
+      request(`/api/session/${sessionId}/rename-notify`, bearer, rename(currentTitle), env);
+
+    expect((await notify(id, title, shareBearer)).status).toBe(403);
+    expect((await notify(id, 'Uncommitted title')).status).toBe(404);
+    expect((await notify(foreign)).status).toBe(404);
+    expect((await notify(org)).status).toBe(404);
+    expect(put).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+
+    const accepted = await notify(id);
+    expect(accepted.status).toBe(200);
+    expect(await accepted.json()).toEqual({ delivered: true });
+    expect(put).toHaveBeenCalledWith(
+      `rename:${id}`,
+      expect.objectContaining({ title, personalKiloUserId: userId })
+    );
+    expect(send).toHaveBeenCalledWith(
+      JSON.stringify({ type: 'system', event: 'session.renamed', data: { sessionId: id, title } })
+    );
+
+    await reclassify(id);
+    expect((await notify(id)).status).toBe(404);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('replays a persisted personal rename on catch-up only while the title is still committed', async () => {
+    const title = 'Committed catch-up title';
+    const id = await seedSession();
+    await client.db
+      .update(cli_sessions_v2)
+      .set({ title })
+      .where(eq(cli_sessions_v2.session_id, id));
+    const env = renameEnv();
+    const connectionId = crypto.randomUUID();
+    const send = vi.fn();
+    const socket = {
+      readyState: WebSocket.OPEN,
+      deserializeAttachment: () => ({
+        role: 'cli',
+        connectionId,
+        kiloUserId: userId,
+        heartbeatAt: Date.now(),
+        sessions: [{ id, title: 'Heartbeat title', status: 'idle' }],
+      }),
+      send,
+    };
+    const stored = new Map<string, unknown>([
+      [`rename:${id}`, { title, at: Date.now(), personalKiloUserId: userId }],
+    ]);
+    const connection = new UserConnection(
+      {
+        getWebSockets: () => [socket],
+        storage: {
+          put: async (key: string, value: unknown) => void stored.set(key, value),
+          get: async (key: string) => stored.get(key),
+          delete: async (key: string) => void stored.delete(key),
+          kv: { get: () => undefined },
+        },
+      } as never,
+      env
+    );
+    // The replay only runs inside a heartbeat the DO's websocket protocol drives; calling
+    // the (TypeScript-private) method here is the test's only way to observe that branch.
+    type CatchUpHost = {
+      catchUpPendingRenames(ws: WebSocket, sessions: unknown[]): Promise<void>;
+    };
+    const catchUpHost = connection as unknown as CatchUpHost;
+    const catchUp = catchUpHost.catchUpPendingRenames.bind(catchUpHost);
+    const sessions = [{ id, title: 'Heartbeat title', status: 'idle' }];
+
+    await catchUp(socket as unknown as WebSocket, sessions);
+    expect(send).toHaveBeenCalledWith(
+      JSON.stringify({ type: 'system', event: 'session.renamed', data: { sessionId: id, title } })
+    );
+
+    send.mockClear();
+    await client.db
+      .update(cli_sessions_v2)
+      .set({ title: 'A newer committed title' })
+      .where(eq(cli_sessions_v2.session_id, id));
+    await catchUp(socket as unknown as WebSocket, sessions);
+    expect(send).not.toHaveBeenCalled();
+  });
+});
 
 describe('Session Ingest user bearer boundaries', () => {
   it('refuses UTS ingest before legacy or feed I/O when upload admission is off', async () => {

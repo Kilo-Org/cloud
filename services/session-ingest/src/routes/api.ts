@@ -1265,6 +1265,20 @@ api.post('/session/:sessionId/rename-notify', bodyLimit({ maxSize: 1024 }), asyn
   }
 
   const kiloUserId = c.get('user_id');
+  if (c.get('userBearer') === 'uts') {
+    // The scoped bearer names one personal session; the DO re-checks the committed
+    // title and the personal owner under its lock before any delivery or catch-up.
+    const stub = getUserConnectionDO(c.env, { kiloUserId });
+    const result = await stub.notifyPersonalSessionRenamed(
+      kiloUserId,
+      parsed.data,
+      bodyParse.data.title
+    );
+    return result === null
+      ? c.json({ success: false, error: 'session_not_found' }, 404)
+      : c.json(result, 200);
+  }
+
   const accessibleSession = await resolveAccessibleKiloSession(c.env, {
     kiloUserId,
     kiloSessionId: parsed.data,

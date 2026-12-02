@@ -15,6 +15,7 @@ import {
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { decodeJwt, decodeProtectedHeader } from 'jose';
+import { z } from 'zod';
 import {
   createUtsUserGate,
   userBearerAcceptance,
@@ -25,6 +26,7 @@ import {
   developmentScopeEntry,
   SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
+  SESSION_INGEST_RENAME_NOTIFY_SCOPE,
   signerOfTokenKid,
 } from '@kilocode/uts-contracts';
 import { PAT_PREFIX } from '@kilocode/verify';
@@ -48,7 +50,7 @@ export type KiloJwtAuthVariables = {
 
 type KiloJwtAuthEnv = { Bindings: Env; Variables: KiloJwtAuthVariables };
 
-type SessionIngestUserRoute = 'read' | 'write' | 'share' | 'instances' | 'ingest';
+type SessionIngestUserRoute = 'read' | 'write' | 'share' | 'instances' | 'ingest' | 'renameNotify';
 
 const userGateConfig: UtsUserGateConfig<SessionIngestUserRoute> = {
   audience: SESSION_INGEST_AUDIENCE,
@@ -59,6 +61,11 @@ const userGateConfig: UtsUserGateConfig<SessionIngestUserRoute> = {
     share: { scope: 'session-ingest:sessions.share', requiresSession: true, org: 'forbidden' },
     instances: {
       scope: SESSION_INGEST_INSTANCES_READ_SCOPE,
+      requiresSession: true,
+      org: 'forbidden',
+    },
+    renameNotify: {
+      scope: SESSION_INGEST_RENAME_NOTIFY_SCOPE,
       requiresSession: true,
       org: 'forbidden',
     },
@@ -83,11 +90,22 @@ function userBearerEnv(env: Env) {
   return { mode: env.USER_BEARER_ACCEPT, environment: env.WORKER_ENV, feed: env.UTS_FEED };
 }
 
-export function userBearerMetadata(env: Env): Response | null {
+export async function userBearerMetadata(env: Env): Promise<Response | null> {
   if (userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts !== true) return null;
   const gate = env.WORKER_ENV === 'development' ? developmentUserGate : userGate;
   const response = gate.metadata(userBearerEnv(env));
-  return response.ok ? response : null;
+  if (!response.ok) return null;
+  const metadata = z
+    .looseObject({ scopes_supported: z.array(z.string()) })
+    .parse(await response.json());
+  // The rename arm has its own receiver selector: independent of the read and share switches.
+  metadata.scopes_supported = metadata.scopes_supported.filter(
+    scope =>
+      scope !== SESSION_INGEST_RENAME_NOTIFY_SCOPE ||
+      (env.USER_BEARER_ACCEPT === 'legacy-and-uts' &&
+        env.SESSION_INGEST_UTS_RENAME_NOTIFY === 'legacy-and-uts')
+  );
+  return Response.json(metadata, { headers: response.headers });
 }
 
 export function selectUtsUserRoute(route: NonNullable<KiloJwtAuthVariables['utsRoute']>) {
@@ -95,6 +113,13 @@ export function selectUtsUserRoute(route: NonNullable<KiloJwtAuthVariables['utsR
   return createMiddleware<KiloJwtAuthEnv>((c, next) => {
     if (route === 'ingest' && c.env.SESSION_INGEST_UTS_INGEST !== 'legacy-and-uts') return next();
     if (route === 'dev-cli' && c.env.WORKER_ENV !== 'development') return next();
+    if (
+      route === 'renameNotify' &&
+      (c.env.USER_BEARER_ACCEPT !== 'legacy-and-uts' ||
+        c.env.SESSION_INGEST_UTS_RENAME_NOTIFY !== 'legacy-and-uts')
+    ) {
+      return next();
+    }
     const mode = c.env.USER_BEARER_ACCEPT;
     if (mode && mode !== 'legacy-only' && c.req.raw.method === method) c.set('utsRoute', route);
     return next();
@@ -220,6 +245,14 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       return decision.response;
     }
     if (decision.kind === 'uts') {
+      // A rename relay must come from the user's own browser session, never a
+      // delegated request token or a bot key minted for another principal.
+      if (
+        route === 'renameNotify' &&
+        (decision.claims.req !== undefined || decision.claims.bot_user !== undefined)
+      ) {
+        return refuseUtsBearer();
+      }
       const userId = decision.caller.userId;
       let account;
       try {

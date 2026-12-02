@@ -62,7 +62,10 @@ function unsupportedServiceBearer(): Response {
 }
 
 export function requireWebRouteCredential(route: keyof typeof routes, method: 'GET' | 'POST') {
-  return createMiddleware<{ Bindings: Env }>(async (c, next) => {
+  return createMiddleware<{ Bindings: Env; Variables: { utsRoute?: string } }>(async (c, next) => {
+    // A route that also selected a scoped UTS user arm is authenticated by that
+    // gate below; this service credential belongs to the workload sender only.
+    if (c.get('utsRoute') !== undefined) return next();
     const hasServiceBearer = c.req.raw.headers.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
     // Hono also dispatches HEAD to GET. The service scope is for the explicit method only.
     if (hasServiceBearer && c.req.raw.method !== method) return unsupportedServiceBearer();

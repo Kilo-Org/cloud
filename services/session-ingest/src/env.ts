@@ -20,6 +20,7 @@ export type Env = Omit<
   /** The scoped personal user API defaults to `legacy-only`. */
   USER_BEARER_ACCEPT?: string;
   SESSION_INGEST_UTS_INGEST?: string;
+  SESSION_INGEST_UTS_RENAME_NOTIFY?: string;
   WORKER_ENV?: string;
   UTS_FEED?: UtsFeedBinding;
   /**

@@ -1,5 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
-import { getWorkerDb } from '@kilocode/db/client';
+import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
+import { cli_sessions_v2 } from '@kilocode/db/schema';
+import { and, eq, isNull } from 'drizzle-orm';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
 import { z } from 'zod';
 
@@ -373,6 +375,8 @@ type ReadyPushEntry = {
 type RenameEntry = {
   title: string;
   at: number;
+  /** A scoped personal rename: catch-up re-checks the committed title before it replays. */
+  personalKiloUserId?: string;
 };
 
 /**
@@ -1130,6 +1134,11 @@ export class UserConnectionDO extends DurableObject<Env> {
             error: error instanceof Error ? error.message : String(error),
           });
         }
+        continue;
+      }
+
+      if (entry.personalKiloUserId !== undefined) {
+        await this.deliverPersonalRename(entry.personalKiloUserId, session.id, entry.title, ws);
         continue;
       }
 
@@ -2574,25 +2583,94 @@ export class UserConnectionDO extends DurableObject<Env> {
    */
   async notifySessionRenamed(sessionId: string, title: string): Promise<{ delivered: boolean }> {
     this.ensureState();
-    if (this.isSessionDeleted(sessionId)) return { delivered: false };
-    await this.ctx.storage.put(`${RENAME_KEY_PREFIX}${sessionId}`, {
+    return this.persistAndDeliverRename(sessionId, { title, at: Date.now() });
+  }
+
+  /**
+   * The scoped personal arm: a browser bearer may relay only the caller's own
+   * personal session, and only while `title` is the title committed in SQL.
+   * `null` means the session is not a current personal session of this user.
+   */
+  async notifyPersonalSessionRenamed(
+    kiloUserId: string,
+    sessionId: string,
+    title: string
+  ): Promise<{ delivered: boolean } | null> {
+    const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
+    if (!(await this.isCurrentPersonalRename(db, kiloUserId, sessionId, title))) return null;
+    this.ensureState();
+    return this.persistAndDeliverRename(sessionId, {
       title,
       at: Date.now(),
-    } satisfies RenameEntry);
+      personalKiloUserId: kiloUserId,
+    });
+  }
 
-    const ownerConnectionId = this.sessionOwners.get(sessionId);
-    if (!ownerConnectionId) {
-      return { delivered: false };
-    }
-    const cliWs = this.findCliByConnectionId(ownerConnectionId);
-    if (!cliWs) {
-      return { delivered: false };
+  private async isCurrentPersonalRename(
+    db: Pick<WorkerDb, 'select'>,
+    kiloUserId: string,
+    sessionId: string,
+    title: string
+  ): Promise<boolean> {
+    const [row] = await db
+      .select({ sessionId: cli_sessions_v2.session_id })
+      .from(cli_sessions_v2)
+      .where(
+        and(
+          eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+          eq(cli_sessions_v2.session_id, sessionId),
+          isNull(cli_sessions_v2.organization_id),
+          eq(cli_sessions_v2.title, title)
+        )
+      )
+      .for('share');
+    return row !== undefined;
+  }
+
+  private async deliverPersonalRename(
+    kiloUserId: string,
+    sessionId: string,
+    title: string,
+    expectedSocket: WebSocket
+  ): Promise<boolean> {
+    const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
+    return db.transaction(async tx => {
+      // Hold the row lock through the synchronous socket handoff: reclassification or
+      // a newer title cannot commit between the final check and send.
+      if (!(await this.isCurrentPersonalRename(tx, kiloUserId, sessionId, title))) return false;
+      const ws = this.findCliForSession(sessionId);
+      if (ws !== expectedSocket || this.isSessionDeleted(sessionId)) return false;
+      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      if (attachment?.role !== 'cli' || attachment.kiloUserId !== kiloUserId) return false;
+      this.sendToCli(ws, { type: 'system', event: 'session.renamed', data: { sessionId, title } });
+      return true;
+    });
+  }
+
+  private async persistAndDeliverRename(
+    sessionId: string,
+    entry: RenameEntry
+  ): Promise<{ delivered: boolean }> {
+    if (this.isSessionDeleted(sessionId)) return { delivered: false };
+    await this.ctx.storage.put(`${RENAME_KEY_PREFIX}${sessionId}`, entry);
+
+    const cliWs = this.findCliForSession(sessionId);
+    if (!cliWs) return { delivered: false };
+    if (entry.personalKiloUserId !== undefined) {
+      return {
+        delivered: await this.deliverPersonalRename(
+          entry.personalKiloUserId,
+          sessionId,
+          entry.title,
+          cliWs
+        ),
+      };
     }
 
     this.sendToCli(cliWs, {
       type: 'system',
       event: 'session.renamed',
-      data: { sessionId, title },
+      data: { sessionId, title: entry.title },
     });
     return { delivered: true };
   }

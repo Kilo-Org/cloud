@@ -30,7 +30,7 @@ describe('notifyCliSessionRenamed', () => {
     const result = await notifyCliSessionRenamed({
       sessionId: 'ses_abc123',
       title: 'New title',
-      userId: 'user_123',
+      credential: 'user_123',
     });
 
     expect(result).toEqual({ delivered: true });
@@ -46,7 +46,7 @@ describe('notifyCliSessionRenamed', () => {
     await notifyCliSessionRenamed({
       sessionId: 'ses_abc123',
       title: 'Renamed session',
-      userId: 'user_test_456',
+      credential: 'user_test_456',
     });
 
     expect(mockGenerateBoundedInternalServiceToken).toHaveBeenCalledWith('user_test_456', {
@@ -77,12 +77,41 @@ describe('notifyCliSessionRenamed', () => {
     await notifyCliSessionRenamed({
       sessionId: 'ses_with spaces&special',
       title: 'T',
-      userId: 'user_123',
+      credential: 'user_123',
     });
 
     expect(mockFetch).toHaveBeenCalledWith(
       'https://ingest.test.example.com/api/session/ses_with%20spaces%26special/rename-notify',
       expect.any(Object)
+    );
+  });
+
+  it('sends a minted browser bearer alone, without the workload mint or a redirect', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ delivered: true }),
+    });
+
+    const result = await notifyCliSessionRenamed({
+      sessionId: 'ses_abc123',
+      title: 'Personal title',
+      credential: { token: 'minted-browser-token' },
+    });
+
+    expect(result).toEqual({ delivered: true });
+    expect(mockGenerateBoundedInternalServiceToken).not.toHaveBeenCalled();
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://ingest.test.example.com/api/session/ses_abc123/rename-notify',
+      expect.objectContaining({
+        method: 'POST',
+        redirect: 'error',
+        headers: {
+          Authorization: 'Bearer minted-browser-token',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ title: 'Personal title' }),
+      })
     );
   });
 
@@ -98,7 +127,7 @@ describe('notifyCliSessionRenamed', () => {
       notifyCliSessionRenamed({
         sessionId: 'ses_abc123',
         title: 'T',
-        userId: 'user_123',
+        credential: 'user_123',
       })
     ).rejects.toThrow(
       'Session ingest rename-notify failed: 500 Internal Server Error - something broke'

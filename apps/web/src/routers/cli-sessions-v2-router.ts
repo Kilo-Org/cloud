@@ -3108,12 +3108,19 @@ export const cliSessionsV2Router = createTRPCRouter({
     }
 
     // Input title is validated non-empty; DB column is nullable so prefer input for notify.
-    after(() =>
-      notifyCliSessionRenamed({
-        sessionId: session_id,
-        title,
-        userId: ctx.user.id,
-      }).catch(error => {
+    // The rename is already committed: a refused or failed notify is reported, never undone.
+    after(async () => {
+      try {
+        await notifyCliSessionRenamed({
+          sessionId: session_id,
+          title,
+          credential: await sessionIngestUserCredential(
+            ctx,
+            session.organization_id,
+            'renameNotify'
+          ),
+        });
+      } catch (error) {
         captureException(error, {
           tags: {
             source: 'cli-sessions-v2-router',
@@ -3121,8 +3128,8 @@ export const cliSessionsV2Router = createTRPCRouter({
           },
           extra: { sessionId: session_id },
         });
-      })
-    );
+      }
+    });
 
     return { title: updated.title };
   }),

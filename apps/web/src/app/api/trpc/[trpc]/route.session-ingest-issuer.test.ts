@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { and, eq } from 'drizzle-orm';
 import { decodeJwt, SignJWT } from 'jose';
 import {
   cli_sessions_v2,
@@ -16,6 +17,12 @@ import { rootRouter } from '@/routers/root-router';
 import { GET, POST } from './route';
 
 const mockGetUserFromAuth = jest.fn();
+const mockAfterCallbacks: Array<() => Promise<void>> = [];
+
+jest.mock('next/server', () => ({
+  ...jest.requireActual('next/server'),
+  after: (callback: () => Promise<void>) => mockAfterCallbacks.push(callback),
+}));
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/user/server'),
@@ -44,6 +51,7 @@ const issuer = 'http://localhost:8800';
 const ingest = 'http://localhost:8821';
 const readFlag = 'SESSION_INGEST_READ_TOKEN_ISSUER';
 const shareFlag = 'SESSION_INGEST_SHARE_TOKEN_ISSUER';
+const renameFlag = 'SESSION_INGEST_RENAME_NOTIFY_TOKEN_ISSUER';
 const handle = 'A'.repeat(43);
 const sid = randomUUID();
 const headers = { cookie: 'fixture=browser-authority' };
@@ -52,6 +60,7 @@ const organization = 'ses_00000000000000000000000002';
 const foreign = 'ses_00000000000000000000000003';
 const originalRead = process.env[readFlag];
 const originalShare = process.env[shareFlag];
+const originalRename = process.env[renameFlag];
 
 type CurrentAuthority = Extract<
   Awaited<ReturnType<typeof readBrowserAuthority>>,
@@ -95,6 +104,8 @@ function send(
 beforeEach(async () => {
   delete process.env[readFlag];
   delete process.env[shareFlag];
+  delete process.env[renameFlag];
+  mockAfterCallbacks.length = 0;
   issuerScopes.length = 0;
   workerCalls.length = 0;
   claimsOverrides = {};
@@ -227,6 +238,7 @@ beforeEach(async () => {
         share_token: 'fixture-public-link',
         public_id: 'fixture-public-id',
       });
+    if (target.pathname.endsWith('/rename-notify')) return Response.json({ delivered: true });
     return Response.json({ success: true });
   });
 });
@@ -237,6 +249,8 @@ afterEach(() => {
   else process.env[readFlag] = originalRead;
   if (originalShare === undefined) delete process.env[shareFlag];
   else process.env[shareFlag] = originalShare;
+  if (originalRename === undefined) delete process.env[renameFlag];
+  else process.env[renameFlag] = originalRename;
 });
 
 it.each([
@@ -446,3 +460,68 @@ it.each(['share', 'unshare'])(
     expect(workerCalls.map(call => call.scope)).toEqual(['session-ingest:sessions.share']);
   }
 );
+
+function sendRename(title: string, sessionId = personal) {
+  return POST(
+    new Request(new URL('http://localhost:3000/api/trpc/cliSessionsV2.rename'), {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ session_id: sessionId, title }),
+    })
+  );
+}
+
+async function committedTitle(sessionId: string): Promise<string | null | undefined> {
+  const [row] = await db
+    .select({ title: cli_sessions_v2.title })
+    .from(cli_sessions_v2)
+    .where(
+      and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, owner.id))
+    );
+  return row?.title;
+}
+
+it('commits the rename before mint or relay and never undoes it on refusal', async () => {
+  const legacy = await sendRename('Renamed from web');
+  expect(legacy.status).toBe(200);
+  expect(workerCalls).toHaveLength(0);
+  expect(issuerScopes).toHaveLength(0);
+  const legacyNotify = mockAfterCallbacks.shift();
+  expect(legacyNotify).toBeDefined();
+  await legacyNotify?.();
+  expect(workerCalls.map(call => call.scope)).toEqual([undefined]);
+
+  process.env[renameFlag] = 'uts';
+  await db
+    .update(cli_sessions_v2)
+    .set({ title: 'Before scoped rename' })
+    .where(
+      and(eq(cli_sessions_v2.kilo_user_id, owner.id), eq(cli_sessions_v2.session_id, personal))
+    );
+  workerStatus = 401;
+  expect((await sendRename('Renamed from web')).status).toBe(200);
+  expect(issuerScopes).toHaveLength(0);
+  expect(await committedTitle(personal)).toBe('Renamed from web');
+  const scopedNotify = mockAfterCallbacks.shift();
+  expect(scopedNotify).toBeDefined();
+  await scopedNotify?.();
+  expect(issuerScopes).toEqual(['session-ingest:sessions.rename-notify']);
+  expect(workerCalls.at(-1)).toEqual({
+    method: 'POST',
+    path: `/api/session/${personal}/rename-notify`,
+    scope: 'session-ingest:sessions.rename-notify',
+    redirect: 'error',
+  });
+  expect(await committedTitle(personal)).toBe('Renamed from web');
+});
+
+it('keeps an organization rename on the legacy workload sender', async () => {
+  process.env[renameFlag] = 'uts';
+  expect((await sendRename('Organization rename', organization)).status).toBe(200);
+  const notify = mockAfterCallbacks.shift();
+  expect(notify).toBeDefined();
+  await notify?.();
+  expect(readBrowserAuthority).not.toHaveBeenCalled();
+  expect(issuerScopes).toEqual([]);
+  expect(workerCalls.map(call => call.scope)).toEqual([undefined]);
+});

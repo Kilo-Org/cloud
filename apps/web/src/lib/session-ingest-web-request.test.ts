@@ -56,7 +56,7 @@ async function clients(
         signal,
       }),
     rename: () =>
-      notifyCliSessionRenamed({ userId: USER_ID, sessionId: SESSION_ID, title: 'Renamed' }),
+      notifyCliSessionRenamed({ credential: USER_ID, sessionId: SESSION_ID, title: 'Renamed' }),
   };
 }
 

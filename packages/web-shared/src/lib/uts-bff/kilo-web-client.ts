@@ -19,6 +19,7 @@ import {
   UTS_CLIENT_ASSERTION_TYPE,
   KILO_CHAT_USE_SCOPE,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
+  SESSION_INGEST_RENAME_NOTIFY_SCOPE,
   type UTS_PATS_MANAGE_SCOPE,
   type UTS_BOT_KEYS_MANAGE_SCOPE,
   UTS_TOKEN_PATH,
@@ -122,7 +123,8 @@ type AccountTokenTarget =
       scope:
         | 'cloud-agent-next:worktrees.delete-sole-session'
         | 'session-ingest:sessions.read'
-        | 'session-ingest:sessions.share';
+        | 'session-ingest:sessions.share'
+        | typeof SESSION_INGEST_RENAME_NOTIFY_SCOPE;
       org?: never;
     }
   | { scope: 'session-sync:grants.exchange'; org?: string }
@@ -401,6 +403,7 @@ export function createKiloWebClient(config: {
           break;
         case 'session-ingest:sessions.read':
         case 'session-ingest:sessions.share':
+        case SESSION_INGEST_RENAME_NOTIFY_SCOPE:
           resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
           break;
         case 'session-sync:grants.exchange':

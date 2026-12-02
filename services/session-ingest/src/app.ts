@@ -121,7 +121,7 @@ const resourceMetadataSchema = z.object({
 
 app.get(RESOURCE_METADATA_PATH, async (c, next) => {
   const sts = protectedResourceMetadata(c.env);
-  const uts = userBearerMetadata(c.env);
+  const uts = await userBearerMetadata(c.env);
   if (!sts || !uts) return sts ?? uts ?? (await next());
 
   const legacy = resourceMetadataSchema.parse(await sts.clone().json());
@@ -167,6 +167,7 @@ app.on('GET', '/api/instances/active', selectUtsUserRoute('instances'));
 app.on(
   'POST',
   '/api/session/:sessionId/rename-notify',
+  selectUtsUserRoute('renameNotify'),
   requireWebRouteCredential('rename', 'POST')
 );
 app.use('/api/*', rejectUnscopedUtsBearer, kiloJwtAuthMiddleware);

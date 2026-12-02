@@ -114,7 +114,6 @@ describe('tRPC HTTP method', () => {
 
 it('uses the restored incumbent until cutover and never sends a legacy batch across it', async () => {
   vi.stubEnv('EXPO_PUBLIC_MOBILE_TOKEN_ISSUER', 'uts');
-  vi.stubEnv('EXPO_PUBLIC_MOBILE_UTS_GUIDED_RECONNECT', 'true');
   onTestFinished(() => {
     vi.unstubAllEnvs();
   });

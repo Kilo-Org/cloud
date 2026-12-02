@@ -14,11 +14,11 @@ import { createDpopKey, dpopThumbprint, randomOAuthValue, sha256Base64url } from
 import { MobileUtsError } from './uts-error';
 import {
   readScopedTokens,
-  refreshGrantSchema,
   requestUtsTokens,
   revokeMobileGrant,
   tokenSelection,
 } from './uts-protocol';
+import { refreshGrantSchema } from './uts-record-schema';
 import { type MobileUtsSession } from './uts-session';
 
 function isSignInActive(signal: AbortSignal): boolean {

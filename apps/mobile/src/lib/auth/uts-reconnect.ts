@@ -87,10 +87,10 @@ export async function verifyReconnectAccount(
   if (userId !== candidateUserId) {
     throw new MobileUtsError('account_mismatch');
   }
-  let removed: PushRow | undefined = undefined;
+  const recovery: { expo?: PushRow; activity?: (assertOwner: () => void) => Promise<void> } = {};
   return {
     userId,
-    unregisterIncumbentPush: async () => {
+    unregisterIncumbentPush: async (assertCurrent: () => void) => {
       await withDeadline(
         CONTROL_PLANE_DEADLINE_MS,
         async cleanupSignal => {
@@ -103,40 +103,60 @@ export async function verifyReconnectAccount(
             const token = await getInstallationPushToken();
             const registered = rows.find(row => row.token === token && row.platform === platform);
             if (registered && !cleanupSignal.aborted) {
-              removed = registered;
+              assertCurrent();
+              recovery.expo = registered;
               await incumbent.user.unregisterPushToken.mutate({ token }, { signal: cleanupSignal });
-            }
-          }
-          if (!cleanupSignal.aborted) {
-            const activity = await getGlanceableDelivery().unregisterTokens(undefined, undefined, {
-              userId,
-            });
-            if (!activity.ok) {
-              throw new MobileUtsError('push_cleanup_unavailable');
             }
           }
         },
         signal
       );
+      assertCurrent();
+      const activity = await getGlanceableDelivery().unregisterTokens(undefined, undefined, {
+        userId,
+        signal,
+        assertCurrent,
+        restoreUsing: restore => {
+          recovery.activity = restore;
+        },
+        deleteToken: async token => {
+          // Once dispatched, drain the request even if the person cancels.
+          // No later token can dispatch until the owner and signal pass again.
+          await withDeadline(CONTROL_PLANE_DEADLINE_MS, async deleteSignal => {
+            await incumbent.user.unregisterActivityToken.mutate(
+              { token },
+              { signal: deleteSignal }
+            );
+          });
+        },
+      });
+      if (!activity.ok) {
+        throw new MobileUtsError('push_cleanup_unavailable');
+      }
     },
-    restoreIncumbentPush: async (currentToken: string) => {
-      if (!removed) {
+    restoreIncumbentPush: async (currentToken: string, assertOwner: () => void) => {
+      const row = recovery.expo;
+      if (!row) {
+        await recovery.activity?.(assertOwner);
         return;
       }
-      const row = removed;
       const client =
         currentToken === incumbentToken ? incumbent : accountClient(API_BASE_URL, currentToken);
-      await withDeadline(CONTROL_PLANE_DEADLINE_MS, async restoreSignal => {
-        await client.user.registerPushToken.mutate(
-          {
-            token: row.token,
-            platform: row.platform,
-            appVersion: row.appVersion ?? undefined,
-            locale: row.locale ?? undefined,
-          },
-          { signal: restoreSignal }
-        );
-      });
+      await Promise.allSettled([
+        recovery.activity?.(assertOwner),
+        withDeadline(CONTROL_PLANE_DEADLINE_MS, async restoreSignal => {
+          assertOwner();
+          await client.user.registerPushToken.mutate(
+            {
+              token: row.token,
+              platform: row.platform,
+              appVersion: row.appVersion ?? undefined,
+              locale: row.locale ?? undefined,
+            },
+            { signal: restoreSignal }
+          );
+        }),
+      ]);
     },
     revokeIncumbent: async () => {
       await withDeadline(CONTROL_PLANE_DEADLINE_MS, async revokeSignal => {

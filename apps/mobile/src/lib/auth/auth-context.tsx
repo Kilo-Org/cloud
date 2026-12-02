@@ -31,6 +31,7 @@ import {
 } from '@/lib/deep-link-launch';
 import { resolveIncomingUrl } from '@kilocode/app-shared/universal-links';
 import { writeSignedOutSnapshotAndEnd } from '@/lib/glanceable/cleanup';
+import { pauseActivityUpserts } from '@/lib/glanceable/token-mutation-queue';
 import { deleteAccountMetadata } from '@/lib/auth/account-metadata-write';
 import { runLogoutCleanup, unregisterActivityTokensAndTombstone } from '@/lib/auth/logout-cleanup';
 import { queryClient } from '@/lib/query-client';
@@ -63,7 +64,7 @@ import {
   readStoredValue,
   readStoredValueSafe,
 } from '@/lib/auth/secure-store-value';
-import { MOBILE_GUIDED_RECONNECT, MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
+import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { mobileUtsConfig } from '@/lib/auth/uts-config';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { type GrantRestore, type MobileUtsSession } from '@/lib/auth/uts-session';
@@ -302,11 +303,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           if (!isRestoreCurrent()) {
             return;
           }
-          if (!MOBILE_GUIDED_RECONNECT || result.kind !== 'absent') {
-            if (MOBILE_GUIDED_RECONNECT) {
-              clearActiveToken();
-              setToken(undefined);
-            }
+          if (result.kind !== 'absent') {
+            clearActiveToken();
+            setToken(undefined);
             setRestoreFailed(false);
             setSessionEnded(ended);
             setAuthEpoch(restore.epoch);
@@ -353,7 +352,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           ? null
           : await readStoredValueWithRetry(REFRESH_TOKEN_KEY, undefined, firstAttempt?.refresh);
         if (
-          MOBILE_GUIDED_RECONNECT &&
+          MOBILE_USES_UTS &&
           (sequence !== restoreSequence.current || !isCurrentAuthEpoch(epoch) || isSignOutActive())
         ) {
           return;
@@ -414,7 +413,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           if (!isCurrentAuthEpoch(epoch) || isSignedOutReference.current || isSignOutActive()) {
             return;
           }
-          if (MOBILE_GUIDED_RECONNECT && sequence !== restoreSequence.current) {
+          if (MOBILE_USES_UTS && sequence !== restoreSequence.current) {
             return;
           }
           // A same-session refresh replaced the stored pair while the reads
@@ -436,7 +435,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           setToken(stored);
           setCurrentDeepLinkUserId(readUserIdFromToken(stored));
         } else if (isCurrentAuthEpoch(epoch) && !isSignOutActive()) {
-          if (MOBILE_GUIDED_RECONNECT) {
+          if (MOBILE_USES_UTS) {
             clearActiveToken();
             setToken(undefined);
           }
@@ -758,17 +757,24 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       const store = await import('@/lib/auth/uts-session');
       await chainSave('auth-transition', async () => {
         await chainSave(PUSH_REGISTRATION_QUEUE, async () => {
+          const unpauseActivityUpserts = pauseActivityUpserts(epoch);
+          const assertVerifiedIncumbent = () => {
+            assertIncumbent();
+            if (getActiveToken()?.token !== incumbent.token) {
+              throw new MobileUtsError('superseded');
+            }
+          };
           try {
             await store.persistReconnectedMobileGrant(candidate, userId, {
-              prepare: unregisterIncumbentPush,
-              assertIncumbent: () => {
-                assertIncumbent();
-                if (getActiveToken()?.token !== incumbent.token) {
-                  throw new MobileUtsError('superseded');
-                }
+              prepare: async () => {
+                await unregisterIncumbentPush(assertVerifiedIncumbent);
               },
+              assertIncumbent: assertVerifiedIncumbent,
             });
+            transition.committed = true;
+            bumpAuthEpoch();
           } catch (error) {
+            unpauseActivityUpserts();
             const current = getActiveToken();
             if (
               current &&
@@ -776,12 +782,20 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
               !isSignOutActive() &&
               !isLegacyReconnectRefused(epoch)
             ) {
-              await restoreIncumbentPush(current.token).catch(() => undefined);
+              await restoreIncumbentPush(current.token, () => {
+                if (
+                  !isCurrentAuthEpoch(epoch) ||
+                  isSignOutActive() ||
+                  isLegacyReconnectRefused(epoch)
+                ) {
+                  throw new MobileUtsError('superseded');
+                }
+              }).catch(() => undefined);
             }
             throw error;
+          } finally {
+            unpauseActivityUpserts();
           }
-          transition.committed = true;
-          bumpAuthEpoch();
           beginAuthenticatedOwner();
           clearActiveToken();
           writeSignedOutSnapshotAndEnd();
@@ -1044,9 +1058,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         subscription.abort();
         unregister?.();
       };
-      if (!MOBILE_GUIDED_RECONNECT) {
-        return disposeUtsHandler;
-      }
       const disposeLegacyHandler = setTrpcUnauthorizedHandler(handler);
       return () => {
         disposeUtsHandler();
@@ -1088,7 +1099,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         await signOut(
           true,
           'session_unrenewable',
-          MOBILE_GUIDED_RECONNECT ? outcome.sessionVersion : undefined
+          MOBILE_USES_UTS ? outcome.sessionVersion : undefined
         );
         return;
       }
@@ -1102,7 +1113,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         isCurrentAuthEpoch(outcome.sessionVersion) &&
         !isSignedOutReference.current
       ) {
-        if (MOBILE_GUIDED_RECONNECT && isSignOutActive()) {
+        if (MOBILE_USES_UTS && isSignOutActive()) {
           return;
         }
         if (outcome.userBlocked === true) {
@@ -1116,11 +1127,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           // path has no session left, so it already offers no retry).
           raiseBlockedAccountExplanationFromRefresh();
         }
-        await signOut(
-          true,
-          'session_ended',
-          MOBILE_GUIDED_RECONNECT ? outcome.sessionVersion : undefined
-        );
+        await signOut(true, 'session_ended', MOBILE_USES_UTS ? outcome.sessionVersion : undefined);
       }
     }
 
@@ -1191,7 +1198,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
             await signOut(
               true,
               'session_ended',
-              MOBILE_GUIDED_RECONNECT ? outcome.sessionVersion : undefined
+              MOBILE_USES_UTS ? outcome.sessionVersion : undefined
             );
           }
           // A set that cannot rotate is a session that cannot outlive this
@@ -1205,7 +1212,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
             await signOut(
               true,
               'session_unrenewable',
-              MOBILE_GUIDED_RECONNECT ? outcome.sessionVersion : undefined
+              MOBILE_USES_UTS ? outcome.sessionVersion : undefined
             );
           }
         } catch {

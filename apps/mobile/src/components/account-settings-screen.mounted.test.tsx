@@ -21,7 +21,7 @@ const connection = vi.hoisted(() => ({
   reconnect: vi.fn(),
 }));
 vi.mock('@/lib/auth/token-issuer', () => ({
-  get MOBILE_GUIDED_RECONNECT() {
+  get MOBILE_USES_UTS() {
     return connection.enabled;
   },
 }));

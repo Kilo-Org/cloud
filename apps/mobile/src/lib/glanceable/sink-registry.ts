@@ -140,6 +140,14 @@ export type GlanceableActivity = Pick<LiveActivity, 'getPushToken' | 'addPushTok
  */
 export type ActivityTokenLifetime = 'scope' | 'activity' | 'session';
 
+export type ReconnectActivityRetirement = {
+  readonly userId: string;
+  readonly signal: AbortSignal;
+  readonly assertCurrent: () => void;
+  readonly deleteToken: (token: string) => Promise<void>;
+  readonly restoreUsing: (restore: (assertOwner: () => void) => Promise<void>) => void;
+};
+
 export type GlanceableDelivery = {
   registerScopeTokens(organizationId: string | null, userId: string | null): void;
   registerTokens(
@@ -157,7 +165,7 @@ export type GlanceableDelivery = {
   unregisterTokens(
     lifetime?: ActivityTokenLifetime,
     activityToken?: Promise<string | null>,
-    verifiedAccount?: { readonly userId: string }
+    reconnect?: ReconnectActivityRetirement
   ): Promise<{ ok: boolean; tokens: string[] }>;
 };
 

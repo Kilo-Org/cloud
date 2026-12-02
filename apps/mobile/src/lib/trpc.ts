@@ -25,7 +25,7 @@ import { requestUrlString } from '@/lib/telemetry/request-target';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { tagDispatchSessionAt } from '@/lib/auth/dispatch-epoch';
-import { MOBILE_GUIDED_RECONNECT, MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
+import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { createMobileUtsTrpcLink } from '@/lib/auth/uts-trpc';
 import { reconnectLegacyHeaders } from '@/lib/auth/reconnect-legacy-trpc';
 import { isForcedProcedure, withForceState } from '@/lib/force-state-fixture';
@@ -461,7 +461,7 @@ export function createDispatchSessionLink(): TRPCLink<MobileRouter> {
     };
 }
 
-const reconnectHeaders = MOBILE_GUIDED_RECONNECT ? reconnectLegacyHeaders(getAuthHeaders) : null;
+const reconnectHeaders = MOBILE_USES_UTS ? reconnectLegacyHeaders(getAuthHeaders) : null;
 
 const singleLink = httpLink({
   url: trpcUrl,
@@ -487,14 +487,12 @@ const legacyLink = splitLink({
 });
 
 let transport = legacyLink;
-if (MOBILE_GUIDED_RECONNECT) {
+if (MOBILE_USES_UTS) {
   transport = splitLink({
     condition: hasReconnectLegacyOwner,
     true: legacyLink,
     false: createMobileUtsTrpcLink(),
   });
-} else if (MOBILE_USES_UTS) {
-  transport = createMobileUtsTrpcLink();
 }
 
 export const trpcClient = createTRPCClient<MobileRouter>({

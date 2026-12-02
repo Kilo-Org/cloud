@@ -35,7 +35,6 @@ const mocks = vi.hoisted(() => {
     data: null as HomeWidgetData | null,
     orgConfirmationEpoch: 0,
     hosted: false,
-    guided: false,
     native: {
       configure,
       clear,
@@ -63,9 +62,6 @@ vi.mock('expo-secure-store', () => ({}));
 vi.mock('@/lib/auth/token-issuer', () => ({
   get MOBILE_USES_UTS() {
     return mocks.hosted;
-  },
-  get MOBILE_GUIDED_RECONNECT() {
-    return mocks.guided;
   },
 }));
 
@@ -139,7 +135,6 @@ function validToken(token: string, now = Date.now()): { token: string; expiresAt
 beforeEach(() => {
   _resetHomeWidgetRefreshForTests();
   clearActiveToken();
-  mocks.guided = false;
   mocks.hosted = false;
   mocks.widgetCredential.mockReset().mockResolvedValue(validToken('widget-token'));
   mocks.captureException.mockReset();
@@ -162,7 +157,6 @@ beforeEach(() => {
 describe('syncHomeWidgetRefresh', () => {
   it('renews a legacy widget for the incumbent only until cutover', async () => {
     mocks.hosted = true;
-    mocks.guided = true;
     setActiveToken('fixture-incumbent', null);
     await syncHomeWidgetRefresh(CONTEXT);
     expect(mocks.configure).toHaveBeenCalledTimes(1);

@@ -10,7 +10,6 @@ const mocks = vi.hoisted(() => ({
   token: vi.fn(),
   refresh: vi.fn(),
   hosted: false,
-  guided: false,
   sessionSync: vi.fn(),
 }));
 vi.mock('@/lib/auth/auth-epoch', () => ({
@@ -31,9 +30,6 @@ vi.mock('@/lib/auth/token-issuer', () => ({
   get MOBILE_USES_UTS() {
     return mocks.hosted;
   },
-  get MOBILE_GUIDED_RECONNECT() {
-    return mocks.guided;
-  },
 }));
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'http://localhost:3000' }));
 vi.mock('expo-secure-store', () => ({}));
@@ -46,7 +42,6 @@ beforeEach(() => {
   mocks.tearingDown = false;
   mocks.expiresAtMs = null;
   mocks.hosted = false;
-  mocks.guided = false;
   clearActiveToken();
   mocks.token.mockReset().mockResolvedValue('native-device-token');
   mocks.refresh.mockReset().mockResolvedValue({ kind: 'ok' });
@@ -116,7 +111,6 @@ describe('native remote credential', () => {
   });
 
   it('serves the incumbent before reconnect and the managed grant after the owner changes', async () => {
-    mocks.guided = true;
     mocks.hosted = true;
     setActiveToken('fixture-incumbent', null);
     await expect(nativeRemoteCredential(1)).resolves.toBe('native-device-token');

@@ -8,7 +8,7 @@ import {
   setSignOutTeardownActive,
 } from '@/lib/auth/auth-transition-state';
 
-import { MOBILE_GUIDED_RECONNECT, MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
+import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 export type ActiveToken = {
   token: string;
   expiresAtMs: number | null;
@@ -95,7 +95,7 @@ export function clearActiveToken(): void {
 }
 
 export function hasReconnectLegacyOwner(): boolean {
-  return MOBILE_GUIDED_RECONNECT && activeToken !== null && isCurrentAuthEpoch(activeToken.epoch);
+  return MOBILE_USES_UTS && activeToken !== null && isCurrentAuthEpoch(activeToken.epoch);
 }
 
 export function usesManagedMobileCredential(): boolean {
@@ -120,7 +120,7 @@ export function usesManagedMobileCredential(): boolean {
  */
 export async function getAuthTokenForRequest(): Promise<string | null> {
   if (MOBILE_USES_UTS) {
-    return MOBILE_GUIDED_RECONNECT ? (getActiveToken()?.token ?? null) : null;
+    return getActiveToken()?.token ?? null;
   }
   const active = getActiveToken();
   if (active) {

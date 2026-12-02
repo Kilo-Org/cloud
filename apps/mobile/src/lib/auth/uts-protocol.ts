@@ -6,21 +6,16 @@ import {
   type TokenResponse,
   TokenResponseSchema,
   UTS_GRANT_TYPES,
-  UTS_REFRESH_TOKEN_PREFIX,
   UTS_REVOKE_PATH,
   UTS_TOKEN_PATH,
   UtsAccessTokenClaimsSchema,
 } from '@kilocode/uts-contracts';
 import { fetch } from 'expo/fetch';
-import { z } from 'zod';
 
 import { mobileUtsConfig } from './uts-config';
 import { MobileUtsError } from './uts-error';
 
 const endpointDeadlineMs = 15_000;
-export const refreshGrantSchema = z
-  .string()
-  .regex(new RegExp(`^${UTS_REFRESH_TOKEN_PREFIX}[A-Za-z0-9_-]{65}$`));
 
 export async function requestUtsTokens(
   key: string,

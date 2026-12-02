@@ -8,7 +8,7 @@ import { getSessionLiveActivity } from '@/glanceable-ios/session-live-activity';
 import { trpcClient } from '@/lib/trpc';
 
 import { getGlanceableDelivery, type GlanceableActivity } from './sink-registry';
-import { enqueueTokenMutation } from './token-mutation-queue';
+import { activityUpsertsPaused, enqueueTokenMutation } from './token-mutation-queue';
 import { deleteActivityTokens, readUnregisterAuthToken } from './unregister-session';
 
 /**
@@ -58,7 +58,11 @@ async function registerToken(
   registration: Registration,
   token: string
 ): Promise<void> {
-  if (!isCurrent(activityId, registration) || token.length === 0) {
+  if (
+    !isCurrent(activityId, registration) ||
+    activityUpsertsPaused(registration.authEpoch) ||
+    token.length === 0
+  ) {
     return;
   }
   registration.token = token;
@@ -78,6 +82,7 @@ async function registerToken(
     // The callback returns the token this upsert replaced, if any.
     const rotatedFrom = await enqueueTokenMutation(async (): Promise<string | null> => {
       if (
+        activityUpsertsPaused(registration.authEpoch) ||
         !isCurrent(activityId, registration) ||
         registration.token !== token ||
         registration.registeredToken === token

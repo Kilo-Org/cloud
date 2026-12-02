@@ -1,44 +1,28 @@
 import { audienceOfScope, resourceOriginOf, UTS_GRANT_TYPES } from '@kilocode/uts-contracts';
 import * as SecureStore from 'expo-secure-store';
-import { z } from 'zod';
+import { type infer as Infer } from 'zod';
 
 import { isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { readStoredValueWithRetry } from './secure-store-read';
 import { deleteStoredValue, writeStoredValue } from './secure-store-value';
-import { MOBILE_GUIDED_RECONNECT } from './token-issuer';
+import { MOBILE_USES_UTS } from './token-issuer';
 import { MOBILE_SCOPES, mobileUtsConfig, mobileUtsRecordKey, PROFILE_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import {
   readScopedTokens,
-  refreshGrantSchema,
   requestUtsTokens,
   revokeMobileGrant,
   tokenSelection,
 } from './uts-protocol';
+import { mobileGrantRecordSchema } from './uts-record-schema';
 
 const storageOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
-const recordSchema = z.discriminatedUnion('kind', [
-  z.strictObject({
-    kind: z.literal('grant'),
-    key: z.string().regex(/^[a-f0-9]{64}$/),
-    refreshToken: refreshGrantSchema,
-    boundUserId: z.string().min(1).optional(),
-    legacyRetired: z.literal(true).optional(),
-  }),
-  z.strictObject({
-    kind: z.literal('revoking'),
-    refreshToken: refreshGrantSchema,
-    legacyRetired: z.literal(true).optional(),
-    legacyAllowed: z.literal(true).optional(),
-  }),
-  z.strictObject({ kind: z.literal('retired') }),
-]);
-type StoredRecord = z.infer<typeof recordSchema>;
+type StoredRecord = Infer<typeof mobileGrantRecordSchema>;
 type StoredGrant = Exclude<StoredRecord, { kind: 'retired' }>;
 
 function retainLegacyRetirement(record: StoredRecord | null): boolean {
-  return MOBILE_GUIDED_RECONNECT || record?.kind === 'retired' || record?.legacyRetired === true;
+  return MOBILE_USES_UTS || record?.kind === 'retired' || record?.legacyRetired === true;
 }
 
 export type MobileUtsSession = {
@@ -74,7 +58,7 @@ async function readRecord() {
   }
   try {
     const value: unknown = JSON.parse(raw);
-    const parsed = recordSchema.safeParse(value);
+    const parsed = mobileGrantRecordSchema.safeParse(value);
     if (parsed.success) {
       return parsed.data;
     }
@@ -234,7 +218,7 @@ export async function retireMobileGrant(allowLegacy = false): Promise<void> {
     if (!(error instanceof MobileUtsError) || error.code !== 'stored_grant_invalid') {
       throw error;
     }
-    await (MOBILE_GUIDED_RECONNECT && !allowLegacy
+    await (MOBILE_USES_UTS && !allowLegacy
       ? writeRecord({ kind: 'retired' })
       : deleteStoredValue(storeKey(), storageOptions));
     active = undefined;
@@ -243,7 +227,7 @@ export async function retireMobileGrant(allowLegacy = false): Promise<void> {
   if (record === null || record.kind === 'retired') {
     if (allowLegacy && record?.kind === 'retired') {
       await deleteStoredValue(storeKey(), storageOptions);
-    } else if (record === null && MOBILE_GUIDED_RECONNECT && !allowLegacy) {
+    } else if (record === null && MOBILE_USES_UTS && !allowLegacy) {
       await writeRecord({ kind: 'retired' });
     }
     return;

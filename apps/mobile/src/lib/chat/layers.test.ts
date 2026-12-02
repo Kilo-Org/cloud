@@ -1,14 +1,30 @@
 import { Effect } from 'effect';
-import { ToolRegistry } from '@kilocode/harness-sdk';
+import { ModelClient, said, ToolRegistry } from '@kilocode/harness-sdk';
 import { describe, expect, it, vi } from 'vitest';
 
-import { layerToolsFor, modelFactsFor } from './layers';
+import { layerChatGateway, layerToolsFor, modelFactsFor } from './layers';
 
 // The catalog is read here without the device plugins the runtime builds around
 // it, so the ones that only exist on a device are stubbed.
 vi.mock('expo-crypto', () => ({ getRandomBytes: (count: number) => new Uint8Array(count) }));
 vi.mock('@kilocode/harness-sdk/plugins/store/expo', () => ({ layerExpoStore: () => undefined }));
-vi.mock('@/lib/auth/token-owner', () => ({ getAuthTokenForRequest: vi.fn() }));
+const auth = vi.hoisted(() => ({
+  managed: false,
+  legacy: vi.fn(),
+  scoped: vi.fn(),
+  fetch: vi.fn<typeof fetch>(),
+}));
+vi.mock('@/lib/auth/token-owner', () => ({
+  getAuthTokenForRequest: auth.legacy,
+  usesManagedMobileCredential: () => auth.managed,
+}));
+vi.mock('@/lib/auth/token-issuer', () => ({
+  get MOBILE_USES_UTS() {
+    return auth.managed;
+  },
+}));
+vi.mock('@/lib/auth/uts-session', () => ({ mobileAccessToken: auth.scoped }));
+vi.mock('expo/fetch', () => ({ fetch: auth.fetch }));
 vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: vi.fn() } }));
 vi.mock('./web-search-setting', () => ({
   webSearchEnabledFor: async () => {
@@ -16,8 +32,10 @@ vi.mock('./web-search-setting', () => ({
     return true;
   },
 }));
-vi.mock('@/lib/config', () => ({ API_BASE_URL: 'http://localhost:4700' }));
-vi.mock('./fetch', () => ({ chatFetch: () => undefined }));
+vi.mock('@/lib/config', () => ({
+  API_BASE_URL: 'http://localhost:4700',
+  WEB_BASE_URL: 'http://localhost:3000',
+}));
 vi.mock('./backend-store', () => ({ listChatBackends: () => [] }));
 vi.mock('./backend-request', () => ({ backendHeaders: () => ({}) }));
 vi.mock('./backend-transport', () => ({ assertBackendTransport: () => undefined }));
@@ -85,4 +103,55 @@ describe('the tools the registry holds', () => {
 
     expect(namesHeld()).toEqual([...before, 'mcp_kilo_read-file']);
   });
+});
+
+it('streams a hosted Kilo turn from the scoped gateway without consulting legacy credentials', async () => {
+  auth.managed = true;
+  try {
+    auth.scoped.mockResolvedValue('scoped-fixture');
+    auth.fetch.mockResolvedValue(
+      new Response(
+        'data: {"choices":[{"index":0,"delta":{"content":"Scoped answer"},"finish_reason":null}]}\n\n' +
+          'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+      )
+    );
+    const result = await Effect.runPromise(
+      Effect.gen(function* ask() {
+        const gateway = yield* ModelClient;
+        return yield* said(
+          gateway.stream({
+            model: 'fixture-model',
+            maxTokens: 20,
+            prompt: {
+              system: [],
+              messages: [
+                { role: 'user', cache: false, parts: [{ kind: 'text', text: 'Question' }] },
+              ],
+            },
+          })
+        );
+      }).pipe(Effect.provide(layerChatGateway({ kind: 'personal' })))
+    );
+    expect(result).toBe('Scoped answer');
+    expect(auth.fetch).toHaveBeenCalledExactlyOnceWith(
+      'http://localhost:3010/api/v1/chat/completions',
+      expect.objectContaining({
+        method: 'POST',
+        credentials: 'omit',
+        redirect: 'error',
+        headers: expect.objectContaining({
+          authorization: 'Bearer scoped-fixture',
+          'X-KILOCODE-FEATURE': 'mobile-chat',
+        }),
+      })
+    );
+    expect(auth.scoped).toHaveBeenCalledExactlyOnceWith(
+      'kilo-gateway:inference',
+      'http://localhost:3010',
+      0
+    );
+    expect(auth.legacy).not.toHaveBeenCalled();
+  } finally {
+    auth.managed = false;
+  }
 });

@@ -3934,7 +3934,7 @@ it('does not restore the committed account when sign-out is queued ahead of the 
   expect(remounted.getCtx()).toMatchObject({ restoreFailed: false, utsUserId: undefined });
   expect(uts.revoke).toHaveBeenCalledExactlyOnceWith(refreshToken);
   expect(uts.renew).not.toHaveBeenCalled();
-  expect(storage.records.has(utsStorageKey)).toBe(false);
+  expect(storage.records.get(utsStorageKey)).toBe(JSON.stringify({ kind: 'retired' }));
   remounted.unmount();
 });
 
@@ -3993,14 +3993,11 @@ const incumbentToken = makeToken({ kiloUserId: 'unverified-local-hint' });
 const incumbentUserId = 'verified-fixture';
 
 function fixtureReconnect({
-  enabled = true,
   beforeWrite,
 }: {
-  enabled?: boolean;
   beforeWrite?: (write: number) => Promise<void>;
 } = {}) {
   const storage = mockUtsCredentialStore(beforeWrite);
-  vi.stubEnv('EXPO_PUBLIC_MOBILE_UTS_GUIDED_RECONNECT', enabled ? 'true' : 'false');
   vi.stubEnv('EXPO_PUBLIC_MOBILE_UTS_LOCAL_UNATTESTED', 'false');
   storage.records.set(AUTH_TOKEN_KEY, incumbentToken);
   storage.records.set(REFRESH_TOKEN_KEY, 'fixture-incumbent-refresh');
@@ -4043,12 +4040,13 @@ function fixtureIdentity(assignedUser: string) {
 }
 
 describe('guided same-account reconnect', () => {
-  it('does not restore or offer an incumbent in hosted mode without the separate opt-in', async () => {
-    const storage = fixtureReconnect({ enabled: false });
+  it('preserves ordinary legacy restore while hosted sign-in is not selected', async () => {
+    const storage = fixtureReconnect();
+    vi.stubEnv('EXPO_PUBLIC_MOBILE_TOKEN_ISSUER', 'legacy');
     const mounted = await mountAndGetContext();
     onTestFinished(mounted.unmount);
     expect(mounted.getCtx()).toMatchObject({
-      token: undefined,
+      token: incumbentToken,
       utsUserId: undefined,
       restoreFailed: false,
     });
@@ -4185,7 +4183,7 @@ describe('guided same-account reconnect', () => {
 
   it('fails closed on an invalid hosted record and recovers through an explicit legacy sign-in', async () => {
     const storage = fixtureReconnect();
-    storage.records.set(utsStorageKey, '{invalid fixture');
+    storage.records.set(utsStorageKey, JSON.stringify({ kind: 'revoking', legacyAllowed: true }));
     vi.stubEnv('EXPO_PUBLIC_MOBILE_TOKEN_ISSUER', 'legacy');
     const first = await mountAndGetContext();
     onTestFinished(first.unmount);
@@ -4232,12 +4230,16 @@ describe('guided same-account reconnect', () => {
     expect(uts.revoke).toHaveBeenCalledExactlyOnceWith(refreshToken);
   });
 
-  it.each(['cutover', 'lost reply', 'failed write'])(
-    'retires recorded notifications with OS permission off and restores Expo registration after %s when needed',
+  it.each(['cutover', 'lost reply', 'failed write', 'partial activity'] as const)(
+    'retires Expo and activity registrations at cutover and recovers the incumbent after %s when needed',
     async mode => {
       const storage = fixtureReconnect({
-        beforeWrite: async () => {
-          await Promise.resolve();
+        beforeWrite: async write => {
+          const { activityUpsertsPaused } = await import('@/lib/glanceable/token-mutation-queue');
+          const { currentAuthEpoch } = await import('./auth-epoch');
+          if (write === 1) {
+            expect(activityUpsertsPaused(currentAuthEpoch())).toBe(true);
+          }
           if (mode === 'failed write') {
             throw new Error('Fixture storage unavailable');
           }
@@ -4257,6 +4259,7 @@ describe('guided same-account reconnect', () => {
       };
       const rows = new Set([pushRow]);
       const startRows = new Set(['push-to-start-fixture']);
+      startRows.add('live-activity-fixture');
       identityWire.mockImplementation(async (url, init) => {
         if (
           url.startsWith('https://api.example.com/api/trpc/user.') &&
@@ -4297,6 +4300,17 @@ describe('guided same-account reconnect', () => {
           await Promise.resolve();
           expect(owner?.userId).toBe(incumbentUserId);
           expect(first.getCtx().token).toBe(incumbentToken);
+          owner?.restoreUsing(async assertOwner => {
+            await Promise.resolve();
+            assertOwner();
+            expect(first.getCtx().token).toBe(incumbentToken);
+            startRows.add('push-to-start-fixture');
+            startRows.add('live-activity-fixture');
+          });
+          if (mode === 'partial activity') {
+            startRows.delete('push-to-start-fixture');
+            throw new Error('Fixture activity cleanup unavailable');
+          }
           startRows.clear();
           return { ok: true, tokens: [] };
         },
@@ -4310,9 +4324,17 @@ describe('guided same-account reconnect', () => {
         expect(startRows.size).toBe(0);
         expect(first.getCtx()).toMatchObject({ token: undefined, utsUserId: undefined });
       } else {
-        await expect(first.ctx.reconnectWithUts(new AbortController().signal)).rejects.toThrow();
+        const failure = {
+          'lost reply': 'Fixture reply unavailable',
+          'failed write': 'Fixture storage unavailable',
+          'partial activity': 'Fixture activity cleanup unavailable',
+        }[mode];
+        await expect(first.ctx.reconnectWithUts(new AbortController().signal)).rejects.toThrow(
+          failure
+        );
         expect(first.getCtx().token).toBe(incumbentToken);
         expect(rows).toEqual(new Set([pushRow]));
+        expect(startRows).toEqual(new Set(['push-to-start-fixture', 'live-activity-fixture']));
         expect(storage.records.has(utsStorageKey)).toBe(false);
       }
     }

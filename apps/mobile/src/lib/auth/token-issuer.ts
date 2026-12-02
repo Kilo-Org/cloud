@@ -1,4 +1,1 @@
 export const MOBILE_USES_UTS = process.env.EXPO_PUBLIC_MOBILE_TOKEN_ISSUER === 'uts';
-
-export const MOBILE_GUIDED_RECONNECT =
-  MOBILE_USES_UTS && process.env.EXPO_PUBLIC_MOBILE_UTS_GUIDED_RECONNECT === 'true';

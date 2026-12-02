@@ -1,5 +1,5 @@
 import { isCurrentAuthEpoch } from './auth-epoch';
-import { MOBILE_GUIDED_RECONNECT } from './token-issuer';
+import { MOBILE_USES_UTS } from './token-issuer';
 import { MobileUtsError } from './uts-error';
 import { chainSave } from '@/lib/hooks/save-chain';
 
@@ -9,7 +9,7 @@ export async function registerPushAtEpoch<T>(
   epoch: number,
   register: () => Promise<T>
 ): Promise<T> {
-  if (!MOBILE_GUIDED_RECONNECT) {
+  if (!MOBILE_USES_UTS) {
     const result = await register();
     return result;
   }

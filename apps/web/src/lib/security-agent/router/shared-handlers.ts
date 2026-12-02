@@ -21,6 +21,7 @@ import {
   saveSecurityAgentConfigWithRevision,
   setSecurityAgentEnabled,
 } from '@/lib/security-agent/db/security-config';
+import { securityWorkGrantEnrollment } from '@/lib/agent-config/db/unattended-work-grants';
 import {
   listSecurityFindings,
   getSecurityFindingById,
@@ -1232,6 +1233,23 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
           },
           createdBy: ctx.user.id,
           expectedRevision: input.expectedRevision,
+          enrollWorkGrant: securityWorkGrantEnrollment(
+            ctx,
+            owner.type === 'org' ? owner.id : undefined
+          ),
+          assertWorkGrantTarget: async config => {
+            const integration = await deps.getIntegration(ctx, input);
+            if (
+              !integration ||
+              !hasSecurityReviewPermissions(integration) ||
+              getRepoFullNamesInScope(owner, integration, config).length === 0
+            ) {
+              throw new TRPCError({
+                code: 'PRECONDITION_FAILED',
+                message: 'Select an accessible repository before enabling automatic analysis.',
+              });
+            }
+          },
           enqueueAnalysis: shouldEnqueueAnalysis
             ? {
                 owner: securityOwner,
@@ -1427,10 +1445,14 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
 
         const enableTransition = input.isEnabled && !existingConfig?.isEnabled;
         const scopeConfigChanged = storedSelectionKey !== requestedSelectionKey;
+        const enrollWorkGrant = securityWorkGrantEnrollment(
+          ctx,
+          owner.type === 'org' ? owner.id : undefined
+        );
 
         // An enable that matches the stored configuration leaves existing state
         // untouched: no write, no command, no event.
-        if (input.isEnabled && !enableTransition && !scopeConfigChanged) {
+        if (input.isEnabled && !enableTransition && !scopeConfigChanged && !enrollWorkGrant) {
           return { success: true };
         }
 
@@ -1452,6 +1474,7 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
             isEnabled: true,
             createdBy: ctx.user.id,
             expectedRevision: existingConfig?.configRevision ?? null,
+            enrollWorkGrant,
           });
 
           if (

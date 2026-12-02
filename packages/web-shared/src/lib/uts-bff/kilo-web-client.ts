@@ -18,6 +18,9 @@ import {
   type UTS_PATS_MANAGE_SCOPE,
   type UTS_BOT_KEYS_MANAGE_SCOPE,
   UTS_TOKEN_PATH,
+  UTS_WORKFLOW_GRANTS_PATH,
+  WorkflowGrantResponseSchema,
+  type WorkflowGrantRequest,
   type UtsEnvironment,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
@@ -134,6 +137,7 @@ export type KiloWebClient = {
   touchSession(handle: string): Promise<KiloWebOutcome<null>>;
   /** An account API bearer for server-to-server use only. */
   mintAccountToken(handle: string, target: AccountTokenTarget): Promise<KiloWebOutcome<string>>;
+  createWorkflowGrant(handle: string, grant: WorkflowGrantRequest): Promise<KiloWebOutcome<string>>;
   /** Ends only this session (its `sid` goes to the revocation feed). Safe to repeat. */
   endSession(handle: string): Promise<KiloWebOutcome<null>>;
 };
@@ -216,7 +220,7 @@ export function createKiloWebClient(config: {
 
   async function call<T>(
     path: string,
-    fields: Record<string, string>,
+    fields: Record<string, string> | URLSearchParams,
     schema: z.ZodType<T>,
     recovery?: BrowserRecoveryBinding
   ): Promise<KiloWebOutcome<T>> {
@@ -235,17 +239,16 @@ export function createKiloWebClient(config: {
     let response: Response;
     let text: string;
     try {
+      const body = new URLSearchParams(fields);
+      body.set('client_assertion_type', UTS_CLIENT_ASSERTION_TYPE);
+      body.set('client_assertion', assertion);
       response = await fetchImpl(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
           Accept: 'application/json',
         },
-        body: new URLSearchParams({
-          ...fields,
-          client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
-          client_assertion: assertion,
-        }),
+        body,
         redirect: 'manual',
         cache: 'no-store',
         signal,
@@ -440,6 +443,19 @@ export function createKiloWebClient(config: {
         return answer.value.scope === target.scope
           ? { kind: 'ok', value: answer.value.access_token }
           : malformed();
+      }),
+
+    createWorkflowGrant: (handle, grant) =>
+      onHandle(handle, async () => {
+        const fields = new URLSearchParams({
+          session_handle: handle,
+          purpose: grant.purpose,
+        });
+        if (grant.org !== undefined) fields.set('org', grant.org);
+        if (grant.target !== undefined) fields.set('target', grant.target);
+        for (const scope of grant.scopes) fields.append('scope', scope);
+        const answer = await call(UTS_WORKFLOW_GRANTS_PATH, fields, WorkflowGrantResponseSchema);
+        return answer.kind === 'ok' ? { kind: 'ok', value: answer.value.grant_id } : answer;
       }),
 
     endSession: handle =>

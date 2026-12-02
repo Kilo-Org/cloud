@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { randomUUID } from 'node:crypto';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { agent_configs, security_agent_commands, type User } from '@kilocode/db/schema';
 import { eq, sql } from 'drizzle-orm';
@@ -15,6 +16,14 @@ jest.mock('./security-analysis', () => ({
   setOwnerAutoAnalysisEnabledAtNow: jest.fn(),
   resetOwnerAutoAnalysisEnabledAt: mockResetOwnerAutoAnalysisEnabledAt,
   enqueueBacklogFindings: mockEnqueueBacklogFindings,
+}));
+
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
+  browserSessionSetup: () => ({ environment: 'development', issuer: 'http://127.0.0.1:9417' }),
+}));
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  stsServiceToken: () => Promise.resolve('fixture-service-token'),
+  stsServiceTokenFrom: () => Promise.resolve('fixture-service-token'),
 }));
 
 import type * as securityConfigModule from './security-config';
@@ -68,6 +77,100 @@ async function insertStoredConfig(params: { isEnabled: boolean }) {
     config_revision: 1,
   });
 }
+
+it('rolls back enablement when the issuer refuses enrollment', async () => {
+  const enrollWorkGrant = async () => {
+    throw new Error('Issuer refused work enrollment');
+  };
+  await expect(saveSecurityAgentConfigWithRevision({
+    owner: owner(),
+    config: { auto_analysis_enabled: true },
+    isEnabled: true,
+    createdBy: user.id,
+    expectedRevision: null,
+    enrollWorkGrant,
+  })).rejects.toThrow('Issuer refused work enrollment');
+  expect(await readEnabled()).toBeNull();
+});
+
+it('retires old authority before sending revoke, retries failure, and enrolls a fresh root', async () => {
+  const read = async () => {
+    const [row] = await db.select().from(agent_configs)
+      .where(eq(agent_configs.owned_by_user_id, user.id));
+    if (!row) throw new Error('Missing fixture configuration');
+    return row;
+  };
+  const firstGrant = randomUUID();
+  const secondGrant = randomUUID();
+  const first = await saveSecurityAgentConfigWithRevision({
+    owner: owner(),
+    config: { auto_analysis_enabled: true },
+    isEnabled: true,
+    createdBy: user.id,
+    expectedRevision: null,
+    enrollWorkGrant: async () => firstGrant,
+  });
+  const row = await read();
+  const target = `security-config:${row.id}`;
+  expect(row.runtime_state?.uts_work_grants).toEqual({ [target]: firstGrant });
+
+  const unrelated = `review-installation:${randomUUID()}:42`;
+  const unrelatedGrant = randomUUID();
+  await db.update(agent_configs).set({
+    runtime_state: sql`${agent_configs.runtime_state} || ${JSON.stringify({
+      previous_state: 'preserved',
+      uts_work_grants: { [target]: firstGrant, [unrelated]: unrelatedGrant },
+    })}::jsonb`,
+  }).where(eq(agent_configs.id, row.id));
+
+  const requests: unknown[] = [];
+  let published = false;
+  const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    expect(url).toBe('http://127.0.0.1:9417/internal/work-grants/revoke');
+    expect(init?.headers).toHaveProperty('Authorization', ['Bearer', 'fixture-service-token'].join(' '));
+    if (typeof init?.body !== 'string') throw new Error('Expected a JSON body');
+    requests.push(JSON.parse(init.body));
+    const live = await read();
+    expect(live.is_enabled).toBe(false);
+    expect(live.runtime_state?.uts_work_grants).toEqual({ [unrelated]: unrelatedGrant });
+    expect(live.runtime_state?.uts_pending_work_grant_revocations).toEqual({ [firstGrant]: target });
+    return new Response(null, { status: published ? 204 : 503 });
+  });
+  try {
+    await expect(setSecurityAgentEnabled(owner(), false)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(await readEnabled()).toBe(false);
+    expect((await read()).runtime_state?.uts_pending_work_grant_revocations).toEqual({
+      [firstGrant]: target,
+    });
+    published = true;
+    await setSecurityAgentEnabled(owner(), false);
+    expect(requests).toEqual([
+      { grant_id: firstGrant, target },
+      { grant_id: firstGrant, target },
+    ]);
+
+    await saveSecurityAgentConfigWithRevision({
+      owner: owner(),
+      config: {},
+      isEnabled: true,
+      createdBy: user.id,
+      expectedRevision: first.newRevision,
+      enrollWorkGrant: async id => {
+        expect(id).toBe(target);
+        return secondGrant;
+      },
+    });
+    expect((await read()).runtime_state).toEqual({
+      previous_state: 'preserved',
+      uts_work_grants: { [target]: secondGrant, [unrelated]: unrelatedGrant },
+      uts_pending_work_grant_revocations: {},
+    });
+  } finally {
+    fetch.mockRestore();
+  }
+});
 
 describe('saveSecurityAgentConfigWithRevision', () => {
   it('writes config_revision 1 on the first insert', async () => {

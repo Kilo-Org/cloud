@@ -1,4 +1,6 @@
 import { KILO_CHAT_USE_SCOPE, UTS_PATS_MANAGE_SCOPE } from '@kilocode/uts-contracts';
+import { jwtVerify } from 'jose';
+import type * as KeyModule from './kilo-web-key';
 import { createKiloWebClient, USER_DATA_EXPORT_DOWNLOAD_SCOPE } from './kilo-web-client';
 
 const HANDLE = 'A'.repeat(43);
@@ -24,6 +26,55 @@ function answer(scope: string) {
     { headers: { 'Cache-Control': 'no-store' } }
   );
 }
+
+it('signs the exact local grant endpoint and preserves both fixed work scopes', async () => {
+  const { signClientAssertion } = jest.requireActual<typeof KeyModule>('./kilo-web-key');
+  mockSignClientAssertion.mockImplementationOnce((...args) =>
+    Reflect.apply(signClientAssertion, undefined, args)
+  );
+  const issuer = 'http://127.0.0.1:9417';
+  const target = 'security-config:7bf2d16d-3d8e-4e31-b0a2-7483db33d1e1';
+  const org = '2b08af10-b705-4a89-8b05-2f423b497ab5';
+  const grant = '414c4c0a-f89f-4e37-b545-3ef644a4d144';
+  const { privateKey, publicKey } = await crypto.subtle.generateKey(
+    { name: 'Ed25519' }, false, ['sign', 'verify']
+  );
+  const scopes = [
+    'cloud-agent-next:security-analysis.control',
+    'kilo-gateway:security-analysis.inference',
+  ] as const;
+  const endpoint = `${issuer}/account/workflow-grants`;
+  const client = createKiloWebClient({
+    issuer,
+    environment: 'development',
+    signingKey: async () => ({ status: 'ready', key: { kid: 'fixture', privateKey } }),
+    fetch: async (url, init) => {
+      expect(url).toBe(endpoint);
+      expect(init?.redirect).toBe('manual');
+      const body = init?.body;
+      if (!(body instanceof URLSearchParams)) throw new Error('Expected an OAuth form');
+      expect(body.getAll('scope')).toEqual(scopes);
+      expect(body.get('session_handle')).toBe(HANDLE);
+      expect(body.get('org')).toBe(org);
+      expect(body.get('target')).toBe(target);
+      expect(body.get('purpose')).toBe('security-auto-analysis');
+      const assertion = body.get('client_assertion');
+      if (!assertion) throw new Error('Missing client assertion');
+      await jwtVerify(assertion, publicKey, {
+        audience: endpoint,
+        issuer: 'kilo-web',
+        subject: 'kilo-web',
+      });
+      return Response.json({ grant_id: grant }, { headers: { 'Cache-Control': 'no-store' } });
+    },
+  });
+  await expect(client.createWorkflowGrant(HANDLE, {
+    purpose: 'security-auto-analysis',
+    scopes: [...scopes],
+    target,
+    org,
+  })).resolves.toEqual({ kind: 'ok', value: grant });
+});
 
 it('names the canonical Kilo Chat origin for its one chat target in production', async () => {
   let sent: URLSearchParams | undefined;

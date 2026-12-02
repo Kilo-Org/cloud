@@ -120,7 +120,7 @@ const EMAIL_COOKIE_MAX_AGE_SECONDS = 600;
  * The code entry. The code's POST redirects to the sign-in's `returnTo`, so the page's
  * `form-action` names that request's `clientOrigin` (`clientReturnOrigin`) beside `'self'`.
  */
-function codeEntryPage(
+export function codeEntryPage(
   email: string,
   withCode: boolean,
   clientOrigin: string | null,
@@ -132,7 +132,7 @@ function codeEntryPage(
     ? `We sent a sign-in link and a six-digit code to ${address}. Open the link, or enter the code here. Both work for 10 minutes.`
     : `We sent a sign-in link to ${address}. It works for 10 minutes.`;
   const form = withCode
-    ? `<form method="post" action="${UTS_EMAIL_CODE_PATH}">
+    ? `<form method="post" action="${UTS_EMAIL_CODE_PATH}" id="email-code-form">
 <input type="hidden" name="email" value="${escapeHtml(email)}">
 <div class="field">
 <label for="email-code">Code</label>
@@ -176,7 +176,7 @@ function queryLinkPage(): Response {
  * the email's `returnTo`, whose `clientOrigin` the page's `form-action` names beside `'self'`.
  * The token travels in the form body only.
  */
-function linkConfirmPage(
+export function linkConfirmPage(
   token: string,
   email: string,
   sameBrowser: boolean,
@@ -190,7 +190,7 @@ function linkConfirmPage(
     'Sign in to Kilo',
     'email-link',
     `${text}
-<form method="post" action="${UTS_EMAIL_LINK_PATH}">
+<form method="post" action="${UTS_EMAIL_LINK_PATH}" id="email-link-form">
 <input type="hidden" name="step" value="confirm">
 <input type="hidden" name="token" value="${escapeHtml(token)}">
 ${sameBrowser ? '' : '<input type="hidden" name="other_browser" value="confirmed">\n'}<button type="submit">Sign in as ${address}</button>

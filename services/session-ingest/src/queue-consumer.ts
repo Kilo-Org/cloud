@@ -1,4 +1,4 @@
-import { eq, and } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 
@@ -22,14 +22,9 @@ import {
   dispatchRemoteSessionAttentionSignal,
   isEligibleForRemoteSessionAttention,
 } from './remote-session-notifications';
-
-export interface IngestQueueMessage {
-  r2Key: string;
-  kiloUserId: string;
-  sessionId: string;
-  ingestVersion: number;
-  ingestedAt: number;
-}
+import { resolveAccessibleKiloSession } from './services/session-access';
+import { decodeIngestQueueMessage, type IngestQueueMessage } from './ingest/queue-message';
+import { stripScopedUploadMutations } from './ingest/scoped-upload';
 
 export const QUEUE_RETRY_DELAY_SECONDS = 5 * 60;
 
@@ -69,7 +64,15 @@ async function processMessage(
       mergedAttentionSignals
     );
     if (accepted) {
-      await applyMetadataChanges(env, msg.kiloUserId, msg.sessionId, mergedChanges, ctx);
+      const args = [env, msg.kiloUserId, msg.sessionId, mergedChanges, ctx] as const;
+      if (msg.expectedOrganizationId === undefined) {
+        await applyMetadataChanges(...args);
+      } else {
+        await applyMetadataChanges(...args, undefined, undefined, msg.expectedOrganizationId);
+      }
+    } else if (msg.expectedOrganizationId !== undefined) {
+      await env.SESSION_INGEST_R2.delete(msg.r2Key);
+      return;
     }
   } catch (err) {
     // An earlier chunk may have committed to the DO before a later chunk (or the
@@ -110,7 +113,19 @@ async function loadSessionOrCleanupStaging(
   env: Env,
   msg: IngestQueueMessage
 ): Promise<IngestSessionRow | null> {
-  const { r2Key, kiloUserId, sessionId } = msg;
+  const { r2Key, kiloUserId, sessionId, expectedOrganizationId } = msg;
+
+  if (
+    expectedOrganizationId !== undefined &&
+    !(await resolveAccessibleKiloSession(env, {
+      kiloUserId,
+      kiloSessionId: sessionId,
+      expectedOrganizationId,
+    }))
+  ) {
+    await env.SESSION_INGEST_R2.delete(r2Key);
+    return null;
+  }
 
   const db = getWorkerDb(env.HYPERDRIVE.connectionString);
   const sessionRows = await db
@@ -121,7 +136,15 @@ async function loadSessionOrCleanupStaging(
     })
     .from(cli_sessions_v2)
     .where(
-      and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, kiloUserId))
+      and(
+        eq(cli_sessions_v2.session_id, sessionId),
+        eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+        expectedOrganizationId === null
+          ? isNull(cli_sessions_v2.organization_id)
+          : expectedOrganizationId !== undefined
+            ? eq(cli_sessions_v2.organization_id, expectedOrganizationId)
+            : undefined
+      )
     )
     .limit(1);
 
@@ -216,7 +239,16 @@ function projectItemForRpc(item: SessionDataItem): SessionDataItem | null {
     case 'message':
       return { type: 'message', data: { id: item.data.id } };
     case 'part':
-      return { type: 'part', data: { id: item.data.id, messageID: item.data.messageID } };
+      return {
+        type: 'part',
+        data: {
+          id: item.data.id,
+          messageID: item.data.messageID,
+          ...(typeof item.data.type === 'string' && {
+            type: item.data.type === 'text' ? 'text' : 'other',
+          }),
+        },
+      };
     case 'agent_notification': {
       // Bounded by its schema (id ≤64, message ≤500). The DO needs `message` to
       // re-emit the signal on replay, so the projection carries it.
@@ -309,8 +341,21 @@ function createIngestChunker(
     const ingestResult = await withDORetry<ReturnType<typeof getSessionIngestDO>, IngestResult>(
       () => getSessionIngestDO(env, { kiloUserId, sessionId }),
       async stub =>
-        stub.ingest(items, kiloUserId, sessionId, ingestVersion, ingestedAt, r2References),
-      'SessionIngestDO.ingest'
+        msg.expectedOrganizationId === undefined
+          ? stub.ingest(items, kiloUserId, sessionId, ingestVersion, ingestedAt, r2References)
+          : stub.ingestScoped(
+              items,
+              kiloUserId,
+              sessionId,
+              ingestVersion,
+              ingestedAt,
+              msg.expectedOrganizationId,
+              r2References
+            ),
+      'SessionIngestDO.ingest',
+      msg.expectedOrganizationId === undefined
+        ? undefined
+        : { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0 }
     );
     if (ingestResult.accepted === false) {
       accepted = false;
@@ -335,6 +380,7 @@ function createIngestChunker(
     }
 
     const item = parsed.data;
+    if (msg.expectedOrganizationId !== undefined) stripScopedUploadMutations(item);
     const { item_id } = getItemIdentity(item);
 
     const itemDataJson = JSON.stringify(item.data);
@@ -345,9 +391,8 @@ function createIngestChunker(
       if (!accepted) return false;
     }
 
-    // Offload data above the DO SQLite row limit to R2; the DO stores a
-    // reference and an empty inline blob. Send only a bounded projection over RPC so
-    // a single item, whatever its kind, cannot exceed the RPC payload budget.
+    // Offload data above the DO SQLite row limit to R2. Send only a bounded projection over RPC
+    // so a single item, whatever its kind, cannot exceed the RPC payload budget.
     const offloadToR2 = itemDataBytes > MAX_INGEST_ITEM_BYTES;
     const itemForRpc = offloadToR2 ? slimItemForR2Reference(item) : item;
     if (itemForRpc === null) {
@@ -388,7 +433,8 @@ function createIngestChunker(
     }
 
     if (offloadToR2) {
-      const itemR2Key = `items/${kiloUserId}/${sessionId}/${item_id}/${ingestedAt}`;
+      const retrySuffix = msg.expectedOrganizationId === undefined ? '' : `/${crypto.randomUUID()}`;
+      const itemR2Key = `items/${kiloUserId}/${sessionId}/${item_id}/${ingestedAt}${retrySuffix}`;
       const staged = await withDORetry(
         () => getSessionIngestDO(env, { kiloUserId, sessionId }),
         async stub => {
@@ -398,7 +444,10 @@ function createIngestChunker(
             await toRpcBody(itemBytes, itemBytes.byteLength)
           );
         },
-        'SessionIngestDO.stageR2Object'
+        'SessionIngestDO.stageR2Object',
+        msg.expectedOrganizationId === undefined
+          ? undefined
+          : { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0 }
       );
       if (!staged) {
         accepted = false;
@@ -606,25 +655,31 @@ async function dispatchRemoteSessionAttentionSignals(
 }
 
 export async function queue(
-  batch: MessageBatch<IngestQueueMessage>,
+  batch: MessageBatch<unknown>,
   env: Env,
   ctx: ExecutionContext
 ): Promise<void> {
   for (const msg of batch.messages) {
+    const message = decodeIngestQueueMessage(msg.body);
+    if (message === null) {
+      console.error('Invalid session ingest queue message');
+      msg.ack();
+      continue;
+    }
     try {
-      await processMessage(env, msg.body, ctx);
+      await processMessage(env, message, ctx);
       msg.ack();
     } catch (err) {
       if (err instanceof MalformedIngestPayloadError) {
         console.error(
           'Staged ingest object is not parseable JSON; object removed and message acknowledged',
           {
-            r2Key: msg.body.r2Key,
-            sessionId: msg.body.sessionId,
+            r2Key: message.r2Key,
+            sessionId: message.sessionId,
             error: err.message,
           }
         );
-        await deleteStagedObject(env, msg.body.r2Key);
+        await deleteStagedObject(env, message.r2Key);
         msg.ack();
         continue;
       }
@@ -635,8 +690,8 @@ export async function queue(
       // The staging bucket's lifecycle policy bounds how long an abandoned
       // object stays.
       console.error('Queue message processing failed, will retry', {
-        r2Key: msg.body.r2Key,
-        sessionId: msg.body.sessionId,
+        r2Key: message.r2Key,
+        sessionId: message.sessionId,
         attempts: msg.attempts,
         error: err instanceof Error ? err.message : String(err),
       });

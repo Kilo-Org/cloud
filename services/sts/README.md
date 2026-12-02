@@ -444,11 +444,9 @@ Bindings: `AUDIT_QUEUE` (queue producer), the Hyperdrive bindings `LEASE_REPLICA
 
 **Rolling back the key-set object.** Once migration `v6` has run, a plain revert of the change
 that added `TokenKeySetDO` fails to deploy: the class is gone but its migration is applied. Roll
-back by keeping the class exported (and bound) but unused, which is preferred: it needs no
-migration and the change can be re-applied without one. If the class must go, add a `v7`
-migration with `deleted_classes: ["TokenKeySetDO"]`, which deletes only the stored public key-set
-documents, and remove the `STS_TOKEN_KEY_SET_DO` binding from all three environment blocks of
-`wrangler.jsonc` (top level, `staging`, `local`) in the same change.
+back by keeping the class exported and bound. If the object has imported the snapshot signer,
+do not delete or reset its storage unless recovery of the matching pinned private key is
+verified: deleting the object removes the signing key as well as the public key-set documents.
 
 A shard's change note to the key-set object runs under `ctx.waitUntil`, which does not keep a
 Durable Object alive: a note lost to an eviction leaves the documents to expire on their own, so
@@ -2264,16 +2262,18 @@ first; the production deploy policy (step 5) follows the staging proof.
    ties its receipt to the automatic success it observed: it reads the previous completed health
    run's `sts-health-receipt` log line and its attempt-scoped `Notify Slack` step
    (`actions: read`). A `paged` receipt is trusted only with that same attempt's delivered Slack
-   step (primary or fallback); a `quiet` receipt only when it recorded that it verified its
+   step (primary, or a failed-check step an older run recorded); a `quiet` receipt only when it
+   recorded that it verified its
    predecessor; the watermark id must equal the current automatic success. Up to three previous
    checks are walked back, so an earlier delivered receipt survives a failed middle attempt, while
    an armed receipt or a different watermark id stops it. With no readable success, a verified
    receipt still holds and the failed read is not retried first. Cancelled health runs are skipped.
-   A run that cannot even start reads and writes the same strict receipt with the pinned
-   `actions/github-script` action, so consecutive failures page once; an unreadable history pages.
+   A run that cannot even start (a checkout or import failure) posts a static page on each failed
+   run and reads no history: only a script-level failure is deduplicated by the receipt. An
+   unreadable history pages.
    A healthy run writes an `armed` reset receipt, which re-arms the next episode, and a
    concurrency group
-   serializes overlapping dispatches. Both pages name the first action and link the runbooks
+   serializes overlapping dispatches. All pages name the first action and link the runbooks
    below. A watch that needs a receipt uses eight Actions calls plus one job-list read per deploy
    run in the window. That is usually nine to eleven calls before attempt history. The watch can
    also read up to five scheduled attempt-1 records and three earlier attempts of its own run.
@@ -2283,8 +2283,8 @@ first; the production deploy policy (step 5) follows the staging proof.
    When the watch is healthy, the health check uses two Actions calls, or up to seven for scheduled
    reruns. A stale check can use up to ten before attempt history, including up to three job-list
    reads and three log redirects. Scheduled attempt-1 reads and earlier health-run attempts add up
-   to eight more. Signed Blob fetches are separate from Actions calls. The fallback runs only when
-   the main health step fails before deciding whether to page.
+   to eight more. Signed Blob fetches are separate from Actions calls. A run that fails before the
+   script can write its outputs pages from a static message and reads no API history.
 
 **Rotation (every 90 days, or at once on a leak).** A Super Administrator creates the new minting
 token as in step 2, puts it into `/ci/minting`, and waits 5 minutes (STS reads it within 4). Then
@@ -2760,3 +2760,21 @@ STS revoke; that live leases keep their sessions through several sweeps; that th
 `app_pool`, `postgres` and a dropped role that was never a lease survive every sweep; that a
 paused replica gives a `failed` row and its return an `ended` row with `afterFailures`; and that
 no sweep row or log line carries a lease username, a password or a host.
+
+### Signed JWKS snapshot signer migration
+
+Deploy the key-set object with `signSnapshot` while `JWKS_SNAPSHOT_SIGNER` is
+unset (`worker`). Once that version serves all traffic, deploy the reviewed
+configuration change to `JWKS_SNAPSHOT_SIGNER=key-set`. Keep the bootstrap
+secret until a serving snapshot verifies against the existing public pin and
+the observation window is clean. The key-set object refuses to persist a
+bootstrap key that does not match `JWKS_SNAPSHOT_PUBLIC_KEY`. The HTTP route
+returns an unavailable response if the selected key-set object cannot sign;
+it does not automatically fall back to signing in the HTTP Worker.
+
+If the first key-set request refuses the bootstrap, restore `worker` mode in
+configuration before removing the bootstrap binding. Compare the configured
+public key against the verifier's existing pin and restore the matching
+private key using the approved secret workflow. Do not change the verifier pin
+to match an accidental replacement. A rejected bootstrap import writes no
+key, so correcting the binding and switching back to `key-set` is sufficient.

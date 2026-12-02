@@ -104,7 +104,7 @@ R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY=""
 # Session ingest URL used by the wrapper to post session data.
 # Sandbox containers reach the host via `host.docker.internal`.
 # @url cloudflare-session-ingest
-KILO_SESSION_INGEST_URL=http://host.docker.internal:8800
+KILO_SESSION_INGEST_URL=http://host.docker.internal:8821
 
 # Local dev worker origins allowed to connect to /stream
 # @url nextjs,cloud-agent-next

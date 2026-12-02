@@ -72,7 +72,8 @@ async function processMessage(
     const { accepted, hasReplayableDiffs } = await ingestStagedSessionItems(
       env,
       msg,
-      object.body,
+      // R2's binding declares the body generically; staging stores byte streams.
+      object.body as ReadableStream<Uint8Array>,
       mergedChanges,
       mergedAttentionSignals
     );

@@ -659,7 +659,12 @@ export class UserConnectionDO extends DurableObject<Env> {
       const grantCheckBy = grant
         ? Number(sessionConfirmedAt) + UserConnectionDO.WEB_GRANT_CHECK_MS
         : undefined;
-      if (sessionSid !== null && (!grant || grantCheckBy === undefined || Math.min(grantCheckBy, grant.expiresAt * 1000) <= Date.now())) {
+      if (
+        sessionSid !== null &&
+        (!grant ||
+          grantCheckBy === undefined ||
+          Math.min(grantCheckBy, grant.expiresAt * 1000) <= Date.now())
+      ) {
         return new Response(null, { status: 401 });
       }
       this.replaceWebSocket(connectionId);
@@ -2106,7 +2111,11 @@ export class UserConnectionDO extends DurableObject<Env> {
           if (grant) {
             await this.recheckWebGrant(ws, grant);
             const current = this.currentWebGrant(ws, grant);
-            if (!current || !this.canSendToWeb(current) || !this.pendingCommands.has(correlationId)) {
+            if (
+              !current ||
+              !this.canSendToWeb(current) ||
+              !this.pendingCommands.has(correlationId)
+            ) {
               this.dropUnsentWebCommand(correlationId, pendingCommandKey);
               return;
             }
@@ -2937,7 +2946,8 @@ export class UserConnectionDO extends DurableObject<Env> {
       current.grant.sid !== expected.sid ||
       current.grant.issuedAt !== expected.issuedAt ||
       current.grant.expiresAt !== expected.expiresAt
-    ) return null;
+    )
+      return null;
     return current;
   }
 

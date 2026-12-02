@@ -695,7 +695,11 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     }
     const keys = await issuer.keySet.ready(scope);
     if (keys.status === 'unavailable') return keys;
-    return await issuer.feed.read(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS, scope, requireFresh && !wasCold);
+    return await issuer.feed.read(
+      FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS,
+      scope,
+      requireFresh && !wasCold
+    );
   }
 
   /** A validated record against the feed: its key when it has one, then the session rule. */

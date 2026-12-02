@@ -4,7 +4,11 @@ import {
   buildOpaqueScopeKey,
 } from '../../../../packages/app-shared/src/glanceable-agents-snapshot';
 import { getWorkerDb } from '@kilocode/db/client';
-import { createUtsFixture, FIXTURE_REVOKED_SESSION, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
+import {
+  createUtsFixture,
+  FIXTURE_REVOKED_SESSION,
+  type UtsFixture,
+} from '@kilocode/worker-uts-auth/testing';
 import { MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
 import { drizzle } from 'drizzle-orm/pg-proxy';
 import { NotificationChannelDO, NotificationsService } from '../../../notifications/src/index';
@@ -743,7 +747,10 @@ describe('UserConnectionDO', () => {
       it('keeps the existing wake time and closes if a due feed refresh cannot confirm the grant', async () => {
         const { doInstance, ctx, mockCtx, viewer, fixture, start, clock } = await openViewer(90);
         const cli = addCliSocket(mockCtx, 'cli-1');
-        await doInstance.webSocketMessage(viewer as never, JSON.stringify({ type: 'ping', nonce: 'warm' }));
+        await doInstance.webSocketMessage(
+          viewer as never,
+          JSON.stringify({ type: 'ping', nonce: 'warm' })
+        );
         expect(allSent(viewer)).toContainEqual({ type: 'pong', nonce: 'warm' });
         fixture.setAvailable(false);
         try {

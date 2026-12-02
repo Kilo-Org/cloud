@@ -229,7 +229,11 @@ export function createRevocationFeed(
     return started;
   }
 
-  async function read(maxHeadAgeMs: number, scope: CallScope, requireFresh = false): Promise<FeedRead> {
+  async function read(
+    maxHeadAgeMs: number,
+    scope: CallScope,
+    requireFresh = false
+  ): Promise<FeedRead> {
     const initialCopy = copy;
     let waited = false;
     for (;;) {

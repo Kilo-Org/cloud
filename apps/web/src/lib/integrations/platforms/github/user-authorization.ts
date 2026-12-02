@@ -7,7 +7,10 @@ import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, user_github_app_tokens } from '@kilocode/db/schema';
 import { getGitHubAppCredentials, type GitHubAppType } from './app-selector';
-import { disconnectStoredGitHubUserAuthorization, type DisconnectBrowserSession } from './user-authorization-client';
+import {
+  disconnectStoredGitHubUserAuthorization,
+  type DisconnectBrowserSession,
+} from './user-authorization-client';
 import { evictGitHubUserAccessTokenCache } from './user-token-client';
 import { encryptUserGithubTokenEnvelope } from './user-token-envelope';
 import { storeGitHubIdentity } from './identity-store';

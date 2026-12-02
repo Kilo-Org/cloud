@@ -18,7 +18,7 @@ interface __BaseEnv_CloudflareEnv {
 	USAGE_WRITER_AUTH?: "sts";
 	STS: Service /* entrypoint SecretsBroker from sts-staging */ | Service /* entrypoint SecretsBroker from sts */;
 	INTERNAL_AUTH_COUNTER?: AnalyticsEngineDataset;
-	USAGE_INGEST_PUBLISH_AUTH?: "dual";
+	USAGE_INGEST_PUBLISH_AUTH?: "sts";
 }
 declare namespace Cloudflare {
 	interface GlobalProps {

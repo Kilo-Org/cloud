@@ -25,9 +25,10 @@ The wire schema comes from `@kilocode/usage-contracts` through its package expor
 That package depends only on Zod at runtime; the Worker does not depend on
 web-shared or database modules in its bundle.
 
-Send `Authorization: Bearer <USAGE_INGEST_PUBLISH_SECRET>`, or, once
-`USAGE_INGEST_PUBLISH_AUTH` allows it, an STS service token
-([STS service tokens for publish and write](#sts-service-tokens-for-publish-and-write)).
+Send an STS service token
+([STS service tokens for publish and write](#sts-service-tokens-for-publish-and-write));
+production accepts only that token. Elsewhere `USAGE_INGEST_PUBLISH_AUTH` selects the
+credential, and absent or `legacy` keeps the shared Bearer secret.
 Authentication runs before body reads; under the default a missing/empty configured
 secret returns 503, and missing/wrong
 auth returns 401. Invalid JSON/schema returns 400, requests or serialized events
@@ -982,7 +983,7 @@ holds or encrypted shared entries (design 4.4) come first.
 ## STS service tokens for publish and write
 
 Design section 6.5 replaces `USAGE_INGEST_PUBLISH_SECRET` and `USAGE_WRITER_SECRET` with STS
-service tokens. The production publish receiver accepts both credentials in `dual`; the production
+service tokens. The production publish receiver accepts only the STS token; the production
 queue writer defaults to `legacy`. The named staging writer already selects `sts`. The scopes
 come from `@kilocode/sts-contracts`; the canary scopes are not reused.
 
@@ -1007,6 +1008,10 @@ any other workload gets 403 `{"error":"insufficient_scope"}` before the body is 
   credential gets the secret's answers: 503 without a configured secret, else 401.
 - `sts`: only an STS token. The secret gets the verifier's 401.
 - Any other value: 503 for every publish, logged as `usage_ingest_publish_auth_misconfigured`.
+
+The production block selects `sts`; the named staging block leaves the setting absent and keeps
+`legacy`. Each setting is a deployment-time choice, and only `dual` or `sts` serves the protected
+resource metadata below.
 
 Under `dual` and `sts` the `usage_ingest_enqueue_start` line adds `auth` (`legacy` or `sts`) and,
 for STS, `auth_caller` (the workload). That counts the publishes the secret still
@@ -1066,6 +1071,11 @@ writer's admission and route provenance stay the same.
    Returning the Web publisher to legacy restores its existing behavior, including direct Exa
    recording when there is no publish secret. The Web record receiver also handles writers outside
    this rollout; do not switch it to STS-only until those callers are accounted for.
+
+Production has completed the publish leg: the Gateway publishers select `sts`, and the production
+block admits only those tokens, so the shared publish secret is refused there. The Web app's Exa
+publisher has no production publish configuration, so it makes no publish call; a deployment that
+enables it selects `sts` too.
 
 ## Deploy
 

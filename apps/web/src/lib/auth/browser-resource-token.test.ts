@@ -18,6 +18,7 @@ import { mintBrowserResourceToken } from './browser-resource-token';
 const ISSUER = 'https://uts.kiloapps.io';
 const HANDLE = 'A'.repeat(43);
 const USER = { id: 'user-1' };
+const ORG_ID = crypto.randomUUID();
 const GATEWAY_SCOPE = 'kilo-gateway:inference';
 
 function tokenWith(claims: Record<string, unknown>): string {
@@ -72,7 +73,7 @@ beforeEach(() => {
 });
 
 it('mints the exact scope with the organization and returns its expiry', async () => {
-  const mintedClaims = claims({ org: 'org-1' });
+  const mintedClaims = claims({ org: ORG_ID });
   const token = tokenWith(mintedClaims);
   const mint = jest.fn(async () => ({ kind: 'ok', value: token }));
   mockBrowserSessionSetup.mockReturnValue(setupWith(mint));
@@ -80,7 +81,7 @@ it('mints the exact scope with the organization and returns its expiry', async (
   const result = await mintBrowserResourceToken({
     user: USER,
     scope: GATEWAY_SCOPE,
-    org: 'org-1',
+    org: ORG_ID,
     cookieHeader: 'cookie',
   });
 
@@ -89,7 +90,7 @@ it('mints the exact scope with the organization and returns its expiry', async (
     token,
     expiresAt: new Date(mintedClaims.exp * 1000).toISOString(),
   });
-  expect(mint).toHaveBeenCalledWith(HANDLE, { scope: GATEWAY_SCOPE, org: 'org-1' });
+  expect(mint).toHaveBeenCalledWith(HANDLE, { scope: GATEWAY_SCOPE, org: ORG_ID });
   expect(mockReadBrowserAuthority).toHaveBeenCalledWith('cookie', true);
 });
 
@@ -105,7 +106,7 @@ it('mints a personal token without an organization claim', async () => {
 });
 
 it('rejects a personal mint whose token carries an organization claim', async () => {
-  const mint = jest.fn(async () => ({ kind: 'ok', value: tokenWith(claims({ org: 'org-1' })) }));
+  const mint = jest.fn(async () => ({ kind: 'ok', value: tokenWith(claims({ org: ORG_ID })) }));
   mockBrowserSessionSetup.mockReturnValue(setupWith(mint));
 
   await expect(

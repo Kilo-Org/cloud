@@ -8,8 +8,9 @@ SET LOCAL ROLE uts_owner;
 --
 -- The widened bound stays NOT VALID: it is enforced for every new row at once,
 -- and every historical row was admitted under the previous 1..64 bound, which
--- is a subset of 1..4096. A full VALIDATE would take the effects exclusive lock
--- for a scan, so it is not needed for the bound to hold.
+-- is a subset of 1..4096. Replacing the check takes ACCESS EXCLUSIVE; a
+-- standalone VALIDATE CONSTRAINT scans under SHARE UPDATE EXCLUSIVE, so it is
+-- not needed for the bound to hold.
 ALTER TABLE uts.authority_hold_effects DROP CONSTRAINT authority_hold_effects_position_check;
 ALTER TABLE uts.authority_hold_effects
   ADD CONSTRAINT authority_hold_effects_position_check CHECK (position BETWEEN 1 AND 4096) NOT VALID;

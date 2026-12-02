@@ -13,6 +13,8 @@ secrets:
   - NEXTAUTH_SECRET
 audiences:
   - uts
+  - cloud-agent-next
 scopes:
+  - cloud-agent-next:session.prepare
   - uts:token-exchange
   - uts:work-grant.revoke

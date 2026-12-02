@@ -183,6 +183,7 @@ export type Env = {
   UTS_WEB_AUTHORITY_CALLERS?: string;
   UTS_WORK_SOURCES?: string;
   UTS_BOT_RUNTIME_DELEGATIONS?: string;
+  UTS_AUTOMATION_RUNTIME_DELEGATIONS?: string;
   STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding>;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;

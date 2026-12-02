@@ -513,6 +513,7 @@ export type Env = {
   UTS_ALLOCATION_OFFERS_READ_ACCEPT?: string;
   UTS_SOLE_WORKTREE_DELETE_ACCEPT?: string;
   UTS_BOT_WORK_GRANT_ACCEPT?: string;
+  UTS_AUTOMATION_WORK_GRANT_ACCEPT?: string;
   UTS_FEED?: UtsFeedBinding;
   /**
    * Where every runtime secret read goes: `secrets-store` (the bindings below) or `sts` (the

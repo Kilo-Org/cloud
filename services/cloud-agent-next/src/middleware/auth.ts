@@ -2,6 +2,7 @@ import { createMiddleware } from 'hono/factory';
 import type { Context, Next } from 'hono';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import { UTS_AUTOMATION_REQUEST_HEADER } from '@kilocode/uts-contracts';
 import {
   createUtsUserGate,
   type UserBearerEnv,
@@ -16,7 +17,7 @@ import { logger } from '../logger.js';
 import { buildTrpcErrorResponse } from '../trpc-error.js';
 import { extractProcedureName } from '../balance-validation.js';
 import { isCloudAgentManagementPath } from '../cloud-agent-child-management.js';
-import { verifyBotWorkGrant, type BotWorkGrant } from '../bot-work-grant.js';
+import { verifyAutomationWorkGrant, verifyBotWorkGrant, type BotWorkGrant } from '../bot-work-grant.js';
 import { TRPCError } from '@trpc/server';
 
 const personalSessionRead = {
@@ -128,6 +129,45 @@ export const authMiddleware = createMiddleware<HonoContext>(
     const url = new URL(c.req.url);
     const { pathname } = url;
     const procedureName = extractProcedureName(pathname);
+    const bearer = extractBearerToken(authHeader ?? null);
+    if (
+      c.env.UTS_AUTOMATION_WORK_GRANT_ACCEPT === 'true' &&
+      bearer && userBearerFamily(bearer) === 'uts'
+    ) {
+      const phase =
+        c.req.method === 'GET' && !url.searchParams.has('batch') && pathname === '/trpc/getAnalysisCreditAdmission'
+          ? 'credit'
+          : c.req.method === 'POST' && url.search === ''
+            ? pathname === '/trpc/prepareSession'
+              ? 'prepare'
+              : pathname === '/trpc/initiateFromKilocodeSessionV2'
+                ? 'initiate'
+                : pathname === '/trpc/sendMessageV2' || pathname === '/trpc/updateSession'
+                  ? 'continue'
+                  : pathname === '/trpc/getSessionHealth'
+                    ? 'health'
+                    : pathname === '/trpc/interruptSession' ? 'stop' : null
+            : null;
+      if (phase !== null) {
+        try {
+          const grant = await verifyAutomationWorkGrant(
+            c.env, bearer, phase, c.req.header(UTS_AUTOMATION_REQUEST_HEADER), executionCtx
+          );
+          if (grant) {
+            c.set('userId', grant.binding.subject);
+            c.set('botWorkGrant', grant);
+            return next();
+          }
+        } catch (error) {
+          const denied = error instanceof TRPCError && error.code === 'FORBIDDEN';
+          return buildTrpcErrorResponse(
+            denied ? 403 : 503,
+            denied ? 'Work grant denied' : 'Work grant authorization unavailable',
+            procedureName ?? undefined
+          );
+        }
+      }
+    }
     const botOperation =
       pathname === '/trpc/sendMessageV2'
         ? 'session.continue'
@@ -140,7 +180,6 @@ export const authMiddleware = createMiddleware<HonoContext>(
       url.search === '' &&
       botOperation
     ) {
-      const bearer = extractBearerToken(authHeader ?? null);
       if (bearer && userBearerFamily(bearer) === 'uts') {
         let grant: BotWorkGrant;
         try {

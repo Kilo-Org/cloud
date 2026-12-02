@@ -42,7 +42,7 @@ export const INTERNAL_PROCEDURES = {
   /** web (cloud-agent-client) and code-review-infra (code-review-orchestrator). */
   prepareSession: {
     scope: STS_CLOUD_AGENT_NEXT_SESSION_PREPARE.scope,
-    workloads: ['web', CODE_REVIEW_WORKLOAD],
+    workloads: ['web', CODE_REVIEW_WORKLOAD, 'security-auto-analysis', 'cloudflare-webhook-agent-ingest'],
   },
   /** code-review-infra only; web never calls it. */
   updateSession: {

@@ -171,8 +171,8 @@ import {
   type MintResult,
 } from '@kilocode/sts-contracts';
 import {
-  KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_FEED_AUDIENCE,
   UTS_FEED_READ_SCOPE,
   utsScopeEntry,
@@ -935,7 +935,8 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
         expect(mockedGetBalanceAndOrgSettings).toHaveBeenCalledWith(
           undefined,
           expect.objectContaining({ id: user.id }),
-          readDb
+          readDb,
+          'usage'
         );
         expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
           kiloUserId: user.id,
@@ -981,7 +982,8 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
         expect(mockedGetBalanceAndOrgSettings).toHaveBeenCalledWith(
           organizationId,
           expect.objectContaining({ id: user.id }),
-          readDb
+          readDb,
+          'usage'
         );
         expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
           kiloUserId: user.id,

@@ -7,7 +7,7 @@
  *   whose attestation objects and assertions have Apple's exact structure.
  * * Google: a local server for the service account's token exchange (it checks the RS256
  *   assertion against the run's service-account key) and for `decodeIntegrityToken` (it answers
- *   only the integrity tokens the run registered, and counts every decode).
+ *   registered test tokens and code-bound Android emulator proofs).
  *
  * Checks:
  * 1. A complete config serves `kilo-mobile`; a new App Attest key is attested and stored, and an
@@ -130,6 +130,8 @@ function startMint(
       'dev',
       '-c',
       'wrangler.dev.jsonc',
+      '--ip',
+      '127.0.0.1',
       '--port',
       String(port),
       '--inspector-port',
@@ -447,9 +449,12 @@ async function main(): Promise<void> {
   await waitForHttp(`${MINT}/.well-known/oauth-authorization-server`, mint);
   if (SERVE_ANDROID) {
     log('Android attestation fixture ready', { issuer, port: PORT, account: ACCOUNT });
-    const exited = Promise.withResolvers<void>();
-    mint.child.once('exit', () => exited.resolve());
-    await exited.promise;
+    if (mint.child.exitCode === null && mint.child.signalCode === null) {
+      const exited = Promise.withResolvers<void>();
+      mint.child.once('exit', () => exited.resolve());
+      await exited.promise;
+    }
+    if (signalled) return;
     throw new Error('the local mint Worker exited');
   }
   const refusing = startMint('mint-refusing', PORT + 2, incomplete, store.urls);

@@ -16,10 +16,7 @@ import {
   PAGES_AUDIENCE,
   PAGES_DEV_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
-import {
-  BFF_ORG_RESOURCE_SCOPES,
-  BFF_PERSONAL_RESOURCE_SCOPES,
-} from '@kilocode/uts-contracts';
+import { BFF_ORG_RESOURCE_SCOPES, BFF_PERSONAL_RESOURCE_SCOPES } from '@kilocode/uts-contracts';
 import {
   buildModernKiloTokenPayload,
   isKiloCredentialExchangeEligible,

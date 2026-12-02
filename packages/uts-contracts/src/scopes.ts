@@ -297,12 +297,18 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'kilo-api:auto-routing.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
   }),
-  'kilo-api:sessions.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], { requiresSession: true }),
+  'kilo-api:sessions.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
+    requiresSession: true,
+  }),
   'kilo-api:shell-security.analyze': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
   }),
-  'kilo-api:feedback.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], { requiresSession: true }),
-  'kilo-api:credits.redeem': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], { requiresSession: true }),
+  'kilo-api:feedback.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
+    requiresSession: true,
+  }),
+  'kilo-api:credits.redeem': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
+    requiresSession: true,
+  }),
   // Only the CLI calls the Worker directly; Web CRUD and internal routing have separate paths.
   [AUTO_ROUTING_UTS_SCOPES.decide]: firstPartyScope(AUTO_ROUTING_UTS_AUDIENCE, [CLI], {
     requiresSession: true,

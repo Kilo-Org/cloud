@@ -167,8 +167,7 @@ function highestRole(roles: readonly (OrganizationRole | null)[]): OrganizationR
 }
 
 function inheritable(role: OrganizationRole | null): OrganizationRole | null {
-  return role !== null &&
-    ORGANIZATION_PARENT_ACCESS_ROLES.some(allowed => allowed === role)
+  return role !== null && ORGANIZATION_PARENT_ACCESS_ROLES.some(allowed => allowed === role)
     ? role
     : null;
 }
@@ -178,6 +177,9 @@ async function effectiveMembershipEvents(
   event: Extract<UserAuthorityInput, { kind: 'membership' }>
 ): Promise<UserAuthorityInput[]> {
   const organizationId = event.body.app_organization_id;
+  // A deletion path states the removals it wants (the organization and any stranded children);
+  // recomputing from the rows still present would keep a direct child membership it revokes.
+  if (event.body.actor === 'system:organization-deleted') return [event];
   const [target] = await tx
     .select({
       id: organizations.id,
@@ -224,7 +226,12 @@ async function effectiveMembershipEvents(
         eq(organization_memberships.kilo_user_id, event.subject)
       )
     )
-    .where(and(eq(organizations.parent_organization_id, organizationId), isNull(organizations.deleted_at)));
+    .where(
+      and(
+        eq(organizations.parent_organization_id, organizationId),
+        isNull(organizations.deleted_at)
+      )
+    );
 
   const inheritedFromTarget = inheritable(target.directRole);
   return [

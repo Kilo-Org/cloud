@@ -187,9 +187,10 @@ it('refuses without a browser-session setup and never mints', async () => {
   const mint = jest.fn();
   mockBrowserSessionSetup.mockReturnValue(null);
 
-  await expect(
-    mintBrowserResourceToken({ ...INPUT, cookieHeader: null })
-  ).resolves.toMatchObject({ kind: 'refused', reason: 'unavailable' });
+  await expect(mintBrowserResourceToken({ ...INPUT, cookieHeader: null })).resolves.toMatchObject({
+    kind: 'refused',
+    reason: 'unavailable',
+  });
   expect(mint).not.toHaveBeenCalled();
 });
 

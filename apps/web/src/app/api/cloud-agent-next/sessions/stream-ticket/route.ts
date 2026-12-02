@@ -81,6 +81,7 @@ async function postStreamTicketHandler(request: Request) {
     const signedOrganizationId = utsSignedOrganizationId(request.headers.get('authorization'));
     const { user, authFailedResponse, userBearerFamily } = await getUserFromAuth({
       adminOnly: false,
+      requestHeaders: request.headers,
       uts: {
         scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
         ...(signedOrganizationId === undefined ? {} : { organizationId: signedOrganizationId }),

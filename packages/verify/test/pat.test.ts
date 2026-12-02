@@ -344,6 +344,17 @@ describe('two cache layers keyed by the full hash', () => {
     expect(lookup.hashes).toHaveLength(2);
   });
 
+  it('keeps the instance entry when the workload has no shared cache or key provider', async () => {
+    const instanceOnly = await harness({
+      pat: { lookup: lookup.lookup, workload: 'session-ingest' },
+    });
+    expect(await verify(pat, {}, instanceOnly)).toMatchObject({ ok: true, credential: 'pat' });
+    expect(await verify(pat, {}, instanceOnly)).toMatchObject({ ok: true, credential: 'pat' });
+    await drain(instanceOnly.background);
+    expect(lookup.hashes).toHaveLength(1);
+    expect(shared.puts).toBe(0);
+  });
+
   it('keys shared entries by workload and hash, never by the PAT', async () => {
     await verify();
     await drain(h.background);

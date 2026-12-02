@@ -19,6 +19,7 @@ import {
   utsEnvironmentTransport,
   type UtsEnvironmentTransportConfig,
 } from '@kilocode/web-shared/lib/user/uts-environment-transport';
+import { WEB_PAT_WORKLOAD, utsPatConfig } from '@kilocode/web-shared/lib/user/uts-pat-verification';
 
 /**
  * The UTS side of the `kilo-api` bearer gate: the family check, the verifier and its transport.
@@ -61,9 +62,9 @@ export function kiloApiBearerFamily(token: string): 'legacy' | 'uts' {
 
 /**
  * Whether verifying `token` warrants reading the feed token early: a compact UTS JWS within the
- * verifier's length bound whose unverified payload names no actor. A PAT, which this verifier
- * refuses, and a delegated token, which every route refuses, never start a read. This answer only
- * schedules work: verification ignores it and checks every claim itself.
+ * verifier's length bound whose unverified payload names no actor. A PAT, which reaches the PAT
+ * path instead of a signed token, and a delegated token, which every route refuses, never start a
+ * read. This answer only schedules work: verification ignores it and checks every claim itself.
  */
 export function prewarmsFeedToken(token: string): boolean {
   if (token.length > MAX_AUTHORIZATION_LENGTH || token.startsWith(PAT_PREFIX)) return false;
@@ -73,15 +74,17 @@ export function prewarmsFeedToken(token: string): boolean {
   return typeof payload === 'object' && payload !== null && !('act' in payload);
 }
 
-/** A `kilo-api` user verifier: UTS issuer only, without PAT acceptance. */
-export type KiloApiUserVerifier = Verifier<false>;
+/** A `kilo-api` user verifier: UTS issuer only, with the PAT port when this deployment holds one. */
+export type KiloApiUserVerifier = Verifier<true>;
 
 /**
  * One verifier per instance for `kilo-api` user routes: UTS issuer only, so an STS token on a user
- * route fails its issuer check, and no PAT port until the authenticated PAT lookup exists, so a
- * PAT is refused with 401.
+ * route fails its issuer check. A PAT reaches `verifyPat`, which admits it only for a route whose
+ * scope the owner registry marks PAT-eligible; without a lookup binding the verifier has no PAT
+ * port and refuses every PAT with 401 `pat_not_accepted`.
  */
 export function createKiloApiUserVerifier(transport: KiloApiUtsTransport): KiloApiUserVerifier {
+  const pat = utsPatConfig(transport.patLookup, WEB_PAT_WORKLOAD);
   return createVerifier({
     audience: KILO_API_AUDIENCE,
     environment: transport.environment,
@@ -92,19 +95,23 @@ export function createKiloApiUserVerifier(transport: KiloApiUtsTransport): KiloA
       revocation: transport.revocation,
       bootstrap: transport.bootstrap,
       scopeRegistry: transport.scopeRegistry,
+      ...(pat !== null && { pat }),
     },
   });
 }
 
 /**
  * Verifies a UTS bearer for one route. The route's own organization, when it names one, is the
- * one the token's `org` must equal; a personal route passes none.
+ * one the token's `org` must equal; a personal route passes none. `clientAddress` is the address
+ * the platform observed: a PAT needs it for its per-address lookup limit, and a request without
+ * one refuses any PAT with 400 before a lookup.
  */
 export function verifyKiloApiUtsBearer(
   verifier: KiloApiUserVerifier,
   authorization: string,
   route: KiloApiUtsRoute,
-  waitUntil: WaitUntil
+  waitUntil: WaitUntil,
+  clientAddress: string | null
 ): Promise<VerifyResult> {
   return verifier.verify(
     authorization,
@@ -114,7 +121,7 @@ export function verifyKiloApiUtsBearer(
       ...(route.organizationId !== undefined && { org: route.organizationId }),
       ...(route.requiresSession === true && { requiresSession: true }),
     },
-    { waitUntil }
+    { waitUntil, clientAddress }
   );
 }
 

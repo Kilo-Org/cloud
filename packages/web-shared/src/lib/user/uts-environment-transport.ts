@@ -7,6 +7,7 @@ import {
   httpsFeedSources,
   utsScopeEntry,
   type FeedFetch,
+  type PatLookupBinding,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import {
@@ -35,6 +36,14 @@ export type UtsEnvironmentTransport = {
   revocation: RevocationFeedSource;
   bootstrap: UtsBootstrapSource;
   scopeRegistry: UtsScopeRegistry;
+  /**
+   * The mint Worker's hash-only PAT lookup, when this deployment is granted one. The mint Worker
+   * serves it as the named entrypoint `PatLookup` over a Workers service binding and answers only
+   * the callers its environment lists (`PAT_LOOKUP_CALLERS`: empty in staging and production until
+   * a verifier is enabled). A Vercel deployment binds no service and UTS serves no HTTPS lookup
+   * route, so both web receivers take `null` and a PAT is refused with 401 until the grant exists.
+   */
+  patLookup: PatLookupBinding | null;
   /**
    * Starts the workload-token read in the background so a cold feed fetch can join its mint.
    * The verifier ignores this outcome; the feed fetch must obtain its own token.
@@ -121,7 +130,8 @@ const keySetFetch: FetchLike = (url, init) => fetch(url, { ...init, redirect: 'm
 
 export function utsEnvironmentTransportFor(
   environment: UtsEnvironment | null,
-  stsUrl: string
+  stsUrl: string,
+  patLookup: PatLookupBinding | null = null
 ): UtsEnvironmentTransportConfig {
   if (environment === null) {
     return { status: 'unconfigured', reason: 'no UTS environment for this deploy target' };
@@ -150,6 +160,7 @@ export function utsEnvironmentTransportFor(
       revocation: feed.feed,
       bootstrap: feed.bootstrap,
       scopeRegistry,
+      patLookup,
       prewarmFeedToken: feedTokenPrewarm(readToken),
     },
   };

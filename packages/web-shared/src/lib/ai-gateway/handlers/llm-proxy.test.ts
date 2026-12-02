@@ -820,6 +820,7 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
             },
           },
           scopeRegistry,
+          patLookup: null,
           prewarmFeedToken: waitUntil => waitUntil(readFeedToken()),
         },
       });

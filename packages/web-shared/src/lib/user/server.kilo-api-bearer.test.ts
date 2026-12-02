@@ -53,7 +53,8 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { DrizzleQueryError } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
-import { createPatString } from '@kilocode/verify';
+import { createPatString, hashPat, type PatRecord } from '@kilocode/verify';
+import { audienceOfScope } from '@kilocode/uts-contracts';
 import { getUserFromAuth, type RequiredPermissions } from './server';
 import {
   KILO_API_BEARER_ACCEPT_ENV,
@@ -108,7 +109,11 @@ let fixture: UtsFixture;
 let feed: UtsFixtureFeed;
 
 beforeAll(async () => {
-  fixture = await createUtsFixture([PROFILE_READ, OTHER_READ, CREDITS_REDEEM, MCP_READ]);
+  // `kilo-mcp:catalog.read` is the one scope the owner registry keeps out of a PAT.
+  fixture = await createUtsFixture(
+    [PROFILE_READ, OTHER_READ, CREDITS_REDEEM, MCP_READ],
+    [MCP_READ]
+  );
 });
 
 function utsToken(claims: Record<string, unknown> = {}): Promise<string> {
@@ -117,6 +122,55 @@ function utsToken(claims: Record<string, unknown> = {}): Promise<string> {
 
 function bearer(token: string, extra: Record<string, string> = {}): void {
   mockHeaders.mockResolvedValue(new Headers({ authorization: `Bearer ${token}`, ...extra }));
+}
+
+/** A bearer whose request also carries the platform's client address, as a PAT needs one. */
+function addressedBearer(token: string, clientAddress: string | null = '203.0.113.7'): void {
+  bearer(token, clientAddress === null ? {} : { 'x-vercel-forwarded-for': clientAddress });
+}
+
+/** The live PATs this test's lookup answers for, by hash. */
+let pats: Map<string, PatRecord>;
+
+/** Rebuilds the verifier and its mocked state after a test changes the feed's lookup. */
+function reloadVerifier(): void {
+  verifier = createKiloApiUserVerifier(fixture.transport(feed));
+  mockVerifierState.mockReset();
+  mockVerifierState.mockReturnValue({
+    status: 'ready',
+    verifier,
+    issuer: UTS_ISSUER,
+    resource: APP_ORIGIN,
+    prewarmFeedToken: mockPrewarm,
+  });
+}
+
+/**
+ * A PAT the fixture's lookup answers for, with the record the mint Worker holds: its hash, one
+ * audience and one scope, and no session. The binding answers `not_found` for everything else.
+ */
+async function issuedPat(
+  record: Partial<Pick<PatRecord, 'scope' | 'org' | 'subject' | 'expiresAt'>> = {}
+): Promise<{ pat: string; record: PatRecord }> {
+  const scope = record.scope ?? PROFILE_READ;
+  const held: PatRecord = {
+    patId: crypto.randomUUID(),
+    subject: record.subject ?? crypto.randomUUID(),
+    audience: audienceOfScope(scope),
+    scope,
+    org: record.org ?? null,
+    expiresAt: record.expiresAt ?? Math.floor(Date.now() / 1000) + 86_400,
+  };
+  const pat = createPatString();
+  pats.set(await hashPat(pat), held);
+  feed.patLookup = {
+    lookup: async hash => {
+      const found = pats.get(hash);
+      return found === undefined ? { status: 'not_found' } : { status: 'found', record: found };
+    },
+  };
+  reloadVerifier();
+  return { pat, record: held };
 }
 
 /** A 30-day user API token in the shape `generateApiToken` issues. */
@@ -135,21 +189,14 @@ beforeEach(() => {
   mockHeaders.mockReset();
   mockGetServerSession.mockReset();
   feed = { list: emptyRevocationList(), available: true };
-  // A new verifier per test: a cold instance with its own key-set and feed copy.
-  verifier = createKiloApiUserVerifier(fixture.transport(feed));
+  pats = new Map();
   mockPrewarm.mockReset();
   mockReadBrowserSession.mockReset();
   mockBrowserSessionSetup.mockReset();
   mockBrowserSessionSetup.mockReturnValue({});
   mockFindUserByIdFailure.mockReset();
-  mockVerifierState.mockReset();
-  mockVerifierState.mockReturnValue({
-    status: 'ready',
-    verifier,
-    issuer: UTS_ISSUER,
-    resource: APP_ORIGIN,
-    prewarmFeedToken: mockPrewarm,
-  });
+  // A new verifier per test: a cold instance with its own key-set and feed copy.
+  reloadVerifier();
 });
 
 afterEach(() => {
@@ -1545,5 +1592,135 @@ describe('the discovery challenge needs a request that presented no session', ()
       );
       expect(mockBrowserSessionSetup).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('kilo-api bearer acceptance: PAT of a route scope', () => {
+  beforeEach(() => setMode('legacy-and-uts'));
+
+  test('a PAT of the route scope authenticates its subject', async () => {
+    const user = await insertTestUser();
+    const { pat } = await issuedPat({ subject: user.id });
+    addressedBearer(pat);
+
+    const result = await getUserFromAuth(ROUTE);
+
+    expect(result.authFailedResponse).toBeNull();
+    expect(result.user?.id).toBe(user.id);
+    expect(result.user?.is_admin).toBe(false);
+    expect(result.userBearerFamily).toBe('uts');
+  });
+
+  test('a PAT of another scope is refused, whatever its organization', async () => {
+    const { pat } = await issuedPat({ scope: OTHER_READ });
+    addressedBearer(pat);
+
+    const result = await getUserFromAuth(ROUTE);
+
+    expect(result.user).toBeNull();
+    expect(result.utsRefusal).toEqual({ error: 'insufficient_scope', scope: PROFILE_READ });
+    expect(result.authFailedResponse?.status).toBe(403);
+  });
+
+  test('a PAT of a scope no long-lived credential may hold is refused', async () => {
+    const { pat } = await issuedPat({ scope: MCP_READ });
+    addressedBearer(pat);
+
+    const result = await getUserFromAuth(ROUTE);
+
+    expect(result.user).toBeNull();
+    expect(result.authFailedResponse?.status).toBe(403);
+  });
+
+  test('a PAT of another audience is refused', async () => {
+    const { pat } = await issuedPat({ scope: 'kilo-gateway:inference' });
+    addressedBearer(pat);
+
+    const result = await getUserFromAuth(ROUTE);
+
+    expect(result.user).toBeNull();
+    expect(result.utsRefusal).toEqual({ error: 'insufficient_scope', scope: PROFILE_READ });
+    expect(result.authFailedResponse?.status).toBe(403);
+  });
+
+  test('a PAT revoked in the feed is refused on its next use', async () => {
+    const user = await insertTestUser();
+    const { pat, record } = await issuedPat({ subject: user.id });
+    feed.list.revoked_pat_ids.push(record.patId);
+    addressedBearer(pat);
+
+    const result = await getUserFromAuth(ROUTE);
+
+    expect(result.user).toBeNull();
+    expect(result.credentialsRejected).toBe(true);
+    expect(result.authFailedResponse?.status).toBe(401);
+  });
+
+  test('a PAT bound to an organization never reaches a personal route', async () => {
+    const user = await insertTestUser();
+    const { pat } = await issuedPat({ subject: user.id, org: crypto.randomUUID() });
+    addressedBearer(pat);
+
+    const result = await getUserFromAuth(ROUTE);
+
+    expect(result.user).toBeNull();
+    expect(result.utsRefusal).toEqual({ error: 'org_mismatch' });
+    expect(result.authFailedResponse?.status).toBe(403);
+  });
+
+  test('an unknown PAT is refused without reading the account', async () => {
+    await issuedPat();
+    addressedBearer(createPatString());
+
+    const result = await getUserFromAuth(ROUTE);
+
+    expect(result.user).toBeNull();
+    expect(result.credentialsRejected).toBe(true);
+    expect(result.authFailedResponse?.status).toBe(401);
+  });
+
+  test('a PAT needs the client address the platform observed', async () => {
+    const user = await insertTestUser();
+    const { pat } = await issuedPat({ subject: user.id });
+    addressedBearer(pat, null);
+
+    const result = await getUserFromAuth(ROUTE);
+
+    expect(result.user).toBeNull();
+    expect(result.utsRefusal).toEqual({ error: 'invalid_request' });
+    expect(result.authFailedResponse?.status).toBe(400);
+  });
+
+  test('an unavailable lookup is a 503 and never falls back to legacy', async () => {
+    const user = await insertTestUser();
+    const { pat } = await issuedPat({ subject: user.id });
+    feed.patLookup = {
+      lookup: async () => {
+        throw new Error('lookup unreachable');
+      },
+    };
+    reloadVerifier();
+    addressedBearer(pat);
+
+    const result = await getUserFromAuth(ROUTE);
+
+    expect(result.user).toBeNull();
+    expect(result.authFailedResponse?.status).toBe(503);
+    expect(result.authFailedResponse?.headers.get('retry-after')).not.toBeNull();
+  });
+
+  test('a session-bound route refuses a PAT', async () => {
+    const user = await insertTestUser();
+    const { pat } = await issuedPat({ subject: user.id, scope: CREDITS_REDEEM });
+    addressedBearer(pat);
+
+    const result = await getUserFromAuth({
+      adminOnly: false,
+      uts: { scope: CREDITS_REDEEM, requiresSession: true },
+    } as RequiredPermissions);
+
+    expect(result.user).toBeNull();
+    expect(result.credentialsRejected).toBe(true);
+    expect(result.authFailedResponse?.status).toBe(401);
   });
 });

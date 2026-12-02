@@ -61,6 +61,7 @@ import {
   emptyRevocationList,
   type UtsFixture,
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
+import { createPatString, hashPat, type PatRecord } from '@kilocode/verify';
 import {
   KILO_API_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
@@ -87,7 +88,11 @@ const INFERENCE_SCOPE = 'kilo-gateway:inference';
 let fixture: UtsFixture;
 
 function modelsRequest(token?: string, org?: string) {
-  currentHeaders = new Headers({ cookie: 'next-auth.session-token=valid-cookie' });
+  currentHeaders = new Headers({
+    cookie: 'next-auth.session-token=valid-cookie',
+    // The address the platform observed; a PAT needs it for its per-address lookup limit.
+    'x-vercel-forwarded-for': '203.0.113.7',
+  });
   if (token !== undefined) currentHeaders.set('authorization', `Bearer ${token}`);
   if (org !== undefined) currentHeaders.set('x-kilocode-organizationid', org);
   return models(new NextRequest('http://localhost/api/v1/models', { headers: currentHeaders }));
@@ -358,5 +363,84 @@ describe('gateway models audience authentication', () => {
     expect(getEnhancedOpenRouterModels).toHaveBeenCalledTimes(2);
     expect(getDirectByokModelsForUser).toHaveBeenCalledTimes(2);
     expect(mockGetServerSession).not.toHaveBeenCalled();
+  });
+
+  test('dual mode accepts a PAT of the inference scope alone, and answers 503 when the lookup is down', async () => {
+    process.env.KILO_GATEWAY_BEARER_ACCEPT = 'legacy-and-uts';
+    const user = await insertTestUser();
+    const list = emptyRevocationList();
+    const held = new Map<string, PatRecord>();
+    const patLookup = {
+      lookup: async (hash: string): Promise<unknown> => {
+        const record = held.get(hash);
+        return record === undefined ? { status: 'not_found' } : { status: 'found', record };
+      },
+    };
+    const transport = fixture.transport({ list, available: true, patLookup });
+    mockUtsTransport.mockReturnValue({
+      status: 'configured',
+      transport: {
+        ...transport,
+        scopeRegistry: (audience, scope) =>
+          audience === KILO_GATEWAY_AUDIENCE && scope === INFERENCE_SCOPE
+            ? { requiresSession: false, patEligible: true }
+            : null,
+      },
+    });
+
+    /** A PAT of this scope as the mint Worker holds it, with `overrides` merged in. */
+    async function issuePat(overrides: Partial<PatRecord> = {}) {
+      const pat = createPatString();
+      const record: PatRecord = {
+        patId: crypto.randomUUID(),
+        subject: user.id,
+        audience: KILO_GATEWAY_AUDIENCE,
+        scope: INFERENCE_SCOPE,
+        org: null,
+        expiresAt: Math.floor(Date.now() / 1000) + 86_400,
+        ...overrides,
+      };
+      held.set(await hashPat(pat), record);
+      return { pat, record };
+    }
+
+    const live = await issuePat();
+    const accepted = await modelsRequest(live.pat);
+    expect(accepted.status).toBe(200);
+    expect(accepted.headers.get('cache-control')).toBe('private, no-store');
+    expect(await accepted.json()).toEqual({
+      data: [{ id: 'public/model' }, { id: 'private/byok' }],
+    });
+    expect(getDirectByokModelsForUser).toHaveBeenLastCalledWith(user.id);
+
+    const refused = [
+      [
+        'another scope',
+        await issuePat({ audience: KILO_API_AUDIENCE, scope: 'kilo-api:profile.read' }),
+        403,
+      ],
+      ['organization bound', await issuePat({ org: crypto.randomUUID() }), 403],
+      ['expired', await issuePat({ expiresAt: Math.floor(Date.now() / 1000) - 1 }), 401],
+      ['revoked in the feed', live, 401],
+    ] as const;
+    list.revoked_pat_ids.push(live.record.patId);
+    for (const [scenario, presented, status] of refused) {
+      const response = await modelsRequest(presented.pat);
+      expect({
+        scenario,
+        status: response.status,
+        cache: response.headers.get('cache-control'),
+      }).toEqual({ scenario, status, cache: 'no-store' });
+    }
+
+    const unknown = await modelsRequest(createPatString());
+    expect(unknown.status).toBe(401);
+
+    patLookup.lookup = async () => {
+      throw new Error('lookup unreachable');
+    };
+    const unavailable = await modelsRequest((await issuePat()).pat);
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get('retry-after')).not.toBeNull();
   });
 });

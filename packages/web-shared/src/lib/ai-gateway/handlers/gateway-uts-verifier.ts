@@ -10,11 +10,15 @@ import {
 } from '@kilocode/uts-contracts';
 import { KILO_API_RESOURCE_METADATA_PATH } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
+import {
+  GATEWAY_PAT_WORKLOAD,
+  utsPatConfig,
+} from '@kilocode/web-shared/lib/user/uts-pat-verification';
 
 const SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
 const scopeEntry = utsScopeEntry(SCOPE);
 
-function configureVerifier(): Verifier<false> | null {
+function configureVerifier(): Verifier<true> | null {
   const config = utsEnvironmentTransport();
   if (config.status === 'unconfigured') return null;
   const transport = config.transport;
@@ -22,6 +26,7 @@ function configureVerifier(): Verifier<false> | null {
   if (!resource || !UTS_FEED_HTTPS_WORKLOADS[transport.environment].includes('ai-gateway')) {
     return null;
   }
+  const pat = utsPatConfig(transport.patLookup, GATEWAY_PAT_WORKLOAD);
   return createVerifier({
     audience: KILO_GATEWAY_AUDIENCE,
     environment: transport.environment,
@@ -32,13 +37,19 @@ function configureVerifier(): Verifier<false> | null {
       revocation: transport.revocation,
       bootstrap: transport.bootstrap,
       scopeRegistry: transport.scopeRegistry,
+      ...(pat !== null && { pat }),
     },
   });
 }
 
-let state: Verifier<false> | null | undefined;
+let state: Verifier<true> | null | undefined;
 
-export async function verifyGatewayUtsBearer(authorization: string) {
+/**
+ * The gateway's one inference credential, as the reviewed gateway JWT or a PAT of the same scope.
+ * `clientAddress` is the address the platform observed: a PAT needs it for its per-address lookup
+ * limit, and a request without one refuses any PAT with 400 before a lookup.
+ */
+export async function verifyGatewayUtsBearer(authorization: string, clientAddress: string | null) {
   if (state === undefined) state = configureVerifier();
   if (state === null) {
     return {
@@ -51,7 +62,11 @@ export async function verifyGatewayUtsBearer(authorization: string) {
   }
   // Only the transport's bootstrap/head/list reads need the STS credential. A verifier cache hit
   // must not touch the token client, even when its held feed credential is due for renewal.
-  const result = await state.verify(authorization, { issuer: 'uts', scope: SCOPE }, { waitUntil });
+  const result = await state.verify(
+    authorization,
+    { issuer: 'uts', scope: SCOPE },
+    { waitUntil, clientAddress }
+  );
   if (!result.ok) {
     return {
       kind: 'refused',
@@ -62,8 +77,23 @@ export async function verifyGatewayUtsBearer(authorization: string) {
       retryAfter: result.headers['retry-after'],
     } as const;
   }
-  if (result.credential !== 'access_token' || result.caller.kind !== 'user') {
+  if (result.caller.kind === 'service') {
     return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'caller_kind' } as const;
+  }
+  // A PAT is a long-lived credential the user manages: it carries no actor, no session and no
+  // lifetime claim, so the client allow-list and lifetime bound below describe only a signed grant.
+  // The same rule holds for it: this scope adds no organization, and the account check that follows
+  // admits one only through the app's current effective membership.
+  if (result.credential === 'pat') {
+    if (result.caller.org !== null) {
+      return {
+        kind: 'refused',
+        status: 403,
+        error: 'org_mismatch',
+        reason: 'org_in_token',
+      } as const;
+    }
+    return { kind: 'uts', subject: result.caller.subject } as const;
   }
   const { actor, clientId, org, subject } = result.caller;
   const reason =

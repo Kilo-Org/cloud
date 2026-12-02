@@ -6,6 +6,7 @@ import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token'
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
+import { clientIpFromHeaders } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { failureResult, type FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
@@ -89,13 +90,14 @@ export function resolveGatewayBearer(headers: Headers): GatewayBearer | Promise<
   }
   if (!acceptance.uts) return invalidToken('family_not_accepted');
   if (token === null) return invalidToken('malformed_bearer');
-  return resolveDualBearer(authorization, token, acceptance.legacy);
+  return resolveDualBearer(authorization, token, acceptance.legacy, headers);
 }
 
 async function resolveDualBearer(
   authorization: string,
   token: string,
-  acceptLegacy: boolean
+  acceptLegacy: boolean,
+  headers: Headers
 ): Promise<GatewayBearer> {
   // Keep the verifier and STS/feed transport unloaded until an enabled route has a bearer.
   const { kiloApiBearerFamily } =
@@ -114,7 +116,7 @@ async function resolveDualBearer(
     return LEGACY_IN_DUAL;
   }
   const { verifyGatewayUtsBearer } = await import('./gateway-uts-verifier');
-  const result = await verifyGatewayUtsBearer(authorization);
+  const result = await verifyGatewayUtsBearer(authorization, clientIpFromHeaders(headers));
   return result.kind === 'refused' ? { kind: 'refused', auth: refuse(result) } : result;
 }
 

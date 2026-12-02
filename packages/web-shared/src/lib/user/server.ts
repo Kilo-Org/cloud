@@ -1431,7 +1431,8 @@ async function resolveKiloApiBearer(
     verifierState.verifier,
     authorization,
     { ...uts, ...(routeOrganizationId !== null && { organizationId: routeOrganizationId }) },
-    waitUntil
+    waitUntil,
+    clientIpFromHeaders(headersList)
   );
   if (!verified.ok) {
     return bearerGateRefusal(
@@ -1441,8 +1442,10 @@ async function resolveKiloApiBearer(
       verified.headers
     );
   }
-  // The verifier has no STS issuer and no PAT port, so a success is a UTS user token.
-  if (verified.caller.kind !== 'user') {
+  // A success is a UTS user token or a PAT of this route's scope. Both name one subject and at
+  // most one organization, and neither carries an actor: a PAT's organization is the one it was
+  // minted bound to, and the route's own organization check below refuses any other.
+  if (verified.caller.kind === 'service') {
     return bearerGateRefusal(
       401,
       'caller_kind',
@@ -1450,7 +1453,8 @@ async function resolveKiloApiBearer(
       { 'www-authenticate': bearerChallenge('error="invalid_token"', verifierState.resource) }
     );
   }
-  const { subject, org, actor } = verified.caller;
+  const { subject, org } = verified.caller;
+  const actor = verified.caller.kind === 'user' ? verified.caller.actor : null;
   if (actor !== null) {
     return utsInsufficientScope('actor_not_allowed', verifierState.resource, uts.scope);
   }

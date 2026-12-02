@@ -1,6 +1,7 @@
 import { SignJWT, base64url, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import type { CryptoKey as JoseKey } from 'jose';
 import type { RevocationListWire } from '@kilocode/verify';
+import type { PatLookupBinding } from '@kilocode/uts-contracts';
 import {
   KILO_API_UTS_SCOPES,
   type KiloApiUtsTransport,
@@ -26,8 +27,17 @@ async function signingKey(kidPrefix: string): Promise<SigningKey> {
   return { kid, privateKey, jwk: { ...exported, kid, alg: 'EdDSA', use: 'sig' } };
 }
 
-/** The feed a fixture serves; tests change `list` or `available` before the first request. */
-export type UtsFixtureFeed = { list: RevocationListWire; available: boolean };
+/** The feed a fixture serves; tests change `list`, `available` or `patLookup` before a request. */
+export type UtsFixtureFeed = {
+  list: RevocationListWire;
+  available: boolean;
+  /**
+   * The mint Worker's hash-only PAT lookup, as a Workers binding exposes it. Absent means this
+   * deployment holds none, so the verifier refuses every PAT with 401, as both web receivers do
+   * today.
+   */
+  patLookup?: PatLookupBinding;
+};
 
 export function emptyRevocationList(): RevocationListWire {
   return {
@@ -47,7 +57,15 @@ export type UtsFixture = {
   foreignToken(claims?: Record<string, unknown>): Promise<string>;
 };
 
-export async function createUtsFixture(registeredScopes: readonly string[]): Promise<UtsFixture> {
+export async function createUtsFixture(
+  registeredScopes: readonly string[],
+  /**
+   * The registered scopes the fixture marks ineligible for a PAT, as the owner registry marks the
+   * session-bound and credential scopes. Every other registered scope is PAT-eligible.
+   */
+  patIneligibleScopes: readonly string[] = []
+): Promise<UtsFixture> {
+  const patEligibleScopes = registeredScopes.filter(scope => !patIneligibleScopes.includes(scope));
   const tokenKey = await signingKey('uts-token-00-');
   const feedKey = await signingKey('uts-feed-0-');
   const foreignKey = await signingKey('uts-token-00-');
@@ -110,8 +128,9 @@ export async function createUtsFixture(registeredScopes: readonly string[]): Pro
         },
         scopeRegistry: (audience, scope) =>
           audience === 'kilo-api' && registeredScopes.includes(scope)
-            ? { requiresSession: false, patEligible: true }
+            ? { requiresSession: false, patEligible: patEligibleScopes.includes(scope) }
             : null,
+        patLookup: feed.patLookup ?? null,
         // The fixture's feed needs no workload token.
         prewarmFeedToken: () => {},
       };

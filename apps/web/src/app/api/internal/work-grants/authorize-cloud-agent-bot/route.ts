@@ -94,6 +94,7 @@ export async function POST(request: Request): Promise<Response> {
         modelId,
         countryCode: null,
         payer: { kiloUserId: subject, organizationId },
+        requireCustomRouterLookup: true,
       }))
     ) {
       return outcome(403);

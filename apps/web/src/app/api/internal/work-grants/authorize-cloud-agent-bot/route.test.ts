@@ -6,7 +6,9 @@ import {
   platform_bot_grants,
   platform_integrations,
 } from '@kilocode/db/schema';
+import { customRouterModelId } from '@kilocode/auto-routing-contracts';
 import { JWKS_PATH, LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
+import { listUsableCustomRouters } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -21,6 +23,10 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/providers/openrouter'),
   getEnhancedOpenRouterModels: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-routers', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/custom-routers'),
+  listUsableCustomRouters: jest.fn(),
 }));
 jest.mock(
   '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server',
@@ -80,11 +86,11 @@ async function check(overrides: Record<string, unknown> = {}, bearer = signed) {
     )
   ).status;
 }
-
 beforeAll(async () => {
   jest.replaceProperty(process, 'env', { ...process.env });
   delete process.env.VERCEL_ENV;
   delete process.env.VERCEL_TARGET_ENV;
+  jest.mocked(listUsableCustomRouters).mockResolvedValue([]);
   jest.mocked(getEnhancedOpenRouterModels).mockResolvedValue({
     data: [
       {
@@ -260,4 +266,32 @@ it('distinguishes unavailable STS configuration from a refused credential', asyn
 it('distinguishes model catalog unavailability from an unavailable model', async () => {
   jest.mocked(getEnhancedOpenRouterModels).mockRejectedValueOnce(new Error('Snapshot unavailable'));
   expect(await check()).toBe(503);
+});
+
+it('distinguishes a custom-router lookup outage from a genuinely absent router', async () => {
+  await db
+    .update(platform_integrations)
+    .set({ owned_by_user_id: null, owned_by_organization_id: organizationId })
+    .where(eq(platform_integrations.id, integrationId));
+  await db
+    .update(platform_bot_grants)
+    .set({ organization_id: organizationId })
+    .where(eq(platform_bot_grants.grant_id, grantId));
+  try {
+    const modelId = customRouterModelId('org', 'fixture-router');
+    expect(await check({ organizationId, modelId })).toBe(403);
+    jest
+      .mocked(listUsableCustomRouters)
+      .mockRejectedValueOnce(new Error('Router lookup unavailable'));
+    expect(await check({ organizationId, modelId })).toBe(503);
+  } finally {
+    await db
+      .update(platform_bot_grants)
+      .set({ organization_id: null })
+      .where(eq(platform_bot_grants.grant_id, grantId));
+    await db
+      .update(platform_integrations)
+      .set({ owned_by_user_id: subject, owned_by_organization_id: null })
+      .where(eq(platform_integrations.id, integrationId));
+  }
 });

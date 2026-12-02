@@ -33,6 +33,7 @@ async function availableForOrganizationMember(params: {
   modelId: string;
   countryCode: string | null;
   fromDb?: typeof readDb;
+  requireCustomRouterLookup?: boolean;
 }) {
   try {
     const catalog = await organizationMemberCatalog({
@@ -41,6 +42,8 @@ async function availableForOrganizationMember(params: {
       countryCode: params.countryCode,
       endpoint: 'openrouter/models/validate',
       ...(params.fromDb && { fromDb: params.fromDb }),
+      ...(params.requireCustomRouterLookup &&
+        isCustomRouterModelId(params.modelId) && { requireCustomRouterLookup: true }),
     });
     // The composed catalog already carries the custom routers usable in this context as
     // their virtual model ids, so one membership test covers catalog and router ids alike.
@@ -61,6 +64,7 @@ export async function isGatewayModelAvailable(params: {
   countryCode: string | null;
   payer?: { kiloUserId: string; organizationId: string | null };
   fromDb?: typeof readDb;
+  requireCustomRouterLookup?: boolean;
 }): Promise<boolean> {
   const { modelId, countryCode, payer, fromDb } = params;
   if (payer?.organizationId) {
@@ -70,6 +74,7 @@ export async function isGatewayModelAvailable(params: {
       modelId,
       countryCode,
       fromDb,
+      ...(params.requireCustomRouterLookup && { requireCustomRouterLookup: true }),
     });
   }
 

@@ -134,17 +134,27 @@ function verifiedExpiry(token: string, secret: string): { expired: JWTTokenPaylo
 
 /**
  * Whether an expired token is a plain Kilo API key this route would otherwise have
- * taken: its audience passes the route's policy and it carries no scoped Cloud Agent
- * claim. Telling any other expired token to renew would not help: a new one of the
- * same kind is refused too.
+ * taken: its audience passes the route's policy (one audience on a dual-mode route),
+ * it carries the user pepper claim and no scoped Cloud Agent claim. Telling any other
+ * expired token to renew would not help: a new one of the same kind is refused too.
  */
-function isRenewableExpiredKey(payload: JWTTokenPayload, policyAudience: string): boolean {
+function isRenewableExpiredKey(
+  payload: JWTTokenPayload,
+  policyAudience: string,
+  options: AuthorizationHeaderOptions | undefined
+): boolean {
   return (
     isKiloResourceAudienceAllowed(payload.aud, {
       audience: policyAudience,
       mode: 'allow-legacy',
     }) &&
+    !(
+      options?.singleLegacyAudience === true &&
+      Array.isArray(payload.aud) &&
+      payload.aud.length > 1
+    ) &&
     payload.version === KILO_TOKEN_VERSION &&
+    payload.apiTokenPepper !== undefined &&
     !Object.hasOwn(payload, 'cloudAgentAuthority') &&
     !Object.hasOwn(payload, 'runtimeAuthorization')
   );
@@ -234,7 +244,7 @@ export async function validateAuthorizationHeader(
       // The reason and message stay those of any invalid token, so every caller keeps its
       // answer; only a caller that opts in tells a verified expiry apart, by this flag.
       ...(verification !== null &&
-        isRenewableExpiredKey(verification.expired, policyAudience) && {
+        isRenewableExpiredKey(verification.expired, policyAudience, options) && {
           tokenExpired: true as const,
         }),
     };

@@ -337,6 +337,26 @@ describe('an expired legacy token', () => {
     expect(result).not.toHaveProperty('tokenExpired');
   });
 
+  test('is refused without the flag when it has no user pepper claim', async () => {
+    const { apiTokenPepper: _omitted, ...pepperless } = claims;
+
+    const result = await validate(sign({ ...pepperless, exp: anHourAgo() }));
+
+    expect(result.reason).toBe('invalid_token');
+    expect(result).not.toHaveProperty('tokenExpired');
+  });
+
+  test('on a dual-mode route, is refused without the flag when it names two audiences', async () => {
+    const token = sign({ ...claims, aud: ['kilo-api', 'kilo-gateway'], exp: anHourAgo() });
+    const headers = new Headers({ authorization: `Bearer ${token}` });
+
+    const strict = await validateAuthorizationHeader(headers, { singleLegacyAudience: true });
+    expect(strict.reason).toBe('invalid_token');
+    expect(strict).not.toHaveProperty('tokenExpired');
+    // Where the existing rule admits such a token while it lives, its expiry is reported.
+    expect(await validateAuthorizationHeader(headers)).toMatchObject({ tokenExpired: true });
+  });
+
   test('a valid token is admitted without the flag', async () => {
     const result = await validate(sign({ ...claims, exp: anHourAgo() + 7200 }));
 

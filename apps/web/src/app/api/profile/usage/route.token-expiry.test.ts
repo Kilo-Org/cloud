@@ -120,6 +120,28 @@ describe.each(['legacy-only', 'legacy-and-uts', 'legacy-and-uts-additive'])(
   }
 );
 
+test('GET /api/profile/usage in legacy-and-uts mode adds no code for a two-audience key', async () => {
+  process.env[KILO_API_BEARER_ACCEPT_ENV] = 'legacy-and-uts';
+  const token = jwt.sign(
+    {
+      env: process.env.NODE_ENV,
+      kiloUserId: user.id,
+      apiTokenPepper: user.api_token_pepper,
+      version: KILO_TOKEN_VERSION,
+      aud: ['kilo-api', 'kilo-gateway'],
+      iat: nowSeconds() - TOKEN_EXPIRY.oneHour,
+      exp: nowSeconds() - 60,
+    },
+    getEnvVariable('NEXTAUTH_SECRET'),
+    { algorithm: 'HS256' }
+  );
+
+  const response = await usageRequest(token);
+
+  expect(response.status).toBe(401);
+  expect(await response.json()).not.toHaveProperty('code');
+});
+
 test('GET /api/profile/usage in uts-only mode refuses an expired legacy key as before', async () => {
   process.env[KILO_API_BEARER_ACCEPT_ENV] = 'uts-only';
 

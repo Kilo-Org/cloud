@@ -129,6 +129,7 @@ function harness(
   options: {
     cleanup?: typeof removeBuildCredentials;
     onClone?: (home: string) => Promise<void>;
+    runGit?: typeof git;
     /** Real HTTPS remote URL to the local repository that stands in for it. */
     remotes?: Record<string, string>;
   } = {}
@@ -183,7 +184,7 @@ function harness(
       input: underTempRoot(input),
       reporter: { setStep: step => steps.push(step), line: line => lines.push(line) },
       repository: runRepository,
-      runGit: (args, opts) => git(args, opts),
+      runGit: options.runGit ?? git,
       stopProcesses: async () => {
         stopped += 1;
       },
@@ -418,6 +419,23 @@ describe('environment build run', () => {
       step: 'cleanup',
       reason: 'cleanup_failed',
       detail: 'a credential remained in Git metadata',
+    });
+    expect(await readWorkspaceStamp(directory)).toBeNull();
+  });
+
+  it('does not stamp a build when a snapshot credential Git command times out', async () => {
+    const h = harness({
+      runGit: (args, options) =>
+        args[0] === 'reflog' && options?.timeoutMs === 30_000
+          ? Promise.resolve({ exitCode: 124, stdout: '', stderr: '', terminationReason: 'timeout' })
+          : git(args, options),
+    });
+
+    expect(await h.run(buildInput())).toEqual({
+      outcome: 'failed',
+      step: 'cleanup',
+      reason: 'cleanup_failed',
+      detail: 'repository credential could not be removed',
     });
     expect(await readWorkspaceStamp(directory)).toBeNull();
   });

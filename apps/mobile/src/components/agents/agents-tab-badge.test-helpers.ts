@@ -14,7 +14,7 @@ const organization = vi.hoisted(() => ({
   isLoaded: true,
 }));
 
-export const tabsAuth = vi.hoisted(() => ({ utsUserId: undefined as string | undefined }));
+const tabsAuth = vi.hoisted(() => ({ utsUserId: undefined as string | undefined }));
 const fetchSessions = vi.hoisted(() => vi.fn<() => Promise<{ sessions: ActiveSession[] }>>());
 const attentionKv = vi.hoisted(() => ({
   getItem: vi.fn<() => Promise<string | null>>().mockResolvedValue(null),
@@ -27,7 +27,7 @@ const segments = vi.hoisted(() => ({
   current: ['(app)', '(tabs)', '(0_home)'] as readonly string[],
 }));
 
-export { attentionKv, fetchSessions, organization, routerNavigate, segments };
+export { attentionKv, fetchSessions, organization, routerNavigate, segments, tabsAuth };
 
 vi.mock('@/lib/persist/encrypted-kv', () => attentionKv);
 vi.mock('@/lib/trpc', () => {

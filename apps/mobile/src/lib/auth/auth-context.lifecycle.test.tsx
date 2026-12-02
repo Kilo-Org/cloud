@@ -4264,7 +4264,7 @@ describe('guided same-account reconnect', () => {
         ) {
           switch (new URL(url).pathname) {
             case '/api/trpc/user.getMyPushTokens': {
-              return Response.json({ result: { data: Array.from(rows) } });
+              return Response.json({ result: { data: [...rows] } });
             }
             case '/api/trpc/user.unregisterPushToken': {
               expect(init?.body).toBe(JSON.stringify({ token: pushRow.token }));
@@ -4278,6 +4278,9 @@ describe('guided same-account reconnect', () => {
               expect(init?.body).toBe(JSON.stringify(pushRow));
               rows.add(pushRow);
               return Response.json({ result: { data: { success: true } } });
+            }
+            default: {
+              break;
             }
           }
         }

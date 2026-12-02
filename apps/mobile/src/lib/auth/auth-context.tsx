@@ -335,12 +335,18 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           if (ownership === 'retired') {
             stored = null;
           } else if (ownership === 'retiring') {
-            void chainSave('auth-transition', async () => {
-              if ((await readLegacyOwnership()) === 'retiring') {
-                const { retireMobileGrant } = await import('@/lib/auth/uts-session');
-                await retireMobileGrant(true);
+            void (async () => {
+              try {
+                await chainSave('auth-transition', async () => {
+                  if ((await readLegacyOwnership()) === 'retiring') {
+                    const { retireMobileGrant } = await import('@/lib/auth/uts-session');
+                    await retireMobileGrant(true);
+                  }
+                });
+              } catch {
+                // The pending revocation remains available to retry on the next launch.
               }
-            }).catch(() => undefined);
+            })();
           }
         }
         const storedRefresh = MOBILE_USES_UTS

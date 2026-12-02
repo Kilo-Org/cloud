@@ -1,11 +1,4 @@
-import {
-  Chat,
-  Message,
-  ThreadImpl,
-  type Adapter,
-  type SerializedThread,
-  type Thread,
-} from 'chat';
+import { Chat, Message, ThreadImpl, type Adapter, type SerializedThread, type Thread } from 'chat';
 import type { GitHubAdapter } from '@chat-adapter/github';
 import type { LinearAdapter } from '@chat-adapter/linear';
 import type { SlackAdapter } from '@chat-adapter/slack';

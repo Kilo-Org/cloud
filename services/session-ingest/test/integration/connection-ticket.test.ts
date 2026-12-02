@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
+import { app } from '../../src/app';
 import { createConnectionTicket, resolveConnectionTicket } from '../../src/dos/connection-ticket';
 
 async function mintTicket(userId: string, subscriptionOnly = false) {
@@ -33,6 +34,34 @@ describe('connection ticket integration', () => {
     expect(resolveConnectionTicket(env.CONNECTION_TICKET_DO, fresh)?.subscriptionOnly).toBe(true);
     await expect(consumeTicket(fresh)).resolves.toEqual({ userId: 'usr_subscription' });
     await expect(consumeTicket(fresh)).resolves.toBeNull();
+  });
+
+  it('carries the subscription restriction from the one-use ticket to a live relay socket', async () => {
+    const ticket = await mintTicket('usr_subscription_socket', true);
+    const response = await app.fetch(
+      new Request(`http://local/api/user/web?ticket=${ticket}`, {
+        headers: { Upgrade: 'websocket' },
+      }),
+      env
+    );
+    const socket = response.webSocket;
+    if (response.status !== 101 || !socket)
+      throw new Error(`Expected upgrade, got ${response.status}`);
+    const { promise, resolve } = Promise.withResolvers<unknown>();
+    socket.accept();
+    socket.addEventListener('message', event => {
+      if (typeof event.data !== 'string') return;
+      const frame = JSON.parse(event.data);
+      if (frame.type === 'response' && frame.id === 'fixture-command') resolve(frame);
+    });
+    try {
+      socket.send(
+        JSON.stringify({ type: 'command', id: 'fixture-command', command: 'list_models' })
+      );
+      await expect(promise).resolves.toMatchObject({ error: { code: 'COMMAND_NOT_ALLOWED' } });
+    } finally {
+      socket.close();
+    }
   });
 
   it('rejects a forged secret for a real object id', async () => {

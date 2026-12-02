@@ -331,7 +331,11 @@ describe('cliSessionsV2.worktreeParent', () => {
       await expect(
         caller.cliSessionsV2.worktreeParent({ worktreeId: WORKTREE_ID, organizationId: scope })
       ).resolves.toBeNull();
-      expect(mockGetSession).toHaveBeenCalledWith(ANCHOR_SESSION_ID);
+      if (scope === null) {
+        expect(mockGetSession).toHaveBeenCalledWith(ANCHOR_SESSION_ID);
+      } else {
+        expect(mockGetSession).toHaveBeenCalledWith(ANCHOR_SESSION_ID, scope);
+      }
     }
   );
 

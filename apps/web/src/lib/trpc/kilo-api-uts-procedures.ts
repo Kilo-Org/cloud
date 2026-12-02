@@ -150,7 +150,7 @@ export async function kiloApiUtsRequestPolicy(
   authorization: string | null
 ) {
   const isTargetBound = kiloApiUtsProcedureIsTargetBound(info);
-  const hasTicket = info?.calls.some(({ path }) => path === 'activeSessions.createWebTicket');
+  const hasTicket = info?.calls?.some(({ path }) => path === 'activeSessions.createWebTicket');
   const claims = isTargetBound || hasTicket ? await utsRoutingClaims(authorization) : undefined;
   return kiloApiUtsProcedurePolicy(
     info,

@@ -3372,9 +3372,11 @@ describe('UserConnectionDO', () => {
       });
       mockCtx.addSocket(web);
       sendHeartbeat(doInstance, cli, [makeSession('s1')]);
+      cli.send.mockClear();
       await sendSubscribe(doInstance, web, 's1');
       expect(parseSent(cli)).toMatchObject({ type: 'subscribe', sessionId: 's1' });
       cli.send.mockClear();
+      web.send.mockClear();
       await sendCommand(doInstance, web, { id: 'cmd-1', command: 'send_message', sessionId: 's1' });
       expect(parseSent(web)).toMatchObject({
         type: 'response',

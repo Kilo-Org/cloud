@@ -1122,7 +1122,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     try {
       parentCloudAgentSessionId = useUts
         ? await readPersonalUtsSessionParent(ctx, anchorSessionId)
-        : (await readLegacyRuntimeSession(ctx, input.organizationId, anchorSessionId))
+        : (await readRuntimeSessionFromWorker(ctx, input.organizationId, anchorSessionId))
             .parentCloudAgentSessionId;
     } catch (error) {
       if (

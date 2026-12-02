@@ -8825,7 +8825,9 @@ describe('gateway key admission', () => {
     (flyClient.createMachine as Mock).mockResolvedValue({ id: 'replacement-machine', region: 'iad' });
     (flyClient.waitForState as Mock).mockResolvedValue(undefined);
 
-    await instance.completeSnapshotRestore('restored-volume', 'iad');
+    await expect(instance.completeSnapshotRestore('restored-volume', 'iad')).resolves.toEqual({
+      replacementStarted: true,
+    });
 
     expect(storage._store.get('previousVolumeId')).toBe('vol-1');
     expect(storage._store.get('flyVolumeId')).toBe('restored-volume');

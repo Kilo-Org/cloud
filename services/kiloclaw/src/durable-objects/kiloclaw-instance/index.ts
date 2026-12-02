@@ -3788,8 +3788,12 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
   /**
    * Called by the queue worker after the new volume is created and ready.
    * Swaps the volume, retains the previous volume ID for revert, and starts the replacement.
+   * Older DOs return undefined after the volume swap without attempting the start.
    */
-  async completeSnapshotRestore(newVolumeId: string, newRegion: string): Promise<void> {
+  async completeSnapshotRestore(
+    newVolumeId: string,
+    newRegion: string
+  ): Promise<{ replacementStarted: boolean } | undefined> {
     const gatewayTokenSecret = await requireGatewayTokenSecret(this.env);
     await this.loadState();
     if (this.s.status !== 'restoring') {
@@ -3824,9 +3828,13 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     });
 
     try {
-      await this.startWithKey(gatewayTokenSecret, undefined, { reason: 'snapshot_restore' });
+      const start = await this.startWithKey(gatewayTokenSecret, undefined, {
+        reason: 'snapshot_restore',
+      });
+      return { replacementStarted: start.currentStatus === 'running' };
     } catch (err) {
       doError(this.s, 'failed to start machine after snapshot restore', { error: toLoggable(err) });
+      return { replacementStarted: false };
     }
   }
 

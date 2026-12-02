@@ -60,7 +60,8 @@ function makeStub() {
     destroyMachineForRestore: vi.fn().mockResolvedValue(undefined),
     getDebugState: vi.fn().mockResolvedValue({ pendingRestoreVolumeId: null }),
     setPendingRestoreVolumeId: vi.fn().mockResolvedValue(undefined),
-    completeSnapshotRestore: vi.fn().mockResolvedValue(undefined),
+    completeSnapshotRestore: vi.fn().mockResolvedValue({ replacementStarted: true }),
+    start: vi.fn().mockResolvedValue(undefined),
   };
 }
 
@@ -171,17 +172,42 @@ describe('handleSnapshotRestoreQueue', () => {
     );
   });
 
-  it('acks after the DO completes the restore', async () => {
+  it.each([true, false])('acks without a second start (%s)', async replacementStarted => {
     flyMock.listVolumeSnapshots.mockResolvedValue([snapshot({ volume_size: 10 * GIB })]);
     flyMock.createVolume.mockResolvedValue(volume({ id: 'vol-restored', region: 'ord' }));
     const stub = makeStub();
+    stub.completeSnapshotRestore.mockResolvedValueOnce({ replacementStarted });
 
     const { batch, message } = makeBatch();
     await handleSnapshotRestoreQueue(batch, makeEnv(stub));
 
     expect(stub.setPendingRestoreVolumeId).toHaveBeenCalledWith('vol-restored');
     expect(stub.completeSnapshotRestore).toHaveBeenCalledWith('vol-restored', 'ord');
+    expect(stub.start).not.toHaveBeenCalled();
     expect(message.ack).toHaveBeenCalled();
+  });
+
+  it('starts the replacement before acknowledging a legacy swap-only response', async () => {
+    const stub = makeStub();
+    stub.completeSnapshotRestore.mockResolvedValueOnce(undefined);
+    const entered = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    stub.start.mockImplementationOnce(() => {
+      entered.resolve();
+      return finish.promise;
+    });
+    const { batch, message } = makeBatch();
+    const restore = handleSnapshotRestoreQueue(batch, makeEnv(stub));
+
+    try {
+      await Promise.race([entered.promise, restore]);
+      expect(stub.start).toHaveBeenCalledWith('user-1', { reason: 'snapshot_restore' });
+      expect(message.ack).not.toHaveBeenCalled();
+    } finally {
+      finish.resolve();
+      await restore;
+    }
+    expect(message.ack).toHaveBeenCalledOnce();
   });
 
   it('retries without creating a volume when the DO denies the destructive step', async () => {

@@ -172,7 +172,15 @@ export async function handleSnapshotRestoreQueue(
       await stub.setPendingRestoreVolumeId(newVolume.id);
 
       // Swap and start together so the replacement uses the key that admitted the swap.
-      await stub.completeSnapshotRestore(newVolume.id, newVolume.region);
+      const result = await stub.completeSnapshotRestore(newVolume.id, newVolume.region);
+      // During rollout or rollback an old DO can still return the swap-only result.
+      if (result === undefined) {
+        try {
+          await stub.start(userId, { reason: 'snapshot_restore' });
+        } catch (err) {
+          console.error('[queue] Failed to start machine after legacy snapshot restore:', err);
+        }
+      }
 
       message.ack();
       console.log(

@@ -40,7 +40,10 @@ function dismissForeignSessionCards(ctx: SessionFollowContext | null): void {
  * "not followed".
  */
 export async function restoreFollowedSessionCardsFromStorage(
-  readReconnectScope?: () => Promise<{ ctx: SessionFollowContext; isCurrent: () => boolean }>
+  readReconnectScope?: () => Promise<{
+    ctx: SessionFollowContext | undefined;
+    isCurrent: () => boolean;
+  }>
 ): Promise<boolean> {
   if (readReconnectScope !== undefined) {
     if (!(await ensureAndroidNotificationChannels())) {
@@ -50,6 +53,9 @@ export async function restoreFollowedSessionCardsFromStorage(
     while (!scope.isCurrent()) {
       // eslint-disable-next-line no-await-in-loop -- an organization choice superseded this read
       scope = await readReconnectScope();
+    }
+    if (scope.ctx === undefined) {
+      return false;
     }
     dismissForeignSessionCards(scope.ctx);
     restoreFollowedSessionCards(scope.ctx);

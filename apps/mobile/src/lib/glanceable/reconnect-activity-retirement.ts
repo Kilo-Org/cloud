@@ -34,7 +34,10 @@ export function rememberActivityRecovery(
       const selection = await readOrganizationForReconnect();
       assertOwner();
       return {
-        ctx: { userId: attempt.userId, organizationId: selection.organizationId },
+        ctx:
+          selection.status === 'unreadable'
+            ? undefined
+            : { userId: attempt.userId, organizationId: selection.value },
         isCurrent: () => {
           assertOwner();
           return selection.isCurrent();
@@ -42,15 +45,21 @@ export function rememberActivityRecovery(
       };
     }
     assertOwner();
+    const initial = await readCurrentScope();
+    if (initial.isCurrent() && initial.ctx === undefined) {
+      return;
+    }
     if (Platform.OS === 'ios') {
       // Only the iOS recovery path loads the native Live Activity reconciler.
       const { restoreFollowedSessionCards } =
         await import('@/glanceable-ios/session-follow-restore');
       assertOwner();
-      await restoreFollowedSessionCards(async () => ({
-        kind: 'account',
-        ...(await readCurrentScope()),
-      }));
+      await restoreFollowedSessionCards(async () => {
+        const scope = await readCurrentScope();
+        return scope.ctx === undefined
+          ? { kind: 'unreadable' }
+          : { kind: 'account', ctx: scope.ctx, isCurrent: scope.isCurrent };
+      });
     } else {
       forgetRetiredAndroidActivityTokens(dispatched);
       // Only the Android recovery path loads the native followed-card store.
@@ -64,7 +73,9 @@ export function rememberActivityRecovery(
       // eslint-disable-next-line no-await-in-loop -- an organization choice superseded this read
       scope = await readCurrentScope();
     }
-    registerCurrentActivity(scope.ctx.organizationId, scope.ctx.userId);
+    if (scope.ctx !== undefined) {
+      registerCurrentActivity(scope.ctx.organizationId, scope.ctx.userId);
+    }
   });
   return dispatched;
 }

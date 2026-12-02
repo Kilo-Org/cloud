@@ -67,9 +67,11 @@ export function recordOrganizationForReconnect(organizationId: string | null): v
 export async function readOrganizationForReconnect() {
   const epoch = currentAuthEpoch();
   const selection = publishedSelection;
-  const organizationId =
-    selection?.epoch === epoch ? selection.organizationId : await getSelectedOrganizationId();
-  return { organizationId, isCurrent: () => publishedSelection === selection };
+  const read =
+    selection?.epoch === epoch
+      ? { status: 'value' as const, value: selection.organizationId }
+      : await readGatedValueForUpdate(readStore, ORGANIZATION_STORAGE_KEY);
+  return { ...read, isCurrent: () => publishedSelection === selection };
 }
 
 /**

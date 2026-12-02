@@ -34,6 +34,9 @@ export function readNotificationPreferences(): Effect.Effect<NotificationPrefere
         queryKey: NOTIFICATION_PREFERENCES_QUERY_KEY,
         queryFn: async () => {
           const result = await trpcClient.user.getNotificationPreferences.query();
+          if (result.reconnectDelivery !== undefined) {
+            throw new Error('Expected notification preferences');
+          }
           return result;
         },
         staleTime: 'static',

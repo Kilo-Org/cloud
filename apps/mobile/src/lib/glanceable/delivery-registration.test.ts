@@ -79,6 +79,7 @@ vi.mock('expo-secure-store', () => ({
   deleteItemAsync: vi.fn(),
 }));
 
+import { restoreFollowedSessionCards } from '@/glanceable-ios/session-follow-restore';
 import { bumpAuthEpoch, currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setActiveToken, setSignOutTeardownActive } from '@/lib/auth/token-owner';
 
@@ -94,7 +95,7 @@ import {
 } from './live-activity-switch';
 import { GlanceablePublisher } from './publisher';
 import { getGlanceableDelivery } from './sink-registry';
-import { recordOrganizationForReconnect } from './scope';
+import { _setScopeStoreForTests, recordOrganizationForReconnect } from './scope';
 // Import side effect: registers the real delivery under the mocks above.
 import {
   _resetDeliveryRegistrationForTests,
@@ -772,6 +773,33 @@ describe('delivery registerTokens', () => {
       [expect.objectContaining({ organizationId: 'new-org' })],
       [expect.objectContaining({ organizationId: 'new-org' })],
     ]);
+  });
+
+  it('defers reconnect recovery without dismissing cards when the organization is unreadable', async () => {
+    bumpAuthEpoch();
+    _setScopeStoreForTests({
+      getItemAsync: vi.fn().mockRejectedValue(new Error('Storage unavailable')),
+    });
+    try {
+      const delivery = getGlanceableDelivery();
+      const recovery = Promise.withResolvers<(assertOwner: () => void) => Promise<void>>();
+      expoWidgetsMock.pushToStartListener?.({ activityPushToStartToken: 'unreadable-start' });
+      await delivery.unregisterTokens(undefined, undefined, {
+        userId: 'u1',
+        signal: new AbortController().signal,
+        assertCurrent: () => undefined,
+        restoreUsing: recovery.resolve,
+        deleteTokens: vi.fn().mockResolvedValue(undefined),
+      });
+      await (
+        await recovery.promise
+      )(() => undefined);
+      await flushRegistration();
+      expect(restoreFollowedSessionCards).not.toHaveBeenCalled();
+      expect(trpcMock.registerActivityToken.mutate).not.toHaveBeenCalled();
+    } finally {
+      _setScopeStoreForTests(null);
+    }
   });
 
   it('keeps both stable iOS tokens in the new org after the old deletes settle', async () => {

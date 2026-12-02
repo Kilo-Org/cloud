@@ -234,6 +234,9 @@ export function OrganizationProvider({ children }: { readonly children: ReactNod
       if (generation.current === operation && isCurrentAuthEpoch(epoch)) {
         if (stored) {
           activeId.current = stored;
+          if (MOBILE_USES_UTS) {
+            recordOrganizationForReconnect(stored);
+          }
           // The list has not confirmed this membership yet, so it publishes as
           // `restored`: the consumers keep it pending instead of loading it.
           setState({
@@ -244,6 +247,9 @@ export function OrganizationProvider({ children }: { readonly children: ReactNod
           });
         } else if (marker === PERSONAL_MARKER) {
           activeId.current = null;
+          if (MOBILE_USES_UTS) {
+            recordOrganizationForReconnect(null);
+          }
           setState({
             token,
             selection: { status: 'personal-chosen' },
@@ -368,6 +374,8 @@ export function OrganizationProvider({ children }: { readonly children: ReactNod
     // an absent key with no marker is still 'not chosen yet'.
     if (defaultId) {
       void persist(defaultId);
+    } else if (MOBILE_USES_UTS) {
+      recordOrganizationForReconnect(null);
     }
   }, [
     state.selection,

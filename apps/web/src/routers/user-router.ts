@@ -2430,6 +2430,42 @@ export const userRouter = createTRPCRouter({
         .optional()
     )
     .query(async ({ ctx, input }) => {
+      const activityTokens = input?.reconnectDelivery?.activityTokens;
+      if (activityTokens !== undefined) {
+        const reconnectDelivery =
+          activityTokens.length === 0
+            ? {
+                expo: await db
+                  .select({
+                    id: user_push_tokens.id,
+                    updatedAt: sql<string>`extract(epoch from ${user_push_tokens.updated_at})::text`,
+                    token: user_push_tokens.token,
+                    platform: user_push_tokens.platform,
+                    appVersion: user_push_tokens.app_version,
+                    locale: user_push_tokens.locale,
+                  })
+                  .from(user_push_tokens)
+                  .where(eq(user_push_tokens.user_id, ctx.user.id)),
+                activity: [],
+              }
+            : {
+                expo: [],
+                activity: await db
+                  .select({
+                    id: user_activity_tokens.id,
+                    updatedAt: sql<string>`extract(epoch from ${user_activity_tokens.updated_at})::text`,
+                    token: user_activity_tokens.token,
+                  })
+                  .from(user_activity_tokens)
+                  .where(
+                    and(
+                      eq(user_activity_tokens.user_id, ctx.user.id),
+                      inArray(user_activity_tokens.token, activityTokens)
+                    )
+                  ),
+              };
+        return { reconnectDelivery };
+      }
       const [row] = await db
         .select({
           agent_push_enabled: user_notification_preferences.agent_push_enabled,
@@ -2449,42 +2485,6 @@ export const userRouter = createTRPCRouter({
       // column `agent_push_enabled`; ship both keys for shipped-client compat.
       const agentPushEnabled = row?.agent_push_enabled ?? true;
       const capabilities = await computeNotificationCapabilities(ctx.user.id);
-      const activityTokens = input?.reconnectDelivery?.activityTokens;
-      const reconnectDelivery =
-        activityTokens === undefined
-          ? undefined
-          : {
-              expo:
-                activityTokens.length === 0
-                  ? await db
-                      .select({
-                        id: user_push_tokens.id,
-                        updatedAt: sql<string>`extract(epoch from ${user_push_tokens.updated_at})::text`,
-                        token: user_push_tokens.token,
-                        platform: user_push_tokens.platform,
-                        appVersion: user_push_tokens.app_version,
-                        locale: user_push_tokens.locale,
-                      })
-                      .from(user_push_tokens)
-                      .where(eq(user_push_tokens.user_id, ctx.user.id))
-                  : [],
-              activity:
-                activityTokens.length === 0
-                  ? []
-                  : await db
-                      .select({
-                        id: user_activity_tokens.id,
-                        updatedAt: sql<string>`extract(epoch from ${user_activity_tokens.updated_at})::text`,
-                        token: user_activity_tokens.token,
-                      })
-                      .from(user_activity_tokens)
-                      .where(
-                        and(
-                          eq(user_activity_tokens.user_id, ctx.user.id),
-                          inArray(user_activity_tokens.token, activityTokens)
-                        )
-                      ),
-            };
       return {
         chatMessages: row?.chat_messages_enabled ?? true,
         agentAttention: row?.agent_attention_enabled ?? true,
@@ -2497,7 +2497,6 @@ export const userRouter = createTRPCRouter({
         notificationPreviews: row?.notification_previews ?? 'generic',
         agentPushEnabled,
         capabilities,
-        ...(reconnectDelivery === undefined ? {} : { reconnectDelivery }),
       };
     }),
 

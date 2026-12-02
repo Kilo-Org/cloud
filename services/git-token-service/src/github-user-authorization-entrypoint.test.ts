@@ -5,6 +5,7 @@ import {
   signKiloToken,
 } from '@kilocode/worker-utils';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
+import { GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS } from '@kilocode/worker-utils/github-authorization';
 import {
   GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE,
   KILO_API_AUDIENCE,
@@ -416,7 +417,7 @@ describe('Cloud Agent create authorization after an installation lookup miss', (
     ['confirmed missing installation', 404, {}, 'denied'],
     ['confirmed lookup miss after refresh', 200, { account: { login: 'other-owner' } }, 'denied'],
   ] as const)(
-    'preserves the outcome of %s during cooldown',
+    'preserves the outcome of %s during cooldown and can retry after expiry',
     async (_case, status, data, outcome) => {
       vi.clearAllMocks();
       const github = vi.fn(async () => Response.json(data, { status }));
@@ -424,14 +425,18 @@ describe('Cloud Agent create authorization after an installation lookup miss', (
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const error = vi.spyOn(console, 'error').mockImplementation(() => {});
       const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-      const cache = new Map<string, string>();
+      const cache = new Map<string, { value: string; expiresAt: number }>();
+      let now = 0;
       const env = {
         GITHUB_APP_ID: '1',
         GITHUB_APP_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }),
         TOKEN_CACHE: {
-          get: async (key: string) => cache.get(key) ?? null,
-          put: async (key: string, value: string) => {
-            cache.set(key, value);
+          get: async (key: string) => {
+            const entry = cache.get(key);
+            return entry && now < entry.expiresAt ? entry.value : null;
+          },
+          put: async (key: string, value: string, options: { expirationTtl: number }) => {
+            cache.set(key, { value, expiresAt: now + options.expirationTtl });
           },
         },
       } as unknown as CloudflareEnv;
@@ -456,25 +461,35 @@ describe('Cloud Agent create authorization after an installation lookup miss', (
         accessPurpose: 'workflow',
       } as const;
 
-      for (let i = 0; i < 2; i++) {
-        const result = new GitTokenRPCEntrypoint(
-          {} as ExecutionContext,
-          env
-        ).authorizeCloudAgentGitHubRepo(params);
-        if (outcome === 'incomplete') {
-          await expect(result).rejects.toThrow(/^authorizeCloudAgentGitHubRepo failed$/);
-        } else {
-          await expect(result).resolves.toEqual({
-            success: false,
-            reason: 'no_installation_found',
-          });
-        }
-      }
+      const authorize = () =>
+        new GitTokenRPCEntrypoint({} as ExecutionContext, env).authorizeCloudAgentGitHubRepo(
+          params
+        );
+      const reason =
+        outcome === 'incomplete' ? 'installation_login_repair_incomplete' : 'no_installation_found';
+      await expect(authorize()).resolves.toEqual({ success: false, reason });
+      now = GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS - 1;
+      await expect(authorize()).resolves.toEqual({ success: false, reason });
 
       expect(github).toHaveBeenCalledOnce();
       expect(JSON.stringify([warn.mock.calls, error.mock.calls])).not.toContain(
         'fixture-only-provider-response'
       );
+      if (outcome === 'incomplete') {
+        now++;
+        github.mockResolvedValueOnce(Response.json({ account: { login: 'example' } }));
+        serviceMocks.updateAccountLogin.mockResolvedValueOnce(true);
+        serviceMocks.findManagedInstallationForRepo
+          .mockResolvedValueOnce({ success: false, reason: 'no_installation_found' })
+          .mockResolvedValueOnce({ success: true });
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+        await expect(authorize()).resolves.toEqual({ success: true });
+        expect(github).toHaveBeenCalledTimes(2);
+        expect(serviceMocks.updateAccountLogin).toHaveBeenCalledExactlyOnceWith(
+          'integration-1',
+          'example'
+        );
+      }
     }
   );
 });

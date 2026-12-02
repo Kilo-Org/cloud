@@ -973,6 +973,7 @@ describe('prepareSession endpoint', () => {
     ['repository_not_installed', 400],
     ['database_not_configured', 503],
     ['rpc_error', 503],
+    ['installation_login_repair_incomplete', 503],
   ] as const)(
     'rejects unpinned webhook preparation on %s before registration',
     async (reason, status) => {

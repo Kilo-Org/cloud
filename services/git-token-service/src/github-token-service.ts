@@ -2,7 +2,10 @@ import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
 import { createHash } from 'node:crypto';
 import * as z from 'zod';
-import type { GitHubBrokerRejectionProvenance } from '@kilocode/worker-utils/github-authorization';
+import {
+  GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS,
+  type GitHubBrokerRejectionProvenance,
+} from '@kilocode/worker-utils/github-authorization';
 import { readGitTokenServiceSecret } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
@@ -63,9 +66,6 @@ const CACHE_KEY_PREFIX = 'gh-token:';
 const MIN_TTL_SECONDS = 60;
 const EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 const INSTALLATION_LOGIN_REFRESH_CACHE_KEY_PREFIX = 'gh-installation-login-refresh:v1:';
-const INSTALLATION_LOGIN_REFRESH_TTL_SECONDS = 15 * 60;
-const INSTALLATION_LOGIN_REFRESH_INCOMPLETE =
-  'GitHub installation account login refresh did not complete';
 
 const GitHubInstallationAccountSchema = z.object({
   account: z.object({
@@ -97,6 +97,13 @@ export class GitHubRepositoryPermissionsUnavailableError extends Error {
   constructor() {
     super('GitHub repository permissions are unavailable; retry the request');
     this.name = 'GitHubRepositoryPermissionsUnavailableError';
+  }
+}
+
+export class GitHubInstallationLoginRepairIncompleteError extends Error {
+  constructor() {
+    super('GitHub installation account login refresh did not complete');
+    this.name = 'GitHubInstallationLoginRepairIncompleteError';
   }
 }
 
@@ -225,12 +232,12 @@ export class GitHubTokenService {
     const attempt = await cache.get(cooldownKey);
     if (attempt !== null) {
       const login = await cache.get(`${cooldownKey}:result:${attempt}`);
-      if (login === null) throw new Error(INSTALLATION_LOGIN_REFRESH_INCOMPLETE);
+      if (login === null) throw new GitHubInstallationLoginRepairIncompleteError();
       return login || null;
     }
 
     const attemptId = crypto.randomUUID();
-    const expirationTtl = INSTALLATION_LOGIN_REFRESH_TTL_SECONDS;
+    const expirationTtl = GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS;
     await cache.put(cooldownKey, attemptId, { expirationTtl });
     const login = await this.fetchInstallationAccountLogin(
       installationId,
@@ -283,7 +290,7 @@ export class GitHubTokenService {
           appType,
         })
       );
-      throw new Error(INSTALLATION_LOGIN_REFRESH_INCOMPLETE);
+      throw new GitHubInstallationLoginRepairIncompleteError();
     }
   }
 

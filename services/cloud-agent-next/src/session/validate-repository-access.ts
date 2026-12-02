@@ -5,6 +5,10 @@ import {
   type EnvironmentReferenceRepository,
 } from '@kilocode/cloud-agent-profile';
 import { parseGitLabCloneUrl } from '@kilocode/worker-utils/gitlab-url';
+import {
+  GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE,
+  GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
+} from '@kilocode/worker-utils/github-authorization';
 import type { PersistenceEnv } from '../persistence/types.js';
 import {
   isServiceSideManagedGitLabTokenFailure,
@@ -57,6 +61,12 @@ async function assertGitHubAccess(
   });
   if (!result.success) {
     const { reason } = result.error;
+    if (reason === GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE) {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE,
+      });
+    }
     throw new TRPCError({
       code:
         reason === 'service_not_configured' ||

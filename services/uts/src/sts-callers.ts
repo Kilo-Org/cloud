@@ -6,6 +6,7 @@ import {
   UTS_APP_EVENTS_SCOPE,
   UTS_AUTHORITY_SCOPE,
   UTS_BOT_TOKEN_MINT_SCOPE,
+  UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
   UTS_GUIDED_CLAIM_SCOPE,
   UTS_GUIDED_RESUME_SCOPE,
   UTS_GUIDED_START_SCOPE,
@@ -76,6 +77,9 @@ function internalAdmission(
   ) {
     return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
   }
+  if (routeScope === UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE) {
+    return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
+  }
   if (STS_CALLER_WORKLOADS[environment].internal.includes(workload)) return true;
   return (
     environment === 'production' &&
@@ -107,6 +111,7 @@ const UTS_STS_SCOPES = [
     UTS_GUIDED_RESUME_SCOPE,
     UTS_APP_EVENTS_SCOPE,
     UTS_BOT_TOKEN_MINT_SCOPE,
+    UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
   ]),
 ];
 

@@ -12,3 +12,4 @@ identity:
   directWorkflow: true
 audiences: [uts]
 scopes: [uts:bot-token.mint]
+secrets: []

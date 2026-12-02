@@ -8,6 +8,8 @@ import {
   UTS_AUTHORITY_SCOPE,
   UTS_BOT_TOKEN_MINT_SCOPE,
   UTS_BOT_TOKEN_PATH,
+  UTS_CI_BOT_ACCOUNT_PATH,
+  UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
   UtsAccessTokenClaimsSchema,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
@@ -19,6 +21,7 @@ import {
   BotTokenPolicySchema,
   botTokenPolicies,
 } from '../../src/bot-token/policy';
+import { handleCiBotAccount } from '../../src/bot-token/ci-account';
 import { type BotTokenDeps, handleBotTokenRequest } from '../../src/bot-token/route';
 import type { BotTokenAccess, BotTokenInput, BotTokenResult } from '../../src/bot-token/store';
 import { handleRequest } from '../../src/http';
@@ -129,6 +132,54 @@ async function errorOf(response: Response): Promise<unknown> {
 afterEach(() => {
   resetStsCallerVerifier();
   vi.useRealTimers();
+});
+
+it('provisions only for the signed Web caller, exact scope and configured payer', async () => {
+  const ensure = vi.fn(async () => true);
+  const verify = deployedStsCallers(config, createExecutionContext(), () => stsJwks).serviceTokens;
+  const invoke = async (workload: string, scope: string, organizationId = ORG) =>
+    handleCiBotAccount(
+      new Request(`${config.endpoints.issuer}${UTS_CI_BOT_ACCOUNT_PATH}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${await stsToken(workload, scope)}` },
+        body: JSON.stringify({ organizationId }),
+      }),
+      ORG,
+      verify,
+      ensure
+    );
+
+  expect((await invoke(WORKLOAD, UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE)).status).toBe(403);
+  expect((await invoke('web', UTS_AUTHORITY_SCOPE)).status).toBe(403);
+  expect((await invoke('web', UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE, crypto.randomUUID())).status).toBe(403);
+  expect(ensure).not.toHaveBeenCalled();
+  const response = await invoke('web', UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE, ORG.toUpperCase());
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ outcome: 'ensured' });
+  expect(ensure.mock.calls).toEqual([[ORG]]);
+});
+
+it('derives the CI bot subject and rejects an account chosen by the caller', async () => {
+  const workload = 'ci-kilocode-docs-sync';
+  const account = `bot-ci-${ORG}`;
+  const store = recordingStore();
+  const policies = botTokenPolicies({
+    CI_BOT_PAYER_ORGANIZATION_ID: ORG,
+    BOT_TOKEN_POLICIES: JSON.stringify([{
+      workload, account, org: ORG, scopes: [KILO_GATEWAY_INFERENCE_SCOPE], lifetimeSeconds: 600,
+    }]),
+  }, utsScopeEntry);
+  if (policies.status !== 'on') throw new Error('CI bot policy did not load');
+  const ports = deps({ mint: { ...policies, store: store.access } });
+  const token = await stsToken(workload);
+  const body = { audience: 'kilo-gateway', scope: KILO_GATEWAY_INFERENCE_SCOPE };
+  expect((await handleBotTokenRequest(mintRequest({ ...body, account }, token), ports)).status).toBe(400);
+  expect(store.calls).toEqual([]);
+  const response = await handleBotTokenRequest(mintRequest(body, token), ports);
+  expect(response.status).toBe(200);
+  const receipt = BotTokenResponseSchema.parse(await response.json());
+  expect(decodeJwt(receipt.access_token)).toMatchObject({ sub: account, org: ORG, bot_user: true });
+  expect(receipt.expires_in).toBe(600);
 });
 
 describe('the bot-token mint', () => {

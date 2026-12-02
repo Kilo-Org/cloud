@@ -224,6 +224,25 @@ describe('ensureInternalBotUser', () => {
 });
 
 describe('ensureBotUserForOrg', () => {
+  it('reuses the same CI bot and refuses a changed role or blocked identity', async () => {
+    const org = await newOrganization();
+    const id = `bot-ci-${org.id}`;
+    const bot = await ensureBotUserForOrg(org.id.toUpperCase(), 'ci');
+    expect(bot).toMatchObject({ id, google_user_name: 'CI Automation Bot', is_bot: true });
+    expect((await ensureBotUserForOrg(org.id, 'ci')).id).toBe(id);
+    expect(await membershipsOf(id)).toEqual([
+      expect.objectContaining({ organization_id: org.id, role: 'member' }),
+    ]);
+    await db.update(organization_memberships).set({ role: 'owner' })
+      .where(eq(organization_memberships.kilo_user_id, id));
+    await expect(ensureBotUserForOrg(org.id, 'ci')).rejects.toThrow(InternalBotUnusableError);
+    await db.delete(organization_memberships).where(eq(organization_memberships.kilo_user_id, id));
+    await db.update(kilocode_users).set({ blocked_reason: 'soft-deleted' })
+      .where(eq(kilocode_users.id, id));
+    await expect(ensureBotUserForOrg(org.id, 'ci')).rejects.toThrow(InternalBotUnusableError);
+    expect(await membershipsOf(id)).toEqual([]);
+  });
+
   it('creates one bot user and one membership when two first calls race', async () => {
     const owner = await insertTestUser();
     const org = await createTestOrganization('Product bots', owner.id, 0);

@@ -1459,6 +1459,7 @@ api.get('/user/web', async c => {
     wsUrl.searchParams.set('sessionSid', ticketSession.sid);
     wsUrl.searchParams.set('sessionIssuedAt', String(ticketSession.issuedAt));
     wsUrl.searchParams.set('sessionExpiresAt', String(ticketSession.expiresAt));
+    wsUrl.searchParams.set('sessionConfirmedAt', String(ticketSession.confirmedAt));
   }
 
   return stub.fetch(new Request(wsUrl.toString(), c.req.raw));

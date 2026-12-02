@@ -181,7 +181,7 @@ export type UtsUserGate<Route extends string> = {
   checkSession(
     record: BrowserSessionRecord,
     env: UserBearerEnv,
-    ctx: { waitUntil: WaitUntil }
+    ctx: { waitUntil: WaitUntil; requireFreshFeed?: boolean }
   ): Promise<RecordCheckResult>;
   /** `GET /.well-known/oauth-protected-resource`: RFC 9728 metadata, or 404 while UTS is off. */
   metadata(env: UserBearerEnv): Response;

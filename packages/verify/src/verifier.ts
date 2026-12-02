@@ -225,12 +225,12 @@ export type Verifier<RequireAddress extends boolean = true> = {
    */
   warm(ctx: { waitUntil: WaitUntil }): void;
   /**
-   * Checks a browser session record against the held revocation feed, with the 60 s head-age limit
-   * of a long-lived credential. Rejects only when the verifier has no UTS issuer.
+   * Checks a browser session against the revocation feed. A caller with a fixed freshness
+   * deadline can require a successful refresh instead of accepting a cached list.
    */
   checkBrowserSession(
     record: BrowserSessionRecord,
-    ctx: { waitUntil: WaitUntil }
+    ctx: { waitUntil: WaitUntil; requireFreshFeed?: boolean }
   ): Promise<RecordCheckResult>;
   /**
    * Checks a UTS token record, as `checkBrowserSession` does, plus its signing key. Never feed it a
@@ -681,7 +681,12 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
    * The held feed list, loaded as on the PAT path (bootstrap when cold, then the key set its head
    * verifies under), with the 60 s head-age limit.
    */
-  async function recordFeed(issuer: UtsIssuer, scope: CallScope): Promise<FeedRead> {
+  async function recordFeed(
+    issuer: UtsIssuer,
+    scope: CallScope,
+    requireFresh = false
+  ): Promise<FeedRead> {
+    const wasCold = requireFresh && issuer.feed.cold();
     if (issuer.bootstrap !== null) {
       const loaded = await issuer.bootstrap.load(scope);
       if (loaded.status !== 'ready') {
@@ -690,7 +695,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     }
     const keys = await issuer.keySet.ready(scope);
     if (keys.status === 'unavailable') return keys;
-    return await issuer.feed.read(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS, scope);
+    return await issuer.feed.read(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS, scope, requireFresh && !wasCold);
   }
 
   /** A validated record against the feed: its key when it has one, then the session rule. */
@@ -698,11 +703,11 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     issuer: UtsIssuer,
     record: BrowserSessionRecord,
     kid: string | null,
-    ctx: { waitUntil: WaitUntil }
+    ctx: { waitUntil: WaitUntil; requireFreshFeed?: boolean }
   ): Promise<RecordCheckResult> {
     const scope = newCallScope();
     try {
-      const read = await recordFeed(issuer, scope);
+      const read = await recordFeed(issuer, scope, ctx.requireFreshFeed);
       if (read.status === 'unavailable') {
         return {
           ok: false,

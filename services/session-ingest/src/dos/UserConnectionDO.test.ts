@@ -4,7 +4,7 @@ import {
   buildOpaqueScopeKey,
 } from '../../../../packages/app-shared/src/glanceable-agents-snapshot';
 import { getWorkerDb } from '@kilocode/db/client';
-import { createUtsFixture, FIXTURE_REVOKED_SESSION } from '@kilocode/worker-uts-auth/testing';
+import { createUtsFixture, FIXTURE_REVOKED_SESSION, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
 import { drizzle } from 'drizzle-orm/pg-proxy';
 import { NotificationChannelDO, NotificationsService } from '../../../notifications/src/index';
@@ -660,6 +660,103 @@ describe('UserConnectionDO', () => {
       expect(revoked.close).toHaveBeenCalledWith(1008, 'Sign-in ended');
       expect(revoked.send).not.toHaveBeenCalled();
       expect(legacy.send).toHaveBeenCalled();
+    });
+
+    describe('scoped viewer boundary', () => {
+      let signingFeed: Promise<UtsFixture> | undefined;
+
+      async function openViewer(expiresIn: number) {
+        const fixture = await (signingFeed ??= createUtsFixture('production'));
+        const start = Date.now();
+        const issuedAt = Math.floor(start / 1000);
+        const expiresAt = issuedAt + expiresIn;
+        const socket = setup({
+          USER_BEARER_ACCEPT: 'legacy-and-uts',
+          WORKER_ENV: 'production',
+          UTS_FEED: fixture.feed,
+        });
+        const viewer = createMockWs(['web'], {
+          role: 'web',
+          connectionId: 'scoped-viewer',
+          subscribedSessions: [],
+          kiloUserId: 'usr_1',
+          grant: { sub: 'usr_1', sid: crypto.randomUUID(), issuedAt, expiresAt },
+          grantCheckBy: start + 30_000,
+        });
+        socket.mockCtx.addSocket(viewer);
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+        return { ...socket, viewer, fixture, start, expiresAt, clock };
+      }
+
+      it('does not restore a subscription whose grant ends during its database read', async () => {
+        const { doInstance, mockCtx, viewer, expiresAt, clock } = await openViewer(10);
+        const cli = addCliSocket(mockCtx, 'cli-1', [makeSession('s1')]);
+        const entered = Promise.withResolvers<void>();
+        const allowed = Promise.withResolvers<{ organizationId: null }>();
+        sessionAccessMocks.resolveAccessibleKiloSession.mockImplementationOnce(async () => {
+          entered.resolve();
+          return await allowed.promise;
+        });
+        const subscribing = sendSubscribe(doInstance, viewer, 's1');
+        await entered.promise;
+        clock.mockReturnValue(expiresAt * 1000);
+        await doInstance.alarm();
+        allowed.resolve({ organizationId: null });
+        await subscribing;
+
+        expect(viewer.deserializeAttachment()).toMatchObject({
+          replaced: true,
+          subscribedSessions: [],
+        });
+        expect(allSent(cli)).not.toContainEqual({ type: 'subscribe', sessionId: 's1' });
+      });
+
+      it.each([undefined, 'durable-mutation'])(
+        'removes an unsent command when the grant ends during persistence (%s)',
+        async mutationId => {
+          const { doInstance, ctx, mockCtx, viewer, expiresAt, clock } = await openViewer(10);
+          const cli = addCliSocket(mockCtx, 'cli-1');
+          const persisted = Promise.withResolvers<string>();
+          const finished = Promise.withResolvers<void>();
+          ctx.storage.put.mockImplementationOnce(async (key, value) => {
+            ctx.storage.store.set(key, value);
+            persisted.resolve(key);
+            await finished.promise;
+          });
+          const sending = sendCommand(doInstance, viewer, {
+            id: 'list',
+            command: 'list_models',
+            mutationId,
+          });
+          const key = await persisted.promise;
+          expect(key).toMatch(/^pendingCommand\//);
+          clock.mockReturnValue(expiresAt * 1000);
+          await doInstance.alarm();
+          finished.resolve();
+          await sending;
+
+          await vi.waitFor(() => expect(ctx.storage.store.has(key)).toBe(false));
+          expect(allSent(cli).some(frame => frame.type === 'command')).toBe(false);
+        }
+      );
+
+      it('keeps the existing wake time and closes if a due feed refresh cannot confirm the grant', async () => {
+        const { doInstance, ctx, mockCtx, viewer, fixture, start, clock } = await openViewer(90);
+        const cli = addCliSocket(mockCtx, 'cli-1');
+        await doInstance.webSocketMessage(viewer as never, JSON.stringify({ type: 'ping', nonce: 'warm' }));
+        expect(allSent(viewer)).toContainEqual({ type: 'pong', nonce: 'warm' });
+        fixture.setAvailable(false);
+        try {
+          clock.mockReturnValue(start + 28_000);
+          sendHeartbeat(doInstance, cli, [makeSession('s1')]);
+          await flushAsync();
+          expect(ctx.storage.setAlarm).toHaveBeenLastCalledWith(start + 28_000);
+          await doInstance.alarm();
+          expect(viewer.close).toHaveBeenCalledWith(1013, 'Sign-in unavailable');
+        } finally {
+          fixture.setAvailable(true);
+        }
+      });
     });
 
     it('persists authoritative idle over a question heartbeat before broadcasting and after hibernation', async () => {

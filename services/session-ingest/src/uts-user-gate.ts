@@ -48,7 +48,8 @@ export function userBearerEnv(env: Env) {
 export function checkUtsSession(
   env: Env,
   record: BrowserSessionRecord,
-  waitUntil: (promise: Promise<unknown>) => void
+  waitUntil: (promise: Promise<unknown>) => void,
+  requireFreshFeed = false
 ): Promise<RecordCheckResult> {
-  return userGate.checkSession(record, userBearerEnv(env), { waitUntil });
+  return userGate.checkSession(record, userBearerEnv(env), { waitUntil, requireFreshFeed });
 }

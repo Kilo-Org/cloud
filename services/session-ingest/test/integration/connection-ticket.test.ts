@@ -41,11 +41,11 @@ describe('connection ticket integration', () => {
       secret,
       session,
     });
-    await expect(consumeTicket(ticket)).resolves.toEqual({
-      tenant: 'account',
-      userId: session.sub,
-      session,
-    });
+    const redeemed = await Promise.all([consumeTicket(ticket), consumeTicket(ticket)]);
+    expect(redeemed).toEqual(expect.arrayContaining([
+      { tenant: 'account', userId: session.sub, session },
+      null,
+    ]));
     await expect(consumeTicket(ticket)).resolves.toBeNull();
   });
 

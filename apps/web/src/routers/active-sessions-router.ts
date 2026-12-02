@@ -418,16 +418,17 @@ async function mintSessionIngestBrowserToken(
   return { token: mint.value.token, sid: claims.sid, exp: claims.exp };
 }
 
+function mintRelayTicket(ctx: SessionIngestBrowserContext & { interactiveUtsBrowser?: boolean }) {
+  const selected = process.env.LIVE_RELAY_TICKET_ISSUER === 'uts' && ctx.interactiveUtsBrowser;
+  return mintWebTicket(ctx.user.id, selected ? ctx : undefined);
+}
+
 export const activeSessionsRouter = createTRPCRouter({
   /**
    * Mint a web ticket. This is the path forward: minting is not idempotent,
    * so it belongs on a mutation.
    */
-  createWebTicket: baseProcedure.mutation(({ ctx }) => {
-    if (process.env.LIVE_RELAY_TICKET_ISSUER !== 'uts') return mintWebTicket(ctx.user.id);
-    if (!ctx.interactiveUtsBrowser) throw staleBrowserSession();
-    return mintWebTicket(ctx.user.id, ctx);
-  }),
+  createWebTicket: baseProcedure.mutation(({ ctx }) => mintRelayTicket(ctx)),
 
   /**
    * TODO: remove once no shipped client calls this. Superseded by
@@ -438,7 +439,7 @@ export const activeSessionsRouter = createTRPCRouter({
    * Drop it when the mobile and extension releases that call `createWebTicket`
    * have rolled out and the getToken traffic in Axiom reaches zero.
    */
-  getToken: baseProcedure.query(({ ctx }) => mintWebTicket(ctx.user.id)),
+  getToken: baseProcedure.query(({ ctx }) => mintRelayTicket(ctx)),
 
   list: baseProcedure.input(listInputSchema).query(async ({ ctx, input }) => {
     const organizationId = input?.organizationId;

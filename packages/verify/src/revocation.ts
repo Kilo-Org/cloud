@@ -141,7 +141,7 @@ export type RevocationFeed = {
    * revalidation of design 7: a background refresh 10 s after the last fetch, a wait once the head
    * is over 30 s old.
    */
-  read(maxHeadAgeMs: number, scope: CallScope): Promise<FeedRead>;
+  read(maxHeadAgeMs: number, scope: CallScope, requireFresh?: boolean): Promise<FeedRead>;
   /** Whether no copy was ever held. */
   cold(): boolean;
   /** Takes a head and list loaded elsewhere (the UTS bootstrap); false when the head does not count. */
@@ -229,7 +229,8 @@ export function createRevocationFeed(
     return started;
   }
 
-  async function read(maxHeadAgeMs: number, scope: CallScope): Promise<FeedRead> {
+  async function read(maxHeadAgeMs: number, scope: CallScope, requireFresh = false): Promise<FeedRead> {
+    const initialCopy = copy;
     let waited = false;
     for (;;) {
       const now = Date.now();
@@ -244,8 +245,9 @@ export function createRevocationFeed(
       }
       const canStart = attempt === null && (failure === null || now >= failure.retryAt);
       const headAge = copy === null ? Number.POSITIVE_INFINITY : now - copy.headAt;
+      const needsRefresh = requireFresh && copy === initialCopy;
 
-      if (headAge > FEED_WAIT_AFTER_MS) {
+      if (needsRefresh || headAge > FEED_WAIT_AFTER_MS) {
         if (attempt !== null) {
           waited = true;
           await sleep(scope, attempt.startedAt + FEED_FETCH_TIMEOUT_MS);
@@ -260,7 +262,7 @@ export function createRevocationFeed(
         start(scope, now);
       }
 
-      if (copy === null || headAge > maxHeadAgeMs) {
+      if (needsRefresh || copy === null || headAge > maxHeadAgeMs) {
         return {
           status: 'unavailable',
           retryAfterSeconds: retryAfterSeconds(failure?.retryAt ?? now, now),

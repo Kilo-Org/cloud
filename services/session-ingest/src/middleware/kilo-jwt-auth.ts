@@ -40,7 +40,7 @@ export type KiloJwtAuthVariables = {
   /** The verified `live.connect` grant of a minted relay ticket (UTC seconds). */
   utsSession?: { sid: string; issuedAt: number; expiresAt: number };
   /** The grant a redeemed relay ticket names, after the redemption re-check. */
-  ticketSession?: TicketSession;
+  ticketSession?: TicketSession & { confirmedAt: number };
 };
 
 type KiloJwtAuthEnv = { Bindings: Env; Variables: KiloJwtAuthVariables };
@@ -161,6 +161,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     // feed before the socket exists; an unverifiable feed is retryable, never admitted.
     if (consumed.session) {
       const ctx = requestContext(c);
+      const confirmedAt = Date.now();
       const check = await checkUtsSession(
         c.env,
         {
@@ -168,7 +169,8 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
           sid: consumed.session.sid,
           issuedAt: consumed.session.issuedAt,
         },
-        promise => ctx?.waitUntil(promise)
+        promise => ctx?.waitUntil(promise),
+        true
       );
       if (!check.ok) {
         console.warn({ event: 'session_ingest_relay_ticket_refused', reason: check.reason });
@@ -180,7 +182,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         }
         return c.json({ success: false, error: 'Invalid or expired ticket' }, 401);
       }
-      c.set('ticketSession', consumed.session);
+      c.set('ticketSession', { ...consumed.session, confirmedAt });
     }
 
     c.set('user_id', consumed.userId);

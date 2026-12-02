@@ -122,9 +122,11 @@ type WSAttachment =
       // The UTS `live.connect` grant a relay ticket named, when the socket came from one. The
       // DO rechecks it against the live revocation feed before each control frame.
       grant?: LiveGrant;
+      grantCheckBy?: number;
     };
 
 type CliAttachment = Extract<WSAttachment, { role: 'cli' }>;
+type WebAttachment = Extract<WSAttachment, { role: 'web' }>;
 
 // Type re-export so test files and other internal callers can reference the
 // connection-row shape from a single place.
@@ -447,6 +449,8 @@ export const CLI_ABSENCE_ATTENTION_RESET_MS = 600_000;
 
 export class UserConnectionDO extends DurableObject<Env> {
   private static readonly HEARTBEAT_TIMEOUT_MS = 30_000;
+  private static readonly WEB_GRANT_CHECK_MS = 30_000;
+  private static readonly WEB_GRANT_REFRESH_LEAD_MS = 2_000;
   private static readonly PENDING_COMMAND_TTL_MS = 35_000;
   private static readonly MAX_PENDING_COMMANDS = 128;
   private static readonly CLI_ABSENCE_ATTENTION_RESET_MS = CLI_ABSENCE_ATTENTION_RESET_MS;
@@ -627,8 +631,6 @@ export class UserConnectionDO extends DurableObject<Env> {
         });
       }
     } else {
-      this.replaceWebSocket(connectionId);
-
       const kiloUserId = url.searchParams.get('kiloUserId') ?? undefined;
       // The grant a UTS-minted relay ticket was redeemed for (server-verified). Absent on a
       // legacy internal-token socket, which keeps its current authority model.
@@ -636,13 +638,17 @@ export class UserConnectionDO extends DurableObject<Env> {
       const sessionSid = url.searchParams.get('sessionSid');
       const sessionIssuedAt = url.searchParams.get('sessionIssuedAt');
       const sessionExpiresAt = url.searchParams.get('sessionExpiresAt');
+      const sessionConfirmedAt = url.searchParams.get('sessionConfirmedAt');
       const grant =
         sessionSub !== null &&
         sessionSid !== null &&
         sessionIssuedAt !== null &&
         sessionExpiresAt !== null &&
+        sessionConfirmedAt !== null &&
+        sessionSub === kiloUserId &&
         /^\d+$/.test(sessionIssuedAt) &&
-        /^\d+$/.test(sessionExpiresAt)
+        /^\d+$/.test(sessionExpiresAt) &&
+        /^\d+$/.test(sessionConfirmedAt)
           ? {
               sub: sessionSub,
               sid: sessionSid,
@@ -650,12 +656,19 @@ export class UserConnectionDO extends DurableObject<Env> {
               expiresAt: Number(sessionExpiresAt),
             }
           : undefined;
+      const grantCheckBy = grant
+        ? Number(sessionConfirmedAt) + UserConnectionDO.WEB_GRANT_CHECK_MS
+        : undefined;
+      if (sessionSid !== null && (!grant || grantCheckBy === undefined || Math.min(grantCheckBy, grant.expiresAt * 1000) <= Date.now())) {
+        return new Response(null, { status: 401 });
+      }
+      this.replaceWebSocket(connectionId);
       const attachment: WSAttachment = {
         role: 'web',
         connectionId,
         subscribedSessions: [],
         kiloUserId,
-        ...(grant ? { grant } : {}),
+        ...(grant ? { grant, grantCheckBy } : {}),
       };
       this.ctx.acceptWebSocket(server, ['web']);
       server.serializeAttachment(attachment);
@@ -742,7 +755,7 @@ export class UserConnectionDO extends DurableObject<Env> {
 
     const now = Date.now();
     this.expirePendingCommands(now);
-    await this.recheckWebGrants();
+    await this.recheckWebGrants(now);
     await this.fireReadyPushes(now);
     await this.firePendingAttentionResets(now);
     const staleConnectionIds: string[] = [];
@@ -1547,13 +1560,10 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
     const msg = result.data;
     if (attachment.grant) {
-      const authority = await this.webAuthority(attachment.grant);
-      if (authority !== 'ok') {
-        this.closeWebGrant(ws, authority);
-        return;
-      }
-      const current = ws.deserializeAttachment() as WSAttachment | null;
-      if (current?.role !== 'web' || current.replaced) return;
+      const grant = attachment.grant;
+      await this.recheckWebGrant(ws, grant);
+      const current = this.currentWebGrant(ws, grant);
+      if (!current || !this.canSendToWeb(current)) return;
       attachment = current;
     }
 
@@ -1599,7 +1609,15 @@ export class UserConnectionDO extends DurableObject<Env> {
       kiloUserId,
       kiloSessionId: sessionId,
     });
-    if (!accessible || this.isSessionDeleted(sessionId)) {
+    if (!accessible) return;
+    if (attachment.grant) {
+      const grant = attachment.grant;
+      await this.recheckWebGrant(ws, grant);
+      const current = this.currentWebGrant(ws, grant);
+      if (!current || !this.canSendToWeb(current)) return;
+      attachment = current;
+    }
+    if (this.isSessionDeleted(sessionId)) {
       return;
     }
 
@@ -1910,7 +1928,8 @@ export class UserConnectionDO extends DurableObject<Env> {
                 targetConnectionId,
                 expectedOwnerConnectionId,
                 webConnectionId,
-                now
+                now,
+                attachment.grant
               );
               return;
             }
@@ -1967,7 +1986,8 @@ export class UserConnectionDO extends DurableObject<Env> {
       targetConnectionId,
       expectedOwnerConnectionId,
       webConnectionId,
-      now
+      now,
+      attachment.grant
     );
   }
 
@@ -1988,10 +2008,12 @@ export class UserConnectionDO extends DurableObject<Env> {
     targetConnectionId: string,
     expectedOwnerConnectionId: string | undefined,
     webConnectionId: string,
-    now: number
+    now: number,
+    grant: LiveGrant | undefined
   ): Promise<void> {
     if (msg.sessionId && this.isSessionDeleted(msg.sessionId)) return;
     const correlationId = msg.mutationId ?? crypto.randomUUID();
+    const pendingCommandKey = `${PENDING_COMMAND_KEY_PREFIX}${correlationId}`;
     this.pendingCommands.set(correlationId, {
       ws,
       sessionId: msg.sessionId,
@@ -2002,7 +2024,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       expiresAt: now + UserConnectionDO.PENDING_COMMAND_TTL_MS,
       targetCliWs: targetCli,
     });
-    await this.ctx.storage.put(`${PENDING_COMMAND_KEY_PREFIX}${correlationId}`, {
+    await this.ctx.storage.put(pendingCommandKey, {
       sessionId: msg.sessionId,
       originalId: msg.id,
       command: msg.command,
@@ -2012,8 +2034,16 @@ export class UserConnectionDO extends DurableObject<Env> {
       webConnectionId,
       state: 'pending' as const,
     } satisfies PendingCommandEntry);
+    if (grant) {
+      await this.recheckWebGrant(ws, grant);
+      const current = this.currentWebGrant(ws, grant);
+      if (!current || !this.canSendToWeb(current) || !this.pendingCommands.has(correlationId)) {
+        this.dropUnsentWebCommand(correlationId, pendingCommandKey);
+        return;
+      }
+    }
     if (msg.sessionId && this.isSessionDeleted(msg.sessionId)) {
-      this.ctx.storage.kv.delete(`${PENDING_COMMAND_KEY_PREFIX}${correlationId}`);
+      this.dropUnsentWebCommand(correlationId, pendingCommandKey);
       return;
     }
     this.scheduleNextAlarm(now);
@@ -2043,7 +2073,8 @@ export class UserConnectionDO extends DurableObject<Env> {
     targetConnectionId: string,
     expectedOwnerConnectionId: string | undefined,
     webConnectionId: string,
-    now: number
+    now: number,
+    grant: LiveGrant | undefined
   ): void {
     if (msg.sessionId && this.isSessionDeleted(msg.sessionId)) return;
     const correlationId = crypto.randomUUID();
@@ -2072,8 +2103,16 @@ export class UserConnectionDO extends DurableObject<Env> {
           state: 'pending' as const,
         } satisfies PendingCommandEntry)
         .then(async () => {
+          if (grant) {
+            await this.recheckWebGrant(ws, grant);
+            const current = this.currentWebGrant(ws, grant);
+            if (!current || !this.canSendToWeb(current) || !this.pendingCommands.has(correlationId)) {
+              this.dropUnsentWebCommand(correlationId, pendingCommandKey);
+              return;
+            }
+          }
           if (msg.sessionId && this.isSessionDeleted(msg.sessionId)) {
-            this.ctx.storage.kv.delete(pendingCommandKey);
+            this.dropUnsentWebCommand(correlationId, pendingCommandKey);
             return;
           }
           const terminalEntry = this.terminalDuringInitialWrite.get(correlationId);
@@ -2118,6 +2157,13 @@ export class UserConnectionDO extends DurableObject<Env> {
           }
         })
     );
+  }
+
+  private dropUnsentWebCommand(correlationId: string, key: string): void {
+    this.pendingCommands.delete(correlationId);
+    this.terminalDuringInitialWrite.delete(correlationId);
+    this.completedCorrelationIds.delete(correlationId);
+    this.ctx.storage.kv.delete(key);
   }
 
   private async handleCliDisconnect(
@@ -2862,10 +2908,11 @@ export class UserConnectionDO extends DurableObject<Env> {
     return undefined;
   }
 
-  private canSendToWeb(attachment: Extract<WSAttachment, { role: 'web' }>): boolean {
-    return (
-      !attachment.replaced && (!attachment.grant || attachment.grant.expiresAt * 1000 > Date.now())
-    );
+  private canSendToWeb(attachment: WebAttachment): boolean {
+    if (attachment.replaced) return false;
+    if (!attachment.grant) return true;
+    const now = Date.now();
+    return now < attachment.grant.expiresAt * 1000 && now < (attachment.grantCheckBy ?? 0);
   }
 
   private closeWebGrant(ws: WebSocket, reason: 'revoked' | 'unavailable'): void {
@@ -2879,23 +2926,68 @@ export class UserConnectionDO extends DurableObject<Env> {
     );
   }
 
-  private async recheckWebGrants(): Promise<void> {
+  private currentWebGrant(ws: WebSocket, expected: LiveGrant): WebAttachment | null {
+    if (ws.readyState !== WebSocket.OPEN) return null;
+    const current = ws.deserializeAttachment() as WSAttachment | null;
+    if (
+      current?.role !== 'web' ||
+      current.replaced ||
+      current.kiloUserId !== expected.sub ||
+      current.grant?.sub !== expected.sub ||
+      current.grant.sid !== expected.sid ||
+      current.grant.issuedAt !== expected.issuedAt ||
+      current.grant.expiresAt !== expected.expiresAt
+    ) return null;
+    return current;
+  }
+
+  private async recheckWebGrants(now: number): Promise<void> {
+    const due: Promise<void>[] = [];
     for (const ws of this.ctx.getWebSockets('web')) {
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
       if (attachment?.role !== 'web' || attachment.replaced || !attachment.grant) continue;
-      const authority = await this.webAuthority(attachment.grant);
-      if (authority !== 'ok') this.closeWebGrant(ws, authority);
+      const renewAt = (attachment.grantCheckBy ?? 0) - UserConnectionDO.WEB_GRANT_REFRESH_LEAD_MS;
+      if (now >= renewAt || now >= attachment.grant.expiresAt * 1000) {
+        due.push(this.recheckWebGrant(ws, attachment.grant));
+      }
     }
+    await Promise.all(due);
   }
 
-  private async webAuthority(grant: LiveGrant): Promise<'ok' | 'revoked' | 'unavailable'> {
-    if (grant.expiresAt * 1000 <= Date.now()) return 'revoked';
+  private async recheckWebGrant(ws: WebSocket, grant: LiveGrant): Promise<void> {
+    const current = this.currentWebGrant(ws, grant);
+    if (!current) return;
+    const now = Date.now();
+    if (grant.expiresAt * 1000 <= now) {
+      this.closeWebGrant(ws, 'revoked');
+      return;
+    }
+    const requireFresh =
+      now >= (current.grantCheckBy ?? 0) - UserConnectionDO.WEB_GRANT_REFRESH_LEAD_MS;
     const { sub, sid, issuedAt } = grant;
-    const result = await checkUtsSession(this.env, { sub, sid, issuedAt }, promise =>
-      this.ctx.waitUntil(promise)
+    const result = await checkUtsSession(
+      this.env,
+      { sub, sid, issuedAt },
+      promise => this.ctx.waitUntil(promise),
+      requireFresh
     );
-    if (result.ok) return 'ok';
-    return result.status === 503 ? 'unavailable' : 'revoked';
+    const latest = this.currentWebGrant(ws, grant);
+    if (!latest) return;
+    if (!result.ok || grant.expiresAt * 1000 <= Date.now()) {
+      this.closeWebGrant(ws, !result.ok && result.status === 503 ? 'unavailable' : 'revoked');
+      return;
+    }
+    if (requireFresh && (latest.grantCheckBy ?? 0) <= (current.grantCheckBy ?? 0)) {
+      if (latest.grantCheckBy !== undefined && Date.now() >= latest.grantCheckBy) {
+        this.closeWebGrant(ws, 'unavailable');
+        return;
+      }
+      ws.serializeAttachment({
+        ...latest,
+        grantCheckBy: now + UserConnectionDO.WEB_GRANT_CHECK_MS,
+      });
+      this.scheduleNextAlarm(Date.now());
+    }
   }
 
   private findWebByConnectionId(connectionId: string): WebSocket | undefined {
@@ -3474,8 +3566,8 @@ export class UserConnectionDO extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets('web')) {
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
       if (attachment?.role !== 'web' || attachment.replaced || !attachment.grant) continue;
-      const boundary = (Math.floor(now / 30_000) + 1) * 30_000;
-      const checkAt = Math.max(now, Math.min(attachment.grant.expiresAt * 1000, boundary));
+      const renewAt = (attachment.grantCheckBy ?? 0) - UserConnectionDO.WEB_GRANT_REFRESH_LEAD_MS;
+      const checkAt = Math.max(1, Math.min(attachment.grant.expiresAt * 1000, renewAt));
       if (nextAlarmAt === undefined || checkAt < nextAlarmAt) nextAlarmAt = checkAt;
     }
 

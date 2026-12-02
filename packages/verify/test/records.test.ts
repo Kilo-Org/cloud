@@ -234,6 +234,28 @@ describe('checkBrowserSession', () => {
         expected: 'ok',
       },
     ]));
+
+  it('finds revocation at a required refresh even while the old list is warm', async () => {
+    const record = { sub: SUB, sid: SID, issuedAt: nowSeconds() - 10 };
+    h.feed.headIssuedAt = Date.now() - 2_000;
+    await expect(h.verifier.checkBrowserSession(record, h.ctx)).resolves.toEqual({ ok: true });
+    h.feed.headIssuedAt = Date.now();
+    list(h, { revokedSids: new Set([SID]) });
+
+    await expect(
+      h.verifier.checkBrowserSession(record, { ...h.ctx, requireFreshFeed: true })
+    ).resolves.toEqual({ ok: false, status: 401, reason: 'revoked_session' });
+  });
+
+  it('does not use a warm list when the required refresh fails', async () => {
+    const record = { sub: SUB, sid: SID, issuedAt: nowSeconds() - 10 };
+    await expect(h.verifier.checkBrowserSession(record, h.ctx)).resolves.toEqual({ ok: true });
+    h.feed.mode = 'fail';
+
+    await expect(
+      h.verifier.checkBrowserSession(record, { ...h.ctx, requireFreshFeed: true })
+    ).resolves.toMatchObject({ ok: false, status: 503, reason: 'revocation_unavailable' });
+  });
 });
 
 describe('checkUtsTokenRecord', () => {

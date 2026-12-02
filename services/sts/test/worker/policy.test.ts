@@ -188,6 +188,7 @@ const WEB_PRODUCTION_AUDIENCES = [
   'uts',
   'ai-attribution',
   'uts-feed',
+  'kiloclaw',
 ];
 const WEB_PRODUCTION_SCOPES = [
   ...WEB_BASE_SCOPES,
@@ -230,6 +231,8 @@ const WEB_PRODUCTION_SCOPES = [
   'ai-attribution:admin.read',
   'ai-attribution:admin.write',
   'uts-feed:revocation.read',
+  'kiloclaw:instance-status.read',
+  'kiloclaw:openclaw-export.read',
 ];
 
 /** The shipped ai-gateway policy's audiences and scopes in production. */
@@ -1526,6 +1529,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
    * Each phase 2 C1 scope and its exact senders, as documented in scopes.ts.
    */
   const SENDERS: Readonly<Record<string, readonly string[]>> = {
+    'kiloclaw:instance-status.read': ['web'],
+    'kiloclaw:openclaw-export.read': ['web'],
     'web:compute-balance-alert.send': ['container-usage-meter'],
     'web:scim.sync': ['cloudflare-scim-sync'],
     'web:user-data-exports.ready': ['user-data-export'],

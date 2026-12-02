@@ -27,6 +27,8 @@
     "@kilocode/kiloclaw-secret-catalog": "workspace:*",
     "@kilocode/notifications": "workspace:*",
     "@kilocode/secrets-client": "workspace:*",
+    "@kilocode/sts-contracts": "workspace:*",
+    "@kilocode/verify": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
     "@northflank/js-client": "0.9.5",
     "drizzle-orm": "catalog:",

@@ -111,6 +111,7 @@ environmentGrants:
       - uts
       - ai-attribution
       - uts-feed
+      - kiloclaw
     scopes:
       - bouncer:decide
       - bouncer:usage.write
@@ -151,6 +152,8 @@ environmentGrants:
       - ai-attribution:admin.read
       - ai-attribution:admin.write
       - uts-feed:revocation.read
+      - kiloclaw:instance-status.read
+      - kiloclaw:openclaw-export.read
     secrets:
       - INTERNAL_API_SECRET
       - POSTGRES_URL

@@ -29,6 +29,7 @@ export type KiloClawEnv = {
   // Auth secrets
   NEXTAUTH_SECRET?: string;
   INTERNAL_API_SECRET?: string;
+  KILOCLAW_WEB_READ_RECEIVER_AUTH?: string;
   GATEWAY_TOKEN_SECRET?: string;
   GOOGLE_WORKSPACE_OAUTH_CLIENT_ID?: string;
   GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET?: string;

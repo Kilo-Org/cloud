@@ -3004,8 +3004,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
     if (requireFresh && (latest.grantCheckBy ?? 0) <= (current.grantCheckBy ?? 0)) {
       const previousDeadline = latest.grantCheckBy ?? 0;
-      const refreshedDeadline =
-        (result.feedHeadAt ?? 0) + UserConnectionDO.WEB_GRANT_CHECK_MS;
+      const refreshedDeadline = (result.feedHeadAt ?? 0) + UserConnectionDO.WEB_GRANT_CHECK_MS;
       if (
         result.feedHeadAt === undefined ||
         refreshedDeadline <= previousDeadline ||

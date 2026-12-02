@@ -6,6 +6,7 @@ import {
   STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS,
   STS_WEB_KILOCLAW_INSTANCE_READY,
   STS_WEB_KILOCLAW_SCHEDULED_ACTION_SIDE_EFFECTS,
+  STS_WEB_MCP_CATALOG_TOKEN_MINT,
   STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
   STS_WEB_WATCH_BOT_TOKEN_MINT,
   type StsEnvironment,
@@ -146,8 +147,8 @@ function log(event: string, fields: Record<string, string | number>): void {
 }
 
 /**
- * One scope a route accepts and the one workload STS policy grants it to. `caller` is the fixed
- * observation label of that workload (an `INTERNAL_CALLERS` name), never a value from the request.
+ * One scope a route accepts and a workload STS policy grants it to. `caller` is the fixed
+ * observation label of that workload, never a value from the request.
  */
 export type ServiceGrant = { scope: string; workload: string; caller: string };
 
@@ -185,9 +186,9 @@ export type ServiceTokenCheck<G extends ServiceGrant = ServiceGrant> =
 /**
  * Verifies the request's STS bearer for one of `grants`, tried in order: audience `web`, the
  * deployment's issuer and `env`, a registered scope equal to the grant's, then the grant's
- * workload. Only a scope that names another grant moves to the next one; every other refusal is
- * final, and nothing here ever falls back to another credential. A warm check is a memory read
- * plus one Ed25519 verification per grant tried. `resourceMetadataUrl` is the document the
+ * workload. Each distinct scope is checked once, even if several workloads may use it. Only a
+ * scope mismatch moves to the next scope; every other refusal is final, and nothing here ever
+ * falls back to another credential. `resourceMetadataUrl` is the document the
  * refusal's challenge names.
  */
 export async function verifyServiceToken<G extends ServiceGrant>(
@@ -199,16 +200,22 @@ export async function verifyServiceToken<G extends ServiceGrant>(
   const instance = verifierFor(deployment);
   // The refusal reported when every grant names another scope is the first grant's.
   let failure: VerifyFailure | null = null;
-  for (const grant of grants) {
+  for (let index = 0; index < grants.length; index++) {
+    const grant = grants[index];
+    if (grants.findIndex(candidate => candidate.scope === grant.scope) !== index) continue;
     const result = await instance.verify(
       request,
       { issuer: 'sts', scope: grant.scope },
       { waitUntil }
     );
     if (result.ok) {
-      if (result.caller.kind === 'service' && result.caller.workload === grant.workload) {
-        return { ok: true, grant };
-      }
+      const caller = result.caller;
+      const matched =
+        caller.kind === 'service' &&
+        grants.find(
+          candidate => candidate.scope === grant.scope && candidate.workload === caller.workload
+        );
+      if (matched) return { ok: true, grant: matched };
       return {
         ok: false,
         response: insufficientScope(grant.scope, resourceMetadataUrl),
@@ -303,6 +310,28 @@ const RECEIVER_EDGES = {
         scope: STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
         workload: 'bouncer-watch',
         caller: 'bouncer-watch',
+      },
+    ],
+  },
+  mcp_catalog_token: {
+    switch: 'MCP_CATALOG_TOKEN_RECEIVER_AUTH',
+    legacyHeaders: ['authorization'],
+    bearerSecret: true,
+    grants: [
+      {
+        scope: STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
+        workload: 'ci-cloud-catalog-merge',
+        caller: 'ci-cloud-catalog-merge',
+      },
+      {
+        scope: STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
+        workload: 'ci-kilo-app-release-notes',
+        caller: 'ci-kilo-app-release-notes',
+      },
+      {
+        scope: STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
+        workload: 'ci-kilo-app-changelog-history',
+        caller: 'ci-kilo-app-changelog-history',
       },
     ],
   },

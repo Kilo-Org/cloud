@@ -1,5 +1,5 @@
 import { signKiloToken } from '@kilocode/worker-utils';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as GitLabCredentialBrokerHandlerModule from './gitlab-credential-broker-handler.js';
 import type * as GitLabLookupServiceModule from './gitlab-lookup-service.js';
 import type * as GitHubTokenServiceModule from './github-token-service.js';
@@ -3831,7 +3831,7 @@ describe('Bitbucket repository-list UTS receiver', () => {
       USER_BEARER_ACCEPT: mode,
       WORKER_ENV: 'development',
       UTS_FEED: fixture.feed,
-    } as CloudflareEnv;
+    } as unknown as CloudflareEnv;
   }
 
   async function listRepositories(token: string, env: CloudflareEnv): Promise<Response> {

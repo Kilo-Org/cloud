@@ -77,7 +77,10 @@ export async function mintForgeAccountToken(
   }
 
   const credential = decodeBrowserSessionCookie(selected.credential);
-  if (!credential || !isBrowserSessionBindingCurrent(credential.binding, session.webSessionPepper)) {
+  if (
+    !credential ||
+    !isBrowserSessionBindingCurrent(credential.binding, session.webSessionPepper)
+  ) {
     return { kind: 'refused' };
   }
 

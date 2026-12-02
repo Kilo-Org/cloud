@@ -234,7 +234,7 @@ describe('fetchBitbucketRepositoriesFromTokenService UTS arm', () => {
     expect(mint).toHaveBeenCalledWith(session, ORG);
     expect(signLegacy).not.toHaveBeenCalled();
     const [, init] = fetchMock.mock.calls[0] ?? [];
-    expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer uts-token');
+    expect(init?.headers).toEqual(expect.objectContaining({ Authorization: 'Bearer uts-token' }));
   });
 
   it('refuses before minting when the organization is missing', async () => {

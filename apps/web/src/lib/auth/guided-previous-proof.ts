@@ -16,7 +16,10 @@ import {
   readBrowserAuthority,
   type BrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { guidedMethodKey, guidedWorkosBinding } from '@kilocode/web-shared/lib/uts-bff/guided-method-key';
+import {
+  guidedMethodKey,
+  guidedWorkosBinding,
+} from '@kilocode/web-shared/lib/uts-bff/guided-method-key';
 
 const purpose = 'uts-guided-previous-method';
 const lifetime = 600;
@@ -42,7 +45,12 @@ function cookieName(secure: boolean) {
 export async function guidedPreviousProofCookie(
   authority: BrowserAuthority,
   user: User,
-  method: { provider: string; subject: string; workos?: z.infer<typeof guidedWorkosBinding>; passkeyId?: string },
+  method: {
+    provider: string;
+    subject: string;
+    workos?: z.infer<typeof guidedWorkosBinding>;
+    passkeyId?: string;
+  },
   flow: string | null,
   secure: boolean
 ) {
@@ -60,7 +68,12 @@ export async function guidedPreviousProofCookie(
     workos: method.workos,
     flow,
   } satisfies z.infer<typeof proofSchema>;
-  const value = await encode({ secret: await readNextAuthSecret(), token, maxAge: lifetime, salt: purpose });
+  const value = await encode({
+    secret: await readNextAuthSecret(),
+    token,
+    maxAge: lifetime,
+    salt: purpose,
+  });
   return `${cookieName(secure)}=${value}; Path=/; Max-Age=${lifetime}; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`;
 }
 
@@ -74,7 +87,9 @@ export async function readGuidedPreviousProof(flowId?: string) {
   const [token, duplicate] = cookieValues(cookieHeader, cookieName(secure));
   if (token === undefined || duplicate !== undefined) return null;
   const secret = await readNextAuthSecret();
-  const proof = proofSchema.safeParse(await decode({ secret, token, salt: purpose }).catch(() => null)).data;
+  const proof = proofSchema.safeParse(
+    await decode({ secret, token, salt: purpose }).catch(() => null)
+  ).data;
   if (!proof || proof.flow !== (flowId ?? null)) return null;
   const selected = await readBrowserAuthority(cookieHeader, secure);
   if (selected.kind === 'unavailable') throw new SessionCheckUnavailableError(null);
@@ -82,9 +97,11 @@ export async function readGuidedPreviousProof(flowId?: string) {
     (selected.kind !== 'initial' && selected.kind !== 'current' && selected.kind !== 'ended') ||
     selected.authority.binding_hash !== proof.binding ||
     selected.authority.generation !== proof.generation
-  ) return null;
+  )
+    return null;
   const user = await findUserById(proof.userId);
-  if (!user || isBlockedAccount(user) || (user.web_session_pepper ?? null) !== proof.pepper) return null;
+  if (!user || isBlockedAccount(user) || (user.web_session_pepper ?? null) !== proof.pepper)
+    return null;
   return {
     auth: {
       user,

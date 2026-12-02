@@ -137,7 +137,7 @@ async function start(
   provider: Provider,
   state: string,
   returnTo = '/users/after-sign-in',
-  mode: 'issue' | 'reauth' = 'issue',
+  mode: 'issue' | 'reauth' | 'migration' = 'issue',
   cookie?: string
 ) {
   const response = await withLegacyBrowserAttempt(
@@ -191,7 +191,7 @@ function finish(
   state: string,
   cookie: string,
   verified = true,
-  mode: 'issue' | 'reauth' = 'issue'
+  mode: 'issue' | 'reauth' | 'link' = 'issue'
 ) {
   const params = new URLSearchParams({ state, code: 'synthetic-code' });
   const bounced =
@@ -236,6 +236,26 @@ function finish(
     mode
   );
 }
+
+test('an OAuth callback preserves the recorded migration intent instead of issuing a session', async () => {
+  process.env.UTS_GUIDED_ACCOUNT_MIGRATION = 'on';
+  const state = 'previous-method-state';
+  const path = '/users/move-account';
+  const started = await start('github', state, path, 'migration');
+  const callback = await finish(
+    'github',
+    state,
+    started.headers.getSetCookie().map(pair).join('; '),
+    true,
+    'link'
+  );
+  expect(callback.status).toBe(302);
+  expect(callback.headers.get('location')).toMatch(/^\/users\/sign_in\/finish\?attempt=/);
+  expect(callback.headers.getSetCookie()).toEqual([
+    expect.stringContaining('kilo-web-sign-in-proof-'),
+  ]);
+  expect([...stored.values()][0]?.facts).toMatchObject({ guidedProof: true, returnPath: path });
+});
 
 test.each(['old first', 'old last'])(
   'Apple signed state/PKCE and completion proofs survive both starts: %s',

@@ -154,7 +154,9 @@ export default async function MoveAccountPage({
           title="Continue with company sign-in."
           message="Your organization requires its sign-in page. Continue there to move your account."
         >
-          <ChooseMethodButton href={`${previous}${flowId ? '&' : '?'}sso=true`}>Continue with SSO</ChooseMethodButton>
+          <ChooseMethodButton href={`${previous}${flowId ? '&' : '?'}sso=true`}>
+            Continue with SSO
+          </ChooseMethodButton>
         </Guidance>
       );
     case 'passkey-proof':

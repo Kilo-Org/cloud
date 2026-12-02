@@ -669,7 +669,9 @@ describe('a NextAuth sign-in where the browser holds a UTS cookie', () => {
 
   test('an untracked fixed UTS cookie is refused without adoption or a UTS call', async () => {
     const response = await completeNextAuthSignIn('kilo-web-session=garbage');
-    expectWithheld(response);
+    expect(response.status).toBe(400);
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(response.headers.get('Location')).toBeNull();
     expect(uts.calls).toEqual([]);
   });
 

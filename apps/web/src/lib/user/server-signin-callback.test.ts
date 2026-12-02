@@ -19,25 +19,29 @@ jest.mock('next/headers', () => ({
     getAll: () => [...cookieStore.values()],
   }),
 }));
-// The suites below exercise the legacy callback wiring; a bare NextAuth cookie is the retired
-// browser credential and no longer resolves a session itself. This stands in for the retired
-// reader with the account the cookie names, so each suite keeps testing its own subject.
-let mockCredentialSession: { id: string; claims: Record<string, unknown> } | null = null;
+// Stand in for browser admission while the callbacks exercise link ownership and policy.
+let mockCredentialSession: { id: string; claims: Partial<JWT> } | null = null;
 jest.mock('@kilocode/web-shared/lib/user/server', () => {
   const actual = jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/user/server');
   return {
     ...actual,
-    getUserFromSessionForCredentialIssuance: jest.fn(async () =>
-      mockCredentialSession === null
-        ? { user: null }
-        : {
-            user: { id: mockCredentialSession.id },
-            credential: 'session',
-            browserSessionFamily: 'nextauth',
-            webSessionId: mockCredentialSession.claims.webSessionId,
-            webSessionPepper: mockCredentialSession.claims.webSessionPepper,
-          }
-    ),
+    getUserFromSessionForCredentialIssuance: jest.fn(async () => {
+      if (!cookieStore.has('next-auth.session-token') || mockCredentialSession === null) {
+        return { user: null };
+      }
+      const { id, claims } = mockCredentialSession;
+      const user = await findUserById(id);
+      if (!user || user.web_session_pepper !== (claims.webSessionPepper ?? null)) {
+        return { user: null };
+      }
+      return {
+        user,
+        credential: 'session',
+        browserSessionFamily: 'nextauth',
+        webSessionId: claims.webSessionId,
+        webSessionPepper: claims.webSessionPepper,
+      };
+    }),
   };
 });
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
@@ -131,7 +135,7 @@ function setValidTurnstileCookie() {
 
 /** Signs in the request as `userId` with a real NextAuth session cookie. */
 async function setSessionCookie(userId: string, claims: Partial<JWT> = {}) {
-  mockCredentialSession = { id: userId, claims: claims as Record<string, unknown> };
+  mockCredentialSession = { id: userId, claims };
   cookieStore.set('next-auth.session-token', {
     name: 'next-auth.session-token',
     value: await encode({

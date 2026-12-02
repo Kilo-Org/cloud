@@ -1500,9 +1500,12 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
               return redirectUrlForCode('LINKING-FAILED');
           }
         } else {
-          linkingSession = await getAccountLinkingSession();
+          linkingSession = await getAccountLinkingSession(browserAttempt?.linkFingerprint);
           isAccountLinking =
             linkingSession && linkingSession.targetProvider === accountInfo.provider;
+        }
+        if (browserAttempt?.mode === 'link' && !isAccountLinking) {
+          return redirectUrlForCode('LINKING-FAILED');
         }
         if (isAccountLinking && movingAccount) return redirectUrlForCode('LINKING-FAILED');
         if (isAccountLinking && browserAttempt?.mode === 'reauth') {

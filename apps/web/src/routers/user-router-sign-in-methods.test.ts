@@ -35,10 +35,7 @@ jest.mock('@/lib/account-linking-session', () => ({
   createAccountLinkingSession: jest.fn(),
 }));
 
-// The procedures below bind a change to the live browser session. A bare NextAuth cookie is the
-// retired browser credential and no longer resolves a session itself, so this suite stands in for
-// the retired reader with the account and claims the cookie carries; the procedures it tests are
-// unchanged.
+// Stand in for browser admission; each fixture sign-in gets a fresh session id.
 let mockCredentialSession: { user: User; claims: Partial<JWT> } | null = null;
 jest.mock('@kilocode/web-shared/lib/user/server', () => {
   const actual = jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/user/server');
@@ -51,12 +48,7 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => {
             user: mockCredentialSession.user,
             credential: 'session',
             browserSessionFamily: 'nextauth',
-            // A session signed in before browser sessions had ids carries none; every other
-            // session carries the id its browser session was issued with.
-            webSessionId:
-              'webSessionId' in mockCredentialSession.claims
-                ? mockCredentialSession.claims.webSessionId
-                : 'web-session-fixture',
+            webSessionId: mockCredentialSession.claims.webSessionId,
             webSessionPepper: mockCredentialSession.claims.webSessionPepper,
           }
     ),
@@ -133,19 +125,20 @@ type SessionCaller = Awaited<ReturnType<typeof createSessionCallerForUser>>;
 
 /** Puts a real NextAuth session cookie for `user` on the request. */
 async function setSessionCookie(user: User, claims: Partial<JWT> = {}) {
-  mockCredentialSession = { user, claims };
+  const token = {
+    kiloUserId: user.id,
+    sub: randomUUID(),
+    webSessionPepper: user.web_session_pepper,
+    webSessionId: `web-session-${randomUUID()}`,
+    authenticatedAt: Math.floor(Date.now() / 1000),
+    ...claims,
+  };
+  mockCredentialSession = { user, claims: token };
   cookieStore.set('next-auth.session-token', {
     name: 'next-auth.session-token',
     value: await encode({
       secret: getEnvVariable('NEXTAUTH_SECRET'),
-      token: {
-        kiloUserId: user.id,
-        sub: randomUUID(),
-        webSessionPepper: user.web_session_pepper,
-        webSessionId: `web-session-${randomUUID()}`,
-        authenticatedAt: Math.floor(Date.now() / 1000),
-        ...claims,
-      },
+      token,
     }),
   });
 }

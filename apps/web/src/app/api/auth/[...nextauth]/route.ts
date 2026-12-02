@@ -3,6 +3,7 @@ import { withWebSignInDevice } from '@/lib/auth/web-sign-in-device';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
 import {
+  hasScopedOAuthAttempt,
   legacyOAuthAttemptOptions,
   withLegacyBrowserAttempt,
 } from '@/lib/auth/legacy-browser-attempt';
@@ -171,26 +172,26 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
       return new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST' } });
     }
   }
-  // Browser sign-in is UTS. A request with no app-started flow is sent there instead of minting
-  // a NextAuth session; a stale NextAuth callback cannot complete one.
-  if (!scoped) {
-    if (action === 'signin' && request.method === 'GET') {
-      const callbackUrl = request.nextUrl.searchParams.get('callbackUrl');
-      const callbackPath =
-        callbackUrl === null ? null : new URL(callbackUrl, 'http://localhost').pathname;
-      return browserSessionResponse({
-        status: 303,
-        location: `${request.nextUrl.origin}/api/auth/uts/start${
-          callbackPath === null ? '' : `?${new URLSearchParams({ callbackPath })}`
-        }`,
-      });
-    }
-    if (action === 'callback') {
-      return browserSessionResponse({
-        status: 400,
-        text: 'The sign-in moved. Start the sign-in again.',
-      });
-    }
+  // Browser sign-in starts at UTS, independent of any older session still on the request.
+  if (action === 'signin' && request.method === 'GET') {
+    const callbackUrl = request.nextUrl.searchParams.get('callbackUrl');
+    const callbackPath =
+      callbackUrl === null ? null : new URL(callbackUrl, 'http://localhost').pathname;
+    return browserSessionResponse({
+      status: 303,
+      location: `${request.nextUrl.origin}/api/auth/uts/start${
+        callbackPath === null ? '' : `?${new URLSearchParams({ callbackPath })}`
+      }`,
+    });
+  }
+  const link =
+    provider !== undefined &&
+    (action === 'signin' || (action === 'callback' && hasScopedOAuthAttempt(cookie)));
+  if (!scoped && !link && action === 'callback') {
+    return browserSessionResponse({
+      status: 400,
+      text: 'The sign-in moved. Start the sign-in again.',
+    });
   }
 
   // A sign-in completed by this request sets the browser device cookie on
@@ -204,7 +205,7 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
   return withWebSignInDevice(
     request,
     async () => {
-      if (!scoped) return nextAuthHttpHandler(authRequest, context);
+      if (!scoped && !link) return nextAuthHttpHandler(authRequest, context);
       const response = await withLegacyBrowserAttempt(
         request,
         nextauth,
@@ -218,7 +219,7 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
             legacyOAuthAttemptOptions(options, attempt, secure)
           );
         },
-        'reauth'
+        link ? 'link' : 'reauth'
       );
       return cookieValues(cookie, browserSessionCookieNames(environment).session).length === 0
         ? response

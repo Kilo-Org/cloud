@@ -1,10 +1,8 @@
 'use client';
 
-import { useCallback, useState } from 'react';
-import { ExternalLink, Loader2 } from 'lucide-react';
-import { toast } from 'sonner';
+import { ExternalLink } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { useAccessCode } from '../hooks/useAccessCode';
+import { useClawContext } from './ClawContext';
 
 type OpenClawButtonProps = {
   canShow: boolean;
@@ -20,48 +18,17 @@ export function OpenClawButton({
   label = 'Open',
   className,
 }: OpenClawButtonProps) {
-  const { isGenerating, generateAccessCode } = useAccessCode();
-  const [isOpening, setIsOpening] = useState(false);
-
-  // Open the window synchronously (in the click handler's call stack) to avoid
-  // popup blockers, then navigate it once the access code arrives.
-  const openWithAutoAuth = useCallback(async () => {
-    // No destination: open nothing and mint no access code.
-    if (!gatewayUrl) return;
-    setIsOpening(true);
-    const win = window.open('about:blank', '_blank');
-    try {
-      const code = await generateAccessCode();
-      if (code && win) {
-        const url = new URL(gatewayUrl, window.location.origin);
-        url.searchParams.set('auth_code', code);
-        win.location.href = url.toString();
-      } else {
-        win?.close();
-      }
-    } catch {
-      win?.close();
-      toast.error('Failed to open KiloClaw — invalid gateway URL');
-    } finally {
-      setIsOpening(false);
-    }
-  }, [gatewayUrl, generateAccessCode]);
+  const { organizationId } = useClawContext();
 
   if (!canShow || !gatewayUrl) return null;
 
   return (
-    <Button
-      variant="primary"
-      className={className}
-      disabled={isOpening || isGenerating}
-      onClick={openWithAutoAuth}
-    >
-      {isOpening ? (
-        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-      ) : (
+    <form method="post" action="/api/kiloclaw/access-ticket" target="_blank" rel="noopener">
+      {organizationId && <input type="hidden" name="organizationId" value={organizationId} />}
+      <Button type="submit" variant="primary" className={className}>
         <ExternalLink className="mr-2 h-4 w-4" />
-      )}
-      {isOpening ? 'Opening...' : label}
-    </Button>
+        {label}
+      </Button>
+    </form>
   );
 }

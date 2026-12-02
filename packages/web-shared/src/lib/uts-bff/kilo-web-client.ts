@@ -45,6 +45,10 @@ const CLOCK_SKEW_SECONDS = 60;
 /** An RFC 6749 error body: only its stable code is kept, never its description. */
 const OAuthErrorBodySchema = z.object({ error: z.string().regex(/^[a-z_]{1,64}$/) });
 const SECONDS_PATTERN = /^\d{1,7}$/;
+const KiloClawAccessTicketSchema = z.object({
+  ticket: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  expires_in: z.literal(60),
+});
 
 /** The session fields every exchange and read answer carries. */
 export type BrowserSession = {
@@ -108,6 +112,10 @@ export type KiloWebClient = {
   touchSession(handle: string): Promise<KiloWebOutcome<null>>;
   /** An account API bearer for server-to-server use only. */
   mintAccountToken(handle: string, target: AccountTokenTarget): Promise<KiloWebOutcome<string>>;
+  issueKiloClawAccessTicket(
+    handle: string,
+    target: { instanceId: string; host: string; organizationId?: string }
+  ): Promise<KiloWebOutcome<{ ticket: string }>>;
   /** Ends only this session (its `sid` goes to the revocation feed). Safe to repeat. */
   endSession(handle: string): Promise<KiloWebOutcome<null>>;
 };
@@ -392,6 +400,20 @@ export function createKiloWebClient(config: {
           ? { kind: 'ok', value: answer.value.access_token }
           : malformed();
       }),
+
+    issueKiloClawAccessTicket: (handle, { instanceId, host, organizationId }) =>
+      onHandle(handle, () =>
+        call(
+          '/account/kiloclaw/access-tickets',
+          {
+            session_handle: handle,
+            instance_id: instanceId,
+            host,
+            ...(organizationId === undefined ? {} : { org: organizationId }),
+          },
+          KiloClawAccessTicketSchema
+        )
+      ),
 
     endSession: handle =>
       onHandle(handle, async () => {

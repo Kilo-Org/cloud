@@ -37,7 +37,9 @@ function baseProxy(request: NextRequestWithAuth) {
     (request.method === 'POST' && request.nextUrl.pathname === '/api/auth/guided-migration')
       ? guidedMigrationEnvironment()
       : null;
-  if (cspHeaderName) {
+  const hasGatewayHandoffPolicy =
+    request.method === 'POST' && request.nextUrl.pathname === '/api/kiloclaw/access-ticket';
+  if (cspHeaderName && !hasGatewayHandoffPolicy) {
     response.headers.set(
       cspHeaderName,
       buildContentSecurityPolicy({

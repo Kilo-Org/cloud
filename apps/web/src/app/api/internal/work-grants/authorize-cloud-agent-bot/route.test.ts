@@ -174,6 +174,7 @@ it('refuses cross-grant, cross-tenant, purpose, payer, and missing-model substit
 
 it('checks exact session ownership before initiation and checks the linked balance for command continuations', async () => {
   expect(await check({ phase: 'initiate' })).toBe(403);
+  const other = await insertTestUser({ id: crypto.randomUUID() });
   await db.insert(cli_sessions_v2).values({
     session_id: sessionId,
     cloud_agent_session_id: cloudAgentSessionId,
@@ -185,7 +186,12 @@ it('checks exact session ownership before initiation and checks the linked balan
     expect(await check({ phase: 'initiate' })).toBe(403);
     await db
       .update(cli_sessions_v2)
-      .set({ organization_id: null })
+      .set({ organization_id: null, kilo_user_id: other.id })
+      .where(eq(cli_sessions_v2.session_id, sessionId));
+    expect(await check({ phase: 'initiate' })).toBe(403);
+    await db
+      .update(cli_sessions_v2)
+      .set({ kilo_user_id: subject })
       .where(eq(cli_sessions_v2.session_id, sessionId));
     expect(await check({ phase: 'initiate' })).toBe(204);
     expect(await check({ phase: 'continue', modelId: undefined })).toBe(402);

@@ -30,10 +30,12 @@ function restoreEnv(key: string, value: string | undefined): void {
 }
 
 const originalVercel = process.env.VERCEL;
+const originalNextPhase = process.env.NEXT_PHASE;
 const originalExportUrl = process.env.DATA_EXPORT_POSTGRES_URL;
 
 afterEach(() => {
   restoreEnv('VERCEL', originalVercel);
+  restoreEnv('NEXT_PHASE', originalNextPhase);
   restoreEnv('DATA_EXPORT_POSTGRES_URL', originalExportUrl);
   globalThis.__kilocodeServerSecretRead = undefined;
 });
@@ -279,6 +281,17 @@ describe('when the process reads its environment', () => {
 
     const db = await loadFromEnvironment();
     process.env.DATA_EXPORT_POSTGRES_URL = 'not-a-url';
+
+    await expect(db.isDataExportDbConfigured()).resolves.toBe(true);
+  });
+
+  it('uses the environment URL during a Vercel build, when no reader is installed', async () => {
+    process.env.VERCEL = '1';
+    process.env.NEXT_PHASE = 'phase-production-build';
+    process.env.DATA_EXPORT_POSTGRES_URL = VALID_EXPORT_URL;
+    globalThis.__kilocodeServerSecretRead = undefined;
+
+    const db = await loadDataExportModule();
 
     await expect(db.isDataExportDbConfigured()).resolves.toBe(true);
   });

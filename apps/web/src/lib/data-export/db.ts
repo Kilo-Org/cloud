@@ -99,7 +99,8 @@ function reportInvalidUrl(): void {
   );
 }
 
-const deployedRuntime = process.env.VERCEL === '1';
+const deployedRuntime =
+  process.env.VERCEL === '1' && process.env.NEXT_PHASE !== 'phase-production-build';
 let urlResult =
   !deployedRuntime || process.env.IS_SCRIPT === 'true'
     ? parseDataExportDatabaseUrl(getEnvVariable('DATA_EXPORT_POSTGRES_URL'))
@@ -180,7 +181,8 @@ export async function isDataExportDbConfigured(): Promise<boolean> {
 
 /**
  * Returns the export database client, creating the pool on first use. The first use also reads the
- * URL from its source, STS under `sts`; concurrent first calls share that read and one pool.
+ * URL from its source: the runtime secret read in a deployed function, the environment at build
+ * and outside Vercel; concurrent first calls share one read and one pool.
  *
  * Rejects when the URL is unset or malformed. Callers that can degrade gracefully should gate on
  * `isDataExportDbConfigured()` first.

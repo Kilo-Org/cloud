@@ -28,11 +28,7 @@ const STAGING_TARGET = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
 const PREVIEW_TARGET = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' };
 
 /** Install for a deployment target: enrollment is computed from the labels at install time. */
-function installFor(
-  target: Record<string, string>,
-  productionNames: readonly string[] = [],
-  customStagingNames: readonly string[] = []
-): void {
+function installFor(target: Record<string, string>, productionNames: readonly string[] = []): void {
   const saved = process.env;
   process.env = { ...saved, ...target };
   try {

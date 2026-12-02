@@ -1,8 +1,15 @@
 import { SignJWT, decodeJwt, generateKeyPair } from 'jose';
-import { UTS_ACCESS_TOKEN_TYPE_URN, UTS_GRANT_TYPES, UTS_WORK_GRANT_TOKEN_TYPE } from '@kilocode/uts-contracts';
+import {
+  UTS_ACCESS_TOKEN_TYPE_URN,
+  UTS_GRANT_TYPES,
+  UTS_WORK_GRANT_TOKEN_TYPE,
+} from '@kilocode/uts-contracts';
 import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { lookupBotGrant } from '@/lib/bot-grants';
-import { botInferenceAuthorization, BotInferenceReconnectRequired } from './inference-authorization';
+import {
+  botInferenceAuthorization,
+  BotInferenceReconnectRequired,
+} from './inference-authorization';
 
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   stsServiceToken: jest.fn(),
@@ -47,104 +54,142 @@ afterEach(() => jest.restoreAllMocks());
 it.each([
   { platform: 'slack', organizationId: tenant, scope: 'kilo-gateway:slack.inference' },
   { platform: 'github', organizationId: null, scope: 'kilo-gateway:github-bot.inference' },
-])('sends the exact $platform grant to UTS and renews only before reuse would expire', async ({ platform, organizationId, scope }) => {
-  const { privateKey } = await generateKeyPair('EdDSA');
-  const sentJtis: string[] = [];
-  const requested: URLSearchParams[] = [];
-  const target = `installation:${installation}`;
-  const net = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-    const req = new Request(input, init);
-    if (req.url === `${issuer}/token`) {
-      expect(req.headers.get('authorization') === `Bearer ${localCaller}`).toBe(true);
+])(
+  'sends the exact $platform grant to UTS and renews only before reuse would expire',
+  async ({ platform, organizationId, scope }) => {
+    const { privateKey } = await generateKeyPair('EdDSA');
+    const sentJtis: string[] = [];
+    const requested: URLSearchParams[] = [];
+    const target = `installation:${installation}`;
+    const net = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const req = new Request(input, init);
+      if (req.url === `${issuer}/token`) {
+        expect(req.headers.get('authorization') === `Bearer ${localCaller}`).toBe(true);
+        expect(req.redirect).toBe('error');
+        requested.push(new URLSearchParams(await req.text()));
+        const second = Math.floor(now / 1000);
+        const token = await new SignJWT({
+          iss: issuer,
+          aud: 'kilo-gateway',
+          sub: binding.subject,
+          org: organizationId ?? undefined,
+          env: 'development',
+          client_id: 'kilo-web',
+          req: 'web',
+          act: { sub: 'web' },
+          sid: grant,
+          target,
+          workflow_grant: true,
+          iat: second,
+          exp: second + 30,
+          jti: crypto.randomUUID(),
+          scope,
+        })
+          .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt' })
+          .sign(privateKey);
+        return Response.json({
+          access_token: token,
+          issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
+          token_type: 'Bearer',
+          expires_in: 30,
+          scope,
+        });
+      }
+      expect(req.url).toBe(completions);
       expect(req.redirect).toBe('error');
-      requested.push(new URLSearchParams(await req.text()));
-      const second = Math.floor(now / 1000);
-      const token = await new SignJWT({
-        iss: issuer,
-        aud: 'kilo-gateway',
+      expect(req.method).toBe('POST');
+      expect(req.headers.get('x-kilocode-organizationid')).toBe(organizationId);
+      const claims = decodeJwt(req.headers.get('authorization')?.slice(7) ?? '');
+      expect(claims).toMatchObject({
         sub: binding.subject,
-        org: organizationId ?? undefined,
-        env: 'development',
-        client_id: 'kilo-web',
-        req: 'web',
-        act: { sub: 'web' },
         sid: grant,
+        aud: 'kilo-gateway',
+        scope,
         target,
-        workflow_grant: true,
-        iat: second,
-        exp: second + 30,
-        jti: crypto.randomUUID(),
-        scope,
-      }).setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt' }).sign(privateKey);
-      return Response.json({
-        access_token: token,
-        issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
-        token_type: 'Bearer',
-        expires_in: 30,
-        scope,
       });
-    }
-    expect(req.url).toBe(completions);
-    expect(req.redirect).toBe('error');
-    expect(req.method).toBe('POST');
-    expect(req.headers.get('x-kilocode-organizationid')).toBe(organizationId);
-    const claims = decodeJwt(req.headers.get('authorization')?.slice(7) ?? '');
-    expect(claims).toMatchObject({ sub: binding.subject, sid: grant, aud: 'kilo-gateway', scope, target });
-    if (!claims.jti) throw new Error('Gateway received no credential ID');
-    sentJtis.push(claims.jti);
-    return Response.json({ ok: true });
-  });
-  const sender = await botInferenceAuthorization({ ...binding, adapter: platform, platform, organizationId });
-  if (!sender) throw new Error('Expected the inference switch to be armed');
-  const send = () => sender.fetch(`${sender.baseURL}/chat/completions`, {
-    method: 'POST',
-    headers: organizationId ? { 'x-kilocode-organizationid': organizationId } : undefined,
-    body: '{}',
-  });
-  await send();
-  await send();
-  now += 16_000;
-  await Promise.all([send(), send()]);
-  expect(sentJtis[0]).toBe(sentJtis[1]);
-  expect(sentJtis[2]).not.toBe(sentJtis[0]);
-  expect(sentJtis[2]).toBe(sentJtis[3]);
-  expect(jest.mocked(lookupBotGrant).mock.calls).toEqual(Array.from({ length: 2 }, () => [{
-    platform,
-    integrationId: installation,
-    providerAccountId: binding.providerAccountId,
-    subject: binding.subject,
-    organizationId,
-  }]));
-  expect(requested.map(params => Object.fromEntries(params))).toEqual(Array.from({ length: 2 }, () => ({
-    grant_type: UTS_GRANT_TYPES.tokenExchange,
-    subject_token: grant,
-    subject_token_type: UTS_WORK_GRANT_TOKEN_TYPE,
-    scope,
-    resource: gateway,
-    target,
-  })));
-  expect(stsServiceTokenFrom).toHaveBeenCalledWith(sts, { audience: 'uts', scope: 'uts:token-exchange' });
-  await expect(sender.fetch('http://localhost:3010/api/unrelated', { method: 'POST' })).rejects.toThrow('unavailable');
-  expect(net).toHaveBeenCalledTimes(6);
-});
+      if (!claims.jti) throw new Error('Gateway received no credential ID');
+      sentJtis.push(claims.jti);
+      return Response.json({ ok: true });
+    });
+    const sender = await botInferenceAuthorization({
+      ...binding,
+      adapter: platform,
+      platform,
+      organizationId,
+    });
+    if (!sender) throw new Error('Expected the inference switch to be armed');
+    const send = () =>
+      sender.fetch(`${sender.baseURL}/chat/completions`, {
+        method: 'POST',
+        headers: organizationId ? { 'x-kilocode-organizationid': organizationId } : undefined,
+        body: '{}',
+      });
+    await send();
+    await send();
+    now += 16_000;
+    await Promise.all([send(), send()]);
+    expect(sentJtis[0]).toBe(sentJtis[1]);
+    expect(sentJtis[2]).not.toBe(sentJtis[0]);
+    expect(sentJtis[2]).toBe(sentJtis[3]);
+    expect(jest.mocked(lookupBotGrant).mock.calls).toEqual(
+      Array.from({ length: 2 }, () => [
+        {
+          platform,
+          integrationId: installation,
+          providerAccountId: binding.providerAccountId,
+          subject: binding.subject,
+          organizationId,
+        },
+      ])
+    );
+    expect(requested.map(params => Object.fromEntries(params))).toEqual(
+      Array.from({ length: 2 }, () => ({
+        grant_type: UTS_GRANT_TYPES.tokenExchange,
+        subject_token: grant,
+        subject_token_type: UTS_WORK_GRANT_TOKEN_TYPE,
+        scope,
+        resource: gateway,
+        target,
+      }))
+    );
+    expect(stsServiceTokenFrom).toHaveBeenCalledWith(sts, {
+      audience: 'uts',
+      scope: 'uts:token-exchange',
+    });
+    await expect(
+      sender.fetch('http://localhost:3010/api/unrelated', { method: 'POST' })
+    ).rejects.toThrow('unavailable');
+    expect(net).toHaveBeenCalledTimes(6);
+  }
+);
 
 it('does not contact STS, UTS or Gateway without the linked actor’s exact grant', async () => {
   jest.mocked(lookupBotGrant).mockResolvedValue(null);
-  const net = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected HTTP request'));
-  await expect(botInferenceAuthorization(binding)).rejects.toBeInstanceOf(BotInferenceReconnectRequired);
+  const net = jest
+    .spyOn(globalThis, 'fetch')
+    .mockRejectedValue(new Error('unexpected HTTP request'));
+  await expect(botInferenceAuthorization(binding)).rejects.toBeInstanceOf(
+    BotInferenceReconnectRequired
+  );
   expect(stsServiceTokenFrom).not.toHaveBeenCalled();
   expect(net).not.toHaveBeenCalled();
 });
 
 it('treats an issuer-confirmed revoked grant as reconnect, not as permission to sign a legacy token', async () => {
-  const net = jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ error: 'invalid_grant' }, { status: 400 }));
-  await expect(botInferenceAuthorization(binding)).rejects.toBeInstanceOf(BotInferenceReconnectRequired);
+  const net = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(Response.json({ error: 'invalid_grant' }, { status: 400 }));
+  await expect(botInferenceAuthorization(binding)).rejects.toBeInstanceOf(
+    BotInferenceReconnectRequired
+  );
   expect(net).toHaveBeenCalledTimes(1);
 });
 
 it('leaves the existing sender untouched with the selector unset', async () => {
   delete process.env.SLACK_BOT_INFERENCE_TOKEN_ISSUER;
-  const net = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected HTTP request'));
+  const net = jest
+    .spyOn(globalThis, 'fetch')
+    .mockRejectedValue(new Error('unexpected HTTP request'));
   await expect(botInferenceAuthorization(binding)).resolves.toBeNull();
   expect(lookupBotGrant).not.toHaveBeenCalled();
   expect(net).not.toHaveBeenCalled();

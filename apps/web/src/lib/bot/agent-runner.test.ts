@@ -68,7 +68,9 @@ jest.mock('ai', () => ({
 jest.mock('@ai-sdk/openai-compatible', () => ({
   createOpenAICompatible: () => ({ chatModel: jest.fn() }),
 }));
-jest.mock('./inference-authorization', () => ({ botInferenceAuthorization: jest.fn(async () => null) }));
+jest.mock('./inference-authorization', () => ({
+  botInferenceAuthorization: jest.fn(async () => null),
+}));
 jest.mock('@/lib/bot/platforms', () => ({
   getBotPlatform: async () => ({
     documentationUrl: 'https://kilo.ai/docs',

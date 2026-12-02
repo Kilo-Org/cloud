@@ -206,13 +206,17 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
     if (!sourceMessage) return;
     await botPlatform.withAuthContext({
       platformIntegration: params.platformIntegration,
-      fn: async () => botPlatform.promptLinkAccount({
-        thread: params.thread,
-        message: sourceMessage,
-        identity: await botPlatform.getIdentity({ thread: params.thread, message: sourceMessage }),
-        platformIntegration: params.platformIntegration,
-        state: getBotState(),
-      }),
+      fn: async () =>
+        botPlatform.promptLinkAccount({
+          thread: params.thread,
+          message: sourceMessage,
+          identity: await botPlatform.getIdentity({
+            thread: params.thread,
+            message: sourceMessage,
+          }),
+          platformIntegration: params.platformIntegration,
+          state: getBotState(),
+        }),
     });
   };
   const headers: Record<string, string> = {
@@ -239,7 +243,9 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
     if (!(error instanceof BotInferenceReconnectRequired)) throw error;
     await promptReconnect();
     return {
-      finalText: sourceMessage ? error.message : 'Mention Kilo again to get a link to reconnect your Kilo account.',
+      finalText: sourceMessage
+        ? error.message
+        : 'Mention Kilo again to get a link to reconnect your Kilo account.',
       startedCloudAgentSession: false,
       collectedSteps: params.initialSteps ?? [],
       responseTimeMs: Date.now() - startedAt,

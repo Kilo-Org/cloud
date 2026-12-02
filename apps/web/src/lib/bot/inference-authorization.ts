@@ -16,11 +16,18 @@ import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { utsDeploymentEnvironment } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import { lookupBotGrant } from '@/lib/bot-grants';
-import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, readTextWithinBudget, untilAborted } from '@/lib/bounded-service-fetch';
+import {
+  CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+  readTextWithinBudget,
+  untilAborted,
+} from '@/lib/bounded-service-fetch';
 
 const inference = {
   slack: { selector: 'SLACK_BOT_INFERENCE_TOKEN_ISSUER', scope: 'kilo-gateway:slack.inference' },
-  github: { selector: 'GITHUB_BOT_INFERENCE_TOKEN_ISSUER', scope: 'kilo-gateway:github-bot.inference' },
+  github: {
+    selector: 'GITHUB_BOT_INFERENCE_TOKEN_ISSUER',
+    scope: 'kilo-gateway:github-bot.inference',
+  },
 } as const;
 const exchangeRequest = { audience: 'uts', scope: UTS_TOKEN_EXCHANGE_STS_SCOPE } as const;
 const gatewayPath = '/api/openrouter';
@@ -49,7 +56,11 @@ export async function botInferenceAuthorization(input: {
   const { selector, scope } = inference[platform];
   const mode = getEnvVariable(selector);
   if (mode === '') return null;
-  if (mode !== 'uts' || adapter !== platform || (process.env.KILO_STS_WORKLOAD ?? 'web') !== 'web') {
+  if (
+    mode !== 'uts' ||
+    adapter !== platform ||
+    (process.env.KILO_STS_WORKLOAD ?? 'web') !== 'web'
+  ) {
     throw unavailable();
   }
   const environment = utsDeploymentEnvironment();
@@ -58,7 +69,10 @@ export async function botInferenceAuthorization(input: {
   if (resource === null) throw unavailable();
   const { issuer } = UTS_ENDPOINTS[environment];
   const localSts = environment === 'development' ? getEnvVariable('STS_URL') : undefined;
-  if (localSts !== undefined && !/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(localSts)) {
+  if (
+    localSts !== undefined &&
+    !/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(localSts)
+  ) {
     throw unavailable();
   }
   if (!providerAccountId) throw new BotInferenceReconnectRequired();
@@ -93,15 +107,20 @@ export async function botInferenceAuthorization(input: {
           target,
         }),
       });
-      const body: unknown = JSON.parse(await readTextWithinBudget(
-        response,
-        CONTROL_PLANE_UPSTREAM_BUDGET_MS,
-        CONTROL_PLANE_UPSTREAM_BUDGET_MS,
-        16_384,
-        signal
-      ));
+      const body: unknown = JSON.parse(
+        await readTextWithinBudget(
+          response,
+          CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+          CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+          16_384,
+          signal
+        )
+      );
       if (!response.ok) {
-        if (response.status === 400 && OAuthErrorSchema.safeParse(body).data?.error === 'invalid_grant') {
+        if (
+          response.status === 400 &&
+          OAuthErrorSchema.safeParse(body).data?.error === 'invalid_grant'
+        ) {
           throw new BotInferenceReconnectRequired();
         }
         throw unavailable();
@@ -110,11 +129,20 @@ export async function botInferenceAuthorization(input: {
       const claims = UtsAccessTokenClaimsSchema.parse(decodeJwt(token.access_token));
       if (
         token.scope !== scope ||
-        claims.iss !== issuer || claims.env !== environment || claims.aud !== KILO_GATEWAY_AUDIENCE ||
-        claims.scope !== scope || claims.sub !== subject || claims.org !== (organizationId ?? undefined) ||
-        claims.sid !== grantId || claims.target !== target || claims.workflow_grant !== true ||
-        claims.workflow_root !== undefined || claims.bot_user !== undefined ||
-        claims.act?.sub !== 'web' || claims.act.act !== undefined || claims.req !== 'web' ||
+        claims.iss !== issuer ||
+        claims.env !== environment ||
+        claims.aud !== KILO_GATEWAY_AUDIENCE ||
+        claims.scope !== scope ||
+        claims.sub !== subject ||
+        claims.org !== (organizationId ?? undefined) ||
+        claims.sid !== grantId ||
+        claims.target !== target ||
+        claims.workflow_grant !== true ||
+        claims.workflow_root !== undefined ||
+        claims.bot_user !== undefined ||
+        claims.act?.sub !== 'web' ||
+        claims.act.act !== undefined ||
+        claims.req !== 'web' ||
         claims.exp <= Date.now() / 1000 + refreshMarginSeconds
       ) {
         throw unavailable();
@@ -133,14 +161,18 @@ export async function botInferenceAuthorization(input: {
     baseURL,
     async fetch(input, init) {
       const request = new Request(input, init);
-      if (request.url !== `${baseURL}/chat/completions` || request.method !== 'POST') throw unavailable();
+      if (request.url !== `${baseURL}/chat/completions` || request.method !== 'POST')
+        throw unavailable();
       request.signal.throwIfAborted();
       if (held.expiresAt <= Date.now() / 1000 + refreshMarginSeconds) {
         renewal ??= exchange()
-          .then(token => { held = token; })
-          .finally(() => { renewal = undefined; });
-        await renewal;
-        request.signal.throwIfAborted();
+          .then(token => {
+            held = token;
+          })
+          .finally(() => {
+            renewal = undefined;
+          });
+        await untilAborted(renewal, request.signal);
       }
       request.headers.set('authorization', `Bearer ${held.value}`);
       return await fetch(request, { redirect: 'error', cache: 'no-store' });

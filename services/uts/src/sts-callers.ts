@@ -1,4 +1,4 @@
-import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import { STS_ISSUERS, STS_UTS_PAT_LOOKUP, type StsEnvironment } from '@kilocode/sts-contracts';
 import {
   UTS_ACCOUNT_AUDIENCE,
   UTS_ACCOUNT_CHECK_SCOPE,
@@ -107,6 +107,7 @@ const UTS_STS_SCOPES = [
     UTS_GUIDED_RESUME_SCOPE,
     UTS_APP_EVENTS_SCOPE,
     UTS_BOT_TOKEN_MINT_SCOPE,
+    STS_UTS_PAT_LOOKUP.scope,
   ]),
 ];
 
@@ -190,6 +191,7 @@ export function deployedStsCallers(
 ): {
   serviceTokens: ServiceTokenVerifier;
   botTokenCallers: ServiceTokenVerifier;
+  patLookupCallers: ServiceTokenVerifier;
   stsCallers: StsCallerVerifier | null;
 } {
   const workloads = STS_CALLER_WORKLOADS[config.environment];
@@ -223,6 +225,7 @@ export function deployedStsCallers(
       internalAdmission(config.environment, workload, routeScope, tokenScope, webAuthorityEnabled)
     ),
     botTokenCallers: serviceTokenCheck(() => true),
+    patLookupCallers: serviceTokenCheck((_, routeScope, tokenScope) => routeScope === tokenScope),
     // An environment that admits no exchange caller does not offer the exchange
     // (`unsupported_grant_type`, and no `token-exchange` in its metadata).
     stsCallers:

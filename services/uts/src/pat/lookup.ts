@@ -1,6 +1,6 @@
 import { PatHashSchema, type UtsPatLookupResult } from '@kilocode/uts-contracts';
 import { type WaitUntil, IdentityStoreError, withIdentityStore } from '../db/client';
-import { lookupPat } from '../db/lookups';
+import { type PatLookupTarget, lookupPat } from '../db/lookups';
 import type { Env } from '../env';
 import { hashOfHex } from './format';
 
@@ -78,11 +78,12 @@ export function patStoreBinding(env: Pick<Env, 'IDENTITY_STORE_PAT'>): PatStoreB
 /** Each lookup opens one connection through the PAT config and closes it in the background. */
 export function identityStorePatLookup(
   connectionString: string,
-  context: WaitUntil
+  context: WaitUntil,
+  target?: PatLookupTarget
 ): PatLookupStore {
   return hash =>
     withIdentityStore(connectionString, context, async store => {
-      const row = await lookupPat(store, hash);
+      const row = await lookupPat(store, hash, target);
       return row === null
         ? null
         : {
@@ -119,9 +120,10 @@ export async function lookupPatHash(
   limiter.nextLease += 1;
   limiter.leases.set(lease, now);
   let row: PatRow | null;
+  const deadline = Promise.withResolvers<typeof TIMED_OUT>();
+  const timer = setTimeout(() => deadline.resolve(TIMED_OUT), PAT_LOOKUP_DEADLINE_MS);
   try {
-    const deadline = scheduler.wait(PAT_LOOKUP_DEADLINE_MS).then((): typeof TIMED_OUT => TIMED_OUT);
-    const answer = await Promise.race([store(hashOfHex(hash)), deadline]);
+    const answer = await Promise.race([store(hashOfHex(hash)), deadline.promise]);
     if (answer === TIMED_OUT) {
       console.error(JSON.stringify({ event: 'uts.pat_lookup.timed_out' }));
       return { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
@@ -138,6 +140,7 @@ export async function lookupPatHash(
     );
     return { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
   } finally {
+    clearTimeout(timer);
     limiter.leases.delete(lease);
   }
   if (row === null) return { status: 'not_found' };

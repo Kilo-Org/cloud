@@ -579,7 +579,9 @@ export const userExportsRouter = createTRPCRouter({
     const result = await requestUserDataExportDownload({
       exportId: input.exportId,
       kiloUserId: ctx.user.id,
-      ...(subject === 'user' && ctx.scopedUtsBrowserSession === true ? { browserSession: ctx } : {}),
+      ...(subject === 'user' && ctx.scopedUtsBrowserSession === true
+        ? { browserSession: ctx }
+        : {}),
     });
     if (result.kind === 'unavailable') {
       // Signing failed, so no capability was handed out and the code stays usable.

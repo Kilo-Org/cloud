@@ -854,7 +854,9 @@ describe('user exports router guards and serialization', () => {
       expect(mockWorkerDownload).toHaveBeenCalledWith({
         exportId,
         kiloUserId: owner.id,
-        ...(subject === 'user' && scoped ? { browserSession: expect.objectContaining(session) } : {}),
+        ...(subject === 'user' && scoped
+          ? { browserSession: expect.objectContaining(session) }
+          : {}),
       });
     }
   );

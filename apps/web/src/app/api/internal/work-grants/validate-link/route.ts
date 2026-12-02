@@ -36,7 +36,9 @@ async function activeFinding(input: WorkGrantLink): Promise<boolean> {
     .where(
       and(
         eq(findings.id, input.target.slice('finding:'.length)),
-        input.org === null ? isNull(findings.owned_by_organization_id) : eq(findings.owned_by_organization_id, input.org),
+        input.org === null
+          ? isNull(findings.owned_by_organization_id)
+          : eq(findings.owned_by_organization_id, input.org),
         eq(findings.status, 'open'),
         sql`${queue.owned_by_organization_id} IS NOT DISTINCT FROM ${findings.owned_by_organization_id}`,
         sql`${queue.owned_by_user_id} IS NOT DISTINCT FROM ${findings.owned_by_user_id}`,
@@ -81,7 +83,9 @@ async function activeReview(input: WorkGrantLink): Promise<boolean> {
     .where(
       and(
         eq(attempts.id, attemptId),
-        input.org === null ? isNull(reviews.owned_by_organization_id) : eq(reviews.owned_by_organization_id, input.org),
+        input.org === null
+          ? isNull(reviews.owned_by_organization_id)
+          : eq(reviews.owned_by_organization_id, input.org),
         eq(reviews.trigger_source, 'webhook'),
         sql`"cloud_agent_code_reviews"."provider_repository_id" = ${repositoryId}`,
         eq(integrations.id, integrationId),
@@ -100,25 +104,32 @@ async function activeReview(input: WorkGrantLink): Promise<boolean> {
         eq(agent_configs.agent_type, 'code_review'),
         eq(agent_configs.is_enabled, true),
         sql`${agent_configs.runtime_state} -> 'uts_work_grants' ->> ${input.root} = ${input.grant_id}`,
-        notExists(db.select({ id: laterAttempt.id }).from(laterAttempt).where(and(
-          eq(laterAttempt.code_review_id, attempts.code_review_id),
-          gt(laterAttempt.attempt_number, attempts.attempt_number)
-        ))),
+        notExists(
+          db
+            .select({ id: laterAttempt.id })
+            .from(laterAttempt)
+            .where(
+              and(
+                eq(laterAttempt.code_review_id, attempts.code_review_id),
+                gt(laterAttempt.attempt_number, attempts.attempt_number)
+              )
+            )
+        ),
         input.scope === 'cloud-agent-next:review-session.resume'
           ? and(
-            eq(reviews.status, 'running'),
-            eq(attempts.status, 'running'),
-            isNotNull(attempts.session_id),
-            isNotNull(attempts.cli_session_id),
-            eq(attempts.session_id, reviews.session_id),
-            eq(attempts.cli_session_id, reviews.cli_session_id)
-          )
+              eq(reviews.status, 'running'),
+              eq(attempts.status, 'running'),
+              isNotNull(attempts.session_id),
+              isNotNull(attempts.cli_session_id),
+              eq(attempts.session_id, reviews.session_id),
+              eq(attempts.cli_session_id, reviews.cli_session_id)
+            )
           : and(
-            eq(reviews.status, 'queued'),
-            isNotNull(reviews.dispatch_reservation_id),
-            inArray(attempts.status, ['pending', 'queued']),
-            isNull(attempts.session_id)
-          )
+              eq(reviews.status, 'queued'),
+              isNotNull(reviews.dispatch_reservation_id),
+              inArray(attempts.status, ['pending', 'queued']),
+              isNull(attempts.session_id)
+            )
       )
     )
     .limit(1);

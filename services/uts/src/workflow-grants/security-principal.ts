@@ -13,7 +13,6 @@ import type { SecurityPrincipalResolver, WorkGrantLinkValidator } from './work-s
 
 export type PrincipalMintBinding = { mintTokens(request: MintRequest): Promise<MintResult> };
 
-
 async function requestWorkGrantWeb(
   binding: Partial<PrincipalMintBinding> | undefined,
   config: UtsConfig,
@@ -48,7 +47,12 @@ export function securityPrincipalResolver(
   return async input => {
     try {
       const response = await requestWorkGrantWeb(
-        binding, config, ctx, UTS_SECURITY_PRINCIPAL_PATH, UTS_SECURITY_PRINCIPAL_SCOPE, input
+        binding,
+        config,
+        ctx,
+        UTS_SECURITY_PRINCIPAL_PATH,
+        UTS_SECURITY_PRINCIPAL_SCOPE,
+        input
       );
       if (response === null) return { status: 'unavailable' };
       if (!response.ok) {
@@ -73,7 +77,12 @@ export function workGrantLinkValidator(
   return async input => {
     try {
       const response = await requestWorkGrantWeb(
-        binding, config, ctx, UTS_WORK_GRANT_LINK_PATH, UTS_WORK_GRANT_LINK_SCOPE, input
+        binding,
+        config,
+        ctx,
+        UTS_WORK_GRANT_LINK_PATH,
+        UTS_WORK_GRANT_LINK_SCOPE,
+        input
       );
       if (response === null) return 'unavailable';
       await response.body?.cancel();

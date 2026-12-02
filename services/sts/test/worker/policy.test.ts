@@ -1831,14 +1831,20 @@ describe('the shipped kilo-mcp policy', () => {
     ).toEqual(environment === 'production' ? [...WORKFLOW_EXCHANGE_WORKERS].sort() : []);
   });
 
-  it.each(STS_ENVIRONMENTS)('admits only automatic review and security for derivation in %s', environment => {
-    expect(
-      policyIndex.forEnvironment(environment)
-        .filter(policy => policy.scopes.includes('uts:work-grant.derive'))
-        .map(policy => policy.workload)
-        .sort()
-    ).toEqual(environment === 'production' ? ['kilo-code-review-worker', 'security-auto-analysis'] : []);
-  });
+  it.each(STS_ENVIRONMENTS)(
+    'admits only automatic review and security for derivation in %s',
+    environment => {
+      expect(
+        policyIndex
+          .forEnvironment(environment)
+          .filter(policy => policy.scopes.includes('uts:work-grant.derive'))
+          .map(policy => policy.workload)
+          .sort()
+      ).toEqual(
+        environment === 'production' ? ['kilo-code-review-worker', 'security-auto-analysis'] : []
+      );
+    }
+  );
 });
 
 describe('UTS account grants of the shipped web policy (D151)', () => {

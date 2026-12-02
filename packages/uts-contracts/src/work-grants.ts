@@ -17,6 +17,7 @@ export const UtsWorkGrantTargetSchema = z
   .max(512)
   .regex(/^[^\s\p{Cc}]+$/u);
 export const UtsFindingTargetSchema = z.templateLiteral(['finding:', z.uuid()]);
+export const UtsInstallationTargetSchema = z.templateLiteral(['installation:', z.uuid()]);
 export const UtsSecurityConfigTargetSchema = z.templateLiteral(['security-config:', z.uuid()]);
 export const UtsReviewInstallationTargetSchema = z.templateLiteral([
   'review-installation:',
@@ -42,7 +43,10 @@ const SecurityRunInput = z.strictObject({
 const ReviewRunInput = z.strictObject({
   grant_id: z.uuid(),
   target: UtsReviewAttemptTargetSchema,
-  scope: z.enum(['cloud-agent-next:review-session.start', 'cloud-agent-next:review-session.resume']),
+  scope: z.enum([
+    'cloud-agent-next:review-session.start',
+    'cloud-agent-next:review-session.resume',
+  ]),
 });
 export const WorkGrantDeriveSchema = z.union([SecurityRunInput, ReviewRunInput]);
 export const WorkGrantLinkSchema = z.union([

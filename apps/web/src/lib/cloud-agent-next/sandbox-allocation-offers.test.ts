@@ -34,7 +34,7 @@ const issuer = 'http://localhost:8800';
 const user = { id: 'synthetic-user' } as User;
 const sid = randomUUID();
 const handle = 'A'.repeat(43);
-const organizationId = '11111111-1111-4111-8111-111111111111';
+const organizationId = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
 const scope = 'cloud-agent-next:allocation-offers.read';
 let ctx: Parameters<typeof loadSandboxCapabilities>[0];
 const capabilities = {

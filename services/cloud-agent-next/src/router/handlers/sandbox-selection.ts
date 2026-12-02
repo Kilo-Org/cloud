@@ -42,7 +42,7 @@ export const getSandboxSelectionOptions = cloudAgentAllocationOffersReadProcedur
     if (input.kilocodeOrganizationId) {
       await assertOrganizationMembership(getPgDb(ctx.env), userId, input.kilocodeOrganizationId);
     }
-    const owner = { userId, orgId: input.kilocodeOrganizationId };
+    const owner = { userId, orgId: organizationId };
     const readiness = await resolveVercelSelectionReadiness(
       ctx.env,
       owner,

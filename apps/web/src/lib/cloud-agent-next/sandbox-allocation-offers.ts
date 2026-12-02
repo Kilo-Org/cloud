@@ -86,10 +86,11 @@ const utsOffersScopeMints = new WeakMap<Headers, Map<string, Promise<MintedOffer
 
 function mintUtsOffersScope(
   ctx: SandboxOffersContext,
-  organizationId: string
+  organizationId: string,
+  budget: AbortSignal
 ): Promise<MintedOffersScope> {
   const headers = ctx.headersList;
-  if (!headers) return mintUtsOffersScopeOnce(ctx, organizationId);
+  if (!headers) return mintUtsOffersScopeOnce(ctx, organizationId, budget);
   const key = `${organizationId}\n${ctx.webSessionId ?? ''}`;
   let mints = utsOffersScopeMints.get(headers);
   if (!mints) {
@@ -97,27 +98,29 @@ function mintUtsOffersScope(
     utsOffersScopeMints.set(headers, mints);
   }
   const requestMints = mints;
-  const cached = requestMints.get(key);
-  if (cached) return cached;
-  const pending = mintUtsOffersScopeOnce(ctx, organizationId).catch(error => {
-    requestMints.delete(key);
-    throw error;
-  });
-  requestMints.set(key, pending);
-  return pending;
+  let shared = requestMints.get(key);
+  if (!shared) {
+    shared = mintUtsOffersScopeOnce(ctx, organizationId, budget).catch(error => {
+      requestMints.delete(key);
+      throw error;
+    });
+    requestMints.set(key, shared);
+  }
+  // Every read keeps its own deadline even while it awaits another read's shared mint.
+  return untilAborted(shared, budget, unavailable);
 }
 
 /**
  * Mints the tenant's offers scope through the live browser session's own UTS grant. The scope
  * names the signed-in user and that tenant and nothing else; the claims below repeat that
- * binding before any request carries the token.
+ * binding before any request carries the token. Uses the caller's read budget.
  */
 async function mintUtsOffersScopeOnce(
   ctx: SandboxOffersContext,
-  organizationId: string
+  organizationId: string,
+  budget: AbortSignal
 ): Promise<MintedOffersScope> {
-  const timeout = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
-  if (timeout.aborted) throw unavailable();
+  if (budget.aborted) throw unavailable();
   const { headersList, webSessionId, webSessionPepper } = ctx;
   if (
     ctx.scopedUtsBrowserSession !== true ||
@@ -134,10 +137,10 @@ async function mintUtsOffersScopeOnce(
 
   const authority = await untilAborted(
     readBrowserAuthority(headersList.get('cookie'), NEXTAUTH_URL.startsWith('https://')),
-    timeout,
+    budget,
     unavailable
   );
-  if (timeout.aborted) throw unavailable();
+  if (budget.aborted) throw unavailable();
   if (authority.kind === 'unavailable') throw unavailable();
   if (
     authority.kind !== 'current' ||
@@ -155,10 +158,10 @@ async function mintUtsOffersScopeOnce(
       scope: ALLOCATION_OFFERS_SCOPE,
       org: organizationId,
     }),
-    timeout,
+    budget,
     unavailable
   );
-  if (timeout.aborted) throw unavailable();
+  if (budget.aborted) throw unavailable();
   if (minted.kind === 'invalid_session') throw staleSession();
   if (minted.kind !== 'ok') {
     // UTS refuses an organization the subject cannot act in; that is authorization, not an outage.
@@ -192,9 +195,10 @@ async function readUtsSandboxCapabilities(
   repositoryType: SandboxRepositoryType | undefined
 ): Promise<SandboxSelectionCapabilities> {
   const tenant = organizationId.toLowerCase();
-  const minted = await mintUtsOffersScope(ctx, tenant);
-  const timeout = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
-  if (timeout.aborted) throw unavailable();
+  const budget = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+  if (budget.aborted) throw unavailable();
+  const minted = await mintUtsOffersScope(ctx, tenant, budget);
+  if (budget.aborted) throw unavailable();
 
   const client = createTRPCUntypedClient({
     links: [
@@ -202,7 +206,7 @@ async function readUtsSandboxCapabilities(
         url: `${minted.origin}/trpc`,
         headers: { authorization: `Bearer ${minted.token}` },
         fetch: (url, init) => {
-          timeout.throwIfAborted();
+          budget.throwIfAborted();
           return fetch(url, { ...init, redirect: 'error', cache: 'no-store' });
         },
       }),
@@ -214,7 +218,7 @@ async function readUtsSandboxCapabilities(
   };
   let result: unknown;
   try {
-    result = await client.query('getSandboxSelectionOptions', input, { signal: timeout });
+    result = await client.query('getSandboxSelectionOptions', input, { signal: budget });
   } catch (error) {
     if (error instanceof TRPCClientError) {
       if (error.data?.code === 'UNAUTHORIZED') throw staleSession();

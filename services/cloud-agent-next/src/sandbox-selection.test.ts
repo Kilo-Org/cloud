@@ -629,7 +629,7 @@ describe('sandbox selection API', () => {
       request: new Request('http://localhost'),
     } as TRPCContext);
 
-  const organizationId = '11111111-1111-4111-8111-111111111111';
+  const organizationId = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
   const scopedCaller = (env: Env, tokenOrganizationId: string | undefined) =>
     appRouter.createCaller({
       env,
@@ -666,20 +666,29 @@ describe('sandbox selection API', () => {
     expect(assertOrganizationMembershipMock).not.toHaveBeenCalled();
   });
 
-  it('accepts an upper-case tenant id for the canonical bearer organization', async () => {
+  it('serves the canonical tenant offers for an upper-case request id', async () => {
     const env = {
       ...configured,
+      SANDBOX_SELECTION_IDS: organizationId,
       HYPERDRIVE: { connectionString: 'postgres://test' },
     } as unknown as Env;
+    const canonical = await caller(env).getSandboxSelectionOptions({
+      kilocodeOrganizationId: organizationId,
+    });
+    expect(canonical.enabled).toBe(true);
+    expect(availableOptions(canonical)).toContain(
+      getSandboxAllocationRequest('cloudflare-containers-standard-3')
+    );
+
     await expect(
       scopedCaller(env, organizationId).getSandboxSelectionOptions({
         kilocodeOrganizationId: organizationId.toUpperCase(),
       })
-    ).resolves.toBeDefined();
+    ).resolves.toEqual(canonical);
     expect(assertOrganizationMembershipMock).toHaveBeenCalledWith(
       expect.anything(),
       owner.userId,
-      organizationId.toUpperCase()
+      organizationId
     );
   });
 

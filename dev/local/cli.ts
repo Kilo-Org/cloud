@@ -461,7 +461,6 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
   const envLocalExists = fs.existsSync(envLocalPath);
   if (!envLocalExists) {
     console.warn('⚠ .env.local not found — worker secrets will use defaults.');
-    console.warn('  To sync from Vercel: vercel env pull .env.local');
   }
 
   // Always start core (always-on) groups; additional targets are merged in

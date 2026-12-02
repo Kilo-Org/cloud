@@ -38,6 +38,8 @@ export const UTS_BROWSER_SESSION_TICKET_PATH = '/account/browser-sessions/ticket
 export const BrowserSessionTicketSchema = TicketResponseSchema;
 export type BrowserSessionTicket = z.infer<typeof BrowserSessionTicketSchema>;
 
+export const UTS_BROWSER_SESSION_DEADLINE_PARAM = 'include_session_deadline';
+
 /** The recent-sign-in window of the Tier B credential gate. */
 export const UTS_BROWSER_REAUTH_MAX_AGE_SECONDS = 600;
 
@@ -201,11 +203,12 @@ export const BrowserSessionReadSchema = z
   .refine(ssoOnlyWithSso, SSO_RULE);
 export type BrowserSessionRead = z.infer<typeof BrowserSessionReadSchema>;
 
-/** `token` (200): one access token for one scope, no refresh members. */
+/** `token` (200) when `include_session_deadline=true`: the effective deadline is in Unix seconds. */
 export const BrowserSessionTokenSchema = z.strictObject({
   access_token: z.string().min(1),
   token_type: z.literal('Bearer'),
   expires_in: z.number().int().positive(),
+  session_deadline: EpochSeconds,
   scope: UtsScopeSchema,
 });
 export type BrowserSessionToken = z.infer<typeof BrowserSessionTokenSchema>;

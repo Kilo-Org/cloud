@@ -19,8 +19,6 @@ scripts/          CI and one-off scripts
 
 See [DEVELOPMENT.md](DEVELOPMENT.md) for the full local setup guide — prerequisites, database, environment variables, and common commands.
 
-For shared web env var additions or rotations, use `pnpm web:env set <VARIABLE>` rather than editing Vercel projects, tracked dotenv defaults, or 1Password separately.
-
 Quick start (assuming prerequisites are installed):
 
 ```bash
@@ -28,11 +26,13 @@ git clone git@github.com:Kilo-Org/cloud.git
 cd cloud
 nvm install && nvm use
 pnpm install
-vercel link --project kilocode-app && vercel env pull
+pnpm dev:setup-env
 docker compose -f dev/docker-compose.yml up -d
 pnpm drizzle migrate
 pnpm dev:start
 ```
+
+`pnpm dev:setup-env` writes the root `.env.local` that migrations read. Local secrets come from a future STS staging flow; until then, set the needed values there by hand.
 
 ## External resources
 

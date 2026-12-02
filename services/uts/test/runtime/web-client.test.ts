@@ -129,6 +129,7 @@ const minted = (scopes: string[], sessionOverrides: Partial<WebSession> = {}) =>
   const value = session(sessionOverrides);
   return {
     session: value,
+    mintTime: new Date(),
     subjectId: value.subject,
     orgId: null,
     orgRole: null,
@@ -411,8 +412,13 @@ describe('kilo-web code exchange', () => {
   it('answers the session and its handle, with tokens whose sid is the session id', async () => {
     const code = randomCredential();
     const verifier = randomCredential();
+    const issuedAt = now() * 1000;
     const sessions = fakeSessions({
-      exchangeCode: async () => ({ outcome: 'issued', ...minted(['uts:browser-session.read']) }),
+      exchangeCode: async () => ({
+        outcome: 'issued',
+        ...minted(['uts:browser-session.read']),
+        mintTime: new Date(issuedAt),
+      }),
     });
     const fields = {
       grant_type: 'authorization_code',
@@ -422,11 +428,13 @@ describe('kilo-web code exchange', () => {
     };
     const first = await call(
       formRequest('/token', { ...fields, ...(await assertionFields(TOKEN_URL)) }),
-      webDeps(sessions)
+      webDeps(sessions, { now: () => issuedAt + 1_200 })
     );
     expect(first.status).toBe(200);
     expect(first.headers.get('Cache-Control')).toBe('no-store');
     const body = BrowserSessionGrantSchema.parse(await first.json());
+    expect(body.expires_in).toBe(598);
+    expect(body.issued_tokens[0].expires_in).toBe(598);
     expect(body).toMatchObject({
       session_id: SESSION_ID,
       subject: SUBJECT,
@@ -718,10 +726,13 @@ describe('browser-session API', () => {
   });
 
   it('mints one token for one registered scope and its exact resource origin', async () => {
+    const mintedAt = now();
     const sessions = fakeSessions({
       mint: async () => ({
         outcome: 'issued',
         sessionId: SESSION_ID,
+        mintTime: new Date(mintedAt * 1000),
+        sessionDeadline: new Date((mintedAt + 30) * 1000 + 999),
         subjectId: SUBJECT,
         orgId: null,
         orgRole: null,
@@ -734,12 +745,19 @@ describe('browser-session API', () => {
     const ok = await call(
       formRequest(
         path('token'),
-        await fields('token', { scope: 'uts:browser-session.read', resource: ISSUER })
+        await fields('token', {
+          scope: 'uts:browser-session.read',
+          resource: ISSUER,
+          include_session_deadline: 'true',
+        })
       ),
-      webDeps(sessions)
+      webDeps(sessions, { now: () => mintedAt * 1000 })
     );
     const body = BrowserSessionTokenSchema.parse(await ok.json());
+    expect(body.session_deadline).toBe(mintedAt + 30);
+    expect(body.expires_in).toBe(30);
     expect(decodeJwt(body.access_token)).toMatchObject({
+      exp: mintedAt + 30,
       sid: SESSION_ID,
       scope: 'uts:browser-session.read',
     });
@@ -747,6 +765,18 @@ describe('browser-session API', () => {
       scope: 'uts:browser-session.read',
       stepUp: false,
     });
+
+    const legacy = await call(
+      formRequest(
+        path('token'),
+        await fields('token', { scope: 'uts:browser-session.read', resource: ISSUER })
+      ),
+      webDeps(sessions, { now: () => mintedAt * 1000 })
+    );
+    const oldResponse = BrowserSessionTokenSchema.omit({ session_deadline: true }).parse(
+      await legacy.json()
+    );
+    expect(decodeJwt(oldResponse.access_token).exp).toBe(mintedAt + 30);
 
     for (const [extra, error] of [
       [{ scope: 'kilo-api:profile.read', resource: 'http://localhost:3000' }, 'invalid_scope'],
@@ -767,7 +797,88 @@ describe('browser-session API', () => {
       );
       expect(await errorOf(refused)).toBe(error);
     }
-    expect(sessions.calls).toHaveLength(1);
+    expect(sessions.calls).toHaveLength(2);
+  });
+
+  it('refuses a session with no positive token lifetime before signing', async () => {
+    const mintedAt = now();
+    const scope = 'uts:browser-session.read';
+    const sessions = fakeSessions({
+      mint: async () => ({
+        ...minted([scope]),
+        outcome: 'issued',
+        sessionId: SESSION_ID,
+        mintTime: new Date(mintedAt * 1000),
+        sessionDeadline: new Date(mintedAt * 1000),
+      }),
+    });
+    const refused = await call(
+      formRequest(path('token'), await fields('token', { scope, resource: ISSUER })),
+      webDeps(sessions, {
+        now: () => mintedAt * 1000,
+        sign: async () => {
+          throw new Error('must not sign for an ended session');
+        },
+      })
+    );
+    expect(refused.status).toBe(401);
+    expect(await errorOf(refused)).toBe('invalid_session');
+  });
+
+  it.each([
+    { delayMs: 1_200, expected: 28 },
+    { delayMs: 30_000, expected: null },
+  ])('accounts for $delayMs ms spent signing', async ({ delayMs, expected }) => {
+    const mintedAt = now();
+    const scope = 'uts:browser-session.read';
+    const sessions = fakeSessions({
+      mint: async () => ({
+        ...minted([scope]),
+        outcome: 'issued',
+        sessionId: SESSION_ID,
+        mintTime: new Date(mintedAt * 1000),
+        sessionDeadline: new Date((mintedAt + 30) * 1000),
+      }),
+    });
+    let clockMs = mintedAt * 1000;
+    const web = webDeps(sessions, { now: () => clockMs });
+    const sign = web.sign;
+    web.sign = async (...args) => {
+      const signed = await sign(...args);
+      clockMs += delayMs;
+      return signed;
+    };
+    const response = await call(
+      formRequest(path('token'), await fields('token', { scope, resource: ISSUER })),
+      web
+    );
+    if (expected === null) {
+      expect(response.status).toBe(401);
+      expect(await errorOf(response)).toBe('invalid_session');
+    } else {
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ expires_in: expected });
+    }
+  });
+
+  it('refuses a token that expires between the mint check and the signer', async () => {
+    const signedAt = now();
+    const scope = 'uts:browser-session.read';
+    const sessions = fakeSessions({
+      mint: async () => ({
+        ...minted([scope]),
+        outcome: 'issued',
+        sessionId: SESSION_ID,
+        mintTime: new Date((signedAt - 30) * 1000),
+        sessionDeadline: new Date((signedAt - 1) * 1000),
+      }),
+    });
+    const response = await call(
+      formRequest(path('token'), await fields('token', { scope, resource: ISSUER })),
+      webDeps(sessions, { now: () => (signedAt - 5) * 1000 })
+    );
+    expect(response.status).toBe(401);
+    expect(await errorOf(response)).toBe('invalid_session');
   });
 
   it('mints one ticket for the scope’s fixed purpose and audience, with its typed resource', async () => {
@@ -943,6 +1054,8 @@ describe('browser-session API', () => {
       mint: async () => ({
         outcome: 'issued',
         sessionId: SESSION_ID,
+        mintTime: new Date(),
+        sessionDeadline: session().idleExpiresAt,
         subjectId: SUBJECT,
         orgId: org,
         orgRole: 'member',
@@ -953,7 +1066,10 @@ describe('browser-session API', () => {
       }),
     });
     const ok = await call(
-      formRequest(path('token'), await fields('token', { scope, resource, org })),
+      formRequest(
+        path('token'),
+        await fields('token', { scope, resource, org, include_session_deadline: 'true' })
+      ),
       webDeps(sessions)
     );
     const body = BrowserSessionTokenSchema.parse(await ok.json());
@@ -993,6 +1109,26 @@ describe('browser-session API', () => {
       expect(await errorOf(refused)).toBe('invalid_request');
     }
     expect(sessions.calls).toHaveLength(1);
+  });
+
+  it('refuses an organization on an account-only scope before minting', async () => {
+    const org = '6b1d2c3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e';
+    const sessions = fakeSessions({ mint: async () => ({ outcome: 'org_denied' }) });
+    const response = await call(
+      formRequest(
+        path('token'),
+        await fields('token', {
+          scope: 'session-ingest:instances.read',
+          resource: 'http://localhost:8821',
+          org,
+          include_session_deadline: 'true',
+        })
+      ),
+      webDeps(sessions)
+    );
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_scope');
+    expect(sessions.calls).toHaveLength(0);
   });
 
   it('answers 403 access_denied when the statement finds no membership that allows the scope', async () => {

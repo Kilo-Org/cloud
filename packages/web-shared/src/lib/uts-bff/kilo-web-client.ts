@@ -11,6 +11,7 @@ import {
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   type BrowserRecoveryBinding,
+  UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_BROWSER_SESSION_END_PATH,
   UTS_BROWSER_SESSION_READ_PATH,
   UTS_BROWSER_SESSION_READ_SCOPE,
@@ -18,6 +19,7 @@ import {
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_CLIENT_ASSERTION_TYPE,
   KILO_CHAT_USE_SCOPE,
+  SESSION_INGEST_INSTANCES_READ_SCOPE,
   type UTS_PATS_MANAGE_SCOPE,
   type UTS_BOT_KEYS_MANAGE_SCOPE,
   UTS_TOKEN_PATH,
@@ -110,13 +112,16 @@ type AccountTokenTarget =
       scope:
         | 'cloud-agent-next:sessions.read'
         | 'cloud-agent-next:pending-interactions.read'
+        | 'cloud-agent-next:worktrees.delete-sole-session'
         | 'session-ingest:sessions.read'
         | 'session-ingest:sessions.share';
       org?: never;
     }
   /** One tenant's allocation offers; the grant names that organization and only that one. */
   | { scope: 'cloud-agent-next:allocation-offers.read'; org: string }
-  | { scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE; org?: never };
+  | { scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE; org?: never }
+  /** The account-wide live instance roster, on the Session Ingest origin. */
+  | { scope: typeof SESSION_INGEST_INSTANCES_READ_SCOPE; org?: never };
 
 export type KiloWebClient = {
   signRecoveryRequest(input: {
@@ -137,6 +142,15 @@ export type KiloWebClient = {
   /** An account API bearer for server-to-server use only. */
   mintAccountToken(handle: string, target: AccountTokenTarget): Promise<KiloWebOutcome<string>>;
   /**
+   * The same mint, with the browser session deadline (Unix seconds) the issuer capped the
+   * access token at. `null` when the issuer does not send it yet.
+   */
+  mintAccountTokenWithDeadline(
+    handle: string,
+    target: AccountTokenTarget,
+    signal?: AbortSignal
+  ): Promise<KiloWebOutcome<{ token: string; sessionDeadline: number | null }>>;
+  /**
    * A 60-second single-use ticket for one service route. `resource` is the ticket's audience (the
    * route that redeems it); `resource_id` is the exact service object it opens.
    */
@@ -153,6 +167,8 @@ export type KiloWebClient = {
   /** Ends only this session (its `sid` goes to the revocation feed). Safe to repeat. */
   endSession(handle: string): Promise<KiloWebOutcome<null>>;
 };
+
+const BrowserMintResponseSchema = BrowserSessionTokenSchema.partial({ session_deadline: true });
 
 /** The clock-free order of a session's times, and its liveness by this server's clock. */
 function isUsableSession(session: BrowserSession): boolean {
@@ -210,6 +226,7 @@ export function createKiloWebClient(config: {
   const fetchImpl = config.fetch ?? fetch;
 
   async function readSigningKey(signal: AbortSignal): Promise<KiloWebOutcome<KiloWebSigningKey>> {
+    if (signal.aborted) return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
     const expired = Promise.withResolvers<'timeout'>();
     signal.addEventListener('abort', () => expired.resolve('timeout'), { once: true });
     let key: KiloWebSigningKeyAnswer | 'timeout';
@@ -234,101 +251,120 @@ export function createKiloWebClient(config: {
     path: string,
     fields: Record<string, string>,
     schema: z.ZodType<T>,
-    recovery?: BrowserRecoveryBinding
+    recovery?: BrowserRecoveryBinding,
+    outerSignal?: AbortSignal
   ): Promise<KiloWebOutcome<T>> {
-    // One budget covers the key read, signing, the request and the body.
-    const signal = AbortSignal.timeout(CALL_BUDGET_MS);
-    const key = await readSigningKey(signal);
-    if (key.kind !== 'ok') return key;
-    const url = `${config.issuer}${path}`;
-    let assertion: string;
-    try {
-      assertion = await signClientAssertion(key.value, url, recovery);
-    } catch {
-      return { kind: 'failed', reason: 'client_key_invalid', error: null, httpStatus: null };
-    }
+    // One budget covers the key read, signing, the request and the body. A caller's remaining
+    // budget tightens it.
+    const timeout = AbortSignal.timeout(CALL_BUDGET_MS);
+    const signal = outerSignal === undefined ? timeout : AbortSignal.any([timeout, outerSignal]);
+    if (signal.aborted) return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
 
-    let response: Response;
-    let text: string;
-    try {
-      response = await fetchImpl(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          Accept: 'application/json',
-        },
-        body: new URLSearchParams({
-          ...fields,
-          client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
-          client_assertion: assertion,
-        }),
-        redirect: 'manual',
-        cache: 'no-store',
-        signal,
-      });
-      if (response.status >= 300 && response.status < 400) {
-        void response.body?.cancel().catch(() => undefined);
-        return { kind: 'failed', reason: 'redirect', error: null, httpStatus: response.status };
+    const mint = async (): Promise<KiloWebOutcome<T>> => {
+      const key = await readSigningKey(signal);
+      if (key.kind !== 'ok') return key;
+      const url = `${config.issuer}${path}`;
+      let assertion: string;
+      try {
+        assertion = await signClientAssertion(key.value, url, recovery);
+      } catch {
+        return { kind: 'failed', reason: 'client_key_invalid', error: null, httpStatus: null };
       }
-      if (response.status === 429 || response.status === 503) {
-        void response.body?.cancel().catch(() => undefined);
-        const retryAfter = response.headers.get('Retry-After')?.trim() ?? '';
+
+      let response: Response;
+      let text: string;
+      try {
+        signal.throwIfAborted();
+        response = await fetchImpl(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Accept: 'application/json',
+          },
+          body: new URLSearchParams({
+            ...fields,
+            client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
+            client_assertion: assertion,
+          }),
+          redirect: 'manual',
+          cache: 'no-store',
+          signal,
+        });
+        if (response.status >= 300 && response.status < 400) {
+          void response.body?.cancel().catch(() => undefined);
+          return { kind: 'failed', reason: 'redirect', error: null, httpStatus: response.status };
+        }
+        if (response.status === 429 || response.status === 503) {
+          void response.body?.cancel().catch(() => undefined);
+          const retryAfter = response.headers.get('Retry-After')?.trim() ?? '';
+          return {
+            kind: 'retryable',
+            reason: response.status === 429 ? 'rate_limited' : 'unavailable',
+            retryAfterSeconds: SECONDS_PATTERN.test(retryAfter) ? Number(retryAfter) : null,
+          };
+        }
+        if (response.status >= 500) {
+          void response.body?.cancel().catch(() => undefined);
+          return {
+            kind: 'failed',
+            reason: 'upstream_error',
+            error: null,
+            httpStatus: response.status,
+          };
+        }
+        const body = await readBounded(response, MAX_RESPONSE_BYTES);
+        if (body === null) {
+          return {
+            kind: 'failed',
+            reason: 'malformed_response',
+            error: null,
+            httpStatus: response.status,
+          };
+        }
+        text = body;
+      } catch (error) {
         return {
           kind: 'retryable',
-          reason: response.status === 429 ? 'rate_limited' : 'unavailable',
-          retryAfterSeconds: SECONDS_PATTERN.test(retryAfter) ? Number(retryAfter) : null,
+          reason:
+            error instanceof DOMException && error.name === 'TimeoutError' ? 'timeout' : 'network',
+          retryAfterSeconds: null,
         };
       }
-      if (response.status >= 500) {
-        void response.body?.cancel().catch(() => undefined);
-        return {
-          kind: 'failed',
-          reason: 'upstream_error',
-          error: null,
-          httpStatus: response.status,
-        };
-      }
-      const body = await readBounded(response, MAX_RESPONSE_BYTES);
-      if (body === null) {
-        return {
-          kind: 'failed',
-          reason: 'malformed_response',
-          error: null,
-          httpStatus: response.status,
-        };
-      }
-      text = body;
-    } catch (error) {
-      return {
-        kind: 'retryable',
-        reason:
-          error instanceof DOMException && error.name === 'TimeoutError' ? 'timeout' : 'network',
-        retryAfterSeconds: null,
-      };
-    }
 
-    let json: unknown;
+      let json: unknown;
+      try {
+        json = JSON.parse(text);
+      } catch {
+        json = undefined;
+      }
+      const contentType = (response.headers.get('Content-Type') ?? '').split(';')[0].trim();
+      if (response.status !== 200) {
+        const error = OAuthErrorBodySchema.safeParse(json).data?.error ?? null;
+        if (error === 'invalid_session') return { kind: 'invalid_session' };
+        return { kind: 'failed', reason: 'refused', error, httpStatus: response.status };
+      }
+      // RFC 6749 section 5.1 and the contract: every answer is JSON and `no-store`.
+      const noStore = (response.headers.get('Cache-Control') ?? '')
+        .toLowerCase()
+        .split(',')
+        .some(directive => directive.trim() === 'no-store');
+      const parsed = schema.safeParse(json);
+      if (contentType.toLowerCase() !== 'application/json' || !noStore || !parsed.success) {
+        return { kind: 'failed', reason: 'malformed_response', error: null, httpStatus: 200 };
+      }
+      return { kind: 'ok', value: parsed.data };
+    };
+
+    // One budget covers the whole mint: a stalled key read or signing step cannot outlive it.
+    const expired = Promise.withResolvers<KiloWebOutcome<T>>();
+    const onAbort = () =>
+      expired.resolve({ kind: 'retryable', reason: 'timeout', retryAfterSeconds: null });
+    signal.addEventListener('abort', onAbort, { once: true });
     try {
-      json = JSON.parse(text);
-    } catch {
-      json = undefined;
+      return await Promise.race([mint(), expired.promise]);
+    } finally {
+      signal.removeEventListener('abort', onAbort);
     }
-    const contentType = (response.headers.get('Content-Type') ?? '').split(';')[0].trim();
-    if (response.status !== 200) {
-      const error = OAuthErrorBodySchema.safeParse(json).data?.error ?? null;
-      if (error === 'invalid_session') return { kind: 'invalid_session' };
-      return { kind: 'failed', reason: 'refused', error, httpStatus: response.status };
-    }
-    // RFC 6749 section 5.1 and the contract: every answer is JSON and `no-store`.
-    const noStore = (response.headers.get('Cache-Control') ?? '')
-      .toLowerCase()
-      .split(',')
-      .some(directive => directive.trim() === 'no-store');
-    const parsed = schema.safeParse(json);
-    if (contentType.toLowerCase() !== 'application/json' || !noStore || !parsed.success) {
-      return { kind: 'failed', reason: 'malformed_response', error: null, httpStatus: 200 };
-    }
-    return { kind: 'ok', value: parsed.data };
   }
 
   const malformed = <T>(): KiloWebOutcome<T> => ({
@@ -345,6 +381,62 @@ export function createKiloWebClient(config: {
     // A malformed handle names no session; it is never sent.
     return SessionHandleSchema.safeParse(handle).success ? run() : { kind: 'invalid_session' };
   }
+
+  const mintAccountTokenWithDeadline: KiloWebClient['mintAccountTokenWithDeadline'] = (
+    handle,
+    target,
+    outerSignal
+  ) =>
+    onHandle(handle, async () => {
+      let resource: string | null = config.issuer;
+      switch (target.scope) {
+        case KILO_CHAT_USE_SCOPE:
+          resource = resourceOriginOf(config.environment, KILO_CHAT_AUDIENCE);
+          break;
+        case 'cloud-agent-next:sessions.read':
+        case 'cloud-agent-next:pending-interactions.read':
+        case 'cloud-agent-next:worktrees.delete-sole-session':
+        case 'cloud-agent-next:allocation-offers.read':
+          resource = resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE);
+          break;
+        case 'session-ingest:sessions.read':
+        case 'session-ingest:sessions.share':
+          resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
+          break;
+        case USER_DATA_EXPORT_DOWNLOAD_SCOPE:
+          resource = resourceOriginOf(config.environment, USER_DATA_EXPORT_AUDIENCE);
+          break;
+        case SESSION_INGEST_INSTANCES_READ_SCOPE:
+          resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
+          break;
+      }
+      if (resource === null) {
+        return { kind: 'failed', reason: 'refused', error: 'invalid_target', httpStatus: null };
+      }
+      const answer = await call(
+        UTS_BROWSER_SESSION_TOKEN_PATH,
+        {
+          session_handle: handle,
+          [UTS_BROWSER_SESSION_DEADLINE_PARAM]: 'true',
+          scope: target.scope,
+          resource,
+          ...(target.org === undefined ? {} : { org: target.org }),
+        },
+        BrowserMintResponseSchema,
+        undefined,
+        outerSignal
+      );
+      if (answer.kind !== 'ok') return answer;
+      return answer.value.scope === target.scope
+        ? {
+            kind: 'ok',
+            value: {
+              token: answer.value.access_token,
+              sessionDeadline: answer.value.session_deadline ?? null,
+            },
+          }
+        : malformed();
+    });
 
   return {
     async signRecoveryRequest(input) {
@@ -407,10 +499,11 @@ export function createKiloWebClient(config: {
           UTS_BROWSER_SESSION_TOKEN_PATH,
           {
             session_handle: handle,
+            [UTS_BROWSER_SESSION_DEADLINE_PARAM]: 'true',
             scope: UTS_BROWSER_SESSION_READ_SCOPE,
             resource: config.issuer,
           },
-          BrowserSessionTokenSchema
+          BrowserMintResponseSchema
         );
         if (answer.kind !== 'ok') return answer;
         return answer.value.scope === UTS_BROWSER_SESSION_READ_SCOPE
@@ -418,44 +511,12 @@ export function createKiloWebClient(config: {
           : malformed();
       }),
 
-    mintAccountToken: (handle, target) =>
-      onHandle(handle, async () => {
-        let resource: string | null = config.issuer;
-        switch (target.scope) {
-          case KILO_CHAT_USE_SCOPE:
-            resource = resourceOriginOf(config.environment, KILO_CHAT_AUDIENCE);
-            break;
-          case 'cloud-agent-next:sessions.read':
-          case 'cloud-agent-next:pending-interactions.read':
-          case 'cloud-agent-next:allocation-offers.read':
-            resource = resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE);
-            break;
-          case 'session-ingest:sessions.read':
-          case 'session-ingest:sessions.share':
-            resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
-            break;
-          case USER_DATA_EXPORT_DOWNLOAD_SCOPE:
-            resource = resourceOriginOf(config.environment, USER_DATA_EXPORT_AUDIENCE);
-            break;
-        }
-        if (resource === null) {
-          return { kind: 'failed', reason: 'refused', error: 'invalid_target', httpStatus: null };
-        }
-        const answer = await call(
-          UTS_BROWSER_SESSION_TOKEN_PATH,
-          {
-            session_handle: handle,
-            scope: target.scope,
-            resource,
-            ...(target.org === undefined ? {} : { org: target.org }),
-          },
-          BrowserSessionTokenSchema
-        );
-        if (answer.kind !== 'ok') return answer;
-        return answer.value.scope === target.scope
-          ? { kind: 'ok', value: answer.value.access_token }
-          : malformed();
-      }),
+    mintAccountToken: async (handle, target) => {
+      const minted = await mintAccountTokenWithDeadline(handle, target);
+      return minted.kind === 'ok' ? { kind: 'ok', value: minted.value.token } : minted;
+    },
+
+    mintAccountTokenWithDeadline,
 
     mintAccountTicket: (handle, target) =>
       onHandle(handle, async () => {

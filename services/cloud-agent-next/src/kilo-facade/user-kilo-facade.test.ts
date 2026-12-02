@@ -42,6 +42,7 @@ vi.mock('cloudflare:workers', () => ({
 
 import type { KiloSdkStoredMessage } from '../session-ingest-binding';
 import type { Env } from '../types';
+import type { SandboxSessionV2 } from '../control-plane/session/session-do.js';
 import {
   handleKiloFacadeRequest,
   publicCloudAgentDirectory,
@@ -114,7 +115,7 @@ function mockPendingOwnershipRows(results: PendingOwnershipFixture[][]) {
   return { select, from, leftJoin, where, limit };
 }
 
-function envStub(): Env {
+function envStub(stop?: SandboxSessionV2['stop']): Env {
   return {
     SESSION_INGEST: {
       resolveCloudAgentRootSessionForKiloSession: vi.fn(),
@@ -124,7 +125,7 @@ function envStub(): Env {
     },
     SANDBOX_SESSION: {
       idFromName: vi.fn(() => 'sandbox-session-do-id'),
-      get: vi.fn(() => ({ getSessionHistorySource: vi.fn().mockResolvedValue('v1') })),
+      get: vi.fn(() => ({ getSessionHistorySource: vi.fn().mockResolvedValue('v1'), stop })),
     },
   } as unknown as Env;
 }
@@ -2370,6 +2371,29 @@ describe('handleKiloFacadeRequest', () => {
       env: expect.anything(),
       userId: 'usr_1',
       cloudAgentSessionId: firstWorkspaceSessionId,
+    });
+  });
+
+  it('returns a conflict when workspace preparation cannot be stopped yet', async () => {
+    const env = envStub(async () => ({ state: 'workspace-stop-retry' }));
+
+    const response = await handleKiloFacadeRequest({
+      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}/abort`, {
+        method: 'POST',
+      }),
+      env,
+      userId: 'user-1',
+      deps: {
+        resolveRootSessionForKiloSession: vi.fn(async () => ({
+          cloudAgentSessionId: firstWorkspaceSessionId,
+        })),
+      },
+    });
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({
+      error: 'KILO_WORKSPACE_STOP_RETRY_REQUIRED',
+      message: 'Could not stop workspace preparation. Try Stop again.',
     });
   });
 

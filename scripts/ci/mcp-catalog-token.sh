@@ -21,8 +21,10 @@ post() {
   printf '%s' "${response%$'\n'*}"
 }
 
+# Actions comparisons fold case. Match the raw selector here before any credential is sent.
+shopt -u nocasematch
 case ${MCP_CATALOG_MINT_AUTH:-} in
-  sts)
+  service-token)
     [[ -n ${ACTIONS_ID_TOKEN_REQUEST_URL:-} && -n ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-} ]] ||
       fail 'The catalog mint needs GitHub OIDC'
     oidc_response=$(printf 'Authorization: Bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" |
@@ -47,7 +49,7 @@ case ${MCP_CATALOG_MINT_AUTH:-} in
     [[ -n $bearer && $bearer != *$'\r'* && $bearer != *$'\n'* ]] ||
       fail 'The legacy catalog mint key is missing or invalid'
     ;;
-  *) fail 'MCP_CATALOG_MINT_AUTH must be sts or legacy' ;;
+  *) fail 'MCP_CATALOG_MINT_AUTH must be service-token or legacy' ;;
 esac
 
 response=$(post https://app.kilo.ai/api/internal/mcp-catalog/token '{}' "$bearer" 'Web catalog mint')

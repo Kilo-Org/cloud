@@ -190,7 +190,7 @@ function validate(workflow) {
   assert.match(mint.if, /steps\.sts-notes\.outcome == 'success'/);
   assert.equal(
     mint.env.MCP_CATALOG_MINT_AUTH,
-    "${{ vars.RELEASE_CATALOG_SECRET_SOURCE == 'service-token' && 'sts' || 'legacy' }}"
+    "${{ vars.RELEASE_CATALOG_SECRET_SOURCE == 'service-token' && vars.RELEASE_CATALOG_SECRET_SOURCE || 'legacy' }}"
   );
   assert.equal(mint.run, 'bash scripts/ci/mcp-catalog-token.sh');
   assert.match(notes.run, /env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL/);
@@ -1952,7 +1952,7 @@ test('the changelog history workflow rewrites through the mint and opens a PR', 
   );
   assert.equal(
     mint.env.MCP_CATALOG_MINT_AUTH,
-    "${{ vars.RELEASE_CATALOG_SECRET_SOURCE == 'service-token' && 'sts' || 'legacy' }}"
+    "${{ vars.RELEASE_CATALOG_SECRET_SOURCE == 'service-token' && vars.RELEASE_CATALOG_SECRET_SOURCE || 'legacy' }}"
   );
   assert.equal(mint.run, 'bash scripts/ci/mcp-catalog-token.sh');
 

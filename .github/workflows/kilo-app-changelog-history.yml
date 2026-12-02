@@ -50,7 +50,7 @@ jobs:
         id: mint
         continue-on-error: true
         env:
-          MCP_CATALOG_MINT_AUTH: ${{ vars.RELEASE_CATALOG_SECRET_SOURCE == 'service-token' && 'sts' || 'legacy' }}
+          MCP_CATALOG_MINT_AUTH: ${{ vars.RELEASE_CATALOG_SECRET_SOURCE == 'service-token' && vars.RELEASE_CATALOG_SECRET_SOURCE || 'legacy' }}
           MCP_CATALOG_TOKEN_SECRET: ${{ vars.RELEASE_CATALOG_SECRET_SOURCE != 'service-token' && (steps.sts-notes.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.RELEASE_CATALOG_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET)) || '' }}
         run: bash scripts/ci/mcp-catalog-token.sh
 

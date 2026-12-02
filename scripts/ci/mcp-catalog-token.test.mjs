@@ -62,14 +62,15 @@ if (url === 'https://oidc.example.test/issuer') {
 
 for (const [mode, fault, calls] of [
   ['legacy', '', ['web']],
-  ['sts', '', ['oidc', 'sts', 'web']],
-  ['sts', 'oidc-down', ['oidc']],
-  ['sts', 'invalid-oidc-output', ['oidc']],
-  ['sts', 'sts-down', ['oidc', 'sts']],
-  ['sts', 'denied', ['oidc', 'sts']],
-  ['sts', 'wrong-scope', ['oidc', 'sts']],
-  ['sts', 'web-denied', ['oidc', 'sts', 'web']],
-  ['sts', 'invalid-web-output', ['oidc', 'sts', 'web']],
+  ['service-token', '', ['oidc', 'sts', 'web']],
+  ['service-token', 'oidc-down', ['oidc']],
+  ['service-token', 'invalid-oidc-output', ['oidc']],
+  ['service-token', 'sts-down', ['oidc', 'sts']],
+  ['service-token', 'denied', ['oidc', 'sts']],
+  ['service-token', 'wrong-scope', ['oidc', 'sts']],
+  ['service-token', 'web-denied', ['oidc', 'sts', 'web']],
+  ['service-token', 'invalid-web-output', ['oidc', 'sts', 'web']],
+  ['Service-Token', 'invalid-selector', []],
 ]) {
   test(`catalog mint ${mode}: ${fault || 'success'}`, () => {
     const directory = mkdtempSync(join(tmpdir(), 'catalog-mint-'));
@@ -93,7 +94,7 @@ for (const [mode, fault, calls] of [
         },
       });
       assert.equal(result.status, fault ? 1 : 0);
-      assert.deepEqual(readFileSync(trace, 'utf8').trim().split('\n'), calls);
+      assert.equal(readFileSync(trace, 'utf8'), calls.map(stage => `${stage}\n`).join(''));
       assert.ok(
         !/never-log-response|fixture-legacy-key|fixture-oidc-request|injected/.test(result.stderr)
       );

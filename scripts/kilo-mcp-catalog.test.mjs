@@ -660,7 +660,7 @@ function validate(workflow) {
   );
   assert.equal(
     mergeMint.env.MCP_CATALOG_MINT_AUTH,
-    "${{ vars.CATALOG_MINT_SECRET_SOURCE == 'service-token' && 'sts' || 'legacy' }}"
+    "${{ vars.CATALOG_MINT_SECRET_SOURCE == 'service-token' && vars.CATALOG_MINT_SECRET_SOURCE || 'legacy' }}"
   );
   assert.equal(mergeMint.run, 'bash scripts/ci/mcp-catalog-token.sh');
   assert.equal(

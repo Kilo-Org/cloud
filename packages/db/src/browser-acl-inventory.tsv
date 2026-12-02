@@ -1637,4 +1637,4 @@ tools/i18n/check-catalogs.mjs	f7ad0c354eb750f241c85dd8133a9eeedd0ab3940fba65992e
 tools/oxlint/anti-slop/LICENSE	10ed33bf340d6d63dc0633dfc917a346b369b6aa41fe20734aefc6a3fb75ba17	none
 packages/web-shared/src/lib/uts-bff/web-authority-drain.ts	96e95434b698c934bc596c04b7519b9536194f2810941debc7d8fef21ccc148f	none
 apps/web/src/lib/user/web-authority-mailbox-http.test.ts	3dfaf890412f9b2f587f2745c62bf2413771875be09fa7f4b161e60e9c78650a	none
-scripts/ci/mcp-catalog-token.test.mjs	1c6d324d9bea1623b5fcc48fa0a26f5c25f48ce6fd1de51ec27491d41db44c5a	none
+scripts/ci/mcp-catalog-token.test.mjs	cbcbab3a099c61004fe072e2c3a05a9afc48b54c7d3cf41b772cd7505e9a04da	none

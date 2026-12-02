@@ -44,14 +44,19 @@ export async function loadMigrations(dir: string = MIGRATIONS_DIR): Promise<Migr
 }
 
 async function recordedChecksums(client: pg.Client): Promise<Map<string, string>> {
-  const { rows } = await client.query<{ present: boolean }>(
-    `SELECT pg_catalog.to_regclass('uts_migrations.applied') IS NOT NULL AS present`
-  );
-  if (!rows[0]?.present) return new Map();
-  const result = await client.query<{ name: string; checksum: string }>(
-    'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"'
-  );
-  return new Map(result.rows.map(row => [row.name, row.checksum]));
+  await client.query('BEGIN READ ONLY');
+  try {
+    const { rows } = await client.query<{ present: boolean }>(
+      `SELECT pg_catalog.to_regclass('uts_migrations.applied') IS NOT NULL AS present`
+    );
+    if (!rows[0]?.present) return new Map();
+    const result = await client.query<{ name: string; checksum: string }>(
+      'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"'
+    );
+    return new Map(result.rows.map(row => [row.name, row.checksum]));
+  } finally {
+    await client.query('ROLLBACK');
+  }
 }
 
 function appliedPrefixLength(
@@ -83,14 +88,15 @@ function appliedPrefixLength(
 export async function applyMigrations(
   client: pg.Client,
   migrations: readonly Migration[],
-  approvePending: (names: readonly string[]) => boolean = () => true
+  approvePending?: (names: readonly string[]) => boolean
 ): Promise<MigrationRun> {
   await client.query('SELECT pg_catalog.pg_advisory_lock($1)', [MIGRATION_LOCK_KEY]);
   try {
     const prefixLength = appliedPrefixLength(migrations, await recordedChecksums(client));
     const alreadyApplied = migrations.slice(0, prefixLength).map(({ name }) => name);
     const pending = migrations.slice(prefixLength);
-    if (!approvePending(pending.map(({ name }) => name)) || pending.length === 0) {
+    const approved = !approvePending || approvePending(pending.map(({ name }) => name));
+    if (!approved || pending.length === 0) {
       return { alreadyApplied, applied: [] };
     }
 

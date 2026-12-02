@@ -32,7 +32,7 @@ docker run --detach --pull never --network "$name" --name "$name" \
   "$image" -c ssl=on -c ssl_cert_file=/tls/server.crt -c ssl_key_file=/tls/server.key >/dev/null
 
 fixture_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name")
-# Route the two synthetic project names to the loopback-only test environment without disabling
+# Route the two synthetic project names to the isolated Docker fixture without disabling
 # TLS hostname verification or letting this test resolve any real host.
 cat >"$fixture/dns.cjs" <<'JS'
 require('node:dns').lookup = (name, options, callback) => {
@@ -102,12 +102,17 @@ refuses 'missing pin file' "$policy_error" /dev/null \
   run_gate "$fixture/missing.json" "$host" "$fixture/server.crt" "--expect=$expected" --apply
 refuses 'wrong host even on the same server' "$policy_error" /dev/null \
   run_gate "$fixture/target.json" "$other_host" "$fixture/server.crt" "--expect=$expected" --apply
+refuses 'wrong port' "$policy_error" /dev/null \
+  run_gate "$fixture/target.json" "$host:6543" "$fixture/server.crt" "--expect=$expected" --apply
 refuses 'wrong CA file digest' "$policy_error" /dev/null \
   run_gate "$fixture/target.json" "$host" "$fixture/unrelated.crt" "--expect=$expected" --apply
 refuses 'server certificate not signed by the pinned CA' "$tls_error" /dev/null \
   run_gate "$fixture/unrelated-ca.json" "$host" "$fixture/unrelated.crt" "--expect=$expected" --apply
 refuses 'server certificate does not cover the pinned hostname' "$tls_error" /dev/null \
   run_gate "$fixture/other-project.json" "$other_host" "$fixture/server.crt" "--expect=$expected" --apply
+reversed=$(tac "$fixture/names" | paste -sd,)
+refuses 'pending names in the wrong order' "$list_error" "$fixture/pending" \
+  gate "--expect=$reversed" --apply
 refuses 'unexpected pending migrations' "$list_error" "$fixture/pending" gate --expect= --apply
 
 gate "--expect=$expected" >"$fixture/stdout"

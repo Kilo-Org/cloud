@@ -88,6 +88,7 @@ async function pendingRootRevocation(input: z.infer<typeof WorkGrantRootRevokeSc
 
 function activeGitHubInstallation() {
   return and(
+    eq(integrations.github_connection_role, 'workflow'),
     isNull(integrations.github_disconnected_at),
     eq(installations.installation_id, integrations.platform_installation_id),
     eq(installations.lifecycle_state, 'active'),

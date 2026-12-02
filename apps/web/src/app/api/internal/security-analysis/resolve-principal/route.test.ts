@@ -139,6 +139,7 @@ beforeAll(async () => {
     platform_installation_id: providerInstallationId,
     github_installation_id: installationId,
     github_app_type: 'standard',
+    github_connection_role: 'workflow',
   });
   await db.insert(agent_configs).values(
     orgIds.map(owned_by_organization_id => ({

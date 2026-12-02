@@ -286,6 +286,7 @@ beforeAll(async () => {
         platform_installation_id: installationId,
         github_installation_id: githubInstallationId,
         github_app_type: 'standard',
+        github_connection_role: 'workflow',
         integration_status: 'active',
         repository_access: 'all',
       },
@@ -343,9 +344,8 @@ beforeAll(async () => {
   };
   // Load the webhook after Jest registers the stand-in for the forge adapter.
   const { fetchGitLabMergeRequest } = await import('@/lib/integrations/platforms/gitlab/adapter');
-  const { handleMergeRequestCodeReview } = await import(
-    '@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-handler'
-  );
+  const { handleMergeRequestCodeReview } =
+    await import('@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-handler');
   jest
     .mocked(fetchGitLabMergeRequest)
     .mockResolvedValue({ ...mr, sha: 'fixture-sha-gitlab-ingress', web_url: url });
@@ -631,6 +631,9 @@ it('requires an active integration, connection and installation', async () => {
     await db.update(integrations).set({ github_disconnected_at: now }).where(integration);
     await expectNotFound(githubResumed);
     await db.update(integrations).set({ github_disconnected_at: null }).where(integration);
+    await db.update(integrations).set({ github_connection_role: 'agent_only' }).where(integration);
+    await expectNotFound(githubResumed);
+    await db.update(integrations).set({ github_connection_role: 'workflow' }).where(integration);
     await db.update(installations).set({ lifecycle_state: 'suspended' }).where(installation);
     await expectNotFound(githubResumed);
     await db.update(installations).set({ lifecycle_state: 'active' }).where(installation);
@@ -641,7 +644,12 @@ it('requires an active integration, connection and installation', async () => {
   } finally {
     await db
       .update(integrations)
-      .set({ integration_status: 'active', auth_invalid_at: null, github_disconnected_at: null })
+      .set({
+        integration_status: 'active',
+        auth_invalid_at: null,
+        github_disconnected_at: null,
+        github_connection_role: 'workflow',
+      })
       .where(integration);
     await db
       .update(installations)

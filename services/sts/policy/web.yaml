@@ -91,8 +91,8 @@ environmentGrants:
       - POSTGRES_REPLICA_EU_URL
       - POSTGRES_REPLICA_EU_URL_2
       - UTS_KILO_WEB_CLIENT_KEY
-      - UTS_BROWSER_COHORT_KEY
       - GITLAB_PROJECT_WEBHOOK_SIGNING_KEY
+      - UTS_BROWSER_COHORT_KEY
   production:
     audiences:
       - bouncer

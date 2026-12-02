@@ -240,7 +240,16 @@ describe('polling endpoint short-circuit guard', () => {
       it('trusts cached DO state on STS failure without probing with the legacy credential', async () => {
         const getStatus = vi.fn().mockResolvedValue(runningStatus);
         const proxiedFn = vi.fn().mockResolvedValue(okPayload);
-        const getBundle = vi.fn().mockRejectedValue(new Error('STS unavailable'));
+        const getBundle = vi.fn().mockResolvedValue({
+          status: 'ok',
+          workload: 'kiloclaw',
+          environment: 'production',
+          etag: '"0123456789abcdef"',
+          stale: false,
+          fetchedAt: '2026-01-01T00:00:00.000Z',
+          secrets: {},
+          missing: ['FLY_API_TOKEN'],
+        });
         const env = Object.assign(envWith({ getStatus, [proxiedMethod]: proxiedFn }), {
           PROVIDER_SECRETS_SOURCE: 'sts',
           STS: { getBundle },

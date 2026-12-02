@@ -65,7 +65,8 @@ describe('readSessionSyncSecret', () => {
   });
 
   it('does not pin a too-short staging signing key before it rotates', async () => {
-    const get = vi.fn<() => Promise<string>>()
+    const get = vi
+      .fn<() => Promise<string>>()
       .mockResolvedValueOnce('short')
       .mockResolvedValueOnce('staging-signing-key');
     const env = { ENVIRONMENT: 'staging', SESSION_SYNC_SECRET: { get } };
@@ -80,7 +81,8 @@ describe('readSessionSyncSecret', () => {
   });
 
   it('reads a rotated staging internal key without waiting for isolate replacement', async () => {
-    const get = vi.fn<() => Promise<string>>()
+    const get = vi
+      .fn<() => Promise<string>>()
       .mockResolvedValueOnce('staging-one')
       .mockResolvedValueOnce('staging-two');
     const env = { ENVIRONMENT: 'staging', INTERNAL_API_SECRET_PROD: { get } };

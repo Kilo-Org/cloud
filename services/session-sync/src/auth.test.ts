@@ -168,10 +168,14 @@ describe('authorize', () => {
   it('reports a weak or missing grant secret as unavailable, not invalid', async () => {
     const token = await grant({}, { secret: 'short' });
     expect(
-      await errorCode(await authorize(dataRequest(token), env({ STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: 'short' }) })))
+      await errorCode(
+        await authorize(
+          dataRequest(token),
+          env({ STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: 'short' }) })
+        )
+      )
     ).toEqual({ status: 503, code: 'auth_unavailable' });
   });
-
 });
 
 describe('exchange', () => {

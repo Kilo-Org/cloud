@@ -56,7 +56,10 @@ export async function readSessionSyncSecret(
     const cached = localValues.get(value);
     if (cached !== undefined) return cached;
     const resolved = await value.get();
-    if (resolved !== '' && (minBytes === undefined || encoder.encode(resolved).length >= minBytes)) {
+    if (
+      resolved !== '' &&
+      (minBytes === undefined || encoder.encode(resolved).length >= minBytes)
+    ) {
       localValues.set(value, resolved);
     }
     return resolved;

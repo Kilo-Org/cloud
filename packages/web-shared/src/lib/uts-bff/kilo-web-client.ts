@@ -141,13 +141,14 @@ export type KiloWebClient = {
   /** An account API bearer for server-to-server use only. */
   mintAccountToken(handle: string, target: AccountTokenTarget): Promise<KiloWebOutcome<string>>;
   /**
-   * The same mint, with the browser session's own deadline: absent from the answer is a refusal.
-   * A caller that must not outlive the session compares the token's `exp` with it.
+   * The same mint, with the browser session deadline (Unix seconds) the issuer capped the
+   * access token at. `null` when the issuer does not send it yet.
    */
   mintAccountTokenWithDeadline(
     handle: string,
-    target: AccountTokenTarget
-  ): Promise<KiloWebOutcome<{ token: string; sessionDeadline: number }>>;
+    target: AccountTokenTarget,
+    signal?: AbortSignal
+  ): Promise<KiloWebOutcome<{ token: string; sessionDeadline: number | null }>>;
   /** Ends only this session (its `sid` goes to the revocation feed). Safe to repeat. */
   endSession(handle: string): Promise<KiloWebOutcome<null>>;
 };
@@ -234,10 +235,13 @@ export function createKiloWebClient(config: {
     path: string,
     fields: Record<string, string>,
     schema: z.ZodType<T>,
-    recovery?: BrowserRecoveryBinding
+    recovery?: BrowserRecoveryBinding,
+    outerSignal?: AbortSignal
   ): Promise<KiloWebOutcome<T>> {
-    // One budget covers the key read, signing, the request and the body.
-    const signal = AbortSignal.timeout(CALL_BUDGET_MS);
+    // One budget covers the key read, signing, the request and the body. A caller's remaining
+    // budget tightens it.
+    const timeout = AbortSignal.timeout(CALL_BUDGET_MS);
+    const signal = outerSignal === undefined ? timeout : AbortSignal.any([timeout, outerSignal]);
     const key = await readSigningKey(signal);
     if (key.kind !== 'ok') return key;
     const url = `${config.issuer}${path}`;
@@ -346,11 +350,12 @@ export function createKiloWebClient(config: {
     return SessionHandleSchema.safeParse(handle).success ? run() : { kind: 'invalid_session' };
   }
 
-  async function mintBrowserToken(
-    handle: string,
-    target: AccountTokenTarget
-  ): Promise<KiloWebOutcome<{ token: string; sessionDeadline: number | undefined }>> {
-    return onHandle(handle, async () => {
+  const mintAccountTokenWithDeadline: KiloWebClient['mintAccountTokenWithDeadline'] = (
+    handle,
+    target,
+    outerSignal
+  ) =>
+    onHandle(handle, async () => {
       let resource: string | null = config.issuer;
       switch (target.scope) {
         case KILO_CHAT_USE_SCOPE:
@@ -384,7 +389,9 @@ export function createKiloWebClient(config: {
           resource,
           ...(target.org === undefined ? {} : { org: target.org }),
         },
-        BrowserMintResponseSchema
+        BrowserMintResponseSchema,
+        undefined,
+        outerSignal
       );
       if (answer.kind !== 'ok') return answer;
       return answer.value.scope === target.scope
@@ -392,12 +399,11 @@ export function createKiloWebClient(config: {
             kind: 'ok',
             value: {
               token: answer.value.access_token,
-              sessionDeadline: answer.value.session_deadline,
+              sessionDeadline: answer.value.session_deadline ?? null,
             },
           }
         : malformed();
     });
-  }
 
   return {
     async signRecoveryRequest(input) {
@@ -473,20 +479,11 @@ export function createKiloWebClient(config: {
       }),
 
     mintAccountToken: async (handle, target) => {
-      const mint = await mintBrowserToken(handle, target);
-      return mint.kind === 'ok' ? { kind: 'ok', value: mint.value.token } : mint;
+      const minted = await mintAccountTokenWithDeadline(handle, target);
+      return minted.kind === 'ok' ? { kind: 'ok', value: minted.value.token } : minted;
     },
 
-    mintAccountTokenWithDeadline: async (handle, target) => {
-      const mint = await mintBrowserToken(handle, target);
-      if (mint.kind !== 'ok') return mint;
-      return mint.value.sessionDeadline === undefined
-        ? malformed()
-        : {
-            kind: 'ok',
-            value: { token: mint.value.token, sessionDeadline: mint.value.sessionDeadline },
-          };
-    },
+    mintAccountTokenWithDeadline,
 
     endSession: handle =>
       onHandle(handle, async () => {

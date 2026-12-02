@@ -96,6 +96,9 @@ export async function mintForgeAccountToken(
   });
   if (mint.kind === 'retryable') return { kind: 'retryable' };
   if (mint.kind !== 'ok') return { kind: 'refused' };
+  // An issuer that does not send the deadline cannot prove the token is session-bound.
+  if (mint.value.sessionDeadline === null) return { kind: 'refused' };
+  const sessionDeadline = mint.value.sessionDeadline;
 
   let claims: UtsAccessTokenClaims | undefined;
   try {
@@ -119,7 +122,7 @@ export async function mintForgeAccountToken(
     claims.bot_user !== undefined ||
     claims.iat > now + CLOCK_SKEW_SECONDS ||
     claims.exp <= now ||
-    claims.exp > mint.value.sessionDeadline
+    claims.exp > sessionDeadline
   ) {
     return { kind: 'refused' };
   }

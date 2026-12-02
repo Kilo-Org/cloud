@@ -168,6 +168,12 @@ it('refuses an ended session and a retryable mint', async () => {
 
 it('refuses a mint that carries no session deadline', async () => {
   mintAccountTokenWithDeadline.mockResolvedValueOnce({
+    kind: 'ok',
+    value: { token: minted.token, sessionDeadline: null },
+  });
+  await expect(mintForgeAccountToken(session, ORG)).resolves.toEqual({ kind: 'refused' });
+
+  mintAccountTokenWithDeadline.mockResolvedValueOnce({
     kind: 'failed',
     reason: 'malformed_response',
     error: null,

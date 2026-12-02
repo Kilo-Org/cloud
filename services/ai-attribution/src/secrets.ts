@@ -10,7 +10,12 @@ import {
  * environment suffix). Both values resolve from `/shared`; services/sts/policy/
  * kilo-ai-attribution.yaml grants both names.
  */
-export type AiAttributionSecretName = 'NEXTAUTH_SECRET' | 'AI_ATTRIBUTION_ADMIN_SECRET';
+const BINDINGS = {
+  NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
+  AI_ATTRIBUTION_ADMIN_SECRET: 'ADMIN_SECRET',
+} as const;
+
+export type AiAttributionSecretName = keyof typeof BINDINGS;
 
 type DevSecretBinding = string | { get(): Promise<string> };
 
@@ -49,7 +54,7 @@ export async function readAiAttributionSecret(
   ctx?: SecretsExecutionContext
 ): Promise<string> {
   if (env.ENVIRONMENT === 'development') {
-    const bindingName = name === 'AI_ATTRIBUTION_ADMIN_SECRET' ? 'ADMIN_SECRET' : name;
+    const bindingName = BINDINGS[name];
     const value = env[bindingName];
     if (value === undefined) throw new Error(`${bindingName} is not configured`);
     return typeof value === 'string' ? value : value.get();

@@ -240,15 +240,14 @@ No secret is in this repository.
 | `PAGES_KILO_EXCHANGE_SECRET` | Worker secret on `pages-dev` | Sign-in handoff with the web app |
 | `PAGES_DEV_AUTH_SECRET` | The web app's Vercel environment (`pnpm web:env set`) | The same value as `PAGES_KILO_EXCHANGE_SECRET` |
 
-`wrangler deploy` keeps the secrets already on the Worker. When the repository
-variable `PAGES_SECRETS_SOURCE` is exactly `sts` and the target is production,
-the deploy job first reads the four secrets from the `ci-deploy-pages-dev` STS
-bundle and writes them with `wrangler secret bulk`; a failed read or write stops
-the job before the upload. Left unset, the job neither reads nor writes them and
-keeps the bindings already on the Worker. `ci-deploy-pages-dev` is registered
-only until its policy grant and the Infisical rows land, so do not set the
-variable before then. Set or rotate one by hand with
-`wrangler secret put NAME --name pages-dev`.
+`wrangler deploy` keeps the secrets already on the Worker. On the STS deploy path (the `-sts`
+deploy job), when the repository variable `PAGES_SECRETS_SOURCE` is exactly `sts` and the target
+is production, the job first reads the four secrets from the `ci-deploy-pages-dev` STS bundle and
+writes them with `wrangler secret bulk`; a failed read or write stops the job before the upload.
+Left unset, or on the legacy-token path, the job neither reads nor writes them and keeps the
+bindings already on the Worker. `ci-deploy-pages-dev` is registered only until its policy grant
+and the Infisical rows land, so do not set the variable before then. Set or rotate one by hand
+with `wrangler secret put NAME --name pages-dev`.
 
 To rotate the exchange secret, set a new value in both places. Until both
 match, sign-in fails and nothing else changes.

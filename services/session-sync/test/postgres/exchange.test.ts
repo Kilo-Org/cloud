@@ -277,7 +277,7 @@ describe('UTS token exchange against the account database', () => {
     });
     return exchange(request(token, organizationID), {
       ...env,
-      NEXTAUTH_SECRET: undefined,
+      STS: stsBinding({ SESSION_SYNC_SECRET: GRANT_SECRET }),
       USER_BEARER_ACCEPT: 'legacy-and-uts',
       UTS_FEED: feed,
     });

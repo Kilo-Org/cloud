@@ -191,11 +191,10 @@ describe('authMiddleware', () => {
   it('preserves server errors from the secret provider without calling downstream', async () => {
     const { app, downstreamCalls } = buildApp();
     const token = await organizationToken({ audience: AI_ATTRIBUTION_AUDIENCE });
-    const env = {
-      STS: {
-        getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }),
-      },
-    } as Env;
+    const binding: Env['STS'] = {
+      getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }),
+    };
+    const env = { STS: binding } as Env;
 
     const response = await app.request(
       '/attributions/whoami',

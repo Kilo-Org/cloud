@@ -574,9 +574,11 @@ describe('response classes', () => {
 
   describe('WEB_INTERNAL_AUTH=sts', () => {
     // No config sets `sts`, so the generated `Env` types the flag as `legacy` alone.
-    type StsEnv = Omit<Env, 'WEB_INTERNAL_AUTH'> & {
+    type StsEnv = Omit<Env, 'WEB_INTERNAL_AUTH' | 'STS'> & {
       WEB_INTERNAL_AUTH?: string;
-      STS?: Env['STS'] & { mintTokens?(request: unknown): Promise<unknown> };
+      STS?: Pick<NonNullable<Env['STS']>, 'getBundle'> & {
+        mintTokens?(request: unknown): Promise<unknown>;
+      };
     };
     const minted: unknown[] = [];
     const fakeSts = {

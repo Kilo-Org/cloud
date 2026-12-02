@@ -136,7 +136,13 @@ export type PatProbeResponse = z.infer<typeof PatProbeResponseSchema>;
  */
 export const UTS_PAT_LOOKUP_ENTRYPOINT = 'PatLookup';
 
+/** HTTPS lookup for verifiers that cannot use the Worker binding. */
+export const UTS_PAT_LOOKUP_PATH = '/internal/pats/lookup';
+export const UTS_PAT_LOOKUP_SCOPE = 'uts:pats.lookup';
+
 export const PatHashSchema = z.string().regex(/^[0-9a-f]{64}$/);
+
+export const PatLookupRequestSchema = z.strictObject({ hash: PatHashSchema });
 
 /** What UTS holds for a live PAT: one audience and one scope; `expiresAt` in seconds. */
 export const UtsPatRecordSchema = z.strictObject({

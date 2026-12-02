@@ -10,6 +10,7 @@ import {
   UTS_GUIDED_RESUME_SCOPE,
   UTS_GUIDED_START_SCOPE,
   UTS_INTERNAL_WORKLOADS,
+  UTS_PAT_LOOKUP_SCOPE,
   UTS_SUBJECT_OPERATIONS,
   UTS_TOKEN_EXCHANGE_ACTOR,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
@@ -107,6 +108,7 @@ const UTS_STS_SCOPES = [
     UTS_GUIDED_RESUME_SCOPE,
     UTS_APP_EVENTS_SCOPE,
     UTS_BOT_TOKEN_MINT_SCOPE,
+    UTS_PAT_LOOKUP_SCOPE,
   ]),
 ];
 
@@ -190,6 +192,7 @@ export function deployedStsCallers(
 ): {
   serviceTokens: ServiceTokenVerifier;
   botTokenCallers: ServiceTokenVerifier;
+  patLookupCallers: ServiceTokenVerifier;
   stsCallers: StsCallerVerifier | null;
 } {
   const workloads = STS_CALLER_WORKLOADS[config.environment];
@@ -223,6 +226,7 @@ export function deployedStsCallers(
       internalAdmission(config.environment, workload, routeScope, tokenScope, webAuthorityEnabled)
     ),
     botTokenCallers: serviceTokenCheck(() => true),
+    patLookupCallers: serviceTokenCheck((_, routeScope, tokenScope) => routeScope === tokenScope),
     // An environment that admits no exchange caller does not offer the exchange
     // (`unsupported_grant_type`, and no `token-exchange` in its metadata).
     stsCallers:

@@ -18,6 +18,7 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
 import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
+import type * as KiloTokenSigningModule from '@/lib/auth/kilo-token-signing';
 import type { ForgeBrowserSession } from './forge-token-mint';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => {
@@ -25,14 +26,14 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
   return { ...actual, GIT_TOKEN_SERVICE_API_URL: 'https://git-token-service.example.test' };
 });
 
-jest.mock('./forge-token-mint', () => ({ mintForgeAccountToken: jest.fn() }));
+const mockMint = jest.fn();
+const mockSignLegacy = jest.fn(async () => 'legacy-bounded-token');
+jest.mock('./forge-token-mint', () => ({ mintForgeAccountToken: mockMint }));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
-  ...jest.requireActual('@/lib/auth/kilo-token-signing'),
-  generateBoundedInternalServiceToken: jest.fn(async () => 'legacy-bounded-token'),
+  ...jest.requireActual<typeof KiloTokenSigningModule>('@/lib/auth/kilo-token-signing'),
+  generateBoundedInternalServiceToken: mockSignLegacy,
 }));
 
-import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
-import { mintForgeAccountToken } from './forge-token-mint';
 import { primeBitbucketRepositoryCache } from './repository-cache';
 
 const WORKSPACE = {
@@ -55,9 +56,6 @@ const LIVE_REPOSITORY = {
   private: CACHED_REPOSITORY.private,
   defaultBranch: CACHED_REPOSITORY.default_branch,
 };
-
-const mint = jest.mocked(mintForgeAccountToken);
-const signLegacy = jest.mocked(generateBoundedInternalServiceToken);
 
 function session(userId: string): ForgeBrowserSession {
   return {
@@ -120,8 +118,8 @@ describe('Bitbucket repository cache UTS prime through the real client', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    mint.mockReset();
-    signLegacy.mockClear();
+    mockMint.mockReset();
+    mockSignLegacy.mockClear();
   });
 
   afterEach(async () => {
@@ -134,7 +132,7 @@ describe('Bitbucket repository cache UTS prime through the real client', () => {
   it('mints the organization scope and writes the prime through the real client', async () => {
     process.env.GIT_FORGE_TOKEN_ISSUER = 'uts';
     const integration = await insertOrganizationIntegration(user.id, organization.id);
-    mint.mockResolvedValue({ kind: 'issued', token: 'uts-token' });
+    mockMint.mockResolvedValue({ kind: 'issued', token: 'uts-token' });
     const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValue(listingResponse());
 
     await primeBitbucketRepositoryCache({
@@ -144,14 +142,14 @@ describe('Bitbucket repository cache UTS prime through the real client', () => {
       mint: session(user.id),
     });
 
-    expect(mint).toHaveBeenCalledWith(expect.objectContaining({ deferred: true }), organization.id);
+    expect(mockMint).toHaveBeenCalledWith(expect.objectContaining({ deferred: true }), organization.id);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] ?? [];
     expect(String(url)).toBe(
       'https://git-token-service.example.test/internal/bitbucket/repositories'
     );
     expect(init?.headers).toEqual(expect.objectContaining({ Authorization: 'Bearer uts-token' }));
-    expect(signLegacy).not.toHaveBeenCalled();
+    expect(mockSignLegacy).not.toHaveBeenCalled();
 
     const [updated] = await db
       .select({ repositories: platform_integrations.repositories })
@@ -163,7 +161,7 @@ describe('Bitbucket repository cache UTS prime through the real client', () => {
   it('skips a revoked session without a receiver call or legacy signing', async () => {
     process.env.GIT_FORGE_TOKEN_ISSUER = 'uts';
     const integration = await insertOrganizationIntegration(user.id, organization.id);
-    mint.mockResolvedValue({ kind: 'refused' });
+    mockMint.mockResolvedValue({ kind: 'refused' });
     const fetchMock = jest.spyOn(globalThis, 'fetch');
 
     await primeBitbucketRepositoryCache({
@@ -174,7 +172,7 @@ describe('Bitbucket repository cache UTS prime through the real client', () => {
     });
 
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(signLegacy).not.toHaveBeenCalled();
+    expect(mockSignLegacy).not.toHaveBeenCalled();
     const [unchanged] = await db
       .select({ repositories: platform_integrations.repositories })
       .from(platform_integrations)

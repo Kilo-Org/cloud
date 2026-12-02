@@ -27,7 +27,6 @@ const clientConfigurationDocument = z.strictObject({
   disable_telemetry: z.boolean().optional(),
   hide_session_dollar_values: z.boolean().optional(),
   disable_client_byok: z.boolean().optional(),
-  restrict_to_organization: z.boolean().optional(),
 });
 
 export const EffectiveNamedClientConfigurationSchema = z.strictObject({
@@ -74,6 +73,7 @@ const namedPolicyDraftFields = {
   id: z.uuid(),
   name: z.string().min(1).max(80),
   document: z.unknown(),
+  restrictToOrganization: z.boolean().optional(),
 };
 
 export const NamedPolicyDraftSchema = z.discriminatedUnion('type', [

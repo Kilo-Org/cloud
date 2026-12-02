@@ -1,4 +1,8 @@
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
+import {
+  createKiloChatEventServiceTokenResponse,
+  createKiloChatTokenResponse,
+} from '@/lib/kilo-chat/token';
 import { GET as getProfile } from '@/app/api/profile/route';
 import {
   ai_gateway_config,
@@ -6,6 +10,7 @@ import {
   organization_group_memberships,
   organization_groups,
   organization_memberships,
+  organization_named_policies,
   organizations,
   type User,
 } from '@kilocode/db/schema';
@@ -14,6 +19,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   createNamedOrganizationPolicy,
   setNamedOrganizationPolicyLink,
+  updateNamedOrganizationPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { and, eq, inArray } from 'drizzle-orm';
@@ -75,9 +81,15 @@ async function seed(
   kind: 'agent_permissions' | 'client_configuration',
   name: string,
   document: unknown,
-  id = organizationId
+  id = organizationId,
+  restrictToOrganization?: boolean
 ) {
-  const { result } = await createNamedOrganizationPolicy(adminAccess(id), { kind, name, document });
+  const { result } = await createNamedOrganizationPolicy(adminAccess(id), {
+    kind,
+    name,
+    document,
+    restrictToOrganization,
+  });
   return result.id;
 }
 
@@ -99,6 +111,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  jest.restoreAllMocks();
   if (originalGatewayConfig === null) {
     await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
   } else if (originalGatewayConfig !== undefined) {
@@ -355,16 +368,18 @@ test('does not classify Enterprise organizations as unmanaged when enrollment ca
 });
 
 test('locks only affected members of allowlisted organizations without changing the v1 policy document', async () => {
+  jest.replaceProperty(process, 'env', { ...process.env, KILO_ORG_LOCK_ENABLED: 'true' });
   await setAllowlist();
   const unlisted = await createOrganization();
   await addMember(member, unlisted);
-  const restrictive = await seed('client_configuration', 'Use an organization', {
-    restrict_to_organization: true,
-    disable_telemetry: true,
-  });
-  const neutral = await seed('client_configuration', 'No organization lock', {
-    restrict_to_organization: false,
-  });
+  const restrictive = await seed(
+    'client_configuration',
+    'Use an organization',
+    { disable_telemetry: true },
+    organizationId,
+    true
+  );
+  const neutral = await seed('client_configuration', 'No organization lock', {});
   const [{ id: groupId }] = await db
     .insert(organization_groups)
     .values({ organization_id: organizationId, name: 'Restricted group' })
@@ -395,11 +410,23 @@ test('locks only affected members of allowlisted organizations without changing 
   expect(await lockedOrganization(ownerToken)).toBeNull();
   const unlistedContext = await requestProfile({ token, organization: unlisted });
   expect(unlistedContext.status).toBe(200);
-  expect(await unlistedContext.json()).toMatchObject({
-    hasPersonalAccount: true,
+  const scopedProfile = await unlistedContext.json();
+  expect(scopedProfile.clientContext).toEqual({ status: 'locked_elsewhere' });
+  expect(scopedProfile.organizations).toEqual([
+    { id: unlisted, name: 'Permission policy route', role: 'member' },
+  ]);
+  const signedScope = await requestProfile({
+    token: await accountToken(member, unlisted),
+    organization: organizationId,
+  });
+  expect(signedScope.status).toBe(200);
+  expect((await signedScope.json()).clientContext).toEqual({ status: 'locked_elsewhere' });
+  const matchingScope = await requestProfile({ token: await accountToken(member, organizationId) });
+  expect(await matchingScope.json()).toMatchObject({
     clientContext: {
-      organizations: [{ id: unlisted, managed: false }],
+      status: 'available',
       lockedOrganizationId: organizationId,
+      lockedOrganization: { name: 'Permission policy route', status: 'available' },
     },
   });
 
@@ -410,9 +437,13 @@ test('locks only affected members of allowlisted organizations without changing 
   });
 
   await link({ type: 'default' }, 'client_configuration', restrictive);
-  const secondRestriction = await seed('client_configuration', 'Group lock', {
-    restrict_to_organization: true,
-  });
+  const secondRestriction = await seed(
+    'client_configuration',
+    'Group lock',
+    {},
+    organizationId,
+    true
+  );
   await link(group, 'client_configuration', secondRestriction);
   expect(await lockedOrganization()).toBe(organizationId);
   await link(group, 'client_configuration', neutral);
@@ -444,17 +475,13 @@ test('locks only affected members of allowlisted organizations without changing 
 });
 
 test('blocks opted-in profiles on conflicting locks even when one is outside the auth organization', async () => {
+  jest.replaceProperty(process, 'env', { ...process.env, KILO_ORG_LOCK_ENABLED: 'true' });
   const otherOrganization = await createOrganization();
   await addMember(owner, otherOrganization, 'owner');
   await addMember(member, otherOrganization);
   await setAllowlist([organizationId, otherOrganization]);
   for (const id of [organizationId, otherOrganization]) {
-    const policyId = await seed(
-      'client_configuration',
-      'Org lock',
-      { restrict_to_organization: true },
-      id
-    );
+    const policyId = await seed('client_configuration', 'Org lock', {}, id, true);
     await link({ type: 'default' }, 'client_configuration', policyId, id);
   }
 
@@ -465,8 +492,19 @@ test('blocks opted-in profiles on conflicting locks even when one is outside the
   expect(await conflict.json()).toEqual({
     code: 'ORGANIZATION_LOCK_CONFLICT',
     error:
-      'More than one organization restricts this account to exclusive use. Leave an organization or ask an org admin to remove its restriction.',
+      'More than one organization restricts this account to exclusive use. Ask an administrator of one of those organizations to remove the restriction or arrange your removal from the organization.',
   });
+  const fullConflict = await requestProfile({ token: await accountToken(member) });
+  expect(fullConflict.status).toBe(409);
+  const fullBody = await fullConflict.json();
+  expect(fullBody).not.toHaveProperty('user');
+  expect(fullBody.organizations).toHaveLength(2);
+  expect(fullBody.organizations).toEqual(
+    expect.arrayContaining([
+      { id: organizationId, name: 'Permission policy route' },
+      { id: otherOrganization, name: 'Permission policy route' },
+    ])
+  );
 
   const legacy = await requestProfile({ token, includeContext: false });
   expect(legacy.status).toBe(200);
@@ -488,6 +526,7 @@ test('blocks opted-in profiles on conflicting locks even when one is outside the
 });
 
 test('keeps a direct membership lock when the organization is omitted from the profile picker', async () => {
+  jest.replaceProperty(process, 'env', { ...process.env, KILO_ORG_LOCK_ENABLED: 'true' });
   const child = await createOrganization();
   await db
     .update(organizations)
@@ -495,24 +534,110 @@ test('keeps a direct membership lock when the organization is omitted from the p
     .where(eq(organizations.id, child));
   await addMember(member, child);
   await setAllowlist();
-  const policyId = await seed('client_configuration', 'Parent org lock', {
-    restrict_to_organization: true,
-  });
+  const policyId = await seed('client_configuration', 'Parent org lock', {}, organizationId, true);
   await link({ type: 'default' }, 'client_configuration', policyId);
 
-  const response = await requestProfile({ token: await accountToken(member) });
+  const token = await accountToken(member);
+  const response = await requestProfile({ token });
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({
     organizations: [{ id: child }],
     clientContext: {
       status: 'available',
       lockedOrganizationId: organizationId,
+      lockedOrganization: { name: 'Permission policy route', status: 'available' },
       organizations: expect.arrayContaining([
         { id: organizationId, managed: true },
         { id: child, managed: false },
       ]),
     },
   });
+  await db
+    .update(organizations)
+    .set({ free_trial_end_at: '2020-01-01T00:00:00.000Z' })
+    .where(eq(organizations.id, organizationId));
+  const blocked = await requestProfile({ token });
+  expect(blocked.status).toBe(200);
+  expect(await blocked.json()).toMatchObject({
+    organizations: [{ id: child }],
+    clientContext: {
+      status: 'available',
+      lockedOrganizationId: organizationId,
+      lockedOrganization: { name: 'Permission policy route', status: 'access_blocked' },
+    },
+  });
+});
+
+test('delegated Chat and Event credentials can still load plain profile but not the account-policy context', async () => {
+  for (const mint of [createKiloChatTokenResponse, createKiloChatEventServiceTokenResponse]) {
+    const { token } = await mint(member);
+    const plain = await requestProfile({ token, includeContext: false });
+    expect(plain.status).toBe(200);
+    expect(await plain.json()).not.toHaveProperty('clientContext');
+    const optedIn = await requestProfile({ token });
+    expect(optedIn.status).toBe(401);
+    expect(await optedIn.json()).not.toHaveProperty('clientContext');
+  }
+});
+
+test('lock rollout is default off and legacy policy edits cannot erase a stored lock', async () => {
+  await setAllowlist();
+  const token = await accountToken(member);
+  const name = 'Legacy-compatible lock';
+  const document = { disable_telemetry: true };
+  const env = jest.replaceProperty(process, 'env', { ...process.env, KILO_ORG_LOCK_ENABLED: '' });
+  await expect(
+    seed('client_configuration', name, document, organizationId, true)
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  env.replaceValue({ ...process.env, KILO_ORG_LOCK_ENABLED: 'true' });
+  const policyId = await seed('client_configuration', name, document, organizationId, true);
+  await link({ type: 'default' }, 'client_configuration', policyId);
+  const [row] = await db
+    .select()
+    .from(organization_named_policies)
+    .where(eq(organization_named_policies.id, policyId));
+  expect(row).toMatchObject({ restrict_to_organization: true, schema_version: 1 });
+  expect(row.document).toEqual(document);
+  const { result } = await updateNamedOrganizationPolicy(adminAccess(organizationId), policyId, {
+    document: { disable_telemetry: false },
+  });
+  expect(result).toMatchObject({
+    restrict_to_organization: true,
+    document: { disable_telemetry: false },
+  });
+  expect(await (await requestProfile({ token })).json()).toMatchObject({
+    clientContext: { lockedOrganizationId: organizationId },
+  });
+  env.replaceValue({ ...process.env, KILO_ORG_LOCK_ENABLED: '' });
+  await expect(
+    updateNamedOrganizationPolicy(adminAccess(organizationId), policyId, {
+      restrictToOrganization: false,
+    })
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  expect(await (await requestProfile({ token })).json()).toMatchObject({
+    clientContext: { lockedOrganizationId: null },
+  });
+  env.replaceValue({ ...process.env, KILO_ORG_LOCK_ENABLED: 'true' });
+  await updateNamedOrganizationPolicy(adminAccess(organizationId), policyId, {
+    restrictToOrganization: false,
+  });
+  expect(await (await requestProfile({ token })).json()).toMatchObject({
+    clientContext: { lockedOrganizationId: null },
+  });
+});
+
+test('does not authorize client context when an attached lock policy document fails validation', async () => {
+  jest.replaceProperty(process, 'env', { ...process.env, KILO_ORG_LOCK_ENABLED: 'true' });
+  await setAllowlist();
+  const policyId = await seed('client_configuration', 'Attached lock', {}, organizationId, true);
+  await link({ type: 'default' }, 'client_configuration', policyId);
+  await db
+    .update(organization_named_policies)
+    .set({ document: { disable_telemetry: 'true' } })
+    .where(eq(organization_named_policies.id, policyId));
+  const response = await requestProfile({ token: await accountToken(member) });
+  expect(response.status).toBe(200);
+  expect((await response.json()).clientContext).toEqual({ status: 'unavailable' });
 });
 
 test('rejects malformed, unknown, duplicate, and unexpected OS selectors with no ETag', async () => {

@@ -1,6 +1,10 @@
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getNamedPolicyClientContext } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.server';
 import {
   getProfileOrganizations,
+  isProfileOrganizationAccessBlocked,
+  profileOrganizationsFromRows,
+  readProfileOrganizationRows,
   type ProfileOrganization,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
@@ -9,18 +13,84 @@ import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { type NextRequest, NextResponse } from 'next/server';
 
 type ClientContext =
-  | { status: 'unavailable' }
-  | {
+  | { status: 'unavailable' | 'locked_elsewhere' }
+  | ({
       status: 'available';
-      lockedOrganizationId: string | null;
       organizations: { id: string; managed: boolean }[];
-    };
+    } & (
+      | { lockedOrganizationId: null }
+      | {
+          lockedOrganizationId: string;
+          lockedOrganization: { name: string; status: 'available' | 'access_blocked' };
+        }
+    ));
+
+type ClientProfile =
+  | { conflict: { id: string; name: string }[] }
+  | { organizations: ProfileOrganization[]; clientContext: ClientContext };
 
 const clientContextHeaders = { 'Cache-Control': 'private, no-store' };
+const profileOptions = { excludeAccessBlocked: true };
+
+async function getClientProfile(userId: string, organizationId?: string): Promise<ClientProfile> {
+  return db.transaction(
+    async tx => {
+      const rows = await readProfileOrganizationRows(userId, profileOptions, tx);
+      const { enrollment, lockedOrganizationIds } = await getNamedPolicyClientContext(
+        tx,
+        userId,
+        rows.map(({ organization }) => organization)
+      );
+      const lockedRows = rows.filter(({ organization }) =>
+        lockedOrganizationIds.has(organization.id)
+      );
+      if (lockedRows.length > 1) {
+        return {
+          conflict: organizationId
+            ? []
+            : lockedRows.map(({ organization: { id, name } }) => ({ id, name })),
+        };
+      }
+
+      const [locked] = lockedRows;
+      const now = new Date();
+      const organizations = profileOrganizationsFromRows(rows, profileOptions, now);
+      if (locked && organizationId && locked.organization.id !== organizationId) {
+        return { organizations, clientContext: { status: 'locked_elsewhere' } };
+      }
+
+      return {
+        organizations,
+        clientContext: {
+          status: 'available',
+          organizations: organizationId
+            ? enrollment.filter(org => org.id === organizationId)
+            : enrollment,
+          ...(locked
+            ? {
+                lockedOrganizationId: locked.organization.id,
+                lockedOrganization: {
+                  name: locked.organization.name,
+                  status: isProfileOrganizationAccessBlocked(locked, now)
+                    ? 'access_blocked'
+                    : 'available',
+                },
+              }
+            : { lockedOrganizationId: null }),
+        },
+      };
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' }
+  );
+}
 
 export async function GET(request: NextRequest): Promise<
   NextResponse<
-    | { error: string; code?: 'ORGANIZATION_LOCK_CONFLICT' }
+    | {
+        error: string;
+        code?: 'ORGANIZATION_LOCK_CONFLICT';
+        organizations?: { id: string; name: string }[];
+      }
     | {
         user: { id: string; email: string; name: string; image: string };
         organizations?: ProfileOrganization[];
@@ -31,49 +101,51 @@ export async function GET(request: NextRequest): Promise<
   >
 > {
   const includeClientContext = request.nextUrl.searchParams.get('client_context') === 'v1';
-  const { user, organizationId, authFailedResponse } = await getUserFromAuth({
+  const auth = await getUserFromAuth({
     adminOnly: false,
     requestHeaders: request.headers,
     uts: { scope: KILO_API_UTS_SCOPES.profileRead },
+    ...(includeClientContext && { accountPolicyCredential: true }),
   });
-  if (authFailedResponse) {
+  if (auth.authFailedResponse) {
     if (includeClientContext) {
-      authFailedResponse.headers.set('Cache-Control', clientContextHeaders['Cache-Control']);
+      auth.authFailedResponse.headers.set('Cache-Control', clientContextHeaders['Cache-Control']);
     }
-    return authFailedResponse;
+    return auth.authFailedResponse;
+  }
+  const { user } = auth;
+  if (includeClientContext && (user.is_bot || auth.scopedUtsBrowserSession)) {
+    return NextResponse.json(
+      { error: 'Access denied' },
+      { status: 403, headers: clientContextHeaders }
+    );
   }
 
-  let clientContext: ClientContext | undefined;
-  if (includeClientContext) {
-    try {
-      const { enrollment, lockedOrganizationIds } = await getNamedPolicyClientContext(user.id);
-      if (lockedOrganizationIds.length > 1) {
-        return NextResponse.json(
-          {
-            code: 'ORGANIZATION_LOCK_CONFLICT',
-            error:
-              'More than one organization restricts this account to exclusive use. Leave an organization or ask an org admin to remove its restriction.',
-          },
-          { status: 409, headers: clientContextHeaders }
-        );
-      }
-
-      clientContext = {
-        status: 'available',
-        lockedOrganizationId: lockedOrganizationIds[0] ?? null,
-        organizations: organizationId
-          ? enrollment.filter(org => org.id === organizationId.toLowerCase())
-          : enrollment,
-      };
-    } catch {
-      errorExceptInTest('Failed to resolve client account context');
-      clientContext = { status: 'unavailable' };
-    }
+  const organizationScope = includeClientContext ? auth.organizationId?.toLowerCase() : undefined;
+  const clientProfile = includeClientContext
+    ? await getClientProfile(user.id, organizationScope).catch(() => {
+        errorExceptInTest('Failed to resolve client account context');
+        return null;
+      })
+    : null;
+  if (clientProfile && 'conflict' in clientProfile) {
+    return NextResponse.json(
+      {
+        code: 'ORGANIZATION_LOCK_CONFLICT',
+        error:
+          'More than one organization restricts this account to exclusive use. Ask an administrator of one of those organizations to remove the restriction or arrange your removal from the organization.',
+        ...(clientProfile.conflict.length > 0 && { organizations: clientProfile.conflict }),
+      },
+      { status: 409, headers: clientContextHeaders }
+    );
   }
 
-  const profileOrganizations = await getProfileOrganizations(user.id, {
-    excludeAccessBlocked: true,
-  });
+  const organizations =
+    clientProfile?.organizations ?? (await getProfileOrganizations(user.id, profileOptions));
+  const profileOrganizations = organizationScope
+    ? organizations.filter(({ id }) => id === organizationScope)
+    : organizations;
+  const clientContext = clientProfile?.clientContext ?? { status: 'unavailable' as const };
 
   return NextResponse.json(
     {
@@ -86,7 +158,7 @@ export async function GET(request: NextRequest): Promise<
       organizations: profileOrganizations.length > 0 ? profileOrganizations : undefined,
       hasPersonalAccount: !user.personal_account_disabled,
       selectedOrganizationId: profileOrganizations[0]?.id,
-      ...(clientContext && { clientContext }),
+      ...(includeClientContext && { clientContext }),
     },
     includeClientContext ? { headers: clientContextHeaders } : undefined
   );

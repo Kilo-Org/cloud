@@ -187,7 +187,8 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
           kind,
           name: 'Exclusive organization access',
           schema_version: 1,
-          document: { restrict_to_organization: true },
+          document: {},
+          restrict_to_organization: true,
         });
         await tx.insert(organization_default_policy_links).values({
           organization_id: organizationId,

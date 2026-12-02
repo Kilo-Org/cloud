@@ -258,6 +258,15 @@ export async function getProfileOrganizations(
   userId: User['id'],
   options: GetProfileOrganizationsOptions = {}
 ): Promise<ProfileOrganization[]> {
+  const rows = await readProfileOrganizationRows(userId, options);
+  return profileOrganizationsFromRows(rows, options);
+}
+
+export async function readProfileOrganizationRows(
+  userId: User['id'],
+  options: GetProfileOrganizationsOptions,
+  fromDb: DrizzleConnection = db
+): Promise<ProfileOrganizationRow[]> {
   const { excludeAccessBlocked = false } = options;
 
   // Only add the subquery when the caller opts in to hiding "Access Blocked"
@@ -267,7 +276,7 @@ export async function getProfileOrganizations(
     ? latestSeatPurchaseStatusSql()
     : sql<OrganizationSeatsPurchase['subscription_status'] | null>`NULL`;
 
-  const results: ProfileOrganizationRow[] = await db
+  return await fromDb
     .select({
       organization: organizations,
       membership: organization_memberships,
@@ -288,25 +297,33 @@ export async function getProfileOrganizations(
       asc(organizations.created_at),
       asc(organizations.id)
     );
+}
 
+export function isProfileOrganizationAccessBlocked(
+  row: ProfileOrganizationRow,
+  now: Date
+): boolean {
+  return classifyOrganizationEntitlement({
+    organization: row.organization,
+    latestSeatPurchaseStatus: row.latestSeatPurchaseStatus,
+    now,
+  }).isTrialExpiredForEnforcement;
+}
+
+export function profileOrganizationsFromRows(
+  results: ProfileOrganizationRow[],
+  { excludeAccessBlocked = false }: GetProfileOrganizationsOptions,
+  now = new Date()
+): ProfileOrganization[] {
   const parentOrganizationIdsWithMembershipInAChild = new Set(
     results.flatMap(result =>
       result.organization.parent_organization_id ? [result.organization.parent_organization_id] : []
     )
   );
 
-  const now = new Date();
   return results
     .filter(result => !parentOrganizationIdsWithMembershipInAChild.has(result.organization.id))
-    .filter(result => {
-      if (!excludeAccessBlocked) return true;
-      const classification = classifyOrganizationEntitlement({
-        organization: result.organization,
-        latestSeatPurchaseStatus: result.latestSeatPurchaseStatus,
-        now,
-      });
-      return !classification.isTrialExpiredForEnforcement;
-    })
+    .filter(result => !excludeAccessBlocked || !isProfileOrganizationAccessBlocked(result, now))
     .map(result => ({
       id: result.organization.id,
       name: result.organization.name,

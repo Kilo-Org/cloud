@@ -156,7 +156,6 @@ async function createNamedPolicy(
         disable_telemetry: z.boolean().optional(),
         hide_session_dollar_values: z.boolean().optional(),
         disable_client_byok: z.boolean().optional(),
-        restrict_to_organization: z.boolean().optional(),
       })
       .strict()
       .parse(document);
@@ -165,7 +164,6 @@ async function createNamedPolicy(
       ['Disable telemetry', flags.disable_telemetry],
       ['Hide session costs', flags.hide_session_dollar_values],
       ['Disable client BYOK', flags.disable_client_byok],
-      ['Block other organizations and personal profiles', flags.restrict_to_organization],
     ] as const) {
       await drawer.getByRole('checkbox', { name: new RegExp(`^${label}`) }).setChecked(!!checked);
     }
@@ -338,6 +336,7 @@ permissionPolicyTest.describe('Enterprise organization lock API', () => {
 
   permissionPolicyTest(
     'reports organization locks only for opted-in profiles and recovers after clearing a lock',
+    { tag: '@permission-policy-write' },
     async ({ baseURL, permissionFixture }) => {
       permissionPolicyTest.setTimeout(90_000);
       if (!baseURL) throw new Error('Playwright baseURL is required.');
@@ -378,11 +377,14 @@ permissionPolicyTest.describe('Enterprise organization lock API', () => {
         clientContext: z.strictObject({
           status: z.literal('available'),
           lockedOrganizationId: z.uuid().nullable(),
+          lockedOrganization: z
+            .strictObject({ name: z.string(), status: z.enum(['available', 'access_blocked']) })
+            .optional(),
           organizations: z.array(z.strictObject({ id: z.uuid(), managed: z.boolean() })),
         }),
       });
       async function expectClientContext(
-        lockedOrganizationId: string | null,
+        lockedOrganization: typeof managed | null,
         bothManaged: boolean
       ) {
         const response = await getProfile('/api/profile?client_context=v1');
@@ -393,7 +395,15 @@ permissionPolicyTest.describe('Enterprise organization lock API', () => {
           isDeepStrictEqual(profile, plainProfile),
           'legacy profile fields are unchanged'
         ).toBe(true);
-        expect(clientContext.lockedOrganizationId).toBe(lockedOrganizationId);
+        expect(clientContext.lockedOrganizationId).toBe(lockedOrganization?.id ?? null);
+        if (lockedOrganization) {
+          expect(clientContext.lockedOrganization).toEqual({
+            name: lockedOrganization.name,
+            status: 'available',
+          });
+        } else {
+          expect(clientContext).not.toHaveProperty('lockedOrganization');
+        }
         expect(clientContext.organizations).toHaveLength(2);
         expect(clientContext.organizations).toEqual(
           expect.arrayContaining([
@@ -405,25 +415,27 @@ permissionPolicyTest.describe('Enterprise organization lock API', () => {
 
       const clearManagedLock = await permissionFixture.attachOrganizationLock(managed.id);
       const clearSecondLock = await permissionFixture.attachOrganizationLock(disabled.id);
-      await expectClientContext(managed.id, false);
+      await expectClientContext(managed, false);
       expect(isDeepStrictEqual(await readPlainProfile(), plainProfile)).toBe(true);
 
       await permissionFixture.allowPermissionPolicyForDisabledOrganization();
       const conflict = await getProfile('/api/profile?client_context=v1');
       expect(conflict.status).toBe(409);
       expect(conflict.headers.get('cache-control')).toBe('private, no-store');
-      expect(
-        isDeepStrictEqual(await conflict.json(), {
-          code: 'ORGANIZATION_LOCK_CONFLICT',
-          error:
-            'More than one organization restricts this account to exclusive use. Leave an organization or ask an org admin to remove its restriction.',
-        }),
-        'conflict contains only the public code and recovery message'
-      ).toBe(true);
+      const conflictingOrganizations = z
+        .strictObject({
+          code: z.literal('ORGANIZATION_LOCK_CONFLICT'),
+          error: z.literal(
+            'More than one organization restricts this account to exclusive use. Ask an administrator of one of those organizations to remove the restriction or arrange your removal from the organization.'
+          ),
+          organizations: z.array(z.strictObject({ id: z.uuid(), name: z.string() })).length(2),
+        })
+        .parse(await conflict.json()).organizations;
+      expect(conflictingOrganizations).toEqual(expect.arrayContaining([managed, disabled]));
       expect(isDeepStrictEqual(await readPlainProfile(), plainProfile)).toBe(true);
 
       await clearSecondLock();
-      await expectClientContext(managed.id, true);
+      await expectClientContext(managed, true);
       await clearManagedLock();
       await expectClientContext(null, true);
     }
@@ -1063,6 +1075,16 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
     async ({ browser, page, permissionFixture }) => {
       permissionPolicyTest.setTimeout(180_000);
       const { admin, billingManager, member, managed, model } = permissionFixture;
+      const lockCheckbox = (scope: Locator) =>
+        scope.getByRole('checkbox', {
+          name: 'Block other organizations and personal profiles',
+          exact: true,
+        });
+      const readClientConfiguration = async () =>
+        (await permissionFixture.readNamedPolicies()).find(
+          policy => policy.name === 'Client configuration'
+        );
+
       await signInAs(page, admin.email, groupsPath(managed));
       await expect(
         page.getByRole('link', { name: 'Groups / Policies', exact: true })
@@ -1095,33 +1117,31 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       await expect(
         drawer.getByRole('checkbox', { name: /^Disable client BYOK/ })
       ).not.toBeChecked();
-      await expect(
-        drawer.getByRole('checkbox', { name: /^Block other organizations and personal profiles/ })
-      ).not.toBeChecked();
+      await expect(lockCheckbox(drawer)).not.toBeChecked();
       await expect(drawer.getByText(/usage and diagnostic telemetry/)).toBeVisible();
       await expect(
         drawer.getByText(/cannot loosen the enforced permission settings/)
       ).toBeVisible();
       await drawer.getByRole('checkbox', { name: /^Hide session costs/ }).check();
+      await lockCheckbox(drawer).check();
       await button(drawer, 'Cancel').click();
       await expect(drawer).toHaveCount(0);
-      expect(
-        (await permissionFixture.readNamedPolicies()).find(
-          policy => policy.name === 'Client configuration'
-        )?.document
-      ).toEqual({ disable_auto_approve: true, disable_telemetry: true });
+      const unchanged = await readClientConfiguration();
+      expect(unchanged?.document).toEqual({ disable_auto_approve: true, disable_telemetry: true });
+      expect(unchanged?.restrict_to_organization).toBe(false);
       await button(page, 'Edit Client configuration').click();
       await drawer.getByRole('checkbox', { name: /^Hide session costs/ }).check();
       await drawer.getByRole('checkbox', { name: /^Disable client BYOK/ }).check();
-      await drawer
-        .getByRole('checkbox', { name: /^Block other organizations and personal profiles/ })
-        .check();
+      await lockCheckbox(drawer).check();
       await saveGroup(page);
-      expect(
-        (await permissionFixture.readNamedPolicies()).find(
-          policy => policy.name === 'Client configuration'
-        )?.document
-      ).toEqual({ disable_auto_approve: true, ...privacyDocument, restrict_to_organization: true });
+      const updated = await readClientConfiguration();
+      expect(updated?.document).toEqual({ disable_auto_approve: true, ...privacyDocument });
+      expect(updated?.restrict_to_organization).toBe(true);
+      await button(page, 'Edit Client configuration').click();
+      await expect(lockCheckbox(drawer)).toBeChecked();
+      await lockCheckbox(drawer).uncheck();
+      await saveGroup(page);
+      expect((await readClientConfiguration())?.restrict_to_organization).toBe(false);
 
       const groupName = 'Draft and save group';
       const revision = await permissionFixture.readRevision();
@@ -1257,6 +1277,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
           await (await openPolicyJson(editor)).fill(JSON.stringify(browserDocument));
         } else {
           await editor.getByRole('checkbox', { name: /^Disable telemetry/ }).check();
+          await lockCheckbox(editor).check();
           await editor.getByLabel('Name', { exact: true }).fill('Client configuration');
         }
         await button(editor, 'Apply').click();
@@ -1299,18 +1320,21 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       await button(groupDrawer, 'Configure client configuration policy').click();
       const config = activeDrawer(page);
       await expect(config.getByRole('checkbox', { name: /^Disable telemetry/ })).toBeChecked();
+      await expect(lockCheckbox(config)).toBeChecked();
       await config.getByLabel('Name', { exact: true }).fill('Client configuration 2');
       await button(config, 'Apply').click();
       await saveGroup(page);
       const savedPolicies = await permissionFixture.readNamedPolicies();
-      for (const [name, document] of [
-        ['Agent permissions 2', browserDocument],
-        ['Client configuration 2', telemetryDocument],
+      for (const [name, document, restrictToOrganization] of [
+        ['Agent permissions 2', browserDocument, false],
+        ['Client configuration 2', telemetryDocument, true],
       ] as const) {
         await expectPolicyAttachments(permissionFixture, name, [
           { type: 'group', groupId: saved.id },
         ]);
-        expect(savedPolicies.find(policy => policy.name === name)?.document).toEqual(document);
+        const policy = savedPolicies.find(policy => policy.name === name);
+        expect(policy?.document).toEqual(document);
+        expect(policy?.restrict_to_organization).toBe(restrictToOrganization);
       }
       expect(await permissionFixture.readRevision()).toBe(beforeDraftRevision + 1);
 

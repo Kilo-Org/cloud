@@ -762,15 +762,12 @@ describe('runGlanceableApprove', () => {
     expect(recordWaitingAsk).not.toHaveBeenCalled();
   });
 
-
-
   it('is retryable when the session read answers UNAUTHORIZED', async () => {
     readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
     getSessionQuery.mockRejectedValue(withCode('UNAUTHORIZED'));
     await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'retryable' });
     expect(recordWaitingAsk).not.toHaveBeenCalled();
   });
-
 
   it('is retryable when the scoped read is refused: an unauthenticated tap never proves the ask is gone', async () => {
     // The headless contexts have no app root, so the first tap after a cold
@@ -781,8 +778,6 @@ describe('runGlanceableApprove', () => {
     await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'retryable' });
     expect(recordWaitingAsk).not.toHaveBeenCalled();
   });
-
-
 });
 
 describe('refreshGlanceableSnapshot', () => {

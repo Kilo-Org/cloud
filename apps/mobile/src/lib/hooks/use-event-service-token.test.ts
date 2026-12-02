@@ -2,9 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { useEventServiceTokenGetter } from './use-event-service-token';
 
 const mocks = vi.hoisted(() => ({
-  mobileAccessToken: vi.fn(async (scope: string, origin: string, epoch: number) => {
-    return `${scope}|${origin}|${epoch}`;
-  }),
+  mobileAccessToken: vi.fn(
+    (scope: string, origin: string, epoch: number) => `${scope}|${origin}|${epoch}`
+  ),
 }));
 
 vi.mock('react', () => ({

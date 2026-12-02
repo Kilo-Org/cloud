@@ -18,8 +18,6 @@ export function unionTokens(records: readonly Set<string>[]): string[] {
   return [...merged];
 }
 
-export function _resetUnregisterSessionForTests(): void {}
-
 /**
  * Delete each token for the authenticated owner and drop every deleted token
  * from the given record sets. Returns the tokens whose delete failed, so the
@@ -30,6 +28,9 @@ export async function deleteActivityTokens(
   records: readonly Set<string>[],
   sessionId?: string
 ): Promise<string[]> {
+  if (tokens.length === 0) {
+    return [];
+  }
   const results = await Promise.all(
     tokens.map(async token => {
       try {

@@ -72,7 +72,6 @@ vi.mock('@/glanceable-ios/session-follow-restore', () => ({
 vi.mock('react-native', () => ({
   Platform: platformMock,
 }));
-// The unregister session gate reads the token owner, whose cold path imports the native store.
 vi.mock('expo-secure-store', () => ({
   getItemAsync: vi.fn().mockResolvedValue(null),
   setItemAsync: vi.fn(),
@@ -81,6 +80,7 @@ vi.mock('expo-secure-store', () => ({
 
 import { restoreFollowedSessionCards } from '@/glanceable-ios/session-follow-restore';
 import { bumpAuthEpoch, currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setManagedAuthOwner } from '@/lib/auth/managed-owner';
 import { setActiveToken, setSignOutTeardownActive } from '@/lib/auth/token-owner';
 
 import {
@@ -275,11 +275,7 @@ describe('delivery registerTokens', () => {
         return Promise.resolve();
       },
     });
-    // The device's active user id still names the account being torn down.
-    const secureStore = await import('expo-secure-store');
-    vi.mocked(secureStore.getItemAsync).mockImplementation((key: string) =>
-      Promise.resolve(key === 'active-user-id' ? 'u1' : null)
-    );
+    setManagedAuthOwner({ kind: 'account', userId: 'u1', epoch: currentAuthEpoch() });
     // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
     _setGetDevicePushTokenForTests(() => Promise.resolve('android-token-now'));
     getGlanceableDelivery().registerTokens(snapshot(), null, 'u1');
@@ -337,11 +333,7 @@ describe('delivery registerTokens', () => {
         return Promise.resolve();
       },
     });
-    // The device's active user id still names the account being torn down.
-    const secureStore = await import('expo-secure-store');
-    vi.mocked(secureStore.getItemAsync).mockImplementation((key: string) =>
-      Promise.resolve(key === 'active-user-id' ? 'u1' : null)
-    );
+    setManagedAuthOwner({ kind: 'account', userId: 'u1', epoch: currentAuthEpoch() });
     // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
     _setGetDevicePushTokenForTests(() => Promise.resolve('android-token-now'));
     getGlanceableDelivery().registerTokens(snapshot(), null, 'u1');
@@ -414,7 +406,6 @@ describe('delivery registerTokens', () => {
       token: 'android-token-1',
     });
   });
-
 
   it('retries the unregister after the managed link refuses a credential', async () => {
     const rows = trackRemoteTokens();

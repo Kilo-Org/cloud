@@ -28,7 +28,10 @@ export async function addUtsAttestation(
   );
   if (Platform.OS === 'android') {
     params.set(UTS_ATTESTATION_PARAMS.type, 'play_integrity');
-    params.set(UTS_ATTESTATION_PARAMS.proof, await requestPlayIntegrityToken(challenge));
+    const proof = config.localAndroidAttestation
+      ? `uts-dev-android.${challenge}`
+      : await requestPlayIntegrityToken(challenge);
+    params.set(UTS_ATTESTATION_PARAMS.proof, proof);
     return 'other';
   }
   if (Platform.OS !== 'ios' || !AppIntegrity.isSupported) {

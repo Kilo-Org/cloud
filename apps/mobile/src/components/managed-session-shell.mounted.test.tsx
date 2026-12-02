@@ -24,6 +24,10 @@ vi.mock('@/components/hosted-feature-unavailable', () => ({
 vi.mock('@/components/agents/user-web-connection-provider', () => ({
   UserWebConnectionProvider: ({ children }: { children: ReactNode }) => children,
 }));
+vi.mock('@/components/event-service-provider', () => ({
+  EventServiceProvider: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock('@/lib/glanceable/mount', () => ({ GlanceablePublisherMount: () => null }));
 vi.mock('@/lib/auth/auth-context', () => ({
   useAuth: () => ({ utsUserId: 'fixture-user', isSigningOut: false }),
 }));

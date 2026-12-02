@@ -26,7 +26,7 @@ export type ActiveTokenSnapshot = {
 };
 
 /** The expiry as a number, or null when it is unknown or absent. */
-export function expiryAtMs(expiry: TokenExpiry): number | null {
+function expiryAtMs(expiry: TokenExpiry): number | null {
   return expiry.kind === 'known' ? expiry.atMs : null;
 }
 

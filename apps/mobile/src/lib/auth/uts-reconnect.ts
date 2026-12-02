@@ -40,6 +40,12 @@ function accountClient(origin: string, token: string) {
   });
 }
 
+export function createDeliveryRetirementClient(token: string) {
+  const { lookupDeliveryRegistrations, unregisterActivityToken, unregisterPushToken } =
+    accountClient(WEB_BASE_URL, token).user;
+  return { lookupDeliveryRegistrations, unregisterActivityToken, unregisterPushToken };
+}
+
 async function verifiedUserId(
   client: TRPCClient<MobileRouter>,
   signal: AbortSignal
@@ -66,6 +72,9 @@ export async function verifyReconnectAccount(
   incumbentUserId: string | null,
   signal: AbortSignal
 ): Promise<string> {
+  if (!incumbentUserId) {
+    throw new MobileUtsError('account_mismatch');
+  }
   const profileToken = candidate.tokens.get(PROFILE_SCOPE);
   if (!profileToken) {
     throw new MobileUtsError('invalid_response');
@@ -75,7 +84,7 @@ export async function verifyReconnectAccount(
   if (candidateUserId !== candidate.subject.userId) {
     throw new MobileUtsError('invalid_response');
   }
-  if (incumbentUserId !== null && candidateUserId !== incumbentUserId) {
+  if (candidateUserId !== incumbentUserId) {
     throw new MobileUtsError('account_mismatch');
   }
   return candidateUserId;

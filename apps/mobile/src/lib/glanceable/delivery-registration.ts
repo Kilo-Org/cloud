@@ -5,14 +5,13 @@ import { addPushToStartTokenListener } from 'expo-widgets';
 
 import { getActiveAgentsLiveActivity } from '@/glanceable-ios/active-agents-live-activity';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { getManagedAuthOwner } from '@/lib/auth/managed-owner';
 import { unregisterActivityTokensAndTombstone } from '@/lib/auth/logout-cleanup';
 import {
   attemptLogoutReconciliation,
   awaitLogoutReconciliationSettled,
   hasPendingActivityUnregister,
 } from '@/lib/auth/logout-reconciliation';
-import { readStoredValueSafe } from '@/lib/auth/secure-store-value';
-import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
 import { trpcClient } from '@/lib/trpc';
 
 import {
@@ -50,11 +49,7 @@ import {
   rememberActivityRecovery,
   retireReconnectActivityTokens,
 } from './reconnect-activity-retirement';
-import {
-  _resetUnregisterSessionForTests,
-  deleteActivityTokens,
-  unionTokens,
-} from './unregister-session';
+import { deleteActivityTokens, unionTokens } from './unregister-session';
 import { canRegisterActivityTokenKind } from './live-activity-switch';
 import {
   type GlanceableActivity,
@@ -203,15 +198,9 @@ async function registerAndroidToken(target: Registration): Promise<void> {
   }
 }
 
-/**
- * The account whose delivery records this teardown retires. The device's active
- * user id still names the leaving account while the teardown runs (it is
- * deleted later in the same sign-out); a keychain that cannot answer leaves the
- * identities alone rather than attributing them to the wrong account.
- */
-async function readRetiringAccount(): Promise<SessionTokenAccount | null> {
-  const userId = await readStoredValueSafe(ACTIVE_USER_ID_KEY);
-  return userId === null || userId.length === 0 ? null : { userId };
+function retiringAccountFromSession(): SessionTokenAccount | null {
+  const owner = getManagedAuthOwner();
+  return owner.kind === 'account' ? { userId: owner.userId } : null;
 }
 
 const delivery: GlanceableDelivery = {
@@ -243,6 +232,7 @@ const delivery: GlanceableDelivery = {
   },
 
   async unregisterTokens(lifetime, activityToken, reconnect) {
+    const authEpoch = currentAuthEpoch();
     if (lifetime === 'session') {
       // A session card end retires its own token only; the aggregate card keeps its registration.
       return unregisterSessionActivityToken(activityToken);
@@ -281,6 +271,9 @@ const delivery: GlanceableDelivery = {
       if (recovery) {
         assertActivityRetirementCurrent(recovery.attempt);
       }
+      if (!isCurrentAuthEpoch(authEpoch)) {
+        return { ok: true, tokens: [] };
+      }
       const capturedToken = await nativeToken;
       if (capturedToken) {
         activityTokens.add(capturedToken);
@@ -300,7 +293,7 @@ const delivery: GlanceableDelivery = {
          deleted with this account's credentials, and its identities must stay
          able to name them. An account the keychain cannot name leaves every
          identity alone, for a teardown that can. */
-      const retiringAccount = includeScope ? (reconnect ?? (await readRetiringAccount())) : null;
+      const retiringAccount = includeScope ? (reconnect ?? retiringAccountFromSession()) : null;
       const recorded =
         retiringAccount === null ? [] : await readSessionTokenIdentitiesForScope(retiringAccount);
       const tokens = unionTokens(
@@ -310,6 +303,9 @@ const delivery: GlanceableDelivery = {
       );
       if (recovery) {
         await retireReconnectActivityTokens(tokens, recovery.attempt, recovery.dispatched);
+        return { ok: true, tokens: [] };
+      }
+      if (!isCurrentAuthEpoch(authEpoch)) {
         return { ok: true, tokens: [] };
       }
       const failed = await deleteActivityTokens(tokens, records);
@@ -384,7 +380,6 @@ export function _resetDeliveryRegistrationForTests(): void {
   _resetAndroidSessionTokensForTests();
   _resetSessionTokenIdentityForTests();
   resetTokenMutationQueue();
-  _resetUnregisterSessionForTests();
   if (Platform.OS === 'ios') {
     observePushToStart(null);
   }

@@ -646,7 +646,7 @@ apps/web/src/routers/byok-router.ts	ecc628878e67ec990118cbfc30389c04fc04d1b3d6ce
 apps/web/src/routers/claude-billing-router.test.ts	0922073bf8458b43eabf298366313c9e457426e8a9a0acbe317d1e7fd039e2cd	none
 apps/web/src/routers/claude-billing-router.ts	d7dab20d1e67d85cb1ab8b84d34936ae67010eb130631e4f1894bce597c3eb62	none
 apps/web/src/routers/cli-sessions-router.test.ts	459435c3bad6edd5e39b93bd53e6676bc8f7af73e99c24e6550a209d27da1429	none
-apps/web/src/routers/cloud-agent-next-child-lifecycle.test.ts	358519ab5407e90d6c9e00309df79eb6f16b94b86a91a0d912c468df71a5eb2c	none
+apps/web/src/routers/cloud-agent-next-child-lifecycle.test.ts	8e9bd88197c04f18e343c9f945bd39d486e3305aa9000b795c0bb2e5e9037be0	none
 apps/web/src/routers/cloud-agent-next-router.test.ts	11e091a0e7d304adc58bc6acc3f59eb1ea2d6b2eb1b4ea8b9ecca60e1aaf39f6	none
 apps/web/src/routers/code-indexing/code-indexing-router.ts	6d115f25cff07780492c9c8dd28d772d55e7018f30f9066d3f2fb151de0437a2	none
 apps/web/src/routers/code-reviews-router.test.ts	fcd6637ef309925114ab098ede5cb48c1e31a38619b30eccd36dc0278fd0f31d	none

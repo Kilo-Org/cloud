@@ -823,6 +823,7 @@ export type CloudAgentNextClientOptions = {
    * Skip balance validation in cloud-agent for free/BYOK model sessions.
    */
   skipBalanceCheck?: boolean;
+  delegatedAuthority?: boolean;
 };
 
 /**
@@ -846,7 +847,8 @@ export class CloudAgentNextClient {
             ...(await cloudAgentTrpcHeaders(
               CLOUD_AGENT_NEXT_API_URL,
               op.path,
-              options.skipBalanceCheck === true
+              options.skipBalanceCheck === true,
+              options.delegatedAuthority === true
             )),
           }),
           fetch: (input, init) => cloudAgentTrpcFetch(CLOUD_AGENT_NEXT_API_URL, input, init),
@@ -1510,10 +1512,12 @@ export function createCloudAgentNextClient(
  * Create a client that skips the worker balance check, used for free/BYOK models.
  */
 export function createSkippedBalanceCheckCloudAgentNextClient(
-  authToken: string
+  authToken: string,
+  delegatedAuthority?: boolean
 ): CloudAgentNextClient {
   return new CloudAgentNextClient(authToken, {
     skipBalanceCheck: true,
+    delegatedAuthority,
   });
 }
 
@@ -1534,10 +1538,10 @@ export function createSkippedBalanceCheckCloudAgentNextClient(
  */
 export function createCloudAgentNextClientForModel(
   authToken: string,
-  model: { isFree: boolean; hasUserByokAvailable: boolean }
+  model: { isFree: boolean; hasUserByokAvailable: boolean; delegatedAuthority?: boolean }
 ): CloudAgentNextClient {
   if (model.isFree || model.hasUserByokAvailable) {
-    return createSkippedBalanceCheckCloudAgentNextClient(authToken);
+    return createSkippedBalanceCheckCloudAgentNextClient(authToken, model.delegatedAuthority);
   }
   return createCloudAgentNextClient(authToken);
 }

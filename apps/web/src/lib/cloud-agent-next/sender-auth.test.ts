@@ -53,6 +53,7 @@ function harness(overrides: Record<string, string | undefined> = {}) {
 }
 
 afterEach(() => {
+  jest.useRealTimers();
   jest.restoreAllMocks();
 });
 
@@ -71,39 +72,39 @@ describe('Cloud Agent Next Web sender', () => {
       githubRepo: 'owner/repo',
     });
 
+  const sendMessage = (client: Trpc.CloudAgentNextClient) =>
+    client.sendMessage({
+      cloudAgentSessionId: sessionId,
+      payload: { type: 'prompt', prompt: 'fixture', mode: 'code', model: 'fixture-model' },
+    });
+  const initiate = (client: Trpc.CloudAgentNextClient) =>
+    client.initiateFromPreparedSession({ cloudAgentSessionId: sessionId });
+
   it.each([
-    ['prepareSession', prepare, 'session.prepare', true],
-    ['cleanupSession', client => client.cleanupSession(sessionId), 'session.cleanup', false],
-    [
-      'initiateFromKilocodeSessionV2',
-      client => client.initiateFromPreparedSession({ cloudAgentSessionId: sessionId }),
-      null,
-      true,
-    ],
-    [
-      'sendMessageV2',
-      client =>
-        client.sendMessage({
-          cloudAgentSessionId: sessionId,
-          payload: { type: 'prompt', prompt: 'fixture', mode: 'code', model: 'fixture-model' },
-        }),
-      null,
-      true,
-    ],
-    ['health', client => client.health(), null, false],
+    ['prepareSession', prepare, 'session.prepare', false, false],
+    ['prepareSession', prepare, 'session.prepare', true, true],
+    ['cleanupSession', client => client.cleanupSession(sessionId), 'session.cleanup', false, false],
+    ['initiateFromKilocodeSessionV2', initiate, null, true, false],
+    ['initiateFromKilocodeSessionV2', initiate, null, false, true],
+    ['sendMessageV2', sendMessage, null, true, false],
+    ['sendMessageV2', sendMessage, null, false, true],
+    ['health', client => client.health(), null, false, false],
   ] satisfies [
     string,
     (client: Trpc.CloudAgentNextClient) => Promise<unknown>,
     string | null,
     boolean,
+    boolean,
   ][])(
     'separates user, service action and bypass on %s',
-    async (procedure, send, action, bypass) => {
+    async (procedure, send, action, bypass, delegatedAuthority) => {
       const { mint, legacyRead, fetch, CloudAgentNextClient } = harness();
       fetch.mockResolvedValue(
         Response.json({ result: { data: { cloudAgentSessionId: sessionId } } })
       );
-      await send(new CloudAgentNextClient(userBearer, { skipBalanceCheck: true }));
+      await send(
+        new CloudAgentNextClient(userBearer, { skipBalanceCheck: true, delegatedAuthority })
+      );
       const request = wireRequest(fetch);
       expect(`${new URL(request.url).origin}${new URL(request.url).pathname}`).toBe(
         `${base}/trpc/${procedure}`
@@ -131,7 +132,7 @@ describe('Cloud Agent Next Web sender', () => {
   it('does not mint bypass when the caller does not request it', async () => {
     const { mint, fetch, CloudAgentNextClient } = harness();
     fetch.mockResolvedValue(Response.json({ result: { data: {} } }));
-    await prepare(new CloudAgentNextClient(userBearer));
+    await prepare(new CloudAgentNextClient(userBearer, { delegatedAuthority: true }));
     const request = wireRequest(fetch);
     expect(request.headers.get(skipHeader)).toBeNull();
     expect(request.headers.get(bypassHeader)).toBeNull();
@@ -191,7 +192,9 @@ describe('Cloud Agent Next Web sender', () => {
       return request.scope;
     });
     await expect(
-      prepare(new CloudAgentNextClient(userBearer, { skipBalanceCheck: true }))
+      prepare(
+        new CloudAgentNextClient(userBearer, { skipBalanceCheck: true, delegatedAuthority: true })
+      )
     ).rejects.toThrow('No STS service token');
     expect(mint).toHaveBeenCalledTimes(2);
     expect(legacyRead).not.toHaveBeenCalled();
@@ -236,6 +239,107 @@ describe('Cloud Agent Next Web sender', () => {
     } finally {
       server.close();
     }
+  });
+});
+
+const billingReads = [
+  [
+    'Code Review',
+    () =>
+      jest
+        .requireActual<typeof ReviewBilling>('@/lib/code-reviews/compute-billing')
+        .isCodeReviewComputeBillingEnabled({ type: 'org', id: 'org-fixture' }),
+    { enabled: true },
+    true,
+  ],
+  [
+    'personal container',
+    () =>
+      jest
+        .requireActual<typeof ContainerBilling>('@/lib/cloud-agent/compute-billing-mode')
+        .readPersonalContainersBillingMode('user-fixture', 'standard-3'),
+    { billingMode: 'shadow' },
+    'shadow',
+  ],
+] as const;
+
+describe.each(billingReads)('%s billing deadline', (_label, read, data, value) => {
+  it('never fetches after the credential consumes the entire budget', async () => {
+    jest.useFakeTimers();
+    const { mint, fetch } = harness();
+    const credential = Promise.withResolvers<string>();
+    mint.mockReturnValue(credential.promise);
+    const rejected = expect(read()).rejects.toMatchObject({ name: 'ServiceFetchTimeoutError' });
+    await jest.advanceTimersByTimeAsync(8_000);
+    await rejected;
+    credential.resolve('late-fixture');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('times out and aborts headers at the original deadline after a slow mint', async () => {
+    jest.useFakeTimers();
+    const { mint, fetch } = harness();
+    const credential = Promise.withResolvers<string>();
+    mint.mockReturnValue(credential.promise);
+    fetch.mockImplementation(() => new Promise(() => {}));
+    let observed: unknown;
+    const pending = read().catch(error => (observed = error));
+    await jest.advanceTimersByTimeAsync(6_000);
+    credential.resolve('fixture');
+    await jest.advanceTimersByTimeAsync(1_999);
+    const request = wireRequest(fetch);
+    expect(observed).toBeUndefined();
+    expect(request.signal.aborted).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(observed).toMatchObject({ name: 'ServiceFetchTimeoutError' });
+    expect(request.signal.aborted).toBe(true);
+    await pending;
+  });
+
+  it('bounds the body by what remains after mint and headers and cancels a stalled stream', async () => {
+    jest.useFakeTimers();
+    const { mint, fetch } = harness();
+    const credential = Promise.withResolvers<string>();
+    const headers = Promise.withResolvers<Response>();
+    const cancel = jest.fn<() => void>();
+    mint.mockReturnValue(credential.promise);
+    fetch.mockReturnValue(headers.promise);
+    let observed: unknown;
+    const pending = read().catch(error => (observed = error));
+    await jest.advanceTimersByTimeAsync(6_000);
+    credential.resolve('fixture');
+    await jest.advanceTimersByTimeAsync(1_000);
+    headers.resolve(new Response(new ReadableStream({ cancel })));
+    await jest.advanceTimersByTimeAsync(999);
+    expect(observed).toBeUndefined();
+    expect(cancel).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(observed).toMatchObject({ name: 'ServiceFetchTimeoutError', stage: 'response_body' });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    await pending;
+  });
+
+  it('keeps the legacy body behavior and does not mint a credential', async () => {
+    jest.useFakeTimers();
+    const { mint, fetch } = harness({ CLOUD_AGENT_NEXT_INTERNAL_SENDER_AUTH: undefined });
+    let body!: ReadableStreamDefaultController<Uint8Array>;
+    fetch.mockResolvedValue(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            body = controller;
+          },
+        })
+      )
+    );
+    const pending = read();
+    await jest.advanceTimersByTimeAsync(8_001);
+    body.enqueue(new TextEncoder().encode(JSON.stringify(data)));
+    body.close();
+    await expect(pending).resolves.toBe(value);
+    expect(wireRequest(fetch).redirect).toBe('follow');
+    expect(mint).not.toHaveBeenCalled();
   });
 });
 

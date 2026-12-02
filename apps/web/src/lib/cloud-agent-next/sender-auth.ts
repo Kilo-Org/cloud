@@ -14,7 +14,13 @@ import {
   BALANCE_BYPASS_AUTHORIZATION_HEADER,
   INTERNAL_SERVICE_AUTHORIZATION_HEADER,
 } from '@kilocode/worker-utils/internal-auth-observation';
-import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, withinBudget } from '@/lib/bounded-service-fetch';
+import {
+  CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+  ServiceFetchTimeoutError,
+  fetchWithinBudget,
+  readJsonWithinBudget,
+  withinBudget,
+} from '@/lib/bounded-service-fetch';
 
 type CloudAgentScope = { audience: 'cloud-agent-next'; scope: `cloud-agent-next:${string}` };
 type SenderSwitch = 'CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH' | 'CLOUD_AGENT_NEXT_INTERNAL_SENDER_AUTH';
@@ -59,16 +65,11 @@ async function mint(variable: SenderSwitch, request: CloudAgentScope): Promise<s
 const TRPC_SWITCH = 'CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH';
 const INTERNAL_SWITCH = 'CLOUD_AGENT_NEXT_INTERNAL_SENDER_AUTH';
 
-const balanceProcedures: Readonly<Record<string, true>> = {
-  prepareSession: true,
-  initiateFromKilocodeSessionV2: true,
-  sendMessageV2: true,
-};
-
 export async function cloudAgentTrpcHeaders(
   url: string,
   procedure: string,
-  skipBalanceCheck: boolean
+  skipBalanceCheck: boolean,
+  delegatedAuthority: boolean
 ): Promise<Record<string, string>> {
   if (resolveSender(TRPC_SWITCH, url) === 'legacy') {
     return skipBalanceCheck
@@ -81,7 +82,11 @@ export async function cloudAgentTrpcHeaders(
       : procedure === 'cleanupSession'
         ? STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP
         : undefined;
-  const bypass = skipBalanceCheck && Object.hasOwn(balanceProcedures, procedure);
+  const bypass =
+    skipBalanceCheck &&
+    (delegatedAuthority
+      ? procedure === 'prepareSession'
+      : procedure === 'initiateFromKilocodeSessionV2' || procedure === 'sendMessageV2');
   const [actionCredential, bypassCredential] = await Promise.all([
     action && mint(TRPC_SWITCH, action),
     bypass ? mint(TRPC_SWITCH, STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS) : undefined,
@@ -118,4 +123,44 @@ export async function cloudAgentInternalAuth(
     },
     redirect: 'error',
   };
+}
+
+export async function readCloudAgentBillingJson(
+  baseUrl: string,
+  path: string,
+  scope: CloudAgentScope
+): Promise<unknown> {
+  const url = `${baseUrl}${path}`;
+  const sts = resolveSender(INTERNAL_SWITCH, baseUrl) === 'sts';
+  const budget = CONTROL_PLANE_UPSTREAM_BUDGET_MS;
+  const deadline = sts ? performance.now() + budget : 0;
+  const auth = sts
+    ? { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await mint(INTERNAL_SWITCH, scope) }
+    : await legacyHeaders();
+
+  let response: Response;
+  if (sts) {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) throw new ServiceFetchTimeoutError(budget);
+    response = await fetchWithinBudget(
+      url,
+      { headers: auth, cache: 'no-store', redirect: 'error' },
+      { budgetMs: remaining }
+    );
+  } else {
+    response = await fetchWithinBudget(url, { headers: auth, cache: 'no-store' });
+  }
+
+  if (!response.ok) {
+    if (sts) void response.body?.cancel().catch(() => undefined);
+    throw new Error('Cloud Agent billing status is unavailable');
+  }
+  if (!sts) return response.json();
+
+  const remaining = deadline - performance.now();
+  if (remaining <= 0) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new ServiceFetchTimeoutError(remaining, budget, 'response_body');
+  }
+  return readJsonWithinBudget(response, remaining, budget);
 }

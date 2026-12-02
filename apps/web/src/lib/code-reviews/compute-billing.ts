@@ -9,23 +9,19 @@ import {
 import type { db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { STS_CLOUD_AGENT_NEXT_CODE_REVIEW_BILLING_READ } from '@kilocode/sts-contracts';
-import { cloudAgentInternalAuth } from '@/lib/cloud-agent-next/sender-auth';
-import { fetchWithinBudget } from '@/lib/bounded-service-fetch';
+import { readCloudAgentBillingJson } from '@/lib/cloud-agent-next/sender-auth';
 
 type BillingOwner = { type: 'user' | 'org'; id: string };
 
 export async function isCodeReviewComputeBillingEnabled(owner: BillingOwner): Promise<boolean> {
   const baseUrl = getEnvVariable('CLOUD_AGENT_NEXT_API_URL');
   if (!baseUrl) throw new Error('Cloud Agent billing status is unavailable');
-  const response = await fetchWithinBudget(
-    `${baseUrl}/internal/code-review/billing/${owner.type}/${encodeURIComponent(owner.id)}`,
-    {
-      ...(await cloudAgentInternalAuth(baseUrl, STS_CLOUD_AGENT_NEXT_CODE_REVIEW_BILLING_READ)),
-      cache: 'no-store',
-    }
+  const data = await readCloudAgentBillingJson(
+    baseUrl,
+    `/internal/code-review/billing/${owner.type}/${encodeURIComponent(owner.id)}`,
+    STS_CLOUD_AGENT_NEXT_CODE_REVIEW_BILLING_READ
   );
-  if (!response.ok) throw new Error('Cloud Agent billing status is unavailable');
-  return z.object({ enabled: z.boolean() }).parse(await response.json()).enabled;
+  return z.object({ enabled: z.boolean() }).parse(data).enabled;
 }
 
 export async function readCodeReviewContainerCost(

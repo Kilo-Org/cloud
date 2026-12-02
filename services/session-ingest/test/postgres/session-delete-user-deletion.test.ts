@@ -1,4 +1,9 @@
 import type * as DbClient from '@kilocode/db/client';
+import {
+  STS_ISSUERS,
+  STS_SESSION_INGEST_ACCOUNT_ERASURE,
+  STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+} from '@kilocode/sts-contracts';
 import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -33,6 +38,8 @@ vi.mock('../../src/services/session-local-state', () => ({
 
 import { createDrizzleClient, getWorkerDb } from '@kilocode/db/client';
 import type { Env } from '../../src/env';
+import { app } from '../../src/app';
+import { serviceClaims, signToken, testSigner } from '../../src/sts-token.test-fixture';
 import { api } from '../../src/routes/api';
 import { clearSessionLocalState } from '../../src/services/session-local-state';
 import { beforeEach as clearCounters } from 'vitest';
@@ -57,6 +64,19 @@ beforeAll(async () => {
   client = createDrizzleClient({ connectionString, poolConfig: { max: 1 }, ssl: false });
   vi.mocked(getWorkerDb).mockReturnValue(client.db);
   await client.db.execute(sql`
+    CREATE TEMP TABLE user_deletion_requests (
+      id uuid PRIMARY KEY,
+      user_id text,
+      status text NOT NULL,
+      cloud_subject_resolution text NOT NULL
+    );
+    CREATE TEMP TABLE user_deletion_steps (
+      request_id uuid NOT NULL,
+      step_key text NOT NULL,
+      status text NOT NULL,
+      claim_token uuid,
+      claimed_until timestamptz
+    );
     CREATE TEMP TABLE cloud_agent_worktrees (
       worktree_id text PRIMARY KEY,
       kilo_user_id text NOT NULL,
@@ -293,4 +313,98 @@ describe('DELETE /session/:sessionId with a user-deletion audience', () => {
     });
     expect(clearSessionLocalState).toHaveBeenCalledTimes(1);
   });
+});
+
+it('authorizes only the claimed erasure subject and cleans up an absent owned leaf idempotently', async () => {
+  const requestId = crypto.randomUUID();
+  const claimToken = crypto.randomUUID();
+  const foreignLeaf = 'ses_foreignleaf000000000000000';
+  const otherOwner = 'oauth/other-erasure-owner';
+  await client.db.execute(sql`
+    INSERT INTO pg_temp.user_deletion_requests VALUES (${requestId}, ${owner}, 'in_progress', 'current_user');
+  `);
+  await client.db.execute(sql`
+    INSERT INTO pg_temp.user_deletion_steps
+    VALUES (${requestId}, 'cli_v2_sessions', 'running', ${claimToken}, now() + interval '1 minute')
+  `);
+  await client.db.execute(sql`
+    INSERT INTO pg_temp.cli_sessions_v2 (session_id, kilo_user_id) VALUES (${foreignLeaf}, ${otherOwner})
+  `);
+
+  const signer = await testSigner();
+  const issuer = STS_ISSUERS.production;
+  const mint = async (scope: string, workload = 'web') =>
+    signToken(
+      signer,
+      serviceClaims({
+        issuer,
+        workload,
+        audience: STS_SESSION_INGEST_ACCOUNT_ERASURE.audience,
+        scope,
+      })
+    );
+  vi.stubGlobal('fetch', async (url: URL | string) => {
+    expect(String(url)).toBe(`${issuer}/.well-known/jwks.json`);
+    return Response.json(signer.jwks);
+  });
+  try {
+    const token = await mint(STS_SESSION_INGEST_ACCOUNT_ERASURE.scope);
+    const call = ({
+      enabled = true,
+      sessionId = rootLeafSessionId,
+      userId = owner,
+      claim = claimToken,
+      bearer = token,
+    } = {}) =>
+      app.request(
+        `/internal/account-erasure/${requestId}/users/${encodeURIComponent(userId)}/session/${sessionId}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${bearer}`, 'X-Kilo-Deletion-Claim': claim },
+        },
+        {
+          ...boundEnv(),
+          STS_ENVIRONMENT: 'production',
+          STS_RESOURCE_ORIGIN: 'http://localhost:8800',
+          SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT: enabled ? 'sts-only' : undefined,
+        }
+      );
+    expect((await call({ enabled: false })).status).toBe(404);
+    expect(
+      (await call({ bearer: await mint(STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE.scope) }))
+        .status
+    ).toBe(403);
+    expect(
+      (await call({ bearer: await mint(STS_SESSION_INGEST_ACCOUNT_ERASURE.scope, 'session-sync') }))
+        .status
+    ).toBe(403);
+    expect((await call({ claim: crypto.randomUUID() })).status).toBe(403);
+    expect((await call({ userId: otherOwner, sessionId: foreignLeaf })).status).toBe(403);
+    expect((await call({ sessionId: foreignLeaf })).status).toBe(403);
+    expect((await call({ sessionId: rootSessionId })).status).toBe(409);
+    expect(clearSessionLocalState).not.toHaveBeenCalled();
+    expect(await sessionIds()).toEqual(expect.arrayContaining([rootLeafSessionId, foreignLeaf]));
+
+    expect((await call()).status).toBe(200);
+    const replay = await call();
+    expect(replay.status).toBe(404);
+    expect(await replay.json()).toMatchObject({ cleanup: 'done' });
+    expect(clearSessionLocalState).toHaveBeenCalledTimes(2);
+    expect(clearSessionLocalState).toHaveBeenNthCalledWith(
+      1,
+      expect.anything(),
+      owner,
+      rootLeafSessionId
+    );
+    expect(clearSessionLocalState).toHaveBeenNthCalledWith(
+      2,
+      expect.anything(),
+      owner,
+      rootLeafSessionId
+    );
+    expect(await sessionIds()).toEqual(expect.arrayContaining([rootSessionId, foreignLeaf]));
+    expect(await sessionIds()).not.toContain(rootLeafSessionId);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

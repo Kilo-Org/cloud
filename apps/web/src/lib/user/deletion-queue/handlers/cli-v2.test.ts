@@ -13,6 +13,11 @@ jest.mock('@/lib/web-config.server', () => ({
   SESSION_SYNC_WORKER_URL: 'https://test-sync.example.com',
 }));
 
+jest.mock('@kilocode/web-shared/lib/service-sender-sts', () => ({
+  serviceSenderToken: jest.fn(),
+}));
+
+import { serviceSenderToken } from '@kilocode/web-shared/lib/service-sender-sts';
 import { and, eq } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import {
@@ -71,6 +76,62 @@ describe('handleCliV2Sessions', () => {
     } else {
       process.env[boundedTokenFlag] = originalBoundedTokenFlag;
     }
+  });
+
+  it('sends a workload-only leaf erasure bound to the claimed job and owner', async () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH: 'sts',
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+    });
+    const fixtureBearer = 'synthetic-workload-assertion';
+    jest.mocked(serviceSenderToken).mockResolvedValueOnce({ kind: 'token', token: fixtureBearer });
+    const user = await insertTestUser();
+    const sessionId = newSessionId('scoped-delete');
+    await insertSession(user.id, sessionId);
+    const [request] = await db
+      .insert(user_deletion_requests)
+      .values({
+        user_id: user.id,
+        target_email: user.google_user_email,
+        status: UserDeletionRequestStatus.InProgress,
+        cloud_subject_resolution: UserDeletionCloudSubjectResolution.CurrentUser,
+      })
+      .returning();
+    if (!request) throw new Error('expected a persisted test erasure request');
+    const context = { ...handlerContext(), requestId: request.id, claimToken: crypto.randomUUID() };
+    const fetchSpy = mockDeletionFetch(async () => {
+      await deleteSessionRow(user.id, sessionId);
+      return new Response(JSON.stringify({ cleanup: 'done' }), { status: 404 });
+    });
+
+    await expect(
+      handleCliV2Sessions({
+        request,
+        step: runningStep(SYNC_ERASURE_PROGRESS),
+        context,
+      })
+    ).resolves.toEqual({
+      kind: 'succeeded',
+      progress: { ...SYNC_ERASURE_PROGRESS, processed_count: 1 },
+    });
+    expect(serviceSenderToken).toHaveBeenCalledWith('production', {
+      audience: 'session-ingest',
+      scope: 'session-ingest:account-erasure.delete-leaf',
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      `https://test-ingest.example.com/internal/account-erasure/${context.requestId}/users/${encodeURIComponent(user.id)}/session/${sessionId}`,
+      expect.objectContaining({
+        method: 'DELETE',
+        redirect: 'error',
+        headers: {
+          Authorization: `Bearer ${fixtureBearer}`,
+          'X-Kilo-Deletion-Claim': context.claimToken,
+        },
+      })
+    );
   });
 
   describe.each([

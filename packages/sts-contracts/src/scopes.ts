@@ -380,6 +380,11 @@ export const STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE = {
   scope: 'session-ingest:session-access.invalidate',
 } as const;
 
+export const STS_SESSION_INGEST_ACCOUNT_ERASURE = {
+  audience: 'session-ingest',
+  scope: 'session-ingest:account-erasure.delete-leaf',
+} as const;
+
 /**
  * The web app calls Security Auto Analysis's web-called `/internal/*` routes, except the Cloud
  * Agent callbacks (`/internal/security-analysis-callback/*` and
@@ -872,7 +877,10 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
     scopes: [STS_USER_DATA_EXPORT_DISPATCH.scope, STS_USER_DATA_EXPORT_DOWNLOAD.scope],
   },
   'session-ingest': {
-    scopes: [STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE.scope],
+    scopes: [
+      STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE.scope,
+      STS_SESSION_INGEST_ACCOUNT_ERASURE.scope,
+    ],
   },
   'model-eval-ingest': {
     scopes: [STS_MODEL_EVAL_INGEST_INTERNAL_CALL.scope],

@@ -3,7 +3,21 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { sql, eq, and, inArray, isNull } from 'drizzle-orm';
 import { getWorkerDb } from '@kilocode/db/client';
-import { cli_sessions_v2, organization_memberships, organizations } from '@kilocode/db/schema';
+import {
+  cli_sessions_v2,
+  organization_memberships,
+  organizations,
+  user_deletion_requests,
+  user_deletion_steps,
+} from '@kilocode/db/schema';
+import {
+  UserDeletionCloudSubjectResolution,
+  UserDeletionRequestStatus,
+  UserDeletionStepKey,
+  UserDeletionStepStatus,
+} from '@kilocode/db/schema-types';
+import { STS_SESSION_INGEST_ACCOUNT_ERASURE } from '@kilocode/sts-contracts';
+import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import {
   DEFAULT_KILO_SDK_MESSAGE_PAGE_SIZE,
   getSessionMessagesSchema,
@@ -63,6 +77,26 @@ export type ApiContext = {
   Bindings: Env;
   Variables: KiloJwtAuthVariables;
 };
+
+export const accountErasureApi = new Hono<ApiContext>();
+const accountErasureRoute = {
+  label: 'account_erasure_leaf',
+  scope: STS_SESSION_INGEST_ACCOUNT_ERASURE.scope,
+  workloads: ['web'],
+  legacyHeader: 'X-Internal-Secret',
+};
+const accountErasureReceiver = createInternalServiceReceiver({
+  receiver: 'session-ingest',
+  audience: STS_SESSION_INGEST_ACCOUNT_ERASURE.audience,
+  routes: [accountErasureRoute],
+  resourcePath: '/internal/account-erasure',
+});
+const erasureTarget = z.object({
+  requestId: z.uuid(),
+  claimToken: z.uuid(),
+  userId: z.string().min(1),
+  sessionId: sessionIdSchema,
+});
 
 export const api = new Hono<ApiContext>();
 
@@ -139,7 +173,8 @@ function notifySessionDeleted(
 async function deleteOwnedLeafSession(
   c: Context<ApiContext>,
   kiloUserId: string,
-  sessionId: string
+  sessionId: string,
+  refuseOtherOwner = false
 ) {
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   // The worktree deletion owns its members' rows while it runs; deleting one
@@ -158,6 +193,14 @@ async function deleteOwnedLeafSession(
   const existing = existingRows[0];
 
   if (!existing) {
+    if (refuseOtherOwner) {
+      const [other] = await db
+        .select({ id: cli_sessions_v2.session_id })
+        .from(cli_sessions_v2)
+        .where(eq(cli_sessions_v2.session_id, sessionId))
+        .limit(1);
+      if (other) return c.json({ error: 'session_owner_mismatch' }, 403);
+    }
     await clearSessionLocalState(c.env, kiloUserId, sessionId);
     return c.json({ success: false, error: 'session_not_found', cleanup: 'done' }, 404);
   }
@@ -239,6 +282,59 @@ async function deleteOwnedLeafSession(
   await clearSessionLocalState(c.env, kiloUserId, sessionId);
   return c.json({ success: true }, 200);
 }
+
+accountErasureApi.get(accountErasureReceiver.metadataPath, c => {
+  if (c.env.SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT !== 'sts-only') return c.notFound();
+  return (
+    accountErasureReceiver.protectedResourceMetadata({
+      ...c.env,
+      INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
+    }) ?? c.notFound()
+  );
+});
+accountErasureApi.delete(
+  '/internal/account-erasure/:requestId/users/:userId/session/:sessionId',
+  async c => {
+    if (c.env.SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT !== 'sts-only') return c.notFound();
+    const refusal = await accountErasureReceiver.admit(
+      c.req.raw,
+      { ...c.env, INTERNAL_CREDENTIAL_ACCEPT: 'sts-only' },
+      accountErasureRoute,
+      async () => c.notFound(),
+      { waitUntil: promise => getOptionalExecutionContext(c)?.waitUntil(promise) }
+    );
+    if (refusal) return refusal;
+    const parsed = erasureTarget.safeParse({
+      ...c.req.param(),
+      claimToken: c.req.header('X-Kilo-Deletion-Claim'),
+    });
+    if (!parsed.success) return c.json({ error: 'invalid_erasure_target' }, 400);
+    const { requestId, claimToken, userId, sessionId } = parsed.data;
+    const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+    const [job] = await db
+      .select({ owner: user_deletion_requests.user_id })
+      .from(user_deletion_requests)
+      .innerJoin(user_deletion_steps, eq(user_deletion_steps.request_id, user_deletion_requests.id))
+      .where(
+        and(
+          eq(user_deletion_requests.id, requestId),
+          eq(user_deletion_requests.user_id, userId),
+          eq(user_deletion_requests.status, UserDeletionRequestStatus.InProgress),
+          eq(
+            user_deletion_requests.cloud_subject_resolution,
+            UserDeletionCloudSubjectResolution.CurrentUser
+          ),
+          eq(user_deletion_steps.step_key, UserDeletionStepKey.CliV2Sessions),
+          eq(user_deletion_steps.status, UserDeletionStepStatus.Running),
+          eq(user_deletion_steps.claim_token, claimToken),
+          sql`${user_deletion_steps.claimed_until} > now()`
+        )
+      )
+      .limit(1);
+    if (!job?.owner) return c.json({ error: 'erasure_job_not_authorized' }, 403);
+    return deleteOwnedLeafSession(c, job.owner, sessionId, true);
+  }
+);
 
 const createSessionSchema = z.object({
   sessionId: sessionIdSchema,

@@ -16,7 +16,7 @@ import {
   userBearerMetadata,
   type KiloJwtAuthVariables,
 } from './middleware/kilo-jwt-auth';
-import { api } from './routes/api';
+import { accountErasureApi, api } from './routes/api';
 import { cloudAgentSessionScopeApi } from './routes/cloud-agent-session-scope';
 import { getSessionIngestDO } from './dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
@@ -154,6 +154,7 @@ app.on(
 );
 app.use('/api/*', rejectUnscopedUtsBearer, kiloJwtAuthMiddleware);
 app.route('/api', api);
+app.route('/', accountErasureApi);
 
 // Scoped session routes are internet-reachable. The caller credential authenticates the
 // proxy; the JWT identifies the owning user.

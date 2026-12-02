@@ -2,7 +2,10 @@ import { and, eq, notExists, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import type { UserDeletionTaskProgress } from '@kilocode/db/schema-types';
-import { STS_SESSION_SYNC_INTERNAL_CALL } from '@kilocode/sts-contracts';
+import {
+  STS_SESSION_INGEST_ACCOUNT_ERASURE,
+  STS_SESSION_SYNC_INTERNAL_CALL,
+} from '@kilocode/sts-contracts';
 import {
   SESSION_INGEST_WORKER_URL,
   SESSION_SYNC_SENDER_AUTH,
@@ -99,9 +102,10 @@ type LeafDeleteResult =
 
 async function deleteLeafSession(
   context: DeletionHandlerContext,
-  token: string,
+  init: RequestInit,
   userId: string,
-  sessionId: string
+  sessionId: string,
+  endpoint: string
 ): Promise<LeafDeleteResult> {
   // Compatibility: the old path DELETEd first. Keep the null-first order so
   // share URLs die even if the later DELETE fails.
@@ -111,12 +115,7 @@ async function deleteLeafSession(
     .where(
       and(eq(cli_sessions_v2.kilo_user_id, userId), eq(cli_sessions_v2.session_id, sessionId))
     );
-
-  const url = `${SESSION_INGEST_WORKER_URL}/api/session/${encodeURIComponent(sessionId)}`;
-  const result = await deletionFetch(context, url, {
-    method: 'DELETE',
-    headers: { Authorization: `Bearer ${token}` },
-  });
+  const result = await deletionFetch(context, `${endpoint}${encodeURIComponent(sessionId)}`, init);
   if ('outcome' in result) return { kind: 'failed', outcome: result.outcome };
 
   if (result.response.status === 409) {
@@ -183,6 +182,12 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
     });
     return configurationMissing();
   }
+  const leafErasureSender = resolveServiceSenderAuth({
+    auth: process.env.SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH,
+    url: SESSION_INGEST_WORKER_URL,
+    runtime: process.env,
+  });
+  if (leafErasureSender.kind === 'refused') return configurationMissing();
   // Under `legacy` the erase call's secret is required up front, as before.
   let internalApiSecret = '';
   if (sessionSyncSender.kind === 'legacy') {
@@ -223,11 +228,29 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
     };
   }
 
-  const token = await generateBoundedInternalServiceToken(userId, {
-    expiresIn: 5 * 60,
-    audience: SESSION_INGEST_USER_DELETION_AUDIENCE,
+  const credential = await serviceSenderHeaders({
+    sender: leafErasureSender,
+    variable: 'SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH',
+    label: 'session ingest account erasure',
+    request: STS_SESSION_INGEST_ACCOUNT_ERASURE,
+    legacyHeaders: async () => ({
+      Authorization: `Bearer ${await generateBoundedInternalServiceToken(userId, {
+        expiresIn: 5 * 60,
+        audience: SESSION_INGEST_USER_DELETION_AUDIENCE,
+      })}`,
+    }),
   });
-
+  const scoped = leafErasureSender.kind === 'sts';
+  const endpoint = scoped
+    ? `${SESSION_INGEST_WORKER_URL}/internal/account-erasure/${encodeURIComponent(context.requestId)}/users/${encodeURIComponent(userId)}/session/`
+    : `${SESSION_INGEST_WORKER_URL}/api/session/`;
+  const init: RequestInit = scoped
+    ? {
+        method: 'DELETE',
+        redirect: 'error',
+        headers: { ...credential, 'X-Kilo-Deletion-Claim': context.claimToken },
+      }
+    : { method: 'DELETE', headers: credential };
   while (true) {
     const stop = continueIfLowTime(context, progress);
     if (stop) return stop;
@@ -241,7 +264,7 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
     }
 
     const results = await Promise.all(
-      leaves.map(leaf => deleteLeafSession(context, token, userId, leaf.session_id))
+      leaves.map(leaf => deleteLeafSession(context, init, userId, leaf.session_id, endpoint))
     );
 
     let firstFailure: DeletionHandlerOutcome | null = null;

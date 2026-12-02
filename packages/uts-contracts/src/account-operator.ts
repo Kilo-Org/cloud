@@ -19,6 +19,7 @@ import {
   type ImportReplayMode,
 } from './subjects';
 import { UTS_ENDPOINTS } from './environment';
+import { GuidedAccountImportRequestSchema, type GuidedImportEvidence } from './guided-migration';
 
 type OperatorScope = typeof UTS_ACCOUNT_IMPORT_SCOPE | typeof UTS_ACCOUNT_CHECK_SCOPE;
 
@@ -92,10 +93,15 @@ export function createUtsAccountOperator({
   async function deliverImport(
     snapshot: AccountImportRequest,
     deadline?: AbortSignal,
-    exactReplay?: ImportReplayMode
+    exactReplay?: ImportReplayMode,
+    guidedImport?: GuidedImportEvidence
   ): Promise<AccountImportDelivery> {
-    const request = AccountImportRequestSchema.safeParse(snapshot);
+    const request =
+      exactReplay !== undefined && guidedImport !== undefined
+        ? GuidedAccountImportRequestSchema.safeParse({ ...snapshot, guided_import: guidedImport })
+        : AccountImportRequestSchema.safeParse(snapshot);
     if (
+      (guidedImport !== undefined && exactReplay === undefined) ||
       !request.success ||
       (exactReplay === UTS_EXACT_IMPORT_REPLAY &&
         !request.data.verified_identities.some(
@@ -157,9 +163,12 @@ export function createUtsAccountOperator({
     },
     async importAccount(
       snapshot: AccountImportRequest,
-      { exactReplay }: { exactReplay?: ImportReplayMode } = {}
+      {
+        exactReplay,
+        guidedImport,
+      }: { exactReplay?: ImportReplayMode; guidedImport?: GuidedImportEvidence | undefined } = {}
     ) {
-      return (await deliverImport(snapshot, undefined, exactReplay)).result;
+      return (await deliverImport(snapshot, undefined, exactReplay, guidedImport)).result;
     },
     async checkAccount(appUserId: string) {
       const response = await send(UTS_ACCOUNT_CHECK_PATH, UTS_ACCOUNT_CHECK_SCOPE, {

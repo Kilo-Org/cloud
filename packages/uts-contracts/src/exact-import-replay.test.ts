@@ -92,6 +92,50 @@ describe('an exact replay receipt', () => {
     }
   );
 
+  it('sends claimed replacement evidence only with explicit exact replay', async () => {
+    const replacementSnapshot: AccountImportRequest = {
+      ...snapshot,
+      verified_identities: [
+        ...snapshot.verified_identities,
+        {
+          provider: 'linkedin',
+          provider_subject: 'new-subject',
+          legacy_provider_subject: 'old-subject',
+          verified_email: null,
+          workos_connection_id: null,
+          linked_at: '2025-01-02T03:04:05Z',
+        },
+      ],
+    };
+    const guidedImport = {
+      web_flow_id: 'f637e232-4487-49fd-99fc-5103e00b5ce7',
+      attempts: [
+        {
+          intent_id: '0a67261e-33de-43b9-822c-e3c195dfe5d3',
+          provider: 'linkedin' as const,
+          legacy_provider_subject: 'old-subject',
+          registration: 'fixture-registration',
+          issuer: 'https://fixture.example.com',
+        },
+      ],
+    };
+    const expected = { ...replacementSnapshot, guided_import: guidedImport };
+    const transport = operator(attested, 200, UTS_EXACT_IMPORT_REPLAY, expected);
+    expect(await transport.importAccount(replacementSnapshot, { ...opts, guidedImport })).toEqual({
+      outcome: 'already_imported',
+      replay_attestation: UTS_EXACT_IMPORT_REPLAY,
+    });
+    expect(await transport.importAccount(replacementSnapshot, { guidedImport })).toEqual({
+      outcome: 'unsupported_snapshot',
+    });
+    expect(await transport.importAccount(expected, opts)).toEqual({
+      outcome: 'unsupported_snapshot',
+    });
+    expect((await transport.deliverAccountImport(expected)).result).toEqual({
+      outcome: 'unsupported_snapshot',
+    });
+  });
+
   it('keeps bulk delivery on the ordinary contract', async () => {
     expect(await operator(ordinary, 200, null).deliverAccountImport(snapshot)).toEqual({
       result: { outcome: 'already_imported' },

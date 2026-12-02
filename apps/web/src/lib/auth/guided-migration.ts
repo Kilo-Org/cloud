@@ -10,6 +10,7 @@ import {
   type UtsGuidedProvider as Provider,
   type AccountImportRequest,
   type ImportReplayMode,
+  type GuidedImportEvidence,
 } from '@kilocode/uts-contracts';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { sendSignInCodeEmail } from '@kilocode/web-shared/lib/email';
@@ -80,6 +81,7 @@ const replacementSchema = z.object({
   subject: z.string().min(1).max(512),
   issuer: z.url(),
   registration: z.string().min(1).max(512),
+  intentId: z.uuid().optional(),
   workosConnectionId: z.string().min(1).max(255).optional(),
   workosOrganizationId: z.string().min(1).max(255).optional(),
 });
@@ -107,6 +109,7 @@ const flowSchema = z.object({
       id: z.uuid(),
       provider: UtsGuidedProviderSchema,
       oldSubject: z.string().min(1),
+      importBound: z.literal(true).optional(),
       state: activeSchema,
     })
     .optional(),
@@ -114,6 +117,7 @@ const flowSchema = z.object({
   claimedAttemptId: z.uuid().optional(),
   resumeToken: GuidedClaimRequestSchema.shape.completion_token.optional(),
   importing: z.boolean().optional(),
+  replayingImport: z.literal(true).optional(),
   done: z.boolean().optional(),
 });
 type Flow = z.infer<typeof flowSchema>;
@@ -239,8 +243,20 @@ async function open(flowId?: string) {
     }
     if (!flow || flow.expiresAt <= Date.now() || flow.expiresAt !== context.expiresAt) return null;
   }
+  // Only restart unbound work before import can have been dispatched.
+  if (flow && !flow.done && !flow.importing) {
+    if (flow.replacements.some(replacement => !replacement.intentId)) {
+      flow = { ...flow, replacements: [], claimedAttemptId: undefined, attempt: undefined };
+    } else if (flow.attempt && !flow.attempt.importBound) {
+      flow = { ...flow, attempt: undefined };
+    }
+  }
   let account = await review(context, flow);
-  if (flow && (!active(account) || account.current.fingerprint !== flow.fingerprint)) {
+  if (
+    flow &&
+    !flow.importing &&
+    (!active(account) || account.current.fingerprint !== flow.fingerprint)
+  ) {
     flow = undefined;
     account = await review(context);
   }
@@ -285,13 +301,14 @@ export async function getGuidedMigrationScreen(flowId?: string): Promise<GuidedM
   if (opened === 'unavailable') return { kind: 'unavailable' };
   if (!opened) return { kind: 'previous' };
   const { context, account, flow } = opened;
+  if (flow?.importing) return { kind: 'settling' };
   if (account.outcome === 'company')
     return {
       kind:
         account.status === 'required' && context.provider !== 'workos' ? 'company' : 'company-help',
     };
   if (account.outcome === 'passkey_review') return { kind: 'passkey' };
-  if (flow?.importing || flow?.attempt?.state.phase === 'claiming') return { kind: 'settling' };
+  if (flow?.attempt?.state.phase === 'claiming') return { kind: 'settling' };
   if (
     active(account) &&
     canProveGuidedPasskey(context, account.current) &&
@@ -409,6 +426,14 @@ export async function handleGuidedMigrationAction(
   const opened = await open(flowId);
   if (!opened?.save) return { kind: 'another-method' };
   const { context, account, save } = opened;
+  if (
+    opened.flow?.importing &&
+    (action.action !== 'retry' ||
+      !active(account) ||
+      account.current.fingerprint !== opened.flow.fingerprint ||
+      !strongest(context, account.current, opened.flow))
+  )
+    return { kind: 'settling' };
   if (!active(account))
     return { kind: account.outcome === 'identity_taken' ? 'conflict' : 'another-method' };
   const pending = account.outcome === 'guided' ? account.pending[0] : undefined;
@@ -476,7 +501,6 @@ export async function handleGuidedMigrationAction(
     return { kind: prepared?.status === 'denied' ? 'failed' : 'settling' };
   }
   if (action.action === 'resume') return { kind: 'failed' };
-  if (flow.importing && action.action !== 'retry') return { kind: 'settling' };
   if (action.action === 'cancel') {
     if (flow.attempt?.state.phase !== 'launched') return { kind: 'failed' };
     return { kind: (await save({ ...flow, attempt: undefined })) ? 'view' : 'failed' };
@@ -526,7 +550,7 @@ export async function handleGuidedMigrationAction(
       action.selection !== selectionKey(context, account.current, pending)
     )
       return { kind: 'failed' };
-    const attempt = { ...pending, id: randomUUID() };
+    const attempt = { ...pending, id: randomUUID(), importBound: true as const };
     if (!(await save({ ...flow, attempt: { ...attempt, state: { phase: 'starting' } } })))
       return { kind: 'failed' };
     const started = await startGuidedProvider(
@@ -534,7 +558,12 @@ export async function handleGuidedMigrationAction(
       attempt.provider,
       flow.expiresAt,
       account.current.company,
-      flowId
+      flowId,
+      {
+        app_user_id: context.userId,
+        web_flow_id: flow.id,
+        legacy_provider_subject: attempt.oldSubject,
+      }
     );
     if (!started) {
       await save({ ...flow, attempt: undefined });
@@ -565,6 +594,7 @@ export async function handleGuidedMigrationAction(
     const attempt = flow.attempt;
     if (
       !attempt ||
+      !attempt.importBound ||
       attempt.state.phase === 'starting' ||
       (!flow.confirmed && !companyFirst) ||
       pending?.provider !== attempt.provider ||
@@ -619,6 +649,7 @@ export async function handleGuidedMigrationAction(
       replacements: [
         ...flow.replacements,
         {
+          intentId: attempt.id,
           provider: attempt.provider,
           oldSubject: attempt.oldSubject,
           subject: observation.subject,
@@ -633,7 +664,8 @@ export async function handleGuidedMigrationAction(
     if (!fresh || fresh.key !== context.key) return { kind: 'failed' };
     const afterClaim = await review(fresh, flow);
     if (afterClaim.outcome === 'identity_taken') {
-      await save({ ...flow, replacements: flow.replacements.slice(0, -1) });
+      const replacements = flow.replacements.slice(0, -1);
+      await save({ ...flow, replacements, claimedAttemptId: replacements.at(-1)?.intentId });
       return { kind: 'conflict' };
     }
     if (
@@ -651,6 +683,17 @@ export async function handleGuidedMigrationAction(
       return { kind: 'view' };
   }
   if (flow.attempt) return { kind: 'failed' };
+  const attempts: GuidedImportEvidence['attempts'] = [];
+  for (const replacement of flow.replacements) {
+    if (!replacement.intentId) return { kind: flow.importing ? 'settling' : 'another-method' };
+    attempts.push({
+      intent_id: replacement.intentId,
+      provider: replacement.provider,
+      legacy_provider_subject: replacement.oldSubject,
+      registration: replacement.registration,
+      issuer: replacement.issuer,
+    });
+  }
   const fresh = await readContext(flowId);
   if (!fresh || fresh.key !== context.key) return { kind: 'failed' };
   const connection = guidedUtsConnection();
@@ -685,6 +728,7 @@ export async function handleGuidedMigrationAction(
     }
   );
   if (snapshot === 'conflict' || snapshot === 'stale') {
+    if (flow.importing) return { kind: 'settling' };
     if (!(await save({ ...flow, importing: false }))) return { kind: 'settling' };
     return { kind: snapshot === 'conflict' ? 'conflict' : 'another-method' };
   }
@@ -694,14 +738,20 @@ export async function handleGuidedMigrationAction(
     flow.replacements.length > 0,
     flow.confirmed && fresh.email === snapshot.primary_email
   );
+  if (flow.importing && attempts.length > 0 && !flow.replayingImport) {
+    if (!(await save({ ...flow, replayingImport: true }))) return { kind: 'settling' };
+  }
   const result = await createUtsAccountOperator(connection).importAccount(snapshot, {
     exactReplay,
+    guidedImport: attempts.length > 0 ? { web_flow_id: flow.id, attempts } : undefined,
   });
   const done =
     (result.outcome === 'imported' && exactReplay !== UTS_EXACT_MAILBOX_REPLAY) ||
     (exactReplay !== undefined &&
       (result.outcome === 'imported' || result.outcome === 'already_imported') &&
       result.replay_attestation === exactReplay);
+  // A later negative result does not establish that the first delivery did not apply.
+  if (flow.importing && flow.replacements.length > 0 && !done) return { kind: 'settling' };
   if (flow.replacements.length > 0) {
     await settleGuidedSubjectReservation(
       context.userId,
@@ -719,7 +769,8 @@ export async function handleGuidedMigrationAction(
     ((result.outcome === 'already_imported' || result.outcome === 'imported') && !done)
   )
     return { kind: 'settling' };
-  if (!(await save({ ...flow, importing: false, done }))) return { kind: 'settling' };
+  if (!(await save({ ...flow, importing: false, replayingImport: undefined, done })))
+    return { kind: 'settling' };
   if (done) return { kind: 'view' };
   if (
     result.outcome === 'refused' &&

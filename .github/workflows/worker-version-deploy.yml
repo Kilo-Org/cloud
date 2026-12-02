@@ -28,6 +28,7 @@ on:
           - kiloclaw-inbound-email
           - latency-ingest
           - model-eval-ingest
+          - models-health-check
           - notifications
           - nteract-pages-outputs
           - o11y

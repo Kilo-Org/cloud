@@ -149,6 +149,7 @@ describe('the account-wide instance roster scope', () => {
       allowedClients: ['kilo-web'],
       requiresSession: true,
       requiresOrgClaim: false,
+      accountOnly: true,
       patEligible: false,
       delegable: false,
       thirdPartySafe: false,

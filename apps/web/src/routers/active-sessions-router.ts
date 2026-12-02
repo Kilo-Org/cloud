@@ -17,6 +17,7 @@ import {
   SESSION_INGEST_INSTANCES_READ_SCOPE,
   UtsAccessTokenClaimsSchema,
   audienceOfScope,
+  resourceOriginOf,
 } from '@kilocode/uts-contracts';
 import { decodeJwt } from 'jose';
 import {
@@ -297,15 +298,24 @@ function accessTokenClaims(token: string) {
  * revocable. Only a request that arrived through that session reaches here; every refusal is
  * final and never falls back to the legacy HS256 token.
  */
-async function mintInstancesReadToken(ctx: {
-  user: { id: string };
-  headersList?: Headers;
-  webSessionId?: string;
-  webSessionPepper?: string | null;
-}): Promise<string> {
+async function mintInstancesReadToken(
+  ctx: {
+    user: { id: string };
+    headersList?: Headers;
+    webSessionId?: string;
+    webSessionPepper?: string | null;
+  },
+  signal: AbortSignal
+): Promise<string> {
   // `existing`: a live session can still be served, and minted for, while new issuance is off.
   const setup = browserSessionSetup(undefined, undefined, 'existing');
-  if (setup === null) throw instancesReadUnavailable();
+  // The mint names its destination; the credential may only travel to the registered origin.
+  if (
+    setup === null ||
+    SESSION_INGEST_WORKER_URL !== resourceOriginOf(setup.environment, SESSION_INGEST_AUDIENCE)
+  ) {
+    throw instancesReadUnavailable();
+  }
   if (
     !ctx.headersList ||
     ctx.headersList.has('authorization') ||
@@ -329,17 +339,23 @@ async function mintInstancesReadToken(ctx: {
     throw staleBrowserSession();
   }
 
-  const mint = await setup.client.mintAccountTokenWithDeadline(credential.handle, {
-    scope: SESSION_INGEST_INSTANCES_READ_SCOPE,
-  });
+  const mint = await setup.client.mintAccountTokenWithDeadline(
+    credential.handle,
+    { scope: SESSION_INGEST_INSTANCES_READ_SCOPE },
+    signal
+  );
   if (mint.kind === 'invalid_session') throw staleBrowserSession();
   if (mint.kind === 'retryable') throw instancesReadUnavailable();
   if (mint.kind !== 'ok') {
-    // A refusal of the scope or the target is final; a transient mint failure stays retryable.
+    // A refusal of the scope or the target, or a malformed success, is final.
     if (mint.httpStatus === 403) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Instance roster read denied' });
     }
-    if (mint.httpStatus === 400) {
+    if (
+      mint.httpStatus === 400 ||
+      mint.reason === 'malformed_response' ||
+      mint.reason === 'refused'
+    ) {
       throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Instance roster read refused' });
     }
     throw instancesReadUnavailable();
@@ -361,12 +377,9 @@ async function mintInstancesReadToken(ctx: {
   ) {
     throw invalidInstanceReadToken();
   }
-  // The token must not outlive the browser session that minted it. The issuer reports that
-  // deadline with the mint; an issuer that does not send it yet falls back to the deadline the
-  // browser authority holds.
-  const sessionDeadlineSeconds =
-    mint.value.sessionDeadline ?? Math.floor(Date.parse(authority.authority.expires_at) / 1000);
-  if (!Number.isFinite(sessionDeadlineSeconds) || claims.exp > sessionDeadlineSeconds) {
+  // The token must not outlive the browser session that minted it. The mint must report that
+  // deadline; without it the local guarantee cannot be made, so the mint is refused.
+  if (mint.value.sessionDeadline === null || claims.exp > mint.value.sessionDeadline) {
     throw invalidInstanceReadToken();
   }
   return mint.value.token;
@@ -446,24 +459,32 @@ export const activeSessionsRouter = createTRPCRouter({
    */
   listInstances: baseProcedure.query(async ({ ctx }) => {
     const workerUrl = sessionIngestWorkerUrl();
-    const token =
-      liveInstancesReadIssuer() === 'uts' && ctx.browserSessionFamily === 'uts'
-        ? await mintInstancesReadToken(ctx)
-        : await generateBoundedInternalServiceToken(ctx.user.id, {
-            audience: SESSION_INGEST_AUDIENCE,
-            expiresIn: 60 * 60,
-          });
-    const url = `${workerUrl}/api/instances/active`;
+    const utsArm = liveInstancesReadIssuer() === 'uts' && ctx.interactiveUtsBrowser === true;
+    // One budget covers the authorization work, the Worker fetch and the body read: a slow mint
+    // must not add a second upstream window to the poll.
     const startedAt = Date.now();
-    // What the headers left of the one budget both the fetch and the body read
-    // must fit in: a worker that stalls mid-body cannot hold the poll open.
+    const budgetSignal = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+    // What is left of the one budget: a worker that stalls mid-body cannot hold the poll open.
     const remainingBudgetMs = () => CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt);
+    const token = utsArm
+      ? await mintInstancesReadToken(ctx, budgetSignal)
+      : await generateBoundedInternalServiceToken(ctx.user.id, {
+          audience: SESSION_INGEST_AUDIENCE,
+          expiresIn: 60 * 60,
+        });
+    const url = `${workerUrl}/api/instances/active`;
 
     let response: Response;
     try {
-      response = await fetchWithinBudget(url, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      response = await fetchWithinBudget(
+        url,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: budgetSignal,
+          ...(utsArm ? { redirect: 'error' as const } : {}),
+        },
+        { budgetMs: Math.max(0, remainingBudgetMs()) }
+      );
     } catch (error) {
       // A worker that cannot be reached, or outlives the budget, is retryable:
       // the caller retries this code instead of treating it as a final fault.

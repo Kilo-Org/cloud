@@ -119,6 +119,10 @@ async function mintSessionToken(
   if (entry.requiresOrgClaim && orgId === null) {
     return oauthError('invalid_scope', 400, 'this scope needs an organization');
   }
+  // An account-only scope acts for the account alone; an org-bound token would be unusable.
+  if (entry.accountOnly === true && orgId !== null) {
+    return oauthError('invalid_scope', 400, 'this scope is account-only');
+  }
   const origins = UTS_RESOURCE_ORIGINS[deps.config.environment];
   if (
     !Object.hasOwn(origins, resourceParam.value) ||

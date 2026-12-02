@@ -1507,6 +1507,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     input: ControlPlaneSessionRegisterInput
   ): Promise<ControlPlaneSessionRegisterResult> {
     await this.initialized;
+    return this.enqueue(() => this.registerSessionFromMetadataQueued(input));
+  }
+
+  private async registerSessionFromMetadataQueued(
+    input: ControlPlaneSessionRegisterInput
+  ): Promise<ControlPlaneSessionRegisterResult> {
     const parsed = controlPlaneSessionRegisterInputSchema.safeParse(input);
     if (!parsed.success) {
       return {
@@ -1520,6 +1526,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // success before unsealing; a different intent is rejected.
     if (this.metadata !== null && this.registration !== null) {
       const messageId = metadata.auth.botRuntime ? metadata.initialMessage?.id : undefined;
+      if (metadata.auth.botRuntime && !(await this.botRuntime.read())) {
+        return {
+          ...createFailure('BAD_REQUEST', 'Bot runtime reservation denied'),
+          rejectionReason: 'invalid_input',
+        };
+      }
       if (
         this.metadata.auth.botRuntime !== metadata.auth.botRuntime ||
         (metadata.auth.botRuntime &&
@@ -1583,19 +1595,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         };
       }
     }
-    await this.enqueue(async () => {
-      // Finish seeding before metadata can make a registration retry return success.
-      if (initialCommands !== undefined) await this.cacheAvailableCommands(initialCommands);
-      if (metadata.clone === undefined) markHistoryHydrated(this.ctx.storage);
-      await this.ctx.storage.put(REGISTRATION_KEY, registration);
-      this.registration = registration;
-      await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(metadata));
-      this.metadata = metadata;
-      if (sealed.authorization !== undefined) {
-        await this.ctx.storage.put(RUNTIME_AUTHORIZATION_KEY, sealed.authorization);
-        this.runtimeAuthorization = sealed.authorization;
-      }
-    });
+    // Finish seeding before metadata can make a registration retry return success.
+    if (initialCommands !== undefined) await this.cacheAvailableCommands(initialCommands);
+    if (metadata.clone === undefined) markHistoryHydrated(this.ctx.storage);
+    await this.ctx.storage.put(REGISTRATION_KEY, registration);
+    this.registration = registration;
+    await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(metadata));
+    this.metadata = metadata;
+    if (sealed.authorization !== undefined) {
+      await this.ctx.storage.put(RUNTIME_AUTHORIZATION_KEY, sealed.authorization);
+      this.runtimeAuthorization = sealed.authorization;
+    }
     return { success: true };
   }
 
@@ -2236,8 +2246,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   async stop(): Promise<{ interrupted: boolean } | { state: 'workspace-stop-retry' }> {
     await this.initialized;
-    if (this.registration === null) return { interrupted: false };
     return this.enqueue(async () => {
+      if (!this.metadata || this.metadata.auth.botRuntime) {
+        if (!(await this.botRuntime.stop())) return { state: 'workspace-stop-retry' };
+      }
+      if (this.registration === null) return { interrupted: false };
       const open = openMessages(this.messages).map(m => m.messageId);
       // A user cancel: mark the interruption so the next idle schedules a
       // capture that shows the cancelled worktree state.

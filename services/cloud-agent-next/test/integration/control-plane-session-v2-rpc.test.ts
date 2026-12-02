@@ -8,6 +8,7 @@ import {
   type RuntimeAuthorization,
 } from '@kilocode/worker-utils/runtime-authorization';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
+import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import { routes as sandboxRoutes } from '../../src/control-plane/sandbox/sqlite-schema.js';
@@ -1299,6 +1300,103 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       rejectionReason: 'intent_mismatch',
     });
     expect((await stub.getMetadata())?.initialMessage).toEqual(input.metadata.initialMessage);
+  });
+
+  it.each([false, true])('requires a durable bot Stop receipt (issued=%s)', async issued => {
+    const sessionId = newSessionId();
+    const delegationId = sessionId.slice('workspace_'.length);
+    const stub = sessions.getByName(sessionId);
+    const registered = metadata({
+      sessionId,
+      kiloSessionId: kiloSessionId(),
+      sandboxId: await generateSandboxId(sessionId),
+      kiloToken: 'fixture-runtime-token',
+    });
+    const initialMessageId = messageId();
+    const input = {
+      metadata: {
+        ...registered,
+        auth: { ...registered.auth, botRuntime: true as const },
+        initialMessage: {
+          id: initialMessageId,
+          turn: { type: 'prompt' as const, prompt: 'Original' },
+        },
+      },
+      sandboxSelection: { provider: 'cloudflare-containers' as const },
+    };
+    const stopRequest = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      expect(String(url)).toBe(`${UTS_ENDPOINTS.development.issuer}/internal/delegations/revoke`);
+      expect(init?.method).toBe('POST');
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-sts');
+      expect(init?.body).toBe(JSON.stringify({ delegation_id: delegationId }));
+      return new Response(null, { status: 204 });
+    });
+    stopRequest.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await runInDurableObject(stub, async (instance, state) => {
+      const { STS, ENVIRONMENT } = instance.env;
+      instance.env.ENVIRONMENT = 'development';
+      instance.env.STS = {
+        async mintTokens() {
+          return {
+            status: 'ok',
+            tokens: [
+              {
+                status: 'issued',
+                audience: 'uts',
+                scope: 'uts:delegation-renew',
+                token: 'fixture-sts',
+                jti: 'fixture-sts-id',
+                expiresAt: Math.floor(Date.now() / 1000) + 600,
+              },
+            ],
+          };
+        },
+      };
+      instance.sandboxPeerFor = () => null;
+      try {
+        const now = Math.floor(Date.now() / 1000);
+        await state.storage.put('bot_runtime_reservation', {
+          binding: {
+            grantId: crypto.randomUUID(),
+            subject: USER_ID,
+            target: `installation:${crypto.randomUUID()}`,
+            organizationId: ORG_ID,
+            purpose: 'slack-bot',
+          },
+          sessionId,
+          deadline: now + 86_400,
+          kiloSessionId: registered.auth.kiloSessionId,
+          initialMessageId,
+          intentFingerprint: 'a'.repeat(64),
+        });
+        if (issued) {
+          await state.storage.put('bot_runtime_lease', {
+            delegationId,
+            token: registered.auth.kilocodeToken,
+            expiresAt: now + 300,
+            state: 'active',
+          });
+          await expect(instance.registerSessionFromMetadata(input)).resolves.toEqual({
+            success: true,
+          });
+        }
+        await expect(instance.stop()).resolves.toEqual({ state: 'workspace-stop-retry' });
+        if (issued) {
+          await expect(instance.getRuntimeAuthorizationStatus()).resolves.toEqual({
+            state: 'revoked',
+          });
+        }
+        await expect(instance.stop()).resolves.toEqual({ interrupted: false });
+        await expect(instance.stop()).resolves.toEqual({ interrupted: false });
+        await expect(instance.registerSessionFromMetadata(input)).resolves.toMatchObject({
+          success: false,
+          rejectionReason: 'invalid_input',
+        });
+        expect(stopRequest).toHaveBeenCalledTimes(2);
+      } finally {
+        Object.assign(instance.env, { STS, ENVIRONMENT });
+      }
+    });
   });
 
   it.each([undefined, [], ['example.com']].map(egressAllowlist => ({ egressAllowlist })))(

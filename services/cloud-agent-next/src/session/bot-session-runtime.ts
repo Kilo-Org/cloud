@@ -7,6 +7,7 @@ import {
   botLeaseSchema,
   botReservationSchema,
   requestBotRuntime,
+  revokeBotRuntime,
   sameBotGrant,
   type BotGrantBinding,
   type BotLease,
@@ -17,20 +18,46 @@ import { sessionDoName } from '../session-identity.js';
 
 const RESERVATION = 'bot_runtime_reservation';
 const LEASE = 'bot_runtime_lease';
+const STOP = 'bot_runtime_stop';
 const RENEWAL_WINDOW_SECONDS = 60;
 
 export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessionId: string) {
   let pendingRenewal: Promise<string> | undefined;
   async function read() {
-    const [reservation, lease] = await Promise.all([
+    const [reservation, lease, stop] = await Promise.all([
       ctx.storage.get<unknown>(RESERVATION),
       ctx.storage.get<unknown>(LEASE),
+      ctx.storage.get(STOP),
     ]);
     const binding = botReservationSchema.safeParse(reservation);
     const delegation = botLeaseSchema.safeParse(lease);
-    if (!binding.success || binding.data.sessionId !== sessionId || !delegation.success)
+    if (
+      stop !== undefined ||
+      !binding.success ||
+      binding.data.sessionId !== sessionId ||
+      !delegation.success
+    )
       return null;
     return { reservation: binding.data, lease: delegation.data };
+  }
+
+  async function stop(): Promise<boolean> {
+    const [saved, status] = await Promise.all([
+      ctx.storage.get(RESERVATION),
+      ctx.storage.get(STOP),
+    ]);
+    if (saved === undefined || status === 'revoked') return true;
+    const reservation = botReservationSchema.parse(saved);
+    if (status === undefined) await ctx.storage.put(STOP, 'pending');
+    try {
+      await revokeBotRuntime(env, ctx, reservation.sessionId);
+    } catch (error) {
+      if (error instanceof TRPCError && error.code === 'SERVICE_UNAVAILABLE') return false;
+      throw error;
+    }
+    await ctx.storage.delete(LEASE);
+    await ctx.storage.put(STOP, 'revoked');
+    return true;
   }
 
   async function reserve(
@@ -53,7 +80,11 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
       ctx.id.name !== sessionDoName(reservation.binding.subject, reservation.sessionId)
     )
       return { kind: 'denied' };
-    const saved = await ctx.storage.get<unknown>(RESERVATION);
+    const [saved, stop] = await Promise.all([
+      ctx.storage.get<unknown>(RESERVATION),
+      ctx.storage.get(STOP),
+    ]);
+    if (stop !== undefined) return { kind: 'denied' };
     let lease: BotLease | undefined;
     if (saved !== undefined) {
       const current = botReservationSchema.safeParse(saved);
@@ -155,5 +186,5 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
     );
   }
 
-  return { read, reserve, getToken, matches };
+  return { read, reserve, getToken, matches, stop };
 }

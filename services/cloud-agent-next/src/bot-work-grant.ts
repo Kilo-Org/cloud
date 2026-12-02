@@ -248,6 +248,30 @@ const runtimeClaimsSchema = z.object({
   exp: z.number().int(),
 });
 
+const delegationScope = 'uts:delegation-renew';
+
+function botDelegationId(sessionId: BotReservation['sessionId']): string {
+  return sessionId.slice('workspace_'.length);
+}
+
+export async function revokeBotRuntime(
+  env: Env,
+  ctx: SecretsExecutionContext,
+  sessionId: BotReservation['sessionId']
+): Promise<void> {
+  const environment = utsEnvironmentOf(env.ENVIRONMENT);
+  if (!environment) throw botDependencyUnavailable();
+  const response = await post(
+    env,
+    ctx,
+    new URL('/internal/delegations/revoke', UTS_ENDPOINTS[environment].issuer),
+    'uts',
+    delegationScope,
+    { delegation_id: botDelegationId(sessionId) }
+  );
+  if (response.status !== 204) throw botDependencyUnavailable();
+}
+
 export async function requestBotRuntime(input: {
   env: Env;
   ctx?: SecretsExecutionContext;
@@ -266,7 +290,7 @@ export async function requestBotRuntime(input: {
       UTS_ENDPOINTS[environment].issuer
     ),
     'uts',
-    issue ? 'uts:work-grant.runtime' : 'uts:delegation-renew',
+    issue ? 'uts:work-grant.runtime' : delegationScope,
     issue
       ? {
           launch_token: request.launchToken,
@@ -284,8 +308,10 @@ export async function requestBotRuntime(input: {
   if (response.status !== 200) throw botDependencyUnavailable();
   const envelope = runtimeResponseSchema.safeParse(await response.json().catch(() => null));
   if (!envelope.success) throw botDependencyUnavailable();
-  const delegationId = issue ? envelope.data.delegation_id : request.delegationId;
-  if (delegationId === undefined || (!issue && envelope.data.delegation_id !== undefined)) {
+  const delegationId = botDelegationId(reservation.sessionId);
+  if (
+    issue ? envelope.data.delegation_id !== delegationId : envelope.data.delegation_id !== undefined
+  ) {
     throw botDependencyUnavailable();
   }
   const result = await verifierFor(env, KILO_GATEWAY_AUDIENCE).verify(

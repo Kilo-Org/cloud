@@ -91,8 +91,8 @@ const subject = 'fixture-user';
 const org = '466cbe17-f97e-44c0-9c8a-8dd195986887';
 const installation = 'installation:3ea229bc-d450-4a9b-972e-1616200747f0';
 const grantId = 'e5a9ee5b-d850-44de-98a7-7ce3d320a989';
-const delegationId = 'daefef5e-ee1b-4c3e-8f0c-a8c1e76d6c6d';
 const launchId = 'dbac0cb2-5596-4c3e-bc9b-2e98508aa18d';
+const delegationId = launchId;
 const sessionId = BOT_SESSION_ID.parse(`workspace_${launchId}`);
 const otherSessionId = 'workspace_5c8759cc-97cb-41a4-a899-c7afe30b169b';
 const fixture = await createUtsFixture();
@@ -173,6 +173,8 @@ const active = {
   renewals: 0,
   issues: 0,
   failFirstIssue: false,
+  revokes: 0,
+  revokeStatus: 204,
 };
 const stored = new Map<string, unknown>();
 const doCtx = {
@@ -184,6 +186,9 @@ const doCtx = {
     },
     async put(key: string, value: unknown) {
       stored.set(key, value);
+    },
+    async delete(key: string) {
+      return stored.delete(key);
     },
   },
 } as unknown as DurableObjectState;
@@ -198,6 +203,8 @@ function resetRuntime() {
   active.renewals = 0;
   active.issues = 0;
   active.failFirstIssue = false;
+  active.revokes = 0;
+  active.revokeStatus = 204;
   const runtime = createBotSessionRuntime(doCtx, env, sessionId);
   session.reserve.mockImplementation((reservation, token: string) =>
     runtime.reserve(reservation, token, session.metadata !== null)
@@ -230,6 +237,13 @@ beforeAll(() => {
       return new Response(null, { status: active.current ? 204 : 403 });
     }
     if (url.origin !== fixture.issuer) throw new Error('Unexpected destination');
+    if (url.pathname === '/internal/delegations/revoke') {
+      expect(init.method).toBe('POST');
+      expect(authorization).toBe('Bearer fixture-uts:delegation-renew');
+      expect(body).toEqual({ delegation_id: delegationId });
+      active.revokes++;
+      return new Response(null, { status: active.revokeStatus });
+    }
     const issue = url.pathname === '/internal/work-grants/runtime';
     if (issue) {
       expect(authorization).toBe('Bearer fixture-uts:work-grant.runtime');
@@ -324,6 +338,27 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
     expect(active.issues).toBe(2);
     const changed = await request('prepareSession', token, { ...prepareBody, prompt: 'Different' });
     expect(changed.status).toBe(403);
+  });
+
+  it.each([false, true])('fences issuance and renewal on Stop (issued=%s)', async issued => {
+    let runtime = resetRuntime();
+    active.failFirstIssue = !issued;
+    const token = await launchToken();
+    expect((await request('prepareSession', token, prepareBody)).status).toBe(issued ? 200 : 503);
+
+    active.revokeStatus = 503;
+    await expect(runtime.stop()).resolves.toBe(false);
+    runtime = createBotSessionRuntime(doCtx, env, sessionId);
+    await expect(runtime.getToken()).rejects.toThrow('revoked');
+    expect((await request('prepareSession', token, prepareBody)).status).toBe(403);
+    expect(active.issues).toBe(1);
+    expect(active.renewals).toBe(0);
+
+    active.revokeStatus = 204;
+    await expect(runtime.stop()).resolves.toBe(true);
+    await expect(runtime.stop()).resolves.toBe(true);
+    expect(active.revokes).toBe(2);
+    expect((await request('prepareSession', token, prepareBody)).status).toBe(403);
   });
 
   it.each([

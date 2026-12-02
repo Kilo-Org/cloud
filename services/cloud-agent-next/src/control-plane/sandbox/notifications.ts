@@ -1,7 +1,7 @@
 import type {
   ControlPlaneEventsNotification,
   ControlPlaneOutcome,
-  ControlPlaneRouteUpdate,
+  ControlPlaneRouteNotification,
   ControlPlaneWorkspaceStoppedPayload,
 } from '../../shared/control-plane-protocol.js';
 import type { WorktreeChangesReady } from '../worktree-changes-ready.js';
@@ -18,7 +18,7 @@ export type WorkspaceArtifactsChanged = { revision: number };
 
 export type SandboxNotification =
   | { kind: 'events'; payload: ControlPlaneEventsNotification }
-  | { kind: 'route'; payload: ControlPlaneRouteUpdate }
+  | { kind: 'route'; payload: ControlPlaneRouteNotification }
   | { kind: 'outcome'; payload: ControlPlaneOutcome }
   | { kind: 'workspace_stopped'; payload: ControlPlaneWorkspaceStoppedPayload }
   | { kind: 'worktree_changes'; payload: WorktreeChangesReady }

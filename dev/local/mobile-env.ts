@@ -109,7 +109,7 @@ function writeMobileEnv(repoRoot: string, host: string): void {
 function writeRootEnv(repoRoot: string, host: string): void {
   const envPath = path.join(repoRoot, ROOT_ENV_REL_PATH);
   if (!fs.existsSync(envPath)) {
-    throw new Error(`Missing ${ROOT_ENV_REL_PATH}. Run: vercel env pull .env.local`);
+    throw new Error(`Missing ${ROOT_ENV_REL_PATH}. Set the needed values by hand.`);
   }
 
   const appUrl = serviceUrl(host, 'nextjs', 'http');

@@ -39,6 +39,7 @@ import {
   type CloudAgentSessionRunStatus,
 } from '@kilocode/db/schema';
 import { createCloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
+import { deleteScopedSoleWorktree } from '@/lib/cloud-agent-next/scoped-sole-worktree-delete';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import { sessionIngestUserCredential } from '@/lib/auth/interactive-session-ingest';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, withinBudget } from '@/lib/bounded-service-fetch';
@@ -1709,22 +1710,29 @@ export const cliSessionsV2Router = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const client = createCloudAgentNextClient(
-        (
-          await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
-            headers: ctx.headersList,
-            organizationId: input.organizationId ?? undefined,
-            tokenSource: 'cloud-agent',
-          })
-        ).token
-      );
+      const { organizationId, worktreeId, onlyIfSoleSessionId } = input;
       try {
+        if (
+          process.env.CLOUD_AGENT_SOLE_WORKTREE_DELETE_TOKEN_ISSUER === 'uts' &&
+          ctx.scopedUtsBrowserSession === true &&
+          organizationId === null &&
+          onlyIfSoleSessionId !== undefined
+        ) {
+          return await deleteScopedSoleWorktree(ctx, { worktreeId, onlyIfSoleSessionId });
+        }
+        const client = createCloudAgentNextClient(
+          (
+            await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
+              headers: ctx.headersList,
+              organizationId: organizationId ?? undefined,
+              tokenSource: 'cloud-agent',
+            })
+          ).token
+        );
         return await client.deleteWorktree({
-          worktreeId: input.worktreeId,
-          ...(input.onlyIfSoleSessionId ? { onlyIfSoleSessionId: input.onlyIfSoleSessionId } : {}),
-          ...(input.organizationId === null
-            ? {}
-            : { kilocodeOrganizationId: input.organizationId }),
+          worktreeId,
+          ...(onlyIfSoleSessionId ? { onlyIfSoleSessionId } : {}),
+          ...(organizationId === null ? {} : { kilocodeOrganizationId: organizationId }),
         });
       } catch (error) {
         if (error instanceof TRPCClientError) {

@@ -84,7 +84,6 @@ const CHECK_INPUTS = [
 // consulted before GLOBAL, so it attributes a path even when a broad GLOBAL
 // pattern also covers it.
 const OWNED = [
-  [/^scripts\/web-env\//, 'apps/web'],
   // `dev/tsconfig.json` is one of the programs the web typecheck group runs, and
   // a change to the program or to a file it includes selects the group that
   // checks it. The subdirectories stay neutral: no program covers them.
@@ -471,8 +470,7 @@ export function selectAffected({ items, changedFiles, dependencyDirs, references
   };
 }
 
-// Workspaces whose typecheck runs beside apps/web (scripts/web-env rides along
-// with it).
+// Workspaces whose typecheck runs beside apps/web.
 const TYPECHECK_WEB_PACKAGES = ['web', '@kilocode/storybook'];
 
 // Workspaces that another check owns: the web and trpc groups, kilo-app CI and

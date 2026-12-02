@@ -162,6 +162,9 @@ export const beginCloudAgentWorktreeDeletionSchema = cloudAgentWorktreeDeletionS
     // Begin-only precondition: the worktree must still have exactly one root
     // session and it must be this session. Descendants are allowed.
     onlyIfSoleSessionId: sessionIdSchema.optional(),
+    // Set only by the server-derived scoped delete. A completed tombstone must
+    // prove it belongs to this sole root before replaying success.
+    requireSoleRootProof: z.boolean().optional(),
   })
   .strict();
 export type BeginCloudAgentWorktreeDeletionParams = z.infer<

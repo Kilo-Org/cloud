@@ -434,10 +434,8 @@ export async function prepareActiveAnalysisRestart(
   db: WorkerDb,
   params: { findingId: string; owner: QueueOwner; commandId: string }
 ): Promise<ActiveAnalysisRestartPreparation> {
-  // This release still writes the command-derived token. A redelivery recognises its own claim by
-  // that token or by its job id, and keeps whatever token the claim stored, so a later release may
-  // store a random token and still be rolled back to this one without losing redelivery.
-  const derivedClaimToken = `manual-restart:${params.commandId}`;
+  // The job ID identifies a redelivery. The claim is private and remains stable on replay,
+  // including for older rows whose stored claim was derived from the command ID.
   const jobId = `manual-restart:${params.commandId}`;
 
   return db.transaction(async tx => {
@@ -484,8 +482,8 @@ export async function prepareActiveAnalysisRestart(
 
     const storedToken = queue.claimToken;
     const ownClaim =
-      storedToken !== null && (storedToken === derivedClaimToken || queue.claimedByJobId === jobId);
-    const claimToken = ownClaim ? storedToken : derivedClaimToken;
+      storedToken !== null && (storedToken === jobId || queue.claimedByJobId === jobId);
+    const claimToken = ownClaim ? storedToken : crypto.randomUUID();
     if (ownClaim) {
       if (queue.status === 'running' || finding.analysisStatus === 'running') {
         return { status: 'launch-started' };

@@ -5,11 +5,10 @@ import { ClaudeBillingConnectionStatus } from '@kilocode/db/schema-types';
 import { KiloOrganizationIdSchema } from '@kilocode/usage-contracts';
 import { db, isUSRegion } from '@kilocode/web-shared/lib/drizzle';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { parseInternalServiceEndpoint } from '@kilocode/web-shared/lib/internal-service-url';
 import {
   STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ,
-  webInternalSenderCredential,
+  webInternalStsCredential,
 } from '@kilocode/web-shared/lib/web-internal-sts';
 import {
   claudeBillingEffectiveConnection,
@@ -92,14 +91,13 @@ export async function getAuthoritativeClaudeBillingState(
     const granted = await getGrantedClaudeBillingConnection(owner, db);
     return claudeBillingPayerState(granted ? claudeBillingEffectiveConnection(granted) : null);
   }
-  // `WEB_INTERNAL_SENDER_AUTH`: the internal secret unless set to `sts`, then a
-  // `web:claude-billing.payer-state.read` STS token. A held token is a memory read. A cold
-  // instance waits for one mint, bounded so a slow STS still fails retryably, instead of refusing
-  // every request that arrives before its first token.
-  const credential = await webInternalSenderCredential(STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ, {
-    legacySecret: readInternalApiSecret,
-    tokenWait: PAYER_STATE_TOKEN_WAIT_MS,
-  });
+  // This read precedes the LLM call. A held STS token is a memory read. A cold instance waits for
+  // one mint, bounded so a slow STS still fails retryably, instead of refusing every request that
+  // arrives before its first token.
+  const credential = await webInternalStsCredential(
+    STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ,
+    PAYER_STATE_TOKEN_WAIT_MS
+  );
   if (credential.kind === 'unavailable') {
     throw new Error(
       credential.reason === 'token_not_held' || credential.reason === 'token_unavailable'

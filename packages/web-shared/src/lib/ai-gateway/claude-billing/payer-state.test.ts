@@ -1,4 +1,3 @@
-import type * as WebInternalSts from '@kilocode/web-shared/lib/web-internal-sts';
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/drizzle'),
   isUSRegion: () => true,
@@ -7,12 +6,14 @@ jest.mock('./store', () => ({
   ...jest.requireActual('./store'),
   getGrantedClaudeBillingConnection: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/web-internal-sts', () => {
-  const actual = jest.requireActual<typeof WebInternalSts>(
-    '@kilocode/web-shared/lib/web-internal-sts'
-  );
-  return { ...actual, webInternalSenderCredential: jest.fn(actual.webInternalSenderCredential) };
-});
+jest.mock('@kilocode/web-shared/lib/web-internal-sts', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/web-internal-sts'),
+  webInternalStsCredential: jest.fn(async () => ({
+    kind: 'ready',
+    header: 'authorization',
+    value: 'Bearer fixture-token',
+  })),
+}));
 
 import { afterEach, describe, expect, it } from '@jest/globals';
 import { getGrantedClaudeBillingConnection } from './store';
@@ -23,7 +24,7 @@ import {
 } from './payer-state';
 import {
   STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ,
-  webInternalSenderCredential,
+  webInternalStsCredential,
 } from '@kilocode/web-shared/lib/web-internal-sts';
 import { readJsonBody } from '@kilocode/web-shared/tests/helpers/request-body.helper';
 
@@ -91,9 +92,9 @@ describe('Cross-region Claude payer state', () => {
   it('waits a bounded time for a cold STS mint instead of refusing without a held token', async () => {
     jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ connection: null }));
     await getAuthoritativeClaudeBillingState(owner);
-    expect(webInternalSenderCredential).toHaveBeenCalledWith(
+    expect(webInternalStsCredential).toHaveBeenCalledWith(
       STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ,
-      expect.objectContaining({ tokenWait: PAYER_STATE_TOKEN_WAIT_MS })
+      PAYER_STATE_TOKEN_WAIT_MS
     );
   });
 

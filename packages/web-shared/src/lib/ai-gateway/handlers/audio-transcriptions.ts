@@ -151,7 +151,7 @@ const transcriptionsEndpoint: UsageEndpoint<ParsedTranscriptionRequest> = {
       organizationId,
     });
     if ('kind' in route) return route;
-    return { ...route, isFree: isFreeModel(requestedModelLowerCased) };
+    return { ...route, isFree: await isFreeModel(requestedModelLowerCased) };
   },
 
   // Transcriptions only route to OpenRouter, through the owner's OpenRouter key or Kilo's account.

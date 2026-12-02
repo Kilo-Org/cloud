@@ -430,21 +430,26 @@ describe('the US-region senders under WEB_INTERNAL_SENDER_AUTH=sts', () => {
     );
   });
 
-  it('the Claude payer-state read presents a web:claude-billing.payer-state.read token', async () => {
-    mintedToken.mockResolvedValue('sts-payer-state-token');
-    fetchMock.mockResolvedValue(Response.json({ connection: null }));
-    await expect(
-      getAuthoritativeClaudeBillingState({ kind: 'personal', kiloUserId: 'owner' })
-    ).resolves.toBeNull();
-    expect(fetchMock.mock.calls[0]?.[0]).toBe(
-      'https://app.example.com/api/internal/claude-billing/payer-state'
-    );
-    expect(mintedToken).toHaveBeenCalledWith('staging', STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ);
-    expect(heldToken).not.toHaveBeenCalled();
-    expect(sentHeaders().get('authorization')).toBe('Bearer sts-payer-state-token');
-    expect(sentHeaders().has('x-internal-api-key')).toBe(false);
-    expect(secretRead).not.toHaveBeenCalled();
-  });
+  it.each([undefined, 'legacy', 'sts'])(
+    'payer-state presents a web:claude-billing.payer-state.read STS token when usage auth is %s',
+    async usageAuth => {
+      mockSenderAuth.value = usageAuth;
+      const token = 'fixture-payer-state-token';
+      mintedToken.mockResolvedValue(token);
+      fetchMock.mockResolvedValue(Response.json({ connection: null }));
+      await expect(
+        getAuthoritativeClaudeBillingState({ kind: 'personal', kiloUserId: 'owner' })
+      ).resolves.toBeNull();
+      expect(fetchMock.mock.calls[0]?.[0]).toBe(
+        'https://app.example.com/api/internal/claude-billing/payer-state'
+      );
+      expect(mintedToken).toHaveBeenCalledWith('staging', STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ);
+      expect(heldToken).not.toHaveBeenCalled();
+      expect(sentHeaders().get('authorization')).toBe(`Bearer ${token}`);
+      expect(sentHeaders().has('x-internal-api-key')).toBe(false);
+      expect(secretRead).not.toHaveBeenCalled();
+    }
+  );
 
   it('the Claude payer-state read cuts a slow mint off at its wait and fails retryably', async () => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});

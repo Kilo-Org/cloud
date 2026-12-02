@@ -41,17 +41,21 @@ import {
 export type KiloJwtAuthVariables = {
   user_id: string;
   deletionAudience?: boolean;
-  utsRoute?: 'read' | 'write' | 'share' | 'instances' | 'dev-cli';
+  utsRoute?: SessionIngestUserRoute | 'dev-cli';
   userBearer?: 'uts';
+  utsUploadOrganizationId?: string | null;
 };
 
 type KiloJwtAuthEnv = { Bindings: Env; Variables: KiloJwtAuthVariables };
 
-const userGateConfig: UtsUserGateConfig<'read' | 'write' | 'share' | 'instances'> = {
+type SessionIngestUserRoute = 'read' | 'write' | 'share' | 'instances' | 'ingest';
+
+const userGateConfig: UtsUserGateConfig<SessionIngestUserRoute> = {
   audience: SESSION_INGEST_AUDIENCE,
   routes: {
     read: { scope: 'session-ingest:sessions.read', requiresSession: true, org: 'forbidden' },
     write: { scope: 'session-ingest:sessions.write', requiresSession: true, org: 'forbidden' },
+    ingest: { scope: 'session-ingest:sessions.write', requiresSession: true, org: 'optional' },
     share: { scope: 'session-ingest:sessions.share', requiresSession: true, org: 'forbidden' },
     instances: {
       scope: SESSION_INGEST_INSTANCES_READ_SCOPE,
@@ -89,6 +93,7 @@ export function userBearerMetadata(env: Env): Response | null {
 export function selectUtsUserRoute(route: NonNullable<KiloJwtAuthVariables['utsRoute']>) {
   const method = route === 'read' || route === 'instances' || route === 'dev-cli' ? 'GET' : 'POST';
   return createMiddleware<KiloJwtAuthEnv>((c, next) => {
+    if (route === 'ingest' && c.env.SESSION_INGEST_UTS_INGEST !== 'legacy-and-uts') return next();
     if (route === 'dev-cli' && c.env.WORKER_ENV !== 'development') return next();
     const mode = c.env.USER_BEARER_ACCEPT;
     if (mode && mode !== 'legacy-only' && c.req.raw.method === method) c.set('utsRoute', route);
@@ -195,7 +200,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
 
   let token = extractBearerToken(c.req.header('Authorization'));
   const route = c.get('utsRoute');
-  if (route !== undefined) {
+  if (route !== undefined && (route !== 'ingest' || (token && isUtsFamily(token)))) {
     const ctx = requestContext(c);
     const bearerEnv = userBearerEnv(c.env);
     const waitUntil = (promise: Promise<unknown>) => ctx?.waitUntil(promise);
@@ -232,6 +237,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       }
       c.set('user_id', userId);
       c.set('userBearer', 'uts');
+      if (route === 'ingest') c.set('utsUploadOrganizationId', decision.caller.org);
       return next();
     }
   }

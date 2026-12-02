@@ -4,6 +4,7 @@ import { getWorkerDb } from '@kilocode/db/client';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { AI_ATTRIBUTION_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
+import { ProtectedResourceMetadataSchema } from '@kilocode/uts-contracts';
 import {
   createUtsUserGate,
   type UtsFeedBinding,
@@ -74,6 +75,43 @@ export type AttributionUserBearerEnv = Pick<Env, 'ENVIRONMENT'> & {
 
 function userBearerEnv(env: AttributionUserBearerEnv): UserBearerEnv {
   return { mode: env.USER_BEARER_ACCEPT, environment: env.ENVIRONMENT, feed: env.UTS_FEED };
+}
+
+const ProtectedResourceMetadata = ProtectedResourceMetadataSchema.omit({ resource_name: true });
+
+/**
+ * `GET /.well-known/oauth-protected-resource` for both credential families. The admin STS receiver
+ * serves its own document at this one path and every UTS challenge names it too, so a deployment
+ * admitting both must publish one document naming both issuers and both scope sets. With UTS off,
+ * or with UTS configured for another resource, the STS answer passes through untouched.
+ */
+export async function attributionProtectedResourceMetadata(
+  env: AttributionUserBearerEnv,
+  sts: Response | null
+): Promise<Response | null> {
+  const uts = attributionUserGate.metadata(userBearerEnv(env));
+  if (!uts.ok) return sts;
+  if (sts === null) return uts;
+
+  const internal = ProtectedResourceMetadata.safeParse(await sts.clone().json());
+  const user = ProtectedResourceMetadata.safeParse(await uts.json());
+  // One resource cannot carry two documents. Both derive `resource` from this Worker's origin, so
+  // a difference is a configuration error: keep the STS answer.
+  if (!internal.success || !user.success || internal.data.resource !== user.data.resource) {
+    return sts;
+  }
+  return Response.json(
+    {
+      ...internal.data,
+      authorization_servers: [
+        ...new Set([...internal.data.authorization_servers, ...user.data.authorization_servers]),
+      ],
+      scopes_supported: [
+        ...new Set([...internal.data.scopes_supported, ...user.data.scopes_supported]),
+      ],
+    },
+    { headers: { 'cache-control': 'public, max-age=300' } }
+  );
 }
 
 /**

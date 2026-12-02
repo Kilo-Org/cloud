@@ -9,6 +9,7 @@ import {
 import { logger } from './util/logger';
 import { resError, resSuccess } from '@kilocode/worker-utils';
 import {
+  attributionProtectedResourceMetadata,
   authMiddleware,
   identityMiddleware,
   selectUtsUserRoute,
@@ -161,10 +162,14 @@ async function trackAttribution(
 
 app.use('/admin/*', adminAuthMiddleware);
 
-// RFC 9728 protected-resource metadata, named by every STS challenge. Served only while the
-// receiver admits STS and its STS settings are valid; otherwise the Worker's 404.
-app.get(adminReceiver.metadataPath, c => {
-  const metadata = adminReceiver.protectedResourceMetadata(adminReceiverEnv(c.env));
+// RFC 9728 protected-resource metadata, named by every STS and UTS challenge. One document serves
+// both credential families on this origin: the STS document while UTS is off, the UTS document
+// while STS is off, and both issuers and scope sets while both answer.
+app.get(adminReceiver.metadataPath, async c => {
+  const metadata = await attributionProtectedResourceMetadata(
+    c.env,
+    adminReceiver.protectedResourceMetadata(adminReceiverEnv(c.env))
+  );
   if (metadata === null) return c.json({ success: false, error: 'Not found' }, 404);
   return metadata;
 });

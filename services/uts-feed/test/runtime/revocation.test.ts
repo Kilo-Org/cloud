@@ -366,6 +366,7 @@ describe('FeedReader entrypoint', () => {
   const allowed = [
     'cloud-agent-next',
     'event-service',
+    'kilo-ai-attribution',
     'kilo-chat',
     'session-ingest',
     'session-sync',
@@ -389,7 +390,7 @@ describe('FeedReader entrypoint', () => {
     await waitOnExecutionContext(ctx);
   });
 
-  it.each(['o11y', 'web', 'ai-gateway', 'session-sync-staging', 'constructor'])(
+  it.each(['o11y', 'web', 'ai-gateway', 'ai-attribution', 'session-sync-staging', 'constructor'])(
     'refuses production caller %s on every method before reading',
     async caller => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);

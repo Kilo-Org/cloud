@@ -38,6 +38,7 @@ const CallerPropsSchema = z.strictObject({ caller: z.string().regex(/^[a-z0-9][a
 const PRODUCTION_READERS: Record<string, true> = {
   'cloud-agent-next': true,
   'event-service': true,
+  'kilo-ai-attribution': true,
   'kilo-chat': true,
   'session-ingest': true,
   'session-sync': true,

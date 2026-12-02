@@ -296,6 +296,12 @@ export const organizationSsoRouter = createTRPCRouter({
         });
         addAdminAuditMetadata({ workosOrganizationId: workOSOrg.id, externalDeleted: true });
       };
+      const recordLocalDeletion = () =>
+        recordAdminAction(opts.ctx, {
+          action: 'organization.sso.config.delete',
+          target,
+          message: 'Deleted SSO configuration',
+        });
       if (await requiresWebOrganizationAuthorityHold(organizationId)) {
         await runHeldSsoMutation({
           organizationId,
@@ -319,6 +325,7 @@ export const organizationSsoRouter = createTRPCRouter({
             : {}),
           apply: tx => releaseSsoDomain(tx, organizationId, opts.ctx.user),
         });
+        if (!workOSOrg) await recordLocalDeletion();
         return successResult({ message: 'SSO configuration deleted successfully' });
       }
       await deleteProvider();
@@ -334,13 +341,7 @@ export const organizationSsoRouter = createTRPCRouter({
         });
       });
 
-      if (!workOSOrg) {
-        await recordAdminAction(opts.ctx, {
-          action: 'organization.sso.config.delete',
-          target,
-          message: 'Deleted SSO configuration',
-        });
-      }
+      if (!workOSOrg) await recordLocalDeletion();
 
       return successResult({ message: 'SSO configuration deleted successfully' });
     }),

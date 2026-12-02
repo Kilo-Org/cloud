@@ -2,7 +2,7 @@ import type { KeySetAges } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { Env, FeedConfig } from './env';
 import { serveKeySet } from './jwks';
-import { serveHead, serveList } from './revocation';
+import { serveHead, serveList, type FeedUnavailable, type HttpsReadOptions } from './revocation';
 
 /**
  * One cold-start answer (design 7): the UTS key set with its two ages, the current head and the
@@ -20,7 +20,7 @@ export type BootstrapRead =
       headIssuedAt: number;
       list: Uint8Array<ArrayBuffer>;
     }
-  | { status: 'unavailable' }
+  | FeedUnavailable
   | { status: 'misconfigured' };
 
 /** The key-set body this Worker serialized itself, read back as a JSON object. */
@@ -29,19 +29,21 @@ const KeySetBodySchema = z.record(z.string(), z.unknown());
 export async function serveBootstrap(
   env: Env,
   config: FeedConfig,
-  ctx: ExecutionContext
+  ctx: ExecutionContext,
+  https?: HttpsReadOptions
 ): Promise<BootstrapRead> {
   const [keySet, head] = await Promise.all([
     serveKeySet(env.UTS_MINT, config.environment, ctx),
-    serveHead(env.UTS_FEED_READS, config, ctx),
+    serveHead(env.UTS_FEED_READS, config, ctx, https),
   ]);
   if (keySet.status === 'misconfigured' || head.status === 'misconfigured') {
     return { status: 'misconfigured' };
   }
-  if (keySet.status !== 'ok' || head.status !== 'ok') return { status: 'unavailable' };
-  const list = await serveList(env.UTS_FEED_READS, config, head.listHash, ctx);
-  if (list.status === 'misconfigured') return { status: 'misconfigured' };
-  if (list.status !== 'ok') return { status: 'unavailable' };
+  if (head.status !== 'ok') return head;
+  if (keySet.status !== 'ok') return { status: 'unavailable' };
+  const list = await serveList(env.UTS_FEED_READS, config, head.listHash, ctx, https);
+  if (list.status === 'not_found') return { status: 'unavailable' };
+  if (list.status !== 'ok') return list;
   return {
     status: 'ok',
     jwks: KeySetBodySchema.parse(JSON.parse(keySet.body)),

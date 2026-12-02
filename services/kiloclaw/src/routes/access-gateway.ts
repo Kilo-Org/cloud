@@ -499,21 +499,21 @@ accessGatewayRoutes.get('/kilo-access-gateway', async c => {
   return c.html(renderPage({ userId, instanceId }));
 });
 
-async function redeemTicket(c: Context<AppEnv>, ticket: unknown, instanceId: unknown) {
+async function redeemTicket(c: Context<AppEnv>, url: URL, ticket: unknown, instanceId: unknown) {
   c.header('Cache-Control', 'no-store');
-  const invalid = () => c.text('Invalid gateway request', 400);
   const denied = () => c.text('Access denied', 401);
   const unavailable = () => c.text('Gateway unavailable', 503, { 'Retry-After': '5' });
   if (
     typeof ticket !== 'string' || !GATEWAY_SESSION_FORMAT.test(ticket) ||
     typeof instanceId !== 'string' || !isValidInstanceId(instanceId)
-  ) return invalid();
+  ) return c.text('Invalid gateway request', 400);
   const secret = c.env.GATEWAY_TOKEN_SECRET;
   if (c.env.UTS_KILOCLAW_ACCESS_TICKETS !== 'true' || !secret ||
       !c.env.GATEWAY_STS || !c.env.UTS_ACCESS_TICKETS) return unavailable();
-  const host = new URL(c.req.url).host;
+  const { host } = url;
+  let consumed = false;
   try {
-    const target = await resolveGatewaySessionTarget(c.env, host, instanceId);
+    const target = await resolveGatewaySessionTarget(c.env, url, instanceId);
     if (!target || !(await isGatewayAccountEligible(target.db, target.row.userId))) return denied();
     const { row, scope, stub } = target;
     const result = await consumeGatewayTicket(c.env, {
@@ -521,6 +521,7 @@ async function redeemTicket(c: Context<AppEnv>, ticket: unknown, instanceId: unk
     });
     if (result === 'denied') return denied();
     if (result !== 'accepted') return unavailable();
+    consumed = true;
     const random = crypto.getRandomValues(new Uint8Array(32));
     const session = btoa(String.fromCharCode(...random)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     const fragment = await deriveGatewayToken(row.sandboxId, secret);
@@ -533,18 +534,21 @@ async function redeemTicket(c: Context<AppEnv>, ticket: unknown, instanceId: unk
     });
     return c.redirect(`/#token=${fragment}`, 303);
   } catch {
-    return unavailable();
+    return consumed ? denied() : unavailable();
   }
 }
 
 accessGatewayRoutes.post('/kilo-access-gateway', async c => {
   const url = new URL(c.req.url);
-  const body = await c.req.parseBody({ all: true });
+  const body = await c.req.parseBody({ all: true }).catch(() => null);
+  if (!body) {
+    return c.text('Invalid gateway request', 400, { 'Cache-Control': 'no-store' });
+  }
   if (url.searchParams.has('ticket') || 'ticket' in body) {
     if (url.search || Object.keys(body).length !== 2 || !('instanceId' in body)) {
       return c.text('Invalid gateway request', 400, { 'Cache-Control': 'no-store' });
     }
-    const response = await redeemTicket(c, body.ticket, body.instanceId);
+    const response = await redeemTicket(c, url, body.ticket, body.instanceId);
     console.log('[GATEWAY_TICKET] redeem', response.status);
     return response;
   }

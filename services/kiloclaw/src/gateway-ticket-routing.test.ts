@@ -6,6 +6,7 @@ import {
 } from '@kilocode/uts-contracts';
 
 const database = vi.hoisted(() => ({
+  getActivePersonalInstance: vi.fn(),
   getInstanceById: vi.fn(),
   isGatewayAccountEligible: vi.fn(),
   validateAndRedeemAccessCode: vi.fn(),
@@ -32,6 +33,8 @@ vi.mock('./routes', async () => {
 
 import { app } from './index';
 import { GATEWAY_SESSION_COOKIE, GATEWAY_SESSION_MAX_AGE, gatewaySessionDigest } from './auth/gateway-session';
+import { hostnameLabelFromSandboxId } from './auth/hostname-label';
+import { sandboxIdFromUserId } from './auth/sandbox-id';
 
 const instanceId = '11111111-1111-4111-8111-111111111111';
 const sandboxId = `ki_${instanceId.replaceAll('-', '')}`;
@@ -45,9 +48,13 @@ const row = { id: instanceId, sandboxId, userId, orgId };
 const provisionedAt = 10;
 const bound = JSON.stringify([host, instanceId, userId, orgId, sandboxId, provisionedAt]);
 
-function fixture() {
+function fixture(legacyHost = false) {
+  const target = legacyHost ? { ...row, orgId: null, sandboxId: sandboxIdFromUserId(userId) } : row;
+  const expectedHost = legacyHost ? `${hostnameLabelFromSandboxId(target.sandboxId)}.claw.test:8443` : host;
+  const doKey = legacyHost ? userId : instanceId;
+  const origin = `https://${expectedHost}`;
   const sessions = new Map<string, { scope: string; expiresAt: number }>();
-  const status = { ...row, status: 'running', runtimeId: 'machine-fixture', controllerCapabilitiesVersion: 2, provisionedAt };
+  const status = { ...target, status: 'running', runtimeId: 'machine-fixture', controllerCapabilitiesVersion: 2, provisionedAt };
   const stub = {
     getStatus: vi.fn(async () => status),
     storeGatewaySession: vi.fn(async (digest: string, _: string, __: string, scope: string, expiresAt: number) => {
@@ -66,7 +73,7 @@ function fixture() {
     if (new URL(request.url).pathname !== UTS_KILOCLAW_ACCESS_CONSUME_PATH ||
         request.headers.get('authorization') !== `Bearer ${workloadCredential}`) return new Response(null, { status: 403 });
     if (consumed || parsed.ticket !== ticket || parsed.instance_id !== instanceId || parsed.user_id !== userId ||
-        parsed.org !== orgId || parsed.host !== host) return new Response(null, { status: 404 });
+        parsed.org !== target.orgId || parsed.host !== expectedHost) return new Response(null, { status: 404 });
     consumed = true;
     return new Response(null, { status: 204 });
   });
@@ -82,14 +89,15 @@ function fixture() {
     KILOCLAW_INSTANCE_HOST_SUFFIX: '.claw.test:8443',
     KILOCLAW_INSTANCE_URL_SCHEME: 'https',
     HYPERDRIVE: { connectionString: 'postgresql://127.0.0.1:5432/fixture' },
-    KILOCLAW_INSTANCE: { idFromName: (key: string) => key, get: (key: string) => key === instanceId ? stub : null },
+    KILOCLAW_INSTANCE: { idFromName: (key: string) => key, get: (key: string) => key === doKey ? stub : null },
   };
-  database.getInstanceById.mockReset().mockImplementation(async (_, id) => id === instanceId ? row : null);
+  database.getInstanceById.mockReset().mockImplementation(async (_, id) => id === instanceId ? target : null);
+  database.getActivePersonalInstance.mockReset().mockImplementation(async (_, user) => user === userId ? target : null);
   database.isGatewayAccountEligible.mockReset().mockResolvedValue(true);
   database.validateAndRedeemAccessCode.mockReset();
-  const post = (fields: Record<string, string> = { ticket, instanceId }, origin = root) =>
-    app.request(`${origin}/kilo-access-gateway`, { method: 'POST', body: new URLSearchParams(fields) }, env);
-  return { env, post, status, consume, sessions, mint };
+  const post = (fields: Record<string, string> = { ticket, instanceId }, targetOrigin = origin) =>
+    app.request(`${targetOrigin}/kilo-access-gateway`, { method: 'POST', body: new URLSearchParams(fields) }, env);
+  return { env, post, status, consume, sessions, mint, origin };
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -133,11 +141,29 @@ describe('access ticket and scoped gateway route', () => {
     for (const url of [`${root}/api/kiloclaw/test`, `${root}/i/${instanceId}/`, 'https://shared.claw.test:8443/']) {
       expect((await app.request(url, { headers: { cookie } }, env)).status).toBe(401);
     }
+    for (const invalid of [`${GATEWAY_SESSION_COOKIE}=?`, `${cookie}; ${cookie}`]) {
+      expect((await app.request(root, { headers: { cookie: invalid } }, env)).status).toBe(401);
+    }
+    database.isGatewayAccountEligible.mockResolvedValue(false);
+    expect((await app.request(root, { headers: { cookie } }, env)).status).toBe(401);
+    database.isGatewayAccountEligible.mockResolvedValue(true);
     const stored = sessions.get(digest);
     if (!stored) throw new Error('Missing accepted session');
     stored.expiresAt = Date.now() - 1;
     expect((await app.request(root, { headers: { cookie } }, env)).status).toBe(401);
     expect(upstream).toHaveBeenCalledTimes(2);
+  });
+
+  it('resumes a ticket-backed session on the canonical per-user instance hostname', async () => {
+    const { env, post, origin } = fixture(true);
+    const accepted = await post();
+    expect(accepted.status).toBe(303);
+    const cookie = accepted.headers.get('set-cookie')?.split(';')[0] ?? '';
+    const upstream = vi.fn(async () => new Response('legacy-keyed sandbox'));
+    vi.stubGlobal('fetch', upstream);
+    const response = await app.request(origin, { headers: { cookie } }, env);
+    expect(await response.text()).toBe('legacy-keyed sandbox');
+    expect(upstream).toHaveBeenCalledTimes(1);
   });
 
   it('rejects malformed and mixed input, host/instance mismatches, and ineligible accounts before consuming', async () => {
@@ -148,6 +174,7 @@ describe('access ticket and scoped gateway route', () => {
     expect((await post({ ticket: 'invalid', instanceId })).status).toBe(400);
     expect((await post({ ticket, instanceId: orgId })).status).toBe(401);
     expect((await post({ ticket, instanceId }, 'https://shared.claw.test:8443')).status).toBe(401);
+    expect((await post({ ticket, instanceId }, `http://${host}`)).status).toBe(401);
     status.userId = 'reassigned';
     expect((await post()).status).toBe(401);
     status.userId = userId;

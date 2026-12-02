@@ -425,7 +425,7 @@ app.use('*', async (c, next) => {
   const secret = c.env.GATEWAY_TOKEN_SECRET;
   if (!secret) return c.text('Gateway unavailable', 503);
   try {
-    const target = await resolveGatewaySessionTarget(c.env, url.host);
+    const target = await resolveGatewaySessionTarget(c.env, url);
     if (!target) return deny();
     const { stub, scope, row, db } = target;
     if (!(await isGatewayAccountEligible(db, row.userId))) return deny();

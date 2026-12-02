@@ -1,6 +1,6 @@
 import { getActivePersonalInstance, getInstanceById, getWorkerDb } from '../db';
 import { doKeyFromActiveInstance } from '../lib/instance-routing';
-import { parseInstanceHost, sandboxIdFromHostnameLabel } from './hostname-label';
+import { instanceUrl, parseInstanceHost, sandboxIdFromHostnameLabel } from './hostname-label';
 import { userIdFromSandboxId } from './sandbox-id';
 import { instanceIdFromSandboxId, isInstanceKeyedSandboxId } from '@kilocode/worker-utils/instance-id';
 import { WORKER_CONTROLLER_CAPABILITIES_VERSION } from '../config';
@@ -37,9 +37,11 @@ export async function gatewaySessionDigest(value: string): Promise<string> {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export async function resolveGatewaySessionTarget(env: KiloClawEnv, host: string, instanceId?: string) {
+export async function resolveGatewaySessionTarget(env: KiloClawEnv, url: URL, instanceId?: string) {
+  const { host } = url;
   const label = parseInstanceHost(host, env);
-  const sandboxId = label && sandboxIdFromHostnameLabel(label);
+  if (!label || url.origin !== instanceUrl(label, env)) return null;
+  const sandboxId = sandboxIdFromHostnameLabel(label);
   if (!sandboxId) return null;
   const connectionString = env.HYPERDRIVE?.connectionString;
   if (!connectionString) throw new Error('Gateway storage unavailable');

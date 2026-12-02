@@ -199,9 +199,10 @@ function createFakeStorage(database?: DatabaseSync) {
 
   return {
     sql: database && {
-      exec: (query: string, ...bindings: (string | number)[]) => ({
-        toArray: database.prepare(query).all(...bindings),
-      }),
+      exec(query: string, ...bindings: (string | number)[]) {
+        const rows = database.prepare(query).all(...bindings);
+        return { toArray: () => rows };
+      },
     },
     get(keys: string | string[]): unknown {
       if (typeof keys === 'string') {

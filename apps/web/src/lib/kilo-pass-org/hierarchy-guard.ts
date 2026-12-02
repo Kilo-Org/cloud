@@ -4,7 +4,6 @@ import {
   kilo_pass_org_allocation_plans,
   kilo_pass_org_issuance_snapshots,
   kilo_pass_org_processing_runs,
-  organizations,
 } from '@kilocode/db/schema';
 import { and, asc, eq, gt, inArray, isNull, ne } from 'drizzle-orm';
 
@@ -22,28 +21,18 @@ export const KILO_PASS_ORG_HIERARCHY_ALLOCATION_ERROR =
 export async function assertOrganizationHierarchyChangeAllowed(
   tx: DrizzleTransaction,
   organizationId: string,
+  currentParentId: string | null,
   nextParentOrganizationId?: string | null
 ): Promise<void> {
-  const [organization] = await tx
-    .select({ parentOrganizationId: organizations.parent_organization_id })
-    .from(organizations)
-    .where(eq(organizations.id, organizationId))
-    .for('update');
+  if (!currentParentId || nextParentOrganizationId === currentParentId) return;
 
-  if (!organization?.parentOrganizationId) {
-    return;
-  }
-
-  if (nextParentOrganizationId === organization.parentOrganizationId) {
-    return;
-  }
-
+  // Callers hold the hierarchy key; agreement locks precede organization row locks, as in issuance.
   const [agreement] = await tx
     .select({ id: kilo_pass_org_agreements.id })
     .from(kilo_pass_org_agreements)
     .where(
       and(
-        eq(kilo_pass_org_agreements.parent_organization_id, organization.parentOrganizationId),
+        eq(kilo_pass_org_agreements.parent_organization_id, currentParentId),
         ne(kilo_pass_org_agreements.state, 'ended')
       )
     )

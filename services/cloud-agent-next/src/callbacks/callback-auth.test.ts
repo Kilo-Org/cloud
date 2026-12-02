@@ -124,6 +124,7 @@ describe('callbackAuth', () => {
       url: WEBHOOK_URL,
       headers: {
         'X-Callback-Token': 'derived',
+        'X-Webhook-Callback-Capability': 'binding-credential',
         authorization: 'stale',
         'x-webhook-namespace': 'ns',
         'x-webhook-trigger-id': 'trigger',

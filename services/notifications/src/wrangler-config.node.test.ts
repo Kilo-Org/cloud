@@ -76,11 +76,13 @@ describe('notifications wrangler.jsonc', () => {
       WORKER_ENV: 'production',
       KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
       INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: 'legacy-and-sts',
       STS_ENVIRONMENT: 'production',
       STS_RESOURCE_ORIGIN: 'https://notifications.kiloapps.io',
       APNS_TOPIC: 'com.kilocode.kiloapp',
       APNS_TEAM_ID: 'X96D76J65Z',
       APNS_KEY_ID: 'KRYMZL626P',
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
     });
     expect(boundKinds(production)).toEqual([
       'analytics_engine_datasets',
@@ -120,6 +122,12 @@ describe('notifications wrangler.jsonc', () => {
         binding: 'STS',
         service: 'sts',
         entrypoint: 'SecretsBroker',
+        props: { caller: 'notifications' },
+      },
+      {
+        binding: 'UTS_FEED',
+        service: 'uts-feed',
+        entrypoint: 'FeedReader',
         props: { caller: 'notifications' },
       },
     ]);

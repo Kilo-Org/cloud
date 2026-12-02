@@ -504,6 +504,7 @@ export async function reconcileModelAllowLists(params: {
     afterId = candidates[candidates.length - 1].id;
 
     let updated: Array<{ id: string }>;
+    const candidateIds = candidates.map(candidate => candidate.id);
     try {
       updated = await db.transaction(async tx => {
         await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${RECONCILE_LOCK_TIMEOUT}'`));
@@ -515,16 +516,24 @@ export async function reconcileModelAllowLists(params: {
         await tx.execute(
           sql`SELECT pg_advisory_xact_lock_shared(hashtext(${SNAPSHOT_PUBLICATION_LOCK_KEY}))`
         );
+        // Take the batch's row locks in organization UUID order before the UPDATE writes. The
+        // gateway profile publisher and directory disconnect lock the same rows in this order, and
+        // an UPDATE acquiring them in plan order could hold a higher id while waiting for a lower
+        // one and deadlock with either. The UPDATE below then only touches rows already held.
+        await tx.execute(sql`
+          SELECT ${organizations.id}
+          FROM ${organizations}
+          WHERE ${inArray(organizations.id, candidateIds)}
+          ORDER BY ${organizations.id}
+          FOR UPDATE
+        `);
         const { rows } = await tx.execute<{ id: string }>(sql`
       WITH ${paramsCte}
       UPDATE ${organizations}
       SET settings = ${organizations.settings} || ${update.settingsUpdate},
           updated_at = now()
       FROM params
-      WHERE ${inArray(
-        organizations.id,
-        candidates.map(candidate => candidate.id)
-      )}
+      WHERE ${inArray(organizations.id, candidateIds)}
         AND ${update.owned}
         AND ${update.needsWrite}
         AND NOT EXISTS (SELECT 1 FROM ${modelsByProvider} WHERE ${modelsByProvider.id} > ${snapshotId})

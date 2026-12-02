@@ -78,7 +78,10 @@ securityAnalysisResultApi.post('/internal/security-analysis/result', async c => 
       liveRead: sql<string>`clock_timestamp()`,
     })
     .from(security_findings)
-    .innerJoin(security_analysis_queue, eq(security_analysis_queue.finding_id, security_findings.id))
+    .innerJoin(
+      security_analysis_queue,
+      eq(security_analysis_queue.finding_id, security_findings.id)
+    )
     .innerJoin(
       kilocode_users,
       eq(kilocode_users.id, sql`${security_findings.analysis}->>'triggeredByUserId'`)
@@ -120,7 +123,8 @@ securityAnalysisResultApi.post('/internal/security-analysis/result', async c => 
     async stub => stub.readLatestAssistantResult(),
     'SessionIngestDO.readLatestAssistantResult'
   );
-  if (result.kind === 'too_large') return c.json({ error: 'Analysis result exceeds read limit' }, 413);
+  if (result.kind === 'too_large')
+    return c.json({ error: 'Analysis result exceeds read limit' }, 413);
   if (result.kind === 'unavailable') return c.json({ error: 'Result unavailable' }, 503);
   return c.json({ text: result.text }, 200, { 'cache-control': 'no-store' });
 });

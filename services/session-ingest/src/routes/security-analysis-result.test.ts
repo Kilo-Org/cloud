@@ -1,4 +1,7 @@
-import { STS_ISSUERS, STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ } from '@kilocode/sts-contracts';
+import {
+  STS_ISSUERS,
+  STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
+} from '@kilocode/sts-contracts';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { serviceClaims, signToken, testSigner, type TestSigner } from '../sts-token.test-fixture';
 import { securityAnalysisResultApi } from './security-analysis-result';
@@ -68,7 +71,9 @@ async function readResult(workload = 'security-auto-analysis', claim = fixture.c
 describe('scoped security analysis result read', () => {
   it('rejects other workloads and deterministic restart claims without reading a result', async () => {
     expect((await readResult('web')).status).toBe(403);
-    expect((await readResult('security-auto-analysis', `manual-restart:${fixture.claim}`)).status).toBe(400);
+    expect(
+      (await readResult('security-auto-analysis', `manual-restart:${fixture.claim}`)).status
+    ).toBe(400);
     expect(lookup).not.toHaveBeenCalled();
     expect(readText).not.toHaveBeenCalled();
   });

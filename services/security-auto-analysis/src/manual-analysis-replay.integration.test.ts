@@ -456,7 +456,9 @@ describe('manual analysis command replay', () => {
     const pending = await readQueueRow(findingId);
     expect(pending).toEqual({
       status: 'pending',
-      claimToken: expect.stringMatching(/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/),
+      claimToken: expect.stringMatching(
+        /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/
+      ),
       claimedByJobId: `manual-restart:${command.commandId}`,
       failureCode: null,
       attemptCount: 0,

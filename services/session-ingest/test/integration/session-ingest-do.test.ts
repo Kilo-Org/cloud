@@ -128,9 +128,20 @@ describe('SessionIngestDO integration', () => {
       await stub.ingest(
         [
           { type: 'message', data: { id: 'msg_older', role: 'assistant' } },
-          { type: 'part', data: { id: 'part_older', messageID: 'msg_older', type: 'text', text: 'Old' } },
+          {
+            type: 'part',
+            data: { id: 'part_older', messageID: 'msg_older', type: 'text', text: 'Old' },
+          },
           { type: 'message', data: { id: 'msg_later', role: 'assistant' } },
-          { type: 'part', data: { id: 'part_later', messageID: 'msg_later', type: 'text', text: 'é'.repeat(128 * 1024 + 1) } },
+          {
+            type: 'part',
+            data: {
+              id: 'part_later',
+              messageID: 'msg_later',
+              type: 'text',
+              text: 'é'.repeat(128 * 1024 + 1),
+            },
+          },
         ],
         kiloUserId,
         'ses_assistant_result_fixture02',

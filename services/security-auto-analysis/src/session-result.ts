@@ -73,9 +73,15 @@ type AnalysisResultTarget = {
 type AnalysisResultEnv = Pick<
   CloudflareEnv,
   'SECURITY_ANALYSIS_RESULT_READ_AUTH' | 'SESSION_INGEST_WORKER_URL'
-> & Pick<WebInternalAuthEnv, 'STS'>;
+> &
+  Pick<WebInternalAuthEnv, 'STS'>;
 
-const scopedResultSchema = z.strictObject({ text: z.string().max(256 * 1024).nullable() });
+const scopedResultSchema = z.strictObject({
+  text: z
+    .string()
+    .max(256 * 1024)
+    .nullable(),
+});
 
 export async function fetchAnalysisResult(
   env: AnalysisResultEnv,
@@ -105,13 +111,16 @@ async function fetchScopedAnalysisResult(
     async () => undefined
   );
   if (credential.kind !== 'sts') throw new Error('Security analysis result credential unavailable');
-  const response = await fetch(`${SESSION_INGEST_PRODUCTION_ORIGIN}/internal/security-analysis/result`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${credential.token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(target),
-    redirect: 'error',
-    signal: AbortSignal.timeout(10_000),
-  });
+  const response = await fetch(
+    `${SESSION_INGEST_PRODUCTION_ORIGIN}/internal/security-analysis/result`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${credential.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(target),
+      redirect: 'error',
+      signal: AbortSignal.timeout(10_000),
+    }
+  );
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`Session ingest result read failed with ${response.status}`);
   return scopedResultSchema.parse(await response.json()).text;

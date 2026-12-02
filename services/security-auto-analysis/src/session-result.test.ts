@@ -16,13 +16,15 @@ const scope = STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ;
 function fixture(response: Response) {
   const mintTokens = vi.fn(async () => ({
     status: 'ok' as const,
-    tokens: [{
-      ...scope,
-      status: 'issued' as const,
-      token: 'fixture-service-token',
-      jti: crypto.randomUUID(),
-      expiresAt: Math.floor(Date.now() / 1000) + 300,
-    }],
+    tokens: [
+      {
+        ...scope,
+        status: 'issued' as const,
+        token: 'fixture-service-token',
+        jti: crypto.randomUUID(),
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      },
+    ],
   }));
   const fetchStub = vi.fn(async (_url: string, _init: RequestInit) => response);
   vi.stubGlobal('fetch', fetchStub);
@@ -41,15 +43,20 @@ function fixture(response: Response) {
 afterEach(() => vi.unstubAllGlobals());
 
 it('keeps a command-derived restart on the historical path without minting STS', async () => {
-  const { env, readLegacy, fetchStub, mintTokens } = fixture(Response.json({ text: 'Scoped result' }));
-  await expect(fetchAnalysisResult(env, { ...target, claim: `manual-restart:${target.claim}` }, readLegacy))
-    .resolves.toBe('Historical result');
+  const { env, readLegacy, fetchStub, mintTokens } = fixture(
+    Response.json({ text: 'Scoped result' })
+  );
+  await expect(
+    fetchAnalysisResult(env, { ...target, claim: `manual-restart:${target.claim}` }, readLegacy)
+  ).resolves.toBe('Historical result');
   expect(mintTokens).not.toHaveBeenCalled();
   expect(fetchStub).not.toHaveBeenCalled();
 });
 
 it('reads just the scoped result using the private proof at the registered receiver', async () => {
-  const { env, readLegacy, fetchStub, mintTokens } = fixture(Response.json({ text: 'Scoped result' }));
+  const { env, readLegacy, fetchStub, mintTokens } = fixture(
+    Response.json({ text: 'Scoped result' })
+  );
   await expect(fetchAnalysisResult(env, target, readLegacy)).resolves.toBe('Scoped result');
   expect(mintTokens).toHaveBeenCalledWith({ tokens: [scope] });
   expect(fetchStub).toHaveBeenCalledWith(

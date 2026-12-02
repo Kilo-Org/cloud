@@ -18,7 +18,11 @@ import {
 } from '@kilocode/session-ingest-contracts';
 
 import { ingestItems } from '../db/sqlite-schema';
-import { comparePartIngestOrder, parsePartItemIdentity, streamMessagePartRows } from '../util/compaction';
+import {
+  comparePartIngestOrder,
+  parsePartItemIdentity,
+  streamMessagePartRows,
+} from '../util/compaction';
 
 export const MAX_KILO_SDK_HISTORY_MATERIALIZATION_BYTES = 8 * 1024 * 1024;
 export const MAX_KILO_SDK_SESSION_SNAPSHOT_BYTES = 8 * 1024 * 1024;
@@ -37,6 +41,11 @@ type LatestAssistantResult =
   | { kind: 'value'; text: string | null }
   | { kind: 'too_large' }
   | { kind: 'unavailable' };
+
+type AssistantResultPartRow = Pick<
+  typeof ingestItems.$inferSelect,
+  'id' | 'ingested_at' | 'item_id' | 'item_data_r2_key'
+> & { item_data: string | null };
 
 type KiloSdkHistoryReadPhase = 'message_scan' | 'page_parts';
 
@@ -269,7 +278,7 @@ export async function readLatestAssistantResult(
 
     let textBytes = 0;
     const textParts: Array<{ id: number; ingested_at: number | null; text: string }> = [];
-    for (const row of streamMessagePartRows({
+    for (const row of streamMessagePartRows<AssistantResultPartRow>({
       messageId: message.itemId.slice('message/'.length),
       order: 'row-id',
       batchSize: 4,
@@ -279,7 +288,9 @@ export async function readLatestAssistantResult(
             id: ingestItems.id,
             ingested_at: ingestItems.ingested_at,
             item_id: ingestItems.item_id,
-            item_data: sql<string | null>`CASE WHEN length(CAST(${ingestItems.item_data} AS BLOB)) <= ${remainingBytes} THEN ${ingestItems.item_data} END`,
+            item_data: sql<
+              string | null
+            >`CASE WHEN length(CAST(${ingestItems.item_data} AS BLOB)) <= ${remainingBytes} THEN ${ingestItems.item_data} END`,
             item_data_r2_key: ingestItems.item_data_r2_key,
           })
           .from(ingestItems)

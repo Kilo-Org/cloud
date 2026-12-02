@@ -7,7 +7,10 @@ import {
   security_analysis_queue,
   security_findings,
 } from '@kilocode/db/schema';
-import { STS_ISSUERS, STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ } from '@kilocode/sts-contracts';
+import {
+  STS_ISSUERS,
+  STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
+} from '@kilocode/sts-contracts';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { securityAnalysisResultApi } from '../../src/routes/security-analysis-result';
@@ -78,7 +81,10 @@ async function seed(fixture: FixtureTarget, org: string | null) {
 
 beforeAll(async () => {
   connectionString = process.env.POSTGRES_URL ?? '';
-  if (!connectionString || !['127.0.0.1', 'localhost', '[::1]'].includes(new URL(connectionString).hostname)) {
+  if (
+    !connectionString ||
+    !['127.0.0.1', 'localhost', '[::1]'].includes(new URL(connectionString).hostname)
+  ) {
     throw new Error('Set POSTGRES_URL to a migrated loopback test database');
   }
   client = createDrizzleClient({ connectionString, ssl: false });
@@ -89,7 +95,9 @@ beforeAll(async () => {
     google_user_image_url: '',
     stripe_customer_id: `cus_${actor}`,
   });
-  await client.db.insert(organizations).values({ id: organizationId, name: 'Fixture organization' });
+  await client.db
+    .insert(organizations)
+    .values({ id: organizationId, name: 'Fixture organization' });
   await client.db.insert(organization_memberships).values({
     organization_id: organizationId,
     kilo_user_id: actor,
@@ -100,11 +108,16 @@ beforeAll(async () => {
   const signer = await testSigner();
   bearer = await signToken(
     signer,
-    serviceClaims({ issuer, workload: 'security-auto-analysis', ...STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ })
+    serviceClaims({
+      issuer,
+      workload: 'security-auto-analysis',
+      ...STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
+    })
   );
   vi.stubGlobal('fetch', (input: RequestInfo | URL) => {
     const url = input instanceof Request ? input.url : String(input);
-    if (url !== `${issuer}/.well-known/jwks.json`) throw new Error('Unexpected fixture network request');
+    if (url !== `${issuer}/.well-known/jwks.json`)
+      throw new Error('Unexpected fixture network request');
     return Promise.resolve(Response.json(signer.jwks));
   });
 });
@@ -134,12 +147,18 @@ it('rechecks a personal actor immediately after they are blocked', async () => {
   if (!client) throw new Error('Fixture database not ready');
   expect((await request(personal)).status).toBe(200);
   readResult.mockClear();
-  await client.db.update(kilocode_users).set({ blocked_reason: 'fixture' }).where(eq(kilocode_users.id, actor));
+  await client.db
+    .update(kilocode_users)
+    .set({ blocked_reason: 'fixture' })
+    .where(eq(kilocode_users.id, actor));
   try {
     expect((await request(personal)).status).toBe(404);
     expect(readResult).not.toHaveBeenCalled();
   } finally {
-    await client.db.update(kilocode_users).set({ blocked_reason: null }).where(eq(kilocode_users.id, actor));
+    await client.db
+      .update(kilocode_users)
+      .set({ blocked_reason: null })
+      .where(eq(kilocode_users.id, actor));
   }
 });
 
@@ -158,7 +177,9 @@ it('rechecks the exact database session pair and organization access on each rea
     .where(eq(cli_sessions_v2.session_id, organization.kiloSessionId));
   expect((await request(organization)).status).toBe(200);
   readResult.mockClear();
-  await client.db.delete(organization_memberships).where(eq(organization_memberships.organization_id, organizationId));
+  await client.db
+    .delete(organization_memberships)
+    .where(eq(organization_memberships.organization_id, organizationId));
   expect((await request(organization)).status).toBe(404);
   expect(readResult).not.toHaveBeenCalled();
 });

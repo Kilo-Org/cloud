@@ -24,6 +24,7 @@ import {
 import {
   CLOUD_AGENT_NEXT_AUDIENCE,
   KILO_CHAT_AUDIENCE,
+  SESSION_INGEST_AUDIENCE,
   USER_DATA_EXPORT_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { z } from 'zod';
@@ -106,7 +107,9 @@ type AccountTokenTarget =
       scope:
         | 'cloud-agent-next:sessions.read'
         | 'cloud-agent-next:pending-interactions.read'
-        | 'cloud-agent-next:worktrees.delete-sole-session';
+        | 'cloud-agent-next:worktrees.delete-sole-session'
+        | 'session-ingest:sessions.read'
+        | 'session-ingest:sessions.share';
       org?: never;
     }
   | { scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE; org?: never };
@@ -408,6 +411,10 @@ export function createKiloWebClient(config: {
           case 'cloud-agent-next:pending-interactions.read':
           case 'cloud-agent-next:worktrees.delete-sole-session':
             resource = resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE);
+            break;
+          case 'session-ingest:sessions.read':
+          case 'session-ingest:sessions.share':
+            resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
             break;
           case USER_DATA_EXPORT_DOWNLOAD_SCOPE:
             resource = resourceOriginOf(config.environment, USER_DATA_EXPORT_AUDIENCE);

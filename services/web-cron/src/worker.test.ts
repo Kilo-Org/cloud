@@ -81,6 +81,7 @@ describe('Web cron delivery', () => {
       },
     },
   } satisfies Parameters<typeof worker.queue>[1];
+
   async function deliver(body: { job: string; scheduledAt: number }) {
     const message = {
       id: 'fixture-job',
@@ -104,8 +105,7 @@ describe('Web cron delivery', () => {
     return message;
   }
 
-  const currentMinute = () =>
-    Math.floor(Date.now() / WEB_CRON_MINUTE_MS) * WEB_CRON_MINUTE_MS;
+  const currentMinute = () => Math.floor(Date.now() / WEB_CRON_MINUTE_MS) * WEB_CRON_MINUTE_MS;
 
   it.each([
     { execution: 'not-started', status: 503, retry: true },

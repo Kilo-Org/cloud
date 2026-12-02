@@ -1081,8 +1081,9 @@ describe('the scheduled Web receiver', () => {
   });
 
   it('recovers a claim whose reply and recovery read were lost once its lease ends', async () => {
+    process.env.WEB_CRON_RECEIVER_AUTH = 'dual';
+    legacy.mockResolvedValue(null);
     const slot = scheduledMinute();
-    const request = await workerInvocation(slot);
     const clock = jest.spyOn(Date, 'now').mockReturnValue(slot + 30_000);
     try {
       const applyClaim = mockEvalCronSlot.getMockImplementation();
@@ -1092,13 +1093,13 @@ describe('the scheduled Web receiver', () => {
         throw new Error('fixture claim reply lost');
       });
       mockReadCronSlot.mockRejectedValueOnce(new Error('fixture recovery read lost'));
-      const first = await runWebCron(request, job, legacy, run);
+      const first = await runWebCron(vercelInvocation(slot), job, legacy, run);
       expect(first.status).toBe(503);
       expect(first.headers.get(WEB_CRON_EXECUTION_HEADER)).toBe('ambiguous');
       expect(run).not.toHaveBeenCalled();
 
       clock.mockReturnValue(slot + 91_000);
-      const recovered = await runWebCron(request, job, legacy, run);
+      const recovered = await runWebCron(await workerInvocation(slot), job, legacy, run);
       expect(recovered.status).toBe(200);
       expect(recovered.headers.get(WEB_CRON_EXECUTION_HEADER)).toBe('completed');
       expect(run).toHaveBeenCalledTimes(1);

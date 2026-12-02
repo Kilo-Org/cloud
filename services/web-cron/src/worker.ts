@@ -15,6 +15,7 @@ import {
   webCronScope,
 } from '@kilocode/sts-contracts';
 import { isWebCronSlot, previousWebCronSlot } from '@kilocode/sts-contracts/web-cron-calendar';
+import { z } from 'zod';
 
 const jobNames = Object.keys(WEB_CRON_JOBS).filter(isWebCronJob);
 

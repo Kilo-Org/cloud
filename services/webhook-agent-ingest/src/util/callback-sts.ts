@@ -64,8 +64,9 @@ const OBSERVATION_ROUTE = 'webhook-execution-callback';
  * name (the verifier requires one; this Worker serves no metadata route). Fixed here, never read
  * from the request. The Worker has a production deployment only.
  */
+const PRODUCTION_CALLBACK_ORIGIN = 'https://hooks.kilosessions.ai';
 const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
-  production: 'https://hooks.kilosessions.ai',
+  production: PRODUCTION_CALLBACK_ORIGIN,
 };
 
 /** The local run's origin: `wrangler dev` on its fixed port, never a deployment. */
@@ -92,6 +93,20 @@ function stsConfig(env: CallbackCredentialEnv): StsConfig | { error: string } {
   const origin = issuer === LOCAL_STS_ISSUER ? LOCAL_ORIGIN : RESOURCE_ORIGINS[environment.data];
   if (origin === undefined) return { error: 'resource_origin' };
   return { environment: environment.data, issuer, origin };
+}
+
+export function allowsCapabilityOnlyCallbackTarget(
+  env: CallbackCredentialEnv,
+  targetUrl: string
+): boolean {
+  if (
+    env.EXECUTION_CALLBACK_CREDENTIAL_ACCEPT !== 'legacy-and-sts' ||
+    targetUrl !== `${PRODUCTION_CALLBACK_ORIGIN}/api/callbacks/execution`
+  ) {
+    return false;
+  }
+  const config = stsConfig(env);
+  return !('error' in config) && config.origin === PRODUCTION_CALLBACK_ORIGIN;
 }
 
 const NO_STORE = { 'cache-control': 'no-store' };

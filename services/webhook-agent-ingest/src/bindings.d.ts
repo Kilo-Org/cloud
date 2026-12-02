@@ -11,5 +11,6 @@ declare global {
      * sets it, so it is `legacy-only`.
      */
     EXECUTION_CALLBACK_CREDENTIAL_ACCEPT?: string;
+    EXECUTION_CALLBACK_TARGET_AUTH?: string;
   }
 }

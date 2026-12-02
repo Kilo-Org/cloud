@@ -11,8 +11,7 @@ import { classifyInitiateResponse } from './initiate-response';
 import { findActiveSandboxIdForInstance, getWorkerDb } from './db/queries';
 import { getKiloChat } from './kilo-chat-binding';
 import type { PostMessageAsUserResult } from '@kilocode/kilo-chat';
-import { deriveCallbackToken } from '@kilocode/worker-utils';
-import { CALLBACK_CAPABILITY_HEADER, issueCallbackCapability } from './util/callback-capability';
+import { prepareExecutionCallbackTarget } from './util/callback-target';
 import {
   isSelectableSandboxAllocation,
   normalizeSandboxAllocation,
@@ -420,12 +419,12 @@ async function processWebhookMessage(
 
     const { token } = await getOrMintToken(env, triggerConfig);
 
-    const [internalApiSecret, callbackTokenSecret] = await Promise.all([
+    const [internalApiSecret, callback] = await Promise.all([
       readSecret(env, 'INTERNAL_API_SECRET'),
-      readSecret(env, 'CALLBACK_TOKEN_SECRET'),
+      cloudAgentSessionId === null ? prepareExecutionCallbackTarget(env, webhook) : null,
     ]);
 
-    if (!cloudAgentSessionId) {
+    if (callback !== null) {
       const renderedPrompt = renderPromptTemplate(triggerConfig.promptTemplate, {
         body: request.body,
         method: request.method,
@@ -440,28 +439,6 @@ async function processWebhookMessage(
         requestId: webhook.requestId,
         promptLength: renderedPrompt.length,
       });
-
-      const callbackUrl = `${env.WEBHOOK_AGENT_URL}/api/callbacks/execution`;
-      const callbackToken = await deriveCallbackToken({
-        secret: callbackTokenSecret,
-        scope: 'webhook-execution-callback',
-        resourceParts: [webhook.namespace, webhook.triggerId, webhook.requestId],
-      });
-      // Binds an STS callback to this one request (src/util/callback-capability.ts), on every
-      // dispatch whatever the accept mode, so a request in flight across a switch change can still
-      // complete. Only this dispatch knows the value until its claim below stores the hash beside
-      // the session id prepared with it.
-      const callbackCapability = await issueCallbackCapability();
-      const callbackTarget = {
-        url: callbackUrl,
-        headers: {
-          'X-Callback-Token': callbackToken,
-          [CALLBACK_CAPABILITY_HEADER]: callbackCapability.value,
-          'x-webhook-namespace': webhook.namespace,
-          'x-webhook-trigger-id': webhook.triggerId,
-          'x-webhook-request-id': webhook.requestId,
-        },
-      };
 
       // Profile resolution (repo binding + default + explicit override) happens
       // inside cloud-agent-next. Omit the explicit override to use those defaults.
@@ -486,7 +463,7 @@ async function processWebhookMessage(
         mode: triggerMode,
         model: triggerModel,
         githubRepo: triggerGithubRepo,
-        callbackTarget,
+        callbackTarget: callback.target,
         ...(triggerProfileId ? { profileId: triggerProfileId } : {}),
         createdOnPlatform: request.method === 'SCHEDULED' ? 'scheduled' : 'webhook',
       };
@@ -524,7 +501,7 @@ async function processWebhookMessage(
         mode: triggerMode,
         model: triggerModel,
         githubRepo: triggerGithubRepo,
-        callbackUrl,
+        callbackUrl: callback.target.url,
       });
 
       let prepareResponse: Response;
@@ -594,7 +571,7 @@ async function processWebhookMessage(
       canRetryInitiate = true;
       const dispatch = {
         cloudAgentSessionId: prepareResult.result.data.cloudAgentSessionId,
-        capabilityHash: callbackCapability.hash,
+        capabilityHash: callback.capabilityHash,
       };
       claimingDispatch = dispatch;
       const claim = await withDORetry(
@@ -602,7 +579,7 @@ async function processWebhookMessage(
         async (doStub): Promise<DispatchClaimResult> =>
           await doStub.claimDispatch(webhook.requestId, {
             ...dispatch,
-            capabilityExpiresAt: callbackCapability.expiresAt,
+            capabilityExpiresAt: callback.capabilityExpiresAt,
             startedAt: new Date().toISOString(),
           }),
         'claimDispatch'

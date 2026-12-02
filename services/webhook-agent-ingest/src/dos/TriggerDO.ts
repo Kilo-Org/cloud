@@ -48,6 +48,7 @@ import {
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { computeNextCronTime } from '../util/cron';
+import { REQUEST_LIFETIME_CAPABILITY } from '../util/callback-capability';
 
 export type { ProcessStatus, RequestUpdates } from '../db/types';
 
@@ -111,7 +112,7 @@ export type DispatchClaim = {
   cloudAgentSessionId: string;
   /** SHA-256 hex of the capability in this dispatch's callback target; never the value. */
   capabilityHash: string;
-  /** Unix milliseconds. */
+  /** Unix milliseconds or REQUEST_LIFETIME_CAPABILITY for capability-only targets. */
   capabilityExpiresAt: number;
   startedAt: string;
 };
@@ -965,7 +966,12 @@ export class TriggerDO extends DurableObject<Env> {
       .from(requestsTable)
       .where(eq(requestsTable.id, requestId))
       .all();
-    if (!row || row.hash === null || row.expiresAt === null || row.expiresAt <= Date.now()) {
+    if (
+      !row ||
+      row.hash === null ||
+      row.expiresAt === null ||
+      (row.expiresAt !== REQUEST_LIFETIME_CAPABILITY && row.expiresAt <= Date.now())
+    ) {
       return false;
     }
     return timingSafeEqual(presentedHash, row.hash);

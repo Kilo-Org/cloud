@@ -148,10 +148,24 @@ export async function callbackAuth(
   target: CallbackTarget,
   ctx?: ServiceTokensExecutionContext
 ): Promise<CallbackAuth> {
-  const stored = { 'Content-Type': 'application/json', ...target.headers };
+  const stored: Record<string, string> = { 'Content-Type': 'application/json', ...target.headers };
   const route = callbackRouteOf(target.url);
   if (route === null) return { kind: 'headers', headers: stored };
-  const configured = env[route.switch];
+  let configured = env[route.switch];
+  if (
+    route.switch === 'CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST' &&
+    configured === 'sts-preserve-legacy'
+  ) {
+    // A persisted capability header does not prove that the receiver still accepts it.
+    let carriesLegacyToken = false;
+    for (const name of Object.keys(stored)) {
+      const lower = name.toLowerCase();
+      if (lower === 'authorization') delete stored[name];
+      else if (route.legacyHeaders.includes(lower)) carriesLegacyToken = true;
+    }
+    if (carriesLegacyToken) return { kind: 'headers', headers: stored };
+    configured = 'sts';
+  }
   if (configured === 'binding' && route.binding !== undefined) {
     const fetcher = env[route.binding];
     if (fetcher === undefined) return { kind: 'unavailable', reason: 'callback_binding_missing' };

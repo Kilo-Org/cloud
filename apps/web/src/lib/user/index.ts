@@ -294,7 +294,7 @@ export type CreateOrUpdateUserOptions = {
    * proof that costs a provider request is not spent on ordinary sign-ins.
    */
   resolveEmailProof?: () => Promise<boolean>;
-  rejectExisting?: true;
+  attachNewAccount?: (user: User, tx: DrizzleTransaction) => Promise<void>;
 };
 
 /**
@@ -564,12 +564,12 @@ export async function createOrUpdateUser(
   options: CreateOrUpdateUserOptions = {}
 ): Promise<CreateOrUpdateUserResult> {
   if (
-    options.rejectExisting &&
+    options.attachNewAccount &&
     (await findUserIdByAuthProvider(args.provider, args.provider_account_id)) !== null
   ) {
     return failureResult('EMAIL-ALREADY-USED');
   }
-  const existingUser = options.rejectExisting ? null : await findAndSyncExistingUser(args);
+  const existingUser = options.attachNewAccount ? null : await findAndSyncExistingUser(args);
   if (existingUser) {
     if (deferSignInAnalytics) {
       return successResult({
@@ -605,7 +605,7 @@ export async function createOrUpdateUser(
   // check to see if we have a user with the same email
   const userByEmail = await findUserByEmail(args.google_user_email);
   if (userByEmail) {
-    if (options.rejectExisting) return failureResult('EMAIL-ALREADY-USED');
+    if (options.attachNewAccount) return failureResult('EMAIL-ALREADY-USED');
     const existingProviders = await getUserAuthProviders(userByEmail.id);
     const hasThisProvider = existingProviders.some(p => p.provider === args.provider);
     const onlyHasFakeLogin =
@@ -951,6 +951,8 @@ export async function createOrUpdateUser(
         display_name: args.display_name ?? null,
         hosted_domain: args.hosted_domain,
       });
+
+      await options.attachNewAccount?.(inserted, tx);
 
       return successResult({ user: inserted });
     });

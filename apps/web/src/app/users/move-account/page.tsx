@@ -9,6 +9,7 @@ import {
   guidedPagePath,
   guidedPreviousSignInPath,
   MOVE_ACCOUNT_PATH,
+  GUIDED_SIGNUP_PATH,
 } from '@/lib/auth/guided-migration-config';
 import { getGuidedMigrationScreen } from '@/lib/auth/guided-migration';
 import { ChooseMethodButton } from './actions';
@@ -131,7 +132,7 @@ export default async function MoveAccountPage({
           message="We're moving to a new sign-in system. Use your previous sign-in method once to move your account."
         >
           <ActionLink href={previous}>Use previous sign-in</ActionLink>
-          <Link href="/users/move-account/signup" className="underline">
+          <Link href={guidedPagePath(GUIDED_SIGNUP_PATH, flowId)} className="underline">
             Create an account
           </Link>
         </Guidance>

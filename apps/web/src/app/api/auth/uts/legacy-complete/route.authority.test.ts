@@ -4,12 +4,15 @@ import { headers } from 'next/headers';
 import {
   createUtsAccountOperator,
   UTS_EXACT_MAILBOX_REPLAY,
-  type AccountImportRequest,
   type AccountImportResult,
 } from '@kilocode/uts-contracts';
-import { defineTestUser, insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { findUserIdByAuthProvider, createOrUpdateUser } from '@/lib/user';
-import { loadGuidedUtsAccountSnapshot } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
+import { prepareGuidedResume } from '@/lib/auth/guided-migration-client';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { eq } from 'drizzle-orm';
+import { kilocode_users } from '@kilocode/db/schema';
+import { GET as resumeEnrollment } from '@/app/users/move-account/signup/resume/route';
 import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   createBrowserBinding,
@@ -25,13 +28,22 @@ jest.mock('@/lib/user', () => ({
   findUserIdByAuthProvider: jest.fn(),
   createOrUpdateUser: jest.fn(),
 }));
-jest.mock('@/lib/auth/guided-migration-client', () => ({ guidedUtsConnection: () => ({}) }));
+jest.mock('@/lib/auth/guided-migration-client', () => ({
+  guidedUtsConnection: () => ({}),
+  prepareGuidedResume: jest.fn(),
+}));
 jest.mock('@kilocode/uts-contracts', () => ({
   ...jest.requireActual('@kilocode/uts-contracts'),
   createUtsAccountOperator: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/uts-bff/account-snapshot', () => ({
-  loadGuidedUtsAccountSnapshot: jest.fn(),
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/stripe-client'),
+  createStripeCustomer: async () => ({ id: `cus_${randomUUID()}` }),
+  deleteStripeCustomer: jest.fn(async () => {}),
+}));
+jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/bouncer/client'),
+  bouncerEnabledForDeployment: () => false,
 }));
 jest.mock('@kilocode/web-shared/lib/blacklist-domains-config', () => ({
   isEmailBlacklisted: async () => false,
@@ -71,7 +83,12 @@ beforeEach(() => {
 });
 afterEach(() => jest.restoreAllMocks());
 
-async function setupProof(returnPath: string, guided: boolean, owner: string | null) {
+async function setupProof(
+  returnPath: string,
+  guided: boolean,
+  owner: string | null,
+  address = email
+) {
   const setup = browserSessionSetup();
   if (!setup) throw new Error('Expected the local Web BFF');
   const binding = (await createBrowserBinding(false)).split(';')[0];
@@ -83,7 +100,12 @@ async function setupProof(returnPath: string, guided: boolean, owner: string | n
   await storeBrowserContinuation(receipt, authority, {
     kind: 'legacy_sign_in',
     user_id: owner,
-    facts: { ...facts, returnPath, ...(guided ? { guidedProof: true } : {}) },
+    facts: {
+      ...facts,
+      account: { ...facts.account, google_user_email: address, provider_account_id: address },
+      returnPath,
+      ...(guided ? { guidedProof: true } : {}),
+    },
   });
   const cookie = `${binding}; kilo-web-sign-in-proof-${authority.generation}-${attempt}=${receipt}`;
   const complete = () =>
@@ -93,7 +115,7 @@ async function setupProof(returnPath: string, guided: boolean, owner: string | n
         headers: { origin, cookie },
       })
     );
-  return { binding, complete };
+  return { attempt, binding, cookie, complete };
 }
 
 test.each(['/profile', '/users/move-account'])(
@@ -114,7 +136,10 @@ test('a verified previous method provides only a migration proof in its original
   const proof = await setupProof(`/users/move-account?flow=${flow}`, true, user.id);
   const response = await proof.complete();
   expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ location: `/users/move-account?flow=${flow}` });
+  expect(await response.json()).toEqual({
+    outcome: 'guided_proof_verified',
+    location: `/users/move-account?flow=${flow}`,
+  });
   const [cookie] = response.headers.getSetCookie();
   expect(response.headers.getSetCookie()).toHaveLength(1);
   expect(cookie).toMatch(/^kilo-guided-previous=/);
@@ -132,38 +157,23 @@ test('a verified previous method provides only a migration proof in its original
   expect((await proof.complete()).status).toBe(409);
 });
 
-test('verified enrollment imports the new Web subject without issuing any browser cookie', async () => {
-  const user = defineTestUser({ google_user_email: email });
-  jest.mocked(createOrUpdateUser).mockResolvedValue({ success: true, user, isNew: true });
-  const snapshot: AccountImportRequest = {
-    app_user_id: user.id,
-    primary_email: email,
-    status: 'active',
-    verified_identities: [],
-    sso_authority: null,
-    source_version: 1,
-    passkeys: [],
-  };
-  jest.mocked(loadGuidedUtsAccountSnapshot).mockResolvedValue({
-    outcome: 'snapshot',
-    snapshot,
-    current: {
-      fingerprint: 'fixture',
-      primaryEmail: email,
-      hasPasskeys: false,
-      passkeyIds: [],
-      providers: ['email'],
-      methodKeys: [],
-      needsMailbox: false,
-    },
-  });
-  const importAccount = jest.fn(async (): Promise<AccountImportResult> => ({
-    outcome: 'imported',
-    replay_attestation: UTS_EXACT_MAILBOX_REPLAY,
-  }));
+test('enrollment survives a lost import, retries the exact subject, and resumes only its issuer flow', async () => {
+  const address = `new-${randomUUID()}@example.com`;
+  const flow = randomUUID();
+  const actualUser = jest.requireActual<{ createOrUpdateUser: typeof createOrUpdateUser }>(
+    '@/lib/user'
+  );
+  jest.mocked(createOrUpdateUser).mockImplementationOnce(actualUser.createOrUpdateUser);
   const actual = jest.requireActual<{ createUtsAccountOperator: typeof createUtsAccountOperator }>(
     '@kilocode/uts-contracts'
   );
+  const importAccount = jest
+    .fn<Promise<AccountImportResult>, unknown[]>()
+    .mockResolvedValueOnce({ outcome: 'unavailable' })
+    .mockResolvedValueOnce({
+      outcome: 'already_imported',
+      replay_attestation: UTS_EXACT_MAILBOX_REPLAY,
+    });
   jest.mocked(createUtsAccountOperator).mockReturnValue({
     ...actual.createUtsAccountOperator({
       issuer: 'http://localhost:8800',
@@ -171,12 +181,66 @@ test('verified enrollment imports the new Web subject without issuing any browse
     }),
     importAccount,
   });
-  const proof = await setupProof('/users/move-account/signup', true, null);
+  jest.mocked(prepareGuidedResume).mockResolvedValueOnce({ status: 'prepared' });
+  const proof = await setupProof(`/users/move-account/signup?flow=${flow}`, true, null, address);
+
+  const first = await proof.complete();
+  expect(first.status).toBe(503);
+  expect(first.headers.getSetCookie()).toEqual([]);
+  const created = await db
+    .select()
+    .from(kilocode_users)
+    .where(eq(kilocode_users.google_user_email, address));
+  expect(created).toHaveLength(1);
+  expect(prepareGuidedResume).not.toHaveBeenCalled();
+
   const response = await proof.complete();
   expect(response.status).toBe(200);
   expect(response.headers.getSetCookie()).toEqual([]);
-  expect(await response.json()).toEqual({ location: '/users/sign_in' });
-  expect(importAccount).toHaveBeenCalledWith(snapshot, { exactReplay: UTS_EXACT_MAILBOX_REPLAY });
+  const expected = `/users/move-account/signup/resume?attempt=${proof.attempt}&flow=${flow}`;
+  expect(await response.json()).toEqual({
+    outcome: 'guided_enrollment_completed',
+    location: expected,
+  });
+  expect(createOrUpdateUser).toHaveBeenCalledTimes(1);
+  expect(importAccount).toHaveBeenCalledTimes(2);
+  expect(importAccount.mock.calls[1]).toEqual(importAccount.mock.calls[0]);
+  expect(importAccount).toHaveBeenCalledWith(
+    expect.objectContaining({ app_user_id: created[0].id, primary_email: address }),
+    { exactReplay: UTS_EXACT_MAILBOX_REPLAY }
+  );
+  const [grant] = jest.mocked(prepareGuidedResume).mock.calls[0];
+  expect(grant).toMatchObject({
+    app_user_id: created[0].id,
+    intent_id: proof.attempt,
+    flow_id: flow,
+    kind: 'mailbox',
+  });
+
+  const navigate = (path: string, cookie = proof.cookie) =>
+    resumeEnrollment(
+      new NextRequest(`${origin}${path}`, {
+        headers: { cookie, 'sec-fetch-site': 'same-origin' },
+      })
+    );
+  expect((await navigate(expected.replace(flow, randomUUID()))).status).toBe(409);
+  expect((await navigate(expected, proof.binding)).status).toBe(409);
+  const handoff = await navigate(`${expected}&redirect=https://other.example`);
+  expect(handoff.status).toBe(200);
+  const html = await handoff.text();
+  expect(html).toContain('action="http://localhost:8800/signin/guided/resume"');
+  expect(html).toContain(`name="resume_token" value="${grant.resume_token}"`);
+  expect(html).not.toContain('other.example');
+});
+
+test('a new proof cannot claim an existing account at the same address', async () => {
+  const address = `existing-${randomUUID()}@example.com`;
+  await insertTestUser({ google_user_email: address });
+  const actual = jest.requireActual<{ createOrUpdateUser: typeof createOrUpdateUser }>(
+    '@/lib/user'
+  );
+  jest.mocked(createOrUpdateUser).mockImplementationOnce(actual.createOrUpdateUser);
+  const proof = await setupProof('/users/move-account/signup', true, null, address);
   expect((await proof.complete()).status).toBe(409);
-  expect(importAccount).toHaveBeenCalledTimes(1);
+  expect(createUtsAccountOperator).not.toHaveBeenCalled();
 });

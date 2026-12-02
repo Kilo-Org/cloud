@@ -1,15 +1,10 @@
 import type { NextRequest } from 'next/server';
-import { createUtsAccountOperator, UTS_EXACT_MAILBOX_REPLAY } from '@kilocode/uts-contracts';
 import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
-import {
-  getDeliveredEmailAddress,
-  getLowerDomainFromEmail,
-} from '@kilocode/web-shared/lib/email-address';
+import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { loadGuidedUtsAccountSnapshot } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import {
   browserSessionResponse,
   browserSessionSetup,
@@ -21,19 +16,20 @@ import {
   readBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
+  GUIDED_ENROLLMENT_RESUME_PATH,
   guidedLegacyIntent,
   guidedMigrationEnvironment,
   guidedPagePath,
   MOVE_ACCOUNT_PATH,
 } from '@/lib/auth/guided-migration-config';
-import { guidedUtsConnection } from '@/lib/auth/guided-migration-client';
+import { completeGuidedEnrollment } from '@/lib/auth/guided-enrollment';
 import { guidedPreviousProofCookie } from '@/lib/auth/guided-previous-proof';
 import { verifyGuidedWorkosAccount } from '@/lib/auth/guided-migration-workos';
 import {
   legacyBrowserFactsSchema,
   pendingLegacyBrowserProof,
 } from '@/lib/auth/legacy-browser-attempt';
-import { createOrUpdateUser, findUserIdByAuthProvider } from '@/lib/user';
+import { findUserIdByAuthProvider } from '@/lib/user';
 
 const unavailable = () => browserSessionResponse({ status: 503, json: { status: 'unavailable' } });
 const refused = (location?: string) =>
@@ -58,12 +54,8 @@ export async function POST(request: NextRequest): Promise<Response> {
     }
     const { authority } = selected;
     const [attempt, duplicate] = request.nextUrl.searchParams.getAll('attempt');
-    const receipt = pendingLegacyBrowserProof(
-      cookieHeader,
-      secure,
-      authority.generation,
-      duplicate === undefined ? (attempt ?? null) : null
-    );
+    if (!attempt || duplicate !== undefined) return refused();
+    const receipt = pendingLegacyBrowserProof(cookieHeader, secure, authority.generation, attempt);
     if (receipt === null) return refused();
     const proof = await readBrowserContinuation(receipt, 'legacy_sign_in');
     if (
@@ -109,15 +101,14 @@ export async function POST(request: NextRequest): Promise<Response> {
         intent.flow,
         secure
       );
-      return browserSessionResponse({ status: 200, json: { location }, setCookies: [cookie] });
+      return browserSessionResponse({
+        status: 200,
+        json: { outcome: 'guided_proof_verified', location },
+        setCookies: [cookie],
+      });
     }
 
-    if (
-      provider !== 'email' ||
-      !facts.verifiedEmail ||
-      proof.user_id !== null ||
-      selected.kind !== 'initial'
-    ) {
+    if (provider !== 'email' || !facts.verifiedEmail || selected.kind !== 'initial') {
       return refused(MOVE_ACCOUNT_PATH);
     }
     const domain = getLowerDomainFromEmail(account.google_user_email);
@@ -126,37 +117,24 @@ export async function POST(request: NextRequest): Promise<Response> {
     const sso = await resolveSsoAuthorityForDomain(domain);
     if (sso.status === 'misconfigured') return unavailable();
     if (sso.status === 'required') return refused(MOVE_ACCOUNT_PATH);
-    const connection = guidedUtsConnection();
-    if (!connection) return unavailable();
-    if (!(await consumeBrowserContinuation(receipt, authority, 'legacy_sign_in', null)))
-      return refused();
-    const result = await createOrUpdateUser(
-      account,
-      undefined,
-      false,
-      request.headers,
-      undefined,
-      undefined,
-      true,
-      undefined,
-      { rejectExisting: true }
-    );
-    if (!result.success || !result.isNew) return refused(MOVE_ACCOUNT_PATH);
-    const snapshot = await loadGuidedUtsAccountSnapshot(result.user.id, {
-      replacements: [],
-      confirmedPrimaryEmail: getDeliveredEmailAddress(account.google_user_email),
+    const result = await completeGuidedEnrollment({
+      receipt,
+      proof,
+      facts,
+      headers: request.headers,
+      attempt,
+      flow: intent.flow,
     });
-    if (snapshot.outcome !== 'snapshot') return refused(MOVE_ACCOUNT_PATH);
-    const imported = await createUtsAccountOperator(connection).importAccount(snapshot.snapshot, {
-      exactReplay: UTS_EXACT_MAILBOX_REPLAY,
+    if (result === 'unavailable') return unavailable();
+    if (result === 'refused')
+      return refused(guidedPagePath(MOVE_ACCOUNT_PATH, intent.flow ?? undefined));
+    const location = intent.flow
+      ? `${GUIDED_ENROLLMENT_RESUME_PATH}?${new URLSearchParams({ attempt, flow: intent.flow })}`
+      : '/users/sign_in';
+    return browserSessionResponse({
+      status: 200,
+      json: { outcome: 'guided_enrollment_completed', location },
     });
-    if (
-      (imported.outcome !== 'imported' && imported.outcome !== 'already_imported') ||
-      imported.replay_attestation !== UTS_EXACT_MAILBOX_REPLAY
-    ) {
-      return refused(MOVE_ACCOUNT_PATH);
-    }
-    return browserSessionResponse({ status: 200, json: { location: '/users/sign_in' } });
   } catch {
     return unavailable();
   }

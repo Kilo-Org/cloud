@@ -491,6 +491,32 @@ async function lockContinuationAuthority(
   return matched !== undefined;
 }
 
+export async function attachBrowserEnrollment(
+  tx: DrizzleTransaction,
+  proof: BrowserContinuation,
+  userId: string,
+  facts: BrowserContinuation['facts']
+): Promise<void> {
+  if (!(await lockContinuationAuthority(tx, proof))) {
+    throw new Error('Enrollment browser changed before account creation');
+  }
+  const [saved] = await tx
+    .update(web_browser_continuations)
+    .set({ user_id: userId, facts })
+    .where(
+      and(
+        eq(web_browser_continuations.proof_hash, proof.proof_hash),
+        eq(web_browser_continuations.binding_hash, proof.binding_hash),
+        eq(web_browser_continuations.generation, proof.generation),
+        eq(web_browser_continuations.kind, 'legacy_sign_in'),
+        isNull(web_browser_continuations.user_id),
+        gt(web_browser_continuations.expires_at, sql`now()`)
+      )
+    )
+    .returning({ id: web_browser_continuations.proof_hash });
+  if (!saved) throw new Error('Enrollment proof expired before account creation');
+}
+
 export async function replaceOAuthStartWithVerification(
   state: string,
   proof: string,

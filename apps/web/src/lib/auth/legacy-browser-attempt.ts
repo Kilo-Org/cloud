@@ -109,6 +109,7 @@ export const legacyBrowserFactsSchema = z.strictObject({
   utsImportObservation: z.unknown().optional(),
   returnPath: z.string(),
   guidedProof: z.literal(true).optional(),
+  enrollment: z.unknown().optional(),
   scopedReauth: z.literal(true).optional(),
   guidedWorkosProfile: guidedWorkosProfile.optional(),
 });
@@ -189,6 +190,10 @@ export async function parkLegacyBrowserVerification(
     ...(attempt.mode === 'reauth' ? { scopedReauth: true as const } : {}),
     ...(attempt.mode === 'migration' ? { guidedProof: true as const } : {}),
   } satisfies LegacyBrowserFacts;
+  const lifetime =
+    attempt.mode === 'migration' && guidedLegacyIntent(verifiedFacts.returnPath)?.kind === 'enroll'
+      ? 600
+      : 120;
   if (attempt.savedStart !== null) {
     if (
       !(await replaceOAuthStartWithVerification(
@@ -203,15 +208,15 @@ export async function parkLegacyBrowserVerification(
       return null;
     }
   } else {
-    await storeBrowserContinuation(proof, original, {
-      kind: 'legacy_sign_in',
-      facts: verifiedFacts,
-      captcha_guid: captchaGuid,
-      user_id: userId,
-    });
+    await storeBrowserContinuation(
+      proof,
+      original,
+      { kind: 'legacy_sign_in', facts: verifiedFacts, captcha_guid: captchaGuid, user_id: userId },
+      lifetime
+    );
   }
   const name = `${attempt.secure ? '__Host-' : ''}${pendingCookie}-${original.generation}-${attemptId}`;
-  attempt.setProofCookie = `${name}=${proof}; Path=/; Max-Age=120; HttpOnly; SameSite=Lax${attempt.secure ? '; Secure' : ''}`;
+  attempt.setProofCookie = `${name}=${proof}; Path=/; Max-Age=${lifetime}; HttpOnly; SameSite=Lax${attempt.secure ? '; Secure' : ''}`;
   return `${LEGACY_BROWSER_CONFIRM_PATH}?attempt=${attemptId}`;
 }
 

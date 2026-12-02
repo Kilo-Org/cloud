@@ -26,7 +26,11 @@ import {
   webClientUnavailable,
 } from '../bff/responses';
 import { handleRetryAfter, type HandleWindows } from '../bff/limits';
-import { workflowGrantScopeRefusal, type ScopeRegistry } from '../scopes/policy';
+import {
+  accountOnlyRefusal,
+  workflowGrantScopeRefusal,
+  type ScopeRegistry,
+} from '../scopes/policy';
 import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
 import { sha256 } from '../token/credentials';
@@ -285,6 +289,11 @@ export async function handleWorkflowTokenRequest(
       return oauthError('invalid_scope', 400, stored.outcome);
     }
     return oauthError('access_denied', 403, stored.outcome);
+  }
+  // A stored grant may predate the consent check, so refuse an account-only scope bound to an
+  // organization before signing, as the ordinary token endpoint does.
+  if (accountOnlyRefusal([scope], stored.orgId, deps.scopes) !== null) {
+    return oauthError('invalid_scope', 400, 'the scope is account-only');
   }
   const audience = audienceOfScope(scope);
   const claims = UtsAccessTokenClaimsSchema.parse({

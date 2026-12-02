@@ -251,6 +251,20 @@ describe('POST /account/workflow-grants', () => {
     ).toBe(400);
   });
 
+  it('refuses an account-only scope bound to an organization without writing a grant', async () => {
+    const store = recordingGrants();
+    const response = await call(
+      { scope: 'session-ingest:instances.read', org: ORG },
+      grantDeps({ grants: store.access })
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: 'invalid_scope',
+      error_description: 'a scope cannot be held by a workflow grant',
+    });
+    expect(store.creates).toHaveLength(0);
+  });
+
   it('refuses a bad purpose, a repeated scope, a CLI-only scope and a missing assertion', async () => {
     expect((await call({ purpose: 'unknown-purpose' })).status).toBe(400);
     expect((await call({ scope: [SCOPE, SCOPE] })).status).toBe(400);
@@ -436,6 +450,37 @@ describe('POST /internal/workflow-tokens', () => {
       );
       expect(response.status).toBe(status);
     }
+  });
+
+  it('refuses to sign an account-only scope bound to an organization', async () => {
+    const accountScope = 'session-ingest:instances.read';
+    const accountPolicies = workflowTokenPolicies(
+      {
+        WORKFLOW_TOKEN_POLICIES: JSON.stringify([
+          { workload: WORKLOAD, purpose: 'code-review', scopes: [accountScope] },
+        ]),
+      },
+      utsScopeEntry
+    );
+    if (accountPolicies.status !== 'on') throw new Error('policies did not load');
+    const store = recordingGrants(undefined, async () => ({
+      outcome: 'issued',
+      tokenId: crypto.randomUUID(),
+      subjectId: 'app-user-42',
+      orgId: ORG,
+      purpose: 'code-review',
+      grantId: GRANT,
+    }));
+    const response = await handleWorkflowTokenRequest(
+      mintRequest({ grant_id: GRANT, scope: accountScope }, await stsToken(WORKLOAD)),
+      tokenDeps({ grants: store.access, policies: accountPolicies, sign: unexpectedSigner })
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: 'invalid_scope',
+      error_description: 'the scope is account-only',
+    });
+    expect(store.mints).toHaveLength(1);
   });
 });
 

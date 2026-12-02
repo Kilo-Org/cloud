@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- refresh refusal, rotation and legacy persistence share one credential owner */
 import * as SecureStore from 'expo-secure-store';
 
 import { API_BASE_URL } from '@/lib/config';
@@ -13,9 +14,10 @@ import {
   readStoredValueWithRetry,
 } from '@/lib/auth/secure-store-read';
 import { deleteStoredValue, writeStoredValue } from '@/lib/auth/secure-store-value';
-import { isSignOutTeardownActive, setActiveToken } from '@/lib/auth/token-owner';
+import { getActiveToken, isSignOutTeardownActive, setActiveToken } from '@/lib/auth/token-owner';
 import { sendRefreshRequest } from '@/lib/auth/refresh-request';
 import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
+import { readLegacyOwnership } from '@/lib/auth/legacy-retirement';
 import { chainSave } from '@/lib/hooks/save-chain';
 import { isProtectedDataAvailable } from '@/lib/protected-data';
 import { AUTH_TOKEN_KEY, REFRESH_TOKEN_KEY, TOKEN_EXPIRES_AT_KEY } from '@/lib/storage-keys';
@@ -305,6 +307,8 @@ export async function persistSignInCredentialsAtEpoch(
 }
 
 export async function performRefresh(): Promise<RefreshOutcome> {
+  // A hosted build has no legacy pair to rotate; the managed transport renews
+  // its own scoped access tokens.
   if (MOBILE_USES_UTS) {
     return { kind: 'unreadable' };
   }
@@ -405,6 +409,16 @@ async function doRefresh(): Promise<RefreshOutcome> {
       return { kind: 'unreadable' };
     }
 
+    if (
+      !MOBILE_USES_UTS &&
+      getActiveToken() === null &&
+      (await readLegacyOwnership()) === 'retired'
+    ) {
+      return { kind: 'unreadable' };
+    }
+    if (superseded()) {
+      return { kind: 'superseded' };
+    }
     // Bound the whole exchange — the request and its body — at the control-plane
     // deadline, so a hung backend can never leave the refresh (or a sign-out
     // queueing behind its credential write) waiting forever, and an abandoned

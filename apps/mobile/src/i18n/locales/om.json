@@ -232,6 +232,8 @@
     "signInCode": "Koodii seensaa kee:",
     "signInCodeAccessibility": "Koodii seensaa: {{code}}",
     "openSignInPageInBrowser": "Fuula seensaa biraawzarii keessatti bani",
+    "reconnectThisAccount": "Akkaawuntii kana irra deebi’ii wal qunnamsiisi",
+    "reconnectWrongAccount": "Biraawzarii kana keessatti akkaawuntii Kilo kan biraatti seentee jirta. Biraawzarii kee keessatti kuukiiwwan marsariitii ittiin Kilo seentu qofa haqi, sana booda irra deebi’ii yaali.",
     "copySignInLink": "Geessituu seensaa garagalchi",
     "cancelSignIn": "Seensa haqi",
     "startingSignIn": "Seensa jalqabaa jira…",

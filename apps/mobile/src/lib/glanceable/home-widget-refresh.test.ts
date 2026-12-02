@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- refresh ownership and refusal cases share the widget transport fixture */
 /**
  * The Home widget refresh credential is renewed whenever a glanceable snapshot
  * publishes. A credential the server refuses must stop that loop for the rest
@@ -15,6 +16,7 @@ import { buildOpaqueScopeKey } from '@kilocode/app-shared/glanceable-agents-snap
 import { buildHomeWidgetData, type HomeWidgetData } from '@kilocode/app-shared/home-widget';
 
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { clearActiveToken, setActiveToken } from '@/lib/auth/token-owner';
 import { setProtectedDataAvailable } from '@/lib/protected-data';
 
 import { _resetHomeWidgetRefreshForTests, syncHomeWidgetRefresh } from './home-widget-refresh';
@@ -32,6 +34,7 @@ const mocks = vi.hoisted(() => {
     getOperationEpoch,
     data: null as HomeWidgetData | null,
     orgConfirmationEpoch: 0,
+    hosted: false,
     native: {
       configure,
       clear,
@@ -51,14 +54,21 @@ vi.mock('@sentry/react-native', () => ({
 
 vi.mock('expo', () => ({ requireOptionalNativeModule: () => mocks.native }));
 
-vi.mock('@/lib/config', () => ({ API_BASE_URL: 'https://api.example.test' }));
+vi.mock('@/lib/config', () => ({
+  API_BASE_URL: 'https://api.example.test',
+  WEB_BASE_URL: 'http://localhost:3000',
+}));
+vi.mock('expo-secure-store', () => ({}));
+vi.mock('@/lib/auth/token-issuer', () => ({
+  get MOBILE_USES_UTS() {
+    return mocks.hosted;
+  },
+}));
 
 vi.mock('@/glanceable-android/live-update', () => ({
   setWidgetSnapshot: vi.fn(),
   end: vi.fn(),
 }));
-
-vi.mock('@/lib/auth/token-owner', () => ({ isSignOutTeardownActive: () => false }));
 
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {
@@ -124,6 +134,8 @@ function validToken(token: string, now = Date.now()): { token: string; expiresAt
 
 beforeEach(() => {
   _resetHomeWidgetRefreshForTests();
+  clearActiveToken();
+  mocks.hosted = false;
   mocks.widgetCredential.mockReset().mockResolvedValue(validToken('widget-token'));
   mocks.captureException.mockReset();
   mocks.addBreadcrumb.mockReset();
@@ -143,6 +155,17 @@ beforeEach(() => {
 });
 
 describe('syncHomeWidgetRefresh', () => {
+  it('renews a legacy widget for the incumbent only until cutover', async () => {
+    mocks.hosted = true;
+    setActiveToken('fixture-incumbent', null);
+    await syncHomeWidgetRefresh(CONTEXT);
+    expect(mocks.configure).toHaveBeenCalledTimes(1);
+    bumpAuthEpoch();
+    clearActiveToken();
+    await syncHomeWidgetRefresh(CONTEXT);
+    expect(mocks.configure).toHaveBeenCalledTimes(1);
+    expect(mocks.widgetCredential).toHaveBeenCalledTimes(1);
+  });
   it('asks once for a refused credential and breadcrumbs it once until the session changes', async () => {
     mocks.widgetCredential.mockRejectedValue(
       trpcError('UNAUTHORIZED', 'Widget credential is no longer authorized')

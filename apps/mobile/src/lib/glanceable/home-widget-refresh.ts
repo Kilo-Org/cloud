@@ -20,9 +20,9 @@ import {
 } from '../../../modules/home-widget-refresh/bridge';
 import { end as endLiveUpdate, setWidgetSnapshot } from '@/glanceable-android/live-update';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { isExpectedAuthFailure } from '@/lib/auth/trpc-unauthorized';
 import { isSignOutTeardownActive } from '@/lib/auth/token-owner';
+import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { API_BASE_URL } from '@/lib/config';
 import { isAlreadyReportedNetworkError } from '@/lib/telemetry/app-error-reporting';
 import { trpcClient } from '@/lib/trpc';

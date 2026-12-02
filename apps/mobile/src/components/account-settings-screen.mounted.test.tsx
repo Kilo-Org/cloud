@@ -1,5 +1,6 @@
+/* eslint-disable max-lines -- the mounted account settings fixtures share one renderer scaffold */
 import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { AccountSettingsScreen } from '@/components/account-settings-screen';
@@ -11,6 +12,21 @@ const push = vi.hoisted(() => vi.fn());
 const setLanguagePickerBridge = vi.hoisted(() => vi.fn());
 const confirm = vi.hoisted(() => vi.fn());
 const signOutWeb = vi.hoisted(() => vi.fn());
+const connection = vi.hoisted(() => ({
+  enabled: false,
+  token: undefined as string | undefined,
+}));
+vi.mock('@/lib/auth/token-issuer', () => ({
+  get MOBILE_USES_UTS() {
+    return connection.enabled;
+  },
+}));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({
+    token: connection.token,
+    isSigningOut: false,
+  }),
+}));
 // The signed-in account read: a test flips one field to reach the state it
 // exercises, and the default is the resolved account every other case sees.
 const currentUser = vi.hoisted(() => ({
@@ -92,9 +108,9 @@ vi.mock('@/lib/trpc', () => ({
   }),
 }));
 
-let view: Awaited<ReturnType<typeof renderWithProviders>> | undefined = undefined;
 async function mountAccount(settingsTarget?: string): Promise<ReactTestRenderer> {
-  view = await renderWithProviders(<AccountSettingsScreen settingsTarget={settingsTarget} />);
+  const view = await renderWithProviders(<AccountSettingsScreen settingsTarget={settingsTarget} />);
+  onTestFinished(view.unmount);
   await act(async () => {
     await vi.dynamicImportSettled();
   });
@@ -134,6 +150,8 @@ beforeEach(() => {
   vi.resetAllMocks();
   currentUser.isLoading = false;
   currentUser.isFetchError = false;
+  connection.enabled = false;
+  connection.token = undefined;
 });
 
 describe('AccountSettingsScreen', () => {

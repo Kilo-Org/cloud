@@ -1,11 +1,11 @@
 import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { performRefresh, REFRESH_MARGIN_MS } from '@/lib/auth/credentials';
-import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import {
   getActiveToken,
   getAuthTokenForRequest,
   isSignOutTeardownActive,
 } from '@/lib/auth/token-owner';
+import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { mobileSessionSyncCredential } from '@/lib/auth/uts-session-sync';
 
 /** A connection may renew credentials only for the account that opened it. */

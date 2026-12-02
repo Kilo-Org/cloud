@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import type * as AuthContextModule from './auth-context';
 import type * as ContextScopeModule from '../context-scope';
 import type * as TokenOwnerModule from './token-owner';
+import type * as UtsLoginModule from './uts-login';
 import type * as UtsProtocolModule from './uts-protocol';
 import {
   ATTEST_KEY_ID_KEY,
@@ -16,6 +17,7 @@ import {
   ORGANIZATION_PERSONAL_STORAGE_KEY,
   REFRESH_TOKEN_KEY,
 } from '@/lib/storage-keys';
+import { PROFILE_SCOPE } from './uts-config';
 import { type AuthSignOutCause } from './sign-out-telemetry';
 import { clearRecentPrs } from '@/lib/pr-review/recent-prs';
 
@@ -25,6 +27,54 @@ vi.mock('./uts-protocol', async importOriginal => {
   const actual = await importOriginal<typeof UtsProtocolModule>();
   return { ...actual, requestUtsTokens: uts.renew, revokeMobileGrant: uts.revoke };
 });
+
+const fixtureAttestation = vi.hoisted(() => vi.fn().mockResolvedValue('other'));
+vi.mock('./admission', () => ({ hasAttestationCapability: () => true }));
+vi.mock('./uts-attestation', () => ({ addUtsAttestation: fixtureAttestation }));
+vi.mock('./uts-browser', () => ({
+  openMobileUtsBrowser: vi.fn().mockResolvedValue({ kind: 'code', code: 'fixture-code' }),
+}));
+vi.mock('./uts-dpop', () => ({
+  createDpopKey: vi.fn().mockResolvedValue('a'.repeat(64)),
+  dpopThumbprint: vi.fn().mockResolvedValue('fixture-thumbprint'),
+  randomOAuthValue: vi.fn().mockResolvedValue('fixture-oauth-value'),
+  sha256Base64url: vi.fn().mockResolvedValue('fixture-challenge'),
+}));
+
+const identityWire = vi.hoisted(() =>
+  vi.fn<(url: string, init?: RequestInit) => Promise<Response>>()
+);
+vi.mock('expo/fetch', () => ({ fetch: identityWire }));
+vi.mock('expo-application', () => ({ nativeApplicationVersion: '1.2.3' }));
+vi.mock('@/lib/notifications', () => ({
+  getDevicePushTokenOutcome: vi.fn().mockResolvedValue({ kind: 'none' }),
+  getInstallationPushToken: vi.fn().mockResolvedValue('fixture-installation'),
+  getPlatform: () => 'ios',
+}));
+vi.mock('expo-router', () => ({
+  Stack: Object.assign(
+    ({
+      screenLayout,
+    }: {
+      screenLayout: (scene: {
+        route: { name: string };
+        children: React.ReactElement;
+      }) => React.ReactElement;
+    }) =>
+      screenLayout({
+        route: { name: '(tabs)' },
+        children: createElement('ManagedNavigator'),
+      }),
+    { Screen: () => null }
+  ),
+}));
+vi.mock('@/components/app-screen-layout', () => ({
+  appScreenLayout: ({ children }: { children: React.ReactNode }) => children,
+}));
+vi.mock('@/components/screen-header', () => ({ ScreenHeader: vi.fn() }));
+vi.mock('@/components/ui/button', () => ({ Button: vi.fn() }));
+vi.mock('@/components/ui/text', () => ({ Text: vi.fn() }));
+vi.mock('@/lib/hooks/use-current-user-id', () => ({ useCurrentUserId: vi.fn() }));
 
 // The mobile-app gate runs `vitest related` over ~170 files concurrently with
 // the device stack, so every real timer in this file stretches several-fold.
@@ -526,7 +576,9 @@ vi.mock('@/lib/storage-keys', () => ({
 
 vi.mock('@/lib/config', () => ({
   API_BASE_URL: 'https://api.example.com',
-  WEB_BASE_URL: 'http://localhost:3000',
+  get WEB_BASE_URL() {
+    return process.env.FIXTURE_UTS_ORIGIN ?? 'https://web.fixture.invalid';
+  },
   SESSION_INGEST_WS_URL: 'wss://ingest.example.com',
   // The E2E fault hook stays closed: these cases drive the failure through
   // the SecureStore mock instead.
@@ -549,8 +601,10 @@ type AuthContextValue = {
   isSigningOut: boolean;
   restoreFailed: boolean;
   retryRestore: () => void;
+  reconnectRequired: boolean;
   signIn: (token: string, refreshToken?: string, expiresIn?: number) => Promise<void>;
   signInWithUts: (signal: AbortSignal) => Promise<void>;
+  reconnectWithUts: (signal: AbortSignal) => Promise<void>;
   signOut: (ended?: boolean, cause?: AuthSignOutCause) => Promise<void>;
 };
 
@@ -577,13 +631,16 @@ async function loadAuthModule() {
  *  component mounts inside act. */
 async function mountAndGetContext(
   authModule?: typeof AuthContextModule,
-  waitForBootstrap = true
+  waitForBootstrap = true,
+  showNavigator = false
 ): Promise<{
   ctx: AuthContextValue;
   getCtx: () => AuthContextValue;
   unmount: () => void;
+  hasManagedNavigator: () => boolean;
 }> {
   const mod = authModule ?? (await loadAuthModule());
+  const shell = showNavigator ? await import('@/components/managed-session-shell') : null;
 
   let capturedCtx: AuthContextValue | undefined = undefined;
   // The consumer captures ctx before any act flush.
@@ -594,7 +651,14 @@ async function mountAndGetContext(
 
   let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
   await act(async () => {
-    renderer = TestRenderer.create(createElement(mod.AuthProvider, null, createElement(Consumer)));
+    renderer = TestRenderer.create(
+      createElement(
+        mod.AuthProvider,
+        null,
+        createElement(Consumer),
+        shell ? createElement(shell.MobileSessionShell, null, null) : null
+      )
+    );
     await Promise.resolve();
   });
 
@@ -621,6 +685,8 @@ async function mountAndGetContext(
   return {
     ctx: capturedCtx,
     getCtx,
+    hasManagedNavigator: () =>
+      renderer?.root.findAll(node => String(node.type) === 'ManagedNavigator').length === 1,
     unmount: () => {
       renderer?.unmount();
     },
@@ -3688,6 +3754,7 @@ const utsStorageKey = 'mobile.uts.credentials.v1.development';
 
 function mockUtsCredentialStore(beforeWrite?: (write: number) => Promise<void>) {
   vi.stubEnv('EXPO_PUBLIC_MOBILE_TOKEN_ISSUER', 'uts');
+  vi.stubEnv('FIXTURE_UTS_ORIGIN', 'http://localhost:3000');
   const originalRead = hoisted.secureStore.getItemAsync.getMockImplementation();
   const originalWrite = hoisted.secureStore.setItemAsync.getMockImplementation();
   const originalDelete = hoisted.secureStore.deleteItemAsync.getMockImplementation();
@@ -3733,7 +3800,9 @@ function mockUtsAuthorization(userId: string, marker = 'A') {
     key: 'a'.repeat(64),
     refreshToken,
     subject,
-    tokens: new Map(),
+    tokens: new Map([
+      [PROFILE_SCOPE, { value: `fixture-profile-${marker}`, expiresAt: Date.now() + 60_000 }],
+    ]),
   });
   return { refreshToken, subject };
 }
@@ -3866,7 +3935,7 @@ it('does not restore the committed account when sign-out is queued ahead of the 
   expect(remounted.getCtx()).toMatchObject({ restoreFailed: false, utsUserId: undefined });
   expect(uts.revoke).toHaveBeenCalledExactlyOnceWith(refreshToken);
   expect(uts.renew).not.toHaveBeenCalled();
-  expect(storage.records.has(utsStorageKey)).toBe(false);
+  expect(storage.records.get(utsStorageKey)).toBe(JSON.stringify({ kind: 'retired' }));
   remounted.unmount();
 });
 
@@ -3919,4 +3988,264 @@ it('ends the restored session when its grant cannot mint the scope the restore a
     utsUserId: undefined,
   });
   remounted.unmount();
+});
+
+const incumbentUserId = 'incumbent-fixture';
+const incumbentToken = makeToken({ kiloUserId: incumbentUserId });
+
+function fixtureReconnect({
+  beforeWrite,
+}: {
+  beforeWrite?: (write: number) => Promise<void>;
+} = {}) {
+  const storage = mockUtsCredentialStore(beforeWrite);
+  vi.stubEnv('EXPO_PUBLIC_MOBILE_UTS_LOCAL_UNATTESTED', 'false');
+  storage.records.set(AUTH_TOKEN_KEY, incumbentToken);
+  storage.records.set(REFRESH_TOKEN_KEY, 'fixture-incumbent-refresh');
+  return storage;
+}
+
+/**
+ * Answers the hosted profile read the reconnect verifier makes. The stored
+ * legacy bearer must never appear on a request; a test that sees it fails.
+ */
+function fixtureIdentity(assignedUser: string) {
+  identityWire.mockReset().mockImplementation(async (input, init) => {
+    await Promise.resolve();
+    expect(init?.credentials).toBe('omit');
+    expect(init?.redirect).toBe('error');
+    const target = new URL(input);
+    const headers = new Headers(init?.headers);
+    const token = headers.get('authorization');
+    if (token === `Bearer ${incumbentToken}`) {
+      throw new Error('The stored legacy credential was sent');
+    }
+    expect(headers.get('x-kilo-client')).toBe('mobile');
+    expect(headers.get('x-kilo-app-platform')).toBe('ios');
+    expect(headers.get('x-kilo-app-version')).toBe('1.2.3');
+    if (
+      target.pathname === '/api/trpc/user.getMe' &&
+      target.origin === 'http://localhost:3000' &&
+      token === 'Bearer fixture-profile-A'
+    ) {
+      return Response.json({ result: { data: { id: assignedUser } } });
+    }
+    throw new Error('Unexpected reconnect request');
+  });
+}
+
+function restoreResponse(userId: string, grantId: string) {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    issued_tokens: [
+      {
+        audience: 'kilo-api',
+        scope: PROFILE_SCOPE,
+        expires_in: 600,
+        access_token: makeToken({
+          iss: 'http://localhost:8800',
+          sub: userId,
+          sid: grantId,
+          aud: 'kilo-api',
+          scope: PROFILE_SCOPE,
+          env: 'development',
+          client_id: 'kilo-mobile',
+          jti: '00000000-0000-4000-8000-000000000002',
+          iat: now,
+          exp: now + 600,
+        }),
+      },
+    ],
+  };
+}
+
+describe('guided same-account reconnect', () => {
+  it('restores a stored legacy credential as a reconnect marker, never as a session', async () => {
+    const storage = fixtureReconnect();
+    const owner = await import('./token-owner');
+    const mounted = await mountAndGetContext();
+    onTestFinished(mounted.unmount);
+    expect(mounted.getCtx()).toMatchObject({
+      token: undefined,
+      utsUserId: undefined,
+      reconnectRequired: true,
+      restoreFailed: false,
+    });
+    await expect(owner.getAuthTokenForRequest()).resolves.toBeNull();
+    expect(identityWire).not.toHaveBeenCalled();
+    expect(storage.records.get(AUTH_TOKEN_KEY)).toBe(incumbentToken);
+  });
+
+  it('reconnects the same account, deletes the legacy credential and never falls back', async () => {
+    const storage = fixtureReconnect();
+    fixtureIdentity(incumbentUserId);
+    const { subject } = mockUtsAuthorization(incumbentUserId);
+    const first = await mountAndGetContext();
+    expect(first.getCtx()).toMatchObject({ token: undefined, reconnectRequired: true });
+    await act(async () => {
+      await first.ctx.reconnectWithUts(new AbortController().signal);
+    });
+    expect(first.getCtx()).toMatchObject({
+      token: undefined,
+      utsUserId: incumbentUserId,
+      reconnectRequired: false,
+    });
+    expect(storage.records.get(utsStorageKey)).toContain(incumbentUserId);
+    expect(storage.records.has(AUTH_TOKEN_KEY)).toBe(false);
+    expect(storage.records.has(REFRESH_TOKEN_KEY)).toBe(false);
+    expect(storage.records.has(TOKEN_EXPIRES_AT_KEY)).toBe(false);
+    // One profile read with the candidate credential; the stored legacy bearer
+    // never leaves the device.
+    expect(identityWire.mock.calls.map(([input]) => new URL(input).pathname)).toEqual([
+      '/api/trpc/user.getMe',
+    ]);
+    expect(uts.revoke).not.toHaveBeenCalled();
+    first.unmount();
+
+    // Simulate a process killed before the legacy deletion. The managed record
+    // restores and the legacy credential is never read as a session.
+    storage.records.set(AUTH_TOKEN_KEY, incumbentToken);
+    uts.renew.mockResolvedValueOnce(restoreResponse(subject.userId, subject.grantId));
+    const restored = await mountAndGetContext();
+    onTestFinished(restored.unmount);
+    expect(restored.getCtx()).toMatchObject({
+      token: undefined,
+      utsUserId: incumbentUserId,
+      reconnectRequired: false,
+    });
+  });
+
+  it('refuses a candidate for another account and keeps the legacy credential', async () => {
+    const storage = fixtureReconnect();
+    fixtureIdentity('other-fixture');
+    const { refreshToken } = mockUtsAuthorization('other-fixture');
+    const first = await mountAndGetContext();
+    onTestFinished(first.unmount);
+    await expect(first.ctx.reconnectWithUts(new AbortController().signal)).rejects.toMatchObject({
+      code: 'account_mismatch',
+    });
+    expect(first.getCtx()).toMatchObject({ token: undefined, reconnectRequired: true });
+    expect(storage.records.get(AUTH_TOKEN_KEY)).toBe(incumbentToken);
+    expect(storage.records.has(utsStorageKey)).toBe(false);
+    expect(uts.revoke).toHaveBeenCalledExactlyOnceWith(refreshToken);
+  });
+
+  it('revokes the candidate when the profile identity disagrees with its subject', async () => {
+    const storage = fixtureReconnect();
+    fixtureIdentity('other-fixture');
+    const { refreshToken } = mockUtsAuthorization(incumbentUserId);
+    const first = await mountAndGetContext();
+    onTestFinished(first.unmount);
+    await expect(first.ctx.reconnectWithUts(new AbortController().signal)).rejects.toMatchObject({
+      code: 'invalid_response',
+    });
+    expect(storage.records.get(AUTH_TOKEN_KEY)).toBe(incumbentToken);
+    expect(storage.records.has(utsStorageKey)).toBe(false);
+    expect(uts.revoke).toHaveBeenCalledExactlyOnceWith(refreshToken);
+  });
+
+  it('keeps the incumbent when the browser cancels or the issuer rejects attestation', async () => {
+    const storage = fixtureReconnect();
+    const mounted = await mountAndGetContext();
+    onTestFinished(mounted.unmount);
+    const { MobileUtsError } = await import('./uts-error');
+    const actual = await vi.importActual<typeof UtsLoginModule>('./uts-login');
+    uts.authorize.mockResolvedValueOnce(null).mockImplementationOnce(actual.authorizeMobile);
+    uts.renew.mockRejectedValueOnce(new MobileUtsError('attestation_required'));
+    await mounted.ctx.reconnectWithUts(new AbortController().signal);
+    await expect(mounted.ctx.reconnectWithUts(new AbortController().signal)).rejects.toMatchObject({
+      code: 'attestation_required',
+    });
+    expect(fixtureAttestation).toHaveBeenCalledWith(expect.any(URLSearchParams), 'fixture-code');
+    expect(mounted.getCtx()).toMatchObject({ token: undefined, reconnectRequired: true });
+    expect(storage.writes()).toBe(0);
+    expect(uts.revoke).not.toHaveBeenCalled();
+  });
+
+  it('keeps the incumbent restorable after a failed credential write', async () => {
+    const storage = fixtureReconnect({
+      beforeWrite: async () => {
+        await Promise.resolve();
+        throw new Error('Fixture storage failure');
+      },
+    });
+    fixtureIdentity(incumbentUserId);
+    const { refreshToken } = mockUtsAuthorization(incumbentUserId);
+    const first = await mountAndGetContext();
+    await expect(first.ctx.reconnectWithUts(new AbortController().signal)).rejects.toThrow(
+      'Fixture storage failure'
+    );
+    expect(first.getCtx()).toMatchObject({ token: undefined, reconnectRequired: true });
+    expect(storage.records.get(AUTH_TOKEN_KEY)).toBe(incumbentToken);
+    expect(storage.records.has(utsStorageKey)).toBe(false);
+    expect(uts.revoke).toHaveBeenCalledExactlyOnceWith(refreshToken);
+    first.unmount();
+    const restarted = await mountAndGetContext();
+    onTestFinished(restarted.unmount);
+    expect(restarted.getCtx()).toMatchObject({ token: undefined, reconnectRequired: true });
+  });
+
+  it.each(['abort', 'sign-out'])(
+    'revokes a late candidate after %s without touching a newer owner',
+    async action => {
+      const storage = fixtureReconnect();
+      const { refreshToken } = mockUtsAuthorization(incumbentUserId);
+      const response = Promise.withResolvers<unknown>();
+      const started = Promise.withResolvers<undefined>();
+      uts.authorize.mockImplementationOnce(async () => {
+        started.resolve(undefined);
+        const candidate = await response.promise;
+        return candidate;
+      });
+      const first = await mountAndGetContext();
+      onTestFinished(first.unmount);
+      const controller = new AbortController();
+      const result = expect(first.ctx.reconnectWithUts(controller.signal)).rejects.toMatchObject({
+        code: 'superseded',
+      });
+      await Promise.race([started.promise, result]);
+      if (action === 'abort') {
+        controller.abort();
+      } else {
+        await act(async () => {
+          await first.ctx.signOut();
+        });
+        mockUtsAuthorization('new-fixture-account', 'B');
+        await act(async () => {
+          await first.getCtx().signInWithUts(new AbortController().signal);
+        });
+      }
+      response.resolve({ refreshToken });
+      await result;
+      expect(uts.revoke).toHaveBeenCalledExactlyOnceWith(refreshToken);
+      if (action === 'abort') {
+        expect(first.getCtx()).toMatchObject({ token: undefined, reconnectRequired: true });
+        expect(storage.records.has(utsStorageKey)).toBe(false);
+      } else {
+        expect(first.getCtx()).toMatchObject({
+          token: undefined,
+          utsUserId: 'new-fixture-account',
+          reconnectRequired: false,
+        });
+        expect(storage.records.get(utsStorageKey)).not.toContain(refreshToken);
+      }
+    }
+  );
+
+  it('restores ordinary legacy sessions while hosted sign-in is not selected', async () => {
+    const storage = fixtureReconnect();
+    vi.stubEnv('EXPO_PUBLIC_MOBILE_TOKEN_ISSUER', 'legacy');
+    const mounted = await mountAndGetContext();
+    onTestFinished(mounted.unmount);
+    expect(mounted.getCtx()).toMatchObject({
+      token: incumbentToken,
+      utsUserId: undefined,
+      restoreFailed: false,
+    });
+    await expect(mounted.ctx.reconnectWithUts(new AbortController().signal)).rejects.toMatchObject({
+      code: 'superseded',
+    });
+    expect(uts.authorize).not.toHaveBeenCalled();
+    expect(storage.records.get(AUTH_TOKEN_KEY)).toBe(incumbentToken);
+  });
 });

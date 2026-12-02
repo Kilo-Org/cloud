@@ -235,6 +235,8 @@
     "signInCode": "Do chód sínithe isteach:",
     "signInCodeAccessibility": "Cód sínithe isteach: {{code}}",
     "openSignInPageInBrowser": "Oscail an leathanach sínithe isteach sa bhrabhsálaí",
+    "reconnectThisAccount": "Athcheangail an cuntas seo",
+    "reconnectWrongAccount": "Tá tú sínithe isteach i gcuntas Kilo eile sa bhrabhsálaí seo. Glan na fianáin do shuíomh sínithe isteach Kilo amháin i do bhrabhsálaí, ansin bain triail eile as.",
     "copySignInLink": "Cóipeáil an nasc sínithe isteach",
     "cancelSignIn": "Cealaigh síniú isteach",
     "startingSignIn": "Ag tosú ar an síniú isteach…",

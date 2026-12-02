@@ -232,6 +232,8 @@
     "signInCode": "የመግቢያ ኮድዎ፦",
     "signInCodeAccessibility": "የመግቢያ ኮድ፦ {{code}}",
     "openSignInPageInBrowser": "የመግቢያ ገጹን በአሳሽ ውስጥ ይክፈቱ",
+    "reconnectThisAccount": "ይህን መለያ እንደገና ያገናኙ",
+    "reconnectWrongAccount": "በዚህ አሳሽ ውስጥ ወደ ሌላ የKilo መለያ ገብተዋል። በአሳሽዎ ውስጥ የKilo መግቢያ ጣቢያ ኩኪዎችን ብቻ ያጥፉ፣ ከዚያም እንደገና ይሞክሩ።",
     "copySignInLink": "የመግቢያ አገናኙን ይቅዱ",
     "cancelSignIn": "የመግባት ሂደቱን ይሰርዙ",
     "startingSignIn": "የመግባት ሂደት በመጀመር ላይ…",

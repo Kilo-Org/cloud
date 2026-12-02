@@ -231,6 +231,8 @@
     "signInCode": "你的登入驗證碼：",
     "signInCodeAccessibility": "登入驗證碼：{{code}}",
     "openSignInPageInBrowser": "在瀏覽器中開啟登入頁面",
+    "reconnectThisAccount": "重新連結此帳號",
+    "reconnectWrongAccount": "此瀏覽器已登入另一個 Kilo 帳號。請在瀏覽器中只清除 Kilo 登入網站的 Cookie，然後再試一次。",
     "copySignInLink": "複製登入連結",
     "cancelSignIn": "取消登入",
     "startingSignIn": "正在啟動登入程序…",

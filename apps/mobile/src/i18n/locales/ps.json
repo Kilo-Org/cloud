@@ -232,6 +232,8 @@
     "signInCode": "ستاسو د ننوتلو کوډ:",
     "signInCodeAccessibility": "د ننوتلو کوډ: {{code}}",
     "openSignInPageInBrowser": "د ننوتلو پاڼه په براوزر کې پرانیزئ",
+    "reconnectThisAccount": "دا حساب بیا ونښلوئ",
+    "reconnectWrongAccount": "په دې براوزر کې تاسو د Kilo په بل حساب ننوتلي یاست. په خپل براوزر کې یوازې د Kilo د ننوتلو وېب‌پاڼې کوکيز پاک کړئ او بیا هڅه وکړئ.",
     "copySignInLink": "د ننوتلو لینک کاپي کړئ",
     "cancelSignIn": "ننوتل لغوه کړئ",
     "startingSignIn": "ننوتل پیلېږي…",

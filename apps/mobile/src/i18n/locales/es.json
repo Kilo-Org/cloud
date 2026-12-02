@@ -233,6 +233,8 @@
     "signInCode": "Tu código de inicio de sesión:",
     "signInCodeAccessibility": "Código de inicio de sesión: {{code}}",
     "openSignInPageInBrowser": "Abrir la página de inicio de sesión en el navegador",
+    "reconnectThisAccount": "Volver a conectar esta cuenta",
+    "reconnectWrongAccount": "En este navegador has iniciado sesión con otra cuenta de Kilo. Borra del navegador solo las cookies del sitio de inicio de sesión de Kilo y vuelve a intentarlo.",
     "copySignInLink": "Copiar enlace de inicio de sesión",
     "cancelSignIn": "Cancelar inicio de sesión",
     "startingSignIn": "Iniciando sesión…",

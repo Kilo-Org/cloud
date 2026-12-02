@@ -45,9 +45,11 @@ import {
   withRecordedRefusal,
   writeCredentials,
 } from '@/lib/auth/credentials';
+import { readLegacyOwnership } from '@/lib/auth/legacy-retirement';
 import {
   clearActiveToken,
   getActiveToken,
+  hasReconnectLegacyOwner,
   isSignOutTeardownActive,
   setActiveToken,
   setSignOutTeardownActive,
@@ -60,8 +62,9 @@ import {
   readStoredValueSafe,
 } from '@/lib/auth/secure-store-value';
 import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
+import { mobileUtsConfig } from '@/lib/auth/uts-config';
 import { MobileUtsError } from '@/lib/auth/uts-error';
-import { type MobileUtsSession } from '@/lib/auth/uts-session';
+import { type GrantRestore, type MobileUtsSession } from '@/lib/auth/uts-session';
 import { type AuthSignOutCause, reportAuthBranch } from '@/lib/auth/sign-out-telemetry';
 import { chainSave } from '@/lib/hooks/save-chain';
 import { isProtectedDataAvailable, whenProtectedDataAvailable } from '@/lib/protected-data';
@@ -124,9 +127,15 @@ import { beginAuthenticatedOwner, markRestoredAuthenticatedOwner } from '@/lib/c
 // bootstrap read below, not settle as "nothing stored", so the retry helper —
 // not this preload — owns the failure outcome (it reports the exhausted read at
 // warning level with the stable read fingerprint).
-export const preloadedAuthToken = MOBILE_USES_UTS
+const rawPreloadedAuthToken = MOBILE_USES_UTS
   ? Promise.resolve(null)
   : readStoredValue(AUTH_TOKEN_KEY);
+async function preloadAllowedLegacyToken(): Promise<string | null> {
+  const token = await rawPreloadedAuthToken;
+  return token && (await readLegacyOwnership()) === 'retired' ? null : token;
+}
+// oxlint-disable-next-line unicorn/prefer-top-level-await -- awaiting SecureStore at module load would block app startup
+export const preloadedAuthToken = preloadAllowedLegacyToken();
 const preloadedRefreshToken = MOBILE_USES_UTS
   ? Promise.resolve(null)
   : readStoredValue(REFRESH_TOKEN_KEY);
@@ -175,6 +184,8 @@ function readUserIdFromToken(token: string): string | null {
   }
 }
 
+type SignOut = (ended?: boolean, cause?: AuthSignOutCause, epoch?: number) => Promise<void>;
+
 type AuthContextValue = {
   token: string | undefined;
   utsUserId: string | undefined;
@@ -195,9 +206,14 @@ type AuthContextValue = {
   /** Re-runs the startup credential read, holding the restore-error surface
    *  until the fresh reads resolve. */
   retryRestore: () => void;
+  /** True when this install still holds a legacy credential that predates the
+   *  hosted move. It is detected, never sent; the login surface offers a
+   *  one-tap hosted reconnect instead of a session. */
+  reconnectRequired: boolean;
   signIn: (token: string, refreshToken?: string, expiresIn?: number) => Promise<void>;
   signInWithUts: (signal: AbortSignal) => Promise<void>;
-  signOut: (ended?: boolean, cause?: AuthSignOutCause) => Promise<void>;
+  reconnectWithUts: (signal: AbortSignal) => Promise<void>;
+  signOut: SignOut;
 };
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -219,6 +235,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
   // Set only when the bounded retry read gave up: the credentials could not be
   // read, which is not the same as there being none.
   const [restoreFailed, setRestoreFailed] = useState(false);
+  const [reconnectRequired, setReconnectRequired] = useState(false);
   // Reactive snapshot of the module auth epoch, advanced synchronously at the
   // start of sign-in and sign-out so a subscriber can resubscribe on the bump.
   const [authEpoch, setAuthEpoch] = useState(() => currentAuthEpoch());
@@ -272,10 +289,10 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           if (!isRestoreCurrent()) {
             return;
           }
-          let session: MobileUtsSession | null = null;
+          let result: GrantRestore = { kind: 'retired' };
           let ended = false;
           try {
-            session = await restore.store.restoreMobileGrant(restore.epoch, isRestoreCurrent);
+            result = await restore.store.restoreMobileGrant(restore.epoch, isRestoreCurrent);
           } catch (error) {
             if (
               !(error instanceof MobileUtsError) ||
@@ -283,35 +300,66 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
             ) {
               throw error;
             }
-            session = null;
             ended = true;
           }
           if (!isRestoreCurrent()) {
             return;
           }
-          setRestoreFailed(false);
-          setSessionEnded(ended);
-          setAuthEpoch(restore.epoch);
-          if (session) {
-            markRestoredAuthenticatedOwner();
-            restore.store.publishMobileGrant(session, restore.epoch);
-          } else {
-            clearSystemSearchIndexOnSignedOutLaunch();
+          if (result.kind !== 'absent') {
+            clearActiveToken();
+            setToken(undefined);
+            setReconnectRequired(false);
+            setRestoreFailed(false);
+            setSessionEnded(ended);
+            setAuthEpoch(restore.epoch);
+            if (result.kind === 'grant') {
+              markRestoredAuthenticatedOwner();
+              restore.store.publishMobileGrant(result.session, restore.epoch);
+              setCurrentDeepLinkUserId(result.session.subject.userId);
+              setUtsUserId(result.session.subject.userId);
+            } else {
+              clearSystemSearchIndexOnSignedOutLaunch();
+              setCurrentDeepLinkUserId(null);
+              setUtsUserId(undefined);
+            }
+            return;
           }
-          setCurrentDeepLinkUserId(session?.subject.userId ?? null);
-          setUtsUserId(session?.subject.userId);
+          if (!isProtectedDataAvailable()) {
+            throw new MobileUtsError('stored_grant_unavailable');
+          }
+          // In hosted mode the module preload is intentionally empty. Read
+          // the incumbent only after the managed store proved it was absent.
+          firstAttempt = undefined;
+        }
+        let stored = await readStoredValueWithRetry(AUTH_TOKEN_KEY, undefined, firstAttempt?.token);
+        if (!MOBILE_USES_UTS && stored) {
+          const ownership = await readLegacyOwnership();
+          if (ownership === 'retired') {
+            stored = null;
+          } else if (ownership === 'retiring') {
+            void (async () => {
+              try {
+                await chainSave('auth-transition', async () => {
+                  if ((await readLegacyOwnership()) === 'retiring') {
+                    const { retireMobileGrant } = await import('@/lib/auth/uts-session');
+                    await retireMobileGrant(true);
+                  }
+                });
+              } catch {
+                // The pending revocation remains available to retry on the next launch.
+              }
+            })();
+          }
+        }
+        const storedRefresh = MOBILE_USES_UTS
+          ? null
+          : await readStoredValueWithRetry(REFRESH_TOKEN_KEY, undefined, firstAttempt?.refresh);
+        if (
+          MOBILE_USES_UTS &&
+          (sequence !== restoreSequence.current || !isCurrentAuthEpoch(epoch) || isSignOutActive())
+        ) {
           return;
         }
-        const stored = await readStoredValueWithRetry(
-          AUTH_TOKEN_KEY,
-          undefined,
-          firstAttempt?.token
-        );
-        const storedRefresh = await readStoredValueWithRetry(
-          REFRESH_TOKEN_KEY,
-          undefined,
-          firstAttempt?.refresh
-        );
         // The credential state is now known — a stored session restores below,
         // or genuinely none exists and login is the correct destination. Clear
         // a settled restore error here, not in `retryRestore`: a retry holds
@@ -319,7 +367,22 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         // re-settles it in the catch), so the surface never blanks mid-retry.
         setRestoreFailed(false);
 
-        if (stored) {
+        if (stored && MOBILE_USES_UTS) {
+          // A stored legacy credential from before the hosted move is not a
+          // session: the bearer is never sent. Hold it as the reconnect marker
+          // and let the login surface offer the one-tap hosted reconnect.
+          if (
+            !isCurrentAuthEpoch(epoch) ||
+            isSignedOutReference.current ||
+            isSignOutActive() ||
+            sequence !== restoreSequence.current
+          ) {
+            return;
+          }
+          setActiveToken(stored, null);
+          setReconnectRequired(true);
+          setToken(undefined);
+        } else if (stored) {
           // Legacy exchange: if we have a token but no refresh token, upgrade once.
           if (!storedRefresh) {
             const pair = await exchangeLegacyToken();
@@ -368,6 +431,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           if (!isCurrentAuthEpoch(epoch) || isSignedOutReference.current || isSignOutActive()) {
             return;
           }
+          if (sequence !== restoreSequence.current) {
+            return;
+          }
           // A same-session refresh replaced the stored pair while the reads
           // were in flight. The preloaded snapshot is stale, but the session
           // is alive: publish the winner the refresh already put in the owner,
@@ -387,6 +453,11 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           setToken(stored);
           setCurrentDeepLinkUserId(readUserIdFromToken(stored));
         } else if (isCurrentAuthEpoch(epoch) && !isSignOutActive()) {
+          if (MOBILE_USES_UTS) {
+            clearActiveToken();
+            setToken(undefined);
+            setReconnectRequired(false);
+          }
           // A launch that positively restored no session owns the index: the
           // sign-out teardown's clear is fire-and-forget and the process can
           // be killed before it lands, so a failure there would leave the
@@ -453,7 +524,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     // and root-boundary Retry remounts must read current credentials rather than the snapshot
     // from before sign-in or a credential change.
     const preload = authPreloadAvailable
-      ? { token: preloadedAuthToken, refresh: preloadedRefreshToken }
+      ? { token: rawPreloadedAuthToken, refresh: preloadedRefreshToken }
       : undefined;
     authPreloadAvailable = false;
     void load(preload);
@@ -482,7 +553,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       try {
         if (
           credential.kind === 'uts' &&
-          (credential.signal.aborted || !isCurrentAuthEpoch(credential.epoch))
+          (credential.signal.aborted ||
+            !isCurrentAuthEpoch(credential.epoch) ||
+            hasReconnectLegacyOwner())
         ) {
           throw new MobileUtsError('superseded');
         }
@@ -522,6 +595,16 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         clearActiveToken();
         // Clear behind any in-flight hint write before persisting new credentials.
         if (credential.kind === 'legacy') {
+          const ownership = await readLegacyOwnership(true);
+          if (ownership !== 'untouched') {
+            await writeCredentials(async () => {
+              await deleteStoredValue(REFRESH_TOKEN_KEY, IOS_BEARER_SECURE_STORE_OPTIONS);
+              await deleteStoredValue(AUTH_TOKEN_KEY, IOS_BEARER_SECURE_STORE_OPTIONS);
+              await deleteStoredValue(TOKEN_EXPIRES_AT_KEY, IOS_BEARER_SECURE_STORE_OPTIONS);
+              const { retireMobileGrant } = await import('@/lib/auth/uts-session');
+              await retireMobileGrant(true);
+            });
+          }
           await deleteAccountMetadata(ACTIVE_USER_ID_KEY);
           await deleteAccountMetadata(ORGANIZATION_PERSONAL_STORAGE_KEY);
           await deleteAccountMetadata(CHAT_BACKENDS_KEY);
@@ -542,6 +625,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         // Clear the guard so a later refused refresh can sign out again.
         isSignedOutReference.current = false;
         setSessionEnded(false);
+        setRestoreFailed(false);
         trackEvent('login');
         resetPurchaseErrorToastDedup();
         // A direct account switch must not keep the prior account's query
@@ -629,6 +713,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       if (!MOBILE_USES_UTS) {
         throw new MobileUtsError('uts_disabled');
       }
+      if (hasReconnectLegacyOwner()) {
+        throw new MobileUtsError('superseded');
+      }
       const epoch = currentAuthEpoch();
       // Only the native browser arm loads the Expo attestation and crypto modules.
       const { authorizeMobile } = await import('@/lib/auth/uts-login');
@@ -649,15 +736,108 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     [publishSignIn]
   );
 
-  const signOut = useCallback(async (ended = false, cause: AuthSignOutCause = 'user') => {
+  const reconnectWithUts = useCallback(async (signal: AbortSignal) => {
+    const epoch = currentAuthEpoch();
+    const sequence = restoreSequence.current;
+    const assertIncumbent = () => {
+      if (
+        signal.aborted ||
+        sequence !== restoreSequence.current ||
+        !isCurrentAuthEpoch(epoch) ||
+        isSignOutActive() ||
+        !hasReconnectLegacyOwner()
+      ) {
+        throw new MobileUtsError('superseded');
+      }
+    };
+    assertIncumbent();
+    if (mobileUtsConfig().unattestedLoopback) {
+      throw new MobileUtsError('attestation_unavailable');
+    }
+    // Only the browser flow needs the native attestation and crypto modules.
+    const { authorizeMobile } = await import('@/lib/auth/uts-login');
+    const candidate = await authorizeMobile(signal);
+    if (!candidate) {
+      return;
+    }
+
+    const transition = { committed: false };
+    try {
+      assertIncumbent();
+      const incumbent = getActiveToken();
+      if (!incumbent) {
+        throw new MobileUtsError('superseded');
+      }
+      // The stored legacy credential is a local hint: its decoded account id is
+      // compared with the hosted candidate, and the credential itself is never
+      // sent.
+      const { verifyReconnectAccount } = await import('@/lib/auth/uts-reconnect');
+      const userId = await verifyReconnectAccount(
+        candidate,
+        readUserIdFromToken(incumbent.token),
+        signal
+      );
+      const store = await import('@/lib/auth/uts-session');
+      await chainSave('auth-transition', async () => {
+        const assertVerifiedIncumbent = () => {
+          assertIncumbent();
+          if (getActiveToken()?.token !== incumbent.token) {
+            throw new MobileUtsError('superseded');
+          }
+        };
+        await store.persistReconnectedMobileGrant(
+          candidate,
+          userId,
+          assertVerifiedIncumbent
+        );
+        transition.committed = true;
+        bumpAuthEpoch();
+        beginAuthenticatedOwner();
+        clearActiveToken();
+        writeSignedOutSnapshotAndEnd();
+        queryClient.clear();
+        store.publishMobileGrant(candidate, currentAuthEpoch());
+        setCurrentDeepLinkUserId(userId);
+        setAuthEpoch(currentAuthEpoch());
+        setToken(undefined);
+        setUtsUserId(userId);
+        setReconnectRequired(false);
+        setSessionEnded(false);
+        setRestoreFailed(false);
+        setBlockedAccountExplanation(null);
+        // The hosted grant is durable and retires the legacy credential; the
+        // deletion below only removes the local copy.
+        await writeCredentials(async () => {
+          await Promise.allSettled([
+            deleteStoredValue(AUTH_TOKEN_KEY, IOS_BEARER_SECURE_STORE_OPTIONS),
+            deleteStoredValue(REFRESH_TOKEN_KEY, IOS_BEARER_SECURE_STORE_OPTIONS),
+            deleteStoredValue(TOKEN_EXPIRES_AT_KEY, IOS_BEARER_SECURE_STORE_OPTIONS),
+          ]);
+        });
+      });
+    } finally {
+      if (!transition.committed) {
+        const { revokeMobileGrant } = await import('@/lib/auth/uts-protocol');
+        await revokeMobileGrant(candidate.refreshToken).catch(() => undefined);
+      }
+    }
+  }, []);
+
+  const signOut = useCallback<SignOut>(async (ended, reason, epoch) => {
     // The ENTIRE sign-out body runs inside the FIFO auth-transition queue.
     // Dedupe inside the queued run, not at enqueue: a sign-out queued behind
     // an in-flight sign-out (or after a completed teardown) no-ops, so
     // double sign-out runs teardown exactly once.
     await chainSave('auth-transition', async () => {
-      if (isSignedOutReference.current) {
+      if (isSignedOutReference.current || (epoch !== undefined && !isCurrentAuthEpoch(epoch))) {
         return;
       }
+      const legacySession = !MOBILE_USES_UTS;
+      // A detected legacy credential is deleted with the session even though no
+      // legacy cleanup may run: its bearer is never sent.
+      const reconnectLegacy =
+        MOBILE_USES_UTS && getActiveToken() !== null && hasReconnectLegacyOwner();
+      const cause = reason ?? 'user';
       isSignedOutReference.current = true;
       // A sign-out from the restore-error surface is the explicit escape
       // hatch: clear the restore flag and the loading flag before the first
@@ -717,7 +897,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         // headers, and while optional telemetry is still allowed so the
         // unregister emit in logout-cleanup can capture. Never throws by
         // contract.
-        if (!MOBILE_USES_UTS) {
+        if (legacySession) {
           await runLogoutCleanup();
         }
         // Flush the logout and any cleanup-captured events, then tear the SDK
@@ -759,16 +939,16 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           // preference clears. The credential deletion and the identity-hint
           // deletion are members of the same always-attempted batch.
           await Promise.allSettled([
-            MOBILE_USES_UTS
-              ? undefined
-              : writeCredentials(async () => {
+            legacySession || reconnectLegacy
+              ? writeCredentials(async () => {
                   await deleteStoredValue(AUTH_TOKEN_KEY, IOS_BEARER_SECURE_STORE_OPTIONS);
                   await deleteStoredValue(REFRESH_TOKEN_KEY, IOS_BEARER_SECURE_STORE_OPTIONS);
                   await deleteStoredValue(TOKEN_EXPIRES_AT_KEY, IOS_BEARER_SECURE_STORE_OPTIONS);
                   await deleteStoredValue(LEGACY_EXCHANGE_DONE_KEY);
-                }),
+                })
+              : undefined,
             // The next sign-in can belong to a different account.
-            !MOBILE_USES_UTS && cause === 'user' && Platform.OS === 'ios'
+            legacySession && cause === 'user' && Platform.OS === 'ios'
               ? deleteStoredValueWithRetry(ATTEST_KEY_ID_KEY)
               : undefined,
             deleteAccountMetadata(ACTIVE_USER_ID_KEY),
@@ -845,13 +1025,14 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
              clearing below, so the signed-out login screen cannot mount, let
              alone restore, before a retirement this process owes is retried.
              It never rejects: a sign-out may not fail on a keychain write. */
-          if (!MOBILE_USES_UTS) {
+          if (legacySession) {
             await retireLoginAttempt();
           }
           queryClient.clear();
-          setSessionEnded(ended);
+          setSessionEnded(ended ?? false);
           setToken(undefined);
           setUtsUserId(undefined);
+          setReconnectRequired(false);
         }
       }
     });
@@ -869,7 +1050,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         if (!subscription.signal.aborted) {
           unregister = setMobileGrantRefusedHandler(async epoch => {
             if (isCurrentAuthEpoch(epoch)) {
-              await signOut(true, 'session_ended');
+              await signOut(true, 'session_ended', epoch);
             }
           });
         }
@@ -879,7 +1060,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         unregister?.();
       };
     }
-    const handler = async () => {
+    async function handler() {
       // A refusal another caller's rotation discarded still ends this session.
       const outcome = withRecordedRefusal(await performRefresh());
 
@@ -908,7 +1089,11 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         if (getActiveToken() === null) {
           return;
         }
-        await signOut(true, 'session_unrenewable');
+        await signOut(
+          true,
+          'session_unrenewable',
+          MOBILE_USES_UTS ? outcome.sessionVersion : undefined
+        );
         return;
       }
 
@@ -921,6 +1106,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         isCurrentAuthEpoch(outcome.sessionVersion) &&
         !isSignedOutReference.current
       ) {
+        if (MOBILE_USES_UTS && isSignOutActive()) {
+          return;
+        }
         if (outcome.userBlocked === true) {
           // The refusal explains the session it ends, so the explanation is
           // raised before the teardown and deliberately outlives it: sign-out
@@ -932,9 +1120,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           // path has no session left, so it already offers no retry).
           raiseBlockedAccountExplanationFromRefresh();
         }
-        await signOut(true, 'session_ended');
+        await signOut(true, 'session_ended', MOBILE_USES_UTS ? outcome.sessionVersion : undefined);
       }
-    };
+    }
 
     return setTrpcUnauthorizedHandler(handler);
   }, [signOut]);
@@ -1000,7 +1188,11 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
               // session left to retry over.
               raiseBlockedAccountExplanationFromRefresh();
             }
-            await signOut(true, 'session_ended');
+            await signOut(
+              true,
+              'session_ended',
+              MOBILE_USES_UTS ? outcome.sessionVersion : undefined
+            );
           }
           // A set that cannot rotate is a session that cannot outlive this
           // token. End it now, once, instead of letting every later request
@@ -1010,7 +1202,11 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
             isCurrentAuthEpoch(outcome.sessionVersion) &&
             !isSignedOutReference.current
           ) {
-            await signOut(true, 'session_unrenewable');
+            await signOut(
+              true,
+              'session_unrenewable',
+              MOBILE_USES_UTS ? outcome.sessionVersion : undefined
+            );
           }
         } catch {
           // A rejected expiry read (or refresh) must not escape as an
@@ -1035,8 +1231,10 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       isSigningOut,
       restoreFailed,
       retryRestore,
+      reconnectRequired,
       signIn,
       signInWithUts,
+      reconnectWithUts,
       signOut,
     }),
     [
@@ -1048,8 +1246,10 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       isSigningOut,
       restoreFailed,
       retryRestore,
+      reconnectRequired,
       signIn,
       signInWithUts,
+      reconnectWithUts,
       signOut,
     ]
   );

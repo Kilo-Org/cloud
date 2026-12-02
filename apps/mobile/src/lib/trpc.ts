@@ -473,20 +473,19 @@ const batchLink = httpBatchLink({
   methodOverride: 'POST',
 });
 
-const trpcLinks = [
-  createDispatchSessionLink(),
-  MOBILE_USES_UTS
-    ? createMobileUtsTrpcLink()
-    : splitLink({
-        condition: op =>
-          op.context.skipBatch === true ||
-          UNBATCHED_PROCEDURES.has(op.path) ||
-          (__DEV__ && isForcedProcedure(op.path)),
-        true: singleLink,
-        false: batchLink,
-      }),
-];
+const legacyLink = splitLink({
+  condition: op =>
+    op.context.skipBatch === true ||
+    UNBATCHED_PROCEDURES.has(op.path) ||
+    (__DEV__ && isForcedProcedure(op.path)),
+  true: singleLink,
+  false: batchLink,
+});
+
+// A hosted build only speaks the managed transport: a stored legacy credential
+// is detected and reconnected, never sent.
+const transport = MOBILE_USES_UTS ? createMobileUtsTrpcLink() : legacyLink;
 
 export const trpcClient = createTRPCClient<MobileRouter>({
-  links: trpcLinks,
+  links: [createDispatchSessionLink(), transport],
 });

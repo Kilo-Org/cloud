@@ -297,7 +297,9 @@ function RootLayoutNav({
     authenticatedOwner.restored
   );
   const offlineUserId =
-    !MOBILE_USES_UTS && userId === undefined && userIdUnreachable ? restoredUserId : null;
+    (!MOBILE_USES_UTS || token !== undefined) && userId === undefined && userIdUnreachable
+      ? restoredUserId
+      : null;
   const accountUserId = userId ?? offlineUserId ?? undefined;
   const identityLoading = userIdLoading && offlineUserId === null;
   const identityError = otherAccount || (userIdError && offlineUserId === null);

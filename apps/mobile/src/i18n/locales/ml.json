@@ -232,6 +232,8 @@
     "signInCode": "നിങ്ങളുടെ സൈൻ ഇൻ കോഡ്:",
     "signInCodeAccessibility": "സൈൻ ഇൻ കോഡ്: {{code}}",
     "openSignInPageInBrowser": "സൈൻ ഇൻ പേജ് ബ്രൗസറിൽ തുറക്കുക",
+    "reconnectThisAccount": "ഈ അക്കൗണ്ട് വീണ്ടും ബന്ധിപ്പിക്കുക",
+    "reconnectWrongAccount": "ഈ ബ്രൗസറിൽ നിങ്ങൾ മറ്റൊരു Kilo അക്കൗണ്ടിലേക്ക് സൈൻ ഇൻ ചെയ്തിട്ടുണ്ട്. നിങ്ങളുടെ ബ്രൗസറിൽ Kilo സൈൻ-ഇൻ സൈറ്റിന്റെ കുക്കികൾ മാത്രം മായ്‌ച്ച ശേഷം വീണ്ടും ശ്രമിക്കുക.",
     "copySignInLink": "സൈൻ ഇൻ ലിങ്ക് പകർത്തുക",
     "cancelSignIn": "സൈൻ ഇൻ റദ്ദാക്കുക",
     "startingSignIn": "സൈൻ ഇൻ ആരംഭിക്കുന്നു…",

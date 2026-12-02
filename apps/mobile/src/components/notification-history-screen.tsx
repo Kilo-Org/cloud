@@ -215,9 +215,10 @@ export function NotificationHistoryScreen() {
   };
   const refreshControl = <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />;
 
-  const filters = preferences.data
-    ? notificationHistoryFilters(preferences.data.capabilities)
-    : NOTIFICATION_HISTORY_FILTERS;
+  const filters =
+    preferences.data && 'capabilities' in preferences.data
+      ? notificationHistoryFilters(preferences.data.capabilities)
+      : NOTIFICATION_HISTORY_FILTERS;
 
   // The page bound, not the server, ends the list: say so.
   const capped = !query.hasNextPage && (query.data?.pages.at(-1)?.nextCursor ?? null) !== null;

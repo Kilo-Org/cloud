@@ -5,12 +5,13 @@
  * no-input procedure, including the `{}` body the batched link sends and
  * `withJsonBody` restores for the single link.
  */
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { trpcClient } from './trpc';
 
 vi.mock('@/lib/config', () => ({
   API_BASE_URL: 'https://api.example.com',
+  WEB_BASE_URL: 'http://localhost:3000',
   E2E_LATENCY_MESSAGES_MS: 0,
   E2E_LATENCY_SESSION_MS: 0,
   E2E_SECURE_STORE_FAULT_MS: 0,
@@ -37,6 +38,12 @@ vi.mock('react-native', () => ({
 
 vi.mock('expo-application', () => ({
   nativeApplicationVersion: '1.0.4',
+}));
+
+const hostedWire = vi.hoisted(() => vi.fn());
+vi.mock('expo/fetch', () => ({ fetch: hostedWire }));
+vi.mock('./auth/uts-session', () => ({
+  mobileAccessToken: vi.fn().mockResolvedValue('fixture-managed'),
 }));
 
 type CapturedRequest = { url: string; init: RequestInit };
@@ -103,4 +110,39 @@ describe('tRPC HTTP method', () => {
     expect(request.init.method).toBe('POST');
     expect(request.init.body).toBe('{}');
   });
+});
+
+it('uses the restored incumbent until cutover and never sends a legacy batch across it', async () => {
+  vi.stubEnv('EXPO_PUBLIC_MOBILE_TOKEN_ISSUER', 'uts');
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  vi.resetModules();
+  const { trpcClient: client } = await import('./trpc');
+  const { setActiveToken, clearActiveToken } = await import('./auth/token-owner');
+  const { bumpAuthEpoch } = await import('./auth/auth-epoch');
+  hostedWire.mockResolvedValue(Response.json([{ result: { data: { id: 'fixture-account' } } }]));
+
+  setActiveToken('fixture-incumbent', Date.now() + 600_000);
+  await client.user.getMe.query();
+  expect(lastRequest().url).toBe('https://api.example.com/api/trpc/user.getMe');
+  expect(new Headers(lastRequest().init.headers).get('Authorization')).toBe(
+    'Bearer fixture-incumbent'
+  );
+
+  const queued = client.kiloPass.getState.query();
+  bumpAuthEpoch();
+  clearActiveToken();
+  await expect(queued).rejects.toMatchObject({ cause: { code: 'superseded' } });
+  await expect(client.user.getMe.query()).resolves.toEqual({ id: 'fixture-account' });
+  await expect(client.kiloPass.getState.query()).rejects.toMatchObject({
+    cause: { code: 'route_not_available' },
+  });
+  expect(capturedRequests).toHaveLength(1);
+  expect(hostedWire).toHaveBeenCalledExactlyOnceWith(
+    'http://localhost:3000/api/trpc/user.getMe?batch=1',
+    expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: 'Bearer fixture-managed' }),
+    })
+  );
 });

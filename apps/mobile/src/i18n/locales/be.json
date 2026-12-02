@@ -234,6 +234,8 @@
     "signInCode": "Ваш код уваходу:",
     "signInCodeAccessibility": "Код уваходу: {{code}}",
     "openSignInPageInBrowser": "Адкрыць старонку ўваходу ў браўзеры",
+    "reconnectThisAccount": "Паўторна падключыць гэты ўліковы запіс",
+    "reconnectWrongAccount": "У гэтым браўзеры вы ўвайшлі ў іншы ўліковы запіс Kilo. Выдаліце ў браўзеры толькі файлы cookie сайта ўваходу ў Kilo, а потым паспрабуйце яшчэ раз.",
     "copySignInLink": "Скапіраваць спасылку для ўваходу",
     "cancelSignIn": "Адмяніць уваход",
     "startingSignIn": "Пачынаем уваход…",

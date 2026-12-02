@@ -232,6 +232,8 @@
     "signInCode": "Msimbo wako wa kuingia:",
     "signInCodeAccessibility": "Msimbo wa kuingia: {{code}}",
     "openSignInPageInBrowser": "Fungua ukurasa wa kuingia kwenye kivinjari",
+    "reconnectThisAccount": "Unganisha tena akaunti hii",
+    "reconnectWrongAccount": "Umeingia katika akaunti tofauti ya Kilo kwenye kivinjari hiki. Futa vidakuzi vya tovuti ya kuingia kwenye Kilo pekee kwenye kivinjari chako, kisha ujaribu tena.",
     "copySignInLink": "Nakili kiungo cha kuingia",
     "cancelSignIn": "Ghairi kuingia",
     "startingSignIn": "Inaanza kuingia…",

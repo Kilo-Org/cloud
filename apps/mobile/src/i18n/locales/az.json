@@ -232,6 +232,8 @@
     "signInCode": "Giriş kodun:",
     "signInCodeAccessibility": "Giriş kodu: {{code}}",
     "openSignInPageInBrowser": "Giriş səhifəsini brauzerdə aç",
+    "reconnectThisAccount": "Bu hesabı yenidən qoş",
+    "reconnectWrongAccount": "Bu brauzerdə başqa Kilo hesabına daxil olmusan. Brauzerində yalnız Kilo-nun giriş saytına aid kukiləri sil, sonra yenidən cəhd et.",
     "copySignInLink": "Giriş keçidini kopyala",
     "cancelSignIn": "Girişi ləğv et",
     "startingSignIn": "Giriş başladılır…",

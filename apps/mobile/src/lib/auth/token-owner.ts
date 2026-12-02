@@ -1,4 +1,5 @@
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { readLegacyOwnership } from '@/lib/auth/legacy-retirement';
 import { readStoredValueWithRetry } from '@/lib/auth/secure-store-read';
 import { isProtectedDataAvailable } from '@/lib/protected-data';
 import { AUTH_TOKEN_KEY } from '@/lib/storage-keys';
@@ -94,6 +95,15 @@ export function clearActiveToken(): void {
 }
 
 /**
+ * Detects a stored legacy credential that predates the hosted move. It is not a
+ * session: the bearer is never sent for a request. The login surface offers a
+ * one-tap hosted reconnect, and only its success deletes the legacy credential.
+ */
+export function hasReconnectLegacyOwner(): boolean {
+  return MOBILE_USES_UTS && activeToken !== null && isCurrentAuthEpoch(activeToken.epoch);
+}
+
+/**
  * The single shared token read for outgoing requests. Returns the in-memory
  * token when one is held for the current auth epoch; otherwise reads
  * SecureStore once and — only if the epoch is unchanged, no newer owner was
@@ -108,6 +118,10 @@ export function clearActiveToken(): void {
  * `lib/protected-data`), and it must not become a rejected request — whether
  * the lock is known before the read or lands while it runs. A held token
  * keeps serving, and the next unlocked read resolves the stored one.
+ *
+ * A hosted build never sends a stored legacy credential: it is held only as the
+ * reconnect marker (`hasReconnectLegacyOwner`) and deleted after the hosted
+ * sign-in succeeds. Requests are answered by the managed transport instead.
  */
 export async function getAuthTokenForRequest(): Promise<string | null> {
   if (MOBILE_USES_UTS) {
@@ -127,6 +141,9 @@ export async function getAuthTokenForRequest(): Promise<string | null> {
   let token: string | null = null;
   try {
     token = await readStoredValueWithRetry(AUTH_TOKEN_KEY);
+    if (token && (await readLegacyOwnership()) === 'retired') {
+      return null;
+    }
   } catch (error) {
     // The device can lock while the read is in flight, between its retries:
     // the read then refuses to call the keychain and rejects. That refusal is

@@ -232,6 +232,8 @@
     "signInCode": "Saioa hasteko zure kodea:",
     "signInCodeAccessibility": "Saioa hasteko kodea: {{code}}",
     "openSignInPageInBrowser": "Ireki saioa hasteko orria nabigatzailean",
+    "reconnectThisAccount": "Konektatu berriro kontu hau",
+    "reconnectWrongAccount": "Nabigatzaile honetan beste Kilo kontu batekin hasi duzu saioa. Ezabatu nabigatzailean Kilon saioa hasteko webgunearen cookieak bakarrik, eta saiatu berriro.",
     "copySignInLink": "Kopiatu saioa hasteko esteka",
     "cancelSignIn": "Utzi saio-hasiera bertan behera",
     "startingSignIn": "Saioa hasten…",

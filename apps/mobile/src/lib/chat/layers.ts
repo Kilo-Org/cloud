@@ -18,9 +18,14 @@ import { layerExpoStore } from '@kilocode/harness-sdk/plugins/store/expo';
 import * as Crypto from 'expo-crypto';
 import { type SQLiteDatabase } from 'expo-sqlite';
 
+import { KILO_GATEWAY_AUDIENCE, resourceOriginOf } from '@kilocode/uts-contracts';
 import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
+import { GATEWAY_SCOPE, mobileUtsConfig } from '@/lib/auth/uts-config';
+import { MobileUtsError } from '@/lib/auth/uts-error';
 import { API_BASE_URL } from '@/lib/config';
-import { chatFetch, remoteChatFetch } from './fetch';
+import { chatFetch, managedChatFetch, remoteChatFetch } from './fetch';
 import { backendHeaders } from './backend-request';
 import { rememberKiloImageModels } from './backend-capabilities';
 import { listChatBackends } from './backend-store';
@@ -159,10 +164,64 @@ export function organizationIdOf(org: ChatOrg): string | undefined {
   return org.kind === 'organization' ? org.id : undefined;
 }
 
+export function layerChatGateway(org: ChatOrg) {
+  if (!MOBILE_USES_UTS) {
+    return layerKiloGateway({ baseUrl: API_BASE_URL, org, fetch: chatFetch }).pipe(
+      Layer.provide(Layer.mergeAll(layerCatalog, layerToken, layerBackoff(2)))
+    );
+  }
+  let admission: { epoch: number; origin: string; authorization: string } | undefined = undefined;
+  const scopedToken = Layer.succeed(TokenSource, {
+    get: () =>
+      Effect.tryPromise({
+        try: async () => {
+          if (org.kind !== 'personal') {
+            throw new MobileUtsError('resource_not_available');
+          }
+          const epoch = currentAuthEpoch();
+          const origin = resourceOriginOf(mobileUtsConfig().environment, KILO_GATEWAY_AUDIENCE);
+          if (origin === null) {
+            throw new MobileUtsError('resource_not_available');
+          }
+          // Only scoped inference loads the native managed credential store.
+          const { mobileAccessToken } = await import('@/lib/auth/uts-session');
+          const token = await mobileAccessToken(GATEWAY_SCOPE, origin, epoch);
+          if (!isCurrentAuthEpoch(epoch)) {
+            throw new MobileUtsError('superseded');
+          }
+          admission = { epoch, origin, authorization: `Bearer ${token}` };
+          return token;
+        },
+        catch: cause => new TokenError({ cause }),
+      }),
+  });
+  const managed = layerKiloGateway({
+    org,
+    baseUrl: API_BASE_URL,
+    fetch: async (url, request) => {
+      const selected = admission;
+      if (
+        !selected ||
+        !isCurrentAuthEpoch(selected.epoch) ||
+        !MOBILE_USES_UTS ||
+        request.headers.authorization !== selected.authorization ||
+        new URL(url).pathname !== '/api/gateway/v1/chat/completions'
+      ) {
+        throw new MobileUtsError('superseded');
+      }
+      const response = await managedChatFetch(
+        `${selected.origin}/api/v1/chat/completions`,
+        request
+      );
+      return response;
+    },
+  }).pipe(Layer.provide(Layer.mergeAll(layerCatalog, scopedToken, layerBackoff(2))));
+
+  return managed;
+}
+
 export function chatLayers(database: SQLiteDatabase, org: ChatOrg) {
-  const gateway = layerKiloGateway({ baseUrl: API_BASE_URL, org, fetch: chatFetch }).pipe(
-    Layer.provide(Layer.mergeAll(layerCatalog, layerToken, layerBackoff(2)))
-  );
+  const gateway = layerChatGateway(org);
   const routed = Layer.effect(
     ModelClient,
     Effect.gen(function* routed() {

@@ -233,6 +233,8 @@
     "signInCode": "El teu codi d'inici de sessió:",
     "signInCodeAccessibility": "Codi d'inici de sessió: {{code}}",
     "openSignInPageInBrowser": "Obre la pàgina d'inici de sessió al navegador",
+    "reconnectThisAccount": "Torna a connectar aquest compte",
+    "reconnectWrongAccount": "En aquest navegador tens la sessió oberta amb un altre compte de Kilo. Esborra del navegador només les galetes del lloc web d’inici de sessió de Kilo i torna-ho a provar.",
     "copySignInLink": "Copia l'enllaç d'inici de sessió",
     "cancelSignIn": "Cancel·la l'inici de sessió",
     "startingSignIn": "S'està iniciant la sessió…",

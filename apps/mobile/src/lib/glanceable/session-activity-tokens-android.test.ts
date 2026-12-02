@@ -1,6 +1,16 @@
+/* eslint-disable max-lines -- Android token ordering and reconnect recovery share the transport fixture */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { restoreFollowedSessionCardsFromStorage } from '@/glanceable-android/session-follow-storage';
+import { _setStoredContextReaderForTests } from '@/glanceable-android/session-stored-context';
+
+import {
+  rememberActivityRecovery,
+  retireReconnectActivityTokens,
+} from './reconnect-activity-retirement';
+import { _setScopeStoreForTests } from './scope';
+import { type ReconnectActivityRetirement } from './sink-registry';
 
 import {
   _androidSessionGenerationCountForTests,
@@ -19,6 +29,26 @@ const mocks = vi.hoisted(() => ({
   register: vi.fn<(input: Record<string, unknown>) => Promise<void>>(),
   unregister: vi.fn<(input: Record<string, unknown>) => Promise<void>>(),
   deviceToken: 'ExponentPushToken[device]' as string | null,
+  getStoredSessionCards: vi.fn(),
+  dismissSessionCard: vi.fn(),
+  restoreSessionCard: vi.fn(),
+}));
+
+vi.mock('react-native', () => ({ Platform: { OS: 'android' } }));
+vi.mock('@/glanceable-android/session-notification', () => ({
+  getStoredSessionCards: mocks.getStoredSessionCards,
+  dismissSessionCard: mocks.dismissSessionCard,
+  restoreSessionCard: mocks.restoreSessionCard,
+  postSessionCard: vi.fn(),
+  pruneSessionCards: vi.fn(),
+}));
+vi.mock('@/glanceable-android/ensure-notification-channels', () => ({
+  ensureAndroidNotificationChannels: vi.fn().mockResolvedValue(true),
+}));
+vi.mock('@/lib/glanceable/approve-ask', () => ({ runGlanceableApprove: vi.fn() }));
+vi.mock('@/glanceable-android/count-format', () => ({
+  formatGlanceableClock: String,
+  formatGlanceableCount: String,
 }));
 
 vi.mock('@/lib/trpc', () => ({
@@ -129,6 +159,64 @@ describe('registerAndroidSessionToken', () => {
     await retryAndroidSessionTokens();
 
     expect(mocks.register).toHaveBeenCalledTimes(1);
+  });
+
+  it('restores a retired Android row on the first readable foreground pass after recovery deferred', async () => {
+    bumpAuthEpoch();
+    const scope = { ...CTX, organizationId: 'org-1' };
+    const follow = { ...FOLLOW, ...scope };
+    const token = 'ExponentPushToken[device]';
+    const rows = new Map<unknown, Record<string, unknown>>();
+    mocks.register.mockImplementation(async input => {
+      await Promise.resolve();
+      rows.set(input.token, input);
+    });
+    mocks.getStoredSessionCards.mockReturnValue([{ ...follow, approvalKey: null }]);
+    setAndroidSessionScope(scope);
+    await registerAndroidSessionToken(follow);
+    expect(rows.has(token)).toBe(true);
+
+    _setScopeStoreForTests({
+      getItemAsync: vi.fn().mockRejectedValue(new Error('Storage unavailable')),
+    });
+    try {
+      const recovery = Promise.withResolvers<(assertOwner: () => void) => Promise<void>>();
+      const attempt: ReconnectActivityRetirement = {
+        userId: scope.userId,
+        signal: new AbortController().signal,
+        assertCurrent: () => undefined,
+        restoreUsing: recovery.resolve,
+        deleteTokens: async (tokens, dispatched) => {
+          await Promise.resolve();
+          for (const candidate of tokens) {
+            dispatched.add(candidate);
+            rows.delete(candidate);
+          }
+        },
+      };
+      const registerCurrent = vi.fn<(organizationId: string | null, userId: string) => void>();
+      const dispatched = rememberActivityRecovery(attempt, registerCurrent);
+      await retireReconnectActivityTokens([token], attempt, dispatched);
+      const restore = await recovery.promise;
+      await restore(() => undefined);
+      expect(rows.has(token)).toBe(false);
+      expect(mocks.dismissSessionCard).not.toHaveBeenCalled();
+      expect(mocks.restoreSessionCard).not.toHaveBeenCalled();
+      expect(registerCurrent).not.toHaveBeenCalled();
+
+      _setStoredContextReaderForTests(() => scope);
+      await expect(restoreFollowedSessionCardsFromStorage()).resolves.toBe(true);
+      await vi.waitFor(() => {
+        expect(rows.get(token)).toMatchObject({
+          kind: 'android_session_ongoing',
+          organizationId: scope.organizationId,
+          sessionId: follow.sessionId,
+        });
+      });
+    } finally {
+      _setScopeStoreForTests(null);
+      _setStoredContextReaderForTests(null);
+    }
   });
 });
 

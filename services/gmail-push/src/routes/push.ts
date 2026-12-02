@@ -45,7 +45,7 @@ pushRoute.post('/user/:userId', async c => {
   const emailRes = await c.env.KILOCLAW.fetch(
     new Request(
       `https://kiloclaw/api/platform/gmail-oidc-email?userId=${encodeURIComponent(userId)}`,
-      auth
+      auth.init
     )
   );
 

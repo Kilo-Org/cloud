@@ -194,6 +194,8 @@ describe('POST /push/user/:userId in production', () => {
    * towards the Secrets Store and on, to show neither is read any more.
    */
   function stsEnv(served: string | null) {
+    const secrets: Record<string, { value: string; version: number }> =
+      served === null ? {} : { INTERNAL_API_SECRET: { value: served, version: 1 } };
     const getBundle = vi.fn(async () => ({
       status: 'ok' as const,
       workload: 'cloudflare-gmail-push',
@@ -201,7 +203,7 @@ describe('POST /push/user/:userId in production', () => {
       etag: '"0123456789abcdef"',
       stale: false,
       fetchedAt: '2026-11-28T00:00:00.000Z',
-      secrets: served === null ? {} : { INTERNAL_API_SECRET: { value: served, version: 1 } },
+      secrets,
       missing: served === null ? ['INTERNAL_API_SECRET'] : [],
     }));
     const legacyGet = vi.fn(() => Promise.resolve('legacy-internal-secret'));

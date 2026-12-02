@@ -105,7 +105,7 @@ Production only: `deploy-workers.yml` runs `wrangler deploy` and deploys `cloudf
 
 | Secret | Description |
 |---|---|
-| `INTERNAL_API_SECRET` | Shared secret for service binding auth, served by the `STS` binding in production; the Secrets Store binding stays bound for rollback and local dev |
+| `INTERNAL_API_SECRET` | Legacy service-binding key, served by `STS` in production and the Secrets Store in local development |
 
 ## Environment Variables
 
@@ -113,6 +113,7 @@ Production only: `deploy-workers.yml` runs `wrangler deploy` and deploys `cloudf
 |---|---|
 | `OIDC_AUDIENCE_BASE` | Base URL for per-user OIDC audience claim validation |
 | `WORKER_ENV` | `production` (the deployed Worker) serves every secret read from the STS bundle, never the Secrets Store, and logs `gmail_push_secret_source_read` once per isolate on the first non-empty value; `development` (local `.dev.vars`) reads the Secrets Store binding; any other value refuses every read |
+| `KILOCLAW_SENDER_AUTH` | Leave unset for legacy auth. After the KiloClaw receiver and mint policy are live, set `sts` in the Worker config to send a scoped service token with no fallback. This does not change the credential sent to the instance. |
 
 ## Service Bindings
 

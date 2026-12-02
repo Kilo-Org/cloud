@@ -1872,7 +1872,7 @@ describe('interrupted auto-resume sweep', () => {
     env.KILOCLAW_SENDER_AUTH = mode;
     env.STS = { getBundle, mintTokens };
 
-    const summary = await runSweep(
+    const sweep = runSweep(
       env,
       {
         runId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
@@ -1880,6 +1880,8 @@ describe('interrupted auto-resume sweep', () => {
       },
       1
     );
+    if (mode === 'sts') await vi.advanceTimersByTimeAsync(100);
+    const summary = await sweep;
 
     expect(summary.interrupted_auto_resume_requests).toBe(1);
     expect(summary.errors).toBe(0);

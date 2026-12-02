@@ -37,10 +37,10 @@ async function reportHistoryId(
     const res = await env.KILOCLAW.fetch(
       new Request('https://kiloclaw/api/platform/gmail-history-id', {
         method: 'POST',
-        redirect: auth.redirect,
+        redirect: auth.init.redirect,
         headers: {
           'content-type': 'application/json',
-          ...auth.headers,
+          ...auth.init.headers,
         },
         body: JSON.stringify({ userId, historyId: decoded.data.historyId }),
       })
@@ -107,7 +107,7 @@ async function processMessage(
 
     // Look up machine status via service binding
     const statusRes = await env.KILOCLAW.fetch(
-      new Request(`https://kiloclaw/api/platform/status?userId=${encodeURIComponent(userId)}`, auth)
+      new Request(`https://kiloclaw/api/platform/status?userId=${encodeURIComponent(userId)}`, auth.init)
     );
 
     if (!statusRes.ok) {
@@ -142,7 +142,7 @@ async function processMessage(
     const tokenRes = await env.KILOCLAW.fetch(
       new Request(
         `https://kiloclaw/api/platform/gateway-token?userId=${encodeURIComponent(userId)}`,
-        auth
+        auth.init
       )
     );
 

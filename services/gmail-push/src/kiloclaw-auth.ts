@@ -5,8 +5,7 @@ import type { AppEnv } from './types';
 
 export type KiloClawAuth = {
   mode: 'legacy' | 'sts';
-  headers: Record<string, string>;
-  redirect: 'follow' | 'manual';
+  init: { headers: Record<string, string>; redirect: 'follow' | 'manual' };
 };
 
 export async function kiloclawAuth(
@@ -17,8 +16,10 @@ export async function kiloclawAuth(
     case 'legacy':
       return {
         mode: 'legacy',
-        headers: { 'x-internal-api-key': await readGmailPushSecret(env, 'INTERNAL_API_SECRET', ctx) },
-        redirect: 'follow',
+        init: {
+          headers: { 'x-internal-api-key': await readGmailPushSecret(env, 'INTERNAL_API_SECRET', ctx) },
+          redirect: 'follow',
+        },
       };
     case 'sts': {
       const result = await readStsToken(
@@ -29,8 +30,7 @@ export async function kiloclawAuth(
       if (result.kind !== 'token') return null;
       return {
         mode: 'sts',
-        headers: { authorization: `Bearer ${result.token}` },
-        redirect: 'manual',
+        init: { headers: { authorization: `Bearer ${result.token}` }, redirect: 'manual' },
       };
     }
     case null:

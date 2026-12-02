@@ -18,7 +18,7 @@ Cloudflare Email Routing
 
 ## Secrets
 
-The queue consumer reads `INTERNAL_API_SECRET` for the `x-internal-api-key` header. `WORKER_ENV` fixes the source (`src/secrets.ts`): the deployed Worker (`production`) reads it only from the STS bundle over the `STS` binding and never falls back; local `wrangler dev` (`development`, from `.dev.vars.example`) reads the Secrets Store binding `pnpm dev:env` seeds. Any other value refuses the read, so the delivery throws and the queue retries. The first non-empty production read in an isolate logs `kiloclaw_inbound_email_secret_source_read` with `source: "sts"`, never the value.
+By default, the queue consumer uses `INTERNAL_API_SECRET` for KiloClaw delivery. Production reads it from the STS bundle; local development uses the Secrets Store. After the KiloClaw receiver and mint policy are live, set `KILOCLAW_SENDER_AUTH` to `sts` in the Worker config. The consumer then uses a scoped service token and retries delivery if it cannot authenticate, without falling back to the shared key.
 
 ## Observability
 

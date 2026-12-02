@@ -23,6 +23,16 @@ export const MIGRATION_PROXY_GITHUB_MINT_PROOF = {
   assertionLifetimeSeconds: 60,
 } as const;
 
+export const MIGRATION_PROXY_GITHUB_MINT = {
+  ...MIGRATION_PROXY_GITHUB_MINT_PROOF,
+  path: '/migration-proxy/mint',
+} as const;
+
+export const MIGRATION_PROXY_GITHUB_PERMISSIONS = {
+  contents: 'read',
+  pull_requests: 'read',
+} as const;
+
 /** A GitHub OIDC token is a few kilobytes; anything longer is refused before it is decoded. */
 export const GITHUB_RUN_ATTESTATION_TOKEN_MAX_LENGTH = 8192;
 

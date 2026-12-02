@@ -1,7 +1,7 @@
-# Registration only: the Pages-only secret sync job (sync-pages-secrets) in deploy-workers.yml.
-# There is no environment, identity or grant yet. The exact grant — the deploy-pages-dev GitHub
-# environment, the four names, a Cloudflare deploy token and the workflow_run exception — is in
-# the pull request body and must land separately.
+# Registration only: the standalone Pages secret sync workflow (sync-pages-secrets.yml). There is
+# no environment, identity or grant yet. The exact grant — the deploy-pages-dev GitHub environment,
+# the four names, a Cloudflare deploy token and the workflow_run exception — is in the pull request
+# body and must land separately.
 #
 # Activation approval: the minted Cloudflare token is ACCOUNT-WIDE. Workers Scripts Write is an
 # account-scoped permission group (DeployTokenDO.ts:163-170); intendedScripts is an intent

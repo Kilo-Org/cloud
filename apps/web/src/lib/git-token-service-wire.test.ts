@@ -8,7 +8,11 @@ import {
 } from '@kilocode/worker-utils/internal-auth-observation';
 import { decodeJwt, exportJWK, generateKeyPair, SignJWT, type JWTPayload } from 'jose';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { createUtsFixture, FIXTURE_REVOKED_SESSION, type UtsFixture } from '../../../../packages/worker-uts-auth/src/testing';
+import {
+  createUtsFixture,
+  FIXTURE_REVOKED_SUBJECT,
+  type UtsFixture,
+} from '../../../../packages/worker-uts-auth/src/testing';
 import {
   deleteBitbucketWorkspaceWebhooksFromTokenService,
   ensureBitbucketWorkspaceWebhookFromTokenService,
@@ -208,7 +212,8 @@ async function fixture(mode: 'legacy-and-sts' | 'sts-only' | undefined) {
   jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.href === `${issuer}/.well-known/jwks.json`) return Response.json(jwks);
-    if (url.origin !== origin && url.origin !== 'http://localhost:8802') throw new Error('Unexpected network destination');
+    if (url.origin !== origin && url.origin !== 'http://localhost:8802')
+      throw new Error('Unexpected network destination');
     const req = new Request(url, init);
     if (url.pathname === bbEnsure) ensureRequest = req.clone();
     const response = await worker.fetch(req, env);
@@ -491,10 +496,14 @@ it('requires both scoped STS workload and a live UTS browser actor before discon
   const { env, sent, mint, nextAuthGet } = await fixture('legacy-and-sts');
   const uts = await createUtsFixture();
   const browserScope = 'git-token-service:github-user-authorizations.disconnect';
-  const sid = 'uts-fixture-live-session';
+  const sid = crypto.randomUUID();
   const claims = {
-    aud: 'git-token-service', scope: browserScope, sub: userId, sid,
-    client_id: 'kilo-web', exp: Math.floor(Date.now() / 1000) + 240,
+    aud: 'git-token-service',
+    scope: browserScope,
+    sub: userId,
+    sid,
+    client_id: 'kilo-web',
+    exp: Math.floor(Date.now() / 1000) + 240,
   };
   const token = await uts.mint(claims);
   const browserMint = jest.fn(async () => ({ kind: 'ok', value: token }));
@@ -502,8 +511,16 @@ it('requires both scoped STS workload and a live UTS browser actor before discon
   env.USER_BEARER_ACCEPT = 'legacy-and-uts';
   env.WORKER_ENV = uts.environment;
   env.UTS_FEED = uts.feed;
-  mockBrowserSetup.mockReturnValue({ environment: uts.environment, issuer: uts.issuer, client: { mintAccountToken: browserMint } });
-  mockBrowserAuthority.mockResolvedValue({ kind: 'current', authority: { family: 'uts', user_id: userId }, credential: 'fixture-cookie' });
+  mockBrowserSetup.mockReturnValue({
+    environment: uts.environment,
+    issuer: uts.issuer,
+    client: { mintAccountToken: browserMint },
+  });
+  mockBrowserAuthority.mockResolvedValue({
+    kind: 'current',
+    authority: { family: 'uts', user_id: userId },
+    credential: 'fixture-cookie',
+  });
   mockDisconnect.mockResolvedValue(undefined);
   const session = {
     headersList: new Headers({ cookie: 'browser=fixture' }),
@@ -518,12 +535,15 @@ it('requires both scoped STS workload and a live UTS browser actor before discon
   expect(nextAuthGet).not.toHaveBeenCalled();
   const captured = sent[0]?.headers;
   if (!captured) throw new Error('Missing disconnect request');
-  expect(captured.get(GIT_TOKEN_USER_ASSERTION_HEADER)).toBe(token);
+  expect(captured.get(GIT_TOKEN_USER_ASSERTION_HEADER) === token).toBe(true);
   expect(captured.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER)).toBe(true);
   mockDisconnect.mockClear();
 
   const send = (headers: Headers, body: object = expected, path: GitTokenRoute = disconnect) =>
-    worker.fetch(new Request(`${origin}${path}`, { method: 'POST', headers, body: JSON.stringify(body) }), env);
+    worker.fetch(
+      new Request(`${origin}${path}`, { method: 'POST', headers, body: JSON.stringify(body) }),
+      env
+    );
   const noWorkload = new Headers(captured);
   noWorkload.delete(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
   expect((await send(noWorkload)).status).toBe(401);
@@ -531,10 +551,17 @@ it('requires both scoped STS workload and a live UTS browser actor before discon
   wrongRoute.set(INTERNAL_SERVICE_AUTHORIZATION_HEADER, `Bearer ${await mint(ghToken)}`);
   expect((await send(wrongRoute, expected, ghToken)).status).toBe(401);
   const revoked = new Headers(captured);
-  revoked.set(GIT_TOKEN_USER_ASSERTION_HEADER, await uts.mint({ ...claims, sid: FIXTURE_REVOKED_SESSION }));
+  revoked.set(
+    GIT_TOKEN_USER_ASSERTION_HEADER,
+    await uts.mint({ ...claims, sub: FIXTURE_REVOKED_SUBJECT })
+  );
   expect((await send(revoked)).status).toBe(401);
   expect((await send(captured, { ...expected, userId: 'other-user' })).status).toBe(400);
-  mockBrowserAuthority.mockResolvedValueOnce({ kind: 'current', authority: { family: 'uts', user_id: 'other-user' } });
+  mockBrowserAuthority.mockResolvedValueOnce({
+    kind: 'current',
+    authority: { family: 'uts', user_id: 'other-user' },
+    credential: 'fixture-cookie',
+  });
   await expect(disconnectStoredGitHubUserAuthorization(userId, expected, session)).rejects.toThrow();
   expect(sent).toHaveLength(1);
   expect(mockDisconnect).not.toHaveBeenCalled();

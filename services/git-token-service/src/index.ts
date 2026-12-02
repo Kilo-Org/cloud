@@ -1559,7 +1559,10 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
 export default {
   async fetch(request: Request, env: ServiceHttpEnv, ctx?: ExecutionContext): Promise<Response> {
     const path = new URL(request.url).pathname;
-    if (path === RESOURCE_METADATA_PATH && (request.method === 'GET' || request.method === 'HEAD')) {
+    if (
+      path === RESOURCE_METADATA_PATH &&
+      (request.method === 'GET' || request.method === 'HEAD')
+    ) {
       return gitBrowserResourceMetadata(env);
     }
     if (request.method === 'GET' && path === gitServiceReceiver.metadataPath) {

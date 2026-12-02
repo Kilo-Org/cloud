@@ -7,7 +7,7 @@ import {
   setSignOutTeardownActive,
 } from '@/lib/auth/auth-transition-state';
 
-import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
+import { MOBILE_GUIDED_RECONNECT, MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 export type ActiveToken = {
   token: string;
   expiresAtMs: number | null;
@@ -93,6 +93,10 @@ export function clearActiveToken(): void {
   activeToken = null;
 }
 
+export function hasReconnectLegacyOwner(): boolean {
+  return MOBILE_GUIDED_RECONNECT && getActiveToken() !== null;
+}
+
 /**
  * The single shared token read for outgoing requests. Returns the in-memory
  * token when one is held for the current auth epoch; otherwise reads
@@ -111,7 +115,7 @@ export function clearActiveToken(): void {
  */
 export async function getAuthTokenForRequest(): Promise<string | null> {
   if (MOBILE_USES_UTS) {
-    return null;
+    return MOBILE_GUIDED_RECONNECT ? (getActiveToken()?.token ?? null) : null;
   }
   const active = getActiveToken();
   if (active) {

@@ -232,6 +232,8 @@
     "signInCode": "Таны нэвтрэх код:",
     "signInCodeAccessibility": "Нэвтрэх код: {{code}}",
     "openSignInPageInBrowser": "Нэвтрэх хуудсыг хөтөч дээр нээх",
+    "reconnectThisAccount": "Энэ бүртгэлийг дахин холбох",
+    "reconnectWrongAccount": "Хөтөч дээр ижил бүртгэлээ сонгоно уу. Та энд нэвтэрсэн хэвээр байна.",
     "copySignInLink": "Нэвтрэх холбоосыг хуулах",
     "cancelSignIn": "Нэвтрэлтийг цуцлах",
     "startingSignIn": "Нэвтрэлт эхэлж байна…",

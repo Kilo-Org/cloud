@@ -232,6 +232,8 @@
     "signInCode": "Քո մուտքի կոդը՝",
     "signInCodeAccessibility": "Մուտքի կոդը՝ {{code}}",
     "openSignInPageInBrowser": "Բացել մուտքի էջը դիտարկիչում",
+    "reconnectThisAccount": "Կրկին կապել այս հաշիվը",
+    "reconnectWrongAccount": "Դիտարկիչում ընտրիր նույն հաշիվը։ Այստեղ դեռ մուտք գործած ես։",
     "copySignInLink": "Պատճենել մուտքի հղումը",
     "cancelSignIn": "Չեղարկել մուտքը",
     "startingSignIn": "Սկսվում է մուտքը…",

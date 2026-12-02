@@ -232,6 +232,8 @@
     "signInCode": "Dein Anmeldecode:",
     "signInCodeAccessibility": "Anmeldecode: {{code}}",
     "openSignInPageInBrowser": "Anmeldeseite im Browser öffnen",
+    "reconnectThisAccount": "Dieses Konto erneut verbinden",
+    "reconnectWrongAccount": "Wähle im Browser dasselbe Konto aus. Du bist hier weiterhin angemeldet.",
     "copySignInLink": "Anmeldelink kopieren",
     "cancelSignIn": "Anmeldung abbrechen",
     "startingSignIn": "Anmeldung wird gestartet …",

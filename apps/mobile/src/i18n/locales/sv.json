@@ -232,6 +232,8 @@
     "signInCode": "Din inloggningskod:",
     "signInCodeAccessibility": "Inloggningskod: {{code}}",
     "openSignInPageInBrowser": "Öppna inloggningssidan i webbläsaren",
+    "reconnectThisAccount": "Återanslut det här kontot",
+    "reconnectWrongAccount": "Välj samma konto i webbläsaren. Du är fortfarande inloggad här.",
     "copySignInLink": "Kopiera inloggningslänken",
     "cancelSignIn": "Avbryt inloggning",
     "startingSignIn": "Startar inloggning…",

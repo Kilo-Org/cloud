@@ -232,6 +232,8 @@
     "signInCode": "Kirjautumiskoodisi:",
     "signInCodeAccessibility": "Kirjautumiskoodi: {{code}}",
     "openSignInPageInBrowser": "Avaa kirjautumissivu selaimessa",
+    "reconnectThisAccount": "Yhdistä tämä tili uudelleen",
+    "reconnectWrongAccount": "Valitse selaimessa sama tili. Olet täällä edelleen kirjautuneena sisään.",
     "copySignInLink": "Kopioi kirjautumislinkki",
     "cancelSignIn": "Peruuta kirjautuminen",
     "startingSignIn": "Aloitetaan kirjautumista…",

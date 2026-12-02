@@ -232,6 +232,8 @@
     "signInCode": "ਤੁਹਾਡਾ ਸਾਈਨ-ਇਨ ਕੋਡ:",
     "signInCodeAccessibility": "ਸਾਈਨ ਇਨ ਕੋਡ: {{code}}",
     "openSignInPageInBrowser": "ਬ੍ਰਾਊਜ਼ਰ ਵਿੱਚ ਸਾਈਨ-ਇਨ ਪੰਨਾ ਖੋਲ੍ਹੋ",
+    "reconnectThisAccount": "ਇਸ ਖਾਤੇ ਨੂੰ ਦੁਬਾਰਾ ਜੋੜੋ",
+    "reconnectWrongAccount": "ਆਪਣੇ ਬ੍ਰਾਊਜ਼ਰ ਵਿੱਚ ਇਹੀ ਖਾਤਾ ਚੁਣੋ। ਤੁਸੀਂ ਇੱਥੇ ਹਾਲੇ ਵੀ ਸਾਈਨ ਇਨ ਹੋ।",
     "copySignInLink": "ਸਾਈਨ-ਇਨ ਲਿੰਕ ਕਾਪੀ ਕਰੋ",
     "cancelSignIn": "ਸਾਈਨ ਇਨ ਰੱਦ ਕਰੋ",
     "startingSignIn": "ਸਾਈਨ ਇਨ ਸ਼ੁਰੂ ਕੀਤਾ ਜਾ ਰਿਹਾ ਹੈ…",

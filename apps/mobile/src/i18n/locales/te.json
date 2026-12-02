@@ -232,6 +232,8 @@
     "signInCode": "మీ సైన్ ఇన్ కోడ్:",
     "signInCodeAccessibility": "సైన్ ఇన్ కోడ్: {{code}}",
     "openSignInPageInBrowser": "బ్రౌజర్‌లో సైన్ ఇన్ పేజీని తెరవండి",
+    "reconnectThisAccount": "ఈ ఖాతాను మళ్లీ కనెక్ట్ చేయండి",
+    "reconnectWrongAccount": "బ్రౌజర్‌లో అదే ఖాతాను ఎంచుకోండి. మీరు ఇక్కడ ఇంకా సైన్ ఇన్ అయి ఉన్నారు.",
     "copySignInLink": "సైన్ ఇన్ లింక్‌ను కాపీ చేయండి",
     "cancelSignIn": "సైన్ ఇన్‌ను రద్దు చేయండి",
     "startingSignIn": "సైన్ ఇన్ ప్రారంభమవుతోంది…",

@@ -129,7 +129,7 @@ import {
   setupNotificationResponseHandler,
 } from '@/lib/notifications';
 import { restorePersistedCacheOnColdStart } from '@/lib/persist/read-cache';
-import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
+import { MOBILE_GUIDED_RECONNECT, MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { queryClient } from '@/lib/query-client';
 import { useTRPC } from '@/lib/trpc';
 import { readNotificationPreviewsIfLoaded } from '@/lib/hooks/agent-push-preference';
@@ -297,7 +297,8 @@ function RootLayoutNav({
     authenticatedOwner.restored
   );
   const offlineUserId =
-    !MOBILE_USES_UTS && userId === undefined && userIdUnreachable ? restoredUserId : null;
+    (!MOBILE_USES_UTS || (MOBILE_GUIDED_RECONNECT && token !== undefined)) &&
+    userId === undefined && userIdUnreachable ? restoredUserId : null;
   const accountUserId = userId ?? offlineUserId ?? undefined;
   const identityLoading = userIdLoading && offlineUserId === null;
   const identityError = otherAccount || (userIdError && offlineUserId === null);

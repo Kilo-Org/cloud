@@ -232,6 +232,8 @@
     "signInCode": "સાઇન ઇન માટેનો તમારો કોડ:",
     "signInCodeAccessibility": "સાઇન ઇન માટેનો કોડ: {{code}}",
     "openSignInPageInBrowser": "સાઇન ઇનનું પૃષ્ઠ બ્રાઉઝરમાં ખોલો",
+    "reconnectThisAccount": "આ એકાઉન્ટ ફરી જોડો",
+    "reconnectWrongAccount": "બ્રાઉઝરમાં એ જ એકાઉન્ટ પસંદ કરો. તમે અહીં હજી પણ સાઇન ઇન છો.",
     "copySignInLink": "સાઇન ઇનની લિંક કૉપિ કરો",
     "cancelSignIn": "સાઇન ઇન રદ કરો",
     "startingSignIn": "સાઇન ઇનની પ્રક્રિયા શરૂ થઈ રહી છે…",

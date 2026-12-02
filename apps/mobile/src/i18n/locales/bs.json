@@ -233,6 +233,8 @@
     "signInCode": "Tvoj kod za prijavu:",
     "signInCodeAccessibility": "Kod za prijavu: {{code}}",
     "openSignInPageInBrowser": "Otvori stranicu za prijavu u pregledniku",
+    "reconnectThisAccount": "Ponovo poveži ovaj račun",
+    "reconnectWrongAccount": "Odaberi isti račun u pregledniku. Ovdje je tvoja prijava i dalje aktivna.",
     "copySignInLink": "Kopiraj link za prijavu",
     "cancelSignIn": "Otkaži prijavu",
     "startingSignIn": "Pokreće se prijava…",

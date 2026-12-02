@@ -232,6 +232,8 @@
     "signInCode": "Твојот код за најавување:",
     "signInCodeAccessibility": "Код за најавување: {{code}}",
     "openSignInPageInBrowser": "Отвори ја страницата за најавување во прелистувачот",
+    "reconnectThisAccount": "Повторно поврзи ја оваа сметка",
+    "reconnectWrongAccount": "Избери ја истата сметка во прелистувачот. Сè уште си најавен тука.",
     "copySignInLink": "Копирај ја врската за најавување",
     "cancelSignIn": "Откажи го најавувањето",
     "startingSignIn": "Започнува најавувањето…",

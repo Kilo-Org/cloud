@@ -232,6 +232,8 @@
     "signInCode": "Giriş kodun:",
     "signInCodeAccessibility": "Giriş kodu: {{code}}",
     "openSignInPageInBrowser": "Giriş səhifəsini brauzerdə aç",
+    "reconnectThisAccount": "Bu hesabı yenidən qoş",
+    "reconnectWrongAccount": "Brauzerində eyni hesabı seç. Burada hələ də hesabına daxil olmusan.",
     "copySignInLink": "Giriş keçidini kopyala",
     "cancelSignIn": "Girişi ləğv et",
     "startingSignIn": "Giriş başladılır…",

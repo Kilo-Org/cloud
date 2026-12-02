@@ -234,6 +234,8 @@
     "signInCode": "Ваш код уваходу:",
     "signInCodeAccessibility": "Код уваходу: {{code}}",
     "openSignInPageInBrowser": "Адкрыць старонку ўваходу ў браўзеры",
+    "reconnectThisAccount": "Паўторна падключыць гэты ўліковы запіс",
+    "reconnectWrongAccount": "Выберыце той самы ўліковы запіс у браўзеры. Вы ўсё яшчэ ўвайшлі ў свой уліковы запіс тут.",
     "copySignInLink": "Скапіраваць спасылку для ўваходу",
     "cancelSignIn": "Адмяніць уваход",
     "startingSignIn": "Пачынаем уваход…",

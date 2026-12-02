@@ -232,6 +232,8 @@
     "signInCode": "Kirish kodingiz:",
     "signInCodeAccessibility": "Kirish kodi: {{code}}",
     "openSignInPageInBrowser": "Brauzerda kirish sahifasini ochish",
+    "reconnectThisAccount": "Bu hisobni qayta ulash",
+    "reconnectWrongAccount": "Brauzerda aynan shu hisobni tanlang. Bu yerda hisobingizdan chiqmagansiz.",
     "copySignInLink": "Kirish havolasini nusxalash",
     "cancelSignIn": "Kirishni bekor qilish",
     "startingSignIn": "Kirish boshlanmoqda…",

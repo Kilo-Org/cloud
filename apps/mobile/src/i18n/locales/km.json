@@ -231,6 +231,8 @@
     "signInCode": "លេខកូដចូលរបស់អ្នក៖",
     "signInCodeAccessibility": "លេខកូដចូល៖ {{code}}",
     "openSignInPageInBrowser": "បើកទំព័រចូលនៅក្នុងកម្មវិធីរុករក",
+    "reconnectThisAccount": "ភ្ជាប់គណនីនេះឡើងវិញ",
+    "reconnectWrongAccount": "សូមជ្រើសរើសគណនីដដែលនៅក្នុងកម្មវិធីរុករក។ អ្នកនៅតែចូលក្នុងគណនីនៅទីនេះ។",
     "copySignInLink": "ចម្លងតំណចូល",
     "cancelSignIn": "បោះបង់ការចូល",
     "startingSignIn": "កំពុងចាប់ផ្តើមចូល…",

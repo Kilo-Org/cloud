@@ -232,6 +232,8 @@
     "signInCode": "Ikhodi yakho yokungena:",
     "signInCodeAccessibility": "Ikhodi yokungena: {{code}}",
     "openSignInPageInBrowser": "Vula ikhasi lokungena esipheqululini",
+    "reconnectThisAccount": "Xhuma kabusha le akhawunti",
+    "reconnectWrongAccount": "Khetha yona le akhawunti esipheqululini sakho. Usangene ngemvume lapha.",
     "copySignInLink": "Kopisha isixhumanisi sokungena",
     "cancelSignIn": "Khansela ukungena",
     "startingSignIn": "Kuqaliswa ukungena…",

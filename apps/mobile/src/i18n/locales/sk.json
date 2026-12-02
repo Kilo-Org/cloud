@@ -234,6 +234,8 @@
     "signInCode": "Váš prihlasovací kód:",
     "signInCodeAccessibility": "Prihlasovací kód: {{code}}",
     "openSignInPageInBrowser": "Otvoriť prihlasovaciu stránku v prehliadači",
+    "reconnectThisAccount": "Znova pripojiť tento účet",
+    "reconnectWrongAccount": "V prehliadači vyberte ten istý účet. Tu ste stále prihlásení.",
     "copySignInLink": "Kopírovať prihlasovací odkaz",
     "cancelSignIn": "Zrušiť prihlásenie",
     "startingSignIn": "Spúšťa sa prihlasovanie…",

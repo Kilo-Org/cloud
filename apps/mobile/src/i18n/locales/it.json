@@ -233,6 +233,8 @@
     "signInCode": "Il tuo codice di accesso:",
     "signInCodeAccessibility": "Codice di accesso: {{code}}",
     "openSignInPageInBrowser": "Apri la pagina di accesso nel browser",
+    "reconnectThisAccount": "Ricollega questo account",
+    "reconnectWrongAccount": "Scegli lo stesso account nel browser. Qui l'accesso è ancora attivo.",
     "copySignInLink": "Copia il link di accesso",
     "cancelSignIn": "Annulla l'accesso",
     "startingSignIn": "Avvio dell'accesso…",

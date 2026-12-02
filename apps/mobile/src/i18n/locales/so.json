@@ -232,6 +232,8 @@
     "signInCode": "Koodhkaaga soo galista:",
     "signInCodeAccessibility": "Koodhka soo galista: {{code}}",
     "openSignInPageInBrowser": "Bogga soo galista ku fur biraawsarka",
+    "reconnectThisAccount": "Dib ugu xir akoonkan",
+    "reconnectWrongAccount": "Isla akoonka ka dooro biraawsarka. Weli akoonkaaga ayaad halkan kaga jirtaa.",
     "copySignInLink": "Nuqul ka samee xiriiriyaha soo galista",
     "cancelSignIn": "Jooji soo galista",
     "startingSignIn": "Soo galista waa bilaabanaysaa…",

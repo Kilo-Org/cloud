@@ -232,6 +232,8 @@
     "signInCode": "Jou aanmeldkode:",
     "signInCodeAccessibility": "Aanmeldkode: {{code}}",
     "openSignInPageInBrowser": "Maak die aanmeldbladsy in die blaaier oop",
+    "reconnectThisAccount": "Koppel dié rekening weer",
+    "reconnectWrongAccount": "Kies dieselfde rekening in jou blaaier. Jy is steeds hier aangemeld.",
     "copySignInLink": "Kopieer aanmeldskakel",
     "cancelSignIn": "Kanselleer aanmelding",
     "startingSignIn": "Aanmelding begin…",

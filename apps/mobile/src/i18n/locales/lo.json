@@ -231,6 +231,8 @@
     "signInCode": "ລະຫັດເຂົ້າສູ່ລະບົບຂອງທ່ານ:",
     "signInCodeAccessibility": "ລະຫັດເຂົ້າສູ່ລະບົບ: {{code}}",
     "openSignInPageInBrowser": "ເປີດໜ້າເຂົ້າສູ່ລະບົບໃນບຣາວເຊີ",
+    "reconnectThisAccount": "ເຊື່ອມຕໍ່ບັນຊີນີ້ຄືນໃໝ່",
+    "reconnectWrongAccount": "ເລືອກບັນຊີເດີມໃນບຣາວເຊີ. ທ່ານຍັງເຂົ້າສູ່ລະບົບຢູ່ທີ່ນີ້.",
     "copySignInLink": "ສຳເນົາລິ້ງເຂົ້າສູ່ລະບົບ",
     "cancelSignIn": "ຍົກເລີກການເຂົ້າສູ່ລະບົບ",
     "startingSignIn": "ກຳລັງເລີ່ມເຂົ້າສູ່ລະບົບ…",

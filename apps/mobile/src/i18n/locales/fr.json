@@ -233,6 +233,8 @@
     "signInCode": "Votre code de connexion :",
     "signInCodeAccessibility": "Code de connexion : {{code}}",
     "openSignInPageInBrowser": "Ouvrir la page de connexion dans le navigateur",
+    "reconnectThisAccount": "Reconnecter ce compte",
+    "reconnectWrongAccount": "Sélectionnez le même compte dans votre navigateur. Votre session reste ouverte ici.",
     "copySignInLink": "Copier le lien de connexion",
     "cancelSignIn": "Annuler la connexion",
     "startingSignIn": "Connexion en cours…",

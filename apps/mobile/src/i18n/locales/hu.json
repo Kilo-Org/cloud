@@ -232,6 +232,8 @@
     "signInCode": "A bejelentkezési kódod:",
     "signInCodeAccessibility": "Bejelentkezési kód: {{code}}",
     "openSignInPageInBrowser": "Bejelentkezési oldal megnyitása böngészőben",
+    "reconnectThisAccount": "Ennek a fióknak az újracsatlakoztatása",
+    "reconnectWrongAccount": "Válaszd ugyanazt a fiókot a böngészőben. Itt továbbra is be vagy jelentkezve.",
     "copySignInLink": "Bejelentkezési hivatkozás másolása",
     "cancelSignIn": "Bejelentkezés megszakítása",
     "startingSignIn": "Bejelentkezés indítása…",

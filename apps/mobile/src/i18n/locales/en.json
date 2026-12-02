@@ -334,6 +334,8 @@
     "signInCode": "Your sign-in code:",
     "signInCodeAccessibility": "Sign in code: {{code}}",
     "openSignInPageInBrowser": "Open sign-in page in browser",
+    "reconnectThisAccount": "Reconnect this account",
+    "reconnectWrongAccount": "Choose the same account in your browser. You are still signed in here.",
     "copySignInLink": "Copy sign-in link",
     "cancelSignIn": "Cancel sign in",
     "startingSignIn": "Starting sign in…",

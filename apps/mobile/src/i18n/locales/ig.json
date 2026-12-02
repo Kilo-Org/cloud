@@ -231,6 +231,8 @@
     "signInCode": "Koodu nbanye gị:",
     "signInCodeAccessibility": "Koodu nbanye: {{code}}",
     "openSignInPageInBrowser": "Mepee ibe nbanye na ihe nchọgharị",
+    "reconnectThisAccount": "Jikọọ akaụntụ a ọzọ",
+    "reconnectWrongAccount": "Họrọ otu akaụntụ ahụ na ihe nchọgharị. Ị ka nọ na akaụntụ gị ebe a.",
     "copySignInLink": "Detuo njikọ nbanye",
     "cancelSignIn": "Kagbuo nbanye",
     "startingSignIn": "Na-amalite nbanye…",

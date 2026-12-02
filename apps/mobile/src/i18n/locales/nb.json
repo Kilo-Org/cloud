@@ -232,6 +232,8 @@
     "signInCode": "Innloggingskoden din:",
     "signInCodeAccessibility": "Innloggingskode: {{code}}",
     "openSignInPageInBrowser": "Åpne innloggingssiden i nettleseren",
+    "reconnectThisAccount": "Koble til denne kontoen på nytt",
+    "reconnectWrongAccount": "Velg samme konto i nettleseren. Du er fortsatt logget inn her.",
     "copySignInLink": "Kopier innloggingslenke",
     "cancelSignIn": "Avbryt innlogging",
     "startingSignIn": "Starter innlogging…",

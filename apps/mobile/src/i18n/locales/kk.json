@@ -232,6 +232,8 @@
     "signInCode": "Кіру кодыңыз:",
     "signInCodeAccessibility": "Кіру коды: {{code}}",
     "openSignInPageInBrowser": "Кіру бетін браузерде ашу",
+    "reconnectThisAccount": "Осы есептік жазбаны қайта қосу",
+    "reconnectWrongAccount": "Браузерде сол есептік жазбаны таңдаңыз. Мұнда әлі де жүйеге кіріп тұрсыз.",
     "copySignInLink": "Кіру сілтемесін көшіру",
     "cancelSignIn": "Кіруден бас тарту",
     "startingSignIn": "Кіру басталуда…",

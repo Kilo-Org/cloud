@@ -232,6 +232,8 @@
     "signInCode": "کۆدی چوونە ژوورەوەکەت:",
     "signInCodeAccessibility": "کۆدی چوونە ژوورەوە: {{code}}",
     "openSignInPageInBrowser": "پەڕەی چوونە ژوورەوە لە وێبگەڕدا بکەرەوە",
+    "reconnectThisAccount": "ئەم هەژمارە دووبارە پەیوەست بکەرەوە",
+    "reconnectWrongAccount": "لە وێبگەڕەکەتدا هەمان هەژمار هەڵبژێرە. لێرە هێشتا لە هەژمارەکەتدا چوویتە ژوورەوە.",
     "copySignInLink": "بەستەری چوونە ژوورەوە کۆپی بکە",
     "cancelSignIn": "چوونە ژوورەوە هەڵبوەشێنەوە",
     "startingSignIn": "دەستپێکردنی چوونە ژوورەوە…",

@@ -231,6 +231,8 @@
     "signInCode": "你的登录验证码：",
     "signInCodeAccessibility": "登录验证码：{{code}}",
     "openSignInPageInBrowser": "在浏览器中打开登录页面",
+    "reconnectThisAccount": "重新连接此账号",
+    "reconnectWrongAccount": "请在浏览器中选择同一个账号。你在这里仍处于登录状态。",
     "copySignInLink": "复制登录链接",
     "cancelSignIn": "取消登录",
     "startingSignIn": "正在启动登录流程…",

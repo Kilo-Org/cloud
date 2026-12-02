@@ -11,6 +11,13 @@ const push = vi.hoisted(() => vi.fn());
 const setLanguagePickerBridge = vi.hoisted(() => vi.fn());
 const confirm = vi.hoisted(() => vi.fn());
 const signOutWeb = vi.hoisted(() => vi.fn());
+const connection = vi.hoisted(() => ({ enabled: false, token: undefined as string | undefined, reconnect: vi.fn() }));
+vi.mock('@/lib/auth/token-issuer', () => ({
+  get MOBILE_GUIDED_RECONNECT() { return connection.enabled; },
+}));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ token: connection.token, isSigningOut: false, reconnectWithUts: connection.reconnect }),
+}));
 // The signed-in account read: a test flips one field to reach the state it
 // exercises, and the default is the resolved account every other case sees.
 const currentUser = vi.hoisted(() => ({
@@ -134,9 +141,31 @@ beforeEach(() => {
   vi.resetAllMocks();
   currentUser.isLoading = false;
   currentUser.isFetchError = false;
+  connection.enabled = false;
+  connection.token = undefined;
 });
 
 describe('AccountSettingsScreen', () => {
+  it('offers reconnect only for opted-in incumbent sessions and starts it on press', async () => {
+    const title = i18n.t('login.reconnectThisAccount');
+    connection.token = 'fixture-incumbent';
+    const disabled = await mountAccount();
+    expect(findConfigureRows(disabled).some(row => row.props.title === title)).toBe(false);
+
+    connection.enabled = true;
+    connection.token = undefined;
+    const managed = await mountAccount();
+    expect(findConfigureRows(managed).some(row => row.props.title === title)).toBe(false);
+
+    connection.token = 'fixture-incumbent';
+    connection.reconnect.mockResolvedValue(undefined);
+    const incumbent = await mountAccount();
+    await act(async () => {
+      await (findConfigureRow(incumbent, title).props.onPress as () => Promise<void>)();
+    });
+    expect(connection.reconnect).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal));
+  });
+
   it('renders the Language, Trusted hosts, Passkeys, and Device sessions rows', async () => {
     const renderer = await mountAccount();
 

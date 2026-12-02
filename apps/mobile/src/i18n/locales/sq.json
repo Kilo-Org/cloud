@@ -232,6 +232,8 @@
     "signInCode": "Kodi yt i hyrjes:",
     "signInCodeAccessibility": "Kodi i hyrjes: {{code}}",
     "openSignInPageInBrowser": "Hap faqen e hyrjes në shfletues",
+    "reconnectThisAccount": "Rilidh këtë llogari",
+    "reconnectWrongAccount": "Zgjidh të njëjtën llogari në shfletues. Je ende i kyçur këtu.",
     "copySignInLink": "Kopjo lidhjen e hyrjes",
     "cancelSignIn": "Anulo hyrjen",
     "startingSignIn": "Po fillon hyrja…",

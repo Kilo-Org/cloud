@@ -236,6 +236,8 @@
     "signInCode": "رمز تسجيل الدخول الخاص بك:",
     "signInCodeAccessibility": "رمز تسجيل الدخول: {{code}}",
     "openSignInPageInBrowser": "فتح صفحة تسجيل الدخول في المتصفح",
+    "reconnectThisAccount": "إعادة ربط هذا الحساب",
+    "reconnectWrongAccount": "اختر الحساب نفسه في متصفحك. ما زلت مسجّل الدخول هنا.",
     "copySignInLink": "نسخ رابط تسجيل الدخول",
     "cancelSignIn": "إلغاء تسجيل الدخول",
     "startingSignIn": "جارٍ بدء تسجيل الدخول…",

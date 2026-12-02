@@ -232,6 +232,8 @@
     "signInCode": "ستاسو د ننوتلو کوډ:",
     "signInCodeAccessibility": "د ننوتلو کوډ: {{code}}",
     "openSignInPageInBrowser": "د ننوتلو پاڼه په براوزر کې پرانیزئ",
+    "reconnectThisAccount": "دا حساب بیا ونښلوئ",
+    "reconnectWrongAccount": "په خپل براوزر کې هماغه حساب وټاکئ. تاسو دلته لا هم ننوتلي یاست.",
     "copySignInLink": "د ننوتلو لینک کاپي کړئ",
     "cancelSignIn": "ننوتل لغوه کړئ",
     "startingSignIn": "ننوتل پیلېږي…",

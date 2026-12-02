@@ -234,6 +234,8 @@
     "signInCode": "Twój kod logowania:",
     "signInCodeAccessibility": "Kod logowania: {{code}}",
     "openSignInPageInBrowser": "Otwórz stronę logowania w przeglądarce",
+    "reconnectThisAccount": "Połącz ponownie to konto",
+    "reconnectWrongAccount": "Wybierz to samo konto w przeglądarce. Nadal masz tu aktywną sesję.",
     "copySignInLink": "Skopiuj link do logowania",
     "cancelSignIn": "Anuluj logowanie",
     "startingSignIn": "Rozpoczynanie logowania…",

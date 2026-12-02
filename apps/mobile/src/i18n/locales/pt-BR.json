@@ -234,6 +234,8 @@
     "signInCode": "Seu código de login:",
     "signInCodeAccessibility": "Código de login: {{code}}",
     "openSignInPageInBrowser": "Abrir a página de login no navegador",
+    "reconnectThisAccount": "Reconectar esta conta",
+    "reconnectWrongAccount": "Escolha a mesma conta no navegador. Sua sessão continua ativa aqui.",
     "copySignInLink": "Copiar link de login",
     "cancelSignIn": "Cancelar login",
     "startingSignIn": "Iniciando login…",

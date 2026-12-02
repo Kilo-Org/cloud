@@ -6,6 +6,7 @@ import { isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { readStoredValueWithRetry } from './secure-store-read';
 import { deleteStoredValue, writeStoredValue } from './secure-store-value';
+import { MOBILE_GUIDED_RECONNECT } from './token-issuer';
 import { MOBILE_SCOPES, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import {
@@ -22,9 +23,22 @@ const recordSchema = z.discriminatedUnion('kind', [
     kind: z.literal('grant'),
     key: z.string().regex(/^[a-f0-9]{64}$/),
     refreshToken: refreshGrantSchema,
+    boundUserId: z.string().min(1).optional(),
+    legacyRetired: z.literal(true).optional(),
   }),
-  z.strictObject({ kind: z.literal('revoking'), refreshToken: refreshGrantSchema }),
+  z.strictObject({
+    kind: z.literal('revoking'),
+    refreshToken: refreshGrantSchema,
+    legacyRetired: z.literal(true).optional(),
+  }),
+  z.strictObject({ kind: z.literal('retired') }),
 ]);
+type StoredRecord = z.infer<typeof recordSchema>;
+type StoredGrant = Exclude<StoredRecord, { kind: 'retired' }>;
+
+function retainLegacyRetirement(record: StoredRecord | null): boolean {
+  return MOBILE_GUIDED_RECONNECT || record?.kind === 'retired' || record?.legacyRetired === true;
+}
 
 export type MobileUtsSession = {
   key: string;
@@ -69,9 +83,17 @@ async function readRecord() {
   throw new MobileUtsError('stored_grant_invalid');
 }
 
-async function clearRevokedRecord(refreshToken: string): Promise<void> {
-  await revokeMobileGrant(refreshToken);
-  await deleteStoredValue(storeKey(), storageOptions);
+async function writeRecord(record: StoredRecord): Promise<void> {
+  await writeStoredValue(storeKey(), JSON.stringify(record), storageOptions);
+}
+
+async function clearRevokedRecord(record: StoredGrant): Promise<void> {
+  await revokeMobileGrant(record.refreshToken);
+  if (retainLegacyRetirement(record)) {
+    await writeRecord({ kind: 'retired' });
+  } else {
+    await deleteStoredValue(storeKey(), storageOptions);
+  }
 }
 
 async function refresh(key: string, refreshToken: string, scope: string) {
@@ -98,19 +120,30 @@ function isScopeRefusal(error: unknown): error is MobileUtsError {
   );
 }
 
+export type GrantRestore =
+  | { kind: 'grant'; session: MobileUtsSession }
+  | { kind: 'absent' }
+  | { kind: 'retired' };
+
 export async function restoreMobileGrant(
   epoch: number,
   isRestoreCurrent: () => boolean
-): Promise<MobileUtsSession | null> {
+): Promise<GrantRestore> {
   const owner = active;
   const record = await readRecord();
-  if (record === null || record.kind === 'revoking') {
-    return null;
+  if (record === null) {
+    return { kind: 'absent' };
+  }
+  if (record.kind !== 'grant') {
+    return { kind: 'retired' };
   }
   const { key, refreshToken } = record;
   try {
     const { subject, tokens } = await refresh(key, refreshToken, PROFILE_SCOPE);
-    return { key, refreshToken, subject, tokens };
+    if (record.boundUserId !== undefined && subject.userId !== record.boundUserId) {
+      throw new MobileUtsError('invalid_grant');
+    }
+    return { kind: 'grant', session: { key, refreshToken, subject, tokens } };
   } catch (error) {
     if (
       isScopeRefusal(error) &&
@@ -132,6 +165,22 @@ function assertSignInNotCancelled(signal: AbortSignal): void {
   }
 }
 
+// One durable write is the cutover: until it succeeds there is no managed owner
+// or local record that can hide the incumbent on restart.
+export async function persistReconnectedMobileGrant(
+  session: MobileUtsSession,
+  boundUserId: string,
+  assertIncumbent: () => void
+): Promise<void> {
+  const previous = await readRecord();
+  if (previous !== null || active || session.subject.userId !== boundUserId) {
+    throw new MobileUtsError('superseded');
+  }
+  assertIncumbent();
+  const { key, refreshToken } = session;
+  await writeRecord({ kind: 'grant', key, refreshToken, boundUserId, legacyRetired: true });
+}
+
 export async function persistMobileGrant(
   session: MobileUtsSession,
   signal: AbortSignal,
@@ -144,25 +193,18 @@ export async function persistMobileGrant(
   await prepareAccount?.();
   assertSignInNotCancelled(signal);
   const previous = await readRecord();
-  if (previous !== null) {
-    await clearRevokedRecord(previous.refreshToken);
+  const retirement = retainLegacyRetirement(previous) ? { legacyRetired: true as const } : {};
+  if (previous !== null && previous.kind !== 'retired') {
+    await clearRevokedRecord(previous);
   }
   const { key, refreshToken } = session;
   // An abandoned staged record only carries a revocation obligation.
-  await writeStoredValue(
-    storeKey(),
-    JSON.stringify({ kind: 'revoking', refreshToken }),
-    storageOptions
-  );
+  await writeRecord({ kind: 'revoking', refreshToken, ...retirement });
   assertSignInNotCancelled(signal);
   // The final native write cannot be interrupted. Once it starts, the auth
   // transition owns completion even if the form unmounts. A remount waits
   // for that transition before restoring the account.
-  await writeStoredValue(
-    storeKey(),
-    JSON.stringify({ kind: 'grant', key, refreshToken }),
-    storageOptions
-  );
+  await writeRecord({ kind: 'grant', key, refreshToken, ...retirement });
 }
 
 export function publishMobileGrant(session: MobileUtsSession, epoch: number): void {
@@ -170,30 +212,37 @@ export function publishMobileGrant(session: MobileUtsSession, epoch: number): vo
 }
 
 export async function retireMobileGrant(): Promise<void> {
-  let record: z.infer<typeof recordSchema> | null = null;
+  let record: StoredRecord | null;
   try {
     record = await readRecord();
   } catch (error) {
     if (!(error instanceof MobileUtsError) || error.code !== 'stored_grant_invalid') {
       throw error;
     }
-    await deleteStoredValue(storeKey(), storageOptions);
+    if (MOBILE_GUIDED_RECONNECT) {
+      await writeRecord({ kind: 'retired' });
+    } else {
+      await deleteStoredValue(storeKey(), storageOptions);
+    }
     active = undefined;
     return;
   }
-  const refreshToken = record?.refreshToken;
-  if (!refreshToken) {
+  if (record === null || record.kind === 'retired') {
+    if (record === null && MOBILE_GUIDED_RECONNECT) {
+      await writeRecord({ kind: 'retired' });
+    }
     return;
   }
-  await writeStoredValue(
-    storeKey(),
-    JSON.stringify({ kind: 'revoking', refreshToken }),
-    storageOptions
-  );
+  const retiring: StoredGrant = {
+    kind: 'revoking',
+    refreshToken: record.refreshToken,
+    ...(retainLegacyRetirement(record) ? { legacyRetired: true } : {}),
+  };
+  await writeRecord(retiring);
   active = undefined;
   // If the network is down, the durable retirement cannot restore the account.
   // The next sign-in retries revocation before it can replace this record.
-  await clearRevokedRecord(refreshToken).catch(() => undefined);
+  await clearRevokedRecord(retiring).catch(() => undefined);
 }
 
 async function renewAccess(owner: Active, scope: string): Promise<string> {

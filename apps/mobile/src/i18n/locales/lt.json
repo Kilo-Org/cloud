@@ -234,6 +234,8 @@
     "signInCode": "Jūsų prisijungimo kodas:",
     "signInCodeAccessibility": "Prisijungimo kodas: {{code}}",
     "openSignInPageInBrowser": "Atidaryti prisijungimo puslapį naršyklėje",
+    "reconnectThisAccount": "Iš naujo susieti šią paskyrą",
+    "reconnectWrongAccount": "Naršyklėje pasirinkite tą pačią paskyrą. Čia jūsų prisijungimas vis dar galioja.",
     "copySignInLink": "Kopijuoti prisijungimo nuorodą",
     "cancelSignIn": "Atšaukti prisijungimą",
     "startingSignIn": "Pradedamas prisijungimas…",

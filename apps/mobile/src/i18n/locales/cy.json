@@ -236,6 +236,8 @@
     "signInCode": "Eich cod mewngofnodi:",
     "signInCodeAccessibility": "Cod mewngofnodi: {{code}}",
     "openSignInPageInBrowser": "Agor tudalen mewngofnodi yn y porwr",
+    "reconnectThisAccount": "Ailgysylltu'r cyfrif hwn",
+    "reconnectWrongAccount": "Dewiswch yr un cyfrif yn eich porwr. Rydych chi'n dal wedi mewngofnodi yma.",
     "copySignInLink": "Copïo dolen mewngofnodi",
     "cancelSignIn": "Canslo mewngofnodi",
     "startingSignIn": "Yn dechrau mewngofnodi…",

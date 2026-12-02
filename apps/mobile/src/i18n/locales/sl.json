@@ -234,6 +234,8 @@
     "signInCode": "Tvoja prijavna koda:",
     "signInCodeAccessibility": "Prijavna koda: {{code}}",
     "openSignInPageInBrowser": "Odpri prijavno stran v brskalniku",
+    "reconnectThisAccount": "Znova poveži ta račun",
+    "reconnectWrongAccount": "V brskalniku izberi isti račun. Tvoja prijava tukaj ostane aktivna.",
     "copySignInLink": "Kopiraj prijavno povezavo",
     "cancelSignIn": "Prekliči prijavo",
     "startingSignIn": "Začetek prijave…",

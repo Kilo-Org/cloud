@@ -231,6 +231,8 @@
     "signInCode": "Kod log masuk anda:",
     "signInCodeAccessibility": "Kod log masuk: {{code}}",
     "openSignInPageInBrowser": "Buka halaman log masuk dalam penyemak imbas",
+    "reconnectThisAccount": "Sambungkan semula akaun ini",
+    "reconnectWrongAccount": "Pilih akaun yang sama dalam penyemak imbas anda. Anda masih log masuk di sini.",
     "copySignInLink": "Salin pautan log masuk",
     "cancelSignIn": "Batalkan log masuk",
     "startingSignIn": "Memulakan log masuk…",

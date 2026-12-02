@@ -232,6 +232,8 @@
     "signInCode": "Sinu sisselogimiskood:",
     "signInCodeAccessibility": "Sisselogimiskood: {{code}}",
     "openSignInPageInBrowser": "Ava sisselogimisleht brauseris",
+    "reconnectThisAccount": "Ühenda see konto uuesti",
+    "reconnectWrongAccount": "Vali brauseris sama konto. Oled siin endiselt sisse logitud.",
     "copySignInLink": "Kopeeri sisselogimislink",
     "cancelSignIn": "Tühista sisselogimine",
     "startingSignIn": "Sisselogimise alustamine…",

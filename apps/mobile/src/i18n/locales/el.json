@@ -232,6 +232,8 @@
     "signInCode": "Ο κωδικός σύνδεσής σου:",
     "signInCodeAccessibility": "Κωδικός σύνδεσης: {{code}}",
     "openSignInPageInBrowser": "Άνοιγμα σελίδας σύνδεσης στο πρόγραμμα περιήγησης",
+    "reconnectThisAccount": "Επανασύνδεση αυτού του λογαριασμού",
+    "reconnectWrongAccount": "Επίλεξε τον ίδιο λογαριασμό στο πρόγραμμα περιήγησης. Η σύνδεσή σου εδώ παραμένει ενεργή.",
     "copySignInLink": "Αντιγραφή συνδέσμου σύνδεσης",
     "cancelSignIn": "Ακύρωση σύνδεσης",
     "startingSignIn": "Έναρξη σύνδεσης…",

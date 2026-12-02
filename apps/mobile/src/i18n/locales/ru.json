@@ -234,6 +234,8 @@
     "signInCode": "Ваш код входа:",
     "signInCodeAccessibility": "Код входа: {{code}}",
     "openSignInPageInBrowser": "Открыть страницу входа в браузере",
+    "reconnectThisAccount": "Подключить этот аккаунт заново",
+    "reconnectWrongAccount": "Выберите тот же аккаунт в браузере. Здесь вы по-прежнему в своём аккаунте.",
     "copySignInLink": "Скопировать ссылку для входа",
     "cancelSignIn": "Отменить вход",
     "startingSignIn": "Выполняется вход…",

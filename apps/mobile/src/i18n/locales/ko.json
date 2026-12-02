@@ -231,6 +231,8 @@
     "signInCode": "로그인 코드:",
     "signInCodeAccessibility": "로그인 코드: {{code}}",
     "openSignInPageInBrowser": "브라우저에서 로그인 페이지 열기",
+    "reconnectThisAccount": "이 계정 다시 연결",
+    "reconnectWrongAccount": "브라우저에서 같은 계정을 선택하세요. 여기서는 로그인 상태가 유지됩니다.",
     "copySignInLink": "로그인 링크 복사",
     "cancelSignIn": "로그인 취소",
     "startingSignIn": "로그인 시작 중…",

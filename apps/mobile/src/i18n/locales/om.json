@@ -232,6 +232,8 @@
     "signInCode": "Koodii seensaa kee:",
     "signInCodeAccessibility": "Koodii seensaa: {{code}}",
     "openSignInPageInBrowser": "Fuula seensaa biraawzarii keessatti bani",
+    "reconnectThisAccount": "Akkaawuntii kana irra deebi’ii wal qunnamsiisi",
+    "reconnectWrongAccount": "Biraawzarii kee keessatti akkaawuntii kana filadhu. Asitti amma iyyuu akkaawuntii keetti seentee jirta.",
     "copySignInLink": "Geessituu seensaa garagalchi",
     "cancelSignIn": "Seensa haqi",
     "startingSignIn": "Seensa jalqabaa jira…",

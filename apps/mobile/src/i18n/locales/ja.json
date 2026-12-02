@@ -231,6 +231,8 @@
     "signInCode": "サインインコード：",
     "signInCodeAccessibility": "サインインコード：{{code}}",
     "openSignInPageInBrowser": "ブラウザーでサインインページを開く",
+    "reconnectThisAccount": "このアカウントを再接続する",
+    "reconnectWrongAccount": "ブラウザーで同じアカウントを選択してください。こちらでは引き続きサインインしています。",
     "copySignInLink": "サインインリンクをコピー",
     "cancelSignIn": "サインインをキャンセル",
     "startingSignIn": "サインインを開始中…",

@@ -233,6 +233,8 @@
     "signInCode": "Tavs pierakstīšanās kods:",
     "signInCodeAccessibility": "Pierakstīšanās kods: {{code}}",
     "openSignInPageInBrowser": "Atvērt pierakstīšanās lapu pārlūkā",
+    "reconnectThisAccount": "Atkārtoti savienot šo kontu",
+    "reconnectWrongAccount": "Pārlūkā izvēlies to pašu kontu. Tu joprojām esi pierakstījies šeit.",
     "copySignInLink": "Kopēt pierakstīšanās saiti",
     "cancelSignIn": "Atcelt pierakstīšanos",
     "startingSignIn": "Tiek sākta pierakstīšanās…",

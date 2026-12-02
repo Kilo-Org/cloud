@@ -232,6 +232,8 @@
     "signInCode": "O teu código de inicio de sesión:",
     "signInCodeAccessibility": "Código de inicio de sesión: {{code}}",
     "openSignInPageInBrowser": "Abrir a páxina de inicio de sesión no navegador",
+    "reconnectThisAccount": "Volver conectar esta conta",
+    "reconnectWrongAccount": "Escolle a mesma conta no navegador. A túa sesión segue aberta aquí.",
     "copySignInLink": "Copiar a ligazón de inicio de sesión",
     "cancelSignIn": "Cancelar o inicio de sesión",
     "startingSignIn": "Iniciando sesión…",

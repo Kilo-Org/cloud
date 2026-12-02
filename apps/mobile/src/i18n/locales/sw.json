@@ -232,6 +232,8 @@
     "signInCode": "Msimbo wako wa kuingia:",
     "signInCodeAccessibility": "Msimbo wa kuingia: {{code}}",
     "openSignInPageInBrowser": "Fungua ukurasa wa kuingia kwenye kivinjari",
+    "reconnectThisAccount": "Unganisha tena akaunti hii",
+    "reconnectWrongAccount": "Chagua akaunti ileile kwenye kivinjari. Bado umeingia hapa.",
     "copySignInLink": "Nakili kiungo cha kuingia",
     "cancelSignIn": "Ghairi kuingia",
     "startingSignIn": "Inaanza kuingia…",

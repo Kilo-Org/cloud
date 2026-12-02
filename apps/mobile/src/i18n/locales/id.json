@@ -231,6 +231,8 @@
     "signInCode": "Kode masukmu:",
     "signInCodeAccessibility": "Kode masuk: {{code}}",
     "openSignInPageInBrowser": "Buka halaman masuk di peramban",
+    "reconnectThisAccount": "Hubungkan kembali akun ini",
+    "reconnectWrongAccount": "Pilih akun yang sama di peramban. Anda masih masuk di sini.",
     "copySignInLink": "Salin tautan masuk",
     "cancelSignIn": "Batalkan proses masuk",
     "startingSignIn": "Memulai proses masuk…",

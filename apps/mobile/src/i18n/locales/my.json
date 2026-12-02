@@ -231,6 +231,8 @@
     "signInCode": "အကောင့်ဝင်ရန် သင့်ကုဒ်:",
     "signInCodeAccessibility": "အကောင့်ဝင်ရန် ကုဒ်: {{code}}",
     "openSignInPageInBrowser": "အကောင့်ဝင်ရန် စာမျက်နှာကို ဘရောက်ဆာတွင် ဖွင့်ပါ",
+    "reconnectThisAccount": "ဒီအကောင့်ကို ပြန်ချိတ်ဆက်ပါ",
+    "reconnectWrongAccount": "ဘရောက်ဆာတွင် ဒီအကောင့်ကိုပဲ ရွေးပါ။ ဒီမှာ အကောင့်ဝင်ထားဆဲပါ။",
     "copySignInLink": "အကောင့်ဝင်ရန် လင့်ခ်ကို ကူးယူပါ",
     "cancelSignIn": "အကောင့်ဝင်ခြင်းကို ပယ်ဖျက်ပါ",
     "startingSignIn": "အကောင့်ဝင်ခြင်းကို စတင်နေသည်…",

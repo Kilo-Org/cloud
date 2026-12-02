@@ -233,6 +233,8 @@
     "signInCode": "Codul tău de autentificare:",
     "signInCodeAccessibility": "Cod de autentificare: {{code}}",
     "openSignInPageInBrowser": "Deschide pagina de autentificare în browser",
+    "reconnectThisAccount": "Reconectează acest cont",
+    "reconnectWrongAccount": "Alege același cont în browser. Sesiunea ta rămâne activă aici.",
     "copySignInLink": "Copiază linkul de autentificare",
     "cancelSignIn": "Anulează autentificarea",
     "startingSignIn": "Se începe autentificarea…",

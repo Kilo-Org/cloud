@@ -232,6 +232,8 @@
     "signInCode": "Kaody fidiranao:",
     "signInCodeAccessibility": "Kaody fidirana: {{code}}",
     "openSignInPageInBrowser": "Sokafy ao amin'ny mpitety tranonkala ny pejy fidirana",
+    "reconnectThisAccount": "Ampifandraiso indray ity kaonty ity",
+    "reconnectWrongAccount": "Safidio ao amin'ny mpitety tranonkala ilay kaonty ampiasainao eto. Mbola tafiditra eto ianao.",
     "copySignInLink": "Adikao ny rohy fidirana",
     "cancelSignIn": "Foano ny fidirana",
     "startingSignIn": "Manomboka ny fidirana…",

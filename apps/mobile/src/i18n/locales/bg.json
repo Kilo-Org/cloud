@@ -232,6 +232,8 @@
     "signInCode": "Твоят код за влизане:",
     "signInCodeAccessibility": "Код за влизане: {{code}}",
     "openSignInPageInBrowser": "Отвори страницата за влизане в браузъра",
+    "reconnectThisAccount": "Свържи отново този акаунт",
+    "reconnectWrongAccount": "Избери същия акаунт в браузъра си. Все още си влязъл в акаунта си тук.",
     "copySignInLink": "Копирай връзката за влизане",
     "cancelSignIn": "Отмени влизането",
     "startingSignIn": "Започва влизане…",

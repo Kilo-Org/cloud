@@ -235,6 +235,8 @@
     "signInCode": "Il-kodiċi tad-dħul tiegħek:",
     "signInCodeAccessibility": "Kodiċi tad-dħul: {{code}}",
     "openSignInPageInBrowser": "Iftaħ il-paġna tad-dħul fil-browser",
+    "reconnectThisAccount": "Erġa’ qabbad dan il-kont",
+    "reconnectWrongAccount": "Agħżel l-istess kont fil-browser tiegħek. Għadek illoggjat hawn.",
     "copySignInLink": "Ikkopja l-link tad-dħul",
     "cancelSignIn": "Ikkanċella d-dħul",
     "startingSignIn": "Qed jibda d-dħul…",

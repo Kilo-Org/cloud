@@ -819,9 +819,9 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
     });
     // A non-session credential never holds staff authority, so every bearer
     // outcome is a denial.
-    const isBearer = credential !== 'session' && credential !== 'uts_session';
-    const emitBearerDenied = (ip: string | null = clientIpFromHeaders(headersList)) => {
-      if (!isBearer) return;
+    const isUts = credential === 'uts_session';
+    const isBearer = credential !== 'session' && !isUts;
+    const emitCredentialDenied = (ip: string | null = clientIpFromHeaders(headersList)) => {
       emitPrivilegedAccessEvent({
         surface,
         user: result.user ?? undefined,
@@ -840,13 +840,13 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
     };
 
     if (!result.user) {
-      emitBearerDenied();
+      if (isBearer) emitCredentialDenied();
       return result;
     }
     const admin = result.user;
     // One event per admin that passed the role and network checks, whatever
     // the proof decides.
-    const emitAdminGuard = () =>
+    const emitAdminGuard = (wouldBlock: boolean) =>
       emitAdminAccessEvent({
         surface,
         kind: 'admin_guard',
@@ -854,7 +854,7 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
         authViaToken,
         tokenSource: result.tokenSource ?? null,
         credential,
-        wouldBlock: isBearer,
+        wouldBlock,
         route,
         method,
         userAgentProduct: userAgentProductFromHeaders(headersList),
@@ -882,7 +882,7 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
       // Fail closed. Only the proof check can throw here, after the role and
       // network checks passed: the step-up guard converts evaluation failures
       // itself, and this covers anything unexpected around it.
-      emitAdminGuard();
+      emitAdminGuard(isBearer || isUts);
       reportStepUpFailure('admin_step_up_rest', error);
       return authError(403, 'STEP_UP_UNAVAILABLE', admin.id, {
         stepUp: stepUpRefusalPayload(
@@ -891,18 +891,20 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
       });
     }
 
+    const deniedCredential = isBearer || (isUts && !admitted.ok && admitted.refusal.kind !== 'step_up');
+
     if (!admitted.ok && admitted.refusal.kind === 'network') {
       // The network decision's address, never `x-forwarded-for`.
-      emitBearerDenied(admitted.refusal.denial.clientAddress);
+      if (deniedCredential) emitCredentialDenied(admitted.refusal.denial.clientAddress);
       return staffRefusalAuthFailure(admitted.refusal, result);
     }
     if (!admitted.ok && admitted.refusal.kind === 'not_staff') {
-      emitBearerDenied();
+      if (deniedCredential) emitCredentialDenied();
       return staffRefusalAuthFailure(admitted.refusal, result);
     }
-    emitAdminGuard();
+    emitAdminGuard(deniedCredential);
     if (!admitted.ok) {
-      emitBearerDenied();
+      if (deniedCredential) emitCredentialDenied();
       return staffRefusalAuthFailure(admitted.refusal, result);
     }
     return { ...result, user: admitted.admission.user, credential };

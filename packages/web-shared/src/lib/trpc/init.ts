@@ -826,7 +826,8 @@ type AdminGuardFn = Parameters<typeof t.middleware>[0];
 const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
   async ({ ctx, meta, path, type, getRawInput, next }) => {
     const attribution = resolveAdminAttribution(ctx, path, type);
-    const isBearer = attribution.credential !== 'session' && attribution.credential !== 'uts_session';
+    const isUts = attribution.credential === 'uts_session';
+    const isBearer = attribution.credential !== 'session' && !isUts;
     const emitDenied = (ip: string | null = ctx.ip ?? null) =>
       emitPrivilegedAccessEvent({
         surface: 'trpc',
@@ -873,15 +874,16 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
         actionClass: attribution.actionClass,
         proof,
       });
+      const deniedCredential = isBearer || (isUts && !result.ok && result.refusal.kind !== 'step_up');
 
       if (!result.ok && result.refusal.kind === 'not_staff') {
-        if (isBearer) emitDenied();
+        if (deniedCredential) emitDenied();
         throw staffRefusalTrpcError(result.refusal);
       }
       if (!result.ok && result.refusal.kind === 'network') {
         // The network decision's address, never `ctx.ip`: that falls back to the
         // client-settable `x-forwarded-for` when the trusted header is missing.
-        if (isBearer) emitDenied(result.refusal.denial.clientAddress);
+        if (deniedCredential) emitDenied(result.refusal.denial.clientAddress);
         throw staffRefusalTrpcError(result.refusal);
       }
       emitAdminAccessEvent({
@@ -891,14 +893,14 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
         authViaToken: ctx.authViaToken ?? false,
         tokenSource: ctx.tokenSource ?? null,
         credential: attribution.credential,
-        wouldBlock: isBearer,
+        wouldBlock: deniedCredential,
         userAgentProduct: userAgentProductFromHeaders(ctx.headersList ?? new Headers()),
         route: path,
         method: type,
         ip: ctx.ip ?? null,
       });
       if (!result.ok) {
-        if (isBearer) emitDenied();
+        if (deniedCredential) emitDenied();
         throw staffRefusalTrpcError(result.refusal);
       }
 

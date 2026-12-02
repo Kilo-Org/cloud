@@ -729,7 +729,10 @@ describe('browser-session API', () => {
       }),
     });
     const web = webDeps(sessions, {
-      config: { ...config, staffCompany: { connection: 'conn_Company', organization: 'org_Company' } },
+      config: {
+        ...config,
+        staffCompany: { connection: 'conn_Company', organization: 'org_Company' },
+      },
     });
     const clientIp = '192.0.2.4';
     const rejected = await call(

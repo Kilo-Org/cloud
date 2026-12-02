@@ -504,7 +504,9 @@ describe('staff authority', () => {
     const cookie = await signInThroughUts(admin, { amr: ['sso'] });
     requestWith(cookie);
     const ctx = await createTRPCContext({
-      req: new Request('http://localhost:3000/api/trpc/admin.getPermissions', { headers: { cookie } }),
+      req: new Request('http://localhost:3000/api/trpc/admin.getPermissions', {
+        headers: { cookie },
+      }),
     });
     if (!ctx.user || !ctx.webSessionId) throw new Error('expected UTS-authenticated Web session');
     const sessionId = ctx.webSessionId;

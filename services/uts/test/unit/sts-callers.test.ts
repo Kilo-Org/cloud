@@ -21,10 +21,7 @@ import { SignJWT, exportJWK, generateKeyPair, type JWK } from 'jose';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { UtsConfig } from '../../src/env';
 import type { StsCallerVerifier } from '../../src/exchange/endpoint';
-import {
-  deployedStsCallers,
-  resetStsCallerVerifier,
-} from '../../src/sts-callers';
+import { deployedStsCallers, resetStsCallerVerifier } from '../../src/sts-callers';
 
 const KID = 'sts-test-0';
 const pair = await generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true });
@@ -254,7 +251,9 @@ describe('deployed STS callers', () => {
       expect(
         await checks.runtimeDelegationCallers(`Bearer ${broker}`, UTS_RUNTIME_DELEGATION_STS_SCOPE)
       ).toEqual({ status: 'workload_refused', workload: UTS_TOKEN_EXCHANGE_ACTOR });
-      expect(await checks.serviceTokens(`Bearer ${renew}`, UTS_RUNTIME_DELEGATION_STS_SCOPE)).toEqual({
+      expect(
+        await checks.serviceTokens(`Bearer ${renew}`, UTS_RUNTIME_DELEGATION_STS_SCOPE)
+      ).toEqual({
         status: 'workload_refused',
         workload: UTS_RUNTIME_DELEGATION_ACTOR,
       });

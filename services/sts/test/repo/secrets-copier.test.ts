@@ -236,7 +236,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
         workload: 'cloudflare-scim-sync',
         configPath: 'services/scim-sync/wrangler.jsonc',
         names: ['WORKOS_API_KEY', 'WORKOS_CLIENT_ID', 'INTERNAL_API_SECRET'],
-        read: readScimSyncSecret,
+        read: (env, name) => readScimSyncSecret({ ...env, ENVIRONMENT: 'staging' }, name),
       })),
       ...(await proveWorker({
         workload: 'kiloclaw-billing',

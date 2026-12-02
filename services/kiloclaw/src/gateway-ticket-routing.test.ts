@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { MintBinding } from '@kilocode/service-token-client';
+import type * as WorkerDatabase from './db';
 import {
   KiloClawAccessConsumeSchema,
   UTS_KILOCLAW_ACCESS_CONSUME_PATH,
@@ -12,7 +14,7 @@ const database = vi.hoisted(() => ({
   validateAndRedeemAccessCode: vi.fn(),
 }));
 vi.mock('./db', async importOriginal => ({
-  ...(await importOriginal<typeof import('./db')>()),
+  ...(await importOriginal<typeof WorkerDatabase>()),
   ...database,
   getWorkerDb: vi.fn(),
 }));
@@ -113,7 +115,7 @@ function fixture(legacyHost = false) {
     consumed = true;
     return new Response(null, { status: 204 });
   });
-  const mint = vi.fn(async () => ({
+  const mintTokens = vi.fn<MintBinding['mintTokens']>(async () => ({
     status: 'ok',
     tokens: [
       {
@@ -128,7 +130,7 @@ function fixture(legacyHost = false) {
   }));
   const env = {
     UTS_KILOCLAW_ACCESS_TICKETS: 'true',
-    STS: { mint },
+    STS: { mintTokens },
     UTS_ACCESS_TICKETS: { fetch: consume },
     GATEWAY_TOKEN_SECRET: 'synthetic-gateway-fixture',
     KILOCLAW_INSTANCE_HOST_SUFFIX: '.claw.test:8443',
@@ -153,7 +155,7 @@ function fixture(legacyHost = false) {
       { method: 'POST', body: new URLSearchParams(fields) },
       env
     );
-  return { env, post, status, consume, sessions, mint, origin };
+  return { env, post, status, consume, sessions, mintTokens, origin };
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -209,7 +211,11 @@ describe('access ticket and scoped gateway route', () => {
     ]) {
       expect((await app.request(url, { headers: { cookie } }, env)).status).toBe(401);
     }
-    const invalidCookies = [`${GATEWAY_SESSION_COOKIE}=?`, `${cookie}; ${cookie}`, `bad=1, ${cookie}`];
+    const invalidCookies = [
+      `${GATEWAY_SESSION_COOKIE}=?`,
+      `${cookie}; ${cookie}`,
+      `bad=1, ${cookie}`,
+    ];
     for (const invalid of invalidCookies) {
       expect((await app.request(root, { headers: { cookie: invalid } }, env)).status).toBe(401);
     }
@@ -260,7 +266,7 @@ describe('access ticket and scoped gateway route', () => {
   });
 
   it('fails closed when disabled or the issuer binding is absent or unavailable', async () => {
-    const { post, env, mint, consume } = fixture();
+    const { post, env, mintTokens, consume } = fixture();
     env.UTS_KILOCLAW_ACCESS_TICKETS = 'false';
     expect((await post()).status).toBe(503);
     env.UTS_KILOCLAW_ACCESS_TICKETS = 'true';
@@ -277,7 +283,7 @@ describe('access ticket and scoped gateway route', () => {
         )
       ).status
     ).toBe(503);
-    expect(mint).not.toHaveBeenCalled();
+    expect(mintTokens).not.toHaveBeenCalled();
     consume.mockResolvedValueOnce(new Response(null, { status: 503 }));
     const unavailable = await post();
     expect(unavailable.status).toBe(503);

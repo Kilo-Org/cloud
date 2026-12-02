@@ -15,6 +15,7 @@ import {
   sessionIdSchema,
   sessionShareOptionsSchema,
   storedSessionIdSchema,
+  WORKSPACE_IDENTITY_CONFLICT,
   type KiloSdkMessageHistory,
   type SessionDiffRead,
 } from '@kilocode/session-ingest-contracts';
@@ -134,6 +135,116 @@ function notifySessionDeleted(
       deletedAt,
     },
   });
+}
+
+function ownedSessionTree(kiloUserId: string, sessionId: string) {
+  return sql`
+    WITH RECURSIVE tree AS (
+      SELECT
+        session_id,
+        parent_session_id,
+        kilo_user_id,
+        organization_id,
+        0 AS depth,
+        ARRAY[session_id] AS path
+      FROM ${cli_sessions_v2}
+      WHERE session_id = ${sessionId} AND kilo_user_id = ${kiloUserId}
+      UNION ALL
+      SELECT
+        c.session_id,
+        c.parent_session_id,
+        c.kilo_user_id,
+        c.organization_id,
+        t.depth + 1,
+        t.path || c.session_id
+      FROM ${cli_sessions_v2} c
+      INNER JOIN tree t ON c.parent_session_id = t.session_id AND c.kilo_user_id = t.kilo_user_id
+      WHERE NOT (c.session_id = ANY(t.path)) AND t.depth < 10
+    )
+  `;
+}
+
+/**
+ * Deletes one owned personal session subtree for a scoped browser bearer.
+ *
+ * The row lock covers the whole tree on the writer, so an uncovered descendant
+ * (including a concurrent insert) makes the foreign key reject the transaction
+ * instead of leaving a partial delete. A row that is no longer personal, or that
+ * a workspace owns, refuses the whole request without deleting anything.
+ */
+async function deletePersonalSessionTree(
+  c: Context<ApiContext>,
+  kiloUserId: string,
+  sessionId: string
+) {
+  const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+  const deleted = await db.transaction(
+    async tx => {
+      const tree = await tx.execute<{ session_id: string }>(sql`
+        ${ownedSessionTree(kiloUserId, sessionId)}
+        SELECT session_id FROM tree ORDER BY depth DESC, session_id
+      `);
+      if (tree.rows.length === 0) return null;
+      const ids = tree.rows.map(row => row.session_id);
+      const rows = await tx
+        .select()
+        .from(cli_sessions_v2)
+        .where(
+          and(
+            eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+            inArray(cli_sessions_v2.session_id, ids)
+          )
+        )
+        .orderBy(cli_sessions_v2.session_id)
+        .for('update');
+      if (rows.length !== ids.length || rows.some(row => row.organization_id !== null)) {
+        return null;
+      }
+      if (
+        rows.some(
+          row =>
+            row.cloud_agent_session_id !== null ||
+            row.cloud_agent_worktree_id !== null ||
+            row.cloud_agent_session_scope_id !== null
+        )
+      ) {
+        return WORKSPACE_IDENTITY_CONFLICT;
+      }
+      for (const id of ids) {
+        await tx
+          .delete(cli_sessions_v2)
+          .where(
+            and(eq(cli_sessions_v2.kilo_user_id, kiloUserId), eq(cli_sessions_v2.session_id, id))
+          );
+      }
+      return { ids, rows };
+    },
+    { isolationLevel: 'repeatable read' }
+  );
+
+  if (deleted === null) return c.json({ success: false, error: 'session_not_found' }, 404);
+  if (deleted === WORKSPACE_IDENTITY_CONFLICT) {
+    return c.json({ success: false, error: deleted }, 409);
+  }
+  await finishSessionTreeDeletion(c, kiloUserId, deleted.ids, deleted.rows);
+  return c.json({ success: true }, 200);
+}
+
+async function finishSessionTreeDeletion(
+  c: Context<ApiContext>,
+  kiloUserId: string,
+  orderedSessionIds: string[],
+  deletedRows: SessionDeleteRow[]
+) {
+  const deletedAt = new Date().toISOString();
+  const deletedRowsBySessionId = new Map(deletedRows.map(row => [row.session_id, row]));
+  for (const sessionId of orderedSessionIds) {
+    const row = deletedRowsBySessionId.get(sessionId);
+    if (row) notifySessionDeleted(c, kiloUserId, row, deletedAt);
+  }
+  for (const sessionId of orderedSessionIds) {
+    await clearSessionLocalState(c.env, kiloUserId, sessionId);
+  }
 }
 
 async function deleteOwnedLeafSession(
@@ -405,6 +516,12 @@ api.delete('/session/:sessionId', async c => {
     return c.json({ success: false, error: 'Invalid sessionId', issues: parsed.error.issues }, 400);
   }
 
+  // A scoped browser bearer carries the personal mutation: it owns only personal
+  // rows, never a workspace, and never another user's tree.
+  if (c.get('userBearer') === 'uts') {
+    return deletePersonalSessionTree(c, c.get('user_id'), parsed.data);
+  }
+
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const kiloUserId = c.get('user_id');
   if (c.get('deletionAudience')) {
@@ -440,28 +557,7 @@ api.delete('/session/:sessionId', async c => {
   // Delete children first (FK is RESTRICT/NO ACTION).
   // This only covers direct/indirect descendants (not arbitrary cycles).
   const treeResult = await db.execute<{ session_id: string; has_access: boolean }>(sql`
-    WITH RECURSIVE tree AS (
-      SELECT
-        session_id,
-        parent_session_id,
-        kilo_user_id,
-        organization_id,
-        0 AS depth,
-        ARRAY[session_id] AS path
-      FROM ${cli_sessions_v2}
-      WHERE session_id = ${parsed.data} AND kilo_user_id = ${kiloUserId}
-      UNION ALL
-      SELECT
-        c.session_id,
-        c.parent_session_id,
-        c.kilo_user_id,
-        c.organization_id,
-        t.depth + 1,
-        t.path || c.session_id
-      FROM ${cli_sessions_v2} c
-      INNER JOIN tree t ON c.parent_session_id = t.session_id AND c.kilo_user_id = t.kilo_user_id
-      WHERE NOT (c.session_id = ANY(t.path)) AND t.depth < 10
-    )
+    ${ownedSessionTree(kiloUserId, parsed.data)}
     SELECT
       tree.session_id,
       tree.organization_id IS NULL
@@ -560,19 +656,7 @@ api.delete('/session/:sessionId', async c => {
     throw error;
   }
 
-  const deletedAt = new Date().toISOString();
-  const deletedRowsBySessionId = new Map(deletedRows.map(row => [row.session_id, row]));
-  for (const sessionId of orderedSessionIds) {
-    const row = deletedRowsBySessionId.get(sessionId);
-    if (!row) {
-      continue;
-    }
-    notifySessionDeleted(c, kiloUserId, row, deletedAt);
-  }
-
-  for (const sessionId of orderedSessionIds) {
-    await clearSessionLocalState(c.env, kiloUserId, sessionId);
-  }
+  await finishSessionTreeDeletion(c, kiloUserId, orderedSessionIds, deletedRows);
 
   return c.json({ success: true }, 200);
 });

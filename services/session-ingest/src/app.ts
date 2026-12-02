@@ -115,7 +115,7 @@ const resourceMetadataSchema = z.object({
 
 app.get(RESOURCE_METADATA_PATH, async (c, next) => {
   const sts = protectedResourceMetadata(c.env);
-  const uts = userBearerMetadata(c.env);
+  const uts = await userBearerMetadata(c.env);
   if (!sts || !uts) return sts ?? uts ?? (await next());
 
   const legacy = resourceMetadataSchema.parse(await sts.clone().json());
@@ -152,6 +152,7 @@ app.on(
   ['/api/session/:sessionId/share', '/api/session/:sessionId/unshare'],
   selectUtsUserRoute('share')
 );
+app.on('DELETE', '/api/session/:sessionId', selectUtsUserRoute('delete'));
 app.use('/api/*', rejectUnscopedUtsBearer, kiloJwtAuthMiddleware);
 app.route('/api', api);
 

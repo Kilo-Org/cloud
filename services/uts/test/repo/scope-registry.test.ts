@@ -264,6 +264,7 @@ describe('the UTS scope registry', () => {
     ['session-ingest:sessions.write', ['kilo-cli', 'kilo-web'], true, 600, false],
     ['session-ingest:live.connect', ['kilo-cli', 'kilo-web'], true, 600, false],
     ['session-ingest:sessions.share', ['kilo-web'], true, 600, false],
+    ['session-ingest:sessions.delete-personal', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:sessions.read', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:pending-interactions.read', ['kilo-web'], true, 600, false],
     ['user-data-export:exports.dispatch', ['kilo-web'], true, 300, false],
@@ -552,6 +553,7 @@ describe('Wave 1 resource and grant closure', () => {
     'kilo-chat': ['kilo-chat:chat.use'],
     'session-ingest': [
       'session-ingest:live.connect',
+      'session-ingest:sessions.delete-personal',
       'session-ingest:sessions.read',
       'session-ingest:sessions.share',
       'session-ingest:sessions.write',

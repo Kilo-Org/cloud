@@ -2,6 +2,7 @@ import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
 import { cli_sessions_v2, kilocode_users, organizations } from '@kilocode/db/schema';
 import { clearSecretCacheForTest, signKiloToken } from '@kilocode/worker-utils';
 import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
+import { SESSION_INGEST_DELETE_SCOPE } from '@kilocode/uts-contracts';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -14,7 +15,16 @@ vi.mock('cloudflare:workers', () => ({
   WorkerEntrypoint: class WorkerEntrypoint {},
 }));
 
-const { cache, getAccess, putValidated, consumeTicket } = vi.hoisted(() => {
+const {
+  cache,
+  getAccess,
+  putValidated,
+  consumeTicket,
+  remove,
+  clear,
+  clearSession,
+  notifySessionEvent,
+} = vi.hoisted(() => {
   type CacheEntry = {
     sessionId: string;
     organizationId: string | null;
@@ -28,11 +38,15 @@ const { cache, getAccess, putValidated, consumeTicket } = vi.hoisted(() => {
       cache.set(entry.sessionId, entry);
     }),
     consumeTicket: vi.fn(),
+    remove: vi.fn(async () => undefined),
+    clear: vi.fn(async () => undefined),
+    clearSession: vi.fn(async () => undefined),
+    notifySessionEvent: vi.fn(async () => ({ delivered: 0 })),
   };
 });
 
 vi.mock('../../src/dos/SessionAccessCacheDO', () => ({
-  getSessionAccessCacheDO: vi.fn(() => ({ getAccess, putValidated })),
+  getSessionAccessCacheDO: vi.fn(() => ({ getAccess, putValidated, remove })),
 }));
 
 vi.mock('../../src/dos/SessionIngestDO', () => ({
@@ -44,16 +58,22 @@ vi.mock('../../src/dos/SessionIngestDO', () => ({
       getSharedSessionStream: stream,
       captureShareInfo: () => Date.now(),
       deleteShareInfo: () => undefined,
+      clear,
     };
   },
 }));
 
 vi.mock('../../src/dos/UserConnectionDO', () => ({
-  getUserConnectionDO: () => ({ fetch: () => new Response(null, { status: 204 }) }),
+  getUserConnectionDO: () => ({
+    fetch: () => new Response(null, { status: 204 }),
+    clearSession,
+    notifySessionEvent,
+  }),
 }));
 
 const nonce = crypto.randomUUID();
 const userId = `oauth/r9a-${nonce}`;
+const otherUserId = `${userId}-other`;
 const orgId = crypto.randomUUID();
 const legacySecret = crypto.randomUUID();
 const internalSecret = crypto.randomUUID();
@@ -66,6 +86,7 @@ let fixture: UtsFixture;
 let legacyBearer: string;
 let readBearer: string;
 let shareBearer: string;
+let deleteBearer: string;
 
 beforeAll(async () => {
   connectionString = process.env.POSTGRES_URL ?? '';
@@ -79,6 +100,10 @@ beforeAll(async () => {
   await client.db.execute(sql`
     INSERT INTO kilocode_users (id, google_user_email, google_user_name, google_user_image_url, stripe_customer_id, api_token_pepper)
     VALUES (${userId}, ${`r9a-${nonce}@example.invalid`}, 'Fixture Owner', '', ${`cus_${nonce}`}, 'r9a-pepper');
+  `);
+  await client.db.execute(sql`
+    INSERT INTO kilocode_users (id, google_user_email, google_user_name, google_user_image_url, stripe_customer_id)
+    VALUES (${otherUserId}, ${`r9a-other-${nonce}@example.invalid`}, 'Fixture Other', '', ${`cus_other_${nonce}`});
   `);
   await client.db.execute(sql`
     INSERT INTO organizations (id, name, created_by_kilo_user_id) VALUES (${orgId}, 'Fixture Org', ${userId});
@@ -105,14 +130,22 @@ beforeAll(async () => {
     client_id: 'kilo-web',
     sub: userId,
   });
+  deleteBearer = await fixture.mint({
+    aud: 'session-ingest',
+    scope: 'session-ingest:sessions.delete-personal',
+    client_id: 'kilo-web',
+    sub: userId,
+  });
 });
 
 afterAll(async () => {
   if (!client) return;
   try {
-    await client.db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, userId));
+    await client.db
+      .delete(cli_sessions_v2)
+      .where(sql`kilo_user_id in (${userId}, ${otherUserId})`);
     await client.db.delete(organizations).where(eq(organizations.id, orgId));
-    await client.db.delete(kilocode_users).where(eq(kilocode_users.id, userId));
+    await client.db.delete(kilocode_users).where(sql`id in (${userId}, ${otherUserId})`);
   } finally {
     await client.pool.end();
   }
@@ -138,15 +171,26 @@ function makeEnv(overrides: Partial<Env> = {}): Env {
       idFromString: (id: string) => id,
       get: () => ({ consume: consumeTicket }),
     },
+    USER_CONNECTION_DO: {
+      idFromName: (id: string) => id,
+      get: () => ({
+        fetch: () => new Response(null, { status: 204 }),
+        clearSession,
+        notifySessionEvent,
+      }),
+    },
     ...overrides,
   } as Env;
 }
 
-async function seedSession(publicId: string | null = null): Promise<string> {
+async function seedSession(
+  publicId: string | null = null,
+  fields: Partial<typeof cli_sessions_v2.$inferInsert> = {}
+): Promise<string> {
   const id = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
   await client.db
     .insert(cli_sessions_v2)
-    .values({ session_id: id, kilo_user_id: userId, public_id: publicId });
+    .values({ session_id: id, kilo_user_id: userId, public_id: publicId, ...fields });
   return id;
 }
 
@@ -176,6 +220,100 @@ function lookupShareToken(response: Response): Promise<string> {
     .json()
     .then(body => z.object({ share_token: z.string() }).parse(body).share_token);
 }
+
+function mutationBearer(scope: string, overrides = {}) {
+  return fixture.mint({
+    aud: 'session-ingest',
+    scope,
+    client_id: 'kilo-web',
+    sub: userId,
+    ...overrides,
+  });
+}
+
+const deletion = { method: 'DELETE' };
+
+describe('Session Ingest personal browser deletion', () => {
+  it('enables and advertises the deletion permission independently', async () => {
+    const id = await seedSession(null, { title: 'Committed' });
+    const path = `/api/session/${id}`;
+    const before = { ...fixture.calls };
+    const enabled = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const metadata = await request('/.well-known/oauth-protected-resource', null, {}, enabled);
+    expect(await metadata.json()).toMatchObject({
+      scopes_supported: expect.arrayContaining([SESSION_INGEST_DELETE_SCOPE]),
+    });
+    const disabledMetadata = await request(
+      '/.well-known/oauth-protected-resource',
+      null,
+      {},
+      makeEnv()
+    );
+    expect((await disabledMetadata.json()).scopes_supported).not.toContain(
+      SESSION_INGEST_DELETE_SCOPE
+    );
+    expect((await request(path, deleteBearer, deletion, makeEnv())).status).toBe(401);
+    expect(fixture.calls).toEqual(before);
+    expect(await publicIdOf(id)).toBeNull();
+  });
+
+  it('deletes an owned personal subtree with its events and cleanup, never another owner or tenant', async () => {
+    const root = await seedSession();
+    const child = await seedSession(null, { parent_session_id: root });
+    const foreign = await seedSession(null, { kilo_user_id: otherUserId });
+    const mixed = await seedSession();
+    const orgChild = await seedSession(null, { parent_session_id: mixed, organization_id: orgId });
+    const managed = await seedSession(null, { cloud_agent_session_id: `agent-${root}` });
+    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const remove = (id: string, bearer = deleteBearer) =>
+      request(`/api/session/${id}`, bearer, deletion, env);
+    const writer = await mutationBearer('session-ingest:sessions.write');
+    const cli = await mutationBearer('session-ingest:sessions.delete-personal', {
+      client_id: 'kilo-cli',
+    });
+    const org = await mutationBearer('session-ingest:sessions.delete-personal', { org: orgId });
+    for (const token of [writer, cli, org]) expect((await remove(root, token)).status).toBe(403);
+    for (const id of [foreign, mixed, orgChild]) expect((await remove(id)).status).toBe(404);
+    expect((await remove(managed)).status).toBe(409);
+    expect(clear).not.toHaveBeenCalled();
+    expect(notifySessionEvent).not.toHaveBeenCalled();
+    expect(clearSession).not.toHaveBeenCalled();
+    for (const id of [root, child, foreign, mixed, orgChild, managed]) {
+      expect(await publicIdOf(id)).toBeNull();
+    }
+
+    const deleted = await remove(root);
+    expect(deleted.status).toBe(200);
+    expect(await deleted.json()).toEqual({ success: true });
+    expect(await publicIdOf(root)).toBeUndefined();
+    expect(await publicIdOf(child)).toBeUndefined();
+    expect(clear).toHaveBeenCalledTimes(2);
+    expect(clearSession.mock.calls).toEqual([[child], [root]]);
+    expect(notifySessionEvent.mock.calls).toEqual(
+      [child, root].map(sessionId => [
+        expect.objectContaining({
+          type: 'session.deleted',
+          data: expect.objectContaining({ sessionId }),
+        }),
+      ])
+    );
+    expect((await remove(root)).status).toBe(404);
+    expect(clear).toHaveBeenCalledTimes(2);
+    expect(
+      (
+        await request(
+          '/api/session',
+          deleteBearer,
+          { method: 'POST', body: JSON.stringify({ sessionId: root }) },
+          env
+        )
+      ).status
+    ).toBe(403);
+    expect(
+      (await request(`/api/session/${root}/ingest`, deleteBearer, { method: 'POST' }, env)).status
+    ).toBe(401);
+  });
+});
 
 describe('Session Ingest user bearer boundaries', () => {
   it('refuses UTS ingest before legacy or feed I/O', async () => {

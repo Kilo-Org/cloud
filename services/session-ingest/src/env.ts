@@ -19,6 +19,12 @@ export type Env = Omit<
   SESSION_INGEST_RPC_CALLER_ACCEPT?: string;
   /** The scoped personal user API defaults to `legacy-only`. */
   USER_BEARER_ACCEPT?: string;
+  /**
+   * Opts the personal browser session-deletion route into UTS independently:
+   * `legacy-and-uts` accepts the scoped bearer alongside the existing
+   * credentials. Unset or any other value leaves the route on them.
+   */
+  SESSION_INGEST_UTS_DELETE?: string;
   WORKER_ENV?: string;
   UTS_FEED?: UtsFeedBinding;
   /**

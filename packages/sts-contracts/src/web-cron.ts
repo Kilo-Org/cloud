@@ -4,6 +4,7 @@ export const WEB_CRON_EXECUTION_HEADER = 'x-kilo-cron-execution';
 export type WebCronExecution = 'not-started' | 'running' | 'completed' | 'failed' | 'ambiguous';
 export const WEB_CRON_MINUTE_MS = 60_000;
 export const WEB_CRON_MAX_DELAY_MS = 10 * WEB_CRON_MINUTE_MS;
+export const WEB_CRON_CATCH_UP_LOOKBACK_MS = 2 * 24 * 60 * WEB_CRON_MINUTE_MS;
 
 export const WEB_CRON_JOBS = {
   'cleanup-environment-setup-runs': {
@@ -220,4 +221,8 @@ export function isWebCronJob(value: string): value is WebCronJob {
 
 export function webCronScope(job: WebCronJob): `web:cron.${WebCronJob}` {
   return `web:cron.${job}`;
+}
+
+export function webCronAllowsCatchUp(job: WebCronJob): boolean {
+  return WEB_CRON_JOBS[job].schedule.split(' ')[2] !== '*';
 }

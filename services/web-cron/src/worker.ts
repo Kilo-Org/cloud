@@ -4,16 +4,17 @@ import {
   type ServiceTokens,
 } from '@kilocode/service-token-client';
 import {
+  WEB_CRON_CATCH_UP_LOOKBACK_MS,
   WEB_CRON_EXECUTION_HEADER,
   WEB_CRON_JOBS,
   WEB_CRON_MAX_DELAY_MS,
   WEB_CRON_MINUTE_MS,
   WEB_CRON_SCHEDULED_AT_HEADER,
   isWebCronJob,
+  webCronAllowsCatchUp,
   webCronScope,
 } from '@kilocode/sts-contracts';
-import { isWebCronSlot } from '@kilocode/sts-contracts/web-cron-calendar';
-import { z } from 'zod';
+import { isWebCronSlot, previousWebCronSlot } from '@kilocode/sts-contracts/web-cron-calendar';
 
 const jobNames = Object.keys(WEB_CRON_JOBS).filter(isWebCronJob);
 
@@ -31,9 +32,27 @@ type Env = {
   WEB_CRON_ENABLED: string;
 };
 
+const CATCH_UP_RECONCILE_INTERVAL_MS = 60 * WEB_CRON_MINUTE_MS;
+
 export function scheduledJobs(scheduledTime: number): Job[] {
   const scheduledAt = scheduledTime - (scheduledTime % WEB_CRON_MINUTE_MS);
-  return jobNames.filter(job => isWebCronSlot(job, scheduledAt)).map(job => ({ job, scheduledAt }));
+  const jobs = jobNames
+    .filter(job => isWebCronSlot(job, scheduledAt))
+    .map(job => ({ job, scheduledAt }));
+  for (const job of jobNames) {
+    if (!webCronAllowsCatchUp(job)) continue;
+    const missed = previousWebCronSlot(job, scheduledAt);
+    if (missed === null) continue;
+    const age = scheduledAt - missed;
+    if (
+      age >= WEB_CRON_MAX_DELAY_MS &&
+      age <= WEB_CRON_CATCH_UP_LOOKBACK_MS &&
+      (age - WEB_CRON_MAX_DELAY_MS) % CATCH_UP_RECONCILE_INTERVAL_MS === 0
+    ) {
+      jobs.push({ job, scheduledAt: missed });
+    }
+  }
+  return jobs;
 }
 
 let serviceTokens: { binding: MintBinding; client: ServiceTokens } | undefined;
@@ -52,7 +71,7 @@ async function deliver(message: Message<unknown>, env: Env, ctx: ExecutionContex
     return;
   }
   const { job, scheduledAt } = parsed.data;
-  if (Date.now() - scheduledAt >= WEB_CRON_MAX_DELAY_MS) {
+  if (!webCronAllowsCatchUp(job) && Date.now() - scheduledAt >= WEB_CRON_MAX_DELAY_MS) {
     console.error(JSON.stringify({ event: 'web_cron_expired_message', job, scheduledAt }));
     message.ack();
     return;
@@ -95,7 +114,10 @@ async function deliver(message: Message<unknown>, env: Env, ctx: ExecutionContex
   else if (execution === 'running') console.warn(JSON.stringify(fields));
   else console.error(JSON.stringify(fields));
 
-  if (execution === 'not-started' && (response.status === 429 || response.status === 503)) {
+  if (
+    (execution === 'not-started' && (response.status === 429 || response.status === 503)) ||
+    (execution === null && (response.status === 502 || response.status === 503))
+  ) {
     message.retry();
   } else {
     message.ack();

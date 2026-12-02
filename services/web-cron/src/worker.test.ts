@@ -34,6 +34,20 @@ describe('the Web cron calendar', () => {
     );
     expect(minutes).toEqual([7, 22, 37, 52]);
   });
+
+  it('reconciles a missed monthly slot after the normal window, hourly, within the lookback', () => {
+    const slot = Date.parse('2026-01-01T00:00:00Z');
+    const missed = (iso: string) =>
+      scheduledJobs(Date.parse(iso)).filter(
+        entry => entry.job === 'usage-partition-maintenance' && entry.scheduledAt === slot
+      );
+    expect(missed('2026-01-01T00:05:00Z')).toEqual([]);
+    expect(missed('2026-01-01T00:10:00Z')).toHaveLength(1);
+    expect(missed('2026-01-01T00:11:00Z')).toEqual([]);
+    expect(missed('2026-01-01T01:10:00Z')).toHaveLength(1);
+    expect(missed('2026-01-03T00:10:00Z')).toHaveLength(1);
+    expect(missed('2026-01-03T01:10:00Z')).toEqual([]);
+  });
 });
 
 describe('Web cron delivery', () => {
@@ -67,35 +81,12 @@ describe('Web cron delivery', () => {
       },
     },
   } satisfies Parameters<typeof worker.queue>[1];
-
-  it.each([
-    { execution: 'not-started', retry: true },
-    { execution: 'failed', retry: false },
-    { execution: 'ambiguous', retry: false },
-    { execution: 'running', retry: false },
-    { execution: null, retry: false },
-    { execution: 'fetch-rejected', retry: true },
-  ])('retries transport loss or certified pre-execution refusals ($execution)', async row => {
-    const fetch = vi.fn<typeof globalThis.fetch>();
-    if (row.execution === 'fetch-rejected') {
-      fetch.mockRejectedValue(new Error('fixture connection loss'));
-    } else {
-      fetch.mockResolvedValue(
-        new Response(null, {
-          status: 503,
-          headers: row.execution === null ? {} : { [WEB_CRON_EXECUTION_HEADER]: row.execution },
-        })
-      );
-    }
-    vi.stubGlobal('fetch', fetch);
+  async function deliver(body: { job: string; scheduledAt: number }) {
     const message = {
       id: 'fixture-job',
       timestamp: new Date(),
       attempts: 1,
-      body: {
-        job: 'agent-briefing',
-        scheduledAt: Math.floor(Date.now() / WEB_CRON_MINUTE_MS) * WEB_CRON_MINUTE_MS,
-      },
+      body,
       ack: vi.fn(),
       retry: vi.fn(),
     };
@@ -110,8 +101,69 @@ describe('Web cron delivery', () => {
       env,
       context
     );
+    return message;
+  }
+
+  const currentMinute = () =>
+    Math.floor(Date.now() / WEB_CRON_MINUTE_MS) * WEB_CRON_MINUTE_MS;
+
+  it.each([
+    { execution: 'not-started', status: 503, retry: true },
+    { execution: 'failed', status: 503, retry: false },
+    { execution: 'ambiguous', status: 503, retry: false },
+    { execution: 'running', status: 503, retry: false },
+    { execution: null, status: 502, retry: true },
+    { execution: null, status: 503, retry: true },
+    { execution: null, status: 400, retry: false },
+    { execution: 'fetch-rejected', status: 503, retry: true },
+  ])(
+    'retries transport loss, unclassified transient failures and certified pre-execution refusals ($execution/$status)',
+    async row => {
+      const fetch = vi.fn<typeof globalThis.fetch>();
+      if (row.execution === 'fetch-rejected') {
+        fetch.mockRejectedValue(new Error('fixture connection loss'));
+      } else {
+        fetch.mockResolvedValue(
+          new Response(null, {
+            status: row.status,
+            headers: row.execution === null ? {} : { [WEB_CRON_EXECUTION_HEADER]: row.execution },
+          })
+        );
+      }
+      vi.stubGlobal('fetch', fetch);
+      const message = await deliver({ job: 'agent-briefing', scheduledAt: currentMinute() });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(message.retry).toHaveBeenCalledTimes(row.retry ? 1 : 0);
+      expect(message.ack).toHaveBeenCalledTimes(row.retry ? 0 : 1);
+    }
+  );
+
+  it('drops an expired high-frequency slot without delivering it', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    vi.stubGlobal('fetch', fetch);
+    const message = await deliver({
+      job: 'agent-briefing',
+      scheduledAt: currentMinute() - 11 * WEB_CRON_MINUTE_MS,
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(message.ack).toHaveBeenCalledTimes(1);
+  });
+
+  it('still delivers a late monthly slot past the normal expiry window', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(
+      new Response(null, {
+        status: 204,
+        headers: { [WEB_CRON_EXECUTION_HEADER]: 'completed' },
+      })
+    );
+    vi.stubGlobal('fetch', fetch);
+    const now = new Date();
+    const message = await deliver({
+      job: 'usage-partition-maintenance',
+      scheduledAt: Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1),
+    });
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(message.retry).toHaveBeenCalledTimes(row.retry ? 1 : 0);
-    expect(message.ack).toHaveBeenCalledTimes(row.retry ? 0 : 1);
+    expect(message.ack).toHaveBeenCalledTimes(1);
+    expect(message.retry).not.toHaveBeenCalled();
   });
 });

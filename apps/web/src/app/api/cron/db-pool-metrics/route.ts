@@ -122,10 +122,14 @@ async function executeScheduledJob() {
     console.error(JSON.stringify({ type: 'db_pool_metrics_errors', errors }));
   }
 
-  return NextResponse.json({
-    success: errors.length === 0,
-    scraped: refs.length - errors.length,
-    errors,
-    timestamp: new Date().toISOString(),
-  });
+  const scraped = refs.length - errors.length;
+  return NextResponse.json(
+    {
+      success: errors.length === 0,
+      scraped,
+      errors,
+      timestamp: new Date().toISOString(),
+    },
+    scraped === 0 ? { status: 502 } : undefined
+  );
 }

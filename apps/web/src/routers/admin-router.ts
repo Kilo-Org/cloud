@@ -153,10 +153,9 @@ import {
 } from '@kilocode/db/schema';
 import { KiloPassIssuanceItemKind } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { sum } from 'drizzle-orm';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { revalidatePath } from 'next/cache';
 import { invalidateModelStatsCache } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
+import { runModelStatsSync } from '@/lib/model-stats/sync-model-stats';
 import { recomputeUserBalances } from '@/lib/user/recompute-balances';
 import { getStripeInvoices } from '@/lib/stripe';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
@@ -329,10 +328,6 @@ function isKiloClawCancelDesiredState(params: {
     !params.subscription.scheduled_plan &&
     !params.subscription.scheduled_by
   );
-}
-
-function parseJsonSafe(text: string): unknown {
-  return JSON.parse(text) as unknown;
 }
 
 function isManualProviderSyncEnabled(): boolean {
@@ -2724,24 +2719,14 @@ export const adminRouter = createTRPCRouter({
     triggerSync: adminProcedure
       .meta({ adminAudit: { kind: 'declarative', action: 'model_stats.sync.trigger' } })
       .mutation(async (): Promise<SyncResponse> => {
-        const cronUrl = `${APP_URL}/api/cron/sync-model-stats`;
-        const response = await fetch(cronUrl, {
-          method: 'GET',
-          headers: {
-            Authorization: `Bearer ${await readServerSecret('CRON_SECRET')}`,
-          },
-        });
-
-        if (!response.ok) {
+        try {
+          return SyncResponseSchema.parse(await runModelStatsSync());
+        } catch {
           throw new TRPCError({
             code: 'INTERNAL_SERVER_ERROR',
             message: 'Failed to trigger stats update',
           });
         }
-
-        const text = await response.text();
-        const parsed = parseJsonSafe(text);
-        return SyncResponseSchema.parse(parsed);
       }),
 
     bustCache: adminProcedure

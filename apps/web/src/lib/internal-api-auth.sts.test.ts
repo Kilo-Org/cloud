@@ -90,15 +90,14 @@ jest.mock('next/server', () => ({
   after: (fn: () => unknown) => void fn(),
 }));
 
-type CronStoreOptions = { nx?: boolean; xx?: boolean; px?: number };
-const mockWriteCronSlot =
-  jest.fn<(key: string, value: string, opts: CronStoreOptions) => Promise<'OK' | null>>();
+const mockEvalCronSlot =
+  jest.fn<(script: string, keys: string[], args: (string | number)[]) => Promise<unknown>>();
 const mockReadCronSlot = jest.fn<(key: string) => Promise<string | null>>();
 jest.mock('@kilocode/web-shared/lib/redis', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/redis'),
   getDeferredRedisClient: async () => {
     await Promise.resolve();
-    return { set: mockWriteCronSlot, get: mockReadCronSlot };
+    return { eval: mockEvalCronSlot, get: mockReadCronSlot };
   },
 }));
 
@@ -890,12 +889,32 @@ describe('the scheduled Web receiver', () => {
     slots.clear();
     legacy.mockReset().mockResolvedValue(new Response(null, { status: 401 }));
     run.mockReset().mockResolvedValue(new Response(null, { status: 200 }));
-    mockWriteCronSlot.mockReset().mockImplementation(async (key, value, opts) => {
+    mockEvalCronSlot.mockReset().mockImplementation(async (script, keys, args) => {
       await Promise.resolve();
-      const present = (slots.get(key)?.expiresAt ?? 0) > Date.now();
-      if ((opts.nx && present) || (opts.xx && !present)) return null;
-      slots.set(key, { value, expiresAt: opts.px === undefined ? Infinity : Date.now() + opts.px });
-      return 'OK';
+      const key = keys[0];
+      if (key === undefined) throw new Error('fixture cron script without a key');
+      const entry = slots.get(key);
+      const stored = entry && entry.expiresAt > Date.now() ? entry.value : null;
+      const write = (value: string, px: number) =>
+        slots.set(key, { value, expiresAt: px > 0 ? Date.now() + px : Infinity });
+      if (script.includes('web-cron-claim')) {
+        const claim = String(args[0]);
+        if (stored === claim) return [1, stored];
+        if (stored !== null) {
+          const claimedAt = /^claimed:(\d+):/.exec(stored)?.[1];
+          if (claimedAt === undefined || Number(claimedAt) + Number(args[2]) > Number(args[1])) {
+            return [0, stored];
+          }
+        }
+        write(claim, Number(args[3]));
+        return [1, claim];
+      }
+      if (script.includes('web-cron-start') || script.includes('web-cron-finish')) {
+        if (stored !== String(args[0])) return 0;
+        write(String(args[1]), Number(args[2]));
+        return 1;
+      }
+      throw new Error('unexpected fixture cron script');
     });
     mockReadCronSlot.mockReset().mockImplementation(async key => {
       await Promise.resolve();
@@ -976,7 +995,7 @@ describe('the scheduled Web receiver', () => {
     const request = vercelInvocation(slot);
     const clock = jest.spyOn(Date, 'now').mockReturnValue(slot);
     run.mockImplementationOnce(async () => {
-      mockWriteCronSlot.mockRejectedValueOnce(new Error('fixture store unavailable at completion'));
+      mockEvalCronSlot.mockRejectedValueOnce(new Error('fixture store unavailable at completion'));
       return new Response(null, { status: 200 });
     });
 
@@ -1033,7 +1052,7 @@ describe('the scheduled Web receiver', () => {
     ] as const) {
       expect((await runWebCron(request, job, legacy, run)).status).toBe(status);
     }
-    expect(mockWriteCronSlot).not.toHaveBeenCalled();
+    expect(mockEvalCronSlot).not.toHaveBeenCalled();
     expect(legacy).not.toHaveBeenCalled();
     expect(run).not.toHaveBeenCalled();
   });
@@ -1051,7 +1070,7 @@ describe('the scheduled Web receiver', () => {
   });
 
   it('marks a confirmed lost claim as not started and lets a later attempt run it', async () => {
-    mockWriteCronSlot.mockRejectedValueOnce(new Error('fixture store unavailable'));
+    mockEvalCronSlot.mockRejectedValueOnce(new Error('fixture store unavailable'));
     const request = await workerInvocation(scheduledMinute());
     const outcome = await runWebCron(request, job, legacy, run);
     expect(outcome.status).toBe(503);
@@ -1059,5 +1078,73 @@ describe('the scheduled Web receiver', () => {
     expect(run).not.toHaveBeenCalled();
     expect((await runWebCron(request, job, legacy, run)).status).toBe(200);
     expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('recovers a claim whose reply and recovery read were lost once its lease ends', async () => {
+    const slot = scheduledMinute();
+    const request = await workerInvocation(slot);
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(slot + 30_000);
+    try {
+      const applyClaim = mockEvalCronSlot.getMockImplementation();
+      if (applyClaim === undefined) throw new Error('fixture cron store missing');
+      mockEvalCronSlot.mockImplementationOnce(async (...args) => {
+        await applyClaim(...args);
+        throw new Error('fixture claim reply lost');
+      });
+      mockReadCronSlot.mockRejectedValueOnce(new Error('fixture recovery read lost'));
+      const first = await runWebCron(request, job, legacy, run);
+      expect(first.status).toBe(503);
+      expect(first.headers.get(WEB_CRON_EXECUTION_HEADER)).toBe('ambiguous');
+      expect(run).not.toHaveBeenCalled();
+
+      clock.mockReturnValue(slot + 91_000);
+      const recovered = await runWebCron(request, job, legacy, run);
+      expect(recovered.status).toBe(200);
+      expect(recovered.headers.get(WEB_CRON_EXECUTION_HEADER)).toBe('completed');
+      expect(run).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('fences a native slot in legacy mode after the Worker completed it', async () => {
+    process.env.WEB_CRON_RECEIVER_AUTH = 'dual';
+    legacy.mockResolvedValue(null);
+    const slot = scheduledMinute();
+    const worker = await runWebCron(await workerInvocation(slot), job, legacy, run);
+    expect(worker.headers.get(WEB_CRON_EXECUTION_HEADER)).toBe('completed');
+
+    process.env.WEB_CRON_RECEIVER_AUTH = 'legacy';
+    const native = await runWebCron(vercelInvocation(slot), job, legacy, run);
+    expect(native.status).toBe(204);
+    expect(native.headers.get(WEB_CRON_EXECUTION_HEADER)).toBe('completed');
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses Worker deliveries in legacy mode without running the job', async () => {
+    process.env.WEB_CRON_RECEIVER_AUTH = 'legacy';
+    const refused = await runWebCron(await workerInvocation(scheduledMinute()), job, legacy, run);
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get(WEB_CRON_EXECUTION_HEADER)).toBe('not-started');
+    expect(legacy).not.toHaveBeenCalled();
+    expect(mockEvalCronSlot).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('runs a monthly Worker slot delivered days late, once', async () => {
+    const monthly = 'usage-partition-maintenance';
+    const slot = Date.UTC(2026, 10, 1);
+    jest.useFakeTimers({ now: slot + 3 * 24 * 60 * WEB_CRON_MINUTE_MS });
+    try {
+      const request = await workerInvocation(slot, undefined, monthly);
+      const result = await runWebCron(request, monthly, legacy, run);
+      expect(result.status).toBe(200);
+      expect(result.headers.get(WEB_CRON_EXECUTION_HEADER)).toBe('completed');
+      const duplicate = await runWebCron(request, monthly, legacy, run);
+      expect(duplicate.status).toBe(204);
+      expect(run).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

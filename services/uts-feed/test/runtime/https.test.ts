@@ -1,4 +1,4 @@
-import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
+import { createExecutionContext, env as poolEnv, waitOnExecutionContext } from 'cloudflare:test';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   encodeBase64Url,
@@ -11,7 +11,8 @@ import { readConfig, type Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import { FEED_HTTPS_OFF_RETRY_SECONDS, resetFeedVerifier } from '../../src/https-auth';
 import { resetIsolate } from '../../src/jwks';
-import { feedCacheKey, resetFeedFailures } from '../../src/revocation';
+import { FeedReader } from '../../src/reader';
+import { FEED_HEAD_MAX_SERVED_AGE_MS, feedCacheKey, resetFeedFailures } from '../../src/revocation';
 import { TEST_STS_ISSUER, serveStsKeySet, stsToken } from './sts';
 
 /** The HTTPS feed's switch, its STS issuer, the caller check and the conditional answers. */
@@ -68,6 +69,7 @@ function envOf(vars: Partial<Env>, reads: FeedReadsBinding): Env {
     CF_VERSION_METADATA: VERSION,
     FEED_HTTPS_ENABLED: 'true',
     STS_URL: TEST_STS_ISSUER,
+    HTTPS_FEED_UPSTREAM_LIMITER: { limit: async () => ({ success: true }) },
     ...vars,
   };
 }
@@ -93,16 +95,19 @@ const bearer = async (options: Parameters<typeof stsToken>[0] = {}) => ({
 const pathOf = (path: (typeof PATHS)[number]) =>
   path === '/revocation/list/' ? `${path}${listHash}` : path;
 
+function makeHead(issuedAt: number, listHash: string): string {
+  const encoder = new TextEncoder();
+  return [
+    encodeBase64Url(encoder.encode('{"alg":"EdDSA"}')),
+    encodeBase64Url(encoder.encode(JSON.stringify({ iat: issuedAt, list_hash: listHash }))),
+    'signature',
+  ].join('.');
+}
+
 beforeEach(async () => {
   listHash = await feedListHash(new Uint8Array(new TextEncoder().encode(LIST)));
   issuedAt = Math.floor(Date.now() / 1000) - 3;
-  head = [
-    encodeBase64Url(new TextEncoder().encode('{"alg":"EdDSA"}')),
-    encodeBase64Url(
-      new TextEncoder().encode(JSON.stringify({ iat: issuedAt, list_hash: listHash }))
-    ),
-    'signature',
-  ].join('.');
+  head = makeHead(issuedAt, listHash);
   resetFeedFailures();
   resetFeedVerifier();
   resetIsolate();
@@ -230,9 +235,9 @@ describe('the caller check', () => {
     expect(reads.calls).toEqual([]);
   });
 
-  it('admits web and ai-gateway in development and staging, and no workload in production', () => {
+  it('admits only ai-gateway in production, and web and ai-gateway elsewhere', () => {
     expect(UTS_FEED_HTTPS_WORKLOADS).toEqual({
-      production: [],
+      production: ['ai-gateway'],
       staging: ['web', 'ai-gateway'],
       development: ['web', 'ai-gateway'],
     });
@@ -244,11 +249,11 @@ describe('the caller check', () => {
     expect(
       readConfig(
         envOf(
-          { UTS_ENVIRONMENT: 'production', STS_URL: 'https://sts.kiloapps.io' },
+          { UTS_ENVIRONMENT: 'production', STS_URL: STS_ISSUERS.production },
           feedReads().binding
         )
       ).https
-    ).toEqual({ status: 'on', stsIssuer: 'https://sts.kiloapps.io', workloads: [] });
+    ).toEqual({ status: 'on', stsIssuer: STS_ISSUERS.production, workloads: ['ai-gateway'] });
   });
 
   it('accepts the STS issuer of its own STS environment, and a loopback stand-in outside production', () => {
@@ -364,6 +369,264 @@ describe('the staging feed as deployed', () => {
       await stagingBearer(options)
     );
     expect(response.status).toBe(status);
+    expect(reads.calls).toEqual([]);
+  });
+});
+
+describe('the production feed as deployed', () => {
+  it('serves the signed bootstrap to the gateway, and refuses web before reading the feed', async () => {
+    const issuer = STS_ISSUERS.production;
+    const { fetched } = await serveStsKeySet({ issuer });
+    const reads = feedReads();
+    const env = envOf(
+      {
+        UTS_ENVIRONMENT: 'production',
+        STS_URL: issuer,
+        HTTPS_FEED_LIMITER: { limit: async () => ({ success: true }) },
+      },
+      reads.binding
+    );
+    const headersFor = (workload: string) =>
+      bearer({ workload, issuer, environment: 'production' });
+
+    const denied = await get('/revocation/bootstrap', env, await headersFor('web'));
+    expect(denied.status).toBe(403);
+    expect(reads.calls).toEqual([]);
+
+    const admitted = await get('/revocation/bootstrap', env, await headersFor('ai-gateway'));
+    expect(admitted.status).toBe(200);
+    expect(await admitted.json()).toMatchObject({ head, jwks: { keys: KEYS } });
+    expect(fetched).toEqual([`${issuer}/.well-known/jwks.json`]);
+  });
+
+  it('coalesces a cold HTTPS bootstrap burst while Session Sync RPC reads independently', async () => {
+    const issuer = STS_ISSUERS.production;
+    await serveStsKeySet({ issuer });
+    const reads = feedReads();
+    const headGate = Promise.withResolvers<void>();
+    const listGate = Promise.withResolvers<void>();
+    const limit = vi.fn(async () => ({ success: true }));
+    const env = envOf(
+      { UTS_ENVIRONMENT: 'production', STS_URL: issuer, HTTPS_FEED_LIMITER: { limit } },
+      {
+        head: async feed => {
+          const answer = reads.binding.head(feed);
+          await headGate.promise;
+          return await answer;
+        },
+        list: async (feed, hash) => {
+          const answer = reads.binding.list(feed, hash);
+          await listGate.promise;
+          return await answer;
+        },
+      }
+    );
+    const headers = await bearer({ issuer, environment: 'production', workload: 'ai-gateway' });
+    const burst = Promise.all(
+      Array.from({ length: 64 }, () => get('/revocation/bootstrap', env, headers))
+    );
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'session-sync' } });
+    const reader = new FeedReader(ctx, { ...env, UTS_FEED_READS: reads.binding });
+    try {
+      await vi.waitFor(() => {
+        expect(limit).toHaveBeenCalledTimes(64);
+        expect(reads.calls).toContain('head 0');
+      });
+      expect(await reader.head()).toEqual({ status: 'ok', head });
+      await waitOnExecutionContext(ctx);
+      headGate.resolve();
+      await vi.waitFor(() => expect(reads.calls).toContain('list 0'));
+    } finally {
+      headGate.resolve();
+      listGate.resolve();
+      await burst;
+    }
+    const responses = await burst;
+    expect(responses.map(response => response.status)).toEqual(Array(64).fill(200));
+    for (const response of responses) {
+      expect(await response.json()).toMatchObject({ head, jwks: { keys: KEYS } });
+    }
+    expect(reads.calls).toEqual(['head 0', 'head 0', 'list 0']);
+  });
+
+  it.each([
+    ['list', 404],
+    ['bootstrap', 503],
+  ] as const)(
+    'refills a %s immediately after a missing list appears',
+    async (route, missingStatus) => {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+      await serveStsKeySet();
+      const reads = feedReads();
+      let available = false;
+      const env = envOf(
+        {},
+        {
+          head: reads.binding.head,
+          list: (feed, hash) => reads.binding.list(feed, available ? hash : 'A'.repeat(43)),
+        }
+      );
+      const headers = await bearer();
+      const path = route === 'list' ? `/revocation/list/${listHash}` : '/revocation/bootstrap';
+      expect((await get(path, env, headers)).status).toBe(missingStatus);
+      expect(reads.calls.filter(call => call.startsWith('list'))).toEqual(['list 0', 'list 1']);
+
+      available = true;
+      const recovered = await get(path, env, headers);
+      expect(recovered.status).toBe(200);
+      expect(reads.calls.filter(call => call.startsWith('list'))).toEqual([
+        'list 0',
+        'list 1',
+        'list 0',
+      ]);
+    }
+  );
+
+  it('refills a retained HTTPS head when it crosses the freshness limit', async () => {
+    await serveStsKeySet();
+    const lastFreshMs = issuedAt * 1000 + FEED_HEAD_MAX_SERVED_AGE_MS;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(lastFreshMs);
+    const reads = feedReads();
+    const env = envOf({}, reads.binding);
+    const headers = await bearer();
+    const cold = await get('/revocation/head', env, headers);
+    expect(cold.status).toBe(200);
+    expect(await cold.text()).toBe(head);
+    expect(reads.calls).toEqual(['head 0']);
+
+    clock.mockReturnValue(lastFreshMs + 1);
+    issuedAt = Math.floor(Date.now() / 1000);
+    head = makeHead(issuedAt, listHash);
+    const fresh = await get('/revocation/head', env, headers);
+    expect(fresh.status).toBe(200);
+    expect(await fresh.text()).toBe(head);
+    expect(reads.calls).toEqual(['head 0', 'head 0']);
+  });
+
+  it('shares one HTTPS allowance across routes without limiting the Session Sync RPC reader', async () => {
+    const issuer = STS_ISSUERS.production;
+    await serveStsKeySet({ issuer });
+    const reads = feedReads();
+    const { HTTPS_FEED_LIMITER } = poolEnv as { HTTPS_FEED_LIMITER: RateLimit };
+    const limit = vi.fn((input: { key: string }) => HTTPS_FEED_LIMITER.limit(input));
+    const env = envOf(
+      { UTS_ENVIRONMENT: 'production', STS_URL: issuer, HTTPS_FEED_LIMITER: { limit } },
+      reads.binding
+    );
+    const options = { issuer, environment: 'production' } as const;
+    const denied = await get(
+      '/revocation/head',
+      env,
+      await bearer({ ...options, workload: 'web' })
+    );
+    expect(denied.status).toBe(403);
+    expect(limit).not.toHaveBeenCalled();
+
+    const headers = await bearer({ ...options, workload: 'ai-gateway' });
+    const missingList = '/revocation/list/' + 'A'.repeat(43);
+    expect((await get(missingList, env, headers)).status).toBe(404);
+    expect(reads.calls).toEqual(['list 0', 'list 1']);
+    for (const path of ['/revocation/head', '/revocation/bootstrap', missingList]) {
+      const shed = await get(path, env, headers);
+      expect(shed.status).toBe(429);
+      expect(shed.headers.get('Retry-After')).toBe('10');
+      expect(shed.headers.get('Cache-Control')).toBe('no-store');
+    }
+    expect(limit.mock.calls).toEqual(Array.from({ length: 4 }, () => [{ key: 'ai-gateway' }]));
+    expect(reads.calls).toEqual(['list 0', 'list 1']);
+
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'session-sync' } });
+    const reader = new FeedReader(ctx, env);
+    expect(await reader.head()).toEqual({ status: 'ok', head });
+    await waitOnExecutionContext(ctx);
+    expect(reads.calls).toEqual(['list 0', 'list 1', 'head 0']);
+    expect(limit).toHaveBeenCalledTimes(4);
+  });
+
+  it('limits production cache fills separately, leaving cache hits and Session Sync RPC available', async () => {
+    const issuer = STS_ISSUERS.production;
+    await serveStsKeySet({ issuer });
+    const reads = feedReads();
+    const { HTTPS_FEED_UPSTREAM_LIMITER } = poolEnv as { HTTPS_FEED_UPSTREAM_LIMITER: RateLimit };
+    const limit = vi.fn((input: { key: string }) => HTTPS_FEED_UPSTREAM_LIMITER.limit(input));
+    const env = envOf(
+      {
+        UTS_ENVIRONMENT: 'production',
+        STS_URL: issuer,
+        HTTPS_FEED_LIMITER: { limit: async () => ({ success: true }) },
+        HTTPS_FEED_UPSTREAM_LIMITER: { limit },
+      },
+      reads.binding
+    );
+    const headers = await bearer({ issuer, environment: 'production', workload: 'ai-gateway' });
+    expect((await get('/revocation/head', env, headers)).status).toBe(200);
+    expect((await get('/revocation/head', env, headers)).status).toBe(200);
+    expect(limit.mock.calls).toEqual([[{ key: 'feed-reads' }]]);
+
+    const refused = await get('/revocation/bootstrap', env, headers);
+    expect(refused.status).toBe(503);
+    expect(refused.headers.get('Retry-After')).toBe('10');
+    expect(limit.mock.calls).toEqual([[{ key: 'feed-reads' }], [{ key: 'feed-reads' }]]);
+    expect(reads.calls).toEqual(['head 0']);
+
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'session-sync' } });
+    expect(await new FeedReader(ctx, env).list(listHash)).toEqual({
+      status: 'ok',
+      list: new TextEncoder().encode(LIST),
+    });
+    await waitOnExecutionContext(ctx);
+    expect(reads.calls).toEqual(['head 0', 'list 0']);
+    expect(limit).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails closed on missing or failed production cache-fill admission', async () => {
+    const issuer = STS_ISSUERS.production;
+    await serveStsKeySet({ issuer });
+    const reads = feedReads();
+    const headers = await bearer({ issuer, environment: 'production', workload: 'ai-gateway' });
+    const unavailable = {
+      limit: vi.fn(async () => {
+        throw new Error('limiter unavailable');
+      }),
+    };
+    for (const HTTPS_FEED_UPSTREAM_LIMITER of [undefined, unavailable]) {
+      resetFeedFailures();
+      const env = envOf(
+        {
+          UTS_ENVIRONMENT: 'production',
+          STS_URL: issuer,
+          HTTPS_FEED_LIMITER: { limit: async () => ({ success: true }) },
+          HTTPS_FEED_UPSTREAM_LIMITER,
+        },
+        reads.binding
+      );
+      const response = await get('/revocation/head', env, headers);
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('10');
+    }
+    expect(unavailable.limit).toHaveBeenCalledTimes(1);
+    expect(reads.calls).toEqual([]);
+  });
+
+  it('fails closed before the feed on a missing or failed production limiter', async () => {
+    const issuer = STS_ISSUERS.production;
+    await serveStsKeySet({ issuer });
+    const reads = feedReads();
+    const headers = await bearer({ issuer, environment: 'production', workload: 'ai-gateway' });
+    const unavailable = {
+      limit: async () => {
+        throw new Error('limiter unavailable');
+      },
+    };
+    for (const HTTPS_FEED_LIMITER of [undefined, unavailable]) {
+      const env = envOf(
+        { UTS_ENVIRONMENT: 'production', STS_URL: issuer, HTTPS_FEED_LIMITER },
+        reads.binding
+      );
+      const response = await get('/revocation/bootstrap', env, headers);
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('10');
+    }
     expect(reads.calls).toEqual([]);
   });
 });

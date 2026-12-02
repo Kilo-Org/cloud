@@ -18,7 +18,6 @@ import {
   listUtsBulkPartitions,
   pauseUtsBulkDispatch,
   readUtsBulkRun,
-  recordUtsBulkDispatch,
   releaseUtsBulkPartition,
   reserveUtsBulkDispatch,
   settleUtsBulkAccounts,
@@ -100,13 +99,14 @@ export async function runUtsBulkImport(
     owner: UtsBulkOwner,
     claims: readonly UtsBulkClaim[],
     versions: readonly (ImportAuthorityFence | undefined)[],
+    admissions: readonly UtsBulkAdmission[],
     preparedAt: number,
     signal: AbortSignal
   ) {
     const turn = permitQueue.then(async () => {
       while (!signal.aborted && performance.now() - preparedAt < PREPARED_MAX_AGE_MS) {
         const start = performance.now();
-        const result = await reserveUtsBulkDispatch(owner, run, claims, versions);
+        const result = await reserveUtsBulkDispatch(owner, run, claims, versions, admissions);
         if (result.kind === 'granted') {
           return Math.min(start + MAX_PERMIT_RTT_MS, preparedAt + PREPARED_MAX_AGE_MS);
         }
@@ -234,17 +234,28 @@ export async function runUtsBulkImport(
         end++;
       }
       const chunk = wire.slice(offset, end);
-      const chunkClaims = chunk.map(item => item.claim);
-      const versions = chunk.map(item => item.fence);
-      const accounts = chunkClaims.map(claim => ({ app_user_id: claim.userId }));
-      const admissions = chunk.flatMap(item => item.admission ?? []);
-      const body = `{"accounts":[${chunk.map(item => item.encoded).join(',')}]}`;
+      let selected = chunk;
       const delivery = await send(
-        { body, accounts, admissions, preparedUntil: preparedAt + PREPARED_MAX_AGE_MS },
-        signal => permit(owner, chunkClaims, versions, preparedAt, signal),
+        {
+          accounts: chunk.map(({ claim, encoded }) => ({ app_user_id: claim.userId, encoded })),
+          admissions: chunk.flatMap(item => item.admission ?? []),
+          preparedUntil: preparedAt + PREPARED_MAX_AGE_MS,
+        },
+        (signal, admitted) => {
+          if (admitted) selected = admitted.map(index => chunk[index]);
+          return permit(
+            owner,
+            selected.map(item => item.claim),
+            selected.map(item => item.fence),
+            selected.flatMap(item => item.admission ?? []),
+            preparedAt,
+            signal
+          );
+        },
         deadline,
-        () => recordUtsBulkDispatch(owner, run, chunkClaims, versions, admissions)
+        async () => (await readUtsBulkRun(run))?.generation === run.generation
       );
+      if (delivery.kind === 'admission_refused') selected = [];
       // A fence miss on a multi-account chunk retries it one account at a time, so only the
       // failing account defers. A single-account miss is handled below.
       if (delivery.kind === 'fenced' && chunk.length > 1) {
@@ -257,17 +268,38 @@ export async function runUtsBulkImport(
         (delivery.kind === 'unavailable' && delivery.credentialStarted)
       ) {
         counts.dispatch_request_count++;
-        counts.dispatch_bytes += bytes;
+        counts.dispatch_bytes +=
+          selected === chunk
+            ? bytes
+            : selected.reduce(
+                (sum, item, index) => sum + item.bytes + Number(index > 0),
+                ENVELOPE_BYTES
+              );
       }
       const deliveryKey =
         delivery.kind === 'unavailable'
           ? `${delivery.reason}_${delivery.status ?? 'no_status'}`
           : delivery.kind;
       deliveryCounts[deliveryKey] = (deliveryCounts[deliveryKey] ?? 0) + 1;
+      if (selected !== chunk) {
+        const admitted = new Set(selected);
+        for (const item of chunk) {
+          if (admitted.has(item)) continue;
+          decisions.push({
+            claim: item.claim,
+            settlement: {
+              status: 'pending',
+              reason: 'authority_work_pending',
+              retryMs: backoff(item.claim),
+            },
+          });
+        }
+      }
+      if (delivery.kind === 'admission_refused') continue;
       // The authority fence moved after preparation. Defer only this chunk and keep draining
       // independent work, so a repeatedly contended account cannot hold the lane.
       if (delivery.kind === 'fenced') {
-        for (const claim of chunkClaims) {
+        for (const { claim } of selected) {
           decisions.push({
             claim,
             settlement: {
@@ -290,7 +322,7 @@ export async function runUtsBulkImport(
       }
       if (delivery.kind === 'answered') {
         const answers = new Map(delivery.answer.results.map(row => [row.app_user_id, row]));
-        for (const { claim, version, admission } of chunk) {
+        for (const { claim, version, admission } of selected) {
           const answer = answers.get(claim.userId);
           if (!answer) throw new Error('Incomplete Web UTS bulk receipt');
           let settlement: UtsImportSettlement;
@@ -300,11 +332,15 @@ export async function runUtsBulkImport(
               settlement = { status: 'completed', reason: answer.outcome, sourceVersion: version };
               break;
             case 'retry_later':
-              settlement = {
-                status: 'pending',
-                reason: answer.error,
-                retryMs: Math.max(backoff(claim), delivery.retryAfterMs),
-              };
+              settlement =
+                answer.error === 'item_unavailable' && admission
+                  ? needsReconciliation
+                  : {
+                      status: 'pending',
+                      reason:
+                        answer.error === 'item_rolled_back' ? 'item_unavailable' : answer.error,
+                      retryMs: Math.max(backoff(claim), delivery.retryAfterMs),
+                    };
               break;
             case 'refused': {
               const { error } = answer;
@@ -337,7 +373,7 @@ export async function runUtsBulkImport(
         const ambiguous =
           delivery.credentialStarted &&
           (delivery.reason !== 'http_status' || (delivery.status ?? 0) >= 500);
-        for (const { claim, admission } of chunk)
+        for (const { claim, admission } of selected)
           decisions.push({
             claim,
             settlement:
@@ -360,7 +396,7 @@ export async function runUtsBulkImport(
                   },
           });
       } else {
-        for (const claim of chunkClaims) decisions.push({ claim, settlement: workBudget });
+        for (const { claim } of selected) decisions.push({ claim, settlement: workBudget });
         continueWork = false;
       }
       if (!continueWork || deadline.aborted) {

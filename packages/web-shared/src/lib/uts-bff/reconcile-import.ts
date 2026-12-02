@@ -4,6 +4,7 @@ import { uts_account_import_outbox as outbox } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { readUtsImportReceipt } from './account-operator';
 import { encodeUtsBulkDispatch, hasUtsBulkDispatch } from './account-import-outbox';
+import { readLockedImportVersions } from './web-authority-admission';
 
 export async function reconcileUtsBulkImport(subject: string) {
   // A crashed sender leaves the marker on a pending row. Wait out its claim window in either
@@ -26,23 +27,32 @@ export async function reconcileUtsBulkImport(subject: string) {
     return { outcome: 'mismatch' } as const;
   }
 
-  const outcome = receipt?.applied ? 'completed' : 'requeued';
-  const { rowCount } = await db
-    .update(outbox)
-    .set({
-      status: outcome === 'completed' ? 'completed' : 'pending',
-      last_outcome: outcome === 'completed' ? 'reconciled' : 'reconciled_retry',
-      available_at: sql`clock_timestamp()`,
-      claim_id: null,
-      signaled_during_claim: false,
-    })
-    .where(
-      and(
-        parked,
-        eq(outbox.subject_key, row.key),
-        eq(outbox.last_outcome, row.record),
-        eq(outbox.attempts, row.attempts)
-      )
-    );
-  return { outcome: rowCount === 1 ? outcome : ('changed' as const) };
+  return db.transaction(async tx => {
+    const advanced =
+      receipt?.applied &&
+      ((await readLockedImportVersions(tx, [subject])).get(subject) ?? 0) > receipt.sourceVersion;
+    const completed = receipt?.applied && !advanced;
+    const { rowCount } = await tx
+      .update(outbox)
+      .set({
+        status: completed ? 'completed' : 'pending',
+        last_outcome: completed
+          ? 'reconciled'
+          : advanced
+            ? 'authority_version_advanced'
+            : 'reconciled_retry',
+        available_at: sql`clock_timestamp()`,
+        claim_id: null,
+        signaled_during_claim: false,
+      })
+      .where(
+        and(
+          parked,
+          eq(outbox.subject_key, row.key),
+          eq(outbox.last_outcome, row.record),
+          eq(outbox.attempts, row.attempts)
+        )
+      );
+    return { outcome: rowCount !== 1 ? 'changed' : completed ? 'completed' : 'requeued' } as const;
+  });
 }

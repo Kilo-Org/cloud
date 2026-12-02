@@ -6,7 +6,11 @@ import {
 } from '@/tests/helpers/admin-network.helper';
 import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
-import { admin_action_audit_logs, uts_account_import_outbox as outbox } from '@kilocode/db/schema';
+import {
+  admin_action_audit_logs,
+  uts_account_import_outbox as outbox,
+  uts_web_authority_versions as versions,
+} from '@kilocode/db/schema';
 import {
   setAdminAccessSinkForTest,
   type AdminAccessEvent,
@@ -201,6 +205,18 @@ it('reconciles parked work only through an authenticated operator and reports co
         { status: 'completed', last_outcome: 'reconciled', claim_id: null },
       ]);
 
+      await db.update(outbox).set(parked).where(subject);
+      fetch.mockImplementationOnce(async () => {
+        await db
+          .insert(versions)
+          .values({ stream: 'user', subject: userId, source_version: receipt.sourceVersion + 1 });
+        return Response.json({ kind: 'present', receipt });
+      });
+      await expect(reconcile()).resolves.toEqual({ outcome: 'requeued' });
+      expect(await db.select().from(outbox).where(subject)).toMatchObject([
+        { status: 'pending', last_outcome: 'authority_version_advanced' },
+      ]);
+
       await db
         .update(outbox)
         .set({ ...parked, status: 'pending', claim_id: randomUUID(), signaled_during_claim: true })
@@ -219,5 +235,6 @@ it('reconciles parked work only through an authenticated operator and reports co
   } finally {
     fetch.mockRestore();
     await db.delete(outbox).where(subject);
+    await db.delete(versions).where(eq(versions.subject, userId));
   }
 });

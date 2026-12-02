@@ -129,7 +129,7 @@ export type ImportResult =
   | AccountImportAnswer
   | { outcome: 'invalid_request' }
   | { outcome: 'not_ready' }
-  | { outcome: 'unavailable'; retryAfterSeconds: number };
+  | { outcome: 'unavailable'; retryAfterSeconds: number; rolledBack?: boolean };
 
 /** Seconds an import waits for the SSO sync it needs. */
 export const SSO_SYNC_RETRY_SECONDS = 60;
@@ -220,7 +220,16 @@ export async function runAccountImport(
     const failure = storeFailure(error, 'accounts.import');
     return failure.kind === 'invalid_request'
       ? { outcome: 'invalid_request' }
-      : { outcome: 'unavailable', retryAfterSeconds: failure.retryAfterSeconds };
+      : {
+          outcome: 'unavailable',
+          retryAfterSeconds: failure.retryAfterSeconds,
+          rolledBack:
+            error instanceof IdentityStoreError &&
+            (error.sqlState === '40001' ||
+              error.sqlState === '40P01' ||
+              error.sqlState === '55P03' ||
+              error.sqlState === '57014'),
+        };
   }
 }
 

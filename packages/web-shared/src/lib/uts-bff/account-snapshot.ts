@@ -86,6 +86,7 @@ export type AccountSnapshotRefusal =
         | 'mailbox_proof_pending'
         | 'mailbox_proof_correction_pending'
         | 'authority_not_enrolled'
+        | 'authority_creation_not_finalized'
         | 'authority_work_pending'
         | 'too_many_identities'
         | 'invalid_snapshot_contract'
@@ -400,7 +401,11 @@ async function readSnapshotUsers(
     if (held && (!authority?.epoch || authority.pending)) {
       results.set(user.id, {
         outcome: 'unsupported_snapshot',
-        reason: authority?.epoch ? 'authority_work_pending' : 'authority_not_enrolled',
+        reason: authority?.epoch
+          ? 'authority_work_pending'
+          : authority?.held
+            ? 'authority_creation_not_finalized'
+            : 'authority_not_enrolled',
       });
       continue;
     }

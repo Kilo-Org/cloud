@@ -17,6 +17,7 @@ const HTTP_BUDGET_MS = 15_000;
 export type UtsBulkDelivery =
   | { kind: 'not_started' }
   | { kind: 'fenced' }
+  | { kind: 'admission_refused' }
   | { kind: 'answered'; answer: AccountImportBatchAnswer; retryAfterMs: number }
   | {
       kind: 'unavailable';
@@ -41,14 +42,16 @@ export type UtsBulkAdmission = {
 
 export type UtsBulkSend = (
   request: {
-    body: string;
-    accounts: ReadonlyArray<{ app_user_id: string }>;
+    accounts: ReadonlyArray<{ app_user_id: string; encoded: string }>;
     admissions?: readonly UtsBulkAdmission[];
     preparedUntil: number;
   },
-  beforeStart: (deadline: AbortSignal) => Promise<number | null | 'fence'>,
+  beforeStart: (
+    deadline: AbortSignal,
+    admitted?: readonly number[]
+  ) => Promise<number | null | 'fence'>,
   deadline: AbortSignal,
-  confirm?: () => Promise<boolean>
+  canReserve?: () => Promise<boolean>
 ) => Promise<UtsBulkDelivery>;
 
 function retryAfterMs(value: string | null): number {
@@ -101,16 +104,26 @@ export function createUtsBulkImportTransport({
 }): UtsBulkSend {
   const url = new URL(UTS_ACCOUNT_IMPORT_BATCH_PATH, issuer);
   const admissionUrl = new URL(UTS_AUTHORITY_IMPORT_ADMISSION_PATH, issuer);
-  return async ({ body, accounts, admissions, preparedUntil }, beforeStart, budget, confirm) => {
+  return async ({ accounts, admissions, preparedUntil }, beforeStart, budget, canReserve) => {
     if (
       accounts.length === 0 ||
       accounts.length > ACCOUNT_IMPORT_BATCH_MAX_ACCOUNTS ||
       new Set(accounts.map(account => account.app_user_id)).size !== accounts.length
     )
       throw new Error('Invalid Web UTS bulk dispatch count');
-    if (Buffer.byteLength(body) > ACCOUNT_IMPORT_BATCH_MAX_BYTES) {
+    const bytes = accounts.reduce(
+      (total, account, index) => total + Buffer.byteLength(account.encoded) + Number(index > 0),
+      '{"accounts":[]}'.length
+    );
+    if (bytes > ACCOUNT_IMPORT_BATCH_MAX_BYTES) {
       throw new Error('Invalid Web UTS bulk dispatch size');
     }
+    if (
+      admissions?.length &&
+      (admissions.length !== accounts.length ||
+        admissions.some((ref, i) => ref.subject !== accounts[i].app_user_id))
+    )
+      throw new Error('Invalid Web UTS admission subjects');
 
     let token: string;
     const mintDeadline = AbortSignal.any([budget, AbortSignal.timeout(HTTP_BUDGET_MS)]);
@@ -138,15 +151,11 @@ export function createUtsBulkImportTransport({
     }
 
     const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
-    // The reservation is paced and fenced like the credential body: a committed stop or a
-    // changed Web fence must not write it. The receiver still binds the import to the exact
-    // snapshot digest, so a later change cannot import a different snapshot.
-    if (budget.aborted) return { kind: 'not_started' };
-    const allowedUntil = await beforeStart(budget);
-    if (allowedUntil === 'fence') return { kind: 'fenced' };
-    if (allowedUntil === null || budget.aborted || performance.now() > allowedUntil)
-      return { kind: 'not_started' };
+    if (budget.aborted || performance.now() >= preparedUntil) return { kind: 'not_started' };
+    let admitted: number[] | undefined;
     if (admissions?.length) {
+      if (canReserve && !(await canReserve())) return { kind: 'not_started' };
+      if (budget.aborted || performance.now() >= preparedUntil) return { kind: 'not_started' };
       const signal = AbortSignal.any([budget, AbortSignal.timeout(HTTP_BUDGET_MS)]);
       try {
         const response = await fetchImpl(admissionUrl, {
@@ -191,6 +200,11 @@ export function createUtsBulkImportTransport({
             retryAfterMs: delay,
           };
         }
+        if (receipt.results.some(result => result.outcome !== 'admitted')) {
+          admitted = receipt.results.flatMap((result, index) =>
+            result.outcome === 'admitted' ? [index] : []
+          );
+        }
       } catch (error) {
         const reason =
           !signal.aborted || error !== signal.reason
@@ -208,15 +222,17 @@ export function createUtsBulkImportTransport({
       }
     }
 
-    // Gate exceptions deliberately propagate (they are database failures, not receiver errors).
-    // A stop or ownership change can commit while the admission response is in flight. Recheck
-    // everything that does not charge the pacing budget immediately before the credential POST.
+    if (admitted?.length === 0) return { kind: 'admission_refused' };
+    const selected = admitted ? admitted.map(index => accounts[index]) : accounts;
+    const credentialBody = `{"accounts":[${selected.map(item => item.encoded).join(',')}]}`;
     if (budget.aborted || performance.now() >= preparedUntil) return { kind: 'not_started' };
-    if (confirm && !(await confirm())) return { kind: 'fenced' };
+    const allowedUntil = await beforeStart(budget, admitted);
+    if (allowedUntil === 'fence') return { kind: 'fenced' };
+    if (allowedUntil === null) return { kind: 'not_started' };
     const request = {
       method: 'POST',
       headers,
-      body,
+      body: credentialBody,
       redirect: 'error' as const,
     };
     // Use a fresh network budget after pacing, rather than expiring a request before it starts.
@@ -225,12 +241,13 @@ export function createUtsBulkImportTransport({
     let status: number | null = null;
     let delay = 0;
     try {
-      if (signal.aborted || performance.now() >= preparedUntil) return { kind: 'not_started' };
+      if (signal.aborted || performance.now() >= Math.min(preparedUntil, allowedUntil))
+        return { kind: 'not_started' };
       const response = await fetchImpl(url, { ...request, signal });
       status = response.status;
       delay = retryAfterMs(response.headers.get('Retry-After'));
       if (status === 200) {
-        const answer = validateAccountImportBatchAnswer(accounts, await readReply(response));
+        const answer = validateAccountImportBatchAnswer(selected, await readReply(response));
         if (answer !== undefined) return { kind: 'answered', answer, retryAfterMs: delay };
         return {
           kind: 'unavailable',

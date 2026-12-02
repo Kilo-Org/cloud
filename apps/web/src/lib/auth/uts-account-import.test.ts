@@ -543,7 +543,7 @@ it.each([false, true])(
             send,
             AbortSignal.timeout(2000)
           )
-        ).toMatchObject({ refusals: { mailbox_proof_correction_pending: 1 } });
+        ).toMatchObject({ claimed_count: 0, refusals: {} });
         expect(send).not.toHaveBeenCalled();
       }
       expect(

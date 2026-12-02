@@ -19,7 +19,7 @@ import {
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { IdentityStore } from '../../src/db/client';
+import { IdentityStore, IdentityStoreError } from '../../src/db/client';
 import type { Env, UtsConfig } from '../../src/env';
 import { deployedStsCallers, resetStsCallerVerifier } from '../../src/sts-callers';
 import { BULK_HEARTBEAT_PATH, bulkReadinessDeps } from '../../src/subjects/bulk-readiness';
@@ -327,6 +327,46 @@ it('requires a scoped Web signature, current mailbox/heartbeat qualification and
     },
   });
   expect(await present([item])).toEqual([]);
+});
+it('reports an unknown outcome when the connection fails after the import committed', async () => {
+  await pulse();
+  const [account] = await admitted([snapshot()]);
+  const receiver = bulkReadinessDeps(cohortEnvironment([account]), config, context, continuity);
+  if (!receiver) throw new Error('Missing fixture receiver');
+  const bulk: typeof receiver = {
+    ...receiver,
+    withBatch(signal, work) {
+      return receiver.withBatch(signal, connected =>
+        work({
+          ...connected,
+          subjects: fn =>
+            connected.subjects(async store => {
+              await fn(store);
+              throw new IdentityStoreError('retryable', {
+                sqlState: undefined,
+                constraint: undefined,
+                table: undefined,
+                systemCode: 'ECONNRESET',
+              });
+            }),
+        })
+      );
+    },
+  };
+  expect(
+    await route(
+      await signedBody(path, JSON.stringify({ accounts: [account] }), UTS_ACCOUNT_IMPORT_SCOPE),
+      { ...deps, bulk }
+    )
+  ).toMatchObject({
+    status: 200,
+    body: {
+      results: [
+        { app_user_id: account.app_user_id, outcome: 'retry_later', error: 'item_unavailable' },
+      ],
+    },
+  });
+  expect(await present([account])).toEqual([account.app_user_id]);
 });
 
 it('serves a full-width import receipt to Web and distinguishes a missing record from a disabled route', async () => {
@@ -668,7 +708,7 @@ it('observes a hold prepared after the first commit, then refuses the retired pr
     body: {
       results: [
         { app_user_id: first.app_user_id, account_id: first.app_user_id, outcome: 'imported' },
-        { app_user_id: held.app_user_id, outcome: 'retry_later', error: 'item_unavailable' },
+        { app_user_id: held.app_user_id, outcome: 'retry_later', error: 'item_rolled_back' },
         { app_user_id: last.app_user_id, account_id: last.app_user_id, outcome: 'imported' },
       ],
     },

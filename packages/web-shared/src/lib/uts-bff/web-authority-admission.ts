@@ -37,6 +37,7 @@ export function webAuthorityAdmissionEnabled(
 export type AuthorityVersion = {
   version: number;
   deleted: boolean;
+  held: boolean;
   epoch: string | null;
   pending: boolean;
 };
@@ -47,6 +48,7 @@ export async function readWebAuthorityAdmission(tx: DrizzleTransaction, ids: rea
       subject: versions.subject,
       version: versions.source_version,
       deleted: versions.deleted,
+      held: versions.hold_required,
       epoch: sql<
         string | null
       >`CASE WHEN ${versions.hold_required} THEN ${versions.enrolled_epoch} END`,

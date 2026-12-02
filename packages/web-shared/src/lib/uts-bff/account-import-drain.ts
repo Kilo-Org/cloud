@@ -1,7 +1,6 @@
 import 'server-only';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { AccountImportDelivery, AccountImportRequest } from '@kilocode/uts-contracts';
-import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { UtsImportScope } from './account-import-config';
 import {
   acquireUtsImportDrain,
@@ -16,7 +15,7 @@ import {
 import { createUtsImportContinuityReader } from './account-import-provider-registration';
 import { isDeferredUtsImportSource, type SourceRefusal } from './account-import-source';
 import { loadUtsAccountSnapshot } from './account-snapshot';
-import { holdsMatchImportVersions, webAuthorityAdmissionEnabled } from './web-authority-admission';
+import { webAuthorityHoldEnabled } from './web-authority-hold';
 
 const MAX_BATCH = 300;
 const MIN_RETRY_MS = 30_000;
@@ -112,7 +111,8 @@ export async function drainUtsAccounts(
     readmitted_count: 0,
   };
   const refusals: Partial<Record<Refusal, number>> = {};
-  const leaseId = deadline.aborted ? null : await acquireUtsImportDrain();
+  const leaseId =
+    deadline.aborted || webAuthorityHoldEnabled() ? null : await acquireUtsImportDrain();
   if (leaseId !== null) {
     try {
       while (!deadline.aborted && counts.claimed_count < MAX_BATCH) {
@@ -151,22 +151,12 @@ export async function drainUtsAccounts(
         } else if (deadline.aborted) {
           decision = { settlement: { status: 'pending', reason: 'work_budget', retryMs: 0 } };
         } else {
-          const { fence, snapshot } = source;
-          if (
-            webAuthorityAdmissionEnabled() &&
-            (!fence || !(await db.transaction(tx => holdsMatchImportVersions(tx, [fence]))))
-          ) {
-            decision = {
-              settlement: { status: 'pending', reason: 'authority_work_pending', retryMs: backoff },
-              refusal: 'authority_work_pending',
-            };
-          } else {
-            decision = decideDelivery(
-              await send(snapshot, deadline),
-              backoff,
-              snapshot.source_version
-            );
-          }
+          const { snapshot } = source;
+          decision = decideDelivery(
+            await send(snapshot, deadline),
+            backoff,
+            snapshot.source_version
+          );
         }
 
         const cooldownMs = decision.pauseMs ?? UTS_IMPORT_SPACING_MS;

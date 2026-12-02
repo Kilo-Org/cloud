@@ -3,8 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { createUtsBulkImportTransport } from './account-import-bulk-transport';
 
 const issuer = 'http://127.0.0.1:1';
-const accounts = [{ app_user_id: 'fixture' }, { app_user_id: 'fixture-peer' }];
-const wire = { accounts, body: JSON.stringify({ accounts }), preparedUntil: Infinity };
+const accounts = ['fixture', 'fixture-peer'].map(app_user_id => ({
+  app_user_id,
+  encoded: JSON.stringify({ app_user_id }),
+}));
+const wire = { accounts, preparedUntil: Infinity };
 const deadline = AbortSignal.timeout(10_000);
 const allowed = async () => performance.now() + 500;
 
@@ -15,7 +18,10 @@ it('rejects an oversized UTF-8 request before minting or dispatching', async () 
   const send = createUtsBulkImportTransport({ issuer, mint, fetchImpl });
   await expect(
     send(
-      { ...wire, body: 'é'.repeat(ACCOUNT_IMPORT_BATCH_MAX_BYTES / 2 + 1) },
+      {
+        ...wire,
+        accounts: [{ ...accounts[0], encoded: 'é'.repeat(ACCOUNT_IMPORT_BATCH_MAX_BYTES / 2 + 1) }],
+      },
       beforeStart,
       deadline
     )
@@ -83,7 +89,7 @@ it('does not send credentials when the final confirmation refuses', async () => 
     Response.json({ results: admissions.map(ref => ({ ...ref, outcome: 'admitted' })) })
   );
   const send = createUtsBulkImportTransport({ issuer, mint: async () => 'fixture', fetchImpl });
-  expect(await send({ ...wire, admissions }, allowed, deadline, async () => false)).toEqual({
+  expect(await send({ ...wire, admissions }, async () => 'fence', deadline)).toEqual({
     kind: 'fenced',
   });
   expect(fetchImpl).toHaveBeenCalledTimes(1);
@@ -96,10 +102,10 @@ it('discards a snapshot that expires during final confirmation', async () => {
     const send = createUtsBulkImportTransport({ issuer, mint: async () => 'fixture', fetchImpl });
     const confirm = jest.fn(async () => {
       jest.advanceTimersByTime(1);
-      return true;
+      return performance.now() + 500;
     });
     await expect(
-      send({ ...wire, preparedUntil: performance.now() + 1 }, allowed, deadline, confirm)
+      send({ ...wire, preparedUntil: performance.now() + 1 }, confirm, deadline)
     ).resolves.toEqual({ kind: 'not_started' });
     expect(confirm).toHaveBeenCalledTimes(1);
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -108,7 +114,7 @@ it('discards a snapshot that expires during final confirmation', async () => {
   }
 });
 
-it('does not write an admission after the paced permit is refused', async () => {
+it('does not write an admission when the run is closed', async () => {
   const admissions = accounts.map(({ app_user_id }) => ({
     epoch: randomUUID(),
     subject: app_user_id,
@@ -117,7 +123,7 @@ it('does not write an admission after the paced permit is refused', async () => 
   }));
   const fetchImpl = jest.fn();
   const send = createUtsBulkImportTransport({ issuer, mint: async () => 'fixture', fetchImpl });
-  expect(await send({ ...wire, admissions }, async () => null, deadline)).toEqual({
+  expect(await send({ ...wire, admissions }, allowed, deadline, async () => false)).toEqual({
     kind: 'not_started',
   });
   expect(fetchImpl).not.toHaveBeenCalled();
@@ -146,6 +152,6 @@ it('does not dispatch snapshots if an admission receipt names different evidence
     credentialStarted: false,
     reason: 'invalid_receipt',
   });
-  expect(beforeStart).toHaveBeenCalledTimes(1);
+  expect(beforeStart).not.toHaveBeenCalled();
   expect(fetchImpl).toHaveBeenCalledTimes(1);
 });

@@ -44,6 +44,7 @@ import {
 } from './account-import-bulk-state';
 import { createUtsBulkImportTransport } from './account-import-bulk-transport';
 import { keyUtsImportSubjects } from './account-import-key';
+import { drainUtsAccounts } from './account-import-drain';
 import { admitUtsImportPage, scrubUtsAccountImport } from './account-import-outbox';
 import { createUtsImportContinuityReader } from './account-import-provider-registration';
 import type { UtsBulkSend } from './account-import-bulk-transport';
@@ -683,7 +684,7 @@ it('finalizes empty bootstrap evidence only after the Web enrollment is committe
       .select()
       .from(authorityVersions)
       .where(eq(authorityVersions.subject, ids[0]));
-    return committed?.hold_required === true && committed.enrolled_epoch === epoch;
+    return committed?.hold_required === true && committed.enrolled_epoch === null;
   });
   const options = { epoch, subject: ids[0], signal: deadline(), kind: 'bootstrap' as const };
   expect(
@@ -701,6 +702,9 @@ it('finalizes empty bootstrap evidence only after the Web enrollment is committe
   expect(finalize).not.toHaveBeenCalled();
   expect(await enrollWebAuthority({ ...options, confirm: async () => finalize })).toBe(true);
   expect(finalize).toHaveBeenCalledTimes(1);
+  expect(
+    await db.select().from(authorityVersions).where(eq(authorityVersions.subject, ids[0]))
+  ).toMatchObject([{ enrolled_epoch: epoch }]);
 });
 
 it('submits the exact Web-enrolled snapshot it reserved over HTTP', async () => {
@@ -937,9 +941,35 @@ it('establishes the canonical initial version for a rowless legacy checkpoint', 
     .where(eq(authorityVersions.subject, ids[0]));
   expect(row).toMatchObject({
     source_version: Math.max(Date.parse(user.updatedAt), 1),
-    enrolled_epoch: epoch,
+    enrolled_epoch: null,
     hold_required: true,
   });
+});
+
+it('does not queue an existing checkpoint-only account for creation', async () => {
+  const restore = enableAdmission();
+  try {
+    expect(
+      await enrollWebAuthority({
+        epoch: randomUUID(),
+        subject: ids[0],
+        kind: 'checkpoint',
+        signal: deadline(),
+        confirm: async () => true,
+      })
+    ).toBe(true);
+    const keys = await keyUtsImportSubjects([ids[0]]);
+    expect(await db.transaction(tx => admitUtsImportPage(tx, keys))).toBe(0);
+    await setUtsBulkImportMode({ ...live, startsPerSecond: 500 });
+    const send = jest.fn();
+    expect(await runUtsBulkImport(live, send, deadline())).toMatchObject({
+      refusals: { authority_creation_not_finalized: 1 },
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(await db.select().from(outbox).where(eq(outbox.user_id, ids[0]))).toEqual([]);
+  } finally {
+    restore.restore();
+  }
 });
 
 it('attests a child-only membership without the parent policy row', async () => {
@@ -1010,7 +1040,118 @@ async function prepareEnrolledBulk() {
   return epoch;
 }
 
-it.each(['lost_reply', 'stale'] as const)(
+it.each([false, true])(
+  'spends pacing only for admitted credentials (all refused: %s)',
+  async allRefused => {
+    const restore = enableAdmission();
+    const [first, peer] = ids;
+    try {
+      const epoch = await prepareEnrolledBulk();
+      await db.insert(authorityVersions).values({
+        stream: 'user',
+        subject: peer,
+        source_version: 7,
+        hold_required: true,
+        enrolled_epoch: epoch,
+      });
+      const subjects = await keyUtsImportSubjects([peer]);
+      await db.transaction(tx => admitUtsImportPage(tx, subjects));
+      const empty = new Date(0);
+      await db.update(pacing).set({ next_dispatch_at: empty }).where(eq(pacing.singleton, true));
+      const credentialStarts: {
+        ids: string[];
+        bytes: number;
+        records: (string | null)[];
+        paced: boolean;
+      }[] = [];
+      const reservationClock: Date[] = [];
+      const send = createUtsBulkImportTransport({
+        issuer: 'http://127.0.0.1:1',
+        mint: async () => 'fixture',
+        fetchImpl: async (url, init) => {
+          if (!(url instanceof URL) || typeof init?.body !== 'string')
+            throw new Error('Invalid fixture request');
+          const [pace] = await db.select({ next: pacing.next_dispatch_at }).from(pacing);
+          if (url.pathname === UTS_AUTHORITY_IMPORT_ADMISSION_PATH) {
+            reservationClock.push(pace.next);
+            const { admissions } = AuthorityImportAdmissionRequestSchema.parse(
+              JSON.parse(init.body)
+            );
+            return Response.json({
+              results: admissions.map(ref => ({
+                ...ref,
+                outcome: !allRefused && ref.subject === peer ? 'admitted' : 'refused',
+              })),
+            });
+          }
+          const { accounts } = AccountImportBatchRequestSchema.parse(JSON.parse(init.body));
+          const rows = await db
+            .select({ record: outbox.last_outcome })
+            .from(outbox)
+            .where(inArray(outbox.user_id, [first, peer]))
+            .orderBy(outbox.user_id);
+          credentialStarts.push({
+            ids: accounts.map(item => item.app_user_id),
+            bytes: Buffer.byteLength(init.body),
+            records: rows.map(row => row.record),
+            paced: pace.next > empty,
+          });
+          return Response.json({
+            results: accounts.map(item => ({
+              app_user_id: item.app_user_id,
+              account_id: item.app_user_id,
+              outcome: 'imported',
+            })),
+          });
+        },
+      });
+      const result = await runUtsBulkImport(live, send, deadline());
+      expect(reservationClock).toEqual([empty]);
+      expect(result).toMatchObject({
+        dispatch_request_count: allRefused ? 0 : 1,
+        completed_count: allRefused ? 0 : 1,
+      });
+      if (allRefused) {
+        expect(credentialStarts).toEqual([]);
+        expect(await db.select({ next: pacing.next_dispatch_at }).from(pacing)).toEqual([
+          { next: empty },
+        ]);
+      } else {
+        expect(credentialStarts).toEqual([
+          {
+            ids: [peer],
+            bytes: expect.any(Number),
+            records: [null, expect.stringMatching(/^dispatch:/)],
+            paced: true,
+          },
+        ]);
+        expect(result).toMatchObject({ dispatch_bytes: credentialStarts[0].bytes });
+      }
+      expect(await db.select().from(outbox).where(eq(outbox.user_id, first))).toMatchObject([
+        { status: 'pending', last_outcome: 'authority_work_pending' },
+      ]);
+    } finally {
+      restore.restore();
+    }
+  }
+);
+
+it('leaves eligible work untouched when a single drain is called in held mode', async () => {
+  const restore = enableAdmission();
+  try {
+    await prepareEnrolledBulk();
+    const send = jest.fn();
+    expect(await drainUtsAccounts(live, send, deadline())).toMatchObject({ claimed_count: 0 });
+    expect(send).not.toHaveBeenCalled();
+    expect(await db.select().from(outbox).where(eq(outbox.user_id, ids[0]))).toMatchObject([
+      { status: 'pending', attempts: 0 },
+    ]);
+  } finally {
+    restore.restore();
+  }
+});
+
+it.each(['lost_reply', 'stale', 'item_unavailable'] as const)(
   'preserves the snapshot sent on %s without sending a later digest',
   async outcome => {
     const restore = enableAdmission();
@@ -1040,7 +1181,11 @@ it.each(['lost_reply', 'stale'] as const)(
           .where(eq(passkeyCredentials.kilo_user_id, ids[0]));
         if (outcome === 'lost_reply') throw new Error('response lost');
         return Response.json({
-          results: [{ app_user_id: ids[0], outcome: 'refused', error: 'stale' }],
+          results: [
+            outcome === 'stale'
+              ? { app_user_id: ids[0], outcome: 'refused', error: 'stale' }
+              : { app_user_id: ids[0], outcome: 'retry_later', error: 'item_unavailable' },
+          ],
         });
       });
       const fetchImpl: typeof fetch = async (url, init) => {
@@ -1276,7 +1421,7 @@ it('dispatches a fresh primary reread after continuity qualification outlives th
     const send: UtsBulkSend = async ({ accounts }, beforeStart, signal) => {
       const allowed = await beforeStart(signal);
       if (allowed === null) return { kind: 'not_started' };
-      expect(accounts).toEqual([{ app_user_id: ids[0] }]);
+      expect(accounts.map(account => account.app_user_id)).toEqual([ids[0]]);
       stop.abort();
       return {
         kind: 'answered',

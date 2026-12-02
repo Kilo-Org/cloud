@@ -19,6 +19,10 @@ This revision does not register a Vercel schedule. Add the `GET /api/cron/uts-ac
 
 Pause dispatch first, then pause the scan or other producers. An in-flight send may still settle. Existing rows and cursors survive; do not clear either to restart a run. Clear neither the completed nor the deletion fences for replay. An eligibility refusal leaves the entire account on Web and allows a new authenticated source signal. A conflict must be investigated; never retry it by changing an account's identity or dropping a method.
 
+When Web authority holds are enabled, the cron's single-account drain is disabled. The batch sender sends credentials only for accounts the receiver admits. A checkpoint for an account already in UTS is not permission to create it again; new-account import requires a finalized bootstrap.
+
+For `needs_reconciliation`, use the Web superadmin procedure `admin.utsAccount.reconcileBulkImport` with the account ID after its claim window expires. A matching applied receipt completes the import unless the Web authority version advanced, in which case the procedure requeues it. A different applied receipt or an unavailable receiver leaves the work parked. Do not replace or send the snapshot manually.
+
 An unresolved provider receipt defers export from the primary. If its observation deadline passes without a usable assertion, import cannot reuse that method’s older mailbox proof. When receipts overlap within the bounded provider window, a withdrawal wins over an affirmative assertion; a later unambiguous observation can restore eligibility. Neither action removes the sign-in method. Enable proof recording or lazy import only after paired mailbox correction is qualified for a previous proof that already reached UTS.
 
 An untagged or non-production callback does not prove the mailbox for a production import, even when provider continuity approvals are off. If no independent method verifies the same primary address, `mailbox_proof_refresh_required` keeps the account on Web until a fresh authenticated observation can admit it. A temporary registration readback outage does not advance the scan page or settle a queued import.

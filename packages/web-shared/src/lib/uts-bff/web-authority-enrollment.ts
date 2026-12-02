@@ -37,6 +37,7 @@ import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { webAuthorityHoldEnabled } from './web-authority-hold';
+import { enqueueUtsAccountImport } from './account-import-outbox';
 
 export type EnrollmentKind = 'bootstrap' | 'checkpoint';
 type Evidence = Pick<
@@ -261,7 +262,7 @@ export async function enrollWebAuthority({ epoch, subject, kind, signal, confirm
       return false;
     const result = await tx
       .update(versions)
-      .set({ hold_required: true, enrolled_epoch: epoch })
+      .set({ hold_required: true, enrolled_epoch: null })
       .where(
         and(
           subjectVersion(subject),
@@ -284,8 +285,24 @@ export async function enrollWebAuthority({ epoch, subject, kind, signal, confirm
     }
     return true;
   });
-  // The receiver must not finalize a bootstrap before the Web enrollment commits.
-  return enrolled && (typeof confirmed !== 'function' || (await confirmed()));
+  if (!enrolled || kind === 'checkpoint') return enrolled;
+  if (typeof confirmed !== 'function' || !(await confirmed())) return false;
+  return db.transaction(async tx => {
+    if ((await readMailbox(tx, subject, true)) !== before.email) return false;
+    const { rowCount } = await tx
+      .update(versions)
+      .set({ enrolled_epoch: epoch })
+      .where(
+        and(
+          subjectVersion(subject),
+          eq(versions.source_version, before.sourceVersion),
+          eq(versions.deleted, false)
+        )
+      );
+    if (rowCount !== 1) return false;
+    await enqueueUtsAccountImport(subject, tx);
+    return true;
+  });
 }
 
 export function webAuthorityEnrollmentCohort() {

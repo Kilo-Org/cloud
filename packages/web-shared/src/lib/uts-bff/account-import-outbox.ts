@@ -1,10 +1,11 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
-import { and, eq, exists, inArray, isNotNull, not, sql } from 'drizzle-orm';
+import { and, eq, exists, inArray, isNotNull, isNull, not, notExists, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   uts_account_import_drain_state as drainState,
   uts_account_import_outbox as outbox,
+  uts_web_authority_versions as versions,
 } from '@kilocode/db/schema';
 import { goneOrDeletingBlockedReasonSql } from '@kilocode/db/user-soft-delete';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -12,7 +13,7 @@ import type { AccountImportAnswer } from '@kilocode/uts-contracts';
 import { isUtsAccountImportScrubEnabled, type UtsImportScope } from './account-import-config';
 import { keyUtsImportSubjects, type UtsImportSubject } from './account-import-key';
 import type { DeferredUtsImportSource, SourceRefusal } from './account-import-source';
-import { readLockedImportVersions } from './web-authority-admission';
+import { readLockedImportVersions, webAuthorityAdmissionEnabled } from './web-authority-admission';
 
 const pending = sql`${outbox.status} = 'pending'`;
 const refused = sql`${outbox.status} = 'refused'`;
@@ -92,7 +93,22 @@ export async function admitUtsImportPage(
           kilocode_users.id,
           subjects.map(subject => subject.user_id)
         ),
-        sql`NOT COALESCE(${goneOrDeletingBlockedReasonSql(kilocode_users.blocked_reason)}, false)`
+        sql`NOT COALESCE(${goneOrDeletingBlockedReasonSql(kilocode_users.blocked_reason)}, false)`,
+        webAuthorityAdmissionEnabled()
+          ? notExists(
+              tx
+                .select({ subject: versions.subject })
+                .from(versions)
+                .where(
+                  and(
+                    eq(versions.stream, 'user'),
+                    eq(versions.subject, kilocode_users.id),
+                    eq(versions.hold_required, true),
+                    isNull(versions.enrolled_epoch)
+                  )
+                )
+            )
+          : undefined
       )
     )
     .orderBy(kilocode_users.id)

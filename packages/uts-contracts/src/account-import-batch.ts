@@ -23,7 +23,10 @@ const [imported, alreadyImported, retry, refused] = AccountImportAnswerSchema.op
 const AccountImportBatchItemSchema = z.discriminatedUnion('outcome', [
   imported.extend({ app_user_id: appUserId }),
   alreadyImported.extend({ app_user_id: appUserId }),
-  retry.extend({ app_user_id: appUserId }),
+  retry.extend({
+    app_user_id: appUserId,
+    error: retry.shape.error.or(z.literal('item_rolled_back')),
+  }),
   refused.extend({ app_user_id: appUserId }),
 ]);
 

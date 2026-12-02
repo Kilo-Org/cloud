@@ -287,7 +287,8 @@ export async function reserveUtsBulkDispatch(
   owner: UtsBulkOwner,
   run: UtsBulkRunFence,
   claims: readonly UtsBulkClaim[],
-  authorityVersions?: readonly (ImportAuthorityFence | undefined)[]
+  authorityVersions?: readonly (ImportAuthorityFence | undefined)[],
+  admissions: readonly UtsBulkAdmission[] = []
 ): Promise<UtsBulkPermit> {
   if (
     run.mode !== 'all' ||
@@ -298,79 +299,15 @@ export async function reserveUtsBulkDispatch(
     return { kind: 'stopped' };
   return db.transaction(async tx => {
     if (!(await lockUtsBulkOwner(tx, owner))) return { kind: 'stopped' };
-    // A delete or reclaim before dispatch invalidates this prepared payload. The entirety can
-    // be retried with fresh snapshots; never silently send its now-unowned member.
-    const expected = sql.join(
-      claims.map(
-        claim => sql`(
-      ${claim.subjectKey}::text, ${claim.userId}::text, ${claim.claimId}::uuid, ${claim.attempts}::integer
-    )`
-      ),
-      sql`, `
-    );
-    const {
-      rows: [{ count }],
-    } = await tx.execute<{ count: number }>(sql`
-      SELECT count(*)::integer AS count
-      FROM (VALUES ${expected}) AS expected(subject_key, user_id, claim_id, attempts)
-      JOIN ${outbox} AS q USING (subject_key, user_id, claim_id, attempts)
-      WHERE q.status = 'pending' AND q.available_at > ${clock}
-        ${owner.lowerId === null ? sql.empty() : sql`AND q.user_id >= ${owner.lowerId}`}
-        ${owner.upperId === null ? sql.empty() : sql`AND q.user_id < ${owner.upperId}`}
-    `);
-    if (count !== claims.length) return { kind: 'stopped' };
-    // The fence may wait on mailbox locks and conflict queries, so it runs before the global
-    // pacing row is locked. Every authority read and lock is held to this transaction's commit.
     if (
       webAuthorityAdmissionEnabled() &&
-      (!authorityVersions ||
-        authorityVersions.length !== claims.length ||
-        !authorityVersions.every(
-          (item, index): item is ImportAuthorityFence => item?.subject === claims[index].userId
-        ) ||
-        !(await holdsMatchImportVersions(tx, authorityVersions)))
-    )
-      return { kind: 'fence' };
-    if (!(await lockUtsBulkRun(tx, run))) return { kind: 'stopped' };
-    const [ready] = await tx
-      .select({
-        wait: sql<number>`GREATEST(0, CEIL(EXTRACT(epoch FROM
-        (GREATEST(${pacing.next_dispatch_at}, ${pacing.cooldown_until}) - ${clock})) * 1000))::float8`,
-      })
-      .from(pacing)
-      .where(eq(pacing.singleton, true))
-      .for('update');
-    if (!ready) return { kind: 'stopped' };
-    if (ready.wait > 0) return { kind: 'wait', ms: ready.wait };
-    await tx
-      .update(pacing)
-      .set({
-        next_dispatch_at: sql`${clock} + (${claims.length}::float8 / ${run.rate}) * interval '1 second'`,
-      })
-      .where(eq(pacing.singleton, true));
-    return { kind: 'granted' };
-  });
-}
-
-/** Confirm the fences and save the exact snapshot before the credential POST. */
-export async function recordUtsBulkDispatch(
-  owner: UtsBulkOwner,
-  run: UtsBulkRunFence,
-  claims: readonly UtsBulkClaim[],
-  authorityVersions: readonly (ImportAuthorityFence | undefined)[],
-  admissions: readonly UtsBulkAdmission[]
-): Promise<boolean> {
-  return db.transaction(async tx => {
-    if (!(await lockUtsBulkOwner(tx, owner))) return false;
-    if (
-      webAuthorityAdmissionEnabled() &&
-      (!authorityVersions.every(
+      (!authorityVersions?.every(
         (item, index): item is ImportAuthorityFence => item?.subject === claims[index].userId
       ) ||
         !(await holdsMatchImportVersions(tx, authorityVersions)))
     )
-      return false;
-    if (!(await lockUtsBulkRun(tx, run))) return false;
+      return { kind: 'fence' };
+    if (!(await lockUtsBulkRun(tx, run))) return { kind: 'stopped' };
     const expected = sql.join(
       claims.map(
         claim => sql`(
@@ -388,7 +325,17 @@ export async function recordUtsBulkDispatch(
         ${owner.upperId === null ? sql.empty() : sql`AND q.user_id < ${owner.upperId}`}
       ORDER BY q.subject_key FOR NO KEY UPDATE OF q SKIP LOCKED
     `);
-    if (rows.length !== claims.length) return false;
+    if (rows.length !== claims.length) return { kind: 'stopped' };
+    const [ready] = await tx
+      .select({
+        wait: sql<number>`GREATEST(0, CEIL(EXTRACT(epoch FROM
+        (GREATEST(${pacing.next_dispatch_at}, ${pacing.cooldown_until}) - ${clock})) * 1000))::float8`,
+      })
+      .from(pacing)
+      .where(eq(pacing.singleton, true))
+      .for('update');
+    if (!ready) return { kind: 'stopped' };
+    if (ready.wait > 0) return { kind: 'wait', ms: ready.wait };
     if (admissions.length > 0) {
       const references = sql.join(
         admissions.map(ref => sql`(${ref.subject}::text, ${encodeUtsBulkDispatch(ref)}::text)`),
@@ -400,7 +347,13 @@ export async function recordUtsBulkDispatch(
         WHERE q.user_id = refs.subject
       `);
     }
-    return true;
+    await tx
+      .update(pacing)
+      .set({
+        next_dispatch_at: sql`${clock} + (${claims.length}::float8 / ${run.rate}) * interval '1 second'`,
+      })
+      .where(eq(pacing.singleton, true));
+    return { kind: 'granted' };
   });
 }
 

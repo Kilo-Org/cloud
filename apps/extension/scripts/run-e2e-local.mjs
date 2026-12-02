@@ -57,7 +57,7 @@ const main = () => {
     NODE_ENV: 'production',
   };
 
-  run('pnpm', ['run', 'build', '--', '--mode', 'e2e'], env);
+  run('./node_modules/.bin/wxt', ['build', '--mode', 'e2e'], env);
   run(
     'pnpm',
     ['exec', 'playwright', 'test', '-c', 'playwright.config.ts', ...PLAYWRIGHT_TESTS],

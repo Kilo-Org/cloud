@@ -3268,10 +3268,14 @@ const main = async (): Promise<void> => {
   const api = await startKiloApiServer();
 
   try {
-    await runCommand('pnpm', ['run', 'zip:firefox', '--', '--mode', 'e2e'], {
-      NODE_ENV: 'production',
-      VITE_KILO_API_BASE_URL: api.url,
-    });
+    await runCommand(
+      './node_modules/.bin/wxt',
+      ['zip', '-b', 'firefox', '--mv3', '--mode', 'e2e'],
+      {
+        NODE_ENV: 'production',
+        VITE_KILO_API_BASE_URL: api.url,
+      }
+    );
 
     const firefoxManifestPath = resolvePath(extensionRoot, '.output/firefox-mv3-e2e/manifest.json');
     const firefoxManifest = z

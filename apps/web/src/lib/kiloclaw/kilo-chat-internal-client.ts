@@ -104,10 +104,8 @@ function isAllowedKiloChatOrigin(url: URL): boolean {
  */
 function readKiloChatDestination(requireInternalUrl: boolean): KiloChatDestination {
   let raw = process.env.KILO_CHAT_INTERNAL_URL;
-  let source = 'KILO_CHAT_INTERNAL_URL';
   if (!raw && !requireInternalUrl) {
     raw = process.env.NEXT_PUBLIC_KILO_CHAT_URL;
-    source = 'NEXT_PUBLIC_KILO_CHAT_URL';
     if (raw) {
       console.warn(
         'KILO_CHAT_INTERNAL_URL is not set; falling back to NEXT_PUBLIC_KILO_CHAT_URL for the kilo-chat internal call. Set KILO_CHAT_INTERNAL_URL to remove this fallback.'
@@ -353,7 +351,12 @@ export async function postMessageAsUser(
   // The receiver's own typed refusal: nothing was delivered.
   switch (parsed.data.code) {
     case 'invalid_request':
-      return failure('refused', 'invalid_request', 'kilo-chat rejected the message as invalid', res.status);
+      return failure(
+        'refused',
+        'invalid_request',
+        'kilo-chat rejected the message as invalid',
+        res.status
+      );
     case 'no_conversation':
       return failure(
         'refused',
@@ -362,10 +365,20 @@ export async function postMessageAsUser(
         res.status
       );
     case 'forbidden':
-      return failure('refused', 'forbidden', 'kilo-chat rejected the request credential', res.status);
+      return failure(
+        'refused',
+        'forbidden',
+        'kilo-chat rejected the request credential',
+        res.status
+      );
     case 'internal':
       // The envelope reports a handler failure; whether the message was
       // created before it is not knowable here.
-      return failure('unconfirmed', 'internal', 'kilo-chat reported an internal failure', res.status);
+      return failure(
+        'unconfirmed',
+        'internal',
+        'kilo-chat reported an internal failure',
+        res.status
+      );
   }
 }

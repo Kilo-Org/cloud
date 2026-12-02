@@ -199,8 +199,7 @@ describe('postMessageAsUser (cloud → kilo-chat internal HTTP)', () => {
         ok: false,
         delivery: 'refused',
         code: 'configuration',
-        error:
-          'Neither KILO_CHAT_INTERNAL_URL nor NEXT_PUBLIC_KILO_CHAT_URL is configured',
+        error: 'Neither KILO_CHAT_INTERNAL_URL nor NEXT_PUBLIC_KILO_CHAT_URL is configured',
         status: null,
       });
       expect(fetchSpy).not.toHaveBeenCalled();

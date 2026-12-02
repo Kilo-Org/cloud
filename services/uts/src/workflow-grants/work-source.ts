@@ -6,9 +6,16 @@ import {
   UTS_ACCESS_TOKEN_TYPE_URN,
   UTS_EXCHANGE_POLICY,
   UTS_WORK_GRANT_REVOKE_SCOPE,
+  UTS_WORK_GRANT_DERIVE_SCOPE,
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UtsAccessTokenClaimsSchema,
   UtsFindingTargetSchema,
+  UtsReviewAttemptTargetSchema,
+  UtsReviewInstallationTargetSchema,
+  UtsSecurityConfigTargetSchema,
+  WorkGrantDeriveSchema,
+  WorkGrantLinkSchema,
+  WorkflowGrantResponseSchema,
   WorkGrantRevokeSchema,
   type WorkGrantExchangeRule,
   audienceOfScope,
@@ -18,7 +25,7 @@ import type { UtsConfig } from '../env';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
-import type { ServiceTokenVerifier } from '../subjects/service-tokens';
+import type { ServiceTokenCheck, ServiceTokenVerifier } from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
 import type { WorkSources } from './work-source-store';
 
@@ -36,9 +43,14 @@ export function workSourceEnrollment(input: {
   scopes: readonly string[];
   orgId: string | null;
   target: string;
-}): { actor: string; rule: WorkGrantExchangeRule } | null {
+}): { actor: string; rule: WorkGrantExchangeRule; root: boolean } | null {
   const { environment, purpose, scopes, orgId, target } = input;
-  if (purpose === 'security-auto-analysis' && !UtsFindingTargetSchema.safeParse(target).success)
+  const root =
+    (purpose === 'security-auto-analysis' && UtsSecurityConfigTargetSchema.safeParse(target).success) ||
+    (purpose === 'code-review' && UtsReviewInstallationTargetSchema.safeParse(target).success);
+  if (!root && purpose === 'security-auto-analysis' && !UtsFindingTargetSchema.safeParse(target).success)
+    return null;
+  if (!root && purpose === 'code-review' && !UtsReviewAttemptTargetSchema.safeParse(target).success)
     return null;
   for (const [actor, rules] of actorRules) {
     if (!rules) continue;
@@ -63,7 +75,7 @@ export function workSourceEnrollment(input: {
         )
       )
     ) {
-      return { actor, rule: first };
+      return { actor, rule: first, root };
     }
   }
   return null;
@@ -73,7 +85,73 @@ export type SecurityPrincipalResolver = (
   input: z.infer<typeof SecurityPrincipalRequestSchema>
 ) => Promise<{ status: 'resolved'; subject: string } | { status: 'not_found' | 'unavailable' }>;
 
-export type WorkGrantService = { store: WorkSources; resolvePrincipal: SecurityPrincipalResolver };
+export type WorkGrantService = {
+  store: WorkSources;
+  resolvePrincipal: SecurityPrincipalResolver;
+  validateLink: WorkGrantLinkValidator;
+};
+
+export type WorkGrantLinkValidator = (
+  input: z.infer<typeof WorkGrantLinkSchema>
+) => Promise<'valid' | 'not_found' | 'unavailable'>;
+
+function callerFailure(caller: Exclude<ServiceTokenCheck, { status: 'verified' }>) {
+  switch (caller.status) {
+    case 'missing':
+    case 'invalid':
+      return jsonResponse({ error: 'invalid_token' }, 401, { 'WWW-Authenticate': 'Bearer' });
+    case 'unavailable':
+      return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
+        'Retry-After': String(caller.retryAfterSeconds),
+      });
+    case 'insufficient_scope':
+    case 'workload_refused':
+      return jsonResponse({ error: 'insufficient_scope' }, 403);
+  }
+}
+
+export async function handleWorkSourceDerive(
+  request: Request,
+  deps: {
+    config: UtsConfig;
+    callers: ServiceTokenVerifier;
+    store: WorkSources;
+    validateLink: WorkGrantLinkValidator;
+  }
+): Promise<Response> {
+  if (request.method !== 'POST') {
+    return oauthError('invalid_request', 405, 'use POST', { Allow: 'POST' });
+  }
+  const caller = await deps.callers(request.headers.get('Authorization'), UTS_WORK_GRANT_DERIVE_SCOPE);
+  if (caller.status !== 'verified') return callerFailure(caller);
+  const body = WorkGrantDeriveSchema.safeParse(await request.json().catch(() => null));
+  if (!body.success) return oauthError('invalid_request', 400, 'grant_id, target and scope are required');
+  const { scope, grant_id, target } = body.data;
+  const environment = deps.config.environment;
+  const rule = UTS_EXCHANGE_POLICY[caller.workload]?.find(
+    (rule): rule is WorkGrantExchangeRule =>
+      rule.source !== 'access_token' && rule.targetScope === scope && rule.environments.includes(environment)
+  );
+  if (rule === undefined) return jsonResponse({ error: 'insufficient_scope' }, 403);
+  const lookup = { environment, actor: caller.workload, rule, grantId: grant_id };
+  const invalid = () => oauthError('invalid_grant', 400, 'the root or job is invalid or revoked');
+  try {
+    const root = await deps.store.findRoot(lookup);
+    if (root === null) return invalid();
+    const link = WorkGrantLinkSchema.safeParse({ ...body.data, root: root.target, org: root.org_id });
+    if (!link.success) return invalid();
+    const validation = await deps.validateLink(link.data);
+    if (validation === 'unavailable') return temporarilyUnavailable();
+    if (validation !== 'valid') return invalid();
+    const child = await deps.store.derive({ ...lookup, target });
+    if (child === null) return invalid();
+    return jsonResponse(WorkflowGrantResponseSchema.parse({ grant_id: child }), 200, {
+      Pragma: 'no-cache',
+    });
+  } catch (error) {
+    return failureResponse(error, 'work_grant_derive');
+  }
+}
 
 export async function exchangeWorkSource(input: {
   config: UtsConfig;
@@ -90,7 +168,23 @@ export async function exchangeWorkSource(input: {
   const invalid = () => oauthError('invalid_grant', 400, 'the work source is invalid or revoked');
   const lookup = { environment: config.environment, actor, rule, grantId, target };
   try {
-    let stored = await service.store.exchange({ ...lookup, resolvedSubject: null });
+    let linkValidated = false;
+    let stored = await service.store.exchange({ ...lookup, resolvedSubject: null, linkValidated });
+    if (stored.outcome === 'validate_link') {
+      const link = WorkGrantLinkSchema.safeParse({
+        grant_id: stored.parent_grant_id,
+        root: stored.root,
+        org: stored.org_id,
+        target,
+        scope: rule.targetScope,
+      });
+      if (!link.success) return invalid();
+      const validation = await service.validateLink(link.data);
+      if (validation === 'unavailable') return temporarilyUnavailable();
+      if (validation !== 'valid') return invalid();
+      linkValidated = true;
+      stored = await service.store.exchange({ ...lookup, resolvedSubject: null, linkValidated });
+    }
     if (stored.outcome === 'resolve_principal') {
       const request = SecurityPrincipalRequestSchema.parse({
         org: stored.org_id,
@@ -100,7 +194,7 @@ export async function exchangeWorkSource(input: {
       const resolved = await service.resolvePrincipal(request);
       if (resolved.status === 'unavailable') return temporarilyUnavailable();
       if (resolved.status !== 'resolved') return invalid();
-      stored = await service.store.exchange({ ...lookup, resolvedSubject: resolved.subject });
+      stored = await service.store.exchange({ ...lookup, resolvedSubject: resolved.subject, linkValidated });
     }
     if (stored.outcome !== 'issued') return invalid();
     const lifetime = Math.min(input.maximumLifetime, UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS);
@@ -119,6 +213,7 @@ export async function exchangeWorkSource(input: {
       act: { sub: actor },
       req: actor,
       sid: grantId,
+      ...(stored.parent_grant_id === null ? {} : { workflow_root: stored.parent_grant_id }),
       target,
       workflow_grant: true,
       env: config.environment,
@@ -155,18 +250,7 @@ export async function handleWorkSourceRevoke(
     request.headers.get('Authorization'),
     UTS_WORK_GRANT_REVOKE_SCOPE
   );
-  switch (caller.status) {
-    case 'missing':
-    case 'invalid':
-      return jsonResponse({ error: 'invalid_token' }, 401, { 'WWW-Authenticate': 'Bearer' });
-    case 'unavailable':
-      return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
-        'Retry-After': String(caller.retryAfterSeconds),
-      });
-    case 'insufficient_scope':
-    case 'workload_refused':
-      return jsonResponse({ error: 'insufficient_scope' }, 403);
-  }
+  if (caller.status !== 'verified') return callerFailure(caller);
   const body = WorkGrantRevokeSchema.safeParse(await request.json().catch(() => null));
   if (!body.success) return oauthError('invalid_request', 400, 'grant_id and target are required');
   try {

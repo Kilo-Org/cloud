@@ -152,6 +152,8 @@ describe('work source exchange', () => {
       work: {
         store: {
           create: async () => ({ outcome: 'invalid_session' }),
+          findRoot: async () => null,
+          derive: async () => null,
           exchange: async input => {
             if (input.grantId !== grant || input.target !== target)
               return { outcome: 'invalid_grant' };
@@ -161,11 +163,13 @@ describe('work source exchange', () => {
                   token_id: crypto.randomUUID(),
                   org_id: org,
                   subject_id: resolved,
+                  parent_grant_id: null,
                 }
               : { outcome: 'resolve_principal', org_id: org };
           },
           revoke: async () => ({ outcome: 'not_found', feed_entries: [] }),
         },
+        validateLink: async () => 'not_found',
         resolvePrincipal: async input =>
           input.org === org && input.target === target && input.grant_id === grant
             ? { status: 'resolved', subject: resolved }

@@ -7,24 +7,24 @@ import {
   kilocode_users,
   organization_memberships,
   organizations,
+  security_analysis_queue,
   security_findings,
 } from '@kilocode/db/schema';
 import { JWKS_PATH, LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import type * as StsContracts from '@kilocode/sts-contracts';
+import { UTS_WORK_GRANT_LINK_PATH, UTS_WORK_GRANT_LINK_SCOPE } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { POST } from './route';
+import { POST as validateLink } from '../../work-grants/validate-link/route';
 
-jest.mock('@kilocode/web-shared/lib/constants', () => ({
-  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/constants'),
-  APP_URL: 'http://localhost:3000',
-}));
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
-  STS_URL: jest.requireActual<typeof StsContracts>('@kilocode/sts-contracts').LOCAL_STS_ISSUER,
-}));
-jest.mock('@kilocode/web-shared/lib/internal-api-secret', () => ({
-  readInternalApiSecret: async () => 'fixture-only-legacy-key',
+jest.mock('@/lib/internal-api-auth', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@/lib/internal-api-auth'),
+  webStsDeployment: async () => ({
+    environment: 'staging',
+    issuer: jest.requireActual<typeof StsContracts>('@kilocode/sts-contracts').LOCAL_STS_ISSUER,
+    origin: 'http://localhost:3000',
+  }),
 }));
 
 const scope = 'web:security-analysis.principal.resolve';
@@ -33,11 +33,11 @@ const otherOrg = randomUUID();
 const finding = randomUUID();
 const fixedFinding = randomUUID();
 const orgIds = [org, otherOrg];
-const userIds: string[] = [];
 const input = { org, target: `finding:${finding}`, grant_id: randomUUID() };
+const configId = randomUUID();
+const root = `security-config:${configId}`;
+const rootGrantId = randomUUID();
 const blockedAt = '2024-01-01T00:00:00Z';
-const deploymentNames = ['VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
-const savedDeployment = Object.fromEntries(deploymentNames.map(name => [name, process.env[name]]));
 let key: CryptoKey;
 let olderOwner: string;
 let newerOwner: string;
@@ -78,7 +78,6 @@ async function addUser(
   blocked: { blocked_at?: string; blocked_reason?: string } = {}
 ) {
   const user = await insertTestUser({ created_at, ...blocked });
-  userIds.push(user.id);
   await db
     .insert(organization_memberships)
     .values({ organization_id, kilo_user_id: user.id, role });
@@ -88,7 +87,6 @@ async function addUser(
 const enabledConfig = { auto_analysis_enabled: true };
 
 beforeAll(async () => {
-  for (const name of deploymentNames) delete process.env[name];
   const pair = await generateKeyPair('EdDSA', { crv: 'Ed25519' });
   key = pair.privateKey;
   const jwks = {
@@ -109,6 +107,7 @@ beforeAll(async () => {
   await addUser(otherOrg, 'owner', '2018-01-01T00:00:00Z');
   await db.insert(agent_configs).values(
     orgIds.map(owned_by_organization_id => ({
+      ...(owned_by_organization_id === org ? { id: configId, runtime_state: { uts_work_grants: { [root]: rootGrantId } } } : {}),
       owned_by_organization_id,
       agent_type: 'security_scan',
       platform: 'github',
@@ -130,20 +129,43 @@ beforeAll(async () => {
       status: id === finding ? 'open' : 'fixed',
     }))
   );
+  await db.insert(security_analysis_queue).values({
+    finding_id: finding,
+    owned_by_organization_id: org,
+    queue_status: 'running',
+    claim_token: randomUUID(),
+    severity_rank: 1,
+    queued_at: new Date().toISOString(),
+  });
 });
 
-afterAll(async () => {
+afterAll(() => {
   jest.restoreAllMocks();
-  for (const name of deploymentNames) {
-    const saved = savedDeployment[name];
-    if (saved === undefined) delete process.env[name];
-    else process.env[name] = saved;
+});
+
+it('validates only the enrolled root on an active job under the actual owner', async () => {
+  const requestBody = {
+    ...input,
+    grant_id: rootGrantId,
+    root,
+    scope: 'cloud-agent-next:security-analysis.control',
+  };
+  async function request(body: unknown, workload = 'uts', grantScope = UTS_WORK_GRANT_LINK_SCOPE) {
+    return validateLink(new Request(`http://localhost:3000${UTS_WORK_GRANT_LINK_PATH}`, {
+      method: 'POST',
+      headers: { authorization: await bearer(workload, grantScope), 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    }));
   }
-  await db
-    .delete(organization_memberships)
-    .where(inArray(organization_memberships.organization_id, orgIds));
-  await db.delete(organizations).where(inArray(organizations.id, orgIds));
-  if (userIds.length) await db.delete(kilocode_users).where(inArray(kilocode_users.id, userIds));
+  expect((await request(requestBody)).status).toBe(204);
+  expect((await request(requestBody, 'cloud-agent-next')).status).toBe(403);
+  expect((await request(requestBody, 'uts', scope)).status).toBe(403);
+  expect((await request({ ...requestBody, user_id: olderOwner })).status).toBe(400);
+  expect((await request({ ...requestBody, grant_id: randomUUID() })).status).toBe(404);
+  expect((await request({ ...requestBody, root: `security-config:${randomUUID()}` })).status).toBe(404);
+  expect((await request({ ...requestBody, org: otherOrg })).status).toBe(404);
+  await db.update(security_analysis_queue).set({ queue_status: 'completed' }).where(eq(security_analysis_queue.finding_id, finding));
+  expect((await request(requestBody)).status).toBe(404);
 });
 
 describe('security analysis principal resolution', () => {

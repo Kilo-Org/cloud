@@ -4,14 +4,20 @@ SET LOCAL ROLE uts_owner;
 -- binds it to one actor's exchange policy and one application resource.
 CREATE TABLE uts.work_sources (
   grant_id uuid PRIMARY KEY REFERENCES uts.workflow_grants (id) ON DELETE CASCADE,
-  kind text NOT NULL CHECK (kind IN ('run', 'installation', 'sandbox')),
+  environment text NOT NULL CHECK (environment IN ('production', 'staging', 'development')),
+  kind text NOT NULL CHECK (kind IN ('run', 'installation', 'sandbox', 'root')),
   audience text NOT NULL CHECK (audience ~ '^[a-z][a-z0-9-]{0,62}$'),
   target text NOT NULL CHECK (
     char_length(target) BETWEEN 1 AND 512 AND target !~ '[[:space:][:cntrl:]]'
   ),
   principal text NOT NULL CHECK (principal IN ('session', 'security_actor', 'webhook_bot')),
   sso_connection_id text,
-  sso_organization_id text
+  sso_organization_id text,
+  parent_grant_id uuid REFERENCES uts.work_sources (grant_id) ON DELETE CASCADE,
+  derivation_scope text,
+  CHECK ((parent_grant_id IS NULL) = (derivation_scope IS NULL)),
+  CHECK (parent_grant_id IS NULL OR (kind <> 'root' AND parent_grant_id <> grant_id)),
+  UNIQUE (parent_grant_id, target, derivation_scope)
 );
 
 -- A fixed product bot losing its account or membership ends the grants that act as it, even
@@ -85,12 +91,13 @@ BEGIN
       RETURN;
     END IF;
   END IF;
-  IF p_principal = 'webhook_bot' OR (p_principal = 'security_actor' AND p_org IS NOT NULL) THEN
+  IF p_principal = 'webhook_bot' OR (p_org IS NOT NULL AND (p_principal = 'security_actor' OR p_kind = 'root')) THEN
     SELECT role INTO member_role FROM uts.org_memberships
     WHERE account_id = live.account_id AND org_id = p_org AND status = 'active';
     IF member_role IS NULL
       OR (p_principal = 'security_actor' AND member_role NOT IN ('owner', 'admin', 'billing_manager'))
       OR (p_principal = 'webhook_bot' AND member_role NOT IN ('owner', 'admin'))
+      OR (p_kind = 'root' AND p_principal = 'session' AND member_role NOT IN ('owner', 'admin'))
       OR (p_principal = 'webhook_bot' AND NOT EXISTS (
         SELECT FROM uts.accounts AS account
         JOIN uts.org_memberships AS membership ON membership.account_id = account.id
@@ -112,12 +119,96 @@ BEGIN
   ) AS result;
   IF outcome = 'created' THEN
     INSERT INTO uts.work_sources (
-      grant_id, kind, audience, target, principal, sso_connection_id, sso_organization_id
+      grant_id, environment, kind, audience, target, principal, sso_connection_id, sso_organization_id
     ) VALUES (
-      grant_id, p_kind, p_audience, p_target, p_principal, live.sso_connection_id, live.sso_organization_id
+      grant_id, p_environment, p_kind, p_audience, p_target, p_principal, live.sso_connection_id, live.sso_organization_id
     );
   END IF;
   RETURN NEXT;
+END
+$$;
+
+CREATE FUNCTION uts.find_work_source_root(
+  p_environment text, p_grant uuid, p_actor text, p_purpose text, p_scope text
+) RETURNS TABLE (target text, org_id uuid)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT s.target, g.org_id
+  FROM uts.work_sources AS s
+  JOIN uts.workflow_grants AS g ON g.id = s.grant_id
+  JOIN uts.accounts AS authorizer ON authorizer.id = g.account_id
+  LEFT JOIN uts.org_memberships AS member ON member.org_id = g.org_id AND member.account_id = g.account_id
+  LEFT JOIN uts.org_sso_policies AS sso ON sso.org_id = g.org_id
+  WHERE g.id = p_grant AND s.environment = p_environment AND s.kind = 'root'
+    AND g.status = 'active' AND g.requesting_workload = p_actor
+    AND g.purpose = p_purpose AND p_scope = ANY(g.allowed_scopes)
+    AND authorizer.status = 'active' AND NOT uts.subject_revoked_since(g.account_id, g.created_at)
+    AND (g.org_id IS NULL OR (
+      member.status = 'active' AND uts.role_allows_scopes(ARRAY[p_scope], member.role)
+      AND (member.role IN ('owner', 'admin') OR (s.principal = 'security_actor' AND member.role = 'billing_manager'))
+      AND (sso.enforcement IS DISTINCT FROM 'required' OR EXISTS (
+        SELECT FROM uts.sso_connections AS connection
+        WHERE connection.org_id = g.org_id AND connection.status = 'active'
+          AND connection.workos_connection_id = s.sso_connection_id
+          AND connection.workos_organization_id = s.sso_organization_id
+      ))
+    ))
+  FOR SHARE OF g;
+$$;
+
+CREATE FUNCTION uts.derive_work_source(
+  p_environment text, p_grant uuid, p_actor text, p_purpose text, p_scope text, p_kind text, p_target text
+) RETURNS uuid
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  child_id uuid;
+  root uts.workflow_grants%ROWTYPE;
+BEGIN
+  -- Serialize retries and revocation on the root. Recheck after the Web authorization round trip.
+  SELECT g.* INTO root FROM uts.workflow_grants AS g
+  JOIN uts.work_sources AS s ON s.grant_id = g.id AND s.kind = 'root'
+  WHERE g.id = p_grant AND g.requesting_workload = p_actor
+  FOR UPDATE OF g;
+  IF NOT FOUND OR NOT EXISTS (
+    SELECT FROM uts.find_work_source_root(p_environment, p_grant, p_actor, p_purpose, p_scope)
+  ) THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT g.id INTO child_id FROM uts.work_sources AS s
+  JOIN uts.workflow_grants AS g ON g.id = s.grant_id
+  WHERE s.parent_grant_id = p_grant AND s.target = p_target AND s.derivation_scope = p_scope;
+  IF FOUND THEN
+    -- A retry never reopens a revoked child.
+    IF EXISTS (SELECT FROM uts.workflow_grants WHERE id = child_id AND status = 'active') THEN
+      RETURN child_id;
+    END IF;
+    RETURN NULL;
+  END IF;
+
+  INSERT INTO uts.workflow_grants (account_id, purpose, requesting_workload, client_id, allowed_scopes, org_id)
+  VALUES (root.account_id, root.purpose, root.requesting_workload, root.client_id, ARRAY[p_scope], root.org_id)
+  RETURNING id INTO child_id;
+  INSERT INTO uts.work_sources (
+    grant_id, environment, kind, audience, target, principal, sso_connection_id, sso_organization_id,
+    parent_grant_id, derivation_scope
+  )
+  SELECT child_id, s.environment, p_kind, s.audience, p_target, s.principal, s.sso_connection_id,
+    s.sso_organization_id, p_grant, p_scope
+  FROM uts.work_sources AS s WHERE s.grant_id = p_grant;
+  PERFORM uts.write_audit_event(
+    p_environment, 'ai.kilo.uts.workflow_grant.created', 3002, 1, 'success', NULL, root.account_id,
+    jsonb_strip_nulls(jsonb_build_object(
+      'grantId', child_id, 'parentGrantId', p_grant, 'purpose', root.purpose,
+      'requestingWorkload', p_actor, 'org', root.org_id, 'scopes', to_jsonb(ARRAY[p_scope])
+    ))
+  );
+  RETURN child_id;
 END
 $$;
 
@@ -153,8 +244,9 @@ CREATE FUNCTION uts.exchange_work_source(
   p_scope text,
   p_target text,
   p_principal text,
-  p_resolved_subject text
-) RETURNS TABLE (outcome text, token_id uuid, subject_id text, org_id uuid)
+  p_resolved_subject text,
+  p_link_validated boolean
+) RETURNS TABLE (outcome text, token_id uuid, subject_id text, org_id uuid, parent_grant_id uuid, root text)
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
@@ -162,15 +254,20 @@ AS $$
 DECLARE
   source record;
 BEGIN
-  SELECT g.account_id, g.org_id, g.created_at, s.principal INTO source
+  SELECT g.account_id, g.org_id, g.created_at, s.principal, s.parent_grant_id, parent.target AS root_target INTO source
   FROM uts.work_sources AS s
+  LEFT JOIN uts.work_sources AS parent ON parent.grant_id = s.parent_grant_id
   JOIN uts.workflow_grants AS g ON g.id = s.grant_id
   JOIN uts.accounts AS authorizer ON authorizer.id = g.account_id
   LEFT JOIN uts.org_memberships AS member ON member.org_id = g.org_id AND member.account_id = g.account_id
   LEFT JOIN uts.org_sso_policies AS sso ON sso.org_id = g.org_id
   WHERE g.id = p_grant AND g.status = 'active' AND g.requesting_workload = p_actor
     AND g.purpose = p_purpose AND p_scope = ANY(g.allowed_scopes)
+    AND s.environment = p_environment AND s.kind <> 'root'
     AND s.kind = p_kind AND s.audience = p_audience AND s.target = p_target
+    AND (s.parent_grant_id IS NULL OR EXISTS (
+      SELECT FROM uts.find_work_source_root(p_environment, s.parent_grant_id, p_actor, p_purpose, p_scope)
+    ))
     AND s.principal = p_principal
     AND authorizer.status = 'active' AND NOT uts.subject_revoked_since(g.account_id, g.created_at)
     AND (g.org_id IS NULL OR (
@@ -193,6 +290,13 @@ BEGIN
     RETURN;
   END IF;
   org_id := source.org_id;
+  parent_grant_id := source.parent_grant_id;
+  IF parent_grant_id IS NOT NULL AND p_link_validated IS NOT TRUE THEN
+    outcome := 'validate_link';
+    root := source.root_target;
+    RETURN NEXT;
+    RETURN;
+  END IF;
   IF source.principal = 'security_actor' AND org_id IS NOT NULL THEN
     IF p_resolved_subject IS NULL THEN
       outcome := 'resolve_principal';
@@ -246,6 +350,7 @@ BEGIN
   SELECT g.account_id, g.status INTO source FROM uts.work_sources AS s
   JOIN uts.workflow_grants AS g ON g.id = s.grant_id
   WHERE g.id = p_grant AND g.requesting_workload = p_actor AND s.target = p_target
+    AND s.environment = p_environment
   FOR UPDATE OF g;
   IF NOT FOUND THEN
     outcome := 'not_found';
@@ -272,13 +377,17 @@ $$;
 
 REVOKE ALL ON FUNCTION
   uts.create_work_source(text, bytea, bytea, text, timestamptz, text, text, text[], uuid, text, text, text, text),
+  uts.find_work_source_root(text, uuid, text, text, text),
+  uts.derive_work_source(text, uuid, text, text, text, text, text),
   uts.mint_workflow_token(text, text, uuid, text, text[], integer),
-  uts.exchange_work_source(text, uuid, text, text, text, text, text, text, text, text),
+  uts.exchange_work_source(text, uuid, text, text, text, text, text, text, text, text, boolean),
   uts.revoke_work_source(text, text, uuid, text)
 FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION
   uts.create_work_source(text, bytea, bytea, text, timestamptz, text, text, text[], uuid, text, text, text, text),
+  uts.find_work_source_root(text, uuid, text, text, text),
+  uts.derive_work_source(text, uuid, text, text, text, text, text),
   uts.mint_workflow_token(text, text, uuid, text, text[], integer),
-  uts.exchange_work_source(text, uuid, text, text, text, text, text, text, text, text),
+  uts.exchange_work_source(text, uuid, text, text, text, text, text, text, text, text, boolean),
   uts.revoke_work_source(text, text, uuid, text)
 TO uts_app;

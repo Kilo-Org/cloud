@@ -33,5 +33,6 @@ environmentGrants:
       - web
     scopes:
       - web:security-analysis.principal.resolve
+      - web:work-grant-link.validate
     secrets:
       - UTS_RUNTIME_DELEGATION_PEPPER

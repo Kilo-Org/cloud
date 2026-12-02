@@ -1,4 +1,5 @@
 import { AuditEventSchema } from '@kilocode/sts-contracts';
+import { UtsEnvironmentSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import * as enums from './enums';
 
@@ -773,12 +774,15 @@ export const IDENTITY_STORE_TABLES = {
   workflow_grants: WorkflowGrantRowSchema,
   work_sources: z.strictObject({
     grant_id: uuid,
-    kind: z.enum(['run', 'installation', 'sandbox']),
+    environment: UtsEnvironmentSchema,
+    kind: z.enum(['run', 'installation', 'sandbox', 'root']),
     audience: z.string(),
     target: z.string(),
     principal: z.enum(['session', 'security_actor', 'webhook_bot']),
     sso_connection_id: z.string().nullable(),
     sso_organization_id: z.string().nullable(),
+    parent_grant_id: uuid.nullable(),
+    derivation_scope: z.string().nullable(),
   }),
   revocations: RevocationRowSchema,
   dpop_proofs: DpopProofRowSchema,

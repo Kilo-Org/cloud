@@ -79,11 +79,18 @@ export const UtsAccessTokenClaimsSchema = z
     env: UtsEnvironmentSchema,
     bot_user: z.literal(true).optional(),
     workflow_grant: z.literal(true).optional(),
+    workflow_root: z.uuid().optional(),
     target: UtsWorkGrantTargetSchema.optional(),
   })
   .refine(
     claims => audienceOfScope(claims.scope) === claims.aud,
     'scope must belong to the audience'
+  )
+  .refine(
+    claims =>
+      claims.workflow_root === undefined ||
+      (claims.workflow_grant === true && claims.sid !== undefined && claims.sid !== claims.workflow_root),
+    'a workflow root must accompany a distinct child SID'
   )
   .refine(claims => claims.exp > claims.iat, 'exp must be after iat');
 export type UtsAccessTokenClaims = z.infer<typeof UtsAccessTokenClaimsSchema>;

@@ -4,16 +4,20 @@ import { type WaitUntil, withIdentityStore } from '../db/client';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
 import type { CreateWorkflowGrantResult, WorkflowGrantInput } from './store';
 
-type Source = Pick<WorkGrantExchangeRule, 'source' | 'subjectAudience' | 'principal'> & {
+type Source = Pick<WorkGrantExchangeRule, 'subjectAudience' | 'principal'> & {
+  source: WorkGrantExchangeRule['source'] | 'root';
   target: string;
 };
-type ExchangeInput = {
+type RootLookup = {
   environment: UtsEnvironment;
   grantId: string;
   actor: string;
   rule: WorkGrantExchangeRule;
+};
+type ExchangeInput = RootLookup & {
   target: string;
   resolvedSubject: string | null;
+  linkValidated: boolean;
 };
 
 const Created = z.discriminatedUnion('outcome', [
@@ -26,7 +30,9 @@ const Exchanged = z.discriminatedUnion('outcome', [
     token_id: z.uuid(),
     subject_id: z.string().min(1),
     org_id: z.uuid().nullable(),
+    parent_grant_id: z.uuid().nullable(),
   }),
+  z.object({ outcome: z.literal('validate_link'), parent_grant_id: z.uuid(), root: z.string(), org_id: z.uuid().nullable() }),
   z.object({ outcome: z.literal('resolve_principal'), org_id: z.uuid() }),
   z.object({ outcome: z.literal('invalid_grant') }),
 ]);
@@ -34,11 +40,15 @@ const Revoked = z.object({
   outcome: z.enum(['revoked', 'not_found']),
   feed_entries: StatementFeedEntriesSchema,
 });
+const Root = z.object({ target: z.string(), org_id: z.uuid().nullable() });
+const Derived = z.object({ grant_id: z.uuid().nullable() });
 
 type WorkSourceExchange = z.infer<typeof Exchanged>;
 
 export type WorkSources = {
   create(input: WorkflowGrantInput & Source): Promise<CreateWorkflowGrantResult>;
+  findRoot(input: RootLookup): Promise<z.infer<typeof Root> | null>;
+  derive(input: RootLookup & { target: string }): Promise<string | null>;
   exchange(input: ExchangeInput): Promise<WorkSourceExchange>;
   revoke(input: {
     environment: UtsEnvironment;
@@ -81,10 +91,26 @@ export function workSources(connectionString: string, context: WaitUntil): WorkS
         ? { outcome: row.outcome, grantId: row.grant_id }
         : { outcome: row.outcome };
     },
+    findRoot({ environment, grantId, actor, rule }) {
+      return withIdentityStore(connectionString, context, store =>
+        store.maybeOne({
+          text: 'SELECT * FROM uts.find_work_source_root($1, $2, $3, $4, $5)',
+          values: [environment, grantId, actor, rule.purpose, rule.targetScope],
+        }, Root)
+      );
+    },
+    async derive({ environment, grantId, actor, rule, target }) {
+      const result = await one(
+        'SELECT uts.derive_work_source($1, $2, $3, $4, $5, $6, $7) AS grant_id',
+        [environment, grantId, actor, rule.purpose, rule.targetScope, rule.source, target],
+        Derived
+      );
+      return result.grant_id;
+    },
     exchange(input: ExchangeInput) {
-      const { environment, grantId, actor, rule, target, resolvedSubject } = input;
+      const { environment, grantId, actor, rule, target, resolvedSubject, linkValidated } = input;
       return one(
-        'SELECT * FROM uts.exchange_work_source($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)',
+        'SELECT * FROM uts.exchange_work_source($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)',
         [
           environment,
           grantId,
@@ -96,6 +122,7 @@ export function workSources(connectionString: string, context: WaitUntil): WorkS
           target,
           rule.principal,
           resolvedSubject,
+          linkValidated,
         ],
         Exchanged
       );

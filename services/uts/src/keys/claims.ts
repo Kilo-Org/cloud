@@ -59,6 +59,7 @@ export const SignableClaimsSchema = z
     /** Design 5.3: `true` on a bot token, absent on every other token. */
     bot_user: z.literal(true).optional(),
     workflow_grant: z.literal(true).optional(),
+    workflow_root: z.uuid().optional(),
     target: UtsWorkGrantTargetSchema.optional(),
   })
   .refine(claims => claims.scope.startsWith(`${claims.aud}:`), 'scope must belong to the audience')
@@ -73,6 +74,12 @@ export const SignableClaimsSchema = z
         claims.act.sub === claims.req &&
         claims.exp - claims.iat <= 300),
     'a bound target requires a short-lived work grant and a single requesting actor'
+  )
+  .refine(
+    claims =>
+      claims.workflow_root === undefined ||
+      (claims.target !== undefined && claims.sid !== claims.workflow_root),
+    'a workflow root must accompany a distinct bound child'
   )
   .refine(
     claims => claims.exp - claims.iat <= UTS_MAX_TOKEN_LIFETIME_SECONDS,

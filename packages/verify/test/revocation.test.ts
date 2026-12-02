@@ -113,6 +113,20 @@ describe('request-driven revalidation', () => {
     expect(await verify()).toMatchObject({ ok: false, status: 401, reason: 'revoked_session' });
   });
 
+  it('rejects an issued child as soon as its distinct workflow root is revoked', async () => {
+    const root = '96e54677-4ce1-448f-9bdd-d6fed6443364';
+    const token = await sign(h.uts, {
+      ...utsClaims({ exp: nowSeconds() + 300, sid: 'child-1' }),
+      workflow_grant: true,
+      workflow_root: root,
+    });
+    const use = () => h.verifier.verify(bearer(token), { issuer: 'uts', scope: SCOPE }, h.ctx);
+    expect(await use()).toMatchObject({ ok: true });
+    h.feed.list = { ...emptyList(), revokedSids: new Set([root]) };
+    advance(FEED_WAIT_AFTER_MS + 1);
+    expect(await use()).toMatchObject({ ok: false, status: 401, reason: 'revoked_session' });
+  });
+
   it('merges concurrent cold reads into one fetch', async () => {
     h.feed.gate = gate();
     const pending = Array.from({ length: 10 }, () => verify());

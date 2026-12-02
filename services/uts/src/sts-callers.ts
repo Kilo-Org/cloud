@@ -16,6 +16,7 @@ import {
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
   UTS_WORKFLOW_TOKEN_MINT_SCOPE,
+  UTS_WORK_GRANT_DERIVE_SCOPE,
   UTS_WORK_GRANT_REVOKE_SCOPE,
   utsExchangeRules,
   type UtsEnvironment,
@@ -65,6 +66,13 @@ function internalAdmission(
   tokenScope: string,
   webAuthorityEnabled: boolean
 ): boolean {
+  if (routeScope === UTS_WORK_GRANT_DERIVE_SCOPE) {
+    return (
+      tokenScope === routeScope &&
+      (workload === 'security-auto-analysis' || workload === 'kilo-code-review-worker') &&
+      utsExchangeRules(workload).some(rule => rule.environments.includes(environment))
+    );
+  }
   if (routeScope === UTS_WORK_GRANT_REVOKE_SCOPE) {
     return (
       tokenScope === routeScope &&
@@ -113,6 +121,7 @@ const UTS_STS_SCOPES = [
     UTS_APP_EVENTS_SCOPE,
     UTS_BOT_TOKEN_MINT_SCOPE,
     UTS_WORKFLOW_TOKEN_MINT_SCOPE,
+    UTS_WORK_GRANT_DERIVE_SCOPE,
     UTS_WORK_GRANT_REVOKE_SCOPE,
   ]),
 ];

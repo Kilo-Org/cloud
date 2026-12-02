@@ -21,3 +21,4 @@ scopes:
   - web:security-notifications.lifecycle
   - uts:token-exchange
   - uts:work-grant.revoke
+  - uts:work-grant.derive

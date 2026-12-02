@@ -6,6 +6,7 @@ import {
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
   UTS_RUNTIME_DELEGATION_PATHS,
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
+  UTS_WORK_GRANT_DERIVE_PATH,
   UTS_WORK_GRANT_REVOKE_PATH,
   UTS_WORKFLOW_GRANTS_PATH,
   UTS_WORKFLOW_TOKENS_PATH,
@@ -69,8 +70,9 @@ import {
   handleWorkflowTokenRequest,
 } from './workflow-grants/routes';
 import { workflowGrantAccess } from './workflow-grants/store';
-import { handleWorkSourceRevoke } from './workflow-grants/work-source';
+import { handleWorkSourceDerive, handleWorkSourceRevoke } from './workflow-grants/work-source';
 import { workSources } from './workflow-grants/work-source-store';
+import { workGrantLinkValidator } from './workflow-grants/security-principal';
 
 /**
  * What only the development entry adds: a choice of the synthetic sign-in hand-off, a failing
@@ -382,6 +384,16 @@ export async function handleRequest(
   }
   if (pathname === UTS_WORKFLOW_TOKENS_PATH) {
     return await handleWorkflowTokenRequest(request, workflowTokenDeps(env, ctx, config, mint));
+  }
+  if (pathname === UTS_WORK_GRANT_DERIVE_PATH && env.UTS_WORK_SOURCES === 'on') {
+    const binding = identityStoreBinding(env);
+    if (binding.kind !== 'ready') return temporarilyUnavailable();
+    return await handleWorkSourceDerive(request, {
+      config,
+      callers: mint.serviceTokens,
+      store: workSources(binding.connectionString, ctx),
+      validateLink: workGrantLinkValidator(env.STS, config, ctx),
+    });
   }
   if (pathname === UTS_WORK_GRANT_REVOKE_PATH) {
     const binding = identityStoreBinding(env);

@@ -1624,7 +1624,9 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:delegation-renew': 'UTS Cloud Agent runtime renewal and revoke',
     'uts:workflow-token.mint': 'UTS',
     'uts:work-grant.revoke': 'UTS',
+    'uts:work-grant.derive': 'UTS',
     'web:security-analysis.principal.resolve': 'UTS',
+    'web:work-grant-link.validate': 'UTS',
     'uts:bot-token.mint': 'UTS',
     'uts:accounts.import': 'UTS',
     'uts:accounts.read': 'UTS',
@@ -1732,6 +1734,9 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       if (WORKFLOW_EXCHANGE_WORKERS.includes(workload)) {
         own.push('uts:token-exchange', 'uts:work-grant.revoke');
       }
+      if (workload === 'kilo-code-review-worker' || workload === 'security-auto-analysis') {
+        own.push('uts:work-grant.derive');
+      }
       if (workload === 'cloud-agent-next') own.push('uts:token-exchange', 'uts:delegation-renew');
       expect(policyFor('production', workload)?.scopes).toEqual(own);
     }
@@ -1824,6 +1829,15 @@ describe('the shipped kilo-mcp policy', () => {
         .map(policy => policy.workload)
         .sort()
     ).toEqual(environment === 'production' ? [...WORKFLOW_EXCHANGE_WORKERS].sort() : []);
+  });
+
+  it.each(STS_ENVIRONMENTS)('admits only automatic review and security for derivation in %s', environment => {
+    expect(
+      policyIndex.forEnvironment(environment)
+        .filter(policy => policy.scopes.includes('uts:work-grant.derive'))
+        .map(policy => policy.workload)
+        .sort()
+    ).toEqual(environment === 'production' ? ['kilo-code-review-worker', 'security-auto-analysis'] : []);
   });
 });
 

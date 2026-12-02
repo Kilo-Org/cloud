@@ -160,7 +160,7 @@ async function createGrant(
       const { source, subjectAudience, principal } = binding.rule;
       result = await deps.workSources.create({
         ...input,
-        source,
+        source: binding.root ? 'root' : source,
         subjectAudience,
         principal,
         target: target.data,

@@ -916,7 +916,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
   });
 });
 
-describe('UTS feed grant of the shipped ai-gateway policy', () => {
+describe('UTS feed grants of the shipped Web and AI Gateway policies', () => {
   const FEED = { audience: 'uts-feed', scope: 'uts-feed:revocation.read' };
   const GATEWAY_PROJECT_ID = 'prj_cFtsRYRBCm4qa8D35LC2j183FohC';
   const GATEWAY_STAGING_ID = 'env_t9p3Xr8paMqpucgHbz0gg1Xrd4PV';
@@ -971,15 +971,28 @@ describe('UTS feed grant of the shipped ai-gateway policy', () => {
     expect(await issuedRows()).toEqual([]);
   });
 
-  it('allows the production ai-gateway feed request to reach the signer', async () => {
-    // The fixture's signer belongs to staging. A production request that passes policy reaches
-    // that signer and returns unavailable, while the staging policy rejects the scope above.
-    expect(await mintAsShipped('production', 'ai-gateway', FEED)).toEqual({
-      status: 'unavailable',
-      retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
-    });
+  it.each(['ai-gateway', 'web'])(
+    'allows the production %s feed request to reach the signer',
+    async workload => {
+      // The local signer belongs to staging and refuses production after policy admits the request.
+      expect(await mintAsShipped('production', workload, FEED)).toEqual({
+        status: 'unavailable',
+        retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+      });
+      expect(await issuedRows()).toEqual([]);
+      expect(await flushedDenials()).toEqual([]);
+    }
+  );
+
+  it.each([
+    ['a kilocode-app preview function', WEB_PROJECT_ID, undefined],
+    ['a function from another project id', 'prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hS', WEB_STAGING_ID],
+  ] as const)('refuses the feed to %s over HTTP', async (_name, projectId, customEnvironmentId) => {
+    const token = await kilocodeToken('kilocode-app', projectId, customEnvironmentId);
+    const response = await postShipped(token, { tokens: [FEED] });
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ status: 'identity_rejected' });
     expect(await issuedRows()).toEqual([]);
-    expect(await flushedDenials()).toEqual([]);
   });
 
   it('refuses a kilocode-ai-gateway token from another project id', async () => {

@@ -1388,14 +1388,17 @@ secrets: [APP_TWO_SECRET]
     expect(policyFor('staging', 'ai-gateway')?.audiences).not.toContain('uts-feed');
   });
 
-  it.each(['staging', 'production'] as const)(
-    'holds the UTS feed read to web alone in %s',
-    environment => {
-      const holders = policyIndex
-        .forEnvironment(environment)
-        .filter(policy => policy.scopes.includes('uts-feed:revocation.read'))
-        .map(policy => policy.workload);
-      expect(holders).toEqual(['web']);
+  it.each([
+    ['staging', ['web']],
+    ['production', ['ai-gateway', 'web']],
+  ] as const)(
+    'grants the UTS feed read to exactly the expected workloads in %s',
+    (environment, expected) => {
+      const policies = policyIndex.forEnvironment(environment);
+      const audiences = policies.filter(policy => policy.audiences.includes('uts-feed'));
+      const scopes = policies.filter(policy => policy.scopes.includes('uts-feed:revocation.read'));
+      expect(audiences.map(policy => policy.workload).sort()).toEqual(expected);
+      expect(scopes.map(policy => policy.workload).sort()).toEqual(expected);
     }
   );
 });

@@ -14,25 +14,13 @@ describe('utsBrowserSessionEnvironment', () => {
     [{ UTS_BROWSER_SESSIONS: 'off' }, 'development'],
     [{ VERCEL: '1' }, null],
     [{ VERCEL: '1', VERCEL_ENV: 'production' }, null],
-    [
-      { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },
-      'production',
-    ],
-    [
-      { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' },
-      'staging',
-    ],
+    [{ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' }, 'production'],
+    [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }, 'staging'],
     [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }, null],
     [{ VERCEL_ENV: 'development' }, 'development'],
-    [
-      { VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'development' },
-      'development',
-    ],
+    [{ VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'development' }, 'development'],
     [{ VERCEL: '1', VERCEL_ENV: 'development' }, null],
-    [
-      { VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'production' },
-      null,
-    ],
+    [{ VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'production' }, null],
     [{ VERCEL_TARGET_ENV: 'staging' }, null],
   ])('%j serves %s', (runtime, expected) => {
     expect(utsBrowserSessionEnvironment(runtime)).toBe(expected);

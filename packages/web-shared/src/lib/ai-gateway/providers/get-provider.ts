@@ -1063,21 +1063,21 @@ async function selectProvider(
       case 'kilo': {
         recordNoKeyServed();
         // Kilo pays for this route and its partner. A ChatGPT connection that would serve the
-        // model over the Responses API takes the request instead, by refusing it, unless auto
-        // routing picked the model.
-        const chatGptUnsupported = await checkOpenAiChatGptUnsupportedApi({
-          request,
-          requestedModel,
-          userId: isAnonymousContext(user) ? null : user.id,
-          organizationId,
-          botId,
-        });
-        if (chatGptUnsupported && input.autoRouted) {
-          // An unreadable connection could not serve this API either, so it falls back too.
-          decision.step({ step: 'chatgpt', outcome: 'skipped', reason: 'auto-routed' });
-        } else if (chatGptUnsupported?.kind === 'credential-unavailable') {
+        // model over the Responses API takes the request instead, by refusing it. Auto routing
+        // picked the model of an auto-routed request, so its connection is not consulted.
+        const chatGptUnsupported = input.autoRouted
+          ? null
+          : await checkOpenAiChatGptUnsupportedApi({
+              request,
+              requestedModel,
+              userId: isAnonymousContext(user) ? null : user.id,
+              organizationId,
+              botId,
+            });
+        if (chatGptUnsupported?.kind === 'credential-unavailable') {
           return rejectUnreadableChatGpt(chatGptUnsupported.failure);
-        } else if (chatGptUnsupported) {
+        }
+        if (chatGptUnsupported) {
           decision.step({
             step: 'chatgpt',
             outcome: 'rejected',

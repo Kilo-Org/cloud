@@ -43,13 +43,14 @@ async function checkStoredSession(target: UtsTarget): Promise<UtsSessionStatus> 
   if (current.kind === 'revoking') {
     return { kind: 'revocationPending' };
   }
-  if (current.keys === undefined) {
+  const keys = current.keys;
+  if (keys === undefined) {
     return { canSignOut: true, kind: 'unavailable' };
   }
   try {
     const minted = await mintTokens(
       target,
-      current.keys,
+      keys,
       { grant_type: 'refresh_token', refresh_token: current.refreshToken },
       EXTENSION_UTS_SCOPE_LIST
     );
@@ -63,7 +64,12 @@ async function checkStoredSession(target: UtsTarget): Promise<UtsSessionStatus> 
       accessTokens.set(cacheKey(target, scope), token);
     }
     if (minted.refreshToken !== undefined) {
-      await writeSession(target.environment, { ...current, refreshToken: minted.refreshToken });
+      await writeSession(target.environment, {
+        account: current.account,
+        keys,
+        kind: 'active',
+        refreshToken: minted.refreshToken,
+      });
     }
     const profile = minted.tokens.get('kilo-api:profile.read');
     if (profile === undefined) {
@@ -185,14 +191,15 @@ export async function utsAccessToken(
       return again;
     }
     const current = await readSession(target.environment);
-    if (current === undefined || current.kind !== 'active' || current.keys === undefined) {
+    const keys = current === undefined || current.kind !== 'active' ? undefined : current.keys;
+    if (current === undefined || current.kind !== 'active' || keys === undefined) {
       throw new UtsAuthError('expired');
     }
     let minted;
     try {
       minted = await mintTokens(
         target,
-        current.keys,
+        keys,
         { grant_type: 'refresh_token', refresh_token: current.refreshToken },
         [scope]
       );
@@ -204,7 +211,12 @@ export async function utsAccessToken(
       throw error;
     }
     if (minted.refreshToken !== undefined && minted.refreshToken !== current.refreshToken) {
-      await writeSession(target.environment, { ...current, refreshToken: minted.refreshToken });
+      await writeSession(target.environment, {
+        account: current.account,
+        keys,
+        kind: 'active',
+        refreshToken: minted.refreshToken,
+      });
     }
     const token = minted.tokens.get(scope);
     if (token === undefined) {

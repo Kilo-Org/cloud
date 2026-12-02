@@ -466,7 +466,7 @@ interface CreateExtensionAgentSessionManagerOptions {
   /** Organization context. `null` = personal, a UUID = that organization. */
   organizationId: string | null;
   /** Token getter for auth headers. Returns the current Bearer token. */
-  getToken: (scope: ExtensionUtsScope) => Promise<string>;
+  getToken: (scope: ExtensionUtsScope) => string | Promise<string>;
   /** Kilo API base URL (injected so tests can provide a test origin). */
   apiBaseUrl: string;
   userWebConnection: UserWebConnection;

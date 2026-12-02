@@ -159,6 +159,15 @@ export function enqueueSsoAuthority(
   return enqueueOrganizationAuthority(tx, subject, { kind: 'sso-organization', body: intent });
 }
 
+export async function enqueueOrganizationAuthority(
+  tx: DrizzleTransaction,
+  subject: string,
+  event: OrganizationAuthorityEvent
+): Promise<void> {
+  if (!webAuthorityEnabled()) return;
+  await enqueue(tx, 'organization', [{ subject, ...event }]);
+}
+
 const AUTHORITY_LOCK_PREFIX = 'uts_web_authority:user:';
 
 /**

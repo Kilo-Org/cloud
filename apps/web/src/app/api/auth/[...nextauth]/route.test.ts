@@ -51,14 +51,7 @@ function restoreEnv(name: string, value: string | undefined): void {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  // These routes describe the legacy NextAuth path, which a serving deployment replaces with the
-  // scoped browser authority.
-  process.env.VERCEL_TARGET_ENV = 'preview';
   mockNextAuthHttpHandler.mockResolvedValue(new Response(null, { status: 200 }));
-});
-
-afterEach(() => {
-  delete process.env.VERCEL_TARGET_ENV;
 });
 
 describe('GET /api/auth/[...nextauth]', () => {
@@ -97,6 +90,8 @@ describe('GET /api/auth/[...nextauth]', () => {
     ['signin/passkey', ['signin', 'passkey']],
     ['session', ['session']],
   ])('delegates allowed GET route %s to NextAuth', async (path, nextauth) => {
+    // The legacy NextAuth path is what a non-serving deployment keeps.
+    jest.replaceProperty(process, 'env', { ...process.env, VERCEL_TARGET_ENV: 'preview' });
     const request = new NextRequest(`https://app.kilo.ai/api/auth/${path}`);
     const context = { params: Promise.resolve({ nextauth }) };
     const nextAuthResponse = new Response(null, { status: 302 });
@@ -107,6 +102,7 @@ describe('GET /api/auth/[...nextauth]', () => {
     expect(response).toBe(nextAuthResponse);
     expect(mockNextAuthHttpHandler).toHaveBeenCalledTimes(1);
     expect(mockNextAuthHttpHandler).toHaveBeenCalledWith(request, context);
+    jest.restoreAllMocks();
   });
 
   test('preserves genuine OAuth callback errors', async () => {
@@ -342,8 +338,14 @@ test('a non-serving deployment only parks a fresh verified email callback on the
 
 describe('POST /api/auth/[...nextauth]', () => {
   beforeEach(() => {
-    // A one-shot implementation left by an earlier route test must never answer this delegation.
+    // A one-shot implementation left by an earlier route test must never answer this delegation,
+    // and the legacy NextAuth path is what a non-serving deployment keeps.
     mockNextAuthHttpHandler.mockReset();
+    jest.replaceProperty(process, 'env', { ...process.env, VERCEL_TARGET_ENV: 'preview' });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   test.each(['email', 'passkey'])('delegates credentials callback %s unchanged', async provider => {

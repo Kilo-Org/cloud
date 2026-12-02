@@ -176,7 +176,12 @@ export async function verifyGatewayUtsAccess(
   if (actor === null && isGatewayCiClientId(clientId)) {
     const payer = parseCiPayer(ci?.payer);
     const payerOrganizationId = payer === null ? null : canonicalUuid(payer.organizationId);
-    if (!ci?.allowCi || !payer || payerOrganizationId === null || payer.subjects[clientId] !== subject) {
+    if (
+      !ci?.allowCi ||
+      !payer ||
+      payerOrganizationId === null ||
+      payer.subjects[clientId] !== subject
+    ) {
       return insufficientScope('ci_not_allowed');
     }
     if (claims.sid !== undefined || claims.auth_time !== undefined || claims.amr !== undefined) {

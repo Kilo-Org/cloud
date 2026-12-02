@@ -1323,26 +1323,26 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
             providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
           );
           const capped = jest.mocked(isGatewayAccountRateLimited);
-      const leaseId = randomUUID();
-      const token = await fixture.token({
-        ...target,
-        sub: user.id,
-        client_id: 'kilo-web',
-        req: 'cloud-agent-next',
-        act: { sub: 'cloud-agent-next' },
-        workflow_grant: true,
-        workflow_root: randomUUID(),
-        sid: leaseId,
-        target: `workspace_${leaseId}`,
-      });
-      const proof = await issueRuntimeProxyAttestation({
-        secret: getEnvVariable('NEXTAUTH_SECRET'),
-        audience: 'kilo-gateway',
-        userId: user.id,
-        authorizationId: leaseId,
-        resourceId: `workspace_${leaseId}`,
-        bearer: token,
-      });
+          const leaseId = randomUUID();
+          const token = await fixture.token({
+            ...target,
+            sub: user.id,
+            client_id: 'kilo-web',
+            req: 'cloud-agent-next',
+            act: { sub: 'cloud-agent-next' },
+            workflow_grant: true,
+            workflow_root: randomUUID(),
+            sid: leaseId,
+            target: `workspace_${leaseId}`,
+          });
+          const proof = await issueRuntimeProxyAttestation({
+            secret: getEnvVariable('NEXTAUTH_SECRET'),
+            audience: 'kilo-gateway',
+            userId: user.id,
+            authorizationId: leaseId,
+            resourceId: `workspace_${leaseId}`,
+            bearer: token,
+          });
           capped.mockReset().mockImplementation(async (_request, key) => key === user.id);
           mockedGetBalanceAndOrgSettings.mockClear();
           jest.mocked(recordEnkryptUsage).mockClear();

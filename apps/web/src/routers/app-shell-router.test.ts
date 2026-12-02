@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import type * as OrganizationsUtils from '@kilocode/web-shared/routers/organizations/utils';
 import type * as HandoffTokenModule from '@/lib/app-shell/handoff-token';
 import type * as AppShellRouterModule from './app-shell-router';
@@ -46,6 +46,7 @@ describe('appShell.mintHandoff', () => {
     expect(mockMint).toHaveBeenCalledWith({
       userId: 'user-1',
       targetPath: '/app-shell/integrations/slack',
+      utsSessionId: null,
     });
   });
 
@@ -78,6 +79,7 @@ describe('appShell.mintHandoff', () => {
     expect(mockMint).toHaveBeenCalledWith({
       userId: 'user-1',
       targetPath: `/app-shell/organizations/${ORGANIZATION_ID}/sso`,
+      utsSessionId: null,
     });
   });
 
@@ -90,6 +92,53 @@ describe('appShell.mintHandoff', () => {
     await expect(
       caller.mintHandoff({ page: 'organization-data-collection', organizationId: ORGANIZATION_ID })
     ).rejects.toBeDefined();
+    expect(mockMint).not.toHaveBeenCalled();
+  });
+});
+
+describe('appShell.mintHandoff bound to a UTS browser session', () => {
+  beforeEach(() => {
+    process.env.APP_SHELL_HANDOFF_ISSUER = 'uts';
+    mockMint.mockClear();
+  });
+
+  afterEach(() => {
+    delete process.env.APP_SHELL_HANDOFF_ISSUER;
+  });
+
+  test('moves UTS browser mints out of the legacy tRPC endpoint', async () => {
+    const caller = createCaller({
+      user,
+      scopedUtsBrowserSession: true,
+      webSessionId: 'uts-session-1',
+    });
+
+    await expect(
+      caller.mintHandoff({ page: 'integration', platform: 'slack' })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(mockMint).not.toHaveBeenCalled();
+  });
+
+  test('refuses a legacy session', async () => {
+    const caller = createCaller({ user });
+
+    await expect(
+      caller.mintHandoff({ page: 'integration', platform: 'slack' })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(mockMint).not.toHaveBeenCalled();
+  });
+
+  test('refuses a request that carries an Authorization bearer', async () => {
+    const caller = createCaller({
+      user,
+      scopedUtsBrowserSession: true,
+      webSessionId: 'uts-session-1',
+      headersList: new Headers({ authorization: 'Bearer fixture' }),
+    });
+
+    await expect(
+      caller.mintHandoff({ page: 'integration', platform: 'slack' })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     expect(mockMint).not.toHaveBeenCalled();
   });
 });

@@ -34,6 +34,24 @@ describe('bot-token policies', () => {
     expect(load([policy, second])).toEqual({ status: 'on', policies: [policy, second] });
   });
 
+  it('accept a product bot id and refuse an id that only looks like one', () => {
+    const webhook = {
+      ...policy,
+      account: 'bot-webhook-7c9e6679-7425-40de-944b-e07fc1f90ae7',
+    };
+    expect(load([webhook])).toEqual({ status: 'on', policies: [webhook] });
+    for (const account of [
+      'bot-webhook-',
+      'bot-webhook-7c9e6679-7425-40de-944b-e07fc1f90ae',
+      'bot-webhook-7C9E6679-7425-40DE-944B-E07FC1F90AE7',
+      'bot-webhook-7c9e6679-7425-40de-944b-e07fc1f90ae78',
+      'bot-webhook-7c9e6679-7425-40de-944b-e07fc1f90ae7-extra',
+      'bot-internal--webhook',
+    ]) {
+      expect(load([{ ...policy, account }]).status).toBe('misconfigured');
+    }
+  });
+
   it('stay off and name the rule for a var that is not JSON or breaks the schema', () => {
     expect(load('{')).toEqual({
       status: 'misconfigured',

@@ -31,6 +31,7 @@ import {
   STS_CODE_REVIEW_STATUS_READ,
   STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC,
   STS_GIT_TOKEN_SERVICE_ROUTES,
+  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
   STS_GITHUB_RELAY_MIGRATION_PROXY_READ,
   STS_KILO_CHAT_MESSAGES_POST_AS_USER,
@@ -48,7 +49,9 @@ import {
   STS_SECURITY_AUTO_ANALYSIS_REMEDIATION_CALLBACK,
   STS_SECURITY_SYNC_DISMISS_FINDING,
   STS_SECURITY_SYNC_MANUAL_SYNC,
+  STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+  STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
   STS_SESSION_SYNC_INTERNAL_CALL,
   STS_USAGE_PUBLISH,
   STS_USAGE_RECORD,
@@ -58,6 +61,7 @@ import {
   STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL,
   STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
   STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
+  STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
   STS_WEB_BOT_SESSION_CALLBACK,
   STS_WEB_BYOC_CREDENTIALS_READ,
   STS_WEB_BYOC_CREDENTIALS_WRITE,
@@ -255,6 +259,7 @@ describe('STS scope registry', () => {
           'web:code-review.status-callback',
           'web:mcp-catalog-token.mint',
           'web:bot-token.watch.mint',
+          'web:bot-token.benchmark.mint',
         ],
       },
       'usage-ingest': { scopes: ['usage-ingest:sts.canary', 'usage-ingest:usage.publish'] },
@@ -284,7 +289,11 @@ describe('STS scope registry', () => {
         scopes: ['security-sync:manual-sync.enqueue', 'security-sync:dismiss-finding.enqueue'],
       },
       'github-relay': {
-        scopes: ['github-relay:migration-proxy.read', 'github-relay:migration-proxy.mint-proof'],
+        scopes: [
+          'github-relay:migration-proxy.read',
+          'github-relay:migration-proxy.mint',
+          'github-relay:migration-proxy.mint-proof',
+        ],
       },
       bouncer: {
         scopes: [
@@ -327,7 +336,13 @@ describe('STS scope registry', () => {
           'git-token-service:bitbucket.webhooks.delete',
         ],
       },
-      'session-ingest': { scopes: ['session-ingest:session-access.invalidate'] },
+      'session-ingest': {
+        scopes: [
+          'session-ingest:session-access.invalidate',
+          'session-ingest:active-sessions.read',
+          'session-ingest:session-rename.notify',
+        ],
+      },
       'model-eval-ingest': { scopes: ['model-eval-ingest:internal.call'] },
       'session-sync': { scopes: ['session-sync:internal.call'] },
       notifications: {
@@ -425,6 +440,7 @@ describe('STS scope registry', () => {
     ['security-sync:dismiss-finding.enqueue', 'security-sync', STS_SECURITY_SYNC_DISMISS_FINDING],
     ['web:security-notifications.dispatch', 'web', STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH],
     ['github-relay:migration-proxy.read', 'github-relay', STS_GITHUB_RELAY_MIGRATION_PROXY_READ],
+    ['github-relay:migration-proxy.mint', 'github-relay', STS_GITHUB_RELAY_MIGRATION_PROXY_MINT],
     [
       'github-relay:migration-proxy.mint-proof',
       'github-relay',
@@ -528,6 +544,16 @@ describe('STS scope registry', () => {
       STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
     ],
     [
+      'session-ingest:active-sessions.read',
+      'session-ingest',
+      STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
+    ],
+    [
+      'session-ingest:session-rename.notify',
+      'session-ingest',
+      STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
+    ],
+    [
       'security-auto-analysis:internal.call',
       'security-auto-analysis',
       STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
@@ -577,6 +603,7 @@ describe('STS scope registry', () => {
     ],
     ['web:mcp-catalog-token.mint', 'web', STS_WEB_MCP_CATALOG_TOKEN_MINT],
     ['web:bot-token.watch.mint', 'web', STS_WEB_WATCH_BOT_TOKEN_MINT],
+    ['web:bot-token.benchmark.mint', 'web', STS_WEB_BENCHMARK_BOT_TOKEN_MINT],
     [
       'community-contributions-dashboard:opencode.sync',
       'community-contributions-dashboard',

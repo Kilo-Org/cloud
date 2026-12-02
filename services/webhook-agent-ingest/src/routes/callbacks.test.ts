@@ -35,12 +35,15 @@ type CallbackHeaders = {
 };
 
 function createRouteHarness(cloudAgentSessionId = CLOUD_AGENT_SESSION_ID) {
-  const getRequest = vi.fn(async () => ({
-    processStatus: 'inprogress',
-    cloudAgentSessionId,
-  }));
-  const updateRequest = vi.fn(async () => undefined);
-  const stub = { getRequest, updateRequest };
+  const updateRequest = vi.fn(async (_requestId: string, _updates: unknown) => undefined);
+  const settleExecutionCallback = vi.fn(
+    async (requestId: string, claimedSessionId: string, updates: unknown) => {
+      if (claimedSessionId !== cloudAgentSessionId) return 'session-mismatch';
+      await updateRequest(requestId, updates);
+      return 'settled';
+    }
+  );
+  const stub = { settleExecutionCallback };
   const env = {
     ENVIRONMENT: 'development',
     CALLBACK_TOKEN_SECRET: { get: vi.fn(async () => CALLBACK_SECRET) },
@@ -50,7 +53,7 @@ function createRouteHarness(cloudAgentSessionId = CLOUD_AGENT_SESSION_ID) {
     },
   } as unknown as Env;
 
-  return { env, getRequest, updateRequest };
+  return { env, settleExecutionCallback, updateRequest };
 }
 
 function callbackHeaders(headers: CallbackHeaders): HeadersInit {
@@ -200,7 +203,7 @@ describe('webhook execution callback auth', () => {
     { namespace: NAMESPACE, triggerId: 'trigger-tampered', requestId: REQUEST_ID },
     { namespace: NAMESPACE, triggerId: TRIGGER_ID, requestId: 'request-tampered' },
   ])('rejects identity header tampering for %o', async identity => {
-    const { env, getRequest } = createRouteHarness();
+    const { env, settleExecutionCallback } = createRouteHarness();
     const callbackToken = await deriveCallbackToken({
       secret: CALLBACK_SECRET,
       scope: 'webhook-execution-callback',
@@ -210,7 +213,7 @@ describe('webhook execution callback auth', () => {
     const response = await requestCallback(env, { ...identity, callbackToken });
 
     expect(response.status).toBe(401);
-    expect(getRequest).not.toHaveBeenCalled();
+    expect(settleExecutionCallback).not.toHaveBeenCalled();
   });
 
   it('keeps session mismatch guard after callback authentication', async () => {
@@ -257,7 +260,7 @@ function sourceHarness(
     CALLBACK_TOKEN_SECRET: BUNDLE_CALLBACK_SECRET,
   })
 ) {
-  const { env: base, getRequest, updateRequest } = createRouteHarness();
+  const { env: base, settleExecutionCallback, updateRequest } = createRouteHarness();
   const getBundle = vi.fn<BundleBinding['getBundle']>(async () =>
     bundle === 'no-binding' ? bundleWith({}) : bundle
   );
@@ -268,7 +271,7 @@ function sourceHarness(
     CALLBACK_TOKEN_SECRET: { get: storeGet },
     STS: bundle === 'no-binding' ? undefined : { getBundle },
   } as unknown as Env;
-  return { env, getBundle, storeGet, getRequest, updateRequest };
+  return { env, getBundle, storeGet, settleExecutionCallback, updateRequest };
 }
 
 function tokenFor(secret: string) {
@@ -335,7 +338,10 @@ describe('webhook execution callback secrets source', () => {
     'answers a generic 503 on %s before any Durable Object call, with no fallback',
     async (_case, environment, bundle, reason) => {
       const log = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
-      const { env, getBundle, storeGet, getRequest } = sourceHarness(environment, bundle);
+      const { env, getBundle, storeGet, settleExecutionCallback } = sourceHarness(
+        environment,
+        bundle
+      );
       const callbackToken = await tokenFor(STORE_CALLBACK_SECRET);
 
       const response = await requestCallback(env, { callbackToken });
@@ -352,7 +358,7 @@ describe('webhook execution callback secrets source', () => {
         reason,
       });
       expect(storeGet).not.toHaveBeenCalled();
-      expect(getRequest).not.toHaveBeenCalled();
+      expect(settleExecutionCallback).not.toHaveBeenCalled();
       if (environment !== 'production') expect(getBundle).not.toHaveBeenCalled();
     }
   );

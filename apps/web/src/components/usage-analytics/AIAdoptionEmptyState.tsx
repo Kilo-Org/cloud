@@ -109,7 +109,6 @@ export function AIAdoptionEmptyState() {
                   </p>
                   <ul className="ml-4 space-y-1 text-xs text-gray-400">
                     <li>• Agent interactions per day</li>
-                    <li>• Autocomplete acceptances</li>
                     <li>• Cloud Agent sessions</li>
                     <li>• Code review runs</li>
                   </ul>
@@ -169,7 +168,6 @@ export function AIAdoptionEmptyState() {
                 </p>
                 <ul className="mt-2 ml-4 space-y-1 text-sm text-gray-300">
                   <li>• Use Kilo's AI agents for daily coding tasks</li>
-                  <li>• Enable autocomplete in their IDE</li>
                   <li>• Try the Cloud Agent for complex workflows</li>
                   <li>• Set up code reviews with the Reviewer Agent</li>
                 </ul>

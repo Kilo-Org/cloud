@@ -105,6 +105,11 @@ export const STS_GITHUB_RELAY_MIGRATION_PROXY_READ = {
   scope: 'github-relay:migration-proxy.read',
 } as const;
 
+export const STS_GITHUB_RELAY_MIGRATION_PROXY_MINT = {
+  audience: 'github-relay',
+  scope: 'github-relay:migration-proxy.mint',
+} as const;
+
 export const STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF = {
   audience: 'github-relay',
   scope: 'github-relay:migration-proxy.mint-proof',
@@ -417,6 +422,20 @@ export const STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE = {
   audience: 'session-ingest',
   scope: 'session-ingest:session-access.invalidate',
 } as const;
+
+/** Web reads the active-session list; the user assertion is verified separately. */
+export const STS_SESSION_INGEST_ACTIVE_SESSIONS_READ = {
+  audience: 'session-ingest',
+  scope: 'session-ingest:active-sessions.read',
+} as const;
+
+/** Web notifies a CLI connection of a rename; the user assertion is verified separately. */
+export const STS_SESSION_INGEST_SESSION_RENAME_NOTIFY = {
+  audience: 'session-ingest',
+  scope: 'session-ingest:session-rename.notify',
+} as const;
+
+export const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';
 
 /**
  * The web app calls Security Auto Analysis's web-called `/internal/*` routes, except the Cloud
@@ -739,9 +758,14 @@ export const STS_WEB_WATCH_BOT_TOKEN_MINT = {
   scope: 'web:bot-token.watch.mint',
 } as const;
 
+/** Lets Auto Routing Benchmark request its approved bot's existing token from Web. */
+export const STS_WEB_BENCHMARK_BOT_TOKEN_MINT = {
+  audience: 'web',
+  scope: 'web:bot-token.benchmark.mint',
+} as const;
+
 /**
- * Kilo-Org/kilocode's watch-opencode-releases job asks the community contributions dashboard to
- * sync a new upstream opencode release (`POST /api/opencode/sync`).
+ * The OpenCode release watcher is retired. `opencode.sync` remains registered but ungranted.
  */
 export const STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC = {
   audience: 'community-contributions-dashboard',
@@ -837,6 +861,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
       STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
       STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
+      STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope,
     ],
   },
   'usage-ingest': { scopes: ['usage-ingest:sts.canary', STS_USAGE_PUBLISH.scope] },
@@ -874,6 +899,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
   [STS_GITHUB_RELAY_MIGRATION_PROXY_READ.audience]: {
     scopes: [
       STS_GITHUB_RELAY_MIGRATION_PROXY_READ.scope,
+      STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope,
       STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope,
     ],
   },
@@ -913,7 +939,11 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
     scopes: Object.values(STS_GIT_TOKEN_SERVICE_ROUTES).map(route => route.scope),
   },
   'session-ingest': {
-    scopes: [STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE.scope],
+    scopes: [
+      STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE.scope,
+      STS_SESSION_INGEST_ACTIVE_SESSIONS_READ.scope,
+      STS_SESSION_INGEST_SESSION_RENAME_NOTIFY.scope,
+    ],
   },
   'model-eval-ingest': {
     scopes: [STS_MODEL_EVAL_INGEST_INTERNAL_CALL.scope],

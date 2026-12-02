@@ -48,8 +48,7 @@ describe('Coding Plan MiniMax BYOK routing', () => {
 
     const byok = await getBYOKforUser(db, user.id, ['minimax']);
 
-    expect(byok).toHaveLength(1);
-    expect(byok?.[0].providerId).toBe('minimax');
+    expect(byok).toMatchObject({ kind: 'credentials', credentials: [{ providerId: 'minimax' }] });
   });
 
   it('uses a subscriber replacement as ordinary MiniMax BYOK', async () => {
@@ -57,21 +56,26 @@ describe('Coding Plan MiniMax BYOK routing', () => {
 
     const byok = await getBYOKforUser(db, user.id, ['minimax']);
 
-    expect(byok).toHaveLength(1);
-    expect(byok?.[0].providerId).toBe('minimax');
+    expect(byok).toMatchObject({ kind: 'credentials', credentials: [{ providerId: 'minimax' }] });
   });
 
   it('does not route a disabled MiniMax BYOK key', async () => {
     const user = await seedMiniMaxKey('coding_plan', false);
 
-    expect(await getBYOKforUser(db, user.id, ['minimax'])).toBeNull();
+    expect(await getBYOKforUser(db, user.id, ['minimax'])).toEqual({
+      kind: 'credentials',
+      credentials: [],
+    });
   });
 
   it('does not route after the configured MiniMax key is deleted', async () => {
     const user = await seedMiniMaxKey('coding_plan');
     await db.delete(byok_api_keys).where(eq(byok_api_keys.kilo_user_id, user.id));
 
-    expect(await getBYOKforUser(db, user.id, ['minimax'])).toBeNull();
+    expect(await getBYOKforUser(db, user.id, ['minimax'])).toEqual({
+      kind: 'credentials',
+      credentials: [],
+    });
   });
 });
 
@@ -81,7 +85,9 @@ describe('Coding Plan BytePlus BYOK routing', () => {
 
     const byok = await getBYOKforUser(db, user.id, ['byteplus-coding']);
 
-    expect(byok).toHaveLength(1);
-    expect(byok?.[0].providerId).toBe('byteplus-coding');
+    expect(byok).toMatchObject({
+      kind: 'credentials',
+      credentials: [{ providerId: 'byteplus-coding' }],
+    });
   });
 });

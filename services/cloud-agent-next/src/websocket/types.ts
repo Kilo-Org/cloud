@@ -38,6 +38,7 @@ export type StreamEventType =
   | 'cloud.status' // cloud infrastructure status
   | 'cloud.worktree.changes.ready'
   | 'cloud.workspace.artifacts.changed'
+  | 'cloud.workspace.preparation.settled'
   | 'cloud.message.queued' // user message accepted into pending queue
   | 'cloud.message.sent' // queued user message delivered to Kilo
   | 'cloud.message.completed' // accepted user message completed execution

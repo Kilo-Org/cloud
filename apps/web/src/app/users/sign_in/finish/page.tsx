@@ -54,18 +54,23 @@ export default function FinishLegacySignInPage() {
         typeof result?.location === 'string'
           ? URL.parse(result.location, window.location.origin)
           : null;
-      const signedIn =
-        result?.outcome === 'browser_session_signed_in' || result?.status === 'current';
-      if (
-        destination?.origin === window.location.origin &&
-        (signedIn || result?.status === 'refused')
-      ) {
-        if (response.ok && signedIn && result?.offerChatGptConnection === true) {
-          setState({ phase: 'chatgpt_signed_in', returnUrl: destination.href });
+      const outcome = typeof result?.outcome === 'string' ? result.outcome : null;
+      const guided =
+        outcome === 'guided_proof_verified' || outcome === 'guided_enrollment_completed';
+      const signedIn = outcome === 'browser_session_signed_in' || result?.status === 'current';
+      if (destination?.origin === window.location.origin) {
+        if (response.ok && guided) {
+          window.location.assign(destination);
           return;
         }
-        window.location.assign(destination);
-        return;
+        if (signedIn || result?.status === 'refused') {
+          if (response.ok && signedIn && result?.offerChatGptConnection === true) {
+            setState({ phase: 'chatgpt_signed_in', returnUrl: destination.href });
+            return;
+          }
+          window.location.assign(destination);
+          return;
+        }
       }
       setState({
         phase:

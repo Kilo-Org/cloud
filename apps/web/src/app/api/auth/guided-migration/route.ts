@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { guidedIssuerForm } from '@/lib/auth/guided-issuer-form';
 import { type NextRequest, NextResponse } from 'next/server';
 import { isSameOrigin } from '@/lib/auth/same-origin';
 import {
@@ -62,25 +62,7 @@ export async function POST(request: NextRequest) {
       result.kind === 'launch'
         ? { launch_token: result.token, ...(flowId ? { flow_id: flowId } : {}) }
         : { intent_id: result.intentId, resume_token: result.token, flow_id: flowId };
-    const inputs = Object.entries(fields)
-      .map(([name, value]) => `<input type="hidden" name="${name}" value="${value}">`)
-      .join('');
-    const nonce = randomBytes(16).toString('base64');
-    return new Response(
-      `<!doctype html><html lang="en"><meta charset="utf-8"><title>Continue to sign-in</title>
-      <form id="reconnect" method="post" action="${launch.href}">
-        ${inputs}
-        <button type="submit">Continue to sign-in</button>
-      </form><script nonce="${nonce}">document.getElementById('reconnect').requestSubmit()</script></html>`,
-      {
-        headers: {
-          ...headers,
-          'Content-Type': 'text/html; charset=utf-8',
-          'Referrer-Policy': 'origin',
-          'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; form-action ${launch.origin}; frame-ancestors 'none'; base-uri 'none'`,
-        },
-      }
-    );
+    return guidedIssuerForm(launch, fields);
   }
   const params = new URLSearchParams();
   if (flowId) params.set('flow', flowId);

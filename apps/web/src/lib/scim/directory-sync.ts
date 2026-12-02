@@ -482,6 +482,8 @@ export async function upsertDirectorySubOrganization(
           sso_domain: organizations.sso_domain,
           parent_organization_id: organizations.parent_organization_id,
           deleted_at: organizations.deleted_at,
+          directory_id: organizations.directory_id,
+          directory_idp_id: organizations.directory_idp_id,
         })
         .from(organizations)
         .where(inArray(organizations.id, candidateOrganizationIds))
@@ -502,10 +504,6 @@ export async function upsertDirectorySubOrganization(
       if (child.parent_organization_id !== before.parent_organization_id) {
         throw directoryNotFound(input.directoryId);
       }
-      // Rebinding changes the child's inherited authority. An enrolled child,
-      // or a domain owned by an enrolled old/new root, cannot move while UTS
-      // still advertises the previous policy; #13514's writer reserves no hold.
-      await assertNoHeldOrganizationAuthority(tx, candidateOrganizationIds);
       const oldParent = child.parent_organization_id
         ? lockedById.get(child.parent_organization_id)
         : undefined;
@@ -515,6 +513,13 @@ export async function upsertDirectorySubOrganization(
         oldParent?.sso_domain,
         newParent.sso_domain,
       ]);
+      if (
+        child.parent_organization_id !== newParent.id ||
+        child.directory_id !== input.directoryId ||
+        child.directory_idp_id !== input.directoryIdpId
+      ) {
+        await assertNoHeldOrganizationAuthority(tx, candidateOrganizationIds);
+      }
 
       const { rowCount } = await tx
         .update(organizations)
@@ -1444,7 +1449,7 @@ export async function revokeAllDirectoryMemberships(
             .for('update');
           if (bound?.externalId !== externalId) throw new WebAuthorityHoldUnavailable();
           const candidates = await readMemberships(tx);
-          const candidateIds = [...new Set(candidates.map(row => row.id))].sort();
+          const candidateIds = [...new Set(candidates.flatMap(row => row.parent ? [row.id, row.parent] : [row.id]))].sort();
           // #13514's rebind writer moves a group between roots under the
           // hierarchy keys and the organization rows, in that order. Take both
           // before the directory-scoped read, so a group that moves now is seen
@@ -1462,6 +1467,10 @@ export async function revokeAllDirectoryMemberships(
             await lockOrganizationMembershipMutation(tx, id, user.id);
           }
           const current = await readMemberships(tx);
+          const locked = new Set(candidateIds);
+          if (current.some(row => !locked.has(row.id) || (row.parent && !locked.has(row.parent)))) {
+            throw new WebAuthorityHoldUnavailable();
+          }
           groupIds = current
             .filter(row => row.directoryGroupId !== null)
             .map(row => row.id)
@@ -1473,7 +1482,11 @@ export async function revokeAllDirectoryMemberships(
           const ids = [...groupIds, ...parentIds];
           return ids.length
             ? {
-                mutation: ['scim-revoke-all', externalId, input.directoryId, ...ids],
+                mutation: [
+                  'scim-revoke-all', externalId, input.directoryId,
+                  ...current.toSorted((a, b) => a.id.localeCompare(b.id))
+                    .flatMap(row => [row.id, row.parent, row.directoryGroupId]),
+                ],
                 effects: effects(ids),
               }
             : null;

@@ -385,13 +385,6 @@ export async function drainWebOrganizationAuthorityHold(send = production) {
   if (!status && !row.batch_digest && row.phase === 'aborted') {
     const again = await send(prepared);
     status = matches(again, prepared);
-    if (again?.outcome === 'refused' && again.error === 'heartbeat_stale') {
-      // A duplicate prepare is answered from the stored row before freshness is
-      // checked, so this refusal proves the receiver holds no intent. Keeping
-      // the reservation would block renewal forever.
-      const removed = await db.delete(intents).where(owned);
-      return removed.rowCount === 1 ? 'aborted' : 'lost_lease';
-    }
   }
   if (status && (!row.batch_digest || status.batch_digest === row.batch_digest)) {
     if (status.outcome === 'prepared') {

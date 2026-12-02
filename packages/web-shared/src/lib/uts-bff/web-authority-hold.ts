@@ -1,6 +1,7 @@
 import 'server-only';
 import { createHash, randomUUID } from 'node:crypto';
 import { and, eq, gt, lte, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import {
   uts_web_authority_intents,
   uts_web_authority_outbox,
@@ -29,6 +30,10 @@ import {
 } from './web-organization-authority-hold';
 
 type Effect = AuthorityHoldPrepare['effects'][number];
+const HoldProgressSchema = z.strictObject({
+  prepare: AuthorityHoldPrepareSchema,
+  acknowledged: z.number().int().nonnegative(),
+}).refine(progress => progress.acknowledged <= progress.prepare.effects.length);
 export type WebAuthorityHoldTransport = {
   ready: () => Promise<boolean>;
   command: (
@@ -373,7 +378,9 @@ export async function drainWebAuthorityHold(transport = production) {
     return 'external_reconciliation_required';
   }
   const owns = intentOwner(row.intent_id, row.lease_id);
-  const request = AuthorityHoldPrepareSchema.safeParse(row.request).data;
+  const progress = HoldProgressSchema.safeParse(row.request).data;
+  const request = progress?.prepare ?? AuthorityHoldPrepareSchema.safeParse(row.request).data;
+  let acknowledged = progress?.acknowledged ?? 0;
   if (!request || request.intent_id !== row.intent_id || request.subject !== row.subject)
     return 'failed';
   const terminal = row.phase === 'committed' ? 'committed' : 'aborted';
@@ -388,12 +395,6 @@ export async function drainWebAuthorityHold(transport = production) {
     ) {
       digest = prepared.batch_digest;
       await db.update(uts_web_authority_intents).set({ batch_digest: digest }).where(owns);
-    } else if (prepared?.outcome === 'refused' && prepared.error === 'heartbeat_stale') {
-      // The receiver answers a duplicate prepare from its stored row before it
-      // checks freshness, so a stale refusal proves it holds no intent here.
-      // Keeping the reservation would block renewal forever.
-      const removed = await db.delete(uts_web_authority_intents).where(owns);
-      return removed.rowCount === 1 ? 'aborted' : 'lost_lease';
     }
   }
   if (digest) {
@@ -411,15 +412,19 @@ export async function drainWebAuthorityHold(transport = production) {
     ) {
       let sent = true;
       if (terminal === 'committed') {
-        // Replay every exact operation, not just the suffix UTS reports as
-        // applied: the receiver advances its counter before publishing the
-        // revocation feed, so an applied effect can still lack its feed entry.
-        // A duplicate returns the stored receipt and republishes that effect.
-        for (const effect of request.effects) {
-          if (!(await transport.effect(effect))) {
+        // The receiver advances its applied counter before publishing to the
+        // revocation feed. Only an endpoint acknowledgement advances our cursor.
+        while (acknowledged < request.effects.length) {
+          if (!(await transport.effect(request.effects[acknowledged]))) {
             sent = false;
             break;
           }
+          acknowledged++;
+          const saved = await db
+            .update(uts_web_authority_intents)
+            .set({ request: { prepare: request, acknowledged } })
+            .where(owns);
+          if (saved.rowCount !== 1) return 'lost_lease';
         }
       }
       if (sent) {

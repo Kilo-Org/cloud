@@ -413,7 +413,7 @@ export const organizationsMembersRouter = createTRPCRouter({
           const updatedUserEmail = updatedUser?.google_user_email || 'unknown';
 
           const updateResult = await updateUserRoleInOrganization(organizationId, memberId, role, {
-            authorize: authorizeLockedRole,
+            authorization: { actorId: user.id, check: authorizeLockedRole },
             async afterUpdate(tx) {
               await createAuditLog({
                 action: 'organization.member.change_role',

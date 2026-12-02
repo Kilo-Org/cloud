@@ -717,6 +717,27 @@ describe('organizations members trpc router', () => {
       expect(result).toEqual({ success: true, updated: 'role and limit' });
     });
 
+    it('does not let an administrator change a target promoted after admission', async () => {
+      const target = await insertTestUser();
+      await addUserToOrganization(testOrganization.id, target.id, 'member');
+      const caller = await createCallerForUser(orgAdminUser.id);
+      const real = jest.requireActual<{
+        updateUserRoleInOrganization: typeof updateUserRoleInOrganization;
+      }>('@kilocode/web-shared/lib/organizations/organizations');
+      jest.mocked(updateUserRoleInOrganization).mockImplementationOnce(async (...args) => {
+        await real.updateUserRoleInOrganization(testOrganization.id, target.id, 'owner');
+        return real.updateUserRoleInOrganization(...args);
+      });
+      await expect(caller.organizations.members.update({
+        organizationId: testOrganization.id, memberId: target.id, role: 'admin',
+      })).rejects.toMatchObject({ code: 'CONFLICT' });
+      const [membership] = await db.select({ role: organization_memberships.role })
+        .from(organization_memberships)
+        .where(and(eq(organization_memberships.organization_id, testOrganization.id),
+          eq(organization_memberships.kilo_user_id, target.id)));
+      expect(membership?.role).toBe('owner');
+    });
+
     it('rejects an organization admin granting the owner role', async () => {
       const targetUser = await insertTestUser({
         google_user_email: `${crypto.randomUUID()}@org-admin-promote.example.com`,

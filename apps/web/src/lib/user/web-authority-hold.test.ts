@@ -1,8 +1,10 @@
-import { afterEach, describe, expect, it } from '@jest/globals';
+import { afterEach, describe, expect, it, jest } from '@jest/globals';
+import { setImmediate as immediate } from 'node:timers/promises';
 import { eq, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   uts_web_authority_intents,
+  uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -12,6 +14,8 @@ import {
   runHeldWebAuthorityMutation,
   type WebAuthorityHoldTransport,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import { acquireWebAuthoritySenderFence } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { renewWebAuthorityReadiness } from '@kilocode/web-shared/lib/uts-bff/web-authority-readiness';
 import { blockUser } from './block';
 
 const flags = {
@@ -256,5 +260,192 @@ describe('durable Web authority hold', () => {
       )
     ).rejects.toThrow('no prepared hold');
     expect(await mutationState(subject)).toBeNull();
+  });
+
+  it('replays an effect the receiver applied but never acknowledged after a feed failure', async () => {
+    const subject = await setup();
+    let receiverApplied = 0;
+    const attempts: string[] = [];
+    let prepared:
+      | { effects: readonly { body: { operation_id: string; source_version: number } }[] }
+      | undefined;
+    const transport: WebAuthorityHoldTransport = {
+      ready: async () => true,
+      async command(action, request) {
+        if (action === 'prepare' && 'effects' in request) {
+          prepared = request;
+          return {
+            outcome: 'prepared',
+            intent_id: request.intent_id,
+            batch_digest: digest,
+            applied_count: 0,
+          };
+        }
+        return {
+          outcome: action === 'commit' ? 'committed' : 'prepared',
+          intent_id: request.intent_id,
+          batch_digest: digest,
+          applied_count: receiverApplied,
+        } as const;
+      },
+      async effect(effect) {
+        attempts.push(effect.body.operation_id);
+        const position = effect.body.source_version - 40;
+        if (position <= receiverApplied) return true;
+        if (position === receiverApplied + 1) {
+          // The receiver commits the effect, then fails to publish its feed.
+          receiverApplied = position;
+          return position !== 2;
+        }
+        throw new Error('effects are replayed in order');
+      },
+    };
+    await expect(runHeldWebAuthorityMutation(mutationFor(subject), transport)).resolves.toBe(
+      'done'
+    );
+    await expect(drainWebAuthorityHold(transport)).resolves.toBe('failed');
+    expect(receiverApplied).toBe(2);
+    await expireLease(subject);
+    await expect(drainWebAuthorityHold(transport)).resolves.toBe('committed');
+    // Skip the acknowledged prefix but retry the exact second operation, even
+    // though the receiver already reported it applied.
+    expect(attempts).toEqual([
+      prepared?.effects[0]?.body.operation_id,
+      prepared?.effects[1]?.body.operation_id,
+      prepared?.effects[1]?.body.operation_id,
+    ]);
+  });
+
+  it('keeps custody of an ambiguous provider write instead of aborting it', async () => {
+    const subject = await setup();
+    let sawCustody = false;
+    const transport: WebAuthorityHoldTransport = {
+      ready: async () => true,
+      async command(action, request) {
+        if (action === 'prepare' && 'effects' in request) {
+          return {
+            outcome: 'prepared',
+            intent_id: request.intent_id,
+            batch_digest: digest,
+            applied_count: 0,
+          };
+        }
+        throw new Error('an ambiguous provider write must never be aborted');
+      },
+      async effect() {
+        throw new Error('no effect may be sent before the source commit');
+      },
+    };
+    const mutation = mutationFor(subject);
+    await expect(
+      runHeldWebAuthorityMutation(
+        {
+          ...mutation,
+          async beforeApply() {
+            const [intent] = await db
+              .select()
+              .from(uts_web_authority_intents)
+              .where(eq(uts_web_authority_intents.subject, subject));
+            sawCustody = intent?.recovery_required === true;
+            throw new Error('synthetic lost provider response');
+          },
+        },
+        transport
+      )
+    ).rejects.toThrow('Try again shortly');
+    // Custody was recorded before the irreversible provider call.
+    expect(sawCustody).toBe(true);
+    await expireLease(subject);
+    await expect(drainWebAuthorityHold(transport)).resolves.toBe(
+      'external_reconciliation_required'
+    );
+    await expect(
+      db.select().from(uts_web_authority_intents).where(eq(uts_web_authority_intents.subject, subject))
+    ).resolves.toMatchObject([{ phase: 'prepared', recovery_required: true }]);
+    expect(await mutationState(subject)).toBeNull();
+  });
+
+  it('retains the reservation when recovery cannot fence a delayed prepare', async () => {
+    const subject = await setup();
+    let prepareCalls = 0;
+    const transport: WebAuthorityHoldTransport = {
+      ready: async () => true,
+      async command(action) {
+        if (action === 'prepare') {
+          prepareCalls++;
+          // The first call is lost; the receiver holds nothing to answer with.
+          return prepareCalls === 1 ? null : { outcome: 'refused', error: 'heartbeat_stale' };
+        }
+        throw new Error('an unprepared intent has no receipt');
+      },
+      async effect() {
+        throw new Error('an unprepared intent has no effects');
+      },
+    };
+    await expect(runHeldWebAuthorityMutation(mutationFor(subject), transport)).rejects.toThrow(
+      'Try again shortly'
+    );
+    await expect(
+      db.select().from(uts_web_authority_intents).where(eq(uts_web_authority_intents.subject, subject))
+    ).resolves.toMatchObject([{ phase: 'reserved' }]);
+    await expireLease(subject);
+    await expect(drainWebAuthorityHold(transport)).resolves.toBe('failed');
+    expect(
+      await db
+        .select()
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, subject))
+    ).toMatchObject([{ phase: 'aborted' }]);
+  });
+
+  it('never renews readiness across a concurrent writer', async () => {
+    const subject = await setup();
+    const heartbeat = jest.fn(async () => true);
+    const signal = AbortSignal.timeout(5000);
+    const locked = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const operationId = randomUUID();
+    const writer = db.transaction(async tx => {
+      await acquireWebAuthoritySenderFence(tx);
+      await tx.insert(uts_web_authority_outbox).values({
+        operation_id: operationId,
+        stream: 'user',
+        subject,
+        source_version: 1,
+        kind: 'revoke',
+        body: { actor: 'system:fixture', reason: 'access_block' },
+      });
+      locked.resolve();
+      await gate.promise;
+    });
+    try {
+      await locked.promise;
+      const renewal = renewWebAuthorityReadiness(signal, async () => undefined, heartbeat);
+      // The renewal takes the exclusive sender fence and must wait for this
+      // writer to commit; that wait is a non-granted advisory lock.
+      let waiting = 0;
+      for (let attempt = 0; attempt < 2000 && waiting === 0; attempt++) {
+        const { rows } = await db.execute<{ waiting: number }>(sql`
+          SELECT count(*)::int AS waiting FROM pg_locks
+          WHERE locktype = 'advisory' AND NOT granted
+            AND (classid::bigint * 4294967296 + objid::bigint)
+              = hashtextextended('web-uts-authority-sender', 0)
+        `);
+        waiting = rows[0]?.waiting ?? 0;
+        if (waiting === 0) await immediate();
+      }
+      expect(waiting).toBe(1);
+      expect(heartbeat).not.toHaveBeenCalled();
+      gate.resolve();
+      await writer;
+      await expect(renewal).resolves.toBe(false);
+      expect(heartbeat).not.toHaveBeenCalled();
+    } finally {
+      gate.resolve();
+      await writer;
+      await db
+        .delete(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.operation_id, operationId));
+    }
   });
 });

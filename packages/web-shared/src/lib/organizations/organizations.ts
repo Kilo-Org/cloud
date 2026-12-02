@@ -592,8 +592,7 @@ export async function updateUserRoleInOrganization(
   options?: {
     tx?: DrizzleTransaction;
     afterUpdate?: (tx: DrizzleTransaction) => Promise<void>;
-    /** Rechecked against the role read under the plan's row lock. */
-    authorize?: (lockedRole: OrganizationRole) => Promise<void>;
+    authorization?: { actorId: string; check: (lockedRole: OrganizationRole) => Promise<void> };
   }
 ): Promise<{
   success: boolean;
@@ -604,6 +603,41 @@ export async function updateUserRoleInOrganization(
     eq(organization_memberships.organization_id, organizationId),
     eq(organization_memberships.kilo_user_id, userId)
   );
+  const readLockedMember = async (tx: DrizzleTransaction) => {
+    const authorization = options?.authorization;
+    if (authorization) {
+      const [organization] = await tx
+        .select({ parent: organizations.parent_organization_id })
+        .from(organizations)
+        .where(eq(organizations.id, organizationId))
+        .for('update');
+      await lockOrganizationMembershipMutation(tx, organizationId, userId);
+      const ids = organization?.parent ? [organizationId, organization.parent] : [organizationId];
+      const rows = await tx
+        .select({
+          role: organization_memberships.role,
+          userId: organization_memberships.kilo_user_id,
+          orgId: organization_memberships.organization_id,
+        })
+        .from(organization_memberships)
+        .where(and(
+          inArray(organization_memberships.organization_id, ids),
+          inArray(organization_memberships.kilo_user_id, [authorization.actorId, userId])
+        ))
+        .orderBy(organization_memberships.organization_id, organization_memberships.kilo_user_id)
+        .for('update');
+      const member = rows.find(row => row.orgId === organizationId.toLowerCase() && row.userId === userId);
+      if (member) await authorization.check(member.role);
+      return member;
+    }
+    await lockOrganizationMembershipMutation(tx, organizationId, userId);
+    const [member] = await tx
+      .select({ role: organization_memberships.role })
+      .from(organization_memberships)
+      .where(memberWhere)
+      .for('update');
+    return member;
+  };
   const run = async (
     tx: DrizzleTransaction,
     capture = true
@@ -611,6 +645,9 @@ export async function updateUserRoleInOrganization(
     success: boolean;
     updated: 'membership' | 'invitation' | 'none';
   }> => {
+    if (capture && options?.authorization && !(await readLockedMember(tx))) {
+      return { success: false, updated: 'none' };
+    }
     const membershipUpdateResult = await tx
       .update(organization_memberships)
       .set({ role })
@@ -673,16 +710,7 @@ export async function updateUserRoleInOrganization(
   const result = await runHeldWebAuthorityMutation({
     subject: userId,
     async plan(tx) {
-      await lockOrganizationMembershipMutation(tx, organizationId, userId);
-      const [member] = await tx
-        .select({ role: organization_memberships.role })
-        .from(organization_memberships)
-        .where(memberWhere)
-        .for('update');
-      // The authorization decision was made against a role read before the
-      // prepare round trip. Recheck it against the locked row, in the same
-      // transaction that applies the change.
-      if (member && options?.authorize) await options.authorize(member.role);
+      const member = await readLockedMember(tx);
       return member
         ? { mutation: ['membership-role', organizationId, member.role, role], effects: [effect] }
         : null;

@@ -234,25 +234,22 @@ describe('authorization server switch', () => {
       // legacy consent UI or its apps/web device pairing.
       ['GET', '/authorize/status/'],
       ['GET', '/authorize/organization'],
-    ])(
-      'UTS mode answers %s %s with 404 without the legacy store or Web',
-      async (method, path) => {
-        const web = vi.fn<typeof fetch>();
-        vi.stubGlobal('fetch', web);
-        const store = { getPendingAuthorization: vi.fn(async () => null) };
-        const response = await worker.fetch(
-          new Request(`http://localhost:8815${path}`, {
-            method,
-            headers: { Cookie: 'kilo_mcp_flow=stored-legacy-flow' },
-          }),
-          workerEnv(store, 'uts'),
-          ctx
-        );
-        expect(response.status).toBe(404);
-        expect(store.getPendingAuthorization).not.toHaveBeenCalled();
-        expect(web).not.toHaveBeenCalled();
-      }
-    );
+    ])('UTS mode answers %s %s with 404 without the legacy store or Web', async (method, path) => {
+      const web = vi.fn<typeof fetch>();
+      vi.stubGlobal('fetch', web);
+      const store = { getPendingAuthorization: vi.fn(async () => null) };
+      const response = await worker.fetch(
+        new Request(`http://localhost:8815${path}`, {
+          method,
+          headers: { Cookie: 'kilo_mcp_flow=stored-legacy-flow' },
+        }),
+        workerEnv(store, 'uts'),
+        ctx
+      );
+      expect(response.status).toBe(404);
+      expect(store.getPendingAuthorization).not.toHaveBeenCalled();
+      expect(web).not.toHaveBeenCalled();
+    });
 
     it('legacy mode still reaches the consent status handler for the same request', async () => {
       const web = vi.fn<typeof fetch>();

@@ -14,6 +14,35 @@ CREATE TABLE uts.work_sources (
   sso_organization_id text
 );
 
+-- A fixed product bot losing its account or membership ends the grants that act as it, even
+-- when a different account authorized the trigger.
+CREATE OR REPLACE FUNCTION uts.end_workflow_grants_of(p_account_id text, p_org_id uuid) RETURNS void
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  WITH affected AS (
+    SELECT workflow.id FROM uts.workflow_grants AS workflow
+    WHERE workflow.account_id = p_account_id
+      AND (p_org_id IS NULL OR workflow.org_id = p_org_id)
+    UNION ALL
+    SELECT workflow.id FROM uts.work_sources AS source
+    JOIN uts.workflow_grants AS workflow ON workflow.id = source.grant_id
+    WHERE starts_with(p_account_id, 'bot-webhook-') AND source.principal = 'webhook_bot'
+      AND p_account_id = 'bot-webhook-' || workflow.org_id::text
+      AND (p_org_id IS NULL OR workflow.org_id = p_org_id)
+  ), ended AS (
+    UPDATE uts.workflow_grants AS workflow
+    SET status = 'revoked', revoked_at = now()
+    WHERE workflow.status = 'active' AND workflow.id IN (SELECT id FROM affected)
+    RETURNING workflow.id
+  )
+  INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+  SELECT 'workflow_grant', ended.id::text, now() + interval '20 minutes' FROM ended
+  ON CONFLICT ON CONSTRAINT revocations_kind_subject_key DO NOTHING;
+END
+$$;
+
 CREATE FUNCTION uts.create_work_source(
   p_environment text,
   p_handle_hash bytea,

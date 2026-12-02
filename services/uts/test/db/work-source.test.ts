@@ -150,10 +150,15 @@ it('derives the Webhook bot at the issuer from the enrolled organization', async
     outcome: 'issued', subject_id: bot, org_id: org,
   });
   await owner.query(
-    "UPDATE uts.org_memberships SET status = 'removed' WHERE org_id = $1 AND account_id = $2",
+    "UPDATE uts.org_memberships SET status = 'removed', removed_at = now() WHERE org_id = $1 AND account_id = $2",
     [org, bot]
   );
   expect(await exchange(grant, source)).toMatchObject({ outcome: 'invalid_grant', token_id: null });
+  const revoked = await owner.query<{ kind: string }>(
+    'SELECT kind FROM uts.revocations WHERE subject_id = $1',
+    [grant]
+  );
+  expect(revoked.rows).toEqual([{ kind: 'workflow_grant' }]);
 });
 
 it('requires Web resolution of a Security organization principal and rechecks membership', async () => {
@@ -189,7 +194,7 @@ it('requires Web resolution of a Security organization principal and rechecks me
     outcome: 'issued', subject_id: resolved, org_id: org,
   });
   await owner.query(
-    "UPDATE uts.org_memberships SET status = 'removed' WHERE org_id = $1 AND account_id = $2",
+    "UPDATE uts.org_memberships SET status = 'removed', removed_at = now() WHERE org_id = $1 AND account_id = $2",
     [org, resolved]
   );
   expect(await exchange(grant, source, resolved)).toMatchObject({ outcome: 'invalid_grant', token_id: null });

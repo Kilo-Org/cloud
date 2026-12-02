@@ -48,6 +48,7 @@ describe('git-token-service wrangler.jsonc', () => {
     ]);
     expect(dev.vars?.SECRETS_SOURCE).toBeUndefined();
     expect(dev.vars?.GIT_TOKEN_DEV_SECRET_BINDINGS).toBe('true');
+    expect(dev.vars?.WORKER_ENV).toBe('development');
     expect(dev.vars?.SECRETS_COMPARE_ENABLED).toBeUndefined();
 
     const rendered = JSON.stringify(dev);

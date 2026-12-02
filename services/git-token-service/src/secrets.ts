@@ -14,17 +14,20 @@ import {
  * Config-like identifiers stay on `env`: the GitHub client and app ids, `GITLAB_CLIENT_ID` and the
  * active key ids and public keys name no credential.
  */
-export type GitTokenServiceSecretName =
-  | 'NEXTAUTH_SECRET'
-  | 'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY'
-  | 'BITBUCKET_CLIENT_ID'
-  | 'BITBUCKET_CLIENT_SECRET'
-  | 'GITHUB_APP_PRIVATE_KEY'
-  | 'GITHUB_LITE_APP_PRIVATE_KEY'
-  | 'GITHUB_APP_CLIENT_SECRET'
-  | 'GITLAB_CLIENT_SECRET'
-  | 'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY'
-  | 'USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY';
+const BINDINGS = {
+  NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
+  SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: 'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY',
+  BITBUCKET_CLIENT_ID: 'BITBUCKET_CLIENT_ID',
+  BITBUCKET_CLIENT_SECRET: 'BITBUCKET_CLIENT_SECRET',
+  GITHUB_APP_PRIVATE_KEY: 'GITHUB_APP_PRIVATE_KEY',
+  GITHUB_LITE_APP_PRIVATE_KEY: 'GITHUB_LITE_APP_PRIVATE_KEY',
+  GITHUB_APP_CLIENT_SECRET: 'GITHUB_APP_CLIENT_SECRET',
+  GITLAB_CLIENT_SECRET: 'GITLAB_CLIENT_SECRET',
+  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: 'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY',
+  USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: 'USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY',
+} as const;
+
+export type GitTokenServiceSecretName = keyof typeof BINDINGS;
 
 type DevSecretBinding = string | { get(): Promise<string> };
 
@@ -32,6 +35,7 @@ export type GitTokenServiceSecretsEnv = Partial<
   Record<GitTokenServiceSecretName, DevSecretBinding>
 > & {
   GIT_TOKEN_DEV_SECRET_BINDINGS?: string;
+  WORKER_ENV?: string;
   STS?: BundleBinding;
 };
 
@@ -47,9 +51,10 @@ export async function readGitTokenServiceSecret(
   name: GitTokenServiceSecretName,
   ctx?: SecretsExecutionContext
 ): Promise<string> {
-  if (env.GIT_TOKEN_DEV_SECRET_BINDINGS === 'true') {
-    const value = env[name];
-    if (value === undefined) throw new Error(`${name} is not configured`);
+  if (env.WORKER_ENV === 'development' && env.GIT_TOKEN_DEV_SECRET_BINDINGS === 'true') {
+    const binding = BINDINGS[name];
+    const value = env[binding];
+    if (value === undefined) throw new Error(`${binding} is not configured`);
     return typeof value === 'string' ? value : value.get();
   }
 

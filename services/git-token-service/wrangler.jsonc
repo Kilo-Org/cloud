@@ -94,6 +94,7 @@
       "routes": [],
       "vars": {
         "GIT_TOKEN_DEV_SECRET_BINDINGS": "true",
+        "WORKER_ENV": "development",
         "GITHUB_APP_SLUG": "kiloconnect-development",
         "GITHUB_APP_BOT_USER_ID": "242397087",
         "GITHUB_LITE_APP_SLUG": "",

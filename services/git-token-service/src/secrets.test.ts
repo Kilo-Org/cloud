@@ -61,11 +61,23 @@ describe('readGitTokenServiceSecret', () => {
     const sts = stsBinding();
     const env = {
       GIT_TOKEN_DEV_SECRET_BINDINGS: 'true',
+      WORKER_ENV: 'development',
       [name]: { get: async () => 'dev-value' },
       STS: sts.binding,
     };
     expect(await readGitTokenServiceSecret(env, name)).toBe('dev-value');
     expect(sts.getBundle).not.toHaveBeenCalled();
+  });
+
+  it('ignores the dev binding flag in production', async () => {
+    const sts = stsBinding();
+    const env = {
+      WORKER_ENV: 'production',
+      GIT_TOKEN_DEV_SECRET_BINDINGS: 'true',
+      NEXTAUTH_SECRET: 'unused-dev-value',
+      STS: sts.binding,
+    };
+    expect(await readGitTokenServiceSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nexauth');
   });
 
   it('serves every read in an isolate from one bundle call', async () => {

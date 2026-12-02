@@ -57,7 +57,9 @@ describe('readAiAttributionSecret', () => {
       STS: sts.binding,
     };
     expect(await readAiAttributionSecret(env, 'NEXTAUTH_SECRET')).toBe('dev-jwt-value');
-    expect(await readAiAttributionSecret(env, 'AI_ATTRIBUTION_ADMIN_SECRET')).toBe('dev-admin-value');
+    expect(await readAiAttributionSecret(env, 'AI_ATTRIBUTION_ADMIN_SECRET')).toBe(
+      'dev-admin-value'
+    );
     expect(sts.getBundle).not.toHaveBeenCalled();
   });
 

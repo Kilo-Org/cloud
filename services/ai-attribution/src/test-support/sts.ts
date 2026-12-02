@@ -1,10 +1,7 @@
 import type { BundleBinding } from '@kilocode/secrets-client';
 
 /** A deterministic STS bundle binding for unit tests that exercise a secret read. */
-export function stsBinding(
-  secrets: Record<string, string>,
-  missing: string[] = []
-): BundleBinding {
+export function stsBinding(secrets: Record<string, string>, missing: string[] = []): BundleBinding {
   return {
     getBundle: async () => ({
       status: 'ok',
@@ -18,5 +15,5 @@ export function stsBinding(
       ),
       missing,
     }),
-  } as BundleBinding;
+  };
 }

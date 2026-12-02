@@ -1,3 +1,4 @@
+import { readProviderSecret } from '../secrets';
 /**
  * Platform API routes -- backend-to-backend only (x-internal-api-key).
  *
@@ -922,15 +923,14 @@ async function checkInstanceRunningState(
   //   - FLY_API_TOKEN isn't configured (dev environments without Fly creds).
   const flyMachineId = status.flyMachineId;
   const flyAppName = status.flyAppName;
-  if (status.provider !== 'fly' || !flyMachineId || !flyAppName || !env.FLY_API_TOKEN) {
+  if (status.provider !== 'fly' || !flyMachineId || !flyAppName) {
     return { running: true };
   }
 
   try {
-    const machine = await fly.getMachine(
-      { apiToken: env.FLY_API_TOKEN, appName: flyAppName },
-      flyMachineId
-    );
+    const apiToken = await readProviderSecret(env, 'FLY_API_TOKEN');
+    if (!apiToken) return { running: true };
+    const machine = await fly.getMachine({ apiToken, appName: flyAppName }, flyMachineId);
     if (machine.state !== 'started') {
       // Drift detected. DO will reconcile its cached state on the next
       // `maybeDispatchLiveCheck` tick (already dispatched by getStatus()
@@ -4892,7 +4892,7 @@ platform.get('/admin/orphan-volume-scan', async c => {
   const { userId, instanceId, sandboxId } = parsed.data;
   c.set('userId', userId);
 
-  const apiToken = c.env.FLY_API_TOKEN;
+  const apiToken = await readProviderSecret(c.env, 'FLY_API_TOKEN');
   if (!apiToken) {
     return c.json({ error: 'FLY_API_TOKEN is not configured' }, 503);
   }
@@ -4984,7 +4984,7 @@ platform.post('/admin/orphan-volume-destroy', async c => {
   if ('error' in result) return result.error;
   const { userId, instanceId, sandboxId, volumeId } = result.data;
 
-  const apiToken = c.env.FLY_API_TOKEN;
+  const apiToken = await readProviderSecret(c.env, 'FLY_API_TOKEN');
   if (!apiToken) {
     return c.json({ error: 'FLY_API_TOKEN is not configured' }, 503);
   }
@@ -5776,7 +5776,7 @@ platform.post('/destroy-fly-machine', async c => {
   );
   if (unsupported) return unsupported;
 
-  const apiToken = c.env.FLY_API_TOKEN;
+  const apiToken = await readProviderSecret(c.env, 'FLY_API_TOKEN');
   if (!apiToken) {
     return c.json({ error: 'FLY_API_TOKEN is not configured' }, 503);
   }
@@ -5852,7 +5852,7 @@ platform.post('/extend-volume', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   const { appName, volumeId, targetSizeGb, userId } = result.data;
-  const apiToken = c.env.FLY_API_TOKEN;
+  const apiToken = await readProviderSecret(c.env, 'FLY_API_TOKEN');
   if (!apiToken) {
     return c.json({ error: 'FLY_API_TOKEN is not configured' }, 503);
   }

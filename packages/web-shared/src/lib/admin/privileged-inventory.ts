@@ -601,6 +601,14 @@ const restEntries: PrivilegedInventoryEntry[] = [
     target: 'none',
   },
   {
+    id: 'rest.appShell.handoffStart',
+    surface: 'rest',
+    route: '/app-shell/handoff/start',
+    read: 'support_read',
+    write: 'support_write',
+    target: 'organization',
+  },
+  {
     id: 'rest.payments.topup',
     surface: 'rest',
     route: '/payments/topup*',
@@ -1323,6 +1331,11 @@ export const organizationElevationWriteSites: readonly OrganizationElevationWrit
   {
     route: '/app-shell/connect/[platform]',
     method: 'POST',
+    audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
+  },
+  {
+    route: '/app-shell/handoff/start',
+    method: 'GET',
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
   },
   {

@@ -930,36 +930,40 @@ describe('AI Attribution admin grants of the shipped web policy', () => {
 
   /**
    * An isolated production signer. The test Worker's signer objects belong to staging and refuse a
-   * production request, so this one stands in for the production shard: it records what STS routes
-   * to it and answers one issued token per requested entry.
+   * production request, so this one stands in for the production shards: it answers only a
+   * production shard name, records the lookups and the routed requests, and answers one issued
+   * token per requested entry.
    */
-  function productionSigner(): TokenSignRequest[] {
+  function productionSigner(): { requests: TokenSignRequest[]; lookups: string[] } {
     const requests: TokenSignRequest[] = [];
-    vi.spyOn(env.STS_TOKEN_SIGNER_DO, 'getByName').mockImplementation(
-      name =>
-        ({
-          id: env.STS_TOKEN_SIGNER_DO.idFromName(name),
-          mint: async (request: TokenSignRequest): Promise<TokenSignResult> => {
-            requests.push(request);
-            return {
-              status: 'signed',
-              tokens: request.request.tokens.map(({ audience, scope }) => ({
-                status: 'issued',
-                audience,
-                scope,
-                token: `issued.${scope}`,
-                jti: `jti.${scope}`,
-                expiresAt: 1_800_000_000,
-              })),
-            };
-          },
-        }) as unknown as DurableObjectStub<TokenSignerDO>
-    );
-    return requests;
+    const lookups: string[] = [];
+    const shardNames = new Set(SHARDS.map(shard => `production:${shard}`));
+    vi.spyOn(env.STS_TOKEN_SIGNER_DO, 'getByName').mockImplementation(name => {
+      if (!shardNames.has(name)) throw new Error(`signer addressed as ${name}`);
+      lookups.push(name);
+      return {
+        id: env.STS_TOKEN_SIGNER_DO.idFromName(name),
+        mint: async (request: TokenSignRequest): Promise<TokenSignResult> => {
+          requests.push(request);
+          return {
+            status: 'signed',
+            tokens: request.request.tokens.map(({ audience, scope }) => ({
+              status: 'issued',
+              audience,
+              scope,
+              token: `issued.${scope}`,
+              jti: `jti.${scope}`,
+              expiresAt: 1_800_000_000,
+            })),
+          };
+        },
+      } as unknown as DurableObjectStub<TokenSignerDO>;
+    });
+    return { requests, lookups };
   }
 
   it.each(ADMIN_GRANTS)('issues web $scope in production', async entry => {
-    const requests = productionSigner();
+    const { requests, lookups } = productionSigner();
     expect(
       await serveMint(
         env,
@@ -979,6 +983,9 @@ describe('AI Attribution admin grants of the shipped web policy', () => {
         },
       ],
     });
+    // One lookup of one production shard, never a staging or unknown object.
+    expect(lookups).toHaveLength(1);
+    expect(SHARDS.map(shard => `production:${shard}`)).toContain(lookups[0]);
     expect(requests).toEqual([
       {
         environment: 'production',

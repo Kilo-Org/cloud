@@ -105,6 +105,11 @@ export const STS_GITHUB_RELAY_MIGRATION_PROXY_READ = {
   scope: 'github-relay:migration-proxy.read',
 } as const;
 
+export const STS_GITHUB_RELAY_MIGRATION_PROXY_MINT = {
+  audience: 'github-relay',
+  scope: 'github-relay:migration-proxy.mint',
+} as const;
+
 export const STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF = {
   audience: 'github-relay',
   scope: 'github-relay:migration-proxy.mint-proof',
@@ -701,6 +706,12 @@ export const STS_WEB_WATCH_BOT_TOKEN_MINT = {
   scope: 'web:bot-token.watch.mint',
 } as const;
 
+/** Lets Auto Routing Benchmark request its approved bot's existing token from Web. */
+export const STS_WEB_BENCHMARK_BOT_TOKEN_MINT = {
+  audience: 'web',
+  scope: 'web:bot-token.benchmark.mint',
+} as const;
+
 /**
  * Kilo-Org/kilocode's watch-opencode-releases job asks the community contributions dashboard to
  * sync a new upstream opencode release (`POST /api/opencode/sync`).
@@ -799,6 +810,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
       STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
       STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
+      STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope,
     ],
   },
   'usage-ingest': { scopes: ['usage-ingest:sts.canary', STS_USAGE_PUBLISH.scope] },
@@ -837,6 +849,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
   [STS_GITHUB_RELAY_MIGRATION_PROXY_READ.audience]: {
     scopes: [
       STS_GITHUB_RELAY_MIGRATION_PROXY_READ.scope,
+      STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope,
       STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope,
     ],
   },

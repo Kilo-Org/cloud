@@ -721,8 +721,8 @@ describe('delivery registerTokens', () => {
       );
     });
 
-    const writeStarted = Promise.withResolvers<void>();
-    const write = Promise.withResolvers<void>();
+    const writeStarted = Promise.withResolvers<undefined>();
+    const write = Promise.withResolvers<undefined>();
     const recovery: { run?: (assertOwner: () => void) => Promise<void> } = {};
     const assertOwner = () => undefined;
     const release = pauseActivityUpserts(currentAuthEpoch());
@@ -742,7 +742,7 @@ describe('delivery registerTokens', () => {
             }
           },
         });
-        writeStarted.resolve();
+        writeStarted.resolve(undefined);
         await write.promise;
       } catch (error) {
         release();
@@ -768,9 +768,10 @@ describe('delivery registerTokens', () => {
         ])
       );
     });
-    expect(
-      trpcMock.registerActivityToken.mutate.mock.calls.map(([input]) => input.organizationId)
-    ).toEqual(['new-org', 'new-org']);
+    expect(trpcMock.registerActivityToken.mutate.mock.calls).toEqual([
+      [expect.objectContaining({ organizationId: 'new-org' })],
+      [expect.objectContaining({ organizationId: 'new-org' })],
+    ]);
   });
 
   it('keeps both stable iOS tokens in the new org after the old deletes settle', async () => {

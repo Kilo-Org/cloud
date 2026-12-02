@@ -58,7 +58,7 @@ export async function getSelectedOrganizationId(): Promise<string | null> {
   return organizationId;
 }
 
-let publishedSelection: { epoch: number; organizationId: string | null } | undefined;
+let publishedSelection: { epoch: number; organizationId: string | null } | undefined = undefined;
 
 export function recordOrganizationForReconnect(organizationId: string | null): void {
   publishedSelection = { epoch: currentAuthEpoch(), organizationId };

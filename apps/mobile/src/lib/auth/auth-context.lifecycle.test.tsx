@@ -4239,6 +4239,7 @@ describe('guided same-account reconnect', () => {
       throw new Error('Expected identity fixture');
     }
     identityWire.mockImplementation(async (url, init) => {
+      await Promise.resolve();
       if (new URL(url).pathname === '/api/trpc/user.getNotificationPreferences') {
         return Response.json({ result: { data: { chatMessages: true } } });
       }
@@ -4288,9 +4289,9 @@ describe('guided same-account reconnect', () => {
         updatedAt: '946684800.000000',
       };
       let registeredVersion = registration.updatedAt;
-      const deleteSent = Promise.withResolvers<void>();
-      const finishDelete = Promise.withResolvers<void>();
-      const deleteFinished = Promise.withResolvers<void>();
+      const deleteSent = Promise.withResolvers<undefined>();
+      const finishDelete = Promise.withResolvers<undefined>();
+      const deleteFinished = Promise.withResolvers<undefined>();
       const rows = new Set([pushRow]);
       const startRows = new Set(['push-to-start-fixture', 'live-activity-fixture']);
       identityWire.mockImplementation(async (url, init) => {
@@ -4304,7 +4305,7 @@ describe('guided same-account reconnect', () => {
                 result: {
                   data: {
                     reconnectDelivery: {
-                      expo: [...rows].map(row => ({ ...row, ...registration })),
+                      expo: rows.has(pushRow) ? [{ ...pushRow, ...registration }] : [],
                       activity: [],
                     },
                   },
@@ -4313,14 +4314,14 @@ describe('guided same-account reconnect', () => {
             }
             case '/api/trpc/user.unregisterPushToken': {
               if (mode === 'late delete') {
-                deleteSent.resolve();
+                deleteSent.resolve(undefined);
                 await finishDelete.promise;
               }
               const guardedBody = JSON.stringify({ registration });
               if (init?.body !== guardedBody || registeredVersion === registration.updatedAt) {
                 rows.delete(pushRow);
               }
-              deleteFinished.resolve();
+              deleteFinished.resolve(undefined);
               if (mode !== 'late delete') {
                 expect(init?.body).toBe(guardedBody);
               }
@@ -4388,11 +4389,11 @@ describe('guided same-account reconnect', () => {
             await vi.advanceTimersByTimeAsync(CONTROL_PLANE_DEADLINE_MS);
             await refused;
             expect(registeredVersion).not.toBe(registration.updatedAt);
-            finishDelete.resolve();
+            finishDelete.resolve(undefined);
             await deleteFinished.promise;
           } finally {
             vi.useRealTimers();
-            finishDelete.resolve();
+            finishDelete.resolve(undefined);
           }
         } else {
           const failure = {

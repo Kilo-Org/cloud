@@ -47,9 +47,10 @@ export function rememberActivityRecovery(
       const { restoreFollowedSessionCards } =
         await import('@/glanceable-ios/session-follow-restore');
       assertOwner();
-      await restoreFollowedSessionCards(async () => {
-        return { kind: 'account', ...(await readCurrentScope()) };
-      });
+      await restoreFollowedSessionCards(async () => ({
+        kind: 'account',
+        ...(await readCurrentScope()),
+      }));
     } else {
       forgetRetiredAndroidActivityTokens(dispatched);
       // Only the Android recovery path loads the native followed-card store.

@@ -148,7 +148,10 @@ export async function verifyReconnectAccount(
         deleteTokens: async (tokens, dispatched) => {
           const { activity: versions } = await withDeadline(
             CONTROL_PLANE_DEADLINE_MS,
-            async readSignal => readDeliveryVersions(tokens, readSignal),
+            async readSignal => {
+              const versions = await readDeliveryVersions(tokens, readSignal);
+              return versions;
+            },
             signal
           );
           if (versions.length === 0) {
@@ -160,12 +163,13 @@ export async function verifyReconnectAccount(
             return { id, updatedAt };
           });
           // Do not abort an already dispatched write when the user cancels.
-          const removed = await withDeadline(CONTROL_PLANE_DEADLINE_MS, async deleteSignal =>
-            incumbent.user.unregisterActivityToken.mutate(
+          const removed = await withDeadline(CONTROL_PLANE_DEADLINE_MS, async deleteSignal => {
+            const result = await incumbent.user.unregisterActivityToken.mutate(
               { registrations },
               { signal: deleteSignal }
-            )
-          );
+            );
+            return result;
+          });
           if (!removed.success) {
             throw new MobileUtsError('push_cleanup_unavailable');
           }

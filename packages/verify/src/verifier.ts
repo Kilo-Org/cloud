@@ -750,7 +750,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     const scope = newCallScope();
     try {
       const read = await recordFeed(issuer, scope, requireFresh);
-      if (requireFresh && read.status === 'unavailable') {
+      if (read.status === 'unavailable') {
         const held = checkRecordAgainstFeed(
           issuer.feed.held(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS),
           record,

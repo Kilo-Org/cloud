@@ -149,7 +149,9 @@ export async function createUtsFixture(
     async list(hash: string) {
       calls.list++;
       if (!available) return unavailable;
-      return hash === list.hash ? { status: 'ok', list: list.bytes.slice() } : { status: 'not_found' };
+      return hash === list.hash
+        ? { status: 'ok', list: list.bytes.slice() }
+        : { status: 'not_found' };
     },
     async bootstrap() {
       calls.bootstrap++;

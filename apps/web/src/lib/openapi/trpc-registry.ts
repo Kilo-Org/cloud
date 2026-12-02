@@ -7,12 +7,16 @@ import {
   BreakdownOutputSchema,
   CoverageInputSchema,
   CoverageOutputSchema,
+  ScopeOrganizationsInputSchema,
+  ScopeOrganizationsOutputSchema,
   SummaryOutputSchema,
   TableInputSchema,
   TableOutputSchema,
   TimeseriesInputSchema,
   TimeseriesOutputSchema,
   UsageAnalyticsFiltersSchema,
+  UserListInputSchema,
+  UserListOutputSchema,
 } from '@/routers/usage-analytics-schemas';
 
 const PARTIAL_HISTORY_ERROR_RESPONSES = {
@@ -104,6 +108,26 @@ export const publicTrpcOpenApiProcedures = [
     errorResponses: PARTIAL_HISTORY_ERROR_RESPONSES,
     input: TableInputSchema,
     output: TableOutputSchema,
+  }),
+  usageAnalyticsProcedure({
+    procedurePath: 'usageAnalytics.getScopeOrganizations',
+    method: 'get',
+    tags: ['Usage Analytics'],
+    summary: 'Return the organizations available to the usage Scope selector',
+    description:
+      'Returns the requested organization and its live direct child organizations, sorted by name. Requires billing-management access (owner, admin, or billing_manager) to the organization; other members are rejected.',
+    input: ScopeOrganizationsInputSchema,
+    output: ScopeOrganizationsOutputSchema,
+  }),
+  usageAnalyticsProcedure({
+    procedurePath: 'usageAnalytics.resolveOrgUsers',
+    method: 'get',
+    tags: ['Usage Analytics'],
+    summary: 'Resolve user display names for usage labels',
+    description:
+      'Resolves display names and emails for user ids that belong to the requested organizations, for per-user breakdowns, filters and table rows. Returns current members of the requested orgs plus former members of a requested child org who still belong to its parent. Requires access to every requested organization; callers with billing-management access (owner, admin, or billing_manager) to every one of them resolve any member, while other callers resolve only their own id.',
+    input: UserListInputSchema,
+    output: UserListOutputSchema,
   }),
   {
     procedurePath: 'organizations.members.listPublic',

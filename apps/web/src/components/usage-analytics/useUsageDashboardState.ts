@@ -36,7 +36,15 @@ export const ORG_SCOPE_ALL_ORGS = 'all-orgs';
 
 const VALID_PERIODS: PeriodOption[] = ['today', 'yesterday', '7d', '30d', '1y'];
 const VALID_GRANULARITIES: Granularity[] = ['hour', 'day', 'week', 'month'];
-const VALID_DIMENSIONS: Dimension[] = ['feature', 'model', 'mode', 'user', 'provider', 'project'];
+const VALID_DIMENSIONS: Dimension[] = [
+  'feature',
+  'model',
+  'mode',
+  'user',
+  'provider',
+  'project',
+  'organization',
+];
 const VALID_USAGE_VIEWS: UsageView[] = [
   'overview',
   'feature-adoption',

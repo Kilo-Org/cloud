@@ -21,6 +21,7 @@ import {
   metricLabelForCostSource,
   type CostSource,
   type Dimension,
+  type FilterDimension,
   type FilterDirection,
   type Granularity,
   type MetricKey,
@@ -29,7 +30,7 @@ import {
 import { type DateRange, type PersonalScope, type UsageCoverage, type UsageFilters } from './hooks';
 
 type ActiveFilter = {
-  dimension: Dimension;
+  dimension: FilterDimension;
   direction: FilterDirection;
   value: string;
 };
@@ -89,6 +90,8 @@ type UsageAnalyticsSidebarProps = {
    * visibility of the org-context Scope selector.
    */
   canViewAllOrgUsers: boolean;
+  /** Whether the scope spans several organizations, so rows can be grouped by org. */
+  canGroupByOrganization: boolean;
   /**
    * Whether the current effective view includes data from multiple users.
    * Drives the `user` dimension's appearance in groupBy and the filter popover.
@@ -127,7 +130,7 @@ type UsageAnalyticsSidebarProps = {
   // Filters
   filters: UsageFilters;
   activeFilters: ActiveFilter[];
-  onAddFilter: (dimension: Dimension, direction: FilterDirection, value: string) => void;
+  onAddFilter: (dimension: FilterDimension, direction: FilterDirection, value: string) => void;
   onRemoveFilter: (filter: ActiveFilter) => void;
   onClearAllFilters: () => void;
   labelForDimensionValue: (dim: Dimension, value: string) => string;
@@ -150,6 +153,7 @@ export function UsageAnalyticsSidebar({
   childOrganizations,
   isParentOrg,
   canViewAllOrgUsers,
+  canGroupByOrganization,
   isOrgWideView,
   period,
   onPeriodChange,
@@ -188,10 +192,12 @@ export function UsageAnalyticsSidebar({
       'provider',
       'project',
     ];
-    // Only surface the User dimension when the view actually spans users.
+    // Only surface the User dimension when the view actually spans users, and
+    // the Organization dimension when it spans organizations.
     if (isOrgWideView) opts.push('user');
+    if (canGroupByOrganization) opts.push('organization');
     return opts;
-  }, [isOrgWideView]);
+  }, [isOrgWideView, canGroupByOrganization]);
 
   return (
     <aside className="bg-background flex h-full w-full flex-col overflow-y-auto">

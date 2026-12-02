@@ -1,5 +1,4 @@
 import { TRPCError } from '@trpc/server';
-import * as z from 'zod';
 import { and, asc, eq, exists, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import {
   baseProcedure,
@@ -15,7 +14,10 @@ import {
   user_auth_provider,
 } from '@kilocode/db/schema';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
-import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import {
+  ORGANIZATION_BILLING_ROLES,
+  canManageOrganizationBilling,
+} from '@kilocode/app-shared/organizations';
 import {
   ensureOrganizationAccess,
   ensureOrganizationsAccess,
@@ -50,15 +52,18 @@ import {
   CoverageInputSchema,
   CoverageOutputSchema,
   MAX_BENCHMARK_MODELS_PER_POOL,
-  MAX_SCOPE_ORGANIZATION_IDS,
+  ScopeOrganizationsInputSchema,
+  ScopeOrganizationsOutputSchema,
   SummaryOutputSchema,
   TableInputSchema,
   TableOutputSchema,
   TimeseriesInputSchema,
   TimeseriesOutputSchema,
   UsageAnalyticsFiltersSchema,
+  UserListInputSchema,
+  UserListOutputSchema,
+  type BreakdownDimension,
   type CoverageOutput,
-  type Dimension,
   type SummaryOutput,
   type UsageAnalyticsFilters,
 } from '@/routers/usage-analytics-schemas';
@@ -80,13 +85,18 @@ export {
   MAX_FILTER_VALUES,
   MAX_FILTER_VALUE_LENGTH,
   MAX_SCOPE_ORGANIZATION_IDS,
+  MAX_USER_LABEL_LOOKUP_IDS,
   MetricSchema,
+  ScopeOrganizationsInputSchema,
+  ScopeOrganizationsOutputSchema,
   SummaryOutputSchema,
   TableInputSchema,
   TableOutputSchema,
   TimeseriesInputSchema,
   TimeseriesOutputSchema,
   UsageAnalyticsFiltersSchema,
+  UserListInputSchema,
+  UserListOutputSchema,
 } from '@/routers/usage-analytics-schemas';
 export type {
   BenchmarkChargesOutput,
@@ -114,9 +124,10 @@ async function ensureScopeAccess(ctx: TRPCContext, filters: UsageAnalyticsFilter
   const userId = ctx.user.id;
 
   // Multi-org aggregate ("All Organizations"): always org-wide, and the caller
-  // must be owner/billing_manager of every org in the list. A parent owner has
-  // inherited owner/billing access to children, so this passes for the parent
-  // plus all of its children while rejecting any org they cannot administer.
+  // must hold a billing-management role in every org in the list. A parent
+  // owner, admin or billing manager has inherited access to children, so this
+  // passes for the parent plus all of its children while rejecting any org they
+  // cannot administer.
   // Batched into a fixed number of queries so a large org list cannot fan out
   // into one authorization query per id.
   if (filters.organizationIds && filters.organizationIds.length > 0) {
@@ -362,23 +373,6 @@ function summaryFromRow(
 // User list (for org context)
 // ---------------------------------------------------------------------------
 
-const MAX_USER_LABEL_LOOKUP_IDS = 1_000;
-
-const UserListInputSchema = z.object({
-  organizationIds: z.array(z.uuid()).min(1).max(MAX_SCOPE_ORGANIZATION_IDS),
-  userIds: z.array(z.string()).max(MAX_USER_LABEL_LOOKUP_IDS),
-});
-
-const UserListOutputSchema = z.object({
-  users: z.array(
-    z.object({
-      id: z.string(),
-      name: z.string().nullable(),
-      email: z.string().nullable(),
-    })
-  ),
-});
-
 function orgUserLabelVisibility(organizationIds: string[]) {
   const currentMembership = readDb
     .select({ one: sql`1` })
@@ -416,26 +410,6 @@ function orgUserLabelVisibility(organizationIds: string[]) {
 
   return or(exists(currentMembership), exists(formerChildMembership));
 }
-
-// ---------------------------------------------------------------------------
-// Scope organizations (org usage page Scope selector)
-// ---------------------------------------------------------------------------
-
-const ScopeOrganizationsInputSchema = z.object({
-  organizationId: z.uuid(),
-});
-
-const ScopeOrganizationSchema = z.object({
-  organizationId: z.string(),
-  organizationName: z.string(),
-});
-
-const ScopeOrganizationsOutputSchema = z.object({
-  organizationId: z.string(),
-  organizationName: z.string(),
-  /** Direct child organizations, sorted by name. Empty when not a parent org. */
-  children: z.array(ScopeOrganizationSchema),
-});
 
 function parseLegacyOAuthUserId(
   userId: string
@@ -620,7 +594,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
       const window = await authorizeAndResolveWindow(ctx, input, route);
       if (!window) return { rows: [], effectiveGranularity: input.granularity };
 
-      const groupBy: Dimension[] = [...new Set(input.groupBy)];
+      const groupBy: BreakdownDimension[] = [...new Set(input.groupBy)];
       const rows = await queryUsage(
         {
           ctx,
@@ -831,9 +805,10 @@ export const usageAnalyticsRouter = createTRPCRouter({
 
   /**
    * Returns the org plus its direct child organizations, for the org usage
-   * page's Scope selector. Restricted to owner/billing_manager because that is
-   * who may view org-wide usage and (via inheritance) child-org usage. Members
-   * never see the expanded scope list, so they cannot enumerate children here.
+   * page's Scope selector. Restricted to billing-management roles (owner,
+   * admin, billing_manager) because that is who may view org-wide usage and
+   * (via inheritance) child-org usage. Members never see the expanded scope
+   * list, so they cannot enumerate children here.
    */
   getScopeOrganizations: baseProcedure
     .input(ScopeOrganizationsInputSchema)
@@ -878,15 +853,16 @@ export const usageAnalyticsRouter = createTRPCRouter({
    * Look up user names and emails for a set of user IDs that belong to the
    * given orgs. Used by the UI to decorate per-user breakdowns, filters, and
    * table rows — including the multi-org "All Organizations" aggregate view,
-   * where a parent owner resolves users across the parent and its children.
+   * where a parent billing manager resolves users across the parent and its
+   * children.
    *
    * Returns current members of the requested orgs, plus former members of a
    * requested child org who still belong to its parent. Other parent members
    * are not visible from the child.
    *
-   * Callers who are not owner/billing_manager of *every* requested org can only
-   * resolve their own id — they have no legitimate need to see other members'
-   * name/email from this endpoint.
+   * Callers without a billing-management role (owner, admin, billing_manager)
+   * in *every* requested org can only resolve their own id — they have no
+   * legitimate need to see other members' name/email from this endpoint.
    */
   resolveOrgUsers: baseProcedure
     .input(UserListInputSchema)
@@ -904,12 +880,11 @@ export const usageAnalyticsRouter = createTRPCRouter({
         });
       }
 
-      // Only owner/billing_manager of *every* requested org may resolve other
-      // members; anyone else can resolve only their own id.
-      const canSeeAllMembers = input.organizationIds.every(orgId => {
-        const role = accessByOrg.get(orgId);
-        return role === 'owner' || role === 'billing_manager';
-      });
+      // Only a billing-management role in *every* requested org may resolve
+      // other members; anyone else can resolve only their own id.
+      const canSeeAllMembers = input.organizationIds.every(orgId =>
+        canManageOrganizationBilling(accessByOrg.get(orgId))
+      );
       const allowedIds = canSeeAllMembers
         ? input.userIds
         : input.userIds.filter(id => id === ctx.user.id);

@@ -57,11 +57,13 @@ import {
   ORG_SCOPE_ALL_ORGS,
   ORG_SCOPE_SELF,
   useUsageDashboardState,
+  type DashboardState,
 } from './useUsageDashboardState';
 import {
   DIMENSION_LABELS,
   type CostSource,
   type Dimension,
+  type FilterDimension,
   type FilterDirection,
   type Granularity,
   type MetricKey,
@@ -126,7 +128,7 @@ function labelForProjectValue(value: string): string {
 }
 
 type ActiveFilter = {
-  dimension: Dimension;
+  dimension: FilterDimension;
   direction: FilterDirection;
   value: string;
 };
@@ -193,13 +195,13 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   } = state;
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const isOrgContext = context === 'organization';
-  // Owners/billing_managers are the only roles that may view org-wide usage and
-  // (via inheritance) child-org usage, so only they get the expanded scope list.
-  // Keep the narrowed org variant (not just a boolean) so a non-null `adminOrg`
-  // carries the concrete `organizationId`; downstream org-admin queries then
-  // read a guaranteed string id without re-checking it for null.
-  const adminOrg =
-    org && (org.callerRole === 'owner' || org.callerRole === 'billing_manager') ? org : null;
+  // Billing-management roles (owner, admin, billing_manager) are the only ones
+  // that may view org-wide usage and (via inheritance) child-org usage, so only
+  // they get the expanded scope list. Keep the narrowed org variant (not just a
+  // boolean) so a non-null `adminOrg` carries the concrete `organizationId`;
+  // downstream org-admin queries then read a guaranteed string id without
+  // re-checking it for null.
+  const adminOrg = org && canManageOrganizationBilling(org.callerRole) ? org : null;
   const isOrgAdmin = adminOrg !== null;
   // Enterprise orgs get the dedicated feature-adoption / AI-usage views. Same
   // pattern as `adminOrg`: a non-null `enterpriseOrg` carries the concrete org
@@ -227,7 +229,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   });
 
   // Parent/child hierarchy for the org-context Scope selector. Only fetched for
-  // owners/billing_managers; members never see the expanded scope list.
+  // billing-management roles; members never see the expanded scope list.
   const scopeOrgsQuery = useQuery(
     trpc.usageAnalytics.getScopeOrganizations.queryOptions(
       adminOrg ? { organizationId: adminOrg.organizationId } : skipToken
@@ -236,6 +238,14 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   const scopeOrgs = scopeOrgsQuery.data;
   const childOrganizations = useMemo(() => scopeOrgs?.children ?? [], [scopeOrgs]);
   const isParentOrg = childOrganizations.length > 0;
+
+  const organizationNames = useMemo(() => {
+    const names = new Map<string, string>();
+    if (!scopeOrgs) return names;
+    names.set(scopeOrgs.organizationId, scopeOrgs.organizationName);
+    for (const child of scopeOrgs.children) names.set(child.organizationId, child.organizationName);
+    return names;
+  }, [scopeOrgs]);
 
   const dateRange = useMemo(() => periodToDateRange(period), [period]);
   const granularityOptions = useMemo(() => granularityOptionsForPeriod(period), [period]);
@@ -332,8 +342,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
 
   const canViewAllOrgUsers = isOrgContext
     ? isOrgAdmin
-    : !!personalEffectiveOrgId &&
-      (roleForEffectiveOrg === 'owner' || roleForEffectiveOrg === 'billing_manager');
+    : !!personalEffectiveOrgId && canManageOrganizationBilling(roleForEffectiveOrg);
 
   /**
    * Whether the current effective view includes data from multiple users.
@@ -361,9 +370,9 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   useEffect(() => {
     const scopeChanged = prevResolvedScope.current !== resolvedOrgScope;
     prevResolvedScope.current = resolvedOrgScope;
-    if (isOrgWideView && !scopeChanged) return;
-    const updates: Partial<ReturnType<typeof useUsageDashboardState>['state']> = {};
+    const updates: Partial<DashboardState> = {};
     if (groupBy === 'user' && !isOrgWideView) updates.groupBy = 'none';
+    if (groupBy === 'organization' && !isAllOrgsScope) updates.groupBy = 'none';
     if (
       (filters.userIds.length > 0 || filters.excludedUserIds.length > 0) &&
       (!isOrgWideView || scopeChanged)
@@ -373,7 +382,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     if (Object.keys(updates).length > 0) {
       setState(updates);
     }
-  }, [resolvedOrgScope, isOrgWideView, groupBy, filters, setState]);
+  }, [resolvedOrgScope, isOrgWideView, isAllOrgsScope, groupBy, filters, setState]);
 
   const commonArgs = useMemo(
     () => ({
@@ -529,12 +538,20 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   const labelForDimensionValue = useCallback(
     (dim: Dimension, value: string): string => {
       if (dim === 'user' && userResolutionOrgIds.length > 0) return userLabelFor(value);
+      if (dim === 'organization') return organizationNames.get(value) ?? value;
       if (dim === 'feature') return featureLabelFor(value);
       if (dim === 'mode') return modeLabelFor(value);
       if (dim === 'project') return projectLabelFor(value);
       return value;
     },
-    [userResolutionOrgIds, userLabelFor, featureLabelFor, modeLabelFor, projectLabelFor]
+    [
+      userResolutionOrgIds,
+      userLabelFor,
+      organizationNames,
+      featureLabelFor,
+      modeLabelFor,
+      projectLabelFor,
+    ]
   );
 
   const activeFilters = useMemo((): ActiveFilter[] => {
@@ -628,7 +645,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   ]);
 
   const addFilter = useCallback(
-    (dimension: Dimension, direction: FilterDirection, value: string): void => {
+    (dimension: FilterDimension, direction: FilterDirection, value: string): void => {
       setState({
         filters: (() => {
           const key = keyFor(dimension, direction);
@@ -775,6 +792,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
       childOrganizations={childOrganizations}
       isParentOrg={isParentOrg}
       canViewAllOrgUsers={canViewAllOrgUsers}
+      canGroupByOrganization={isAllOrgsScope}
       isOrgWideView={isOrgWideView}
       period={period}
       onPeriodChange={handlePeriodChange}
@@ -1038,7 +1056,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   );
 }
 
-function keyFor(dimension: Dimension, direction: FilterDirection): keyof UsageFilters {
+function keyFor(dimension: FilterDimension, direction: FilterDirection): keyof UsageFilters {
   switch (dimension) {
     case 'feature':
       return direction === 'include' ? 'features' : 'excludedFeatures';

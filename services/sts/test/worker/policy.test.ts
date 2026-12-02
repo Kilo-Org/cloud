@@ -1,4 +1,6 @@
 import {
+  STS_AI_ATTRIBUTION_ADMIN_READ,
+  STS_AI_ATTRIBUTION_ADMIN_WRITE,
   STS_ENVIRONMENTS,
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
   STS_RESERVED_SCOPES,
@@ -182,6 +184,7 @@ const WEB_PRODUCTION_AUDIENCES = [
   'auto-routing-benchmark',
   'kilo-chat',
   'uts',
+  'ai-attribution',
 ];
 const WEB_PRODUCTION_SCOPES = [
   ...WEB_BASE_SCOPES,
@@ -210,6 +213,8 @@ const WEB_PRODUCTION_SCOPES = [
   'kilo-chat:messages.post-as-user',
   'uts:accounts.import',
   'uts:accounts.read',
+  'ai-attribution:admin.read',
+  'ai-attribution:admin.write',
 ];
 
 /** The shipped ai-gateway policy's audiences and scopes in production. */
@@ -1541,6 +1546,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'auto-routing-benchmark:client-eval.execute': ['auto-routing'],
     'ai-gateway:auto-routing.denied-models.read': ['auto-routing'],
     'web:bot-token.watch.mint': ['bouncer-watch'],
+    'ai-attribution:admin.read': ['web'],
+    'ai-attribution:admin.write': ['web'],
   };
   /** The Workers that send C1 tokens over a production-only worker binding and hold no other grant. */
   const ACTIVATED = [
@@ -1592,8 +1599,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   const CLOUD_AGENT_NEXT_UNGRANTED =
     'registered for C1 rows 36/47; the web and kilo-code-review-worker grants land with the cloud-agent-next receiver (p4) and senders (p2); binding callers stay under held row 34';
   const UNGRANTED: Readonly<Record<string, string>> = {
-    'ai-attribution:admin.read': 'receiver contract only; the Web grant is separate',
-    'ai-attribution:admin.write': 'receiver contract only; the Web grant is separate',
     'web:security-notifications.dispatch':
       'cloudflare-security-sync stays a registration until its STS binding lands (#12999)',
     'cloud-agent-next:session.prepare': CLOUD_AGENT_NEXT_UNGRANTED,
@@ -1758,6 +1763,42 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       expect(staging?.audiences ?? []).not.toContain('uts');
       expect(staging?.scopes ?? []).not.toEqual(expect.arrayContaining(ACCOUNT_SCOPES));
     }
+  });
+});
+
+describe('AI Attribution admin grants of the shipped web policy', () => {
+  const ADMIN_SCOPES = [STS_AI_ATTRIBUTION_ADMIN_READ.scope, STS_AI_ATTRIBUTION_ADMIN_WRITE.scope];
+  const WEB_PREVIEW = { customEnvironmentId: 'env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b' } as const;
+
+  it('registers the two admin scopes under the ai-attribution audience and no other', () => {
+    expect(STS_AI_ATTRIBUTION_ADMIN_READ.audience).toBe('ai-attribution');
+    expect(STS_AI_ATTRIBUTION_ADMIN_WRITE.audience).toBe('ai-attribution');
+    expect(STS_SCOPE_REGISTRY['ai-attribution'].scopes).toEqual(ADMIN_SCOPES);
+  });
+
+  it('grants exactly the two admin scopes to web under their audience in production', () => {
+    const production = policyFor('production', 'web');
+    expect(production?.audiences).toContain('ai-attribution');
+    expect(production?.scopes.filter(scope => scope.startsWith('ai-attribution:'))).toEqual(
+      ADMIN_SCOPES
+    );
+  });
+
+  it.each(STS_ENVIRONMENTS)('grants the audience to web alone in %s', environment => {
+    const holders = policyIndex
+      .forEnvironment(environment)
+      .filter(policy => policy.audiences.includes('ai-attribution'))
+      .map(policy => policy.workload);
+    expect(holders).toEqual(environment === 'production' ? ['web'] : []);
+  });
+
+  it('keeps every other Web target on the staging grant, which names neither', () => {
+    for (const environment of ['preview', WEB_PREVIEW] as const) {
+      expect(vercelStsEnvironments(environment)).toEqual(['staging']);
+    }
+    const staging = policyFor('staging', 'web');
+    expect(staging?.audiences ?? []).not.toContain('ai-attribution');
+    expect(staging?.scopes.filter(scope => scope.startsWith('ai-attribution:'))).toEqual([]);
   });
 });
 

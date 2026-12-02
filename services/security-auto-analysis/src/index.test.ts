@@ -222,7 +222,10 @@ describe('manual remediation ingress', () => {
       reason: 'analysis_required',
     });
 
-    const response = await worker.fetch(manualRemediationRequest(await controlHeaders()), CONTROL_ENV);
+    const response = await worker.fetch(
+      manualRemediationRequest(await controlHeaders()),
+      CONTROL_ENV
+    );
 
     expect(response.status).toBe(409);
     await expect(response.json()).resolves.toEqual({
@@ -239,7 +242,10 @@ describe('manual remediation ingress', () => {
       reason: 'finding_not_found',
     });
 
-    const response = await worker.fetch(manualRemediationRequest(await controlHeaders()), CONTROL_ENV);
+    const response = await worker.fetch(
+      manualRemediationRequest(await controlHeaders()),
+      CONTROL_ENV
+    );
 
     expect(response.status).toBe(404);
     await expect(response.json()).resolves.toMatchObject({
@@ -256,7 +262,10 @@ describe('manual remediation ingress', () => {
       attemptNumber: 1,
     });
 
-    const response = await worker.fetch(manualRemediationRequest(await controlHeaders()), CONTROL_ENV);
+    const response = await worker.fetch(
+      manualRemediationRequest(await controlHeaders()),
+      CONTROL_ENV
+    );
 
     expect(response.status).toBe(202);
     await expect(response.json()).resolves.toEqual({
@@ -292,7 +301,10 @@ describe('internal web credentials', () => {
 
   it('admits a scoped web STS token without reading the shared secret', async () => {
     const readSecret = vi.spyOn(CONTROL_ENV.INTERNAL_API_SECRET, 'get');
-    const response = await worker.fetch(manualRemediationRequest(await controlHeaders()), CONTROL_ENV);
+    const response = await worker.fetch(
+      manualRemediationRequest(await controlHeaders()),
+      CONTROL_ENV
+    );
 
     expect(response.status).toBe(202);
     expect(startManualRemediation).toHaveBeenCalledOnce();
@@ -300,7 +312,10 @@ describe('internal web credentials', () => {
   });
 
   it.each<[string, () => Promise<Record<string, string>>]>([
-    ['another scope', async () => controlHeaders({ scope: 'security-auto-analysis:internal.read' })],
+    [
+      'another scope',
+      async () => controlHeaders({ scope: 'security-auto-analysis:internal.read' }),
+    ],
     ['a workload other than web', async () => controlHeaders({}, 'ai-gateway')],
   ])('refuses %s with no admission side effect', async (_label, make) => {
     const response = await worker.fetch(manualRemediationRequest(await make()), CONTROL_ENV);

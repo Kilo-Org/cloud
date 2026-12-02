@@ -85,7 +85,8 @@ export function stubEraseKeySet(signer: TestSigner) {
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
       const url = input instanceof Request ? input.url : String(input);
-      if (url === `${STS_ISSUERS.production}/.well-known/jwks.json`) return Response.json(signer.jwks);
+      if (url === `${STS_ISSUERS.production}/.well-known/jwks.json`)
+        return Response.json(signer.jwks);
       return new Response('unexpected', { status: 599 });
     })
   );

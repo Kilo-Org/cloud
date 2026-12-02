@@ -5,7 +5,12 @@ import worker from '../../src/index';
 import { instrument, jsonResponse } from '../../src/metrics';
 import { grant, newSessionID, personal, sha256, testEnv } from '../helpers';
 import type { Env } from '../../src/env';
-import { eraseAuthorization, eraseStsConfig, stubEraseKeySet, testSigner } from './sts-token-fixture';
+import {
+  eraseAuthorization,
+  eraseStsConfig,
+  stubEraseKeySet,
+  testSigner,
+} from './sts-token-fixture';
 
 beforeEach(() => {
   vi.spyOn(Math, 'random').mockReturnValue(0.5);

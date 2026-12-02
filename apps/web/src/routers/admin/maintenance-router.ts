@@ -39,7 +39,7 @@ export const adminMaintenanceRouter = createTRPCRouter({
         ? await db
             .select({
               window_id: maintenance_window_notifications.window_id,
-              count: sql<number>`COUNT(*)::int`,
+              count: sql<number>`COUNT(*) FILTER (WHERE ${maintenance_window_notifications.sent_at} IS NOT NULL)::int`,
             })
             .from(maintenance_window_notifications)
             .where(

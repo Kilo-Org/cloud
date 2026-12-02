@@ -1,6 +1,7 @@
 import { maintenance_windows, type User } from '@kilocode/db/schema';
-import { and, asc, eq, gt, lte } from 'drizzle-orm';
+import { and, asc, eq, gt, lte, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { isMaintenanceWindowVisibleToPlans } from '@kilocode/web-shared/lib/maintenance/audience';
 import { type BalanceForUser, getBalanceForUser } from '@kilocode/web-shared/lib/user/balance';
 import { FIRST_TOPUP_BONUS_AMOUNT, APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserOrganizationsWithSeats } from '@kilocode/web-shared/lib/organizations/organizations';
@@ -296,27 +297,34 @@ async function generateMaintenanceWindowNotifications(
       body: maintenance_windows.body,
       affected_services: maintenance_windows.affected_services,
       audience: maintenance_windows.audience,
+      starts_at: maintenance_windows.starts_at,
       ends_at: maintenance_windows.ends_at,
     })
     .from(maintenance_windows)
     .where(
       and(
         eq(maintenance_windows.status, 'scheduled'),
-        lte(maintenance_windows.starts_at, nowIso),
+        lte(
+          maintenance_windows.starts_at,
+          sql`${nowIso}::timestamptz + (${maintenance_windows.notice_lead_hours} * interval '1 hour')`
+        ),
         gt(maintenance_windows.ends_at, nowIso)
       )
     )
     .orderBy(asc(maintenance_windows.starts_at));
 
-  const inEnterpriseOrg = ctx.userOrganizations.some(org => org.plan === 'enterprise');
+  const plans = ctx.userOrganizations.map(org => org.plan);
 
   return windows
-    .filter(window => window.audience === 'all' || inEnterpriseOrg)
-    .map(window => ({
-      id: `maintenance-${window.id}`,
-      title: `Maintenance in progress: ${window.title}`,
-      message: `Scheduled maintenance affecting ${window.affected_services.join(', ')} is in progress until ${new Date(window.ends_at).toUTCString()}.${window.body ? ` ${window.body}` : ''}`,
-      showIn: ['extension', 'cli'] as ('extension' | 'cli')[],
-      expiresAt: new Date(window.ends_at).toISOString(),
-    }));
+    .filter(window => isMaintenanceWindowVisibleToPlans(window.audience, plans))
+    .map(window => {
+      const upcoming = new Date(window.starts_at).getTime() > Date.now();
+      return {
+        id: `maintenance-${window.id}`,
+        title: `${upcoming ? 'Scheduled maintenance' : 'Maintenance in progress'}: ${window.title}`,
+        message: `Scheduled maintenance affecting ${window.affected_services.join(', ')} is ${upcoming ? 'planned' : 'in progress'} until ${new Date(window.ends_at).toUTCString()}.${window.body ? ` ${window.body}` : ''}`,
+        showIn: ['extension', 'cli'] as ('extension' | 'cli')[],
+        expiresAt: new Date(window.ends_at).toISOString(),
+      };
+    });
 }

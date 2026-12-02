@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { maintenance_windows, type User } from '@kilocode/db/schema';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { maintenanceRouter } from './maintenance-router';
 
@@ -59,12 +60,17 @@ async function insertWindow(overrides: Partial<typeof maintenance_windows.$infer
 }
 
 describe('maintenance.active', () => {
-  it('returns only scheduled windows covering the current instant', async () => {
+  it('returns scheduled windows from their lead time through their end', async () => {
     const active = await insertWindow({ title: 'Active window' });
+    const upcoming = await insertWindow({
+      title: 'Upcoming window',
+      starts_at: '2026-12-04T12:00:00.000Z',
+      ends_at: '2026-12-04T14:00:00.000Z',
+    });
     await insertWindow({
-      title: 'Future window',
-      starts_at: '2026-12-03T10:00:00.000Z',
-      ends_at: '2026-12-03T14:00:00.000Z',
+      title: 'Beyond lead time',
+      starts_at: '2026-12-10T12:00:00.000Z',
+      ends_at: '2026-12-10T14:00:00.000Z',
     });
     await insertWindow({
       title: 'Past window',
@@ -81,12 +87,7 @@ describe('maintenance.active', () => {
     const caller = createCaller({ user: admin });
     const windows = await caller.active();
 
-    expect(windows).toHaveLength(1);
-    expect(windows[0]).toMatchObject({
-      id: active.id,
-      title: 'Active window',
-      affected_services: ['Web app'],
-    });
+    expect(windows.map(window => window.id)).toEqual([active.id, upcoming.id]);
   });
 
   it('includes the window at its start and excludes it at its end', async () => {
@@ -105,5 +106,30 @@ describe('maintenance.active', () => {
     const windows = await caller.active();
 
     expect(windows.map(window => window.title)).toEqual(['Starting now']);
+  });
+
+  it('hides enterprise windows from teams-only users and shows them to enterprise members', async () => {
+    const teamsUser = await insertTestUser({
+      google_user_email: `teams-user-${Math.random()}@example.com`,
+    });
+    await createTestOrganization('Teams Org', teamsUser.id, 0, undefined, true);
+    const enterpriseUser = await insertTestUser({
+      google_user_email: `enterprise-user-${Math.random()}@example.com`,
+    });
+    await createTestOrganization('Enterprise Org', enterpriseUser.id, 0);
+
+    const allWindow = await insertWindow({ title: 'All' });
+    const enterpriseWindow = await insertWindow({
+      title: 'Enterprise',
+      audience: 'enterprise',
+      starts_at: '2026-12-02T11:00:00.000Z',
+      ends_at: '2026-12-02T13:00:00.000Z',
+    });
+
+    const teamsWindows = await createCaller({ user: teamsUser }).active();
+    expect(teamsWindows.map(window => window.id)).toEqual([allWindow.id]);
+
+    const enterpriseWindows = await createCaller({ user: enterpriseUser }).active();
+    expect(enterpriseWindows.map(window => window.id)).toEqual([allWindow.id, enterpriseWindow.id]);
   });
 });

@@ -15,7 +15,8 @@ import {
   ORGANIZATION_ID_HEADER,
 } from '@kilocode/web-shared/lib/constants';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
-import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { captureException } from '@sentry/nextjs';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
@@ -64,13 +65,9 @@ const config = jest.requireMock<{
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@/lib/exa-usage');
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage');
-jest.mock('@kilocode/worker-utils/organization-membership', () => ({
-  hasEffectiveOrganizationAccess: jest.fn(),
-}));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
-const mockedHasEffectiveOrganizationAccess = jest.mocked(hasEffectiveOrganizationAccess);
 const mockedGetExaMonthlyUsage = jest.mocked(getExaMonthlyUsage);
 const mockedGetExaFreeAllowanceMicrodollars = jest.mocked(getExaFreeAllowanceMicrodollars);
 const mockedRecordExaUsage = jest.mocked(recordExaUsage);
@@ -305,9 +302,7 @@ describe('POST /api/exa/[...path]', () => {
     );
 
     describe('organization selection for a UTS bearer', () => {
-      const ORGANIZATION_ID = '00000000-0000-4000-8000-000000000001';
-
-      function utsWithOrganization(organizationId = ORGANIZATION_ID): Request {
+      function utsWithOrganization(organizationId: string): Request {
         return makeRequest(
           '/search',
           { query: 'test' },
@@ -319,8 +314,13 @@ describe('POST /api/exa/[...path]', () => {
       }
 
       it('checks membership with the verified subject and bills the organization', async () => {
-        setUserAuth();
-        mockedHasEffectiveOrganizationAccess.mockResolvedValue(true);
+        const user = await insertTestUser();
+        const organization = await createTestOrganization(
+          `uts-${crypto.randomUUID()}`,
+          user.id,
+          0
+        );
+        setUserAuth(user.id);
         mockedGetExaMonthlyUsage.mockResolvedValue({
           usage: EXA_MONTHLY_ALLOWANCE_MICRODOLLARS,
           freeAllowance: null,
@@ -330,33 +330,28 @@ describe('POST /api/exa/[...path]', () => {
           makeUpstreamResponse({ results: [], costDollars: { total: 0.01 } })
         );
 
-        const response = await postExaRequest(utsWithOrganization() as never);
+        const response = await postExaRequest(utsWithOrganization(organization.id) as never);
 
         expect(response.status).toBe(200);
         const [[authOptions]] = mockedGetUserFromAuth.mock.calls;
         expect(authOptions.uts).toEqual({ scope: KILO_API_UTS_SCOPES.exaSearch });
         expect(authOptions.requestHeaders?.get(ORGANIZATION_ID_HEADER)).toBeNull();
-        expect(mockedHasEffectiveOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
-          kiloUserId: 'user-123',
-          organizationId: ORGANIZATION_ID,
-        });
         expect(mockedGetBalanceAndOrgSettings).toHaveBeenCalledWith(
-          ORGANIZATION_ID,
-          expect.objectContaining({ id: 'user-123' }),
+          organization.id,
+          expect.objectContaining({ id: user.id }),
           expect.anything(),
           'usage'
         );
         await flushAfterCallbacks();
         expect(mockedRecordExaUsage).toHaveBeenCalledWith(
-          expect.objectContaining({ organizationId: ORGANIZATION_ID })
+          expect.objectContaining({ organizationId: organization.id })
         );
       });
 
       it('refuses a non-member before Exa is called or usage is metered', async () => {
         setUserAuth();
-        mockedHasEffectiveOrganizationAccess.mockResolvedValue(false);
 
-        const response = await postExaRequest(utsWithOrganization() as never);
+        const response = await postExaRequest(utsWithOrganization(crypto.randomUUID()) as never);
 
         expect(response.status).toBe(403);
         expect(mockedFetch).not.toHaveBeenCalled();
@@ -370,12 +365,16 @@ describe('POST /api/exa/[...path]', () => {
         const response = await postExaRequest(utsWithOrganization('not-a-uuid') as never);
 
         expect(response.status).toBe(400);
-        expect(mockedHasEffectiveOrganizationAccess).not.toHaveBeenCalled();
         expect(mockedFetch).not.toHaveBeenCalled();
       });
 
-      it('leaves a personal UTS request without a membership check', async () => {
+      it('leaves a personal UTS request without an organization', async () => {
         setUserAuth();
+        mockedGetExaMonthlyUsage.mockResolvedValue({
+          usage: EXA_MONTHLY_ALLOWANCE_MICRODOLLARS,
+          freeAllowance: null,
+        });
+        mockedGetBalanceAndOrgSettings.mockResolvedValue({ balance: 5.0 });
         mockedFetch.mockResolvedValue(makeUpstreamResponse({ results: [] }));
 
         await postExaRequest(
@@ -388,7 +387,12 @@ describe('POST /api/exa/[...path]', () => {
           ) as never
         );
 
-        expect(mockedHasEffectiveOrganizationAccess).not.toHaveBeenCalled();
+        expect(mockedGetBalanceAndOrgSettings).toHaveBeenCalledWith(
+          undefined,
+          expect.objectContaining({ id: 'user-123' }),
+          expect.anything(),
+          'usage'
+        );
       });
     });
   });

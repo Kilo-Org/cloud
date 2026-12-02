@@ -29,7 +29,10 @@ jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateBoundedInternalServiceToken: mockSignLegacy,
 }));
 
+import { mintForgeAccountToken as probeMint } from './forge-token-mint';
 import { primeBitbucketRepositoryCache } from './repository-cache';
+
+console.log('PROBE isMock=', jest.isMockFunction(probeMint), 'env=', process.env.GIT_FORGE_TOKEN_ISSUER);
 
 const WORKSPACE = {
   uuid: '123e4567-e89b-12d3-a456-426614174020',

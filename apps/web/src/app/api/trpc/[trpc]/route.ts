@@ -82,7 +82,9 @@ const handler = async (req: Request): Promise<Response> => {
     router: rootRouter,
     createContext: async opts => {
       try {
-        return await createTRPCContext({ ...opts, uts: kiloApiUtsProcedurePolicy(opts.info) });
+        const ctx = await createTRPCContext({ ...opts, uts: kiloApiUtsProcedurePolicy(opts.info) });
+        if (ctx.credential === 'uts_session') ctx.interactiveUtsBrowser = true;
+        return ctx;
       } catch (error) {
         if (error instanceof TRPCError) {
           contextFailures.push({ error, accept: opts.info.accept, type: opts.info.type });

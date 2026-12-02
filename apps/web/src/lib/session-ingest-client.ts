@@ -23,6 +23,7 @@ import {
   type SharedTranscriptMessage,
 } from '@/lib/shared-session-transcript';
 import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
+import type { SessionIngestUserCredential } from '@/lib/auth/interactive-session-ingest';
 import type { ControlPlaneProgress } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type { User } from '@kilocode/db/schema';
@@ -198,29 +199,39 @@ export function sessionIngestTrpcError(message: string, cause: unknown): TRPCErr
   });
 }
 
+async function sessionIngestUserBearer(credential: SessionIngestUserCredential) {
+  if (typeof credential !== 'string') {
+    return { token: credential.token, redirect: 'error' as const };
+  }
+  const token = await generateBoundedInternalServiceToken(credential, {
+    audience: SESSION_INGEST_AUDIENCE,
+    expiresIn: 60 * 60,
+  });
+  return { token };
+}
+
 /**
  * Fetch the session snapshot from the session-ingest service.
  *
- * Uses a short-lived internal service token (1h expiry, no User object needed).
+ * A user ID selects the existing internal service assertion; an authenticated Web
+ * request can supply the Session Ingest bearer already minted for its browser session.
  *
  * @returns The full snapshot (info + messages), or null if the session was not found.
  */
 export async function fetchSessionSnapshot(
   sessionId: string,
-  userId: string
+  credential: SessionIngestUserCredential
 ): Promise<SessionSnapshot | null> {
   if (!SESSION_INGEST_WORKER_URL) {
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
-  const token = await generateBoundedInternalServiceToken(userId, {
-    audience: SESSION_INGEST_AUDIENCE,
-    expiresIn: 60 * 60,
-  });
+  const { token, ...transport } = await sessionIngestUserBearer(credential);
   const url = `${SESSION_INGEST_WORKER_URL}/api/session/${encodeURIComponent(sessionId)}/export`;
 
   const response = await fetchSessionIngest(url, {
     headers: { Authorization: `Bearer ${token}` },
+    ...transport,
   });
 
   if (response.status === 404) {
@@ -291,7 +302,7 @@ export type SessionMessagesPageResult = {
  */
 export async function fetchSessionMessagesPage(
   sessionId: string,
-  userId: string,
+  credential: SessionIngestUserCredential,
   options: SessionMessagesPageOptions
 ): Promise<SessionMessagesPageResult | null> {
   if (!SESSION_INGEST_WORKER_URL) {
@@ -311,14 +322,12 @@ export async function fetchSessionMessagesPage(
     query ? `?${query}` : ''
   }`;
 
-  const token = await generateBoundedInternalServiceToken(userId, {
-    audience: SESSION_INGEST_AUDIENCE,
-    expiresIn: 60 * 60,
-  });
+  const { token, ...transport } = await sessionIngestUserBearer(credential);
   const { progress } = options;
   if (progress) progress.pendingPhase = 'session_ingest_history_headers';
   const response = await fetchSessionIngest(url, {
     headers: { Authorization: `Bearer ${token}` },
+    ...transport,
   });
 
   if (response.status === 404) {
@@ -461,23 +470,21 @@ export class SessionShareTooLargeError extends Error {
  */
 export async function shareSession(
   sessionId: string,
-  userId: string,
+  credential: SessionIngestUserCredential,
   options: Partial<SessionShareOptions> = {}
 ): Promise<{ share_token: string; public_id: string | null }> {
   if (!SESSION_INGEST_WORKER_URL) {
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
-  const token = await generateBoundedInternalServiceToken(userId, {
-    audience: SESSION_INGEST_AUDIENCE,
-    expiresIn: 60 * 60,
-  });
+  const { token, ...transport } = await sessionIngestUserBearer(credential);
   const url = `${SESSION_INGEST_WORKER_URL}/api/session/${encodeURIComponent(sessionId)}/share`;
 
   const response = await fetchSessionIngest(url, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(sessionShareOptionsSchema.parse(options)),
+    ...transport,
   });
 
   if (response.status === 413) {
@@ -510,20 +517,21 @@ export async function shareSession(
  * Calls POST /session/:sessionId/unshare which clears `public_id`.
  * Owner-only on the worker; a missing or inaccessible session is 404.
  */
-export async function unshareSession(sessionId: string, userId: string): Promise<void> {
+export async function unshareSession(
+  sessionId: string,
+  credential: SessionIngestUserCredential
+): Promise<void> {
   if (!SESSION_INGEST_WORKER_URL) {
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
-  const token = await generateBoundedInternalServiceToken(userId, {
-    audience: SESSION_INGEST_AUDIENCE,
-    expiresIn: 60 * 60,
-  });
+  const { token, ...transport } = await sessionIngestUserBearer(credential);
   const url = `${SESSION_INGEST_WORKER_URL}/api/session/${encodeURIComponent(sessionId)}/unshare`;
 
   const response = await fetchSessionIngest(url, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
+    ...transport,
   });
 
   if (response.status === 404) {

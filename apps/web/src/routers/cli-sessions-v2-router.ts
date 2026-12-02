@@ -36,6 +36,7 @@ import {
 } from '@kilocode/db/schema';
 import { createCloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
+import { sessionIngestUserCredential } from '@/lib/auth/interactive-session-ingest';
 import {
   readFirstPageStreamState,
   type FirstPageStreamState,
@@ -2059,9 +2060,10 @@ export const cliSessionsV2Router = createTRPCRouter({
     .input(z.object({ session_id: sessionIdField }))
     .query(async ({ ctx, input }) => {
       const session = await getSessionWithAccessCheck(input.session_id, ctx);
+      const credential = await sessionIngestUserCredential(ctx, session.organization_id, 'read');
 
       try {
-        const snapshot = await fetchSessionSnapshot(input.session_id, ctx.user.id);
+        const snapshot = await fetchSessionSnapshot(input.session_id, credential);
         if (!snapshot) {
           return { info: {}, messages: [] };
         }
@@ -2092,6 +2094,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     .input(getSessionMessagesPageInputSchema)
     .query(async ({ ctx, input }) => {
       const session = await getSessionWithAccessCheck(input.session_id, ctx);
+      const credential = await sessionIngestUserCredential(ctx, session.organization_id, 'read');
 
       // The first page also carries what the stream would replay first: the
       // event-log watermark, so the transport can use `fromId` on its first
@@ -2109,7 +2112,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       // stream-state reads above resolve.
       const pagePromise = (async () => {
         try {
-          return await fetchSessionMessagesPage(input.session_id, ctx.user.id, {
+          return await fetchSessionMessagesPage(input.session_id, credential, {
             limit: input.limit,
             ...(input.cursor !== undefined ? { before: input.cursor } : {}),
             ...(ctx.controlPlaneProgress && { progress: ctx.controlPlaneProgress }),
@@ -3091,10 +3094,11 @@ export const cliSessionsV2Router = createTRPCRouter({
    */
   share: baseProcedure.input(ShareSessionInputSchema).mutation(async ({ ctx, input }) => {
     const { session_id, ...shareOptions } = input;
-    await getSessionWithAccessCheck(session_id, ctx);
+    const session = await getSessionWithAccessCheck(session_id, ctx);
+    const credential = await sessionIngestUserCredential(ctx, session.organization_id, 'share');
 
     try {
-      const result = await shareSessionIngest(session_id, ctx.user.id, shareOptions);
+      const result = await shareSessionIngest(session_id, credential, shareOptions);
       /* Both the token and the capability: the app compares the capability it
          created with the one a later read reports, so a client can tell its own
          link from one made elsewhere. */
@@ -3123,10 +3127,11 @@ export const cliSessionsV2Router = createTRPCRouter({
    */
   unshare: baseProcedure.input(UnshareSessionInputSchema).mutation(async ({ ctx, input }) => {
     const { session_id } = input;
-    await getSessionWithAccessCheck(session_id, ctx);
+    const session = await getSessionWithAccessCheck(session_id, ctx);
+    const credential = await sessionIngestUserCredential(ctx, session.organization_id, 'share');
 
     try {
-      await unshareSessionIngest(session_id, ctx.user.id);
+      await unshareSessionIngest(session_id, credential);
       return { success: true as const };
     } catch (error) {
       if (error instanceof Error && error.message === 'Session not found') {

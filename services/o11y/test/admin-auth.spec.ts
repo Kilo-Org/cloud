@@ -320,9 +320,7 @@ describe('GET /.well-known/oauth-protected-resource on the Worker', () => {
     expect(fetches).toEqual([]);
   });
 
-  it.each([
-    ['production', 'production', 'https://o11y.kiloapps.io', STS_ISSUERS.production],
-  ])(
+  it.each([['production', 'production', 'https://o11y.kiloapps.io', STS_ISSUERS.production]])(
     'serves the document the challenge names in %s, from configuration only',
     async (_label, environment, origin, issuer) => {
       const fetches = stubFetch();
@@ -413,30 +411,28 @@ describe('the api-metrics write', () => {
 
   it.each([
     ['an alerting.read token from web', 'web', ADMIN_ROUTES.alertingRead.scope, 'scope_mismatch'],
-    [
-      'an alerting.write token from web',
-      'web',
-      ADMIN_ROUTES.alertingWrite.scope,
-      'scope_mismatch',
-    ],
+    ['an alerting.write token from web', 'web', ADMIN_ROUTES.alertingWrite.scope, 'scope_mismatch'],
     ['the metrics scope from usage-ingest', 'usage-ingest', METRICS_SCOPE, 'workload_not_allowed'],
     ['the metrics scope from o11y itself', 'o11y', METRICS_SCOPE, 'workload_not_allowed'],
-  ])('refuses %s with 403 and never reads the shared secret', async (_label, workload, scope, reason) => {
-    stubFetch();
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { env, reads, bundleCalls } = makeEnv({ STS_ENVIRONMENT: 'production' });
-    const response = await call(app(), 'apiMetricsWrite', env, {
-      Authorization: `Bearer ${await token({}, workload, scope)}`,
-    });
-    expect(response.status).toBe(403);
-    expect(await response.json()).toMatchObject({ error: 'insufficient_scope' });
-    expect(response.headers.get('www-authenticate')).toContain(`scope="${METRICS_SCOPE}"`);
-    expect(refusals(warn)).toEqual([
-      { event: 'o11y_admin_sts_refused', route: 'apiMetricsWrite', status: 403, reason },
-    ]);
-    expect(reads).toEqual([]);
-    expect(bundleCalls()).toBe(0);
-  });
+  ])(
+    'refuses %s with 403 and never reads the shared secret',
+    async (_label, workload, scope, reason) => {
+      stubFetch();
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const { env, reads, bundleCalls } = makeEnv({ STS_ENVIRONMENT: 'production' });
+      const response = await call(app(), 'apiMetricsWrite', env, {
+        Authorization: `Bearer ${await token({}, workload, scope)}`,
+      });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ error: 'insufficient_scope' });
+      expect(response.headers.get('www-authenticate')).toContain(`scope="${METRICS_SCOPE}"`);
+      expect(refusals(warn)).toEqual([
+        { event: 'o11y_admin_sts_refused', route: 'apiMetricsWrite', status: 403, reason },
+      ]);
+      expect(reads).toEqual([]);
+      expect(bundleCalls()).toBe(0);
+    }
+  );
 
   it('refuses a staging token: STS_ENVIRONMENT pins the issuer and env claim', async () => {
     stubFetch();

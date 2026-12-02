@@ -215,15 +215,12 @@ describe('POST /internal/case-admit', () => {
   it.each([
     ['staging', 'staging', 500],
     [undefined, undefined, 500],
-  ] as const)(
-    'fails closed with STS environment %s',
-    async (_label, environment, status) => {
-      const { env } = makeEnv({ STS_ENVIRONMENT: environment });
-      const response = await call(testApp(), 'caseAdmit', env, bearer(await token('caseAdmit')));
-      expect(response.status).toBe(status);
-      expect(fetches).toEqual([]);
-    }
-  );
+  ] as const)('fails closed with STS environment %s', async (_label, environment, status) => {
+    const { env } = makeEnv({ STS_ENVIRONMENT: environment });
+    const response = await call(testApp(), 'caseAdmit', env, bearer(await token('caseAdmit')));
+    expect(response.status).toBe(status);
+    expect(fetches).toEqual([]);
+  });
 
   it('publishes the case scope only in a production STS environment', async () => {
     const production = makeEnv(PRODUCTION);
@@ -254,9 +251,7 @@ describe('client eval', () => {
   it.each(CLIENT_EVAL_PATHS)('admits the scoped auto-routing token on POST %s', async path => {
     const { env, secretReads } = makeEnv(PRODUCTION);
     const route = { method: 'POST', path };
-    expect((await call(testApp(), route, env, bearer(await token('clientEval')))).status).toBe(
-      200
-    );
+    expect((await call(testApp(), route, env, bearer(await token('clientEval')))).status).toBe(200);
     expect(secretReads()).toBe(0);
     expect(fetches).toEqual([JWKS_URL]);
   });
@@ -307,28 +302,25 @@ describe('routeFamily', () => {
 });
 
 describe('the admin routes', () => {
-  it.each(ADMIN_FAMILIES)(
-    'admits an STS token on %s and logs the sts admission',
-    async family => {
-      const { env, secretReads } = makeEnv(PRODUCTION);
-      const response = await call(testApp(), family, env, bearer(await token(family)));
-      expect(response.status).toBe(200);
-      expect(secretReads()).toBe(0);
-      expect(fetches).toEqual([JWKS_URL]);
-      const [line] = counterLines();
-      expect(Object.keys(line ?? {}).sort()).toEqual(
-        ['auth', 'caller', 'count', 'event', 'minute', 'receiver', 'route', 'v'].sort()
-      );
-      expect(line).toMatchObject({
-        event: 'kilo_internal_auth',
-        receiver: 'auto-routing-benchmark',
-        route: COUNTER_ROUTE,
-        auth: 'sts',
-        caller: FAMILY_WORKLOAD[family],
-        count: 1,
-      });
-    }
-  );
+  it.each(ADMIN_FAMILIES)('admits an STS token on %s and logs the sts admission', async family => {
+    const { env, secretReads } = makeEnv(PRODUCTION);
+    const response = await call(testApp(), family, env, bearer(await token(family)));
+    expect(response.status).toBe(200);
+    expect(secretReads()).toBe(0);
+    expect(fetches).toEqual([JWKS_URL]);
+    const [line] = counterLines();
+    expect(Object.keys(line ?? {}).sort()).toEqual(
+      ['auth', 'caller', 'count', 'event', 'minute', 'receiver', 'route', 'v'].sort()
+    );
+    expect(line).toMatchObject({
+      event: 'kilo_internal_auth',
+      receiver: 'auto-routing-benchmark',
+      route: COUNTER_ROUTE,
+      auth: 'sts',
+      caller: FAMILY_WORKLOAD[family],
+      count: 1,
+    });
+  });
 
   it.each(ADMIN_FAMILIES)('refuses the shared secret on %s without reading it', async family => {
     const { env, secretReads } = makeEnv(PRODUCTION);

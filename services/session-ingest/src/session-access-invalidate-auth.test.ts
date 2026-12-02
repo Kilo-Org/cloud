@@ -204,7 +204,12 @@ describe('invalidation credentials', () => {
   });
 
   it.each<[string, () => Promise<string>, number, string]>([
-    ['another audience', () => token({ aud: 'web', scope: 'web:sts.canary' }), 403, 'insufficient_scope'],
+    [
+      'another audience',
+      () => token({ aud: 'web', scope: 'web:sts.canary' }),
+      403,
+      'insufficient_scope',
+    ],
     [
       'another session-ingest scope',
       () => token({ scope: 'session-ingest:sessions.read' }),

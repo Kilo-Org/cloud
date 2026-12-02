@@ -390,8 +390,7 @@ describe('auto routing worker', () => {
         },
       });
     });
-    globalThis.fetch = async (input, init) =>
-      (await stsJwks(input)) ?? mockedFetch(input, init);
+    globalThis.fetch = async (input, init) => (await stsJwks(input)) ?? mockedFetch(input, init);
   });
 
   afterEach(async () => {

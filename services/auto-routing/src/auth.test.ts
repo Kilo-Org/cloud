@@ -235,9 +235,7 @@ describe('the internal routes', () => {
   it('keeps the shared secret on /health', async () => {
     const { env } = makeEnv(PRODUCTION);
     expect(
-      (
-        await call(testApp(), { method: 'GET', path: '/health' }, env, bearer(LEGACY_SECRET))
-      ).status
+      (await call(testApp(), { method: 'GET', path: '/health' }, env, bearer(LEGACY_SECRET))).status
     ).toBe(200);
     expect((await call(testApp(), { method: 'GET', path: '/health' }, env)).status).toBe(401);
   });
@@ -286,9 +284,7 @@ describe('unregistered paths', () => {
     ]) {
       expect((await call(hono, route, env)).status).toBe(401);
       expect((await call(hono, route, env, bearer(LEGACY_SECRET))).status).toBe(401);
-      expect(
-        (await call(hono, route, env, bearer(await token('decide')))).status
-      ).toBe(401);
+      expect((await call(hono, route, env, bearer(await token('decide')))).status).toBe(401);
     }
     expect(secretReads()).toBe(0);
   });

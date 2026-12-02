@@ -1190,7 +1190,9 @@ describe('custom router tables and statuses (real SQLite)', () => {
     } as unknown as Env;
     const response = await app.request(
       `https://bench.test${PLATFORM_MEASUREMENTS_PATH}?router=efficient`,
-      { headers: { authorization: `Bearer ${await stsBearer('GET', PLATFORM_MEASUREMENTS_PATH)}` } },
+      {
+        headers: { authorization: `Bearer ${await stsBearer('GET', PLATFORM_MEASUREMENTS_PATH)}` },
+      },
       env
     );
     expect(response.status).toBe(200);
@@ -1214,7 +1216,9 @@ describe('custom router tables and statuses (real SQLite)', () => {
     } as unknown as Env;
     const response = await app.request(
       `https://bench.test${PLATFORM_MEASUREMENTS_PATH}?router=efficient`,
-      { headers: { authorization: `Bearer ${await stsBearer('GET', PLATFORM_MEASUREMENTS_PATH)}` } },
+      {
+        headers: { authorization: `Bearer ${await stsBearer('GET', PLATFORM_MEASUREMENTS_PATH)}` },
+      },
       env
     );
     expect(response.status).toBe(200);

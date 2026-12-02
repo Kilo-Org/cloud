@@ -116,7 +116,9 @@ function refusedLog(status: number, reason: string): void {
  * holds one STS verifier per environment, built on the first STS request, so its key set serves
  * every later request.
  */
-export function createInvalidateAuth<E extends { Bindings: InvalidateCredentialEnv }>(): MiddlewareHandler<E> {
+export function createInvalidateAuth<
+  E extends { Bindings: InvalidateCredentialEnv },
+>(): MiddlewareHandler<E> {
   const verifiers = new Map<string, Verifier<false>>();
 
   function verifierFor({ environment, issuer, origin }: StsRouteConfig): Verifier<false> {

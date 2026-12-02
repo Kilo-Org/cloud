@@ -297,11 +297,9 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   }),
   // The extension's Cloud Agent reads: session lists, transcripts, worktree changes and the
   // stream ticket. The mobile session-changes screen reads the same two worktree procedures.
-  'kilo-api:cloud-agent.sessions.read': firstPartyScope(
-    KILO_API_AUDIENCE,
-    [EXTENSION, MOBILE],
-    { requiresSession: true }
-  ),
+  'kilo-api:cloud-agent.sessions.read': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION, MOBILE], {
+    requiresSession: true,
+  }),
   // The extension's Cloud Agent session actions: prepare, send, answer, interrupt, reject.
   'kilo-api:cloud-agent.sessions.write': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION], {
     requiresSession: true,

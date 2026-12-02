@@ -114,33 +114,27 @@ it('mints exactly the read scope for a personal browser session and never the le
   expect(createControlTokenForRequest).not.toHaveBeenCalled();
 });
 
-it.each([
-  ['sessions.write', 'cloud-agent-next:sessions.write'],
-  ['sessions.terminal', 'cloud-agent-next:sessions.terminal'],
-  ['sessions.preview', 'cloud-agent-next:sessions.preview'],
-  ['sessions.delete', 'cloud-agent-next:sessions.delete'],
-])('mints the %s operation scope', async (operation, scope) => {
-  mint.mockResolvedValue({ kind: 'ok', value: token({ scope }) });
-  const response = await POST(request({ operation }));
-
-  expect(response.status).toBe(200);
-  expect(await response.json()).toMatchObject({ scope });
-  expect(mint).toHaveBeenCalledWith('synthetic-handle', { scope });
-  expect(createControlTokenForRequest).not.toHaveBeenCalled();
-});
+it.each(['sessions.write', 'sessions.terminal', 'sessions.preview', 'sessions.delete'])(
+  'refuses to mint a token for the unsupported %s operation',
+  async operation => {
+    expect((await POST(request({ operation }))).status).toBe(400);
+    expect(mint).not.toHaveBeenCalled();
+    expect(createControlTokenForRequest).not.toHaveBeenCalled();
+  }
+);
 
 it('binds an organization operation to the requested organization', async () => {
   const org = crypto.randomUUID();
   mint.mockResolvedValue({
     kind: 'ok',
-    value: token({ org, scope: 'cloud-agent-next:sessions.write' }),
+    value: token({ org }),
   });
 
-  const response = await POST(request({ operation: 'sessions.write', organizationId: org }));
+  const response = await POST(request({ operation: 'sessions.read', organizationId: org }));
 
   expect(response.status).toBe(200);
   expect(mint).toHaveBeenCalledWith('synthetic-handle', {
-    scope: 'cloud-agent-next:sessions.write',
+    scope: 'cloud-agent-next:sessions.read',
     org,
   });
   expect(createControlTokenForRequest).not.toHaveBeenCalled();

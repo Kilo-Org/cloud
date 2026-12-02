@@ -4,6 +4,7 @@ import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-a
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { utsSignedOrganizationId } from '@/lib/trpc/kilo-api-uts-procedures';
+import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { POST } from './route';
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
@@ -20,6 +21,9 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: jest.fn(async () => ({ user: { id: 'fixture-user' }, userBearerFamily: 'uts' })),
 }));
 jest.mock('@/lib/trpc/kilo-api-uts-procedures', () => ({ utsSignedOrganizationId: jest.fn() }));
+jest.mock('@/lib/cloud-agent-next/balance-check-eligibility', () => ({
+  computeCloudAgentNextBalanceCheckEligibility: jest.fn(),
+}));
 
 const ORG = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const OTHER = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -30,12 +34,17 @@ const payer = {
   totalMicrodollarsAcquired: 2_000_000,
 };
 
-function post(organizationId = ORG, requiresBalance = true) {
+function post(organizationId = ORG, requiresBalance = true, modelId?: string) {
   return POST(
     new Request('http://localhost/api/cloud-agent-next/write-admission', {
       method: 'POST',
       headers: { Authorization: 'Bearer synthetic' },
-      body: JSON.stringify({ cloudAgentSessionId: SESSION, organizationId, requiresBalance }),
+      body: JSON.stringify({
+        cloudAgentSessionId: SESSION,
+        organizationId,
+        requiresBalance,
+        modelId,
+      }),
     })
   );
 }
@@ -58,6 +67,28 @@ test('checks the resolved organization payer rather than the caller balance', as
     expect.objectContaining({ id: 'fixture-user' })
   );
 });
+
+test.each([
+  { isFree: true, hasUserByokAvailable: false },
+  { isFree: false, hasUserByokAvailable: true },
+  { isFree: false, hasUserByokAvailable: false },
+])(
+  'applies $isFree free / $hasUserByokAvailable BYOK eligibility to the verified payer',
+  async eligibility => {
+    jest.mocked(getBalanceAndOrgSettings).mockResolvedValueOnce({ balance: 0, payer });
+    jest.mocked(computeCloudAgentNextBalanceCheckEligibility).mockResolvedValueOnce(eligibility);
+    expect((await post(ORG, true, 'kilo/fixture')).status).toBe(
+      eligibility.isFree || eligibility.hasUserByokAvailable ? 204 : 402
+    );
+    expect(computeCloudAgentNextBalanceCheckEligibility).toHaveBeenCalledWith(
+      expect.objectContaining({
+        modelId: 'kilo/fixture',
+        organizationId: ORG,
+        user: { id: 'fixture-user' },
+      })
+    );
+  }
+);
 
 test('does not use an organization named in a request that disagrees with the owned session', async () => {
   expect((await post(OTHER)).status).toBe(403);

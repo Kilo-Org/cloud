@@ -3360,6 +3360,30 @@ describe('UserConnectionDO', () => {
       }
     });
 
+    it('allows subscription frames but rejects commands from a subscription-only socket', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cli = addCliSocket(mockCtx, 'cli-1');
+      const web = createMockWs(['web'], {
+        role: 'web',
+        connectionId: 'read-only',
+        subscribedSessions: [],
+        kiloUserId: 'usr_1',
+        replaced: 'subscription',
+      });
+      mockCtx.addSocket(web);
+      sendHeartbeat(doInstance, cli, [makeSession('s1')]);
+      await sendSubscribe(doInstance, web, 's1');
+      expect(parseSent(cli)).toMatchObject({ type: 'subscribe', sessionId: 's1' });
+      cli.send.mockClear();
+      await sendCommand(doInstance, web, { id: 'cmd-1', command: 'send_message', sessionId: 's1' });
+      expect(parseSent(web)).toMatchObject({
+        type: 'response',
+        id: 'cmd-1',
+        error: { code: 'COMMAND_NOT_ALLOWED' },
+      });
+      expect(cli.send).not.toHaveBeenCalled();
+    });
+
     it('rejects a non-allowlisted command with structured COMMAND_NOT_ALLOWED', async () => {
       const { doInstance, mockCtx } = setup();
       const cliWs = addCliSocket(mockCtx, 'cli-1');

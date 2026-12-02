@@ -8,11 +8,13 @@ import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organ
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { utsSignedOrganizationId } from '@/lib/trpc/kilo-api-uts-procedures';
+import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 
 const admissionInput = z.strictObject({
   cloudAgentSessionId: z.string().min(1).max(256),
   organizationId: z.uuid().toLowerCase().nullable(),
   requiresBalance: z.boolean(),
+  modelId: z.string().min(1).max(255).optional(),
 });
 
 export async function POST(request: Request): Promise<Response> {
@@ -59,7 +61,20 @@ export async function POST(request: Request): Promise<Response> {
       auth.user
     );
     if (!payer) return new Response(null, { status: 403 });
-    if (balance < 1) return new Response(null, { status: 402 });
+    if (balance < 1) {
+      const eligibility =
+        input.modelId === undefined
+          ? undefined
+          : await computeCloudAgentNextBalanceCheckEligibility({
+              fromDb: db,
+              user: auth.user,
+              organizationId: access.organizationId ?? undefined,
+              modelId: input.modelId,
+            });
+      if (!eligibility?.isFree && !eligibility?.hasUserByokAvailable) {
+        return new Response(null, { status: 402 });
+      }
+    }
   }
   return new Response(null, { status: 204 });
 }

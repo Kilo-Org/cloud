@@ -32,6 +32,7 @@ export type KiloJwtAuthVariables = {
   deletionAudience?: boolean;
   utsRoute?: 'read' | 'write' | 'share';
   userBearer?: 'uts';
+  webSubscriptionOnly?: true;
 };
 
 type KiloJwtAuthEnv = { Bindings: Env; Variables: KiloJwtAuthVariables };
@@ -149,11 +150,12 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
 
     const resolved = resolveConnectionTicket(c.env.CONNECTION_TICKET_DO, ticket);
     const consumed = resolved ? await resolved.stub.consume(resolved.secret) : null;
-    if (!consumed) {
+    if (!resolved || !consumed) {
       return c.json({ success: false, error: 'Invalid or expired ticket' }, 401);
     }
 
     c.set('user_id', consumed.userId);
+    if (resolved.subscriptionOnly) c.set('webSubscriptionOnly', true);
     return next();
   }
 

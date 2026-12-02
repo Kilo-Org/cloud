@@ -1450,6 +1450,11 @@ api.get('/user/web', async c => {
   // The DO can't recover the user from its idFromName-derived id; the web
   // attachment needs it for command/subscribe access rechecks.
   wsUrl.searchParams.set('kiloUserId', kiloUserId);
+  if (c.get('webSubscriptionOnly') === true) {
+    wsUrl.searchParams.set('subscriptionOnly', 'true');
+  } else {
+    wsUrl.searchParams.delete('subscriptionOnly');
+  }
 
   return stub.fetch(new Request(wsUrl.toString(), c.req.raw));
 });
@@ -1465,9 +1470,15 @@ api.get('/user/web', async c => {
 // attributable response.
 const WEB_TICKET_MINT_BUDGET_MS = 3_000;
 
-api.post('/user/web-ticket', async c => {
+api.post('/user/web-ticket', c => mintWebTicket(c, false));
+api.post('/user/web-subscription-ticket', c => mintWebTicket(c, true));
+
+async function mintWebTicket(c: Context<ApiContext>, subscriptionOnly: boolean) {
   const kiloUserId = c.get('user_id');
-  const { ticket, secret, getStub } = createConnectionTicket(c.env.CONNECTION_TICKET_DO);
+  const { ticket, secret, getStub } = createConnectionTicket(
+    c.env.CONNECTION_TICKET_DO,
+    subscriptionOnly
+  );
   const doExpiresAt = Date.now() + 60_000;
 
   try {
@@ -1501,4 +1512,4 @@ api.post('/user/web-ticket', async c => {
   }
 
   return c.json({ ticket, expiresAt: Math.floor(doExpiresAt / 1000) }, 200);
-});
+}

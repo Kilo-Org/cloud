@@ -27,6 +27,7 @@ import {
 import { homeWidgetResponseSchema } from '@kilocode/app-shared/home-widget';
 import { buildHomeWidgetResponseForUser } from '@/lib/glanceable-agents-snapshot-server';
 import { issueHomeWidgetCredential } from '@/lib/auth/home-widget-credential';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 
 // Re-exported for existing consumers and tests.
 export {
@@ -163,13 +164,16 @@ function sessionIngestWorkerUrl(): string {
  * is also SERVICE_UNAVAILABLE. Any other non-2xx or malformed mint response is
  * BAD_GATEWAY.
  */
-async function mintWebTicket(userId: string): Promise<{ token: string; expiresAt: number }> {
+async function mintWebTicket(
+  userId: string,
+  subscriptionOnly = false
+): Promise<{ token: string; expiresAt: number }> {
   const workerUrl = sessionIngestWorkerUrl();
   const token = await generateBoundedInternalServiceToken(userId, {
     audience: SESSION_INGEST_AUDIENCE,
     expiresIn: 60 * 60,
   });
-  const url = `${workerUrl}/api/user/web-ticket`;
+  const url = `${workerUrl}/api/user/${subscriptionOnly ? 'web-subscription-ticket' : 'web-ticket'}`;
   const startedAt = Date.now();
 
   let response: Response;
@@ -245,7 +249,9 @@ export const activeSessionsRouter = createTRPCRouter({
    * Mint a web ticket. This is the path forward: minting is not idempotent,
    * so it belongs on a mutation.
    */
-  createWebTicket: baseProcedure.mutation(({ ctx }) => mintWebTicket(ctx.user.id)),
+  createWebTicket: baseProcedure.mutation(({ ctx }) =>
+    mintWebTicket(ctx.user.id, ctx.utsVerifiedScope === KILO_API_UTS_SCOPES.cloudAgentSessionsRead)
+  ),
 
   /**
    * TODO: remove once no shipped client calls this. Superseded by

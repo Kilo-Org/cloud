@@ -7,7 +7,6 @@ import { KILO_WEB_CLIENT_ID, UtsAccessTokenClaimsSchema } from '@kilocode/uts-co
 import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import type { CloudAgentControlScope } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -17,24 +16,7 @@ import {
   TypedResourceDelegationError,
 } from '@/lib/auth/resource-delegation';
 
-/** One operation of the Cloud Agent API and the exact UTS scope it is served with. */
-export const OPERATION_SCOPES = {
-  'sessions.read': 'cloud-agent-next:sessions.read',
-  'sessions.write': 'cloud-agent-next:sessions.write',
-  'sessions.terminal': 'cloud-agent-next:sessions.terminal',
-  'sessions.preview': 'cloud-agent-next:sessions.preview',
-  'sessions.delete': 'cloud-agent-next:sessions.delete',
-} as const satisfies Record<string, CloudAgentControlScope>;
-
-export type CloudAgentControlOperation = keyof typeof OPERATION_SCOPES;
-
-const operationSchema = z.enum([
-  'sessions.read',
-  'sessions.write',
-  'sessions.terminal',
-  'sessions.preview',
-  'sessions.delete',
-]);
+const operationSchema = z.literal('sessions.read');
 const legacyRequestSchema = z.object({ organizationId: z.uuid().optional() }).strict();
 /** A mixed-case organization id is canonicalized before it is validated. */
 const canonicalOrganizationIdSchema = z
@@ -154,7 +136,7 @@ async function postUtsTokenHandler(request: Request) {
     return errorResponse(503, 'Cloud Agent token issuance is unavailable');
   }
 
-  const scope = OPERATION_SCOPES[input.data.operation];
+  const scope = 'cloud-agent-next:sessions.read';
   const minted = await setup.client.mintAccountToken(utsBrowserSession.handle, {
     scope,
     ...(org === undefined ? {} : { org }),

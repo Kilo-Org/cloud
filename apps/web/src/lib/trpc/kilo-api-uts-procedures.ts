@@ -1,4 +1,5 @@
 import type { TRPCError } from '@trpc/server';
+import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import { decodeJwt } from 'jose';
 import * as z from 'zod';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
@@ -43,14 +44,12 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsSc
   'organizations.cloudAgentNext.getSession': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
 
   'activeSessions.createWebTicket': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
-  'cloudAgentNext.prepareSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.initiateFromPreparedSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.sendMessage': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.answerQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.answerPermission': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.interruptSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.rejectQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
-  'organizations.cloudAgentNext.prepareSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.initiateFromPreparedSession':
     KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.sendMessage': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
@@ -87,7 +86,8 @@ export function kiloApiUtsProcedureIsTargetBound(
 
 export function kiloApiUtsProcedurePolicy(
   info: ControlPlaneRequestInfo | undefined,
-  signedOrganizationId?: string
+  signedOrganizationId?: string,
+  ticketScope?: string
 ): KiloApiUtsPolicy | undefined {
   let scope: KiloApiUtsScope | undefined;
   let unlisted = false;
@@ -97,7 +97,11 @@ export function kiloApiUtsProcedurePolicy(
       unlisted = true;
       continue;
     }
-    const next = KILO_API_UTS_PROCEDURE_SCOPES[path];
+    const next =
+      path === 'activeSessions.createWebTicket' &&
+      ticketScope === KILO_API_UTS_SCOPES.cloudAgentSessionsRead
+        ? KILO_API_UTS_SCOPES.cloudAgentSessionsRead
+        : KILO_API_UTS_PROCEDURE_SCOPES[path];
     if (unlisted || (scope !== undefined && scope !== next)) return KILO_API_UTS_MIXED_SCOPES;
     scope = next;
   }
@@ -111,33 +115,48 @@ export function kiloApiUtsProcedurePolicy(
     : { scope };
 }
 
-const signedOrganizationClaimsSchema = z.object({
+const routingClaimsSchema = z.object({
   org: z
     .string()
     .transform(value => value.toLowerCase())
     .pipe(z.uuid())
     .optional(),
+  scope: z.string().optional(),
 });
 
-/**
- * The canonical signed organization a UTS bearer names, or undefined for a personal one. Called
- * only for an opted-in, target-bound Cloud Agent call: it classifies the bearer family first and
- * decodes claims only for a UTS access token. The gate verifies the signature; this reads the one
- * claim that selects the organization policy.
- */
-export async function utsSignedOrganizationId(
-  authorization: string | null
-): Promise<string | undefined> {
+// Claims select the policy; the verifier still proves that the bearer satisfies it.
+async function utsRoutingClaims(authorization: string | null) {
+  if (!authorization || authorization.length > MAX_AUTHORIZATION_LENGTH) return undefined;
   const token = extractBearerToken(authorization);
   if (token === null) return undefined;
   const transport = await import('@kilocode/web-shared/lib/user/kilo-api-uts-transport');
   if (transport.kiloApiBearerFamily(token) !== 'uts') return undefined;
   try {
-    const parsed = signedOrganizationClaimsSchema.safeParse(decodeJwt(token));
-    return parsed.success ? parsed.data.org : undefined;
+    const parsed = routingClaimsSchema.safeParse(decodeJwt(token));
+    return parsed.success ? parsed.data : undefined;
   } catch {
     return undefined;
   }
+}
+
+export async function utsSignedOrganizationId(
+  authorization: string | null
+): Promise<string | undefined> {
+  return (await utsRoutingClaims(authorization))?.org;
+}
+
+export async function kiloApiUtsRequestPolicy(
+  info: ControlPlaneRequestInfo | undefined,
+  authorization: string | null
+) {
+  const isTargetBound = kiloApiUtsProcedureIsTargetBound(info);
+  const hasTicket = info?.calls.some(({ path }) => path === 'activeSessions.createWebTicket');
+  const claims = isTargetBound || hasTicket ? await utsRoutingClaims(authorization) : undefined;
+  return kiloApiUtsProcedurePolicy(
+    info,
+    isTargetBound ? claims?.org : undefined,
+    hasTicket ? claims?.scope : undefined
+  );
 }
 
 /**

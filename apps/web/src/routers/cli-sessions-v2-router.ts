@@ -146,7 +146,7 @@ function isParentLookupUnavailableError(err: unknown): boolean {
   return sessionTrpcErrorCode(err) === 'FORBIDDEN' || isSessionNotFoundError(err);
 }
 
-async function readLegacyRuntimeSession(
+async function readRuntimeSessionFromWorker(
   ctx: TRPCContext,
   organizationId: string | null,
   cloudAgentSessionId: string
@@ -156,7 +156,10 @@ async function readLegacyRuntimeSession(
     organizationId: organizationId ?? undefined,
     tokenSource: 'cloud-agent',
   });
-  return createCloudAgentNextClient(token).getSession(cloudAgentSessionId);
+  const client = createCloudAgentNextClient(token);
+  return organizationId === null
+    ? client.getSession(cloudAgentSessionId)
+    : client.getSession(cloudAgentSessionId, organizationId);
 }
 
 const privateTranscriptPathFields = new Set([
@@ -2348,7 +2351,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         try {
           runtimeState = useUts
             ? await readPersonalUtsSession(ctx, session.cloud_agent_session_id)
-            : await readLegacyRuntimeSession(
+            : await readRuntimeSessionFromWorker(
                 ctx,
                 session.organization_id,
                 session.cloud_agent_session_id

@@ -2,8 +2,11 @@ import { env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { createConnectionTicket, resolveConnectionTicket } from '../../src/dos/connection-ticket';
 
-async function mintTicket(userId: string) {
-  const { ticket, secret, getStub } = createConnectionTicket(env.CONNECTION_TICKET_DO);
+async function mintTicket(userId: string, subscriptionOnly = false) {
+  const { ticket, secret, getStub } = createConnectionTicket(
+    env.CONNECTION_TICKET_DO,
+    subscriptionOnly
+  );
   await getStub().mint({ userId, expiresAt: Date.now() + 60_000, secret });
   return ticket;
 }
@@ -20,6 +23,16 @@ describe('connection ticket integration', () => {
     expect(ticket).toMatch(/^[0-9a-f]{64}\.[0-9a-f-]{36}$/);
     await expect(consumeTicket(ticket)).resolves.toEqual({ userId: 'usr_ticket_once' });
     await expect(consumeTicket(ticket)).resolves.toBeNull();
+  });
+
+  it('cannot consume a subscription ticket after stripping its capability marker', async () => {
+    const ticket = await mintTicket('usr_subscription', true);
+    const [objectId, , secret] = ticket.split('.');
+    await expect(consumeTicket(`${objectId}.${secret}`)).resolves.toBeNull();
+    const fresh = await mintTicket('usr_subscription', true);
+    expect(resolveConnectionTicket(env.CONNECTION_TICKET_DO, fresh)?.subscriptionOnly).toBe(true);
+    await expect(consumeTicket(fresh)).resolves.toEqual({ userId: 'usr_subscription' });
+    await expect(consumeTicket(fresh)).resolves.toBeNull();
   });
 
   it('rejects a forged secret for a real object id', async () => {

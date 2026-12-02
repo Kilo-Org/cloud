@@ -110,7 +110,8 @@ type WSAttachment =
       role: 'web';
       connectionId: string;
       subscribedSessions: string[];
-      replaced?: true;
+      // A rollback that does not recognize subscription tickets ignores their socket frames.
+      replaced?: true | 'subscription';
       // Set from the authenticated /user/web route; undefined on sockets
       // accepted before this field existed. Needed for command/subscribe
       // access rechecks against current session membership.
@@ -545,7 +546,7 @@ export class UserConnectionDO extends DurableObject<Env> {
           this.persistCliAttachment(ws, { ...attachment, heartbeatAt }, false);
         }
       } else {
-        if (attachment.replaced) continue;
+        if (attachment.replaced === true) continue;
         webCount++;
         for (const sessionId of attachment.subscribedSessions) {
           let subs = this.webSubscriptions.get(sessionId);
@@ -620,13 +621,15 @@ export class UserConnectionDO extends DurableObject<Env> {
         });
       }
     } else {
-      this.replaceWebSocket(connectionId);
+      const subscriptionOnly = url.searchParams.get('subscriptionOnly') === 'true';
+      this.replaceWebSocket(connectionId, subscriptionOnly);
 
       const kiloUserId = url.searchParams.get('kiloUserId') ?? undefined;
       const attachment: WSAttachment = {
         role: 'web',
         connectionId,
         subscribedSessions: [],
+        ...(subscriptionOnly ? { replaced: 'subscription' } : {}),
         kiloUserId,
       };
       this.ctx.acceptWebSocket(server, ['web']);
@@ -675,7 +678,7 @@ export class UserConnectionDO extends DurableObject<Env> {
 
     if (attachment.role === 'cli') {
       this.handleCliMessage(ws, attachment, parsed, raw, binaryByteCount);
-    } else if (!attachment.replaced) {
+    } else if (attachment.replaced !== true) {
       await this.handleWebMessage(ws, attachment, parsed);
     }
   }
@@ -1637,7 +1640,7 @@ export class UserConnectionDO extends DurableObject<Env> {
 
     // Reject anything outside the viewer command allowlist before we touch
     // ownership, allocate a pending slot, or forward to the CLI.
-    if (!ALLOWED_VIEWER_COMMANDS.has(msg.command)) {
+    if (attachment.replaced === 'subscription' || !ALLOWED_VIEWER_COMMANDS.has(msg.command)) {
       this.sendToWeb(ws, {
         type: 'response',
         id: msg.id,
@@ -2780,13 +2783,14 @@ export class UserConnectionDO extends DurableObject<Env> {
     return false;
   }
 
-  private replaceWebSocket(connectionId: string): void {
+  private replaceWebSocket(connectionId: string, subscriptionOnly: boolean): void {
     for (const ws of this.ctx.getWebSockets('web')) {
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
       if (
         attachment?.role !== 'web' ||
         attachment.connectionId !== connectionId ||
-        attachment.replaced
+        attachment.replaced === true ||
+        (attachment.replaced === 'subscription') !== subscriptionOnly
       ) {
         continue;
       }
@@ -2800,7 +2804,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   private activeWebSockets(): WebSocket[] {
     return this.ctx.getWebSockets('web').filter(ws => {
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
-      return attachment?.role === 'web' && !attachment.replaced;
+      return attachment?.role === 'web' && attachment.replaced !== true;
     });
   }
 

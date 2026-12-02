@@ -80,14 +80,12 @@ describe('kiloApiUtsProcedurePolicy', () => {
 
   test.each([
     'activeSessions.createWebTicket',
-    'cloudAgentNext.prepareSession',
     'cloudAgentNext.initiateFromPreparedSession',
     'cloudAgentNext.sendMessage',
     'cloudAgentNext.answerQuestion',
     'cloudAgentNext.answerPermission',
     'cloudAgentNext.interruptSession',
     'cloudAgentNext.rejectQuestion',
-    'organizations.cloudAgentNext.prepareSession',
     'organizations.cloudAgentNext.initiateFromPreparedSession',
     'organizations.cloudAgentNext.sendMessage',
     'organizations.cloudAgentNext.answerQuestion',
@@ -103,6 +101,9 @@ describe('kiloApiUtsProcedurePolicy', () => {
   test.each(['cloudAgentNext', 'organizations.cloudAgentNext'])(
     '%s does not admit UTS for procedures without a matching receiver',
     prefix => {
+      expect(
+        kiloApiUtsProcedurePolicy(calls('mutation', `${prefix}.prepareSession`))
+      ).toBeUndefined();
       expect(
         kiloApiUtsProcedurePolicy(calls('query', `${prefix}.getSessionMessagesPage`))
       ).toBeUndefined();

@@ -40,6 +40,11 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   browserSessionSsoDecision: (...args: unknown[]) => mockSsoDecision(...args),
 }));
 
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
+  SESSION_INGEST_WORKER_URL: 'http://127.0.0.1:8800',
+}));
+
 jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual<Record<string, unknown>>('@sentry/nextjs'),
   setTag: (...args: unknown[]) => mockSetTag(...args),
@@ -289,7 +294,7 @@ describe('/api/trpc with a UTS token', () => {
       scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
     });
 
-    const response = await trpcMutation('cloudAgentNext.prepareSession', token);
+    const response = await trpcMutation('cloudAgentNext.sendMessage', token);
 
     expect(response.status).toBe(403);
     const [item] = (await response.json()) as BatchItem[];
@@ -297,6 +302,39 @@ describe('/api/trpc with a UTS token', () => {
       error: 'insufficient_scope',
       scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
     });
+  });
+
+  test.each(['cloudAgentNext.prepareSession', 'organizations.cloudAgentNext.prepareSession'])(
+    'does not admit UTS on unsupported %s',
+    async path => {
+      const user = await insertTestUser();
+      const token = await fixture.token({
+        sub: user.id,
+        scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+      });
+      expect((await trpcMutation(path, token)).status).toBe(401);
+    }
+  );
+
+  test.each([
+    [KILO_API_UTS_SCOPES.cloudAgentSessionsRead, 'web-subscription-ticket'],
+    [KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, 'web-ticket'],
+  ])('exchanges %s for the matching ticket kind', async (scope, ticketPath) => {
+    const user = await insertTestUser();
+    const token = await fixture.token({ sub: user.id, scope });
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ ticket: 'fixture', expiresAt: 42 }));
+    try {
+      const response = await trpcMutation('activeSessions.createWebTicket', token);
+      expect(response.status).toBe(200);
+      expect(fetch).toHaveBeenCalledWith(
+        `http://127.0.0.1:8800/api/user/${ticketPath}`,
+        expect.anything()
+      );
+    } finally {
+      fetch.mockRestore();
+    }
   });
 
   test('an unreachable feed answers 503 with Retry-After and no sign-out', async () => {

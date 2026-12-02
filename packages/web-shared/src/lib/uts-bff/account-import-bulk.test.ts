@@ -1044,8 +1044,10 @@ it.each(['lost_reply', 'stale'] as const)(
         });
       });
       const fetchImpl: typeof fetch = async (url, init) => {
-        if (typeof init?.body !== 'string') throw new Error('Missing request body');
-        if (String(url).endsWith(UTS_AUTHORITY_IMPORT_ADMISSION_PATH)) {
+        if (!(url instanceof URL) || typeof init?.body !== 'string') {
+          throw new Error('Missing fixture request URL or body');
+        }
+        if (url.pathname === UTS_AUTHORITY_IMPORT_ADMISSION_PATH) {
           const { admissions } = AuthorityImportAdmissionRequestSchema.parse(JSON.parse(init.body));
           return Response.json({
             results: admissions.map(ref => ({ ...ref, outcome: 'admitted' })),
@@ -1080,7 +1082,10 @@ it.each(['lost_reply', 'stale'] as const)(
         .update(outbox)
         .set({ available_at: new Date(0) })
         .where(eq(outbox.user_id, ids[0]));
-      await db.update(pacing).set({ cooldown_until: new Date(0) });
+      await db
+        .update(pacing)
+        .set({ cooldown_until: new Date(0) })
+        .where(eq(pacing.singleton, true));
       expect(await runUtsBulkImport(live, send, deadline())).toMatchObject({
         dispatch_request_count: 0,
       });
@@ -1101,10 +1106,11 @@ it.each(['mint', 'admission', 'definitive_refusal'] as const)(
       await db.update(outbox).set({ attempts: 3 }).where(eq(outbox.user_id, ids[0]));
       const fetchImpl = jest.fn(async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
         if (stage === 'admission') return new Response(null, { status: 503 });
-        if (String(url).endsWith(UTS_AUTHORITY_IMPORT_ADMISSION_PATH)) {
-          const { admissions } = AuthorityImportAdmissionRequestSchema.parse(
-            JSON.parse(String(init?.body))
-          );
+        if (!(url instanceof URL) || typeof init?.body !== 'string') {
+          throw new Error('Missing fixture request URL or body');
+        }
+        if (url.pathname === UTS_AUTHORITY_IMPORT_ADMISSION_PATH) {
+          const { admissions } = AuthorityImportAdmissionRequestSchema.parse(JSON.parse(init.body));
           return Response.json({
             results: admissions.map(ref => ({ ...ref, outcome: 'admitted' })),
           });
@@ -1148,7 +1154,7 @@ it('does not move the dispatch clock for a stopped generation', async () => {
   const claims = await claimUtsBulkAccounts(owner, run, 1);
   expect(claims).toHaveLength(1);
   const next = new Date(0);
-  await db.update(pacing).set({ next_dispatch_at: next });
+  await db.update(pacing).set({ next_dispatch_at: next }).where(eq(pacing.singleton, true));
   await setUtsBulkImportMode({ mode: 'off' });
   expect(await reserveUtsBulkDispatch(owner, run, claims)).toEqual({ kind: 'stopped' });
   expect(await db.select({ next: pacing.next_dispatch_at }).from(pacing)).toEqual([{ next }]);

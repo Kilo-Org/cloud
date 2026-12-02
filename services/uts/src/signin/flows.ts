@@ -28,7 +28,12 @@ import {
 import type { GuidedSignInAccess } from './guided-store';
 import type { SignInConfig } from './providers/config';
 import type { FlowValues, IdentityResult } from './providers/exchange';
-import type { FlowIntent, FlowProvider, ProviderSignInAccess, StartFlowInput } from './providers/store';
+import type {
+  FlowIntent,
+  FlowProvider,
+  ProviderSignInAccess,
+  StartFlowInput,
+} from './providers/store';
 import { sessionCookie, sessionCookieValue } from './session';
 
 /**

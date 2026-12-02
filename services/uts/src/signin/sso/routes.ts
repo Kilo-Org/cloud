@@ -30,7 +30,14 @@ export async function beginStaffSsoRecovery(
     request,
     methods,
     'workos',
-    { returnTo, intent: null, gatePass: null, ssoDomain: null, staffCompany: company, answer: 'redirect' },
+    {
+      returnTo,
+      intent: null,
+      gatePass: null,
+      ssoDomain: null,
+      staffCompany: company,
+      answer: 'redirect',
+    },
     ({ state }, connection) =>
       connection === null ? null : workosAuthorizationUrl(sso, redirectUri, state, connection)
   );

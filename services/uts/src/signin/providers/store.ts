@@ -281,10 +281,25 @@ export function identityStoreProviderSignIn(store: IdentityStore): ProviderSignI
           ? 'SELECT * FROM uts.start_sign_in_flow($1, $2, $3, $4, $5, $6, $7, $8, $9)'
           : 'SELECT * FROM uts.start_staff_sign_in_flow($1, $2, $3, $4, $5, $6)',
         input.staffCompany === undefined
-          ? [input.environment, input.stateHash, input.provider, input.binderHash, input.intent.kind,
-            link?.sessionTokenHash ?? null, link?.gatePassId ?? null, input.ssoDomain, input.returnTo]
-          : [input.stateHash, input.binderHash, input.returnTo, input.staffCompany.organizationId,
-            input.staffCompany.connection, input.staffCompany.organization],
+          ? [
+              input.environment,
+              input.stateHash,
+              input.provider,
+              input.binderHash,
+              input.intent.kind,
+              link?.sessionTokenHash ?? null,
+              link?.gatePassId ?? null,
+              input.ssoDomain,
+              input.returnTo,
+            ]
+          : [
+              input.stateHash,
+              input.binderHash,
+              input.returnTo,
+              input.staffCompany.organizationId,
+              input.staffCompany.connection,
+              input.staffCompany.organization,
+            ],
         StartFlowRowSchema
       );
       if (row.outcome !== 'started') return { outcome: row.outcome };

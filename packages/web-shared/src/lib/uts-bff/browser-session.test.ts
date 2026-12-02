@@ -251,50 +251,53 @@ describe('startBrowserSignIn', () => {
 });
 
 describe('completeBrowserSignIn', () => {
-  test.each([false, true])('a recovery callback cannot replace the session with another account (staff=%s)', async staff => {
-    const prior = await signIn();
-    const signed = await startBrowserRecovery(setup, '/profile', staff);
-    if (signed === null) throw new Error('expected a signed recovery start');
-    const pending = pendingOf(signed);
-    const proof = pending.location.searchParams.get('recovery_request');
-    if (proof === null) throw new Error('expected a recovery request object');
-    const checked = await jwtVerify(proof, key.publicKey, {
-      audience: `${uts.issuer}/authorize`,
-      issuer: 'kilo-web',
-    });
-    expect(checked.protectedHeader.typ).toBe('kilo-web-recovery+jwt');
-    expect(checked.payload).toMatchObject({
-      sub: 'kilo-web',
-      state: pending.state,
-      code_challenge: pending.location.searchParams.get('code_challenge'),
-      fresh_after: expect.any(Number),
-    });
-    expect(checked.payload.staff).toBe(staff ? true : undefined);
-    expect(pending.location.searchParams.has('staff')).toBe(false);
-    expect(pending.location.searchParams.has('fresh_after')).toBe(false);
-    expect(pending.location.searchParams.has('login_hint')).toBe(false);
-    expect(JSON.stringify(checked.payload)).not.toContain(SUBJECT);
-    const outcome = await completeBrowserSignIn(
-      setup,
-      callbackRequest({
-        requestUrl: callbackUrl({
-          code: codeFor(pending, 'different-account'),
-          state: pending.state,
-          iss: uts.issuer,
+  test.each([false, true])(
+    'a recovery callback cannot replace the session with another account (staff=%s)',
+    async staff => {
+      const prior = await signIn();
+      const signed = await startBrowserRecovery(setup, '/profile', staff);
+      if (signed === null) throw new Error('expected a signed recovery start');
+      const pending = pendingOf(signed);
+      const proof = pending.location.searchParams.get('recovery_request');
+      if (proof === null) throw new Error('expected a recovery request object');
+      const checked = await jwtVerify(proof, key.publicKey, {
+        audience: `${uts.issuer}/authorize`,
+        issuer: 'kilo-web',
+      });
+      expect(checked.protectedHeader.typ).toBe('kilo-web-recovery+jwt');
+      expect(checked.payload).toMatchObject({
+        sub: 'kilo-web',
+        state: pending.state,
+        code_challenge: pending.location.searchParams.get('code_challenge'),
+        fresh_after: expect.any(Number),
+      });
+      expect(checked.payload.staff).toBe(staff ? true : undefined);
+      expect(pending.location.searchParams.has('staff')).toBe(false);
+      expect(pending.location.searchParams.has('fresh_after')).toBe(false);
+      expect(pending.location.searchParams.has('login_hint')).toBe(false);
+      expect(JSON.stringify(checked.payload)).not.toContain(SUBJECT);
+      const outcome = await completeBrowserSignIn(
+        setup,
+        callbackRequest({
+          requestUrl: callbackUrl({
+            code: codeFor(pending, 'different-account'),
+            state: pending.state,
+            iss: uts.issuer,
+          }),
+          cookieHeader: `${pending.cookieHeader}; ${prior.sessionCookie}`,
         }),
-        cookieHeader: `${pending.cookieHeader}; ${prior.sessionCookie}`,
-      }),
-      admitAll,
-      async () => ({
-        kind: 'ready',
-        priorCookieHeader: prior.sessionCookie,
-        scoped: true,
-        reauthSubject: SUBJECT,
-      })
-    );
-    expect(outcome).toMatchObject({ kind: 'failed', code: 'reauth_not_confirmed' });
-    expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
-  });
+        admitAll,
+        async () => ({
+          kind: 'ready',
+          priorCookieHeader: prior.sessionCookie,
+          scoped: true,
+          reauthSubject: SUBJECT,
+        })
+      );
+      expect(outcome).toMatchObject({ kind: 'failed', code: 'reauth_not_confirmed' });
+      expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
+    }
+  );
 
   test('exchanges the code and sets only an HTTP-only session cookie with the pepper binding', async () => {
     const { outcome, session, pending } = await signIn();

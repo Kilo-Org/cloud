@@ -73,7 +73,10 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
         };
       }
       if (pending.staffRecovery) {
-        return { status: 'interaction', response: await beginStaffSsoRecovery(request, deps.methods, returnTo) };
+        return {
+          status: 'interaction',
+          response: await beginStaffSsoRecovery(request, deps.methods, returnTo),
+        };
       }
       const choices = signInChoices(deps.methods, returnTo);
       return { status: 'interaction', response: signInPage(choices) };

@@ -312,7 +312,12 @@ export async function verifyBrowserRecoveryRequest(
     fresh_after > nowMs + CLIENT_ASSERTION_SKEW_SECONDS * 1000
   )
     return null;
-  return { state, codeChallenge: code_challenge, freshAfterMs: fresh_after, staff: claims.data.staff };
+  return {
+    state,
+    codeChallenge: code_challenge,
+    freshAfterMs: fresh_after,
+    staff: claims.data.staff,
+  };
 }
 
 export async function verifyBrowserStaffContinuation(

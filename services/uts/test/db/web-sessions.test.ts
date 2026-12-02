@@ -263,36 +263,58 @@ describe('kilo-web code exchange', () => {
 
   it('replaces a staff browser handle only after fresh SSO through the pinned pair', async () => {
     const { accountId, sessionId, handle } = await webSession();
-    const staffCompany = { organizationId: randomUUID(), connection: `conn_${randomUUID()}`, organization: 'org_Company' };
+    const staffCompany = {
+      organizationId: randomUUID(),
+      connection: `conn_${randomUUID()}`,
+      organization: 'org_Company',
+    };
     const otherConnection = `conn_${randomUUID()}`;
     await owner.query(
       `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
         VALUES ($1, $2, $3), ($1, $4, $3)`,
-      [staffCompany.organizationId, staffCompany.connection, staffCompany.organization, otherConnection]
+      [
+        staffCompany.organizationId,
+        staffCompany.connection,
+        staffCompany.organization,
+        otherConnection,
+      ]
     );
     const freshAfter = new Date(Date.now() - 60_000);
     const authTime = new Date();
-    await owner.query('UPDATE uts.browser_sessions SET auth_time = $2 WHERE id = $1', [sessionId, authTime]);
+    await owner.query('UPDATE uts.browser_sessions SET auth_time = $2 WHERE id = $1', [
+      sessionId,
+      authTime,
+    ]);
     const recovery = { subject: accountId, freshAfter, staffCompany };
     const replacement = token();
     const oauthCode = await issueWebCode(accountId, sessionId, { authTime });
-    await expect(exchange(oauthCode, replacement, { recovery })).resolves.toEqual({ outcome: 'invalid_grant' });
-    const ssoFrom = (connection: string) => owner.query(
-      `UPDATE uts.browser_sessions SET amr = '{sso}', sso_connection_id = $2,
+    await expect(exchange(oauthCode, replacement, { recovery })).resolves.toEqual({
+      outcome: 'invalid_grant',
+    });
+    const ssoFrom = (connection: string) =>
+      owner.query(
+        `UPDATE uts.browser_sessions SET amr = '{sso}', sso_connection_id = $2,
         sso_organization_id = $3 WHERE id = $1`,
-      [sessionId, connection, staffCompany.organization]
-    );
+        [sessionId, connection, staffCompany.organization]
+      );
     await ssoFrom(otherConnection);
     const ssoCode = await issueWebCode(accountId, sessionId, { authTime, method: 'sso' });
-    await expect(exchange(ssoCode, replacement, { recovery })).resolves.toEqual({ outcome: 'invalid_grant' });
+    await expect(exchange(ssoCode, replacement, { recovery })).resolves.toEqual({
+      outcome: 'invalid_grant',
+    });
     await expect(sessions.read(handleInput(handle))).resolves.toMatchObject({ outcome: 'active' });
     await ssoFrom(staffCompany.connection);
     const pinnedCode = await issueWebCode(accountId, sessionId, { authTime, method: 'sso' });
     await expect(exchange(pinnedCode, replacement, { recovery })).resolves.toMatchObject({
       outcome: 'issued',
-      session: { amr: ['sso'], sso: { connection: staffCompany.connection, organization: staffCompany.organization } },
+      session: {
+        amr: ['sso'],
+        sso: { connection: staffCompany.connection, organization: staffCompany.organization },
+      },
     });
-    await expect(sessions.read(handleInput(handle))).resolves.toEqual({ outcome: 'invalid_session' });
+    await expect(sessions.read(handleInput(handle))).resolves.toEqual({
+      outcome: 'invalid_session',
+    });
   });
 
   it('puts a handle on the browser session the code names and audits the tokens', async () => {

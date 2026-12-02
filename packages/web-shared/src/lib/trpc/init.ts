@@ -134,6 +134,8 @@ export type TRPCContext = {
   /** `uts` when a UTS browser session (`kilo-web`) authenticated the request. */
   browserSessionFamily?: 'uts';
   scopedUtsBrowserSession?: true;
+  /** Set by the Web HTTP adapter only, after authenticating a scoped UTS browser session. */
+  interactiveUtsBrowser?: true;
   /**
    * `uts` when a verified UTS user bearer (`kilo-api`) authenticated the request. Request
    * telemetry (the Sentry `userId` tag and the timing line) then carries no raw account id;

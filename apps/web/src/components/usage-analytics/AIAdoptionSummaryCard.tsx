@@ -49,9 +49,10 @@ export function AIAdoptionSummaryCard({
         <CardContent className="flex h-full min-h-56 flex-col items-center justify-center gap-3 p-6 text-center">
           <Clock className="text-muted-foreground size-5" />
           <div>
-            <p className="font-medium">AI adoption score is temporarily unavailable</p>
+            <p className="font-medium">AI adoption score is unavailable</p>
             <p className="text-muted-foreground mt-1 text-sm">
-              Usage data is slow to load. Try again in a few minutes.
+              Usage data is unavailable for this period. Try a different date range or try again
+              later.
             </p>
           </div>
           <Button variant="secondary" size="sm" onClick={onViewDetails}>

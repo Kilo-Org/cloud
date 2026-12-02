@@ -29,10 +29,10 @@ scopes:
   - o11y:api-metrics.write
   - o11y:alerting.read
   - o11y:alerting.write
-# The staging Web proof reads the UTS revocation feed (uts-feed) and uses UTS_KILO_WEB_CLIENT_KEY
-# to sign kilo-web client assertions; production holds no UTS feed grant but grants the D151
-# one-account import and read to the uts audience (below). Bouncer (repo
-# Kilo-Org/bouncer) runs in production only and accepts only production STS tokens,
+# The Web verifier's revocation feed reader uses the uts-feed audience with only revocation read.
+# Custom staging already grants it for the Web proof; production grants it without enabling bearer
+# acceptance. The production D151 one-account import and read use the separate uts audience.
+# Bouncer (repo Kilo-Org/bouncer) runs in production only and accepts only production STS tokens,
 # so its scopes are a production grant: the shared Bouncer client sends one token per call
 # (bouncer:decide for decide, charge-decide and release; bouncer:usage.write for usage and credit
 # events; bouncer:signup.decide for signup), beside the legacy key while Bouncer runs
@@ -103,6 +103,7 @@ environmentGrants:
       - auto-routing-benchmark
       - kilo-chat
       - uts
+      - uts-feed
     scopes:
       - bouncer:decide
       - bouncer:usage.write
@@ -129,6 +130,7 @@ environmentGrants:
       - kilo-chat:messages.post-as-user
       - uts:accounts.import
       - uts:accounts.read
+      - uts-feed:revocation.read
     secrets:
       - INTERNAL_API_SECRET
       - POSTGRES_URL

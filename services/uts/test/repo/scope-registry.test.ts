@@ -260,6 +260,10 @@ describe('the UTS scope registry', () => {
   });
 
   it.each([
+    ['auto-routing:custom-router.decide', ['kilo-cli'], true, 600, false],
+    ['auto-routing:custom-router.eval-plan', ['kilo-cli'], true, 600, false],
+    ['auto-routing:custom-router.eval-case', ['kilo-cli'], true, 600, false],
+    ['auto-routing:custom-router.eval-result', ['kilo-cli'], true, 600, false],
     ['session-ingest:sessions.read', ['kilo-cli', 'kilo-web'], true, 600, false],
     ['session-ingest:sessions.write', ['kilo-cli', 'kilo-web'], true, 600, false],
     ['session-ingest:live.connect', ['kilo-cli', 'kilo-web'], true, 600, false],
@@ -302,6 +306,7 @@ describe('the UTS scope registry', () => {
     ['event-service:events.subscribe', ['kilo-web', 'kilo-mobile', 'kilo-cli'], null],
     ['kilo-chat:chat.use', ['kilo-web'], null],
     ['kilo-api:home-widget.use', ['kilo-mobile'], null],
+    ['cloud-agent-next:allocation-offers.read', ['kilo-web'], 'any'],
   ] as const)(
     'lists %s for %j with a session for 10 minutes, org roles %j, no PAT and no delegation',
     (scope, clients, roles) => {
@@ -545,6 +550,7 @@ describe('the UTS scope registry', () => {
 describe('Wave 1 resource and grant closure', () => {
   const workerGrantScopes = {
     'cloud-agent-next': [
+      'cloud-agent-next:allocation-offers.read',
       'cloud-agent-next:pending-interactions.read',
       'cloud-agent-next:sessions.read',
     ],

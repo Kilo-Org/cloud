@@ -581,7 +581,7 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `usage-ingest` | `web`: `web:sts.canary`, `web:usage.record` | none | staging, production |
 | `web` | `usage-ingest`: `usage-ingest:sts.canary`, `usage-ingest:usage.publish` | none | custom staging, production |
 | `web` | `o11y`: `o11y:api-metrics.write`, `o11y:alerting.read`, `o11y:alerting.write` | none | custom staging, production |
-| `web` | `uts-feed`: `uts-feed:revocation.read` | | custom staging only |
+| `web` | `uts-feed`: `uts-feed:revocation.read` | | custom staging, production |
 | `web` | | `UTS_BROWSER_COHORT_KEY`, `UTS_KILO_WEB_CLIENT_KEY` | custom staging and production only |
 | `web` | | `INTERNAL_API_SECRET` | custom staging and production only |
 | `web` | | `POSTGRES_URL`, `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2` | custom staging and production only |
@@ -729,9 +729,8 @@ deploy token; their bundles are `/ci/<workload>`:
 | `ci-kilocode-scan-notify` | `automation` | `security-findings-notify.yml` | `schedule`, `workflow_dispatch` |
 | `ci-kilocode-community` | `automation` | `community-sweep.yml` | `schedule`, `workflow_dispatch` |
 | `ci-kilocode-notify` | `automation` | `outdated-kilo-deps.yml`, `stale-alerts-report.yml`, `stale-bot-pr-notify.yml`, `v2-upstream-release-notify.yml` | `schedule`, `workflow_dispatch` |
-| `ci-kilocode-opencode-watch` | `automation` | `watch-opencode-releases.yml` | `schedule`, `workflow_dispatch` |
 
-`Kilo-Org/kilocode` predates GitHub's immutable subjects and cannot opt in yet, so its eight
+`Kilo-Org/kilocode` predates GitHub's immutable subjects and cannot opt in yet, so its seven
 policies set `legacySubject: true` (see "Legacy subject" below). Only `ci-kilocode-app-key-v2`
 admits the `v2` branch (manager ruling M76): it accepts `refs/heads/v2` alone, with
 `kilo-v2.yml@refs/heads/v2` as its one workflow file and `push` as its one event, and grants only

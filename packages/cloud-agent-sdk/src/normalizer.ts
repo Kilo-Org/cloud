@@ -228,7 +228,7 @@ export type ServiceEvent =
       commitMessageTruncated?: boolean | undefined;
       timestamp?: string | undefined;
     }
-  | { type: 'cloud.status'; cloudStatus: CloudStatus }
+  | { type: 'cloud.status'; cloudStatus: CloudStatus | null }
   | { type: 'bootstrap.complete' }
   | {
       type: 'connected';

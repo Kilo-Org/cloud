@@ -503,6 +503,13 @@ export const BFF_ORG_RESOURCE_SCOPES = [
   KILO_GATEWAY_INFERENCE_SCOPE,
   'kilo-api:organizations.read',
   'kilo-api:organizations.write',
+  // Managed code indexing: the receiver admits each exact operation scope only under
+  // KILO_API_BEARER_ACCEPT, and binds the signed org before any index read or write.
+  'kilo-api:indexing.enabled',
+  'kilo-api:indexing.manifest',
+  'kilo-api:indexing.search',
+  'kilo-api:indexing.upsert',
+  'kilo-api:indexing.delete',
 ] as const;
 
 /**
@@ -525,6 +532,11 @@ export const BFF_PERSONAL_RESOURCE_SCOPES = [
   'kilo-api:shell-security.analyze',
   'kilo-api:feedback.write',
   'kilo-api:credits.redeem',
+  'kilo-api:indexing.enabled',
+  'kilo-api:indexing.manifest',
+  'kilo-api:indexing.search',
+  'kilo-api:indexing.upsert',
+  'kilo-api:indexing.delete',
   KILO_GATEWAY_INFERENCE_SCOPE,
 ] as const;
 

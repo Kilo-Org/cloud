@@ -326,7 +326,10 @@ async function createExportRequest(subject: {
  * while it generated may not. Placing this on the shared gate covers both the code
  * request and the redemption, so neither step can be reached on stale authority.
  */
-async function requireDownloadableExport(ctx: TRPCContext, exportId: string): Promise<void> {
+async function requireDownloadableExport(
+  ctx: TRPCContext,
+  exportId: string
+): Promise<'user' | 'organization'> {
   const notFound = new TRPCError({ code: 'NOT_FOUND', message: 'Export not found' });
   const { rows } = await db.execute<{
     subject_type: 'user' | 'organization';
@@ -340,9 +343,8 @@ async function requireDownloadableExport(ctx: TRPCContext, exportId: string): Pr
   `);
   const record = rows[0];
   if (!record) throw notFound;
-  if (record.subject_type !== 'organization') return;
+  if (record.subject_type === 'user') return 'user';
   if (!record.organization_id) throw notFound;
-
   // The authorization denial is collapsed to the same NOT_FOUND as a miss, deliberately.
   // `requireExportableOrganization` distinguishes "no such organization" from "you lack
   // the role", which is right where the caller named the organization themselves. Here
@@ -359,6 +361,7 @@ async function requireDownloadableExport(ctx: TRPCContext, exportId: string): Pr
     if (error instanceof TRPCError && error.code === 'UNAUTHORIZED') throw notFound;
     throw error;
   }
+  return 'organization';
 }
 
 /**
@@ -562,7 +565,7 @@ export const userExportsRouter = createTRPCRouter({
   /** Step 2 of the download: redeem the emailed code for one signed URL. */
   createDownload: baseProcedure.input(DownloadInputSchema).mutation(async ({ ctx, input }) => {
     requireSignedInSession(ctx);
-    await requireDownloadableExport(ctx, input.exportId);
+    const subject = await requireDownloadableExport(ctx, input.exportId);
     const email = requireDownloadCodeRecipient(ctx.user.google_user_email);
 
     const reservation = await reserveDataExportDownloadCode(
@@ -576,6 +579,9 @@ export const userExportsRouter = createTRPCRouter({
     const result = await requestUserDataExportDownload({
       exportId: input.exportId,
       kiloUserId: ctx.user.id,
+      ...(subject === 'user' && ctx.scopedUtsBrowserSession === true
+        ? { browserSession: ctx }
+        : {}),
     });
     if (result.kind === 'unavailable') {
       // Signing failed, so no capability was handed out and the code stays usable.

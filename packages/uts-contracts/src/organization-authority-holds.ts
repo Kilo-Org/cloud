@@ -73,3 +73,19 @@ export const OrganizationAuthorityHoldAnswerSchema = z.union([
   }),
 ]);
 export type OrganizationAuthorityHoldAnswer = z.infer<typeof OrganizationAuthorityHoldAnswerSchema>;
+
+export const OrganizationAuthorityHoldCancelRequestSchema = z.strictObject({
+  ...Reference,
+  action: z.literal('cancel'),
+});
+export type OrganizationAuthorityHoldCancelRequest = z.infer<
+  typeof OrganizationAuthorityHoldCancelRequestSchema
+>;
+
+export const OrganizationAuthorityHoldCancelAnswerSchema = z.union([
+  z.strictObject({ ...Reference, outcome: z.literal('canceled') }),
+  OrganizationAuthorityHoldAnswerSchema,
+]);
+export type OrganizationAuthorityHoldCancelAnswer = z.infer<
+  typeof OrganizationAuthorityHoldCancelAnswerSchema
+>;

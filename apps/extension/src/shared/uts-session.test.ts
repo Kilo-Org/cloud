@@ -240,7 +240,11 @@ describe('extension account session commitment', () => {
     await expect(signingIn).resolves.toMatchObject({ kind: 'signedIn' });
     const requestsAfterSignIn = network.urls.length;
 
-    const gateway = await utsAccessToken(dev, 'kilo-gateway:inference', new AbortController().signal);
+    const gateway = await utsAccessToken(
+      dev,
+      'kilo-gateway:inference',
+      new AbortController().signal
+    );
 
     expect(network.urls).toHaveLength(requestsAfterSignIn);
     const [, encoded] = z

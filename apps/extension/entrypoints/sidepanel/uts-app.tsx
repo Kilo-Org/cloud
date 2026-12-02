@@ -87,7 +87,9 @@ function signedOutDetail(
   if (reason !== undefined) {
     return failureText[reason];
   }
-  return legacyDetected ? 'Your old sign-in no longer works. Reconnect with your Kilo account.' : undefined;
+  return legacyDetected
+    ? 'Your old sign-in no longer works. Reconnect with your Kilo account.'
+    : undefined;
 }
 
 interface Content {
@@ -174,10 +176,11 @@ export function UtsApp({
 }): JSX.Element {
   const [phase, setPhase] = useState<Phase>({ kind: 'checking' });
   const signedIn = phase.kind === 'signedIn' ? phase : null;
-  const auth = useMemo((): StoredAuth | undefined =>
-    signedIn === null
-      ? undefined
-      : { token: `uts:${signedIn.subject}`, userEmail: signedIn.email },
+  const auth = useMemo(
+    (): StoredAuth | undefined =>
+      signedIn === null
+        ? undefined
+        : { token: `uts:${signedIn.subject}`, userEmail: signedIn.email },
     [signedIn]
   );
   const mounted = useRef(false);

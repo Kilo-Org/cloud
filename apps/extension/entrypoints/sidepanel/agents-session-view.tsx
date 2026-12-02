@@ -47,7 +47,6 @@ const TERMINAL_STATUS_ERROR_CODES = {
 const isTerminalStatusCode = (code: SdkStatusMessageCode): boolean =>
   code in TERMINAL_STATUS_ERROR_CODES;
 
-
 const statusIndicatorClass = (type: string): string => {
   if (type === 'error') {
     return 'border-status-red-500/30 bg-status-red-500/10 text-status-red-400';

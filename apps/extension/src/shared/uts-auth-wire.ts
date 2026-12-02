@@ -1,7 +1,6 @@
 /* eslint-disable max-lines -- one wire module: authorize, mint, profile and revoke share its claim checks */
 import {
   FirstPartyRefreshTokenSchema,
-
   KILO_EXTENSION_CALLBACK_PATH,
   KILO_EXTENSION_CLIENT_ID,
   OAuthErrorSchema,

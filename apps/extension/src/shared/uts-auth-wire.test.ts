@@ -307,9 +307,7 @@ describe('token exchange per environment', () => {
   it('refuses a response that omits a requested scope', async () => {
     const body = tokenBody(production);
     vi.stubGlobal('fetch', () =>
-      Promise.resolve(
-        Response.json({ ...body, issued_tokens: body.issued_tokens.slice(0, -1) })
-      )
+      Promise.resolve(Response.json({ ...body, issued_tokens: body.issued_tokens.slice(0, -1) }))
     );
     await expect(
       mintTokens(production, await generateDeviceKey(), {

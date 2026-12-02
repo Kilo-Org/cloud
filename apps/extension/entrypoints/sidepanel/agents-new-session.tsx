@@ -66,7 +66,6 @@ const CLI_DEFAULT_MODEL_OPTION: KiloGatewayModelOption = {
 export { PROMPT_MAX_LENGTH, PROMPT_MIN_LENGTH, MODE };
 // Exported for focused test coverage.
 
-
 interface RepoOption {
   readonly id: number;
   readonly name: string;

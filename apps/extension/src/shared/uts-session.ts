@@ -175,7 +175,9 @@ export function utsAccessToken(
 ): Promise<string> {
   const live = (): string | undefined => {
     const cached = accessTokens.get(cacheKey(target, scope));
-    return cached !== undefined && cached.expiresAt - Date.now() > 60_000 ? cached.token : undefined;
+    return cached !== undefined && cached.expiresAt - Date.now() > 60_000
+      ? cached.token
+      : undefined;
   };
   const cached = live();
   if (cached !== undefined) {

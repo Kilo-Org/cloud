@@ -44,7 +44,12 @@ vi.mock('./auth-shell', () => ({
 
 beforeEach(() => {
   state.clearError = undefined;
-  state.session = { email: 'synthetic@example.test', kind: 'signedIn', recheckAt: Date.now() + 600_000, subject: 'subject-1' };
+  state.session = {
+    email: 'synthetic@example.test',
+    kind: 'signedIn',
+    recheckAt: Date.now() + 600_000,
+    subject: 'subject-1',
+  };
   state.clearStoredAuth.mockReset();
   state.clearStoredAuth.mockImplementation(async () => {
     if (state.clearError !== undefined) {

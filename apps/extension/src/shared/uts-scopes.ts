@@ -20,9 +20,8 @@ export const EXTENSION_UTS_SCOPES = {
 export type ExtensionUtsScope = (typeof EXTENSION_UTS_SCOPES)[keyof typeof EXTENSION_UTS_SCOPES];
 
 /** The scopes one extension authorization asks for, in a stable order. */
-export const EXTENSION_UTS_SCOPE_LIST: readonly ExtensionUtsScope[] = Object.values(
-  EXTENSION_UTS_SCOPES
-).toSorted();
+export const EXTENSION_UTS_SCOPE_LIST: readonly ExtensionUtsScope[] =
+  Object.values(EXTENSION_UTS_SCOPES).toSorted();
 
 const scopeSet: ReadonlySet<string> = new Set(EXTENSION_UTS_SCOPE_LIST);
 

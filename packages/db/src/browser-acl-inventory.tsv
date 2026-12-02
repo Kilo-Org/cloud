@@ -32,7 +32,7 @@ apps/ai-gateway-secure-proxy/src/lib/credential-admission.ts	29611ebeba94d09d79c
 apps/ai-gateway/AGENTS.md	eaf5a1e9ca52dc64a13146e902012b5ceafcca9e31fd62c23fe1cfca408233ba	none
 apps/ai-gateway/next.config.mjs	bbf8412063d3881bd7d7bb6fb507425ab6f515158a858b4e6a26dea2e4c6108a	none
 apps/ai-gateway/src/instrumentation.ts	c7138ce0cb3ad76af1e031acf4232b1be8dcb5b6f4c38bc2dbc6827ac3698d6a	none
-apps/extension/AGENTS.md	e0ea6f3b7bceb68cd6aef272248a31cf6566bdd98193db5705a44163b16ff3e2	none
+apps/extension/AGENTS.md	979bf3203079ccd9051faae3d7e75491c950254e7116812107de8e4e83f0a08a	none
 apps/extension/entrypoints/background.ts	34b22d53aeef40cb282c94288160688fb23e46e931cb6724c9f99b1110d4c53a	none
 apps/extension/entrypoints/sidepanel/agent-workflow-runtime.test.ts	a3b7e87414792a2301668fd2dbe7c63c83d1aecebe89a458070e3302d8131cd8	none
 apps/extension/entrypoints/sidepanel/agent-workflow-runtime.ts	8ee7e22a499785527c3ffa8e7f2ad2a909ef32840b9d0afe99f04e5b74d14e7f	none
@@ -91,7 +91,7 @@ apps/extension/tests/e2e/browser-dialog.test.ts	f1c8bbd4508789b3295d08c4a5392099
 apps/extension/tests/e2e/browser-screenshot-background-tab.test.ts	46a1147d25e3c67c94501181770ca7d16fb654df639a7303f858c4483042a072	none
 apps/extension/tests/e2e/browser-type-and-snapshot.test.ts	da08bdc7919982aee77f64088000623c6ab658785e181bf41585a1d5aebf3777	none
 apps/extension/tests/e2e/browser-webmcp-origin-scope.test.ts	0fdda775b39863352f282d23cf671feef491fe37b9f50cb586f6b434e3c356b2	none
-apps/extension/tests/e2e/extension-context-fixture.ts	e6b63417675d6bde0c340109d6006098e7960f51fe4ac3dfef690a34794f42bb	none
+apps/extension/tests/e2e/extension-context-fixture.ts	da2d2dc1df5e097112c2f3e617383b8be054d403a144ad57991d98534eeb7f57	none
 apps/extension/tests/e2e/local-agents-download-closed-session.test.ts	2dcd8d3926610081bc8021b49a777667d60864777a25e1c17703c4ad8dc6cc97	none
 apps/extension/tests/e2e/local-agents-download.test.ts	5c86d41b76f583009d3644500e26424fc7c2351a05a10b4514d0ee1d52a0c604	none
 apps/extension/tests/e2e/local-agents-page-code-step.test.ts	32483c6520afbaa3b142c3a1f2fb5f2c41c14cb1666316dbcb5887272a3c2b52	none

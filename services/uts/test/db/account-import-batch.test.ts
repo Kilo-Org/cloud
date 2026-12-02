@@ -262,6 +262,7 @@ it('preserves an unconfirmed mailbox reservation without importing an email-only
     subject: original.app_user_id,
     primaryEmail: reserved.primary_email,
     sourceVersion: 5,
+    move: 'unconfirmed',
     revokeEmailAccess: true,
   })).toMatchObject({ outcome: 'no_subject' });
   const first = await batch([original, reserved, last]);

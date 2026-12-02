@@ -19,7 +19,7 @@ import { INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
 import { BitbucketWorkspaceAccessTokenMetadataSchema } from './metadata';
 import {
   BitbucketRepositorySchema,
-  fetchBitbucketWorkspaceAccessTokenRepositoriesFromTokenService,
+  fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome,
 } from './token-service-client';
 import type { ForgeBrowserSession } from './forge-token-mint';
 import {
@@ -515,24 +515,19 @@ async function refreshLoadedBitbucketWorkspaceAccessTokenRepositories({
   const workspaceIdentity = integration.workspaceIdentity;
   const credential = integration.credential;
   // A caller with no browser context keeps today's two-argument call shape.
-  const providerResult =
+  const providerOutcome =
     mint === undefined
-      ? await fetchBitbucketWorkspaceAccessTokenRepositoriesFromTokenService(
-          kiloUserId,
-          organizationId
-        )
-      : await fetchBitbucketWorkspaceAccessTokenRepositoriesFromTokenService(
+      ? await fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome(kiloUserId, organizationId)
+      : await fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome(
           kiloUserId,
           organizationId,
           mint
         );
-  // A final UTS refusal is the request's answer: reconciling against a newer credential
-  // generation must not turn it into a cached success. The legacy arm keeps its ordering.
-  const utsArm = mint !== undefined && process.env.GIT_FORGE_TOKEN_ISSUER === 'uts';
-  const finalUtsRefusal =
-    utsArm &&
-    (providerResult.status === 'not_connected' || providerResult.status === 'invalid_request');
-  if (finalUtsRefusal) return providerResult;
+  // A real refusal (the UTS mint, or an HTTP 400/401/403) is the request's answer: reconciling
+  // against a newer credential generation must not turn it into a cached success. A 200 body
+  // that reports not_connected/invalid_request is the provider's state and reconciles as before.
+  if (providerOutcome.refusal) return providerOutcome.result;
+  const providerResult = providerOutcome.result;
   const stillCurrent = await db.transaction(async tx => {
     await lockBitbucketWorkspaceAccessTokenOrganization(tx, organizationId);
     return isObservedCredentialGenerationCurrent(tx, organizationId, {

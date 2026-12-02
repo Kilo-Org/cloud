@@ -25,6 +25,7 @@ import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signi
 import {
   BitbucketRepositoryListResultSchema,
   fetchBitbucketRepositoriesFromTokenService,
+  fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome,
 } from './token-service-client';
 import { mintForgeAccountToken } from './forge-token-mint';
 
@@ -288,6 +289,32 @@ describe('fetchBitbucketRepositoriesFromTokenService UTS arm', () => {
     await expect(
       fetchBitbucketRepositoriesFromTokenService('repository-list-user', ORG, session)
     ).resolves.toEqual({ status: 'invalid_request' });
+  });
+
+  it('marks an HTTP refusal as a refusal in the outcome', async () => {
+    mint.mockResolvedValue({ kind: 'issued', token: 'uts-token' });
+    mockFetchResponse(new Response(null, { status: 403 }));
+
+    await expect(
+      fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome(
+        'repository-list-user',
+        ORG,
+        session
+      )
+    ).resolves.toEqual({ result: { status: 'not_connected' }, refusal: true });
+  });
+
+  it('does not mark an ordinary not_connected listing body as a refusal', async () => {
+    mint.mockResolvedValue({ kind: 'issued', token: 'uts-token' });
+    mockFetchResponse(jsonResponse({ status: 'not_connected' }));
+
+    await expect(
+      fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome(
+        'repository-list-user',
+        ORG,
+        session
+      )
+    ).resolves.toEqual({ result: { status: 'not_connected' }, refusal: false });
   });
 
   it('stays on the legacy arm without a browser context or with the flag off', async () => {

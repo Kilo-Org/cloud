@@ -43,12 +43,26 @@ export const BitbucketRepositoryListResultSchema = z.discriminatedUnion('status'
 export type BitbucketRepository = z.infer<typeof BitbucketRepositorySchema>;
 export type BitbucketRepositoryListResult = z.infer<typeof BitbucketRepositoryListResultSchema>;
 
-export async function fetchBitbucketRepositoriesFromTokenService(
+/**
+ * A listing answer with its provenance: `refusal` is true only when the UTS arm refused the call
+ * itself (the browser session, the mint, or an HTTP 400/401/403). A 200 body that merely reports
+ * `not_connected`/`invalid_request` is the provider's state, not a refusal.
+ */
+export type BitbucketRepositoryListOutcome = {
+  result: BitbucketRepositoryListResult;
+  refusal: boolean;
+};
+
+async function fetchBitbucketRepositoriesOutcome(
   kiloUserId: string,
   organizationId?: string,
   mint?: ForgeBrowserSession
-): Promise<BitbucketRepositoryListResult> {
-  if (!GIT_TOKEN_SERVICE_API_URL) return { status: 'temporarily_unavailable' };
+): Promise<BitbucketRepositoryListOutcome> {
+  const unavailable: BitbucketRepositoryListOutcome = {
+    result: { status: 'temporarily_unavailable' },
+    refusal: false,
+  };
+  if (!GIT_TOKEN_SERVICE_API_URL) return unavailable;
   // Only a request that arrived through a UTS browser session switches. The background cache
   // prime has no browser context, so it stays on the legacy arm until its own grant is decided.
   const utsArm = mint !== undefined && process.env.GIT_FORGE_TOKEN_ISSUER === 'uts';
@@ -56,11 +70,11 @@ export async function fetchBitbucketRepositoriesFromTokenService(
   if (utsArm) {
     // The scope requires the organization; refuse before minting rather than mint an unbounded
     // token the service would refuse anyway.
-    if (!organizationId) return { status: 'invalid_request' };
+    if (!organizationId) return { result: { status: 'invalid_request' }, refusal: true };
     const issued = await mintForgeAccountToken(mint, organizationId);
-    if (issued.kind === 'retryable') return { status: 'temporarily_unavailable' };
+    if (issued.kind === 'retryable') return unavailable;
     // An authentication refusal is final in this arm: no HS256 token is minted afterwards.
-    if (issued.kind === 'refused') return { status: 'not_connected' };
+    if (issued.kind === 'refused') return { result: { status: 'not_connected' }, refusal: true };
     serviceToken = issued.token;
   } else {
     serviceToken = await generateBoundedInternalServiceToken(kiloUserId, {
@@ -82,36 +96,56 @@ export async function fetchBitbucketRepositoriesFromTokenService(
       signal: AbortSignal.timeout(30_000),
     });
   } catch {
-    return { status: 'temporarily_unavailable' };
+    return unavailable;
   }
   if (!response.ok || response.redirected) {
     if (utsArm && !response.redirected && response.status === 400) {
       // The receiver rejected the request itself; retrying the same call cannot succeed.
-      return { status: 'invalid_request' };
+      return { result: { status: 'invalid_request' }, refusal: true };
     }
     // In the UTS arm only transport and service unavailability stay retryable; the service's
     // authentication refusal ends the session-backed call instead of looking like an outage.
     const refused =
       utsArm && !response.redirected && (response.status === 401 || response.status === 403);
-    return { status: refused ? 'not_connected' : 'temporarily_unavailable' };
+    return refused
+      ? { result: { status: 'not_connected' }, refusal: true }
+      : unavailable;
   }
 
   try {
     const parsed = BitbucketRepositoryListResultSchema.safeParse(
       await readBoundedTokenServiceJson(response, BITBUCKET_REPOSITORY_LIST_RESPONSE_MAX_BYTES)
     );
-    return parsed.success ? parsed.data : { status: 'temporarily_unavailable' };
+    return parsed.success ? { result: parsed.data, refusal: false } : unavailable;
   } catch {
-    return { status: 'temporarily_unavailable' };
+    return unavailable;
   }
 }
 
-export function fetchBitbucketWorkspaceAccessTokenRepositoriesFromTokenService(
+export async function fetchBitbucketRepositoriesFromTokenService(
+  kiloUserId: string,
+  organizationId?: string,
+  mint?: ForgeBrowserSession
+): Promise<BitbucketRepositoryListResult> {
+  return (await fetchBitbucketRepositoriesOutcome(kiloUserId, organizationId, mint)).result;
+}
+
+/** The listing answer with its refusal provenance; see {@link BitbucketRepositoryListOutcome}. */
+export function fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome(
+  kiloUserId: string,
+  organizationId: string,
+  mint?: ForgeBrowserSession
+): Promise<BitbucketRepositoryListOutcome> {
+  return fetchBitbucketRepositoriesOutcome(kiloUserId, organizationId, mint);
+}
+
+export async function fetchBitbucketWorkspaceAccessTokenRepositoriesFromTokenService(
   kiloUserId: string,
   organizationId: string,
   mint?: ForgeBrowserSession
 ): Promise<BitbucketRepositoryListResult> {
-  return fetchBitbucketRepositoriesFromTokenService(kiloUserId, organizationId, mint);
+  return (await fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome(kiloUserId, organizationId, mint))
+    .result;
 }
 
 const BITBUCKET_CODE_REVIEW_RESPONSE_MAX_BYTES = 256_000;

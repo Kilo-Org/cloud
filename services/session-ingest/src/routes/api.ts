@@ -1433,11 +1433,6 @@ api.get('/user/cli', async c => {
   // The DO can't recover the user from its idFromName-derived id; it needs the
   // authenticated user for the session-ready push.
   wsUrl.searchParams.set('kiloUserId', kiloUserId);
-  // Server-issued incarnation: the CLI keeps its stable connection id for reconnects, but two
-  // sockets can never share an incarnation, so a stale close or heartbeat cannot act as the
-  // replacement's registration.
-  wsUrl.searchParams.set('incarnation', crypto.randomUUID());
-  wsUrl.searchParams.set('tenant', 'account');
 
   return stub.fetch(new Request(wsUrl.toString(), c.req.raw));
 });
@@ -1450,15 +1445,12 @@ api.get('/user/web', async c => {
 
   const kiloUserId = c.get('user_id');
   const stub = getUserConnectionDO(c.env, { kiloUserId });
-  const wsUrl = new URL(c.req.url);
-  wsUrl.pathname = '/web';
+  const wsUrl = new URL('/web', c.req.url);
+  const connectionId = c.req.query('connectionId');
+  if (connectionId !== undefined) wsUrl.searchParams.set('connectionId', connectionId);
   // The DO can't recover the user from its idFromName-derived id; the web
   // attachment needs it for command/subscribe access rechecks.
   wsUrl.searchParams.set('kiloUserId', kiloUserId);
-  // Server-issued socket incarnation: a replaced attachment keeps its old id but never this
-  // value, so a delayed close or frame from the old socket cannot act for the new one.
-  wsUrl.searchParams.set('incarnation', crypto.randomUUID());
-  wsUrl.searchParams.set('tenant', 'account');
   // The grant a UTS-minted ticket names, already re-checked against the live feed at
   // redemption. The DO keeps it on the attachment and rechecks each control frame.
   const ticketSession = c.get('ticketSession');
@@ -1487,8 +1479,7 @@ api.post('/user/web-ticket', async c => {
   const kiloUserId = c.get('user_id');
   const utsSession = c.get('userBearer') === 'uts' ? c.get('utsSession') : undefined;
   const now = Date.now();
-  // A ticket minted from a UTS grant never outlives that grant's access token: the socket may
-  // live on, but the ticket is one-use and only bridges the upgrade.
+  // The one-use ticket can never outlive the access token that authorized its issue.
   const expiresAt = utsSession
     ? Math.min(now + 60_000, utsSession.expiresAt * 1_000)
     : now + 60_000;
@@ -1549,10 +1540,7 @@ api.post('/user/web-ticket', async c => {
     {
       ticket,
       expiresAt: Math.floor(expiresAt / 1000),
-      // The relay is account-wide by contract; the mode is explicit in the answer instead of
-      // being inferred by the client.
-      scope: 'account',
-      ...(utsSession ? { sid: utsSession.sid } : {}),
+      ...(utsSession ? { scope: 'account', sid: utsSession.sid } : {}),
     },
     200
   );

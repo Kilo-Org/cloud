@@ -135,9 +135,9 @@ export const rejectUnscopedUtsBearer = createMiddleware<KiloJwtAuthEnv>(async (c
 });
 
 export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, next) => {
-  // An admitted legacy web upgrade consumes only the one-use ticket, not a bearer.
+  // The account relay WebSocket consumes a one-use ticket, not a bearer.
   const websocketUpgrade = c.req.header('Upgrade') === 'websocket';
-  if (websocketUpgrade && c.req.path === WEB_WEBSOCKET_PATH) {
+  if (websocketUpgrade && c.req.method === 'GET' && c.req.path === WEB_WEBSOCKET_PATH) {
     const ticket = c.req.query('ticket');
     if (!ticket) {
       return c.json({ success: false, error: 'Missing or invalid ticket' }, 401);
@@ -145,7 +145,13 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
 
     const resolved = resolveConnectionTicket(c.env.CONNECTION_TICKET_DO, ticket);
     const consumed = resolved ? await resolved.stub.consume(resolved.secret) : null;
-    if (!consumed) {
+    const acceptance = userBearerAcceptance(c.env.USER_BEARER_ACCEPT);
+    if (
+      !consumed ||
+      !acceptance?.[consumed.session ? 'uts' : 'legacy'] ||
+      (consumed.session &&
+        (consumed.session.sub !== consumed.userId || consumed.session.expiresAt * 1000 <= Date.now()))
+    ) {
       return c.json({ success: false, error: 'Invalid or expired ticket' }, 401);
     }
 

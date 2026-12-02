@@ -4103,7 +4103,7 @@ describe('api routes', () => {
 
     const app = makeApiApp();
     await app.fetch(
-      new Request('http://local/user/web?connectionId=viewer-1', {
+      new Request('http://local/user/web?connectionId=viewer-1&sessionSid=unexpected&ticket=test', {
         method: 'GET',
         headers: { Upgrade: 'websocket' },
       }),
@@ -4115,9 +4115,10 @@ describe('api routes', () => {
     const forwardedReq = stubFetch.mock.calls[0][0];
     const forwardedUrl = new URL(forwardedReq.url);
     expect(forwardedUrl.pathname).toBe('/web');
-    expect(forwardedUrl.searchParams.get('connectionId')).toBe('viewer-1');
-    expect(forwardedUrl.searchParams.get('tenant')).toBe('account');
-    expect(forwardedUrl.searchParams.get('incarnation')).toMatch(/^[0-9a-f-]{36}$/);
+    expect(Object.fromEntries(forwardedUrl.searchParams)).toEqual({
+      connectionId: 'viewer-1',
+      kiloUserId: 'usr_test',
+    });
   });
 
   it('POST /user/web-ticket mints seconds for the body and milliseconds for the DO store', async () => {
@@ -4138,11 +4139,10 @@ describe('api routes', () => {
     now.mockRestore();
 
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { ticket: string; expiresAt: number; scope: string };
+    const body = (await res.json()) as { ticket: string; expiresAt: number };
     expect(body).toEqual({
       ticket: expect.stringMatching(new RegExp(`^${objectId}\\.[0-9a-f-]{36}$`)),
       expiresAt: 1_700_000_060,
-      scope: 'account',
     });
     expect(Number.isInteger(body.expiresAt)).toBe(true);
     expect(mint).toHaveBeenCalledWith({

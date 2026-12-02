@@ -378,11 +378,11 @@ describe('kiloJwtAuthMiddleware', () => {
   });
 
   it('admits only a live.connect grant on the relay ticket mint, and the legacy arm beside it', async () => {
-    const fixture = await createUtsFixture();
+    const fixture = await createUtsFixture('production');
     const env = {
       ...makeEnv(TEST_JWT_SECRET),
       USER_BEARER_ACCEPT: 'legacy-and-uts',
-      WORKER_ENV: 'development',
+      WORKER_ENV: 'production',
       UTS_FEED: fixture.feed,
     };
     userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
@@ -403,6 +403,15 @@ describe('kiloJwtAuthMiddleware', () => {
       user_id: 'usr_123',
       utsSession: { sid: expect.any(String) },
     });
+
+    const cliConnect = await fixture.mint({
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      scope: 'session-ingest:live.connect',
+    });
+    const cliTicket = await request(cliConnect, { env, path: '/api/user/web-ticket', method: 'POST' })
+      .response;
+    expect(cliTicket.status).toBe(403);
 
     // Another session-ingest scope is not this route, and a legacy bearer keeps its arm.
     const other = await fixture.mint({

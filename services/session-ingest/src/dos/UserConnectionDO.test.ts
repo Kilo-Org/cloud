@@ -4,6 +4,7 @@ import {
   buildOpaqueScopeKey,
 } from '../../../../packages/app-shared/src/glanceable-agents-snapshot';
 import { getWorkerDb } from '@kilocode/db/client';
+import { createUtsFixture, FIXTURE_REVOKED_SESSION } from '@kilocode/worker-uts-auth/testing';
 import { MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
 import { drizzle } from 'drizzle-orm/pg-proxy';
 import { NotificationChannelDO, NotificationsService } from '../../../notifications/src/index';
@@ -383,7 +384,7 @@ function connectCliSocket(doInstance: UserConnectionDO, connectionId: string): M
   );
 
   doInstance.fetch(
-    new Request(`http://local/cli?connectionId=${connectionId}&kiloUserId=usr_1`, {
+    new Request(`http://local/cli?connectionId=${connectionId}`, {
       headers: { Upgrade: 'websocket' },
     })
   );
@@ -401,7 +402,7 @@ function addCliSocket(
     platform?: string;
   }> = [],
   instance?: Instance,
-  kiloUserId: string | null = 'usr_1'
+  kiloUserId?: string
 ): MockWS {
   const attachment: {
     role: 'cli';
@@ -411,7 +412,7 @@ function addCliSocket(
     kiloUserId?: string;
   } = { role: 'cli', connectionId, sessions };
   if (instance) attachment.instance = instance;
-  if (kiloUserId !== null) attachment.kiloUserId = kiloUserId;
+  if (kiloUserId) attachment.kiloUserId = kiloUserId;
   const ws = createMockWs(['cli'], attachment);
   mockCtx.addSocket(ws);
   return ws;
@@ -609,6 +610,56 @@ describe('UserConnectionDO', () => {
         data: { source: 'v2', session, changedAt: session.updatedAt },
       });
       expect(cliWs.send).not.toHaveBeenCalled();
+    });
+
+    it('does not send session frames after a viewer grant expires', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cli = addCliSocket(mockCtx, 'cli-1');
+      const legacy = addWebSocket(mockCtx, 'legacy');
+      const expired = createMockWs(['web'], {
+        role: 'web',
+        connectionId: 'expired',
+        subscribedSessions: [],
+        kiloUserId: 'usr_1',
+        grant: { sub: 'usr_1', sid: crypto.randomUUID(), issuedAt: 1, expiresAt: 2 },
+      });
+      mockCtx.addSocket(expired);
+      sendHeartbeat(doInstance, cli, [makeSession('s1')]);
+      expect(legacy.send).toHaveBeenCalled();
+      expect(expired.send).not.toHaveBeenCalled();
+      await doInstance.alarm();
+      expect(expired.close).toHaveBeenCalledWith(1008, 'Sign-in ended');
+      expect(legacy.close).not.toHaveBeenCalled();
+    });
+
+    it('closes a revoked UTS viewer even without an incoming viewer frame', async () => {
+      const fixture = await createUtsFixture();
+      const { doInstance, mockCtx } = setup({
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        WORKER_ENV: 'development',
+        UTS_FEED: fixture.feed,
+      });
+      const legacy = addWebSocket(mockCtx, 'legacy');
+      const now = Math.floor(Date.now() / 1000);
+      const revoked = createMockWs(['web'], {
+        role: 'web',
+        connectionId: 'revoked',
+        subscribedSessions: [],
+        kiloUserId: 'usr_1',
+        grant: {
+          sub: 'usr_1',
+          sid: FIXTURE_REVOKED_SESSION,
+          issuedAt: now - 10,
+          expiresAt: now + 60,
+        },
+      });
+      mockCtx.addSocket(revoked);
+      await doInstance.alarm();
+      const cli = addCliSocket(mockCtx, 'cli-1');
+      sendHeartbeat(doInstance, cli, [makeSession('s1')]);
+      expect(revoked.close).toHaveBeenCalledWith(1008, 'Sign-in ended');
+      expect(revoked.send).not.toHaveBeenCalled();
+      expect(legacy.send).toHaveBeenCalled();
     });
 
     it('persists authoritative idle over a question heartbeat before broadcasting and after hibernation', async () => {

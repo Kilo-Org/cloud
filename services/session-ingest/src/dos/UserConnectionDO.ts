@@ -77,26 +77,8 @@ type ConnectionCapabilities = {
   sessionCloneAtMessage?: boolean;
 };
 
-/**
- * The tenant a live socket acts for. The account-wide relay is the only tenant this DO serves:
- * a tenant-bound socket gets its own namespace, so a heartbeat here can never attest a personal
- * or organization tenant.
- */
-type LiveTenant = 'account';
-
 /** The verified grant a UTS-minted relay ticket was redeemed for, rechecked on each control frame. */
 type LiveGrant = { sub: string; sid: string; issuedAt: number; expiresAt: number };
-
-/**
- * One authenticated producer registration. `incarnation` is server-issued per socket, so a
- * replaced attachment (same connection id) can never act as its own replacement.
- */
-type LiveRegistration = {
-  owner: string;
-  tenant: LiveTenant;
-  connectionId: string;
-  incarnation: string;
-};
 
 type WSAttachment =
   | {
@@ -116,11 +98,6 @@ type WSAttachment =
       // Set from the authenticated /user/cli route; undefined on sockets
       // accepted before this field existed. Needed for the session-ready push.
       kiloUserId?: string;
-      // Server-issued socket incarnation from the authenticated /user/cli route. Undefined on a
-      // socket accepted before this field existed; the first heartbeat stamps one.
-      incarnation?: string;
-      // The tenant this socket may register producers for. Undefined on an older attachment.
-      tenant?: LiveTenant;
       // Identity of the spawning CLI process (`kilo remote`). Undefined on
       // legacy CLIs (no spawner). Persisted in the attachment so the live
       // socket scan in `getConnectedInstances()` can read it without any
@@ -142,9 +119,6 @@ type WSAttachment =
       // accepted before this field existed. Needed for command/subscribe
       // access rechecks against current session membership.
       kiloUserId?: string;
-      // Server-issued socket incarnation.
-      incarnation?: string;
-      tenant?: LiveTenant;
       // The UTS `live.connect` grant a relay ticket named, when the socket came from one. The
       // DO rechecks it against the live revocation feed before each control frame.
       grant?: LiveGrant;
@@ -484,10 +458,8 @@ export class UserConnectionDO extends DurableObject<Env> {
    */
   private static readonly TRIMMED_OWNER_WAIT_MS = 12_000;
 
-  // Which authenticated producer registration owns each session
-  private sessionOwners = new Map<string, LiveRegistration>();
-  // The server-issued incarnation of each live socket, before its attachment carries it.
-  private socketIncarnations = new WeakMap<WebSocket, string>();
+  // Which CLI connection owns each session
+  private sessionOwners = new Map<string, string>();
   // Last reported attachment shape per CLI connection, so a steady trim logs once
   private trimReport = new Map<string, string>();
   // Commands waiting for a heartbeat to restore the owner of a shed session
@@ -562,40 +534,22 @@ export class UserConnectionDO extends DurableObject<Env> {
         if (ws.readyState !== WebSocket.OPEN && openCliConnectionIds.has(attachment.connectionId)) {
           continue;
         }
-        // A socket accepted before the authenticated owner was stamped cannot register
-        // producers: an unattributed heartbeat is never evidence. It reconnects through the
-        // authenticated route instead of keeping a live-looking but unattributed attachment.
-        if (!attachment.kiloUserId) {
-          ws.close(4401, 'producer not authenticated');
-          continue;
-        }
         cliCount++;
-        const { connectionId, sessions, protocolVersion, capabilities, kiloUserId } = attachment;
-        const incarnation = this.socketIncarnation(ws, attachment);
-        const tenant = attachment.tenant ?? 'account';
+        const { connectionId, sessions, protocolVersion, capabilities } = attachment;
         this.connectionSessions.set(connectionId, sessions);
         this.connectionProtocolVersion.set(connectionId, protocolVersion);
         this.connectionCapabilities.set(connectionId, capabilities);
         sessionCount += sessions.length;
         for (const session of sessions) {
-          this.sessionOwners.set(session.id, {
-            owner: kiloUserId,
-            tenant,
-            connectionId,
-            incarnation,
-          });
+          this.sessionOwners.set(session.id, connectionId);
         }
         const heartbeatAt = attachment.heartbeatAt ?? Date.now();
         this.lastHeartbeatAt.set(connectionId, heartbeatAt);
-        if (attachment.heartbeatAt === undefined || attachment.incarnation === undefined) {
-          // A hibernated attachment may predate the frame budget or the incarnation: stamping it
-          // must not throw inside state reconstruction. The list is only what the DO already knew,
-          // so it cannot clear a trim marker.
-          this.persistCliAttachment(
-            ws,
-            { ...attachment, heartbeatAt, incarnation, tenant },
-            false
-          );
+        if (attachment.heartbeatAt === undefined) {
+          // A hibernated attachment may predate the frame budget: stamping it
+          // must not throw inside state reconstruction. The list is only what
+          // the DO already knew, so it cannot clear a trim marker.
+          this.persistCliAttachment(ws, { ...attachment, heartbeatAt }, false);
         }
       } else {
         if (attachment.replaced) continue;
@@ -640,9 +594,6 @@ export class UserConnectionDO extends DurableObject<Env> {
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
     const connectionId = url.searchParams.get('connectionId') ?? crypto.randomUUID();
-    // Server-issued per socket; unique even when the client reuses its stable connection id.
-    const incarnation = url.searchParams.get('incarnation') ?? crypto.randomUUID();
-    const tenant: LiveTenant = 'account';
 
     if (role === 'cli') {
       // Close any stale socket from a previous connection with the same ID (CLI reconnect)
@@ -656,8 +607,6 @@ export class UserConnectionDO extends DurableObject<Env> {
         sessions: [],
         heartbeatAt: now,
         kiloUserId,
-        incarnation,
-        tenant,
       };
       this.ctx.acceptWebSocket(server, ['cli']);
       server.serializeAttachment(attachment);
@@ -706,12 +655,11 @@ export class UserConnectionDO extends DurableObject<Env> {
         connectionId,
         subscribedSessions: [],
         kiloUserId,
-        incarnation,
-        tenant,
         ...(grant ? { grant } : {}),
       };
       this.ctx.acceptWebSocket(server, ['web']);
       server.serializeAttachment(attachment);
+      if (grant) this.scheduleNextAlarm(Date.now());
 
       const sessions = this.aggregateSessions();
 
@@ -794,6 +742,7 @@ export class UserConnectionDO extends DurableObject<Env> {
 
     const now = Date.now();
     this.expirePendingCommands(now);
+    await this.recheckWebGrants();
     await this.fireReadyPushes(now);
     await this.firePendingAttentionResets(now);
     const staleConnectionIds: string[] = [];
@@ -879,43 +828,6 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
   }
 
-  /**
-   * The authenticated producer registration this socket may claim sessions with, or null when it
-   * has none. Owner, tenant and incarnation come from the authenticating route and the
-   * server-issued socket id, never from a frame.
-   */
-  private producerRegistration(
-    attachment: WSAttachment & { role: 'cli' },
-    incarnation: string
-  ): LiveRegistration | null {
-    const owner = attachment.kiloUserId;
-    if (!owner) return null;
-    return {
-      owner,
-      tenant: attachment.tenant ?? 'account',
-      connectionId: attachment.connectionId,
-      incarnation,
-    };
-  }
-
-  /**
-   * The socket's server-issued incarnation, stamped once per socket. The attachment carries it
-   * across hibernation; the in-memory map covers the window before the first successful persist.
-   */
-  private socketIncarnation(
-    ws: WebSocket,
-    attachment: { incarnation?: string }
-  ): string {
-    const held = attachment.incarnation ?? this.socketIncarnations.get(ws);
-    if (held !== undefined) {
-      this.socketIncarnations.set(ws, held);
-      return held;
-    }
-    const stamped = crypto.randomUUID();
-    this.socketIncarnations.set(ws, stamped);
-    return stamped;
-  }
-
   private handleHeartbeat(
     ws: WebSocket,
     attachment: WSAttachment & { role: 'cli' },
@@ -924,18 +836,6 @@ export class UserConnectionDO extends DurableObject<Env> {
     capabilities: ConnectionCapabilities | undefined,
     instance: Instance | undefined
   ): void {
-    const incarnation = this.socketIncarnation(ws, attachment);
-    const registration = this.producerRegistration(attachment, incarnation);
-    if (!registration) {
-      // An unattributed producer is not tenant evidence and may not own sessions. Closing makes
-      // the CLI reconnect through the authenticated route instead of keeping a live-looking but
-      // unattributable attachment.
-      console.warn('Refused a heartbeat from an unauthenticated producer', {
-        connectionId: attachment.connectionId,
-      });
-      ws.close(4401, 'producer not authenticated');
-      return;
-    }
     sessions = sessions.filter(session => !this.isSessionDeleted(session.id));
     // Per-session evidence gate: a heartbeat prLink whose URL names a repo other
     // than the session's own repo is a wrong link, and a wrong link is worse
@@ -963,17 +863,8 @@ export class UserConnectionDO extends DurableObject<Env> {
 
     const previousSessions = this.connectionSessions.get(connectionId) ?? [];
     const currentIds = new Set(sessions.map(s => s.id));
-    // Same connection, same incarnation: only this socket may drop what it registered. A stale
-    // close or heartbeat from a replaced socket never clears the replacement's ownership.
-    const owns = (sessionId: string) => {
-      const slot = this.sessionOwners.get(sessionId);
-      return (
-        slot?.connectionId === registration.connectionId &&
-        slot.incarnation === registration.incarnation
-      );
-    };
     for (const prev of previousSessions) {
-      if (!currentIds.has(prev.id) && owns(prev.id)) {
+      if (!currentIds.has(prev.id) && this.sessionOwners.get(prev.id) === connectionId) {
         this.sessionOwners.delete(prev.id);
         this.ctx.waitUntil(
           this.failPendingCommandsForOwnerChange(prev.id, undefined).catch((error: unknown) => {
@@ -989,11 +880,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     this.connectionSessions.set(connectionId, sessions);
     for (const session of sessions) {
       const previousOwner = this.sessionOwners.get(session.id);
-      if (
-        previousOwner &&
-        (previousOwner.connectionId !== connectionId ||
-          previousOwner.incarnation !== registration.incarnation)
-      ) {
+      if (previousOwner && previousOwner !== connectionId) {
         this.ctx.waitUntil(
           this.failPendingCommandsForOwnerChange(session.id, connectionId).catch(
             (error: unknown) => {
@@ -1008,10 +895,10 @@ export class UserConnectionDO extends DurableObject<Env> {
       // First sight of a main session on this DO: schedule a delayed session-ready
       // push (Decision 9). The durable claim in SessionIngestDO makes reconnect
       // re-sights no-ops once the delayed claim lands.
-      if (!previousOwner && !session.parentSessionId) {
-        this.scheduleSessionReadyPush(registration.owner, session.id, session.title);
+      if (!previousOwner && !session.parentSessionId && attachment.kiloUserId) {
+        this.scheduleSessionReadyPush(attachment.kiloUserId, session.id, session.title);
       }
-      this.sessionOwners.set(session.id, registration);
+      this.sessionOwners.set(session.id, connectionId);
       // A live CLI owns (or re-owns) the session: whatever raise it was waiting
       // on is answerable again, so the absence window is over.
       this.cancelPendingAttentionReset(session.id);
@@ -1044,42 +931,42 @@ export class UserConnectionDO extends DurableObject<Env> {
       heartbeatAt: now,
       protocolVersion,
       capabilities,
-      kiloUserId: registration.owner,
-      incarnation: registration.incarnation,
-      tenant: registration.tenant,
+      kiloUserId: attachment.kiloUserId,
       ...(instance ? { instance } : {}),
     };
     this.persistCliAttachment(ws, updatedAttachment, true);
 
-    const changedSessionIds = new Set<string>();
-    // `needsApproval` gates the Approve control on the locked surfaces, so a
-    // move into or out of `permission` is delivered on the shorter approval
-    // interval. Only the sessions that moved are named: this batch aggregates
-    // every connection, so it can span the personal scope and several orgs,
-    // and the shorter interval belongs only to the scope with the move.
-    const approvalChangedSessionIds = new Set<string>();
-    for (const session of this.aggregateSessions()) {
-      const previous = previousStatuses.get(session.id);
-      if (previous !== session.status) {
-        changedSessionIds.add(session.id);
-        if (previous === 'permission' || session.status === 'permission') {
-          approvalChangedSessionIds.add(session.id);
+    if (attachment.kiloUserId) {
+      const changedSessionIds = new Set<string>();
+      // `needsApproval` gates the Approve control on the locked surfaces, so a
+      // move into or out of `permission` is delivered on the shorter approval
+      // interval. Only the sessions that moved are named: this batch aggregates
+      // every connection, so it can span the personal scope and several orgs,
+      // and the shorter interval belongs only to the scope with the move.
+      const approvalChangedSessionIds = new Set<string>();
+      for (const session of this.aggregateSessions()) {
+        const previous = previousStatuses.get(session.id);
+        if (previous !== session.status) {
+          changedSessionIds.add(session.id);
+          if (previous === 'permission' || session.status === 'permission') {
+            approvalChangedSessionIds.add(session.id);
+          }
         }
+        previousStatuses.delete(session.id);
       }
-      previousStatuses.delete(session.id);
-    }
-    for (const [sessionId, previous] of previousStatuses) {
-      changedSessionIds.add(sessionId);
-      if (previous === 'permission') approvalChangedSessionIds.add(sessionId);
-    }
-    if (changedSessionIds.size > 0) {
-      this.ctx.waitUntil(
-        refreshGlanceableSessions(this.env, {
-          userId: registration.owner,
-          cliSessionIds: [...changedSessionIds],
-          approvalChangedSessionIds: [...approvalChangedSessionIds],
-        })
-      );
+      for (const [sessionId, previous] of previousStatuses) {
+        changedSessionIds.add(sessionId);
+        if (previous === 'permission') approvalChangedSessionIds.add(sessionId);
+      }
+      if (changedSessionIds.size > 0) {
+        this.ctx.waitUntil(
+          refreshGlanceableSessions(this.env, {
+            userId: attachment.kiloUserId,
+            cliSessionIds: [...changedSessionIds],
+            approvalChangedSessionIds: [...approvalChangedSessionIds],
+          })
+        );
+      }
     }
 
     // Broadcast the heartbeat to every one of the user's web sockets. Subscribers
@@ -1659,6 +1546,16 @@ export class UserConnectionDO extends DurableObject<Env> {
       return;
     }
     const msg = result.data;
+    if (attachment.grant) {
+      const authority = await this.webAuthority(attachment.grant);
+      if (authority !== 'ok') {
+        this.closeWebGrant(ws, authority);
+        return;
+      }
+      const current = ws.deserializeAttachment() as WSAttachment | null;
+      if (current?.role !== 'web' || current.replaced) return;
+      attachment = current;
+    }
 
     switch (msg.type) {
       case 'subscribe':
@@ -1698,10 +1595,6 @@ export class UserConnectionDO extends DurableObject<Env> {
     if (!kiloUserId) {
       return;
     }
-    // A relayed UTS socket rechecks its grant on the control path too.
-    if ((await this.webAuthority(attachment)) !== 'ok') {
-      return;
-    }
     const accessible = await resolveAccessibleKiloSession(this.env, {
       kiloUserId,
       kiloSessionId: sessionId,
@@ -1728,12 +1621,17 @@ export class UserConnectionDO extends DurableObject<Env> {
       data: { sessions: this.aggregateSessions() },
     });
 
-    // Tell the owning CLI to start forwarding events for this session. Only the registered
-    // owner is addressed: an unknown owner is not licence to broadcast the subscription to
-    // every CLI on the account.
+    // Tell the owning CLI to start forwarding events for this session.
+    // If we know the owner (from heartbeats), send to that CLI only.
+    // Otherwise broadcast to all connected CLIs — the session may be idle
+    // so it wasn't reported in the most recent heartbeat.
     const cliWs = this.findCliForSession(sessionId);
     if (cliWs) {
       this.sendToCli(cliWs, { type: 'subscribe', sessionId });
+    } else {
+      for (const ws of this.ctx.getWebSockets('cli')) {
+        this.sendToCli(ws, { type: 'subscribe', sessionId });
+      }
     }
   }
 
@@ -1785,36 +1683,6 @@ export class UserConnectionDO extends DurableObject<Env> {
         id: msg.id,
         error: COMMAND_NOT_ALLOWED_ERROR,
       });
-      return;
-    }
-
-    // No privileged action from an unattributed viewer, whatever the command names.
-    if (!attachment.kiloUserId) {
-      this.sendToWeb(ws, {
-        type: 'response',
-        id: msg.id,
-        error: SESSION_ACCESS_DENIED_ERROR,
-      });
-      return;
-    }
-
-    // A UTS relayed socket re-checks its grant on every control frame. A revoked grant closes
-    // the socket; an unverifiable feed drops the frame without forwarding it.
-    const authority = await this.webAuthority(attachment);
-    if (authority !== 'ok') {
-      this.sendToWeb(ws, {
-        type: 'response',
-        id: msg.id,
-        error:
-          authority === 'revoked'
-            ? { source: 'relay', code: 'UNAUTHENTICATED', message: 'Session sign-in ended' }
-            : {
-                source: 'relay',
-                code: 'AUTH_UNAVAILABLE',
-                message: 'Sign-in status is temporarily unavailable',
-              },
-      });
-      if (authority === 'revoked') ws.close(1008, 'session sign-in ended');
       return;
     }
 
@@ -1919,9 +1787,8 @@ export class UserConnectionDO extends DurableObject<Env> {
       if (!this.sessionOwners.has(sessionId)) {
         await this.waitForTrimmedOwner(sessionId, connectionId);
       }
-      const slot = this.sessionOwners.get(sessionId);
-      targetCli = slot ? this.findCliByConnectionId(slot.connectionId, slot.incarnation) : undefined;
-      if (!slot || slot.connectionId !== connectionId || !targetCli) {
+      targetCli = this.findCliByConnectionId(connectionId);
+      if (this.sessionOwners.get(sessionId) !== connectionId || !targetCli) {
         this.sendToWeb(ws, {
           type: 'response',
           id: msg.id,
@@ -1940,10 +1807,8 @@ export class UserConnectionDO extends DurableObject<Env> {
         }
       }
     } else {
-      // No session and no connection names exactly one producer. An unnamed target is not a
-      // licence to pick one of several: only a single authenticated CLI on the account answers.
-      const registered = this.registeredCliSockets();
-      targetCli = registered.length === 1 ? registered[0] : undefined;
+      const cliSockets = this.ctx.getWebSockets('cli');
+      targetCli = cliSockets[0];
     }
 
     if (!targetCli) {
@@ -2286,10 +2151,8 @@ export class UserConnectionDO extends DurableObject<Env> {
 
     const sessions = this.connectionSessions.get(connectionId) ?? [];
     const ownedSessions = new Set<string>();
-    const incarnation = this.socketIncarnation(disconnectedWs, attachment);
     for (const session of sessions) {
-      const slot = this.sessionOwners.get(session.id);
-      if (slot?.connectionId === connectionId && slot.incarnation === incarnation) {
+      if (this.sessionOwners.get(session.id) === connectionId) {
         ownedSessions.add(session.id);
         this.sessionOwners.delete(session.id);
       }
@@ -2672,9 +2535,11 @@ export class UserConnectionDO extends DurableObject<Env> {
       const data = parsed.data;
       const sessionId = 'session' in data ? data.session.sessionId : data.sessionId;
       const owner = this.sessionOwners.get(sessionId);
-      const socket = owner
-        ? this.findCliByConnectionId(owner.connectionId, owner.incarnation)
-        : undefined;
+      const socket = this.ctx.getWebSockets('cli').find(ws => {
+        if (ws.readyState !== WebSocket.OPEN) return false;
+        const attachment = ws.deserializeAttachment() as WSAttachment | null;
+        return attachment?.role === 'cli' && attachment.connectionId === owner;
+      });
       const attachment = socket?.deserializeAttachment() as WSAttachment | null | undefined;
       if (socket && attachment?.role === 'cli') {
         const previousRootStatuses = new Map(
@@ -2755,11 +2620,11 @@ export class UserConnectionDO extends DurableObject<Env> {
       at: Date.now(),
     } satisfies RenameEntry);
 
-    const owner = this.sessionOwners.get(sessionId);
-    if (!owner) {
+    const ownerConnectionId = this.sessionOwners.get(sessionId);
+    if (!ownerConnectionId) {
       return { delivered: false };
     }
-    const cliWs = this.findCliByConnectionId(owner.connectionId, owner.incarnation);
+    const cliWs = this.findCliByConnectionId(ownerConnectionId);
     if (!cliWs) {
       return { delivered: false };
     }
@@ -2788,6 +2653,8 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private sendToWeb(ws: WebSocket, msg: WebInboundMessage): void {
+    const attachment = ws.deserializeAttachment() as WSAttachment | null;
+    if (attachment?.role === 'web' && !this.canSendToWeb(attachment)) return;
     try {
       ws.send(JSON.stringify(msg));
     } catch (err) {
@@ -2975,65 +2842,52 @@ export class UserConnectionDO extends DurableObject<Env> {
   private activeWebSockets(): WebSocket[] {
     return this.ctx.getWebSockets('web').filter(ws => {
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
-      return attachment?.role === 'web' && !attachment.replaced;
+      return attachment?.role === 'web' && this.canSendToWeb(attachment);
     });
   }
 
   private findCliForSession(sessionId: string): WebSocket | undefined {
-    const slot = this.sessionOwners.get(sessionId);
-    if (!slot) return undefined;
-    return this.findCliByConnectionId(slot.connectionId, slot.incarnation);
+    const ownerConnectionId = this.sessionOwners.get(sessionId);
+    if (!ownerConnectionId) return undefined;
+    return this.findCliByConnectionId(ownerConnectionId);
   }
 
-  /**
-   * The authenticated CLI socket for a connection id. With `incarnation`, only that exact
-   * server-issued socket matches: a replaced attachment with the same client id is not the owner.
-   */
-  private findCliByConnectionId(connectionId: string, incarnation?: string): WebSocket | undefined {
-    let first: WebSocket | undefined;
+  private findCliByConnectionId(connectionId: string): WebSocket | undefined {
     for (const ws of this.ctx.getWebSockets('cli')) {
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
-      if (attachment?.role !== 'cli' || attachment.connectionId !== connectionId) continue;
-      if (!attachment.kiloUserId) continue;
-      if (incarnation !== undefined && attachment.incarnation === incarnation) return ws;
-      first ??= ws;
-    }
-    return incarnation === undefined ? first : undefined;
-  }
-
-  /** Open CLI sockets that registered an authenticated owner. */
-  private registeredCliSockets(): WebSocket[] {
-    const sockets: WebSocket[] = [];
-    for (const ws of this.ctx.getWebSockets('cli')) {
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
-      if (
-        attachment?.role === 'cli' &&
-        attachment.kiloUserId &&
-        ws.readyState === WebSocket.OPEN
-      ) {
-        sockets.push(ws);
+      if (attachment?.role === 'cli' && attachment.connectionId === connectionId) {
+        return ws;
       }
     }
-    return sockets;
+    return undefined;
   }
 
-  /**
-   * The viewer's authority for one control frame. A legacy internal-token socket has no grant
-   * record and keeps its existing model; a relayed UTS socket is rechecked against the live feed.
-   */
-  private async webAuthority(
-    attachment: WSAttachment & { role: 'web' }
-  ): Promise<'ok' | 'revoked' | 'unavailable'> {
-    if (!attachment.grant) return 'ok';
-    if (attachment.grant.expiresAt <= Math.floor(Date.now() / 1000)) return 'revoked';
-    const result = await checkUtsSession(
-      this.env,
-      {
-        sub: attachment.grant.sub,
-        sid: attachment.grant.sid,
-        issuedAt: attachment.grant.issuedAt,
-      },
-      promise => this.ctx.waitUntil(promise)
+  private canSendToWeb(attachment: Extract<WSAttachment, { role: 'web' }>): boolean {
+    return !attachment.replaced && (!attachment.grant || attachment.grant.expiresAt * 1000 > Date.now());
+  }
+
+  private closeWebGrant(ws: WebSocket, reason: 'revoked' | 'unavailable'): void {
+    const attachment = ws.deserializeAttachment() as WSAttachment | null;
+    if (attachment?.role !== 'web' || attachment.replaced) return;
+    ws.serializeAttachment({ ...attachment, replaced: true });
+    this.handleWebDisconnect(ws);
+    ws.close(reason === 'unavailable' ? 1013 : 1008, reason === 'unavailable' ? 'Sign-in unavailable' : 'Sign-in ended');
+  }
+
+  private async recheckWebGrants(): Promise<void> {
+    for (const ws of this.ctx.getWebSockets('web')) {
+      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      if (attachment?.role !== 'web' || attachment.replaced || !attachment.grant) continue;
+      const authority = await this.webAuthority(attachment.grant);
+      if (authority !== 'ok') this.closeWebGrant(ws, authority);
+    }
+  }
+
+  private async webAuthority(grant: LiveGrant): Promise<'ok' | 'revoked' | 'unavailable'> {
+    if (grant.expiresAt * 1000 <= Date.now()) return 'revoked';
+    const { sub, sid, issuedAt } = grant;
+    const result = await checkUtsSession(this.env, { sub, sid, issuedAt }, promise =>
+      this.ctx.waitUntil(promise)
     );
     if (result.ok) return 'ok';
     return result.status === 503 ? 'unavailable' : 'revoked';
@@ -3612,6 +3466,13 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
 
     let nextAlarmAt: number | undefined;
+    for (const ws of this.ctx.getWebSockets('web')) {
+      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      if (attachment?.role !== 'web' || attachment.replaced || !attachment.grant) continue;
+      const boundary = (Math.floor(now / 30_000) + 1) * 30_000;
+      const checkAt = Math.max(now, Math.min(attachment.grant.expiresAt * 1000, boundary));
+      if (nextAlarmAt === undefined || checkAt < nextAlarmAt) nextAlarmAt = checkAt;
+    }
 
     for (const lastSeen of this.lastHeartbeatAt.values()) {
       const staleAt = lastSeen + UserConnectionDO.HEARTBEAT_TIMEOUT_MS;
@@ -3659,14 +3520,12 @@ export class UserConnectionDO extends DurableObject<Env> {
       capabilities?: ConnectionCapabilities;
     }
   > {
-    // Live, authenticated CLI sockets by connection id. This guards against stale entries that
-    // persist if a close event is delayed, and an unattributed socket never contributes rows.
-    const liveIncarnations = new Map<string, string>();
+    // Build set of connectionIds that still have a live CLI WebSocket.
+    // This guards against stale entries that persist if a close event is delayed.
+    const liveConnectionIds = new Set<string>();
     for (const ws of this.ctx.getWebSockets('cli')) {
       const att = ws.deserializeAttachment() as WSAttachment | null;
-      if (att?.role === 'cli' && att.kiloUserId) {
-        liveIncarnations.set(att.connectionId, this.socketIncarnation(ws, att));
-      }
+      if (att?.role === 'cli') liveConnectionIds.add(att.connectionId);
     }
 
     const result: Array<
@@ -3683,24 +3542,21 @@ export class UserConnectionDO extends DurableObject<Env> {
     // ponytail: one level deep; iterate to a fixed point if the CLI ever nests deeper.
     const hoistedStatus = new Map<string, string>();
     for (const [connectionId, sessions] of this.connectionSessions) {
-      if (!liveIncarnations.has(connectionId)) continue;
+      if (!liveConnectionIds.has(connectionId)) continue;
       for (const [root, status] of hoistedChildAttention(sessions)) {
         hoistedStatus.set(root, status);
       }
     }
     for (const [connectionId, sessions] of this.connectionSessions) {
-      const incarnation = liveIncarnations.get(connectionId);
-      if (incarnation === undefined) continue;
+      if (!liveConnectionIds.has(connectionId)) continue;
       const protocolVersion = this.connectionProtocolVersion.get(connectionId);
       const capabilities = this.connectionCapabilities.get(connectionId);
       for (const session of sessions) {
         if (session.parentSessionId) continue;
-        // Owner-unique: only emit a row for a session id under its current owner, so a session
-        // that has transferred owners while both CLIs are still connected does not appear twice
-        // in the snapshot. The registration's incarnation must match the live socket, so a
-        // replaced attachment cannot keep emitting the row it no longer owns.
-        const slot = this.sessionOwners.get(session.id);
-        if (slot?.connectionId !== connectionId || slot.incarnation !== incarnation) continue;
+        // Owner-unique: only emit a row for a session id under its current owner,
+        // so a session that has transferred owners while both CLIs are still
+        // connected does not appear twice in the snapshot.
+        if (this.sessionOwners.get(session.id) !== connectionId) continue;
         result.push({
           ...session,
           status: hoistedStatus.get(session.id) ?? session.status,

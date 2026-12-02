@@ -2,7 +2,12 @@ import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import { captureException } from '@sentry/nextjs';
 import { eq, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { kilocode_users, microdollar_usage, type User } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  maintenance_windows,
+  microdollar_usage,
+  type User,
+} from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import { autocompleteUsedNovember2026RedisKey } from '@kilocode/web-shared/lib/redis-keys';
@@ -263,5 +268,72 @@ describe('autocomplete removal notification', () => {
     expect(redisClient.get).not.toHaveBeenCalled();
     expect(redisClient.set).not.toHaveBeenCalled();
     expect(usageSelectCalls(select)).toHaveLength(0);
+  });
+});
+
+describe('maintenance window notifications', () => {
+  test('surfaces active windows to extension and CLI clients', async () => {
+    const user = await insertTestUser();
+    const now = Date.now();
+    const endsAt = new Date(now + 60 * 60 * 1000).toISOString();
+    const [window] = await db
+      .insert(maintenance_windows)
+      .values({
+        title: 'Database upgrade',
+        body: 'Expect brief interruptions.',
+        affected_services: ['Web app', 'Cloud Agents'],
+        starts_at: new Date(now - 60 * 60 * 1000).toISOString(),
+        ends_at: endsAt,
+        audience: 'all',
+        status: 'scheduled',
+        created_by: user.id,
+      })
+      .returning();
+
+    try {
+      const notifications = await generateUserNotifications(user);
+      const maintenance = notifications.find(
+        notification => notification.id === `maintenance-${window.id}`
+      );
+
+      expect(maintenance).toMatchObject({
+        title: 'Maintenance in progress: Database upgrade',
+        expiresAt: endsAt,
+        showIn: ['extension', 'cli'],
+      });
+      expect(maintenance?.message).toContain('Web app, Cloud Agents');
+      expect(maintenance?.message).toContain('Expect brief interruptions.');
+    } finally {
+      await db.delete(maintenance_windows).where(eq(maintenance_windows.id, window.id));
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+    }
+  });
+
+  test('omits windows that already ended', async () => {
+    const user = await insertTestUser();
+    const now = Date.now();
+    const [window] = await db
+      .insert(maintenance_windows)
+      .values({
+        title: 'Past upgrade',
+        body: '',
+        affected_services: ['Web app'],
+        starts_at: new Date(now - 2 * 60 * 60 * 1000).toISOString(),
+        ends_at: new Date(now - 60 * 60 * 1000).toISOString(),
+        audience: 'all',
+        status: 'scheduled',
+        created_by: user.id,
+      })
+      .returning();
+
+    try {
+      const notifications = await generateUserNotifications(user);
+      expect(notifications.map(notification => notification.id)).not.toContain(
+        `maintenance-${window.id}`
+      );
+    } finally {
+      await db.delete(maintenance_windows).where(eq(maintenance_windows.id, window.id));
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+    }
   });
 });

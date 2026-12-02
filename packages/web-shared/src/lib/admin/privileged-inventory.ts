@@ -103,6 +103,7 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
   gatewayModelLists: platform,
   github: platform,
   impactReferrals: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
+  maintenance: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   internalBotUsers: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   kiloclawCreditRenewals: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   kiloclawInstances: platform,

@@ -238,6 +238,42 @@ describe('cloud-agent-settings router', () => {
       });
     });
 
+    test('keeps saved settings when a scoped offers read is unavailable', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      await caller.cloudAgentSettings.setContextAllocation({
+        allocation: 'cloudflare-containers-standard-3',
+      });
+      const capabilities = await mockGetSandboxSelectionOptions({});
+      mockGetSandboxSelectionOptions.mockClear();
+      mockGetSandboxSelectionOptions.mockResolvedValueOnce(capabilities).mockRejectedValueOnce(
+        new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Sandbox allocation offers are unavailable',
+        })
+      );
+
+      await expect(caller.cloudAgentSettings.get({})).resolves.toMatchObject({
+        canManage: true,
+        contextAllocation: 'cloudflare-containers-standard-3',
+        capabilities: null,
+        capabilitiesByPlatform: { github: null, gitlab: null },
+      });
+      expect(mockGetSandboxSelectionOptions).toHaveBeenCalledTimes(3);
+    });
+
+    test('keeps a scoped offers authorization denial fatal', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      mockGetSandboxSelectionOptions.mockRejectedValueOnce(
+        new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Sandbox allocation offers access denied',
+        })
+      );
+      await expect(caller.cloudAgentSettings.get({})).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+    });
+
     test('sets and reads the context default and repository overrides', async () => {
       const caller = await createCallerForUser(ownerUser.id);
       const profileId = await insertProfile({ type: 'user', id: ownerUser.id }, 'Personal');

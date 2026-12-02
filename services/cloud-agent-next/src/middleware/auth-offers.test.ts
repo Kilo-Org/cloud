@@ -166,6 +166,41 @@ describe('UTS allocation-offers admission', () => {
     expect(findKiloUserPepper).not.toHaveBeenCalled();
   });
 
+  it('flag-off sends both bearer families to the legacy verifier, which refuses a UTS bearer', async () => {
+    vi.mocked(validateKiloToken).mockResolvedValueOnce({
+      success: true,
+      userId: 'legacy',
+      token: 'legacy',
+    });
+    const legacy = await request('legacy-fixture', {
+      overrides: { UTS_ALLOCATION_OFFERS_READ_ACCEPT: undefined },
+    });
+    expect(legacy.response.status).toBe(200);
+    expect(await legacy.response.json()).toEqual({ userId: 'legacy' });
+
+    const utsToken = await mint();
+    vi.mocked(validateKiloToken).mockResolvedValueOnce({
+      success: false,
+      error: 'Invalid or expired token',
+    });
+    const signed = await request(utsToken, {
+      overrides: { UTS_ALLOCATION_OFFERS_READ_ACCEPT: undefined },
+    });
+    expect(signed.response.status).toBe(401);
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+
+    // The real legacy verifier refuses the signed UTS bearer on its own signature check.
+    const actual = await vi.importActual<typeof ValidateKiloTokenModule>(
+      '../validate-kilo-token.js'
+    );
+    await expect(
+      actual.validateKiloToken(`Bearer ${utsToken}`, {
+        secret: 'synthetic-legacy-secret',
+        connectionString: 'postgres://fixture',
+      })
+    ).resolves.toMatchObject({ success: false });
+  });
+
   it('fails closed with no feed or on an app account refusal', async () => {
     const token = await mint();
     expect((await request(token, { overrides: { UTS_FEED: undefined } })).response.status).toBe(

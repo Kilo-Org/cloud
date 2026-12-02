@@ -182,7 +182,9 @@ describe('handleSnapshotRestoreQueue', () => {
     await handleSnapshotRestoreQueue(batch, makeEnv(stub));
 
     expect(stub.setPendingRestoreVolumeId).toHaveBeenCalledWith('vol-restored');
-    expect(stub.completeSnapshotRestore).toHaveBeenCalledWith('vol-restored', 'ord');
+    expect(stub.completeSnapshotRestore).toHaveBeenCalledWith('vol-restored', 'ord', {
+      startReplacement: true,
+    });
     expect(stub.start).not.toHaveBeenCalled();
     expect(message.ack).toHaveBeenCalled();
   });

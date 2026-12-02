@@ -172,7 +172,9 @@ export async function handleSnapshotRestoreQueue(
       await stub.setPendingRestoreVolumeId(newVolume.id);
 
       // Swap and start together so the replacement uses the key that admitted the swap.
-      const result = await stub.completeSnapshotRestore(newVolume.id, newVolume.region);
+      const result = await stub.completeSnapshotRestore(newVolume.id, newVolume.region, {
+        startReplacement: true,
+      });
       // During rollout or rollback an old DO can still return the swap-only result.
       if (result === undefined) {
         try {

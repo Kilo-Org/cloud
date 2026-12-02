@@ -8812,6 +8812,18 @@ describe('gateway key admission', () => {
     expect(storage._store.get('status')).toBe('restoring');
   });
 
+  it('swaps without starting when called by an old queue', async () => {
+    const { instance, storage } = createInstance();
+    await seedProvisioned(storage, { status: 'restoring', flyMachineId: null });
+
+    await expect(
+      instance.completeSnapshotRestore('restored-volume', 'iad')
+    ).resolves.toBeUndefined();
+    expect(storage._store.get('flyVolumeId')).toBe('restored-volume');
+    expect(storage._store.get('status')).toBe('stopped');
+    expect(flyClient.createMachine).not.toHaveBeenCalled();
+  });
+
   it('starts the replacement with the key acquired before swapping the snapshot volume', async () => {
     const env = createFakeEnv();
     const { instance, storage } = createInstance(undefined, env);
@@ -8825,9 +8837,9 @@ describe('gateway key admission', () => {
     (flyClient.createMachine as Mock).mockResolvedValue({ id: 'replacement-machine', region: 'iad' });
     (flyClient.waitForState as Mock).mockResolvedValue(undefined);
 
-    await expect(instance.completeSnapshotRestore('restored-volume', 'iad')).resolves.toEqual({
-      replacementStarted: true,
-    });
+    await expect(
+      instance.completeSnapshotRestore('restored-volume', 'iad', { startReplacement: true })
+    ).resolves.toEqual({ replacementStarted: true });
 
     expect(storage._store.get('previousVolumeId')).toBe('vol-1');
     expect(storage._store.get('flyVolumeId')).toBe('restored-volume');

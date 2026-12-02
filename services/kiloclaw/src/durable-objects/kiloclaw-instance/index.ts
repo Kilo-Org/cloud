@@ -3787,12 +3787,13 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
 
   /**
    * Called by the queue worker after the new volume is created and ready.
-   * Swaps the volume, retains the previous volume ID for revert, and starts the replacement.
-   * Older DOs return undefined after the volume swap without attempting the start.
+   * Swaps the volume and retains the previous volume ID for revert.
+   * Old queues omit startReplacement and still own startup after the swap.
    */
   async completeSnapshotRestore(
     newVolumeId: string,
-    newRegion: string
+    newRegion: string,
+    options?: { startReplacement: true }
   ): Promise<{ replacementStarted: boolean } | undefined> {
     const gatewayTokenSecret = await requireGatewayTokenSecret(this.env);
     await this.loadState();
@@ -3826,6 +3827,8 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
       status: 'stopped',
       durationMs,
     });
+
+    if (!options?.startReplacement) return;
 
     try {
       const start = await this.startWithKey(gatewayTokenSecret, undefined, {

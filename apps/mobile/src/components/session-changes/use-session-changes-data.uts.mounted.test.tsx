@@ -50,7 +50,10 @@ vi.mock('@/lib/trpc', () => ({
             queryKey: ['cliSessionsV2', 'diff', input],
             queryFn: () => {
               webDiff.reads += 1;
-              return Promise.resolve({ kind: 'files', files: [{ ...file, file: 'old-web-diff.ts' }] });
+              return Promise.resolve({
+                kind: 'files',
+                files: [{ ...file, file: 'old-web-diff.ts' }],
+              });
             },
           }),
         },

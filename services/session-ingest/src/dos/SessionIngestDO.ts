@@ -1722,7 +1722,11 @@ export class SessionIngestDO extends DurableObject<Env> {
     const pending = readIngestMetaValue(this.db, 'pendingPersonalDiffReceipt');
     const active = pending === null ? undefined : pendingDiffReceipt(pending);
     if (active === null) {
-      if (pending !== null) writeIngestMetaIfChanged(this.db, { key: 'pendingPersonalDiffReceipt', incomingValue: null });
+      if (pending !== null)
+        writeIngestMetaIfChanged(this.db, {
+          key: 'pendingPersonalDiffReceipt',
+          incomingValue: null,
+        });
       return;
     }
     if (this.isPersonalDiffSession() && active === receipt) {
@@ -2269,7 +2273,10 @@ export class SessionIngestDO extends DurableObject<Env> {
     if (reclaimable.length > 0) await this.env.SESSION_INGEST_R2.delete(reclaimable);
     this.ctx.storage.transactionSync(() => {
       for (const key of reclaimable) {
-        this.db.delete(ingestMeta).where(eq(ingestMeta.key, `${prefix}${key}`)).run();
+        this.db
+          .delete(ingestMeta)
+          .where(eq(ingestMeta.key, `${prefix}${key}`))
+          .run();
       }
     });
   }

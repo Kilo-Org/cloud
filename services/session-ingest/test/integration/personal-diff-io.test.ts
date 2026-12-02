@@ -157,10 +157,12 @@ it('keeps retirement records until the R2 deletion succeeds and refuses reuse', 
   const key = `items/${kiloUserId}/${id}/session_diff/replayable/old`;
   await env.SESSION_INGEST_R2.put(uploadKey, '{}');
   const bytes = new TextEncoder().encode(JSON.stringify([{ ...file, patch: 'old' }]));
-  expect(await stub.stageR2Object({ kiloUserId, sessionId: id, key, replayableFrom: uploadKey }, bytes)).toBe(
-    true
-  );
-  const failure = vi.spyOn(env.SESSION_INGEST_R2, 'delete').mockRejectedValueOnce(new Error('r2 unavailable'));
+  expect(
+    await stub.stageR2Object({ kiloUserId, sessionId: id, key, replayableFrom: uploadKey }, bytes)
+  ).toBe(true);
+  const failure = vi
+    .spyOn(env.SESSION_INGEST_R2, 'delete')
+    .mockRejectedValueOnce(new Error('r2 unavailable'));
   try {
     await expect(stub.releaseReplayableDiffObjects(uploadKey)).rejects.toThrow();
   } finally {

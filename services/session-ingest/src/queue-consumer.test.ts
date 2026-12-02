@@ -242,7 +242,9 @@ describe('queue', () => {
     const env = {
       HYPERDRIVE: { connectionString: 'postgres://unused' },
       SESSION_INGEST_R2: {
-        get: vi.fn(async () => new Response('{"data":[{"type":"session_status","data":{"status":"idle"}}]}')),
+        get: vi.fn(
+          async () => new Response('{"data":[{"type":"session_status","data":{"status":"idle"}}]}')
+        ),
       },
     } as never;
     const deliver = (attempts: number) =>

@@ -37,10 +37,7 @@ export const CUSTOM_ROUTER_UTS_ROUTES = {
 } satisfies Record<UtsRouteName, UtsUserRoute>;
 
 /** The contract a request's organization header selects: personal without one. */
-export function utsRouteOf(
-  route: CustomRouterRoute,
-  organizationId: string | null
-): UtsRouteName {
+export function utsRouteOf(route: CustomRouterRoute, organizationId: string | null): UtsRouteName {
   return organizationId === null ? `${route}Personal` : `${route}Organization`;
 }
 

@@ -424,7 +424,12 @@ export const evalCaseHandler = publicHandler(async c => {
 });
 
 export const evalResultHandler = publicHandler(async c => {
-  const caller = await authenticateCaller(c.env, c.req.raw.headers, 'evalResult', requestContext(c));
+  const caller = await authenticateCaller(
+    c.env,
+    c.req.raw.headers,
+    'evalResult',
+    requestContext(c)
+  );
   if (caller instanceof Response) return caller;
   await requireEvalPayerPaidUsageBalance(caller);
   const upload = parseBody(

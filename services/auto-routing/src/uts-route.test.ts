@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AUTO_ROUTING_UTS_AUDIENCE,
   AUTO_ROUTING_UTS_SCOPES,
+  ProtectedResourceMetadataSchema,
   UTS_ENDPOINTS,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
@@ -12,7 +13,6 @@ import {
   autoRoutingProtectedResourceMetadata,
   utsRouteOf,
   type AutoRoutingUtsEnv,
-  type CustomRouterRoute,
 } from './uts-route';
 
 const ROUTES = ['decide', 'evalPlan', 'evalCase', 'evalResult'] as const;
@@ -24,6 +24,7 @@ function bindings(overrides: Record<string, unknown> = {}): Env & AutoRoutingUts
 }
 
 const STS_ENV = { INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts', STS_ENVIRONMENT: 'production' };
+const ServedSchema = ProtectedResourceMetadataSchema.omit({ resource_name: true });
 
 describe('the custom-router UTS contracts', () => {
   it.each(ROUTES)('selects the %s contract from the organization header alone', route => {
@@ -31,31 +32,34 @@ describe('the custom-router UTS contracts', () => {
     expect(utsRouteOf(route, ORG)).toBe(`${route}Organization`);
   });
 
-  it.each(ROUTES)('binds %s to its own session-bound scope in both organizations contexts', route => {
-    const scope = AUTO_ROUTING_UTS_SCOPES[route];
-    expect(CUSTOM_ROUTER_UTS_ROUTES[`${route}Personal`]).toEqual({
-      scope,
-      requiresSession: true,
-      org: 'forbidden',
-    });
-    expect(CUSTOM_ROUTER_UTS_ROUTES[`${route}Organization`]).toEqual({
-      scope,
-      requiresSession: true,
-      org: 'required',
-    });
-    // One scope per operation: a personal grant and an organization-bound one both mint it, and
-    // no PAT or delegated token carries it.
-    expect(utsScopeEntry(scope)).toMatchObject({
-      audience: AUTO_ROUTING_UTS_AUDIENCE,
-      allowedClients: ['kilo-cli'],
-      requiresSession: true,
-      requiresOrgClaim: false,
-      patEligible: false,
-      delegable: false,
-      thirdPartySafe: false,
-      issuance: 'grant',
-    });
-  });
+  it.each(ROUTES)(
+    'binds %s to its own session-bound scope in both organizations contexts',
+    route => {
+      const scope = AUTO_ROUTING_UTS_SCOPES[route];
+      expect(CUSTOM_ROUTER_UTS_ROUTES[`${route}Personal`]).toEqual({
+        scope,
+        requiresSession: true,
+        org: 'forbidden',
+      });
+      expect(CUSTOM_ROUTER_UTS_ROUTES[`${route}Organization`]).toEqual({
+        scope,
+        requiresSession: true,
+        org: 'required',
+      });
+      // One scope per operation: a personal grant and an organization-bound one both mint it, and
+      // no PAT or delegated token carries it.
+      expect(utsScopeEntry(scope)).toMatchObject({
+        audience: AUTO_ROUTING_UTS_AUDIENCE,
+        allowedClients: ['kilo-cli'],
+        requiresSession: true,
+        requiresOrgClaim: false,
+        patEligible: false,
+        delegable: false,
+        thirdPartySafe: false,
+        issuance: 'grant',
+      });
+    }
+  );
 });
 
 describe('the auto-routing protected-resource metadata', () => {
@@ -91,7 +95,7 @@ describe('the auto-routing protected-resource metadata', () => {
   it('serves one document naming both families on the shared origin', async () => {
     const fixture = await createUtsFixture('production');
     const sts = protectedResourceMetadata(bindings(STS_ENV));
-    const stsBody = await sts?.clone().json();
+    const stsBody = ServedSchema.parse(await sts?.clone().json());
     const response = await autoRoutingProtectedResourceMetadata(
       bindings({
         ...STS_ENV,

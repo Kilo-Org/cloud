@@ -27,13 +27,11 @@ import type * as ClassifierConfigModule from './classifier-config';
 import type * as CustomRouterStoreModule from './custom-router-store';
 import type * as ModelCapabilitiesModule from './model-capabilities';
 import type * as ModelClassifierModule from './model-classifier';
-import {
-  AUTO_ROUTING_UTS_AUDIENCE,
-  AUTO_ROUTING_UTS_SCOPES,
-} from '@kilocode/uts-contracts';
+import { AUTO_ROUTING_UTS_AUDIENCE, AUTO_ROUTING_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   createUtsFixture,
   FIXTURE_REVOKED_SESSION,
+  FIXTURE_REVOKED_SUBJECT,
   type UtsFixture,
 } from '@kilocode/worker-uts-auth/testing';
 import { createUtsUserGate } from '@kilocode/worker-uts-auth';
@@ -289,7 +287,7 @@ async function post(
   path: string,
   body: unknown,
   headers: Record<string, string> = {},
-  targetEnv: Env = env
+  targetEnv: Env = customRouterEnv
 ) {
   return app.request(
     `https://auto-routing.example.com${path}`,
@@ -2365,7 +2363,7 @@ describe('custom router user bearer acceptance', () => {
     expect(res.status).toBe(200);
     const forwardedBody = benchmarkFetch.mock.calls
       .filter(([url]) => new URL(url).pathname === CUSTOM_ROUTER_EVAL_RESULT_PATH)
-      .map(([, init]) => JSON.parse(String(init?.body)));
+      .map(([, init]) => JSON.parse(init?.body as string));
     expect(forwardedBody).toHaveLength(1);
     expect(forwardedBody[0]).toMatchObject({
       routerId: ROUTER_ID,
@@ -2378,7 +2376,7 @@ describe('custom router user bearer acceptance', () => {
 
   it('refuses every credential the route contract does not admit, without falling back', async () => {
     const target = utsEnv('legacy-and-uts');
-    const cases = [
+    const cases: { token: string; headers: Record<string, string>; status: number }[] = [
       // The header names an organization the token is not bound to, and a bound token without one.
       { token: await utsToken(), headers: { 'X-KiloCode-OrganizationId': ORG_ID }, status: 403 },
       { token: await utsToken({ org: ORG_ID }), headers: {}, status: 403 },
@@ -2400,11 +2398,24 @@ describe('custom router user bearer acceptance', () => {
       },
       { token: await utsToken({ client_id: 'kilo-web' }), headers: {}, status: 403 },
       { token: await utsToken({ sid: FIXTURE_REVOKED_SESSION }), headers: {}, status: 401 },
-      { token: await fixture.mintWithUnknownKey({
+      { token: await utsToken({ sub: FIXTURE_REVOKED_SUBJECT }), headers: {}, status: 401 },
+      // No session grant named at all.
+      { token: await utsToken({ sid: undefined }), headers: {}, status: 401 },
+      // A lifetime the scope's registry cap cannot cover.
+      {
+        token: await utsToken({ exp: Math.floor(Date.now() / 1000) + 3600 }),
+        headers: {},
+        status: 401,
+      },
+      {
+        token: await fixture.mintWithUnknownKey({
           aud: AUTO_ROUTING_UTS_AUDIENCE,
           scope: AUTO_ROUTING_UTS_SCOPES.decide,
           sub: USER_ID,
-        }), headers: {}, status: 401 },
+        }),
+        headers: {},
+        status: 401,
+      },
     ];
     for (const { token, headers, status } of cases) {
       const res = await post(
@@ -2448,10 +2459,19 @@ describe('custom router user bearer acceptance', () => {
     expect(findServingCustomRouter).not.toHaveBeenCalled();
   });
 
-  it('refuses the legacy bearer in uts-only mode', async () => {
+  it('refuses the legacy bearer in uts-only mode and both families while disabled', async () => {
     const res = await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody(), {}, utsEnv('uts-only'));
     expect(res.status).toBe(401);
     expect(res.headers.get('www-authenticate')).toContain('invalid_token');
+    for (const family of [await userToken(), await utsToken()]) {
+      const disabled = await post(
+        CUSTOM_ROUTER_DECIDE_PATH,
+        decideBody(),
+        { authorization: `Bearer ${family}` },
+        utsEnv('disabled')
+      );
+      expect(disabled.status).toBe(401);
+    }
   });
 
   it('answers 503 with Retry-After while the feed is unavailable', async () => {

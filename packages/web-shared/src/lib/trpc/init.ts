@@ -133,6 +133,7 @@ export type TRPCContext = {
   webSessionPepper?: string | null;
   /** `uts` when a UTS browser session (`kilo-web`) authenticated the request. */
   browserSessionFamily?: 'uts';
+  scopedUtsBrowserSession?: true;
   /**
    * `uts` when a verified UTS user bearer (`kilo-api`) authenticated the request. Request
    * telemetry (the Sentry `userId` tag and the timing line) then carries no raw account id;
@@ -380,6 +381,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     refusalReason,
     sessionCheckUnavailable,
     browserSessionFamily,
+    scopedUtsBrowserSession,
     userBearerFamily,
     authFailedResponse,
     utsRefusal,
@@ -434,6 +436,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     webSessionId,
     webSessionPepper: webSessionPepper ?? null,
     browserSessionFamily,
+    ...(scopedUtsBrowserSession === true && { scopedUtsBrowserSession }),
     userBearerFamily,
     ip: clientIpFromHeaders(headersList),
     headersList,

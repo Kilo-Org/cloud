@@ -1072,10 +1072,10 @@ writer's admission and route provenance stay the same.
    recording when there is no publish secret. The Web record receiver also handles writers outside
    this rollout; do not switch it to STS-only until those callers are accounted for.
 
-Production has completed the publish leg: the Gateway publishers select `sts`, and the production
-block admits only those tokens, so the shared publish secret is refused there. The Web app's Exa
-publisher has no production publish configuration, so it makes no publish call; a deployment that
-enables it selects `sts` too.
+Production has completed the publish leg: the Gateway publishers send STS tokens and the
+production block admits only those, so the shared publish secret is refused there. The Web app's
+Exa publisher is unconfigured until its deployment selects `sts`; enabling it sends only STS
+tokens.
 
 ## Deploy
 

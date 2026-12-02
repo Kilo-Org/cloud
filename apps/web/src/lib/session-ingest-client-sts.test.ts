@@ -31,7 +31,7 @@ jest.mock('@kilocode/service-token-client', () => ({
 
 const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' };
 const STAGING = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
-const INGEST_URL = 'https://ingest.test.example.com';
+const INGEST_URL = 'https://ingest.kilosessions.ai';
 const SECRET = 'legacy-internal-secret';
 const TOKEN = 'sts-service-token';
 const USER_ID = 'usr_removed';
@@ -72,7 +72,7 @@ let consoleError: jest.SpyInstance;
 beforeEach(() => {
   mockTokenGet.mockReset();
   mockCreateHttpServiceTokens.mockClear();
-  mockFetch = jest.spyOn(globalThis, 'fetch');
+  mockFetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fetch'));
   consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
 });
 
@@ -82,29 +82,44 @@ afterEach(() => {
 });
 
 describe('invalidateOrganizationSessionAccess, sts', () => {
-  test('Vercel production under sts sends only the invalidate token, never the secret', async () => {
+  test.each([INGEST_URL, `${INGEST_URL}/`])(
+    'production sts sends only the invalidate token: %s',
+    async url => {
+      mockFetch.mockResolvedValue(new Response(null, { status: 204 }));
+      mockTokenGet.mockResolvedValue(TOKEN);
+      const client = await loadClient({ auth: 'sts', url });
+      await client.invalidateOrganizationSessionAccess(USER_ID, ORGANIZATION_ID);
+
+      expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.production);
+      expect(mockTokenGet).toHaveBeenCalledTimes(1);
+      expect(mockTokenGet.mock.calls[0]?.[0]).toEqual({
+        audience: 'session-ingest',
+        scope: 'session-ingest:session-access.invalidate',
+      });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      const [requestUrl, init] = mockFetch.mock.calls[0] ?? [];
+      expect(requestUrl).toBe(`${INGEST_URL}/internal/session-access/invalidate`);
+      const headers = new Headers(init?.headers);
+      expect(headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
+      expect(headers.has('x-internal-secret')).toBe(false);
+      expect(JSON.stringify(init)).not.toContain(SECRET);
+      expect(init?.redirect).toBe('error');
+      expect(init?.body).toBe(
+        JSON.stringify({ kiloUserId: USER_ID, organizationId: ORGANIZATION_ID })
+      );
+    }
+  );
+
+  test('local sts still mints from staging STS for a loopback worker', async () => {
+    const url = 'http://127.0.0.1:8781';
     mockFetch.mockResolvedValue(new Response(null, { status: 204 }));
     mockTokenGet.mockResolvedValue(TOKEN);
-    const client = await loadClient({ auth: 'sts' });
+    const client = await loadClient({ auth: 'sts', url, runtime: {} });
     await client.invalidateOrganizationSessionAccess(USER_ID, ORGANIZATION_ID);
 
-    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.production);
+    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.staging);
     expect(mockTokenGet).toHaveBeenCalledTimes(1);
-    expect(mockTokenGet.mock.calls[0]?.[0]).toEqual({
-      audience: 'session-ingest',
-      scope: 'session-ingest:session-access.invalidate',
-    });
-    expect(mockFetch).toHaveBeenCalledTimes(1);
-    const [url, init] = mockFetch.mock.calls[0] ?? [];
-    expect(url).toBe(`${INGEST_URL}/internal/session-access/invalidate`);
-    const headers = new Headers(init?.headers);
-    expect(headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
-    expect(headers.has('x-internal-secret')).toBe(false);
-    expect(JSON.stringify(init)).not.toContain(SECRET);
-    expect(init?.redirect).toBe('error');
-    expect(init?.body).toBe(
-      JSON.stringify({ kiloUserId: USER_ID, organizationId: ORGANIZATION_ID })
-    );
+    expect(mockFetch.mock.calls[0]?.[0]).toBe(`${url}/internal/session-access/invalidate`);
   });
 
   test('no token fails the call and sends nothing', async () => {
@@ -174,7 +189,7 @@ describe('invalidateOrganizationSessionAccess, legacy and refused', () => {
     ['staging', STAGING],
   ])('%s keeps the internal secret when the switch is unset', async (_name, runtime) => {
     mockFetch.mockResolvedValue(new Response(null, { status: 204 }));
-    const client = await loadClient({ runtime });
+    const client = await loadClient({ runtime, url: 'https://ingest.example.test' });
     await client.invalidateOrganizationSessionAccess(USER_ID, ORGANIZATION_ID);
     const init = mockFetch.mock.calls[0]?.[1];
     expect(new Headers(init?.headers).get('x-internal-secret')).toBe(SECRET);
@@ -190,12 +205,25 @@ describe('invalidateOrganizationSessionAccess, legacy and refused', () => {
       { auth: 'sts', url: 'http://ingest.test.example.com' },
       'https receiver URL',
     ],
+    [
+      'sts to an unexpected host',
+      { auth: 'sts', url: 'https://ingest.example.test' },
+      'https receiver URL',
+    ],
+    ['sts to a nondefault port', { auth: 'sts', url: `${INGEST_URL}:8443` }, 'https receiver URL'],
+    [
+      'sts with URL userinfo',
+      { auth: 'sts', url: 'https://fixture@ingest.kilosessions.ai' },
+      'https receiver URL',
+    ],
   ] as const)('%s fails the call; nothing is sent', async (_name, config, message) => {
+    mockTokenGet.mockResolvedValue(TOKEN);
     const client = await loadClient(config);
     await expect(
       client.invalidateOrganizationSessionAccess(USER_ID, ORGANIZATION_ID)
     ).rejects.toThrow(message);
     expect(mockFetch).not.toHaveBeenCalled();
     expect(mockCreateHttpServiceTokens).not.toHaveBeenCalled();
+    expect(mockTokenGet).not.toHaveBeenCalled();
   });
 });

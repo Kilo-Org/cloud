@@ -51,20 +51,29 @@ export const SECURITY_SYNC_WORKER_SENDER = {
   url: securitySyncUrl,
 } satisfies SecurityWorkerSender & { url: string };
 
+const SECURITY_AUTO_ANALYSIS_PRODUCTION_ORIGIN = 'https://security-auto-analysis.kilosessions.ai';
+const securityAutoAnalysisSender = resolveServiceSenderAuth({
+  auth: SECURITY_AUTO_ANALYSIS_SENDER_AUTH,
+  url: SECURITY_AUTO_ANALYSIS_WORKER_URL,
+  productionOrigin: SECURITY_AUTO_ANALYSIS_PRODUCTION_ORIGIN,
+  runtime: process.env,
+});
+
 /**
  * `SECURITY_AUTO_ANALYSIS_SENDER_AUTH`: `legacy` (also when unset) sends the internal API secret in
  * `x-internal-api-key`, as before; explicit `sts` sends only a
  * `security-auto-analysis:internal.call` STS token.
  */
-export const SECURITY_AUTO_ANALYSIS_WORKER_SENDER: SecurityWorkerSender = {
-  sender: resolveServiceSenderAuth({
-    auth: SECURITY_AUTO_ANALYSIS_SENDER_AUTH,
-    url: SECURITY_AUTO_ANALYSIS_WORKER_URL,
-    runtime: process.env,
-  }),
+export const SECURITY_AUTO_ANALYSIS_WORKER_SENDER = {
+  sender: securityAutoAnalysisSender,
   variable: 'SECURITY_AUTO_ANALYSIS_SENDER_AUTH',
   label: 'security auto-analysis worker client',
-};
+  url:
+    securityAutoAnalysisSender.kind === 'sts' &&
+    securityAutoAnalysisSender.environment === 'production'
+      ? SECURITY_AUTO_ANALYSIS_PRODUCTION_ORIGIN
+      : SECURITY_AUTO_ANALYSIS_WORKER_URL,
+} satisfies SecurityWorkerSender & { url: string };
 
 /**
  * Stable marker for a Worker this process provably never reached. Mobile maps

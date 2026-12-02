@@ -494,7 +494,7 @@ apps/web/src/lib/cloud-agent-next/balance-check-eligibility.ts	fcafc27005e9bdc34
 apps/web/src/lib/cloud-agent-next/cloud-agent-internal-api.ts	47669acb3d0d11b9d72482d43bad8a3f175d16d2885daf70c691f5550aa3912e	none
 apps/web/src/lib/cloud-agent/github-integration-helpers.test.ts	ad9eda030cf13a5da75a83fa9ff1858feca6bc545544679656d5a3d79e51bfff	none
 apps/web/src/lib/cloud-agent/github-integration-helpers.ts	2cdf46db737ed814399b80c96560e7e138ce744aaee60300e1cd46ab11078783	none
-apps/web/src/lib/code-reviews/client/code-review-worker-client.ts	9c5b418ddbb266397d73fdb30bcd8ecb15e4b3b1b5300051d79a056fc13d5823	none
+apps/web/src/lib/code-reviews/client/code-review-worker-client.ts	cc92b1fa8a6deeaba513ca62be816b96aef3198bcaeaa0b50d1b36bf31fe406f	none
 apps/web/src/lib/code-reviews/core/council-entitlement.test.ts	22640d6c66d9e9f73b25c2dd2250de9cd3c51ca383c8f6adc51a72edf87f981a	none
 apps/web/src/lib/code-reviews/core/council-entitlement.ts	f40a4ba70ed95d4abbc53bd918d8172d275c3c18001b02065a6b4420ab9cdce5	none
 apps/web/src/lib/contributor-champions/service.test.ts	2941dc3ffb3f3bbbecd1f8edb5e216b6edf3fd7cd50290a6fe6a83a0f5cc8fc8	none
@@ -594,7 +594,7 @@ apps/web/src/lib/security-agent/db/security-audit-report.test.ts	2e000137edd6b6c
 apps/web/src/lib/security-agent/router/audit-report-staff-guard.test.ts	29a53a5b538a176289ced22d0e0f14f1662f4abe42c89ec6cac8ba20d540fc49	none
 apps/web/src/lib/security-agent/router/shared-handlers.ts	a3a3fc56f30b4fed383d17bd72aa74c459e8838f6cc672c83721252b20c470e8	none
 apps/web/src/lib/security-agent/services/audit-log-service.ts	62eabbb52205fb3af00a9172df96f8ae4079279a43cc62aac6c3f4a5cb176a06	none
-apps/web/src/lib/session-ingest-client.ts	ec95be78d9c90dd4ccb36a48a3e34bb8c31bdb5e0e044895d16155e8ad60a4b9	none
+apps/web/src/lib/session-ingest-client.ts	33e180815179c1501dd41d7cc2264d4c30213b9c39ab584b2eb97e940528c1d1	none
 apps/web/src/lib/signup-source.test.ts	3a2b4b3206985ecd85716d2dcc8d79e2a51f9217ad7dcfbe539c07e337d890a4	none
 apps/web/src/lib/signup-source.ts	932299bb2ae98c6bda64f38def8053a20f54f9ef923beb92d7c2ae0e17301068	none
 apps/web/src/lib/slack-bot/model-allow-list.test.ts	f47eccb19269c6e7de7fe2d2a0c38bbe013fc9c546a80442e1468590be1e9265	none

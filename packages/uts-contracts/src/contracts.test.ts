@@ -82,6 +82,7 @@ import {
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  SESSION_INGEST_INSTANCES_READ_SCOPE,
   utsScopeEntry,
 } from './scopes';
 
@@ -137,6 +138,25 @@ describe('the AI gateway resource', () => {
       }
     }
     expect(utsScopeEntry(KILO_GATEWAY_INFERENCE_SCOPE)?.audience).toBe('kilo-gateway');
+  });
+});
+
+describe('the account-wide instance roster scope', () => {
+  it('is one explicit, session-bound read of the account roster on Session Ingest', () => {
+    const entry = utsScopeEntry(SESSION_INGEST_INSTANCES_READ_SCOPE);
+    expect(entry).toMatchObject({
+      audience: 'session-ingest',
+      allowedClients: ['kilo-web'],
+      requiresSession: true,
+      requiresOrgClaim: false,
+      accountOnly: true,
+      patEligible: false,
+      delegable: false,
+      thirdPartySafe: false,
+      issuance: 'grant',
+      consentText: null,
+    });
+    expect(resourceOriginOf('production', 'session-ingest')).toBe('https://ingest.kilosessions.ai');
   });
 });
 
@@ -608,7 +628,7 @@ describe('revocation feed shapes', () => {
     expect(UTS_FEED_AUDIENCE).toBe('uts-feed');
     expect(UTS_FEED_READ_SCOPE).toBe('uts-feed:revocation.read');
     expect(UTS_FEED_HTTPS_WORKLOADS).toEqual({
-      production: ['ai-gateway'],
+      production: ['web', 'ai-gateway'],
       staging: ['web', 'ai-gateway'],
       development: ['web', 'ai-gateway'],
     });

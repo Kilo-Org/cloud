@@ -69,10 +69,10 @@ describe('migration-run policies', () => {
     expect(policyIndex.registered()).not.toContain('migration-proxy');
   });
 
-  it('grants the migration proxy its GitHub relay reads in staging only', () => {
+  it('grants the migration proxy its GitHub relay reads and mint in staging only', () => {
     expect(policyIndex.get('staging', 'migration-proxy')).toMatchObject({
       audiences: ['github-relay'],
-      scopes: ['github-relay:migration-proxy.read'],
+      scopes: ['github-relay:migration-proxy.read', 'github-relay:migration-proxy.mint'],
     });
     expect(policyIndex.get('production', 'migration-proxy')).toMatchObject({
       audiences: [],

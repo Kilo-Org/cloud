@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
 
 import { cli_sessions_v2, kilocode_users } from '@kilocode/db/schema';
-import { signKiloToken } from '@kilocode/worker-utils';
 import { and, eq, or } from 'drizzle-orm';
 
 import type { SeedResult } from '../index';
@@ -15,7 +14,7 @@ import {
   parseSessionIngestServiceStatus,
   type SessionIngestItem,
 } from '../lib/mobile-sheet-fixtures';
-import { seedTokenSigningParams } from '../lib/token-signing';
+import { localUtsAccessToken } from '../lib/local-user-token';
 import { isValidEmail } from '../lib/users';
 
 export const usage = '<email> [--port <n>]';
@@ -307,11 +306,6 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   }
   const { email, port } = parseArgs(args);
 
-  const secret = process.env.NEXTAUTH_SECRET;
-  if (!secret) {
-    throw new Error('NEXTAUTH_SECRET is not set for this worktree.');
-  }
-
   const normalizedEmail = normalizeSeedEmail(email);
   assertLocalSeedDatabase('app:share-remote-fixture');
   const db = getSeedDb();
@@ -319,8 +313,6 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     .select({
       userId: kilocode_users.id,
       email: kilocode_users.google_user_email,
-      apiTokenPepper: kilocode_users.api_token_pepper,
-      isAdmin: kilocode_users.is_admin,
     })
     .from(kilocode_users)
     .where(
@@ -344,12 +336,13 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     throw new Error(`No user found for email ${email}.`);
   }
 
-  const { token } = await signKiloToken({
-    userId: user.userId,
-    pepper: user.apiTokenPepper,
-    secret,
-    ...seedTokenSigningParams(TOKEN_EXPIRES_SECONDS),
-    ...(user.isAdmin ? { extra: { isAdmin: true } } : {}),
+  const { token } = await localUtsAccessToken({
+    account: { userId: user.userId, email: user.email },
+    scope: 'session-ingest:sessions.write',
+  });
+  const { token: readToken } = await localUtsAccessToken({
+    account: { userId: user.userId, email: user.email },
+    scope: 'session-ingest:sessions.read',
   });
 
   const serviceStatus = parseSessionIngestServiceStatus(readSessionIngestStatusJson());
@@ -388,7 +381,7 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
 
   const counts = new Map<string, number>();
   for (const sessionId of sessionIds) {
-    counts.set(sessionId, await pollForHistory(sessionIngestUrl, sessionId, token));
+    counts.set(sessionId, await pollForHistory(sessionIngestUrl, sessionId, readToken));
   }
 
   let messageCount = 0;

@@ -211,12 +211,13 @@ export function resolveSendSelection(
     | undefined,
   currentModel?: { model: string | undefined; variant: string | undefined }
 ): SendSelection {
-  const selectedAgent = config?.runtimeAgents?.find(agent => agent.slug === config?.mode);
+  const mode = modeControlValue(config?.mode) ?? 'code';
+  const selectedAgent = config?.runtimeAgents?.find(agent => agent.slug === mode);
   const agentModel = selectedAgent?.model?.trim() || undefined;
   const agentVariant = agentModel ? selectedAgent?.variant?.trim() || undefined : undefined;
 
   return {
-    mode: normalizeAlias(config?.mode) || 'code',
+    mode,
     model: agentModel ?? currentModel?.model ?? config?.model ?? '',
     variant: agentModel
       ? agentVariant

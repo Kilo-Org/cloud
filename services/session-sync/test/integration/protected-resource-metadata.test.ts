@@ -8,6 +8,8 @@ import { testEnv } from '../helpers';
 const METADATA_URL = 'https://session-sync.test/.well-known/oauth-protected-resource';
 const INTERNAL_METADATA_URL = `${METADATA_URL}/internal`;
 
+import { sessionSyncTestSecrets } from '../sts-secrets';
+
 describe('protected-resource metadata', () => {
   it('is 404 in the default legacy-only mode', async () => {
     const { feed } = await createUtsFixture();
@@ -88,5 +90,29 @@ describe('protected-resource metadata', () => {
 
     const defaults = { ...stsOnly, INTERNAL_CREDENTIAL_ACCEPT: undefined };
     expect((await app.request(INTERNAL_METADATA_URL, {}, defaults)).status).toBe(404);
+  });
+
+  it('publishes only the static internal document under the production switches', async () => {
+    const response = await app.request(
+      'https://session-sync.kiloapps.io/.well-known/oauth-protected-resource/internal',
+      {},
+      {
+        ...testEnv,
+        ENVIRONMENT: 'development',
+        USER_BEARER_ACCEPT: undefined,
+        INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+        STS_ENVIRONMENT: 'production',
+        STS_RESOURCE_ORIGIN: 'https://session-sync.kiloapps.io',
+      }
+    );
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(Object.keys(JSON.parse(text) as Record<string, unknown>).sort()).toEqual([
+      'authorization_servers',
+      'bearer_methods_supported',
+      'resource',
+      'scopes_supported',
+    ]);
+    expect(text).not.toContain(sessionSyncTestSecrets.INTERNAL_API_SECRET);
   });
 });

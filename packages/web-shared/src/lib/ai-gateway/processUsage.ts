@@ -1,3 +1,9 @@
+import {
+  routingLookupCTEs,
+  routingLookupFields,
+  routingLookupId,
+} from '@kilocode/web-shared/lib/ai-gateway/routing-usage-lookups';
+import { RoutingUsageMetadataSchema } from '@kilocode/usage-contracts';
 import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
 import {
   isDelegatedBillingProvider,
@@ -105,7 +111,6 @@ import {
   vercelProviderMetadataSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import { applyUsagePricing } from '@kilocode/web-shared/lib/ai-gateway/usage-cost';
-import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import { enqueueDailyUsageRollupRepair } from './usage-daily-rollup-repairs';
 import { recordOrganizationConsumption } from '@kilocode/web-shared/lib/kilo-pass-org/consumption';
 import { maybePerformAutoTopUp } from '@kilocode/web-shared/lib/autoTopUp';
@@ -322,6 +327,7 @@ export async function toInsertableDbUsageRecord(
 
   const unrecordable: UnrecordableMetadataValue[] = [];
   const metadata: UsageMetaData = {
+    ...RoutingUsageMetadataSchema.parse({}),
     ...metadataFromContext,
     id,
     created_at,
@@ -348,6 +354,9 @@ export async function toInsertableDbUsageRecord(
       provider,
     });
   }
+
+  // Lookup identities must become null, rather than change under the legacy sanitizer.
+  Object.assign(metadata, routingLookupFields(metadata));
 
   // Strip NUL bytes before returning. Postgres `text` columns reject them
   // (error 22021) and crash the microdollar_usage CTE insert, leaving the
@@ -1063,6 +1072,10 @@ async function insertUsageAndMetadataWithBalanceUpdate(
   coreUsageFields: CoreUsage,
   metadataFields: UsageMetaData
 ): Promise<UsageStatementResult> {
+  const routingKeys = routingLookupFields(metadataFields);
+  const routingCandidates = RoutingUsageMetadataSchema.shape.routing_candidates.parse(
+    metadataFields.routing_candidates
+  );
   // Use a single SQL statement with CTEs to insert usage, upsert all lookup values, metadata, and update user balance in one roundtrip.
   // The contended daily rollup is deliberately maintained after this transaction commits.
   // This ensures atomicity: microdollar_usage insert and kilocode_users.microdollars_used update happen together
@@ -1111,6 +1124,9 @@ async function insertUsageAndMetadataWithBalanceUpdate(
           , ${createUpsertCTE(sql`reasoning_setting`, metadataFields.reasoning_setting)}
           , ${createUpsertCTE(sql`inference_region`, metadataFields.inference_region)}
           , ${createUpsertCTE(sql`system_prompt_kind`, metadataFields.system_prompt_kind)}
+          , ${routingLookupCTEs(sql`routing_model`, [routingKeys.picked_model, routingKeys.fresh_pick_model])}
+          , ${routingLookupCTEs(sql`routing_variant`, [routingKeys.picked_variant, routingKeys.fresh_pick_variant], [sql`routing_model`])}
+          , ${routingLookupCTEs(sql`routing_table_version`, [routingKeys.routing_table_version], [sql`routing_model`, sql`routing_variant`])}
           , metadata_ins AS (
             INSERT INTO microdollar_usage_metadata (
               id,
@@ -1145,7 +1161,30 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               auto_model_id,
               reasoning_setting_id,
               inference_region_id,
-              system_prompt_kind_id
+              system_prompt_kind_id,
+              fresh_pick_mode,
+              routing_mode_setting,
+              routing_mode_source,
+              routing_mode_override,
+              fresh_pick_model_id,
+              fresh_pick_variant_id,
+              routing_candidates,
+              routing_candidate_count,
+              task_type,
+              subtask_type,
+              context_complexity,
+              reasoning_complexity,
+              risk_level,
+              execution_mode,
+              routing_outcome,
+              classification_source,
+              switch_reason,
+              model_switched,
+              requires_tools,
+              picked_model_id,
+              picked_variant_id,
+              routing_table_version_id,
+              parent_session_id
             )
             SELECT
               ${metadataFields.id},
@@ -1180,7 +1219,30 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               (SELECT auto_model_id FROM auto_model_cte),
               (SELECT reasoning_setting_id FROM reasoning_setting_cte),
               (SELECT inference_region_id FROM inference_region_cte),
-              (SELECT system_prompt_kind_id FROM system_prompt_kind_cte)
+              (SELECT system_prompt_kind_id FROM system_prompt_kind_cte),
+              ${metadataFields.fresh_pick_mode ?? null},
+              ${metadataFields.routing_mode_setting ?? null},
+              ${metadataFields.routing_mode_source ?? null},
+              ${metadataFields.routing_mode_override ?? null},
+              ${routingLookupId(sql`routing_model`, routingKeys.fresh_pick_model)},
+              ${routingLookupId(sql`routing_variant`, routingKeys.fresh_pick_variant)},
+              ${routingCandidates === null ? null : JSON.stringify(routingCandidates)}::jsonb,
+              ${metadataFields.routing_candidate_count ?? null},
+              ${metadataFields.task_type ?? null},
+              ${metadataFields.subtask_type ?? null},
+              ${metadataFields.context_complexity ?? null},
+              ${metadataFields.reasoning_complexity ?? null},
+              ${metadataFields.risk_level ?? null},
+              ${metadataFields.execution_mode ?? null},
+              ${metadataFields.routing_outcome ?? null},
+              ${metadataFields.classification_source ?? null},
+              ${metadataFields.switch_reason ?? null},
+              ${metadataFields.model_switched ?? null},
+              ${metadataFields.requires_tools ?? null},
+              ${routingLookupId(sql`routing_model`, routingKeys.picked_model)},
+              ${routingLookupId(sql`routing_variant`, routingKeys.picked_variant)},
+              ${routingLookupId(sql`routing_table_version`, routingKeys.routing_table_version)},
+              ${metadataFields.parent_session_id ?? null}
           )
           , balance_update AS (
             UPDATE kilocode_users
@@ -1737,7 +1799,7 @@ export async function processTokenData(
     usageStats.model = usageContext.requested_model;
   }
 
-  applyUsagePricing(usageStats, usageContext, await getCustomPricingConfig());
+  applyUsagePricing(usageStats, usageContext);
 
   return logMicrodollarUsageAndReportToBouncer(usageStats, usageContext);
 }

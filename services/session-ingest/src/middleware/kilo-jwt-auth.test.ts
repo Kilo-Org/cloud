@@ -116,10 +116,16 @@ function makeEnv(secret: string | null, ticketStore: TicketStore = makeTicketSto
 function makeApp() {
   const app = new Hono<{ Bindings: TestEnv; Variables: KiloJwtAuthVariables }>();
   app.on('GET', '/api/me', selectUtsUserRoute('read'));
+  app.on('GET', '/api/instances/active', selectUtsUserRoute('instances'));
+  app.on('GET', '/api/user/cli', selectUtsUserRoute('dev-cli'));
   app.use('/api/*', kiloJwtAuthMiddleware);
   app.get('/api/me', c => {
     dbState.downstreamCalls++;
     return c.json({ user_id: c.get('user_id') });
+  });
+  app.get('/api/instances/active', c => {
+    dbState.downstreamCalls++;
+    return c.json({ user_id: c.get('user_id'), instances: [] });
   });
   app.get('/api/user/cli', c => {
     dbState.downstreamCalls++;
@@ -310,14 +316,66 @@ describe('kiloJwtAuthMiddleware', () => {
     }
     expect(dbState.queries).toBe(2);
 
+    // The account-wide roster is its own route scope: only the web BFF's client may hold it,
+    // it reads no single session, and a live-connection token never reads the roster.
+    const cliInstances = await fixture.mint({
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      scope: 'session-ingest:instances.read',
+    });
+    expect(
+      (await request(cliInstances, { env, path: '/api/instances/active' }).response).status
+    ).toBe(403);
+    const instances = await fixture.mint({
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      client_id: 'kilo-web',
+      scope: 'session-ingest:instances.read',
+    });
+    const roster = await request(instances, { env, path: '/api/instances/active' }).response;
+    expect(roster.status).toBe(200);
+    expect(await roster.json()).toEqual({ user_id: 'usr_123', instances: [] });
+    const liveConnect = await fixture.mint({
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      scope: 'session-ingest:live.connect',
+    });
+    expect(
+      (await request(liveConnect, { env, path: '/api/instances/active' }).response).status
+    ).toBe(403);
+    expect((await request(instances, { env, path: '/api/me' }).response).status).toBe(403);
+    // The roster read is one more user-pepper lookup; the two refusals stop at the gate.
+    expect(dbState.queries).toBe(3);
+
+    // Account-wide fixture connections require the dedicated development scope.
+    const cliPath = '/api/user/cli';
+    expect((await request(liveConnect, { env, path: cliPath }).response).status).toBe(403);
+    expect(dbState.downstreamCalls).toBe(3);
+    const fixtureConnection = await fixture.mint({
+      ...claims,
+      scope: 'session-ingest:dev-connections.manage',
+    });
+    const connected = await request(fixtureConnection, { env, path: cliPath }).response;
+    expect(connected.status).toBe(200);
+    expect(await connected.json()).toEqual({ user_id: 'usr_123' });
+
     userRowByUserId.set('usr_123', { blockedReason: 'disabled' });
     expect((await request(token, { env }).response).status).toBe(401);
     dbState.fails = true;
     const unavailable = await request(token, { env }).response;
     expect(unavailable.status).toBe(503);
     expect(unavailable.headers.get('Retry-After')).toBe('5');
-    expect(dbState.downstreamCalls).toBe(2);
+    expect(dbState.downstreamCalls).toBe(4);
     expect(legacySecret).not.toHaveBeenCalled();
+  });
+
+  it('keeps the legacy internal-service bearer on the instances route while both families are accepted', async () => {
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    const env = { ...makeEnv(TEST_JWT_SECRET), USER_BEARER_ACCEPT: 'legacy-and-uts' };
+    const legacy = await signUserToken('pepper-current');
+    const legacyRoster = await request(legacy, { env, path: '/api/instances/active' }).response;
+    expect(legacyRoster.status).toBe(200);
+    expect(await legacyRoster.json()).toEqual({ user_id: 'usr_123', instances: [] });
   });
 
   it('leaves unlisted legacy auth reachable when the configured routes are disabled', async () => {

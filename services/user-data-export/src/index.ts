@@ -26,7 +26,7 @@ import {
   USER_DATA_EXPORT_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { logExportEvent, safeError } from './observability';
-import { compareUserDataExportSecrets, readUserDataExportSecret } from './secrets';
+import { readUserDataExportSecret } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   RESOURCE_METADATA_PATH,
@@ -69,18 +69,24 @@ const serviceReceiver = createInternalServiceReceiver({
   authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
 });
 
+/**
+ * A download link's TTL and deadline from one precise sample. The signature is dated to the
+ * whole second and capped by the export's retention deadline, so at least one full second must
+ * remain before that signed deadline; otherwise the link expires before it can be used.
+ */
 function downloadExpiration(objectExpiresAt: string, now: number = Date.now()) {
-  const remainingSeconds = Math.floor((new Date(objectExpiresAt).getTime() - now) / 1000);
-  if (!Number.isFinite(remainingSeconds) || remainingSeconds <= 0) return null;
-  const expiresIn = Math.min(DOWNLOAD_EXPIRES_SECONDS, remainingSeconds);
-  return { expiresIn, expiresAt: new Date(now + expiresIn * 1000).toISOString() };
+  const deadline = new Date(objectExpiresAt).getTime();
+  if (!Number.isFinite(deadline)) return null;
+  const signedAt = Math.floor(now / 1000) * 1000;
+  const expiresIn = Math.min(DOWNLOAD_EXPIRES_SECONDS, Math.floor((deadline - signedAt) / 1000));
+  const signedDeadline = signedAt + expiresIn * 1000;
+  if (signedDeadline - now < 1000) return null;
+  return { signedAt, expiresIn, expiresAt: new Date(signedDeadline).toISOString() };
 }
 
 /**
- * The outcome of authenticating one request. A secret read that fails (a missing binding, an
- * unrecognised `SECRETS_SOURCE`, an unavailable STS bundle) is a dependency failure the sender
- * retries; a bad or missing credential is the caller's problem. They answer differently, so a
- * cutover rollback or an STS outage is not reported as an authorization failure. A refused UTS
+ * A failed STS secret read is a dependency failure the sender retries. A bad or missing
+ * credential is the caller's problem, so an STS outage must not look like a refusal. A refused UTS
  * token answers the gate's own response: 401/403 with its challenge, 503 with Retry-After while
  * the feed is down, or 500 for an unknown mode.
  */
@@ -168,7 +174,6 @@ async function authenticatedUserId(
   let userId: string | null;
   const acceptance = userBearerAcceptance(env.USER_BEARER_ACCEPT);
   const legacyOnly = acceptance?.legacy === true && !acceptance.uts;
-  const compare = env.SECRETS_COMPARE_ENABLED === 'true' && ctx !== undefined;
   const decision =
     legacyOnly || route === null
       ? ({ kind: 'legacy' } as const)
@@ -194,22 +199,6 @@ async function authenticatedUserId(
       'legacy_shared_secret',
       callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
     );
-  }
-  if (compare && route !== null) {
-    if (internalApiSecret !== undefined) {
-      compareUserDataExportSecrets(env, ctx, {
-        route,
-        secret: 'INTERNAL_API_SECRET',
-        selected: internalApiSecret,
-      });
-    }
-    if (decision.kind === 'legacy' && nextAuthSecret !== undefined) {
-      compareUserDataExportSecrets(env, ctx, {
-        route,
-        secret: 'NEXTAUTH_SECRET',
-        selected: nextAuthSecret,
-      });
-    }
   }
   return { status: 'authenticated', userId };
 }
@@ -341,11 +330,6 @@ export default {
           logExportEvent('warn', 'export_download_not_found', { exportId: parsed.data.exportId });
           return Response.json({ error: 'Export not found' }, { status: 404 });
         }
-        const expiration = downloadExpiration(object.expires_at);
-        if (!expiration) {
-          logExportEvent('warn', 'export_download_expired', { exportId: parsed.data.exportId });
-          return Response.json({ error: 'Export not found' }, { status: 404 });
-        }
         let keyPair: [string, string];
         try {
           keyPair = await Promise.all([
@@ -365,6 +349,15 @@ export default {
           );
         }
         const [accessKeyId, secretAccessKey] = keyPair;
+        // One precise sample decides whether the export still has a usable second; the date,
+        // TTL and returned deadline then come from the same second-rounded timestamp, so the
+        // URL can never outlive `expiresAt` or the export's retention deadline.
+        const sampledAt = Date.now();
+        const expiration = downloadExpiration(object.expires_at, sampledAt);
+        if (!expiration) {
+          logExportEvent('warn', 'export_download_expired', { exportId: parsed.data.exportId });
+          return Response.json({ error: 'Export not found' }, { status: 404 });
+        }
         const signer = createR2Client({
           accessKeyId,
           secretAccessKey,
@@ -374,11 +367,11 @@ export default {
           env.R2_BUCKET_NAME,
           object.r2_object_key,
           expiration.expiresIn,
-          { responseContentDisposition: DOWNLOAD_CONTENT_DISPOSITION }
+          {
+            responseContentDisposition: DOWNLOAD_CONTENT_DISPOSITION,
+            signingTime: expiration.signedAt,
+          }
         );
-        if (env.SECRETS_COMPARE_ENABLED === 'true') {
-          compareUserDataExportSecrets(env, ctx, { route: 'download_signing', selected: keyPair });
-        }
         logExportEvent('info', 'export_download_signed', {
           exportId: parsed.data.exportId,
           expiresInSeconds: expiration.expiresIn,

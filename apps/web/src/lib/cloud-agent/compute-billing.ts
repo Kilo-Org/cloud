@@ -174,18 +174,44 @@ export function containerInstanceForSku(skuId: string) {
   return entry ? (entry[0] as keyof typeof CLOUD_AGENT_CONTAINER_SKUS) : null;
 }
 
-export async function readComputeCharges(
-  database: Database,
-  input: {
-    scope:
-      | { type: 'personal'; userId: string }
-      | { type: 'organization'; organizationId: string; memberId?: string };
-    startDate: string;
-    endDate: string;
-    groupBy: 'day' | 'session';
-    page: number;
+type ComputeChargesInput = {
+  scope:
+    | { type: 'personal'; userId: string }
+    | { type: 'organization'; organizationId: string; memberId?: string };
+  startDate: string;
+  endDate: string;
+  groupBy: 'day' | 'session';
+  page: number;
+};
+
+export async function readComputeCharges(database: Database, input: ComputeChargesInput) {
+  const startedAt = performance.now();
+  let rowCount: number | null = null;
+  try {
+    const result = await queryComputeCharges(database, input);
+    rowCount = result.rows.length;
+    return result;
+  } finally {
+    console.log(
+      JSON.stringify({
+        type: 'compute_charges_read',
+        groupBy: input.groupBy,
+        page: input.page,
+        scope:
+          input.scope.type === 'personal'
+            ? 'personal'
+            : input.scope.memberId === undefined
+              ? 'organization'
+              : 'organization_member',
+        outcome: rowCount === null ? 'error' : 'success',
+        durationMs: Math.round(performance.now() - startedAt),
+        rowCount,
+      })
+    );
   }
-) {
+}
+
+async function queryComputeCharges(database: Database, input: ComputeChargesInput) {
   const charge = compute_usage_charge;
   const interval = container_usage_interval;
   const dayBucket = sql<string>`to_char(${charge.created_at} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`;

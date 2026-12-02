@@ -26,6 +26,9 @@
   },
   "observability": {
     "enabled": true,
+    // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
+    // (services/sts/test/repo/worker-configs.ts).
+    "traces": { "enabled": false },
   },
   // Send this Worker's Trace Events to Workers Logpush, so the MCP request log
   // reaches the account's log sink. This flag does not create the Logpush job
@@ -74,6 +77,25 @@
     },
   ],
 
+  // UTS authorization (src/uts/runtime.ts). STS mints the one `uts:token-exchange` token the
+  // RFC 8693 broker exchange presents (services/sts/policy/kilo-mcp.yaml); the feed binding reads
+  // the revocation feed as `kilo-mcp` (services/uts-feed/src/reader.ts). Both stay unused while
+  // KILO_MCP_AUTHORIZATION_SERVER is `legacy`.
+  "services": [
+    {
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "kilo-mcp" },
+    },
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
+      "props": { "caller": "kilo-mcp" },
+    },
+  ],
+
   "vars": {
     "WEB_BASE_URL": "https://app.kilo.ai",
     "WORKER_ENV": "production",
@@ -100,6 +122,16 @@
       "workers_dev": false,
       "preview_urls": false,
       "triggers": { "crons": [] },
+      // Only the local feed deployment: the STS broker is production-only
+      // (services/sts/policy/kilo-mcp.yaml), so this block binds no STS.
+      "services": [
+        {
+          "binding": "UTS_FEED",
+          "service": "uts-feed-local",
+          "entrypoint": "FeedReader",
+          "props": { "caller": "kilo-mcp-dev" },
+        },
+      ],
       "vars": {
         "WEB_BASE_URL": "http://localhost:3000",
         "WORKER_ENV": "development",

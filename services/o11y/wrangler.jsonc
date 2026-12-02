@@ -90,22 +90,12 @@
     "bindings": [{ "name": "ALERT_CONFIG_DO", "class_name": "AlertConfigDO" }],
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AlertConfigDO"] }],
-  /**
-   * `ADMIN_CREDENTIAL_ACCEPT` is unset here, which means `legacy-only`: the admin routes accept
-   * only X-O11Y-ADMIN-TOKEN, exactly as before (src/admin-middleware.ts). Accepting STS service
-   * tokens needs the `o11y` scopes registered and granted, then a separate change that sets it
-   * and STS_ENVIRONMENT. Rollback is a redeploy with it unset or `legacy-only`.
-   * `API_METRICS_CREDENTIAL_ACCEPT`, also unset, takes the same values for
-   * POST /ingest/api-metrics alone and otherwise follows ADMIN_CREDENTIAL_ACCEPT; the alerting
-   * routes never read it. Any STS mode on either needs STS_ENVIRONMENT `production` here.
-   */
   "vars": {
+    "ADMIN_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "API_METRICS_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "STS_ENVIRONMENT": "production",
     "O11Y_CF_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
     "O11Y_API_BASE_URL": "https://api.kilo.ai",
-    // Keep this set in production. Unsetting it selects the staging-only analytics name.
-    // Production rollback: use worker-version-deploy.yml with o11y version
-    // 832be95f-c533-4559-932a-51f873bf7e35, which reads the canonical name.
-    "SECRETS_SOURCE": "sts",
   },
   /**
    * Alert deployment requirements:
@@ -187,6 +177,7 @@
         "bindings": [{ "name": "ALERT_CONFIG_DO", "class_name": "AlertConfigDO" }],
       },
       "vars": {
+        "O11Y_ENVIRONMENT": "local",
         "O11Y_CF_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
         "O11Y_API_BASE_URL": "https://api.kilo.ai",
       },

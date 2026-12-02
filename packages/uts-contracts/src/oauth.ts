@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { UTS_ENDPOINTS, type UtsEnvironment } from './environment';
 import {
+  AUTO_ROUTING_UTS_AUDIENCE,
   KILO_API_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
   KILO_MCP_AUDIENCE,
@@ -52,7 +53,7 @@ export function resourceOfAudience(audience: string): string {
  *   staging origin joins once a deployment of that Worker on it is confirmed.
  * - Development: loopback only: the local web app on its default port (`PORT` unset), the local
  *   AI gateway on its `dev:start` port (`KILO_PORT_OFFSET` unset), the local issuer, each Worker on
- *   its local development port (session ingest on 8821, since its default port is the issuer's),
+ *   its local development port (Session Ingest uses 8821),
  *   and the local Kilo MCP endpoint `http://localhost:8815/mcp`.
  *
  * The AI gateway (`kilo-gateway`) has one canonical origin per environment, the one its deploy
@@ -67,6 +68,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
   production: {
     'https://app.kilo.ai': KILO_API_AUDIENCE,
     [UTS_ENDPOINTS.production.issuer]: UTS_ACCOUNT_AUDIENCE,
+    'https://auto-routing.kiloapps.io': AUTO_ROUTING_UTS_AUDIENCE,
     'https://ai-attribution.kiloapps.io': 'ai-attribution',
     'https://session-sync.kiloapps.io': 'session-sync',
     'https://notifications.kiloapps.io': 'notifications',
@@ -89,6 +91,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'http://localhost:3000': KILO_API_AUDIENCE,
     'http://localhost:3010': KILO_GATEWAY_AUDIENCE,
     [UTS_ENDPOINTS.development.issuer]: UTS_ACCOUNT_AUDIENCE,
+    'http://localhost:8810': AUTO_ROUTING_UTS_AUDIENCE,
     'http://localhost:8787': 'ai-attribution',
     'http://localhost:8817': 'session-sync',
     'http://localhost:8804': 'notifications',

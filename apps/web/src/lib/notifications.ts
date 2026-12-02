@@ -10,6 +10,7 @@ import {
 } from '@kilocode/web-shared/lib/creditTransactions';
 
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
+import { hadAutocompleteUsageInNovember2026 } from '@/lib/autocomplete-november-usage';
 
 /** Pre-fetched data shared across notification generators to avoid duplicate DB queries. */
 type NotificationContext = {
@@ -85,14 +86,6 @@ export const normalUnconditionalNotifications: KiloNotification[] = [
     },
     showIn: ['extension', 'cli'],
   },
-  {
-    id: 'mercury-autocomplete-retired-nov-12',
-    title: 'Mercury Autocomplete Is Being Retired',
-    message:
-      'Autocomplete with Inception Mercury is being retired. Autocomplete will switch to Codestral automatically; no action needed.',
-    showIn: ['extension'],
-    expiresAt: '2026-12-12T08:00:00Z',
-  },
 ];
 
 export async function generateUserNotifications(
@@ -123,6 +116,7 @@ export async function generateUserNotifications(
     generateAutoTopUpNotification,
     generateAutoTopUpOrgsNotification,
     generateKiloPassNotification,
+    generateAutocompleteRemovedNotification,
   ];
 
   const resolvedConditionalNotifications = (
@@ -265,4 +259,24 @@ async function generateKiloPassNotification(
       showIn: ['cli', 'extension'],
     },
   ];
+}
+
+const AUTOCOMPLETE_REMOVED_NOTIFICATION: KiloNotification = {
+  id: 'autocomplete-removed-dec-2026',
+  title: 'Autocomplete Is Being Removed',
+  message:
+    'Autocomplete is being removed from Kilo because Mistral and Inception are ending support for the models it relies on.',
+  showIn: ['extension'],
+  expiresAt: '2027-01-15T00:00:00Z',
+};
+
+async function generateAutocompleteRemovedNotification(
+  user: User,
+  _ctx: NotificationContext
+): Promise<KiloNotification[]> {
+  const { expiresAt } = AUTOCOMPLETE_REMOVED_NOTIFICATION;
+  if (expiresAt && new Date(expiresAt) <= new Date()) return [];
+  return (await hadAutocompleteUsageInNovember2026(user.id))
+    ? [AUTOCOMPLETE_REMOVED_NOTIFICATION]
+    : [];
 }

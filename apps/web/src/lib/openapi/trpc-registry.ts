@@ -15,7 +15,13 @@ import {
   UsageAnalyticsFiltersSchema,
 } from '@/routers/usage-analytics-schemas';
 
-const PARTIAL_HISTORY_ERROR_RESPONSES = {
+const USAGE_ANALYTICS_AUTH_ERROR_RESPONSES = {
+  '401':
+    'Authentication required (error.data.code UNAUTHORIZED, error.data.authRequired true). When the Kilo API key is correctly signed but has expired, error.data.authRequiredReason is token_expired: create a new key. It is absent for invalid, malformed, or missing credentials. A batch that also calls procedures outside Usage Analytics never carries it.',
+} as const;
+
+const USAGE_ANALYTICS_RANGE_ERROR_RESPONSES = {
+  ...USAGE_ANALYTICS_AUTH_ERROR_RESPONSES,
   '412':
     'The range starts before built usage history and the account or organization existed before then, so the totals would be incomplete. The message names the coverage start. Set allowPartialHistory to accept partial totals.',
 } as const;
@@ -30,7 +36,7 @@ export type TrpcOpenApiProcedure = {
   tags: string[];
   summary: string;
   description?: string;
-  errorResponses?: Partial<Record<'404' | '412', string>>;
+  errorResponses?: Partial<Record<'401' | '404' | '412', string>>;
   input: z.ZodType;
   output: z.ZodType;
 };
@@ -58,6 +64,7 @@ export const publicTrpcOpenApiProcedures = [
     summary: 'Return the window of available usage history',
     description:
       'Returns the half-open window of built usage history. Every other usage analytics query is clamped to it; both bounds are null when no history is available yet. historyIncomplete says whether the caller, or the given organizations, existed before the window starts, so earlier usage is likely not shown yet.',
+    errorResponses: USAGE_ANALYTICS_AUTH_ERROR_RESPONSES,
     input: CoverageInputSchema,
     output: CoverageOutputSchema,
   }),
@@ -68,7 +75,7 @@ export const publicTrpcOpenApiProcedures = [
     summary: 'Return aggregate KPI metrics',
     description:
       'Returns aggregate KPI metrics for the authenticated user or an accessible organization. Use this for summary cards and high-level totals.',
-    errorResponses: PARTIAL_HISTORY_ERROR_RESPONSES,
+    errorResponses: USAGE_ANALYTICS_RANGE_ERROR_RESPONSES,
     input: UsageAnalyticsFiltersSchema,
     output: SummaryOutputSchema,
   }),
@@ -79,7 +86,7 @@ export const publicTrpcOpenApiProcedures = [
     summary: 'Return usage analytics grouped into time buckets',
     description:
       'Returns usage analytics grouped into time buckets. Use this for trend charts and optional split-by series views.',
-    errorResponses: PARTIAL_HISTORY_ERROR_RESPONSES,
+    errorResponses: USAGE_ANALYTICS_RANGE_ERROR_RESPONSES,
     input: TimeseriesInputSchema,
     output: TimeseriesOutputSchema,
   }),
@@ -90,7 +97,7 @@ export const publicTrpcOpenApiProcedures = [
     summary: 'Return top usage values grouped by dimension',
     description:
       'Returns top usage values grouped by a single selected dimension. Use this for dedicated breakdown charts such as features, models, projects, or users.',
-    errorResponses: PARTIAL_HISTORY_ERROR_RESPONSES,
+    errorResponses: USAGE_ANALYTICS_RANGE_ERROR_RESPONSES,
     input: BreakdownInputSchema,
     output: BreakdownOutputSchema,
   }),
@@ -101,7 +108,7 @@ export const publicTrpcOpenApiProcedures = [
     summary: 'Return aggregated tabular usage rows',
     description:
       'Returns aggregated tabular usage rows grouped by time bucket and optional dimensions. Use this for the detailed breakdown table and CSV export view.',
-    errorResponses: PARTIAL_HISTORY_ERROR_RESPONSES,
+    errorResponses: USAGE_ANALYTICS_RANGE_ERROR_RESPONSES,
     input: TableInputSchema,
     output: TableOutputSchema,
   }),

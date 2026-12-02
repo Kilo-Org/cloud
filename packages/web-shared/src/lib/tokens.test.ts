@@ -248,6 +248,104 @@ describe('the verified payload schema', () => {
   });
 });
 
+describe('an expired legacy token', () => {
+  const claims = {
+    env: process.env.NODE_ENV,
+    kiloUserId: 'test-user-expiry',
+    apiTokenPepper: 'test-pepper',
+    version: KILO_TOKEN_VERSION,
+  };
+  const anHourAgo = () => Math.floor(Date.now() / 1000) - 3600;
+
+  const sign = (
+    payload: Record<string, unknown>,
+    secret: string = getEnvVariable('NEXTAUTH_SECRET'),
+    algorithm: jwt.Algorithm = 'HS256'
+  ) => jwt.sign({ iat: anHourAgo() - 60, ...payload }, secret, { algorithm });
+
+  const validate = (token: string) =>
+    validateAuthorizationHeader(new Headers({ authorization: `Bearer ${token}` }));
+
+  test('is refused as an invalid token that carries the verified-expiry flag', async () => {
+    const result = await validate(sign({ ...claims, exp: anHourAgo() }));
+
+    expect(result).toEqual({
+      error: expect.stringMatching(/^Invalid token \([0-9a-f-]{36}\)$/),
+      reason: 'invalid_token',
+      tokenExpired: true,
+    });
+    expect(isRejectedCredentialReason(result.reason)).toBe(true);
+  });
+
+  test('is never flagged when its signature does not verify', async () => {
+    const result = await validate(sign({ ...claims, exp: anHourAgo() }, 'another-secret'));
+
+    expect(result.reason).toBe('invalid_token');
+    expect(result).not.toHaveProperty('tokenExpired');
+    expect(result.kiloUserId).toBeUndefined();
+  });
+
+  test('is never flagged when its signature was tampered with', async () => {
+    const [header, , signature] = sign({ ...claims, exp: anHourAgo() }).split('.');
+    const payload = Buffer.from(JSON.stringify({ ...claims, exp: anHourAgo() + 1 })).toString(
+      'base64url'
+    );
+
+    const result = await validate(`${header}.${payload}.${signature}`);
+
+    expect(result.reason).toBe('invalid_token');
+    expect(result).not.toHaveProperty('tokenExpired');
+  });
+
+  test('is never flagged when it is signed with an algorithm the verifier refuses', async () => {
+    const result = await validate(
+      sign({ ...claims, exp: anHourAgo() }, getEnvVariable('NEXTAUTH_SECRET'), 'HS512')
+    );
+
+    expect(result.reason).toBe('invalid_token');
+    expect(result).not.toHaveProperty('tokenExpired');
+  });
+
+  test('is never flagged when its claims are not a Kilo token', async () => {
+    const result = await validate(sign({ ...claims, kiloUserId: 42, exp: anHourAgo() }));
+
+    expect(result.reason).toBe('invalid_token');
+    expect(result).not.toHaveProperty('tokenExpired');
+  });
+
+  test('is never flagged when it is unsigned', async () => {
+    const result = await validate(
+      jwt.sign({ iat: anHourAgo() - 60, ...claims, exp: anHourAgo() }, null, { algorithm: 'none' })
+    );
+
+    expect(result.reason).toBe('invalid_token');
+    expect(result).not.toHaveProperty('tokenExpired');
+  });
+
+  test.each([
+    ['an audience the route does not accept', { aud: 'kilo-gateway' }],
+    ['an outdated version', { version: KILO_TOKEN_VERSION - 1 }],
+    ['a Cloud Agent authority claim', { cloudAgentAuthority: { ownerId: 'test-user-expiry' } }],
+    [
+      'a runtime authorization claim',
+      { runtimeAuthorization: { resourceKind: 'cloud-agent-next' } },
+    ],
+  ])('is refused without the flag when it carries %s', async (_label, extra) => {
+    const result = await validate(sign({ ...claims, ...extra, exp: anHourAgo() }));
+
+    expect(result.reason).toBe('invalid_token');
+    expect(result).not.toHaveProperty('tokenExpired');
+  });
+
+  test('a valid token is admitted without the flag', async () => {
+    const result = await validate(sign({ ...claims, exp: anHourAgo() + 7200 }));
+
+    expect(result.error).toBeUndefined();
+    expect(result.kiloUserId).toBe('test-user-expiry');
+    expect(result).not.toHaveProperty('tokenExpired');
+  });
+});
+
 describe('the single-audience rule of a dual-mode opted-in route', () => {
   const claims = {
     env: process.env.NODE_ENV,

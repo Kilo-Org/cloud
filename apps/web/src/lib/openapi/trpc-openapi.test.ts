@@ -5,6 +5,7 @@ import * as z from 'zod';
 import { publicTrpcOpenApiProcedures } from '@/lib/openapi/trpc-registry';
 import { generateTrpcOpenApiDocument } from '@/lib/openapi/trpc-openapi';
 import {
+  AuthContextError,
   TrpcErrorResponseSchema,
   UpstreamApiError,
   trpcErrorFormatter,
@@ -44,6 +45,13 @@ const verificationRouter = t.router({
         },
       });
     }),
+  authRequired: t.procedure.input(z.boolean()).query(({ input: expired }) => {
+    throw new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: 'User not authenticated - no user to set on context',
+      cause: new AuthContextError(undefined, expired ? 'token_expired' : undefined),
+    });
+  }),
   legacyPaymentFailure: t.procedure.query(() => {
     throw new TRPCError({ code: 'PAYMENT_REQUIRED', message: 'Insufficient credits' });
   }),
@@ -87,6 +95,35 @@ describe('generateTrpcOpenApiDocument', () => {
       };
       expect(operation.responses['412']?.description).toContain('allowPartialHistory');
     }
+  });
+
+  it('documents the expired-key reason on every usage analytics read only', () => {
+    const document = generateTrpcOpenApiDocument();
+    type Operation = {
+      responses: Record<
+        string,
+        { description: string; content: Record<string, { schema: Record<string, any> }> }
+      >;
+    };
+
+    for (const procedure of [
+      'getCoverage',
+      'getSummary',
+      'getTimeseries',
+      'getBreakdown',
+      'getTable',
+    ]) {
+      const operation = document.paths[`/api/trpc/usageAnalytics.${procedure}`]?.get as Operation;
+      const unauthorized = operation.responses['401'];
+      expect(unauthorized?.description).toContain('authRequiredReason is token_expired');
+      const data =
+        unauthorized?.content['application/json'].schema.properties.error.properties.data;
+      expect(data.properties.authRequiredReason).toMatchObject({ enum: ['token_expired'] });
+      expect(data.required).not.toContain('authRequiredReason');
+    }
+
+    const members = document.paths['/api/trpc/organizations.members.listPublic']?.get as Operation;
+    expect(members.responses['401']?.description).toBe('Authentication required');
   });
 
   it('generates the tRPC organization members endpoint', () => {
@@ -294,6 +331,19 @@ describe('generateTrpcOpenApiDocument', () => {
     expect(upstreamFailure.error.data.httpStatus).toBe(409);
     expect(upstreamFailure.error.data.zodError).toBeNull();
     expect(upstreamFailure.error.data.upstreamCode).toBe('etag_mismatch');
+
+    const expired = TrpcErrorResponseSchema.parse(
+      await callVerificationProcedure('authRequired', true)
+    );
+    expect(expired.error.data).toMatchObject({
+      code: 'UNAUTHORIZED',
+      httpStatus: 401,
+      authRequired: true,
+      authRequiredReason: 'token_expired',
+    });
+    const unauthenticated = await callVerificationProcedure('authRequired', false);
+    expect(TrpcErrorResponseSchema.parse(unauthenticated).error.data.authRequired).toBe(true);
+    expect(JSON.stringify(unauthenticated)).not.toContain('authRequiredReason');
   });
 });
 

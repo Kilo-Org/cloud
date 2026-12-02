@@ -755,6 +755,12 @@ type GetAuthResponse =
        * flags and client action, and no NextAuth session answers the request.
        */
       utsBrowserRefusal?: true;
+      /**
+       * Set only when a legacy Kilo bearer was refused because its lifetime ended after its
+       * signature verified. The response keeps the generic invalid-token answer; a route that
+       * documents the distinction adds its own machine-readable code.
+       */
+      tokenExpired?: true;
       userBearerFamily?: undefined;
     }
   | {
@@ -797,6 +803,7 @@ type GetAuthResponse =
       utsRefusal?: undefined;
       utsDiscoveryChallenge?: undefined;
       utsBrowserRefusal?: undefined;
+      tokenExpired?: undefined;
       /** `uts` only when a verified UTS user bearer authenticated the request. */
       userBearerFamily?: 'uts';
     };
@@ -1677,6 +1684,8 @@ async function resolveUserFromAuth(
       }
       return authError(401, authorizationValidationResult.error, '?', {
         credentialsRejected: isRejectedCredentialReason(authorizationValidationResult.reason),
+        ...('tokenExpired' in authorizationValidationResult &&
+          authorizationValidationResult.tokenExpired === true && { tokenExpired: true as const }),
       });
     }
 
@@ -1907,6 +1916,7 @@ function authError(
     stepUp?: StepUpRequirementPayload;
     adminNetworkDenial?: AdminNetworkDenialReason;
     sessionCheckUnavailable?: { retryAfterSeconds: number | null };
+    tokenExpired?: true;
   }
 ) {
   console.warn(`AUTH-FAIL ${status} (${kiloUserId}): ${error}`);
@@ -1934,6 +1944,7 @@ function authError(
     ...(options?.sessionCheckUnavailable && {
       sessionCheckUnavailable: options.sessionCheckUnavailable,
     }),
+    ...(options?.tokenExpired && { tokenExpired: options.tokenExpired }),
   };
 }
 

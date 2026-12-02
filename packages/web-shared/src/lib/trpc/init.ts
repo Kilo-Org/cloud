@@ -63,6 +63,7 @@ import {
   AuthContextError,
   KiloApiUtsRefusal,
   trpcErrorFormatter,
+  type AuthRequiredReason,
 } from '@kilocode/web-shared/lib/trpc/transport';
 import {
   appUpdateRequiredError,
@@ -214,6 +215,11 @@ export type CreateTRPCContextOpts = {
   fromDb?: ModelStatsLoadClient;
   /** Derived from the parsed calls or an explicit REST scope, never a request header. */
   uts?: KiloApiUtsPolicy;
+  /**
+   * Derived from the parsed calls, never a request header: true only when every call
+   * belongs to an API whose contract documents `data.authRequiredReason`.
+   */
+  reportAuthRequiredReason?: boolean;
 };
 
 function utsRefusalCode(status: number): TRPCError['code'] {
@@ -279,6 +285,8 @@ export function contextAuthRefusal(
     sessionCheckUnavailable?: { retryAfterSeconds: number | null };
     /** The Bearer challenge of an anonymous request to an opted-in UTS route; see AuthContextError. */
     discoveryChallenge?: string | null;
+    /** Published as `data.authRequiredReason`; pass it only where the contract documents it. */
+    authRequiredReason?: AuthRequiredReason;
   },
   headersList: Pick<Headers, 'get'> | null | undefined
 ): TRPCError | null {
@@ -323,7 +331,7 @@ export function contextAuthRefusal(
     // Marks this as a genuine session failure (vs a procedure-level
     // UNAUTHORIZED like org-access denial) so the mobile client signs out
     // only here — see AuthContextError / data.authRequired.
-    cause: new AuthContextError(auth.discoveryChallenge ?? undefined),
+    cause: new AuthContextError(auth.discoveryChallenge ?? undefined, auth.authRequiredReason),
   });
 }
 
@@ -388,6 +396,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     authFailedResponse,
     utsRefusal,
     utsBrowserRefusal,
+    tokenExpired,
   } = await readContextAuth({
     headersList,
     requestPathname: opts?.req ? new URL(opts.req.url).pathname : undefined,
@@ -412,6 +421,8 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
         opts?.uts === undefined
           ? null
           : (authFailedResponse?.headers.get('www-authenticate') ?? null),
+      ...(opts?.reportAuthRequiredReason === true &&
+        tokenExpired === true && { authRequiredReason: 'token_expired' as const }),
     },
     headersList
   );

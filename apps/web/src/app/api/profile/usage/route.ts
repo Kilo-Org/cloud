@@ -1,6 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { timedUsageQuery } from '@/lib/usage-query';
@@ -10,6 +11,18 @@ import { getDateThreshold, type Period } from '@/routers/user-router';
 
 const VALID_PERIODS = new Set(['week', 'month', 'year', 'all']);
 
+/**
+ * The refusal of a legacy Kilo API key whose signature verified but whose lifetime ended: the
+ * same status, headers and generic message, plus `code: 'token_expired'` so a client can ask
+ * the user for a new key instead of reporting the key as invalid.
+ */
+async function withTokenExpiredCode(refusal: NextResponse<FailureResult<string>>) {
+  const body = await refusal.json();
+  const headers = new Headers(refusal.headers);
+  headers.delete('content-length');
+  return NextResponse.json({ ...body, code: 'token_expired' }, { status: refusal.status, headers });
+}
+
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const groupByModel = searchParams.get('groupByModel') === 'true';
@@ -17,7 +30,7 @@ export async function GET(request: NextRequest) {
   const periodParam = searchParams.get('period') || 'week';
   const period: Period = VALID_PERIODS.has(periodParam) ? (periodParam as Period) : 'week';
 
-  const { user, authFailedResponse, userBearerFamily } = await getUserFromAuth({
+  const { user, authFailedResponse, userBearerFamily, tokenExpired } = await getUserFromAuth({
     adminOnly: false,
     uts: {
       scope: KILO_API_UTS_SCOPES.profileRead,
@@ -26,7 +39,9 @@ export async function GET(request: NextRequest) {
     },
   });
 
-  if (authFailedResponse) return authFailedResponse;
+  if (authFailedResponse) {
+    return tokenExpired ? withTokenExpiredCode(authFailedResponse) : authFailedResponse;
+  }
 
   const userId = user.id;
 

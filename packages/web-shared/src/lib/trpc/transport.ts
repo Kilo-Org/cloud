@@ -42,13 +42,26 @@ export class UpstreamApiError extends Error {
  * error rather than logging the whole app out. `challenge` is the Bearer
  * challenge of a request that carried no credential to a UTS-enabled route
  * that opted in, which the route adapters send as `WWW-Authenticate`.
+ * `reason` is surfaced as `data.authRequiredReason`; see `AuthRequiredReason`.
  */
 export class AuthContextError extends Error {
-  constructor(readonly challenge?: string) {
+  constructor(
+    readonly challenge?: string,
+    readonly reason?: AuthRequiredReason
+  ) {
     super('auth_context');
     this.name = 'AuthContextError';
   }
 }
+
+/**
+ * Why a context-level UNAUTHORIZED happened, published beside `authRequired` only
+ * where the API contract documents it (the `usageAnalytics.*` procedures).
+ * `token_expired`: a legacy Kilo API key whose signature verified but whose
+ * lifetime has ended. Absent for every other failure.
+ */
+export const AUTH_REQUIRED_REASONS = ['token_expired'] as const;
+export type AuthRequiredReason = (typeof AUTH_REQUIRED_REASONS)[number];
 
 /**
  * What a client may learn from a refusal of the `kilo-api` bearer gate: an RFC 6750 or verifier
@@ -113,6 +126,12 @@ export const TrpcErrorDataSchema = z
     zodError: TrpcZodFlattenedErrorSchema.nullable(),
     upstreamCode: z.string().optional(),
     authRequired: z.boolean().optional(),
+    authRequiredReason: z
+      .enum(AUTH_REQUIRED_REASONS)
+      .optional()
+      .describe(
+        'Set beside authRequired on Usage Analytics procedures. token_expired: the Kilo API key is correctly signed but has expired; create a new key. Absent for invalid, malformed, or missing credentials.'
+      ),
     accountBlocked: z.boolean().optional(),
     accountBlockedReason: z.enum(ACCOUNT_BLOCKED_REFUSAL_REASONS).optional(),
     stepUp: z
@@ -200,6 +219,7 @@ export const trpcErrorFormatter = (({ shape, error }) => {
           : null,
       upstreamCode: error.cause instanceof UpstreamApiError ? error.cause.upstreamCode : undefined,
       authRequired: error.cause instanceof AuthContextError ? true : undefined,
+      authRequiredReason: error.cause instanceof AuthContextError ? error.cause.reason : undefined,
       accountBlocked: error.cause instanceof AccountBlockedError ? true : undefined,
       accountBlockedReason:
         error.cause instanceof AccountBlockedError ? error.cause.reason : undefined,

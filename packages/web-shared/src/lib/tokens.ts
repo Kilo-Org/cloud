@@ -88,7 +88,14 @@ export type JWTTokenExtraPayload = Pick<
   | 'orgMemberships'
 >;
 
-function tryJwtVerify(token: string, secret: string) {
+/**
+ * The verdict on a bearer's signature and claims: its payload, `expired` with the claims
+ * of a Kilo token whose signature verified but whose lifetime has ended, or null for anything
+ * else (bad signature, malformed token, wrong algorithm, unknown claim shape).
+ */
+type JwtVerification = { payload: JWTTokenPayload } | { expired: JWTTokenPayload } | null;
+
+function tryJwtVerify(token: string, secret: string): JwtVerification {
   try {
     const verified = jwt.verify(token, secret, {
       algorithms: [jwtSigningAlgorithm],
@@ -98,11 +105,49 @@ function tryJwtVerify(token: string, secret: string) {
       warnExceptInTest('Token payload does not match the Kilo token schema:', parsed.error);
       return null;
     }
-    return parsed.data;
+    return { payload: parsed.data };
   } catch (error) {
     warnExceptInTest('Token verification failed:', error);
+    if (error instanceof jwt.TokenExpiredError) return verifiedExpiry(token, secret);
     return null;
   }
+}
+
+/**
+ * Whether a token `jwt.verify` refused as expired is a Kilo token we signed. The
+ * signature is verified again, ignoring only the expiry, so the classification never
+ * rests on the library's check order or on decoded claims alone. The result is never
+ * an admission: callers refuse the token either way.
+ */
+function verifiedExpiry(token: string, secret: string): { expired: JWTTokenPayload } | null {
+  try {
+    const verified = jwt.verify(token, secret, {
+      algorithms: [jwtSigningAlgorithm],
+      ignoreExpiration: true,
+    });
+    const parsed = kiloTokenClaims.safeParse(verified);
+    return parsed.success ? { expired: parsed.data } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether an expired token is a plain Kilo API key this route would otherwise have
+ * taken: its audience passes the route's policy and it carries no scoped Cloud Agent
+ * claim. Telling any other expired token to renew would not help: a new one of the
+ * same kind is refused too.
+ */
+function isRenewableExpiredKey(payload: JWTTokenPayload, policyAudience: string): boolean {
+  return (
+    isKiloResourceAudienceAllowed(payload.aud, {
+      audience: policyAudience,
+      mode: 'allow-legacy',
+    }) &&
+    payload.version === KILO_TOKEN_VERSION &&
+    !Object.hasOwn(payload, 'cloudAgentAuthority') &&
+    !Object.hasOwn(payload, 'runtimeAuthorization')
+  );
 }
 
 /**
@@ -177,18 +222,26 @@ export async function validateAuthorizationHeader(
   }
 
   const secret = options?.secret ?? (await readNextAuthSecret().catch(() => undefined));
-  const payload = secret === undefined ? null : tryJwtVerify(token, secret);
+  const verification = secret === undefined ? null : tryJwtVerify(token, secret);
+  const policyAudience = options?.expectedAudience ?? KILO_API_AUDIENCE;
 
-  if (!payload) {
+  if (verification === null || 'expired' in verification) {
     const traceability_logging_id = crypto.randomUUID();
     warnExceptInTest(`Invalid token (${traceability_logging_id})`);
     return {
       error: `Invalid token (${traceability_logging_id})`,
       reason: 'invalid_token',
+      // The reason and message stay those of any invalid token, so every caller keeps its
+      // answer; only a caller that opts in tells a verified expiry apart, by this flag.
+      ...(verification !== null &&
+        isRenewableExpiredKey(verification.expired, policyAudience) && {
+          tokenExpired: true as const,
+        }),
     };
   }
 
-  const policyAudience = options?.expectedAudience ?? KILO_API_AUDIENCE;
+  const { payload } = verification;
+
   const result = admitVerifiedToken(payload, policyAudience, options);
   if (options?.observeAdmission === true && isKiloTokenAdmissionObservationEnabled()) {
     observeWebBearerAdmission(headers, payload, policyAudience, result.reason ?? 'admitted');

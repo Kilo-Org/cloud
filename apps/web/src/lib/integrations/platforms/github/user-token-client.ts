@@ -140,8 +140,10 @@ async function callTokenService(
   const path = '/internal/github-user-authorizations/token';
   const requestBody = JSON.stringify(body);
   let response: Response;
+  let sts: boolean;
   try {
     const { headers, redirect } = await gitTokenServiceAuth(path, userId, undefined, requestBody);
+    sts = redirect === 'error';
     response = await fetch(`${GIT_TOKEN_SERVICE_API_URL}${path}`, {
       method: 'POST',
       headers: {
@@ -156,14 +158,8 @@ async function callTokenService(
   } catch {
     return { status: 'temporarily_unavailable' };
   }
-  if (response.status === 503) {
-    return { status: 'temporarily_unavailable' };
-  }
-  if (response.status === 400 || response.status === 401) {
-    // Surface upstream contract errors as a non-retryable disconnected result.
-    // 400 invalid_request and 401 unauthorized both indicate the request is
-    // structurally wrong / not authenticated; the caller should treat the
-    // user as needing to reconnect.
+  if (!sts && (response.status === 400 || response.status === 401)) {
+    // Preserve the legacy response mapping. STS errors do not describe GitHub connection state.
     return { status: 'disconnected', reason: 'not_connected' };
   }
   if (!response.ok) {

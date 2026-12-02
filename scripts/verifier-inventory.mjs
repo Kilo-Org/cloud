@@ -48,6 +48,7 @@ export const LEGACY_HELPERS = [
   'verifyKiloBearerAgainstCurrentPepper',
   'verifyKiloBearerOrInternalAssertionAgainstCurrentPepper',
   'verifyCallbackToken',
+  'verifyGitUserAssertion',
   'verifyRuntimeProxyAttestation',
   'verifyAutoDecision',
   'unsealRuntimeAuthorization',

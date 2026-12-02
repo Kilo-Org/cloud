@@ -571,3 +571,52 @@ it('does not send or downgrade when either STS credential is unavailable', async
   expect(sent).toEqual([]);
   expect(nextAuthGet).not.toHaveBeenCalled();
 });
+
+it('refuses an assertion that expires while its matching request body is read', async () => {
+  process.env[senderFlag] = 'sts';
+  const { env, sent } = await fixture('sts-only');
+  mockDisconnect.mockResolvedValue(undefined);
+  await disconnectStoredGitHubUserAuthorization(userId, expected);
+  const headers = sent[0]?.headers;
+  const assertion = headers?.get(GIT_TOKEN_USER_ASSERTION_HEADER);
+  if (!headers || !assertion) throw new Error('Expected the signed disconnect request');
+  const { exp } = decodeJwt(assertion);
+  if (exp === undefined) throw new Error('Expected assertion expiry');
+  mockDisconnect.mockClear();
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        jest.spyOn(Date, 'now').mockReturnValue(exp * 1000);
+        controller.enqueue(new TextEncoder().encode(JSON.stringify(expected)));
+        controller.close();
+      },
+    },
+    { highWaterMark: 0 }
+  );
+  const init: RequestInit & { duplex: 'half' } = { method: 'POST', headers, body, duplex: 'half' };
+  const response = await worker.fetch(new Request(`${origin}${disconnect}`, init), env);
+  expect(response.status).toBe(401);
+  expect(mockDisconnect).not.toHaveBeenCalled();
+});
+
+it('does not turn an STS transport refusal into a GitHub reconnect prompt', async () => {
+  process.env[senderFlag] = 'sts';
+  const { env, sent } = await fixture('sts-only');
+  const pinned = env.GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS;
+  const other = await generateKeyPair('EdDSA', { extractable: true });
+  env.GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS = JSON.stringify({
+    keys: [{ ...(await exportJWK(other.publicKey)), kid: 'fixture-web-key' }],
+  });
+  await expect(getGitHubUserAccessToken(userId, { op: 'fetch' })).resolves.toEqual({
+    status: 'temporarily_unavailable',
+  });
+  expect(sent.map(({ status }) => status)).toEqual([401]);
+  expect(mockGitHub).not.toHaveBeenCalled();
+
+  env.GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS = pinned;
+  mockGitHub.mockResolvedValue({ connected: false, reason: 'not_connected' });
+  await expect(getGitHubUserAccessToken(userId, { op: 'fetch' })).resolves.toEqual({
+    status: 'disconnected',
+    reason: 'not_connected',
+  });
+});

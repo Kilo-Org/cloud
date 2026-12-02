@@ -119,6 +119,7 @@ export async function admitGitAssertion(
       : await readBoundedBytes(request.body, GIT_TOKEN_REQUEST_MAX_BYTES).catch(() => null);
   if (!bytes) return refused(400, 'invalid_request');
   if ((await sha256GitRequestBody(bytes)) !== proof.bodyDigest) return refused(401, 'unauthorized');
+  if (proof.expiresAt <= Math.floor(Date.now() / 1000)) return refused(401, 'unauthorized');
   observeInternalAuth('git-token-service', route.label, 'sts', workload);
   return { kind: 'sts', actor: proof.actor, bytes };
 }

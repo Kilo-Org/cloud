@@ -542,7 +542,7 @@ apps/web/src/lib/integrations/platforms/github/identity-store.ts	ff638df648ce344
 apps/web/src/lib/integrations/platforms/github/pr-refresh-budget.test.ts	832164ac3e07df413b64592e28e3c2964357962507f47bc694f98beab2fed2f8	none
 apps/web/src/lib/integrations/platforms/github/user-authorization.test.ts	bed2067baafc46032b42d597ad66a4625ced40b4407ffa386ea1c082134f00fd	none
 apps/web/src/lib/integrations/platforms/github/user-authorization.ts	931b909fafa8b4eaf873a5018934fd38fd5de21eeead1fc0633a47b65171b7c9	none
-apps/web/src/lib/integrations/platforms/github/user-token-client.ts	64be615d69445fce618a28ac5f58f47f9b5d9278b6a3489916849234b30236b8	none
+apps/web/src/lib/integrations/platforms/github/user-token-client.ts	1ddb05875a8ea5775e41f18801267cf62baf39aa81049ae1c8a87a839b51939d	none
 apps/web/src/lib/integrations/platforms/gitlab/adapter.ts	03e7b6580a132fa348c5ce176ecc5dc66ed9b3ee2798cdb5c8a8e78b4e345821	none
 apps/web/src/lib/integrations/platforms/gitlab/oauth-integration-writer.test.ts	2ff398dbe61400e6a7a72144ac128120d147b0d88528196aabd1e86c114e6494	none
 apps/web/src/lib/integrations/platforms/gitlab/oauth-integration-writer.ts	f0cfd3e613d3112eb1e7244e691517d943e3e1695755995def186b4aafd60499	none

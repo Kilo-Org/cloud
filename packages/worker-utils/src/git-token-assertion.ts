@@ -116,7 +116,7 @@ export async function verifyGitUserAssertion(
   token: string,
   keys: VerifyingKeys,
   binding: Binding
-): Promise<{ actor: GitAssertionActor; bodyDigest: string }> {
+): Promise<{ actor: GitAssertionActor; bodyDigest: string; expiresAt: number }> {
   if (token.length > 2048) throw new Error('Invalid Git assertion size');
   const { kid } = protectedHeader.parse(decodeProtectedHeader(token));
   const key = keys.get(kid);
@@ -139,5 +139,6 @@ export async function verifyGitUserAssertion(
   return {
     actor: { kiloUserId: parsed.sub, organizationId: parsed.org },
     bodyDigest: parsed.body_sha256,
+    expiresAt: parsed.exp,
   };
 }

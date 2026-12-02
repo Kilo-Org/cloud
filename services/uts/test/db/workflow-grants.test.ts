@@ -63,7 +63,7 @@ async function sessionFor(accountId: string, handleValue = handle()) {
   await owner.query(
     `UPDATE uts.browser_sessions
      SET handle_hash = $2, handle_issued_at = now() - interval '1 minute',
-       handle_auth_time = now() - interval '1 hour'
+       handle_auth_time = now() - interval '1 hour', handle_amr = '{oauth}'
      WHERE id = $1`,
     [sessionId, sha256(handleValue)]
   );

@@ -1414,6 +1414,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
       const guidedFlowId =
         guidedFlowIdFromReturn(browserAttempt?.returnPath) ??
         guidedFlowIdFromReturn(redirectContext.callbackPath);
+      const guidedFailurePath = () => guidedRefusalPath('failed', guidedFlowId);
       const redirectUrlForCode = (
         error: AuthErrorType,
         stepUpMethods?: readonly SignupStepUpMethod[]
@@ -1422,6 +1423,10 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         if (openAiLink?.kind === 'connect' && browserAttempt?.returnPath) {
           return `${browserAttempt.returnPath}?${new URLSearchParams({ openai_error: error })}`;
         }
+        // A guided refusal before its proof exists returns to the move-account page
+        // with the issuer flow, where the user can retry; the generic sign-in
+        // redirect only carries a nested callback path and would lose the flow.
+        if (movingAccount && !isAccountLinking) return guidedFailurePath();
         const redirectUrl = new URL(
           authFailureRedirectUrl(error, Boolean(isAccountLinking), stepUpMethods),
           'http://localhost'
@@ -1655,7 +1660,9 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
           const attempt = browserAttempt;
           if (attempt === undefined || (!attempt.original && !attempt.savedStart)) {
             refuse('legacy_authority_unavailable');
-            return `${SSO_SIGNIN_PATH}?error=SIGN-IN-UNFINISHED`;
+            return movingAccount
+              ? guidedFailurePath()
+              : `${SSO_SIGNIN_PATH}?error=SIGN-IN-UNFINISHED`;
           }
           let captchaGuid: string | null = null;
           if (!isFakeLogin && !isEmailAuth && account.provider !== 'workos') {
@@ -1729,7 +1736,9 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
             : null;
           if (continuation === null) {
             refuse('legacy_authority_unavailable');
-            return `${SSO_SIGNIN_PATH}?error=SIGN-IN-UNFINISHED`;
+            return movingAccount
+              ? guidedFailurePath()
+              : `${SSO_SIGNIN_PATH}?error=SIGN-IN-UNFINISHED`;
           }
           decision = { outcome: 'deferred' };
           return continuation;

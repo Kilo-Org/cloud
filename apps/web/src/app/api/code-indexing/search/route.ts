@@ -7,7 +7,7 @@ import {
   isCodeIndexingEnabled,
 } from '@/lib/code-indexing/availability.server';
 import { codeIndexingUtsRoute } from '@/lib/code-indexing/uts';
-import { CodebaseIndexingSearchRequestSchema } from '@/routers/code-indexing/code-indexing-router';
+import * as z from 'zod';
 
 export async function POST(request: NextRequest) {
   if (!isCodeIndexingEnabled()) {
@@ -22,16 +22,21 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const input = CodebaseIndexingSearchRequestSchema.safeParse(body);
-  if (!input.success) {
-    const message = input.error.issues
-      .map(issue => `${issue.path.join('.')}: ${issue.message}`)
-      .join(', ');
-    return NextResponse.json({ error: 'Validation failed', message }, { status: 400 });
-  }
+  // Only the organization is read here, to bind a UTS token before the handler runs. The tRPC
+  // procedure keeps validating the whole body, so the legacy path's answers stay unchanged.
+  const organizationId = z
+    .uuid()
+    .nullable()
+    .optional()
+    .safeParse(
+      typeof body === 'object' && body !== null && 'organizationId' in body
+        ? body.organizationId
+        : undefined
+    );
   return handleTRPCRequest(
     request,
-    async caller => caller.codeIndexing.search(input.data),
-    codeIndexingUtsRoute('search', input.data.organizationId)
+    // Targeted cast: body is untrusted JSON input, tRPC validates shape.
+    async caller => caller.codeIndexing.search(body as never),
+    codeIndexingUtsRoute('search', organizationId.success ? organizationId.data : null)
   );
 }

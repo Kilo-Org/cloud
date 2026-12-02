@@ -33,7 +33,7 @@ type UploadResult = {
 };
 
 type AuthConfig = {
-  tokens: { upsert: string; manifest: string; search: string };
+  tokens: { enabled: string; manifest: string; search: string; upsert: string; delete: string };
   baseUrl: string;
   organizationId: string | null;
 };
@@ -90,16 +90,50 @@ function getAuthConfig(target: string): AuthConfig {
   const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || 'http://127.0.0.1:3000';
   if (!isLocalOrigin(baseUrl)) throw new Error('Managed indexing smoke requires a local Web origin');
   const organizationId = target === 'personal' ? null : z.uuid().parse(target).toLowerCase();
-  const upsert = fixtureToken('INDEXING_FIXTURE_UPSERT_TOKEN', KILO_API_INDEXING_SCOPES.upsert, organizationId);
-  const manifest = fixtureToken('INDEXING_FIXTURE_MANIFEST_TOKEN', KILO_API_INDEXING_SCOPES.manifest, organizationId);
-  const search = fixtureToken('INDEXING_FIXTURE_SEARCH_TOKEN', KILO_API_INDEXING_SCOPES.search, organizationId);
-  if (upsert.subject !== manifest.subject || upsert.subject !== search.subject) {
+  const enabled = fixtureToken(
+    'INDEXING_FIXTURE_ENABLED_TOKEN',
+    KILO_API_INDEXING_SCOPES.enabled,
+    organizationId
+  );
+  const manifest = fixtureToken(
+    'INDEXING_FIXTURE_MANIFEST_TOKEN',
+    KILO_API_INDEXING_SCOPES.manifest,
+    organizationId
+  );
+  const search = fixtureToken(
+    'INDEXING_FIXTURE_SEARCH_TOKEN',
+    KILO_API_INDEXING_SCOPES.search,
+    organizationId
+  );
+  const upsert = fixtureToken(
+    'INDEXING_FIXTURE_UPSERT_TOKEN',
+    KILO_API_INDEXING_SCOPES.upsert,
+    organizationId
+  );
+  const deletion = fixtureToken(
+    'INDEXING_FIXTURE_DELETE_TOKEN',
+    KILO_API_INDEXING_SCOPES.delete,
+    organizationId
+  );
+  const subject = enabled.subject;
+  if (
+    manifest.subject !== subject ||
+    search.subject !== subject ||
+    upsert.subject !== subject ||
+    deletion.subject !== subject
+  ) {
     throw new Error('Managed indexing fixture credentials must name one account');
   }
   return {
     baseUrl: new URL(baseUrl).origin,
     organizationId,
-    tokens: { upsert: upsert.token, manifest: manifest.token, search: search.token },
+    tokens: {
+      enabled: enabled.token,
+      manifest: manifest.token,
+      search: search.token,
+      upsert: upsert.token,
+      delete: deletion.token,
+    },
   };
 }
 
@@ -182,6 +216,56 @@ async function uploadFile(
       error: error instanceof Error ? error.message : 'Unknown error',
     };
   }
+}
+
+async function fetchEnabled(auth: AuthConfig): Promise<void> {
+  const url = new URL('/api/code-indexing/enabled', auth.baseUrl);
+  if (auth.organizationId) url.searchParams.set('organizationId', auth.organizationId);
+  const response = await fetch(url, {
+    method: 'GET',
+    redirect: 'error',
+    headers: { Authorization: `Bearer ${auth.tokens.enabled}` },
+  });
+  const body: unknown = await response.json().catch(() => null);
+  const enabled =
+    typeof body === 'object' && body !== null && 'enabled' in body ? body.enabled : undefined;
+  if (!response.ok || enabled !== true) {
+    throw new Error(`Managed indexing is not enabled for this index: HTTP ${response.status}`);
+  }
+  console.log('✅ Enabled probe accepted');
+}
+
+async function deleteFiles(
+  auth: AuthConfig,
+  projectId: string,
+  gitBranch: string,
+  filePaths: string[]
+): Promise<void> {
+  const response = await fetch(`${auth.baseUrl}/api/code-indexing/delete`, {
+    method: 'POST',
+    redirect: 'error',
+    headers: {
+      Authorization: `Bearer ${auth.tokens.delete}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      ...(auth.organizationId && { organizationId: auth.organizationId }),
+      projectId,
+      gitBranch,
+      filePaths,
+    }),
+  });
+  const body: unknown = await response.json().catch(() => null);
+  const succeeded =
+    typeof body === 'object' && body !== null && 'success' in body ? body.success : undefined;
+  if (!response.ok || succeeded !== true) {
+    throw new Error(`Delete refused: HTTP ${response.status}`);
+  }
+  const deletedFiles =
+    typeof body === 'object' && body !== null && 'deletedFiles' in body ? body.deletedFiles : 0;
+  console.log(
+    `✅ Delete accepted: ${typeof deletedFiles === 'number' ? deletedFiles : 0} files`
+  );
 }
 
 async function fetchManifest(
@@ -288,7 +372,7 @@ async function indexFiles(
   projectId: string,
   gitBranch: string,
   folderPath: string
-): Promise<void> {
+): Promise<string[]> {
   const { organizationId, baseUrl, tokens } = auth;
   console.log('🚀 Starting code indexing...');
   console.log(`   Organization ID: ${organizationId}`);
@@ -377,10 +461,11 @@ async function indexFiles(
   console.log(`   ⏭️  ${skippedCount} files already indexed (skipped)`);
   console.log('');
 
+  const indexedPaths = allFiles.map(file => relative(process.cwd(), file));
   if (filesToUpload.length === 0) {
     console.log('✅ All files are already indexed!');
     console.log('');
-    return;
+    return indexedPaths;
   }
 
   console.log('📤 Indexing files (up to 10 concurrent requests)...');
@@ -453,6 +538,7 @@ async function indexFiles(
     console.error('');
     console.error('❌ Error fetching manifest:', error instanceof Error ? error.message : error);
   }
+  return indexedPaths;
 }
 
 async function runSearches(
@@ -510,11 +596,14 @@ export async function run(
 
   const gitBranch = DEFAULT_GIT_BRANCH;
 
-  // First, index files
-  await indexFiles(auth, projectId, gitBranch, folderPath);
+  // Every operation, with its own exact scope: enabled, then the index work, then delete.
+  await fetchEnabled(auth);
 
-  // Then, perform searches
+  const indexedPaths = await indexFiles(auth, projectId, gitBranch, folderPath);
+
   await runSearches(auth.organizationId, projectId, auth.baseUrl, auth.tokens.search);
+
+  await deleteFiles(auth, projectId, gitBranch, indexedPaths);
 
   console.log('\n✨ Test complete!');
 }

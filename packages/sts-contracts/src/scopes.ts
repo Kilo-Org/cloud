@@ -29,6 +29,16 @@ export const STS_SECURE_PROXY_FORWARD = {
   scope: 'ai-gateway-secure-proxy:request.forward',
 } as const;
 
+export const STS_BYOK_KMS_CREATE = {
+  audience: 'byok-kms',
+  scope: 'byok-kms:envelope.create',
+} as const;
+
+export const STS_BYOK_KMS_DECRYPT = {
+  audience: 'byok-kms',
+  scope: 'byok-kms:envelope.decrypt',
+} as const;
+
 /** A publisher (the AI Gateway or the web app) sends usage to Usage Ingest's publisher routes. */
 export const STS_USAGE_PUBLISH = {
   audience: 'usage-ingest',
@@ -853,6 +863,9 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
     ],
   },
   [STS_SECURE_PROXY_FORWARD.audience]: { scopes: [STS_SECURE_PROXY_FORWARD.scope] },
+  [STS_BYOK_KMS_CREATE.audience]: {
+    scopes: [STS_BYOK_KMS_CREATE.scope, STS_BYOK_KMS_DECRYPT.scope],
+  },
   o11y: {
     scopes: [
       STS_O11Y_API_METRICS_WRITE.scope,

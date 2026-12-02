@@ -69,11 +69,14 @@ export async function handleAccountImportBatch(
 
     const response = await bulk.withBatch(signal, async connectedSubjects => {
       const results: AccountImportBatchAnswer['results'] = [];
-      // Each call autocommits independently and runs the same guarded SQL as single bulk import.
+      // Each call checks and consumes its admission in its own import transaction.
       // A request-wide failure has no receipt: replay only this batch, by its original app ids.
-      for (const account of parsed.data.accounts) {
+      for (const { enrollment, ...account } of parsed.data.accounts) {
         signal.throwIfAborted();
-        const result = await runAccountImport(connectedSubjects, account, workload);
+        const result = await runAccountImport(connectedSubjects, account, workload, {
+          enrollment,
+          requireEnrollment: true,
+        });
         if (result.outcome === 'not_ready') return notReady();
         if (result.outcome === 'unavailable' || result.outcome === 'invalid_request') {
           return unavailable();

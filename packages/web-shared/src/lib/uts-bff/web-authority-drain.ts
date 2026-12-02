@@ -38,7 +38,7 @@ const claimedRow = z.object({
 });
 type ClaimedRow = z.output<typeof claimedRow>;
 type Delivery =
-  | { state: 'done' }
+  | { state: 'done'; exactSso?: true }
   | { state: 'dead'; reason: string }
   | {
       state: 'retry';
@@ -133,6 +133,12 @@ export function createWebAuthoritySender({
         answer.outcome !== 'retry_later' &&
         answer.outcome !== 'refused'
       ) {
+        if (kind === 'sso-organization') {
+          return 'exact' in answer && answer.exact === true &&
+            'operation_id' in answer && answer.operation_id === operation_id
+            ? { state: 'done', exactSso: true }
+            : { state: 'retry', retryAfter };
+        }
         return kind === 'membership' && answer.outcome === 'no_subject'
           ? { state: 'dead', reason: 'membership_reconciliation_required' }
           : { state: 'done' };
@@ -451,7 +457,7 @@ export async function drainWebAuthority({
     rows.map(async row => {
       const prepared = await materializeSso(row, leaseId, lookupSso);
       const result = 'state' in prepared ? prepared : await send(prepared);
-      if (result.state === 'done' && row.kind === 'sso-organization' && !('state' in prepared)) {
+      if (result.state === 'done' && result.exactSso && row.kind === 'sso-organization' && !('state' in prepared)) {
         const policy = ssoBody.safeParse(prepared.body).data;
         if (policy) {
           counts[await settleSsoDelivered(row, leaseId, policy)]++;

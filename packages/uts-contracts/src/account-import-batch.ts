@@ -1,15 +1,18 @@
 import { z } from 'zod';
 import { AccountImportAnswerSchema, AccountImportRequestSchema } from './subjects';
+import { EnrolledAccountImportRequestSchema } from './authority-enrollment';
 
 export const UTS_ACCOUNT_IMPORT_BATCH_PATH = '/internal/accounts/import-batch';
 export const ACCOUNT_IMPORT_BATCH_MAX_ACCOUNTS = 50;
 export const ACCOUNT_IMPORT_BATCH_MAX_BYTES = 512 * 1024;
 
+const boundedAccounts = z.custom<unknown[]>(
+  value => Array.isArray(value) && value.length > 0 && value.length <= ACCOUNT_IMPORT_BATCH_MAX_ACCOUNTS
+);
+
 export const AccountImportBatchRequestSchema = z.strictObject({
-  accounts: z
-    .array(AccountImportRequestSchema)
-    .min(1)
-    .max(ACCOUNT_IMPORT_BATCH_MAX_ACCOUNTS)
+  accounts: boundedAccounts
+    .pipe(z.array(EnrolledAccountImportRequestSchema))
     .refine(
       rows => new Set(rows.map(row => row.app_user_id)).size === rows.length,
       'each app user id once'

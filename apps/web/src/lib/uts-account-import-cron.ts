@@ -3,6 +3,7 @@ import { isCronAuthorizationValid } from '@/lib/cron-auth';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type { UtsImportConfig } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { runUtsBulkImport } from '@kilocode/web-shared/lib/uts-bff/account-import-bulk';
+import { readUtsBulkRun } from '@kilocode/web-shared/lib/uts-bff/account-import-bulk-state';
 import type { UtsBulkSend } from '@kilocode/web-shared/lib/uts-bff/account-import-bulk-transport';
 import {
   drainUtsAccounts,
@@ -49,8 +50,10 @@ export function createUtsAccountImportCron({
     const deadline = AbortSignal.timeout(45_000);
     try {
       if (bulk !== undefined) {
-        const allowed = bulk.mode === 'dry-run' || (await authorityReady(deadline));
-        if (bulk.mode === 'all') metadata.drain_authority_ready = allowed;
+        const active = !deadline.aborted && (await readUtsBulkRun(bulk)) !== null;
+        metadata.batch_active = active;
+        const allowed = active && (bulk.mode === 'dry-run' || (await authorityReady(deadline)));
+        if (bulk.mode === 'all' && active) metadata.drain_authority_ready = allowed;
         if (allowed) {
           const result = await runUtsBulkImport(bulk, sendBulk, deadline);
           metadata.batch_active = result.active;

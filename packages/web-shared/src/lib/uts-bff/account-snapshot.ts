@@ -1,13 +1,7 @@
 import 'server-only';
 import { createHash } from 'node:crypto';
 import { and, eq, gt, gte, lt, sql } from 'drizzle-orm';
-import {
-  kilocode_users,
-  passkey_credentials,
-  user_auth_provider,
-  uts_auth_import_handoffs as proofHolds,
-  uts_mailbox_proof_corrections as proofCorrections,
-} from '@kilocode/db/schema';
+import { kilocode_users, passkey_credentials } from '@kilocode/db/schema';
 import {
   isSoftDeletedBlockedReason,
   isDeletionInProgressBlockedReason,
@@ -30,7 +24,17 @@ import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config'
 import { OPENAI_ISSUER } from '@kilocode/web-shared/lib/auth/openai/config';
 import { verifiedProviderEmail } from '@kilocode/web-shared/lib/user/verified-provider-email';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { readWebAuthorityAdmission, webAuthorityAdmissionEnabled } from './web-authority-admission';
+import {
+  readProofFences,
+  readWebAuthorityAdmission,
+  readMethods,
+  groupByAccount,
+  mailboxProofFingerprint,
+  MAX_IDENTITIES,
+  type ImportAuthorityFence,
+  type SnapshotMethod,
+  webAuthorityAdmissionEnabled,
+} from './web-authority-admission';
 import { webAuthorityEnabled } from './web-authority-outbox';
 import {
   isContinuityProvider,
@@ -89,7 +93,7 @@ export type AccountSnapshotRefusal =
     };
 
 export type AccountSnapshotResult =
-  | { outcome: 'snapshot'; snapshot: AccountImportRequest }
+  | { outcome: 'snapshot'; snapshot: AccountImportRequest; fence?: ImportAuthorityFence }
   | AccountSnapshotRefusal;
 type SnapshotRead = AccountSnapshotResult | { outcome: 'needs_registration' };
 type SnapshotEntry = { id: string; source: AccountSnapshotResult };
@@ -97,7 +101,6 @@ type SnapshotPhase = { phase: 'ready'; entries: SnapshotEntry[] } | { phase: 'ne
 type SnapshotMode = 'manual' | 'bulk';
 
 export const UTS_ACCOUNT_SNAPSHOT_PAGE_SIZE = 500;
-const MAX_IDENTITIES = 32;
 const MAX_PASSKEYS = 16;
 const snapshotTransaction = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
 
@@ -110,15 +113,6 @@ const userColumns = {
   account_deletion_requested_at: kilocode_users.account_deletion_requested_at,
 };
 type SnapshotUser = Pick<typeof kilocode_users.$inferSelect, keyof typeof userColumns>;
-const methodColumns = {
-  provider: user_auth_provider.provider,
-  provider_account_id: user_auth_provider.provider_account_id,
-  email: user_auth_provider.email,
-  hosted_domain: user_auth_provider.hosted_domain,
-  created_at: user_auth_provider.created_at,
-  uts_import_proof: user_auth_provider.uts_import_proof,
-};
-type SnapshotMethod = Pick<typeof user_auth_provider.$inferSelect, keyof typeof methodColumns>;
 const passkeyColumns = {
   credential_id: passkey_credentials.credential_id,
   public_key: passkey_credentials.public_key,
@@ -278,51 +272,9 @@ function availabilityRefusal(
   return undefined;
 }
 
-function groupByAccount<Row extends { userId: string }>(rows: Row[]): Map<string, Row[]> {
-  const groups = new Map<string, Row[]>();
-  for (const row of rows) {
-    const group = groups.get(row.userId);
-    if (group) group.push(row);
-    else groups.set(row.userId, [row]);
-  }
-  return groups;
-}
-
 // LIMIT within the lateral join bounds work and returned rows per account even on overflow.
 // The equality correlates to the kilo_user_id index, rather than ranking all matching rows.
 const candidateId = sql<string>`candidate.id`;
-const receiptIsUsable = sql`${proofHolds.cancelled} = false and ${proofHolds.receipt_at} is not null`;
-
-async function readProofFences(tx: DrizzleTransaction, ids: string[]) {
-  const correction = tx
-    .select({ id: proofCorrections.user_id })
-    .from(proofCorrections)
-    .where(eq(proofCorrections.user_id, candidateId))
-    .limit(1)
-    .as('correction');
-  const pending = tx
-    .select({ id: proofHolds.user_id })
-    .from(proofHolds)
-    .where(
-      and(
-        eq(proofHolds.user_id, candidateId),
-        receiptIsUsable,
-        sql`${proofHolds.hold_until} > now()`
-      )
-    )
-    .limit(1)
-    .as('pending');
-  const rows = await tx
-    .select({
-      id: candidateId,
-      correction: sql<boolean>`${correction.id} is not null`,
-      pending: sql<boolean>`${pending.id} is not null`,
-    })
-    .from(sql`unnest(${sql.param(ids)}::text[]) as candidate(id)`)
-    .leftJoinLateral(correction, sql`true`)
-    .leftJoinLateral(pending, sql`true`);
-  return new Map(rows.map(row => [row.id, row]));
-}
 
 function snapshotContinuity(registration?: AccountImportContinuityRead): ContinuityContext {
   const context = continuityContextFromEnv(process.env, {
@@ -339,37 +291,6 @@ function registrationUnavailable(retryAfterMs: number): AccountSnapshotRefusal {
     reason: 'uts_registration_unavailable',
     retryAfterMs,
   };
-}
-
-async function readMethods(tx: DrizzleTransaction, ids: string[]) {
-  const method = tx
-    .select(methodColumns)
-    .from(user_auth_provider)
-    .where(eq(user_auth_provider.kilo_user_id, candidateId))
-    .limit(MAX_IDENTITIES + 1)
-    .as('account_method');
-  return groupByAccount(
-    await tx
-      .select({
-        userId: candidateId,
-        provider: method.provider,
-        provider_account_id: method.provider_account_id,
-        email: method.email,
-        hosted_domain: method.hosted_domain,
-        created_at: method.created_at,
-        uts_import_proof: method.uts_import_proof,
-        latestReceiptAt: sql<string | null>`(
-          select ${proofHolds.receipt_at}::text from ${proofHolds}
-          where ${proofHolds.user_id} = ${candidateId}
-            and ${proofHolds.receipt_provider} = "account_method"."provider"
-            and ${proofHolds.receipt_method} = "account_method"."provider_account_id"
-            and ${receiptIsUsable}
-          order by ${proofHolds.receipt_at} desc nulls last limit 1
-        )`,
-      })
-      .from(sql`unnest(${sql.param(ids)}::text[]) as candidate(id)`)
-      .innerJoinLateral(method, sql`true`)
-  );
 }
 
 async function readPasskeys(tx: DrizzleTransaction, ids: string[]) {
@@ -475,10 +396,10 @@ async function readSnapshotUsers(
       results.set(user.id, { outcome: 'no_available_account', reason: 'account_deleted' });
       continue;
     }
-    if (held && (authority?.enrolled !== true || authority.pending)) {
+    if (held && (!authority?.epoch || authority.pending)) {
       results.set(user.id, {
         outcome: 'unsupported_snapshot',
-        reason: authority?.enrolled ? 'authority_work_pending' : 'authority_not_enrolled',
+        reason: authority?.epoch ? 'authority_work_pending' : 'authority_not_enrolled',
       });
       continue;
     }
@@ -608,6 +529,16 @@ async function readSnapshotUsers(
         throw new Error('Missing continuity qualification');
       }
     }
+    const epoch = knownVersions?.get(user.id)?.epoch;
+    if (held && epoch && result.outcome === 'snapshot') {
+      result.fence = {
+        subject: user.id,
+        version: result.snapshot.source_version,
+        email: primaryEmail,
+        epoch,
+        proofFingerprint: mailboxProofFingerprint(methodsById.get(user.id) ?? []),
+      };
+    }
     results.set(user.id, result);
   }
   return results;
@@ -697,14 +628,16 @@ export async function loadUtsAccountSnapshots(
   ids: readonly string[],
   mode: SnapshotMode = 'bulk',
   readContinuity: UtsImportContinuityReader = createUtsImportContinuityReader()
-): Promise<Map<string, AccountSnapshotResult>> {
-  let rows = await db.transaction(tx => readSnapshotMapByIds(tx, ids, mode), snapshotTransaction);
+) {
+  const read = (registration?: AccountImportContinuityRead) =>
+    db.transaction(async tx => {
+      const preparedAt = performance.now();
+      const rows = await readSnapshotMapByIds(tx, ids, mode, registration);
+      return { rows, preparedAt };
+    }, snapshotTransaction);
+  let { rows, preparedAt } = await read();
   if ([...rows.values()].some(source => source.outcome === 'needs_registration')) {
-    const registration = await readContinuity();
-    rows = await db.transaction(
-      tx => readSnapshotMapByIds(tx, ids, mode, registration),
-      snapshotTransaction
-    );
+    ({ rows, preparedAt } = await read(await readContinuity()));
   }
   const result = new Map<string, AccountSnapshotResult>();
   for (const [id, source] of rows) {
@@ -712,7 +645,7 @@ export async function loadUtsAccountSnapshots(
       throw new Error('Missing continuity qualification');
     result.set(id, source);
   }
-  return result;
+  return { rows: result, preparedAt };
 }
 
 export async function loadUtsAccountSnapshot(
@@ -720,7 +653,6 @@ export async function loadUtsAccountSnapshot(
   mode: SnapshotMode = 'manual',
   readContinuity?: UtsImportContinuityReader
 ): Promise<AccountSnapshotResult> {
-  return (
-    (await loadUtsAccountSnapshots([userId], mode, readContinuity)).get(userId) ?? accountMissing
-  );
+  const { rows } = await loadUtsAccountSnapshots([userId], mode, readContinuity);
+  return rows.get(userId) ?? accountMissing;
 }

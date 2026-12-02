@@ -65,6 +65,17 @@ export async function lockSsoDomainAuthorities(
   }
 }
 
+/** A bulk reader must not queue behind a writer while holding the global dispatch permit. */
+export async function tryLockSsoDomainAuthorities(tx: DrizzleTransaction, domains: ReadonlySet<string>) {
+  const keys = [...new Set(Array.from(domains, ssoDomainAuthorityLockKey))].filter(key => key !== null);
+  if (keys.length === 0) return true;
+  const { rows: [locks] } = await tx.execute<{ acquired: boolean }>(sql`
+    SELECT bool_and(pg_try_advisory_xact_lock_shared(hashtextextended(key, 0))) AS acquired
+    FROM unnest(${sql.param(keys)}::text[]) AS locks(key)
+  `);
+  return locks.acquired;
+}
+
 // Hierarchy writers take these keys before billing agreements, organization rows or domain keys.
 export async function lockOrganizationHierarchyMutations(
   tx: DrizzleTransaction,

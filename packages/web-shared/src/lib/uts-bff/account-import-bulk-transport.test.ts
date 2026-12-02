@@ -1,4 +1,5 @@
 import { ACCOUNT_IMPORT_BATCH_MAX_BYTES } from '@kilocode/uts-contracts';
+import { randomUUID } from 'node:crypto';
 import { createUtsBulkImportTransport } from './account-import-bulk-transport';
 
 const issuer = 'http://127.0.0.1:1';
@@ -67,4 +68,20 @@ it('reports an HTTP status and its requested cooldown separately from a lost rec
     status: 503,
     retryAfterMs: 120_000,
   });
+});
+
+it('does not dispatch snapshots if an admission receipt names different evidence', async () => {
+  const admissions = accounts.map(({ app_user_id }) => ({
+    epoch: randomUUID(), subject: app_user_id, sourceVersion: 1, snapshotDigest: 'a'.repeat(64),
+  }));
+  const fetchImpl = jest.fn(async () => Response.json({
+    results: admissions.map(ref => ({ ...ref, snapshotDigest: 'b'.repeat(64), outcome: 'admitted' })),
+  }));
+  const beforeStart = jest.fn(allowed);
+  const send = createUtsBulkImportTransport({ issuer, mint: async () => 'fixture', fetchImpl });
+  expect(await send({ ...wire, admissions }, beforeStart, deadline)).toMatchObject({
+    kind: 'unavailable', reason: 'invalid_receipt',
+  });
+  expect(beforeStart).not.toHaveBeenCalled();
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
 });

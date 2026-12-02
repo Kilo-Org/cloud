@@ -11,8 +11,13 @@ import {
 } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import type { UtsBulkImportRun } from './account-import-config';
-import type { UtsImportSettlement } from './account-import-outbox';
-import { holdsMatchImportVersions, webAuthorityAdmissionEnabled } from './web-authority-admission';
+import { reconcileUtsImport, type UtsImportSettlement } from './account-import-outbox';
+import {
+  holdsMatchImportVersions,
+  type ImportAuthorityFence,
+  readLockedImportVersions,
+  webAuthorityAdmissionEnabled,
+} from './web-authority-admission';
 
 const clock = sql`clock_timestamp()`;
 const leaseWindow = sql`interval '75 seconds'`;
@@ -274,7 +279,7 @@ export async function reserveUtsBulkDispatch(
   owner: UtsBulkOwner,
   run: UtsBulkRunFence,
   claims: readonly UtsBulkClaim[],
-  authorityVersions?: readonly { subject: string; version: number }[]
+  authorityVersions?: readonly (ImportAuthorityFence | undefined)[]
 ): Promise<UtsBulkPermit> {
   if (
     run.mode !== 'all' ||
@@ -321,7 +326,7 @@ export async function reserveUtsBulkDispatch(
       webAuthorityAdmissionEnabled() &&
       (!authorityVersions ||
         authorityVersions.length !== claims.length ||
-        !authorityVersions.every((item, index) => item.subject === claims[index].userId) ||
+        !authorityVersions.every((item, index): item is ImportAuthorityFence => item?.subject === claims[index].userId) ||
         !(await holdsMatchImportVersions(tx, authorityVersions)))
     )
       return { kind: 'stopped' };
@@ -353,12 +358,20 @@ export async function settleUtsBulkAccounts(
   if (decisions.length === 0) return [];
   return db.transaction(async tx => {
     if (!(await lockUtsBulkOwner(tx, owner))) return [];
+    const versioned = decisions.filter(({ settlement }) =>
+      settlement.status === 'completed' && settlement.sourceVersion !== undefined
+    );
+    const current = versioned.length === 0 ? undefined : await readLockedImportVersions(tx, versioned.map(({ claim }) => claim.userId));
     const values = sql.join(
       decisions.map(
-        ({ claim, settlement }) => sql`(
+        ({ claim, settlement: decision }) => {
+          const settlement = decision.status === 'completed' && decision.sourceVersion !== undefined &&
+            (current?.get(claim.userId) ?? 0) > decision.sourceVersion ? reconcileUtsImport : decision;
+          return sql`(
       ${claim.subjectKey}::text, ${claim.userId}::text, ${claim.claimId}::uuid, ${claim.attempts}::integer,
       ${settlement.status}::text, ${settlement.reason}::text, ${settlement.status === 'pending' ? settlement.retryMs : 0}::double precision
-    )`
+    )`;
+        }
       ),
       sql`, `
     );

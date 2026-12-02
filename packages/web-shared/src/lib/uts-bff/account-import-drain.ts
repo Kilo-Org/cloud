@@ -38,12 +38,13 @@ type Decision = {
 
 function decideDelivery(
   { result, status, retryAfterMs }: AccountImportDelivery,
-  backoff: number
+  backoff: number,
+  sourceVersion: number
 ): Decision {
   switch (result.outcome) {
     case 'imported':
     case 'already_imported':
-      return { settlement: { status: 'completed', reason: result.outcome } };
+      return { settlement: { status: 'completed', reason: result.outcome, sourceVersion } };
     case 'retry_later':
       return {
         settlement: {
@@ -140,8 +141,6 @@ export async function drainUtsAccounts(
         } else if (source.outcome !== 'snapshot') {
           decision =
             source.reason === 'sso_policy_misconfigured' ||
-            source.reason === 'authority_not_enrolled' ||
-            source.reason === 'authority_work_pending' ||
             isDeferredUtsImportSource(source.reason)
               ? {
                   settlement: { status: 'pending', reason: source.reason, retryMs: backoff },
@@ -153,20 +152,17 @@ export async function drainUtsAccounts(
                 };
         } else if (deadline.aborted) {
           decision = { settlement: { status: 'pending', reason: 'work_budget', retryMs: 0 } };
-        } else if (
-          webAuthorityAdmissionEnabled() &&
-          !(await db.transaction(tx =>
-            holdsMatchImportVersions(tx, [
-              { subject: claim.userId, version: source.snapshot.source_version },
-            ])
-          ))
-        ) {
-          decision = {
-            settlement: { status: 'pending', reason: 'authority_work_pending', retryMs: backoff },
-            refusal: 'authority_work_pending',
-          };
         } else {
-          decision = decideDelivery(await send(source.snapshot, deadline), backoff);
+          const { fence, snapshot } = source;
+          if (webAuthorityAdmissionEnabled() &&
+            (!fence || !(await db.transaction(tx => holdsMatchImportVersions(tx, [fence]))))) {
+            decision = {
+              settlement: { status: 'pending', reason: 'authority_work_pending', retryMs: backoff },
+              refusal: 'authority_work_pending',
+            };
+          } else {
+            decision = decideDelivery(await send(snapshot, deadline), backoff, snapshot.source_version);
+          }
         }
 
         const cooldownMs = decision.pauseMs ?? UTS_IMPORT_SPACING_MS;

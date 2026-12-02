@@ -16,7 +16,9 @@ export type DeferredUtsImportSource =
   | 'account_deletion_requested'
   | 'mailbox_proof_pending'
   | 'mailbox_proof_correction_pending'
-  | 'mailbox_proof_refresh_required';
+  | 'mailbox_proof_refresh_required'
+  | 'authority_not_enrolled'
+  | 'authority_work_pending';
 
 export function isDeferredUtsImportSource(
   reason: SourceRefusal
@@ -25,6 +27,8 @@ export function isDeferredUtsImportSource(
     reason === 'account_deletion_requested' ||
     reason === 'mailbox_proof_pending' ||
     reason === 'mailbox_proof_correction_pending' ||
-    reason === 'mailbox_proof_refresh_required'
+    reason === 'mailbox_proof_refresh_required' ||
+    reason === 'authority_not_enrolled' ||
+    reason === 'authority_work_pending'
   );
 }

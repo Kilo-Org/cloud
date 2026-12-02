@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { STS_ISSUERS, serviceSubject } from '@kilocode/sts-contracts';
 import {
   ACCOUNT_IMPORT_BATCH_MAX_BYTES,
+  accountImportSnapshotDigest,
+  type AccountImportEnrollment,
   type AccountImportRequest,
   type AuthorityHoldReference,
   type CredentialRemovalRequest,
@@ -19,7 +21,7 @@ import { IdentityStore } from '../../src/db/client';
 import type { Env, UtsConfig } from '../../src/env';
 import { deployedStsCallers, resetStsCallerVerifier } from '../../src/sts-callers';
 import { BULK_HEARTBEAT_PATH, bulkReadinessDeps } from '../../src/subjects/bulk-readiness';
-import { importContinuityFor } from '../../src/subjects/import-continuity';
+import { importContinuityFor, type ImportContinuity } from '../../src/subjects/import-continuity';
 import { handleInternalRequest, type InternalDeps } from '../../src/subjects/routes';
 import { identityStoreSubjects } from '../../src/subjects/store';
 import { TestDatabase } from './harness';
@@ -48,6 +50,9 @@ const context: ExecutionContext = {
 };
 const kid = 'batch-fixture';
 let privateKey: CryptoKey;
+const epoch = randomUUID();
+let env: Env;
+let continuity: ImportContinuity;
 let db: TestDatabase;
 let owner: pg.Client;
 let observer: pg.Client;
@@ -59,7 +64,7 @@ beforeAll(async () => {
   observer = await db.connectAsOwner();
   const appUrl = new URL(db.url('uts_app_a'));
   appUrl.searchParams.set('application_name', 'd182-batch-fixture');
-  const env = {
+  env = {
     IDENTITY_STORE: { connectionString: appUrl.href },
     UTS_AUTHORITY_SYNC_MODE: 'on',
     UTS_CREDENTIAL_REMOVAL_SYNC_MODE: 'on',
@@ -70,7 +75,7 @@ beforeAll(async () => {
     UTS_ACCOUNT_IMPORT_BATCH_RECEIVER: 'on',
     UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS: 'openai',
   } as Env;
-  const continuity = importContinuityFor(env, config, async () => {
+  continuity = importContinuityFor(env, config, async () => {
     throw new Error('fixture has no portable production provider registration');
   });
   const bulk = bulkReadinessDeps(env, config, context, continuity);
@@ -168,9 +173,36 @@ async function pulse() {
   ).toMatchObject({ status: 200, body: { outcome: 'ready' } });
 }
 
-async function batch(accounts: AccountImportRequest[], signal?: AbortSignal) {
+type BatchFixtureAccount = AccountImportRequest & { enrollment?: AccountImportEnrollment };
+
+async function admitted(accounts: AccountImportRequest[]) {
+  const enrolled = await Promise.all(accounts.map(async account => ({
+    ...account,
+    enrollment: { epoch, snapshotDigest: await accountImportSnapshotDigest(account) },
+  })));
+  // Seed the receiver's exact reservation at the import boundary. Admission and finalization
+  // are exercised separately; this fixture can apply races after the reservation commits.
+  await observer.query(`
+    INSERT INTO uts.web_authority_import_admissions(environment, subject, epoch, source_version,
+      request_id, receipt_digest, snapshot_digest, expires_at)
+    SELECT $1, item.subject, $2, item.version, $3, decode($4, 'hex'), decode(item.digest, 'hex'),
+      clock_timestamp() + interval '15 seconds'
+    FROM jsonb_to_recordset($5) AS item(subject text, version bigint, digest text)
+    ON CONFLICT (environment, subject) DO UPDATE SET source_version = excluded.source_version,
+      snapshot_digest = excluded.snapshot_digest, expires_at = excluded.expires_at
+  `, [environment, epoch, randomUUID(), 'a'.repeat(64), JSON.stringify(enrolled.map(account => ({
+    subject: account.app_user_id, version: account.source_version, digest: account.enrollment.snapshotDigest,
+  })))]);
+  return enrolled;
+}
+
+async function batch(accounts: BatchFixtureAccount[], signal?: AbortSignal) {
+  const bulk = bulkReadinessDeps({ ...env,
+    UTS_AUTHORITY_ENROLLMENT_COHORT: JSON.stringify({ epoch, subjects: accounts.map(account => account.app_user_id) }),
+  }, config, context, continuity);
   return route(
-    await signedBody(path, JSON.stringify({ accounts }), UTS_ACCOUNT_IMPORT_SCOPE, { signal })
+    await signedBody(path, JSON.stringify({ accounts }), UTS_ACCOUNT_IMPORT_SCOPE, { signal }),
+    { ...deps, bulk }
   );
 }
 
@@ -256,8 +288,37 @@ it('requires a scoped Web signature, current mailbox/heartbeat qualification and
   ).toBe(413);
   expect(await present([item])).toEqual([]);
   const exactly = body.padEnd(ACCOUNT_IMPORT_BATCH_MAX_BYTES);
-  expect((await route(await signedBody(path, exactly, UTS_ACCOUNT_IMPORT_SCOPE))).status).toBe(200);
-  expect(await present([item])).toEqual([item.app_user_id]);
+  expect(await route(await signedBody(path, exactly, UTS_ACCOUNT_IMPORT_SCOPE))).toMatchObject({
+    status: 200,
+    body: { results: [{ app_user_id: item.app_user_id, outcome: 'refused', error: 'enrollment_not_admitted' }] },
+  });
+  expect(await present([item])).toEqual([]);
+});
+
+it('refuses absent, expired, wrong-epoch, wrong-version and tampered reservations without affecting an admitted sibling', async () => {
+  await pulse();
+  const unreserved = snapshot();
+  const [expired, wrongEpoch, wrongVersion, tampered, fresh] = await admitted(
+    Array.from({ length: 5 }, () => snapshot())
+  );
+  await owner.query('UPDATE uts.web_authority_import_admissions SET expires_at = clock_timestamp() WHERE subject = $1', [expired.app_user_id]);
+  const { enrollment: _, ...wrongVersionSnapshot } = wrongVersion;
+  const changedVersion = { ...wrongVersionSnapshot, source_version: 6 };
+  const accounts = [
+    { ...unreserved, enrollment: { epoch, snapshotDigest: await accountImportSnapshotDigest(unreserved) } },
+    expired,
+    { ...wrongEpoch, enrollment: { ...wrongEpoch.enrollment, epoch: randomUUID() } },
+    { ...changedVersion, enrollment: { epoch, snapshotDigest: await accountImportSnapshotDigest(changedVersion) } },
+    { ...tampered, primary_email: 'different@batch.fixture.invalid' },
+    fresh,
+  ];
+  const reply = await batch(accounts);
+  expect(reply.status).toBe(200);
+  expect(validateAccountImportBatchAnswer(accounts, reply.body)?.results).toEqual([
+    ...accounts.slice(0, -1).map(account => ({ app_user_id: account.app_user_id, outcome: 'refused', error: 'enrollment_not_admitted' })),
+    { app_user_id: fresh.app_user_id, account_id: fresh.app_user_id, outcome: 'imported' },
+  ]);
+  expect(await present(accounts)).toEqual([fresh.app_user_id]);
 });
 
 it('keeps deleted, stale, provider/SSO, and email conflicts per account, and returns existing ids on replay', async () => {
@@ -266,6 +327,8 @@ it('keeps deleted, stale, provider/SSO, and email conflicts per account, and ret
   const sso = snapshot('member@company.batch.fixture.invalid');
   const drift = snapshot(undefined, 'openai');
   const conflict = snapshot(fresh.primary_email);
+  const last = snapshot();
+  const accounts = await admitted([stale, fresh, conflict, deleted, sso, drift, last]);
   const subjects = identityStoreSubjects(new IdentityStore(owner));
   expect(
     await subjects.applyOperation({
@@ -307,8 +370,6 @@ it('keeps deleted, stale, provider/SSO, and email conflicts per account, and ret
     status: 409,
     body: { outcome: 'refused', error: 'provider_continuity_mismatch' },
   });
-  const last = snapshot();
-  const accounts = [stale, fresh, conflict, deleted, sso, drift, last];
   const first = await batch(accounts);
   expect(first.status).toBe(200);
   const receipt = validateAccountImportBatchAnswer(accounts, first.body);
@@ -316,7 +377,7 @@ it('keeps deleted, stale, provider/SSO, and email conflicts per account, and ret
     { app_user_id: stale.app_user_id, outcome: 'refused', error: 'stale' },
     { app_user_id: fresh.app_user_id, outcome: 'imported', account_id: fresh.app_user_id },
     { app_user_id: conflict.app_user_id, outcome: 'refused', error: 'email_taken' },
-    { app_user_id: deleted.app_user_id, outcome: 'refused', error: 'deleted' },
+    { app_user_id: deleted.app_user_id, outcome: 'refused', error: 'enrollment_not_admitted' },
     { app_user_id: sso.app_user_id, outcome: 'refused', error: 'sso_authority_mismatch' },
     { app_user_id: drift.app_user_id, outcome: 'refused', error: 'provider_continuity_mismatch' },
     { app_user_id: last.app_user_id, outcome: 'imported', account_id: last.app_user_id },
@@ -335,6 +396,7 @@ it('preserves an unconfirmed mailbox reservation without importing an email-only
   const original = snapshot();
   const reserved = snapshot();
   const last = snapshot();
+  const accounts = await admitted([original, reserved, last]);
   const subjects = identityStoreSubjects(new IdentityStore(owner));
   expect(
     await subjects.syncPrimaryEmail({
@@ -349,7 +411,7 @@ it('preserves an unconfirmed mailbox reservation without importing an email-only
       revokeEmailAccess: true,
     })
   ).toMatchObject({ outcome: 'no_subject' });
-  const first = await batch([original, reserved, last]);
+  const first = await batch(accounts);
   expect(first).toMatchObject({
     status: 200,
     body: {
@@ -372,7 +434,7 @@ it('preserves an unconfirmed mailbox reservation without importing an email-only
       },
     ],
   };
-  expect(await batch([attempted])).toMatchObject({
+  expect(await batch(await admitted([attempted]))).toMatchObject({
     status: 200,
     body: {
       results: [
@@ -390,6 +452,7 @@ it('preserves an unconfirmed mailbox reservation without importing an email-only
 it('serializes a contested address and still commits the next sibling on the same connection', async () => {
   await pulse();
   const [first, conflict, last] = [snapshot(), snapshot(), snapshot()];
+  const accounts = await admitted([first, conflict, last]);
   const winner = randomUUID();
   await owner.query('BEGIN');
   let pending: Promise<Receipt> | undefined;
@@ -402,7 +465,7 @@ it('serializes a contested address and still commits the next sibling on the sam
       winner,
       conflict.primary_email,
     ]);
-    pending = batch([first, conflict, last]);
+    pending = batch(accounts);
     await waitingForBatch(owner);
     expect(await present([first, conflict, last])).toEqual([first.app_user_id]);
     await owner.query('COMMIT');
@@ -427,7 +490,7 @@ it('serializes a contested address and still commits the next sibling on the sam
 it('observes a hold prepared after the first commit, then refuses the retired proof on replay', async () => {
   await pulse();
   const [first, held, last] = [snapshot(), snapshot(), snapshot()];
-  const accounts = [first, held, last];
+  const accounts = await admitted([first, held, last]);
   const removal: CredentialRemovalRequest = {
     operation_id: randomUUID(),
     actor,
@@ -484,7 +547,8 @@ it('observes a hold prepared after the first commit, then refuses the retired pr
   expect(
     await subjects.authorityHold({ environment, workload, action: 'commit', request: reference })
   ).toMatchObject({ outcome: 'committed' });
-  const replay = await batch([first, { ...held, source_version: 5 }, last]);
+  const [updated] = await admitted([{ ...held, source_version: 5 }]);
+  const replay = await batch([accounts[0], updated, accounts[2]]);
   expect(replay).toMatchObject({
     status: 200,
     body: {
@@ -506,7 +570,7 @@ it.each(['heartbeat', 'abort'] as const)(
   async kind => {
     await pulse();
     const [first, blocked, last] = [snapshot(), snapshot(), snapshot()];
-    const accounts = [first, blocked, last];
+    const accounts = await admitted([first, blocked, last]);
     const controller = new AbortController();
     await owner.query('BEGIN');
     let pending: Promise<Receipt> | undefined;
@@ -545,7 +609,9 @@ it.each(['heartbeat', 'abort'] as const)(
 
 it('commits four concurrent full batches with exact receipts and replays each only by its own ids', async () => {
   await pulse();
-  const groups = Array.from({ length: 4 }, () => Array.from({ length: 50 }, () => snapshot()));
+  const groups = await Promise.all(Array.from({ length: 4 }, () =>
+    admitted(Array.from({ length: 50 }, () => snapshot()))
+  ));
   const responses = await Promise.all(groups.map(accounts => batch(accounts)));
   for (const [index, accounts] of groups.entries()) {
     expect(responses[index].status).toBe(200);

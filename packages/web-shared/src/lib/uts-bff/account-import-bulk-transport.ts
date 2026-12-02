@@ -2,6 +2,8 @@ import 'server-only';
 import {
   ACCOUNT_IMPORT_BATCH_MAX_ACCOUNTS,
   ACCOUNT_IMPORT_BATCH_MAX_BYTES,
+  AuthorityImportAdmissionAnswerSchema,
+  UTS_AUTHORITY_IMPORT_ADMISSION_PATH,
   UTS_ACCOUNT_IMPORT_BATCH_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_INTERNAL_AUDIENCE,
@@ -28,8 +30,19 @@ export type UtsBulkDelivery =
       retryAfterMs: number;
     };
 
+export type UtsBulkAdmission = {
+  epoch: string;
+  subject: string;
+  sourceVersion: number;
+  snapshotDigest: string;
+};
+
 export type UtsBulkSend = (
-  request: { body: string; accounts: ReadonlyArray<{ app_user_id: string }> },
+  request: {
+    body: string;
+    accounts: ReadonlyArray<{ app_user_id: string }>;
+    admissions?: readonly UtsBulkAdmission[];
+  },
   beforeStart: (deadline: AbortSignal) => Promise<number | null>,
   deadline: AbortSignal
 ) => Promise<UtsBulkDelivery>;
@@ -83,7 +96,8 @@ export function createUtsBulkImportTransport({
   fetchImpl?: typeof fetch;
 }): UtsBulkSend {
   const url = new URL(UTS_ACCOUNT_IMPORT_BATCH_PATH, issuer);
-  return async ({ body, accounts }, beforeStart, budget) => {
+  const admissionUrl = new URL(UTS_AUTHORITY_IMPORT_ADMISSION_PATH, issuer);
+  return async ({ body, accounts, admissions }, beforeStart, budget) => {
     if (
       accounts.length === 0 ||
       accounts.length > ACCOUNT_IMPORT_BATCH_MAX_ACCOUNTS ||
@@ -113,11 +127,40 @@ export function createUtsBulkImportTransport({
       mintDeadline.removeEventListener('abort', onAbort);
     }
 
+    const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+    if (admissions?.length) {
+      const signal = AbortSignal.any([budget, AbortSignal.timeout(HTTP_BUDGET_MS)]);
+      try {
+        const response = await fetchImpl(admissionUrl, {
+          method: 'POST', headers, body: JSON.stringify({ admissions }), redirect: 'error', signal,
+        });
+        const status = response.status;
+        const delay = retryAfterMs(response.headers.get('Retry-After'));
+        if (status !== 200) {
+          void response.body?.cancel().catch(() => undefined);
+          return { kind: 'unavailable', reason: 'http_status', status, retryAfterMs: delay };
+        }
+        const receipt = AuthorityImportAdmissionAnswerSchema.safeParse(await readReply(response)).data;
+        if (receipt?.results.length !== admissions.length || !receipt.results.every((result, index) => {
+          const ref = admissions[index];
+          return result.epoch === ref.epoch && result.subject === ref.subject &&
+            result.sourceVersion === ref.sourceVersion && result.snapshotDigest === ref.snapshotDigest;
+        })) {
+          return { kind: 'unavailable', reason: 'invalid_receipt', status, retryAfterMs: delay };
+        }
+      } catch (error) {
+        const reason = !signal.aborted || error !== signal.reason
+          ? 'transport_error'
+          : budget.aborted && signal.reason === budget.reason ? 'work_budget' : 'http_timeout';
+        return { kind: 'unavailable', reason, status: null, retryAfterMs: 0 };
+      }
+    }
+
     // Gate exceptions deliberately propagate (they are database failures, not receiver errors).
     // No other awaited preparation may go between this last check and fetch.
     const request = {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      headers,
       body,
       redirect: 'error' as const,
     };

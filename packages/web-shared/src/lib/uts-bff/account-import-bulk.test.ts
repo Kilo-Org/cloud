@@ -1,7 +1,9 @@
 import { createServer, type RequestListener } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import { eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import {
   kilocode_users,
+  organizations,
   user_auth_provider,
   uts_account_import_bulk_activation as activation,
   uts_account_import_bulk_checkpoint as checkpoints,
@@ -9,6 +11,8 @@ import {
   uts_account_import_bulk_partition as partitions,
   uts_account_import_bulk_range as ranges,
   uts_account_import_outbox as outbox,
+  uts_web_authority_outbox as authorityOutbox,
+  uts_web_authority_versions as authorityVersions,
 } from '@kilocode/db/schema';
 import {
   createUtsAccountOperator,
@@ -17,6 +21,8 @@ import {
 import { OPENAI_ISSUER } from '@kilocode/web-shared/lib/auth/openai/config';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import { runUtsBulkImport } from './account-import-bulk';
 import { scanUtsBulkPartitionPage } from './account-import-bulk-scan';
 import {
@@ -33,6 +39,11 @@ import { createUtsBulkImportTransport } from './account-import-bulk-transport';
 import { keyUtsImportSubjects } from './account-import-key';
 import { admitUtsImportPage, scrubUtsAccountImport } from './account-import-outbox';
 import { createUtsImportContinuityReader } from './account-import-provider-registration';
+import type { UtsBulkSend } from './account-import-bulk-transport';
+import { loadUtsAccountSnapshot } from './account-snapshot';
+import { holdsMatchImportVersions } from './web-authority-admission';
+import { enrollWebAuthority } from './web-authority-enrollment';
+import { advanceUserAuthorityVersion, enqueueSsoAuthority } from './web-authority-outbox';
 
 const live = { mode: 'all', scan: 'd182-fixture' } as const;
 const ids = ['10-fixture-uts-bulk', '10-fixture-uts-bulk-peer', '20-fixture-uts-bulk'];
@@ -92,6 +103,8 @@ afterEach(async () => {
       keys.map(row => row.subject_key)
     )
   );
+  await db.delete(authorityOutbox).where(inArray(authorityOutbox.subject, ids));
+  await db.delete(authorityVersions).where(inArray(authorityVersions.subject, ids));
   await db.delete(user_auth_provider).where(inArray(user_auth_provider.kilo_user_id, ids));
   await db.delete(kilocode_users).where(inArray(kilocode_users.id, ids));
 });
@@ -521,6 +534,170 @@ it('shares one authenticated registration outage across lanes without advancing 
     );
   } finally {
     restoreEnv.restore();
+  }
+});
+
+function enableAdmission() {
+  return jest.replaceProperty(process, 'env', {
+    ...process.env,
+    UTS_WEB_AUTHORITY_SCRUB: 'on',
+    UTS_WEB_AUTHORITY_OUTBOX: 'on',
+    UTS_WEB_AUTHORITY_HOLD: 'on',
+    UTS_WEB_ORGANIZATION_AUTHORITY_HOLD: 'on',
+    UTS_WEB_AUTHORITY_HEARTBEAT: 'on',
+  });
+}
+
+it('queues unenrolled and unsettled users even after the scan label finishes', async () => {
+  const restore = enableAdmission();
+  try {
+    await db.insert(authorityVersions).values({
+      stream: 'user', subject: ids[1], source_version: 7, hold_required: true, enrolled_epoch: randomUUID(),
+    });
+    await db.insert(authorityOutbox).values({
+      operation_id: randomUUID(), stream: 'user', subject: ids[1], source_version: 7,
+      kind: 'unblock', body: { reason: 'access_unblock', actor: 'system:fixture' },
+    });
+    await setUtsBulkImportMode({ ...live, startsPerSecond: 500 });
+    const send = jest.fn();
+    expect(await runUtsBulkImport(live, send, deadline())).toMatchObject({
+      finished_partitions: 53,
+      refusals: { authority_not_enrolled: 2, authority_work_pending: 1 },
+    });
+    const rows = await db.select({ id: outbox.user_id, status: outbox.status }).from(outbox)
+      .where(inArray(outbox.user_id, ids));
+    expect(rows).toEqual(expect.arrayContaining(ids.map(id => ({ id, status: 'pending' }))));
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    restore.restore();
+  }
+});
+
+it('refuses a prepared dispatch after a nonmember organization claims the mailbox domain', async () => {
+  const restore = enableAdmission();
+  const org = await createTestOrganization('Nonmember fixture', ids[1], 0);
+  try {
+    await db.insert(authorityVersions).values({
+      stream: 'user', subject: ids[0], source_version: 7, hold_required: true, enrolled_epoch: randomUUID(),
+    });
+    const source = await loadUtsAccountSnapshot(ids[0], 'bulk');
+    if (source.outcome !== 'snapshot') throw new Error('Missing fixture snapshot');
+    const prepared = [{
+      subject: ids[0], version: 7, email: source.snapshot.primary_email,
+      epoch: source.fence?.epoch ?? '', proofFingerprint: source.fence?.proofFingerprint ?? '',
+    }];
+    expect(await db.transaction(tx => holdsMatchImportVersions(tx, prepared))).toBe(true);
+    await db.transaction(async tx => {
+      await tx.select({ id: organizations.id }).from(organizations).where(eq(organizations.id, org.id)).for('update');
+      await lockSsoDomainAuthorities(tx, ['example.test']);
+      await tx.update(organizations).set({ sso_domain: 'example.test' }).where(eq(organizations.id, org.id));
+      await enqueueSsoAuthority(tx, org.id, { actor: 'system:fixture', domain: 'example.test', released: false });
+    });
+    expect(await db.transaction(tx => holdsMatchImportVersions(tx, prepared))).toBe(false);
+  } finally {
+    restore.restore();
+    await db.delete(authorityOutbox).where(eq(authorityOutbox.subject, org.id));
+    await db.delete(authorityVersions).where(eq(authorityVersions.subject, org.id));
+    await db.delete(organizations).where(eq(organizations.id, org.id));
+  }
+});
+
+it('refuses nonempty bootstrap rosters without contacting UTS but still accepts an exact checkpoint', async () => {
+  const org = await createTestOrganization('Roster fixture', ids[0], 0);
+  try {
+    await db.insert(authorityVersions).values([
+      { stream: 'user', subject: ids[0], source_version: 7 },
+      { stream: 'organization', subject: org.id, source_version: 8, settled_sso: [org.id, 8, null, 'optional', [], []] },
+    ]);
+    const confirm = jest.fn(async () => true);
+    const options = { epoch: randomUUID(), subject: ids[0], signal: deadline(), confirm };
+    expect(await enrollWebAuthority({ ...options, kind: 'bootstrap' })).toBe(false);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(await enrollWebAuthority({ ...options, kind: 'checkpoint' })).toBe(true);
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ memberships: [[org.id, 'owner']] }), 'checkpoint', expect.any(AbortSignal));
+  } finally {
+    await db.delete(authorityVersions).where(eq(authorityVersions.subject, org.id));
+    await db.delete(organizations).where(eq(organizations.id, org.id));
+  }
+});
+
+it('finalizes empty bootstrap evidence only after the Web enrollment is committed', async () => {
+  const epoch = randomUUID();
+  await db.insert(authorityVersions).values({ stream: 'user', subject: ids[0], source_version: 7 });
+  const finalize = jest.fn(async () => {
+    const [committed] = await db.select().from(authorityVersions).where(eq(authorityVersions.subject, ids[0]));
+    return committed?.hold_required === true && committed.enrolled_epoch === epoch;
+  });
+  const options = { epoch, subject: ids[0], signal: deadline(), kind: 'bootstrap' as const };
+  expect(await enrollWebAuthority({
+    ...options,
+    confirm: async () => {
+      await db.update(authorityVersions).set({ source_version: 8 }).where(eq(authorityVersions.subject, ids[0]));
+      return finalize;
+    },
+  })).toBe(false);
+  expect(finalize).not.toHaveBeenCalled();
+  expect(await enrollWebAuthority({ ...options, confirm: async () => finalize })).toBe(true);
+  expect(finalize).toHaveBeenCalledTimes(1);
+});
+
+it('keeps a committed import queued when its Web source advances in flight', async () => {
+  const restore = jest.replaceProperty(process, 'env', {
+    ...process.env, UTS_WEB_AUTHORITY_SCRUB: 'on', UTS_WEB_AUTHORITY_OUTBOX: 'on',
+  });
+  const stop = new AbortController();
+  try {
+    await db.insert(authorityVersions).values({ stream: 'user', subject: ids[0], source_version: 7 });
+    const subjects = await keyUtsImportSubjects([ids[0]]);
+    await db.transaction(tx => admitUtsImportPage(tx, subjects));
+    await setUtsBulkImportMode({ ...live, startsPerSecond: 500 });
+    const send: UtsBulkSend = async ({ accounts }, beforeStart, signal) => {
+      expect(await beforeStart(signal)).not.toBeNull();
+      await db.transaction(tx => advanceUserAuthorityVersion(tx, ids[0]));
+      stop.abort();
+      return {
+        kind: 'answered', retryAfterMs: 0,
+        answer: { results: accounts.map(({ app_user_id }) => ({ app_user_id, account_id: app_user_id, outcome: 'imported' })) },
+      };
+    };
+    expect(await runUtsBulkImport(live, send, AbortSignal.any([stop.signal, deadline()]))).toMatchObject({
+      completed_count: 0, retry_count: 1, drainRefusals: { authority_version_advanced: 1 },
+    });
+    const [row] = await db.select().from(outbox).where(eq(outbox.user_id, ids[0]));
+    expect(row).toMatchObject({ status: 'pending', last_outcome: 'authority_version_advanced', claim_id: null });
+  } finally {
+    restore.restore();
+  }
+});
+
+it('dispatches a fresh primary reread after continuity qualification outlives the first snapshot', async () => {
+  const subjects = await keyUtsImportSubjects([ids[0]]);
+  await db.transaction(tx => admitUtsImportPage(tx, subjects));
+  await setUtsBulkImportMode({ ...live, startsPerSecond: 500 });
+  const restore = await seedContinuityUsers([ids[0]]);
+  jest.useFakeTimers({ doNotFake: ['Date', 'nextTick', 'hrtime', 'queueMicrotask', 'setTimeout', 'clearTimeout', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval'] });
+  const stop = new AbortController();
+  try {
+    const registration = { issuer: OPENAI_ISSUER, clientId: 'oaiapp_fixture', teamId: null };
+    const send: UtsBulkSend = async ({ accounts }, beforeStart, signal) => {
+      const allowed = await beforeStart(signal);
+      if (allowed === null) return { kind: 'not_started' };
+      stop.abort();
+      return {
+        kind: 'answered', retryAfterMs: 0,
+        answer: { results: accounts.map(({ app_user_id }) => ({ app_user_id, account_id: app_user_id, outcome: 'imported' })) },
+      };
+    };
+    expect(await runUtsBulkImport(live, send, AbortSignal.any([stop.signal, deadline()]), () => async () => {
+      jest.advanceTimersByTime(6_000);
+      return { status: 'read', registrations: { openai: { status: 'attested', pair: {
+        sourceEnvironment: 'production', basis: 'same_registration', legacy: registration, uts: registration,
+        utsRegistrationVersion: `sha256:${'a'.repeat(64)}`, evidence: 'fixture',
+      } } } };
+    })).toMatchObject({ completed_count: 1, dispatch_request_count: 1 });
+  } finally {
+    jest.useRealTimers();
+    restore.restore();
   }
 });
 

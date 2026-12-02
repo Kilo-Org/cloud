@@ -1,6 +1,11 @@
 import 'server-only';
+import { createHash } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import {
+  kilocode_users,
+  user_auth_provider,
+  uts_auth_import_handoffs as proofHolds,
+  uts_mailbox_proof_corrections as proofCorrections,
   organization_memberships,
   organizations,
   uts_web_authority_intents,
@@ -9,6 +14,9 @@ import {
   uts_web_organization_authority_intents,
 } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { getDeliveredEmailAddress, getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { tryLockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
+import { resolveSsoAuthoritiesForDomains } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
 export function webAuthorityAdmissionEnabled(
   env: Readonly<Record<string, string | undefined>> = process.env
@@ -24,7 +32,7 @@ export function webAuthorityAdmissionEnabled(
 export type AuthorityVersion = {
   version: number;
   deleted: boolean;
-  enrolled: boolean;
+  epoch: string | null;
   pending: boolean;
 };
 
@@ -34,7 +42,7 @@ export async function readWebAuthorityAdmission(tx: DrizzleTransaction, ids: rea
       subject: versions.subject,
       version: versions.source_version,
       deleted: versions.deleted,
-      enrolled: sql<boolean>`${versions.hold_required} AND ${versions.enrolled_epoch} IS NOT NULL`,
+      epoch: sql<string | null>`CASE WHEN ${versions.hold_required} THEN ${versions.enrolled_epoch} END`,
       pending: sql<boolean>`
       EXISTS (SELECT 1 FROM ${uts_web_authority_intents} i WHERE i.subject = ${versions.subject}) OR
       EXISTS (SELECT 1 FROM ${uts_web_authority_outbox} q WHERE q.stream = 'user' AND q.subject = ${versions.subject}) OR
@@ -58,21 +66,165 @@ export async function readWebAuthorityAdmission(tx: DrizzleTransaction, ids: rea
   return new Map<string, AuthorityVersion>(rows.map(row => [row.subject, row]));
 }
 
+export type ImportAuthorityFence = {
+  subject: string;
+  version: number;
+  email: string;
+  epoch: string;
+  proofFingerprint: string;
+};
+
+const candidateId = sql<string>`candidate.id`;
+const receiptIsUsable = sql`${proofHolds.cancelled} = false and ${proofHolds.receipt_at} is not null`;
+
+export const MAX_IDENTITIES = 32;
+
+export async function readProofFences(tx: DrizzleTransaction, ids: string[]) {
+  const correction = tx
+    .select({ id: proofCorrections.user_id })
+    .from(proofCorrections)
+    .where(eq(proofCorrections.user_id, candidateId))
+    .limit(1)
+    .as('correction');
+  const pending = tx
+    .select({ id: proofHolds.user_id })
+    .from(proofHolds)
+    .where(
+      and(
+        eq(proofHolds.user_id, candidateId),
+        receiptIsUsable,
+        sql`${proofHolds.hold_until} > now()`
+      )
+    )
+    .limit(1)
+    .as('pending');
+  const rows = await tx
+    .select({
+      id: candidateId,
+      correction: sql<boolean>`${correction.id} is not null`,
+      pending: sql<boolean>`${pending.id} is not null`,
+    })
+    .from(sql`unnest(${sql.param(ids)}::text[]) as candidate(id)`)
+    .leftJoinLateral(correction, sql`true`)
+    .leftJoinLateral(pending, sql`true`);
+  return new Map(rows.map(row => [row.id, row]));
+}
+
+const methodColumns = {
+  provider: user_auth_provider.provider,
+  provider_account_id: user_auth_provider.provider_account_id,
+  email: user_auth_provider.email,
+  hosted_domain: user_auth_provider.hosted_domain,
+  created_at: user_auth_provider.created_at,
+  uts_import_proof: user_auth_provider.uts_import_proof,
+};
+export type SnapshotMethod = Pick<typeof user_auth_provider.$inferSelect, keyof typeof methodColumns>;
+
+export function groupByAccount<Row extends { userId: string }>(rows: Row[]): Map<string, Row[]> {
+  const groups = new Map<string, Row[]>();
+  for (const row of rows) {
+    const group = groups.get(row.userId);
+    if (group) group.push(row);
+    else groups.set(row.userId, [row]);
+  }
+  return groups;
+}
+
+export async function readMethods(tx: DrizzleTransaction, ids: string[]) {
+  const method = tx
+    .select(methodColumns)
+    .from(user_auth_provider)
+    .where(eq(user_auth_provider.kilo_user_id, candidateId))
+    .limit(MAX_IDENTITIES + 1)
+    .as('account_method');
+  return groupByAccount(
+    await tx
+      .select({
+        userId: candidateId,
+        provider: method.provider,
+        provider_account_id: method.provider_account_id,
+        email: method.email,
+        hosted_domain: method.hosted_domain,
+        created_at: method.created_at,
+        uts_import_proof: method.uts_import_proof,
+        latestReceiptAt: sql<string | null>`(
+          select ${proofHolds.receipt_at}::text from ${proofHolds}
+          where ${proofHolds.user_id} = ${candidateId}
+            and ${proofHolds.receipt_provider} = "account_method"."provider"
+            and ${proofHolds.receipt_method} = "account_method"."provider_account_id"
+            and ${receiptIsUsable}
+          order by ${proofHolds.receipt_at} desc nulls last limit 1
+        )`,
+      })
+      .from(sql`unnest(${sql.param(ids)}::text[]) as candidate(id)`)
+      .innerJoinLateral(method, sql`true`)
+  );
+}
+
+type ProofMethod = SnapshotMethod & { userId: string; latestReceiptAt: string | null };
+
+export function mailboxProofFingerprint(methods: ProofMethod[]): string {
+  // Proof changes invalidate the import without advancing the sequence that binds remote holds.
+  methods.sort((a, b) => {
+    if (a.provider !== b.provider) return a.provider < b.provider ? -1 : 1;
+    return a.provider_account_id < b.provider_account_id ? -1 : Number(a.provider_account_id !== b.provider_account_id);
+  });
+  return createHash('sha256').update(JSON.stringify(methods)).digest('hex');
+}
+
 export async function holdsMatchImportVersions(
   tx: DrizzleTransaction,
-  expected: readonly { subject: string; version: number }[]
+  expected: readonly ImportAuthorityFence[]
 ): Promise<boolean> {
-  const current = await readWebAuthorityAdmission(
-    tx,
-    expected.map(row => row.subject)
+  const domains = new Set<string>();
+  for (const { email } of expected) {
+    const domain = getLowerDomainFromEmail(email);
+    if (domain === null) return false;
+    domains.add(domain);
+  }
+  // SSO writers also lock unclaimed domains, including claims by unrelated organizations.
+  if (!(await tryLockSsoDomainAuthorities(tx, domains))) return false;
+  const ids = expected.map(row => row.subject);
+  const mailboxes = new Map(
+    (await tx
+      .select({ id: kilocode_users.id, email: kilocode_users.google_user_email })
+      .from(kilocode_users)
+      .where(sql`${kilocode_users.id} = ANY(${sql.param(ids)}::text[])`)
+      .orderBy(kilocode_users.id)
+      .for('update', { skipLocked: true }))
+      .map(({ id, email }) => [id, getDeliveredEmailAddress(email)])
   );
+  if (mailboxes.size !== ids.length) return false;
+  const current = await readWebAuthorityAdmission(tx, ids);
+  const proofs = await readProofFences(tx, ids);
+  const authorities = await resolveSsoAuthoritiesForDomains(domains, tx);
+  const methods = await readMethods(tx, ids);
   return expected.every(row => {
     const source = current.get(row.subject);
+    const proof = proofs.get(row.subject);
+    const domain = getLowerDomainFromEmail(row.email);
     return (
-      source?.enrolled === true &&
+      source?.epoch === row.epoch &&
       !source.deleted &&
       !source.pending &&
-      source.version === row.version
+      source.version === row.version &&
+      mailboxes.get(row.subject) === row.email &&
+      proof !== undefined &&
+      !proof.pending &&
+      !proof.correction &&
+      domain !== null &&
+      authorities.get(domain)?.status === 'not_required' &&
+      mailboxProofFingerprint(methods.get(row.subject) ?? []) === row.proofFingerprint
     );
   });
+}
+
+export async function readLockedImportVersions(tx: DrizzleTransaction, ids: string[]) {
+  const rows = await tx
+    .select({ subject: versions.subject, version: versions.source_version })
+    .from(versions)
+    .where(and(eq(versions.stream, 'user'), sql`${versions.subject} = ANY(${sql.param(ids)}::text[])`))
+    .orderBy(versions.subject)
+    .for('share');
+  return new Map(rows.map(row => [row.subject, row.version]));
 }

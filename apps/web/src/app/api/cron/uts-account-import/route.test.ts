@@ -4,6 +4,7 @@ import type { UtsImportConfig } from '@kilocode/web-shared/lib/uts-bff/account-i
 import { scanUtsAccountPages } from '@kilocode/web-shared/lib/uts-bff/account-import-scan';
 import { drainUtsAccounts } from '@kilocode/web-shared/lib/uts-bff/account-import-drain';
 import { runUtsBulkImport } from '@kilocode/web-shared/lib/uts-bff/account-import-bulk';
+import { readUtsBulkRun } from '@kilocode/web-shared/lib/uts-bff/account-import-bulk-state';
 import { GET } from './route';
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-scan', () => ({
@@ -14,6 +15,9 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-drain', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-bulk', () => ({
   runUtsBulkImport: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-bulk-state', () => ({
+  readUtsBulkRun: jest.fn(),
 }));
 
 const originalSecret = process.env.CRON_SECRET;
@@ -112,14 +116,26 @@ it('keeps a configured canary independent of broad readiness and ignores request
   );
 });
 
+it('makes no readiness request when broad batch activation is off', async () => {
+  const bulk = { mode: 'all', scan: 'fixture' } as const;
+  config.mockReturnValue({ scan: null, drain: null, bulk });
+  jest.mocked(readUtsBulkRun).mockResolvedValueOnce(null);
+  const response = await cron(request(validAuthorization));
+  expect(await response.json()).toMatchObject({ batch_active: false });
+  expect(authorityReady).not.toHaveBeenCalled();
+  expect(runUtsBulkImport).not.toHaveBeenCalled();
+});
+
 it('keeps a wide batch tick behind readiness without falling back to legacy dispatch', async () => {
   const bulk = { mode: 'all', scan: 'fixture' } as const;
   config.mockReturnValue({ scan: null, drain: null, bulk });
+  jest.mocked(readUtsBulkRun).mockResolvedValueOnce({ ...bulk, generation: 'fixture', rate: 100 });
   expect((await cron(request(validAuthorization))).status).toBe(200);
   expect(runUtsBulkImport).not.toHaveBeenCalled();
   expect(scanUtsAccountPages).not.toHaveBeenCalled();
   expect(drainUtsAccounts).not.toHaveBeenCalled();
 
+  jest.mocked(readUtsBulkRun).mockResolvedValueOnce({ ...bulk, generation: 'fixture', rate: 100 });
   authorityReady.mockResolvedValueOnce(true);
   jest.mocked(runUtsBulkImport).mockResolvedValueOnce({ active: false });
   const result = await cron(request(validAuthorization));

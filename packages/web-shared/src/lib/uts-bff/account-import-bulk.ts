@@ -3,6 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import {
   ACCOUNT_IMPORT_BATCH_MAX_ACCOUNTS,
   ACCOUNT_IMPORT_BATCH_MAX_BYTES,
+  accountImportSnapshotDigest,
   AccountImportRequestSchema,
 } from '@kilocode/uts-contracts';
 import type { UtsBulkImportRun } from './account-import-config';
@@ -24,7 +25,8 @@ import {
   type UtsBulkOwner,
   type UtsBulkSettlement,
 } from './account-import-bulk-state';
-import type { UtsBulkSend } from './account-import-bulk-transport';
+import type { UtsBulkAdmission, UtsBulkSend } from './account-import-bulk-transport';
+import type { ImportAuthorityFence } from './web-authority-admission';
 
 const ENVELOPE_BYTES = '{"accounts":[]}'.length;
 const MIN_RETRY_MS = 30_000;
@@ -65,6 +67,8 @@ export async function runUtsBulkImport(
   const deliveryCounts: Record<string, number> = {};
   const abort = new AbortController();
   const deadline = AbortSignal.any([budget, abort.signal, AbortSignal.timeout(WORK_WINDOW_MS)]);
+  const run = deadline.aborted ? null : await readUtsBulkRun(request);
+  if (run === null) return { active: false as const };
   const readRegistration = makeContinuityReader(deadline);
   const readContinuity = createUtsImportContinuityReader(deadline, async () => {
     const result = await readRegistration();
@@ -74,9 +78,6 @@ export async function runUtsBulkImport(
     return result;
   });
   let registrationRetryAfterMs: number | null = null;
-  const activeRun = deadline.aborted ? null : await readUtsBulkRun(request);
-  if (activeRun === null) return { active: false as const };
-  const run = activeRun;
   const partitions = await listUtsBulkPartitions();
   const lanes = new Map<number, (typeof partitions)[number][]>();
   for (const partition of partitions) {
@@ -92,7 +93,7 @@ export async function runUtsBulkImport(
   function permit(
     owner: UtsBulkOwner,
     claims: readonly UtsBulkClaim[],
-    versions: readonly { subject: string; version: number }[],
+    versions: readonly (ImportAuthorityFence | undefined)[],
     preparedAt: number,
     signal: AbortSignal
   ) {
@@ -130,8 +131,7 @@ export async function runUtsBulkImport(
   }
 
   async function deliver(owner: UtsBulkOwner, claims: UtsBulkClaim[]) {
-    const preparedAt = performance.now();
-    const sourceById = await loadUtsAccountSnapshots(
+    const { rows: sourceById, preparedAt } = await loadUtsAccountSnapshots(
       claims.map(claim => claim.userId),
       'bulk',
       readContinuity
@@ -144,7 +144,14 @@ export async function runUtsBulkImport(
       return false;
     }
     const decisions: UtsBulkSettlement[] = [];
-    const wire: { claim: UtsBulkClaim; encoded: string; bytes: number; version: number }[] = [];
+    const wire: {
+      claim: UtsBulkClaim;
+      encoded: string;
+      bytes: number;
+      version: number;
+      fence?: ImportAuthorityFence;
+      admission?: UtsBulkAdmission;
+    }[] = [];
     for (const claim of claims) {
       const source = sourceById.get(claim.userId);
       if (!source) throw new Error('Incomplete Web UTS bulk snapshot read');
@@ -167,8 +174,6 @@ export async function runUtsBulkImport(
             ? { status: 'deleted', reason }
             : reason === 'account_deletion_in_progress' ||
                 isDeferredUtsImportSource(reason) ||
-                reason === 'authority_not_enrolled' ||
-                reason === 'authority_work_pending' ||
                 reason === 'sso_policy_misconfigured'
               ? { status: 'pending', reason, retryMs: backoff(claim) }
               : { status: 'refused', reason };
@@ -177,10 +182,19 @@ export async function runUtsBulkImport(
       }
       const parsed = AccountImportRequestSchema.safeParse(source.snapshot);
       if (parsed.success && parsed.data.app_user_id === claim.userId) {
-        const encoded = JSON.stringify(parsed.data);
+        const { fence } = source;
+        const admission = fence && {
+          epoch: fence.epoch,
+          subject: fence.subject,
+          sourceVersion: fence.version,
+          snapshotDigest: await accountImportSnapshotDigest(parsed.data),
+        };
+        const encoded = JSON.stringify(admission ? {
+          ...parsed.data, enrollment: { epoch: admission.epoch, snapshotDigest: admission.snapshotDigest },
+        } : parsed.data);
         const bytes = Buffer.byteLength(encoded);
         if (bytes + ENVELOPE_BYTES <= ACCOUNT_IMPORT_BATCH_MAX_BYTES) {
-          wire.push({ claim, encoded, bytes, version: parsed.data.source_version });
+          wire.push({ claim, encoded, bytes, version: parsed.data.source_version, fence, admission });
           continue;
         }
       }
@@ -203,11 +217,12 @@ export async function runUtsBulkImport(
       }
       const chunk = wire.slice(offset, end);
       const chunkClaims = chunk.map(item => item.claim);
-      const versions = chunk.map(item => ({ subject: item.claim.userId, version: item.version }));
+      const versions = chunk.map(item => item.fence);
       const accounts = chunkClaims.map(claim => ({ app_user_id: claim.userId }));
+      const admissions = chunk.flatMap(item => item.admission ?? []);
       const body = `{"accounts":[${chunk.map(item => item.encoded).join(',')}]}`;
       const delivery = await send(
-        { body, accounts },
+        { body, accounts, admissions },
         async signal => {
           const granted = await permit(owner, chunkClaims, versions, preparedAt, signal);
           if (granted !== null && performance.now() <= granted) {
@@ -235,14 +250,14 @@ export async function runUtsBulkImport(
       }
       if (delivery.kind === 'answered') {
         const answers = new Map(delivery.answer.results.map(row => [row.app_user_id, row]));
-        for (const claim of chunkClaims) {
+        for (const { claim, version } of chunk) {
           const answer = answers.get(claim.userId);
           if (!answer) throw new Error('Incomplete Web UTS bulk receipt');
           let settlement: UtsImportSettlement;
           switch (answer.outcome) {
             case 'imported':
             case 'already_imported':
-              settlement = { status: 'completed', reason: answer.outcome };
+              settlement = { status: 'completed', reason: answer.outcome, sourceVersion: version };
               break;
             case 'retry_later':
               settlement = {
@@ -254,10 +269,10 @@ export async function runUtsBulkImport(
             case 'refused': {
               const { error } = answer;
               settlement =
-                error === 'stale'
+                error === 'stale' || error === 'enrollment_not_admitted'
                   ? {
                       status: 'pending',
-                      reason: error,
+                      reason: error === 'stale' ? error : 'authority_work_pending',
                       retryMs: Math.max(backoff(claim), delivery.retryAfterMs),
                     }
                   : error === 'deleted'

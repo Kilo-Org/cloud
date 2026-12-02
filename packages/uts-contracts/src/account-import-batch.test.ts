@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   ACCOUNT_IMPORT_BATCH_MAX_ACCOUNTS,
   AccountImportBatchRequestSchema,
@@ -40,6 +40,13 @@ describe('account import batches', () => {
     ]) {
       expect(AccountImportBatchRequestSchema.safeParse(input).success).toBe(false);
     }
+  });
+
+  it('rejects an oversized batch without inspecting its snapshots', () => {
+    const readId = vi.fn(() => first.app_user_id);
+    const oversized = [{ ...first, get app_user_id() { return readId(); } }, ...accounts];
+    expect(AccountImportBatchRequestSchema.safeParse({ accounts: oversized }).success).toBe(false);
+    expect(readId).not.toHaveBeenCalled();
   });
 
   it('accepts a full receipt in any order and rejects missing, duplicate, foreign or altered ids', () => {

@@ -15,8 +15,11 @@ import {
   type AuthorityBootstrapRequest,
   AuthorityEnrollmentCheckpointSchema,
   AuthorityEnrollmentCohortSchema,
+  AuthorityImportFinalizationSchema,
   AuthorityMembershipsSchema,
   AuthorityPoliciesSchema,
+  UTS_ACCOUNT_IMPORT_SCOPE,
+  UTS_AUTHORITY_IMPORT_FINALIZATION_PATH,
   UTS_AUTHORITY_BOOTSTRAP_PATH,
   UTS_AUTHORITY_BOOTSTRAP_SCOPE,
   UTS_AUTHORITY_ENROLLMENT_MAX_AGE_MS,
@@ -48,7 +51,7 @@ type EnrollOptions = {
     request: AuthorityBootstrapRequest,
     kind: EnrollmentKind,
     signal: AbortSignal
-  ) => Promise<boolean>;
+  ) => Promise<boolean | (() => Promise<boolean>)>;
 };
 
 const subjectVersion = (subject: string) =>
@@ -194,7 +197,7 @@ export async function enrollWebAuthority({ epoch, subject, kind, signal, confirm
   if (signal.aborted) return false;
   const issuedAt = Date.now();
   const before = await db.transaction(tx => captureAuthority(tx, subject));
-  if (!before) return false;
+  if (!before || (kind === 'bootstrap' && before.memberships.length > 0)) return false;
   const [membershipDigest, policyDigest] = await Promise.all([
     authorityEvidenceDigest(before.memberships),
     authorityEvidenceDigest([before.mailboxDomain, before.policies]),
@@ -216,8 +219,9 @@ export async function enrollWebAuthority({ epoch, subject, kind, signal, confirm
     issuedAt,
     environment: 'production',
   };
-  if (!(await confirm(request, kind, deadline))) return false;
-  return db.transaction(async tx => {
+  const confirmed = await confirm(request, kind, deadline);
+  if (!confirmed || (kind === 'bootstrap' && typeof confirmed !== 'function')) return false;
+  const enrolled = await db.transaction(async tx => {
     const current = await captureAuthority(tx, subject);
     if (!current || JSON.stringify(current) !== JSON.stringify(before) || deadline.aborted)
       return false;
@@ -246,6 +250,8 @@ export async function enrollWebAuthority({ epoch, subject, kind, signal, confirm
     }
     return true;
   });
+  // The receiver must not finalize a bootstrap before the Web enrollment commits.
+  return enrolled && (typeof confirmed !== 'function' || (await confirmed()));
 }
 
 export function webAuthorityEnrollmentCohort() {
@@ -314,7 +320,31 @@ export async function confirmWebEnrollment(
     };
     if (!answer || Date.now() >= expected.expiresAt) return false;
     const digest = await bootstrapReceiptDigest(expected);
-    return answer.receiptDigest === digest && (await bootstrapReceiptDigest(answer)) === digest;
+    if (answer.receiptDigest !== digest || (await bootstrapReceiptDigest(answer)) !== digest)
+      return false;
+    const finalization = { epoch, subject, sourceVersion, requestId: answer.requestId, receiptDigest: digest };
+    return async () => {
+      if (signal.aborted) return false;
+      try {
+        const token = await stsServiceToken('production', {
+          audience: UTS_INTERNAL_AUDIENCE, scope: UTS_ACCOUNT_IMPORT_SCOPE,
+        });
+        const response = await fetch(new URL(UTS_AUTHORITY_IMPORT_FINALIZATION_PATH, UTS_ENDPOINTS.production.issuer), {
+          method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(finalization), signal, redirect: 'error',
+        });
+        if (response.status !== 200) {
+          await response.body?.cancel();
+          return false;
+        }
+        const confirmed = AuthorityImportFinalizationSchema.safeParse(await response.json()).data;
+        return confirmed?.epoch === epoch && confirmed.subject === subject &&
+          confirmed.sourceVersion === sourceVersion && confirmed.requestId === answer.requestId &&
+          confirmed.receiptDigest === digest;
+      } catch {
+        return false;
+      }
+    };
   } catch {
     return false;
   }

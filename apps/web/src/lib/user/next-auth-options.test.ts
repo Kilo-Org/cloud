@@ -449,6 +449,17 @@ describe('OpenAI (ChatGPT) sign-in connection persistence', () => {
   const jwtCallback: NonNullable<NonNullable<NextAuthOptions['callbacks']>['jwt']> = params =>
     authOptions.callbacks!.jwt!(params);
   const kms = useFakeByokKms();
+  const priorEnv = process.env;
+
+  // The sign-in is the legacy combined OAuth flow, which a serving deployment replaces with the
+  // scoped ChatGPT browser handoff.
+  beforeEach(() => {
+    process.env = { ...priorEnv, VERCEL_TARGET_ENV: 'preview' };
+  });
+
+  afterEach(() => {
+    process.env = priorEnv;
+  });
 
   async function seedOpenAiUser(sub: string) {
     const email = `openai-${crypto.randomUUID()}@example.com`;

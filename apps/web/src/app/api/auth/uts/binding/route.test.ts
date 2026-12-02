@@ -65,12 +65,14 @@ function bind(headers: HeadersInit) {
 
 beforeEach(() => {
   jest.resetAllMocks();
+  process.env.UTS_BROWSER_SESSION_COHORT = 'off';
   jest
     .mocked(browserSessionSetup)
     .mockImplementation((_runtime, _fetch, mode) => (mode === 'existing' ? serving : null));
 });
 
 afterEach(() => {
+  delete process.env.UTS_BROWSER_SESSION_COHORT;
   expect(createBrowserBinding).not.toHaveBeenCalled();
 });
 

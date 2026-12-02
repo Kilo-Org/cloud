@@ -171,6 +171,9 @@ beforeEach(() => {
   process.env = { ...originalEnv };
   delete process.env.VERCEL;
   delete process.env.VERCEL_ENV;
+  // The suite covers the legacy NextAuth callbacks; a serving deployment hands those to the
+  // scoped browser authority instead.
+  process.env.VERCEL_TARGET_ENV = 'preview';
 });
 afterEach(() => {
   process.env = originalEnv;

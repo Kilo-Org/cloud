@@ -758,6 +758,15 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     reads: [{ snippet: 'if(!params.user.is_admin)', use: 'audit_metadata' }],
   },
   {
+    // Staff browsers are offered the staff cohort of the browser sign-in migration. The flag
+    // selects a migration route, not authority: the sign-in admission still decides access.
+    id: 'internal.app.auth.browserSessionCohort',
+    file: 'apps/web/src/lib/auth/browser-session-cohort.ts',
+    actionClass: 'platform_read',
+    surface: 'server-component',
+    reads: [{ snippet: 'user?.is_admin===true?user.id:null', use: 'ui_hint' }],
+  },
+  {
     id: 'internal.components.adminUserStatusBadge',
     file: 'apps/web/src/components/admin/UserStatusBadge.tsx',
     actionClass: 'platform_read',

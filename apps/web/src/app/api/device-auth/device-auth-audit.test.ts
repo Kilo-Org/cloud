@@ -27,7 +27,11 @@ import {
 } from '@kilocode/web-shared/lib/user/server';
 import { createDeviceAuthRequest, DEVICE_AUTH_REFUSAL_CODES } from '@/lib/device-auth/device-auth';
 import { createPendingLink } from '@/lib/auth/pending-link';
-import { createSignInMethodChangeCode } from '@/lib/auth/sign-in-method-change-email-code';
+import {
+  consumeSignInMethodChangeCode,
+  createSignInMethodChangeCode,
+} from '@/lib/auth/sign-in-method-change-email-code';
+import { SIGN_IN_METHOD_CHANGE_CODE_LOCKOUT_MINUTES } from '@/lib/auth/sign-in-method-change-codes';
 import { createDeviceAuthViewerToken } from '@/lib/device-auth/device-auth-viewer-token';
 import { setAuthActionSinkForTest, type AuthActionEvent } from '@/lib/auth/auth-audit';
 import { POST as approve } from './tokens/route';
@@ -337,7 +341,7 @@ describe('device authorization audit rows', () => {
       webSessionId,
     });
     if (proof.status !== 'created') throw new Error(`Expected a code, got ${proof.status}`);
-    return { user, pending, proof };
+    return { user, pending, proof, webSessionId };
   }
 
   it('rejects an approval queued behind cutover with the deployment selector off', async () => {
@@ -494,6 +498,55 @@ describe('device authorization audit rows', () => {
       }
     }
   );
+
+  it('keeps the account locked when older attempts age out between the count and lockout write', async () => {
+    const { user, proof, webSessionId } = await pendingLinkApproval();
+    const binding = {
+      userId: user.id,
+      email: user.google_user_email,
+      change: 'link',
+      provider: 'github',
+      webSessionId,
+    } as const;
+    const wrongCode = proof.code === '000000' ? '000001' : '000000';
+
+    await db.transaction(async tx => {
+      // Advance this connection's clock on the wrong-attempt write, after the
+      // count. No wall-clock wait or scheduling assumption is needed.
+      await tx.execute(sql`
+        CREATE SCHEMA test_attempt_clock;
+        CREATE FUNCTION test_attempt_clock.statement_timestamp() RETURNS timestamptz
+          LANGUAGE sql STABLE AS $$ SELECT current_setting('test.attempt_clock')::timestamptz $$;
+        CREATE FUNCTION test_attempt_clock.advance() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN
+            PERFORM set_config('test.attempt_clock',
+              (current_setting('test.attempt_clock')::timestamptz + interval '2 seconds')::text, true);
+            RETURN NEW;
+          END;
+        $$;
+        CREATE TRIGGER test_advance_attempt_clock BEFORE UPDATE OF attempts ON magic_link_tokens
+          FOR EACH ROW EXECUTE FUNCTION test_attempt_clock.advance();
+        SELECT set_config('test.attempt_clock', clock_timestamp()::text, true);
+        SET LOCAL search_path TO test_attempt_clock, pg_catalog, public;
+      `);
+      await tx.insert(magic_link_tokens).values({
+        token_hash: crypto.randomUUID(),
+        email: binding.email,
+        purpose: 'sign_in_method_change',
+        attempts: 4,
+        created_at: sql`statement_timestamp() - interval '1 hour'`,
+        expires_at: sql`statement_timestamp() - make_interval(mins => ${SIGN_IN_METHOD_CHANGE_CODE_LOCKOUT_MINUTES}) + interval '1 second'`,
+      });
+
+      await expect(
+        consumeSignInMethodChangeCode(binding, wrongCode, proof.challengeId, tx)
+      ).resolves.toBe('locked_now');
+      await expect(
+        consumeSignInMethodChangeCode(binding, proof.code, proof.challengeId, tx)
+      ).resolves.toBe('locked');
+      await tx.execute(sql`DROP SCHEMA test_attempt_clock CASCADE`);
+    });
+  });
 
   it('keeps a device cancel out of the table, as one log line, and records nothing for a repeat', async () => {
     const pairing = await createDeviceAuthRequest({ ipAddress: '198.51.100.24' });

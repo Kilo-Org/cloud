@@ -90,10 +90,10 @@ function emailFilter(normalizedEmail: string) {
 }
 
 /** The account's codes whose wrong attempts still count. */
-function attemptWindowFilter(normalizedEmail: string) {
+function attemptWindowFilter(normalizedEmail: string, checkedAt = sql`statement_timestamp()`) {
   return and(
     emailFilter(normalizedEmail),
-    sql`${magic_link_tokens.expires_at} > statement_timestamp() - ${ATTEMPT_WINDOW}`
+    sql`${magic_link_tokens.expires_at} > ${checkedAt} - ${ATTEMPT_WINDOW}`
   );
 }
 
@@ -112,6 +112,7 @@ async function checkAttemptWindow(
   const [snapshot] = await tx
     .select({
       failures: sql<number>`COALESCE(SUM(${magic_link_tokens.attempts}), 0)::int`,
+      checkedAt: sql<string>`statement_timestamp()::text`,
       expired: sql<boolean | null>`${expiresAt}::timestamptz <= statement_timestamp()`,
     })
     .from(magic_link_tokens)
@@ -225,7 +226,11 @@ export async function consumeSignInMethodChangeCode(
       .for('update');
 
     // This statement starts after both the account and challenge locks are held.
-    const { failures, expired } = await checkAttemptWindow(tx, normalizedEmail, row?.expiresAt);
+    const { failures, expired, checkedAt } = await checkAttemptWindow(
+      tx,
+      normalizedEmail,
+      row?.expiresAt
+    );
     if (failures >= MAX_FAILED_ATTEMPTS) return 'locked';
 
     // A challenge of another account is not this account's to spend.
@@ -240,8 +245,8 @@ export async function consumeSignInMethodChangeCode(
 
       await tx
         .update(magic_link_tokens)
-        .set({ expires_at: sql`statement_timestamp()` })
-        .where(attemptWindowFilter(normalizedEmail));
+        .set({ expires_at: checkedAt })
+        .where(attemptWindowFilter(normalizedEmail, sql`${checkedAt}::timestamptz`));
       return 'locked_now';
     }
 

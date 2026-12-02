@@ -258,9 +258,12 @@ jobs:
     environment: ${{ inputs.target_environment }}
     # The gate reads the live version's tag with the token the upload uses
     # (scripts/deploy-bundle.mjs); the job itself needs no repository write.
+    # The Pages secret sync reads its bundle with this job's OIDC token, and only
+    # when PAGES_SECRETS_SOURCE is `sts` and the Worker is services/pages.
     permissions:
       contents: read
       actions: read
+      id-token: write
     steps:
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
@@ -322,6 +325,29 @@ jobs:
             [ "$attempt" -lt 3 ] && sleep $((attempt * 20))
           done
           exit 1
+
+      - name: Read Pages secrets from STS
+        id: pages_secrets
+        if: inputs.worker == 'services/pages' && inputs.target_environment == 'production' && vars.PAGES_SECRETS_SOURCE == 'sts'
+        uses: ./.github/actions/sts-bundle
+        with:
+          workload: ci-deploy-pages-dev
+          secrets: |
+            NOTEBOOK_CLOUD_APP_SESSION_KEYS
+            PAGES_KILO_EXCHANGE_SECRET
+            PAGES_SLACK_BOT_TOKEN
+            PAGES_SLACK_SIGNING_SECRET
+
+      - name: Write Pages Worker secrets
+        if: steps.pages_secrets.outcome == 'success'
+        working-directory: services/pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          NOTEBOOK_CLOUD_APP_SESSION_KEYS: ${{ steps.pages_secrets.outputs.NOTEBOOK_CLOUD_APP_SESSION_KEYS }}
+          PAGES_KILO_EXCHANGE_SECRET: ${{ steps.pages_secrets.outputs.PAGES_KILO_EXCHANGE_SECRET }}
+          PAGES_SLACK_BOT_TOKEN: ${{ steps.pages_secrets.outputs.PAGES_SLACK_BOT_TOKEN }}
+          PAGES_SLACK_SIGNING_SECRET: ${{ steps.pages_secrets.outputs.PAGES_SLACK_SIGNING_SECRET }}
+        run: node "$GITHUB_WORKSPACE/scripts/ci/pages-worker-secrets.mjs"
 
       - name: Prepare downloaded Cloud Agent runtime
         if: inputs.worker == 'services/cloud-agent-next'
@@ -669,9 +695,12 @@ jobs:
     name: Deploy ${{ matrix.worker }}
     # The gate reads the live version's tag with the token the upload uses
     # (scripts/deploy-bundle.mjs); the job itself needs no repository write.
+    # The Pages secret sync reads its bundle with this job's OIDC token, and only
+    # when PAGES_SECRETS_SOURCE is `sts` and the Worker is services/pages.
     permissions:
       contents: read
       actions: read
+      id-token: write
     steps:
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
@@ -717,6 +746,29 @@ jobs:
             [ "$attempt" -lt 3 ] && sleep $((attempt * 20))
           done
           exit 1
+
+      - name: Read Pages secrets from STS
+        id: pages_secrets
+        if: matrix.worker == 'services/pages' && inputs.target_environment == 'production' && vars.PAGES_SECRETS_SOURCE == 'sts'
+        uses: ./.github/actions/sts-bundle
+        with:
+          workload: ci-deploy-pages-dev
+          secrets: |
+            NOTEBOOK_CLOUD_APP_SESSION_KEYS
+            PAGES_KILO_EXCHANGE_SECRET
+            PAGES_SLACK_BOT_TOKEN
+            PAGES_SLACK_SIGNING_SECRET
+
+      - name: Write Pages Worker secrets
+        if: steps.pages_secrets.outcome == 'success'
+        working-directory: services/pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          NOTEBOOK_CLOUD_APP_SESSION_KEYS: ${{ steps.pages_secrets.outputs.NOTEBOOK_CLOUD_APP_SESSION_KEYS }}
+          PAGES_KILO_EXCHANGE_SECRET: ${{ steps.pages_secrets.outputs.PAGES_KILO_EXCHANGE_SECRET }}
+          PAGES_SLACK_BOT_TOKEN: ${{ steps.pages_secrets.outputs.PAGES_SLACK_BOT_TOKEN }}
+          PAGES_SLACK_SIGNING_SECRET: ${{ steps.pages_secrets.outputs.PAGES_SLACK_SIGNING_SECRET }}
+        run: node "$GITHUB_WORKSPACE/scripts/ci/pages-worker-secrets.mjs"
 
       - name: Prepare downloaded Cloud Agent runtime
         if: matrix.worker == 'services/cloud-agent-next'
@@ -1528,6 +1580,29 @@ jobs:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
         run: bash scripts/ci/sts-deploy-token.sh mint
 
+      - name: Read Pages secrets from STS
+        id: pages_secrets
+        if: inputs.worker == 'services/pages' && inputs.target_environment == 'production' && vars.PAGES_SECRETS_SOURCE == 'sts'
+        uses: ./.github/actions/sts-bundle
+        with:
+          workload: ci-deploy-pages-dev
+          secrets: |
+            NOTEBOOK_CLOUD_APP_SESSION_KEYS
+            PAGES_KILO_EXCHANGE_SECRET
+            PAGES_SLACK_BOT_TOKEN
+            PAGES_SLACK_SIGNING_SECRET
+
+      - name: Write Pages Worker secrets
+        if: steps.pages_secrets.outcome == 'success'
+        working-directory: services/pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          NOTEBOOK_CLOUD_APP_SESSION_KEYS: ${{ steps.pages_secrets.outputs.NOTEBOOK_CLOUD_APP_SESSION_KEYS }}
+          PAGES_KILO_EXCHANGE_SECRET: ${{ steps.pages_secrets.outputs.PAGES_KILO_EXCHANGE_SECRET }}
+          PAGES_SLACK_BOT_TOKEN: ${{ steps.pages_secrets.outputs.PAGES_SLACK_BOT_TOKEN }}
+          PAGES_SLACK_SIGNING_SECRET: ${{ steps.pages_secrets.outputs.PAGES_SLACK_SIGNING_SECRET }}
+        run: node "$GITHUB_WORKSPACE/scripts/ci/pages-worker-secrets.mjs"
+
       # The deployed version is a function of the uploaded script, the config
       # beside it and the routes, custom domains and cron triggers the deploy
       # applies, so a Worker that matches all three buys nothing from an upload:
@@ -1823,6 +1898,29 @@ jobs:
         env:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
         run: bash scripts/ci/sts-deploy-token.sh mint
+
+      - name: Read Pages secrets from STS
+        id: pages_secrets
+        if: matrix.worker == 'services/pages' && inputs.target_environment == 'production' && vars.PAGES_SECRETS_SOURCE == 'sts'
+        uses: ./.github/actions/sts-bundle
+        with:
+          workload: ci-deploy-pages-dev
+          secrets: |
+            NOTEBOOK_CLOUD_APP_SESSION_KEYS
+            PAGES_KILO_EXCHANGE_SECRET
+            PAGES_SLACK_BOT_TOKEN
+            PAGES_SLACK_SIGNING_SECRET
+
+      - name: Write Pages Worker secrets
+        if: steps.pages_secrets.outcome == 'success'
+        working-directory: services/pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          NOTEBOOK_CLOUD_APP_SESSION_KEYS: ${{ steps.pages_secrets.outputs.NOTEBOOK_CLOUD_APP_SESSION_KEYS }}
+          PAGES_KILO_EXCHANGE_SECRET: ${{ steps.pages_secrets.outputs.PAGES_KILO_EXCHANGE_SECRET }}
+          PAGES_SLACK_BOT_TOKEN: ${{ steps.pages_secrets.outputs.PAGES_SLACK_BOT_TOKEN }}
+          PAGES_SLACK_SIGNING_SECRET: ${{ steps.pages_secrets.outputs.PAGES_SLACK_SIGNING_SECRET }}
+        run: node "$GITHUB_WORKSPACE/scripts/ci/pages-worker-secrets.mjs"
 
       # The deployed version is a function of the uploaded script, the config
       # beside it and the routes, custom domains and cron triggers the deploy

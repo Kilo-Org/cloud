@@ -1,0 +1,8 @@
+# Registration only: the deploy-time Pages secret sync in deploy-workers.yml. There is no
+# environment, identity or grant yet. The exact grant (GitHub environment production,
+# deploy-workers.yml at refs/heads/main, and the four names) is in the pull request body and must
+# land separately before PAGES_SECRETS_SOURCE selects the STS arm. Until then the deploy step never
+# reads a bundle, so a missing grant cannot change or fail an ordinary pages-dev deploy.
+workload: ci-deploy-pages-dev
+registered: true
+secrets: []

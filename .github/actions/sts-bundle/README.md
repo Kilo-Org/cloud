@@ -20,7 +20,16 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | `.github/workflows/kilo-app-release.yml` | `preflight` | `ci-kilo-app-release-preflight` | `EXPO_TOKEN` |
 | `.github/workflows/kilo-app-release.yml` | `build-and-submit` | `ci-kilo-app-release` | `EXPO_TOKEN`, `KILOCODE_MAINTAINER_APP_KEY` |
 | `.github/workflows/kilo-app-changelog-history.yml` | `rewrite` | `ci-kilo-app-changelog-history` | `MCP_CATALOG_TOKEN_SECRET` |
+| `.github/workflows/deploy-workers.yml` | `deploy-manual`, `deploy-changed` and their `-sts` twins when they deploy `services/pages` | `ci-deploy-pages-dev` (registered only; ungranted) | `NOTEBOOK_CLOUD_APP_SESSION_KEYS`, `PAGES_KILO_EXCHANGE_SECRET`, `PAGES_SLACK_BOT_TOKEN`, `PAGES_SLACK_SIGNING_SECRET` |
 | `.github/workflows/auto-docs.yml` | `call-valtown` (disabled) | `ci-auto-docs` | `DOC_WEBHOOK_URL`, `DOC_WEBHOOK_SECRET` |
+
+**Opt-in, per repository.** The Pages deploy reads its bundle only when the repository variable
+`PAGES_SECRETS_SOURCE` is exactly `sts`, the target is `production` and the Worker is
+`services/pages`. Unset or any other value leaves the Worker's existing secret bindings untouched:
+neither the read nor the write runs, and the deploy proceeds as before. When the STS arm is
+selected, a failed read fails the job before `wrangler deploy`; it never falls back to the current
+bindings. `ci-deploy-pages-dev` is registered only, with no identity or secret grant, so selecting
+the arm before its policy and Infisical rows land stops the deploy instead of writing nothing.
 
 Each policy (`services/sts/policy/`) pins its one workflow file at `refs/heads/main`, the GitHub
 environment and events it runs on; values live in Infisical production under `/ci/<workload>`

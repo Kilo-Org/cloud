@@ -48,11 +48,12 @@ async function clients(
   const { listActiveSessions } = await import('./active-sessions-list');
   const { notifyCliSessionRenamed } = await import('./cloud-agent/session-events');
   return {
-    list: () =>
+    list: (signal?: AbortSignal) =>
       listActiveSessions({
         userId: USER_ID,
         organizationId: undefined,
         includeCloudAgentSessions: false,
+        signal,
       }),
     rename: () =>
       notifyCliSessionRenamed({ userId: USER_ID, sessionId: SESSION_ID, title: 'Renamed' }),
@@ -179,6 +180,50 @@ it('bounds a cold STS mint by the notify deadline', async () => {
   } finally {
     jest.useRealTimers();
   }
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it('does not dispatch when the credential answers with no read budget left', async () => {
+  const client = await clients({ mode: 'sts' });
+  // The clock passes the read budget while the mint resolves, so the credential
+  // succeeds and the read still has nothing left to send with.
+  mockGetToken.mockImplementationOnce(async () => {
+    jest.setSystemTime(new Date(Date.now() + 60_000));
+    return fixtureServiceToken;
+  });
+  jest.useFakeTimers();
+  try {
+    await expect(client.list()).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+  } finally {
+    jest.useRealTimers();
+  }
+  expect(mockGetToken).toHaveBeenCalledTimes(1);
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(mockSignUser).not.toHaveBeenCalled();
+});
+
+it('gives up the credential wait when the caller aborts, leaving the mint in flight', async () => {
+  const client = await clients({ mode: 'sts' });
+  const controller = new AbortController();
+  const mint = new Promise<string>(() => {});
+  mockGetToken.mockImplementationOnce(() => mint);
+  jest.useFakeTimers();
+  try {
+    const listed = client.list(controller.signal);
+    controller.abort(new Error('caller gone'));
+    // Settles without any timer advancing: the caller's deadline ended the wait.
+    await expect(listed).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+  } finally {
+    jest.useRealTimers();
+  }
+  // The shared mint is neither cancelled nor restarted: same pending read, one call.
+  expect(mockGetToken).toHaveBeenCalledTimes(1);
+  let mintSettled = false;
+  void mint.then(() => {
+    mintSettled = true;
+  });
+  await Promise.resolve();
+  expect(mintSettled).toBe(false);
   expect(fetchMock).not.toHaveBeenCalled();
 });
 

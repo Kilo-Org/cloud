@@ -7,7 +7,7 @@ import {
   ServiceFetchTimeoutError,
   fetchWithinBudget,
   readJsonWithinBudget,
-  withinBudget,
+  withinBudgetUntilAborted,
 } from '@/lib/bounded-service-fetch';
 import { STS_SESSION_INGEST_ACTIVE_SESSIONS_READ } from '@kilocode/sts-contracts';
 import {
@@ -503,15 +503,25 @@ export async function listActiveSessions({
       // Both phases are bounded and both failures land in the same handler: a
       // refused sender or a mint that does not settle is this read's failure,
       // so it degrades (or is reported as retryable) like any other upstream
-      // failure instead of escaping, and never sends the legacy credential.
-      const { url, init } = await withinBudget(
+      // failure instead of escaping, and never sends the legacy credential. The
+      // caller's own deadline ends its wait here too, without cancelling the
+      // shared mint the worker keeps for later answers.
+      const { url, init } = await withinBudgetUntilAborted(
         sessionIngestWebRequest(
           '/api/sessions/active',
           userId,
           STS_SESSION_INGEST_ACTIVE_SESSIONS_READ
         ),
-        readDeadlineAt - Date.now()
+        readDeadlineAt - Date.now(),
+        signal
       );
+
+      // A credential that answered at the deadline leaves nothing to dispatch
+      // with: the read failed, exactly as a fetch that ran out would have.
+      const remainingBudgetMs = readDeadlineAt - Date.now();
+      if (remainingBudgetMs <= 0) {
+        throw new ServiceFetchTimeoutError(0, SESSION_INGEST_READ_BUDGET_MS, 'fetch_headers');
+      }
 
       // Bounded: a session-ingest worker that never answers aborts inside what
       // the credential left of the budget and rejects with
@@ -526,7 +536,7 @@ export async function listActiveSessions({
           ...init,
           signal,
         },
-        { budgetMs: Math.max(0, readDeadlineAt - Date.now()) }
+        { budgetMs: remainingBudgetMs }
       );
 
       if (!response.ok) {

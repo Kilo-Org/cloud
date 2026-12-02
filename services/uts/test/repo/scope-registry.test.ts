@@ -333,6 +333,7 @@ describe('the UTS scope registry', () => {
         privileged: false,
         requiresSession,
         requiresOrgClaim: orgClaim,
+        ...(scope === 'session-ingest:live.connect' ? { accountOnly: true } : {}),
         delegable: false,
         issuance: 'grant',
         delegatesTo: [],

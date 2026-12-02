@@ -2,7 +2,7 @@
  * CLI live transport - consumes a shared user web connection and translates
  * one remote CLI session into normalized transport events and commands.
  */
-import { normalizeCliEvent, isChatEvent } from './normalizer';
+import { normalizeCliEvent, isChatEvent, type NormalizedEvent } from './normalizer';
 import {
   replaySnapshotPage,
   replayStoredMessages,
@@ -789,7 +789,8 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
         let resyncTimer: ReturnType<typeof setTimeout> | undefined;
         const pendingRefreshes = new Map<KiloSessionId, number>();
         // A null entry marks a whole message; a set marks removed parts of that message.
-        const recoveringChildren = new Map<string, Map<string, Set<string> | null>>();
+        const recoveringChildren = new Map<string, RecoveryRemovals>();
+        type RecoveryRemovals = Map<string, Set<string> | null>;
 
         let bufferedCliEvents: UserWebCliEvent[] | null = [];
         let bufferedSessionId = config.kiloSessionId;
@@ -826,6 +827,8 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
           for (const msg of events ?? []) {
             handleEventMessage(msg.sessionId, msg.parentSessionId, msg.event, msg.data);
           }
+          if (!pendingRefreshes.has(bufferedSessionId))
+            recoveringChildren.delete(bufferedSessionId);
           sink.onReplayComplete?.();
           schedulePendingRefresh();
         };
@@ -846,7 +849,6 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
           bufferedSessionId = sessionId;
 
           if (!config.fetchSnapshot && !config.fetchSnapshotPage) {
-            if (recoveryRemovals) recoveringChildren.delete(sessionId);
             bufferedCliEvents = [...bufferedEventsFromSupersededSnapshot];
             bufferedEventsFromSupersededSnapshot = [];
             drainBufferedCliEvents();
@@ -865,7 +867,6 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
             ) {
               return;
             }
-            if (recoveryRemovals) recoveringChildren.delete(sessionId);
             if (reportError) {
               const message = error instanceof Error ? error.message : 'Failed to fetch snapshot';
               config.onError?.(message, failure);
@@ -955,7 +956,6 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
               if (!settleAttempt()) return;
               if (!settleSnapshotRead(read)) return;
               if (!isCurrent()) return;
-              if (recoveryRemovals) recoveringChildren.delete(sessionId);
               if (isRoot && !initialPageRecorded) {
                 initialPageRecorded = true;
                 config.onInitialPageLoaded?.(page);
@@ -1035,9 +1035,33 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
           );
         }
 
-        function recoverChild(sessionId: KiloSessionId): void {
-          if (!recoveringChildren.has(sessionId)) recoveringChildren.set(sessionId, new Map());
+        function deliverRecoveryRemoval(
+          removals: RecoveryRemovals,
+          event: NormalizedEvent | null
+        ): boolean {
+          if (event?.type === 'message.removed') {
+            removals.set(event.messageId, null);
+          } else if (event?.type === 'message.part.removed') {
+            const removed = removals.get(event.messageId);
+            if (removed === undefined) removals.set(event.messageId, new Set([event.partId]));
+            else removed?.add(event.partId);
+          } else {
+            return false;
+          }
+          sink.onChatEvent(event);
+          return true;
+        }
+
+        function recoverChild(sessionId: KiloSessionId, overflowEvent?: NormalizedEvent): void {
+          const removals = recoveringChildren.get(sessionId) ?? new Map();
+          recoveringChildren.set(sessionId, removals);
           pendingRefreshes.set(sessionId, Date.now() + RECONNECT_RESYNC_DELAY_MS);
+          for (const msg of bufferedCliEvents ?? []) {
+            if (msg.event === 'message.removed' || msg.event === 'message.part.removed') {
+              deliverRecoveryRemoval(removals, normalizeCliEvent(msg.event, msg.data));
+            }
+          }
+          if (overflowEvent) deliverRecoveryRemoval(removals, overflowEvent);
         }
 
         replayCurrentSnapshot(true);
@@ -1064,27 +1088,22 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
               (isChatEvent(normalized) ||
                 normalized.type === 'session.created' ||
                 normalized.type === 'session.updated');
-            if (recovering && normalized?.type === 'message.removed') {
-              recovering.set(normalized.messageId, null);
-              sink.onChatEvent(normalized);
-              return;
+            if (recovering) {
+              if (deliverRecoveryRemoval(recovering, normalized)) return;
+              if (shouldBuffer) {
+                if (snapshotRead && msg.sessionId === bufferedSessionId) {
+                  pendingRefreshes.set(bufferedSessionId, Date.now() + RECONNECT_RESYNC_DELAY_MS);
+                }
+                return;
+              }
             }
-            if (recovering && normalized?.type === 'message.part.removed') {
-              const removed = recovering.get(normalized.messageId);
-              if (removed === undefined)
-                recovering.set(normalized.messageId, new Set([normalized.partId]));
-              else removed?.add(normalized.partId);
-              sink.onChatEvent(normalized);
-              return;
-            }
-            if (shouldBuffer && recovering) return;
             if (shouldBuffer && buffered) {
               if (buffered.length < CLI_SNAPSHOT_BUFFER_MAX_EVENTS - 1) {
                 buffered.push(msg);
                 return;
               }
               if (bufferedSessionId !== config.kiloSessionId) {
-                recoverChild(bufferedSessionId);
+                recoverChild(bufferedSessionId, normalized);
                 buffered.length = 0;
                 snapshotRead?.fail();
                 return;

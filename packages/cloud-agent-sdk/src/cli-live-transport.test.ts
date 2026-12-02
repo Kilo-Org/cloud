@@ -4346,6 +4346,78 @@ describe('CliLiveTransport page-seam + reconnect', () => {
     transport.destroy();
   });
 
+  it('delivers removals at child buffer overflow and refreshes again for updates during recovery', async () => {
+    jest.useFakeTimers();
+    try {
+      const child = kiloId(`ses_${'2'.repeat(26)}`);
+      const childFrame = { sessionId: child, parentSessionId: KILO_SESSION_ID };
+      const held = deferred<SessionSnapshotPageOutcome>();
+      const recovery = deferred<SessionSnapshotPageOutcome>();
+      const part = stubTextPart({ id: 'part-live', sessionID: child, messageID: 'msg-live' });
+      const history = (text: string) => ({
+        ...makeLivePage({ id: child }),
+        messages: [
+          {
+            info: stubUserMessage({ id: part.messageID, sessionID: child }),
+            parts: [{ ...part, text }],
+          },
+        ],
+      });
+      const { transport, userWebConnection, chatEvents, fetchSnapshotPage } = createPageTransport({
+        fetchSnapshotPage: jest
+          .fn<Promise<SessionSnapshotPageOutcome | null>, [KiloSessionId, { cursor?: string }]>()
+          .mockResolvedValueOnce(makeLivePage())
+          .mockReturnValueOnce(held.promise)
+          .mockReturnValueOnce(recovery.promise)
+          .mockResolvedValueOnce(history('AB')),
+      });
+      transport.connect();
+      await Promise.resolve();
+      userWebConnection.emitCli({
+        ...childFrame,
+        event: 'session.transcript.invalidate',
+        data: null,
+      });
+      await jest.advanceTimersByTimeAsync(5000);
+      for (let i = 0; i < CLI_SNAPSHOT_BUFFER_MAX_EVENTS - 2; i++) {
+        userWebConnection.emitCli({ ...childFrame, event: 'message.part.updated', data: { part } });
+      }
+      userWebConnection.emitCli({
+        ...childFrame,
+        event: 'message.removed',
+        data: { sessionID: child, messageID: 'buffered-removal' },
+      });
+      userWebConnection.emitCli({
+        ...childFrame,
+        event: 'message.part.removed',
+        data: { sessionID: child, messageID: 'boundary-message', partID: 'boundary-removal' },
+      });
+      expect(chatEvents).toEqual([
+        expect.objectContaining({ type: 'message.removed', messageId: 'buffered-removal' }),
+        expect.objectContaining({ type: 'message.part.removed', partId: 'boundary-removal' }),
+      ]);
+      await jest.advanceTimersByTimeAsync(5000);
+      const captured = history('A');
+      userWebConnection.emitCli({
+        ...childFrame,
+        event: 'message.part.updated',
+        data: { part: { ...part, text: 'AB' } },
+      });
+      await jest.advanceTimersByTimeAsync(5000);
+      expect(fetchSnapshotPage).toHaveBeenCalledTimes(3);
+      recovery.resolve(captured);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(fetchSnapshotPage).toHaveBeenCalledTimes(4);
+      expect(chatEvents.at(-1)).toMatchObject({
+        type: 'message.part.updated',
+        part: { id: part.id, text: 'AB' },
+      });
+      transport.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it.each(['message.removed', 'message.part.removed', 'overflow'] as const)(
     'uses fresh child history after reconnect: %s',
     async scenario => {

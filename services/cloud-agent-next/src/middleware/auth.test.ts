@@ -324,6 +324,39 @@ describe('UTS session-reader admission', () => {
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
+  it('adds only the opted-in preparation GET using the same live personal reader policy', async () => {
+    const path = '/trpc/getPreparationAttempts';
+    const token = await mint();
+    const overrides = { UTS_PREPARATION_READ_ACCEPT: 'true' };
+    expect((await request(token, { path })).response.status).toBe(401);
+    const { response, secret } = await request(token, { path, overrides });
+    expect(await response.json()).toEqual({ scoped: claims.sub, hasToken: false });
+    expect(secret.get).not.toHaveBeenCalled();
+    vi.mocked(validateKiloToken).mockClear();
+
+    for (const claims of [
+      { sid: undefined },
+      { aud: 'kilo-api' },
+      { org: '11111111-1111-4111-8111-111111111111' },
+      { client_id: 'kilo-cli' },
+    ]) {
+      const { response } = await request(await mint(claims), { path, overrides });
+      expect([401, 403]).toContain(response.status);
+      expect(await response.json()).toMatchObject({
+        error: { data: { path: 'getPreparationAttempts' } },
+      });
+    }
+    expect(validateKiloToken).not.toHaveBeenCalled();
+
+    for (const options of [
+      { path, method: 'POST' },
+      { path: `${path}/` },
+      { path: `${path},getSession?batch=1` },
+    ]) {
+      expect((await request(token, { ...options, overrides })).response.status).toBe(401);
+    }
+  });
+
   it('does not offer UTS admission to other procedures, non-GET requests, or mixed batches', async () => {
     const token = await mint();
     const { calls } = await fixture;

@@ -482,7 +482,7 @@ describe('Cloud Agent launch token', () => {
   it('refuses before dispatch when the grant needs reconnecting, with no legacy fallback', async () => {
     jest
       .mocked(botCloudAgentToken)
-      .mockRejectedValue(new BotCloudAgentReconnectRequired('reconnect'));
+      .mockRejectedValue(new BotCloudAgentReconnectRequired());
 
     const result = await runBotAgent(launchParams());
 

@@ -16,6 +16,7 @@ import {
   type HyperdriveSwitch,
 } from './hyperdrive';
 import type { AlterResult, DirectTarget } from './postgres';
+import type { SeedRead } from './secrets';
 import type { JobState, RotationState, StoredRotation } from './state';
 import type { Sealed } from './vault';
 
@@ -37,10 +38,8 @@ export type RotationPorts = {
     current: string,
     pending: string
   ): Promise<AlterResult>;
-  manager: Pick<
-    ManagerClient,
-    'createIdentityStoreSecret' | 'describeIdentityStoreSecret' | 'readLoginSeed'
-  >;
+  manager: Pick<ManagerClient, 'createIdentityStoreSecret' | 'describeIdentityStoreSecret'>;
+  readLoginSeed(login: LoginName): Promise<SeedRead>;
   newPassword(): string;
   seal(login: LoginName, password: string): Promise<Sealed>;
   open(login: LoginName, sealed: Sealed): Promise<string>;
@@ -163,8 +162,7 @@ async function startCycle(
   const login = read.origin.user === first ? second : first;
   let logins = state.logins;
   if (logins[login] === undefined) {
-    // The object holds no password for the idle login: read its seed from `/db-switch/uts`.
-    const seed = await ports.manager.readLoginSeed(login);
+    const seed = await ports.readLoginSeed(login);
     if (seed.status !== 'present') {
       const failure: Failure =
         seed.status === 'missing'
@@ -458,7 +456,7 @@ async function recover(
   now: number
 ): Promise<Step> {
   const fields = { step: 'recover', pool: job.pool, login: job.login };
-  const seed = await ports.manager.readLoginSeed(job.login);
+  const seed = await ports.readLoginSeed(job.login);
   if (seed.status !== 'present') {
     log('error', 'login_lost', {
       ...fields,

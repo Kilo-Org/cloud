@@ -786,12 +786,6 @@ export type ControlPlaneSandboxPeer = SharedWorktreeChangesPeer & {
   getWrapperId(): Promise<string | null>;
   /** B10: the public sandbox status snapshot projected from the allocation. */
   getStatusSnapshot(identity?: WorkspaceSnapshotIdentity | null): Promise<SandboxStatusSnapshot>;
-  /**
-   * The Sandbox DO's raw logical allocation state and bound wrapper. Terminal
-   * maintenance ends stale running records when it reports a stop or a
-   * replacement wrapper.
-   */
-  getAllocationState(): Promise<{ kind: AllocationKind; wrapperId: string | null }>;
   /** Passive billing projection for the workspace that owns this sandbox. */
   getWorkspaceBillingProjection(): Promise<WorkspaceBillingProjection | null>;
   /**

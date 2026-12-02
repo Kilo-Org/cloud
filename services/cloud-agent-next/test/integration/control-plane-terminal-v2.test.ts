@@ -620,7 +620,6 @@ describe('control-plane terminal bridge routing on the Session DO (B10)', () => 
   it('ends a stale terminal and drops the authorization alarm when the sandbox is stopped', async () => {
     const { sessionStub, wrapper, browserSocket, terminalSocket } = await connectedTerminal();
     const peer = new FakeSandboxPeer();
-    peer.allocationKind = 'stopped';
     await runInDurableObject(sessionStub, async instance => {
       instance.sandboxPeerFor = () => peer;
       await instance.alarm();

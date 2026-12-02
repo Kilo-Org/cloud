@@ -1124,7 +1124,8 @@ test('the health receipt chain reads the unfiltered listing, not a frozen filter
   );
   assert.ok(
     stub.calls.every(
-      url => !url.includes('sts-deployment-watch-health.yml/runs?status=') &&
+      url =>
+        !url.includes('sts-deployment-watch-health.yml/runs?status=') &&
         !url.includes('sts-deployment-watch-health.yml/runs?branch=')
     ),
     'the frozen filtered listing was read'

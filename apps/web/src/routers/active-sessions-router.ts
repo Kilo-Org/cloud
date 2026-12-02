@@ -2,7 +2,7 @@ import 'server-only';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
+import { SESSION_INGEST_WORKER_URL, NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
   ServiceFetchTimeoutError,
@@ -12,6 +12,19 @@ import {
 } from '@/lib/bounded-service-fetch';
 import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import {
+  KILO_WEB_CLIENT_ID,
+  SESSION_INGEST_INSTANCES_READ_SCOPE,
+  UtsAccessTokenClaimsSchema,
+  audienceOfScope,
+} from '@kilocode/uts-contracts';
+import { decodeJwt } from 'jose';
+import {
+  browserSessionSetup,
+  decodeBrowserSessionCookie,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { gitBranchValueSchema } from '@kilocode/session-ingest-contracts';
 import {
   ensureMemberOrganizationAccess,
@@ -240,6 +253,108 @@ async function mintWebTicket(userId: string): Promise<{ token: string; expiresAt
   return { token: parsed.data.ticket, expiresAt: parsed.data.expiresAt };
 }
 
+const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
+
+/**
+ * The one switch for the instance roster: only `uts` moves the issuer. Every other value, unset
+ * included, keeps the HS256 internal-service token this procedure has always sent.
+ */
+export function liveInstancesReadIssuer(
+  runtime: Readonly<Record<string, string | undefined>> = process.env
+): 'legacy' | 'uts' {
+  return runtime.LIVE_INSTANCES_READ_ISSUER === 'uts' ? 'uts' : 'legacy';
+}
+
+function staleBrowserSession(): TRPCError {
+  return new TRPCError({ code: 'UNAUTHORIZED', message: 'Browser session is no longer current' });
+}
+
+function instancesReadUnavailable(): TRPCError {
+  return new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'Session ingest is unavailable',
+  });
+}
+
+function accessTokenClaims(token: string) {
+  try {
+    // UTS returned this over its pinned transport; the checks below are shape and binding.
+    return UtsAccessTokenClaimsSchema.safeParse(decodeJwt(token)).data;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Mints the account-wide `instances.read` bearer from the caller's live UTS browser session.
+ *
+ * The roster deliberately spans every CLI on the account, so the permission is account-wide and
+ * explicit: the token names the minting browser session in `sid`, which is what makes it
+ * revocable. Only a request that arrived through that session reaches here; every refusal is
+ * final and never falls back to the legacy HS256 token.
+ */
+async function mintInstancesReadToken(ctx: {
+  user: { id: string };
+  headersList?: Headers;
+  webSessionId?: string;
+  webSessionPepper?: string | null;
+}): Promise<string> {
+  // `existing`: a live session can still be served, and minted for, while new issuance is off.
+  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  if (setup === null) throw instancesReadUnavailable();
+  if (
+    !ctx.headersList ||
+    ctx.headersList.has('authorization') ||
+    ctx.webSessionId === undefined ||
+    ctx.webSessionPepper === undefined
+  ) {
+    throw staleBrowserSession();
+  }
+
+  const authority = await readBrowserAuthority(ctx.headersList.get('cookie'), SECURE_BROWSER);
+  if (authority.kind === 'unavailable') throw instancesReadUnavailable();
+  if (
+    authority.kind !== 'current' ||
+    authority.authority.family !== 'uts' ||
+    authority.authority.user_id !== ctx.user.id
+  ) {
+    throw staleBrowserSession();
+  }
+  const credential = decodeBrowserSessionCookie(authority.credential);
+  if (!credential || !isBrowserSessionBindingCurrent(credential.binding, ctx.webSessionPepper)) {
+    throw staleBrowserSession();
+  }
+
+  const mint = await setup.client.mintAccountToken(credential.handle, {
+    scope: SESSION_INGEST_INSTANCES_READ_SCOPE,
+  });
+  if (mint.kind === 'invalid_session') throw staleBrowserSession();
+  if (mint.kind === 'retryable') throw instancesReadUnavailable();
+  if (mint.kind !== 'ok') {
+    throw mint.httpStatus === 403
+      ? new TRPCError({ code: 'FORBIDDEN', message: 'Instance roster read denied' })
+      : instancesReadUnavailable();
+  }
+
+  const claims = accessTokenClaims(mint.value);
+  if (
+    claims?.iss !== setup.issuer ||
+    claims.env !== setup.environment ||
+    claims.client_id !== KILO_WEB_CLIENT_ID ||
+    claims.aud !== audienceOfScope(SESSION_INGEST_INSTANCES_READ_SCOPE) ||
+    claims.scope !== SESSION_INGEST_INSTANCES_READ_SCOPE ||
+    claims.sid !== ctx.webSessionId ||
+    claims.sub !== ctx.user.id ||
+    claims.org !== undefined ||
+    claims.act !== undefined ||
+    claims.req !== undefined ||
+    claims.bot_user !== undefined
+  ) {
+    throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid instance read token' });
+  }
+  return mint.value;
+}
+
 export const activeSessionsRouter = createTRPCRouter({
   /**
    * Mint a web ticket. This is the path forward: minting is not idempotent,
@@ -306,13 +421,21 @@ export const activeSessionsRouter = createTRPCRouter({
    * `BAD_GATEWAY`. A missing worker URL is `PRECONDITION_FAILED` and therefore
    * terminal, like `mintWebTicket`. The companion `getToken` call is owned by
    * C2.
+   *
+   * With `LIVE_INSTANCES_READ_ISSUER=uts`, a request that arrived through a UTS browser session
+   * sends an account-wide `session-ingest:instances.read` token minted from that live session
+   * instead of the HS256 internal-service token. A refusal of that mint is final and never falls
+   * back to the legacy token. Every other caller keeps the legacy token.
    */
   listInstances: baseProcedure.query(async ({ ctx }) => {
     const workerUrl = sessionIngestWorkerUrl();
-    const token = await generateBoundedInternalServiceToken(ctx.user.id, {
-      audience: SESSION_INGEST_AUDIENCE,
-      expiresIn: 60 * 60,
-    });
+    const token =
+      liveInstancesReadIssuer() === 'uts' && ctx.browserSessionFamily === 'uts'
+        ? await mintInstancesReadToken(ctx)
+        : await generateBoundedInternalServiceToken(ctx.user.id, {
+            audience: SESSION_INGEST_AUDIENCE,
+            expiresIn: 60 * 60,
+          });
     const url = `${workerUrl}/api/instances/active`;
     const startedAt = Date.now();
     // What the headers left of the one budget both the fetch and the body read

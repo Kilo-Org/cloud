@@ -15,6 +15,7 @@ import {
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_CLIENT_ASSERTION_TYPE,
   KILO_CHAT_USE_SCOPE,
+  SESSION_INGEST_INSTANCES_READ_SCOPE,
   type UTS_PATS_MANAGE_SCOPE,
   type UTS_BOT_KEYS_MANAGE_SCOPE,
   UTS_TOKEN_PATH,
@@ -24,6 +25,7 @@ import {
 import {
   CLOUD_AGENT_NEXT_AUDIENCE,
   KILO_CHAT_AUDIENCE,
+  SESSION_INGEST_AUDIENCE,
   USER_DATA_EXPORT_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { z } from 'zod';
@@ -106,7 +108,9 @@ type AccountTokenTarget =
       scope: 'cloud-agent-next:sessions.read' | 'cloud-agent-next:pending-interactions.read';
       org?: never;
     }
-  | { scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE; org?: never };
+  | { scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE; org?: never }
+  /** The account-wide live instance roster, on the Session Ingest origin. */
+  | { scope: typeof SESSION_INGEST_INSTANCES_READ_SCOPE; org?: never };
 
 export type KiloWebClient = {
   signRecoveryRequest(input: {
@@ -407,6 +411,9 @@ export function createKiloWebClient(config: {
             break;
           case USER_DATA_EXPORT_DOWNLOAD_SCOPE:
             resource = resourceOriginOf(config.environment, USER_DATA_EXPORT_AUDIENCE);
+            break;
+          case SESSION_INGEST_INSTANCES_READ_SCOPE:
+            resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
             break;
         }
         if (resource === null) {

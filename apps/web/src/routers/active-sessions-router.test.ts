@@ -1021,9 +1021,11 @@ describe('active-sessions-router', () => {
         kind: 'ok',
         value: { token: minted, sessionDeadline: nowSeconds() + 600 },
       });
-      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
-        Response.json({ ticket: 'test-ticket', expiresAt, scope: 'account', sid: utsSessionId })
-      );
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValue(
+          Response.json({ ticket: 'test-ticket', expiresAt, scope: 'account', sid: utsSessionId })
+        );
       const caller = await utsCaller();
 
       await expect(caller.activeSessions.createWebTicket()).resolves.toEqual({

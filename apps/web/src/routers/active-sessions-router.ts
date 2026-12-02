@@ -504,7 +504,13 @@ export const activeSessionsRouter = createTRPCRouter({
     // What is left of the one budget: a worker that stalls mid-body cannot hold the poll open.
     const remainingBudgetMs = () => CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt);
     const token = utsArm
-      ? (await mintSessionIngestBrowserToken(ctx, SESSION_INGEST_INSTANCES_READ_SCOPE, budgetSignal)).token
+      ? (
+          await mintSessionIngestBrowserToken(
+            ctx,
+            SESSION_INGEST_INSTANCES_READ_SCOPE,
+            budgetSignal
+          )
+        ).token
       : await generateBoundedInternalServiceToken(ctx.user.id, {
           audience: SESSION_INGEST_AUDIENCE,
           expiresIn: 60 * 60,

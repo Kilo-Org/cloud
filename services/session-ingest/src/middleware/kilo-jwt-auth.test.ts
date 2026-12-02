@@ -81,7 +81,13 @@ function makeTicketStore(): TicketStore {
     mint(userId: string, expiresAt: number, session?: TicketSession): string {
       const objectId = crypto.randomUUID().replaceAll('-', '').repeat(2);
       const secret = crypto.randomUUID();
-      tickets.set(objectId, { tenant: 'account', userId, expiresAt, secret, ...(session ? { session } : {}) });
+      tickets.set(objectId, {
+        tenant: 'account',
+        userId,
+        expiresAt,
+        secret,
+        ...(session ? { session } : {}),
+      });
       return `${objectId}.${secret}`;
     },
     namespace: {
@@ -409,8 +415,11 @@ describe('kiloJwtAuthMiddleware', () => {
       sub: 'usr_123',
       scope: 'session-ingest:live.connect',
     });
-    const cliTicket = await request(cliConnect, { env, path: '/api/user/web-ticket', method: 'POST' })
-      .response;
+    const cliTicket = await request(cliConnect, {
+      env,
+      path: '/api/user/web-ticket',
+      method: 'POST',
+    }).response;
     expect(cliTicket.status).toBe(403);
 
     // Another session-ingest scope is not this route, and a legacy bearer keeps its arm.
@@ -424,8 +433,11 @@ describe('kiloJwtAuthMiddleware', () => {
       .response;
     expect(wrongScope.status).toBe(403);
     const legacy = await signUserToken('pepper-current');
-    const legacyTicket = await request(legacy, { env, path: '/api/user/web-ticket', method: 'POST' })
-      .response;
+    const legacyTicket = await request(legacy, {
+      env,
+      path: '/api/user/web-ticket',
+      method: 'POST',
+    }).response;
     expect(legacyTicket.status).toBe(200);
   });
 

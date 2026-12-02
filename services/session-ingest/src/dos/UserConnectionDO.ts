@@ -2863,7 +2863,9 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private canSendToWeb(attachment: Extract<WSAttachment, { role: 'web' }>): boolean {
-    return !attachment.replaced && (!attachment.grant || attachment.grant.expiresAt * 1000 > Date.now());
+    return (
+      !attachment.replaced && (!attachment.grant || attachment.grant.expiresAt * 1000 > Date.now())
+    );
   }
 
   private closeWebGrant(ws: WebSocket, reason: 'revoked' | 'unavailable'): void {
@@ -2871,7 +2873,10 @@ export class UserConnectionDO extends DurableObject<Env> {
     if (attachment?.role !== 'web' || attachment.replaced) return;
     ws.serializeAttachment({ ...attachment, replaced: true });
     this.handleWebDisconnect(ws);
-    ws.close(reason === 'unavailable' ? 1013 : 1008, reason === 'unavailable' ? 'Sign-in unavailable' : 'Sign-in ended');
+    ws.close(
+      reason === 'unavailable' ? 1013 : 1008,
+      reason === 'unavailable' ? 'Sign-in unavailable' : 'Sign-in ended'
+    );
   }
 
   private async recheckWebGrants(): Promise<void> {

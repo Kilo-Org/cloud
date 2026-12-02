@@ -150,7 +150,8 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       !consumed ||
       !acceptance?.[consumed.session ? 'uts' : 'legacy'] ||
       (consumed.session &&
-        (consumed.session.sub !== consumed.userId || consumed.session.expiresAt * 1000 <= Date.now()))
+        (consumed.session.sub !== consumed.userId ||
+          consumed.session.expiresAt * 1000 <= Date.now()))
     ) {
       return c.json({ success: false, error: 'Invalid or expired ticket' }, 401);
     }

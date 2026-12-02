@@ -1,3 +1,4 @@
+import { testSts } from './sts-test-fixture';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { Hono } from 'hono';
@@ -97,12 +98,12 @@ function stubFetch() {
 function makeEnv(vars: Record<string, string | undefined>) {
   let reads = 0;
   const env = {
-    INTERNAL_API_SECRET_PROD: {
-      async get() {
+    STS: testSts({
+      INTERNAL_API_SECRET: async () => {
         reads += 1;
         return SECRET;
       },
-    },
+    }),
     ...vars,
   };
   return { env, reads: () => reads };

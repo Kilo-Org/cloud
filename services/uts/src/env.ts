@@ -118,6 +118,7 @@ export type UtsConfig = {
   jurisdiction: 'eu' | 'none';
   relyingParty: RelyingParty;
   extensionRedirectUris?: readonly string[];
+  staffCompany?: { connection: string; organization: string };
   /** When enabled, unknown subjects cannot attach or create. A missing Web origin fails closed. */
   guidedMigration?: { webOrigin: string | null };
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
@@ -203,6 +204,8 @@ export type Env = {
    * JWKs as JSON. `kilo-web` is served only where it is set (src/bff/client-auth.ts).
    */
   KILO_WEB_CLIENT_JWKS?: string;
+  UTS_STAFF_WORKOS_CONNECTION?: string;
+  UTS_STAFF_WORKOS_ORGANIZATION?: string;
   /**
    * The public keys of the legacy bridge's subject tokens (`KiloBridgeJwksSchema`): one or two
    * Ed25519 JWKs as JSON, never a `KILO_WEB_CLIENT_JWKS` key. The bridge serves only where both
@@ -252,9 +255,15 @@ function guidedWebOrigin(value: string | undefined, environment: UtsEnvironment)
 /** Validates every plain configuration var. Called at the start of each entry. */
 export function readConfig(env: Env): UtsConfig {
   const vars = EnvVarsSchema.parse(env);
+  const connection = env.UTS_STAFF_WORKOS_CONNECTION;
+  const organization = env.UTS_STAFF_WORKOS_ORGANIZATION;
   return {
     environment: vars.UTS_ENVIRONMENT,
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
+    ...(connection && /^conn_[A-Za-z0-9]+$/.test(connection) &&
+    organization && /^org_[A-Za-z0-9]+$/.test(organization)
+      ? { staffCompany: { connection, organization } }
+      : {}),
     ...(env.UTS_GUIDED_ACCOUNT_MIGRATION === 'on'
       ? {
           guidedMigration: {

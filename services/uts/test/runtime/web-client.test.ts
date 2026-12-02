@@ -157,6 +157,7 @@ function fakeSessions(implementation: Partial<WebSessionStore> = {}): FakeSessio
   const store: WebSessionStore = {
     exchangeCode: recorded('exchangeCode', implementation.exchangeCode),
     read: recorded('read', implementation.read),
+    issueStaffGrant: recorded('issueStaffGrant', implementation.issueStaffGrant),
     mint: recorded('mint', implementation.mint),
     end: recorded('end', implementation.end),
     endAll: recorded('endAll', implementation.endAll),

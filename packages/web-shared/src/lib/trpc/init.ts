@@ -826,7 +826,7 @@ type AdminGuardFn = Parameters<typeof t.middleware>[0];
 const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
   async ({ ctx, meta, path, type, getRawInput, next }) => {
     const attribution = resolveAdminAttribution(ctx, path, type);
-    const isBearer = attribution.credential !== 'session';
+    const isBearer = attribution.credential !== 'session' && attribution.credential !== 'uts_session';
     const emitDenied = (ip: string | null = ctx.ip ?? null) =>
       emitPrivilegedAccessEvent({
         surface: 'trpc',

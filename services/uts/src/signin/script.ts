@@ -233,6 +233,12 @@ const SCRIPT = `'use strict';
     await register(name);
     status('Passkey added.');
   });
+  on('staff-step-up', async () => {
+    status('Waiting for your passkey.');
+    await assertion('step_up');
+    status('Passkey verified.');
+    document.getElementById('staff-verified').hidden = false;
+  });
   on('device-approve', async () => {
     await decide(true);
     status('Device approved. You can return to your device.');

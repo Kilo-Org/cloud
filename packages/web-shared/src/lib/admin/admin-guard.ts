@@ -9,6 +9,7 @@ import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
 import {
   adminNetworkRefusal,
   type AdminNetworkRefusal,
+  staffNetworkClientAddress,
 } from '@kilocode/web-shared/lib/admin/admin-network';
 import {
   ADMIN_STEP_UP_ABSENT,
@@ -25,6 +26,8 @@ import {
   runStepUpGuard,
   stepUpRequirement,
 } from '@kilocode/web-shared/lib/admin/step-up-guard';
+import { checkBrowserStaffGrant } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { isUtsStaffFederationEnabled } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 
 /**
  * How the admission treats the passkey step-up for one request.
@@ -89,8 +92,9 @@ export type StaffRefusal =
   | { kind: 'not_staff' }
   | { kind: 'network'; denial: AdminNetworkRefusal & { clientAddress: string | null } }
   | { kind: 'reauth' }
-  /** A UTS browser session: no staff authority until design 5.12 is built for it. */
-  | { kind: 'uts_session' }
+  /** No current company-proven staff grant for the UTS session. */
+  | { kind: 'uts_session'; proofUrl?: string }
+  | { kind: 'staff_unavailable'; retryAfterSeconds: number | null }
   | { kind: 'step_up'; cause: StepUpRequiredError; message: string };
 
 export type StaffAdmissionResult =
@@ -125,9 +129,9 @@ export async function admitStaff(request: StaffAdmissionRequest): Promise<StaffA
   });
   if (denial) return refused({ kind: 'network', denial });
 
-  // A UTS browser session is refused by name, never treated as a bearer or a NextAuth session.
-  if (request.credential === 'uts_session') return refused({ kind: 'uts_session' });
-  if (request.credential !== 'session') {
+  const uts = request.credential === 'uts_session';
+  if (uts && !isUtsStaffFederationEnabled()) return refused({ kind: 'uts_session' });
+  if (!uts && request.credential !== 'session') {
     return refused({
       kind: 'step_up',
       cause: stepUpRequirement({
@@ -152,6 +156,20 @@ export async function admitStaff(request: StaffAdmissionRequest): Promise<StaffA
     return refused({ kind: 'reauth' });
   }
 
+  if (uts) {
+    const clientIp = staffNetworkClientAddress(request.headers);
+    if (clientIp === null || !request.webSessionId) return refused({ kind: 'uts_session' });
+    const grant = await checkBrowserStaffGrant({
+      cookieHeader: request.headers.get('cookie'),
+      clientIp,
+      userId: current.id,
+      sessionId: request.webSessionId,
+      pepper: current.web_session_pepper ?? null,
+    });
+    if (grant.kind === 'denied') return refused({ kind: 'uts_session', proofUrl: grant.proofUrl });
+    if (grant.kind === 'unavailable') return refused({ kind: 'staff_unavailable', retryAfterSeconds: grant.retryAfterSeconds });
+  }
+
   const { proof } = request;
   if (proof.kind !== 'request') {
     return { ok: true, admission: { user: current, stepUp: ADMIN_STEP_UP_ABSENT, decision: null } };
@@ -166,7 +184,7 @@ export async function admitStaff(request: StaffAdmissionRequest): Promise<StaffA
       webSessionId: request.webSessionId,
       actionClass: request.actionClass,
       target,
-      enabled: isAdminStepUpEnabled(),
+      enabled: uts || isAdminStepUpEnabled(),
       route: request.route,
       method: request.method,
       surface: request.surface,
@@ -255,6 +273,12 @@ export function staffRefusalTrpcError(refusal: StaffRefusal): TRPCError {
         code: 'FORBIDDEN',
         message: 'Admin access requires a staff sign-in session',
         cause: new StaffRefusalCause('uts_session'),
+      });
+    case 'staff_unavailable':
+      return new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Staff access verification is temporarily unavailable',
+        cause: new StaffRefusalCause('staff_unavailable'),
       });
     case 'step_up':
       return new TRPCError({ code: 'FORBIDDEN', message: refusal.message, cause: refusal.cause });

@@ -12,7 +12,7 @@ export const stepUpRouter = createTRPCRouter({
    * network with a current browser session.
    */
   getStatus: adminProcedure.query(async ({ ctx }) => {
-    if (!isAdminStepUpEnabled()) {
+    if (!isAdminStepUpEnabled() && ctx.credential !== 'uts_session') {
       return {
         enrolled: false,
         passkeyCount: 0,

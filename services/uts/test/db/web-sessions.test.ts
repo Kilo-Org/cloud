@@ -790,6 +790,75 @@ describe('the step-up mirror', () => {
   });
 });
 
+describe('staff grants', () => {
+  async function staffSession(options: {
+    methods?: readonly string[];
+    connection?: string;
+    organization?: string;
+    ssoAge?: number;
+    passkeyAge?: number;
+    otherSessionProof?: boolean;
+  } = {}) {
+    const { accountId, handle, sessionId } = await webSession();
+    await owner.query(
+      `UPDATE uts.browser_sessions SET amr = $2, handle_amr = $2,
+         sso_connection_id = $3, sso_organization_id = $4,
+         auth_time = now() - ($5 * interval '1 second') WHERE id = $1`,
+      [sessionId, options.methods ?? ['sso'], options.connection ?? 'conn_Company',
+       options.organization ?? 'org_Company', options.ssoAge ?? 1200]
+    );
+    if (options.passkeyAge !== undefined) {
+      const proofSession = options.otherSessionProof
+        ? await insertBrowserSession(owner, accountId)
+        : sessionId;
+      const gate = await insertGatePass(owner, accountId, 'passkey_add', proofSession);
+      const passkey = await owner.query<{ id: string }>(
+        `INSERT INTO uts.passkey_credentials (account_id, credential_id, public_key, backup_eligible,
+           backed_up, rp_id, name, user_handle, gate_pass_id)
+         VALUES ($1, $2, $3, false, false, 'localhost', 'key', $4, $5) RETURNING id`,
+        [accountId, randomBytes(32), randomBytes(32), randomBytes(32), gate]
+      );
+      await owner.query(
+        `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id,
+           completed_at, expires_at)
+         VALUES ($1, $2, 'gate', $3, now() - ($4 * interval '1 second'),
+           now() - ($4 * interval '1 second') + interval '10 minutes')`,
+        [accountId, proofSession, passkey.rows[0].id, options.passkeyAge]
+      );
+    }
+    const issue = (ip = '192.0.2.4') => sessions.issueStaffGrant({
+      ...handleInput(handle), connection: 'conn_Company', organization: 'org_Company', ip,
+    });
+    return { issue, accountId, sessionId, handle };
+  }
+
+  it('keeps the grant within the original passkey window and network, and honors session revocation', async () => {
+    const { issue, accountId, sessionId, handle } = await staffSession({ passkeyAge: 3 });
+    const issued = await issue();
+    expect(issued).toMatchObject({ outcome: 'issued', subject: accountId, sessionId });
+    if (issued.outcome !== 'issued') throw new Error('expected staff grant');
+    expect(issued.expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + 297_000);
+    await expect(issue()).resolves.toEqual(issued);
+    await expect(issue('192.0.2.5')).resolves.toEqual({ outcome: 'staff_proof_required' });
+    expect((await sessions.end(handleInput(handle))).outcome).toBe('ended');
+    await expect(issue()).resolves.toEqual({ outcome: 'invalid_session' });
+  });
+
+  it.each([
+    ['ordinary OAuth', { methods: ['oauth'], passkeyAge: 3 }],
+    ['bridged company SSO', { methods: ['sso', 'legacy_session'], passkeyAge: 3 }],
+    ['another connection', { connection: 'conn_Other', passkeyAge: 3 }],
+    ['another organization', { organization: 'org_Other', passkeyAge: 3 }],
+    ['stale SSO', { ssoAge: 43_201, passkeyAge: 3 }],
+    ['no explicit passkey proof', { methods: ['sso', 'passkey'] }],
+    ['stale passkey proof', { passkeyAge: 301 }],
+    ['proof on another session', { passkeyAge: 3, otherSessionProof: true }],
+  ] as const)('refuses %s', async (_name, options) => {
+    const { issue } = await staffSession(options);
+    await expect(issue()).resolves.toEqual({ outcome: 'staff_proof_required' });
+  });
+});
+
 describe('legacy bridge', () => {
   const bridge = (
     accountId: string,

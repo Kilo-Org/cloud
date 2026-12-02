@@ -90,6 +90,7 @@ import {
   cookieValues,
   hasNextAuthSessionCookie,
   isBrowserSessionBindingCurrent,
+  isUtsStaffFederationEnabled,
   SessionCheckUnavailableError,
   throwIfSessionCheckUnavailable,
   utsBrowserSessionEnvironment,
@@ -296,7 +297,7 @@ async function resolveUtsBrowserSession(
     );
   const unavailable = (retryAfterSeconds: number | null) =>
     refused(browserSessionCheckUnavailable(retryAfterSeconds));
-  if (opts.adminOnly) {
+  if (opts.adminOnly && !isUtsStaffFederationEnabled()) {
     return refused(
       authError(403, 'Access denied (UTS browser session)', '?', { authorizationRefused: true })
     );
@@ -704,6 +705,7 @@ type GetAuthResponse =
        * verification interstitial from it.
        */
       stepUp?: StepUpRequirementPayload;
+      staffProofUrl?: string;
       isNewUser?: undefined;
       organizationId?: Organization['id'];
       internalApiUse?: boolean;
@@ -751,6 +753,7 @@ type GetAuthResponse =
       rejectionReason?: undefined;
       adminNetworkDenial?: undefined;
       stepUp?: undefined;
+      staffProofUrl?: undefined;
       isNewUser?: boolean;
       organizationId?: Organization['id'];
       internalApiUse?: boolean;
@@ -816,7 +819,7 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
     });
     // A non-session credential never holds staff authority, so every bearer
     // outcome is a denial.
-    const isBearer = credential !== 'session';
+    const isBearer = credential !== 'session' && credential !== 'uts_session';
     const emitBearerDenied = (ip: string | null = clientIpFromHeaders(headersList)) => {
       if (!isBearer) return;
       emitPrivilegedAccessEvent({
@@ -1023,7 +1026,7 @@ export async function getUserFromSessionForStepUp(): Promise<GetAuthResponse> {
   const admitted = await admitStaff({
     user: result.user,
     primaryUser: result.user,
-    credential: 'session',
+    credential: result.browserSessionFamily === 'uts' ? 'uts_session' : 'session',
     webSessionId: result.webSessionId,
     webSessionPepper: result.webSessionPepper,
     headers: headersList,
@@ -1034,7 +1037,7 @@ export async function getUserFromSessionForStepUp(): Promise<GetAuthResponse> {
     proof: { kind: 'bootstrap' },
   });
   if (!admitted.ok) return staffRefusalAuthFailure(admitted.refusal, result);
-  return { ...result, user: admitted.admission.user, credential: 'session' };
+  return { ...result, user: admitted.admission.user, credential: result.browserSessionFamily === 'uts' ? 'uts_session' : 'session' };
 }
 
 /**
@@ -1101,9 +1104,14 @@ function staffRefusalAuthFailure(
     case 'reauth':
       return authError(401, 'Reauthentication required', admin.user.id);
     case 'uts_session':
-      return authError(403, 'Access denied (UTS browser session)', admin.user.id, {
-        authorizationRefused: true,
-      });
+      return {
+        ...authError(403, 'Access denied (UTS browser session)', admin.user.id, {
+          authorizationRefused: true,
+        }),
+        staffProofUrl: refusal.proofUrl,
+      };
+    case 'staff_unavailable':
+      return browserSessionCheckUnavailable(refusal.retryAfterSeconds);
     case 'step_up':
       return authError(403, refusal.cause.code, admin.user.id, {
         stepUp: stepUpRefusalPayload(refusal.cause),

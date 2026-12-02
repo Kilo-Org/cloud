@@ -751,6 +751,7 @@ describe('functions', () => {
       { routine: 'maintain_third_party_client_rows', grantee: 'uts_app' },
       { routine: 'mint_bot_token', grantee: 'uts_app' },
       { routine: 'mint_web_session_token', grantee: 'uts_app' },
+      { routine: 'issue_web_staff_grant', grantee: 'uts_app' },
       { routine: 'open_browser_tier_a_gate_pass', grantee: 'uts_app' },
       { routine: 'open_tier_a_gate_pass', grantee: 'uts_app' },
       { routine: 'prepare_guided_signin_resume', grantee: 'uts_app' },

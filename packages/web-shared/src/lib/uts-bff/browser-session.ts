@@ -6,6 +6,7 @@ import {
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   UTS_BROWSER_SESSION_READ_SCOPE,
+  UTS_STAFF_STEP_UP_PAGE_PATH,
   UTS_ENDPOINTS,
   firstPartyClient,
   type UtsEnvironment,
@@ -775,6 +776,35 @@ export async function readBrowserSession(
     reason: failureCode(read),
     retryAfterSeconds: read.kind === 'retryable' ? read.retryAfterSeconds : null,
   };
+}
+
+export async function checkBrowserStaffGrant(input: {
+  cookieHeader: string | null;
+  clientIp: string;
+  userId: string;
+  sessionId: string;
+  pepper: string | null;
+}): Promise<
+  | { kind: 'granted' }
+  | { kind: 'denied'; proofUrl?: string }
+  | { kind: 'unavailable'; retryAfterSeconds: number | null }
+> {
+  const setup = browserSessionSetup();
+  if (setup === null) return { kind: 'unavailable', retryAfterSeconds: null };
+  const cookies = requestSessionCookies(setup, input.cookieHeader);
+  if (cookies.status !== 'one' || !isBrowserSessionBindingCurrent(cookies.cookie.binding, input.pepper)) {
+    return { kind: 'denied' };
+  }
+  const answer = await setup.client.issueStaffGrant(cookies.cookie.handle, input.clientIp);
+  if (answer.kind === 'retryable') return { kind: 'unavailable', retryAfterSeconds: answer.retryAfterSeconds };
+  if (answer.kind === 'failed' && answer.error === 'access_denied') {
+    return { kind: 'denied', proofUrl: new URL(UTS_STAFF_STEP_UP_PAGE_PATH, setup.issuer).href };
+  }
+  if (answer.kind === 'ok' && answer.value.subject === input.userId &&
+    answer.value.session_id === input.sessionId && answer.value.expires_at > Math.floor(Date.now() / 1000)) {
+    return { kind: 'granted' };
+  }
+  return { kind: 'denied' };
 }
 
 /**

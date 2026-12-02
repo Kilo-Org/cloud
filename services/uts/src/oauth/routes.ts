@@ -12,6 +12,9 @@ import {
   UTS_REVOKE_PATH,
   UTS_SIGNED_IN_PATH,
   UTS_SIGNIN_SCRIPT_PATH,
+  UTS_STAFF_STEP_UP_PAGE_PATH,
+  KILO_WEB_CLIENT_ID,
+  firstPartyClient,
   UTS_TOKEN_PATH,
   UTS_TICKETS_PATH,
 } from '@kilocode/uts-contracts';
@@ -59,7 +62,7 @@ import { identityStoreGuidedSignIn } from '../signin/guided-store';
 import { withIdentityStore } from '../db/client';
 import { requestSession, signInHandoff } from '../signin/handoff';
 import { anonymousWriteRetryAfter } from '../signin/limits';
-import { messagePage, passkeysPage, signInPage, unavailablePage } from '../signin/pages';
+import { messagePage, passkeysPage, signInPage, staffStepUpPage, unavailablePage } from '../signin/pages';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../signin/passkey/ceremonies';
 import { logMisconfigured, signInConfigFor } from '../signin/providers/config';
 import { handleProviderRequest } from '../signin/providers/routes';
@@ -331,6 +334,24 @@ async function handlePasskeysPage(request: Request, deps: SignInDeps): Promise<R
   }
 }
 
+async function handleStaffStepUpPage(request: Request, deps: SignInDeps): Promise<Response | null> {
+  if (deps.config.staffCompany === undefined) return null;
+  if (request.method !== 'GET') return oauthError('invalid_request', 405, 'use GET', { Allow: 'GET' });
+  const client = firstPartyClient(KILO_WEB_CLIENT_ID);
+  const callback = client?.kind === 'confidential_web'
+    ? client.redirectUris[deps.config.environment][0]
+    : undefined;
+  if (callback === undefined) return unavailablePage(false);
+  try {
+    const session = await requestSession(request, deps);
+    return session?.amr.includes('sso') && !session.amr.includes('legacy_session')
+      ? staffStepUpPage(deps.config.relyingParty.rpId, new URL('/admin', callback).href)
+      : signInPage(signInChoices(deps.methods, UTS_STAFF_STEP_UP_PAGE_PATH));
+  } catch (error) {
+    return unavailablePage(classifyFailure(error, 'staff_step_up_page') === 'retryable');
+  }
+}
+
 /** GET /signin/done: where a sign-in without another destination lands. */
 async function handleSignedInPage(request: Request, deps: SignInDeps): Promise<Response> {
   try {
@@ -421,6 +442,8 @@ export async function handleOAuthRequest(
       return await handlePasskeyVerify(request, signIn);
     case UTS_PASSKEYS_PAGE_PATH:
       return await handlePasskeysPage(request, signIn);
+    case UTS_STAFF_STEP_UP_PAGE_PATH:
+      return await handleStaffStepUpPage(request, signIn);
     case UTS_APPS_PAGE_PATH:
       return await handleAppsPage(request, {
         config: deps.config,

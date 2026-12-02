@@ -31,6 +31,15 @@ export default async function AdminLayout({ children }: { children: React.ReactN
         </main>
       );
     }
+    if (auth.staffProofUrl) {
+      return (
+        <main id="main-content" tabIndex={-1}>
+          <h1>Verify staff access</h1>
+          <p>Sign in with company SSO and verify this sign-in with your passkey.</p>
+          <a href={auth.staffProofUrl}>Verify staff access</a>
+        </main>
+      );
+    }
     return <UnauthorizedPage />;
   }
 

@@ -19,6 +19,15 @@ import { IssuedTokenSchema } from './oauth';
 
 /** `POST <issuer>/account/browser-sessions/read`: the live session a handle names. */
 export const UTS_BROWSER_SESSION_READ_PATH = '/account/browser-sessions/read';
+
+export const UTS_BROWSER_STAFF_GRANT_PATH = '/account/browser-sessions/staff-grant';
+export const UTS_STAFF_STEP_UP_PAGE_PATH = '/signin/staff-step-up';
+export const BrowserStaffGrantSchema = z.strictObject({
+  grant_id: z.uuid(),
+  subject: z.string().min(1).max(255),
+  session_id: z.uuid(),
+  expires_at: z.number().int().positive(),
+});
 /**
  * `POST <issuer>/account/browser-sessions/token`: one access token for one `scope` and its exact
  * `resource` origin, from the session. An optional `org` (one organization id) binds the token to

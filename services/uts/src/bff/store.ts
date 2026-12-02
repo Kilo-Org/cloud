@@ -54,6 +54,11 @@ export type ReadResult =
   | { outcome: 'active'; session: WebSession }
   | { outcome: 'invalid_session' | 'assertion_replay' };
 
+type StaffGrantInput = HandleInput & { connection: string; organization: string; ip: string };
+type StaffGrantResult =
+  | { outcome: 'issued'; subject: string; sessionId: string; grantId: string; expiresAt: Date }
+  | { outcome: 'invalid_session' | 'assertion_replay' | 'staff_proof_required' };
+
 /** `orgId`: the organization the token binds to, or null for none. */
 export type MintInput = HandleInput & { scope: string; stepUp: boolean; orgId: string | null };
 /** `org_denied`: the subject cannot act in the named organization for this scope (design 5.8). */
@@ -93,6 +98,7 @@ export type BridgeResult =
 export type WebSessionStore = {
   exchangeCode(input: WebCodeInput): Promise<WebCodeResult>;
   read(input: Omit<HandleInput, 'environment'>): Promise<ReadResult>;
+  issueStaffGrant(input: StaffGrantInput): Promise<StaffGrantResult>;
   mint(input: MintInput): Promise<MintResult>;
   end(input: HandleInput): Promise<EndResult>;
   endAll(input: HandleInput): Promise<EndAllResult>;
@@ -160,6 +166,17 @@ const WebCodeRowSchema = z.discriminatedUnion('outcome', [
 const ReadRowSchema = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.literal('active'), ...SessionColumns }),
   failure(['invalid_session', 'assertion_replay']),
+]);
+
+const StaffGrantRowSchema = z.discriminatedUnion('outcome', [
+  z.object({
+    outcome: z.literal('issued'),
+    subject_id: z.string().min(1).max(255),
+    web_session_id: z.uuid(),
+    grant_id: z.uuid(),
+    grant_end: z.date(),
+  }),
+  failure(['invalid_session', 'assertion_replay', 'staff_proof_required']),
 ]);
 
 const MintRowSchema = z.discriminatedUnion('outcome', [
@@ -284,6 +301,22 @@ export function identityStoreWebSessions(store: IdentityStore): WebSessionStore 
       return row.outcome === 'active'
         ? { outcome: 'active', session: sessionOf(row) }
         : { outcome: row.outcome };
+    },
+
+    async issueStaffGrant(input) {
+      const row = await one(
+        'SELECT * FROM uts.issue_web_staff_grant($1, $2, $3, $4, $5, $6, $7, $8)',
+        [...handleValues(input), input.connection, input.organization, input.ip],
+        StaffGrantRowSchema
+      );
+      if (row.outcome !== 'issued') return { outcome: row.outcome };
+      return {
+        outcome: 'issued',
+        subject: row.subject_id,
+        sessionId: row.web_session_id,
+        grantId: row.grant_id,
+        expiresAt: row.grant_end,
+      };
     },
 
     async mint(input) {

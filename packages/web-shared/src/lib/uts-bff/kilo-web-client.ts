@@ -4,6 +4,7 @@ import {
   BrowserSessionGrantSchema,
   BrowserSessionReadSchema,
   BrowserSessionTokenSchema,
+  BrowserStaffGrantSchema,
   SessionHandleSchema,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
@@ -13,6 +14,7 @@ import {
   UTS_BROWSER_SESSION_READ_PATH,
   UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_BROWSER_SESSION_TOKEN_PATH,
+  UTS_BROWSER_STAFF_GRANT_PATH,
   UTS_CLIENT_ASSERTION_TYPE,
   type UTS_PATS_MANAGE_SCOPE,
   type UTS_BOT_KEYS_MANAGE_SCOPE,
@@ -106,6 +108,10 @@ export type KiloWebClient = {
   readSession(handle: string): Promise<KiloWebOutcome<BrowserSession>>;
   /** Mints the bootstrap scope and drops the token; UTS moves the idle clock at most every 5 min. */
   touchSession(handle: string): Promise<KiloWebOutcome<null>>;
+  issueStaffGrant(
+    handle: string,
+    clientIp: string
+  ): Promise<KiloWebOutcome<z.infer<typeof BrowserStaffGrantSchema>>>;
   /** An account API bearer for server-to-server use only. */
   mintAccountToken(handle: string, target: AccountTokenTarget): Promise<KiloWebOutcome<string>>;
   /** Ends only this session (its `sid` goes to the revocation feed). Safe to repeat. */
@@ -357,6 +363,15 @@ export function createKiloWebClient(config: {
           ? { kind: 'ok', value: sessionOf(answer.value) }
           : malformed();
       }),
+
+    issueStaffGrant: (handle, clientIp) =>
+      onHandle(handle, () =>
+        call(
+          UTS_BROWSER_STAFF_GRANT_PATH,
+          { session_handle: handle, client_ip: clientIp },
+          BrowserStaffGrantSchema
+        )
+      ),
 
     touchSession: handle =>
       onHandle(handle, async () => {

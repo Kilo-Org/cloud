@@ -23,6 +23,10 @@ export function utsBrowserSessionEnvironment(
   return utsBrowserSessionServingEnvironment(runtime);
 }
 
+export function isUtsStaffFederationEnabled(): boolean {
+  return process.env.UTS_STAFF_FEDERATION_ENABLED === 'true';
+}
+
 export function utsBrowserSessionServingEnvironment(
   runtime: Readonly<Record<string, string | undefined>> = process.env
 ): UtsEnvironment | null {

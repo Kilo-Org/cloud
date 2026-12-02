@@ -27,7 +27,13 @@ import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
 import { eq } from 'drizzle-orm';
 import type { Session } from 'next-auth';
-import { kilocode_users, organizations, type User } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  organizations,
+  passkey_credentials,
+  session_step_up_proofs,
+  type User,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   createFakeUts,
@@ -40,6 +46,9 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { admitStaff } from '@kilocode/web-shared/lib/admin/admin-guard';
+import * as adminNetwork from '@kilocode/web-shared/lib/admin/admin-network';
+import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
+import { UTS_BROWSER_STAFF_GRANT_PATH } from '@kilocode/uts-contracts';
 import {
   SessionCheckUnavailableError,
   sessionCheckResponseHeaders,
@@ -61,7 +70,7 @@ import {
 } from './server';
 
 const REDIRECT_URI = 'http://localhost:3000/api/auth/uts/callback';
-const SWITCH_VARIABLES = ['UTS_KILO_WEB_CLIENT_KEY'] as const;
+const SWITCH_VARIABLES = ['UTS_KILO_WEB_CLIENT_KEY', 'UTS_STAFF_FEDERATION_ENABLED'] as const;
 const READ_PATH = '/account/browser-sessions/read';
 const DAY_SECONDS = 24 * 60 * 60;
 
@@ -479,6 +488,69 @@ describe('staff authority', () => {
       proof: { kind: 'bootstrap' },
     });
     expect(admitted).toEqual({ ok: false, refusal: { kind: 'uts_session' } });
+  });
+
+  test('a staff grant still needs the live staff role and the request step-up', async () => {
+    process.env.UTS_STAFF_FEDERATION_ENABLED = 'true';
+    const admin = await insertTestUser({ is_admin: true });
+    const cookie = await signInThroughUts(admin, { amr: ['sso'] });
+    requestWith(cookie);
+    const ctx = await createTRPCContext({
+      req: new Request('http://localhost:3000/api/trpc/admin.getPermissions', { headers: { cookie } }),
+    });
+    if (!ctx.user || !ctx.webSessionId) throw new Error('expected UTS-authenticated Web session');
+    const sessionId = ctx.webSessionId;
+    const admit = (headerValues: Record<string, string> = {}) => admitStaff({
+      user: ctx.user,
+      credential: ctx.credential,
+      webSessionId: sessionId,
+      webSessionPepper: ctx.webSessionPepper,
+      headers: new Headers({ cookie, ...headerValues }),
+      surface: 'trpc',
+      route: 'admin.getPermissions',
+      method: 'query',
+      actionClass: 'platform_read',
+      proof: { kind: 'request', target: { kind: 'none', id: null } },
+    });
+    const confirmGrant = (id = sessionId) => uts.failNext(UTS_BROWSER_STAFF_GRANT_PATH, 200, {
+      grant_id: randomUUID(), subject: admin.id, session_id: id,
+      expires_at: Math.floor(Date.now() / 1000) + 60,
+    });
+
+    // The fake issuer stays on the development endpoint. Only the trusted ingress
+    // address is supplied by a fixture; the issuer call and Web proof check are real.
+    jest.spyOn(adminNetwork, 'staffNetworkClientAddress').mockReturnValue('192.0.2.4');
+    confirmGrant(randomUUID());
+    await expect(admit()).resolves.toMatchObject({ ok: false, refusal: { kind: 'uts_session' } });
+    confirmGrant();
+    await expect(admit()).resolves.toMatchObject({ ok: false, refusal: { kind: 'step_up' } });
+
+    const [passkey] = await db.insert(passkey_credentials).values({
+      kilo_user_id: admin.id, credential_id: randomUUID(), public_key: 'unused-public-key',
+    }).returning();
+    await db.insert(session_step_up_proofs).values({
+      kilo_user_id: admin.id, session_id_hash: hashWebSessionId(sessionId), method: 'webauthn_uv',
+      passkey_credential_id: passkey.id, purpose: 'session',
+      verified_at: new Date().toISOString(), expires_at: new Date(Date.now() + 60_000).toISOString(),
+    });
+    confirmGrant();
+    await expect(admit()).resolves.toMatchObject({ ok: true, admission: { stepUp: { status: 'fresh' } } });
+
+    const deployed = jest.replaceProperty(process, 'env', {
+      ...process.env, VERCEL: '1', ADMIN_ALLOWED_NETWORKS: '192.0.2.4',
+    });
+    adminNetwork.resetAdminNetworkConfigForTest();
+    try {
+      await expect(admit({ 'x-vercel-forwarded-for': '192.0.2.5' })).resolves.toMatchObject({
+        ok: false, refusal: { kind: 'network', denial: { reason: 'outside-allowlist' } },
+      });
+    } finally {
+      deployed.restore();
+      adminNetwork.resetAdminNetworkConfigForTest();
+    }
+    await db.update(kilocode_users).set({ is_admin: false }).where(eq(kilocode_users.id, admin.id));
+    confirmGrant();
+    await expect(admit()).resolves.toMatchObject({ ok: false, refusal: { kind: 'not_staff' } });
   });
 });
 

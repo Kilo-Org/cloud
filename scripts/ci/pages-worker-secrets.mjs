@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Reads the four Pages secrets from the deploy workload's STS bundle and writes them to the
 // existing pages-dev Worker in one bulk PATCH (one new version). Nothing is written to
-// GITHUB_OUTPUT, a file or argv: the OIDC token, the bundle and the values stay in memory and
-// reach Cloudflare only in the request body. Output is names and status only.
+// GITHUB_OUTPUT, a file or argv: both tokens and the bundle stay in memory. The Cloudflare
+// token authenticates the PATCH; only the four Worker secrets go in its body.
 import { pathToFileURL } from 'node:url';
 
 export const SECRET_NAMES = Object.freeze([
@@ -12,8 +12,9 @@ export const SECRET_NAMES = Object.freeze([
   'PAGES_SLACK_SIGNING_SECRET',
 ]);
 
-const STS_ORIGINS = new Set(['https://sts.kiloapps.io', 'https://sts-staging.kiloapps.io']);
-const DEFAULT_WORKLOAD = 'ci-deploy-pages-dev';
+const STS_ORIGIN = 'https://sts.kiloapps.io';
+const WORKLOAD = 'ci-deploy-pages-dev';
+export const WORKER_TOKEN_NAME = 'PAGES_WORKER_SECRET_SYNC_CLOUDFLARE_TOKEN';
 const WORKER = 'pages-dev';
 const CLOUDFLARE_API = 'https://api.cloudflare.com/client/v4';
 const OIDC_TOKEN = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
@@ -25,10 +26,21 @@ function requireString(value, label) {
 }
 
 /** The STS audience URL for the OIDC request; the audience claim is the STS origin. */
-export function audienceUrl(oidcRequestUrl, stsUrl) {
+export function audienceUrl(oidcRequestUrl) {
   const url = new URL(requireString(oidcRequestUrl, 'ACTIONS_ID_TOKEN_REQUEST_URL'));
-  url.searchParams.set('audience', stsUrl);
+  if (url.protocol !== 'https:' || url.username || url.password) {
+    throw new Error('GitHub OIDC request URL must use HTTPS without credentials');
+  }
+  url.searchParams.set('audience', STS_ORIGIN);
   return url;
+}
+
+async function request(url, init, label, fetchImpl) {
+  try {
+    return await fetchImpl(url, { ...init, redirect: 'error' });
+  } catch {
+    throw new Error(`${label} transport failed`);
+  }
 }
 
 async function answerJson(response, label) {
@@ -41,46 +53,54 @@ async function answerJson(response, label) {
 }
 
 /**
- * Fetches the workload's bundle and returns the four values. Errors never quote the OIDC token, a
+ * Fetches the four Worker values and the CI-only token. Errors never quote the OIDC token,
  * bundle body or a value; they name the step and, at most, the missing secret names.
  */
-export async function fetchBundle({
-  oidcRequestUrl,
-  oidcRequestToken,
-  stsUrl,
-  workload = DEFAULT_WORKLOAD,
-  fetchImpl = fetch,
-}) {
+export async function fetchBundle({ oidcRequestUrl, oidcRequestToken, fetchImpl = fetch }) {
   requireString(oidcRequestToken, 'ACTIONS_ID_TOKEN_REQUEST_TOKEN');
-  const tokenResponse = await fetchImpl(audienceUrl(oidcRequestUrl, stsUrl), {
-    headers: { authorization: `Bearer ${oidcRequestToken}`, accept: 'application/json' },
-  });
-  const { value: oidcToken } = await answerJson(tokenResponse, 'GitHub OIDC token request');
+  const oidcLabel = 'GitHub OIDC token request';
+  const tokenResponse = await request(
+    audienceUrl(oidcRequestUrl),
+    { headers: { authorization: `Bearer ${oidcRequestToken}`, accept: 'application/json' } },
+    oidcLabel,
+    fetchImpl
+  );
+  const oidcToken = (await answerJson(tokenResponse, oidcLabel))?.value;
   if (typeof oidcToken !== 'string' || !OIDC_TOKEN.test(oidcToken)) {
     throw new Error('GitHub OIDC token request returned no token');
   }
-  const bundleResponse = await fetchImpl(`${stsUrl}/v1/bundle`, {
-    method: 'POST',
-    headers: {
-      authorization: `Bearer ${oidcToken}`,
-      'content-type': 'application/json',
-      accept: 'application/json',
+  const bundleLabel = 'STS bundle request';
+  const bundleResponse = await request(
+    `${STS_ORIGIN}/v1/bundle`,
+    {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${oidcToken}`,
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: '{}',
     },
-    body: '{}',
-  });
-  const bundle = await answerJson(bundleResponse, 'STS bundle request');
+    bundleLabel,
+    fetchImpl
+  );
+  const bundle = await answerJson(bundleResponse, bundleLabel);
   if (
     bundle?.status !== 'ok' ||
-    bundle.workload !== workload ||
+    bundle.workload !== WORKLOAD ||
     bundle.stale !== false ||
     typeof bundle.secrets !== 'object' ||
     bundle.secrets === null ||
     !Array.isArray(bundle.missing)
   ) {
-    throw new Error(`STS returned no usable ${workload} bundle`);
+    throw new Error(`STS returned no usable ${WORKLOAD} bundle`);
   }
   const secrets = {};
+  const token = bundle.secrets[WORKER_TOKEN_NAME]?.value;
   const absent = [];
+  if (typeof token !== 'string' || token.length === 0 || /[^!-~]/.test(token)) {
+    absent.push(WORKER_TOKEN_NAME);
+  }
   for (const name of SECRET_NAMES) {
     const entry = bundle.secrets[name];
     const value = entry?.value;
@@ -88,7 +108,7 @@ export async function fetchBundle({
     else secrets[name] = value;
   }
   if (absent.length > 0) throw new Error(`STS bundle lacks: ${absent.join(', ')}`);
-  return secrets;
+  return { secrets, token };
 }
 
 /**
@@ -98,8 +118,7 @@ export async function fetchBundle({
  */
 export async function patchSecrets(secrets, { accountId, token, fetchImpl = fetch } = {}) {
   if (!ACCOUNT_ID.test(accountId ?? '')) throw new Error('CLOUDFLARE_ACCOUNT_ID is invalid');
-  requireString(token, 'CLOUDFLARE_API_TOKEN');
-  const response = await fetchImpl(
+  const response = await request(
     `${CLOUDFLARE_API}/accounts/${accountId}/workers/scripts/${WORKER}/secrets-bulk`,
     {
       method: 'PATCH',
@@ -113,7 +132,9 @@ export async function patchSecrets(secrets, { accountId, token, fetchImpl = fetc
           SECRET_NAMES.map(name => [name, { name, text: secrets[name], type: 'secret_text' }])
         ),
       }),
-    }
+    },
+    'Cloudflare bulk secrets PATCH',
+    fetchImpl
   );
   if (response.status === 404) throw new Error(`Cloudflare Worker ${WORKER} was not found`);
   if (response.status !== 200)
@@ -134,23 +155,14 @@ export async function patchSecrets(secrets, { accountId, token, fetchImpl = fetc
 }
 
 export async function main({ env = process.env, fetchImpl = fetch } = {}) {
-  const stsUrl = env.STS_URL || 'https://sts.kiloapps.io';
-  if (!STS_ORIGINS.has(stsUrl)) throw new Error('STS_URL is not an STS origin');
-  const workload = env.PAGES_SECRETS_WORKLOAD || DEFAULT_WORKLOAD;
-  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(workload)) throw new Error('workload is not a name');
-  const secrets = await fetchBundle({
-    oidcRequestUrl: requireString(env.ACTIONS_ID_TOKEN_REQUEST_URL, 'ACTIONS_ID_TOKEN_REQUEST_URL'),
-    oidcRequestToken: requireString(
-      env.ACTIONS_ID_TOKEN_REQUEST_TOKEN,
-      'ACTIONS_ID_TOKEN_REQUEST_TOKEN'
-    ),
-    stsUrl,
-    workload,
+  const { secrets, token } = await fetchBundle({
+    oidcRequestUrl: env.ACTIONS_ID_TOKEN_REQUEST_URL,
+    oidcRequestToken: env.ACTIONS_ID_TOKEN_REQUEST_TOKEN,
     fetchImpl,
   });
   const written = await patchSecrets(secrets, {
     accountId: env.CLOUDFLARE_ACCOUNT_ID,
-    token: env.CLOUDFLARE_API_TOKEN,
+    token,
     fetchImpl,
   });
   process.stdout.write(

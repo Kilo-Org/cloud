@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { test } from 'node:test';
 import {
   SECRET_NAMES,
+  WORKER_TOKEN_NAME,
   audienceUrl,
   fetchBundle,
   main,
@@ -12,6 +13,7 @@ import {
 const STS = 'https://sts.kiloapps.io';
 const ACCOUNT = 'e115e769bcdd4c3d66af59d3332cb394';
 const values = Object.fromEntries(SECRET_NAMES.map((name, index) => [name, `fake-${index}-value`]));
+const token = 'fake-worker-scope-token';
 
 function bundle(secrets, extra = {}) {
   return {
@@ -38,7 +40,10 @@ function receipt(secrets) {
   };
 }
 
-function apiFetch({ patch = () => ({}) } = {}) {
+function apiFetch({
+  patch = () => ({}),
+  secrets = { ...values, [WORKER_TOKEN_NAME]: token },
+} = {}) {
   const calls = [];
   return {
     calls,
@@ -47,7 +52,7 @@ function apiFetch({ patch = () => ({}) } = {}) {
       if (String(url).includes('/oidc'))
         return { status: 200, json: async () => ({ value: 'a.b.c' }) };
       if (String(url).endsWith('/v1/bundle'))
-        return { status: 200, json: async () => bundle(values) };
+        return { status: 200, json: async () => bundle(secrets) };
       if (String(url).includes('/secrets-bulk')) {
         const body = JSON.parse(init.body);
         const answer = patch(body);
@@ -63,25 +68,25 @@ function apiFetch({ patch = () => ({}) } = {}) {
 
 test('audienceUrl carries the STS origin as the audience', () => {
   assert.equal(
-    audienceUrl('https://example.test/oidc?x=1', STS).toString(),
+    audienceUrl('https://example.test/oidc?x=1').toString(),
     'https://example.test/oidc?x=1&audience=https%3A%2F%2Fsts.kiloapps.io'
   );
 });
 
-test('fetchBundle reads the four values through OIDC and the workload bundle', async () => {
+test('fetchBundle reads the four values and the CI-only API token through OIDC', async () => {
   const fake = apiFetch();
-  const secrets = await fetchBundle({
+  const credentials = await fetchBundle({
     oidcRequestUrl: 'https://example.test/oidc',
     oidcRequestToken: 'request-token',
-    stsUrl: STS,
     fetchImpl: fake.fetchImpl,
   });
-  assert.deepEqual(secrets, values);
+  assert.deepEqual(credentials, { secrets: values, token });
   assert.equal(fake.calls.length, 2);
   assert.match(fake.calls[0].url, /audience=/);
   assert.equal(fake.calls[0].init.headers.authorization, 'Bearer request-token');
   assert.equal(fake.calls[1].url, `${STS}/v1/bundle`);
   assert.equal(fake.calls[1].init.body, '{}');
+  assert.ok(fake.calls.every(call => call.init.redirect === 'error'));
 });
 
 test('patchSecrets writes all four values in one PATCH to the existing Worker', async () => {
@@ -168,11 +173,11 @@ test('main prints names only, pins pages-dev and leaves GITHUB_OUTPUT untouched'
   try {
     const names = await main({
       env: {
-        STS_URL: STS,
+        STS_URL: 'https://unexpected.test',
         ACTIONS_ID_TOKEN_REQUEST_URL: 'https://example.test/oidc',
         ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token',
         CLOUDFLARE_ACCOUNT_ID: ACCOUNT,
-        CLOUDFLARE_API_TOKEN: 'token',
+        CLOUDFLARE_API_TOKEN: 'must-not-use-ambient-token',
         PAGES_WORKER: 'other-worker',
         GITHUB_OUTPUT: outputPath,
       },
@@ -184,6 +189,35 @@ test('main prints names only, pins pages-dev and leaves GITHUB_OUTPUT untouched'
   }
   assert.match(stdout, /wrote 4 names: NOTEBOOK_CLOUD_APP_SESSION_KEYS/);
   for (const value of Object.values(values)) assert.ok(!stdout.includes(value));
+  assert.ok(!stdout.includes(token));
   assert.equal(existsSync(outputPath), false);
   assert.match(fake.calls[2].url, /\/workers\/scripts\/pages-dev\/secrets-bulk$/);
+  assert.equal(fake.calls[2].init.headers.authorization, `Bearer ${token}`);
+  assert.ok(!fake.calls[2].init.body.includes(token));
+  assert.equal(fake.calls[2].init.redirect, 'error');
+});
+
+test('a missing CI token or missing Worker secret prevents a provider request', async () => {
+  const all = { ...values, [WORKER_TOKEN_NAME]: token };
+  for (const missing of [WORKER_TOKEN_NAME, SECRET_NAMES[0]]) {
+    const secrets = { ...all };
+    delete secrets[missing];
+    const fake = apiFetch({ secrets });
+    await assert.rejects(
+      main({
+        env: {
+          CLOUDFLARE_ACCOUNT_ID: ACCOUNT,
+          CLOUDFLARE_API_TOKEN: 'must-not-use-ambient-token',
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token',
+          ACTIONS_ID_TOKEN_REQUEST_URL: 'https://example.test/oidc',
+        },
+        fetchImpl: fake.fetchImpl,
+      }),
+      { message: `STS bundle lacks: ${missing}` }
+    );
+    assert.deepEqual(
+      fake.calls.map(call => new URL(call.url).hostname),
+      ['example.test', 'sts.kiloapps.io']
+    );
+  }
 });

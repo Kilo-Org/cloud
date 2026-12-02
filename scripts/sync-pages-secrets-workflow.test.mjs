@@ -35,10 +35,8 @@ test('the unprivileged gate admits the locked sync job only through its boolean 
   const step = gate.steps[0];
   assert.deepEqual(step.env, {
     PAGES_SECRETS_SOURCE: '${{ vars.PAGES_SECRETS_SOURCE }}',
-    DEPLOY_TOKEN_SOURCE: '${{ vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE }}',
   });
   assert.match(step.run, /\$\{PAGES_SECRETS_SOURCE-\}" != sts/);
-  assert.match(step.run, /\$\{DEPLOY_TOKEN_SOURCE-\}" != sts/);
   assert.equal(workflow.jobs.sync.needs, 'gate');
   assert.equal(workflow.jobs.sync.if, "needs.gate.outputs.enabled == 'true'");
   assert.equal(
@@ -50,7 +48,7 @@ test('the unprivileged gate admits the locked sync job only through its boolean 
     step => step.name === 'Sync Pages Worker secrets from STS'
   );
   assert.match(sync.run, /scripts\/ci\/pages-worker-secrets\.mjs/);
-  assert.equal(sync.env.PAGES_SECRETS_WORKLOAD, 'ci-deploy-pages-dev');
+  assert.deepEqual(Object.keys(sync.env), ['CLOUDFLARE_ACCOUNT_ID']);
   assert.equal(sync.env.CLOUDFLARE_ACCOUNT_ID, 'e115e769bcdd4c3d66af59d3332cb394');
 });
 
@@ -60,7 +58,7 @@ test('the workflow uploads no code and never runs a deploy', () => {
       assert.doesNotMatch(step.uses ?? '', /cloudflare\/wrangler-action/, step.name);
       assert.doesNotMatch(
         step.run ?? '',
-        /wrangler deploy|pnpm run deploy|pnpm install|deploy-bundle\.mjs/,
+        /wrangler deploy|pnpm run deploy|pnpm install|deploy-bundle\.mjs|sts-deploy-token\.sh/,
         step.name
       );
     }

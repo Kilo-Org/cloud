@@ -3,12 +3,9 @@
 # the four names and a Cloudflare deploy token — is in the pull request body and must land
 # separately.
 #
-# Activation approval: the minted Cloudflare token is ACCOUNT-WIDE. Workers Scripts Write is an
-# account-scoped permission group (DeployTokenDO.ts:163-170); intendedScripts is an intent
-# declaration for review and signing, not an API-token restriction. Activating this grant
-# therefore needs explicit approval for an account-wide Workers Scripts Write token minted from
-# the deploy-pages-dev environment. Until then the job is skipped unless PAGES_SECRETS_SOURCE is
-# `sts`, and selecting it fails before any secret is written.
+# The sync job needs a dedicated API token scoped to the existing Pages Worker, stored only
+# in the CI workload's secret folder. Until its grant and the protected GitHub environment
+# exist, a dispatch either skips the sync job or fails before any secret is written.
 workload: ci-deploy-pages-dev
 registered: true
 secrets: []

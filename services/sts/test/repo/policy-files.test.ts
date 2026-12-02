@@ -48,13 +48,6 @@ describe('registration files', () => {
     }
   });
 
-  it('documents the account-wide Pages deploy token before activation', () => {
-    const text = readFileSync(join(serviceRoot, 'policy', 'ci-deploy-pages-dev.yaml'), 'utf8');
-    expect(text).toMatch(/account-wide/i);
-    expect(text).toMatch(/intendedScripts/);
-    expect(text).toMatch(/activation approval/i);
-  });
-
   it('change nothing STS serves, admits, bundles, audits or hashes in any environment', async () => {
     const sources = shippedPolicySources();
     const registrationFiles = new Set(shippedRegistrationDocuments().map(({ file }) => file));

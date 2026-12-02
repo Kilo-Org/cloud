@@ -245,10 +245,12 @@ unlike plain vars. A standalone `sync-pages-secrets` workflow (`workflow_dispatc
 environment `deploy-pages-dev`) reads the four secrets from the `ci-deploy-pages-dev` STS bundle
 and writes them to the existing `pages-dev` Worker in one bulk PATCH (one new version); it
 never uploads code. A successful write activates a new Worker version from the existing script.
-Both `PAGES_SECRETS_SOURCE` and the production deploy-token selector must be exactly `sts`,
-checked before checkout; otherwise it does nothing. Both the policy grant and the four Infisical
-rows must land before it is dispatched. Set or rotate one by hand with
-`wrangler secret put NAME --name pages-dev`.
+The GitHub repository variable `PAGES_SECRETS_SOURCE` must be exactly `sts` or the dispatch does
+nothing. The protected job uses GitHub OIDC to read its STS bundle, including
+`PAGES_WORKER_SECRET_SYNC_CLOUDFLARE_TOKEN` from the CI-only secret folder. This account-owned
+token grants access to the existing `pages-dev` Worker only and is never written to the Worker.
+Enable the workflow only after its policy grant, the four shared Infisical rows and the token
+are in place.
 
 To rotate the exchange secret, set a new value in both places. Until both
 match, sign-in fails and nothing else changes.

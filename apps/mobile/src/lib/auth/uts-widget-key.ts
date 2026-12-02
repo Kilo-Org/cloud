@@ -7,7 +7,7 @@ import { MobileUtsError } from './uts-error';
 const widgetModule = () =>
   requireOptionalNativeModule<HomeWidgetRefreshModule>('HomeWidgetRefresh');
 
-/** The widget takes the UTS grant whenever the parent session runs UTS and the native module can hold the key. */
+/** No switch: the UTS paths take the widget grant whenever this build can hold the key. */
 export function widgetGrantOptedIn(): boolean {
   const module = widgetModule();
   return Boolean(

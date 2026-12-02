@@ -1725,13 +1725,13 @@ describe('kilo-api bearer acceptance: PAT of a route scope', () => {
 
   test('a session-bound route refuses a PAT of an otherwise eligible scope', async () => {
     const user = await insertTestUser();
-    const { pat } = await issuedPat({ subject: user.id, scope: OTHER_READ });
+    const { pat } = await issuedPat({ subject: user.id });
     addressedBearer(pat);
 
     const result = await getUserFromAuth({
       adminOnly: false,
-      uts: { scope: OTHER_READ, requiresSession: true },
-    } as RequiredPermissions);
+      uts: { scope: PROFILE_READ, requiresSession: true },
+    });
 
     expect(result.user).toBeNull();
     expect(result.credentialsRejected).toBe(true);

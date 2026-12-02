@@ -570,11 +570,17 @@ describe('gateway models audience authentication', () => {
     });
     mockUtsTransport.mockReturnValue({
       status: 'configured',
-      transport: fixture.transport({
-        list: emptyRevocationList(),
-        available: true,
-        patLookup: fixturePatLookup(held),
-      }),
+      transport: {
+        ...fixture.transport({
+          list: emptyRevocationList(),
+          available: true,
+          patLookup: fixturePatLookup(held),
+        }),
+        scopeRegistry: (audience, scope) =>
+          audience === KILO_GATEWAY_AUDIENCE && scope === INFERENCE_SCOPE
+            ? { requiresSession: false, patEligible: true }
+            : null,
+      },
     });
     expect(await decision(unbound.pat, null)).toEqual({
       kind: 'refused',

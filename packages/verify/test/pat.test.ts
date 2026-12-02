@@ -363,15 +363,18 @@ describe('two cache layers keyed by the full hash', () => {
     expect(await verify(pat, {}, instanceOnly)).toMatchObject({ ok: true, credential: 'pat' });
     await drain(instanceOnly.background);
     expect(lookup.hashes).toHaveLength(1);
-    // A signed feed head over a list that revokes the PAT, one second past the entry's own head.
+    // A signed feed head over a list that revokes the PAT, one second past the held head.
     instanceOnly.feed.list = { ...emptyList(), revokedPatIds: new Set(['pat-1']) };
     advance(10_000);
+    // The held list still answers, and this request starts the feed refresh.
+    expect(await verify(pat, {}, instanceOnly)).toMatchObject({ ok: true, credential: 'pat' });
+    await drain(instanceOnly.background);
+    // The refreshed list revokes the PAT: the entry this instance held answered, so no lookup ran.
     expect(await verify(pat, {}, instanceOnly)).toMatchObject({
       ok: false,
       status: 401,
       reason: 'pat_revoked',
     });
-    // The entry this instance held answered, so the revocation cost no lookup.
     expect(lookup.hashes).toHaveLength(1);
     // The feed dropped that entry, so the next use asks again and refuses on the same list.
     expect(await verify(pat, {}, instanceOnly)).toMatchObject({

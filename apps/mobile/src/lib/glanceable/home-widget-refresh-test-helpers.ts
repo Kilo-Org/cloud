@@ -1,4 +1,3 @@
-import { buildOpaqueScopeKey } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { buildHomeWidgetData, type HomeWidgetData } from '@kilocode/app-shared/home-widget';
 import { beforeEach, vi } from 'vitest';
 
@@ -11,7 +10,6 @@ const mocks = vi.hoisted(() => {
   return {
     captureException: vi.fn(),
     addBreadcrumb: vi.fn(),
-    widgetCredential: vi.fn(),
     uts: false,
     utsSupported: false,
     issue: vi.fn(),
@@ -43,7 +41,6 @@ vi.mock('@sentry/react-native', () => ({
 vi.mock('expo', () => ({ requireOptionalNativeModule: () => mocks.native }));
 
 vi.mock('@/lib/config', () => ({
-  API_BASE_URL: 'https://api.example.test',
   WEB_BASE_URL: 'http://localhost:3000',
 }));
 vi.mock('@/lib/auth/token-issuer', () => ({
@@ -68,12 +65,6 @@ vi.mock('@/glanceable-android/live-update', () => ({
 
 vi.mock('@/lib/auth/token-owner', () => ({ isSignOutTeardownActive: () => false }));
 
-vi.mock('@/lib/trpc', () => ({
-  trpcClient: {
-    activeSessions: { widgetCredential: { query: mocks.widgetCredential } },
-  },
-}));
-
 vi.mock('./cleanup', () => ({
   getTerminalBlankEpoch: () => 0,
   getGlanceableOrgConfirmationEpoch: () => mocks.orgConfirmationEpoch,
@@ -96,15 +87,6 @@ vi.mock('./home-widget-data', () => ({
 }));
 
 const CONTEXT = { userId: 'user-1', organizationId: 'org-1' };
-// The real builder and the module under test hash the same scope; the key is
-// never the raw ids, so the fixture must hash it too.
-const SCOPE_KEY = buildOpaqueScopeKey(CONTEXT);
-
-function trpcError(code: string, message: string): Error {
-  const error = new Error(message);
-  error.name = 'TRPCClientError';
-  return Object.assign(error, { data: { code } });
-}
 
 type NativePayload = {
   scopeKey: string;
@@ -123,13 +105,6 @@ function configuredPayload(index: number): NativePayload {
   return JSON.parse(String(call[0])) as NativePayload;
 }
 
-const MINUTE_MS = 60 * 1000;
-
-/** A credential answer the server accepts: the token, valid for a month. */
-function validToken(token: string, now = Date.now()): { token: string; expiresAt: number } {
-  return { token, expiresAt: now + 30 * 86_400_000 };
-}
-
 beforeEach(() => {
   _resetHomeWidgetRefreshForTests();
   mocks.uts = false;
@@ -138,7 +113,6 @@ beforeEach(() => {
   mocks.revoke.mockReset().mockResolvedValue(undefined);
   mocks.owner.mockReset().mockReturnValue('native:development:widget-reference');
   mocks.native.prepareUtsWidgetGrant.mockReset().mockResolvedValue('exchange');
-  mocks.widgetCredential.mockReset().mockResolvedValue(validToken('widget-token'));
   mocks.captureException.mockReset();
   mocks.addBreadcrumb.mockReset();
   mocks.configure.mockReset().mockResolvedValue(undefined);
@@ -156,4 +130,4 @@ beforeEach(() => {
   });
 });
 
-export { configuredPayload, CONTEXT, MINUTE_MS, mocks, SCOPE_KEY, trpcError, validToken };
+export { configuredPayload, CONTEXT, mocks };

@@ -329,9 +329,9 @@ apps/mobile/src/lib/glanceable/activity-kit-prompt.ts	de8c37a5a1d9df656917b92097
 apps/mobile/src/lib/glanceable/delivery-registration.test.ts	9747df78033c2ce4f08bcd22bf95e5688c2be35692a5dc315fe36b00fd39a1bf	none
 apps/mobile/src/lib/glanceable/fixture-harness.android.test.ts	9b134447400017280bc471d8aa10b14dce1fe49cda7399433783bc1297c98612	none
 apps/mobile/src/lib/glanceable/fixture-harness.ts	c5d40f40b3173ad718e3be9213fbc3b395ac243927dba5881aaaf6be5ca58437	none
-apps/mobile/src/lib/glanceable/home-widget-refresh-test-helpers.ts	07ec9e14cde6deeac02f694023727d490cbd1850f60ea4b595c04df8406d194b	none
-apps/mobile/src/lib/glanceable/home-widget-refresh.test.ts	a0001a4665cccbeb5180e5734c67910536b8721dbb0b8a3ce481a784b8696f79	none
-apps/mobile/src/lib/glanceable/home-widget-refresh.ts	c5b33a264083edb4c4bb74b20d5e9c1130a3ace01d20070e85603d523105eb72	none
+apps/mobile/src/lib/glanceable/home-widget-refresh-test-helpers.ts	2234d95da776a057c8ea77504989c68594dfe5965c30c7b423bd0c4088ae0e2a	none
+apps/mobile/src/lib/glanceable/home-widget-refresh.test.ts	3a401e1b910178a5d357cbcd044859c2c00ffd26ceca0a902da9c1ee6bf32b0d	none
+apps/mobile/src/lib/glanceable/home-widget-refresh.ts	2854d3e772a30f5eea74d7f1a738457d25fd3c26ec3666b773d34a5f1c54d6ef	none
 apps/mobile/src/lib/glanceable/live-activity-switch.test.ts	f69e4b13228f880197c723ab45a2ed98d87bea20e22e26ff49e5a790886c7848	none
 apps/mobile/src/lib/glanceable/live-activity-switch.ts	7e7124722a8d7d95859e188d473a85e4a159bbda6d8c97a7605d6b1501c46a5d	none
 apps/mobile/src/lib/glanceable/pending-permission.ts	4d84ae72c6f4b582ccf05b81e4875f315c62d457a0a8493610eb5b2639a60dd8	none

@@ -293,6 +293,7 @@ describe('UTS panel account lifecycle', () => {
       grant: GRANT_1,
       mode: 'clear',
       reason: 'signout',
+      subject: SUBJECT,
     });
 
     first.unmount();

@@ -30129,6 +30129,52 @@
         "modelPrefix": {
           "type": "string",
           "maxLength": 200
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "autoModel": {
+          "type": "string",
+          "enum": [
+            "kilo-auto/efficient",
+            "kilo-auto/frontier"
+          ]
+        },
+        "taskType": {
+          "type": "string",
+          "enum": [
+            "implementation",
+            "debugging",
+            "refactoring",
+            "planning_design",
+            "investigation",
+            "agentic_execution"
+          ]
+        },
+        "subtask": {
+          "type": "string",
+          "enum": [
+            "feature_development",
+            "code_generation",
+            "test_creation",
+            "bug_fixing",
+            "test_repair",
+            "root_cause_analysis",
+            "code_cleanup",
+            "architecture_improvement",
+            "migration",
+            "architecture_design",
+            "technical_planning",
+            "system_design",
+            "repo_exploration",
+            "codebase_understanding",
+            "external_research",
+            "tool_usage",
+            "terminal_operations",
+            "multi_step_execution"
+          ]
         }
       },
       "required": [
@@ -30142,9 +30188,13 @@
       "organizationid",
       "starttime",
       "userid",
-      "modelprefix"
+      "modelprefix",
+      "projectid",
+      "automodel",
+      "tasktype",
+      "subtask"
     ],
-    "searchBlob": "organizations.requestLogs.list List an organization's recent API or AI requests with user, model, provider, cost, token counts, errors, latency, and project, newest first. organizations requestlogs list organizationid starttime userid modelprefix organizationId startTime userId modelPrefix"
+    "searchBlob": "organizations.requestLogs.list List an organization's recent API or AI requests with user, model, provider, cost, token counts, errors, latency, and project, newest first. organizations requestlogs list organizationid starttime userid modelprefix projectid automodel tasktype subtask organizationId startTime userId modelPrefix projectId autoModel taskType subtask"
   },
   "organizations.requestLogs.listEnkryptUsage": {
     "path": "organizations.requestLogs.listEnkryptUsage",

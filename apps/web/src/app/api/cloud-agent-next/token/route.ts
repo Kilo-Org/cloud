@@ -177,9 +177,7 @@ async function postUtsTokenHandler(request: Request) {
     return errorResponse(
       503,
       'Cloud Agent token issuance is unavailable',
-      minted.retryAfterSeconds === null
-        ? {}
-        : { 'Retry-After': String(minted.retryAfterSeconds) }
+      minted.retryAfterSeconds === null ? {} : { 'Retry-After': String(minted.retryAfterSeconds) }
     );
   }
   if (minted.kind !== 'ok') {

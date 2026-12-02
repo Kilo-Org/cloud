@@ -391,15 +391,11 @@ describe('UTS session-reader admission', () => {
   it('advertises the five control operation scopes of the gate', async () => {
     const app = new Hono<HonoContext>();
     app.get('/metadata', sessionReaderResourceMetadata);
-    const response = await app.request(
-      '/metadata',
-      {},
-      {
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
-        ENVIRONMENT: 'development',
-        UTS_FEED: (await fixture).feed,
-      } as Env
-    );
+    const response = await app.request('/metadata', {}, {
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      ENVIRONMENT: 'development',
+      UTS_FEED: (await fixture).feed,
+    } as Env);
     expect(response.status).toBe(200);
     const body = (await response.json()) as { scopes_supported: string[] };
     expect(new Set(body.scopes_supported)).toEqual(

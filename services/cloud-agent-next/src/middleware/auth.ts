@@ -47,10 +47,7 @@ const cloudAgentOperationGate = createUtsUserGate({
  * The read procedures a verified UTS identity serves today. Each later operation adds its own
  * procedures here as its handler learns to resolve the caller from the verified identity.
  */
-function readOperationOf(
-  pathname: string,
-  env: HonoContext['Bindings']
-): 'sessions.read' | null {
+function readOperationOf(pathname: string, env: HonoContext['Bindings']): 'sessions.read' | null {
   if (pathname === '/trpc/getSession') return 'sessions.read';
   if (pathname === '/trpc/getPreparationAttempts' && env.UTS_PREPARATION_READ_ACCEPT === 'true') {
     return 'sessions.read';

@@ -134,7 +134,9 @@ it('mints exactly the read scope for a personal browser session and never the le
     scope: 'cloud-agent-next:sessions.read',
   });
   expect(mint).toHaveBeenCalledTimes(1);
-  expect(mint).toHaveBeenCalledWith('synthetic-handle', { scope: 'cloud-agent-next:sessions.read' });
+  expect(mint).toHaveBeenCalledWith('synthetic-handle', {
+    scope: 'cloud-agent-next:sessions.read',
+  });
   expect(createControlTokenForRequest).not.toHaveBeenCalled();
 });
 
@@ -229,9 +231,16 @@ it('refuses an ended UTS session without falling back', async () => {
 });
 
 it('refuses an organization the account cannot act in', async () => {
-  mint.mockResolvedValue({ kind: 'failed', reason: 'refused', error: 'access_denied', httpStatus: 403 });
+  mint.mockResolvedValue({
+    kind: 'failed',
+    reason: 'refused',
+    error: 'access_denied',
+    httpStatus: 403,
+  });
 
-  const response = await POST(request({ operation: 'sessions.read', organizationId: crypto.randomUUID() }));
+  const response = await POST(
+    request({ operation: 'sessions.read', organizationId: crypto.randomUUID() })
+  );
 
   expect(response.status).toBe(403);
   expect(createControlTokenForRequest).not.toHaveBeenCalled();

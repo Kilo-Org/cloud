@@ -2101,10 +2101,12 @@ are app (`IDENTITY_STORE`, `uts_app_a/b`), pat (`IDENTITY_STORE_PAT`, `uts_pat_a
 When enabling rotation, provision the initial login passwords as `UTS_DB_LOGIN_SEED_APP_A`,
 `UTS_DB_LOGIN_SEED_APP_B`, `UTS_DB_LOGIN_SEED_PAT_A`, `UTS_DB_LOGIN_SEED_PAT_B`,
 `UTS_DB_LOGIN_SEED_READER_A` and `UTS_DB_LOGIN_SEED_READER_B`. Put those seeds and the dedicated
-`UTS_HYPERDRIVE_SWITCH_TOKEN` only in the environment's `/workloads/uts-login-rotation` bundle. The
-rotation object reads this bundle through `STS_ROTATION` as `uts-login-rotation`, separately from
-the `uts` runtime bundle. The manager login is only for creating rotation copies and checking their
-approval without reading back a value.
+`UTS_HYPERDRIVE_SWITCH_TOKEN` only in the environment's `/workloads/uts-login-rotation` bundle.
+`STS_ROTATION` is a Worker-wide binding: the UTS Worker can read the bundle as `uts-login-rotation`.
+Only the rotation object uses that binding in code; the `uts` runtime bundle does not grant these
+credentials. This separates the STS policies, not the rotation object from the rest of the Worker.
+Rotation remains off. The manager login only submits rotation copies and checks their approval
+without reading back a value.
 
 The object reads a login's seed only when it holds no password for that login, or for a `lost`
 login. A secret admin deletes each seed once the job has rotated that login (the

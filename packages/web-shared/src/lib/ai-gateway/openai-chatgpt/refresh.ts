@@ -10,7 +10,6 @@ import {
 } from '@kilocode/web-shared/lib/auth/openai/config';
 import {
   createOpenAiChatGptConnectionSealingKey,
-  decryptOpenAiChatGptConnection,
   healthyOpenAiChatGptConnection,
   markOpenAiChatGptConnectionErrored,
   openAiChatGptOwnerKey,
@@ -21,6 +20,7 @@ import {
 } from './store';
 import {
   OPENAI_CHATGPT_REFRESH_KMS_ACTOR,
+  readOpenAiChatGptConnection,
   type OpenAiChatGptSealingKey,
 } from './connection-encryption';
 import type { OpenAiChatGptConnection } from './types';
@@ -117,7 +117,13 @@ export type OpenAiChatGptAccessTokenOutcome =
     }
   | { kind: 'no_connection' }
   | { kind: 'terminal' }
-  | { kind: 'failed' };
+  | { kind: 'failed' }
+  /**
+   * The KMS service did not open the stored connection, or could not create the data key a
+   * refresh must store the rotated token set under, such as during an outage. The connection
+   * exists, so the caller must not serve the request through another billing path either.
+   */
+  | { kind: 'kms_unavailable' };
 
 /**
  * One locked refresh attempt. `retry` is a retryable failure that the caller
@@ -411,7 +417,12 @@ async function resolveInsideLock(
   const row = await readOpenAiChatGptConnectionRow(tx, owner, { forUpdate: true });
   if (!row || !row.is_enabled) return { kind: 'no_connection' };
 
-  const connection = await decryptOpenAiChatGptConnection(row);
+  const read = await readOpenAiChatGptConnection(row);
+  if (read.kind === 'unreadable') {
+    logRefreshFailure(owner, KMS_UNAVAILABLE_ERROR_CODE);
+    return { kind: 'kms_unavailable' };
+  }
+  const { connection } = read;
   if (!connection || !row.encrypted_connection_envelope) return { kind: 'no_connection' };
 
   if (isUsableWithoutRefresh(connection, nowSeconds())) {
@@ -429,7 +440,7 @@ async function resolveInsideLock(
     sealingKey = await sealingKeySource();
   } catch {
     logRefreshFailure(owner, KMS_UNAVAILABLE_ERROR_CODE);
-    return { kind: 'failed' };
+    return { kind: 'kms_unavailable' };
   }
 
   const attempt = await attemptRefresh(tx, owner, connection, sealingKey, clientSecret);
@@ -465,7 +476,15 @@ async function resolveOpenAiChatGptAccessTokenUncached(
     // The replica is enough here: a lagging row still holds an unexpired token,
     // and the refresh below re-reads the row on the primary under the lock.
     const row = await readOpenAiChatGptConnectionRow(readDb, owner);
-    const current = row?.is_enabled === true ? await decryptOpenAiChatGptConnection(row) : null;
+    const read =
+      row?.is_enabled === true
+        ? await readOpenAiChatGptConnection(row)
+        : ({ kind: 'opened', connection: null } as const);
+    if (read.kind === 'unreadable') {
+      logRefreshFailure(owner, KMS_UNAVAILABLE_ERROR_CODE);
+      return { kind: 'kms_unavailable' };
+    }
+    const current = read.connection;
     const currentKeyId = row?.encrypted_connection_envelope?.key_id;
     if (current && currentKeyId && isUsableWithoutRefresh(current, nowSeconds())) {
       return {
@@ -483,7 +502,7 @@ async function resolveOpenAiChatGptAccessTokenUncached(
         await sealingKeySource();
       } catch {
         logRefreshFailure(owner, KMS_UNAVAILABLE_ERROR_CODE);
-        return { kind: 'failed' };
+        return { kind: 'kms_unavailable' };
       }
     }
 

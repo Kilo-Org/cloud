@@ -1,10 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
 import type { RuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization-contract';
-import type { SessionMetadata } from './persistence/session-metadata.js';
 import {
+  RuntimeAuthorizationExpiredError,
+  RuntimeAuthorizationRevokedError,
+} from '@kilocode/worker-utils/runtime-authorization';
+import type { SessionMetadata } from './persistence/session-metadata.js';
+import { initialAllocationState, type AllocationView } from './control-plane/sandbox/allocation.js';
+import type { ControlPlaneRouteView } from './shared/control-plane-protocol.js';
+import {
+  confirmRuntimeProxyAuthorizationDenial,
   issuePersistedRuntimeProxyGrant,
   resolvePersistedRuntimeProxyCredential,
+  runtimeProxyAuthorizationDenial,
 } from './runtime-credential-proxy-rpc.js';
 import {
   issueRuntimeCredentialProxyHandle,
@@ -120,6 +128,169 @@ async function issue(input: {
     mode: 'contained',
   });
 }
+
+async function denialFixture() {
+  const store = storage();
+  const originalFence = controlFence('connection_1');
+  const signedExpiry = Math.floor(Date.now() / 1000) * 1000 + 10 * 60_000;
+  const currentAuthorization = {
+    ...authorization(),
+    delegationExpiresAt: new Date(signedExpiry + 999).toISOString(),
+  };
+  const handle = await issue({ store, currentFence: originalFence, currentAuthorization });
+  if (handle === null) throw new Error('expected issued handle');
+  const denial = { type: 'denied', reason: 'revoked' } as const;
+  const allocation: AllocationView = {
+    ...initialAllocationState(),
+    provider: 'cloudflare-containers',
+    configuration: null,
+    kind: 'connected',
+    allocationId: originalFence.allocationId,
+    connectionId: originalFence.connectionId,
+    providerRef: originalFence.providerInstanceId,
+    wrapperId: originalFence.wrapperInstanceId,
+  };
+  const admittedSandboxId = 'sbx-fixture-1';
+  const currentMetadata: SessionMetadata = {
+    ...metadata(),
+    workspace: { sandboxId: admittedSandboxId },
+  };
+  const readSecret = vi.fn(async () => secret);
+  const input = {
+    env: { NEXTAUTH_SECRET: { get: readSecret } },
+    storage: store,
+    handle,
+    denial,
+    admittedSandboxId,
+    metadata: vi.fn<() => Promise<SessionMetadata | null>>().mockResolvedValue(currentMetadata),
+    authorization: vi
+      .fn<() => Promise<Pick<RuntimeAuthorization, 'id'> | null>>()
+      .mockResolvedValue(currentAuthorization),
+    allocation: vi.fn<() => Promise<AllocationView | null>>().mockResolvedValue(allocation),
+    route: vi.fn<() => Promise<ControlPlaneRouteView['state']>>().mockResolvedValue('ready'),
+  };
+  return { input, allocation, currentMetadata, originalFence, signedExpiry, readSecret, store };
+}
+
+describe('runtime proxy authorization denial confirmation', () => {
+  it('rejects a route that status reports as unknown', async () => {
+    const { input } = await denialFixture();
+    input.route.mockResolvedValue('unknown');
+    await expect(confirmRuntimeProxyAuthorizationDenial(input)).resolves.toBeNull();
+    expect(input.route).toHaveBeenCalledWith(input.admittedSandboxId);
+    expect(input.authorization).not.toHaveBeenCalled();
+  });
+
+  it.each(['failed', 'ready', 'preparing', 'reconnecting'] as const)(
+    'keeps the denial for a %s route',
+    async state => {
+      const { input } = await denialFixture();
+      input.route.mockResolvedValue(state);
+      await expect(confirmRuntimeProxyAuthorizationDenial(input)).resolves.toBe(input.denial);
+    }
+  );
+
+  it('propagates a route read failure', async () => {
+    const { input } = await denialFixture();
+    const fault = new Error('route read unavailable');
+    input.route.mockRejectedValue(fault);
+    await expect(confirmRuntimeProxyAuthorizationDenial(input)).rejects.toBe(fault);
+  });
+
+  it.each([
+    ['connected', {}],
+    ['reconnected', { connectionId: 'connection_2' }],
+    ['disconnected', { kind: 'disconnected' }],
+  ] as const)('keeps the denial for an unchanged %s binding', async (_kind, change) => {
+    const { input, allocation } = await denialFixture();
+    input.allocation.mockResolvedValue({ ...allocation, ...change });
+    await expect(confirmRuntimeProxyAuthorizationDenial(input)).resolves.toBe(input.denial);
+    expect(input.allocation).toHaveBeenCalledWith(input.admittedSandboxId);
+  });
+
+  it.each([
+    ['allocation id changed', { allocationId: 'allocation_2' }],
+    ['provider changed', { providerRef: 'provider_2' }],
+    ['wrapper changed', { wrapperId: 'wrapper_2' }],
+    ['stopping', { kind: 'stopping' }],
+    ['stopped', { kind: 'stopped' }],
+    ['allocation id missing', { allocationId: null }],
+    ['connection missing', { connectionId: null }],
+    ['provider missing', { providerRef: null }],
+    ['wrapper missing', { wrapperId: null }],
+  ] as const)('rejects an allocation with %s', async (_scenario, change) => {
+    const { input, allocation } = await denialFixture();
+    input.allocation.mockResolvedValue({ ...allocation, ...change });
+    await expect(confirmRuntimeProxyAuthorizationDenial(input)).resolves.toBeNull();
+  });
+
+  it.each(['before allocation lookup', 'during allocation lookup'] as const)(
+    'rejects signed expiry %s while the grant lease is still live',
+    async timing => {
+      const { input, signedExpiry, allocation, store } = await denialFixture();
+      const grant = await store.get<RuntimeProxyGrant>(RUNTIME_PROXY_GRANT_KEY);
+      expect(grant?.leaseExpiresAt).toBe(signedExpiry + 999);
+      const now = vi.spyOn(Date, 'now').mockReturnValue(signedExpiry - 1);
+      if (timing === 'before allocation lookup') now.mockReturnValue(signedExpiry);
+      else
+        input.allocation.mockImplementation(async () => {
+          now.mockReturnValue(signedExpiry);
+          return allocation;
+        });
+      try {
+        await expect(confirmRuntimeProxyAuthorizationDenial(input)).resolves.toBeNull();
+        expect(input.allocation).toHaveBeenCalledTimes(
+          timing === 'before allocation lookup' ? 0 : 1
+        );
+      } finally {
+        now.mockRestore();
+      }
+    }
+  );
+
+  it.each([
+    'grant replaced',
+    'authorization replaced',
+    'metadata missing',
+    'sandbox missing',
+    'sandbox changed',
+    'sandbox changed during read',
+  ] as const)('rejects when %s', async scenario => {
+    const { input, store, originalFence, currentMetadata } = await denialFixture();
+    if (scenario === 'grant replaced') {
+      await issue({ store, currentFence: { ...originalFence, allocationId: 'allocation_2' } });
+    } else if (scenario === 'authorization replaced') {
+      input.authorization.mockResolvedValue({ id: crypto.randomUUID() });
+    } else if (scenario === 'metadata missing') {
+      input.metadata.mockResolvedValue(null);
+    } else if (scenario === 'sandbox missing') {
+      input.metadata.mockResolvedValue(metadata());
+    } else {
+      if (scenario === 'sandbox changed during read')
+        input.metadata.mockResolvedValueOnce(currentMetadata);
+      input.metadata.mockResolvedValue({
+        ...currentMetadata,
+        workspace: { sandboxId: 'sbx-fixture-2' },
+      });
+    }
+    await expect(confirmRuntimeProxyAuthorizationDenial(input)).resolves.toBeNull();
+  });
+
+  it.each(['allocation transport', 'secret read', 'empty secret'] as const)(
+    'throws on %s failure',
+    async source => {
+      const { input, readSecret } = await denialFixture();
+      const fault = new Error('dependency unavailable');
+      if (source === 'allocation transport') input.allocation.mockRejectedValue(fault);
+      else if (source === 'secret read') readSecret.mockRejectedValue(fault);
+      else readSecret.mockResolvedValue('');
+      const confirming = confirmRuntimeProxyAuthorizationDenial(input);
+      if (source === 'empty secret')
+        await expect(confirming).rejects.toThrow('signing secret is empty');
+      else await expect(confirming).rejects.toBe(fault);
+    }
+  );
+});
 
 describe('persisted runtime credential proxy RPC', () => {
   it('issues only for active authorization, current session metadata and fence, and a live token', async () => {
@@ -614,6 +785,70 @@ describe('persisted runtime credential proxy RPC', () => {
     expect(resolved).toBeNull();
     vi.useRealTimers();
   });
+
+  it.each([
+    ['allocation replaced', new RuntimeAuthorizationRevokedError(), false],
+    ['grant replaced', new RuntimeAuthorizationRevokedError(), false],
+    ['allocation read fails', new RuntimeAuthorizationRevokedError(), false],
+    ['unchanged fence', new RuntimeAuthorizationRevokedError(), false],
+    ['allocation replaced', new RuntimeAuthorizationExpiredError(), true],
+    ['unchanged fence', new RuntimeAuthorizationExpiredError(), true],
+  ] as const)(
+    'confirms a renewal denial when %s (%s, near-expiry read: %s)',
+    async (change, terminal, nearExpiryRead) => {
+      const { input, allocation, store, originalFence } = await denialFixture();
+      const now = Date.now();
+      const replacementFence = controlFence('connection_2', { allocationId: 'allocation_2' });
+      const arrived = Promise.withResolvers<boolean>();
+      const release = Promise.withResolvers<void>();
+      const allocationFault = new Error('allocation read unavailable');
+      const expectedDenial = runtimeProxyAuthorizationDenial(terminal);
+      const readFence = vi.fn(async () => originalFence);
+      const readToken = vi.fn(async (_secret: string, beforeRenew: () => Promise<boolean>) => {
+        if (nearExpiryRead && readToken.mock.calls.length === 1) return signedToken(now + 60_000);
+        arrived.resolve(await beforeRenew());
+        await release.promise;
+        throw terminal;
+      });
+      const resolving = resolvePersistedRuntimeProxyCredential({
+        env,
+        storage: store,
+        handle: input.handle,
+        metadata: async () => metadata(),
+        authorization: async () => authorization(),
+        fence: readFence,
+        token: readToken,
+        now,
+      }).catch((error: unknown) => {
+        const denial = runtimeProxyAuthorizationDenial(error);
+        if (!denial) throw error;
+        return confirmRuntimeProxyAuthorizationDenial({ ...input, denial });
+      });
+      const stale = change === 'allocation replaced' || change === 'grant replaced';
+      const observed = stale
+        ? expect(resolving).resolves.toBeNull()
+        : change === 'allocation read fails'
+          ? expect(resolving).rejects.toBe(allocationFault)
+          : expect(resolving).resolves.toEqual(expectedDenial);
+      try {
+        expect(await arrived.promise).toBe(true);
+        expect(readFence).toHaveBeenCalledOnce();
+        if (change === 'allocation replaced') {
+          input.allocation.mockResolvedValue({
+            ...allocation,
+            allocationId: replacementFence.allocationId,
+          });
+        }
+        if (change === 'grant replaced') await issue({ store, currentFence: replacementFence });
+        if (change === 'allocation read fails') input.allocation.mockRejectedValue(allocationFault);
+      } finally {
+        release.resolve();
+      }
+      await observed;
+      expect(readFence).toHaveBeenCalledOnce();
+      expect(input.allocation).toHaveBeenCalledOnce();
+    }
+  );
 
   it('emits one bounded local rejection diagnostic when the runtime fence is unavailable', async () => {
     const store = storage();

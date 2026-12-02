@@ -16,7 +16,7 @@ import {
 import { DurableObject } from 'cloudflare:workers';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
-import { and, eq, inArray, ne, notInArray, or, sql, desc } from 'drizzle-orm';
+import { and, eq, inArray, notInArray, or, sql, desc } from 'drizzle-orm';
 import { z } from 'zod';
 import { timingSafeEqual } from '@kilocode/encryption';
 import migrations from '../../drizzle/migrations';
@@ -50,6 +50,8 @@ import {
 import { computeNextCronTime } from '../util/cron';
 
 export type { ProcessStatus, RequestUpdates } from '../db/types';
+
+const terminalRequestStatuses = ['success', 'failed'] as const;
 
 export const TriggerConfig = z.object({
   triggerId: z.string(),
@@ -745,15 +747,21 @@ export class TriggerDO extends DurableObject<Env> {
       })
       .run();
 
-    this.db.run(sql`
-      DELETE FROM ${requestsTable}
-      WHERE ${requestsTable.id} IN (
-        SELECT ${requestsTable.id} FROM ${requestsTable}
-        WHERE ${requestsTable.process_status} NOT IN ('inprogress')
-        ORDER BY ${requestsTable.created_at} DESC
-        LIMIT -1 OFFSET ${MAX_REQUESTS}
+    this.db
+      .delete(requestsTable)
+      .where(
+        inArray(
+          requestsTable.id,
+          this.db
+            .select({ id: requestsTable.id })
+            .from(requestsTable)
+            .where(inArray(requestsTable.process_status, terminalRequestStatuses))
+            .orderBy(desc(requestsTable.created_at))
+            .limit(sql.placeholder('unboundedLimit'))
+            .offset(MAX_REQUESTS)
+        )
       )
-    `);
+      .run({ unboundedLimit: -1 });
 
     const message: WebhookDeliveryMessage = {
       namespace: config.namespace,
@@ -1092,13 +1100,13 @@ export class TriggerDO extends DurableObject<Env> {
       .delete(requestsTable)
       .where(
         and(
-          ne(requestsTable.process_status, 'inprogress'),
+          inArray(requestsTable.process_status, terminalRequestStatuses),
           notInArray(
             requestsTable.id,
             this.db
               .select({ id: requestsTable.id })
               .from(requestsTable)
-              .where(ne(requestsTable.process_status, 'inprogress'))
+              .where(inArray(requestsTable.process_status, terminalRequestStatuses))
               .orderBy(desc(requestsTable.created_at))
               .limit(MAX_REQUESTS)
           )

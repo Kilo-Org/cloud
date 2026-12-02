@@ -2,6 +2,7 @@ import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
 import { env, evictAllDurableObjects, reset, runInDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import {
+  RuntimeAuthorizationExpiredError,
   RuntimeAuthorizationRevokedError,
   sealRuntimeAuthorization,
   type RuntimeAuthorization,
@@ -2016,7 +2017,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     ).resolves.toEqual({ success: true });
 
     const handle = await sessionStub.issueRuntimeCredentialProxyGrant(fence);
-    if (handle === null) throw new Error('Expected a runtime credential proxy handle');
+    if (typeof handle !== 'string') throw new Error('Expected a runtime credential proxy handle');
 
     readFence.mockResolvedValue({ ...fence, scopeViewUnavailable: 'scope_mismatch' });
     await expect(sessionStub.resolveRuntimeCredentialProxyGrant(handle)).resolves.toBeNull();
@@ -2082,6 +2083,17 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       runtimeAuthorization: { resourceId: siblingSessionId },
     });
     expect(resolveScope).toHaveBeenCalledOnce();
+
+    peer.runtimeCredentialProxyFence = fence;
+    resolveScope.mockResolvedValue({ type: 'denied' });
+    await expect(failLocalGrant(new RuntimeAuthorizationRevokedError())).resolves.toEqual({
+      type: 'denied',
+      reason: 'revoked',
+    });
+    await expect(failLocalGrant(new RuntimeAuthorizationExpiredError())).resolves.toEqual({
+      type: 'denied',
+      reason: 'expired',
+    });
   });
 });
 

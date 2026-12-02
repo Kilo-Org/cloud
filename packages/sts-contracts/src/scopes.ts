@@ -727,8 +727,7 @@ export const STS_WEB_BENCHMARK_BOT_TOKEN_MINT = {
 } as const;
 
 /**
- * Kilo-Org/kilocode's watch-opencode-releases job asks the community contributions dashboard to
- * sync a new upstream opencode release (`POST /api/opencode/sync`).
+ * The OpenCode release watcher is retired. `opencode.sync` remains registered but ungranted.
  */
 export const STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC = {
   audience: 'community-contributions-dashboard',

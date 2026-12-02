@@ -530,7 +530,9 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
       UTS_FEED: fixture.feed,
     };
     const metadata = await app.request(
-      'http://localhost:8821/.well-known/oauth-protected-resource', {}, dualEnv
+      'http://localhost:8821/.well-known/oauth-protected-resource',
+      {},
+      dualEnv
     );
     expect(metadata.status).toBe(200);
     expect(await metadata.json()).toMatchObject({

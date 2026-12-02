@@ -673,7 +673,10 @@ test('starts the fake LLM Worker from its strict local profile', () => {
   // secrets from the local STS, so no secret value enters the shell command
   // (which tmux mirrors into dev/logs).
   assert.equal(service.command.includes('--var'), false);
-  assert.equal(service.command.some(part => part.includes('SECRET')), false);
+  assert.equal(
+    service.command.some(part => part.includes('SECRET')),
+    false
+  );
 });
 
 test('publishes the fake-LLM tunnel only when the fake Worker is selected', () => {

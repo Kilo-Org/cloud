@@ -661,7 +661,7 @@ jobs:
   # yet. A Pages deploy reads the four names without widening the general deploy token. Unset
   # PAGES_SECRETS_SOURCE skips the job; the shell check below is case-sensitive.
   sync-pages-secrets:
-    if: "!cancelled() && github.repository == 'Kilo-Org/cloud' && inputs.target_environment == 'production' && (inputs.worker == 'services/pages' || contains(inputs.worker_matrix, '\"services/pages\"')) && vars.PAGES_SECRETS_SOURCE == 'sts' && (vars.DEPLOY_TOKEN_SOURCE_PRODUCTION == 'sts' || vars.DEPLOY_TOKEN_SOURCE == 'sts')"
+    if: '!cancelled() && github.repository == ''Kilo-Org/cloud'' && inputs.target_environment == ''production'' && (inputs.worker == ''services/pages'' || contains(inputs.worker_matrix, ''"services/pages"'')) && vars.PAGES_SECRETS_SOURCE == ''sts'' && (vars.DEPLOY_TOKEN_SOURCE_PRODUCTION == ''sts'' || vars.DEPLOY_TOKEN_SOURCE == ''sts'')'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     environment: deploy-pages-dev

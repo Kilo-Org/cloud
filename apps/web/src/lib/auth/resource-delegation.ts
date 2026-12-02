@@ -11,6 +11,7 @@ import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { headers as nextHeaders } from 'next/headers';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import {
   AI_ATTRIBUTION_AUDIENCE,
   CLOUD_AGENT_NEXT_AUDIENCE,
@@ -501,10 +502,7 @@ export async function createControlTokenForRequest(
   const bearer = tokenFromHeaders(requestHeaders);
   if (bearer) {
     // A UTS caller never reaches the legacy verifier and never mints a legacy API token.
-    // Loaded lazily like the web auth resolver: the verifier, key-set, feed and STS client code
-    // stay out of every route that mints a control token until a UTS bearer arrives.
-    const transport = await import('@kilocode/web-shared/lib/user/kilo-api-uts-transport');
-    if (transport.kiloApiBearerFamily(bearer) === 'uts') {
+    if (kiloApiBearerFamily(bearer) === 'uts') {
       return await forwardUtsControlToken(user, bearer, options);
     }
     let verified: VerifiedBearer;

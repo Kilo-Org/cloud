@@ -18,8 +18,10 @@ import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 const shared = { enabled: true };
 const mockBearerFamily = jest.fn((_token: string) => 'legacy');
 const mockVerifyUts = jest.fn();
-jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
+jest.mock('@kilocode/web-shared/lib/user/kilo-api-bearer-family', () => ({
   kiloApiBearerFamily: (token: string) => mockBearerFamily(token),
+}));
+jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
   kiloApiUserVerifier: () => ({ status: 'ready', verifier: {} }),
   verifyKiloApiUtsBearer: (...args: unknown[]) => mockVerifyUts(...args),
 }));

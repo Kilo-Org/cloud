@@ -12,8 +12,7 @@ import {
 } from './kilo-api-uts-procedures';
 import jwt from 'jsonwebtoken';
 
-// The bearer-family classifier is the transport's own; only its answer is needed here.
-jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
+jest.mock('@kilocode/web-shared/lib/user/kilo-api-bearer-family', () => ({
   kiloApiBearerFamily: () => 'uts',
 }));
 

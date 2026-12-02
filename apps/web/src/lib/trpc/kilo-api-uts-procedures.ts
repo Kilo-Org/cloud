@@ -16,6 +16,7 @@ import {
   type KiloApiUtsPolicy,
   type KiloApiUtsScope,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 
 /**
  * The `/api/trpc` procedures that accept a first-party UTS token, each with the one scope it
@@ -149,8 +150,7 @@ async function utsRoutingClaims(authorization: string | null) {
   if (!authorization || authorization.length > MAX_AUTHORIZATION_LENGTH) return undefined;
   const token = extractBearerToken(authorization);
   if (token === null) return undefined;
-  const transport = await import('@kilocode/web-shared/lib/user/kilo-api-uts-transport');
-  if (transport.kiloApiBearerFamily(token) !== 'uts') return undefined;
+  if (kiloApiBearerFamily(token) !== 'uts') return undefined;
   try {
     const parsed = routingClaimsSchema.safeParse(decodeJwt(token));
     return parsed.success ? parsed.data : undefined;

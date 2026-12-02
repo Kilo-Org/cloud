@@ -260,7 +260,7 @@ describe('decide', () => {
         accountCreatedAt: '2026-04-29 01:16:12.945+00',
         usedMicrodollars: 5_000_000_000,
         acquiredMicrodollars: -1,
-        trustedEnterprise: true,
+        trustedOrganization: true,
       },
       { timeoutMs: 50 }
     );
@@ -269,8 +269,23 @@ describe('decide', () => {
     expect(body.userId).toBe('actor-u');
     expect(body.accountCreatedAt).toBe('2026-04-29T01:16:12.945Z');
     expect(body.usedMicrodollars).toBe(5_000_000_000);
-    expect(body.trustedEnterprise).toBe(true);
+    expect(body.trustedOrganization).toBe(true);
     expect(body).not.toHaveProperty('acquiredMicrodollars');
+  });
+
+  it('keeps an untrusted organization answer on the wire', async () => {
+    mockFetch.mockResolvedValue(Response.json({ enforced: false, spendWatch: false, flags: [] }));
+    await decide(
+      {
+        requestId: 'r',
+        tier: 'team',
+        accountId: 'org:o',
+        userId: 'u',
+        trustedOrganization: false,
+      },
+      { timeoutMs: 50 }
+    );
+    expect(lastRequestBody()).toMatchObject({ trustedOrganization: false });
   });
 
   it('omits the trust answer for a personal payer', async () => {
@@ -279,7 +294,7 @@ describe('decide', () => {
       { requestId: 'r', tier: 'free', accountId: 'user:u', userId: 'u' },
       { timeoutMs: 50 }
     );
-    expect(lastRequestBody()).not.toHaveProperty('trustedEnterprise');
+    expect(lastRequestBody()).not.toHaveProperty('trustedOrganization');
   });
 });
 

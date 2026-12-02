@@ -4,6 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { eq, inArray, sql } from 'drizzle-orm';
 import {
   kilocode_users,
+  organization_memberships,
   organizations,
   uts_web_authority_outbox,
   uts_web_authority_versions,
@@ -13,14 +14,20 @@ import { insertTestUser as seedUser } from '@kilocode/web-shared/tests/helpers/u
 import {
   captureDeletedUserAuthority,
   primaryEmailAuthorityEvent,
+  enqueueInheritedMembershipBackfill,
+  enqueueInheritedMembershipReconciliation,
   enqueueSsoAuthority,
   enqueueUserAuthority,
+  membershipAuthorityEvent,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   createWebAuthoritySender,
   drainWebAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
-import { markOrganizationAsDeleted } from '@kilocode/web-shared/lib/organizations/organizations';
+import {
+  createOrganization,
+  markOrganizationAsDeleted,
+} from '@kilocode/web-shared/lib/organizations/organizations';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { blockUser } from './block';
 
@@ -499,5 +506,183 @@ describe('Web lifecycle authority outbox', () => {
         body: expect.objectContaining({ released: true, organizationDeleted: true }),
       }),
     ]);
+  });
+});
+
+describe('effective inherited membership', () => {
+  beforeEach(() => {
+    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+  });
+
+  async function membershipsOf(subject: string) {
+    const rows = await db
+      .select()
+      .from(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.subject, subject))
+      .orderBy(uts_web_authority_outbox.source_version);
+    return rows
+      .filter(row => row.kind === 'membership')
+      .map(row => ({
+        organizationId:
+          typeof row.body.app_organization_id === 'string' ? row.body.app_organization_id : null,
+        role: typeof row.body.role === 'string' ? row.body.role : null,
+      }));
+  }
+
+  async function clearOutbox(subject: string) {
+    await db.delete(uts_web_authority_outbox).where(eq(uts_web_authority_outbox.subject, subject));
+  }
+
+  async function childOrganization(name: string, parentId: string) {
+    const child = await createOrganization(name);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parentId })
+      .where(eq(organizations.id, child.id));
+    return child;
+  }
+
+  it('materializes the inherited owner role for the parent and each live child', async () => {
+    const owner = await insertTestUser();
+    const parent = await createTestOrganization('Inheritance parent', owner.id, 0);
+    const child = await childOrganization('Inheritance child', parent.id);
+
+    await db.transaction(async tx => {
+      await enqueueUserAuthority(
+        tx,
+        owner.id,
+        membershipAuthorityEvent(owner.id, parent.id, 'owner', actor)
+      );
+    });
+
+    expect(await membershipsOf(owner.id)).toEqual(
+      expect.arrayContaining([
+        { organizationId: parent.id, role: 'owner' },
+        { organizationId: child.id, role: 'owner' },
+      ])
+    );
+  });
+
+  it('removes the child row when the parent membership is removed', async () => {
+    const owner = await insertTestUser();
+    const parent = await createTestOrganization('Inheritance removal', owner.id, 0);
+    const child = await childOrganization('Inheritance removal child', parent.id);
+    await db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.organization_id, parent.id));
+    await clearOutbox(owner.id);
+
+    await db.transaction(async tx => {
+      await enqueueUserAuthority(
+        tx,
+        owner.id,
+        membershipAuthorityEvent(owner.id, parent.id, null, actor)
+      );
+    });
+
+    expect(await membershipsOf(owner.id)).toEqual(
+      expect.arrayContaining([{ organizationId: child.id, role: null }])
+    );
+  });
+
+  it('lowers a demoted parent role unless a direct child role remains', async () => {
+    const owner = await insertTestUser();
+    const parent = await createTestOrganization('Inheritance demotion', owner.id, 0);
+    const child = await childOrganization('Inheritance demotion child', parent.id);
+    await db
+      .update(organization_memberships)
+      .set({ role: 'member' })
+      .where(eq(organization_memberships.organization_id, parent.id));
+    await clearOutbox(owner.id);
+
+    await db.transaction(async tx => {
+      await enqueueUserAuthority(
+        tx,
+        owner.id,
+        membershipAuthorityEvent(owner.id, parent.id, 'member', actor)
+      );
+    });
+    expect(await membershipsOf(owner.id)).toEqual(
+      expect.arrayContaining([{ organizationId: child.id, role: null }])
+    );
+
+    await db.insert(organization_memberships).values({
+      organization_id: child.id,
+      kilo_user_id: owner.id,
+      role: 'admin',
+    });
+    await clearOutbox(owner.id);
+    await db.transaction(async tx => {
+      await enqueueUserAuthority(
+        tx,
+        owner.id,
+        membershipAuthorityEvent(owner.id, parent.id, 'member', actor)
+      );
+    });
+    expect(await membershipsOf(owner.id)).toEqual(
+      expect.arrayContaining([{ organizationId: child.id, role: 'admin' }])
+    );
+  });
+
+  it('keeps the highest of a direct child role and the inherited parent role', async () => {
+    const owner = await insertTestUser();
+    const parent = await createTestOrganization('Inheritance precedence', owner.id, 0);
+    const child = await childOrganization('Inheritance precedence child', parent.id);
+    await db.insert(organization_memberships).values({
+      organization_id: child.id,
+      kilo_user_id: owner.id,
+      role: 'member',
+    });
+    await clearOutbox(owner.id);
+
+    await db.transaction(async tx => {
+      await enqueueUserAuthority(
+        tx,
+        owner.id,
+        membershipAuthorityEvent(owner.id, parent.id, 'owner', actor)
+      );
+    });
+    expect(await membershipsOf(owner.id)).toEqual(
+      expect.arrayContaining([{ organizationId: child.id, role: 'owner' }])
+    );
+  });
+
+  it('reconciles both sides when a child moves to another parent', async () => {
+    const previousOwner = await insertTestUser();
+    const nextOwner = await insertTestUser();
+    const previousParent = await createTestOrganization('Reparent old', previousOwner.id, 0);
+    const nextParent = await createTestOrganization('Reparent new', nextOwner.id, 0);
+    const child = await childOrganization('Reparent child', previousParent.id);
+    await clearOutbox(previousOwner.id);
+    await clearOutbox(nextOwner.id);
+
+    await db.transaction(async tx => {
+      await tx
+        .update(organizations)
+        .set({ parent_organization_id: nextParent.id })
+        .where(eq(organizations.id, child.id));
+      await enqueueInheritedMembershipReconciliation(tx, child.id, previousParent.id);
+    });
+
+    expect(await membershipsOf(previousOwner.id)).toEqual(
+      expect.arrayContaining([{ organizationId: child.id, role: null }])
+    );
+    expect(await membershipsOf(nextOwner.id)).toEqual(
+      expect.arrayContaining([{ organizationId: child.id, role: 'owner' }])
+    );
+  });
+
+  it('backfills existing inherited members from the whole hierarchy', async () => {
+    const owner = await insertTestUser();
+    const parent = await createTestOrganization('Backfill parent', owner.id, 0);
+    const child = await childOrganization('Backfill child', parent.id);
+    await clearOutbox(owner.id);
+
+    const children = await db.transaction(tx => enqueueInheritedMembershipBackfill(tx));
+
+    expect(children).toBeGreaterThan(0);
+    expect(await membershipsOf(owner.id)).toEqual(
+      expect.arrayContaining([{ organizationId: child.id, role: 'owner' }])
+    );
   });
 });

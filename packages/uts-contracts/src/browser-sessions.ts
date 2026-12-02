@@ -198,6 +198,12 @@ export const BrowserSessionTokenSchema = z.strictObject({
   token_type: z.literal('Bearer'),
   expires_in: z.number().int().positive(),
   scope: UtsScopeSchema,
+  /**
+   * The browser session's hard deadline (Unix seconds): the access token never outlives it. The
+   * issuer omits it only before it caps account tokens, so a caller that depends on the cap refuses
+   * an answer without one.
+   */
+  session_deadline: z.number().int().positive().optional(),
 });
 export type BrowserSessionToken = z.infer<typeof BrowserSessionTokenSchema>;
 

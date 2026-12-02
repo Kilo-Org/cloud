@@ -1,4 +1,6 @@
 import {
+  BFF_ORG_RESOURCE_SCOPES,
+  BFF_PERSONAL_RESOURCE_SCOPES,
   KILO_API_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_API_MCP_READ_SCOPE,
@@ -222,6 +224,13 @@ describe('the UTS scope registry', () => {
     expect(credentialScopeCheck(KILO_GATEWAY_INFERENCE_SCOPE, 'org-1')).toEqual({
       status: 'allowed',
     });
+  });
+
+  it('lets the web BFF mint every scope the resource-token routes advertise', () => {
+    const bff = { kind: 'confidential_web', clientId: 'kilo-web' } as const;
+    for (const scope of [...BFF_ORG_RESOURCE_SCOPES, ...BFF_PERSONAL_RESOURCE_SCOPES]) {
+      expect(clientScopeRefusal([scope], bff, utsScopeEntry)).toBeNull();
+    }
   });
 
   it('knows no scope it does not list, including object property names', () => {

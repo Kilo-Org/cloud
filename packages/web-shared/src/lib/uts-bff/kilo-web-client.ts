@@ -99,6 +99,9 @@ export const USER_DATA_EXPORT_DOWNLOAD_SCOPE =
  */
 export type AccountTokenTarget = { scope: string; org?: string | undefined };
 
+/** A minted account token and the session deadline it must not outlive (Unix seconds). */
+export type AccountTokenAnswer = { token: string; sessionDeadline: number | null };
+
 export type KiloWebClient = {
   signRecoveryRequest(input: {
     state: string;
@@ -117,6 +120,11 @@ export type KiloWebClient = {
   touchSession(handle: string): Promise<KiloWebOutcome<null>>;
   /** An account API bearer for server-to-server use only. */
   mintAccountToken(handle: string, target: AccountTokenTarget): Promise<KiloWebOutcome<string>>;
+  /** The same mint, naming the browser session's hard deadline when the issuer caps the token. */
+  mintAccountTokenWithDeadline(
+    handle: string,
+    target: AccountTokenTarget
+  ): Promise<KiloWebOutcome<AccountTokenAnswer>>;
   /** Ends only this session (its `sid` goes to the revocation feed). Safe to repeat. */
   endSession(handle: string): Promise<KiloWebOutcome<null>>;
 };
@@ -313,6 +321,37 @@ export function createKiloWebClient(config: {
     return SessionHandleSchema.safeParse(handle).success ? run() : { kind: 'invalid_session' };
   }
 
+  async function mintToken(
+    handle: string,
+    target: AccountTokenTarget
+  ): Promise<KiloWebOutcome<AccountTokenAnswer>> {
+    // The one resource indicator a scope may name: its audience's service origin here.
+    const resource = resourceOriginOf(config.environment, audienceOfScope(target.scope));
+    if (resource === null) {
+      return { kind: 'failed', reason: 'refused', error: 'invalid_target', httpStatus: null };
+    }
+    const answer = await call(
+      UTS_BROWSER_SESSION_TOKEN_PATH,
+      {
+        session_handle: handle,
+        scope: target.scope,
+        resource,
+        ...(target.org === undefined ? {} : { org: target.org }),
+      },
+      BrowserSessionTokenSchema
+    );
+    if (answer.kind !== 'ok') return answer;
+    return answer.value.scope === target.scope
+      ? {
+          kind: 'ok',
+          value: {
+            token: answer.value.access_token,
+            sessionDeadline: answer.value.session_deadline ?? null,
+          },
+        }
+      : malformed();
+  }
+
   return {
     async signRecoveryRequest(input) {
       const key = await readSigningKey(AbortSignal.timeout(CALL_BUDGET_MS));
@@ -387,26 +426,11 @@ export function createKiloWebClient(config: {
 
     mintAccountToken: (handle, target) =>
       onHandle(handle, async () => {
-        // The one resource indicator a scope may name: its audience's service origin here.
-        const resource = resourceOriginOf(config.environment, audienceOfScope(target.scope));
-        if (resource === null) {
-          return { kind: 'failed', reason: 'refused', error: 'invalid_target', httpStatus: null };
-        }
-        const answer = await call(
-          UTS_BROWSER_SESSION_TOKEN_PATH,
-          {
-            session_handle: handle,
-            scope: target.scope,
-            resource,
-            ...(target.org === undefined ? {} : { org: target.org }),
-          },
-          BrowserSessionTokenSchema
-        );
-        if (answer.kind !== 'ok') return answer;
-        return answer.value.scope === target.scope
-          ? { kind: 'ok', value: answer.value.access_token }
-          : malformed();
+        const answer = await mintToken(handle, target);
+        return answer.kind === 'ok' ? { kind: 'ok', value: answer.value.token } : answer;
       }),
+
+    mintAccountTokenWithDeadline: (handle, target) => onHandle(handle, () => mintToken(handle, target)),
 
     endSession: handle =>
       onHandle(handle, async () => {

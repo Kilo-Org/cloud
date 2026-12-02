@@ -116,7 +116,7 @@ async function issueUtsPersonalResourceToken(request: NextRequest, body: unknown
     return NextResponse.json({ error: 'Invalid request origin' }, { status: 403 });
   }
 
-  const { user, authFailedResponse, organizationId } = await getUserFromAuth({
+  const { user, authFailedResponse, organizationId, webSessionId } = await getUserFromAuth({
     adminOnly: false,
   });
   if (authFailedResponse) return authFailedResponse;
@@ -130,6 +130,7 @@ async function issueUtsPersonalResourceToken(request: NextRequest, body: unknown
 
   const minted = await mintBrowserResourceToken({
     user,
+    webSessionId,
     scope,
     cookieHeader: request.headers.get('cookie'),
   });
@@ -143,7 +144,7 @@ async function issueUtsPersonalResourceToken(request: NextRequest, body: unknown
             ? 403
             : 400;
     return NextResponse.json(
-      { error: minted.error },
+      { error: minted.reason === 'no_session' ? 'uts_session_stale' : minted.error },
       {
         status,
         ...(minted.retryAfterSeconds === null

@@ -65,6 +65,10 @@ type AuthorizedOrgData = {
   access: OrganizationAccess;
   /** Internal: a UTS bearer authorized this request. Callers then trust the row's canonical id. */
   userBearerFamily?: 'uts';
+  /** The account's scoped browser-session facts, when the request carried them. */
+  webSessionId?: string;
+  webSessionPepper?: string | null;
+  browserSessionFamily?: 'uts';
 };
 const UUIDSchema = z.uuid();
 
@@ -98,6 +102,17 @@ function stepUpRequirementFrom(
   payload: StepUpRequirementPayload | undefined
 ): StepUpRequirement | undefined {
   return payload && { ...payload, binding: payload.binding ?? undefined };
+}
+
+/** The caller's scoped browser-session facts; non-issuers simply ignore the optional members. */
+function browserSession(auth: Awaited<ReturnType<typeof getUserFromAuth>>) {
+  return {
+    ...(auth.webSessionId === undefined ? {} : { webSessionId: auth.webSessionId }),
+    ...(auth.webSessionPepper === undefined ? {} : { webSessionPepper: auth.webSessionPepper }),
+    ...(auth.browserSessionFamily === undefined
+      ? {}
+      : { browserSessionFamily: auth.browserSessionFamily }),
+  };
 }
 
 export async function getAuthorizedOrgContext(
@@ -183,6 +198,7 @@ export async function getAuthorizedOrgContext(
           organization,
           access: { kind: 'member', role: memberRole },
           ...utsBearer,
+          ...browserSession(auth),
         },
       });
     }
@@ -272,6 +288,7 @@ export async function getAuthorizedOrgContext(
       organization,
       access,
       ...utsBearer,
+      ...browserSession(auth),
     },
   });
 }

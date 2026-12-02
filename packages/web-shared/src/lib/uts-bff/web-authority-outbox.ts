@@ -1,10 +1,17 @@
 import 'server-only';
-import { eq, and, sql } from 'drizzle-orm';
+import { eq, and, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import {
   kilocode_users,
+  organization_memberships,
+  organizations,
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
+import {
+  ORGANIZATION_PARENT_ACCESS_ROLES,
+  ORGANIZATION_ROLE_PRIORITY,
+  type OrganizationRole,
+} from '@kilocode/app-shared/organizations';
 import {
   CredentialRemovalRequestSchema,
   EmailSyncRequestSchema,
@@ -148,6 +155,113 @@ export function enqueueSsoAuthority(
   return enqueueOrganizationAuthority(tx, subject, { kind: 'sso-organization', body: intent });
 }
 
+/**
+ * Web's effective membership is a direct row in the organization, or — for owner, admin and
+ * billing_manager — the account's row in a live parent. UTS stores one row per (organization,
+ * account) and checks it directly, so the outbox materializes the effective role for the event's
+ * organization and each live direct child before the event is enqueued. Removing or demoting a
+ * parent role therefore removes or lowers the child rows unless a direct child row remains.
+ */
+function highestRole(roles: readonly (OrganizationRole | null)[]): OrganizationRole | null {
+  return ORGANIZATION_ROLE_PRIORITY.find(role => roles.includes(role)) ?? null;
+}
+
+function inheritable(role: OrganizationRole | null): OrganizationRole | null {
+  return role !== null &&
+    ORGANIZATION_PARENT_ACCESS_ROLES.some(allowed => allowed === role)
+    ? role
+    : null;
+}
+
+async function effectiveMembershipEvents(
+  tx: DrizzleTransaction,
+  event: Extract<UserAuthorityInput, { kind: 'membership' }>
+): Promise<UserAuthorityInput[]> {
+  const organizationId = event.body.app_organization_id;
+  const [target] = await tx
+    .select({
+      id: organizations.id,
+      parentId: organizations.parent_organization_id,
+      directRole: organization_memberships.role,
+    })
+    .from(organizations)
+    .leftJoin(
+      organization_memberships,
+      and(
+        eq(organization_memberships.organization_id, organizations.id),
+        eq(organization_memberships.kilo_user_id, event.subject)
+      )
+    )
+    .where(eq(organizations.id, organizationId));
+
+  // An organization the event names but that has no row (a deletion racing the event) keeps the
+  // event as sent: the receiver's own deletion handling answers it.
+  if (target === undefined) return [event];
+
+  let inheritedRole: OrganizationRole | null = null;
+  if (target.parentId !== null) {
+    const [parent] = await tx
+      .select({ role: organization_memberships.role })
+      .from(organizations)
+      .innerJoin(
+        organization_memberships,
+        and(
+          eq(organization_memberships.organization_id, organizations.id),
+          eq(organization_memberships.kilo_user_id, event.subject)
+        )
+      )
+      .where(and(eq(organizations.id, target.parentId), isNull(organizations.deleted_at)));
+    inheritedRole = inheritable(parent?.role ?? null);
+  }
+
+  const children = await tx
+    .select({ id: organizations.id, directRole: organization_memberships.role })
+    .from(organizations)
+    .leftJoin(
+      organization_memberships,
+      and(
+        eq(organization_memberships.organization_id, organizations.id),
+        eq(organization_memberships.kilo_user_id, event.subject)
+      )
+    )
+    .where(and(eq(organizations.parent_organization_id, organizationId), isNull(organizations.deleted_at)));
+
+  const inheritedFromTarget = inheritable(target.directRole);
+  return [
+    {
+      ...event,
+      body: {
+        ...event.body,
+        app_organization_id: target.id,
+        role: highestRole([target.directRole, inheritedRole]),
+      },
+    },
+    ...children.map(child => ({
+      ...event,
+      body: {
+        ...event.body,
+        app_organization_id: child.id,
+        role: highestRole([child.directRole, inheritedFromTarget]),
+      },
+    })),
+  ];
+}
+
+async function materializeMembershipEvents(
+  tx: DrizzleTransaction,
+  events: readonly UserAuthorityInput[]
+): Promise<UserAuthorityInput[]> {
+  const expanded: UserAuthorityInput[] = [];
+  for (const event of events) {
+    if (event.kind !== 'membership') {
+      expanded.push(event);
+      continue;
+    }
+    expanded.push(...(await effectiveMembershipEvents(tx, event)));
+  }
+  return expanded;
+}
+
 export async function enqueueUserAuthority(
   tx: DrizzleTransaction,
   subject: string,
@@ -157,7 +271,10 @@ export async function enqueueUserAuthority(
   await enqueue(
     tx,
     'user',
-    events.flatMap(event => (event ? [{ subject, ...event }] : []))
+    await materializeMembershipEvents(
+      tx,
+      events.flatMap(event => (event ? [{ subject, ...event }] : []))
+    )
   );
 }
 
@@ -166,7 +283,53 @@ export async function enqueueUserAuthorities(
   events: readonly UserAuthorityInput[]
 ): Promise<void> {
   if (!webAuthorityEnabled()) return;
-  await enqueue(tx, 'user', events);
+  await enqueue(tx, 'user', await materializeMembershipEvents(tx, events));
+}
+
+/**
+ * Enqueues the effective membership of every account a reparent can affect: the child's direct
+ * members, the accounts holding a parent-access role in its current parent, and in the previous
+ * one. Called inside the transaction that wrote the new parent, so each event's role is the
+ * post-change effective role (a lost parent row becomes a removal).
+ */
+export async function enqueueInheritedMembershipReconciliation(
+  tx: DrizzleTransaction,
+  childOrganizationId: string,
+  previousParentOrganizationId: string | null = null
+): Promise<void> {
+  if (!webAuthorityEnabled()) return;
+  const [child] = await tx
+    .select({ parentId: organizations.parent_organization_id })
+    .from(organizations)
+    .where(eq(organizations.id, childOrganizationId));
+  if (child === undefined) return;
+  const parentIds = [child.parentId, previousParentOrganizationId].filter(
+    (id): id is string => id !== null
+  );
+  const direct = await tx
+    .selectDistinct({ subject: organization_memberships.kilo_user_id })
+    .from(organization_memberships)
+    .where(eq(organization_memberships.organization_id, childOrganizationId));
+  const inherited =
+    parentIds.length === 0
+      ? []
+      : await tx
+          .selectDistinct({ subject: organization_memberships.kilo_user_id })
+          .from(organization_memberships)
+          .where(
+            and(
+              inArray(organization_memberships.organization_id, parentIds),
+              inArray(organization_memberships.role, [...ORGANIZATION_PARENT_ACCESS_ROLES])
+            )
+          );
+  const subjects = new Set([...direct, ...inherited].map(row => row.subject));
+  for (const subject of subjects) {
+    await enqueueUserAuthority(
+      tx,
+      subject,
+      membershipAuthorityEvent(subject, childOrganizationId, null, 'system:inheritance')
+    );
+  }
 }
 
 export async function enqueueOrganizationAuthority(
@@ -176,6 +339,24 @@ export async function enqueueOrganizationAuthority(
 ): Promise<void> {
   if (!webAuthorityEnabled()) return;
   await enqueue(tx, 'organization', [{ subject, ...event }]);
+}
+
+/**
+ * The one-time operator backfill for live child organizations that predate the effective-membership
+ * materialization: enqueues the same reconciliation events for each. Idempotent — the events are
+ * state syncs, so a repeated run re-sends the same effective roles. Never runs automatically.
+ */
+export async function enqueueInheritedMembershipBackfill(tx: DrizzleTransaction): Promise<number> {
+  if (!webAuthorityEnabled()) return 0;
+  const children = await tx
+    .select({ id: organizations.id })
+    .from(organizations)
+    .where(and(isNotNull(organizations.parent_organization_id), isNull(organizations.deleted_at)))
+    .orderBy(organizations.id);
+  for (const child of children) {
+    await enqueueInheritedMembershipReconciliation(tx, child.id);
+  }
+  return children.length;
 }
 
 export async function advanceUserAuthorityVersion(tx: DrizzleTransaction, subject: string) {

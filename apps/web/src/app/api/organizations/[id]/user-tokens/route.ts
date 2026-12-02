@@ -23,6 +23,12 @@ const UtsOrgResourceTokenBodySchema = z.strictObject({
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const organizationId = (await params).id;
+  const utsIssuer = process.env.ORG_RESOURCE_TOKEN_ISSUER === 'uts';
+
+  // The switched arm is browser-session only: a bearer is refused before any authentication.
+  if (utsIssuer && request.headers.has('authorization')) {
+    return NextResponse.json({ error: 'bearer_not_supported' }, { status: 403 });
+  }
 
   // Issuing a credential is never a platform-admin or support operation: the
   // token carries the caller's own organization role, so only real (direct or
@@ -47,11 +53,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
   // `ORG_RESOURCE_TOKEN_ISSUER=uts` selects the exact-scope mint (G4-07a) and closes the unscoped
   // legacy organization mint (G4-07c); every other value keeps the legacy arms byte-identical.
-  if (process.env.ORG_RESOURCE_TOKEN_ISSUER === 'uts') {
+  if (utsIssuer) {
     return issueUtsOrganizationResourceToken(request, body, {
       user,
       organization,
-      organizationId,
+      webSessionId: result.data.webSessionId,
     });
   }
 
@@ -145,8 +151,8 @@ async function issueUtsOrganizationResourceToken(
   body: unknown,
   context: {
     user: User & { role: string };
-    organization: { name: string };
-    organizationId: string;
+    organization: { id: string; name: string };
+    webSessionId: string | undefined;
   }
 ) {
   const parsed = UtsOrgResourceTokenBodySchema.safeParse(body);
@@ -163,10 +169,7 @@ async function issueUtsOrganizationResourceToken(
       { status: 400 }
     );
   }
-  if (request.headers.has('authorization')) {
-    return NextResponse.json({ error: 'bearer_not_supported' }, { status: 403 });
-  }
-  const { user, organization, organizationId } = context;
+  const { user, organization, webSessionId } = context;
   if (
     user.role === 'billing_manager' ||
     (scope.startsWith('ai-attribution:') && user.role === 'admin')
@@ -179,15 +182,16 @@ async function issueUtsOrganizationResourceToken(
 
   const minted = await mintBrowserResourceToken({
     user,
+    webSessionId,
     scope,
-    org: organizationId,
+    org: organization.id,
     cookieHeader: request.headers.get('cookie'),
   });
   if (minted.kind === 'refused') {
     const status =
       minted.reason === 'no_session' ? 401 : minted.reason === 'unavailable' ? 503 : 403;
     return NextResponse.json(
-      { error: minted.error },
+      { error: minted.reason === 'no_session' ? 'uts_session_stale' : minted.error },
       {
         status,
         ...(minted.retryAfterSeconds === null
@@ -198,7 +202,7 @@ async function issueUtsOrganizationResourceToken(
   }
 
   await createAuditLog({
-    organization_id: organizationId,
+    organization_id: organization.id,
     action: 'organization.token.generate',
     actor_name: user.google_user_name,
     actor_email: user.google_user_email,
@@ -210,7 +214,7 @@ async function issueUtsOrganizationResourceToken(
   return NextResponse.json({
     token: minted.token,
     expiresAt: minted.expiresAt,
-    organizationId,
+    organizationId: organization.id,
     scope,
   });
 }

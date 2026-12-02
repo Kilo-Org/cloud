@@ -281,28 +281,28 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   // The web BFF (`kilo-web`) also mints a scope from its signed-in browser session for a managed
   // client that has no UTS client yet: one scope, 10 minutes, session-bound and revocable. It
   // never widens the registry minimum; the receiver still re-reads the resource and its owner.
-  'kilo-api:notifications.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
+  'kilo-api:notifications.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: false,
   }),
   'kilo-api:organizations.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, MOBILE, BFF], {
     requiresSession: false,
   }),
-  'kilo-api:auto-routing.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
+  'kilo-api:auto-routing.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: false,
   }),
   'kilo-api:organizations.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
     orgRoles: 'any',
   }),
-  'kilo-api:auto-routing.write': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
+  'kilo-api:auto-routing.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
   }),
-  'kilo-api:sessions.write': firstPartyScope(KILO_API_AUDIENCE, [CLI], { requiresSession: true }),
-  'kilo-api:shell-security.analyze': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
+  'kilo-api:sessions.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], { requiresSession: true }),
+  'kilo-api:shell-security.analyze': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
   }),
-  'kilo-api:feedback.write': firstPartyScope(KILO_API_AUDIENCE, [CLI], { requiresSession: true }),
-  'kilo-api:credits.redeem': firstPartyScope(KILO_API_AUDIENCE, [CLI], { requiresSession: true }),
+  'kilo-api:feedback.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], { requiresSession: true }),
+  'kilo-api:credits.redeem': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], { requiresSession: true }),
   // Only the CLI calls the Worker directly; Web CRUD and internal routing have separate paths.
   [AUTO_ROUTING_UTS_SCOPES.decide]: firstPartyScope(AUTO_ROUTING_UTS_AUDIENCE, [CLI], {
     requiresSession: true,
@@ -444,6 +444,32 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     consentText: null,
   },
 };
+
+/**
+ * The exact organization scopes the web BFF mints from its signed-in browser session for managed
+ * clients that have no UTS client yet (G4-07a): one scope per call, 10 minutes, session-bound and
+ * revocable, and only for an organization the session's account may act in.
+ */
+export const BFF_ORG_RESOURCE_SCOPES = [
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  'ai-attribution:identity.read',
+  'ai-attribution:attributions.write',
+  'kilo-api:organizations.read',
+  'kilo-api:organizations.write',
+] as const;
+
+/** The exact personal scopes the same BFF mint offers (G4-07b); never an organization claim. */
+export const BFF_PERSONAL_RESOURCE_SCOPES = [
+  'kilo-api:notifications.read',
+  'kilo-api:organizations.read',
+  'kilo-api:auto-routing.read',
+  'kilo-api:auto-routing.write',
+  'kilo-api:sessions.write',
+  'kilo-api:shell-security.analyze',
+  'kilo-api:feedback.write',
+  'kilo-api:credits.redeem',
+  KILO_GATEWAY_INFERENCE_SCOPE,
+] as const;
 
 /** The registry entry of `scope`, or null when the registry does not list it. */
 export function utsScopeEntry(scope: string): UtsScopeEntry | null {

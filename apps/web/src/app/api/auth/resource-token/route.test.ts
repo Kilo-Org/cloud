@@ -52,7 +52,7 @@ function request(body?: string, headers: Record<string, string> = {}) {
 beforeEach(() => {
   jest.clearAllMocks();
   delete process.env.PERSONAL_RESOURCE_TOKEN_ISSUER;
-  mockGetUserFromAuth.mockResolvedValue({ user });
+  mockGetUserFromAuth.mockResolvedValue({ user, webSessionId: 'session-1' });
   jest.mocked(mintBrowserResourceToken).mockResolvedValue({
     kind: 'issued',
     token: 'uts-token',
@@ -115,6 +115,7 @@ describe('UTS issuer', () => {
       expect(await response.json()).toEqual({ token: 'uts-token', expiresAt: 'expiry', scope });
       expect(mintBrowserResourceToken).toHaveBeenCalledWith({
         user,
+        webSessionId: 'session-1',
         scope,
         cookieHeader: 'kilo-web-authority=abc',
       });
@@ -127,6 +128,7 @@ describe('UTS issuer', () => {
     expect(response.status).toBe(200);
     const [input] = jest.mocked(mintBrowserResourceToken).mock.calls[0];
     expect(input).not.toHaveProperty('org');
+    expect(input).toMatchObject({ webSessionId: 'session-1' });
   });
 
   it.each([
@@ -232,5 +234,17 @@ describe('UTS issuer', () => {
     const response = await POST(request(JSON.stringify({ scope: 'kilo-gateway:inference' })));
     expect(response.status).toBe(status);
     expect(createDelegatedResourceToken).not.toHaveBeenCalled();
+  });
+
+  it('normalizes a stale session refusal to 401 uts_session_stale', async () => {
+    jest.mocked(mintBrowserResourceToken).mockResolvedValue({
+      kind: 'refused',
+      reason: 'no_session',
+      error: 'resource_token_denied',
+      retryAfterSeconds: null,
+    });
+    const response = await POST(request(JSON.stringify({ scope: 'kilo-gateway:inference' })));
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'uts_session_stale' });
   });
 });

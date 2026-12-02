@@ -12,6 +12,7 @@ import {
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
 import {
+  enqueueInheritedMembershipReconciliation,
   enqueueSsoAuthority,
   enqueueUserAuthority,
   primaryEmailAuthorityEvent,
@@ -424,6 +425,13 @@ export async function upsertDirectorySubOrganization(
           parent_organization_id: newParent.id,
         })
         .where(eq(organizations.id, existing.id));
+      if (rowCount === 1) {
+        await enqueueInheritedMembershipReconciliation(
+          tx,
+          existing.id,
+          child.parent_organization_id
+        );
+      }
       return rowCount === 1;
     });
     if (!updated) {

@@ -17,6 +17,10 @@ import {
   PAGES_DEV_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
+  BFF_ORG_RESOURCE_SCOPES,
+  BFF_PERSONAL_RESOURCE_SCOPES,
+} from '@kilocode/uts-contracts';
+import {
   buildModernKiloTokenPayload,
   isKiloCredentialExchangeEligible,
   verifyKiloTokenForPolicy,
@@ -51,45 +55,27 @@ export function isPagesResource(resource: DelegableResource): resource is PagesR
   return resource === 'pages' || resource === 'pages-dev';
 }
 
-/**
- * The exact organization scopes the organization resource-token route may mint (G4-07a): one
- * registered UTS operation, never a bare resource name. The route and its tests share this list.
- */
-export const ORG_RESOURCE_SCOPES = [
-  'kilo-gateway:inference',
-  'ai-attribution:identity.read',
-  'ai-attribution:attributions.write',
-  'kilo-api:organizations.read',
-  'kilo-api:organizations.write',
-] as const;
-export type OrgResourceScope = (typeof ORG_RESOURCE_SCOPES)[number];
-const ORG_RESOURCE_SCOPE_SET: ReadonlySet<string> = new Set(ORG_RESOURCE_SCOPES);
+/** The exact organization scopes the organization resource-token route mints (G4-07a). */
+export const ORG_RESOURCE_SCOPES = BFF_ORG_RESOURCE_SCOPES;
+export type OrgResourceScope = (typeof BFF_ORG_RESOURCE_SCOPES)[number];
+const ORG_RESOURCE_SCOPE_SET: ReadonlySet<string> = new Set(BFF_ORG_RESOURCE_SCOPES);
 
 export function isOrgResourceScope(value: unknown): value is OrgResourceScope {
   return typeof value === 'string' && ORG_RESOURCE_SCOPE_SET.has(value);
 }
 
 /**
- * The exact personal scopes the generic resource-token route may mint (G4-07b). A literal set, so
- * a registry addition cannot silently widen what the route issues.
+ * A literal set, so a registry addition cannot silently widen what the personal route issues. The
+ * list lives in the contracts package so the issuer's policy test can read the same one.
  */
-export const PERSONAL_RESOURCE_SCOPES = [
-  'kilo-api:notifications.read',
-  'kilo-api:organizations.read',
-  'kilo-api:auto-routing.read',
-  'kilo-api:auto-routing.write',
-  'kilo-api:sessions.write',
-  'kilo-api:shell-security.analyze',
-  'kilo-api:feedback.write',
-  'kilo-api:credits.redeem',
-  'kilo-gateway:inference',
-] as const;
-export type PersonalResourceScope = (typeof PERSONAL_RESOURCE_SCOPES)[number];
-const PERSONAL_RESOURCE_SCOPE_SET: ReadonlySet<string> = new Set(PERSONAL_RESOURCE_SCOPES);
+export const PERSONAL_RESOURCE_SCOPES = BFF_PERSONAL_RESOURCE_SCOPES;
+export type PersonalResourceScope = (typeof BFF_PERSONAL_RESOURCE_SCOPES)[number];
+const PERSONAL_RESOURCE_SCOPE_SET: ReadonlySet<string> = new Set(BFF_PERSONAL_RESOURCE_SCOPES);
 
 export function isPersonalResourceScope(value: unknown): value is PersonalResourceScope {
   return typeof value === 'string' && PERSONAL_RESOURCE_SCOPE_SET.has(value);
 }
+
 export type ControlResource = 'cloud-agent-next';
 type Resource = DelegableResource | ControlResource;
 type CredentialKind = 'human-api' | 'device-access';

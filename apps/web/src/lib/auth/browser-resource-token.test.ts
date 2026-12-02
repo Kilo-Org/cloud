@@ -19,7 +19,14 @@ const ISSUER = 'https://uts.kiloapps.io';
 const HANDLE = 'A'.repeat(43);
 const USER = { id: 'user-1' };
 const ORG_ID = crypto.randomUUID();
+const SESSION_ID = crypto.randomUUID();
 const GATEWAY_SCOPE = 'kilo-gateway:inference';
+const INPUT = {
+  user: USER,
+  webSessionId: SESSION_ID,
+  scope: GATEWAY_SCOPE,
+  cookieHeader: 'cookie',
+};
 
 function tokenWith(claims: Record<string, unknown>): string {
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -37,12 +44,25 @@ function claims(overrides: Record<string, unknown> = {}) {
     iat: now,
     jti: crypto.randomUUID(),
     scope: GATEWAY_SCOPE,
+    sid: SESSION_ID,
     env: 'production',
     ...overrides,
   };
 }
 
-function setupWith(mintAccountToken: jest.Mock) {
+function issuedWith(overrides: Record<string, unknown> = {}, sessionDeadline?: number) {
+  const tokenClaims = claims(overrides);
+  const mint = jest.fn(async () => ({
+    kind: 'ok',
+    value: {
+      token: tokenWith(tokenClaims),
+      sessionDeadline: sessionDeadline ?? tokenClaims.exp,
+    },
+  }));
+  return { mint, token: tokenWith(tokenClaims), tokenClaims };
+}
+
+function setupWith(mintAccountTokenWithDeadline: jest.Mock) {
   const unused = jest.fn();
   return {
     environment: 'production',
@@ -55,7 +75,8 @@ function setupWith(mintAccountToken: jest.Mock) {
       exchangeCode: unused,
       readSession: unused,
       touchSession: unused,
-      mintAccountToken,
+      mintAccountToken: unused,
+      mintAccountTokenWithDeadline,
       endSession: unused,
     },
   };
@@ -72,46 +93,94 @@ beforeEach(() => {
   });
 });
 
-it('mints the exact scope with the organization and returns its expiry', async () => {
-  const mintedClaims = claims({ org: ORG_ID });
-  const token = tokenWith(mintedClaims);
-  const mint = jest.fn(async () => ({ kind: 'ok', value: token }));
+it('mints the exact scope for the authenticated session and returns its expiry', async () => {
+  const { mint, token, tokenClaims } = issuedWith({ org: ORG_ID });
   mockBrowserSessionSetup.mockReturnValue(setupWith(mint));
 
-  const result = await mintBrowserResourceToken({
-    user: USER,
-    scope: GATEWAY_SCOPE,
-    org: ORG_ID,
-    cookieHeader: 'cookie',
-  });
+  const result = await mintBrowserResourceToken({ ...INPUT, org: ORG_ID });
 
   expect(result).toEqual({
     kind: 'issued',
     token,
-    expiresAt: new Date(mintedClaims.exp * 1000).toISOString(),
+    expiresAt: new Date(tokenClaims.exp * 1000).toISOString(),
   });
   expect(mint).toHaveBeenCalledWith(HANDLE, { scope: GATEWAY_SCOPE, org: ORG_ID });
   expect(mockReadBrowserAuthority).toHaveBeenCalledWith('cookie', true);
 });
 
 it('mints a personal token without an organization claim', async () => {
-  const token = tokenWith(claims());
-  const mint = jest.fn(async () => ({ kind: 'ok', value: token }));
+  const { mint } = issuedWith();
   mockBrowserSessionSetup.mockReturnValue(setupWith(mint));
 
-  await expect(
-    mintBrowserResourceToken({ user: USER, scope: GATEWAY_SCOPE, cookieHeader: 'cookie' })
-  ).resolves.toMatchObject({ kind: 'issued', token });
+  await expect(mintBrowserResourceToken(INPUT)).resolves.toMatchObject({ kind: 'issued' });
   expect(mint).toHaveBeenCalledWith(HANDLE, { scope: GATEWAY_SCOPE });
 });
 
 it('rejects a personal mint whose token carries an organization claim', async () => {
-  const mint = jest.fn(async () => ({ kind: 'ok', value: tokenWith(claims({ org: ORG_ID })) }));
+  const { mint } = issuedWith({ org: ORG_ID });
+  mockBrowserSessionSetup.mockReturnValue(setupWith(mint));
+
+  await expect(mintBrowserResourceToken(INPUT)).resolves.toMatchObject({
+    kind: 'refused',
+    reason: 'unavailable',
+    retryAfterSeconds: 5,
+  });
+});
+
+it('refuses without an authenticated browser session id and never mints', async () => {
+  const mint = jest.fn();
   mockBrowserSessionSetup.mockReturnValue(setupWith(mint));
 
   await expect(
-    mintBrowserResourceToken({ user: USER, scope: GATEWAY_SCOPE, cookieHeader: 'cookie' })
-  ).resolves.toMatchObject({ kind: 'refused', reason: 'unavailable' });
+    mintBrowserResourceToken({ ...INPUT, webSessionId: undefined })
+  ).resolves.toMatchObject({ kind: 'refused', reason: 'no_session' });
+  expect(mint).not.toHaveBeenCalled();
+});
+
+it.each([undefined, crypto.randomUUID()])(
+  'refuses a token whose sid differs from the authenticated session',
+  async sid => {
+    const { mint } = issuedWith({ sid });
+    mockBrowserSessionSetup.mockReturnValue(setupWith(mint));
+
+    await expect(mintBrowserResourceToken(INPUT)).resolves.toMatchObject({
+      kind: 'refused',
+      reason: 'unavailable',
+      retryAfterSeconds: 5,
+    });
+  }
+);
+
+it('refuses a token that outlives the session deadline', async () => {
+  const { mint, tokenClaims } = issuedWith();
+  mockBrowserSessionSetup.mockReturnValue(setupWith(mint));
+
+  await expect(
+    mintBrowserResourceToken({ ...INPUT, webSessionId: SESSION_ID })
+  ).resolves.toMatchObject({ kind: 'issued' });
+
+  const expiring = issuedWith({}, tokenClaims.exp - 1);
+  mockBrowserSessionSetup.mockReturnValue(setupWith(expiring.mint));
+  await expect(mintBrowserResourceToken(INPUT)).resolves.toMatchObject({
+    kind: 'refused',
+    reason: 'unavailable',
+    retryAfterSeconds: 5,
+  });
+});
+
+it('refuses a mint answer without a session deadline', async () => {
+  const tokenClaims = claims();
+  const mint = jest.fn(async () => ({
+    kind: 'ok',
+    value: { token: tokenWith(tokenClaims), sessionDeadline: null },
+  }));
+  mockBrowserSessionSetup.mockReturnValue(setupWith(mint));
+
+  await expect(mintBrowserResourceToken(INPUT)).resolves.toMatchObject({
+    kind: 'refused',
+    reason: 'unavailable',
+    retryAfterSeconds: 5,
+  });
 });
 
 it('refuses without a browser-session setup and never mints', async () => {
@@ -119,7 +188,7 @@ it('refuses without a browser-session setup and never mints', async () => {
   mockBrowserSessionSetup.mockReturnValue(null);
 
   await expect(
-    mintBrowserResourceToken({ user: USER, scope: GATEWAY_SCOPE, cookieHeader: null })
+    mintBrowserResourceToken({ ...INPUT, cookieHeader: null })
   ).resolves.toMatchObject({ kind: 'refused', reason: 'unavailable' });
   expect(mint).not.toHaveBeenCalled();
 });
@@ -138,11 +207,7 @@ it('refuses a request without a live UTS authority of the same account', async (
   mockBrowserSessionSetup.mockReturnValue(setupWith(mint));
 
   for (let index = 0; index < 5; index += 1) {
-    const result = await mintBrowserResourceToken({
-      user: USER,
-      scope: GATEWAY_SCOPE,
-      cookieHeader: 'cookie',
-    });
+    const result = await mintBrowserResourceToken(INPUT);
     expect(result).toMatchObject({
       kind: 'refused',
       reason: index === 2 ? 'unavailable' : 'no_session',
@@ -174,9 +239,10 @@ it('maps a UTS refusal without falling back', async () => {
   for (const [answer, expected] of cases) {
     const mint = jest.fn(async () => answer);
     mockBrowserSessionSetup.mockReturnValue(setupWith(mint));
-    await expect(
-      mintBrowserResourceToken({ user: USER, scope: GATEWAY_SCOPE, cookieHeader: 'cookie' })
-    ).resolves.toMatchObject({ kind: 'refused', ...expected });
+    await expect(mintBrowserResourceToken(INPUT)).resolves.toMatchObject({
+      kind: 'refused',
+      ...expected,
+    });
   }
 });
 
@@ -192,10 +258,11 @@ it('rejects a token that does not name the requested scope or subject', async ()
     { iss: 'https://other.example' },
     { env: 'staging' },
   ]) {
-    const mint = jest.fn(async () => ({ kind: 'ok', value: tokenWith(claims(overrides)) }));
+    const { mint } = issuedWith(overrides);
     mockBrowserSessionSetup.mockReturnValue(setupWith(mint));
-    await expect(
-      mintBrowserResourceToken({ user: USER, scope: GATEWAY_SCOPE, cookieHeader: 'cookie' })
-    ).resolves.toMatchObject({ kind: 'refused', reason: 'unavailable' });
+    await expect(mintBrowserResourceToken(INPUT)).resolves.toMatchObject({
+      kind: 'refused',
+      reason: 'unavailable',
+    });
   }
 });

@@ -302,7 +302,7 @@ export function UtsApp({
    */
   const runCleanup = useCallback(
     async (intent: CleanupIntent, next: AccountState | null): Promise<boolean> => {
-      update({ kind: 'cleaning', intent, retry: next });
+      update({ intent, kind: 'cleaning', retry: next });
       try {
         await markCleanup(storage, intent);
         const owner = await readOwner(storage);
@@ -404,16 +404,15 @@ export function UtsApp({
           update(signedInState(status));
           return;
         }
-        let owner: AccountGrant | null;
-        let legacyAuth: StoredAuth | undefined;
-        try {
-          owner = await readOwner(storage);
-          legacyAuth = await loadStoredAuth(storage);
-        } catch {
+        const reads = await Promise.all([readOwner(storage), loadStoredAuth(storage)]).catch(
+          () => null
+        );
+        if (reads === null) {
           /* Neither an unreadable owner nor an unreadable credential may mount a panel. */
           update({ canSignOut: true, kind: 'unavailable' });
           return;
         }
+        const [owner, legacyAuth] = reads;
         const ownership = classifyOwnership({ grant, legacyToken: legacyAuth?.token, owner });
         if (ownership === 'different') {
           const cleaned = await runCleanup(

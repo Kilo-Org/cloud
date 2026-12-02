@@ -78,13 +78,13 @@ export const readOwner = async (storage: MarkerStorageArea): Promise<AccountGran
   if (!stored.success) {
     throw new Error('The account owner marker cannot be read.');
   }
-  let decoded: unknown = null;
-  try {
-    decoded = JSON.parse(stored.data);
-  } catch {
-    throw new Error('The account owner marker is not a grant.');
-  }
-  const parsed = grantSchema.safeParse(decoded);
+  const parsed = (() => {
+    try {
+      return grantSchema.safeParse(JSON.parse(stored.data));
+    } catch {
+      return grantSchema.safeParse(null);
+    }
+  })();
   if (!parsed.success) {
     throw new Error('The account owner marker is not a grant.');
   }
@@ -112,13 +112,13 @@ export const readPendingCleanup = async (
   if (!stored.success) {
     throw new Error('The cleanup marker cannot be read.');
   }
-  let decoded: unknown = null;
-  try {
-    decoded = JSON.parse(stored.data);
-  } catch {
-    throw new Error('The cleanup marker is not an intent.');
-  }
-  const parsed = cleanupIntentSchema.safeParse(decoded);
+  const parsed = (() => {
+    try {
+      return cleanupIntentSchema.safeParse(JSON.parse(stored.data));
+    } catch {
+      return cleanupIntentSchema.safeParse(null);
+    }
+  })();
   if (!parsed.success) {
     throw new Error('The cleanup marker is not an intent.');
   }

@@ -42,9 +42,9 @@ export function ProductionEntry({ target }: { readonly target: UtsTarget }): JSX
        * stored while an earlier account's credential is still on disk. An unreadable key is
        * treated as absent for the copy, never as permission to mount.
        */
-      const legacyAuth = await loadStoredAuth(storage).catch(() => undefined);
+      const legacyAuth = await loadStoredAuth(storage).catch(() => null);
       if (active.current) {
-        setEntry({ kind: 'next', legacyDetected: legacyAuth !== undefined });
+        setEntry({ kind: 'next', legacyDetected: legacyAuth !== null && legacyAuth !== undefined });
       }
     },
     [target.environment]

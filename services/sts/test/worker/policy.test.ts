@@ -1682,6 +1682,22 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   });
 });
 
+describe('MCP catalog token mint grants of the shipped policies', () => {
+  it.each(STS_ENVIRONMENTS)('grants the CI scope only to the catalog jobs in %s', environment => {
+    expect(
+      policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes('web:mcp-catalog-token.mint'))
+        .map(policy => policy.workload)
+        .sort()
+    ).toEqual(
+      environment === 'production'
+        ? ['ci-cloud-catalog-merge', 'ci-kilo-app-changelog-history', 'ci-kilo-app-release-notes']
+        : []
+    );
+  });
+});
+
 describe('Bouncer Watch credentials', () => {
   it('grants only the Watch Worker its production bot mint scopes and replica URL, with no lease', () => {
     const mintScopes = ['uts:bot-token.mint', 'web:bot-token.watch.mint'];

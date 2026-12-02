@@ -1124,9 +1124,7 @@ function refusalReason(
 }
 
 describe('phase 4 service scopes and CI scopes under the shipped policies', () => {
-  // The O11y scopes, the Security Sync scopes and the web scopes each share one audience, and a
-  // mint holds one token per audience, so each scope is asked for in a request of its own. No
-  // shipped policy grants a CI scope yet, its GitHub Actions sender included.
+  // A mint holds one token per audience, so each scope is asked for in a request of its own.
   const SERVICE_SCOPES = [
     STS_SECURE_PROXY_FORWARD,
     STS_USAGE_PUBLISH,
@@ -1139,6 +1137,11 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
     STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
     STS_WEB_MCP_CATALOG_TOKEN_MINT,
     STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC,
+  ];
+  const CATALOG_MINT_SENDERS = [
+    'ci-cloud-catalog-merge',
+    'ci-kilo-app-changelog-history',
+    'ci-kilo-app-release-notes',
   ];
   /**
    * The dual-accept grants, each the caller its receiver admits: usage-ingest's queue consumer
@@ -1188,6 +1191,23 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
       })
     );
   });
+
+  it.each(CATALOG_MINT_SENDERS)(
+    'admits %s to mint the catalog scope only in production',
+    async workload => {
+      const entry = STS_WEB_MCP_CATALOG_TOKEN_MINT;
+      // Production reaches the signer; the local signer only serves staging.
+      expect(await mintAsShipped('production', workload, entry)).toEqual({
+        status: 'unavailable',
+        retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+      });
+      expect(await flushedDenials()).toEqual([]);
+      expect(await mintAsShipped('staging', workload, entry)).toEqual({
+        status: 'ok',
+        tokens: [{ status: 'denied', ...entry, reason: 'unknown_workload' }],
+      });
+    }
+  );
 
   it('issues each dual-accept scope to exactly its caller in staging', async () => {
     for (const [workload, granted] of Object.entries(GRANTED)) {
@@ -1252,6 +1272,9 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
         ...(GRANTED[workload] ?? []),
         ...(environment === 'production' ? (PRODUCTION_GRANTED[workload] ?? []) : []),
       ];
+      if (environment === 'production' && CATALOG_MINT_SENDERS.includes(workload)) {
+        granted.push(STS_WEB_MCP_CATALOG_TOKEN_MINT);
+      }
       for (const entry of SERVICE_SCOPES.filter(scope => !granted.includes(scope))) {
         // A policy holding the audience for another scope is refused the scope; otherwise the audience.
         const reason = policy.audiences.includes(entry.audience)

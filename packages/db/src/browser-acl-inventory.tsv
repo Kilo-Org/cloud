@@ -1434,7 +1434,7 @@ services/sts/test/repo/worker-configs.test.ts	3cf6188e18534f789e0e05414ea784057e
 services/sts/test/repo/worker-configs.ts	26066d41e5830802017ad566e64e0b8f26e7c991d08f6e1314b440a9ef7bee81	none
 services/sts/test/worker/attest.test.ts	10c6d640fdb3a24280982167a7ae1ada86fe6ef86ef6996703c9ef21f400068e	none
 services/sts/test/worker/bundle-do.test.ts	e64a57a241a209c4196d13bfc048519b1371faee7add40f9a154d916ae5958f4	none
-services/sts/test/worker/ci-cloud-policies.test.ts	3e8621030397c5f80ec5864c71c7c089fdf783f1b673837c7c57a58d74e61ade	none
+services/sts/test/worker/ci-cloud-policies.test.ts	d7ddd6c15680bf28dc4b853cba1f48d0d6d2b1b715f43b32f37f97989eba20fd	none
 services/sts/test/worker/ci-deploy-kilocode-landing.test.ts	0ad921b8d4d4cfd0266d7e8ffab737442c2335d63b39e47c8c32cc37152c1342	none
 services/sts/test/worker/ci-kilocode-policies.test.ts	d97c9f01767ae5ff4fd41fde072ae3fe6204bf729de1af9feae8e1e5d3a67c41	none
 services/sts/test/worker/cloud-deploy-policy.test.ts	ee62549afe2a716ff6837ee6edba3d7360133688af11f22e93208080e0b2aef0	none
@@ -1443,8 +1443,8 @@ services/sts/test/worker/identity.test.ts	331cb33f91b4615489a2341951fca751f6da54
 services/sts/test/worker/landing-policies.test.ts	eaef3d35260378301d3a201450fa20ed3f0bc4ece641e0a67b0f8ae1d93150ab	none
 services/sts/test/worker/lease.test.ts	d4a9c2f391bf828f48eb688dc6df0a12a807a24ab58296569383a8ebee793cf5	none
 services/sts/test/worker/migration-policy.test.ts	b8a784a207eb84b15a241486cfbbb030a6ef65a825156625518a3f69e9cb4231	none
-services/sts/test/worker/mint.test.ts	3713b95f225672244d3949bbaac0fbe5cd3251cbc6c357f91bdddfc18cebdc67	none
-services/sts/test/worker/policy.test.ts	fbc19ab35997de32a8cda2ef1ac389e6a7f5c7b7642b3027ab0ed4d31c498665	none
+services/sts/test/worker/mint.test.ts	61e83b3d496bc38301aaef5907a116759ecb3aa62ab1f123221743475c2939b8	none
+services/sts/test/worker/policy.test.ts	e8a57bb873a272acd1fe6f51d73ac6ed016d3419cc5bbd44d3e8a196a7dba916	none
 services/sts/test/worker/refresher.test.ts	ebca7a1e0add9b75ca36d86034b313ed650a76a99d55518c71788ebd79153e29	none
 services/sts/test/worker/replica-sweep.test.ts	f53205845bc33a89cae3ac7bf1bab3a40ff549e49021df18a315154328ad4d40	none
 services/sts/test/worker/uts-policy.test.ts	f9292123e8415219803aaf84cf881510d7486f03f375c83349d2738515b0c70b	none

@@ -105,6 +105,7 @@ export async function runUtsBulkImport(
         if (result.kind === 'granted') {
           return Math.min(start + MAX_PERMIT_RTT_MS, preparedAt + PREPARED_MAX_AGE_MS);
         }
+        if (result.kind === 'fence') return 'fence';
         if (result.kind === 'stopped' || result.ms > MAX_PACING_WAIT_MS) return null;
         await sleep(result.ms, undefined, { signal }).catch(() => undefined);
       }
@@ -238,6 +239,7 @@ export async function runUtsBulkImport(
         { body, accounts, admissions },
         async signal => {
           const granted = await permit(owner, chunkClaims, versions, preparedAt, signal);
+          if (granted === 'fence') return 'fence';
           if (granted !== null && performance.now() <= granted) {
             counts.dispatch_request_count++;
             counts.dispatch_bytes += bytes;
@@ -252,6 +254,21 @@ export async function runUtsBulkImport(
           ? `${delivery.reason}_${delivery.status ?? 'no_status'}`
           : delivery.kind;
       deliveryCounts[deliveryKey] = (deliveryCounts[deliveryKey] ?? 0) + 1;
+      // The authority fence moved after preparation. Defer only this chunk and keep draining
+      // independent work, so a repeatedly contended account cannot hold the lane.
+      if (delivery.kind === 'fenced') {
+        for (const claim of chunkClaims) {
+          decisions.push({
+            claim,
+            settlement: {
+              status: 'pending',
+              reason: 'authority_work_pending',
+              retryMs: backoff(claim),
+            },
+          });
+        }
+        continue;
+      }
       const senderFailed = delivery.kind === 'unavailable' && delivery.reason !== 'work_budget';
       // Receiver pacing is independent of claims, owner survival, deletion and the pending
       // settlement transaction. A SQL failure after this write cannot erase the cooldown.
@@ -282,15 +299,23 @@ export async function runUtsBulkImport(
             case 'refused': {
               const { error } = answer;
               settlement =
-                error === 'stale' || error === 'enrollment_not_admitted'
-                  ? {
-                      status: 'pending',
-                      reason: error === 'stale' ? error : 'authority_work_pending',
-                      retryMs: Math.max(backoff(claim), delivery.retryAfterMs),
-                    }
-                  : error === 'deleted'
-                    ? { status: 'deleted', reason: error }
-                    : { status: 'conflict', reason: error };
+                error === 'enrollment_not_admitted'
+                  ? claim.attempts >= 5
+                    ? { status: 'conflict', reason: 'import_receipt_unresolved' }
+                    : {
+                        status: 'pending',
+                        reason: 'authority_work_pending',
+                        retryMs: Math.max(backoff(claim), delivery.retryAfterMs),
+                      }
+                  : error === 'stale'
+                    ? {
+                        status: 'pending',
+                        reason: error,
+                        retryMs: Math.max(backoff(claim), delivery.retryAfterMs),
+                      }
+                    : error === 'deleted'
+                      ? { status: 'deleted', reason: error }
+                      : { status: 'conflict', reason: error };
               break;
             }
           }

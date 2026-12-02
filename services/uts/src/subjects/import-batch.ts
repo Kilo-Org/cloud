@@ -78,8 +78,16 @@ export async function handleAccountImportBatch(
           requireEnrollment: true,
         });
         if (result.outcome === 'not_ready') return notReady();
-        if (result.outcome === 'unavailable' || result.outcome === 'invalid_request') {
-          return unavailable();
+        if (result.outcome === 'invalid_request') return unavailable();
+        // A hold, a lock wait or another item-local failure must not turn healthy siblings
+        // into a batch-wide retry. Readiness expiry alone stops the whole request.
+        if (result.outcome === 'unavailable') {
+          results.push({
+            app_user_id: account.app_user_id,
+            outcome: 'retry_later',
+            error: 'sender_unavailable',
+          });
+          continue;
         }
         results.push({ app_user_id: account.app_user_id, ...result });
       }

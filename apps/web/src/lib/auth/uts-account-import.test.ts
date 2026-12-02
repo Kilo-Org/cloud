@@ -455,6 +455,7 @@ it.each([false, true])(
         email: mailbox,
         epoch: prepared.fence?.epoch ?? '',
         proofFingerprint: prepared.fence?.proofFingerprint ?? '',
+        passkeyFingerprint: prepared.fence?.passkeyFingerprint ?? '',
       };
       expect(await db.transaction(tx => holdsMatchImportVersions(tx, [fence]))).toBe(true);
       expect(await loadUtsAccountSnapshot(user.id)).toMatchObject({ outcome: 'snapshot' });

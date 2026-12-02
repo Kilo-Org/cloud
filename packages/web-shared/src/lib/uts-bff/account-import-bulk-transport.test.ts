@@ -70,6 +70,21 @@ it('reports an HTTP status and its requested cooldown separately from a lost rec
   });
 });
 
+it('does not write an admission after the paced permit is refused', async () => {
+  const admissions = accounts.map(({ app_user_id }) => ({
+    epoch: randomUUID(),
+    subject: app_user_id,
+    sourceVersion: 1,
+    snapshotDigest: 'a'.repeat(64),
+  }));
+  const fetchImpl = jest.fn();
+  const send = createUtsBulkImportTransport({ issuer, mint: async () => 'fixture', fetchImpl });
+  expect(await send({ ...wire, admissions }, async () => null, deadline)).toEqual({
+    kind: 'not_started',
+  });
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
 it('does not dispatch snapshots if an admission receipt names different evidence', async () => {
   const admissions = accounts.map(({ app_user_id }) => ({
     epoch: randomUUID(),

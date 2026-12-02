@@ -3,21 +3,20 @@ import { createHash } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import {
   kilocode_users,
+  organization_memberships,
+  organizations,
+  passkey_credentials,
   user_auth_provider,
   uts_auth_import_handoffs as proofHolds,
   uts_mailbox_proof_corrections as proofCorrections,
-  organization_memberships,
-  organizations,
   uts_web_authority_intents,
   uts_web_authority_outbox,
   uts_web_authority_versions as versions,
   uts_web_organization_authority_intents,
 } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import {
-  getDeliveredEmailAddress,
-  getLowerDomainFromEmail,
-} from '@kilocode/web-shared/lib/email-address';
+import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import { lockAndFindConflictingPrimaryMailbox } from '@kilocode/web-shared/lib/mailbox-claim';
 import { tryLockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import { resolveSsoAuthoritiesForDomains } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
@@ -77,6 +76,7 @@ export type ImportAuthorityFence = {
   email: string;
   epoch: string;
   proofFingerprint: string;
+  passkeyFingerprint: string;
 };
 
 const candidateId = sql<string>`candidate.id`;
@@ -182,6 +182,30 @@ export function mailboxProofFingerprint(methods: ProofMethod[]): string {
   return createHash('sha256').update(JSON.stringify(methods)).digest('hex');
 }
 
+export function passkeyStateFingerprint(
+  credentials: readonly { credential_id: string; sign_count: number; backed_up: boolean }[]
+): string {
+  const state = credentials
+    .map(row => [row.credential_id, row.sign_count, row.backed_up])
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+  return createHash('sha256').update(JSON.stringify(state)).digest('hex');
+}
+
+async function readPasskeyStates(tx: DrizzleTransaction, ids: string[]) {
+  const rows = await tx
+    .select({
+      subject: passkey_credentials.kilo_user_id,
+      userId: passkey_credentials.kilo_user_id,
+      credential_id: passkey_credentials.credential_id,
+      sign_count: passkey_credentials.sign_count,
+      backed_up: passkey_credentials.backed_up,
+    })
+    .from(passkey_credentials)
+    .where(sql`${passkey_credentials.kilo_user_id} = ANY(${sql.param(ids)}::text[])`)
+    .orderBy(passkey_credentials.kilo_user_id, passkey_credentials.credential_id);
+  return groupByAccount(rows);
+}
+
 export async function holdsMatchImportVersions(
   tx: DrizzleTransaction,
   expected: readonly ImportAuthorityFence[]
@@ -192,24 +216,64 @@ export async function holdsMatchImportVersions(
     if (domain === null) return false;
     domains.add(domain);
   }
+  // The canonical mailbox claim lock must come before account rows, like signup. Matching the
+  // subject's own address is not ownership: another account claiming it is ambiguous and refused.
+  const normalized = new Map(expected.map(row => [row.subject, normalizeEmail(row.email)]));
+  for (const email of [...normalized.values()].sort()) {
+    for (const row of expected) {
+      if (normalized.get(row.subject) !== email) continue;
+      if (await lockAndFindConflictingPrimaryMailbox(tx, row.email, email, row.subject))
+        return false;
+    }
+  }
   // SSO writers also lock unclaimed domains, including claims by unrelated organizations.
   if (!(await tryLockSsoDomainAuthorities(tx, domains))) return false;
   const ids = expected.map(row => row.subject);
   const mailboxes = new Map(
     (
       await tx
-        .select({ id: kilocode_users.id, email: kilocode_users.google_user_email })
+        .select({
+          id: kilocode_users.id,
+          email: kilocode_users.google_user_email,
+          blockedAt: kilocode_users.blocked_at,
+          blockedReason: kilocode_users.blocked_reason,
+          deletion: kilocode_users.account_deletion_requested_at,
+        })
         .from(kilocode_users)
         .where(sql`${kilocode_users.id} = ANY(${sql.param(ids)}::text[])`)
         .orderBy(kilocode_users.id)
         .for('update', { skipLocked: true })
-    ).map(({ id, email }) => [id, getDeliveredEmailAddress(email)])
+    ).map(row => [
+      row.id,
+      row.blockedAt !== null || row.blockedReason !== null || row.deletion !== null
+        ? null
+        : getDeliveredEmailAddress(row.email),
+    ])
   );
   if (mailboxes.size !== ids.length) return false;
+  // Hold writers take these rows exclusively. Share locks keep the decision valid until this
+  // reservation transaction commits.
+  await readLockedImportVersions(tx, ids);
+  await tx
+    .select({ subject: versions.subject })
+    .from(versions)
+    .innerJoin(
+      organization_memberships,
+      sql`${organization_memberships.organization_id}::text = ${versions.subject}`
+    )
+    .where(
+      and(
+        eq(versions.stream, 'organization'),
+        sql`${organization_memberships.kilo_user_id} = ANY(${sql.param(ids)}::text[])`
+      )
+    )
+    .orderBy(versions.subject)
+    .for('share');
   const current = await readWebAuthorityAdmission(tx, ids);
   const proofs = await readProofFences(tx, ids);
   const authorities = await resolveSsoAuthoritiesForDomains(domains, tx);
   const methods = await readMethods(tx, ids);
+  const passkeys = await readPasskeyStates(tx, ids);
   return expected.every(row => {
     const source = current.get(row.subject);
     const proof = proofs.get(row.subject);
@@ -225,7 +289,8 @@ export async function holdsMatchImportVersions(
       !proof.correction &&
       domain !== null &&
       authorities.get(domain)?.status === 'not_required' &&
-      mailboxProofFingerprint(methods.get(row.subject) ?? []) === row.proofFingerprint
+      mailboxProofFingerprint(methods.get(row.subject) ?? []) === row.proofFingerprint &&
+      passkeyStateFingerprint(passkeys.get(row.subject) ?? []) === row.passkeyFingerprint
     );
   });
 }

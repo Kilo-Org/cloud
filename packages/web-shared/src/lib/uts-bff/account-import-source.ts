@@ -18,7 +18,8 @@ export type DeferredUtsImportSource =
   | 'mailbox_proof_correction_pending'
   | 'mailbox_proof_refresh_required'
   | 'authority_not_enrolled'
-  | 'authority_work_pending';
+  | 'authority_work_pending'
+  | 'sso_policy_misconfigured';
 
 export function isDeferredUtsImportSource(
   reason: SourceRefusal
@@ -29,6 +30,7 @@ export function isDeferredUtsImportSource(
     reason === 'mailbox_proof_correction_pending' ||
     reason === 'mailbox_proof_refresh_required' ||
     reason === 'authority_not_enrolled' ||
-    reason === 'authority_work_pending'
+    reason === 'authority_work_pending' ||
+    reason === 'sso_policy_misconfigured'
   );
 }

@@ -16,6 +16,7 @@ const HTTP_BUDGET_MS = 15_000;
 
 export type UtsBulkDelivery =
   | { kind: 'not_started' }
+  | { kind: 'fenced' }
   | { kind: 'answered'; answer: AccountImportBatchAnswer; retryAfterMs: number }
   | {
       kind: 'unavailable';
@@ -43,7 +44,7 @@ export type UtsBulkSend = (
     accounts: ReadonlyArray<{ app_user_id: string }>;
     admissions?: readonly UtsBulkAdmission[];
   },
-  beforeStart: (deadline: AbortSignal) => Promise<number | null>,
+  beforeStart: (deadline: AbortSignal) => Promise<number | null | 'fence'>,
   deadline: AbortSignal
 ) => Promise<UtsBulkDelivery>;
 
@@ -128,6 +129,14 @@ export function createUtsBulkImportTransport({
     }
 
     const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+    // The reservation is paced and fenced like the credential body: a committed stop or a
+    // changed Web fence must not write it. The receiver still binds the import to the exact
+    // snapshot digest, so a later change cannot import a different snapshot.
+    if (budget.aborted) return { kind: 'not_started' };
+    const allowedUntil = await beforeStart(budget);
+    if (allowedUntil === 'fence') return { kind: 'fenced' };
+    if (allowedUntil === null || budget.aborted || performance.now() > allowedUntil)
+      return { kind: 'not_started' };
     if (admissions?.length) {
       const signal = AbortSignal.any([budget, AbortSignal.timeout(HTTP_BUDGET_MS)]);
       try {
@@ -180,10 +189,6 @@ export function createUtsBulkImportTransport({
       body,
       redirect: 'error' as const,
     };
-    if (budget.aborted) return { kind: 'not_started' };
-    const allowedUntil = await beforeStart(budget);
-    if (allowedUntil === null || budget.aborted || performance.now() > allowedUntil)
-      return { kind: 'not_started' };
     // Use a fresh network budget after pacing, rather than expiring a request before it starts.
     const httpDeadline = AbortSignal.timeout(HTTP_BUDGET_MS);
     const signal = AbortSignal.any([budget, httpDeadline]);

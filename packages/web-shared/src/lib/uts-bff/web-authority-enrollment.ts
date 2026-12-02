@@ -31,7 +31,8 @@ import {
   bootstrapReceiptDigest,
 } from '@kilocode/uts-contracts';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import { lockAndFindConflictingPrimaryMailbox } from '@kilocode/web-shared/lib/mailbox-claim';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
@@ -123,12 +124,36 @@ async function captureAuthority(tx: DrizzleTransaction, subject: string): Promis
   ]);
   const currentOwner = await resolveSsoAuthorityForDomain(mailboxDomain, tx);
   if (JSON.stringify(currentOwner) !== JSON.stringify(domainOwner)) return null;
+  if (await lockAndFindConflictingPrimaryMailbox(tx, email, normalizeEmail(email), subject))
+    return null;
   if ((await readMailbox(tx, subject, true)) !== email) return null;
-  const [version] = await tx
+  let [version] = await tx
     .select({ version: versions.source_version, deleted: versions.deleted })
     .from(versions)
     .where(subjectVersion(subject))
     .for('update');
+  if (!version) {
+    // An untouched legacy account has no version row. Ordinary signup never created one, so
+    // establish the same canonical initial value the snapshot falls back to, under this lock.
+    const [account] = await tx
+      .select({ updatedAt: kilocode_users.updated_at })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, subject));
+    if (!account) return null;
+    await tx
+      .insert(versions)
+      .values({
+        stream: 'user',
+        subject,
+        source_version: Math.max(Date.parse(account.updatedAt), 1),
+      })
+      .onConflictDoNothing();
+    [version] = await tx
+      .select({ version: versions.source_version, deleted: versions.deleted })
+      .from(versions)
+      .where(subjectVersion(subject))
+      .for('update');
+  }
   if (!version || version.deleted) return null;
   const orgVersions =
     ids.length === 0
@@ -170,14 +195,20 @@ async function captureAuthority(tx: DrizzleTransaction, subject: string): Promis
   const memberships = AuthorityMembershipsSchema.safeParse(
     currentMemberships.map(row => [row.organizationId, row.role])
   );
-  const policies = AuthorityPoliciesSchema.safeParse(orgVersions.map(row => row.policy));
+  // UTS builds its policy digest from direct active membership organizations only. Parents are
+  // locked for the domain-ownership check but are not policy evidence.
+  const directIds = new Set(candidates.map(row => row.organizationId));
+  const evidenceVersions = orgVersions.filter(row => directIds.has(row.id));
+  const policies = AuthorityPoliciesSchema.safeParse(evidenceVersions.map(row => row.policy));
   if (!memberships.success || !policies.success) return null;
+  const lockedById = new Map(lockedOrganizations.map(row => [row.id, row]));
   for (const [index, [id, policyVersion, , enforcement, , domains]] of policies.data.entries()) {
-    const organization = lockedOrganizations[index];
+    const organization = lockedById.get(id);
+    const evidence = evidenceVersions[index];
     if (
-      id !== orgVersions[index].id ||
-      policyVersion !== orgVersions[index].version ||
-      id !== organization.id ||
+      id !== evidence.id ||
+      policyVersion !== evidence.version ||
+      organization === undefined ||
       (organization.domain === null
         ? enforcement === 'required'
         : enforcement !== 'required' || !domains.includes(organization.domain))

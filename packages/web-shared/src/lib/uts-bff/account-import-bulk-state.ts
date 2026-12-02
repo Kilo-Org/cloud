@@ -273,6 +273,7 @@ export async function claimUtsBulkAccounts(
 export type UtsBulkPermit =
   | { kind: 'granted' }
   | { kind: 'stopped' }
+  | { kind: 'fence' }
   | { kind: 'wait'; ms: number };
 
 export async function reserveUtsBulkDispatch(
@@ -331,7 +332,7 @@ export async function reserveUtsBulkDispatch(
         ) ||
         !(await holdsMatchImportVersions(tx, authorityVersions)))
     )
-      return { kind: 'stopped' };
+      return { kind: 'fence' };
     await tx
       .update(pacing)
       .set({

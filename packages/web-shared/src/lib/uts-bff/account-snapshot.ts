@@ -30,6 +30,7 @@ import {
   readMethods,
   groupByAccount,
   mailboxProofFingerprint,
+  passkeyStateFingerprint,
   MAX_IDENTITIES,
   type ImportAuthorityFence,
   type SnapshotMethod,
@@ -537,6 +538,7 @@ async function readSnapshotUsers(
         email: primaryEmail,
         epoch,
         proofFingerprint: mailboxProofFingerprint(methodsById.get(user.id) ?? []),
+        passkeyFingerprint: passkeyStateFingerprint(passkeysById.get(user.id) ?? []),
       };
     }
     results.set(user.id, result);

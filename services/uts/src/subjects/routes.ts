@@ -516,6 +516,15 @@ export async function handleInternalRequest(
       if (!deps.guidedReplayEnabled) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
     }
     const pinned = accountCanaryAdmits(deps.canary, parsed.data.app_user_id);
+    // Gate 3 carries finalized admission on the batch route. An ordinary single import cannot
+    // supply it, so refuse it instead of importing without the Web fence. The pinned canary and
+    // an explicit guided replay remain the two independent single-account paths.
+    if (
+      deps.batchRequested &&
+      replayMode === undefined &&
+      !(pinned && deps.canary.environment === 'production')
+    )
+      return jsonResponse({ error: 'batch_required' }, 403, { 'Cache-Control': 'no-store' });
     if (deps.bulkRequested && (!pinned || deps.canary.environment !== 'production')) {
       if (!deps.bulk) return bulkNotReady();
       return importResponse(

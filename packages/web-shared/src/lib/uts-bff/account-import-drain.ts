@@ -139,16 +139,15 @@ export async function drainUtsAccounts(
                   refusal: source.reason,
                 };
         } else if (source.outcome !== 'snapshot') {
-          decision =
-            source.reason === 'sso_policy_misconfigured' || isDeferredUtsImportSource(source.reason)
-              ? {
-                  settlement: { status: 'pending', reason: source.reason, retryMs: backoff },
-                  refusal: source.reason,
-                }
-              : {
-                  settlement: { status: 'refused', reason: source.reason },
-                  refusal: source.reason,
-                };
+          decision = isDeferredUtsImportSource(source.reason)
+            ? {
+                settlement: { status: 'pending', reason: source.reason, retryMs: backoff },
+                refusal: source.reason,
+              }
+            : {
+                settlement: { status: 'refused', reason: source.reason },
+                refusal: source.reason,
+              };
         } else if (deadline.aborted) {
           decision = { settlement: { status: 'pending', reason: 'work_budget', retryMs: 0 } };
         } else {

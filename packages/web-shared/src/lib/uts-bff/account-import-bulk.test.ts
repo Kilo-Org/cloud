@@ -3,8 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import {
   kilocode_users,
-  organization_memberships,
+  organization_memberships as organizationMemberships,
   organizations,
+  passkey_credentials as passkeyCredentials,
   user_auth_provider,
   uts_account_import_bulk_activation as activation,
   uts_account_import_bulk_checkpoint as checkpoints,
@@ -47,6 +48,7 @@ import { admitUtsImportPage, scrubUtsAccountImport } from './account-import-outb
 import { createUtsImportContinuityReader } from './account-import-provider-registration';
 import type { UtsBulkSend } from './account-import-bulk-transport';
 import { loadUtsAccountSnapshot } from './account-snapshot';
+import { isDeferredUtsImportSource } from './account-import-source';
 import { holdsMatchImportVersions } from './web-authority-admission';
 import { enrollWebAuthority } from './web-authority-enrollment';
 import { advanceUserAuthorityVersion, enqueueSsoAuthority } from './web-authority-outbox';
@@ -609,6 +611,7 @@ it('refuses a prepared dispatch after a nonmember organization claims the mailbo
         email: source.snapshot.primary_email,
         epoch: source.fence?.epoch ?? '',
         proofFingerprint: source.fence?.proofFingerprint ?? '',
+        passkeyFingerprint: source.fence?.passkeyFingerprint ?? '',
       },
     ];
     expect(await db.transaction(tx => holdsMatchImportVersions(tx, prepared))).toBe(true);
@@ -769,6 +772,157 @@ it('submits the exact Web-enrolled snapshot it reserved over HTTP', async () => 
   } finally {
     restore.restore();
   }
+});
+
+it('fences deletion, passkey counters and ambiguous mailbox ownership after preparation', async () => {
+  const restore = enableAdmission();
+  const alias = `alias-${randomUUID()}`;
+  try {
+    await db.insert(authorityVersions).values({
+      stream: 'user',
+      subject: ids[0],
+      source_version: 7,
+      hold_required: true,
+      enrolled_epoch: randomUUID(),
+    });
+    const prepared = await loadUtsAccountSnapshot(ids[0], 'bulk');
+    if (prepared.outcome !== 'snapshot' || !prepared.fence)
+      throw new Error('Missing fixture fence');
+    const holds = () => db.transaction(tx => holdsMatchImportVersions(tx, [prepared.fence!]));
+    expect(await holds()).toBe(true);
+
+    await db
+      .update(kilocode_users)
+      .set({ account_deletion_requested_at: sql`now()` })
+      .where(eq(kilocode_users.id, ids[0]));
+    expect(await holds()).toBe(false);
+    await db
+      .update(kilocode_users)
+      .set({ account_deletion_requested_at: null })
+      .where(eq(kilocode_users.id, ids[0]));
+
+    await db.insert(passkeyCredentials).values({
+      kilo_user_id: ids[0],
+      credential_id: `fixture-${randomUUID()}`,
+      public_key: 'fixture-key',
+      sign_count: 0,
+    });
+    expect(await holds()).toBe(false);
+    const withPasskey = await loadUtsAccountSnapshot(ids[0], 'bulk');
+    if (withPasskey.outcome !== 'snapshot' || !withPasskey.fence)
+      throw new Error('Missing passkey fence');
+    expect(await db.transaction(tx => holdsMatchImportVersions(tx, [withPasskey.fence!]))).toBe(
+      true
+    );
+    await db
+      .update(passkeyCredentials)
+      .set({ sign_count: 1 })
+      .where(eq(passkeyCredentials.kilo_user_id, ids[0]));
+    expect(await db.transaction(tx => holdsMatchImportVersions(tx, [withPasskey.fence!]))).toBe(
+      false
+    );
+
+    await db.insert(kilocode_users).values(
+      defineTestUserInsert({
+        id: alias,
+        google_user_email: ids[0].toUpperCase() + '@EXAMPLE.TEST',
+      })
+    );
+    const unique = await loadUtsAccountSnapshot(ids[0], 'bulk');
+    if (unique.outcome !== 'snapshot' || !unique.fence) throw new Error('Missing unique fence');
+    expect(await db.transaction(tx => holdsMatchImportVersions(tx, [unique.fence!]))).toBe(false);
+  } finally {
+    restore.restore();
+    await db.delete(passkeyCredentials).where(eq(passkeyCredentials.kilo_user_id, ids[0]));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, alias));
+  }
+});
+
+it('establishes the canonical initial version for a rowless legacy checkpoint', async () => {
+  const epoch = randomUUID();
+  await db.delete(authorityVersions).where(eq(authorityVersions.subject, ids[0]));
+  const confirm = jest.fn(async () => true);
+  expect(
+    await enrollWebAuthority({
+      epoch,
+      subject: ids[0],
+      kind: 'checkpoint',
+      signal: deadline(),
+      confirm,
+    })
+  ).toBe(true);
+  const [user] = await db
+    .select({ updatedAt: kilocode_users.updated_at })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, ids[0]));
+  const [row] = await db
+    .select()
+    .from(authorityVersions)
+    .where(eq(authorityVersions.subject, ids[0]));
+  expect(row).toMatchObject({
+    source_version: Math.max(Date.parse(user.updatedAt), 1),
+    enrolled_epoch: epoch,
+    hold_required: true,
+  });
+});
+
+it('attests a child-only membership without the parent policy row', async () => {
+  const parent = await createTestOrganization('Parent fixture', ids[0], 0);
+  const child = await createTestOrganization('Child fixture', ids[0], 0);
+  try {
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, child.id));
+    await db.insert(authorityVersions).values([
+      { stream: 'user', subject: ids[0], source_version: 7 },
+      {
+        stream: 'organization',
+        subject: parent.id,
+        source_version: 9,
+        settled_sso: [parent.id, 9, null, 'optional', [], []],
+      },
+      {
+        stream: 'organization',
+        subject: child.id,
+        source_version: 8,
+        settled_sso: [child.id, 8, null, 'optional', [], []],
+      },
+    ]);
+    const confirm = jest.fn(async () => true);
+    expect(
+      await enrollWebAuthority({
+        epoch: randomUUID(),
+        subject: ids[0],
+        kind: 'checkpoint',
+        signal: deadline(),
+        confirm,
+      })
+    ).toBe(true);
+    expect(confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        memberships: [[child.id, 'owner']],
+        policies: [expect.arrayContaining([child.id, 8])],
+      }),
+      'checkpoint',
+      expect.any(AbortSignal)
+    );
+  } finally {
+    await db.delete(authorityVersions).where(eq(authorityVersions.subject, parent.id));
+    await db.delete(authorityVersions).where(eq(authorityVersions.subject, child.id));
+    await db
+      .delete(organizationMemberships)
+      .where(eq(organizationMemberships.organization_id, child.id));
+    await db
+      .delete(organizationMemberships)
+      .where(eq(organizationMemberships.organization_id, parent.id));
+    await db.delete(organizations).where(eq(organizations.id, child.id));
+    await db.delete(organizations).where(eq(organizations.id, parent.id));
+  }
+});
+
+it('shares the temporary SSO classification with the drain', () => {
+  expect(isDeferredUtsImportSource('sso_policy_misconfigured')).toBe(true);
 });
 
 it('keeps a committed import queued when its Web source advances in flight', async () => {

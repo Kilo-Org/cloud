@@ -328,6 +328,17 @@ it('requires a scoped Web signature, current mailbox/heartbeat qualification and
   expect(await present([item])).toEqual([]);
 });
 
+it('refuses an unadmitted single import while Gate 3 is on', async () => {
+  await pulse();
+  const item = snapshot();
+  expect(
+    await route(
+      await signedBody(UTS_ACCOUNT_IMPORT_PATH, JSON.stringify(item), UTS_ACCOUNT_IMPORT_SCOPE)
+    )
+  ).toEqual({ status: 403, retryAfter: null, body: { error: 'batch_required' } });
+  expect(await present([item])).toEqual([]);
+});
+
 it('refuses absent, expired, wrong-epoch, wrong-version and tampered reservations without affecting an admitted sibling', async () => {
   await pulse();
   const unreserved = snapshot();
@@ -606,12 +617,17 @@ it('observes a hold prepared after the first commit, then refuses the retired pr
   } finally {
     await owner.query('ROLLBACK');
   }
-  expect(await pending).toEqual({
-    status: 503,
-    retryAfter: '30',
-    body: { error: 'temporarily_unavailable' },
+  expect(await pending).toMatchObject({
+    status: 200,
+    body: {
+      results: [
+        { app_user_id: first.app_user_id, account_id: first.app_user_id, outcome: 'imported' },
+        { app_user_id: held.app_user_id, outcome: 'retry_later', error: 'sender_unavailable' },
+        { app_user_id: last.app_user_id, account_id: last.app_user_id, outcome: 'imported' },
+      ],
+    },
   });
-  expect(await present(accounts)).toEqual([first.app_user_id]);
+  expect((await present(accounts)).sort()).toEqual([first.app_user_id, last.app_user_id].sort());
   // The account was never imported, so the removal records a versioned tombstone instead.
   expect(
     await subjects.syncCredentialRemoval({ environment, workload, request: removal })

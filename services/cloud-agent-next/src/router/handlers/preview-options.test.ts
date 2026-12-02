@@ -53,4 +53,20 @@ describe('getPreviewOptions', () => {
     const caller = callerFor({});
     await expect(caller.getPreviewOptions({ worktreeId: 'worktree_nope' })).rejects.toThrow();
   });
+
+  it('refuses an organization input for a scoped read and keeps it for a legacy caller', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const scoped = router({ getPreviewOptions }).createCaller({
+      env: { PREVIEW_HOST_SUFFIX: 'preview.test' } as Env,
+      userId: 'user-1',
+      utsSessionReaderUserId: 'user-1',
+      request: new Request('http://worker.test/trpc'),
+    } satisfies TRPCContext);
+    await expect(
+      scoped.getPreviewOptions({ cloudAgentSessionId: SESSION_ID, organizationId })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      callerFor({}).getPreviewOptions({ cloudAgentSessionId: SESSION_ID, organizationId })
+    ).resolves.toEqual({ enabled: true, hostTemplate: HOST_TEMPLATE });
+  });
 });

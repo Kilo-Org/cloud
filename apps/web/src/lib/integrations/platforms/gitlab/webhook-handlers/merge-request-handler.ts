@@ -22,6 +22,8 @@ import type { CodeReviewAgentConfig } from '@/lib/agent-config/core/types';
 import { addReactionToMR, isMergeCommit, setCommitStatus } from '../adapter';
 import { normalizeGitLabInstanceUrl } from '../instance-url';
 import { resolveMergeRequestCheckoutRef } from './merge-request-checkout-ref';
+import { automatedReviewBranchExclusion } from '@/lib/code-reviews/core/branch-exclusions';
+import { logBranchExclusionSkip } from '@/lib/code-reviews/core/branch-exclusion-log';
 import { codeReviewWorkerClient } from '@/lib/code-reviews/client/code-review-worker-client';
 import {
   getIntegrationById,
@@ -158,11 +160,21 @@ export async function handleMergeRequestCodeReview(
       platformIntegrationId: integration.id,
     } satisfies ReviewScope;
 
+    // Target-branch exclusions skip automatic admission. Computed before the merge-commit
+    // optimization so an excluded merge update cannot migrate a review to the new SHA or
+    // publish a fresh pending status, which would keep alive a review the exclusion skips.
+    // Manual reviews and direct user retries never reach this handler.
+    const branchExclusionScope = automatedReviewBranchExclusion(config, {
+      repositoryId: project.id,
+      baseBranch: mr.target_branch,
+    });
+
     // Skip merge commits on update (e.g. merging base branch into feature branch).
     // Runs before cancellation so that an in-flight review at an earlier SHA is preserved:
     // a merge commit introduces no new feature work and should not supersede the existing review.
     if (
-      await shouldSkipUpdateForMergeCommit({
+      branchExclusionScope === null &&
+      (await shouldSkipUpdateForMergeCommit({
         action: mr.action,
         check: async () => {
           const integrationForCheck = await getIntegrationById(integration.id);
@@ -174,7 +186,7 @@ export async function handleMergeRequestCodeReview(
           const accessToken = await getValidGitLabToken(integrationForCheck, credentialActor);
           return isMergeCommit(accessToken, mr.source_project_id, headSha, checkInstanceUrl);
         },
-      })
+      }))
     ) {
       logExceptInTest('Skipping merge commit:', {
         mr_iid: mr.iid,
@@ -238,6 +250,14 @@ export async function handleMergeRequestCodeReview(
         description: SUPERSEDED_BY_NEW_PUSH_REASON,
         credentialActor,
       });
+    }
+
+    // The exclusion is consumed only after superseded cancellation and provider status cleanup,
+    // so a push to an excluded target branch still cancels stale reviews and resolves their
+    // statuses. Unmatched merges keep the existing duplicate-before-create order.
+    if (branchExclusionScope !== null) {
+      logBranchExclusionSkip(reviewScope, branchExclusionScope);
+      return NextResponse.json({ message: 'Skipped excluded branch' }, { status: 200 });
     }
 
     const existingReview = await findExistingReview(reviewScope, headSha);

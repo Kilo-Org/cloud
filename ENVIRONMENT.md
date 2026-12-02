@@ -23,6 +23,7 @@ STS-backed secrets live in Infisical under the service's workload folder and are
 - `PROFILE_PAT_ISSUER` - `uts` enables personal inference token creation and management for UTS browser sessions. Set to `manage` to stop creating tokens while keeping list and revoke available. Unset or `legacy` keeps the existing profile API key flow. The UTS modes keep a separately labeled legacy key for older Kilo clients. [SERVER]
 - `ORG_BOT_KEY_ISSUER` - `uts` enables org-owned inference key creation and management for owners and admins signed in via UTS. Set to `manage` to stop issuing keys without disabling list, keep, or revoke. Unset or `legacy` leaves the bot key panel and routes off. The organization member token route is unchanged. [SERVER]
 - `KILO_CHAT_TOKEN_ISSUER` - `uts` makes the Kilo Chat token endpoint mint a UTS `kilo-chat:chat.use` token from the caller's live UTS browser session. Unset or `legacy` keeps the existing one-hour Kilo JWT for the Kilo Chat worker. [SERVER]
+- `LIVE_INSTANCES_READ_ISSUER` - `uts` makes `activeSessions.listInstances` mint the account-wide `session-ingest:instances.read` token from a caller's live UTS browser session. Unset or `legacy` keeps the one-hour HS256 internal-service token. Requires the Session Ingest Worker's `USER_BEARER_ACCEPT=legacy-and-uts` with a healthy `UTS_FEED` while native and extension callers still send the legacy token; keep that mixed mode and do not narrow the Worker to `uts-only` until those callers enrol. The UTS environment table names a Session Ingest resource in development and production only. A refused mint or Worker request does not fall back. [SERVER]
 - `APP_SHELL_HANDOFF_ISSUER` - Leave unset until the native app opens `/app-shell/handoff/start` in the browser that owns its scoped UTS session (`UTS_BROWSER_SESSIONS=on`). `uts` replaces the legacy tRPC mint with that browser entry point. Redemption and later shell reads require the same live UTS session; hand-offs issued before the switch keep their pepper-only binding. [SERVER]
 
 Before enabling issuance, qualify the UTS browser sign-in and the matching inference credential reader, including revocation. When stopping issuance after activation, leave the reader and `manage` mode available for existing credentials.
@@ -177,6 +178,8 @@ does not require this credential.
 - `GITHUB_SHA` - GitHub Actions commit SHA; used in `apps/web/src/lib/buildInfo.ts` during CI builds. [SERVER]
 
 ### Security & Auth
+
+- `KILO_ORG_LOCK_ENABLED` - Default-off, server-side rollout switch for exclusive organization locks in Client Configuration. Set to exact `true` on the `kilocode-app` Vercel project only after Kilo CLI versions that enforce the lock are ready. Applies only to Enterprise organizations on the `org_permission_policy` allowlist. Turning it off hides the setting and stops returning active locks without deleting them. The v1 permission endpoint, plain `/api/profile`, and AI Gateway behavior are unchanged. [SERVER]
 
 - `NEXT_PUBLIC_TURNSTILE_SITE_KEY` - Cloudflare Turnstile public site key; used in `apps/web/src/components/auth/sign-in/TurnstileView.tsx`. [PUBLIC]
 - `TURNSTILE_SECRET_KEY` - Cloudflare Turnstile secret key; used in test files. `[SECRET]`

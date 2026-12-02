@@ -774,6 +774,7 @@ type SessionManager = {
      * so the prompt never renders in both the transcript and the input.
      */
     onOptimisticSend?: () => void;
+    onModelUnavailable?: () => void;
   }): Promise<boolean>;
   setRemoteModelOverride(override: RemoteModelOverride | null): void;
   setCloudAgentModelOverride(override: CloudAgentModelOverride | null): void;
@@ -1152,28 +1153,14 @@ function buildTransportPayload(args: {
     cloudAgentModelOverride,
     sessionConfig,
   } = args;
-  if (input.type === 'command') {
-    if (sessionType === 'remote') {
+  if (sessionType === 'remote') {
+    if (input.type === 'command') {
       return {
         type: 'command',
         command: input.command,
         arguments: input.arguments,
       };
     }
-    // Mirror prompt sends: the in-session override wins over the payload,
-    // so a stale composer selection cannot bypass this source of truth.
-    const cloudModel = cloudAgentModelOverride?.model ?? input.model;
-    const cloudVariant = cloudAgentModelOverride ? cloudAgentModelOverride.variant : input.variant;
-    return {
-      type: 'command',
-      command: input.command,
-      arguments: input.arguments,
-      ...(input.mode ? { mode: input.mode } : {}),
-      ...(cloudModel ? { model: { providerID: 'kilo', modelID: cloudModel } } : {}),
-      ...(cloudModel && cloudVariant ? { variant: cloudVariant } : {}),
-    };
-  }
-  if (sessionType === 'remote') {
     return {
       type: 'prompt',
       prompt: input.prompt,
@@ -1201,8 +1188,9 @@ function buildTransportPayload(args: {
       ? cloudAgentModelOverride.variant
       : input.variant;
   return {
-    type: 'prompt',
-    prompt: input.prompt,
+    ...(input.type === 'command'
+      ? { type: 'command' as const, command: input.command, arguments: input.arguments }
+      : { type: 'prompt' as const, prompt: input.prompt }),
     ...(input.mode ? { mode: input.mode } : {}),
     ...(cloudModel ? { model: { providerID: 'kilo', modelID: cloudModel } } : {}),
     ...(cloudModel && cloudVariant ? { variant: cloudVariant } : {}),
@@ -4161,6 +4149,7 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
     attachments?: CloudAgentAttachments;
     attachmentParts?: RemoteAttachmentPart[];
     onOptimisticSend?: () => void;
+    onModelUnavailable?: () => void;
   }): Promise<boolean> {
     store.set(errorAtom, null);
     store.set(failedHistoryKindAtom, null);
@@ -4205,10 +4194,7 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
       sessionType,
       remoteModelOverride,
       cloudAgentModelOverride,
-      sessionConfig:
-        input.payload.type === 'prompt' && sessionType !== 'remote'
-          ? store.get(sessionConfigAtom)
-          : null,
+      sessionConfig: sessionType !== 'remote' ? store.get(sessionConfigAtom) : null,
     });
 
     // Cloud prompts preserve messageId; their synthetic row keeps delivery failures
@@ -4372,6 +4358,13 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
           store.set(billingFailureAtom, null);
         }
         return true;
+      }
+      if (
+        sessionType === 'cloud-agent' &&
+        serverAnswered &&
+        detail.code === 'selected-model-unavailable'
+      ) {
+        input.onModelUnavailable?.();
       }
       if (!stillOnSendingChat) return false;
       store.set(failedPromptAtom, messageText);

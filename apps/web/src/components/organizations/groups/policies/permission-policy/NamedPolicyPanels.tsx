@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -14,6 +14,8 @@ import {
 import {
   clientConfigurationFields,
   newNamedPolicy,
+  organizationLockChange,
+  organizationLockField,
   type NamedPolicyEditorValue,
   type NamedPolicyKind,
 } from './named-policy-ui';
@@ -67,19 +69,17 @@ export function NamedPolicyEditorPanel({
   return (
     <NamedPolicyEditorForm
       policy={existing ?? newNamedPolicy(defaultKind, list.data.policies)}
+      storedOrganizationLock={existing?.restrict_to_organization === true}
+      organizationLocksEnabled={list.data.organizationLocksEnabled === true}
+      readOnly={!list.data.writesEnabled}
       selectNameOnOpen={!existing}
       busy={create.isPending || update.isPending}
       submitLabel={existing ? 'Save changes' : 'Create policy'}
-      onSubmit={async policy => {
+      onSubmit={async ({ kind, ...policy }) => {
         if (existing) {
-          await update.mutateAsync({
-            organizationId,
-            policyId: existing.id,
-            name: policy.name,
-            document: policy.document,
-          });
+          await update.mutateAsync({ organizationId, policyId: existing.id, ...policy });
         } else {
-          await create.mutateAsync({ organizationId, ...policy });
+          await create.mutateAsync({ organizationId, kind, ...policy });
         }
         toast.success('Policy saved.');
         onClose();
@@ -89,8 +89,45 @@ export function NamedPolicyEditorPanel({
   );
 }
 
-export function NamedPolicyEditorForm({
+export function NamedPolicyDraftEditorPanel({
+  organizationId,
   policy,
+  onApply,
+  onClose,
+}: {
+  organizationId: string;
+  policy: NamedPolicyEditorValue & { id: string };
+  onApply: (policy: NamedPolicyEditorValue) => void;
+  onClose: () => void;
+}) {
+  const api = useTRPC().organizations.groups.adminPermissionPolicy;
+  const { data } = useQuery({
+    ...api.list.queryOptions({ organizationId }),
+    refetchOnMount: false,
+  });
+  return (
+    <NamedPolicyEditorForm
+      policy={policy}
+      storedOrganizationLock={
+        data?.policies.find(saved => saved.id === policy.id)?.restrict_to_organization === true
+      }
+      organizationLocksEnabled={data?.organizationLocksEnabled === true}
+      readOnly={!data?.writesEnabled}
+      submitLabel="Apply"
+      onSubmit={edited => {
+        onApply(edited);
+        onClose();
+      }}
+      onClose={onClose}
+    />
+  );
+}
+
+function NamedPolicyEditorForm({
+  policy,
+  storedOrganizationLock,
+  organizationLocksEnabled,
+  readOnly = false,
   selectNameOnOpen = false,
   busy = false,
   submitLabel,
@@ -98,6 +135,9 @@ export function NamedPolicyEditorForm({
   onClose,
 }: {
   policy: NamedPolicyEditorValue;
+  storedOrganizationLock: boolean;
+  organizationLocksEnabled: boolean;
+  readOnly?: boolean;
   selectNameOnOpen?: boolean;
   busy?: boolean;
   submitLabel: string;
@@ -105,6 +145,8 @@ export function NamedPolicyEditorForm({
   onClose: () => void;
 }) {
   const kind = policy.kind;
+  const disabled = readOnly || busy;
+  const lockFieldId = useId();
   const [name, setName] = useState(policy.name);
   const [permissionsDraft, setPermissionsDraft] = useState<PermissionDraft>(() => ({
     view: 'rules',
@@ -112,6 +154,9 @@ export function NamedPolicyEditorForm({
   }));
   const [clientConfiguration, setClientConfiguration] = useState<ClientConfiguration>(
     policy.kind === 'client_configuration' ? policy.document : {}
+  );
+  const [restrictToOrganization, setRestrictToOrganization] = useState(
+    policy.restrictToOrganization
   );
   const [error, setError] = useState<string | null>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
@@ -121,7 +166,7 @@ export function NamedPolicyEditorForm({
     // one), so defer a frame to keep the name selected and focused.
     const frame = requestAnimationFrame(() => {
       const input = nameInputRef.current;
-      if (!input) return;
+      if (!input || input.disabled) return;
       input.focus();
       if (selectNameOnOpen) input.select();
     });
@@ -129,6 +174,7 @@ export function NamedPolicyEditorForm({
   }, [selectNameOnOpen]);
 
   async function save() {
+    if (disabled) return;
     setError(null);
     const trimmedName = name.trim();
     try {
@@ -145,7 +191,12 @@ export function NamedPolicyEditorForm({
             .filter(field => clientConfiguration[field.key])
             .map(field => [field.key, true])
         );
-        await onSubmit({ kind, name: trimmedName, document });
+        await onSubmit({
+          kind,
+          name: trimmedName,
+          document,
+          ...organizationLockChange(organizationLocksEnabled, restrictToOrganization),
+        });
       }
     } catch (mutationError) {
       setError(
@@ -157,6 +208,7 @@ export function NamedPolicyEditorForm({
   return (
     <div className="flex min-h-full flex-col">
       <div className="flex flex-1 flex-col gap-4 p-5">
+        {readOnly && <p className="type-label text-muted-foreground">Read only.</p>}
         <div className="grid gap-1.5">
           <Label htmlFor="named-policy-name">Name</Label>
           <Input
@@ -164,14 +216,14 @@ export function NamedPolicyEditorForm({
             id="named-policy-name"
             value={name}
             maxLength={80}
-            disabled={busy}
+            disabled={disabled}
             onChange={event => setName(event.target.value)}
           />
         </div>
         {kind === 'agent_permissions' ? (
           <AgentPermissionsEditor
             draft={permissionsDraft}
-            busy={busy}
+            busy={disabled}
             onChange={draft => {
               setPermissionsDraft(draft);
               setError(null);
@@ -185,7 +237,7 @@ export function NamedPolicyEditorForm({
                 <Checkbox
                   className="mt-0.5"
                   checked={clientConfiguration[field.key] === true}
-                  disabled={busy}
+                  disabled={disabled}
                   onCheckedChange={checked =>
                     setClientConfiguration(current => ({ ...current, [field.key]: checked }))
                   }
@@ -196,6 +248,29 @@ export function NamedPolicyEditorForm({
                 </span>
               </label>
             ))}
+            {organizationLocksEnabled && (
+              <label className="flex items-start gap-3">
+                <Checkbox
+                  className="mt-0.5 shrink-0"
+                  aria-labelledby={`${lockFieldId}-label`}
+                  aria-describedby={`${lockFieldId}-description`}
+                  checked={restrictToOrganization ?? storedOrganizationLock}
+                  disabled={disabled}
+                  onCheckedChange={setRestrictToOrganization}
+                />
+                <span className="grid gap-0.5">
+                  <span id={`${lockFieldId}-label`} className="type-body font-medium">
+                    {organizationLockField.label}
+                  </span>
+                  <span
+                    id={`${lockFieldId}-description`}
+                    className="type-label text-muted-foreground"
+                  >
+                    {organizationLockField.description}
+                  </span>
+                </span>
+              </label>
+            )}
           </fieldset>
         )}
       </div>
@@ -207,11 +282,13 @@ export function NamedPolicyEditorForm({
         )}
         <div className="flex flex-wrap justify-end gap-2">
           <Button variant="outline" disabled={busy} onClick={onClose}>
-            Cancel
+            {readOnly ? 'Close' : 'Cancel'}
           </Button>
-          <Button disabled={busy || !name.trim()} onClick={() => void save()}>
-            {submitLabel}
-          </Button>
+          {!readOnly && (
+            <Button disabled={busy || !name.trim()} onClick={() => void save()}>
+              {submitLabel}
+            </Button>
+          )}
         </div>
       </div>
     </div>

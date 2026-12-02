@@ -24,14 +24,15 @@ export async function readFirstPageStreamState(
   organizationId: string | null,
   cloudAgentSessionId: string
 ): Promise<FirstPageStreamState> {
+  if (!SESSION_ID_RE.test(cloudAgentSessionId)) {
+    return { watermarkEventId: null, preparationAttempts: [] };
+  }
+
   if (
     process.env.CLOUD_AGENT_FIRST_PAGE_READ_TOKEN_ISSUER === 'uts' &&
     organizationId === null &&
     ctx.scopedUtsBrowserSession === true
   ) {
-    if (!SESSION_ID_RE.test(cloudAgentSessionId)) {
-      return { watermarkEventId: null, preparationAttempts: [] };
-    }
     return readUtsFirstPageStreamState(ctx, cloudAgentSessionId);
   }
 

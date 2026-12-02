@@ -17,6 +17,8 @@ secrets:
 audiences:
   - web
   - session-ingest
+  - uts
 scopes:
   - web:security-notifications.lifecycle
   - session-ingest:security-analysis.result.read
+  - uts:token-exchange

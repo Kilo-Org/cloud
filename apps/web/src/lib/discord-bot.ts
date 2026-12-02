@@ -43,6 +43,10 @@ import type { PlatformIntegration } from '@kilocode/db';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { generateCloudAgentWorkflowToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { prepareCloudAgentWorkflowUser } from '@/lib/auth/cloud-agent-workflow-user';
+import {
+  botCloudAgentToken,
+  BotCloudAgentReconnectRequired,
+} from '@/lib/bot/cloud-agent-authorization';
 
 // Version string for API requests
 const DISCORD_BOT_VERSION = '5.0.0';
@@ -179,7 +183,7 @@ async function spawnCloudAgentSession(
   owner: Owner,
   model: string,
   ticketUserId: string,
-  sessionRequester: { discordUserId: string; kiloUserId: string },
+  sessionRequester: { discordUserId: string; kiloUserId: string; integrationId: string },
   requesterInfo?: DiscordRequesterInfo
 ): Promise<{ response: string; sessionId?: string }> {
   console.log(
@@ -218,20 +222,40 @@ async function spawnCloudAgentSession(
     githubToken = await getGitHubTokenForUser(owner.id);
   }
 
-  const user = await findUserById(ticketUserId);
-  if (!user) {
-    return { response: 'Error: The Discord integration account is unavailable.' };
-  }
-  const authToken = await generateCloudAgentWorkflowToken(
-    await prepareCloudAgentWorkflowUser(user),
-    {
-      organizationId: kilocodeOrganizationId,
-      tokenSource: 'discord-bot',
-      botId: owner.type === 'org' ? 'discord-bot' : undefined,
-      createdOnPlatform: 'discord',
-      expiresIn: TOKEN_EXPIRY.oneHour,
+  let authToken: string;
+  try {
+    const utsToken = await botCloudAgentToken({
+      platform: 'discord',
+      integrationId: sessionRequester.integrationId,
+      providerAccountId: sessionRequester.discordUserId,
+      subject: sessionRequester.kiloUserId,
+      organizationId: kilocodeOrganizationId ?? null,
+      operation: 'launch',
+    });
+    if (utsToken) {
+      authToken = utsToken;
+    } else {
+      const user = await findUserById(ticketUserId);
+      if (!user) {
+        return { response: 'Error: The Discord integration account is unavailable.' };
+      }
+      authToken = await generateCloudAgentWorkflowToken(
+        await prepareCloudAgentWorkflowUser(user),
+        {
+          organizationId: kilocodeOrganizationId,
+          tokenSource: 'discord-bot',
+          botId: owner.type === 'org' ? 'discord-bot' : undefined,
+          createdOnPlatform: 'discord',
+          expiresIn: TOKEN_EXPIRY.oneHour,
+        }
+      );
     }
-  );
+  } catch (error) {
+    if (error instanceof BotCloudAgentReconnectRequired) {
+      return { response: DISCORD_SESSION_DENIAL_MESSAGES.unlinked_account };
+    }
+    throw error;
+  }
 
   const promptWithSignature = requesterInfo
     ? args.prompt + buildPrSignature(requesterInfo)
@@ -437,7 +461,11 @@ export async function processDiscordBotMessage(
         owner,
         selectedModel,
         authUserId,
-        { discordUserId: authorization.discordUserId, kiloUserId: authorization.kiloUserId },
+        {
+          discordUserId: authorization.discordUserId,
+          kiloUserId: authorization.kiloUserId,
+          integrationId: installation.id,
+        },
         requesterInfo
       );
 

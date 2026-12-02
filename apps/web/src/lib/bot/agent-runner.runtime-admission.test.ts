@@ -30,6 +30,10 @@ jest.mock('@/lib/auth/cloud-agent-workflow-user', () => ({
 jest.mock('./inference-authorization', () => ({
   botInferenceAuthorization: jest.fn(async () => null),
 }));
+jest.mock('./cloud-agent-authorization', () => ({
+  botCloudAgentToken: jest.fn(async () => null),
+  BotCloudAgentReconnectRequired: class BotCloudAgentReconnectRequired extends Error {},
+}));
 jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn() }));
 jest.mock('@ai-sdk/openai-compatible', () => ({ createOpenAICompatible: jest.fn() }));
 jest.mock(

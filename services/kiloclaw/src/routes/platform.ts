@@ -72,6 +72,7 @@ import { deriveGatewayToken } from '../auth/gateway-token';
 import { sandboxIdFromUserId } from '../auth/sandbox-id';
 import { writeEvent } from '../utils/analytics';
 import { deriveHttpEventName } from '../middleware/analytics';
+import type { ProvisionResult } from '../durable-objects/kiloclaw-instance/index';
 import { assertAvailableProvider } from '../providers';
 import type { ProviderCapability } from '../providers/types';
 import {
@@ -1530,7 +1531,7 @@ platform.post('/provision', async c => {
       requestedInstanceType ??
       (shouldInsertInstanceRecord ? provisionEntitlement?.selfServiceInstanceType : undefined);
     freshProviderWorkStarted = shouldInsertInstanceRecord;
-    const provisionResult = await withResolvedDORetry(
+    const provisionResult = await withResolvedDORetry<ProvisionResult>(
       c.env,
       userId,
       provisionedInstanceId,

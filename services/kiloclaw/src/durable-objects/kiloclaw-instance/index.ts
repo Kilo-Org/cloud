@@ -243,6 +243,8 @@ function formatJsonLogString(value: string): string {
   return `${result}"`;
 }
 
+export type ProvisionResult = { sandboxId: string } | { gatewayKeyUnavailable: true };
+
 export class KiloClawInstance extends DurableObject<KiloClawEnv> {
   private s: InstanceMutableState = createMutableState();
   private startInProgress = false;
@@ -846,7 +848,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
       provider?: ProviderId;
       freshProvision?: boolean;
     }
-  ): Promise<{ sandboxId: string } | { gatewayKeyUnavailable: true }> {
+  ): Promise<ProvisionResult> {
     const provisionStart = performance.now();
     const gatewayTokenSecret = await readGatewayTokenSecret(this.env);
     if (!gatewayTokenSecret) return { gatewayKeyUnavailable: true };

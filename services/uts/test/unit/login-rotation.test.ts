@@ -266,8 +266,7 @@ describe('the idle login without a password', () => {
   it('retries a minute later when the seed read fails, without starting the cycle', async () => {
     world.seedOverride = {
       status: 'unreachable',
-      detail: 'manager request failed',
-      retryAfterMs: null,
+      detail: 'rotation STS bundle unavailable',
     };
     await run();
     expect(job()).toEqual({ phase: 'idle', nextAttemptAt: START + MINUTE });

@@ -5,7 +5,7 @@ import {
   type Secrets,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
-import type { BundleResult } from '@kilocode/sts-contracts';
+import type { BundleResult, OkBundle } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import type { UtsConfig } from './env';
 
@@ -95,6 +95,10 @@ export function localSecretBundle(setting: string, workload: string, names: read
     if (!result.success) {
       throw new Error(`${setting} is invalid: ${z.prettifyError(result.error)}`);
     }
+    const secrets: OkBundle['secrets'] = {};
+    for (const [name, value] of Object.entries(result.data)) {
+      if (value !== undefined) secrets[name] = { value, version: 1 };
+    }
     const bundle: BundleResult = {
       status: 'ok',
       workload,
@@ -102,9 +106,7 @@ export function localSecretBundle(setting: string, workload: string, names: read
       etag: `"${crypto.randomUUID().replaceAll('-', '')}"`,
       stale: false,
       fetchedAt: new Date().toISOString(),
-      secrets: Object.fromEntries(
-        Object.entries(result.data).map(([name, value]) => [name, { value, version: 1 }])
-      ),
+      secrets,
       missing: [],
     };
     const binding: BundleBinding = { getBundle: async () => bundle };

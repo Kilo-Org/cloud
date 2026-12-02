@@ -130,9 +130,10 @@ export function kiloApiUtsProcedurePolicy(
   return {
     scope,
     ...(allowedClients !== undefined && { allowedClients }),
-    ...(signedOrganizationId !== undefined && kiloApiUtsProcedureIsTargetBound(info) && {
-      organizationId: signedOrganizationId,
-    }),
+    ...(signedOrganizationId !== undefined &&
+      kiloApiUtsProcedureIsTargetBound(info) && {
+        organizationId: signedOrganizationId,
+      }),
   };
 }
 

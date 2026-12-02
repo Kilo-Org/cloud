@@ -284,9 +284,7 @@ export function sessionIngestTrpcError(message: string, cause: unknown): TRPCErr
  * The `Retry-After` a session-ingest procedure failure asks for, for the route
  * adapter's `responseMeta`; empty otherwise.
  */
-export function sessionIngestResponseHeaders(
-  errors: readonly TRPCError[]
-): Record<string, string> {
+export function sessionIngestResponseHeaders(errors: readonly TRPCError[]): Record<string, string> {
   for (const error of errors) {
     if (
       error.cause instanceof SessionIngestUnavailableError &&

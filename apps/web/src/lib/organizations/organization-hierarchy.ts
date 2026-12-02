@@ -124,7 +124,7 @@ export async function validateParentOrganizationChange(
  * live sub-organization carrying none of these columns — invisible to the
  * lookups keyed on them, and duplicated by every retry.
  */
-export type DirectoryOrganizationBinding = {
+type DirectoryOrganizationBinding = {
   directory_id: string;
   directory_group_id: string;
   directory_idp_id: string;
@@ -132,15 +132,22 @@ export type DirectoryOrganizationBinding = {
 
 export async function createChildOrganization(
   name: string,
-  parentOrganizationId: string,
-  userId?: string,
-  directoryBinding?: DirectoryOrganizationBinding
+  parent:
+    | string
+    | {
+        resolveParentId: (tx: DrizzleTransaction) => Promise<string>;
+        directoryBinding: DirectoryOrganizationBinding;
+      },
+  userId?: string
 ) {
   const organization = await db.transaction(async tx => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(20260624, 1)`);
     if (userId) {
       await enforceOrganizationCreationLimit(tx, userId);
     }
+
+    const parentOrganizationId =
+      typeof parent === 'string' ? parent : await parent.resolveParentId(tx);
 
     const [parentOrganization] = await tx
       .select({
@@ -173,7 +180,7 @@ export async function createChildOrganization(
           code_indexing_enabled: true,
           ...childOrganizationSettings,
         },
-        ...directoryBinding,
+        ...(typeof parent === 'string' ? undefined : parent.directoryBinding),
       })
       .returning();
 

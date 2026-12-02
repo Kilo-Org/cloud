@@ -56,6 +56,7 @@ import { TRPCError } from '@trpc/server';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { getMostRecentSeatPurchase } from '@kilocode/web-shared/lib/organizations/organization-seat-purchases';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
   addAdminAuditMetadata,
@@ -382,14 +383,47 @@ export const organizationAdminRouter = createTRPCRouter({
             input.parentOrganizationId
           );
 
-          const [before] = await tx
+          const [currentParent] = await tx
+            .select({ parent_organization_id: organizations.parent_organization_id })
+            .from(organizations)
+            .where(eq(organizations.id, input.organizationId));
+
+          // Candidate rows are locked in ascending id order, matching the
+          // evidence-reader contract, then the domains whose authority or
+          // effective policy this membership change can move: the organization's
+          // own claim (a root becomes a child, or the reverse), the domain it
+          // stopped inheriting, and the domain it starts inheriting. A consumer
+          // holding any of those locks keeps its snapshot until this commits.
+          const candidateOrganizationIds = [
+            ...new Set(
+              [
+                input.organizationId,
+                currentParent?.parent_organization_id,
+                input.parentOrganizationId,
+              ].filter((id): id is string => Boolean(id))
+            ),
+          ].sort();
+
+          const lockedRows = await tx
             .select({
+              id: organizations.id,
+              sso_domain: organizations.sso_domain,
               parent_organization_id: organizations.parent_organization_id,
               require_seats: organizations.require_seats,
               free_trial_end_at: organizations.free_trial_end_at,
             })
             .from(organizations)
-            .where(eq(organizations.id, input.organizationId));
+            .where(inArray(organizations.id, candidateOrganizationIds))
+            .orderBy(organizations.id)
+            .for('update');
+          const lockedById = new Map(lockedRows.map(row => [row.id, row]));
+          const before = lockedById.get(input.organizationId);
+
+          await lockSsoDomainAuthorities(tx, [
+            before?.sso_domain,
+            lockedById.get(currentParent?.parent_organization_id ?? '')?.sso_domain,
+            lockedById.get(input.parentOrganizationId ?? '')?.sso_domain,
+          ]);
 
           const parentAnthropicUserProfileId = input.parentOrganizationId
             ? await getParentAnthropicUserProfileId(tx, input.parentOrganizationId)

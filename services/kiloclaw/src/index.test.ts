@@ -1,4 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
+import type { platform as actualPlatform } from './routes/platform';
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class FakeDurableObject {},
@@ -15,6 +19,7 @@ vi.mock('cloudflare:workers', () => ({
 
 vi.mock('./routes', async () => {
   const { Hono } = await import('hono');
+  const { platform } = await vi.importActual<{ platform: typeof actualPlatform }>('./routes/platform');
   const empty = new Hono();
   const controller = new Hono();
   controller.post('/google/token', c => c.json({ ok: true }, 200));
@@ -23,7 +28,7 @@ vi.mock('./routes', async () => {
     publicRoutes: empty,
     api: empty,
     kiloclaw: empty,
-    platform: empty,
+    platform,
     controller,
   };
 });
@@ -36,7 +41,6 @@ vi.mock('./auth', () => ({
     c.set('userId', 'user-1');
     await next();
   },
-  internalApiMiddleware: async (_c: unknown, next: () => Promise<void>) => next(),
 }));
 
 vi.mock('./middleware/analytics', () => ({
@@ -137,6 +141,153 @@ describe('platform route env validation', () => {
       '[CONFIG] Platform route missing bindings:',
       'NEXTAUTH_SECRET'
     );
+  });
+});
+
+describe('platform service credentials', () => {
+  const issuer = STS_ISSUERS.production;
+  const keyId = 'platform-test';
+  const legacyKey = 'fixture-internal-key';
+  const origin = 'https://platform.test';
+  const dual = {
+    KILOCLAW_PLATFORM_STS_AUTH: 'legacy-and-sts',
+    STS_ENVIRONMENT: 'production',
+    STS_RESOURCE_ORIGIN: origin,
+  };
+  const keys = generateKeyPair('EdDSA', { extractable: true });
+  const waitUntil = vi.fn();
+
+  beforeAll(async () => {
+    const key = await exportJWK((await keys).publicKey);
+    vi.stubGlobal('fetch', async (request: RequestInfo | URL) => {
+      expect(request instanceof Request ? request.url : String(request)).toBe(
+        `${issuer}/.well-known/jwks.json`
+      );
+      return Response.json({ keys: [{ ...key, kid: keyId, alg: 'EdDSA', use: 'sig' }] });
+    });
+  });
+
+  afterAll(() => {
+    vi.unstubAllGlobals();
+    resetInternalAuthObservation();
+  });
+
+  async function bearer(workload: string, scope: string) {
+    const { privateKey } = await keys;
+    const token = await new SignJWT({
+      scope,
+      env: 'production',
+      client_id: workload,
+      req: workload,
+    })
+      .setProtectedHeader({ alg: 'EdDSA', kid: keyId, typ: 'at+jwt' })
+      .setIssuer(issuer)
+      .setSubject(`service:${workload}`)
+      .setAudience('kiloclaw')
+      .setJti(crypto.randomUUID())
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .sign(privateKey);
+    return { authorization: `Bearer ${token}` };
+  }
+
+  function request(method: string, path: string, headers: HeadersInit, vars = {}) {
+    return app.fetch(
+      new Request(`${origin}${path}`, { method, headers }),
+      {
+        HYPERDRIVE: { connectionString: 'postgresql://fake' },
+        NEXTAUTH_SECRET: 'fixture-nextauth-secret',
+        GATEWAY_TOKEN_SECRET: 'fixture-gateway-secret',
+        ...vars,
+      } as never,
+      { waitUntil } as never
+    );
+  }
+
+  it.each([
+    ['cloudflare-gmail-push', 'kiloclaw:gmail.push', 'GET', 'gmail-oidc-email'],
+    ['cloudflare-gmail-push', 'kiloclaw:gmail.push', 'GET', 'status'],
+    ['cloudflare-gmail-push', 'kiloclaw:gmail.push', 'GET', 'gateway-token'],
+    ['cloudflare-gmail-push', 'kiloclaw:gmail.push', 'POST', 'gmail-history-id'],
+    ['kiloclaw-billing', 'kiloclaw:billing.lifecycle', 'POST', 'start-async'],
+    ['kiloclaw-billing', 'kiloclaw:billing.lifecycle', 'POST', 'stop'],
+    ['kiloclaw-billing', 'kiloclaw:billing.lifecycle', 'POST', 'destroy'],
+    ['kiloclaw-inbound-email', 'kiloclaw:inbound-email.deliver', 'POST', 'inbound-email'],
+  ])('admits %s with %s on %s %s without the shared key', async (workload, scope, method, path) => {
+    const response = await request(method, `/api/platform/${path}`, await bearer(workload, scope), dual);
+    // Each real route rejects a missing body or user ID before it can reach a backing service.
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toHaveProperty('error');
+  });
+
+  it('observes the verified workload rather than the caller header', async () => {
+    resetInternalAuthObservation();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const response = await request(
+        'GET',
+        '/api/platform/status',
+        { ...(await bearer('cloudflare-gmail-push', 'kiloclaw:gmail.push')), 'x-kilo-caller': 'web' },
+        { ...dual, STS_RESOURCE_ORIGIN: 'https://observe.platform.test' }
+      );
+      expect(response.status).toBe(400);
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('"caller":"cloudflare-gmail-push"'));
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('refuses wrong scopes and wrong signed workloads even with a trusted caller header', async () => {
+    for (const [workload, scope] of [
+      ['cloudflare-gmail-push', 'kiloclaw:billing.lifecycle'],
+      ['web', 'kiloclaw:gmail.push'],
+    ] as const) {
+      const response = await request('GET', '/api/platform/status', {
+        ...(await bearer(workload, scope)),
+        'x-kilo-caller': 'cloudflare-gmail-push',
+      }, dual);
+      expect(response.status).toBe(403);
+    }
+  });
+
+  it.each([
+    ['HEAD', '/api/platform/status'],
+    ['POST', '/api/platform/status'],
+    ['GET', '/api/platform/status/'],
+    ['GET', '/api/platform/%73tatus'],
+    ['GET', '/api/platform/not-registered'],
+  ])('refuses STS at %s %s outside the exact contract', async (method, path) => {
+    expect(
+      (await request(method, path, await bearer('cloudflare-gmail-push', 'kiloclaw:gmail.push'), dual)).status
+    ).toBe(401);
+  });
+
+  it('preserves legacy only for old callers and rejects mixed credentials', async () => {
+    const path = '/api/platform/status';
+    const key = { 'x-internal-api-key': legacyKey };
+    const sts = await bearer('cloudflare-gmail-push', 'kiloclaw:gmail.push');
+    const legacy = { INTERNAL_API_SECRET: legacyKey };
+    expect((await request('GET', path, key, legacy)).status).toBe(400);
+    expect((await request('GET', path, key, { ...dual, ...legacy })).status).toBe(400);
+    expect((await request('GET', path, {}, { ...dual, ...legacy })).status).toBe(403);
+    expect((await request('GET', path, { 'x-internal-api-key': 'wrong' }, legacy)).status).toBe(403);
+    expect((await request('POST', '/api/platform/provision', key, { ...dual, ...legacy })).status).toBe(400);
+    expect((await request('GET', path, sts, legacy)).status).toBe(401);
+    expect((await request('GET', path, sts, { ...dual, KILOCLAW_PLATFORM_STS_AUTH: 'disabled' })).status).toBe(401);
+    expect((await request('GET', path, { ...key, ...sts }, legacy)).status).toBe(400);
+    expect((await request('GET', path, { ...key, ...sts }, { ...dual, ...legacy })).status).toBe(400);
+  });
+
+  it('advertises only the configured platform resource while STS is enabled', async () => {
+    const path = '/.well-known/oauth-protected-resource/api/platform';
+    expect((await request('GET', path, {})).status).toBe(404);
+    const response = await request('GET', path, {}, { ...dual, STS_RESOURCE_ORIGIN: 'https://configured.test' });
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      resource: 'https://configured.test/api/platform',
+      authorization_servers: [issuer],
+      scopes_supported: ['kiloclaw:gmail.push', 'kiloclaw:billing.lifecycle', 'kiloclaw:inbound-email.deliver'],
+    });
   });
 });
 

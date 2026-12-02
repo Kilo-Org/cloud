@@ -1643,6 +1643,9 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:bot-token.benchmark.mint': 'benchmark Web mint; grant requires rollout approval',
     'session-ingest:active-sessions.read': 'receiver contract only; the Web grant is separate',
     'session-ingest:session-rename.notify': 'receiver contract only; the Web grant is separate',
+    'kiloclaw:gmail.push': 'receiver contract only; the Gmail sender grant is separate',
+    'kiloclaw:billing.lifecycle': 'receiver contract only; the billing sender grant is separate',
+    'kiloclaw:inbound-email.deliver': 'receiver contract only; the email sender grant is separate',
   };
 
   it('addresses Security Sync notification dispatch only to Web', () => {

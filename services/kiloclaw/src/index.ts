@@ -25,7 +25,12 @@ import { handleSnapshotRestoreQueue } from './queue/snapshot-restore';
 import { runScheduledActionNoticesSweep } from './scheduled/scheduled-action-notices';
 import { compareScheduledSecrets } from './secrets-compare';
 import { redactSensitiveParams } from './utils/logging';
-import { authMiddleware, internalApiMiddleware } from './auth';
+import { authMiddleware } from './auth';
+import {
+  platformApiAuth,
+  platformResourceMetadata,
+  platformResourceMetadataPath,
+} from './auth/platform';
 import { deriveGatewayToken } from './auth/gateway-token';
 import { sandboxIdFromUserId, userIdFromSandboxId } from './auth/sandbox-id';
 import { InstanceIdParam } from './schemas/instance-config';
@@ -319,7 +324,7 @@ async function logRequest(c: Context<AppEnv>, next: Next) {
   await next();
 }
 
-/** Platform routes use internalApiMiddleware instead of JWT auth. */
+/** Platform routes use service credentials instead of JWT auth. */
 function isPlatformRoute(c: Context<AppEnv>): boolean {
   const path = new URL(c.req.url).pathname;
   return path === '/api/platform' || path.startsWith('/api/platform/');
@@ -330,7 +335,6 @@ async function requireEnvVars(c: Context<AppEnv>, next: Next) {
   // Platform routes need infra bindings but not AI provider keys
   if (isPlatformRoute(c)) {
     const missing: string[] = [];
-    if (!c.env.INTERNAL_API_SECRET) missing.push('INTERNAL_API_SECRET');
     if (!c.env.HYPERDRIVE?.connectionString) missing.push('HYPERDRIVE');
     if (!c.env.NEXTAUTH_SECRET) missing.push('NEXTAUTH_SECRET');
     if (!c.env.GATEWAY_TOKEN_SECRET) missing.push('GATEWAY_TOKEN_SECRET');
@@ -404,6 +408,7 @@ app.use('*', logRequest);
 // Public routes (no auth)
 app.route('/', publicRoutes);
 app.route('/', accessGatewayRoutes);
+app.get(platformResourceMetadataPath, platformResourceMetadata);
 
 // Google OAuth broker controller routes must have full broker config.
 app.use('/api/controller/google', requireControllerGoogleEnvVars);
@@ -424,8 +429,8 @@ app.use('*', deriveSandboxId);
 app.route('/api', api);
 app.route('/api/kiloclaw', kiloclaw);
 
-// Platform routes (backend-to-backend, x-internal-api-key)
-app.use('/api/platform/*', internalApiMiddleware);
+// Platform routes (backend-to-backend)
+app.use('/api/platform/*', platformApiAuth);
 app.route('/api/platform', platform);
 
 /**

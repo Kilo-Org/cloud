@@ -157,6 +157,8 @@
     // dedicated `claw` subdomain (covered by the `*.kiloclaw.ai/*`
     // wildcard route).
     "KILOCLAW_CHECKIN_URL": "https://claw.kiloclaw.ai/api/controller/checkin",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://claw.kiloclaw.ai",
     // Per-instance virtual hosting. Three call sites share this suffix:
     //   1. `parseInstanceHost` (catch-all proxy, PR2) routes `<label>.kiloclaw.ai`
     //      requests by `Host` header.

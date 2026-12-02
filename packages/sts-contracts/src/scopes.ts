@@ -480,6 +480,21 @@ export const STS_KILO_CHAT_MESSAGES_POST_AS_USER = {
   scope: 'kilo-chat:messages.post-as-user',
 } as const;
 
+export const STS_KILOCLAW_GMAIL_PUSH = {
+  audience: 'kiloclaw',
+  scope: 'kiloclaw:gmail.push',
+} as const;
+
+export const STS_KILOCLAW_BILLING_LIFECYCLE = {
+  audience: 'kiloclaw',
+  scope: 'kiloclaw:billing.lifecycle',
+} as const;
+
+export const STS_KILOCLAW_INBOUND_EMAIL_DELIVER = {
+  audience: 'kiloclaw',
+  scope: 'kiloclaw:inbound-email.deliver',
+} as const;
+
 /** The web app reads Auto Routing's admin routes. Only the `web` workload may send it. */
 export const STS_AUTO_ROUTING_ADMIN_READ = {
   audience: 'auto-routing',
@@ -912,6 +927,13 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
     scopes: [STS_NOTIFICATIONS_INTERNAL_CALL.scope, STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH.scope],
   },
   'kilo-chat': { scopes: [STS_KILO_CHAT_MESSAGES_POST_AS_USER.scope] },
+  kiloclaw: {
+    scopes: [
+      STS_KILOCLAW_GMAIL_PUSH.scope,
+      STS_KILOCLAW_BILLING_LIFECYCLE.scope,
+      STS_KILOCLAW_INBOUND_EMAIL_DELIVER.scope,
+    ],
+  },
   'auto-routing': {
     scopes: [
       STS_AUTO_ROUTING_ADMIN_READ.scope,

@@ -22,6 +22,9 @@ export type KiloClawEnv = {
 
   STS?: BundleBinding;
   SECRETS_COMPARE_ENABLED?: string;
+  KILOCLAW_PLATFORM_STS_AUTH?: string;
+  STS_ENVIRONMENT?: string;
+  STS_RESOURCE_ORIGIN?: string;
 
   // Backend app origin for internal API calls (e.g. instance-ready email)
   BACKEND_API_URL?: string;

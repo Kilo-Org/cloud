@@ -343,6 +343,12 @@ jobs:
             pnpm exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA"
           fi
 
+      - name: Preserve the serving KiloClaw instance image
+        if: inputs.worker == 'services/kiloclaw' && inputs.target_environment == 'production'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node scripts/ci/preserve-kiloclaw-image.mjs
+
       # The deployed version is a function of the uploaded script, the config
       # beside it and the routes, custom domains and cron triggers the deploy
       # applies, so a Worker that matches all three buys nothing from an upload:
@@ -1527,6 +1533,12 @@ jobs:
         env:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
         run: bash scripts/ci/sts-deploy-token.sh mint
+
+      - name: Preserve the serving KiloClaw instance image
+        if: inputs.worker == 'services/kiloclaw' && inputs.target_environment == 'production'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+        run: node scripts/ci/preserve-kiloclaw-image.mjs
 
       # The deployed version is a function of the uploaded script, the config
       # beside it and the routes, custom domains and cron triggers the deploy

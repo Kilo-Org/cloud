@@ -359,32 +359,27 @@ async function getStoredConnection(
 }
 
 /**
- * The owner's stored row as routing reads it. `unreadable` is a row the KMS service did not
- * open: its plain columns still say whether it is enabled and who connected it, but not what it
- * holds.
+ * The owner's enabled row as routing reads it. `unreadable` is an enabled row the KMS service did
+ * not open: its plain columns still say who connected it, but not what it holds.
  */
 export type OpenAiChatGptStoredConnectionRead =
   | { kind: 'none' }
   | { kind: 'stored'; stored: OpenAiChatGptStoredConnection }
-  | { kind: 'unreadable'; isEnabled: boolean; createdBy: string; failure: ByokKmsFailure };
+  | { kind: 'unreadable'; createdBy: string; failure: ByokKmsFailure };
 
 /**
- * `getOpenAiChatGptStoredConnection` for routing: a KMS failure is returned with the row's plain
+ * `getOpenAiChatGptStoredConnection` for routing: a disabled row reads as none without being
+ * decrypted, since routing never uses it, and a KMS failure is returned with the row's plain
  * columns instead of thrown. Reads the replica, like `getOpenAiChatGptStoredConnection`.
  */
 export async function readOpenAiChatGptStoredConnection(
   owner: OpenAiChatGptOwner
 ): Promise<OpenAiChatGptStoredConnectionRead> {
   const row = await readOpenAiChatGptConnectionRow(readDb, owner);
-  if (!row) return { kind: 'none' };
+  if (!row?.is_enabled) return { kind: 'none' };
   const connection = await readOpenAiChatGptConnection(row);
   if (!connection.ok) {
-    return {
-      kind: 'unreadable',
-      isEnabled: row.is_enabled,
-      createdBy: row.created_by,
-      failure: connection.failure,
-    };
+    return { kind: 'unreadable', createdBy: row.created_by, failure: connection.failure };
   }
   if (!connection.value) return { kind: 'none' };
   return {

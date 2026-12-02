@@ -281,8 +281,7 @@ async function readServableStoredConnection(
 ): Promise<ServableConnection> {
   const read = await readOpenAiChatGptStoredConnection(owner);
   if (read.kind === 'none') return UNUSABLE_CONNECTION;
-  const { isEnabled, createdBy } = read.kind === 'stored' ? read.stored : read;
-  if (!isEnabled) return UNUSABLE_CONNECTION;
+  const { createdBy } = read.kind === 'stored' ? read.stored : read;
   if (read.kind === 'stored' && read.stored.connection.status !== 'connected') {
     return UNUSABLE_CONNECTION;
   }

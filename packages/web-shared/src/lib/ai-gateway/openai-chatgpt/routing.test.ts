@@ -118,9 +118,11 @@ function connectedConnection(): OpenAiChatGptConnection {
   };
 }
 
+/** How the routing reader reports the owner's row; it reads a disabled row as none. */
 function storedConnection(
   overrides: Partial<OpenAiChatGptStoredConnection> = {}
 ): OpenAiChatGptStoredConnectionRead {
+  if (overrides.isEnabled === false) return NO_CONNECTION;
   return {
     kind: 'stored',
     stored: {
@@ -1017,13 +1019,8 @@ describe('checkOpenAiChatGptByok', () => {
     function unreadable(
       overrides: Partial<{ isEnabled: boolean; createdBy: string }> = {}
     ): OpenAiChatGptStoredConnectionRead {
-      return {
-        kind: 'unreadable',
-        isEnabled: true,
-        createdBy: CONNECTOR_ID,
-        failure: kmsFailure,
-        ...overrides,
-      };
+      const { isEnabled = true, createdBy = CONNECTOR_ID } = overrides;
+      return isEnabled ? { kind: 'unreadable', createdBy, failure: kmsFailure } : NO_CONNECTION;
     }
 
     async function withLoggedErrors<T>(run: () => Promise<T>): Promise<[T, string]> {

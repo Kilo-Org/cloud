@@ -409,9 +409,11 @@ describe('getProvider ChatGPT connection routing order', () => {
     status: 'connected',
   };
 
+  /** How the routing reader reports the owner's row; it reads a disabled row as none. */
   function storedConnection(
     overrides: Partial<OpenAiChatGptStoredConnection> = {}
   ): OpenAiChatGptStoredConnectionRead {
+    if (overrides.isEnabled === false) return NO_CONNECTION;
     return {
       kind: 'stored',
       stored: { connection, isEnabled: true, createdBy: user.id, ...overrides },
@@ -504,7 +506,6 @@ describe('getProvider ChatGPT connection routing order', () => {
       const failure = { error: new Error('BYOK KMS /decrypt failed'), retryable: true };
       jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue({
         kind: 'unreadable',
-        isEnabled: true,
         createdBy: user.id,
         failure,
       });
@@ -522,21 +523,6 @@ describe('getProvider ChatGPT connection routing order', () => {
       env.restore();
     }
   );
-
-  test('a disabled connection the KMS service cannot open keeps the ordinary route', async () => {
-    const env = replaceEnv({ OPENAI_CHATGPT_API_KEY: 'partner-project-key' });
-    jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue({
-      kind: 'unreadable',
-      isEnabled: false,
-      createdBy: user.id,
-      failure: { error: new Error('BYOK KMS /decrypt failed'), retryable: true },
-    });
-
-    const result = await getProvider(getProviderInput(providerInput('openai/gpt-5-nano')));
-
-    expect(await onlyRoute(result)).toMatchObject({ provider: OPENROUTER, userByok: null });
-    env.restore();
-  });
 
   test('without a connection the same request keeps the Vercel openai BYOK route', async () => {
     const env = replaceEnv({ OPENAI_CHATGPT_API_KEY: 'partner-project-key' });

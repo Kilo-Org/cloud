@@ -24,6 +24,7 @@ import {
   clearOpenAiChatGptConnection,
   getOpenAiChatGptConnection,
   getOpenAiChatGptStoredConnection,
+  readOpenAiChatGptStoredConnection,
   saveOpenAiChatGptConnection,
   type OpenAiChatGptOwner,
 } from './store';
@@ -227,6 +228,27 @@ describe('openai-chatgpt connection store', () => {
 
     expect(stored?.isEnabled).toBe(false);
     expect(stored?.connection.status).toBe('connected');
+  });
+
+  it('reads a disabled row as none for routing, without asking the KMS service', async () => {
+    await saveOpenAiChatGptConnection(USER_OWNER, buildConnection(), TEST_USER_ID);
+    rows = rows.map(row => ({ ...row, is_enabled: false }));
+    kms.requests.length = 0;
+    kms.fail('/decrypt', 503);
+
+    await expect(readOpenAiChatGptStoredConnection(USER_OWNER)).resolves.toEqual({ kind: 'none' });
+    expect(kms.requests).toHaveLength(0);
+  });
+
+  it('returns an enabled row the KMS service cannot open as unreadable, with its connector', async () => {
+    await saveOpenAiChatGptConnection(USER_OWNER, buildConnection(), 'connecting-user');
+    kms.fail('/decrypt', 503);
+
+    await expect(readOpenAiChatGptStoredConnection(USER_OWNER)).resolves.toMatchObject({
+      kind: 'unreadable',
+      createdBy: 'connecting-user',
+      failure: { retryable: true },
+    });
   });
 
   it('replaces the existing row on save instead of inserting a second', async () => {

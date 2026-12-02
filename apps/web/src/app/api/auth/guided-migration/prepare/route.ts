@@ -1,5 +1,12 @@
-import { browserSessionResponse, browserSessionSetup, isAppOriginSubmission } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { createBrowserBinding, readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import {
+  browserSessionResponse,
+  browserSessionSetup,
+  isAppOriginSubmission,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import {
+  createBrowserBinding,
+  readBrowserAuthority,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { guidedMigrationEnvironment } from '@/lib/auth/guided-migration-config';
 
 export async function POST(request: Request) {
@@ -17,7 +24,10 @@ export async function POST(request: Request) {
     case 'recoverable':
       return browserSessionResponse({ status: 409 });
     case 'unbound':
-      return browserSessionResponse({ status: 204, setCookies: [await createBrowserBinding(secure)] });
+      return browserSessionResponse({
+        status: 204,
+        setCookies: [await createBrowserBinding(secure)],
+      });
     default:
       return browserSessionResponse({ status: 204 });
   }

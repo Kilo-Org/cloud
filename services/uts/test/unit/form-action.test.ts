@@ -59,9 +59,9 @@ describe('clientReturnOrigin', () => {
 
   it('accepts only a parsed HTTP loopback callback in development', () => {
     for (const origin of ['http://localhost:4100', 'http://127.0.0.1:4100']) {
-      expect(
-        clientReturnOrigin(webRequest(`${origin}/api/auth/uts/callback`), 'development')
-      ).toBe(origin);
+      expect(clientReturnOrigin(webRequest(`${origin}/api/auth/uts/callback`), 'development')).toBe(
+        origin
+      );
     }
     for (const redirectUri of [
       'https://localhost:4100/api/auth/uts/callback',

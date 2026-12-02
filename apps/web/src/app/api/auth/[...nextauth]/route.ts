@@ -194,8 +194,14 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
     });
   }
   let migration = false;
-  if (request.method === 'POST' && (action === 'signin' || (action === 'callback' && provider === 'email'))) {
-    const form = await request.clone().formData().catch(() => null);
+  if (
+    request.method === 'POST' &&
+    (action === 'signin' || (action === 'callback' && provider === 'email'))
+  ) {
+    const form = await request
+      .clone()
+      .formData()
+      .catch(() => null);
     const [callbackUrl, duplicate] = form?.getAll('callbackUrl') ?? [];
     if (typeof callbackUrl === 'string' && duplicate === undefined) {
       const location = legacyBrowserReturnPath(callbackUrl, new URL(NEXTAUTH_URL).origin);

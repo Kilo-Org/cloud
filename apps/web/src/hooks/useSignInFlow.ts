@@ -122,13 +122,16 @@ export function useSignInFlow({
     const response = await fetch('/api/auth/guided-migration/prepare', { method: 'POST' });
     if (!response.ok) throw new Error('Browser proof could not start');
   }, [guidedCallbackPath]);
-  const startProvider = useCallback(async (provider: AuthProviderId, organization?: string) => {
-    if (guidedCallbackPath === undefined) startUtsBrowserSignIn(callbackUrl);
-    else {
-      await prepareProof();
-      await signIn(provider, { callbackUrl }, organization ? { organization } : undefined);
-    }
-  }, [guidedCallbackPath, callbackUrl, prepareProof]);
+  const startProvider = useCallback(
+    async (provider: AuthProviderId, organization?: string) => {
+      if (guidedCallbackPath === undefined) startUtsBrowserSignIn(callbackUrl);
+      else {
+        await prepareProof();
+        await signIn(provider, { callbackUrl }, organization ? { organization } : undefined);
+      }
+    },
+    [guidedCallbackPath, callbackUrl, prepareProof]
+  );
   const realHint = useSignInHint();
   // Use storybook hint if provided, otherwise use real hint from localStorage
   const hint =
@@ -847,7 +850,13 @@ export function useSignInFlow({
         return false;
       }
     },
-    [email, sendMagicLinkAndGetRedirectOutcome, saveHint, createTurnstileWidgetAttempt, startProvider]
+    [
+      email,
+      sendMagicLinkAndGetRedirectOutcome,
+      saveHint,
+      createTurnstileWidgetAttempt,
+      startProvider,
+    ]
   );
 
   const handleBack = useCallback(() => {

@@ -179,7 +179,11 @@ function strongest(context: Context, current: GuidedSnapshotAuthority, flow?: Fl
   if (context.authenticatedAt > now || context.expiresAt <= now) return false;
   if (current.hasPasskeys) {
     const proved = context.passkeyId ?? flow?.provedPasskeyId;
-    return canProveGuidedPasskey(context, current) && proved !== undefined && current.passkeyIds.includes(proved);
+    return (
+      canProveGuidedPasskey(context, current) &&
+      proved !== undefined &&
+      current.passkeyIds.includes(proved)
+    );
   }
   if (current.company && context.provider !== 'workos') return false;
   return context.methodKey !== undefined && current.methodKeys.includes(context.methodKey);

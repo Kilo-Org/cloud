@@ -1,4 +1,4 @@
-import { UtsEnvironmentSchema } from '@kilocode/uts-contracts';
+import { UtsEnvironmentSchema, UtsProcedureTargetSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 
 /**
@@ -52,6 +52,7 @@ export const SignableClaimsSchema = z
     org: z.string().min(1).optional(),
     act: ActorSchema.optional(),
     req: z.string().min(1).optional(),
+    target: UtsProcedureTargetSchema.optional(),
     sid: z.string().min(1).optional(),
     auth_time: NumericDateSchema.optional(),
     amr: z.array(z.string().min(1)).min(1).optional(),

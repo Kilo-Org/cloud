@@ -43,6 +43,12 @@ async function runStripe<T>(operation: () => Promise<T>): Promise<T> {
   }
 }
 
+type TaxIdView = { id: string; type: string; value: string };
+
+function toTaxIdView(taxId: Stripe.TaxId): TaxIdView {
+  return { id: taxId.id, type: taxId.type, value: taxId.value };
+}
+
 export const organizationBillingDetailsRouter = createTRPCRouter({
   get: organizationBillingMemberProcedure.query(async ({ input }) => {
     const customerId = await getOrCreateStripeCustomerIdForOrganization(input.organizationId);
@@ -67,11 +73,7 @@ export const organizationBillingDetailsRouter = createTRPCRouter({
         postal_code: customer.address?.postal_code ?? null,
         country: customer.address?.country ?? null,
       },
-      taxIds: taxIds.data.map(taxId => ({
-        id: taxId.id,
-        type: taxId.type,
-        value: taxId.value,
-      })),
+      taxIds: taxIds.data.map(toTaxIdView),
     };
   }),
 
@@ -136,7 +138,7 @@ export const organizationBillingDetailsRouter = createTRPCRouter({
         organization_id: input.organizationId,
       });
 
-      return { id: taxId.id, type: taxId.type, value: taxId.value };
+      return toTaxIdView(taxId);
     }),
 
   deleteTaxId: organizationBillingMemberProcedure

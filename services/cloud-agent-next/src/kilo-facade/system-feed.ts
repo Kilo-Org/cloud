@@ -145,13 +145,14 @@ export async function openSystemFeedStream(params: {
     pendingBytes += frame.byteLength;
     return true;
   };
-  const startup: { ended: boolean; overflowChannel?: FeedChannel } = { ended: false };
-  let onEnd = (): void => {
-    startup.ended = true;
+  const startup: { failure?: { channel: FeedChannel; upstream: 'ended' | 'replay_buffer_full' } } =
+    {};
+  let onEnd = (channel: FeedChannel): void => {
+    startup.failure ??= { channel, upstream: 'ended' };
   };
   let enqueue = (frame: Uint8Array, channel: FeedChannel): void => {
-    if (startup.ended || startup.overflowChannel !== undefined) return;
-    if (!bufferFrame(frame)) startup.overflowChannel = channel;
+    if (startup.failure !== undefined) return;
+    if (!bufferFrame(frame)) startup.failure = { channel, upstream: 'replay_buffer_full' };
   };
 
   async function openChannel(
@@ -175,7 +176,7 @@ export async function openSystemFeedStream(params: {
           const encoded = encoder.encode(`data: ${JSON.stringify(event)}\n\n`);
           if (encoded.byteLength <= MAX_SYSTEM_FEED_EVENT_BYTES) enqueue(encoded, channel);
         },
-        onEnd: () => onEnd(),
+        onEnd: () => onEnd(channel),
       });
     } catch {
       return { kind: 'rejected' };
@@ -195,10 +196,8 @@ export async function openSystemFeedStream(params: {
       ? { channel: 'events', upstream: events.kind }
       : sandbox.kind !== 'open'
         ? { channel: 'sandbox', upstream: sandbox.kind }
-        : startup.overflowChannel !== undefined
-          ? { channel: startup.overflowChannel, upstream: 'replay_buffer_full' }
-          : null;
-  if (failedOpen !== null) {
+        : startup.failure;
+  if (failedOpen !== undefined) {
     closeSockets();
     const liveRuntimeUnavailable = events.kind === 'stopped';
     const outcome = liveRuntimeUnavailable
@@ -257,12 +256,10 @@ export async function openSystemFeedStream(params: {
         };
         enqueue = send;
         drainReplay(controller);
-        if (startup.ended) onEnd();
-        else
-          heartbeat = setInterval(
-            () => send(encoder.encode(': heartbeat\n\n')),
-            HEARTBEAT_INTERVAL_MS
-          );
+        heartbeat = setInterval(
+          () => send(encoder.encode(': heartbeat\n\n')),
+          HEARTBEAT_INTERVAL_MS
+        );
       },
       pull(controller) {
         drainReplay(controller);

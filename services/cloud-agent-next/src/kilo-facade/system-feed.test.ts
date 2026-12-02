@@ -271,6 +271,49 @@ describe('openSystemFeedStream', () => {
     expect(events.socket.close).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ['events', 'close', 101],
+    ['events', 'error', 101],
+    ['sandbox', 'close', 101],
+    ['sandbox', 'error', 101],
+    ['sandbox', 'close', 404],
+  ] as const)(
+    'classifies a startup %s socket %s while the sibling upgrade to HTTP %d is pending',
+    async (channel, notification, siblingStatus) => {
+      const log = vi.spyOn(logger, 'withFields');
+      const first = socketDouble();
+      const sibling = socketDouble();
+      const accepted = Promise.withResolvers<void>();
+      const siblingOpening = Promise.withResolvers<Response>();
+      first.socket.accept.mockImplementation(accepted.resolve);
+      const opening = openFeed(source =>
+        source === channel ? first.upgrade : siblingOpening.promise
+      );
+
+      await accepted.promise;
+      first.socket.dispatchEvent(new Event(notification));
+      siblingOpening.resolve(
+        siblingStatus === 101 ? sibling.upgrade : new Response(null, { status: siblingStatus })
+      );
+      const response = await opening;
+
+      const error =
+        siblingStatus === 404 ? 'KILO_LIVE_RUNTIME_UNAVAILABLE' : 'KILO_SESSION_READ_RETRYABLE';
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe('1');
+      expect(response.headers.get('content-type')).toBe('application/json');
+      await expect(response.json()).resolves.toMatchObject({ error });
+      expect(first.socket.close).toHaveBeenCalledOnce();
+      expect(sibling.socket.close).toHaveBeenCalledTimes(siblingStatus === 101 ? 1 : 0);
+      expect(log).toHaveBeenCalledExactlyOnceWith({
+        event: 'system_feed_start',
+        outcome: error,
+        channel: siblingStatus === 404 ? 'events' : channel,
+        upstream: siblingStatus === 404 ? 'stopped' : 'ended',
+      });
+    }
+  );
+
   it('returns retryable JSON and closes both sockets when startup replay exceeds its bound', async () => {
     const log = vi.spyOn(logger, 'withFields');
     const events = socketDouble();

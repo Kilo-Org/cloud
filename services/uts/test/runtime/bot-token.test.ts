@@ -174,6 +174,28 @@ describe('the bot-token mint', () => {
     expect(claims).not.toHaveProperty('act');
   });
 
+  it('mints for a per-organization product bot account the policy names exactly', async () => {
+    const account = `bot-webhook-${ORG}`;
+    const store = recordingStore();
+    const response = await handleBotTokenRequest(
+      mintRequest(
+        { account, audience: 'kilo-gateway', scope: KILO_GATEWAY_INFERENCE_SCOPE },
+        await stsToken(WORKLOAD)
+      ),
+      deps({
+        mint: {
+          status: 'on',
+          policies: [{ ...policy, account }],
+          store: store.access,
+        },
+      })
+    );
+    expect(response.status).toBe(200);
+    const body = BotTokenResponseSchema.parse(await response.json());
+    expect(UtsAccessTokenClaimsSchema.parse(decodeJwt(body.access_token)).sub).toBe(account);
+    expect(store.calls.map(call => call.accountId)).toEqual([account]);
+  });
+
   it('serves the two Benchmark bot-only catalog policies but no inference', async () => {
     const benchmark = 'auto-routing-benchmark';
     const account = 'bot-internal-benchmark';

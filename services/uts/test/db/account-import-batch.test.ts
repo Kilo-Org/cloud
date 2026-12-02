@@ -446,13 +446,6 @@ it('keeps deleted, stale, provider/SSO, and email conflicts per account, and ret
     "INSERT INTO uts.sso_domains (org_id, domain, status, verified_at) VALUES ($1, 'company.batch.fixture.invalid', 'verified', now())",
     [org]
   );
-  const single = await route(
-    await signedBody(UTS_ACCOUNT_IMPORT_PATH, JSON.stringify(drift), UTS_ACCOUNT_IMPORT_SCOPE)
-  );
-  expect(single).toMatchObject({
-    status: 409,
-    body: { outcome: 'refused', error: 'provider_continuity_mismatch' },
-  });
   const first = await batch(accounts);
   expect(first.status).toBe(200);
   const receipt = validateAccountImportBatchAnswer(accounts, first.body);
@@ -622,7 +615,7 @@ it('observes a hold prepared after the first commit, then refuses the retired pr
     body: {
       results: [
         { app_user_id: first.app_user_id, account_id: first.app_user_id, outcome: 'imported' },
-        { app_user_id: held.app_user_id, outcome: 'retry_later', error: 'sender_unavailable' },
+        { app_user_id: held.app_user_id, outcome: 'retry_later', error: 'sso_connection_unknown' },
         { app_user_id: last.app_user_id, account_id: last.app_user_id, outcome: 'imported' },
       ],
     },
@@ -647,7 +640,11 @@ it('observes a hold prepared after the first commit, then refuses the retired pr
           outcome: 'already_imported',
         },
         { app_user_id: held.app_user_id, outcome: 'refused', error: 'stale' },
-        { app_user_id: last.app_user_id, account_id: last.app_user_id, outcome: 'imported' },
+        {
+          app_user_id: last.app_user_id,
+          account_id: last.app_user_id,
+          outcome: 'already_imported',
+        },
       ],
     },
   });

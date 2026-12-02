@@ -85,7 +85,7 @@ export async function handleAccountImportBatch(
           results.push({
             app_user_id: account.app_user_id,
             outcome: 'retry_later',
-            error: 'sender_unavailable',
+            error: 'sso_connection_unknown',
           });
           continue;
         }

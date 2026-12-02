@@ -174,9 +174,7 @@ export async function runUtsBulkImport(
         const settlement: UtsImportSettlement =
           reason === 'account_missing' || reason === 'account_deleted'
             ? { status: 'deleted', reason }
-            : reason === 'account_deletion_in_progress' ||
-                isDeferredUtsImportSource(reason) ||
-                reason === 'sso_policy_misconfigured'
+            : reason === 'account_deletion_in_progress' || isDeferredUtsImportSource(reason)
               ? { status: 'pending', reason, retryMs: backoff(claim) }
               : { status: 'refused', reason };
         decisions.push({ claim, settlement });

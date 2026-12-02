@@ -7,9 +7,7 @@ import { load } from 'js-yaml';
 
 const root = new URL('..', import.meta.url);
 const workflowPath = fileURLToPath(new URL('.github/workflows/sync-pages-secrets.yml', root));
-const deployWorkersPath = fileURLToPath(
-  new URL('.github/workflows/deploy-workers.yml', root)
-);
+const deployWorkersPath = fileURLToPath(new URL('.github/workflows/deploy-workers.yml', root));
 const workflow = load(readFileSync(workflowPath, 'utf8'));
 
 test('the sync is a dispatch-only workflow, never a deploy', () => {

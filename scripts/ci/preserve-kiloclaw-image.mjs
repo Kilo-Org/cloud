@@ -51,9 +51,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       headers: { authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(15_000),
     });
-    if (!response.ok) throw new Error(`Could not read KiloClaw deployment: HTTP ${response.status}`);
+    if (!response.ok)
+      throw new Error(`Could not read KiloClaw deployment: HTTP ${response.status}`);
     const body = await response.json().catch(() => null);
-    if (body?.success !== true) throw new Error('Could not verify the KiloClaw deployment response');
+    if (body?.success !== true)
+      throw new Error('Could not verify the KiloClaw deployment response');
     return body.result;
   });
   writeFileSync(file, `${JSON.stringify(updated, null, 2)}\n`);

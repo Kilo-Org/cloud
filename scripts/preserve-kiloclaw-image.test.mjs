@@ -46,7 +46,9 @@ test('a mutable tag, missing digest, or non-plain setting blocks the deploy', as
     [1, null],
     [2, { name: 'OPENCLAW_VERSION', type: 'secret_text', text: image.OPENCLAW_VERSION }],
   ]) {
-    const bindings = imageBindings.map((entry, current) => (current === index ? replacement : entry));
+    const bindings = imageBindings.map((entry, current) =>
+      current === index ? replacement : entry
+    );
     await assert.rejects(
       preserveKiloClawImage(config, readDeployment(serving, bindings)),
       new RegExp(imageBindings[index].name)

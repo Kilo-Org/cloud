@@ -4676,7 +4676,9 @@ test('production manual-only Workers stay out of automatic and staging deploymen
 test('KiloClaw production manual deploys require the serving image before deciding the bundle', () => {
   for (const job of ['deploy-manual', 'deploy-manual-sts']) {
     const { steps } = workers.jobs[job];
-    const preserve = steps.findIndex(step => step.run === 'node scripts/ci/preserve-kiloclaw-image.mjs');
+    const preserve = steps.findIndex(
+      step => step.run === 'node scripts/ci/preserve-kiloclaw-image.mjs'
+    );
     const bundle = steps.findIndex(step => step.id === 'bundle');
     assert.ok(preserve >= 0 && preserve < bundle, `${job} preserves the image before hashing`);
     assert.equal(steps[preserve]['continue-on-error'], undefined);

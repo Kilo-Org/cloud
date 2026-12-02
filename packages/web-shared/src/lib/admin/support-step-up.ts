@@ -39,9 +39,8 @@ function refuse(actionClass: SupportActionClass): never {
 }
 
 /**
- * The request's credential as a support step-up names it. A UTS browser session carries no staff
- * authority until design 5.12 is built for it, so it is refused by name, as `admitStaff` refuses
- * it, whatever `ADMIN_STEP_UP_ENABLED` says. It is never passed on as another credential.
+ * The legacy support proof path cannot verify UTS staff authority. Federated
+ * requests must first pass shared staff admission, not be recast as NextAuth.
  */
 export function supportStepUpCredential(
   credential: PrivilegedCredentialKind | undefined

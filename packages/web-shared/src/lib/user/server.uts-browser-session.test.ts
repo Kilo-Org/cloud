@@ -486,7 +486,9 @@ describe('staff authority', () => {
     expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 
-  test('tRPC staff admission refuses a UTS session by name', async () => {
+  test('tRPC staff admission refuses an unscoped UTS session with federation enabled', async () => {
+    process.env.UTS_STAFF_FEDERATION_ENABLED = 'true';
+    mockStaffNetworkClientAddress.mockReturnValue('192.0.2.4');
     const admin = await insertTestUser({ is_admin: true });
     const cookie = await signInThroughUts(admin);
     requestWith(cookie);
@@ -501,6 +503,7 @@ describe('staff authority', () => {
       credential: ctx.credential,
       webSessionId: ctx.webSessionId,
       webSessionPepper: ctx.webSessionPepper,
+      checkStaffGrant: ctx.checkStaffGrant,
       headers: new Headers(),
       surface: 'trpc',
       route: 'admin.x',
@@ -509,6 +512,7 @@ describe('staff authority', () => {
       proof: { kind: 'bootstrap' },
     });
     expect(admitted).toEqual({ ok: false, refusal: { kind: 'uts_session' } });
+    expect(uts.calls.some(call => call.path === UTS_BROWSER_STAFF_GRANT_PATH)).toBe(false);
   });
 
   test('scoped staff admission checks the operation target and claims the proof once', async () => {

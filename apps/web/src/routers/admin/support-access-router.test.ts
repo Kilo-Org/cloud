@@ -640,19 +640,25 @@ describe('support write step-up', () => {
         });
       };
       try {
-        const pending = await (await callerFor(requester)).admin.supportAccess.request({
+        const pending = await (
+          await callerFor(requester)
+        ).admin.supportAccess.request({
           organizationId: organization.id,
           actionClass: 'support_write',
           reason: 'fixing a broken organization setting',
         });
         expect(pending.status).toBe('pending');
 
-        const approved = await (await callerFor(approver)).admin.supportAccess.approve({
+        const approved = await (
+          await callerFor(approver)
+        ).admin.supportAccess.approve({
           grantId: pending.id,
         });
         expect(approved.status).toBe('active');
 
-        const emergency = await (await callerFor(superadmin)).admin.supportAccess.emergencyIssue({
+        const emergency = await (
+          await callerFor(superadmin)
+        ).admin.supportAccess.emergencyIssue({
           organizationId: organization.id,
           reason: 'production incident mitigation',
         });

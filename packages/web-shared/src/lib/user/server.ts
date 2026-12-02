@@ -312,7 +312,7 @@ async function resolveUtsBrowserSession(
       auth: {
         ...auth,
         browserSessionFamily: 'uts',
-        ...(auth.user.is_admin && isUtsStaffFederationEnabled()
+        ...(scopedCredential !== undefined && auth.user.is_admin && isUtsStaffFederationEnabled()
           ? { checkStaffGrant: bff.staffGrantCheck(setup, handle, session) }
           : {}),
       },

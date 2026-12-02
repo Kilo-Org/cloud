@@ -28,7 +28,11 @@ type LinkedomModule = {
   parseHTML: (html: string) => { window: Record<string, any>; document: Document };
 };
 
-let mockSession: { status: string; data: { isAdmin: boolean } | null; family?: 'uts' | 'nextauth' } = {
+let mockSession: {
+  status: string;
+  data: { isAdmin: boolean } | null;
+  family?: 'uts' | 'nextauth';
+} = {
   status: 'loading',
   data: null,
 };

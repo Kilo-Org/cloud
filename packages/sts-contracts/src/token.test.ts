@@ -47,7 +47,9 @@ import {
   STS_SECURITY_AUTO_ANALYSIS_REMEDIATION_CALLBACK,
   STS_SECURITY_SYNC_DISMISS_FINDING,
   STS_SECURITY_SYNC_MANUAL_SYNC,
+  STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+  STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
   STS_SESSION_SYNC_INTERNAL_CALL,
   STS_USAGE_PUBLISH,
   STS_USAGE_RECORD,
@@ -470,6 +472,12 @@ describe('STS scope registry', () => {
       'session-ingest:session-access.invalidate',
       'session-ingest',
       STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+    ],
+    ['session-ingest:active-sessions.read', 'session-ingest', STS_SESSION_INGEST_ACTIVE_SESSIONS_READ],
+    [
+      'session-ingest:session-rename.notify',
+      'session-ingest',
+      STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
     ],
     [
       'security-auto-analysis:internal.call',

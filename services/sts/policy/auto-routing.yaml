@@ -26,4 +26,5 @@ audiences:
 scopes:
   - web:usage.classifier.record
   - auto-routing-benchmark:routing-tables.read
+  - auto-routing-benchmark:client-eval.execute
   - ai-gateway:auto-routing.denied-models.read

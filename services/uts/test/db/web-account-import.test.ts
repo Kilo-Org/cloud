@@ -47,6 +47,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     endpoints: UTS_ENDPOINTS.production,
     jurisdiction: 'eu',
     relyingParty: { rpId: 'app.kilo.ai', origins: ['https://app.kilo.ai'] },
+    extensionReleaseClient: false,
     managerBaseUrl: null,
     loginRotation: { status: 'off' },
   };

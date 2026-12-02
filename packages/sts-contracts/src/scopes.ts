@@ -499,6 +499,12 @@ export const STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ = {
   scope: 'auto-routing-benchmark:routing-tables.read',
 } as const;
 
+/** Auto Routing forwards an authenticated client's evaluation request to the benchmark Worker. */
+export const STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL = {
+  audience: 'auto-routing-benchmark',
+  scope: 'auto-routing-benchmark:client-eval.execute',
+} as const;
+
 /** The web app reads the Auto Routing Benchmark's admin routes. Only the `web` workload may send it. */
 export const STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ = {
   audience: 'auto-routing-benchmark',
@@ -890,6 +896,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ.scope,
       STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE.scope,
       STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE.scope,
+      STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL.scope,
     ],
   },
   'cloud-agent-next': {

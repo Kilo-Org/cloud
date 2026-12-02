@@ -16,6 +16,11 @@ import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client
 import { closeCloudAgentOrgStreams } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { lockOrganizationMembershipMutation } from '@kilocode/web-shared/lib/organizations/organizations';
+import {
+  enqueueUserAuthorities,
+  membershipAuthorityEvent,
+  userAuthorityActor,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
 export async function removeUserFromOrganization(
   organizationId: Organization['id'],
@@ -125,6 +130,14 @@ export async function removeUserFromOrganization(
             .where(eq(external_side_effect_outbox.invitation_id, invitation.id));
         }
       }
+      await enqueueUserAuthorities(tx, [
+        membershipAuthorityEvent(
+          userId,
+          organizationId,
+          null,
+          userAuthorityActor(removedBy, 'membership-removed')
+        ),
+      ]);
     }
 
     return result;

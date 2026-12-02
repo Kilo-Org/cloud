@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
   STS_AUTO_ROUTING_ADMIN_READ,
   STS_AUTO_ROUTING_ADMIN_WRITE,
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ,
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE,
   STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE,
+  STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
   STS_AUTO_ROUTING_DECIDE,
-  STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
   STS_BOUNCER_DECIDE,
   STS_BOUNCER_SIGNUP_DECIDE,
   STS_BOUNCER_SIGNUP_HISTORY,
@@ -330,6 +331,7 @@ describe('STS scope registry', () => {
           'auto-routing-benchmark:admin.read',
           'auto-routing-benchmark:admin.write',
           'auto-routing-benchmark:case-inference',
+          'auto-routing-benchmark:client-eval.execute',
         ],
       },
       'cloud-agent-next': {
@@ -491,11 +493,6 @@ describe('STS scope registry', () => {
     ['auto-routing:admin.write', 'auto-routing', STS_AUTO_ROUTING_ADMIN_WRITE],
     ['auto-routing:decide', 'auto-routing', STS_AUTO_ROUTING_DECIDE],
     [
-      'ai-gateway:auto-routing.denied-models.read',
-      'ai-gateway',
-      STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
-    ],
-    [
       'auto-routing-benchmark:routing-tables.read',
       'auto-routing-benchmark',
       STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
@@ -514,6 +511,16 @@ describe('STS scope registry', () => {
       'auto-routing-benchmark:case-inference',
       'auto-routing-benchmark',
       STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE,
+    ],
+    [
+      'ai-gateway:auto-routing.denied-models.read',
+      'ai-gateway',
+      STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
+    ],
+    [
+      'auto-routing-benchmark:client-eval.execute',
+      'auto-routing-benchmark',
+      STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
     ],
     ['web:mcp-catalog-token.mint', 'web', STS_WEB_MCP_CATALOG_TOKEN_MINT],
     ['web:bot-token.watch.mint', 'web', STS_WEB_WATCH_BOT_TOKEN_MINT],

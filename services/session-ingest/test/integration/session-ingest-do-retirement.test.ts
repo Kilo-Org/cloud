@@ -185,7 +185,7 @@ async function withRelayFixture(
   run: (fixture: {
     emit(id: string, label: string, parent?: string, event?: string, body?: string): Promise<void>;
     viewer: WebSocket;
-    replayApproval(): Promise<string>;
+    replayApproval(body?: string): Promise<{ approval: unknown; next: string }>;
     received: string[];
     done: Promise<void>;
     close: Promise<number>;
@@ -235,22 +235,33 @@ async function withRelayFixture(
     ) =>
       relay.webSocketMessage(
         cli[1],
-        JSON.stringify({ type: 'event', sessionId, parentSessionId, event, data: { id, body } })
+        JSON.stringify({
+          type: 'event',
+          sessionId,
+          parentSessionId,
+          event,
+          data:
+            event === 'permission.asked'
+              ? { id, permission: 'edit', patterns: [body ?? 'file.ts'], metadata: {}, always: [] }
+              : { id, body },
+        })
       );
     let subscribed = true;
+    let pendingApproval: string | undefined;
     cli[0].addEventListener('message', event => {
       const payload = JSON.parse(String(event.data));
       if (payload.sessionId !== 'alpha') return;
       if (payload.type === 'unsubscribe') subscribed = false;
       if (payload.type !== 'subscribe' || subscribed) return;
       subscribed = true;
-      state.waitUntil(emit('alpha', 'approval', undefined, 'permission.asked'));
+      state.waitUntil(emit('alpha', 'approval', undefined, 'permission.asked', pendingApproval));
     });
     try {
       await run({
         emit,
         viewer: web[1],
-        async replayApproval() {
+        async replayApproval(body) {
+          pendingApproval = body;
           await getSessionAccessCacheDO(env, { kiloUserId }).putValidated({
             sessionId: 'alpha',
             organizationId: null,
@@ -265,17 +276,21 @@ async function withRelayFixture(
             kiloUserId,
           });
           replacement[0].accept();
-          const replay = Promise.withResolvers<string>();
+          const replay = Promise.withResolvers<unknown>();
+          const next = Promise.withResolvers<string>();
           replacement[0].addEventListener('message', event => {
             const payload = JSON.parse(String(event.data));
-            if (payload.event === 'permission.asked') replay.resolve(payload.data.id);
+            if (payload.event === 'permission.asked') replay.resolve(payload.data);
+            if (payload.event === 'message.updated') next.resolve(payload.data.id);
           });
           try {
             await relay.webSocketMessage(
               replacement[1],
               JSON.stringify({ type: 'subscribe', sessionId: 'alpha' })
             );
-            return await replay.promise;
+            const approval = await replay.promise;
+            await emit('alpha', 'next');
+            return { approval, next: await next.promise };
           } finally {
             replacement[0].close();
           }
@@ -320,7 +335,7 @@ it('requests viewer resync when the retirement lookup fails', async () => {
   });
 });
 
-it('replays a pending approval after overflow forces the viewer to reconnect', async () => {
+it('replays an oversized pending approval as a non-actionable notice without disconnecting again', async () => {
   const held = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   fence.mockImplementationOnce(async (_db, _owner, _ids, send) => {
@@ -329,7 +344,8 @@ it('replays a pending approval after overflow forces the viewer to reconnect', a
     send(new Set());
   });
   await withRelayFixture(true, async ({ emit, received, close, replayApproval }) => {
-    const first = emit('alpha', 'approval', undefined, 'permission.asked');
+    const scope = 'é'.repeat(1024 * 1024);
+    const first = emit('alpha', 'approval', undefined, 'permission.asked', scope);
     await Promise.race([
       held.promise,
       first.then(() => {
@@ -345,7 +361,8 @@ it('replays a pending approval after overflow forces the viewer to reconnect', a
       await first;
     }
     expect(received).toEqual([]);
-    expect(await replayApproval()).toBe('approval');
+    const replayed = await replayApproval(scope);
+    expect(replayed).toEqual({ approval: { id: 'approval' }, next: 'next' });
   });
 });
 
@@ -375,11 +392,12 @@ it('fits a large ASCII frame and accounts for the actual UTF-8 size of the batch
   });
 });
 
-it('requests resync when a multibyte frame exceeds the byte limit', async () => {
-  await withRelayFixture(true, async ({ emit, received, close }) => {
+it('skips a permanently oversized non-approval frame without disconnecting', async () => {
+  await withRelayFixture(true, async ({ emit, received, done }) => {
     await emit('alpha', 'undelivered', undefined, 'message.updated', 'é'.repeat(1024 * 1024));
-    expect(await close).toBe(1012);
-    expect(received).toEqual([]);
+    await emit('alpha', 'done');
+    await done;
+    expect(received).toEqual(['done']);
   });
 });
 

@@ -33,6 +33,7 @@ import {
 type CliRelayFrame = Extract<CLIOutboundMessage, { type: 'event' }>;
 const MAX_RELAY_BATCH_FRAMES = 64;
 const MAX_RELAY_BATCH_BYTES = 2 * 1024 * 1024;
+const oversizedApprovalIdentity = z.object({ id: z.string().min(1).max(256) });
 const RELAY_BATCH_DELAY_MS = 5;
 type CliRelayBatch = {
   frames: CliRelayFrame[];
@@ -1182,13 +1183,25 @@ export class UserConnectionDO extends DurableObject<Env> {
       this.resyncCliViewers();
       return;
     }
+    let wireBytes = binaryByteCount ?? Buffer.byteLength(raw);
+    if (wireBytes > MAX_RELAY_BATCH_BYTES) {
+      if (frame.event !== 'permission.asked') return;
+      const identity = oversizedApprovalIdentity.safeParse(frame.data);
+      if (!identity.success) return;
+      // Identity-only requests surface the unreadable-permission notice without
+      // making any part of the incomplete scope actionable.
+      frame = { ...frame, data: identity.data };
+      // JSON may escape any UTF-16 code unit as six ASCII bytes.
+      wireBytes =
+        128 + 6 * (sessionId.length + (parentSessionId?.length ?? 0) + identity.data.id.length);
+      if (wireBytes > 4096) return;
+    }
     const relay: CliRelay = this.cliRelay ?? { generation: 0 };
     const batch = (relay.pending ??= {
       frames: [],
       wireBytes: 0,
       done: Promise.withResolvers<void>(),
     });
-    const wireBytes = binaryByteCount ?? Buffer.byteLength(raw);
     if (
       batch.frames.length >= MAX_RELAY_BATCH_FRAMES ||
       batch.wireBytes + wireBytes > MAX_RELAY_BATCH_BYTES

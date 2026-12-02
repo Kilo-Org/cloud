@@ -45,6 +45,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
       KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'false',
       BENCHMARK_ROUTING_TABLES_SENDER_AUTH: 'sts',
       BENCHMARK_CLIENT_EVAL_SENDER_AUTH: 'sts',
+      AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH: 'legacy',
     },
   },
   'auto-routing-benchmark': {

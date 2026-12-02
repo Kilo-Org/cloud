@@ -1825,7 +1825,6 @@ test('test-scripts starts only for the inputs its two step groups read', () => {
   ).scripts;
   for (const suite of [
     'test:web-rewrites',
-    'test:web-env',
     'test:dev-local',
     'test:oxlint-plugins',
     'test:mobile-artifacts',
@@ -2415,7 +2414,7 @@ test('a changes-only run checks the packages the detector selects, readers inclu
   ]);
 });
 
-// apps/web and scripts/web-env are root programs, and step 1 builds trpc: a
+// apps/web is a root program, and step 1 builds trpc: a
 // selection that names only those adds no workspace run.
 test('a changes-only run skips the workspace check when the root programs cover it', t => {
   const result = runTypecheck(t, {
@@ -2539,7 +2538,6 @@ test('the web group checks its programs when the selection names them', t => {
   assert.equal(result.status, 0);
   assert.deepEqual(result.commands, [
     'tsgo --noEmit -p apps/web/tsconfig.json --incremental false',
-    'tsgo --noEmit -p scripts/web-env/tsconfig.json',
     'tsgo --noEmit -p dev/tsconfig.json',
     'pnpm --filter @kilocode/storybook run typecheck',
   ]);

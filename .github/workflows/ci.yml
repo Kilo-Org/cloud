@@ -451,9 +451,8 @@ jobs:
               - '.npmrc'
       # The script chain behind `pnpm run test:scripts`. Every entry below comes
       # from what a suite in that chain imports or reads: scripts/** for the
-      # web-env, mobile-artifacts, mobile-sbom, kilo-app-release,
-      # kilo-mcp-release and kilo-extension-release suites; dev/** for
-      # dev-local; tools/oxlint/** for the plugin suite. The rewrites suite also
+      # mobile-artifacts, mobile-sbom, kilo-app-release, kilo-mcp-release and
+      # kilo-extension-release suites; dev/** for dev-local; tools/oxlint/** for
       # enumerates the route directories of both apps, the dev-local suites read
       # the mobile design-gate sources and the mobile route files (the coverage
       # map needs a row per route), the web env example, the auto-routing and

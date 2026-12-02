@@ -14,15 +14,7 @@ Both flags default to disabled; only the exact string `true` enables them.
 | `ENKRYPT_PUBLICATION_ENABLED` | Allows stored scores in public catalog/statistics responses. Does not enable ingestion. |
 | `ENKRYPT_API_KEY` | Server-side authentication for the public leaderboard endpoint. Never include its value in reports or logs. |
 
-An operator must use the shared environment workflow in [DEVELOPMENT.md](../DEVELOPMENT.md). For staging only:
-
-```sh
-pnpm web:env set ENKRYPT_API_KEY --only staging
-pnpm web:env set ENKRYPT_SYNC_ENABLED --only staging
-pnpm web:env set ENKRYPT_PUBLICATION_ENABLED --only staging
-```
-
-These commands are user-run. Verify database isolation, apply the single consolidated Enkrypt migration, and run the protected catalog bootstrap before the first score sync. Keep publication disabled until redistribution is approved. Redeploy the intended environment after changing a key or flag; existing instances retain their previous configuration.
+An operator sets `ENKRYPT_API_KEY`, `ENKRYPT_SYNC_ENABLED` and `ENKRYPT_PUBLICATION_ENABLED` on the `kilocode-app` staging environment. Verify database isolation, apply the single consolidated Enkrypt migration, and run the protected catalog bootstrap before the first score sync. Keep publication disabled until redistribution is approved. Redeploy the intended environment after changing a key or flag; existing instances retain their previous configuration.
 
 To stop ingestion, disable `ENKRYPT_SYNC_ENABLED` and redeploy. To suppress already-stored scores independently, disable `ENKRYPT_PUBLICATION_ENABLED` across serving deployments. Suppression does not delete snapshots or recall responses already delivered to clients.
 

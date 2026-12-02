@@ -77,14 +77,17 @@ async function afterPublish(
 const SidSchema = z.uuid();
 const OrgSchema = z.uuid();
 
-const InheritedMembershipSchema = z.string().transform((value, context): unknown => {
-  try {
-    return JSON.parse(value);
-  } catch {
-    context.addIssue({ code: 'custom', message: 'invalid inherited membership' });
-    return z.NEVER;
-  }
-}).pipe(BrowserInheritedMembershipSchema);
+const InheritedMembershipSchema = z
+  .string()
+  .transform((value, context): unknown => {
+    try {
+      return JSON.parse(value);
+    } catch {
+      context.addIssue({ code: 'custom', message: 'invalid inherited membership' });
+      return z.NEVER;
+    }
+  })
+  .pipe(BrowserInheritedMembershipSchema);
 const inheritedMembershipScopes = new Set<string>([
   ...BFF_ORG_RESOURCE_SCOPES,
   ...BFF_ATTRIBUTION_RESOURCE_SCOPES,
@@ -147,11 +150,16 @@ async function mintSessionToken(
   let inheritedMembership: BrowserInheritedMembership | undefined;
   const membershipParam = params.one(UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM);
   if (membershipParam.status !== 'absent') {
-    const parsed = membershipParam.status === 'present'
-      ? InheritedMembershipSchema.safeParse(membershipParam.value)
-      : null;
+    const parsed =
+      membershipParam.status === 'present'
+        ? InheritedMembershipSchema.safeParse(membershipParam.value)
+        : null;
     if (!parsed?.success || orgId === null || !inheritedMembershipScopes.has(scope.data)) {
-      return oauthError('invalid_request', 400, 'inherited membership needs an organization resource scope');
+      return oauthError(
+        'invalid_request',
+        400,
+        'inherited membership needs an organization resource scope'
+      );
     }
     inheritedMembership = parsed.data;
   }

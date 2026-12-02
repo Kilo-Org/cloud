@@ -353,7 +353,9 @@ async function resolveUtsBrowserSession(
       const auth = authError(403, `Access denied (${sso.reason})`, '?', {
         authorizationRefused: true,
       });
-      return refused(sso.reason === 'sso_required' ? { ...auth, browserSessionSsoRequired: true } : auth);
+      return refused(
+        sso.reason === 'sso_required' ? { ...auth, browserSessionSsoRequired: true } : auth
+      );
     }
     const auth = await validateUserAuthorization({
       kiloUserId: user.id,

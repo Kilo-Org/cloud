@@ -301,7 +301,9 @@ export function identityStoreWebSessions(store: IdentityStore): WebSessionStore 
         input.inheritedMembership === undefined
           ? 'SELECT *, now() AS mint_time FROM uts.mint_web_session_token($1, $2, $3, $4, $5, $6, $7, $8)'
           : 'SELECT *, now() AS mint_time FROM uts.mint_web_session_token($1, $2, $3, $4, $5, $6, $7, $8, $9)',
-        input.inheritedMembership === undefined ? values : [...values, input.inheritedMembership.role],
+        input.inheritedMembership === undefined
+          ? values
+          : [...values, input.inheritedMembership.role],
         MintRowSchema
       );
       if (row.outcome !== 'issued') return { outcome: row.outcome };

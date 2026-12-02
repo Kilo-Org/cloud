@@ -50,12 +50,14 @@ function claimsOf(token: string) {
   }
 }
 
-export async function mintBrowserResourceToken(input: AccountTokenTarget & {
-  user: { id: string };
-  /** The account's authenticated browser session; the minted token must name it in `sid`. */
-  webSessionId: string | undefined;
-  cookieHeader: string | null;
-}): Promise<BrowserResourceTokenMint> {
+export async function mintBrowserResourceToken(
+  input: AccountTokenTarget & {
+    user: { id: string };
+    /** The account's authenticated browser session; the minted token must name it in `sid`. */
+    webSessionId: string | undefined;
+    cookieHeader: string | null;
+  }
+): Promise<BrowserResourceTokenMint> {
   const { user, webSessionId, cookieHeader, ...target } = input;
   // `existing`: a live session can be served while new browser sign-in issuance is off.
   const setup = browserSessionSetup(undefined, undefined, 'existing');

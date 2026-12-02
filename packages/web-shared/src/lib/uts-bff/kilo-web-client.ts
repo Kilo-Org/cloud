@@ -353,7 +353,9 @@ export function createKiloWebClient(config: {
         ...(target.org === undefined ? {} : { org: target.org }),
         ...(target.inheritedMembership === undefined
           ? {}
-          : { [UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM]: JSON.stringify(target.inheritedMembership) }),
+          : {
+              [UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM]: JSON.stringify(target.inheritedMembership),
+            }),
       },
       BrowserMintResponseSchema,
       undefined,

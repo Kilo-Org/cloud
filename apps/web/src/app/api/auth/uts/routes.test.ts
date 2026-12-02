@@ -11,7 +11,12 @@ jest.mock('@/lib/user/next-auth-options', () => ({
 }));
 
 import { createHash } from 'node:crypto';
-import { organization_audit_logs, organization_memberships, organizations } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  organization_audit_logs,
+  organization_memberships,
+  organizations,
+} from '@kilocode/db/schema';
 import { UTS_BROWSER_SESSION_TOKEN_PATH } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { eq } from 'drizzle-orm';
@@ -809,50 +814,83 @@ describe('organization resource mint with inherited membership', () => {
     else process.env.ORG_RESOURCE_TOKEN_ISSUER = originalIssuer;
   });
 
-  async function fixture(amr: string[]) {
-    const user = await insertTestUser();
-    const [parent] = await db.insert(organizations).values({
-      name: 'Parent', sso_domain: `org-${crypto.randomUUID()}.example.test`, require_seats: false,
-    }).returning();
-    const [child] = await db.insert(organizations).values({
-      name: 'Child', parent_organization_id: parent.id, require_seats: false,
-    }).returning();
-    await db.insert(organization_memberships).values({
-      organization_id: parent.id, kilo_user_id: user.id, role: 'owner',
-    });
+  async function fixture(amr: string[], accountDomainMatchesParent = false) {
+    const domain = `org-${crypto.randomUUID()}.example.test`;
+    const user = await insertTestUser(
+      accountDomainMatchesParent ? { google_user_email: `account@${domain}` } : {}
+    );
     const { cookie } = await signIn(user.id, { amr });
+    const [parent] = await db
+      .insert(organizations)
+      .values({
+        name: 'Parent',
+        sso_domain: domain,
+        require_seats: false,
+      })
+      .returning();
+    const [child] = await db
+      .insert(organizations)
+      .values({
+        name: 'Child',
+        parent_organization_id: parent.id,
+        require_seats: false,
+      })
+      .returning();
+    await db.insert(organization_memberships).values({
+      organization_id: parent.id,
+      kilo_user_id: user.id,
+      role: 'owner',
+    });
     const post = (authorization?: string) => {
       const headers = new Headers({ origin: APP, cookie });
       if (authorization !== undefined) headers.set('authorization', authorization);
       mockHeaders.mockResolvedValue(headers);
       return mintOrganizationToken(
         new NextRequest(`${APP}/api/organizations/${child.id}/user-tokens`, {
-          method: 'POST', headers, body: JSON.stringify({ scope }),
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ scope }),
         }),
         { params: Promise.resolve({ id: child.id }) }
       );
     };
-    const audit = () => db.select().from(organization_audit_logs).where(eq(organization_audit_logs.organization_id, child.id));
+    const audit = () =>
+      db
+        .select()
+        .from(organization_audit_logs)
+        .where(eq(organization_audit_logs.organization_id, child.id));
     const enableMint = () => {
       const [live] = uts.sessions.values();
       const now = Math.floor(Date.now() / 1000);
       const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
       const claims = {
-        iss: uts.issuer, sub: user.id, sid: live.session_id, jti: crypto.randomUUID(),
-        aud: 'kilo-api', env: 'development', client_id: 'kilo-web', scope, org: child.id,
-        iat: now, exp: now + 600,
+        iss: uts.issuer,
+        sub: user.id,
+        sid: live.session_id,
+        jti: crypto.randomUUID(),
+        aud: 'kilo-api',
+        env: 'development',
+        client_id: 'kilo-web',
+        scope,
+        org: child.id,
+        iat: now,
+        exp: now + 600,
       };
       const token = `${encode({ alg: 'EdDSA', typ: 'at+jwt' })}.${encode(claims)}.fixture`;
       uts.failNext(UTS_BROWSER_SESSION_TOKEN_PATH, 200, {
-        access_token: token, token_type: 'Bearer', expires_in: 600, scope,
+        access_token: token,
+        token_type: 'Bearer',
+        expires_in: 600,
+        scope,
         session_deadline: live.idle_expires_at,
       });
       return token;
     };
-    const mintCalls = () => jest.mocked(globalThis.fetch).mock.calls.filter(
-      ([url]) => url === `${uts.issuer}${UTS_BROWSER_SESSION_TOKEN_PATH}`
-    );
-    return { child, parent, post, audit, enableMint, mintCalls };
+    const mintCalls = () =>
+      jest
+        .mocked(globalThis.fetch)
+        .mock.calls.filter(([url]) => url === `${uts.issuer}${UTS_BROWSER_SESSION_TOKEN_PATH}`);
+    return { user, child, parent, post, audit, enableMint, mintCalls };
   }
 
   test('mints for the child after SSO and refuses the next request after parent removal', async () => {
@@ -860,14 +898,21 @@ describe('organization resource mint with inherited membership', () => {
     const token = enableMint();
     const issued = await post();
     expect(issued.status).toBe(200);
-    expect(await issued.json()).toMatchObject({ token, scope, organizationId: child.id });
+    const { token: returned, ...body } = await issued.json();
+    expect(body).toMatchObject({ scope, organizationId: child.id });
+    expect(returned === token).toBe(true);
     const [[, init]] = mintCalls();
     expect(init?.body).toBeInstanceOf(URLSearchParams);
     if (!(init?.body instanceof URLSearchParams)) throw new Error('expected a form body');
     expect(init.body.get('org')).toBe(child.id);
-    expect(JSON.parse(init.body.get('inherited_membership') ?? 'null')).toEqual({ source: 'inherited', role: 'owner' });
+    expect(JSON.parse(init.body.get('inherited_membership') ?? 'null')).toEqual({
+      source: 'inherited',
+      role: 'owner',
+    });
 
-    await db.delete(organization_memberships).where(eq(organization_memberships.organization_id, parent.id));
+    await db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.organization_id, parent.id));
     const denied = await post();
     expect(denied.status).toBe(404);
     expect(await denied.json()).not.toHaveProperty('token');
@@ -875,11 +920,27 @@ describe('organization resource mint with inherited membership', () => {
     expect(await audit()).toHaveLength(1);
   });
 
-  test('refuses a non-SSO session under the parent policy without calling the issuer', async () => {
-    const { post, mintCalls, audit } = await fixture(['email']);
+  test.each([false, true])(
+    'refuses a non-SSO session under the parent policy (matching account domain: %s)',
+    async accountDomainMatchesParent => {
+      const { post, mintCalls, audit } = await fixture(['email'], accountDomainMatchesParent);
+      const denied = await post();
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).toEqual({ error: 'sso_required' });
+      expect(mintCalls()).toEqual([]);
+      expect(await audit()).toEqual([]);
+    }
+  );
+
+  test('refuses a browser session whose account pepper rotated before the mint', async () => {
+    const { user, post, mintCalls, audit } = await fixture(['sso']);
+    await db
+      .update(kilocode_users)
+      .set({ web_session_pepper: crypto.randomUUID() })
+      .where(eq(kilocode_users.id, user.id));
     const denied = await post();
-    expect(denied.status).toBe(403);
-    expect(await denied.json()).toEqual({ error: 'sso_required' });
+    expect(denied.status).toBe(401);
+    expect(await denied.json()).toEqual({ error: 'uts_session_stale' });
     expect(mintCalls()).toEqual([]);
     expect(await audit()).toEqual([]);
   });
@@ -894,6 +955,8 @@ describe('organization resource mint with inherited membership', () => {
 
     const token = enableMint();
     const allowed = await post();
-    expect(await allowed.json()).toMatchObject({ token, organizationId: child.id });
+    const { token: returned, ...body } = await allowed.json();
+    expect(body).toMatchObject({ organizationId: child.id });
+    expect(returned === token).toBe(true);
   });
 });

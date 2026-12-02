@@ -247,6 +247,17 @@ describe('checkBrowserSession', () => {
     ).resolves.toEqual({ ok: false, status: 401, reason: 'revoked_session' });
   });
 
+  it('reports the signed head time when a refresh returns the same head', async () => {
+    const record = { sub: SUB, sid: SID, issuedAt: nowSeconds() - 10 };
+    const headAt = (nowSeconds() - 2) * 1000;
+    h.feed.headIssuedAt = headAt;
+    await expect(h.verifier.checkBrowserSession(record, h.ctx)).resolves.toEqual({ ok: true });
+
+    await expect(
+      h.verifier.checkBrowserSession(record, { ...h.ctx, requireFreshFeed: true })
+    ).resolves.toEqual({ ok: true, feedHeadAt: headAt });
+  });
+
   it('does not use a warm list when the required refresh fails', async () => {
     const record = { sub: SUB, sid: SID, issuedAt: nowSeconds() - 10 };
     await expect(h.verifier.checkBrowserSession(record, h.ctx)).resolves.toEqual({ ok: true });

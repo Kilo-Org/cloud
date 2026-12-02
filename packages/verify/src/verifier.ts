@@ -190,10 +190,10 @@ export type UtsTokenRecord = BrowserSessionRecord & { kid: string };
 
 /**
  * What a record check answers. `ok: true` only says the feed revokes nothing about the record; it
- * grants nothing. `reason` is for the caller's logs and tests.
+ * grants nothing. A required refresh also reports the verified signed head time in milliseconds.
  */
 export type RecordCheckResult =
-  | { ok: true }
+  | { ok: true; feedHeadAt?: number }
   | {
       ok: false;
       status: 401;
@@ -728,7 +728,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
         return refused('revoked_session');
       }
       if (list.blockedAccounts.has(record.sub)) return refused('account_blocked');
-      return { ok: true };
+      return ctx.requireFreshFeed ? { ok: true, feedHeadAt: read.headAt } : { ok: true };
     } finally {
       handOff(scope, ctx.waitUntil);
     }

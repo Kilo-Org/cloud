@@ -132,7 +132,7 @@ export async function parseRevocationList(
 }
 
 export type FeedRead =
-  | { status: 'ok'; list: RevocationList }
+  | { status: 'ok'; list: RevocationList; headAt: number }
   | { status: 'unavailable'; retryAfterSeconds: number };
 
 export type RevocationFeed = {
@@ -272,7 +272,7 @@ export function createRevocationFeed(
           retryAfterSeconds: retryAfterSeconds(failure?.retryAt ?? now, now),
         };
       }
-      return { status: 'ok', list: copy.list };
+      return { status: 'ok', list: copy.list, headAt: copy.headAt };
     }
   }
 

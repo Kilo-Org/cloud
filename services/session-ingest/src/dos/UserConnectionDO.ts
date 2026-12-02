@@ -2039,17 +2039,18 @@ export class UserConnectionDO extends DurableObject<Env> {
       webConnectionId,
       state: 'pending' as const,
     } satisfies PendingCommandEntry);
-    if (grant) {
-      await this.recheckWebGrant(ws, grant);
-      const current = this.currentWebGrant(ws, grant);
-      if (!current || !this.canSendToWeb(current) || !this.pendingCommands.has(correlationId)) {
-        this.dropUnsentWebCommand(correlationId, pendingCommandKey);
-        return;
-      }
-    }
+    if (grant) await this.recheckWebGrant(ws, grant);
     if (msg.sessionId && this.isSessionDeleted(msg.sessionId)) {
       this.dropUnsentWebCommand(correlationId, pendingCommandKey);
       return;
+    }
+    if (grant) {
+      const current = this.currentWebGrant(ws, grant);
+      if (!current || !this.canSendToWeb(current)) {
+        this.cancelUnsentWebCommand(correlationId, pendingCommandKey);
+        return;
+      }
+      if (!this.pendingCommands.has(correlationId)) return;
     }
     this.scheduleNextAlarm(now);
     this.scheduleDurablePendingAlarm();
@@ -2108,21 +2109,17 @@ export class UserConnectionDO extends DurableObject<Env> {
           state: 'pending' as const,
         } satisfies PendingCommandEntry)
         .then(async () => {
-          if (grant) {
-            await this.recheckWebGrant(ws, grant);
-            const current = this.currentWebGrant(ws, grant);
-            if (
-              !current ||
-              !this.canSendToWeb(current) ||
-              !this.pendingCommands.has(correlationId)
-            ) {
-              this.dropUnsentWebCommand(correlationId, pendingCommandKey);
-              return;
-            }
-          }
+          if (grant) await this.recheckWebGrant(ws, grant);
           if (msg.sessionId && this.isSessionDeleted(msg.sessionId)) {
             this.dropUnsentWebCommand(correlationId, pendingCommandKey);
             return;
+          }
+          if (grant) {
+            const current = this.currentWebGrant(ws, grant);
+            if (!current || !this.canSendToWeb(current)) {
+              this.cancelUnsentWebCommand(correlationId, pendingCommandKey);
+              return;
+            }
           }
           const terminalEntry = this.terminalDuringInitialWrite.get(correlationId);
           if (terminalEntry) {
@@ -2131,6 +2128,7 @@ export class UserConnectionDO extends DurableObject<Env> {
             this.terminalDuringInitialWrite.delete(correlationId);
             return;
           }
+          if (grant && !this.pendingCommands.has(correlationId)) return;
           this.scheduleNextAlarm(now);
           this.scheduleDurablePendingAlarm();
           this.sendToCli(targetCli, {
@@ -2173,6 +2171,23 @@ export class UserConnectionDO extends DurableObject<Env> {
     this.terminalDuringInitialWrite.delete(correlationId);
     this.completedCorrelationIds.delete(correlationId);
     this.ctx.storage.kv.delete(key);
+  }
+
+  private cancelUnsentWebCommand(correlationId: string, key: string): void {
+    this.pendingCommands.delete(correlationId);
+    const terminal = this.terminalDuringInitialWrite.get(correlationId);
+    if (terminal) {
+      this.ctx.storage.kv.put(key, terminal);
+      this.terminalDuringInitialWrite.delete(correlationId);
+      this.completedCorrelationIds.delete(correlationId);
+      return;
+    }
+    if (
+      !this.completedCorrelationIds.has(correlationId) &&
+      this.ctx.storage.kv.get<PendingCommandEntry>(key)?.state === 'pending'
+    ) {
+      this.ctx.storage.kv.delete(key);
+    }
   }
 
   private async handleCliDisconnect(
@@ -2988,13 +3003,20 @@ export class UserConnectionDO extends DurableObject<Env> {
       return;
     }
     if (requireFresh && (latest.grantCheckBy ?? 0) <= (current.grantCheckBy ?? 0)) {
-      if (latest.grantCheckBy !== undefined && Date.now() >= latest.grantCheckBy) {
+      const previousDeadline = latest.grantCheckBy ?? 0;
+      const refreshedDeadline =
+        (result.feedHeadAt ?? 0) + UserConnectionDO.WEB_GRANT_CHECK_MS;
+      if (
+        result.feedHeadAt === undefined ||
+        refreshedDeadline <= previousDeadline ||
+        (previousDeadline !== 0 && Date.now() >= previousDeadline)
+      ) {
         this.closeWebGrant(ws, 'unavailable');
         return;
       }
       ws.serializeAttachment({
         ...latest,
-        grantCheckBy: now + UserConnectionDO.WEB_GRANT_CHECK_MS,
+        grantCheckBy: refreshedDeadline,
       });
       this.scheduleNextAlarm(Date.now());
     }

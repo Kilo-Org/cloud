@@ -671,7 +671,7 @@ describe('UserConnectionDO', () => {
 
       async function openViewer(expiresIn: number) {
         const fixture = await (signingFeed ??= createUtsFixture('production'));
-        const start = Date.now();
+        const start = Math.floor(Date.now() / 1000) * 1000;
         const issuedAt = Math.floor(start / 1000);
         const expiresAt = issuedAt + expiresIn;
         const socket = setup({
@@ -743,6 +743,71 @@ describe('UserConnectionDO', () => {
           expect(allSent(cli).some(frame => frame.type === 'command')).toBe(false);
         }
       );
+
+      it.each([
+        { mutationId: undefined, expires: false },
+        { mutationId: 'durable-disconnect', expires: false },
+        { mutationId: 'durable-grant-ends', expires: true },
+      ])(
+        'preserves a terminal outcome committed before the final grant check ($mutationId)',
+        async ({ mutationId, expires }) => {
+          const { doInstance, ctx, mockCtx, viewer, clock, expiresAt } = await openViewer(10);
+          const cli = addCliSocket(mockCtx, 'cli-1');
+          const persisted = Promise.withResolvers<string>();
+          const finished = Promise.withResolvers<void>();
+          ctx.storage.put.mockImplementationOnce(async (key, value) => {
+            ctx.storage.store.set(key, value);
+            persisted.resolve(key);
+            await finished.promise;
+          });
+          const sending = sendCommand(doInstance, viewer, {
+            id: 'list',
+            command: 'list_models',
+            mutationId,
+          });
+          const key = await persisted.promise;
+          await disconnectCli(doInstance, cli);
+          expect(ctx.storage.store.get(key)).toMatchObject({
+            state: 'done',
+            error: 'CLI disconnected',
+          });
+          if (expires) clock.mockReturnValue(expiresAt * 1000);
+          finished.resolve();
+          await sending;
+          await flushAsync();
+
+          expect(ctx.storage.store.get(key)).toMatchObject({
+            state: 'done',
+            error: 'CLI disconnected',
+          });
+          expect(allSent(cli).some(frame => frame.type === 'command')).toBe(false);
+        }
+      );
+
+      it('does not renew delivery using a cached copy of the same signed head', async () => {
+        const { doInstance, viewer, fixture, start, clock } = await openViewer(90);
+        clock.mockReturnValue(start + 28_000);
+        fixture.setHeadAgeSeconds(28);
+        try {
+          await doInstance.alarm();
+          expect(viewer.close).toHaveBeenCalledWith(1013, 'Sign-in unavailable');
+        } finally {
+          fixture.setHeadAgeSeconds(0);
+        }
+      });
+
+      it('extends delivery to the latest signed head rather than the fetch time', async () => {
+        const { doInstance, viewer, fixture, start, clock } = await openViewer(90);
+        clock.mockReturnValue(start + 28_000);
+        fixture.setHeadAgeSeconds(5);
+        try {
+          await doInstance.alarm();
+          expect(viewer.deserializeAttachment()).toMatchObject({ grantCheckBy: start + 53_000 });
+          expect(viewer.close).not.toHaveBeenCalled();
+        } finally {
+          fixture.setHeadAgeSeconds(0);
+        }
+      });
 
       it('keeps the existing wake time and closes if a due feed refresh cannot confirm the grant', async () => {
         const { doInstance, ctx, mockCtx, viewer, fixture, start, clock } = await openViewer(90);

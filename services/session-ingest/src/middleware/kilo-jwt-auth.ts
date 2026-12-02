@@ -161,7 +161,6 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     // feed before the socket exists; an unverifiable feed is retryable, never admitted.
     if (consumed.session) {
       const ctx = requestContext(c);
-      const confirmedAt = Date.now();
       const check = await checkUtsSession(
         c.env,
         {
@@ -182,7 +181,12 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         }
         return c.json({ success: false, error: 'Invalid or expired ticket' }, 401);
       }
-      c.set('ticketSession', { ...consumed.session, confirmedAt });
+      if (check.feedHeadAt === undefined) {
+        return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+          'cache-control': 'no-store',
+        });
+      }
+      c.set('ticketSession', { ...consumed.session, confirmedAt: check.feedHeadAt });
     }
 
     c.set('user_id', consumed.userId);

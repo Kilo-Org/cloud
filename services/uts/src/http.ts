@@ -49,6 +49,7 @@ import { type SignerAccess, signerAccess } from './token/mint';
 import { handleRuntimeDelegation } from './exchange/delegation-route';
 import { temporarilyUnavailable } from './oauth/errors';
 import type { StsCallerVerifier } from './exchange/endpoint';
+import { newExchangeWindows } from './exchange/limits';
 import { MANAGER_JWKS_PATH } from './manager/config';
 import { managerKeySet } from './manager/key-set';
 import { deployedStsCallers } from './sts-callers';
@@ -91,6 +92,8 @@ const DEPLOYED: Omit<MintOptions, 'serviceTokens' | 'botTokenCallers' | 'stsCall
 
 /** The probe route's per-address lookup windows, per isolate (src/pat/address-limit.ts). */
 const probeWindows: AddressWindows = new Map();
+
+const delegationWindows = { renew: newExchangeWindows(), revoke: newExchangeWindows() };
 
 /**
  * The bot-token mint of this environment's `BOT_TOKEN_POLICIES` (src/bot-token/). Its store
@@ -218,6 +221,7 @@ export async function handleRequest(
       runtime: oauth.deps.exchange?.runtime,
       sign: oauth.deps.sign,
       now: Date.now,
+      windows: delegationWindows[delegationOperation],
     });
   }
   if (pathname === UTS_AUTHORIZATION_SERVER_METADATA_PATH) {

@@ -23,6 +23,12 @@ export const UTS_RUNTIME_DELEGATION_PATHS = {
   revoke: '/internal/delegations/revoke',
 } as const;
 export const RuntimeDelegationRequestSchema = z.strictObject({ delegation_id: z.uuid() });
+export const RuntimeDelegationSlowDownSchema = z.strictObject({
+  error: z.literal('slow_down'),
+  limit: z.enum(['caller', 'delegation']),
+});
+export type RuntimeDelegationSlowDown = z.infer<typeof RuntimeDelegationSlowDownSchema>;
+export const UTS_RUNTIME_DELEGATION_LIMITS = { caller: 600, delegation: 12 } as const;
 export const RuntimeDelegationDeadlineSchema = z
   .string()
   .regex(/^[0-9]{1,12}$/)

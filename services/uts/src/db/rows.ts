@@ -713,6 +713,11 @@ export const IDENTITY_STORE_TABLES = {
   gate_passes: GatePassRowSchema,
   step_ups: StepUpRowSchema,
   refresh_grants: RefreshGrantRowSchema,
+  runtime_delegation_pepper_generations: z.strictObject({
+    environment: z.enum(['production', 'development']),
+    generation: z.number().int().positive(),
+  }),
+  runtime_delegation_revoked_keys: z.strictObject({ kid: z.string() }),
   runtime_delegations: z.strictObject({
     id: uuid,
     actor: z.literal('cloud-agent-next'),
@@ -727,6 +732,7 @@ export const IDENTITY_STORE_TABLES = {
     subject_kid: z.string(),
     scope: z.literal('kilo-gateway:inference'),
     deadline: timestamp,
+    pepper_generation: z.number().int().positive(),
     pepper_tag: sha256,
   }),
   third_party_clients: ThirdPartyClientRowSchema,

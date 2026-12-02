@@ -628,12 +628,23 @@ exchange response without a new delegation ID and never extends past the session
 missing, expired, ended or ineligible delegation returns `invalid_grant`. On session end, send
 the same body and STS credential to `POST /internal/delegations/revoke`; it returns `204` even
 when the delegation is already gone. Revoke stops further renewal, not tokens already issued.
+Each operation has a separate per-isolate budget by caller and by delegation. A `429` response
+includes `Retry-After` and identifies which budget was exceeded.
 
 Before enabling the production caller, deploy the migration, activate both production STS grants,
-and provision `UTS_RUNTIME_DELEGATION_PEPPER` as an environment-specific high-entropy secret in the
-UTS STS bundle. Without the pepper, exchange and renewal fail closed. Rotating it invalidates
-outstanding delegation IDs for renewal. Local development can use the synthetic STS signer and
-the local UTS secret bundle.
+provision `UTS_RUNTIME_DELEGATION_PEPPER` in the UTS STS bundle, and wait for Gateway acceptance
+of Cloud Agent delegated tokens to be live. The initial pepper value is `1:<high-entropy pepper>`.
+Without the active pepper, exchange and renewal fail closed. Local development can use synthetic
+STS credentials and the local UTS secret bundle.
+
+To rotate, publish the next generation and a new high-entropy value together as
+`<next generation>:<pepper>`. As `uts_owner`, call
+`uts.advance_runtime_delegation_pepper(environment, current_generation)` to activate it. This
+only increments the current generation and returns the new generation, or null if the expected
+generation is no longer current. The database refuses the old generation as soon as this change
+commits, even if an isolate still considers its old bundle fresh. Isolates with a mismatched
+generation cannot create delegations until they read the active bundle. Never replace the pepper
+without incrementing its generation.
 
 ## CI token exchange
 

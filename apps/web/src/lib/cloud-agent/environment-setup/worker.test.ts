@@ -53,9 +53,9 @@ afterEach(() => {
 it('selects the UTS read only for a personal scoped UTS browser session', () => {
   expect(usesEnvironmentSetupUtsRead(context(), undefined)).toBe(true);
   expect(usesEnvironmentSetupUtsRead(context(), null)).toBe(true);
-  expect(
-    usesEnvironmentSetupUtsRead(context(), 'org_84e4feae-4ad1-417d-8174-d733b7452a2f')
-  ).toBe(false);
+  expect(usesEnvironmentSetupUtsRead(context(), 'org_84e4feae-4ad1-417d-8174-d733b7452a2f')).toBe(
+    false
+  );
   expect(usesEnvironmentSetupUtsRead(context({ uts: false }), undefined)).toBe(false);
 
   delete process.env[flag];
@@ -80,9 +80,9 @@ it('propagates a scoped refusal without minting a control token', async () => {
 });
 
 it('refuses a malformed session id before minting any credential', async () => {
-  await expect(
-    readEnvironmentSetupUtsSession(context(), '../other-session')
-  ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+  await expect(readEnvironmentSetupUtsSession(context(), '../other-session')).rejects.toMatchObject(
+    { code: 'SERVICE_UNAVAILABLE' }
+  );
 
   expect(mockUtsRead).not.toHaveBeenCalled();
   expect(mockLegacyMint).not.toHaveBeenCalled();

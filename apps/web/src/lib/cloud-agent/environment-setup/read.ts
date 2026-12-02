@@ -49,10 +49,9 @@ export async function setupRunResponse(
     try {
       const session = usesEnvironmentSetupUtsRead(ctx, organizationId)
         ? await readEnvironmentSetupUtsSession(ctx, run.cloud_agent_session_id)
-        : await (await userCloudAgentClient(ctx, organizationId)).getSession(
-            run.cloud_agent_session_id,
-            organizationId
-          );
+        : await (
+            await userCloudAgentClient(ctx, organizationId)
+          ).getSession(run.cloud_agent_session_id, organizationId);
       if (session.latestPreparation?.status === 'running' && session.execution === null) {
         agentState = { kind: 'working' };
       } else if (session.latestPreparation?.status === 'failed' && session.execution === null) {

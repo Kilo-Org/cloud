@@ -27,7 +27,10 @@ test('the sync is a dispatch-only workflow with one unlocked gate and one locked
 
 test('the unprivileged gate admits the locked sync job only through its boolean output', () => {
   const gate = workflow.jobs.gate;
-  assert.deepEqual(gate.steps.map(step => step.name), ['Check Pages secret source']);
+  assert.deepEqual(
+    gate.steps.map(step => step.name),
+    ['Check Pages secret source']
+  );
   assert.equal(gate.outputs.enabled, '${{ steps.pages_source.outputs.enabled }}');
   const step = gate.steps[0];
   assert.deepEqual(step.env, {
@@ -38,7 +41,11 @@ test('the unprivileged gate admits the locked sync job only through its boolean 
   assert.match(step.run, /\$\{DEPLOY_TOKEN_SOURCE-\}" != sts/);
   assert.equal(workflow.jobs.sync.needs, 'gate');
   assert.equal(workflow.jobs.sync.if, "needs.gate.outputs.enabled == 'true'");
-  assert.equal(gate.steps.some(step => step.uses), false, 'the gate runs no action');
+  assert.equal(
+    gate.steps.some(step => step.uses),
+    false,
+    'the gate runs no action'
+  );
   const sync = workflow.jobs.sync.steps.find(
     step => step.name === 'Sync Pages Worker secrets from STS'
   );

@@ -35,7 +35,8 @@ const WORKTREE_ID = `worktree_${UUID}`;
 const PARENT_WORKTREE_ID = `worktree_${PARENT_UUID}`;
 const INITIAL_TIME = '2026-08-26T00:00:00.000Z';
 
-const mockGetSession = jest.fn<(sessionId: string) => Promise<Record<string, unknown>>>();
+const mockGetSession =
+  jest.fn<(sessionId: string, organizationId?: string) => Promise<Record<string, unknown>>>();
 const mockGetPendingInteractions =
   jest.fn<(sessionId: string) => Promise<{ questions: unknown[]; permissions: unknown[] }>>();
 const mockBrowserSetup = jest.fn<(...args: unknown[]) => unknown>();

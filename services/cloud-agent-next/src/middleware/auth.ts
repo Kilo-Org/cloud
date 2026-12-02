@@ -12,15 +12,17 @@ import { buildTrpcErrorResponse } from '../trpc-error.js';
 import { extractProcedureName } from '../balance-validation.js';
 import { isCloudAgentManagementPath } from '../cloud-agent-child-management.js';
 
-const SESSION_READER_PATH = '/trpc/getSession';
+const personalSessionRead = {
+  scope: 'cloud-agent-next:sessions.read',
+  requiresSession: true,
+  org: 'forbidden',
+} as const;
+
 const sessionReaderGate = createUtsUserGate({
   audience: 'cloud-agent-next',
   routes: {
-    getSession: {
-      scope: 'cloud-agent-next:sessions.read',
-      requiresSession: true,
-      org: 'forbidden',
-    },
+    getSession: personalSessionRead,
+    getPreparationAttempts: personalSessionRead,
   },
 });
 
@@ -33,7 +35,7 @@ export function sessionReaderResourceMetadata(c: Context<HonoContext>) {
   return response.status === 404 ? c.notFound() : response;
 }
 
-function sessionReaderRefusal(refusal: Response): Response {
+function sessionReaderRefusal(refusal: Response, procedure: string): Response {
   const { status } = refusal;
   const message =
     status === 503
@@ -43,7 +45,7 @@ function sessionReaderRefusal(refusal: Response): Response {
         : status === 403
           ? 'Session access denied'
           : 'Invalid or expired token';
-  const response = buildTrpcErrorResponse(status, message, 'getSession');
+  const response = buildTrpcErrorResponse(status, message, procedure);
   for (const header of ['cache-control', 'www-authenticate', 'retry-after']) {
     const value = refusal.headers.get(header);
     if (value !== null) response.headers.set(header, value);
@@ -63,31 +65,33 @@ export const authMiddleware = createMiddleware<HonoContext>(
     let result: Awaited<ReturnType<typeof validateKiloToken>>;
     try {
       const mode = c.env.USER_BEARER_ACCEPT;
-      // The exact single read path matches tRPC's procedure, but never a mixed batch.
-      if (
-        mode &&
-        mode !== 'legacy-only' &&
-        c.req.method === 'GET' &&
-        pathname === SESSION_READER_PATH
-      ) {
+      // Only these exact, single GET paths may carry a scoped user identity into tRPC.
+      const sessionRead =
+        pathname === '/trpc/getSession'
+          ? 'getSession'
+          : pathname === '/trpc/getPreparationAttempts' &&
+              c.env.UTS_PREPARATION_READ_ACCEPT === 'true'
+            ? 'getPreparationAttempts'
+            : null;
+      if (mode && mode !== 'legacy-only' && c.req.method === 'GET' && sessionRead !== null) {
         const decision = await sessionReaderGate.decide(
           extractBearerToken(authHeader ?? null),
           sessionReaderEnv(c.env),
-          'getSession',
+          sessionRead,
           promise => executionCtx?.waitUntil(promise)
         );
         if (decision.kind === 'refused') {
           logger
             .withFields({ reason: decision.reason })
             .warn('Session reader authentication refused');
-          return sessionReaderRefusal(decision.response);
+          return sessionReaderRefusal(decision.response, sessionRead);
         }
         if (decision.kind === 'uts') {
           // Keep the current app account check even while a block propagates to the UTS feed.
           const { userId } = decision.caller;
           const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
           if (!account || account.blocked) {
-            return buildTrpcErrorResponse(401, 'Invalid or expired token', 'getSession');
+            return buildTrpcErrorResponse(401, 'Invalid or expired token', sessionRead);
           }
           c.set('utsSessionReaderUserId', userId);
           return next();

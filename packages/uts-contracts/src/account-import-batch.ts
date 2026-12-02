@@ -6,25 +6,15 @@ export const UTS_ACCOUNT_IMPORT_BATCH_PATH = '/internal/accounts/import-batch';
 export const ACCOUNT_IMPORT_BATCH_MAX_ACCOUNTS = 50;
 export const ACCOUNT_IMPORT_BATCH_MAX_BYTES = 512 * 1024;
 
-const accounts = z
-  .array(EnrolledAccountImportRequestSchema)
-  .refine(
-    rows => new Set(rows.map(row => row.app_user_id)).size === rows.length,
-    'each app user id once'
-  );
-
 export const AccountImportBatchRequestSchema = z.strictObject({
-  accounts: z.preprocess((value, ctx): unknown => {
-    if (
-      !Array.isArray(value) ||
-      value.length === 0 ||
-      value.length > ACCOUNT_IMPORT_BATCH_MAX_ACCOUNTS
-    ) {
-      ctx.addIssue({ code: 'custom', message: 'invalid batch size' });
-      return z.NEVER;
-    }
-    return value;
-  }, accounts),
+  accounts: z
+    .array(EnrolledAccountImportRequestSchema)
+    .min(1)
+    .max(ACCOUNT_IMPORT_BATCH_MAX_ACCOUNTS)
+    .refine(
+      rows => new Set(rows.map(row => row.app_user_id)).size === rows.length,
+      'each app user id once'
+    ),
 });
 export type AccountImportBatchRequest = z.infer<typeof AccountImportBatchRequestSchema>;
 

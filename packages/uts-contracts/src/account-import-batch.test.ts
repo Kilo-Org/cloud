@@ -43,18 +43,11 @@ describe('account import batches', () => {
   });
 
   it('rejects an oversized batch without inspecting its snapshots', () => {
-    const readId = vi.fn(() => first.app_user_id);
-    const oversized = [
-      {
-        ...first,
-        get app_user_id() {
-          return readId();
-        },
-      },
-      ...accounts,
-    ];
+    const readItem = vi.fn(() => first);
+    const oversized = [...accounts, first];
+    Object.defineProperty(oversized, 0, { get: readItem });
     expect(AccountImportBatchRequestSchema.safeParse({ accounts: oversized }).success).toBe(false);
-    expect(readId).not.toHaveBeenCalled();
+    expect(readItem).not.toHaveBeenCalled();
   });
 
   it('accepts a full receipt in any order and rejects missing, duplicate, foreign or altered ids', () => {

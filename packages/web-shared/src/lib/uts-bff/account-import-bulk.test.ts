@@ -820,30 +820,26 @@ it('keeps a committed import queued when its Web source advances in flight', asy
 });
 
 it('dispatches a fresh primary reread after continuity qualification outlives the first snapshot', async () => {
-  const subjects = await keyUtsImportSubjects([ids[0]]);
-  await db.transaction(tx => admitUtsImportPage(tx, subjects));
+  const subjects = await keyUtsImportSubjects(ids);
+  await db.transaction(async tx => {
+    await admitUtsImportPage(tx, subjects);
+    await tx
+      .update(outbox)
+      .set({ status: 'completed' })
+      .where(inArray(outbox.user_id, ids.slice(1)));
+  });
   await setUtsBulkImportMode({ ...live, startsPerSecond: 500 });
   const restore = await seedContinuityUsers([ids[0]]);
-  jest.useFakeTimers({
-    doNotFake: [
-      'Date',
-      'nextTick',
-      'hrtime',
-      'queueMicrotask',
-      'setTimeout',
-      'clearTimeout',
-      'setImmediate',
-      'clearImmediate',
-      'setInterval',
-      'clearInterval',
-    ],
-  });
+  let now = 0;
+  const clock = Object.getOwnPropertyDescriptor(performance, 'now');
+  Object.defineProperty(performance, 'now', { configurable: true, value: () => now });
   const stop = new AbortController();
   try {
     const registration = { issuer: OPENAI_ISSUER, clientId: 'oaiapp_fixture', teamId: null };
     const send: UtsBulkSend = async ({ accounts }, beforeStart, signal) => {
       const allowed = await beforeStart(signal);
       if (allowed === null) return { kind: 'not_started' };
+      expect(accounts).toEqual([{ app_user_id: ids[0] }]);
       stop.abort();
       return {
         kind: 'answered',
@@ -863,7 +859,7 @@ it('dispatches a fresh primary reread after continuity qualification outlives th
         send,
         AbortSignal.any([stop.signal, deadline()]),
         () => async () => {
-          jest.advanceTimersByTime(6_000);
+          now = 6_000;
           return {
             status: 'read',
             registrations: {
@@ -883,8 +879,10 @@ it('dispatches a fresh primary reread after continuity qualification outlives th
         }
       )
     ).toMatchObject({ completed_count: 1, dispatch_request_count: 1 });
+    expect(now).toBe(6_000);
   } finally {
-    jest.useRealTimers();
+    if (clock) Object.defineProperty(performance, 'now', clock);
+    else Reflect.deleteProperty(performance, 'now');
     restore.restore();
   }
 });

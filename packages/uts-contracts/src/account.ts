@@ -172,5 +172,8 @@ export type UtsPatLookupResult = z.infer<typeof UtsPatLookupResultSchema>;
 /**
  * The `PatLookup` entrypoint as a verifier's binding exposes it. The result crosses a deploy
  * boundary, so the caller validates it with `UtsPatLookupResultSchema` and then disposes it.
+ * `signal` is the verifier's own lookup deadline: a binding that talks over HTTPS passes it into
+ * its fetch, its body read and its credential wait, and a Worker entrypoint ignores it and answers
+ * over its hash-only RPC.
  */
-export type PatLookupBinding = { lookup(hash: string): Promise<unknown> };
+export type PatLookupBinding = { lookup(hash: string, signal?: AbortSignal): Promise<unknown> };

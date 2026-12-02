@@ -491,6 +491,24 @@ describe('the feed entry for a PAT id overrides both layers', () => {
     expect(lookup.hashes).toHaveLength(2);
   });
 
+  it('drops a late background refresh with no request in between', async () => {
+    // A fresh entry, then a stale one: the next request serves it and starts the refresh.
+    expect(await verify()).toMatchObject({ ok: true });
+    await drain(h.background);
+    advance(PAT_POSITIVE_TTL_MS);
+    lookup.gate = gate();
+    expect(await verify()).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(lookup.hashes).toHaveLength(2));
+    // The refresh passes its deadline and only then answers; no verifier call sweeps it first.
+    advance(PAT_LOOKUP_TIMEOUT_MS);
+    lookup.gate.release();
+    await drain(h.background);
+    // It stored nothing: once the stale window ends the hash is looked up again, not served.
+    advance(PAT_MAX_STALE_MS);
+    expect(await verify()).toMatchObject({ ok: true, credential: 'pat' });
+    expect(lookup.hashes).toHaveLength(3);
+  });
+
   it('refuses a PAT whose feed head passes 60 s while its lookup runs', async () => {
     h.feed.headAgeMs = 25_000;
     await verify();

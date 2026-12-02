@@ -81,6 +81,7 @@ import { getGatewayUserFromAuth } from '@kilocode/web-shared/lib/ai-gateway/hand
 import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import type { UtsEnvironmentTransportConfig } from '@kilocode/web-shared/lib/user/uts-environment-transport';
+import type { GatewayBearer } from '@kilocode/web-shared/lib/ai-gateway/handlers/gateway-bearer';
 import {
   createUtsFixture,
   emptyRevocationList,
@@ -538,14 +539,32 @@ describe('gateway models audience authentication', () => {
       return answer;
     }
 
-    // No lookup bound: a well-formed, addressed PAT is refused before any key-set or feed read.
+    /** The header path's own decision, from a fresh bearer module copy. */
+    async function headerDecision(
+      pat: string,
+      headers: Record<string, string>
+    ): Promise<GatewayBearer> {
+      let answered: GatewayBearer | undefined;
+      await jest.isolateModulesAsync(async () => {
+        const fresh = await import('@kilocode/web-shared/lib/ai-gateway/handlers/gateway-bearer');
+        answered = await fresh.resolveGatewayBearer(
+          new Headers({ authorization: `Bearer ${pat}`, ...headers })
+        );
+      });
+      if (answered === undefined) throw new Error('the fresh bearer module answered nothing');
+      return answered;
+    }
+
+    // No lookup bound: a well-formed, addressed PAT is refused before any key-set, feed or
+    // bootstrap read.
     const plain = fixture.transport({ list: emptyRevocationList(), available: true });
     const head = jest.fn(plain.revocation.head);
     const list = jest.fn(plain.revocation.list);
     const jwks = jest.fn(plain.jwks);
+    const bootstrap = jest.fn(plain.bootstrap);
     mockUtsTransport.mockReturnValue({
       status: 'configured',
-      transport: { ...plain, jwks, revocation: { head, list } },
+      transport: { ...plain, jwks, bootstrap, revocation: { head, list } },
     });
     const unbound = await newFixturePat();
     expect(await decision(unbound.pat, '203.0.113.7')).toEqual({
@@ -557,8 +576,11 @@ describe('gateway models audience authentication', () => {
     expect(head).not.toHaveBeenCalled();
     expect(list).not.toHaveBeenCalled();
     expect(jwks).not.toHaveBeenCalled();
+    expect(bootstrap).not.toHaveBeenCalled();
 
-    // A live port: the platform's own address is required, and a forwarded header is not one.
+    // A live port through the header path: only the platform's own address is read, so a request
+    // that carries a forwarded header alone refuses the PAT with 400 and asks the lookup nothing.
+    const looked: string[] = [];
     const held = new Map<string, PatRecord>();
     held.set(unbound.hash, {
       patId: crypto.randomUUID(),
@@ -574,7 +596,7 @@ describe('gateway models audience authentication', () => {
         ...fixture.transport({
           list: emptyRevocationList(),
           available: true,
-          patLookup: fixturePatLookup(held),
+          patLookup: fixturePatLookup(held, looked),
         }),
         scopeRegistry: (audience, scope) =>
           audience === KILO_GATEWAY_AUDIENCE && scope === INFERENCE_SCOPE
@@ -582,23 +604,30 @@ describe('gateway models audience authentication', () => {
             : null,
       },
     });
+    const forwarded = await headerDecision(unbound.pat, { 'x-forwarded-for': '203.0.113.7' });
+    expect(forwarded).toMatchObject({
+      kind: 'refused',
+      auth: { authFailedResponse: { status: 400 } },
+    });
+    expect(looked).toEqual([]);
+    const platformAddress = await headerDecision(unbound.pat, { 'x-real-ip': '203.0.113.7' });
+    expect(platformAddress).toMatchObject({ kind: 'uts', subject: expect.any(String) });
+    expect(looked).toHaveLength(1);
     expect(await decision(unbound.pat, null)).toEqual({
       kind: 'refused',
       status: 400,
       reason: 'pat_client_address_missing',
       retryAfter: undefined,
     });
-    expect(await decision(unbound.pat, '203.0.113.7')).toMatchObject({ kind: 'uts' });
 
-    // An answer outside the owner's lookup schema is a rejected lookup, never a refusal of the PAT.
+    // An answer whose top-level status the contract does not list is a rejected lookup, never a
+    // refusal of the credential: 503 rather than the `not_found` answer's 401.
     mockUtsTransport.mockReturnValue({
       status: 'configured',
       transport: fixture.transport({
         list: emptyRevocationList(),
         available: true,
-        patLookup: {
-          lookup: async () => ({ status: 'found', record: { patId: crypto.randomUUID() } }),
-        },
+        patLookup: { lookup: async () => ({ status: 'expired' }) },
       }),
     });
     const malformed = await decision((await newFixturePat()).pat, '203.0.113.7');

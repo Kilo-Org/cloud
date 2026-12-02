@@ -56,6 +56,25 @@ export const STS_O11Y_ALERTING_READ = { audience: 'o11y', scope: 'o11y:alerting.
 /** The web app's admin alerts router changes O11y's alerting configuration and baselines. */
 export const STS_O11Y_ALERTING_WRITE = { audience: 'o11y', scope: 'o11y:alerting.write' } as const;
 
+/**
+ * The web app's AI attribution debug page reads one file's attribution events and debug data
+ * (`GET /admin/attribution-events`, `GET /admin/debug-data`) from the AI Attribution Worker
+ * (`apps/web/src/lib/ai-attribution-service.ts`). Only the `web` workload may send it.
+ */
+export const STS_AI_ATTRIBUTION_ADMIN_READ = {
+  audience: 'ai-attribution',
+  scope: 'ai-attribution:admin.read',
+} as const;
+
+/**
+ * The same debug page deletes one attribution and its line records
+ * (`DELETE /admin/attribution/{id}`). Only the `web` workload may send it.
+ */
+export const STS_AI_ATTRIBUTION_ADMIN_WRITE = {
+  audience: 'ai-attribution',
+  scope: 'ai-attribution:admin.write',
+} as const;
+
 /** The web app asks Security Sync to enqueue a manual sync. Only the `web` workload may send it. */
 export const STS_SECURITY_SYNC_MANUAL_SYNC = {
   audience: 'security-sync',
@@ -460,6 +479,12 @@ export const STS_AUTO_ROUTING_DECIDE = {
   scope: 'auto-routing:decide',
 } as const;
 
+/** Auto Routing reads the gateway's organization model policy for a member. */
+export const STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ = {
+  audience: 'ai-gateway',
+  scope: 'ai-gateway:auto-routing.denied-models.read',
+} as const;
+
 /**
  * Reads the Auto Routing Benchmark's routing tables. Only the `web`, `ai-gateway` and
  * `auto-routing` workloads may send it: Auto Routing from
@@ -472,6 +497,12 @@ export const STS_AUTO_ROUTING_DECIDE = {
 export const STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ = {
   audience: 'auto-routing-benchmark',
   scope: 'auto-routing-benchmark:routing-tables.read',
+} as const;
+
+/** Auto Routing forwards an authenticated client's evaluation request to the benchmark Worker. */
+export const STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL = {
+  audience: 'auto-routing-benchmark',
+  scope: 'auto-routing-benchmark:client-eval.execute',
 } as const;
 
 /** The web app reads the Auto Routing Benchmark's admin routes. Only the `web` workload may send it. */
@@ -796,6 +827,9 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_O11Y_ALERTING_WRITE.scope,
     ],
   },
+  'ai-attribution': {
+    scopes: [STS_AI_ATTRIBUTION_ADMIN_READ.scope, STS_AI_ATTRIBUTION_ADMIN_WRITE.scope],
+  },
   'security-sync': {
     scopes: [STS_SECURITY_SYNC_MANUAL_SYNC.scope, STS_SECURITY_SYNC_DISMISS_FINDING.scope],
   },
@@ -855,12 +889,14 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_AUTO_ROUTING_DECIDE.scope,
     ],
   },
+  'ai-gateway': { scopes: [STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ.scope] },
   'auto-routing-benchmark': {
     scopes: [
       STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ.scope,
       STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ.scope,
       STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE.scope,
       STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE.scope,
+      STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL.scope,
     ],
   },
   'cloud-agent-next': {

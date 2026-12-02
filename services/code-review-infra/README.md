@@ -37,6 +37,10 @@ The binding does not authorize other internal procedures or `/internal/*` routes
 
 Before enabling the sender switch, the receiver needs `INTERNAL_API_CALLER_ACCEPT` set to
 `legacy-and-binding` and `INTERNAL_CREDENTIAL_ACCEPT` in a mode that permits legacy credentials.
+To serve Web STS calls, shared-key callers, and native Code Review calls together, keep
+`INTERNAL_CREDENTIAL_ACCEPT=legacy-and-sts` with `INTERNAL_API_CALLER_ACCEPT=legacy-and-binding`.
+Do not set `INTERNAL_CREDENTIAL_ACCEPT=sts-only` while Code Review uses the binding: that mode
+also disables binding admission. The Hono `/internal/*` credential mode is independent.
 Keep the shared-key path while web, webhook ingestion, or security analysis still uses it.
 Unset the sender switch to roll back.
 

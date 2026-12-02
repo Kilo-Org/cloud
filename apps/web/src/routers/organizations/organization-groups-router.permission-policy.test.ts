@@ -48,11 +48,13 @@ async function auditCount(organizationId: string) {
 
 describe('organization groups named-permission administration', () => {
   let owner: User;
+  let organizationAdmin: User;
   let billingManager: User;
   let member: User;
 
   beforeAll(async () => {
-    [owner, billingManager, member] = await Promise.all([
+    [owner, organizationAdmin, billingManager, member] = await Promise.all([
+      insertTestUser(),
       insertTestUser(),
       insertTestUser(),
       insertTestUser(),
@@ -60,7 +62,7 @@ describe('organization groups named-permission administration', () => {
   });
 
   beforeEach(() => {
-    process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = 'true';
+    delete process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED;
   });
 
   afterEach(async () => {
@@ -82,6 +84,7 @@ describe('organization groups named-permission administration', () => {
       name: 'Second',
       policies: [modelPolicy],
     });
+    await addUserToOrganization(organizationId, organizationAdmin.id, 'admin');
     await addUserToOrganization(organizationId, billingManager.id, 'billing_manager');
     await addUserToOrganization(organizationId, member.id, 'member');
     await enableFor(organizationId);
@@ -94,9 +97,15 @@ describe('organization groups named-permission administration', () => {
     };
   }
 
-  it('saves all default policy picks atomically and leaves no partial writes on failure', async () => {
-    const { caller, organizationId, admin } = await fixture();
+  it('lets a browser admin save Defaults drafts atomically without the deployment switch', async () => {
+    const { organizationId } = await fixture();
+    const caller = await createSessionCallerForUser(organizationAdmin.id);
     const groups = caller.organizations.groups;
+    const admin = groups.adminPermissionPolicy;
+    await expect(admin.list({ organizationId })).resolves.toMatchObject({
+      managed: true,
+      writesEnabled: true,
+    });
     const { result: agent } = await admin.create({
       organizationId,
       kind: 'agent_permissions',
@@ -169,7 +178,7 @@ describe('organization groups named-permission administration', () => {
     ]);
   });
 
-  it('commits inline drafts with group creation and rolls back shared edits when a later write fails', async () => {
+  it('commits Group drafts without the deployment switch and rolls back shared edits on failure', async () => {
     const { caller, organizationId, admin } = await fixture();
     const groups = caller.organizations.groups;
     const draftId = crypto.randomUUID();
@@ -236,11 +245,12 @@ describe('organization groups named-permission administration', () => {
     });
   });
 
-  it('creates, reuses, edits, and deletes linked named policies with revision and audit', async () => {
+  it('lets a browser owner create, attach, edit, and delete named policies without the deployment switch', async () => {
     const { caller, organizationId, firstGroupId, secondGroupId, admin } = await fixture();
     const groups = caller.organizations.groups;
     await expect(admin.list({ organizationId })).resolves.toMatchObject({
       managed: true,
+      writesEnabled: true,
       policies: [],
     });
 
@@ -490,18 +500,27 @@ describe('organization groups named-permission administration', () => {
   });
 
   it('enforces browser-session roles and Enterprise gating', async () => {
-    const { organizationId, admin } = await fixture();
-    await admin.create({
+    const { organizationId, firstGroupId, admin } = await fixture();
+    const create = {
       organizationId,
-      kind: 'agent_permissions',
+      kind: 'agent_permissions' as const,
       name: 'Agent',
       document: agentDoc,
-    });
+    };
+    const { result: policy } = await admin.create(create);
+    const update = { organizationId, policyId: policy.id, name: 'Renamed' };
+    const link = {
+      organizationId,
+      scope: { type: 'group' as const, groupId: firstGroupId },
+      kind: policy.kind,
+      policyId: policy.id,
+    };
+    const before = await admin.list({ organizationId });
+    const auditBefore = await auditCount(organizationId);
 
     const bearer = await createBearerCallerForUser(owner.id);
-    await expect(
-      bearer.organizations.groups.adminPermissionPolicy.list({ organizationId })
-    ).rejects.toThrow();
+    const bearerAdmin = bearer.organizations.groups.adminPermissionPolicy;
+    await expect(bearerAdmin.list({ organizationId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(
       bearer.organizations.groups.adminPermissionPolicy.modelAccess({
         organizationId,
@@ -510,17 +529,25 @@ describe('organization groups named-permission administration', () => {
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
     const billing = await createSessionCallerForUser(billingManager.id);
-    await expect(
-      billing.organizations.groups.adminPermissionPolicy.list({ organizationId })
-    ).resolves.toMatchObject({ managed: true });
-    await expect(
-      billing.organizations.groups.adminPermissionPolicy.create({
-        organizationId,
-        kind: 'agent_permissions',
-        name: 'B',
-        document: {},
-      })
-    ).rejects.toThrow();
+    const billingAdmin = billing.organizations.groups.adminPermissionPolicy;
+    await expect(billingAdmin.list({ organizationId })).resolves.toMatchObject({
+      managed: true,
+      writesEnabled: false,
+      policies: [{ id: policy.id }],
+    });
+    for (const [readOnly, code] of [
+      [billingAdmin, 'UNAUTHORIZED'],
+      [bearerAdmin, 'FORBIDDEN'],
+    ] as const) {
+      await expect(readOnly.create({ ...create, name: 'Second' })).rejects.toMatchObject({ code });
+      await expect(readOnly.update(update)).rejects.toMatchObject({ code });
+      await expect(readOnly.setLink(link)).rejects.toMatchObject({ code });
+      await expect(readOnly.delete({ organizationId, policyId: policy.id })).rejects.toMatchObject({
+        code,
+      });
+    }
+    await expect(admin.list({ organizationId })).resolves.toEqual(before);
+    expect(await auditCount(organizationId)).toBe(auditBefore);
 
     const ordinary = await createSessionCallerForUser(member.id);
     await expect(
@@ -537,12 +564,101 @@ describe('organization groups named-permission administration', () => {
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
 
     const nonEnterprise = await createTestOrganization('Teams', owner.id, 0, {}, true);
+    await enableFor(organizationId, nonEnterprise.id);
     const ownerCaller = await createSessionCallerForUser(owner.id);
     await expect(
       ownerCaller.organizations.groups.adminPermissionPolicy.list({
         organizationId: nonEnterprise.id,
       })
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      ownerCaller.organizations.groups.adminPermissionPolicy.create({
+        ...create,
+        organizationId: nonEnterprise.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('denies standalone and batched named writes after allowlist removal without changing state', async () => {
+    const { caller, organizationId, firstGroupId, admin } = await fixture();
+    const groups = caller.organizations.groups;
+    const create = {
+      organizationId,
+      kind: 'agent_permissions' as const,
+      name: 'Original',
+      document: agentDoc,
+    };
+    const { result: policy, policyRevision } = await admin.create(create);
+    const namedPolicyAssignments = { agent_permissions: policy.id };
+    const groupScope = { type: 'group' as const, groupId: firstGroupId };
+    const before = await admin.list({ organizationId });
+    const groupsBefore = await groups.list({ organizationId });
+    const settingsBefore = await groups.getPolicySettings({ organizationId });
+    const auditBefore = await auditCount(organizationId);
+
+    await enableFor();
+    await expect(admin.list({ organizationId })).resolves.toEqual({
+      managed: false,
+      writesEnabled: false,
+      policies: [],
+      policyRevision,
+    });
+
+    const forbidden = {
+      code: 'FORBIDDEN',
+      message: 'Organization permission policy writes are disabled.',
+    };
+    await expect(admin.create({ ...create, name: 'Rejected' })).rejects.toMatchObject(forbidden);
+    await expect(
+      admin.update({ organizationId, policyId: policy.id, name: 'Rejected' })
+    ).rejects.toMatchObject(forbidden);
+    for (const scope of [{ type: 'default' } as const, groupScope]) {
+      await expect(
+        admin.setLink({ organizationId, scope, kind: policy.kind, policyId: policy.id })
+      ).rejects.toMatchObject(forbidden);
+    }
+    await expect(admin.delete({ organizationId, policyId: policy.id })).rejects.toMatchObject(
+      forbidden
+    );
+    await expect(
+      groups.adminUpdateDefaultPolicies({ organizationId, modelPolicy, namedPolicyAssignments })
+    ).rejects.toMatchObject(forbidden);
+    await expect(
+      groups.create({ organizationId, name: 'Rejected', namedPolicyAssignments })
+    ).rejects.toMatchObject(forbidden);
+    await expect(
+      groups.updateDetails({
+        organizationId,
+        groupId: firstGroupId,
+        name: 'Rejected',
+        userIds: [member.id],
+        namedPolicyAssignments,
+      })
+    ).rejects.toMatchObject(forbidden);
+
+    await enableFor(organizationId);
+    await expect(admin.list({ organizationId })).resolves.toEqual(before);
+    await expect(groups.list({ organizationId })).resolves.toEqual(groupsBefore);
+    await expect(groups.getPolicySettings({ organizationId })).resolves.toEqual(settingsBefore);
+    expect(await auditCount(organizationId)).toBe(auditBefore);
+  });
+
+  it('keeps embedded permission-policy writes unavailable on the legacy Model Access routes', async () => {
+    const { caller, organizationId, firstGroupId } = await fixture();
+    const groups = caller.organizations.groups;
+    const scope = { organizationId, groupId: firstGroupId };
+    const policyType = 'agent_permissions' as never;
+    const policy = { type: 'agent_permissions', data: { schema_version: 1 } } as never;
+    const badRequest = { code: 'BAD_REQUEST' };
+
+    await expect(groups.setPolicy({ ...scope, policy })).rejects.toMatchObject(badRequest);
+    await expect(groups.removePolicy({ ...scope, policyType })).rejects.toMatchObject(badRequest);
+    await expect(groups.setDefaultPolicy({ organizationId, policy })).rejects.toMatchObject(
+      badRequest
+    );
+    await expect(groups.removeDefaultPolicy({ organizationId, policyType })).rejects.toMatchObject(
+      badRequest
+    );
   });
 
   it('isolates tenants and keeps Model Access administration unchanged', async () => {
@@ -570,6 +686,9 @@ describe('organization groups named-permission administration', () => {
         policyId: created.result.id,
         name: 'X',
       })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(
+      second.admin.delete({ organizationId: second.organizationId, policyId: created.result.id })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect((await second.admin.list({ organizationId: second.organizationId })).policies).toEqual(
       []

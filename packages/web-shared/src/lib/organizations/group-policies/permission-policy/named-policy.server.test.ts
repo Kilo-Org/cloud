@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { afterEach, describe, expect, it } from '@jest/globals';
 import {
   ai_gateway_config,
   organization_audit_logs,
@@ -40,8 +40,6 @@ const clientConfiguration = {
   kind: 'client_configuration',
   document: { disable_auto_approve: true, disable_telemetry: false },
 } as const;
-const originalWriteSwitch = process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED;
-
 async function createOrganization(plan: 'enterprise' | 'teams' = 'enterprise') {
   const [{ id: organizationId }] = await db
     .insert(organizations)
@@ -122,13 +120,7 @@ describe('named policy JSON', () => {
 });
 
 describe('named organization policy storage', () => {
-  beforeEach(() => {
-    process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = 'true';
-  });
-
   afterEach(async () => {
-    if (originalWriteSwitch === undefined) delete process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED;
-    else process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = originalWriteSwitch;
     await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
   });
 
@@ -357,11 +349,11 @@ describe('named organization policy storage', () => {
       ).resolves.toEqual(attached);
       expect(await namedAudit(organizationId)).toEqual(audit);
 
-      process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = 'false';
+      await enableFor();
       await expect(
         setNamedOrganizationPolicyLink(access, { ...link, policyId: policy.id })
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-      process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = 'true';
+      await enableFor(organizationId);
 
       const detached = await setNamedOrganizationPolicyLink(access, { ...link, policyId: null });
       expect(detached).toEqual({ result: null, policyRevision: attached.policyRevision + 1 });
@@ -377,6 +369,7 @@ describe('named organization policy storage', () => {
     const ineligible = await createOrganization('teams');
     const { organizationId } = access;
     const input = { ...agentPermissions, name: 'Baseline' };
+    await enableFor(ineligible.organizationId);
     await expect(createNamedOrganizationPolicy(access, input)).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
@@ -398,11 +391,6 @@ describe('named organization policy storage', () => {
     await expect(
       listNamedOrganizationPolicies({ ...access, actor: { id: member, isBrowserSession: true } })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = 'false';
-    await expect(createNamedOrganizationPolicy(access, input)).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-    });
-    process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = 'true';
     const { result: policy } = await createNamedOrganizationPolicy(access, input);
     await expect(
       createNamedOrganizationPolicy(access, { ...clientConfiguration, name: ' baseline ' })

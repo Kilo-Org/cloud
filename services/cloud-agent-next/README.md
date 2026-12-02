@@ -753,6 +753,24 @@ must call one procedure and must not include a service, balance, or shared-key c
 allowed STS credential. It is not suitable while any of their legacy senders still uses the
 shared key. `cleanupSession`, other mutations, and Hono routes do not take binding admission.
 
+#### Web sender credential switches
+
+The `kilocode-app` switches below are independent. Unset, empty or `legacy` keeps the shared
+key. `sts` requires the production Web workload and `CLOUD_AGENT_NEXT_API_URL` set to exactly
+`https://cloud-agent-next.kilosessions.ai`. The sender does not follow redirects or fall back to
+the shared key on STS failure.
+
+- `CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH` covers `prepareSession`, `cleanupSession`, and eligible
+  balance bypasses. The user or delegated bearer stays in `Authorization`. Enable this switch
+  only after `INTERNAL_CREDENTIAL_ACCEPT=legacy-and-sts` is in effect.
+- `CLOUD_AGENT_NEXT_INTERNAL_SENDER_AUTH` sends the route-scoped service token on the billing,
+  BYOC, stream close, and widget approval-key routes. Enable this switch only after
+  `INTERNAL_ROUTES_CREDENTIAL_ACCEPT=legacy-and-sts` is in effect.
+
+Roll back each sender independently to `legacy` (or unset) while its receiver still accepts
+legacy. Keep tRPC in `legacy-and-sts` when using the
+[Code Review binding](../code-review-infra/README.md#cloud-agent-next-caller-credential).
+
 #### Running
 
 ```bash

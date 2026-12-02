@@ -212,7 +212,7 @@ const WEB_PRODUCTION_SCOPES = [
   'uts:accounts.read',
 ];
 
-/** The shipped ai-gateway policy's audiences and scopes in production: Bouncer, then its C1 calls. */
+/** The shipped ai-gateway policy's audiences and scopes in production. */
 const GATEWAY_PRODUCTION_AUDIENCES = [
   'usage-ingest',
   'o11y',
@@ -222,6 +222,7 @@ const GATEWAY_PRODUCTION_AUDIENCES = [
   'auto-routing',
   'auto-routing-benchmark',
   'notifications',
+  'uts-feed',
 ];
 const GATEWAY_PRODUCTION_SCOPES = [
   ...GATEWAY_BASE_SCOPES,
@@ -233,6 +234,7 @@ const GATEWAY_PRODUCTION_SCOPES = [
   'auto-routing-benchmark:routing-tables.read',
   'auto-routing-benchmark:case-inference',
   'notifications:low-balance.dispatch',
+  'uts-feed:revocation.read',
 ];
 const GATEWAY_PRODUCTION_SECRETS = [
   ...APP_SECRETS,
@@ -1382,7 +1384,6 @@ secrets: [APP_TWO_SECRET]
       environmentGrants: {},
     });
     expect(policyFor('staging', 'ai-gateway')?.audiences).not.toContain('uts-feed');
-    expect(policyFor('production', 'ai-gateway')?.audiences).not.toContain('uts-feed');
   });
 });
 
@@ -1537,6 +1538,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'auto-routing-benchmark:admin.write': ['web'],
     'auto-routing-benchmark:routing-tables.read': ['ai-gateway', 'auto-routing', 'web'],
     'auto-routing-benchmark:case-inference': ['ai-gateway'],
+    'auto-routing-benchmark:client-eval.execute': ['auto-routing'],
+    'ai-gateway:auto-routing.denied-models.read': ['auto-routing'],
     'web:bot-token.watch.mint': ['bouncer-watch'],
   };
   /** The Workers that send C1 tokens over a production-only worker binding and hold no other grant. */
@@ -1585,10 +1588,12 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope]: 'ungranted relay mint proof',
     'audit-relay:credential-issuance.publish': 'C4 receipt ingress; no mint grant until enrollment',
   };
-  /** Registered C1 scopes that no policy grants yet, each with the reason and what grants it. */
+  /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const CLOUD_AGENT_NEXT_UNGRANTED =
     'registered for C1 rows 36/47; the web and kilo-code-review-worker grants land with the cloud-agent-next receiver (p4) and senders (p2); binding callers stay under held row 34';
   const UNGRANTED: Readonly<Record<string, string>> = {
+    'ai-attribution:admin.read': 'receiver contract only; the Web grant is separate',
+    'ai-attribution:admin.write': 'receiver contract only; the Web grant is separate',
     'web:security-notifications.dispatch':
       'cloudflare-security-sync stays a registration until its STS binding lands (#12999)',
     'cloud-agent-next:session.prepare': CLOUD_AGENT_NEXT_UNGRANTED,
@@ -1605,7 +1610,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'cloud-agent-next:widget-approval-key.read': CLOUD_AGENT_NEXT_UNGRANTED,
   };
 
-  it('classifies every registered scope: a C1 grant, an ungranted C1 scope with a reason, or not C1', () => {
+  it('classifies every registered scope as a C1 grant, intentionally ungranted, or not C1', () => {
     const registered = Object.values(STS_SCOPE_REGISTRY).flatMap(entry => entry.scopes);
     const unclassified = registered.filter(
       scope =>
@@ -1618,6 +1623,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     const listed = [...Object.keys(SENDERS), ...Object.keys(UNGRANTED), ...Object.keys(NOT_C1)];
     expect(listed.filter(scope => !registered.includes(scope))).toEqual([]);
     expect(Object.keys(UNGRANTED).filter(scope => Object.hasOwn(SENDERS, scope))).toEqual([]);
+    expect(Object.keys(UNGRANTED).filter(scope => Object.hasOwn(NOT_C1, scope))).toEqual([]);
   });
 
   it.each(Object.keys(UNGRANTED))('grants the ungranted C1 scope %s to no policy', scope => {

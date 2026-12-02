@@ -52,13 +52,19 @@ const key = 'a'.repeat(64);
 const origin = 'http://localhost:3000';
 const grantKey = 'mobile.uts.credentials.v1.development';
 
-function issued(scope: string) {
+const STAGES = {
+  development: { webBaseUrl: 'http://localhost:3000', issuer: 'http://localhost:8800' },
+  staging: { webBaseUrl: 'https://staging-app.kilo.ai', issuer: 'https://uts-staging.kiloapps.io' },
+  production: { webBaseUrl: 'https://app.kilo.ai', issuer: 'https://uts.kiloapps.io' },
+} as const;
+
+function issued(scope: string, environment: keyof typeof STAGES = 'development') {
   const now = Math.floor(Date.now() / 1000);
   const claims = {
     sub: subject.userId,
     sid: subject.grantId,
-    env: 'development',
-    iss: 'http://localhost:8800',
+    env: environment,
+    iss: STAGES[environment].issuer,
     client_id: 'kilo-mobile',
     aud: 'kilo-api',
     scope,
@@ -188,4 +194,63 @@ describe('mobile UTS grant ownership', () => {
     expect(deps.revokeMobileGrant.mock.calls).toEqual([[refreshToken], [refreshToken]]);
     expect(deps.store.get(grantKey)).not.toContain(refreshToken);
   });
+
+  it('surfaces a scope the grant never included as a new sign-in instead of pretending it can exchange', async () => {
+    const epoch = currentAuthEpoch();
+    const refused = vi.fn<(epoch: number) => Promise<void>>().mockResolvedValue(undefined);
+    const remove = setMobileGrantRefusedHandler(refused);
+    publishMobileGrant(newSession(), epoch);
+    deps.requestUtsTokens.mockRejectedValueOnce(new MobileUtsError('invalid_scope'));
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
+      code: 'invalid_scope',
+    });
+    expect(refused).toHaveBeenCalledExactlyOnceWith(epoch);
+    // The owner is gone, so the exchange arm refuses rather than reusing a token.
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
+      code: 'resource_not_available',
+    });
+    remove();
+  });
+
+  it.each(['staging', 'production'] as const)(
+    'restores a %s grant from its environment storage key with URN resources',
+    async environment => {
+      vi.resetModules();
+      // The config is build-time input, so each environment loads its own module graph. The
+      // token response is staged here: token validation by environment is covered above.
+      vi.doMock('@/lib/config', () => ({ WEB_BASE_URL: STAGES[environment].webBaseUrl }));
+      vi.doMock('./uts-protocol', async importOriginal => ({
+        ...(await importOriginal<typeof protocol>()),
+        requestUtsTokens: deps.requestUtsTokens,
+        revokeMobileGrant: deps.revokeMobileGrant,
+        readScopedTokens: () => ({
+          subject,
+          tokens: new Map([
+            [PROFILE_SCOPE, { value: 'scoped-token', expiresAt: Date.now() + 60_000 }],
+          ]),
+        }),
+      }));
+      deps.store.set(
+        `mobile.uts.credentials.v1.${environment}`,
+        JSON.stringify({ kind: 'grant', key, refreshToken })
+      );
+      deps.requestUtsTokens.mockResolvedValue(issued(PROFILE_SCOPE, environment));
+      const fresh = await import('./uts-session');
+      const restored = await fresh.restoreMobileGrant(0, () => true);
+      expect(restored?.subject).toEqual(subject);
+      expect(restored?.tokens.get(PROFILE_SCOPE)?.value).toBe('scoped-token');
+      expect(deps.requestUtsTokens).toHaveBeenCalledExactlyOnceWith(
+        key,
+        new URLSearchParams({
+          scope: PROFILE_SCOPE,
+          resource: 'urn:kilo:service:kilo-api',
+          grant_type: 'refresh_token',
+          refresh_token: refreshToken,
+        })
+      );
+      vi.doUnmock('./uts-protocol');
+      vi.doUnmock('@/lib/config');
+      vi.resetModules();
+    }
+  );
 });

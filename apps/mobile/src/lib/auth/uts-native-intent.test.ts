@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const legacyMapper = vi.hoisted(() => vi.fn(() => '/legacy-route'));
+// Emulates the exact private-use redirect match the native intent performs.
+const utsRedirect = vi.hoisted(() =>
+  vi.fn((path: string) => path.startsWith('com.kilocode.kiloapp:/oauth/callback'))
+);
 vi.mock('@/lib/deep-link-handler', () => ({ redirectSystemPath: legacyMapper }));
+vi.mock('@/lib/auth/uts-browser', () => ({ takeMobileUtsRedirect: utsRedirect }));
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'http://localhost:3000' }));
 vi.mock('expo-share-intent', () => ({ getShareExtensionKey: () => null }));
 vi.mock('expo-web-browser', () => ({}));
@@ -31,6 +36,7 @@ const callback = 'com.kilocode.kiloapp:/oauth/callback?state=fixture';
 beforeEach(() => {
   vi.stubGlobal('__DEV__', false);
   legacyMapper.mockClear();
+  utsRedirect.mockClear();
   vi.resetModules();
 });
 
@@ -40,7 +46,7 @@ afterEach(() => {
 });
 
 describe('mobile OAuth native intent selection', () => {
-  it.each([undefined, 'legacy', 'UTS'])(
+  it.each([undefined, 'legacy', 'UTS', ''])(
     'keeps the existing mapper for selector %s',
     async value => {
       vi.stubEnv('EXPO_PUBLIC_MOBILE_TOKEN_ISSUER', value);
@@ -52,6 +58,9 @@ describe('mobile OAuth native intent selection', () => {
       const warmIntent = { path: callback, initial: false };
       expect(redirectSystemPath(warmIntent)).toBe('/legacy-route');
       expect(legacyMapper).toHaveBeenLastCalledWith(warmIntent);
+      // The default iOS build registers the bundle-id scheme natively (Expo appends it to
+      // CFBundleURLSchemes), but the callback is not processed without the exact selector.
+      expect(utsRedirect).not.toHaveBeenCalled();
     }
   );
 
@@ -60,6 +69,7 @@ describe('mobile OAuth native intent selection', () => {
     const { redirectSystemPath } = await import('@/app/+native-intent');
     expect(redirectSystemPath({ path: callback, initial: true })).toBe('/');
     expect(redirectSystemPath({ path: callback, initial: false })).toBeNull();
+    expect(utsRedirect).toHaveBeenCalledTimes(2);
     expect(legacyMapper).not.toHaveBeenCalled();
     const unmatched = { path: callback.replace('/callback?', '/other?'), initial: true };
     expect(redirectSystemPath(unmatched)).toBe('/legacy-route');

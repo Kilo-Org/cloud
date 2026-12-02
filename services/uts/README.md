@@ -737,9 +737,9 @@ or the auto-routing benchmark, gets one short-lived UTS access token for that ac
   }
   ```
 
-  Load rules (`src/bot-token/policy.ts`): every scope is registered, minted from a grant, needs no
-  session (a bot token has no `sid`), no step-up, is not privileged, changes no credential, belongs
-  to no staff list and is not a `uts` scope; at most 8 scopes and 1 hour.
+  Load rules (`src/bot-token/policy.ts`): every scope is registered for bot mint or eligible grant
+  issuance, needs no session (a bot token has no `sid`), no step-up, is not privileged, changes no
+  credential, belongs to no staff list and is not a `uts` scope; at most 8 scopes and 1 hour.
 - **Caller.** `Authorization: Bearer <STS token>` for audience `uts` and the one STS scope
   `uts:bot-token.mint`, checked by `@kilocode/verify` against the environment's STS key set
   (`botTokenCallers` in `src/sts-callers.ts`). A valid token from a workload with no policy gets a

@@ -24,7 +24,6 @@ let organizationId: string;
 const userIds: string[] = [];
 const organizationIds: string[] = [];
 let originalGatewayConfig: Record<string, unknown> | null | undefined;
-const originalWriteSwitch = process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED;
 
 async function createUser(): Promise<User> {
   const account = await insertTestUser({
@@ -92,12 +91,9 @@ beforeEach(async () => {
   organizationId = await createOrganization();
   await addMember(owner, organizationId, 'owner');
   await addMember(member, organizationId);
-  process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = 'true';
 });
 
 afterEach(async () => {
-  if (originalWriteSwitch === undefined) delete process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED;
-  else process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = originalWriteSwitch;
   if (originalGatewayConfig === null) {
     await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
   } else if (originalGatewayConfig !== undefined) {

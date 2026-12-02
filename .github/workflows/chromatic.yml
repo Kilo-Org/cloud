@@ -102,7 +102,6 @@ jobs:
       - name: Run Enterprise permission policy E2E
         env:
           E2E_ORGANIZATION_PERMISSION_POLICY: 'true'
-          ORG_PERMISSION_POLICY_WRITES_ENABLED: 'true'
           SKIP_STRIPE_API: 'true'
         run: >-
           pnpm --filter web run test:e2e organization-permission-policy.spec.ts

@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { isTransientDurableObjectFailure } from '@kilocode/worker-utils';
 import { assertKiloModelAvailable } from '../model-validation.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { modelValidationAudience } from '../model-validation-audience.js';
@@ -53,7 +54,16 @@ async function assertModelFromStoredContext(
       () => getSandboxSessionStub(input.env, input.userId, input.cloudAgentSessionId),
       async stub => stub.getRuntimeToken(destination, 'return-revoked'),
       'getRuntimeTokenForModelPreflight'
-    );
+    ).catch((error: unknown) => {
+      const isOpaquePlatformError =
+        error instanceof Error && /^internal error; reference = \S+$/.test(error.message);
+      if (!isOpaquePlatformError && !isTransientDurableObjectFailure(error)) throw error;
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Could not check model availability for this session',
+        cause: error,
+      });
+    });
     if (!outcome || typeof outcome !== 'string') {
       throw new TRPCError({
         code: 'FORBIDDEN',

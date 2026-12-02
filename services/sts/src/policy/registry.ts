@@ -75,7 +75,6 @@ export const POLICY_FILES = [
   'ci-kilo-app-release-notes.yaml',
   'ci-kilo-app-changelog-history.yaml',
   'ci-auto-docs.yaml',
-  'ci-kiloclaw-dev-push.yaml',
 ] as const;
 
 export type PolicyFile = (typeof POLICY_FILES)[number];

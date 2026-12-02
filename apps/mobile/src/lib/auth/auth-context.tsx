@@ -277,7 +277,10 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           try {
             session = await restore.store.restoreMobileGrant(restore.epoch, isRestoreCurrent);
           } catch (error) {
-            if (!(error instanceof MobileUtsError) || error.code !== 'invalid_grant') {
+            if (
+              !(error instanceof MobileUtsError) ||
+              (error.code !== 'invalid_grant' && error.code !== 'invalid_scope')
+            ) {
               throw error;
             }
             session = null;

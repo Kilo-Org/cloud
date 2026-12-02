@@ -51,6 +51,7 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
   let catalogId: number | undefined;
 
   return {
+    owner,
     admin,
     billingManager,
     member,

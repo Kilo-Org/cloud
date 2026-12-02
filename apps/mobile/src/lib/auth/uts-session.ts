@@ -85,6 +85,19 @@ async function refresh(key: string, refreshToken: string, scope: string) {
   return readScopedTokens(response, [scope]);
 }
 
+/**
+ * Refusals that mean this grant can no longer mint the requested scope, so only a fresh
+ * interactive sign-in can recover: the grant itself ended, or it never included this scope (a
+ * profile-only restore is still a valid grant for profile, but the issuer refuses it
+ * `invalid_scope` when Session Sync is first exchanged).
+ */
+function isScopeRefusal(error: unknown): error is MobileUtsError {
+  return (
+    error instanceof MobileUtsError &&
+    (error.code === 'invalid_grant' || error.code === 'invalid_scope')
+  );
+}
+
 export async function restoreMobileGrant(
   epoch: number,
   isRestoreCurrent: () => boolean
@@ -100,8 +113,7 @@ export async function restoreMobileGrant(
     return { key, refreshToken, subject, tokens };
   } catch (error) {
     if (
-      error instanceof MobileUtsError &&
-      error.code === 'invalid_grant' &&
+      isScopeRefusal(error) &&
       owner?.epoch === epoch &&
       owner.session.refreshToken === refreshToken &&
       active === owner &&
@@ -203,8 +215,7 @@ async function renewAccess(owner: Active, scope: string): Promise<string> {
     return token.value;
   } catch (error) {
     if (
-      error instanceof MobileUtsError &&
-      error.code === 'invalid_grant' &&
+      isScopeRefusal(error) &&
       active === owner &&
       isCurrentAuthEpoch(epoch) &&
       !isSignOutTeardownActive()

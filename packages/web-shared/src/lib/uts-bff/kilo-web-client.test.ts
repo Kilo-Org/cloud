@@ -1,0 +1,77 @@
+import { KILO_CHAT_USE_SCOPE, UTS_PATS_MANAGE_SCOPE } from '@kilocode/uts-contracts';
+import { createKiloWebClient } from './kilo-web-client';
+
+const HANDLE = 'A'.repeat(43);
+const PRODUCTION_ISSUER = 'https://uts.kiloapps.io';
+
+async function signingKey() {
+  const { privateKey } = await crypto.subtle.generateKey({ name: 'Ed25519' }, false, ['sign']);
+  return { status: 'ready' as const, key: { kid: 'test-kid', privateKey } };
+}
+
+function clientWith(environment: 'production' | 'development' | 'staging', fetchImpl: jest.Mock) {
+  return createKiloWebClient({
+    environment,
+    issuer: PRODUCTION_ISSUER,
+    signingKey,
+    fetch: fetchImpl as unknown as typeof fetch,
+  });
+}
+
+function answer(scope: string) {
+  return Response.json(
+    { access_token: 'minted-token', token_type: 'Bearer', expires_in: 600, scope },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
+}
+
+it('names the canonical Kilo Chat origin for its one chat target in production', async () => {
+  let sent: URLSearchParams | undefined;
+  const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+    sent = init.body instanceof URLSearchParams ? init.body : undefined;
+    return answer(KILO_CHAT_USE_SCOPE);
+  });
+
+  const outcome = await clientWith('production', fetchImpl).mintAccountToken(HANDLE, {
+    scope: KILO_CHAT_USE_SCOPE,
+  });
+  expect(outcome).toEqual({ kind: 'ok', value: 'minted-token' });
+  expect(sent?.get('scope')).toBe(KILO_CHAT_USE_SCOPE);
+  expect(sent?.get('resource')).toBe('https://chat.kiloapps.io');
+});
+
+it('names the local Kilo Chat origin in development', async () => {
+  let sent: URLSearchParams | undefined;
+  const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+    sent = init.body instanceof URLSearchParams ? init.body : undefined;
+    return answer(KILO_CHAT_USE_SCOPE);
+  });
+
+  const outcome = await clientWith('development', fetchImpl).mintAccountToken(HANDLE, {
+    scope: KILO_CHAT_USE_SCOPE,
+  });
+  expect(outcome.kind).toBe('ok');
+  expect(sent?.get('resource')).toBe('http://localhost:8808');
+});
+
+it('keeps account credentials on the issuer resource', async () => {
+  let sent: URLSearchParams | undefined;
+  const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+    sent = init.body instanceof URLSearchParams ? init.body : undefined;
+    return answer(UTS_PATS_MANAGE_SCOPE);
+  });
+
+  await clientWith('production', fetchImpl).mintAccountToken(HANDLE, {
+    scope: UTS_PATS_MANAGE_SCOPE,
+  });
+  expect(sent?.get('resource')).toBe(PRODUCTION_ISSUER);
+});
+
+it('refuses the chat target where the environment table names no Kilo Chat origin', async () => {
+  const fetchImpl = jest.fn();
+  const outcome = await clientWith('staging', fetchImpl).mintAccountToken(HANDLE, {
+    scope: KILO_CHAT_USE_SCOPE,
+  });
+  expect(outcome).toMatchObject({ kind: 'failed', reason: 'refused', error: 'invalid_target' });
+  expect(fetchImpl).not.toHaveBeenCalled();
+});

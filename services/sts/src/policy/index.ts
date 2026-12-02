@@ -23,7 +23,6 @@ import ciKiloAppReleaseNotesPolicy from '../../policy/ci-kilo-app-release-notes.
 import ciKiloAppReleasePolicy from '../../policy/ci-kilo-app-release.yaml';
 import ciKiloMcpReleasePolicy from '../../policy/ci-kilo-mcp-release.yaml';
 import ciKiloAppReleasePreflightPolicy from '../../policy/ci-kilo-app-release-preflight.yaml';
-import ciKiloclawDevPushPolicy from '../../policy/ci-kiloclaw-dev-push.yaml';
 import ciKilocodeAppKeyPolicy from '../../policy/ci-kilocode-app-key.yaml';
 import ciKilocodeAppKeyV2Policy from '../../policy/ci-kilocode-app-key-v2.yaml';
 import ciKilocodeCommunityPolicy from '../../policy/ci-kilocode-community.yaml';
@@ -102,7 +101,6 @@ const sources: Record<PolicyFile, string> = {
   'ci-kilo-app-release-notes.yaml': ciKiloAppReleaseNotesPolicy,
   'ci-kilo-app-changelog-history.yaml': ciKiloAppChangelogHistoryPolicy,
   'ci-auto-docs.yaml': ciAutoDocsPolicy,
-  'ci-kiloclaw-dev-push.yaml': ciKiloclawDevPushPolicy,
   'ci-db-migrate.yaml': ciDbMigratePolicy,
   'ci-db-migrate-staging.yaml': ciDbMigrateStagingPolicy,
   'ci-deploy-bouncer.yaml': ciDeployBouncerPolicy,

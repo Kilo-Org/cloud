@@ -2,6 +2,7 @@ import type { AuditDetail } from '@kilocode/app-shared/organizations';
 import 'server-only';
 
 import {
+  canManageOrganization,
   ORGANIZATION_BILLING_ROLES,
   ORGANIZATION_MANAGE_ROLES,
 } from '@kilocode/app-shared/organizations';
@@ -15,10 +16,6 @@ import {
   organization_named_policies,
   organizations,
 } from '@kilocode/db/schema';
-import {
-  isOrganizationFeatureEnabled,
-  readOrganizationFeatures,
-} from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
@@ -39,7 +36,10 @@ import {
   type NamedPolicyDraft,
 } from './named-policy.schema';
 import { PERMISSION_POLICY_MAX_AGE_SECONDS } from './permission-policy.schema';
-import { assertOrganizationPermissionPolicyWriteEnabled } from './permission-policy.server';
+import {
+  assertOrganizationPermissionPolicyWriteEnabled,
+  isOrganizationPermissionPolicyEnabled,
+} from './permission-policy.server';
 
 type StoredPolicy = typeof organization_named_policies.$inferSelect;
 type PolicyKind = NamedPolicyDocument['kind'];
@@ -99,14 +99,7 @@ async function assertAdmin(
       message: 'Named policy administration is not available.',
     });
   }
-}
-
-async function isManaged(tx: DrizzleTransaction, organizationId: string) {
-  return isOrganizationFeatureEnabled(
-    await readOrganizationFeatures(tx),
-    'org_permission_policy',
-    organizationId
-  );
+  return membership.role;
 }
 
 async function getRevision(tx: DrizzleTransaction, organizationId: string) {
@@ -253,7 +246,9 @@ export async function getNamedPolicyMemberSnapshot(params: {
         message: 'Direct organization membership is required.',
       });
     const policyRevision = await getRevision(tx, organizationId);
-    const managed = membership.plan === 'enterprise' && (await isManaged(tx, organizationId));
+    const managed =
+      membership.plan === 'enterprise' &&
+      (await isOrganizationPermissionPolicyEnabled(organizationId, tx));
     let policy: ReturnType<typeof memberPolicy> = {};
     if (managed) {
       const groups = await tx
@@ -287,8 +282,8 @@ export async function getNamedPolicyMemberSnapshot(params: {
 export async function listNamedOrganizationPolicies(access: AdminAccess) {
   return await db.transaction(async tx => {
     const { organizationId } = access;
-    await assertAdmin(tx, access, false);
-    const managed = await isManaged(tx, organizationId);
+    const role = await assertAdmin(tx, access, false);
+    const managed = await isOrganizationPermissionPolicyEnabled(organizationId, tx);
     const policyRevision = await getRevision(tx, organizationId);
     if (!managed) return { managed, writesEnabled: false, policyRevision, policies: [] };
     const attachments = await readAttachments(tx, organizationId);
@@ -305,7 +300,7 @@ export async function listNamedOrganizationPolicies(access: AdminAccess) {
     }
     return {
       managed,
-      writesEnabled: process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED === 'true',
+      writesEnabled: canManageOrganization(role),
       policyRevision,
       policies: rows.map(row => ({
         ...row,
@@ -743,7 +738,9 @@ export async function getNamedPolicyDiagnostics(
     const membership = await getMembership(tx, organizationId, params.kiloUserId);
     if (!membership) throw new TRPCError({ code: 'NOT_FOUND', message: 'Member not found.' });
     const policyRevision = await getRevision(tx, organizationId);
-    const managed = membership.plan === 'enterprise' && (await isManaged(tx, organizationId));
+    const managed =
+      membership.plan === 'enterprise' &&
+      (await isOrganizationPermissionPolicyEnabled(organizationId, tx));
     const groups = await tx
       .select({ id: organization_groups.id, name: organization_groups.name })
       .from(organization_group_memberships)

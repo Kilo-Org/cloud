@@ -103,7 +103,7 @@ describe('session-ingest wrangler.jsonc', () => {
     expect(['sts', 'secrets-store']).toContain(SECRETS_SOURCE);
     expect(vars).toEqual({
       ...VARS,
-      SECRETS_COMPARE_ENABLED: 'true',
+      SECRETS_COMPARE_ENABLED: 'false',
       KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'true',
       WORKER_ENV: 'production',
       USER_BEARER_ACCEPT: 'legacy-and-uts',

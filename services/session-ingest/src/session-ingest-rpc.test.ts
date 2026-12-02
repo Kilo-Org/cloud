@@ -84,7 +84,7 @@ import {
   type SessionIngestRpcMethods,
   type SetGeneratedTitleForCloudAgentParams,
 } from '@kilocode/session-ingest-contracts';
-import { desc, gte, isNotNull, lt, or, sql, SQL } from 'drizzle-orm';
+import { desc, DrizzleQueryError, gte, isNotNull, lt, or, sql, SQL } from 'drizzle-orm';
 import { getSessionIngestDO } from './dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { SessionIngestRPC } from './session-ingest-rpc';
@@ -176,6 +176,60 @@ describe('SessionIngestRPC caller authorization', () => {
       }
     }
   );
+});
+
+describe('worktree deletion RPC diagnostics', () => {
+  const params = {
+    worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+    kiloUserId: 'user-1',
+  } as const;
+
+  it('logs only safe database diagnostics and rethrows the original failure', async () => {
+    const cause = Object.assign(new Error('fixture database message'), {
+      code: '57P01',
+      detail: 'fixture database detail',
+    });
+    const failure = new DrizzleQueryError('select $1 as fixture', ['fixture-param'], cause);
+    const transaction = vi.fn().mockRejectedValueOnce(failure);
+    vi.mocked(getWorkerDb).mockReturnValueOnce({ transaction } as never);
+    const rpc = new SessionIngestRPC(
+      {} as ExecutionContext,
+      {
+        HYPERDRIVE: { connectionString: 'postgres://unused' },
+      } as never
+    );
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      await expect(rpc.beginCloudAgentWorktreeDeletion(params)).rejects.toBe(failure);
+      expect(transaction).toHaveBeenCalledOnce();
+      expect(errorLog.mock.calls).toStrictEqual([
+        [
+          {
+            event: 'cloud_agent_worktree_deletion_failed',
+            method: 'beginCloudAgentWorktreeDeletion',
+            worktreeId: params.worktreeId,
+            errorClass: 'DrizzleQueryError',
+            sqlState: '57P01',
+          },
+        ],
+      ]);
+      const logged = JSON.stringify([...errorLog.mock.calls, ...warnLog.mock.calls]);
+      for (const excluded of [
+        cause.message,
+        cause.detail,
+        failure.query,
+        failure.params[0],
+        params.kiloUserId,
+      ]) {
+        expect(logged).not.toContain(excluded);
+      }
+    } finally {
+      errorLog.mockRestore();
+      warnLog.mockRestore();
+    }
+  });
 });
 
 const sdkSessionInfoFixture = {

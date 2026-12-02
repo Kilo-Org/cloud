@@ -1,11 +1,13 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import {
+  STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
   STS_AUTO_ROUTING_ADMIN_READ,
   STS_BUNDLE_HTTP_PATH,
   STS_AUTO_ROUTING_ADMIN_WRITE,
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ,
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE,
   STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE,
+  STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
   STS_AUTO_ROUTING_DECIDE,
   STS_BOUNCER_DECIDE,
@@ -969,32 +971,15 @@ describe('UTS feed grant of the shipped ai-gateway policy', () => {
     expect(await issuedRows()).toEqual([]);
   });
 
-  it('denies an ai-gateway caller the UTS feed at the staging and production mint', async () => {
-    const gateway: MintCaller = {
-      channel: 'http',
-      workload: 'ai-gateway',
-      identity: 'vercel',
-      attestationExp: null,
-      claims: { provider: 'vercel' },
-    };
-    for (const environment of ['staging', 'production'] as const) {
-      expect(
-        await serveMint(
-          env,
-          { ...config, environment },
-          {
-            caller: gateway,
-            request: { tokens: [FEED] },
-            waitUntil,
-            authority: defaultMintAuthority,
-          }
-        )
-      ).toEqual({
-        status: 'ok',
-        tokens: [{ status: 'denied', ...FEED, reason: 'audience_not_allowed' }],
-      });
-    }
+  it('allows the production ai-gateway feed request to reach the signer', async () => {
+    // The fixture's signer belongs to staging. A production request that passes policy reaches
+    // that signer and returns unavailable, while the staging policy rejects the scope above.
+    expect(await mintAsShipped('production', 'ai-gateway', FEED)).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+    });
     expect(await issuedRows()).toEqual([]);
+    expect(await flushedDenials()).toEqual([]);
   });
 
   it('refuses a kilocode-ai-gateway token from another project id', async () => {
@@ -1376,6 +1361,8 @@ describe('phase 2 C1 grants under the shipped policies', () => {
     [STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ, 'ai-gateway'],
     [STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ, 'auto-routing'],
     [STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE, 'ai-gateway'],
+    [STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL, 'auto-routing'],
+    [STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ, 'auto-routing'],
   ] as const;
   const production = defaultMintAuthority.policies
     .forEnvironment('production')

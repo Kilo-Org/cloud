@@ -5,10 +5,12 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
 import { useTRPC } from '@/lib/trpc/utils';
-import { NamedPolicyDocumentSchema } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.schema';
-import { parsePlainJsonDocument } from './permission-policy-json';
+import {
+  AgentPermissionsEditor,
+  validatePermissionDraft,
+  type PermissionDraft,
+} from './AgentPermissionsEditor';
 import {
   clientConfigurationFields,
   newNamedPolicy,
@@ -104,9 +106,10 @@ export function NamedPolicyEditorForm({
 }) {
   const kind = policy.kind;
   const [name, setName] = useState(policy.name);
-  const [text, setText] = useState(() =>
-    JSON.stringify(policy.kind === 'agent_permissions' ? policy.document : {}, null, 2)
-  );
+  const [permissionsDraft, setPermissionsDraft] = useState<PermissionDraft>(() => ({
+    view: 'rules',
+    document: policy.kind === 'agent_permissions' ? policy.document : {},
+  }));
   const [clientConfiguration, setClientConfiguration] = useState<ClientConfiguration>(
     policy.kind === 'client_configuration' ? policy.document : {}
   );
@@ -127,29 +130,23 @@ export function NamedPolicyEditorForm({
 
   async function save() {
     setError(null);
-    let document: unknown;
-    if (kind === 'agent_permissions') {
-      const parsed = parsePlainJsonDocument(text);
-      if (!parsed.ok) {
-        setError(parsed.error);
-        return;
-      }
-      document = parsed.value;
-    } else {
-      document = Object.fromEntries(
-        clientConfigurationFields
-          .filter(field => clientConfiguration[field.key])
-          .map(field => [field.key, true])
-      );
-    }
-    const validated = NamedPolicyDocumentSchema.safeParse({ kind, document });
-    if (!validated.success) {
-      const issue = validated.error.issues[0];
-      setError(`${issue.path.join('.') || 'document'}: ${issue.message}`);
-      return;
-    }
+    const trimmedName = name.trim();
     try {
-      await onSubmit({ ...validated.data, name: name.trim() });
+      if (kind === 'agent_permissions') {
+        const parsed = validatePermissionDraft(permissionsDraft);
+        if (!parsed.ok) {
+          setError(parsed.error);
+          return;
+        }
+        await onSubmit({ kind, name: trimmedName, document: parsed.value });
+      } else {
+        const document = Object.fromEntries(
+          clientConfigurationFields
+            .filter(field => clientConfiguration[field.key])
+            .map(field => [field.key, true])
+        );
+        await onSubmit({ kind, name: trimmedName, document });
+      }
     } catch (mutationError) {
       setError(
         mutationError instanceof Error ? mutationError.message : 'Could not save the policy.'
@@ -158,68 +155,64 @@ export function NamedPolicyEditorForm({
   }
 
   return (
-    <div className="grid gap-4 p-5">
-      <div className="grid gap-1.5">
-        <Label htmlFor="named-policy-name">Name</Label>
-        <Input
-          ref={nameInputRef}
-          id="named-policy-name"
-          value={name}
-          maxLength={80}
-          disabled={busy}
-          onChange={event => setName(event.target.value)}
-        />
-      </div>
-      {kind === 'agent_permissions' ? (
+    <div className="flex min-h-full flex-col">
+      <div className="flex flex-1 flex-col gap-4 p-5">
         <div className="grid gap-1.5">
-          <Label htmlFor="named-policy-json">Policy JSON</Label>
-          <Textarea
-            id="named-policy-json"
-            spellCheck={false}
-            rows={14}
-            className="font-mono"
-            value={text}
+          <Label htmlFor="named-policy-name">Name</Label>
+          <Input
+            ref={nameInputRef}
+            id="named-policy-name"
+            value={name}
+            maxLength={80}
             disabled={busy}
-            onChange={event => setText(event.target.value)}
+            onChange={event => setName(event.target.value)}
           />
-          <p className="type-label text-muted-foreground">
-            Use plain JSON. Top-level rules apply to every OS. Use <code>by_os</code> to add
-            OS-specific rules. Do not include the policy name or kind here.
-          </p>
         </div>
-      ) : (
-        <fieldset className="grid gap-3">
-          <legend className="type-label mb-1 font-medium">Client configuration</legend>
-          {clientConfigurationFields.map(field => (
-            <label key={field.key} className="flex items-start gap-3">
-              <Checkbox
-                className="mt-0.5"
-                checked={clientConfiguration[field.key] === true}
-                disabled={busy}
-                onCheckedChange={checked =>
-                  setClientConfiguration(current => ({ ...current, [field.key]: checked }))
-                }
-              />
-              <span className="grid gap-0.5">
-                <span className="type-body font-medium">{field.label}</span>
-                <span className="type-label text-muted-foreground">{field.description}</span>
-              </span>
-            </label>
-          ))}
-        </fieldset>
-      )}
-      {error && (
-        <p role="alert" className="type-label text-status-destructive">
-          {error}
-        </p>
-      )}
-      <div className="flex flex-wrap gap-2">
-        <Button disabled={busy || !name.trim()} onClick={() => void save()}>
-          {submitLabel}
-        </Button>
-        <Button variant="ghost" disabled={busy} onClick={onClose}>
-          Cancel
-        </Button>
+        {kind === 'agent_permissions' ? (
+          <AgentPermissionsEditor
+            draft={permissionsDraft}
+            busy={busy}
+            onChange={draft => {
+              setPermissionsDraft(draft);
+              setError(null);
+            }}
+          />
+        ) : (
+          <fieldset className="grid gap-3">
+            <legend className="type-label mb-1 font-medium">Client configuration</legend>
+            {clientConfigurationFields.map(field => (
+              <label key={field.key} className="flex items-start gap-3">
+                <Checkbox
+                  className="mt-0.5"
+                  checked={clientConfiguration[field.key] === true}
+                  disabled={busy}
+                  onCheckedChange={checked =>
+                    setClientConfiguration(current => ({ ...current, [field.key]: checked }))
+                  }
+                />
+                <span className="grid gap-0.5">
+                  <span className="type-body font-medium">{field.label}</span>
+                  <span className="type-label text-muted-foreground">{field.description}</span>
+                </span>
+              </label>
+            ))}
+          </fieldset>
+        )}
+      </div>
+      <div className="bg-surface-raised sticky bottom-0 grid gap-2 border-t px-5 py-3">
+        {error && (
+          <p role="alert" className="type-label text-status-destructive wrap-anywhere">
+            {error}
+          </p>
+        )}
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button variant="outline" disabled={busy} onClick={onClose}>
+            Cancel
+          </Button>
+          <Button disabled={busy || !name.trim()} onClick={() => void save()}>
+            {submitLabel}
+          </Button>
+        </div>
       </div>
     </div>
   );

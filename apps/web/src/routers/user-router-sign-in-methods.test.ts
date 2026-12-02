@@ -51,7 +51,12 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => {
             user: mockCredentialSession.user,
             credential: 'session',
             browserSessionFamily: 'nextauth',
-            webSessionId: mockCredentialSession.claims.webSessionId,
+            // A session signed in before browser sessions had ids carries none; every other
+            // session carries the id its browser session was issued with.
+            webSessionId:
+              'webSessionId' in mockCredentialSession.claims
+                ? mockCredentialSession.claims.webSessionId
+                : 'web-session-fixture',
             webSessionPepper: mockCredentialSession.claims.webSessionPepper,
           }
     ),

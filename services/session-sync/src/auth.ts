@@ -411,14 +411,6 @@ export async function exchange(
   if (hosted) return hosted;
 
   try {
-    const nextAuthSecret = requireSecret(
-      await readSessionSyncSecret(env, 'NEXTAUTH_SECRET', ctx, MIN_GRANT_SECRET_BYTES),
-      MIN_GRANT_SECRET_BYTES
-    );
-    const grantSecret = requireSecret(
-      await readSessionSyncSecret(env, 'SESSION_SYNC_SECRET', ctx, MIN_GRANT_SECRET_BYTES),
-      MIN_GRANT_SECRET_BYTES
-    );
     // The body's organization selects the route, so a personal token cannot reach an organization
     // tenant and an organization-bound token cannot reach a personal one or another organization.
     const decision = await gate.decide(
@@ -432,7 +424,14 @@ export async function exchange(
     const credential: Credential | Response =
       decision.kind === 'uts'
         ? { kind: 'uts', userID: decision.caller.userId, expiresAt: decision.claims.exp }
-        : await verifyCredential(token, nextAuthSecret, environment);
+        : await verifyCredential(
+            token,
+            requireSecret(
+              await readSessionSyncSecret(env, 'NEXTAUTH_SECRET', ctx, MIN_GRANT_SECRET_BYTES),
+              MIN_GRANT_SECRET_BYTES
+            ),
+            environment
+          );
     if (credential instanceof Response) return credential;
     const accountDenied = await rateLimit(env.EXCHANGE_ACCOUNT_LIMITER, credential.userID);
     if (accountDenied) return accountDenied;
@@ -456,6 +455,10 @@ export async function exchange(
     const now = Math.floor(Date.now() / 1000);
     const exp = Math.min(now + GRANT_TTL_SECONDS, credential.expiresAt);
     if (exp <= now) return invalidCredential();
+    const grantSecret = requireSecret(
+      await readSessionSyncSecret(env, 'SESSION_SYNC_SECRET', ctx, MIN_GRANT_SECRET_BYTES),
+      MIN_GRANT_SECRET_BYTES
+    );
     const grant = await new SignJWT({ version: 1, tenant: issued.data.tenant, env: environment })
       .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
       .setIssuer(GRANT_ISSUER)

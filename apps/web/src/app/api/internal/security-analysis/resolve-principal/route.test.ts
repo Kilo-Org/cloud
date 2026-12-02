@@ -181,6 +181,9 @@ it('validates only the enrolled root on an active job under the actual owner', a
     404
   );
   expect((await request({ ...requestBody, org: otherOrg })).status).toBe(404);
+  const legacyClaim = 'legacy-claim';
+  await db.update(security_analysis_queue).set({ claim_token: legacyClaim }).where(eq(security_analysis_queue.finding_id, finding));
+  expect((await request({ ...requestBody, target: attemptTarget(legacyClaim) })).status).toBe(404);
   const nextClaim = randomUUID();
   await db.update(security_analysis_queue).set({ claim_token: nextClaim }).where(eq(security_analysis_queue.finding_id, finding));
   expect((await request(requestBody)).status).toBe(404);

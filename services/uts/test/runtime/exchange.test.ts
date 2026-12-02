@@ -8,7 +8,10 @@ import {
   UTS_WORK_GRANT_TOKEN_TYPE,
   UtsAccessTokenClaimsSchema,
   UtsPublicJwkSchema,
+  utsScopeEntry,
 } from '@kilocode/uts-contracts';
+import { createExecutionContext } from 'cloudflare:test';
+import { createVerifier } from '@kilocode/verify';
 import {
   SignJWT,
   calculateJwkThumbprint,
@@ -17,7 +20,7 @@ import {
   generateKeyPair,
   jwtVerify,
 } from 'jose';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { AccessTokenKeys } from '../../src/account/bearer';
 import {
   type ExchangeService,
@@ -29,7 +32,7 @@ import type { DelegatedExchangeInput } from '../../src/grants/store';
 import { handleOAuthRequest } from '../../src/oauth/routes';
 import type { SignerAccess } from '../../src/token/mint';
 import { errorOf, fakeGrants, formRequest, oauthDeps, storeFailure } from './oauth-support';
-import { keySet } from './support';
+import { keySet, utsFeed } from './support';
 import { config } from './test-env';
 
 /**
@@ -229,6 +232,36 @@ describe('work source exchange', () => {
       (await exchangeBound(body.access_token, { subject_token_type: UTS_ACCESS_TOKEN_TYPE_URN }))
         .status
     ).toBe(400);
+  });
+
+  it('rejects a child exchanged with a mixed-case grant ID after child-only revocation', async () => {
+    const response = await exchangeBound(grant.toUpperCase());
+    const { access_token } = TokenExchangeResponseSchema.parse(await response.json());
+    const feed = await utsFeed();
+    const keys = [...(await keySet()).keys, feed.key];
+    const verifier = createVerifier({
+      audience: 'cloud-agent-next',
+      environment: 'development',
+      resourceMetadataUrl: `${config.endpoints.issuer}/.well-known/oauth-protected-resource`,
+      uts: {
+        issuer: config.endpoints.issuer,
+        jwks: async () => ({ body: { keys }, age: 0, oldestAge: 0 }),
+        scopeRegistry: (_audience, scope) => utsScopeEntry(scope),
+        revocation: feed.source,
+      },
+    });
+    const ctx = createExecutionContext();
+    const verify = () => verifier.verify(`Bearer ${access_token}`, { issuer: 'uts', scope }, ctx);
+    expect(await verify()).toMatchObject({ ok: true });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 31_000);
+      const now = Date.now();
+      feed.entries = [{ kind: 'workflow_grant', id: grant, revokedBefore: null, revokedAt: now, expiresAt: now + 1_200_000 }];
+      expect(await verify()).toMatchObject({ ok: false, status: 401, reason: 'revoked_session' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('refuses a changed target and a destination for another actor', async () => {

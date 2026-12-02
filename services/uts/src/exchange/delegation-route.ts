@@ -33,6 +33,7 @@ type RuntimeDelegationDeps = {
   callers: ServiceTokenVerifier | undefined;
   runtime: ExchangeService['runtime'];
   botRuntime?: BotRuntime;
+  botRenewalEnabled: boolean;
   sign: SignerAccess;
   now: () => number;
   windows: ExchangeWindows;
@@ -111,7 +112,7 @@ export async function handleRuntimeDelegation(
       maxLifetimeSeconds: UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
     });
     if (authorized === null) {
-      return deps.botRuntime === undefined
+      return !deps.botRenewalEnabled || deps.botRuntime === undefined
         ? oauthError('invalid_grant', 400)
         : await renewBotRuntime(deps.botRuntime, id, pepper, now);
     }

@@ -329,6 +329,7 @@ export async function handleRequest(
         callers: mint.runtimeDelegationCallers,
         runtime,
         ...(botRuntime === undefined ? {} : { botRuntime }),
+        botRenewalEnabled: botEnabled,
         sign: oauth.deps.sign,
         now: Date.now,
         windows: delegationWindows[delegationOperation],

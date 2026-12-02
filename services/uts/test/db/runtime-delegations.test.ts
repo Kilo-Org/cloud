@@ -183,6 +183,7 @@ async function act(
     store?: RuntimeDelegations;
     operation?: 'renew' | 'revoke';
     botRuntime?: BotRuntime;
+    botRenewalEnabled?: boolean;
   } = {}
 ) {
   const operation = options.operation ?? 'renew';
@@ -201,6 +202,7 @@ async function act(
           : { status: 'invalid' },
       runtime: { store: options.store ?? store, pepper: id => pepper(id, options.bundle) },
       ...(options.botRuntime === undefined ? {} : { botRuntime: options.botRuntime }),
+      botRenewalEnabled: options.botRenewalEnabled ?? true,
       sign,
       now: () => (options.time ?? now + 90) * 1000,
       windows: options.windows ?? newExchangeWindows(),
@@ -337,7 +339,8 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
     target: workspace,
     exp: now + 390,
   });
-  expect((await act(id, { operation: 'revoke', botRuntime })).status).toBe(204);
+  await invalidGrant(await act(id, { botRuntime, botRenewalEnabled: false }));
+  expect((await act(id, { operation: 'revoke', botRuntime, botRenewalEnabled: false })).status).toBe(204);
   expect(publish).toHaveBeenCalledWith([expect.objectContaining({ kind: 'workflow_grant', id })]);
   await invalidGrant(await act(id, { botRuntime }));
   await invalidGrant(await register());

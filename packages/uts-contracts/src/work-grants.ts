@@ -56,7 +56,7 @@ export const UtsReviewInstallationTargetSchema = z.templateLiteral([
   z.union([
     z.string().regex(/^[1-9][0-9]{0,19}$/),
     z.uuid(),
-    z.string().regex(/^https:\/\/[^\s\p{Cc}]+\/-\/projects\/[1-9][0-9]*$/u),
+    z.string().regex(/^https:\/\/\S+\/-\/projects\/[1-9][0-9]*$/),
   ]),
 ]);
 export const UtsReviewAttemptTargetSchema = z.templateLiteral(['review-attempt:', z.uuid()]);

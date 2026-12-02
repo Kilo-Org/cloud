@@ -61,9 +61,6 @@ export async function disconnectLeavingFamilyReviewLinks(input: {
       )
     );
   for (const link of links) {
-    await disconnectGitHubInstallation(
-      { type: 'org', id: input.organizationId },
-      link.id
-    );
+    await disconnectGitHubInstallation({ type: 'org', id: input.organizationId }, link.id);
   }
 }

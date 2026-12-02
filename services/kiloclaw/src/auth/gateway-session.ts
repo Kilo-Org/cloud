@@ -2,7 +2,10 @@ import { getActivePersonalInstance, getInstanceById, getWorkerDb } from '../db';
 import { doKeyFromActiveInstance } from '../lib/instance-routing';
 import { instanceUrl, parseInstanceHost, sandboxIdFromHostnameLabel } from './hostname-label';
 import { userIdFromSandboxId } from './sandbox-id';
-import { instanceIdFromSandboxId, isInstanceKeyedSandboxId } from '@kilocode/worker-utils/instance-id';
+import {
+  instanceIdFromSandboxId,
+  isInstanceKeyedSandboxId,
+} from '@kilocode/worker-utils/instance-id';
 import { WORKER_CONTROLLER_CAPABILITIES_VERSION } from '../config';
 import type { KiloClawEnv } from '../types';
 
@@ -23,13 +26,24 @@ export function readGatewaySessionCookie(headers: Headers): string | undefined {
   return session;
 }
 
-export function gatewaySessionScope(host: string, instanceId: string, identity: {
-  userId: string | null;
-  orgId: string | null;
-  sandboxId: string | null;
-  provisionedAt: number | null;
-}): string {
-  return JSON.stringify([host, instanceId, identity.userId, identity.orgId, identity.sandboxId, identity.provisionedAt]);
+export function gatewaySessionScope(
+  host: string,
+  instanceId: string,
+  identity: {
+    userId: string | null;
+    orgId: string | null;
+    sandboxId: string | null;
+    provisionedAt: number | null;
+  }
+): string {
+  return JSON.stringify([
+    host,
+    instanceId,
+    identity.userId,
+    identity.orgId,
+    identity.sandboxId,
+    identity.provisionedAt,
+  ]);
 }
 
 export async function gatewaySessionDigest(value: string): Promise<string> {
@@ -62,7 +76,8 @@ export async function resolveGatewaySessionTarget(env: KiloClawEnv, url: URL, in
     status.status !== 'running' ||
     !status.runtimeId ||
     (status.controllerCapabilitiesVersion ?? 1) < WORKER_CONTROLLER_CAPABILITIES_VERSION
-  ) return null;
+  )
+    return null;
   return {
     db,
     row,

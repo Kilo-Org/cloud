@@ -28,11 +28,22 @@ vi.mock('./routes', async () => {
   const { accessGatewayRoutes } = await import('./routes/access-gateway');
   const empty = new Hono();
   const kiloclaw = new Hono().get('/test', c => c.text('account data'));
-  return { accessGatewayRoutes, publicRoutes: empty, api: empty, kiloclaw, platform: empty, controller: empty };
+  return {
+    accessGatewayRoutes,
+    publicRoutes: empty,
+    api: empty,
+    kiloclaw,
+    platform: empty,
+    controller: empty,
+  };
 });
 
 import { app } from './index';
-import { GATEWAY_SESSION_COOKIE, GATEWAY_SESSION_MAX_AGE, gatewaySessionDigest } from './auth/gateway-session';
+import {
+  GATEWAY_SESSION_COOKIE,
+  GATEWAY_SESSION_MAX_AGE,
+  gatewaySessionDigest,
+} from './auth/gateway-session';
 import { hostnameLabelFromSandboxId } from './auth/hostname-label';
 import { sandboxIdFromUserId } from './auth/sandbox-id';
 
@@ -50,37 +61,71 @@ const bound = JSON.stringify([host, instanceId, userId, orgId, sandboxId, provis
 
 function fixture(legacyHost = false) {
   const target = legacyHost ? { ...row, orgId: null, sandboxId: sandboxIdFromUserId(userId) } : row;
-  const expectedHost = legacyHost ? `${hostnameLabelFromSandboxId(target.sandboxId)}.claw.test:8443` : host;
+  const expectedHost = legacyHost
+    ? `${hostnameLabelFromSandboxId(target.sandboxId)}.claw.test:8443`
+    : host;
   const doKey = legacyHost ? userId : instanceId;
   const origin = `https://${expectedHost}`;
   const sessions = new Map<string, { scope: string; expiresAt: number }>();
-  const status = { ...target, status: 'running', runtimeId: 'machine-fixture', controllerCapabilitiesVersion: 2, provisionedAt };
+  const status = {
+    ...target,
+    status: 'running',
+    runtimeId: 'machine-fixture',
+    controllerCapabilitiesVersion: 2,
+    provisionedAt,
+  };
   const stub = {
     getStatus: vi.fn(async () => status),
-    storeGatewaySession: vi.fn(async (digest: string, _: string, __: string, scope: string, expiresAt: number) => {
-      sessions.set(digest, { scope, expiresAt });
-      return true;
-    }),
-    getGatewaySessionRoutingTarget: vi.fn(async (digest: string, _: string, __: string, scope: string) => {
-      const session = sessions.get(digest);
-      if (session?.scope !== scope || session.expiresAt <= Date.now()) return null;
-      return { origin: 'http://127.0.0.1:9876', headers: { 'fly-force-instance-id': status.runtimeId } };
-    }),
+    storeGatewaySession: vi.fn(
+      async (digest: string, _: string, __: string, scope: string, expiresAt: number) => {
+        sessions.set(digest, { scope, expiresAt });
+        return true;
+      }
+    ),
+    getGatewaySessionRoutingTarget: vi.fn(
+      async (digest: string, _: string, __: string, scope: string) => {
+        const session = sessions.get(digest);
+        if (session?.scope !== scope || session.expiresAt <= Date.now()) return null;
+        return {
+          origin: 'http://127.0.0.1:9876',
+          headers: { 'fly-force-instance-id': status.runtimeId },
+        };
+      }
+    ),
   };
   let consumed = false;
   const consume = vi.fn(async (request: Request) => {
     const parsed = KiloClawAccessConsumeSchema.parse(await request.json());
-    if (new URL(request.url).pathname !== UTS_KILOCLAW_ACCESS_CONSUME_PATH ||
-        request.headers.get('authorization') !== `Bearer ${workloadCredential}`) return new Response(null, { status: 403 });
-    if (consumed || parsed.ticket !== ticket || parsed.instance_id !== instanceId || parsed.user_id !== userId ||
-        parsed.org !== target.orgId || parsed.host !== expectedHost) return new Response(null, { status: 404 });
+    if (
+      new URL(request.url).pathname !== UTS_KILOCLAW_ACCESS_CONSUME_PATH ||
+      request.headers.get('authorization') !== `Bearer ${workloadCredential}`
+    )
+      return new Response(null, { status: 403 });
+    if (
+      consumed ||
+      parsed.ticket !== ticket ||
+      parsed.instance_id !== instanceId ||
+      parsed.user_id !== userId ||
+      parsed.org !== target.orgId ||
+      parsed.host !== expectedHost
+    )
+      return new Response(null, { status: 404 });
     consumed = true;
     return new Response(null, { status: 204 });
   });
-  const mint = vi.fn(async () => ({ status: 'ok', tokens: [{
-    status: 'issued', audience: 'uts', scope: UTS_KILOCLAW_ACCESS_CONSUME_SCOPE,
-    token: workloadCredential, jti: 'synthetic-sts-id', expiresAt: Math.floor(Date.now() / 1000) + 300,
-  }] }));
+  const mint = vi.fn(async () => ({
+    status: 'ok',
+    tokens: [
+      {
+        status: 'issued',
+        audience: 'uts',
+        scope: UTS_KILOCLAW_ACCESS_CONSUME_SCOPE,
+        token: workloadCredential,
+        jti: 'synthetic-sts-id',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      },
+    ],
+  }));
   const env = {
     UTS_KILOCLAW_ACCESS_TICKETS: 'true',
     GATEWAY_STS: { mint },
@@ -89,14 +134,25 @@ function fixture(legacyHost = false) {
     KILOCLAW_INSTANCE_HOST_SUFFIX: '.claw.test:8443',
     KILOCLAW_INSTANCE_URL_SCHEME: 'https',
     HYPERDRIVE: { connectionString: 'postgresql://127.0.0.1:5432/fixture' },
-    KILOCLAW_INSTANCE: { idFromName: (key: string) => key, get: (key: string) => key === doKey ? stub : null },
+    KILOCLAW_INSTANCE: {
+      idFromName: (key: string) => key,
+      get: (key: string) => (key === doKey ? stub : null),
+    },
   };
-  database.getInstanceById.mockReset().mockImplementation(async (_, id) => id === instanceId ? target : null);
-  database.getActivePersonalInstance.mockReset().mockImplementation(async (_, user) => user === userId ? target : null);
+  database.getInstanceById
+    .mockReset()
+    .mockImplementation(async (_, id) => (id === instanceId ? target : null));
+  database.getActivePersonalInstance
+    .mockReset()
+    .mockImplementation(async (_, user) => (user === userId ? target : null));
   database.isGatewayAccountEligible.mockReset().mockResolvedValue(true);
   database.validateAndRedeemAccessCode.mockReset();
   const post = (fields: Record<string, string> = { ticket, instanceId }, targetOrigin = origin) =>
-    app.request(`${targetOrigin}/kilo-access-gateway`, { method: 'POST', body: new URLSearchParams(fields) }, env);
+    app.request(
+      `${targetOrigin}/kilo-access-gateway`,
+      { method: 'POST', body: new URLSearchParams(fields) },
+      env
+    );
   return { env, post, status, consume, sessions, mint, origin };
 }
 
@@ -123,12 +179,20 @@ describe('access ticket and scoped gateway route', () => {
     expect([...sessions.keys()]).toEqual([digest]);
     expect(digest).not.toBe(session);
     expect(sessions.get(digest)?.scope).toBe(bound);
-    expect(sessions.get(digest)?.expiresAt).toBeLessThanOrEqual(Date.now() + GATEWAY_SESSION_MAX_AGE * 1000);
-    const upstream = vi.fn(async (_url: string, _init: RequestInit) => new Response('synthetic sandbox'));
+    expect(sessions.get(digest)?.expiresAt).toBeLessThanOrEqual(
+      Date.now() + GATEWAY_SESSION_MAX_AGE * 1000
+    );
+    const upstream = vi.fn(
+      async (_url: string, _init: RequestInit) => new Response('synthetic sandbox')
+    );
     vi.stubGlobal('fetch', upstream);
     const http = await app.request(`${root}/chat`, { headers: { cookie } }, env);
     expect(await http.text()).toBe('synthetic sandbox');
-    const websocket = await app.request(`${root}/`, { headers: { cookie, upgrade: 'websocket' } }, env);
+    const websocket = await app.request(
+      `${root}/`,
+      { headers: { cookie, upgrade: 'websocket' } },
+      env
+    );
     expect(websocket.status).toBe(502);
     expect(upstream).toHaveBeenCalledTimes(2);
     for (const [url, init] of upstream.mock.calls) {
@@ -138,7 +202,11 @@ describe('access ticket and scoped gateway route', () => {
       expect(headers.has('cookie')).toBe(false);
     }
     expect(new Headers(upstream.mock.calls[1]?.[1].headers).get('upgrade')).toBe('websocket');
-    for (const url of [`${root}/api/kiloclaw/test`, `${root}/i/${instanceId}/`, 'https://shared.claw.test:8443/']) {
+    for (const url of [
+      `${root}/api/kiloclaw/test`,
+      `${root}/i/${instanceId}/`,
+      'https://shared.claw.test:8443/',
+    ]) {
       expect((await app.request(url, { headers: { cookie } }, env)).status).toBe(401);
     }
     for (const invalid of [`${GATEWAY_SESSION_COOKIE}=?`, `${cookie}; ${cookie}`]) {
@@ -196,9 +264,18 @@ describe('access ticket and scoped gateway route', () => {
     expect((await post()).status).toBe(503);
     env.UTS_KILOCLAW_ACCESS_TICKETS = 'true';
     const { UTS_ACCESS_TICKETS: _, ...missingBinding } = env;
-    expect((await app.request(`${root}/kilo-access-gateway`, {
-      method: 'POST', body: new URLSearchParams({ ticket, instanceId }),
-    }, missingBinding)).status).toBe(503);
+    expect(
+      (
+        await app.request(
+          `${root}/kilo-access-gateway`,
+          {
+            method: 'POST',
+            body: new URLSearchParams({ ticket, instanceId }),
+          },
+          missingBinding
+        )
+      ).status
+    ).toBe(503);
     expect(mint).not.toHaveBeenCalled();
     consume.mockResolvedValueOnce(new Response(null, { status: 503 }));
     const unavailable = await post();

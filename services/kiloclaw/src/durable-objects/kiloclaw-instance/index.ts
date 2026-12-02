@@ -282,12 +282,14 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     if (!sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'gateway_sessions'").toArray().length) {
       return null;
     }
-    const expiresAt = sql.exec<{ expires_at: number }>(
-      'SELECT expires_at FROM gateway_sessions WHERE digest = ? AND scope = ? AND expires_at > ?',
-      digest,
-      scope,
-      Date.now()
-    ).toArray()[0]?.expires_at;
+    const expiresAt = sql
+      .exec<{ expires_at: number }>(
+        'SELECT expires_at FROM gateway_sessions WHERE digest = ? AND scope = ? AND expires_at > ?',
+        digest,
+        scope,
+        Date.now()
+      )
+      .toArray()[0]?.expires_at;
     if (!expiresAt) return null;
     const target = await this.getRoutingTarget();
     return expiresAt > Date.now() && this.matchesGatewaySessionScope(host, instanceId, scope)

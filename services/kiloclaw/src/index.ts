@@ -421,7 +421,8 @@ app.use('*', async (c, next) => {
     c.env.UTS_KILOCLAW_ACCESS_TICKETS !== 'true' ||
     !GATEWAY_SESSION_FORMAT.test(value) ||
     /^\/(?:api|i|debug|kilo-access-gateway)(?:\/|$)/i.test(url.pathname)
-  ) return deny();
+  )
+    return deny();
   const secret = c.env.GATEWAY_TOKEN_SECRET;
   if (!secret) return c.text('Gateway unavailable', 503);
   try {
@@ -430,7 +431,10 @@ app.use('*', async (c, next) => {
     const { stub, scope, row, db } = target;
     if (!(await isGatewayAccountEligible(db, row.userId))) return deny();
     const routing = await stub.getGatewaySessionRoutingTarget(
-      await gatewaySessionDigest(value), url.host, row.id, scope
+      await gatewaySessionDigest(value),
+      url.host,
+      row.id,
+      scope
     );
     if (!routing) return deny();
     const requestHeaders = new Headers(request.headers);

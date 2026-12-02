@@ -1,4 +1,8 @@
-import { createWorkerServiceTokens, type MintBinding, type ServiceTokens } from '@kilocode/service-token-client';
+import {
+  createWorkerServiceTokens,
+  type MintBinding,
+  type ServiceTokens,
+} from '@kilocode/service-token-client';
 import {
   KiloClawAccessConsumeSchema,
   UTS_KILOCLAW_ACCESS_CONSUME_PATH,
@@ -19,12 +23,14 @@ export async function consumeGatewayTicket(env: KiloClawEnv, input: unknown) {
     clients.set(sts, client);
   }
   const token = await client.get({ audience: 'uts', scope: UTS_KILOCLAW_ACCESS_CONSUME_SCOPE });
-  const response = await uts.fetch(new Request(`https://uts.internal${UTS_KILOCLAW_ACCESS_CONSUME_PATH}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify(parsed.data),
-    redirect: 'error',
-  }));
+  const response = await uts.fetch(
+    new Request(`https://uts.internal${UTS_KILOCLAW_ACCESS_CONSUME_PATH}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify(parsed.data),
+      redirect: 'error',
+    })
+  );
   await response.body?.cancel();
   if (response.status === 204) return 'accepted';
   if (response.status === 404 || response.status === 400) return 'denied';

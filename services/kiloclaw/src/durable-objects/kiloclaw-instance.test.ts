@@ -7433,20 +7433,41 @@ describe('provision: auto-start after fresh provision', () => {
       expect(await instance.getGatewaySessionRoutingTarget('digest', host, id, scope)).toBeNull();
       expect(await instance.storeGatewaySession('digest', host, id, scope, expiresAt)).toBe(true);
       const { instance: restartedInstance } = createInstance(storage);
-      expect(await restartedInstance.getGatewaySessionRoutingTarget('digest', host, id, scope)).toEqual({
+      expect(
+        await restartedInstance.getGatewaySessionRoutingTarget('digest', host, id, scope)
+      ).toEqual({
         origin: 'https://synthetic-gateway.fly.dev',
         headers: { 'fly-force-instance-id': 'machine-1' },
       });
-      expect(await restartedInstance.getGatewaySessionRoutingTarget('digest', 'other.claw.test', id, scope)).toBeNull();
-      expect(await restartedInstance.getGatewaySessionRoutingTarget('another-digest', host, id, scope)).toBeNull();
+      expect(
+        await restartedInstance.getGatewaySessionRoutingTarget(
+          'digest',
+          'other.claw.test',
+          id,
+          scope
+        )
+      ).toBeNull();
+      expect(
+        await restartedInstance.getGatewaySessionRoutingTarget('another-digest', host, id, scope)
+      ).toBeNull();
       database.prepare('UPDATE gateway_sessions SET expires_at = ?').run(Date.now() - 1);
-      expect(await restartedInstance.getGatewaySessionRoutingTarget('digest', host, id, scope)).toBeNull();
-      expect(await restartedInstance.storeGatewaySession('new-digest', host, id, scope, expiresAt)).toBe(true);
-      expect(database.prepare('SELECT digest FROM gateway_sessions').all()).toEqual([{ digest: 'new-digest' }]);
+      expect(
+        await restartedInstance.getGatewaySessionRoutingTarget('digest', host, id, scope)
+      ).toBeNull();
+      expect(
+        await restartedInstance.storeGatewaySession('new-digest', host, id, scope, expiresAt)
+      ).toBe(true);
+      expect(database.prepare('SELECT digest FROM gateway_sessions').all()).toEqual([
+        { digest: 'new-digest' },
+      ]);
       storage._store.set('userId', 'new-assignee');
       const { instance: reassignedInstance } = createInstance(storage);
-      expect(await reassignedInstance.getGatewaySessionRoutingTarget('new-digest', host, id, scope)).toBeNull();
-      expect(await reassignedInstance.storeGatewaySession('stale-digest', host, id, scope, expiresAt)).toBe(false);
+      expect(
+        await reassignedInstance.getGatewaySessionRoutingTarget('new-digest', host, id, scope)
+      ).toBeNull();
+      expect(
+        await reassignedInstance.storeGatewaySession('stale-digest', host, id, scope, expiresAt)
+      ).toBe(false);
     } finally {
       database.close();
     }

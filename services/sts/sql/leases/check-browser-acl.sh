@@ -46,17 +46,27 @@ check() (
 CREATE ROLE anon NOLOGIN;
 CREATE ROLE authenticated NOLOGIN;
 CREATE ROLE service_role NOLOGIN;
-CREATE ROLE uts_reader NOLOGIN;
 CREATE ROLE browser_acl_public_probe NOLOGIN;
 SQL
-  if [[ "$order" == setup-first ]]; then setup_lease; fi
+  if [[ "$order" == setup-first ]]; then
+    sql -c 'CREATE ROLE uts_reader NOLOGIN'
+    setup_lease
+  fi
 
   # Keep the migrations in one session: concurrent-index migrations close the
   # open transaction and reopen it after the index build, as in Drizzle.
   {
     echo 'BEGIN;'
     while IFS= read -r tag; do
+      if [[ "$tag" == 0392_restrict_web_browser_readers ]]; then
+        printf '\\i %s/browser-acl-upgrade.sql\n' "$lease_dir"
+      fi
       printf '\\i /migrations/%s.sql\n' "$tag"
+      if [[ "$tag" == 0392_restrict_web_browser_readers ]]; then
+        echo 'DO $$ BEGIN PERFORM pg_temp.assert_browser_acl_upgrade(false); END $$;'
+        echo 'DROP TABLE public.browser_acl_upgrade_control;'
+        printf '\\echo PASS 0392 upgrade (%s): seeded grants removed, unrelated access retained\n' "$order"
+      fi
     done <<< "$tags"
     echo 'COMMIT;'
   } | sql

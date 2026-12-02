@@ -17,6 +17,7 @@
 \endif
 
 BEGIN;
+\ir browser-protected-relations.sql
 
 -- Functions `postgres` creates from now on are no longer executable by PUBLIC. This default is
 -- database-wide: it covers every schema, not only `public` (a per-schema default cannot remove
@@ -62,7 +63,10 @@ BEGIN
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = 'public'
       AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
-      AND c.relname NOT IN ('web_browser_authorities', 'web_browser_continuations')
+      AND NOT EXISTS (
+        SELECT FROM pg_temp.browser_protected_relations p
+        WHERE (p.schema_name, p.relation_name) = (n.nspname, c.relname)
+      )
   LOOP
     EXECUTE pg_catalog.format('GRANT SELECT ON TABLE %I.%I TO kilo_lease_replica_read',
       relation.nspname, relation.relname);

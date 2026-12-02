@@ -1394,11 +1394,11 @@ jobs:
       - name: Check test results
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
+          BROWSER_ACL_RESULT: ${{ needs.browser-acl.result }}
         run: |
           echo "$RESULTS"
-          if jq -e 'any(.[]; . == "failure" or . == "cancelled")' <<< "$RESULTS" > /dev/null; then
-            exit 1
-          fi
+          [[ "$BROWSER_ACL_RESULT" == success ]] &&
+            jq -e 'type == "array" and length > 0 and all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS" >/dev/null
 
   build:
     needs: changes

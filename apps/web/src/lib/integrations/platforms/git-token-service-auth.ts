@@ -82,7 +82,7 @@ export async function gitTokenServiceAuth(
   });
   if (sender.kind !== 'sts') return { headers };
   if (utsBearer !== undefined) {
-    headers.Authorization = `Bearer ${utsBearer}`;
+    headers[GIT_TOKEN_USER_ASSERTION_HEADER] = utsBearer;
     return { headers, redirect: 'error' };
   }
   try {

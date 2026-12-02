@@ -72,7 +72,6 @@
     "@kilocode/uts-contracts": "workspace:*",
     "@kilocode/verify": "workspace:*",
     "@kilocode/web-shared": "workspace:*",
-    "@kilocode/uts-contracts": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
     "@linear/sdk": "76.0.0",
     "@lottiefiles/dotlottie-react": "0.17.15",

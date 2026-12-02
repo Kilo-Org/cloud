@@ -1156,9 +1156,6 @@ importers:
       '@kilocode/web-shared':
         specifier: workspace:*
         version: link:../../packages/web-shared
-      '@kilocode/uts-contracts':
-        specifier: workspace:*
-        version: link:../../packages/uts-contracts
       '@kilocode/worker-utils':
         specifier: workspace:*
         version: link:../../packages/worker-utils

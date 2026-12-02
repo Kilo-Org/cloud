@@ -3268,7 +3268,8 @@ const main = async (): Promise<void> => {
   const api = await startKiloApiServer();
 
   try {
-    await runCommand('pnpm', ['run', 'zip:firefox'], {
+    await runCommand('pnpm', ['run', 'zip:firefox', '--', '--mode', 'e2e'], {
+      NODE_ENV: 'production',
       VITE_KILO_API_BASE_URL: api.url,
     });
 

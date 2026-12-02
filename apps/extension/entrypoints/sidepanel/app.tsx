@@ -44,7 +44,15 @@ type AuthValidationData =
       readonly status: 'validationError';
     };
 
-export const App = (): JSX.Element => {
+export interface AppProps {
+  /**
+   * Called when this install's legacy session is gone (expired or signed out), so a release
+   * entry can move the side panel to UTS.
+   */
+  readonly onSessionEnded?: () => void;
+}
+
+export const App = ({ onSessionEnded }: AppProps): JSX.Element => {
   const queryClient = useQueryClient();
   const [signedOutMessage, setSignedOutMessage] = useState<string | null>(null);
   const [signedOutError, setSignedOutError] = useState<DescribedFetchError | null>(null);
@@ -144,8 +152,9 @@ export const App = (): JSX.Element => {
       queryClient.setQueryData(storedAuthQueryKey, undefined);
       signInSourceRef.current = 'stored_session';
       void resetAnalyticsUser({ reason: 'expired' });
+      onSessionEnded?.();
     }
-  }, [authValidationData, queryClient]);
+  }, [authValidationData, onSessionEnded, queryClient]);
 
   useAnalyticsIdentity({
     email:
@@ -171,8 +180,9 @@ export const App = (): JSX.Element => {
           } satisfies AuthValidationData);
         }
       }
+      onSessionEnded?.();
     })();
-  }, [queryClient, storedAuth]);
+  }, [onSessionEnded, queryClient, storedAuth]);
 
   const retrySessionCheck = useCallback((): void => {
     if (storedAuth === undefined) {

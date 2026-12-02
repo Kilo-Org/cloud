@@ -1,15 +1,13 @@
-import { browser } from '#imports';
+import { browser, storage } from '#imports';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
+import { clearStoredAuth } from '@/src/shared/auth';
 import type { UtsAuthFailure } from '@/src/shared/uts-auth-wire';
 import { sessionChanges } from '@/src/shared/uts-session-store';
 import { checkUtsSession, signInUts, signOutUts } from '@/src/shared/uts-session';
 import type { UtsSessionStatus } from '@/src/shared/uts-session';
-import { extensionUtsTarget } from '@/src/shared/uts-target';
+import type { UtsTarget } from '@/src/shared/uts-target';
 import { Shell, ShellHeader } from './auth-shell';
-
-// This entrypoint loads only when the build selected a UTS target; the selection never changes here.
-const target = extensionUtsTarget();
 
 type Operation = 'checking' | 'authorizing' | 'signingOut';
 type Phase = UtsSessionStatus | { kind: Operation };
@@ -25,14 +23,27 @@ const failureText = {
 const buttonClassName =
   'h-9 rounded-md border border-border bg-surface-overlay px-3 type-label text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring ring-offset-2 ring-offset-surface-background';
 
-async function operate(kind: Operation, signal: AbortSignal): Promise<UtsSessionStatus> {
+async function operate(
+  kind: Operation,
+  target: UtsTarget,
+  signal: AbortSignal
+): Promise<UtsSessionStatus> {
   try {
     switch (kind) {
       case 'checking': {
         return await checkUtsSession(target, signal);
       }
       case 'authorizing': {
-        return await signInUts(target, browser.identity, signal);
+        const status = await signInUts(target, browser.identity, signal);
+        if (status.kind === 'signedIn') {
+          // The install has moved to UTS, so its legacy device-code session must not win again.
+          try {
+            await clearStoredAuth(storage);
+          } catch {
+            // The UTS session still decides the entry on the next load.
+          }
+        }
+        return status;
       }
       case 'signingOut': {
         return await signOutUts(target);
@@ -127,27 +138,30 @@ function phaseContent(phase: Phase, run: (kind: Operation) => void): Content {
   }
 }
 
-export function UtsApp(): JSX.Element {
+export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element {
   const [phase, setPhase] = useState<Phase>({ kind: 'checking' });
   const mounted = useRef(false);
   const operation = useRef<AbortController | null>(null);
 
-  const run = useCallback((kind: Operation, supersede = false) => {
-    if (!mounted.current || (!supersede && operation.current !== null)) {
-      return;
-    }
-    operation.current?.abort();
-    const capture = new AbortController();
-    operation.current = capture;
-    setPhase({ kind });
-    void (async () => {
-      const status = await operate(kind, capture.signal);
-      if (operation.current === capture && !capture.signal.aborted) {
-        operation.current = null;
-        setPhase(status);
+  const run = useCallback(
+    (kind: Operation, supersede = false) => {
+      if (!mounted.current || (!supersede && operation.current !== null)) {
+        return;
       }
-    })();
-  }, []);
+      operation.current?.abort();
+      const capture = new AbortController();
+      operation.current = capture;
+      setPhase({ kind });
+      void (async () => {
+        const status = await operate(kind, target, capture.signal);
+        if (operation.current === capture && !capture.signal.aborted) {
+          operation.current = null;
+          setPhase(status);
+        }
+      })();
+    },
+    [target]
+  );
 
   useEffect(() => {
     mounted.current = true;
@@ -163,7 +177,7 @@ export function UtsApp(): JSX.Element {
       operation.current = null;
       changes.removeEventListener('message', recheck);
     };
-  }, [run]);
+  }, [run, target.environment]);
 
   useEffect(() => {
     if (phase.kind !== 'signedIn') {

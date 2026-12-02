@@ -1,7 +1,13 @@
 import { KILO_EXTENSION_RELEASE_REDIRECT_URIS } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { UTS_TARGET_SELECTORS, isUtsTargetSelector } from './uts-target-selector';
-import { UTS_TARGETS, acceptsCallback, extensionUtsTarget, resolveUtsTarget } from './uts-target';
+import {
+  UTS_TARGETS,
+  acceptsCallback,
+  extensionUtsTarget,
+  isReleaseBuild,
+  resolveUtsTarget,
+} from './uts-target';
 
 const devCallback = 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/kilo-account';
 const firefoxCallback =
@@ -47,15 +53,35 @@ describe('build-time selector', () => {
     expect(resolveUtsTarget('production')).toBe(UTS_TARGETS.production);
   });
 
-  it('reads the selector from the build environment only', () => {
+  it('reads the selector in a local build only', () => {
     vi.stubEnv('VITE_EXTENSION_UTS_TARGET', 'dev');
     expect(extensionUtsTarget()).toBe(UTS_TARGETS.dev);
     vi.stubEnv('VITE_EXTENSION_UTS_TARGET', 'production');
     expect(extensionUtsTarget()).toBe(UTS_TARGETS.production);
     vi.stubEnv('VITE_EXTENSION_UTS_TARGET', 'staging');
-    expect(() => extensionUtsTarget()).toThrow(/not enabled/u);
+    expect(extensionUtsTarget()).toBeNull();
     vi.stubEnv('VITE_EXTENSION_UTS_TARGET', '');
-    expect(() => extensionUtsTarget()).toThrow(/not enabled/u);
+    expect(extensionUtsTarget()).toBeNull();
+    vi.unstubAllEnvs();
+  });
+
+  it('always signs in with production in a release build', () => {
+    vi.stubEnv('MODE', 'production');
+    for (const selector of ['', 'dev', 'staging', 'production']) {
+      vi.stubEnv('VITE_EXTENSION_UTS_TARGET', selector);
+      expect(isReleaseBuild()).toBe(true);
+      expect(extensionUtsTarget()).toBe(UTS_TARGETS.production);
+    }
+    vi.unstubAllEnvs();
+  });
+
+  it('honours the selector in a local build', () => {
+    vi.stubEnv('MODE', 'development');
+    expect(isReleaseBuild()).toBe(false);
+    vi.stubEnv('VITE_EXTENSION_UTS_TARGET', 'dev');
+    expect(extensionUtsTarget()).toBe(UTS_TARGETS.dev);
+    vi.stubEnv('VITE_EXTENSION_UTS_TARGET', '');
+    expect(extensionUtsTarget()).toBeNull();
     vi.unstubAllEnvs();
   });
 });

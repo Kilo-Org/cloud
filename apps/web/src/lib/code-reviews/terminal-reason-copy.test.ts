@@ -1,6 +1,11 @@
 import { CODE_REVIEW_TERMINAL_REASONS } from '@kilocode/db/schema-types';
 import { CODE_REVIEW_ACTION_REQUIRED_REASONS } from './action-required-shared';
-import { getCodeReviewTerminalReasonCopy } from './terminal-reason-copy';
+import {
+  getCodeReviewTerminalReasonCopy,
+  listAuthoredSummaryBodies,
+  MODEL_NOT_FOUND_SUMMARY_BODY,
+  REVIEW_SUMMARY_NOT_PUBLISHED_MARKER,
+} from './terminal-reason-copy';
 
 /**
  * Derived rather than hardcoded so the invariants below automatically cover any
@@ -134,5 +139,31 @@ describe('getCodeReviewTerminalReasonCopy', () => {
     expect(getCodeReviewTerminalReasonCopy('constructor')).toBeNull();
     expect(getCodeReviewTerminalReasonCopy('__proto__')).toBeNull();
     expect(getCodeReviewTerminalReasonCopy('toString')).toBeNull();
+  });
+
+  // The notice keeps the canonical marker so a later run can replace it, but
+  // carries a fixed subtype so the GitLab verifier does not read it as a
+  // published summary. It must not claim every inline finding is stale: the
+  // review may have posted findings for this run.
+  it('marks the missing-summary notice separately from a genuine summary', () => {
+    const copy = getCodeReviewTerminalReasonCopy('review_summary_not_published');
+
+    expect(copy).toMatchObject({
+      label: 'Summary not published',
+      message: 'The review finished, but its summary was not published to the merge request.',
+      checkSummary: 'The review finished, but its summary was not published to the merge request.',
+    });
+    expect(copy?.summaryBody.startsWith('<!-- kilo-review -->')).toBe(true);
+    expect(copy?.summaryBody).toContain(REVIEW_SUMMARY_NOT_PUBLISHED_MARKER);
+    expect(copy?.summaryBody).not.toMatch(/earlier review/i);
+  });
+
+  it('exposes every fixed authored notice to the GitLab verifier', () => {
+    const bodies = new Set(listAuthoredSummaryBodies());
+    for (const reason of CODE_REVIEW_TERMINAL_REASONS) {
+      const copy = getCodeReviewTerminalReasonCopy(reason);
+      if (copy) expect(bodies.has(copy.summaryBody)).toBe(true);
+    }
+    expect(bodies.has(MODEL_NOT_FOUND_SUMMARY_BODY)).toBe(true);
   });
 });

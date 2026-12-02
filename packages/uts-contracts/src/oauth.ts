@@ -53,7 +53,7 @@ export function resourceOfAudience(audience: string): string {
  *   staging origin joins once a deployment of that Worker on it is confirmed.
  * - Development: loopback only: the local web app on its default port (`PORT` unset), the local
  *   AI gateway on its `dev:start` port (`KILO_PORT_OFFSET` unset), the local issuer, each Worker on
- *   its local development port (session ingest on 8821, since its default port is the issuer's),
+ *   its local development port (Session Ingest uses 8821),
  *   and the local Kilo MCP endpoint `http://localhost:8815/mcp`.
  *
  * The AI gateway (`kilo-gateway`) has one canonical origin per environment, the one its deploy

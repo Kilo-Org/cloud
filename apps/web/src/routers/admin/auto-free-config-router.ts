@@ -31,7 +31,7 @@ export const adminAutoFreeConfigRouter = createTRPCRouter({
     .mutation(async ({ input }) => {
       // Read the primary, not the cached catalog, so a custom LLM saved moments ago counts.
       const ineligibleModelIds = input.config
-        ? getIneligibleAutoFreeModelIds(
+        ? await getIneligibleAutoFreeModelIds(
             input.config,
             parseCustomLlmRows(await db.select().from(custom_llm2))
           )

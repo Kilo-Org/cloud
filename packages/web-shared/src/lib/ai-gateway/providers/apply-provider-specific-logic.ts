@@ -60,9 +60,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
 import { replaceReasoningObjectWithReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import { isQwenExplicitCacheModel } from '@kilocode/web-shared/lib/ai-gateway/providers/qwen';
-import type { CustomPricing } from '@kilocode/db/schema-types';
-import { getCustomPricing } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
-import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import { isGeminiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 import { applyGeminiReasoningRequestTransform } from '@kilocode/web-shared/lib/ai-gateway/providers/google-reasoning';
 import { sanitizeJsonRefToolResults } from '@kilocode/web-shared/lib/ai-gateway/providers/sanitize-json-ref-tool-results';
@@ -179,15 +176,9 @@ function serviceTierForLog(serviceTier: unknown) {
 
 export function removeUnsupportedRequestServiceTier(
   requestedModel: string,
-  requestToMutate: GatewayRequest,
-  customPricing: CustomPricing | undefined
+  requestToMutate: GatewayRequest
 ) {
-  const reason =
-    customPricing && !customPricing.fallbackOnly
-      ? 'non-fallback custom pricing'
-      : isAutoSmallFreeModel(requestedModel)
-        ? 'auto small free model'
-        : null;
+  const reason = isAutoSmallFreeModel(requestedModel) ? 'auto small free model' : null;
   const serviceTier = requestToMutate.body.service_tier;
   if (!reason || serviceTier === undefined) {
     return;
@@ -297,7 +288,7 @@ export async function applyProviderSpecificLogic({
   // Kilo's paid server features are removed for a free model, and for a user BYOK
   // key that is not a gateway key. A user gateway key keeps them: the gateway
   // runs them on that account's key.
-  if (isFreeModel(servedModel) || payer === 'user_byok') {
+  if ((await isFreeModel(servedModel)) || payer === 'user_byok') {
     removePaidServerFeatures(provider, servedModel, requestToMutate, userId);
   }
   applyTrackingIds(requestToMutate, provider, userId, taskId);
@@ -350,11 +341,7 @@ export async function applyProviderSpecificLogic({
 
   enableReasoningSummaries(requestToMutate);
 
-  removeUnsupportedRequestServiceTier(
-    requestedModel,
-    requestToMutate,
-    getCustomPricing(await getCustomPricingConfig(), requestedModel)
-  );
+  removeUnsupportedRequestServiceTier(requestedModel, requestToMutate);
   if (isAutoSmallFreeModel(requestedModel)) {
     requestToMutate.body.model = AUTO_SMALL_FREE_MODEL_UPSTREAM_ID;
   }

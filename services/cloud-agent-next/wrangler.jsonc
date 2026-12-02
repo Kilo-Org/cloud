@@ -455,7 +455,7 @@
         "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments-dev",
         "WORKSPACE_ARTIFACTS_BUCKET_NAME": "cloud-agent-workspace-artifacts-dev",
         "WS_ALLOWED_ORIGINS": "http://localhost:3000,http://host.docker.internal:3000",
-        "KILO_SESSION_INGEST_URL": "http://localhost:8800",
+        "KILO_SESSION_INGEST_URL": "http://localhost:8821",
         "CONTAINER_BILLING_HEARTBEAT_SECONDS": "60",
         "SANDBOX_SELECTION_IDS": "*",
         "WORKSPACE_SNAPSHOT_IDS": "",

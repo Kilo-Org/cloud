@@ -326,6 +326,11 @@ export async function startSecurityAnalysis(
       triageModel: params.triageModel,
       analysisModel: params.analysisModel,
       triggeredByUserId: params.actorUser.id,
+      resultReadAuth:
+        params.env.SECURITY_ANALYSIS_RESULT_READ_AUTH === 'sts' &&
+        z.uuidv4().safeParse(params.lifecycleClaim.claimToken).success
+          ? 'sts'
+          : undefined,
       correlationId,
     };
 

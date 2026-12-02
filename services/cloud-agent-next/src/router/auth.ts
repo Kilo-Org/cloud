@@ -19,6 +19,7 @@ import {
   logStsRefusal,
   verifyServiceToken,
 } from '../internal-service-auth.js';
+import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
 
 export const t = initTRPC.context<TRPCContext>().create({
   errorFormatter({ shape, error }) {
@@ -42,6 +43,10 @@ export const publicProcedure = t.procedure.use(opts => {
 
 type UtsCustomerPath = 'getPreparationAttempts' | 'getSandboxSelectionOptions' | 'deleteWorktree';
 
+function utsIdentityFor(path: string, customerPath?: string): boolean {
+  return customerPath === path || kiloApiWriteSessionKey(path) !== undefined;
+}
+
 function customerProcedure(utsPath?: UtsCustomerPath) {
   return t.procedure.use(({ ctx, next, path }) => {
     if (ctx.cloudAgentAuthority) {
@@ -57,7 +62,9 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
           : utsPath === 'getSandboxSelectionOptions'
             ? ctx.utsAllocationOffersUserId
             : ctx.utsSessionReaderUserId
-        : undefined;
+        : utsIdentityFor(path, utsPath)
+          ? ctx.utsSessionReaderUserId
+          : undefined;
     if (scopedUserId === undefined && (!ctx.userId || !ctx.authToken)) {
       throw new TRPCError({
         code: 'UNAUTHORIZED',
@@ -93,7 +100,7 @@ function managedProcedure(utsPath?: 'getSession' | 'getPendingInteractions') {
         rawInput: await getRawInput(),
       });
     } else if (
-      !(path === utsPath && ctx.utsSessionReaderUserId) &&
+      !(utsIdentityFor(path, utsPath) && ctx.utsSessionReaderUserId) &&
       (!ctx.userId || !ctx.authToken)
     ) {
       throw new TRPCError({

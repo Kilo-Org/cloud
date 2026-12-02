@@ -665,6 +665,7 @@ export const uts_web_authority_versions = web_uts_authority_schema.table(
     source_version: bigint({ mode: 'number' }).notNull(),
     workos_organization_id: text(),
     deleted: boolean().notNull().default(false),
+    hold_required: boolean().notNull().default(false),
   },
   table => [primaryKey({ columns: [table.stream, table.subject] })]
 );
@@ -692,6 +693,51 @@ export const uts_web_authority_outbox = web_uts_authority_schema.table(
     index('uts_web_authority_outbox_due_idx')
       .on(table.due_at, table.operation_id)
       .where(sql`${table.dead_reason} IS NULL`),
+  ]
+);
+
+export const uts_web_authority_intents = web_uts_authority_schema.table(
+  'uts_web_authority_intents',
+  {
+    subject: text().primaryKey(),
+    intent_id: uuid().notNull().unique(),
+    phase: text({ enum: ['reserved', 'prepared', 'committed', 'aborted'] }).notNull(),
+    request: jsonb().$type<Record<string, unknown>>().notNull(),
+    batch_digest: text(),
+    lease_id: uuid().notNull(),
+    due_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    recovery_required: boolean().notNull().default(false),
+  },
+  table => [
+    index('uts_web_authority_intents_due_idx').on(table.due_at, table.subject),
+    check(
+      'uts_web_authority_intents_phase_check',
+      sql`${table.phase} IN ('reserved', 'prepared', 'committed', 'aborted')`
+    ),
+    check(
+      'uts_web_authority_intents_digest_check',
+      sql`${table.phase} NOT IN ('prepared', 'committed') OR ${table.batch_digest} IS NOT NULL`
+    ),
+  ]
+);
+
+export const uts_web_organization_authority_intents = web_uts_authority_schema.table(
+  'uts_web_organization_authority_intents',
+  {
+    organization_id: uuid().primaryKey(),
+    intent_id: uuid().notNull().unique(),
+    phase: text({
+      enum: ['reserved', 'prepared', 'external_pending', 'committed', 'aborted'],
+    }).notNull(),
+    request: jsonb().$type<Record<string, unknown>>().notNull(),
+    batch_digest: text(),
+    lease_id: uuid().notNull(),
+    due_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+  },
+  table => [
+    index('uts_web_org_authority_intents_due_idx')
+      .on(table.due_at, table.organization_id)
+      .where(sql`${table.phase} <> 'external_pending'`),
   ]
 );
 
@@ -4498,6 +4544,7 @@ export const organization_named_policies = pgTable(
     name: text().notNull(),
     schema_version: integer().notNull(),
     document: jsonb().notNull(),
+    restrict_to_organization: boolean().default(false).notNull(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()
@@ -6577,6 +6624,8 @@ export const ai_gateway_config = pgTable(
     vercel_model_id_overrides: jsonb().$type<VercelModelIdOverridesConfig>(),
     latest_alias_targets: jsonb().$type<LatestAliasTargetsConfig>(),
     preferred_provider_order: jsonb().$type<PreferredProviderOrderConfig>(),
+    /** Per-model custom pricing configured in the admin UI was removed in
+     * https://github.com/Kilo-Org/cloud/pull/13568; revert that PR to restore it. */
     custom_pricing: jsonb().$type<CustomPricingConfig>(),
   },
   table => [check('ai_gateway_config_singleton', sql`${table.id} = 1`)]

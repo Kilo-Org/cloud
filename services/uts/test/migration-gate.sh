@@ -41,23 +41,12 @@ docker run --detach --pull never --network "$name" --name "$name" \
   "$image" -c ssl=on -c ssl_cert_file=/tls/server.crt -c ssl_key_file=/tls/server.key >/dev/null
 
 fixture_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name")
-# Route the two synthetic project names to the isolated Docker fixture without disabling
-# TLS hostname verification or letting this test resolve any real host.
-cat >"$fixture/preload.cjs" <<'JS'
-const os = require('node:os');
-const userInfo = os.userInfo;
-// Use a disposable OS-account home without touching the actual operator's policy.
-os.userInfo = () => ({ ...userInfo(), homedir: process.env.FIXTURE_OPERATOR_HOME });
-require('node:dns').lookup = (name, options, callback) => {
-  if (![process.env.FIXTURE_HOST, process.env.FIXTURE_OTHER_HOST].includes(name)) {
-    throw new Error('Unexpected fixture hostname');
-  }
-  const address = process.env.FIXTURE_IP;
-  if (options.all) callback(null, [{ address, family: 4 }]);
-  else callback(null, address, 4);
-};
-require('node:module').syncBuiltinESMExports();
-JS
+# Give the verified launcher a disposable OS-account home and local DNS mapping only in its
+# mount namespace; never change the runner's real policy, accounts, or name resolution.
+printf '%s %s %s\n' "$fixture_ip" "$host" "$other_host" >"$fixture/hosts"
+printf '%s\n' 'hosts: files' 'passwd: files' >"$fixture/nsswitch.conf"
+fixture_uid=$(id -u)
+fixture_gid=$(id -g)
 
 query() {
   docker exec -e "PGPASSWORD=$password" -e "PGHOST=$host" -e PGHOSTADDR=127.0.0.1 \
@@ -81,12 +70,20 @@ write_target "$project" "$fixture/server.crt" "$checkout_policy"
 run_gate() {
   local endpoint=$1 ca=$2
   shift 2
-  FIXTURE_IP="$fixture_ip" FIXTURE_HOST="$host" FIXTURE_OTHER_HOST="$other_host" \
-    FIXTURE_OPERATOR_HOME="${fixture_home:-$operator_home}" \
-    HOME="$checkout_home" XDG_CONFIG_HOME="$checkout_home/.config" \
+  printf 'uts-fixture:x:%s:%s::%s:/bin/sh\n' "$fixture_uid" "$fixture_gid" \
+    "${fixture_home:-$operator_home}" >"$fixture/passwd"
+  HOME="$checkout_home" XDG_CONFIG_HOME="$checkout_home/.config" \
     UTS_MIGRATION_TARGET_FILE="$checkout_policy" \
     UTS_MIGRATION_DATABASE_URL="postgres://postgres:$password@$endpoint/postgres?sslmode=verify-full&sslrootcert=$ca" \
-    node --require "$fixture/preload.cjs" --import tsx scripts/migrate.ts "$@"
+    sudo --preserve-env=HOME,XDG_CONFIG_HOME,UTS_MIGRATION_TARGET_FILE,UTS_MIGRATION_DATABASE_URL \
+    unshare --mount --propagation private /bin/sh -eu -c '
+      mount --bind "$1/hosts" /etc/hosts
+      mount --bind "$1/passwd" /etc/passwd
+      mount --bind "$1/nsswitch.conf" /etc/nsswitch.conf
+      uid=$2 gid=$3
+      shift 3
+      exec setpriv --reuid "$uid" --regid "$gid" --clear-groups --no-new-privs -- "$@"
+    ' uts-fixture "$fixture" "$fixture_uid" "$fixture_gid" "$PWD/scripts/migrate.sh" "$@"
 }
 
 gate() {
@@ -151,7 +148,7 @@ refuses 'unexpected pending migrations' "$list_error" "$fixture/pending" gate --
 gate "--expect=$expected" >"$fixture/stdout"
 diff -u "$fixture/pending" "$fixture/stdout"
 [[ $(query "SELECT to_regnamespace('uts_migrations') IS NULL AND to_regnamespace('uts') IS NULL") == t ]]
-echo 'PASS dry run prints the ordered list without creating the ledger or applying SQL'
+echo 'PASS launcher dry run prints the ordered list without creating the ledger or applying SQL'
 
 gate "--expect=$expected" --apply >"$fixture/stdout"
 diff -u <(cat "$fixture/pending" "$fixture/applied") "$fixture/stdout"
@@ -161,7 +158,7 @@ while IFS= read -r migration; do
 done <"$fixture/names" >"$fixture/expected-ledger"
 query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"' >"$fixture/ledger"
 diff -u "$fixture/expected-ledger" "$fixture/ledger"
-echo 'PASS exact apply and ledger readback'
+echo 'PASS launcher exact apply and TLS ledger readback'
 
 refuses 'stale list after apply' "$list_error" /dev/null gate "--expect=$expected" --apply
 gate --expect= --apply >"$fixture/stdout"

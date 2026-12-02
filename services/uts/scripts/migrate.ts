@@ -14,8 +14,8 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import pg from 'pg';
 import { z } from 'zod';
-import { operatorClientConfig } from './connection';
-import { applyMigrations, loadMigrations } from './migrator';
+import { operatorClientConfig } from './connection.ts';
+import { applyMigrations, loadMigrations } from './migrator.ts';
 
 const targetSchema = z.strictObject({
   projectRef: z.string().regex(/^[a-z0-9]{20}$/),

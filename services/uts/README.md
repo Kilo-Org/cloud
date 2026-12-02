@@ -2493,6 +2493,8 @@ directly in production. The URL must use the direct identity-store endpoint on p
 `sslmode=verify-full` and `sslrootcert=<Supabase Root 2021 CA file>`. Do not use a pooler or
 Hyperdrive.
 
+Run the launcher from a fresh login shell on the operator machine.
+
 Before running, provision `~/.config/kilo/uts-migration-target.json` in the OS account's home
 directory, outside the checkout. The account must own the file and its parent directories under
 the home directory, and they must not be group- or world-writable. Do not use symlinks. The

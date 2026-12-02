@@ -21,6 +21,6 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin /bin/sh -c '
   export UTS_MIGRATION_DATABASE_URL
   unset PWD OLDPWD SHLVL
   exec /usr/local/libexec/kilo/uts-migration-node "$@" </dev/null
-' uts-migrate "$dir/../node_modules/tsx/dist/cli.mjs" "$dir/migrate.ts" "$@" <<EOF
+' uts-migrate "$dir/migrate.ts" "$@" <<EOF
 $UTS_MIGRATION_DATABASE_URL
 EOF

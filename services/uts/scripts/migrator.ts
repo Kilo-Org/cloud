@@ -9,10 +9,8 @@ import type pg from 'pg';
  * each in its own transaction. Each applied file is recorded with its SHA-256, so a second run
  * applies nothing and a file that changed after it was applied stops the run.
  *
- * An operator runs it (design section 5.2) as the database's admin login, directly or through the
- * Supabase session pooler (session mode, port 5432), with `sslmode=verify-full` and the Supabase CA
- * (`Supabase Root 2021 CA`) under the TLS rules in `connection.ts`. It never goes through Hyperdrive
- * or the transaction pooler, so its multi-statement transactions do not reach the Worker paths.
+ * The production launcher connects directly as the database's admin login with verified TLS.
+ * It never goes through a pooler or sends these transactions through the Worker.
  */
 
 export const MIGRATIONS_DIR = fileURLToPath(new URL('../migrations', import.meta.url).href);

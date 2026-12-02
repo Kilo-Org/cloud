@@ -71,11 +71,14 @@ export function kiloApiUtsProcedurePolicy(
     scope = next;
   }
   if (scope === undefined) return undefined;
-  if (scope === KILO_API_UTS_SCOPES.deliveryManage) return { scope, requiresSession: true };
   const allowedClients = KILO_API_UTS_CLIENT_ENFORCED_SCOPES.has(scope)
     ? utsScopeEntry(scope)?.allowedClients
     : undefined;
-  return { scope, ...(allowedClients !== undefined && { allowedClients }) };
+  return {
+    scope,
+    ...(allowedClients !== undefined && { allowedClients }),
+    ...(scope === KILO_API_UTS_SCOPES.deliveryManage && { requiresSession: true }),
+  };
 }
 
 /**

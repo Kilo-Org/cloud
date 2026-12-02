@@ -185,7 +185,7 @@ describe('the UTS scope registry', () => {
     }
   );
 
-  it('limits mobile Kilo API grants to account, delivery, Cloud Agent reads, and widget operations', () => {
+  it('limits mobile Kilo API grants to approved operations', () => {
     const mobile = { kind: 'first_party', clientId: 'kilo-mobile' } as const;
     const webApiScopes = Object.keys(UTS_SCOPE_REGISTRY).filter(scope =>
       scope.startsWith('kilo-api:')

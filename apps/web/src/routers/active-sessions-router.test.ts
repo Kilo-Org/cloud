@@ -20,16 +20,20 @@ import type {
 } from '@/routers/test-utils';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
 
-const mockBrowserSessionSetup = jest.fn();
-const mockReadBrowserAuthority = jest.fn();
-const mockMintAccountToken = jest.fn();
+const mockBrowserSessionSetup = jest.fn<(...args: unknown[]) => unknown>();
+const mockReadBrowserAuthority = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockMintAccountToken = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/uts-bff/browser-session'
+  ),
   browserSessionSetup: (...args: unknown[]) => mockBrowserSessionSetup(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
+  ),
   readBrowserAuthority: (...args: unknown[]) => mockReadBrowserAuthority(...args),
 }));
 

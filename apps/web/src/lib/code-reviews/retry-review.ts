@@ -42,7 +42,7 @@ import {
   getValidGitLabToken,
 } from '@/lib/integrations/gitlab-service';
 import { PLATFORM } from '@/lib/integrations/core/constants';
-import { gitLabReviewInstanceMatches } from './platform/gitlab-access';
+import { ensureGitLabReviewInstance, gitLabReviewInstanceMatches } from './platform/gitlab-access';
 
 /**
  * Failure causes that cost one agent run to retry and nothing to diagnose,
@@ -166,13 +166,6 @@ async function getRetryRefusal(
   if (manualConfig?.outputMode === 'kilo' && !isLocalCodeReviewDevelopmentEnabled()) {
     return 'local_development_only';
   }
-  if (review.platform === PLATFORM.GITLAB && shouldPublishCodeReviewToProvider(review)) {
-    const integration = review.platform_integration_id
-      ? await getIntegrationById(review.platform_integration_id)
-      : null;
-    if (!integration || !gitLabReviewInstanceMatches(integration, review.gitlab_instance_url))
-      return 'gitlab_instance_unavailable';
-  }
   if (manualConfig) return null;
 
   const agentConfig =
@@ -207,11 +200,21 @@ export async function retryFailedCodeReview(params: {
   retryReason: string;
   agentConfig?: ReviewerConfigRow;
 }): Promise<RetryCodeReviewOutcome> {
-  const { review, owner, retryReason, agentConfig } = params;
+  let review = params.review;
+  const { owner, retryReason, agentConfig } = params;
 
   const refusal = await getRetryRefusal(review, owner, agentConfig);
   if (refusal !== null) {
     return { outcome: 'refused', reason: refusal };
+  }
+
+  if (review.platform === PLATFORM.GITLAB && shouldPublishCodeReviewToProvider(review)) {
+    const integration = review.platform_integration_id
+      ? await getIntegrationById(review.platform_integration_id)
+      : null;
+    const instanceUrl = integration && (await ensureGitLabReviewInstance(integration, review));
+    if (!instanceUrl) return { outcome: 'refused', reason: 'gitlab_instance_unavailable' };
+    if (!review.gitlab_instance_url) review = { ...review, gitlab_instance_url: instanceUrl };
   }
 
   const currentAttempt = await ensureCurrentCodeReviewAttemptFromReview(review);

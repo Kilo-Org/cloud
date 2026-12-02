@@ -77,8 +77,8 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
 
 jest.mock('@/lib/code-reviews/platform/gitlab-access', () => ({
   resolveGitLabAccessToken: (...args: unknown[]) => mockResolveGitLabAccessToken(...args),
-  gitLabReviewInstanceMatches: (_integration: unknown, instanceUrl: string) =>
-    instanceUrl === 'https://gitlab.com',
+  ensureGitLabReviewInstance: async (_integration: unknown, review: CloudAgentCodeReview) =>
+    review.gitlab_instance_url === 'https://gitlab.com' ? review.gitlab_instance_url : null,
 }));
 
 jest.mock('@/lib/code-reviews/code-review-ledger', () => ({

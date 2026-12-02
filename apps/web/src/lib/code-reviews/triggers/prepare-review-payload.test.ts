@@ -672,6 +672,7 @@ describe('prepareReviewPayload', () => {
         defineReview(testUser.id, gitlabIntegration.id, {
           platform: 'gitlab',
           platform_project_id: 456,
+          gitlab_instance_url: null,
           pr_url: `https://gitlab.example.com/${REPO}/-/merge_requests/123`,
         })
       )
@@ -683,6 +684,11 @@ describe('prepareReviewPayload', () => {
       agentConfig: { config: baseAgentConfig },
       platform: 'gitlab',
     });
+    const [stored] = await db
+      .select({ instance: cloud_agent_code_reviews.gitlab_instance_url })
+      .from(cloud_agent_code_reviews)
+      .where(eq(cloud_agent_code_reviews.id, review.id));
+    expect(stored?.instance).toBe('https://gitlab.example.com');
 
     expect(payload.sessionInput).toMatchObject({
       gitUrl: `https://gitlab.example.com/${REPO}.git`,
@@ -761,6 +767,30 @@ describe('prepareReviewPayload', () => {
     });
     expect(payload.reviewAgents.agents[0].model).toBe(payload.sessionInput.model);
     expect(payload.reviewAgents.agents[0].thinkingEffort).toBe(payload.sessionInput.variant);
+  });
+
+  it('refuses a historical GitLab review whose canonical MR URL belongs to the previous instance', async () => {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        defineReview(testUser.id, gitlabIntegration.id, {
+          platform: 'gitlab',
+          platform_project_id: 456,
+          gitlab_instance_url: null,
+          pr_number: 5123,
+          pr_url: `https://old.gitlab.example.com/${REPO}/-/merge_requests/5123`,
+        })
+      )
+      .returning();
+    await expect(
+      prepareReviewPayload({
+        reviewId: review.id,
+        owner: { type: 'user', id: testUser.id, userId: testUser.id },
+        agentConfig: { config: baseAgentConfig },
+        platform: 'gitlab',
+      })
+    ).rejects.toThrow('GitLab review instance is unknown or no longer connected');
+    expect(mockGetOrCreateProjectAccessToken).not.toHaveBeenCalled();
   });
 
   it('throws when a provider GitLab review is missing its integration', async () => {

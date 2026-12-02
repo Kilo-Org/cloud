@@ -1,4 +1,4 @@
-import { normalizeGitLabInstanceUrl } from '@/lib/integrations/platforms/gitlab/instance-url';
+import { ensureGitLabReviewInstance } from '@/lib/code-reviews/platform/gitlab-access';
 /**
  * Prepare Code Review Payload
  *
@@ -45,10 +45,7 @@ import {
   fetchGitLabRootTextFileAtRef,
   fetchGitLabRepositorySize,
 } from '@/lib/integrations/platforms/gitlab/adapter';
-import {
-  getOrCreateProjectAccessToken,
-  type GitLabIntegrationMetadata,
-} from '@/lib/integrations/gitlab-service';
+import { getOrCreateProjectAccessToken } from '@/lib/integrations/gitlab-service';
 import { isGitLabReconnectRequiredError } from '@/lib/integrations/platforms/gitlab/credential-errors';
 import type {
   ExistingReviewState,
@@ -544,12 +541,10 @@ export async function prepareReviewPayload(
         // PrAT is required for cloning private repos and for the glab CLI.
         // Unlike GitHub, we cannot fall back to no-token for GitLab private repos,
         // so auth errors here are hard failures that must propagate.
-        const metadata = integration.metadata as GitLabIntegrationMetadata | null;
-        gitlabInstanceUrl = normalizeGitLabInstanceUrl(metadata?.gitlab_instance_url);
-        if (review.gitlab_instance_url !== gitlabInstanceUrl) {
+        const instanceUrl = await ensureGitLabReviewInstance(integration, review);
+        if (!instanceUrl)
           throw new Error('GitLab review instance is unknown or no longer connected');
-        }
-        const instanceUrl = gitlabInstanceUrl;
+        gitlabInstanceUrl = instanceUrl;
 
         logExceptInTest('[prepareReviewPayload] GitLab integration found', {
           integrationId: integration.id,
@@ -728,7 +723,7 @@ export async function prepareReviewPayload(
                 ...(platform === PLATFORM.GITLAB
                   ? {
                       providerRepositoryId: review.provider_repository_id,
-                      gitLabInstanceUrl: review.gitlab_instance_url ?? undefined,
+                      gitLabInstanceUrl: gitlabInstanceUrl,
                     }
                   : {}),
                 platformIntegrationId: requireProviderIntegrationId(

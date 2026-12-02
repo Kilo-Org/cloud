@@ -212,6 +212,6 @@ describe('reapStaleCodeReviews against the database', () => {
       .from(cloud_agent_code_reviews)
       .where(inArray(cloud_agent_code_reviews.id, ids));
     const byId = new Map(stored.map(row => [row.id, row.instance]));
-    expect(ids.map(id => byId.get(id))).toEqual([instance, null, null]);
+    expect(ids.map(id => byId.get(id))).toEqual([instance, instance, null]);
   });
 });

@@ -54,6 +54,7 @@ import type { OrganizationAuthorityEffect } from '@kilocode/web-shared/lib/uts-b
 import { and, eq, inArray, isNotNull, isNull, type SQL } from 'drizzle-orm';
 
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
+import { deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization } from '@/lib/integrations/github/review-repository-assignments';
 import {
   invalidateMemberSessionAccess,
   removeUserFromOrganization,
@@ -545,6 +546,9 @@ export async function upsertDirectorySubOrganization(
           parent_organization_id: newParent.id,
         })
         .where(eq(organizations.id, existing.id));
+      if (rowCount === 1) {
+        await deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization(existing.id, tx);
+      }
       return rowCount === 1;
     });
     if (!updated) {

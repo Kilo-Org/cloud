@@ -32,7 +32,7 @@ import {
   organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { assertGitHubAutomationCanBeEnabled } from '../github/sharing-compatibility';
 import {
@@ -1086,6 +1086,34 @@ describe('GitHub installation persistence', () => {
       .where(eq(platform_integrations.platform_installation_id, '123456'));
     expect(associations).toHaveLength(1);
     expect(associations[0]?.id).toBe(first.ok ? first.integrationId : undefined);
+  });
+
+  test('admits an organization in the workflow holder family without the allowlist', async () => {
+    const parent = await createTestOrganization('Family GitHub parent', ownerId, 0);
+    const holder = await createTestOrganization('Family GitHub holder', otherOwnerId, 0);
+    const sibling = await createTestOrganization('Family GitHub sibling', otherOwnerId, 0);
+    const outsider = await createTestOrganization('Family GitHub outsider', otherOwnerId, 0);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(inArray(organizations.id, [holder.id, sibling.id]));
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
+
+    await expect(
+      connectVerifiedGitHubInstallation({ type: 'org', id: holder.id }, data())
+    ).resolves.toMatchObject({ ok: true });
+    await expect(
+      connectVerifiedGitHubInstallation(
+        { type: 'org', id: sibling.id },
+        { ...data(), kiloUserId: otherOwnerId }
+      )
+    ).resolves.toMatchObject({ ok: true });
+    await expect(
+      connectVerifiedGitHubInstallation(
+        { type: 'org', id: outsider.id },
+        { ...data(), kiloUserId: otherOwnerId }
+      )
+    ).resolves.toEqual({ ok: false, reason: 'shared_installation_disabled' });
   });
 
   test('admits a secondary without changing an incumbent automation workflow', async () => {

@@ -22,6 +22,7 @@ import {
 import {
   assertGitHubInstallationRuntimeAuthorized,
   GitHubRuntimeAuthorizationError,
+  type GitHubRuntimePurpose,
 } from '../../github/runtime-authorization';
 import { assertGitHubInstallationDeletable } from './protected-installation';
 
@@ -118,7 +119,7 @@ export async function generateGitHubInstallationToken(
   installationId: string,
   appType: GitHubAppType = 'standard',
   expectedIntegrationId?: string,
-  purpose: 'workflow' | 'agent' | 'management' = 'workflow',
+  purpose: GitHubRuntimePurpose = 'workflow',
   signal?: AbortSignal
 ): Promise<InstallationToken> {
   signal?.throwIfAborted();
@@ -408,7 +409,7 @@ export async function fetchGitHubRepositories(
   installationId: string,
   appType: GitHubAppType = 'standard',
   expectedIntegrationId?: string,
-  purpose: 'workflow' | 'agent' | 'management' = 'workflow'
+  purpose: GitHubRuntimePurpose = 'workflow'
 ): Promise<GitHubRepository[]> {
   const tokenData = await generateGitHubInstallationToken(
     installationId,
@@ -432,7 +433,7 @@ export async function fetchGitHubBranches(
   repositoryFullName: string,
   appType: GitHubAppType = 'standard',
   expectedIntegrationId?: string,
-  purpose: 'workflow' | 'agent' = 'workflow'
+  purpose: GitHubRuntimePurpose = 'workflow'
 ): Promise<GitHubBranch[]> {
   const tokenData = await generateGitHubInstallationToken(
     installationId,

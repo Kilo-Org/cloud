@@ -450,7 +450,10 @@ export async function prepareReviewPayload(
         const tokenData = await generateGitHubInstallationToken(
           installationId,
           appType,
-          integration.id
+          integration.id,
+          ...(integration.github_connection_role === 'agent_only'
+            ? (['code_review'] as const)
+            : [])
         );
         const installationToken = tokenData.token;
         githubToken = installationToken;

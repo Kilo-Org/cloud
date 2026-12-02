@@ -41,6 +41,8 @@ const mockReleaseSharedGitHubInstallationDelivery = jest.fn();
 const mockMaterializeGitHubInstallationIdentity = jest.fn();
 const mockObserveWatchPrWebhook = jest.fn();
 const mockObservePrWebhook = jest.fn();
+const mockFindGitHubReviewRepositoryAssignment = jest.fn();
+const mockGetHealthyOrganizationIntegrationForInstallation = jest.fn();
 
 jest.mock('@/lib/cloud-agent/watch-pr-webhook', () => ({
   observeWatchPrWebhook: (input: unknown) => mockObserveWatchPrWebhook(input),
@@ -67,6 +69,15 @@ jest.mock('@/lib/integrations/db/platform-integrations', () => ({
   ) => mockFindConnectedIntegrationByInstallationId(platform, installationId, githubAppType),
   getIntegrationForOrganization: (organizationId: string, platform: string) =>
     mockGetIntegrationForOrganization(organizationId, platform),
+  getHealthyOrganizationIntegrationForInstallation: (
+    organizationId: string,
+    githubInstallationId: string
+  ) => mockGetHealthyOrganizationIntegrationForInstallation(organizationId, githubInstallationId),
+}));
+
+jest.mock('@/lib/integrations/github/review-repository-assignments', () => ({
+  findGitHubReviewRepositoryAssignment: (githubInstallationId: string, repositoryId: number) =>
+    mockFindGitHubReviewRepositoryAssignment(githubInstallationId, repositoryId),
 }));
 
 jest.mock('@/lib/integrations/db/webhook-events', () => ({
@@ -90,9 +101,15 @@ jest.mock('@/lib/integrations/github/runtime-authorization', () => ({
   assertGitHubInstallationRuntimeAuthorized: (
     installationId: string,
     appType: string,
-    expectedIntegrationId?: string
+    expectedIntegrationId?: string,
+    purpose?: string
   ) =>
-    mockAssertGitHubInstallationRuntimeAuthorized(installationId, appType, expectedIntegrationId),
+    mockAssertGitHubInstallationRuntimeAuthorized(
+      installationId,
+      appType,
+      expectedIntegrationId,
+      purpose
+    ),
 }));
 
 jest.mock('@/lib/integrations/platforms/github/webhook-handlers', () => ({
@@ -302,6 +319,8 @@ describe('handleGitHubWebhook', () => {
     mockHandleInstallationRepositories.mockResolvedValue(
       Response.json({ message: 'Repositories updated' })
     );
+    mockFindGitHubReviewRepositoryAssignment.mockResolvedValue(null);
+    mockGetHealthyOrganizationIntegrationForInstallation.mockResolvedValue(null);
   });
 
   it('awaits watch projection before secondary installation suppression and legacy deduplication', async () => {
@@ -524,7 +543,8 @@ describe('handleGitHubWebhook', () => {
     expect(mockAssertGitHubInstallationRuntimeAuthorized).toHaveBeenCalledWith(
       '98765',
       'standard',
-      'pi_github'
+      'pi_github',
+      'workflow'
     );
   });
 
@@ -649,6 +669,60 @@ describe('handleGitHubWebhook', () => {
 
     expect(response.status).toBe(200);
     expect(mockFindIntegrationByInstallationId).toHaveBeenCalledWith('github', '98765', 'lite');
+  });
+
+  it('routes an assigned repository review to the sub-organization once', async () => {
+    const workflow = { ...integration, github_installation_id: 'canonical-installation' };
+    const child = {
+      ...integration,
+      id: 'pi_child',
+      owned_by_organization_id: 'org_child',
+      github_installation_id: 'canonical-installation',
+      github_connection_role: 'agent_only',
+    };
+    mockFindIntegrationByInstallationId.mockResolvedValue(workflow);
+    mockGetIntegrationForOrganization.mockResolvedValue(workflow);
+    mockFindGitHubReviewRepositoryAssignment.mockResolvedValue({ organization_id: 'org_child' });
+    mockGetHealthyOrganizationIntegrationForInstallation.mockResolvedValue(child);
+    mockAssertGitHubInstallationRuntimeAuthorized.mockResolvedValue(undefined);
+
+    const response = await handleGitHubWebhook(
+      signedGitHubRequest('pull_request', pullRequestPayload()),
+      'standard'
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockFindGitHubReviewRepositoryAssignment).toHaveBeenCalledWith(
+      'canonical-installation',
+      123
+    );
+    expect(mockAssertGitHubInstallationRuntimeAuthorized).toHaveBeenCalledWith(
+      '98765',
+      'standard',
+      'pi_child',
+      'code_review'
+    );
+    expect(mockHandlePullRequest).toHaveBeenCalledTimes(1);
+    expect(mockHandlePullRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'opened' }),
+      child
+    );
+  });
+
+  it('skips an assigned repository review when the assigned organization has no connection', async () => {
+    const workflow = { ...integration, github_installation_id: 'canonical-installation' };
+    mockFindIntegrationByInstallationId.mockResolvedValue(workflow);
+    mockGetIntegrationForOrganization.mockResolvedValue(workflow);
+    mockFindGitHubReviewRepositoryAssignment.mockResolvedValue({ organization_id: 'org_child' });
+    mockGetHealthyOrganizationIntegrationForInstallation.mockResolvedValue(null);
+
+    const response = await handleGitHubWebhook(
+      signedGitHubRequest('pull_request', pullRequestPayload()),
+      'standard'
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockHandlePullRequest).not.toHaveBeenCalled();
   });
 
   it('keeps pull_request webhooks on the code review path', async () => {

@@ -774,9 +774,11 @@ export async function deleteGitHubInstallationRecords(
 export async function getIntegrationsByOrganization(
   organizationId: string,
   platform: string,
-  purpose: 'workflow' | 'agent' | 'management' = 'workflow'
+  purpose: 'workflow' | 'agent' | 'management' | 'code_review' = 'workflow'
 ) {
   const isGithubWorkflow = platform === PLATFORM.GITHUB && purpose === 'workflow';
+  const includesAgentOnly =
+    platform === PLATFORM.GITHUB && (purpose === 'agent' || purpose === 'code_review');
   return await db
     .select()
     .from(platform_integrations)
@@ -786,7 +788,7 @@ export async function getIntegrationsByOrganization(
         eq(platform_integrations.platform, platform),
         isGithubWorkflow
           ? organizationWorkflowGitHubConnectionSql()
-          : platform === PLATFORM.GITHUB && purpose === 'agent'
+          : includesAgentOnly
             ? or(
                 eq(platform_integrations.github_connection_role, 'workflow'),
                 eq(platform_integrations.github_connection_role, 'agent_only')
@@ -799,6 +801,33 @@ export async function getIntegrationsByOrganization(
       asc(platform_integrations.created_at),
       asc(platform_integrations.id)
     );
+}
+
+/**
+ * The organization's healthy association of one canonical GitHub installation.
+ * A delegated Code Review association is `agent_only`, so both connection
+ * roles are read; the caller has already authorized the organization's use of
+ * the association.
+ */
+export async function getHealthyOrganizationIntegrationForInstallation(
+  organizationId: string,
+  githubInstallationId: string
+) {
+  const [integration] = await db
+    .select()
+    .from(platform_integrations)
+    .where(
+      and(
+        eq(platform_integrations.owned_by_organization_id, organizationId),
+        eq(platform_integrations.platform, PLATFORM.GITHUB),
+        eq(platform_integrations.github_installation_id, githubInstallationId),
+        inArray(platform_integrations.github_connection_role, ['workflow', 'agent_only']),
+        platformIntegrationHealthSql()
+      )
+    )
+    .orderBy(desc(platformIntegrationHealthSql()))
+    .limit(1);
+  return integration ?? null;
 }
 
 /**

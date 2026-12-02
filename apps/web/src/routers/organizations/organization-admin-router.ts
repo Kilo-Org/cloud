@@ -62,6 +62,7 @@ import {
   assertNoHeldOrganizationAuthority,
   WebOrganizationAuthorityHoldUnavailable,
 } from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
+import { deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization } from '@/lib/integrations/github/review-repository-assignments';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
   addAdminAuditMetadata,
@@ -458,6 +459,10 @@ export const organizationAdminRouter = createTRPCRouter({
                 : { parent_organization_id: null, anthropic_user_profile_id: null }
             )
             .where(eq(organizations.id, input.organizationId));
+          await deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization(
+            input.organizationId,
+            tx
+          );
 
           return before;
         });

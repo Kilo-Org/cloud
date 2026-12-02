@@ -3,6 +3,7 @@ import { captureException } from '@sentry/nextjs';
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { getGatewayCatalogAuth } from './gateway-bearer';
+import { authorizeBenchmarkCatalog } from './benchmark-catalog-auth';
 import {
   getDirectByokCatalogServing,
   getDirectByokModelsForUser,
@@ -103,7 +104,16 @@ export async function getPersonalModelList(params: {
 export async function handleModelsRequest(
   request: Request
 ): Promise<NextResponse<{ error: string; message?: string } | OpenRouterModelsResponse>> {
-  const auth = await getGatewayCatalogAuth(request.headers);
+  const benchmark = await authorizeBenchmarkCatalog(request, { kind: 'gateway' });
+  if (benchmark.kind === 'refused') return benchmark.response;
+  const auth =
+    benchmark.kind === 'benchmark'
+      ? {
+          authFailedResponse: null,
+          user: { id: benchmark.userId },
+          organizationId: benchmark.organizationId,
+        }
+      : await getGatewayCatalogAuth(request.headers);
   if (auth?.authFailedResponse) return auth.authFailedResponse;
   const countryCode = requestCountryCode(request.headers);
   try {

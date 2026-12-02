@@ -2692,6 +2692,9 @@ importers:
       '@kilocode/usage-contracts':
         specifier: workspace:*
         version: link:../../packages/usage-contracts
+      '@kilocode/uts-contracts':
+        specifier: workspace:*
+        version: link:../../packages/uts-contracts
       '@kilocode/verify':
         specifier: workspace:*
         version: link:../../packages/verify

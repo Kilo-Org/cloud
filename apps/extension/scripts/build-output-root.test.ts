@@ -6,6 +6,8 @@ describe('fixture build output root', () => {
     for (const argv of [
       ['node', 'wxt', 'zip', '-b', 'firefox', '--mv3', '--mode', 'e2e'],
       ['node', 'wxt', '-m', 'e2e', 'build'],
+      ['node', 'wxt', 'zip', '-b', 'firefox', '--mv3', '--mode=e2e'],
+      ['node', 'wxt', 'build', '-m=e2e'],
     ]) {
       expect(buildOutputRoot(argv)).toBe('.output-e2e');
     }

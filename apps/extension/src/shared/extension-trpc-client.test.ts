@@ -33,6 +33,7 @@ const PROMPT_SECOND = {
 const credentialWith = (
   tokenFor: AccountCredential['tokenFor']
 ): AccountCredential & { tokenFor: ReturnType<typeof vi.fn> } => ({
+  apiBaseUrl: 'https://api.example.com',
   identity: 'test-account',
   tokenFor: vi.fn(tokenFor),
 });

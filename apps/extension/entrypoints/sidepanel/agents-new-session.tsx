@@ -248,7 +248,7 @@ export const AgentsNewSession = ({
     enabled: auth !== undefined && auth.token !== '',
     queryFn: async ({ signal }) =>
       fetchModelPreferences({
-        apiBaseUrl: getKiloApiBaseUrl(),
+        apiBaseUrl: credential.apiBaseUrl,
         fetch: (input, init) => fetch(input, init),
         organizationId: organizationId ?? undefined,
         signal,

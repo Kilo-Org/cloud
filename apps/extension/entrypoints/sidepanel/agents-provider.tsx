@@ -5,7 +5,6 @@ import { createBrowserLifecycleHooks, createUserWebConnection } from '@kilocode/
 import type { SessionManager, UserWebConnection } from '@kilocode/cloud-agent-sdk';
 import type { ExtensionUtsScope } from '@/src/shared/uts-scopes';
 import type { AccountCredential } from '@/src/shared/account-credential';
-import { getKiloApiBaseUrl } from '@/src/shared/auth';
 import { getSessionIngestWsUrl } from '@/src/shared/cloud-agent-config';
 import { createExtensionTrpcClient } from '@/src/shared/extension-trpc-client';
 import type { ExtensionTrpcClient } from '@/src/shared/extension-trpc-client';
@@ -42,7 +41,7 @@ export const ExtensionAgentsProvider = ({
   isActive?: boolean;
   organizationId: string | null;
 }): JSX.Element => {
-  const apiBaseUrl = getKiloApiBaseUrl();
+  const apiBaseUrl = credential.apiBaseUrl;
   const sessionIngestWsUrl = getSessionIngestWsUrl();
 
   // Create-once via lazy useRef — matching web's CloudAgentProvider pattern.

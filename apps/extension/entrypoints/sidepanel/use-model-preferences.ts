@@ -1,7 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryObserverResult, RefetchOptions } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getKiloApiBaseUrl } from '@/src/shared/auth';
 import type { StoredAuth } from '@/src/shared/auth';
 import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
 import {
@@ -22,7 +21,6 @@ import {
 import type { ModelPreferencesStatus } from './model-preferences-state';
 import { useAccountCredential } from './account-credential-context';
 
-const apiBaseUrl = getKiloApiBaseUrl();
 const fetchFromWindow = (input: string, init?: RequestInit): Promise<Response> =>
   fetch(input, init);
 
@@ -72,7 +70,7 @@ export const useModelPreferences = ({
   const query = useQuery({
     queryFn: async ({ signal }) =>
       fetchModelPreferences({
-        apiBaseUrl,
+        apiBaseUrl: credential.apiBaseUrl,
         fetch: fetchFromWindow,
         organizationId,
         signal,
@@ -133,13 +131,13 @@ export const useModelPreferences = ({
             const token = await credential.tokenFor('kilo-api:model-preferences.write');
             return isFavorite
               ? removeModelFavorite({
-                  apiBaseUrl,
+                  apiBaseUrl: credential.apiBaseUrl,
                   fetch: fetchFromWindow,
                   model: model.id,
                   token,
                 })
               : addModelFavorite({
-                  apiBaseUrl,
+                  apiBaseUrl: credential.apiBaseUrl,
                   fetch: fetchFromWindow,
                   model: model.id,
                   token,

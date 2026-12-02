@@ -1,32 +1,40 @@
+import { getKiloApiBaseUrl } from './auth';
 import type { StoredAuth } from './auth';
 import type { ExtensionUtsScope } from './uts-scopes';
 import { utsAccessToken } from './uts-session';
+import type { UtsAccount } from './uts-session';
 import type { UtsTarget } from './uts-target';
 
 /**
- * What the shipped panel needs from its account: a stable identity for cache keys and a way to
- * get the access token one receiver checks. A released build supplies the UTS credential; a
- * local build that keeps the legacy device-code sign-in supplies that one.
+ * What the shipped panel needs from its account: the origin every product request goes to, a
+ * stable identity for cache keys, and a way to get the access token one receiver checks.
  */
 export interface AccountCredential {
-  /** Stable for the life of the account, so rotating access tokens never re-key a cache. */
+  /** The product origin. A UTS session pins it to the selected target's Kilo API resource. */
+  readonly apiBaseUrl: string;
   readonly identity: string;
   readonly tokenFor: (scope: ExtensionUtsScope) => Promise<string>;
 }
 
 export const legacyCredential = (auth: StoredAuth): AccountCredential => ({
+  apiBaseUrl: getKiloApiBaseUrl(),
   identity: auth.token,
   tokenFor: () => Promise.resolve(auth.token),
 });
 
-// eslint-disable-next-line max-params -- the target, account and abort signal are separate boundary inputs
+/**
+ * The UTS credential of one confirmed grant. The grant id is part of the cache identity, so a
+ * sign-in as another account can never reuse the previous account's caches, and a token request
+ * made by a stale caller is refused instead of answering with the current account's bearer.
+ */
 export const utsCredential = (
   target: UtsTarget,
-  subject: string,
+  account: UtsAccount,
   signal?: AbortSignal
 ): AccountCredential => ({
-  identity: `uts:${subject}`,
-  tokenFor: scope => utsAccessToken(target, scope, signal ?? new AbortController().signal),
+  apiBaseUrl: target.resource,
+  identity: `uts:${account.grantId}`,
+  tokenFor: scope => utsAccessToken(target, scope, account, signal ?? new AbortController().signal),
 });
 
 /*
@@ -47,8 +55,9 @@ const CLOUD_AGENT_READ_PROCEDURES = {
   'cloudAgentNext.getSessionMessages': true,
   'cloudAgentNext.getSessionMessagesPage': true,
   'cloudAgentNext.getWorktreeChanges': true,
+  'cloudAgentNext.listGitHubRepositories': true,
   'cloudAgentNext.refreshWorktreeChanges': true,
-};
+} as const;
 
 const MODEL_PREFERENCE_WRITE_PROCEDURES = {
   'modelPreferences.addFavorite': true,
@@ -56,7 +65,7 @@ const MODEL_PREFERENCE_WRITE_PROCEDURES = {
   'modelPreferences.removeFavorite': true,
   'modelPreferences.setFavorites': true,
   'modelPreferences.setLastSelected': true,
-};
+} as const;
 
 export function cloudAgentScopeFor(path: string): ExtensionUtsScope {
   return Object.hasOwn(CLOUD_AGENT_READ_PROCEDURES, path.replace(/^organizations\./, ''))

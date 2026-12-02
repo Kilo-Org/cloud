@@ -73,6 +73,7 @@ vi.mock('./use-model-preferences', () => ({
 
 vi.mock('./account-credential-context', () => ({
   useAccountCredential: () => ({
+    apiBaseUrl: 'https://app.kilo.test',
     identity: 'test-account',
     tokenFor: () => Promise.resolve('test-token'),
   }),

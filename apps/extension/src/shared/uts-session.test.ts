@@ -259,6 +259,84 @@ describe('extension account session commitment', () => {
     });
   });
 
+  it('mints one scope from its own resource when the cached token enters its window', async context => {
+    setup(context);
+    const network = installNetwork();
+    const signingIn = signInUts(dev, identity, new AbortController().signal);
+    await network.arrived;
+    network.respond(tokenResponse(canonical));
+    const signed = await signingIn;
+    if (signed.kind !== 'signedIn') {
+      throw new Error('expected a signed-in status');
+    }
+    const account = { grantId: signed.grantId, subject };
+    const rotated = `${UTS_REFRESH_TOKEN_PREFIX}${'C'.repeat(65)}`;
+    const requests: URLSearchParams[] = [];
+    vi.stubGlobal('fetch', async (input, init) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const body = new URLSearchParams(await request.text());
+      requests.push(body);
+      const scope = 'kilo-gateway:inference';
+      const token = accessToken('development', account.grantId, scope);
+      return Response.json({
+        access_token: token,
+        expires_in: 600,
+        issued_tokens: [
+          {
+            access_token: token,
+            audience: 'kilo-gateway',
+            expires_in: 600,
+            scope,
+            token_type: 'Bearer',
+          },
+        ],
+        refresh_token: rotated,
+        refresh_token_expires_in: 3600,
+        scope,
+        token_type: 'Bearer',
+      });
+    });
+    vi.useFakeTimers({ now: Date.now() + 10 * 60 * 1000 });
+    const token = await utsAccessToken(
+      dev,
+      'kilo-gateway:inference',
+      account,
+      new AbortController().signal
+    );
+    vi.useRealTimers();
+
+    expect(requests[0]?.getAll('resource')).toStrictEqual([dev.gatewayResource]);
+    expect(requests[0]?.get('scope')).toBe('kilo-gateway:inference');
+    const [, encoded] = z
+      .tuple([z.literal('header'), z.string(), z.literal('signature')])
+      .parse(token.split('.'));
+    expect(attributesSchema.parse(
+      JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'))
+    )).toStrictEqual({ aud: 'kilo-gateway', scope: 'kilo-gateway:inference' });
+    expect(store.writeSession).toHaveBeenCalledWith(
+      'development',
+      expect.objectContaining({ refreshToken: rotated })
+    );
+  });
+
+  it('refuses a token for a grant that is no longer the stored one', async context => {
+    setup(context);
+    const network = installNetwork();
+    const signingIn = signInUts(dev, identity, new AbortController().signal);
+    await network.arrived;
+    network.respond(tokenResponse(canonical));
+    await expect(signingIn).resolves.toMatchObject({ kind: 'signedIn' });
+
+    await expect(
+      utsAccessToken(
+        dev,
+        'kilo-gateway:inference',
+        { grantId: crypto.randomUUID(), subject },
+        new AbortController().signal
+      )
+    ).rejects.toMatchObject({ reason: 'expired' });
+  });
+
   it('refreshes at the selected environment’s issuer only', async context => {
     setup(context);
     const grantId = crypto.randomUUID();

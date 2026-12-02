@@ -43,7 +43,7 @@ interface RunLlmTurnOptions<ToolCall extends ToolCallEvent> {
   readonly signal?: AbortSignal | undefined;
   readonly supportsImages?: boolean | undefined;
   readonly thinkingEffort?: string | undefined;
-  readonly token: string;
+  readonly getToken: () => Promise<string>;
   readonly tools: KiloGatewayToolDefinition[];
   readonly tooManyToolRoundsMessage: string;
   readonly toToolCallEvents: (
@@ -209,7 +209,7 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
   signal,
   supportsImages = false,
   thinkingEffort,
-  token,
+  getToken,
   tools,
   tooManyToolRoundsMessage,
   toToolCallEvents,
@@ -275,7 +275,7 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
       organizationId,
       signal,
       thinkingEffort,
-      token,
+      token: await getToken(),
       tools: requestTools,
     });
   };

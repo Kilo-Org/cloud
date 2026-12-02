@@ -14,16 +14,32 @@ import { readSession, utsSessionStore, writeSession } from './uts-session-store'
 
 export type UtsSessionStatus =
   | { kind: 'signedOut'; reason?: UtsAuthFailure }
-  | { kind: 'signedIn'; email: string; recheckAt: number; subject: string }
+  | {
+      kind: 'signedIn';
+      email: string;
+      grantId: string;
+      recheckAt: number;
+      subject: string;
+    }
   | { kind: 'unavailable'; canSignOut: boolean }
   | { kind: 'revocationPending' };
+
+/** The confirmed account a credential belongs to; a caller from another grant is stale. */
+export interface UtsAccount {
+  readonly grantId: string;
+  readonly subject: string;
+}
 
 /*
  * One access token per scope, cached until shortly before its expiry. Tokens are bearer
  * credentials for one receiver each, so the cache is keyed by environment and scope; a sign-in,
  * sign-out or an `invalid_grant` refresh drops the whole environment.
  */
-const accessTokens = new Map<string, AccessToken>();
+interface CachedToken extends AccessToken {
+  readonly grantId: string;
+  readonly subject: string;
+}
+const accessTokens = new Map<string, CachedToken>();
 const cacheKey = (target: UtsTarget, scope: ExtensionUtsScope): string =>
   `${target.environment}\n${scope}`;
 
@@ -59,7 +75,11 @@ async function checkStoredSession(target: UtsTarget): Promise<UtsSessionStatus> 
       throw new UtsAuthError('issuer');
     }
     for (const [scope, token] of minted.tokens) {
-      accessTokens.set(cacheKey(target, scope), token);
+      accessTokens.set(cacheKey(target, scope), {
+        ...token,
+        grantId: current.account.grantId,
+        subject: current.account.subject,
+      });
     }
     if (minted.refreshToken !== undefined) {
       await writeSession(target.environment, {
@@ -75,6 +95,7 @@ async function checkStoredSession(target: UtsTarget): Promise<UtsSessionStatus> 
     }
     return {
       email: await readProfile(target, profile.token, current.account),
+      grantId: current.account.grantId,
       kind: 'signedIn',
       recheckAt: profile.expiresAt,
       subject: current.account.subject,
@@ -141,7 +162,11 @@ export function signInUts(
         throw new UtsAuthError('issuer');
       }
       for (const [scope, token] of minted.tokens) {
-        accessTokens.set(cacheKey(target, scope), token);
+        accessTokens.set(cacheKey(target, scope), {
+          ...token,
+          grantId: account.grantId,
+          subject: account.subject,
+        });
       }
       const profile = minted.tokens.get('kilo-api:profile.read');
       if (profile === undefined) {
@@ -150,6 +175,7 @@ export function signInUts(
       try {
         return {
           email: await readProfile(target, profile.token, account),
+          grantId: account.grantId,
           kind: 'signedIn',
           recheckAt: profile.expiresAt,
           subject: account.subject,
@@ -171,11 +197,15 @@ export function signInUts(
 export function utsAccessToken(
   target: UtsTarget,
   scope: ExtensionUtsScope,
+  expected: UtsAccount,
   signal: AbortSignal
 ): Promise<string> {
   const live = (): string | undefined => {
     const cached = accessTokens.get(cacheKey(target, scope));
-    return cached !== undefined && cached.expiresAt - Date.now() > 60_000
+    return cached !== undefined &&
+      cached.grantId === expected.grantId &&
+      cached.subject === expected.subject &&
+      cached.expiresAt - Date.now() > 60_000
       ? cached.token
       : undefined;
   };
@@ -190,7 +220,13 @@ export function utsAccessToken(
     }
     const current = await readSession(target.environment);
     const keys = current === undefined || current.kind !== 'active' ? undefined : current.keys;
-    if (current === undefined || current.kind !== 'active' || keys === undefined) {
+    if (
+      current === undefined ||
+      current.kind !== 'active' ||
+      keys === undefined ||
+      current.account.grantId !== expected.grantId ||
+      current.account.subject !== expected.subject
+    ) {
       throw new UtsAuthError('expired');
     }
     const minted = await mintTokens(target, keys, {
@@ -203,6 +239,12 @@ export function utsAccessToken(
       }
       throw error;
     });
+    if (
+      minted.account.grantId !== expected.grantId ||
+      minted.account.subject !== expected.subject
+    ) {
+      throw new UtsAuthError('issuer');
+    }
     if (minted.refreshToken !== undefined && minted.refreshToken !== current.refreshToken) {
       await writeSession(target.environment, {
         account: current.account,
@@ -215,7 +257,11 @@ export function utsAccessToken(
     if (token === undefined) {
       throw new UtsAuthError('issuer');
     }
-    accessTokens.set(cacheKey(target, scope), token);
+    accessTokens.set(cacheKey(target, scope), {
+      ...token,
+      grantId: expected.grantId,
+      subject: expected.subject,
+    });
     return token.token;
   });
 }

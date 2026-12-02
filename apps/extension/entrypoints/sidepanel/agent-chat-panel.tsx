@@ -46,7 +46,6 @@ import {
   CONVERSATION_CREATED_EVENT,
   MESSAGE_SENT_EVENT,
 } from '@/src/shared/analytics';
-import { getKiloApiBaseUrl } from '@/src/shared/auth';
 import type { StoredAuth } from '@/src/shared/auth';
 import {
   closeStoredConversationTab,
@@ -104,7 +103,6 @@ import { getConversationEmptyHint } from '@/src/shared/agent-conversation-tabs';
 import { getDefaultGatewayModelId } from '@/src/shared/default-gateway-model';
 import { hydrateStoredDrafts, persistDraft } from './agent-draft-storage';
 
-const apiBaseUrl = getKiloApiBaseUrl();
 const fetchFromWindow = (input: string, init?: RequestInit): Promise<Response> =>
   fetch(input, init);
 const emptyDefaultConversationEvents = (): AgentConversationEvent[] => [];
@@ -403,7 +401,7 @@ export const AgentChatPanel = ({
 
       try {
         const compacted = await compactConversationEvents({
-          apiBaseUrl,
+          apiBaseUrl: credential.apiBaseUrl,
           events: conversation.events,
           fetch: fetchFromWindow,
           keepRecentExchanges,
@@ -841,13 +839,11 @@ export const AgentChatPanel = ({
         mode: runMode,
       });
       const runTurn = runMode === 'dangerous' ? runDangerousLlmTurn : runSafeLlmTurn;
-      const gatewayToken = await credential.tokenFor('kilo-gateway:inference');
-      const webSearchToken = await credential.tokenFor('kilo-api:exa.search');
 
       captureEvent(MESSAGE_SENT_EVENT, { mode: runMode });
       await runTurn({
         allowWebMcpInSafeMode,
-        apiBaseUrl,
+        apiBaseUrl: credential.apiBaseUrl,
         appendEvents: runState.appendRunEvents,
         browserCaller,
         conversationEvents: conversationEventsForGateway,
@@ -861,6 +857,8 @@ export const AgentChatPanel = ({
             storageArea: storage,
           }),
         fetch: fetchFromWindow,
+        getGatewayToken: () => credential.tokenFor('kilo-gateway:inference'),
+        getWebSearchToken: () => credential.tokenFor('kilo-api:exa.search'),
         maxToolRounds: maxAgentToolRounds,
         model: runModel,
         onAssistantStreaming: eventId => {
@@ -877,10 +875,8 @@ export const AgentChatPanel = ({
         thinkingEffort: runThinkingEffort,
         toRemoteMcpToolCallEvents: toolCalls =>
           toRemoteMcpToolCallEvents(toolCalls, remoteMcpRoutes),
-        token: gatewayToken,
         updateAssistantMessage: runState.updateRunAssistantMessage,
         updateThinkingBlock: runState.updateRunThinkingBlock,
-        webSearchToken,
         workflowToolContext: {
           allowWorkflowsInSafeMode,
           claimTab: (tabId, caller) =>

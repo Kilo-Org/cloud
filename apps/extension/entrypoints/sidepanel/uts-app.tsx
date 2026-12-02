@@ -1,13 +1,14 @@
-import { browser, storage } from '#imports';
+import { browser } from '#imports';
+import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
+import { clearAccountScopedState } from './account-state';
 import { utsCredential } from '@/src/shared/account-credential';
-import { clearStoredAuth } from '@/src/shared/auth';
+import type { StoredAuth } from '@/src/shared/auth';
 import type { UtsAuthFailure } from '@/src/shared/uts-auth-wire';
 import { sessionChanges } from '@/src/shared/uts-session-store';
 import { checkUtsSession, signInUts, signOutUts } from '@/src/shared/uts-session';
 import type { UtsSessionStatus } from '@/src/shared/uts-session';
-import type { StoredAuth } from '@/src/shared/auth';
 import type { UtsTarget } from '@/src/shared/uts-target';
 import { Shell, ShellHeader } from './auth-shell';
 import { SignedInView } from './auth-views';
@@ -48,24 +49,32 @@ async function operate(
   }
 }
 
-/*
- * A completed UTS sign-in retires the install's legacy device-code credential: it is never used
- * again, so leaving it behind only keeps a dead secret on disk. Removal is retried on every
- * signed-in check because a storage failure is not a reason to hide a working session.
+/**
+ * What the panel's identity means for the account-scoped stores: `change` clears them, because
+ * another account's conversations and drafts must never be shown, and `same` leaves them alone.
  */
-async function retireLegacyCredential(attempt = 0): Promise<void> {
-  try {
-    await clearStoredAuth(storage);
-  } catch {
-    if (attempt >= 2) {
-      return;
-    }
-    const { promise, resolve } = Promise.withResolvers<void>();
-    setTimeout(resolve, 500);
-    await promise;
-    await retireLegacyCredential(attempt + 1);
+function identityChange(
+  status: UtsSessionStatus,
+  previous: string | null,
+  legacyDetected: boolean
+): 'change' | 'same' {
+  if (status.kind === 'signedIn') {
+    const identity = `uts:${status.grantId}`;
+    return previous === null ? (legacyDetected ? 'change' : 'same') : previous === identity ? 'same' : 'change';
   }
+  if (status.kind === 'signedOut' && status.reason === 'expired') {
+    return 'change';
+  }
+  return 'same';
 }
+
+const signedInIdentity = (phase: Phase): string | null =>
+  phase.kind === 'signedIn' ? `uts:${phase.grantId}` : null;
+
+const signedInAuth = (phase: Extract<Phase, { kind: 'signedIn' }>): StoredAuth => ({
+  token: `uts:${phase.grantId}`,
+  userEmail: phase.email,
+});
 
 interface ActionButtonProps {
   children: string;
@@ -176,73 +185,136 @@ export function UtsApp({
 }): JSX.Element {
   const [phase, setPhase] = useState<Phase>({ kind: 'checking' });
   const signedIn = phase.kind === 'signedIn' ? phase : null;
-  const auth = useMemo(
-    (): StoredAuth | undefined =>
-      signedIn === null
-        ? undefined
-        : { token: `uts:${signedIn.subject}`, userEmail: signedIn.email },
-    [signedIn]
-  );
+  const auth = useMemo((): StoredAuth | undefined => {
+    if (signedIn === null) {
+      return undefined;
+    }
+    return signedInAuth(signedIn);
+  }, [signedIn]);
+  const queryClient = useQueryClient();
   const mounted = useRef(false);
   const operation = useRef<AbortController | null>(null);
+  const identity = useRef<string | null>(null);
+  const phaseRef = useRef<Phase>(phase);
+  phaseRef.current = phase;
+  const legacyRef = useRef(legacyDetected);
+  legacyRef.current = legacyDetected;
+
+  /* The next status replaces the panel's phase, clearing account data first when it is another account. */
+  const commit = useCallback(
+    async (status: UtsSessionStatus): Promise<void> => {
+      if (identityChange(status, identity.current, legacyRef.current) === 'change') {
+        await clearAccountScopedState(queryClient);
+      }
+      identity.current = signedInIdentity(status);
+      setPhase(status);
+    },
+    [queryClient]
+  );
 
   const run = useCallback(
-    (kind: Operation, supersede = false) => {
-      if (!mounted.current || (!supersede && operation.current !== null)) {
+    (kind: Operation) => {
+      if (!mounted.current || operation.current !== null) {
         return;
       }
-      operation.current?.abort();
       const capture = new AbortController();
       operation.current = capture;
-      setPhase({ kind });
+      if (kind === 'checking') {
+        setPhase({ kind });
+      } else {
+        setPhase({ kind });
+        if (kind === 'signingOut') {
+          identity.current = null;
+          void clearAccountScopedState(queryClient);
+        }
+      }
       void (async () => {
         const status = await operate(kind, target, capture.signal);
         if (operation.current === capture && !capture.signal.aborted) {
           operation.current = null;
-          setPhase(status);
+          await commit(status);
         }
       })();
     },
-    [target]
+    [commit, queryClient, target]
   );
+
+  /*
+   * A background recheck never unmounts a working panel: a transient failure keeps the signed-in
+   * view, and only a session that is gone or names another account replaces it.
+   */
+  const revalidate = useCallback(() => {
+    if (!mounted.current || operation.current !== null) {
+      return;
+    }
+    const capture = new AbortController();
+    operation.current = capture;
+    void (async () => {
+      const status = await checkUtsSession(target, capture.signal);
+      if (operation.current !== capture || capture.signal.aborted) {
+        return;
+      }
+      operation.current = null;
+      const current = phaseRef.current;
+      if (
+        status.kind === 'signedIn' &&
+        current.kind === 'signedIn' &&
+        status.grantId === current.grantId &&
+        status.subject === current.subject
+      ) {
+        setPhase(status);
+        return;
+      }
+      if (current.kind === 'signedIn' && status.kind === 'unavailable') {
+        return;
+      }
+      await commit(status);
+    })();
+  }, [commit, target]);
 
   useEffect(() => {
     mounted.current = true;
     const changes = sessionChanges(target.environment);
-    const recheck = () => {
-      run('checking', true);
+    const onChange = (): void => {
+      if (phaseRef.current.kind === 'signedIn') {
+        revalidate();
+      } else {
+        run('checking');
+      }
     };
-    changes.addEventListener('message', recheck);
-    recheck();
+    changes.addEventListener('message', onChange);
+    run('checking');
     return () => {
       mounted.current = false;
       operation.current?.abort();
       operation.current = null;
-      changes.removeEventListener('message', recheck);
+      changes.removeEventListener('message', onChange);
     };
-  }, [run, target.environment]);
+  }, [revalidate, run, target.environment]);
 
   useEffect(() => {
     if (phase.kind !== 'signedIn') {
       return;
     }
-    void retireLegacyCredential();
     const timer = setTimeout(
       () => {
-        run('checking');
+        revalidate();
       },
       Math.max(0, phase.recheckAt - Date.now())
     );
     return () => {
       clearTimeout(timer);
     };
-  }, [phase, run]);
+  }, [phase, revalidate]);
 
   if (phase.kind === 'signedIn' && auth !== undefined) {
     return (
       <SignedInView
         auth={auth}
-        credential={utsCredential(target, phase.subject)}
+        credential={utsCredential(target, {
+          grantId: phase.grantId,
+          subject: phase.subject,
+        })}
         onSignOut={() => {
           run('signingOut');
         }}

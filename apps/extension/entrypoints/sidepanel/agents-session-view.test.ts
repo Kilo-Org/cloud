@@ -631,6 +631,7 @@ vi.mock('./use-model-preferences', () => ({
 // eslint-disable-next-line jest/no-untyped-mock-factory, vitest/prefer-import-in-mock -- mock type inference is sufficient; dynamic import changes factory signature
 vi.mock('./account-credential-context', () => ({
   useAccountCredential: () => ({
+    apiBaseUrl: 'https://app.kilo.test',
     identity: 'test-account',
     tokenFor: () => Promise.resolve('test-token'),
   }),

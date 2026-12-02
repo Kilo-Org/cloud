@@ -197,6 +197,38 @@ describe('case inference handler', () => {
     expect(headers.authorization).toBe('Bearer signed');
   });
 
+  it('forwards the assignment with STS only to the canonical gateway and does not follow redirects', async () => {
+    gatewayReplies = [sse()];
+    const response = await handleCaseInference(deps({ gatewayToken: async () => 'service-token' }), {
+      api: 'chat/completions',
+      request: await request(),
+      db,
+    });
+    expect(response.status).toBe(200);
+    expect(upstream).toEqual([
+      {
+        url: 'https://ai-gateway.kilo.ai/api/v1/internal/benchmark/case-inference',
+        init: expect.objectContaining({
+          headers: expect.objectContaining({
+            'x-kilo-benchmark-assignment': 'assignment-envelope',
+            authorization: 'Bearer service-token',
+          }),
+          redirect: 'manual',
+        }),
+      },
+    ]);
+  });
+
+  it('reports a mint failure as infrastructure without making a gateway call or falling back', async () => {
+    const response = await handleCaseInference(deps({ gatewayToken: async () => null }), {
+      api: 'chat/completions',
+      request: await request(),
+      db,
+    });
+    expect(response.headers.get(BENCHMARK_CASE_STOP_HEADER)).toBe('infra_unavailable');
+    expect(upstream).toEqual([]);
+  });
+
   it('refuses an unsigned or tampered capability before any upstream call', async () => {
     const response = await handleCaseInference(deps(), {
       api: 'chat/completions',

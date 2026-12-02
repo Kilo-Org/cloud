@@ -504,6 +504,12 @@ export const STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ = {
   scope: 'ai-gateway:auto-routing.denied-models.read',
 } as const;
 
+/** A persisted benchmark assignment forwarded by the Benchmark Worker. */
+export const STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE = {
+  audience: 'ai-gateway',
+  scope: 'ai-gateway:benchmark-case.inference',
+} as const;
+
 /**
  * Reads the Auto Routing Benchmark's routing tables. Only the `web`, `ai-gateway` and
  * `auto-routing` workloads may send it: Auto Routing from
@@ -919,7 +925,12 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_AUTO_ROUTING_DECIDE.scope,
     ],
   },
-  'ai-gateway': { scopes: [STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ.scope] },
+  'ai-gateway': {
+    scopes: [
+      STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ.scope,
+      STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE.scope,
+    ],
+  },
   'auto-routing-benchmark': {
     scopes: [
       STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ.scope,

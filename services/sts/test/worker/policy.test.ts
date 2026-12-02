@@ -1586,6 +1586,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'auto-routing-benchmark:case-inference': ['ai-gateway'],
     'auto-routing-benchmark:client-eval.execute': ['auto-routing'],
     'ai-gateway:auto-routing.denied-models.read': ['auto-routing'],
+    'ai-gateway:benchmark-case.inference': ['auto-routing-benchmark'],
     'web:bot-token.watch.mint': ['bouncer-watch'],
     'ai-attribution:admin.read': ['web'],
     'ai-attribution:admin.write': ['web'],

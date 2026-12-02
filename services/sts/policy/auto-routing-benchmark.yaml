@@ -16,8 +16,10 @@ secrets:
   - OPENROUTER_API_KEY
 audiences:
   - web
+  - ai-gateway
 scopes:
   - web:auto-routing.pool-pins.write
   - web:usage.receipts.read
   - web:auto-routing.production-profile.read
   - web:usage.benchmark-grader.record
+  - ai-gateway:benchmark-case.inference

@@ -24,6 +24,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import {
   STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
+  STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
   STS_ISSUERS,
 } from '@kilocode/sts-contracts';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
@@ -122,6 +123,7 @@ beforeEach(() => {
   process.env = { ...originalEnv, INTERNAL_API_SECRET: ENV_SECRET };
   delete process.env.SECRETS_SOURCE;
   delete process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT;
+  delete process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT;
   installedRead.mockResolvedValue(DELIVERED);
   globalThis.__kilocodeServerSecretRead = undefined;
 });
@@ -293,6 +295,25 @@ describe('denied-models service-token admission', () => {
     expect((await deniedModels(`${await bearer()}, Bearer ${DELIVERED}`)).status).toBe(400);
     expect(installedRead).not.toHaveBeenCalled();
     expect(deniedAutoRoutingModelIdsForMember).not.toHaveBeenCalled();
+  });
+
+  it('authenticates benchmark inference under its own scope and never reads the old secret in strict mode', async () => {
+    process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT = 'sts-only';
+    const scope = STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE.scope;
+    for (const [workload, tokenScope, status] of [
+      ['auto-routing', scope, 401],
+      ['auto-routing-benchmark', STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ.scope, 401],
+      ['auto-routing-benchmark', scope, 200],
+    ] as const) {
+      const request = await caseInferenceRequest(DELIVERED);
+      request.headers.set('authorization', await bearer(workload, tokenScope));
+      const response = await handleBenchmarkCaseInference(request);
+      expect(response.status).toBe(status);
+      expect(request.bodyUsed).toBe(status === 200);
+    }
+    expect((await caseInference(DELIVERED)).status).toBe(401);
+    expect(handleLlmProxyRequest).toHaveBeenCalledTimes(1);
+    expect(installedRead).not.toHaveBeenCalled();
   });
 
   it('publishes the canonical metadata only on the production STS arm', async () => {

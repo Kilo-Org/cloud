@@ -22,6 +22,7 @@
 import {
   BENCHMARK_ASSIGNMENT_HEADER,
   BENCHMARK_CASE_ADMIT_PATH,
+  BENCHMARK_CASE_INFERENCE_GATEWAY_PATH,
   BENCHMARK_MODEL_REQUEST_ID_HEADER,
   BENCHMARK_PLATFORM_PROJECT_ID,
   BENCHMARK_CASE_INFERENCE_PATH,
@@ -34,6 +35,12 @@ import {
   type BenchmarkGatewayAssignment,
   type BenchmarkInferenceApi,
 } from '@kilocode/auto-routing-contracts';
+import { STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE } from '@kilocode/sts-contracts';
+import {
+  resolveWebInternalCredential,
+  webInternalAuthMode,
+  type WebInternalAuthEnv,
+} from '@kilocode/worker-utils/web-internal-credential';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
@@ -98,6 +105,7 @@ export type BenchmarkCaseStopReason = (typeof BENCHMARK_CASE_STOP_REASONS)[numbe
  * one route serves all three native shapes.
  */
 export const CASE_INFERENCE_GATEWAY_PATH = '/api/gateway/v1/internal/benchmark/case-inference';
+const GATEWAY_STS_CASE_INFERENCE_URL = `https://ai-gateway.kilo.ai/api/v1${BENCHMARK_CASE_INFERENCE_GATEWAY_PATH}`;
 /** Admission facts the gateway always returns. */
 const ADMISSION_HEADERS = [
   'x-kilo-benchmark-admission',
@@ -167,7 +175,7 @@ export type CaseInferencePayer = {
   projectId: string;
   /** The organization a platform-covered call bills; null for any pool payer. */
   platformOrganizationId: string | null;
-  /** Exactly the two identity headers the gateway accepts; nothing else is forwarded. */
+  /** The stored assignment envelope (plus the legacy signature during the drain). */
   headers: Record<string, string>;
 };
 
@@ -225,6 +233,8 @@ export type CaseInferenceDeps = {
   capabilitySecret: string | undefined;
   /** The web origin: its gateway rewrite turns `/api/gateway/v1/*` into the real gateway. */
   gatewayBaseUrl: string;
+  /** Present only on the STS sender lane. A null result must not fall back to legacy. */
+  gatewayToken?: () => Promise<string | null>;
   resolvePayer?: CaseInferencePayerResolver;
   /**
    * Retire an attempt that provably made no provider call so another candidate may be
@@ -458,15 +468,22 @@ export function admittedReplyStream(
  * already have yielded usage that the native writer must record.
  */
 export async function forwardCaseInference(
-  deps: Pick<CaseInferenceDeps, 'gatewayBaseUrl' | 'fetchImpl'>,
+  deps: Pick<CaseInferenceDeps, 'gatewayBaseUrl' | 'gatewayToken' | 'fetchImpl'>,
   input: { api: BenchmarkInferenceApi; body: string; headers: Record<string, string> }
 ): Promise<Response> {
   const fetchImpl = deps.fetchImpl ?? fetch;
+  const serviceToken = await deps.gatewayToken?.();
+  if (serviceToken === null) throw new Error('benchmark gateway service token is unavailable');
   const upstream = await fetchImpl(
-    `${deps.gatewayBaseUrl.replace(/\/+$/, '')}${CASE_INFERENCE_GATEWAY_PATH}`,
+    serviceToken === undefined
+      ? `${deps.gatewayBaseUrl.replace(/\/+$/, '')}${CASE_INFERENCE_GATEWAY_PATH}`
+      : GATEWAY_STS_CASE_INFERENCE_URL,
     {
       method: 'POST',
-      headers: input.headers,
+      headers:
+        serviceToken === undefined
+          ? input.headers
+          : { ...input.headers, authorization: `Bearer ${serviceToken}` },
       body: JSON.stringify({ api: input.api, request: JSON.parse(input.body) as unknown }),
       redirect: 'manual',
     }
@@ -822,25 +839,32 @@ export async function handleCaseInference(
 // Production wiring: store-selected payer, signed assignment, admission callback.
 // ---------------------------------------------------------------------------------------------
 
-async function signGatewayAssignment(
-  secret: string,
-  assignment: BenchmarkGatewayAssignment
-): Promise<{ authorization: string; assignmentHeader: string }> {
-  const token = await deriveCallbackToken({
-    secret,
-    scope: BENCHMARK_GATEWAY_ASSIGNMENT_SCOPE,
-    resourceParts: benchmarkGatewayAssignmentParts(assignment),
-  });
-  return {
-    authorization: `Bearer ${token}`,
-    assignmentHeader: bytesToBase64url(new TextEncoder().encode(JSON.stringify(assignment))),
+async function assignmentHeaders(
+  assignment: BenchmarkGatewayAssignment,
+  legacySecret: string | undefined
+): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    [BENCHMARK_ASSIGNMENT_HEADER]: bytesToBase64url(
+      new TextEncoder().encode(JSON.stringify(assignment))
+    ),
   };
+  if (legacySecret) {
+    const token = await deriveCallbackToken({
+      secret: legacySecret,
+      scope: BENCHMARK_GATEWAY_ASSIGNMENT_SCOPE,
+      resourceParts: benchmarkGatewayAssignmentParts(assignment),
+    });
+    headers.authorization = `Bearer ${token}`;
+  }
+  return headers;
 }
 
 export type CaseInferenceBindings = {
   BENCH_DB: D1Database;
   KILO_WEB_API_BASE_URL: string;
   INTERNAL_API_SECRET_PROD: SecretsStoreSecret;
+  BENCHMARK_CASE_GATEWAY_AUTH?: string;
+  STS?: WebInternalAuthEnv['STS'];
 };
 
 function selectedModelRequest(
@@ -932,6 +956,8 @@ export async function createCaseInferenceDeps(
   ctx?: SecretsExecutionContext
 ): Promise<CaseInferenceDeps> {
   const secret = await readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx);
+  const gatewayMode = webInternalAuthMode(env.BENCHMARK_CASE_GATEWAY_AUTH);
+  const legacySecret = gatewayMode === 'legacy' ? secret : undefined;
   const selectPayer: CaseInferencePayerResolver = async ({ invocation, api, modelRequestId }) => {
     const key = caseKeyFromInvocation(invocation);
     const run = await readPaidCaseRun(env.BENCH_DB, key);
@@ -992,7 +1018,6 @@ export async function createCaseInferenceDeps(
         platformOrganizationId: platformOrgId,
         projectId: BENCHMARK_PLATFORM_PROJECT_ID,
       };
-      const signed = await signGatewayAssignment(secret, platformAssignment);
       return {
         // A platform-covered call has no pool owner: Kilo pays. The two owner fields exist
         // only because this summary type is shared with pool payers, and the refusal path
@@ -1006,10 +1031,7 @@ export async function createCaseInferenceDeps(
         executorUserId: identity.benchmarkUserId,
         projectId: BENCHMARK_PLATFORM_PROJECT_ID,
         platformOrganizationId: platformOrgId,
-        headers: {
-          [BENCHMARK_ASSIGNMENT_HEADER]: signed.assignmentHeader,
-          authorization: signed.authorization,
-        },
+        headers: await assignmentHeaders(platformAssignment, legacySecret),
       };
     }
 
@@ -1045,7 +1067,6 @@ export async function createCaseInferenceDeps(
       platformOrganizationId: null,
       projectId: poolProject,
     };
-    const signed = await signGatewayAssignment(secret, assignment);
     return {
       ownerType: row.owner_type,
       ownerId: row.owner_id,
@@ -1056,10 +1077,7 @@ export async function createCaseInferenceDeps(
       executorUserId: identity.benchmarkUserId,
       projectId: poolProject,
       platformOrganizationId: null,
-      headers: {
-        [BENCHMARK_ASSIGNMENT_HEADER]: signed.assignmentHeader,
-        authorization: signed.authorization,
-      },
+      headers: await assignmentHeaders(assignment, legacySecret),
     };
   };
 
@@ -1116,6 +1134,19 @@ export async function createCaseInferenceDeps(
   return {
     capabilitySecret: secret,
     gatewayBaseUrl: env.KILO_WEB_API_BASE_URL,
+    ...(gatewayMode === 'legacy'
+      ? {}
+      : {
+          gatewayToken: async () => {
+            if (gatewayMode !== 'sts') return null;
+            const credential = await resolveWebInternalCredential(
+              { WEB_INTERNAL_AUTH: 'sts', STS: env.STS },
+              STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
+              async () => undefined
+            );
+            return credential.kind === 'sts' ? credential.token : null;
+          },
+        }),
     resolvePayer: selectPayer,
     refusePayer,
     reconcilePayer,

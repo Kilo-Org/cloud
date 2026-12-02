@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { UtsEnvironmentSchema } from './environment';
+import { UtsWorkGrantTargetSchema } from './work-grants';
 
 /** Design 5.3: a UTS access token lives 10 minutes. */
 export const UTS_ACCESS_TOKEN_LIFETIME_SECONDS = 600;
@@ -78,6 +79,7 @@ export const UtsAccessTokenClaimsSchema = z
     env: UtsEnvironmentSchema,
     bot_user: z.literal(true).optional(),
     workflow_grant: z.literal(true).optional(),
+    target: UtsWorkGrantTargetSchema.optional(),
   })
   .refine(
     claims => audienceOfScope(claims.scope) === claims.aud,

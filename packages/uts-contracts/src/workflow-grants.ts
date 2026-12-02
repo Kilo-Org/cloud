@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { UtsAudienceSchema, UtsScopeSchema } from './token';
 import { KILO_WEB_CLIENT_ID } from './clients';
 import { UTS_ACCOUNT_AUDIENCE, UTS_CREDENTIAL_SCOPES, type UtsScopeEntry } from './scopes';
+import { UtsWorkGrantTargetSchema } from './work-grants';
 
 /**
  * Durable workflow grants (design 5.3): the authority behind an automation that runs after its
@@ -67,6 +68,8 @@ export const UTS_WORKFLOW_PURPOSES = {
   'slack-bot': 'web',
   'discord-bot': 'web',
   'git-forge': 'web',
+  'github-bot': 'web',
+  'kiloclaw-instance': 'kiloclaw',
 } as const;
 export type UtsWorkflowPurpose = keyof typeof UTS_WORKFLOW_PURPOSES;
 
@@ -79,6 +82,7 @@ export const WorkflowGrantRequestSchema = z.strictObject({
   purpose: UtsWorkflowPurposeSchema,
   scopes: z.array(UtsScopeSchema).min(1).max(UTS_WORKFLOW_GRANT_MAX_SCOPES),
   org: z.uuid().optional(),
+  target: UtsWorkGrantTargetSchema.optional(),
 });
 export type WorkflowGrantRequest = z.infer<typeof WorkflowGrantRequestSchema>;
 

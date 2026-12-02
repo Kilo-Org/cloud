@@ -10,12 +10,14 @@ import {
   UTS_GUIDED_RESUME_SCOPE,
   UTS_GUIDED_START_SCOPE,
   UTS_INTERNAL_WORKLOADS,
+  UTS_EXCHANGE_POLICY,
   UTS_SUBJECT_OPERATIONS,
   UTS_RUNTIME_DELEGATION_ACTOR,
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
-  UTS_TOKEN_EXCHANGE_ACTOR,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
   UTS_WORKFLOW_TOKEN_MINT_SCOPE,
+  UTS_WORK_GRANT_REVOKE_SCOPE,
+  utsExchangeRules,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import {
@@ -30,21 +32,18 @@ import type { UtsConfig } from './env';
 import type { StsCallerVerifier } from './exchange/endpoint';
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
 
-/**
- * The STS workloads each environment admits as callers of the mint Worker (design 6.1). Production
- * admits only the broker (Kilo MCP) on the exchange scope and no `/internal/` workload; a verified
- * token from any other workload is refused. Its two identity-import scopes admit the web app
- * through the narrow per-scope list below.
- */
+const exchangeActors = (environment: UtsEnvironment) =>
+  Object.entries(UTS_EXCHANGE_POLICY)
+    .filter(([, rules]) => rules?.some(rule => rule.environments.includes(environment)))
+    .map(([actor]) => actor);
+
+/** Internal routes are admitted separately; exchange admission is derived from the actor policy. */
 export const STS_CALLER_WORKLOADS: Readonly<
   Record<UtsEnvironment, { exchange: readonly string[]; internal: readonly string[] }>
 > = {
-  production: { exchange: [UTS_TOKEN_EXCHANGE_ACTOR, UTS_RUNTIME_DELEGATION_ACTOR], internal: [] },
-  staging: { exchange: [UTS_TOKEN_EXCHANGE_ACTOR], internal: [...UTS_INTERNAL_WORKLOADS] },
-  development: {
-    exchange: [UTS_TOKEN_EXCHANGE_ACTOR, UTS_RUNTIME_DELEGATION_ACTOR],
-    internal: [...UTS_INTERNAL_WORKLOADS],
-  },
+  production: { exchange: exchangeActors('production'), internal: [] },
+  staging: { exchange: exchangeActors('staging'), internal: [...UTS_INTERNAL_WORKLOADS] },
+  development: { exchange: exchangeActors('development'), internal: [...UTS_INTERNAL_WORKLOADS] },
 };
 
 /**
@@ -75,6 +74,11 @@ function internalAdmission(
   tokenScope: string,
   webAuthorityEnabled: boolean
 ): boolean {
+  if (routeScope === UTS_WORK_GRANT_REVOKE_SCOPE) {
+    return tokenScope === routeScope && utsExchangeRules(workload).some(rule =>
+      rule.source !== 'access_token' && rule.environments.includes(environment)
+    );
+  }
   if (
     routeScope === UTS_GUIDED_START_SCOPE ||
     routeScope === UTS_GUIDED_CLAIM_SCOPE ||
@@ -115,6 +119,7 @@ const UTS_STS_SCOPES = [
     UTS_APP_EVENTS_SCOPE,
     UTS_BOT_TOKEN_MINT_SCOPE,
     UTS_WORKFLOW_TOKEN_MINT_SCOPE,
+    UTS_WORK_GRANT_REVOKE_SCOPE,
   ]),
 ];
 

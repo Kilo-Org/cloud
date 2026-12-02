@@ -79,6 +79,8 @@ import {
 import { consentStep, handleAppsPage } from '../third-party/consent';
 import { type ThirdPartyAccess, thirdPartyAccess } from '../third-party/store';
 import { type SignerAccess, signerAccess } from '../token/mint';
+import { securityPrincipalResolver } from '../workflow-grants/security-principal';
+import { workSources } from '../workflow-grants/work-source-store';
 import { classifyFailure, temporarilyUnavailable } from './errors';
 import { type AuthorizationHandoff, handleAuthorize } from './authorize';
 import { handleIntrospect } from './introspect';
@@ -306,6 +308,14 @@ export function oauthService(
               keys: isolateSignerKeys(shardSignerKeys(env, config), exchangeKeys, Date.now),
               windows: exchangeWindows,
               now: Date.now,
+              ...(env.UTS_WORK_SOURCES === 'on' ? {
+                get work() {
+                  return {
+                    store: workSources(binding.connectionString, ctx),
+                    resolvePrincipal: securityPrincipalResolver(env.STS, config, ctx),
+                  };
+                },
+              } : {}),
               get runtime() {
                 return {
                   store: runtimeDelegations(binding.connectionString, ctx),

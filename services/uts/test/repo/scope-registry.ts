@@ -122,7 +122,12 @@ export function scopeRegistryProblems(registry: Readonly<Record<string, UtsScope
         problem('is minted by the exchange but not delegable, PAT-eligible or delegating');
       }
       const sources = Object.values(registry).filter(other => other.delegatesTo.includes(scope));
-      if (sources.length !== 1) problem('is the exchange target of other than exactly one scope');
+      const workSources = Object.values(UTS_EXCHANGE_POLICY).some(rules =>
+        rules?.some(rule => rule.source !== 'access_token' && rule.targetScope === scope)
+      );
+      if (workSources ? sources.length !== 0 : sources.length !== 1) {
+        problem('is the exchange target of other than exactly one scope');
+      }
     }
     if (entry.delegatesTo.length > 0 && (entry.issuance !== 'grant' || entry.delegable)) {
       problem('delegates but is itself delegable or minted by the exchange');
@@ -130,8 +135,8 @@ export function scopeRegistryProblems(registry: Readonly<Record<string, UtsScope
     for (const target of entry.delegatesTo) {
       const targetEntry = Object.hasOwn(registry, target) ? registry[target] : undefined;
       const runtimeTarget = Object.values(UTS_EXCHANGE_POLICY).some(
-        rule =>
-          rule?.renewable && rule.targetScope === target && rule.subjectAudience === entry.audience
+        rules => rules?.some(rule => rule.source === 'access_token' && rule.renewable &&
+          rule.targetScope === target && rule.subjectAudience === entry.audience)
       );
       if (
         targetEntry === undefined ||

@@ -15,6 +15,7 @@ import type { UtsSignerDO } from './dos/UtsSignerDO';
 import type { UtsFeedDO } from './feed/UtsFeedDO';
 import type { SignInEnv } from './signin/providers/config';
 import type { SecretsEnv } from './secrets';
+import type { PrincipalMintBinding } from './workflow-grants/security-principal';
 
 const HostSchema = z
   .string()
@@ -177,6 +178,8 @@ export type Env = {
   UTS_ORGANIZATION_AUTHORITY_HOLD_MODE?: string;
   /** `on` admits the Web lifecycle scopes at UTS; STS grants remain independent. */
   UTS_WEB_AUTHORITY_CALLERS?: string;
+  UTS_WORK_SOURCES?: string;
+  STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding>;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
   /** `on` enforces the synced SSO domain policy at the account import boundary. */

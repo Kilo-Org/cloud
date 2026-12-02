@@ -7,14 +7,17 @@ import {
   UTS_ACCESS_TOKEN_TYPE_URN,
   UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_EXCHANGE_MIN_SUBJECT_SECONDS,
-  UTS_EXCHANGE_POLICY,
+  UTS_WORK_GRANT_TOKEN_TYPE,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
   UtsAccessTokenClaimsSchema,
   UtsTokenKidSchema,
+  UtsWorkGrantTargetSchema,
   audienceOfScope,
   resourceOriginOf,
+  utsExchangeRules,
 } from '@kilocode/uts-contracts';
 import { decodeProtectedHeader, importJWK, jwtVerify } from 'jose';
+import { z } from 'zod';
 import type { AccessTokenKeys } from '../account/bearer';
 import type { UtsConfig } from '../env';
 import type { DelegatedExchangeInput, GrantsAccess } from '../grants/store';
@@ -24,6 +27,7 @@ import type { Params } from '../oauth/params';
 import { jsonResponse } from '../responses';
 import { type ScopeRegistry, clientScopeRefusal } from '../scopes/policy';
 import type { SignerAccess } from '../token/mint';
+import { type WorkGrantService, exchangeWorkSource } from '../workflow-grants/work-source';
 import { type ExchangeLimit, type ExchangeWindows, exchangeRetryAfter } from './limits';
 import type { RuntimeDelegations } from './delegations';
 
@@ -81,6 +85,7 @@ export type ExchangeService = {
   keys: AccessTokenKeys;
   windows: ExchangeWindows;
   now: () => number;
+  work?: WorkGrantService;
   runtime?: {
     store: RuntimeDelegations;
     pepperTag: (id: string) => Promise<Uint8Array | null>;
@@ -190,19 +195,24 @@ export async function handleTokenExchange(
     return invalidClient('the STS token does not allow this exchange');
   }
   const actor = checked.caller.workload;
-  const policy = Object.hasOwn(UTS_EXCHANGE_POLICY, actor) ? UTS_EXCHANGE_POLICY[actor] : undefined;
-  if (policy === undefined) return invalidClient('the STS token does not allow this exchange');
+  const rules = utsExchangeRules(actor);
+  if (!rules.some(rule => rule.environments.includes(config.environment))) {
+    return invalidClient('the STS token does not allow this exchange');
+  }
   const callerWait = exchangeRetryAfter(exchange.windows, 'caller', actor, exchange.now());
   if (callerWait !== null) return slowDown('caller', callerWait);
 
   // 2. The form.
   const subjectToken = one(params, 'subject_token');
+  const subjectType = one(params, 'subject_token_type');
+  const work = subjectType === UTS_WORK_GRANT_TOKEN_TYPE &&
+    rules.some(rule => rule.source !== 'access_token' && rule.environments.includes(config.environment));
   const requestedType = params.one('requested_token_type');
   const resource = one(params, 'resource');
   const scope = one(params, 'scope');
   if (
     subjectToken === null ||
-    one(params, 'subject_token_type') !== UTS_ACCESS_TOKEN_TYPE_URN ||
+    (subjectType !== UTS_ACCESS_TOKEN_TYPE_URN && !work) ||
     requestedType.status === 'repeated' ||
     (requestedType.status === 'present' && requestedType.value !== UTS_ACCESS_TOKEN_TYPE_URN) ||
     resource === null ||
@@ -216,10 +226,13 @@ export async function handleTokenExchange(
     );
   }
   const scopeEntry = deps.scopes(scope);
+  const policy = rules.find(rule => rule.targetScope === scope &&
+    rule.environments.includes(config.environment) && (rule.source !== 'access_token') === work);
   if (
     scopeEntry === null ||
-    policy.targetScope !== scope ||
-    (!policy.renewable && (scopeEntry.issuance !== 'token_exchange' || !scopeEntry.delegable))
+    policy === undefined ||
+    ((policy.source !== 'access_token' || !policy.renewable) &&
+      (scopeEntry.issuance !== 'token_exchange' || !scopeEntry.delegable))
   ) {
     return oauthError('invalid_scope', 400, 'the scope is not one this exchange issues');
   }
@@ -229,6 +242,20 @@ export async function handleTokenExchange(
 
   // 3. The subject token.
   const nowSeconds = Math.floor(exchange.now() / 1000);
+  if (policy.source !== 'access_token') {
+    const parsedId = z.uuid().safeParse(subjectToken);
+    const target = UtsWorkGrantTargetSchema.safeParse(one(params, 'target'));
+    if (!parsedId.success || !target.success || params.one('session_deadline').status !== 'absent') {
+      return oauthError('invalid_request', 400, 'a work grant identifier and exact target are required');
+    }
+    if (exchange.work === undefined) return oauthError('invalid_grant', 400, 'work source exchange is disabled');
+    const subjectWait = exchangeRetryAfter(exchange.windows, 'subject', parsedId.data, exchange.now());
+    if (subjectWait !== null) return slowDown('subject', subjectWait);
+    return await exchangeWorkSource({
+      config, now: nowSeconds, maximumLifetime: scopeEntry.maxLifetimeSeconds,
+      actor, rule: policy, grantId: parsedId.data, target: target.data, service: exchange.work, sign: deps.sign,
+    });
+  }
   let deadline: number | undefined;
   if (policy.renewable) {
     const parsed = RuntimeDelegationDeadlineSchema.safeParse(one(params, 'session_deadline'));

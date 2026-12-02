@@ -49,7 +49,13 @@ describe('the uts policy', () => {
         audiences: [],
         scopes: [],
         dynamic: [],
-        environmentGrants: {},
+        environmentGrants: {
+          production: {
+            audiences: ['web'],
+            scopes: ['web:security-analysis.principal.resolve'],
+            secrets: ['UTS_RUNTIME_DELEGATION_PEPPER'],
+          },
+        },
       });
       if (policy === null) throw new Error('expected the uts policy');
       expect(bundleFolder(policy)).toEqual({ root: '/workloads', path: '/workloads/uts' });

@@ -215,6 +215,26 @@ describe('extension account session commitment', () => {
     expect(sessions.has('production')).toBe(false);
   });
 
+  it('serves each receiver the scope token the sign-in minted', async context => {
+    setup(context);
+    const network = installNetwork();
+    const signingIn = signInUts(dev, identity, new AbortController().signal);
+    await network.arrived;
+    network.respond(tokenResponse(canonical));
+    await expect(signingIn).resolves.toMatchObject({ kind: 'signedIn' });
+    const requestsAfterSignIn = network.urls.length;
+
+    const gateway = await utsAccessToken(dev, 'kilo-gateway:inference', new AbortController().signal);
+
+    expect(network.urls.length).toBe(requestsAfterSignIn);
+    const payload = JSON.parse(
+      Buffer.from(gateway.split('.')[1] ?? '', 'base64url').toString('utf8')
+    ) as { aud: string; scope: string };
+    expect(payload).toStrictEqual(
+      expect.objectContaining({ aud: 'kilo-gateway', scope: 'kilo-gateway:inference' })
+    );
+  });
+
   it('refreshes at the selected environment’s issuer only', async context => {
     setup(context);
     const grantId = crypto.randomUUID();

@@ -2,6 +2,7 @@ import { browser, storage } from '#imports';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
+import { legacyCredential } from '@/src/shared/account-credential';
 import { resetAnalyticsUser } from '@/src/shared/analytics';
 import {
   getKiloApiBaseUrl,
@@ -225,7 +226,13 @@ export const App = ({ onSessionEnded }: AppProps): JSX.Element => {
   }
 
   if (authValidationData?.status === 'signedIn') {
-    return <SignedInView auth={authValidationData.auth} onSignOut={signOut} />;
+    return (
+      <SignedInView
+        auth={authValidationData.auth}
+        credential={legacyCredential(authValidationData.auth)}
+        onSignOut={signOut}
+      />
+    );
   }
 
   return (

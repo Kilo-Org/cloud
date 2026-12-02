@@ -84,6 +84,16 @@ describe('build-time selector', () => {
     expect(extensionUtsTarget()).toBeNull();
     vi.unstubAllEnvs();
   });
+
+  it('keeps the e2e fixtures legacy whatever selector the shell exports', () => {
+    vi.stubEnv('MODE', 'e2e');
+    for (const selector of ['', 'dev', 'production']) {
+      vi.stubEnv('VITE_EXTENSION_UTS_TARGET', selector);
+      expect(isE2eBuild()).toBe(true);
+      expect(extensionUtsTarget()).toBeNull();
+    }
+    vi.unstubAllEnvs();
+  });
 });
 
 describe('callback identity', () => {

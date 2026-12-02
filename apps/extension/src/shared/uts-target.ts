@@ -1,6 +1,7 @@
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import {
   KILO_API_AUDIENCE,
+  KILO_GATEWAY_AUDIENCE,
   UTS_ENDPOINTS,
   isKiloExtensionRedirect,
   isKiloExtensionReleaseRedirect,
@@ -9,9 +10,10 @@ import {
 import { isUtsTargetSelector } from './uts-target-selector';
 import type { UtsTargetSelector } from './uts-target-selector';
 
-/** The issuer, resource and callback family one build-time selector pins. */
+/** The issuer, resources and callback family one build-time selector pins. */
 export interface UtsTarget {
   readonly environment: UtsEnvironment;
+  readonly gatewayResource: string;
   readonly issuer: string;
   readonly resource: string;
   readonly selector: UtsTargetSelector;
@@ -19,10 +21,17 @@ export interface UtsTarget {
 
 function pinnedTarget(selector: UtsTargetSelector, environment: UtsEnvironment): UtsTarget {
   const resource = resourceOriginOf(environment, KILO_API_AUDIENCE);
-  if (resource === null) {
-    throw new Error(`No Kilo API resource origin is registered in ${environment}.`);
+  const gatewayResource = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE);
+  if (resource === null || gatewayResource === null) {
+    throw new Error(`No Kilo API or gateway resource origin is registered in ${environment}.`);
   }
-  return { environment, issuer: UTS_ENDPOINTS[environment].issuer, resource, selector };
+  return {
+    environment,
+    gatewayResource,
+    issuer: UTS_ENDPOINTS[environment].issuer,
+    resource,
+    selector,
+  };
 }
 
 /** The exact target each selector names; neither can reach the other's issuer or resource. */

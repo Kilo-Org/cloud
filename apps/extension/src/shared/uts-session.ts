@@ -2,19 +2,38 @@ import type { UtsTarget } from './uts-target';
 import {
   authorize,
   generateDeviceKey,
-  mintProfileToken,
+  mintTokens,
   readProfile,
   revokeGrant,
   UtsAuthError,
 } from './uts-auth-wire';
-import type { UtsAuthFailure } from './uts-auth-wire';
+import type { AccessToken, UtsAuthFailure } from './uts-auth-wire';
+import type { ExtensionUtsScope } from './uts-scopes';
+import { EXTENSION_UTS_SCOPE_LIST } from './uts-scopes';
 import { readSession, utsSessionStore, writeSession } from './uts-session-store';
 
 export type UtsSessionStatus =
   | { kind: 'signedOut'; reason?: UtsAuthFailure }
-  | { kind: 'signedIn'; email: string; recheckAt: number }
+  | { kind: 'signedIn'; email: string; recheckAt: number; subject: string }
   | { kind: 'unavailable'; canSignOut: boolean }
   | { kind: 'revocationPending' };
+
+/*
+ * One access token per scope, cached until shortly before its expiry. Tokens are bearer
+ * credentials for one receiver each, so the cache is keyed by environment and scope; a sign-in,
+ * sign-out or an `invalid_grant` refresh drops the whole environment.
+ */
+const accessTokens = new Map<string, AccessToken>();
+const cacheKey = (target: UtsTarget, scope: ExtensionUtsScope): string =>
+  `${target.environment}\n${scope}`;
+
+function clearAccessTokens(environment: UtsTarget['environment']): void {
+  for (const key of accessTokens.keys()) {
+    if (key.startsWith(`${environment}\n`)) {
+      accessTokens.delete(key);
+    }
+  }
+}
 
 async function checkStoredSession(target: UtsTarget): Promise<UtsSessionStatus> {
   const current = await readSession(target.environment);
@@ -28,23 +47,37 @@ async function checkStoredSession(target: UtsTarget): Promise<UtsSessionStatus> 
     return { canSignOut: true, kind: 'unavailable' };
   }
   try {
-    const token = await mintProfileToken(target, current.keys, {
-      grant_type: 'refresh_token',
-      refresh_token: current.refreshToken,
-    });
+    const minted = await mintTokens(
+      target,
+      current.keys,
+      { grant_type: 'refresh_token', refresh_token: current.refreshToken },
+      EXTENSION_UTS_SCOPE_LIST
+    );
     if (
-      token.account.grantId !== current.account.grantId ||
-      token.account.subject !== current.account.subject
+      minted.account.grantId !== current.account.grantId ||
+      minted.account.subject !== current.account.subject
     ) {
       throw new UtsAuthError('issuer');
     }
+    for (const [scope, token] of minted.tokens) {
+      accessTokens.set(cacheKey(target, scope), token);
+    }
+    if (minted.refreshToken !== undefined) {
+      await writeSession(target.environment, { ...current, refreshToken: minted.refreshToken });
+    }
+    const profile = minted.tokens.get('kilo-api:profile.read');
+    if (profile === undefined) {
+      throw new UtsAuthError('issuer');
+    }
     return {
-      email: await readProfile(target, token.accessToken, current.account),
+      email: await readProfile(target, profile.token, current.account),
       kind: 'signedIn',
-      recheckAt: token.expiresAt,
+      recheckAt: profile.expiresAt,
+      subject: current.account.subject,
     };
   } catch (error) {
     if (error instanceof UtsAuthError && error.reason === 'expired') {
+      clearAccessTokens(target.environment);
       await writeSession(target.environment);
       return { kind: 'signedOut', reason: 'expired' };
     }
@@ -65,6 +98,7 @@ export function signInUts(
 ): Promise<UtsSessionStatus> {
   const store = utsSessionStore(target.environment);
   return navigator.locks.request(store, { signal }, async () => {
+    clearAccessTokens(target.environment);
     if ((await readSession(target.environment)) !== undefined) {
       return checkStoredSession(target);
     }
@@ -74,11 +108,13 @@ export function signInUts(
       const code = await authorize(target, identity, keys, signal);
       signal.throwIfAborted();
       // Let the bounded exchange finish so we can revoke a grant the issuer already created.
-      const { account, accessToken, refreshToken, expiresAt } = await mintProfileToken(
+      const minted = await mintTokens(
         target,
         keys,
-        { grant_type: 'authorization_code', ...code }
+        { grant_type: 'authorization_code', ...code },
+        EXTENSION_UTS_SCOPE_LIST
       );
+      const { account, refreshToken } = minted;
       if (refreshToken === undefined) {
         throw new UtsAuthError('issuer');
       }
@@ -102,11 +138,19 @@ export function signInUts(
         }
         throw new UtsAuthError('issuer');
       }
+      for (const [scope, token] of minted.tokens) {
+        accessTokens.set(cacheKey(target, scope), token);
+      }
+      const profile = minted.tokens.get('kilo-api:profile.read');
+      if (profile === undefined) {
+        throw new UtsAuthError('issuer');
+      }
       try {
         return {
-          email: await readProfile(target, accessToken, account),
+          email: await readProfile(target, profile.token, account),
           kind: 'signedIn',
-          recheckAt: expiresAt,
+          recheckAt: profile.expiresAt,
+          subject: account.subject,
         };
       } catch {
         return { canSignOut: true, kind: 'unavailable' };
@@ -117,8 +161,63 @@ export function signInUts(
   });
 }
 
+/**
+ * A live access token for one scope: the cached one while it has more than a minute left,
+ * otherwise a fresh mint from the stored grant. Concurrent callers share the session lock, and
+ * a rotated refresh credential is written back before the token is returned.
+ */
+export async function utsAccessToken(
+  target: UtsTarget,
+  scope: ExtensionUtsScope,
+  signal: AbortSignal
+): Promise<string> {
+  const live = (): string | undefined => {
+    const cached = accessTokens.get(cacheKey(target, scope));
+    return cached !== undefined && cached.expiresAt - Date.now() > 60_000 ? cached.token : undefined;
+  };
+  const cached = live();
+  if (cached !== undefined) {
+    return cached;
+  }
+  return navigator.locks.request(utsSessionStore(target.environment), { signal }, async () => {
+    const again = live();
+    if (again !== undefined) {
+      return again;
+    }
+    const current = await readSession(target.environment);
+    if (current === undefined || current.kind !== 'active' || current.keys === undefined) {
+      throw new UtsAuthError('expired');
+    }
+    let minted;
+    try {
+      minted = await mintTokens(
+        target,
+        current.keys,
+        { grant_type: 'refresh_token', refresh_token: current.refreshToken },
+        [scope]
+      );
+    } catch (error) {
+      if (error instanceof UtsAuthError && error.reason === 'expired') {
+        clearAccessTokens(target.environment);
+        await writeSession(target.environment);
+      }
+      throw error;
+    }
+    if (minted.refreshToken !== undefined && minted.refreshToken !== current.refreshToken) {
+      await writeSession(target.environment, { ...current, refreshToken: minted.refreshToken });
+    }
+    const token = minted.tokens.get(scope);
+    if (token === undefined) {
+      throw new UtsAuthError('issuer');
+    }
+    accessTokens.set(cacheKey(target, scope), token);
+    return token.token;
+  });
+}
+
 export function signOutUts(target: UtsTarget): Promise<UtsSessionStatus> {
   return navigator.locks.request(utsSessionStore(target.environment), async () => {
+    clearAccessTokens(target.environment);
     const current = await readSession(target.environment);
     if (current === undefined) {
       return { kind: 'signedOut' };

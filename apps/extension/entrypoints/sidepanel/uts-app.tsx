@@ -1,6 +1,7 @@
 import { browser, storage } from '#imports';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
+import { utsCredential } from '@/src/shared/account-credential';
 import { clearStoredAuth } from '@/src/shared/auth';
 import type { UtsAuthFailure } from '@/src/shared/uts-auth-wire';
 import { sessionChanges } from '@/src/shared/uts-session-store';
@@ -8,6 +9,7 @@ import { checkUtsSession, signInUts, signOutUts } from '@/src/shared/uts-session
 import type { UtsSessionStatus } from '@/src/shared/uts-session';
 import type { UtsTarget } from '@/src/shared/uts-target';
 import { Shell, ShellHeader } from './auth-shell';
+import { SignedInView } from './auth-views';
 
 type Operation = 'checking' | 'authorizing' | 'signingOut';
 type Phase = UtsSessionStatus | { kind: Operation };
@@ -34,16 +36,7 @@ async function operate(
         return await checkUtsSession(target, signal);
       }
       case 'authorizing': {
-        const status = await signInUts(target, browser.identity, signal);
-        if (status.kind === 'signedIn') {
-          // The install has moved to UTS, so its legacy device-code session must not win again.
-          try {
-            await clearStoredAuth(storage);
-          } catch {
-            // The UTS session still decides the entry on the next load.
-          }
-        }
-        return status;
+        return await signInUts(target, browser.identity, signal);
       }
       case 'signingOut': {
         return await signOutUts(target);
@@ -73,7 +66,11 @@ interface Content {
   heading: string;
 }
 
-function phaseContent(phase: Phase, run: (kind: Operation) => void): Content {
+function phaseContent(
+  phase: Phase,
+  legacyDetected: boolean,
+  run: (kind: Operation) => void
+): Content {
   const signOut = () => {
     run('signingOut');
   };
@@ -95,11 +92,16 @@ function phaseContent(phase: Phase, run: (kind: Operation) => void): Content {
               run('authorizing');
             }}
           >
-            Sign in
+            {legacyDetected ? 'Reconnect to Kilo' : 'Sign in'}
           </ActionButton>
         ),
-        detail: phase.reason === undefined ? undefined : failureText[phase.reason],
-        heading: 'Sign in to Kilo',
+        detail:
+          phase.reason === undefined
+            ? legacyDetected
+              ? 'Your old sign-in no longer works. Reconnect with your Kilo account.'
+              : undefined
+            : failureText[phase.reason],
+        heading: legacyDetected ? 'Reconnect to Kilo' : 'Sign in to Kilo',
       };
     }
     case 'signedIn': {
@@ -138,7 +140,13 @@ function phaseContent(phase: Phase, run: (kind: Operation) => void): Content {
   }
 }
 
-export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element {
+export function UtsApp({
+  target,
+  legacyDetected = false,
+}: {
+  readonly target: UtsTarget;
+  readonly legacyDetected?: boolean;
+}): JSX.Element {
   const [phase, setPhase] = useState<Phase>({ kind: 'checking' });
   const mounted = useRef(false);
   const operation = useRef<AbortController | null>(null);
@@ -183,6 +191,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
     if (phase.kind !== 'signedIn') {
       return;
     }
+    void retireLegacyCredential();
     const timer = setTimeout(
       () => {
         run('checking');
@@ -194,7 +203,19 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
     };
   }, [phase, run]);
 
-  const { action, detail, heading } = phaseContent(phase, run);
+  if (phase.kind === 'signedIn') {
+    return (
+      <SignedInView
+        auth={{ token: `uts:${phase.subject}`, userEmail: phase.email }}
+        credential={utsCredential(target, phase.subject)}
+        onSignOut={() => {
+          run('signingOut');
+        }}
+      />
+    );
+  }
+
+  const { action, detail, heading } = phaseContent(phase, legacyDetected, run);
   return (
     <Shell>
       <ShellHeader />
@@ -203,10 +224,6 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
         {detail === undefined ? null : (
           <p className="type-body break-words text-foreground">{detail}</p>
         )}
-        <p className="type-body text-foreground-muted">
-          This local sign-in mode supports your Kilo account. Chat, Agents and MCP connections are
-          unavailable in this mode.
-        </p>
         {action}
       </div>
     </Shell>

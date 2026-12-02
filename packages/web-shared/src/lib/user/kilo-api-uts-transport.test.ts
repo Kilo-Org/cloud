@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { KILO_API_UTS_SCOPES } from './kilo-api-bearer';
 import { kiloApiUtsTransport } from './kilo-api-uts-transport';
-import { UTS_PAT_ACCEPT_ENV, utsPatConfig } from './uts-pat-verification';
+import { UTS_PAT_ACCEPT_ENV, utsPatAcceptEnabled, utsPatConfig } from './uts-pat-verification';
 import {
   utsDeploymentEnvironment,
   utsEnvironmentTransportFor,
@@ -214,8 +214,10 @@ describe('the PAT lookup client and the receiver admission', () => {
     const transport = environmentTransport('development');
     // The client is part of the deployment unconditionally and does no I/O until it is used.
     expect(transport.patLookup).not.toBeNull();
-    delete process.env[UTS_PAT_ACCEPT_ENV];
-    expect(utsPatConfig(transport.patLookup, 'web')).toBeNull();
+    // Only the exact value admits PATs; nothing else does, and no value is the default.
+    expect(utsPatAcceptEnabled({})).toBe(false);
+    expect(utsPatAcceptEnabled({ [UTS_PAT_ACCEPT_ENV]: 'off' })).toBe(false);
+    expect(utsPatAcceptEnabled({ [UTS_PAT_ACCEPT_ENV]: 'on' })).toBe(true);
     process.env[UTS_PAT_ACCEPT_ENV] = 'off';
     expect(utsPatConfig(transport.patLookup, 'web')).toBeNull();
     process.env[UTS_PAT_ACCEPT_ENV] = 'on';

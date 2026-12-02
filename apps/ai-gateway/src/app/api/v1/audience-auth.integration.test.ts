@@ -642,7 +642,7 @@ describe('gateway models audience authentication', () => {
             : null,
       },
     });
-    process.env.KILO_GATEWAY_BEARER_ACCEPT = 'legacy-and-uts';
+    process.env.KILO_GATEWAY_BEARER_ACCEPT = 'legacy-and-uts-additive';
     process.env.BENCHMARK_CATALOG_BEARER_ACCEPT = 'legacy-and-uts';
     const claims = {
       sub: DEFAULT_BENCHMARK_USER_ID,

@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import type { ServerOptions } from 'node:http';
 import { PassThrough, Readable, Writable } from 'node:stream';
+import { DEFAULT_BENCHMARK_ORG_ID } from '@kilocode/auto-routing-contracts';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { deciderCliPrompt } from './cli-runner';
 import { DECIDER_CASES, FRONTIER_CASES } from './datasets/decider-cases';
@@ -1524,9 +1525,12 @@ it('sends inference to the worker case route with the capability and never the C
 
 const splitDebug = {
   ...runBody,
+  orgId: DEFAULT_BENCHMARK_ORG_ID,
   kiloApiToken: 'debug-api-fixture',
   debugCatalogToken: 'debug-catalog-fixture',
+  debugOrganizationCatalogToken: 'debug-organization-catalog-fixture',
 };
+const organizationCatalogPath = `/api/gateway/v1/organizations/${DEFAULT_BENCHMARK_ORG_ID}/models`;
 
 it('sends only the route-specific debug credential to the pinned origin', async () => {
   const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response('{}'));
@@ -1546,8 +1550,14 @@ it('sends only the route-specific debug credential to the pinned origin', async 
     ['GET', '/api/openrouter/models', '/api/openrouter/models', splitDebug.debugCatalogToken],
     [
       'GET',
+      organizationCatalogPath,
+      organizationCatalogPath,
+      splitDebug.debugOrganizationCatalogToken,
+    ],
+    [
+      'GET',
       '/api/auto-routing/custom-routers',
-      '/api/auto-routing/custom-routers?organizationId=test-org',
+      `/api/auto-routing/custom-routers?organizationId=${DEFAULT_BENCHMARK_ORG_ID}`,
       splitDebug.kiloApiToken,
     ],
   ];
@@ -1579,6 +1589,9 @@ it('refuses unknown methods, unlisted rewrites and noncanonical debug paths befo
     ['POST', '/api/auto-routing/custom-routers'],
     ['POST', '/api/fim/completions'],
     ['GET', '/api/organizations/example/models'],
+    ['GET', '/api/gateway/v1/organizations/fake-org/models'],
+    ['GET', `${organizationCatalogPath}/validate`],
+    ['POST', organizationCatalogPath],
     ['POST', '/api/gateway/v1/embeddings'],
     ['GET', '//example.test/api/gateway/v1/models'],
     ['GET', '/api/gateway/v1/%2fmodels'],
@@ -1611,6 +1624,7 @@ it('keeps real credentials out of the split child and refuses its decision trans
     splitDebug.kiloToken,
     splitDebug.kiloApiToken,
     splitDebug.debugCatalogToken,
+    splitDebug.debugOrganizationCatalogToken,
   ]) {
     expect(JSON.stringify(env)).not.toContain(token);
   }
@@ -1684,6 +1698,8 @@ it('refuses a malformed or combined split credential without starting a CLI', as
   const malformed = await request('/run', { ...runBody, kiloApiToken: '' }).done;
   expect(malformed.status).toBe(400);
   expect(malformed.body).toEqual({ error: 'split debug credentials are malformed' });
+  const wrongOrg = await request('/run', { ...splitDebug, orgId: runBody.orgId }).done;
+  expect(wrongOrg.status).toBe(400);
   const combined = await request('/run', {
     ...splitDebug,
     inferenceProxy: caseInferenceProxy,

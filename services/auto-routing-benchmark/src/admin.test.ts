@@ -17,6 +17,7 @@ import {
 import {
   KILO_API_AUDIENCE,
   KILO_API_AUTO_ROUTING_READ_SCOPE,
+  KILO_API_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
@@ -1970,7 +1971,7 @@ describe('POST /admin/debug-cli', () => {
     }
   });
 
-  it('mints separate inference, router list and model catalog credentials for split debug runs', async () => {
+  it('mints separate inference, router list, gateway catalog and organization catalog grants', async () => {
     vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
     const runnerFetch = vi.fn(async (_request: Request) =>
       Response.json({ exitCode: 0, durationMs: 1, stdoutLines: [], stderrTail: '' })
@@ -2023,6 +2024,7 @@ describe('POST /admin/debug-cli', () => {
     const gateway = answer(KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE);
     const api = answer(KILO_API_AUDIENCE, KILO_API_AUTO_ROUTING_READ_SCOPE);
     const catalog = answer(KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE);
+    const organizationCatalog = answer(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE);
     vi.stubGlobal(
       'fetch',
       vi
@@ -2030,6 +2032,7 @@ describe('POST /admin/debug-cli', () => {
         .mockResolvedValueOnce(Response.json(gateway))
         .mockResolvedValueOnce(Response.json(api))
         .mockResolvedValueOnce(Response.json(catalog))
+        .mockResolvedValueOnce(Response.json(organizationCatalog))
     );
     try {
       const res = await authedPost('/admin/debug-cli', { model: 'a/b', prompt: 'hello' });
@@ -2053,15 +2056,22 @@ describe('POST /admin/debug-cli', () => {
           audience: KILO_GATEWAY_AUDIENCE,
           scope: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
         },
+        {
+          account: DEFAULT_BENCHMARK_USER_ID,
+          audience: KILO_API_AUDIENCE,
+          scope: KILO_API_BENCHMARK_CATALOG_SCOPE,
+        },
       ]);
       const runBody = JSON.parse(await runnerFetch.mock.calls[0]![0].text()) as {
         kiloToken: string;
         kiloApiToken?: string;
         debugCatalogToken?: string;
+        debugOrganizationCatalogToken?: string;
       };
       expect(runBody.kiloToken).toBe(gateway.access_token);
       expect(runBody.kiloApiToken).toBe(api.access_token);
       expect(runBody.debugCatalogToken).toBe(catalog.access_token);
+      expect(runBody.debugOrganizationCatalogToken).toBe(organizationCatalog.access_token);
     } finally {
       delete runnerEnv.BENCH_RUNNER;
       delete runnerEnv.BENCHMARK_BOT_TOKEN_SOURCE;

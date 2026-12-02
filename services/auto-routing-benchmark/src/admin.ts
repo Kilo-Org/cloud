@@ -853,6 +853,7 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
       let kiloToken: string;
       let kiloApiToken: string | undefined;
       let debugCatalogToken: string | undefined;
+      let debugOrganizationCatalogToken: string | undefined;
       if (tokenMode === 'split') {
         const ctx = requestContext(c);
         kiloToken = await fetchBenchmarkDestinationToken(
@@ -879,6 +880,14 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
           fetch,
           ctx
         );
+        debugOrganizationCatalogToken = await fetchBenchmarkUserToken(
+          c.env,
+          benchmarkIdentity.benchmarkUserId,
+          benchmarkIdentity.benchmarkOrgId,
+          DEBUG_CLI_API_DESTINATION.audience,
+          fetch,
+          ctx
+        );
       } else {
         kiloToken = await fetchBenchmarkUserToken(
           c.env,
@@ -894,6 +903,7 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
         kiloToken,
         kiloApiToken,
         debugCatalogToken,
+        debugOrganizationCatalogToken,
         kiloApiUrl: c.env.KILO_CLI_API_URL,
         orgId: benchmarkIdentity.benchmarkOrgId,
       });

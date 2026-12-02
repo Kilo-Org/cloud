@@ -1939,18 +1939,21 @@ before switching the Worker. A mint or admission failure does not retry
 through Web.
 
 The paid case capability still authorizes inference. For `/admin/debug-cli`,
-`BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER=uts` replaces the legacy key with three
-scoped credentials: `kilo-gateway:inference` for chat, the existing
-`kilo-gateway:benchmark-catalog.read` for model discovery, and
-`kilo-api:auto-routing.read` for the organization-bound custom-router list.
+`BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER=uts` replaces the legacy key with separate
+credentials for chat (`kilo-gateway:inference`), model discovery
+(`kilo-api:benchmark-catalog.read` for the fixed benchmark organization and
+`kilo-gateway:benchmark-catalog.read` for the general catalog), and the
+organization-bound custom-router list (`kilo-api:auto-routing.read`).
 The container keeps all credentials in its per-run loopback proxy. Custom
 routers that need a local client model decision are not supported in split
 debug runs; the proxy refuses the decision call without contacting the worker.
 
-Before enabling split debug, set `BENCHMARK_BOT_TOKEN_SOURCE=uts`, grant
-the three scopes in the benchmark UTS policy, and verify that the Web and
-Gateway receivers accept their respective UTS credentials. Keep Web minting
-available until the benchmark catalog and split debug runs succeed on UTS
+Before enabling split debug, set `BENCHMARK_BOT_TOKEN_SOURCE=uts` and grant
+the four scopes in the benchmark UTS policy. Use `legacy-and-uts-additive`
+for `KILO_GATEWAY_BEARER_ACCEPT` and `KILO_API_BEARER_ACCEPT` so existing
+multi-audience tokens still work; use `legacy-and-uts` for the separate
+`BENCHMARK_CATALOG_BEARER_ACCEPT` selector. Keep Web minting available until
+the benchmark catalog and split debug runs succeed on UTS
 and Bouncer Watch has verified a fresh UTS mint and used the resulting token
 successfully. Only then retire Web minting. For rollback, restore Web minting
 and verify a legacy mint and use before rolling any caller back.

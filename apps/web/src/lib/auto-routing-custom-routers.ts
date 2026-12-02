@@ -133,7 +133,7 @@ async function resolveRequestContext(
       uts: {
         scope: KILO_API_AUTO_ROUTING_READ_SCOPE,
         organizationId: queryOrganizationId ?? undefined,
-        allowBenchmarkBot: true,
+        benchmarkBotOnly: true,
       },
     }),
   });

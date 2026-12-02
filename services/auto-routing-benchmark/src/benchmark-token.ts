@@ -57,7 +57,7 @@ export type BenchmarkTokenDestination = {
 
 /**
  * The split debug proxy adds inference and custom-router list grants to the existing
- * gateway catalog grant. Each is valid for only one audience and scope.
+ * catalog grants. Each is valid for only one audience and scope.
  */
 export const DEBUG_CLI_GATEWAY_DESTINATION = {
   audience: KILO_GATEWAY_AUDIENCE,

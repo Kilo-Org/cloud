@@ -72,6 +72,9 @@ const PROXY_DROPPED_HEADERS = new Set([
 ]);
 const PROXY_BODY_CAP_BYTES = 8 * 1024 * 1024;
 const DEBUG_ROUTER_LIST_PATH = '/api/auto-routing/custom-routers';
+// Matches DEFAULT_BENCHMARK_ORG_ID in @kilocode/auto-routing-contracts.
+const DEBUG_BENCHMARK_ORG = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
+const DEBUG_ORG_CATALOG_PATH = `/api/gateway/v1/organizations/${DEBUG_BENCHMARK_ORG}/models`;
 const PROXY_HEADER_NAME = /^[a-z0-9!#$%&'*+.^_`|~-]+$/;
 const PROXY_FORWARDED_RESPONSE_HEADERS = new Set([
   'content-type',
@@ -248,14 +251,13 @@ async function proxyDebugRequest(req, res, debug, runSignal) {
   const queryStart = requestTarget.indexOf('?');
   const pathname = queryStart === -1 ? requestTarget : requestTarget.slice(0, queryStart);
   const routerList = req.method === 'GET' && pathname === DEBUG_ROUTER_LIST_PATH;
-  const token =
-    req.method === 'POST' && INFERENCE_GATEWAY_API.has(pathname)
-      ? debug.gatewayToken
-      : req.method === 'GET' && CATALOG_READ_PATHS.has(pathname)
-        ? debug.catalogToken
-        : routerList
-          ? debug.apiToken
-          : null;
+  let token = null;
+  if (req.method === 'POST' && INFERENCE_GATEWAY_API.has(pathname)) token = debug.gatewayToken;
+  if (req.method === 'GET') {
+    if (pathname === DEBUG_ORG_CATALOG_PATH) token = debug.organizationCatalogToken;
+    else if (CATALOG_READ_PATHS.has(pathname)) token = debug.catalogToken;
+    else if (routerList) token = debug.apiToken;
+  }
   if (token === null || requestTarget.includes('#')) {
     sendJson(res, 404, { error: 'benchmark debug route not allowed' });
     return;
@@ -286,7 +288,7 @@ async function proxyDebugRequest(req, res, debug, runSignal) {
     const target = new URL(debug.origin);
     target.pathname = pathname;
     if (queryStart !== -1) target.search = requestTarget.slice(queryStart);
-    if (routerList) target.searchParams.set('organizationId', debug.organizationId);
+    if (routerList) target.searchParams.set('organizationId', DEBUG_BENCHMARK_ORG);
     const response = await fetch(target, {
       method: req.method,
       headers: proxyHeaders(req, { authorization: `Bearer ${token}` }),
@@ -659,10 +661,20 @@ function parseCaseProxy(value) {
 
 // `kiloApiToken` selects the split debug CLI. The upstream must be a plain http(s) origin the
 // Worker chose, never a URL with credentials or a path the CLI could steer.
-function parseDebugSplit(gatewayToken, upstream, apiToken, catalogToken, organizationId) {
+function parseDebugSplit({
+  gatewayToken,
+  upstream,
+  apiToken,
+  catalogToken,
+  organizationCatalogToken,
+  organizationId,
+}) {
   if (typeof apiToken !== 'string' || apiToken.length === 0) return null;
   if (typeof catalogToken !== 'string' || catalogToken.length === 0) return null;
-  if (gatewayToken.length === 0 || !organizationId) return null;
+  if (typeof organizationCatalogToken !== 'string' || organizationCatalogToken.length === 0) {
+    return null;
+  }
+  if (gatewayToken.length === 0 || organizationId !== DEBUG_BENCHMARK_ORG) return null;
   let url;
   try {
     url = new URL(upstream);
@@ -670,7 +682,7 @@ function parseDebugSplit(gatewayToken, upstream, apiToken, catalogToken, organiz
     return null;
   }
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null;
-  return { origin: url.origin, gatewayToken, apiToken, catalogToken, organizationId };
+  return { origin: url.origin, gatewayToken, apiToken, catalogToken, organizationCatalogToken };
 }
 
 function executionContext(callback, model, variant) {
@@ -1019,6 +1031,7 @@ const server = createServer(
           inferenceProxy,
           kiloApiToken,
           debugCatalogToken,
+          debugOrganizationCatalogToken,
         } = parsed ?? {};
         const timeoutMs =
           typeof parsed?.timeoutMs === 'number' && parsed.timeoutMs > 0
@@ -1065,8 +1078,19 @@ const server = createServer(
           }
         }
         let debug = null;
-        if (kiloApiToken !== undefined || debugCatalogToken !== undefined) {
-          debug = parseDebugSplit(kiloToken, kiloApiUrl, kiloApiToken, debugCatalogToken, orgId);
+        if (
+          kiloApiToken !== undefined ||
+          debugCatalogToken !== undefined ||
+          debugOrganizationCatalogToken !== undefined
+        ) {
+          debug = parseDebugSplit({
+            gatewayToken: kiloToken,
+            upstream: kiloApiUrl,
+            apiToken: kiloApiToken,
+            catalogToken: debugCatalogToken,
+            organizationCatalogToken: debugOrganizationCatalogToken,
+            organizationId: orgId,
+          });
           if (debug === null) {
             sendResponse(400, { error: 'split debug credentials are malformed' });
             return;

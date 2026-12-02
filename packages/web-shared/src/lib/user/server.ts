@@ -1387,6 +1387,8 @@ async function resolveKiloApiBearer(
     throw new Error(`a UTS route serves ${KILO_API_AUDIENCE} only`);
   }
   const acceptance = kiloApiBearerAcceptance();
+  const benchmarkBotOnly = 'benchmarkBotOnly' in uts && uts.benchmarkBotOnly === true;
+  if (benchmarkBotOnly && acceptance?.uts !== true) return 'legacy-only';
   if (acceptance === null) {
     console.error(`kilo-api bearer: ${KILO_API_BEARER_ACCEPT_ENV} is outside the closed set`);
     return bearerGateRefusal(500, 'acceptance_misconfigured', { error: 'server_error' }, {});
@@ -1405,6 +1407,7 @@ async function resolveKiloApiBearer(
     token === null ||
     transport.kiloApiBearerFamily(token) === 'legacy'
   ) {
+    if (benchmarkBotOnly) return 'legacy-only';
     if (acceptance.legacy)
       return acceptance.singleLegacyAudience ? 'legacy-and-uts' : 'legacy-only';
     const state = transport.kiloApiUserVerifier();
@@ -1460,7 +1463,7 @@ async function resolveKiloApiBearer(
   const benchmarkGrant =
     uts.scope === KILO_API_AUTO_ROUTING_READ_SCOPE &&
     (verified.claims.req !== undefined || verified.claims.bot_user !== undefined);
-  if (benchmarkGrant && (!uts.allowBenchmarkBot || !isBenchmarkBotGrant(verified.claims))) {
+  if (uts.benchmarkBotOnly ? !isBenchmarkBotGrant(verified.claims) : benchmarkGrant) {
     return utsInsufficientScope('benchmark_grant_not_allowed', verifierState.resource, uts.scope);
   }
   // A signed `org` must equal the route's organization, so an org-bound token never reaches a
@@ -1483,7 +1486,7 @@ async function resolveKiloApiBearer(
   let result: GetAuthResponse;
   try {
     const user = await findUserById(subject, readDb);
-    if (benchmarkGrant && user && !user.is_bot) {
+    if (uts.benchmarkBotOnly && user && !user.is_bot) {
       return bearerGateRefusal(403, 'benchmark_account', { error: 'access_denied' }, {});
     }
     result = await validateUserAuthorization({
@@ -1766,7 +1769,7 @@ async function resolveUserFromAuth(
     opts.adminOnly ? db : readDb,
     cookieHeader,
     false,
-    opts.uts === undefined ? undefined : cookieHeader
+    opts.uts !== undefined && !('benchmarkBotOnly' in opts.uts) ? cookieHeader : undefined
   );
 }
 

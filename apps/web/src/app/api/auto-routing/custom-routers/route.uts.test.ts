@@ -9,12 +9,18 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import {
+  KILO_API_AUDIENCE,
   KILO_API_AUTO_ROUTING_READ_SCOPE,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
 } from '@kilocode/uts-contracts';
+import {
+  getGatewayUserFromAuth,
+  resolveGatewayBearer,
+} from '@kilocode/web-shared/lib/ai-gateway/handlers/gateway-bearer';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import {
   createKiloApiUserVerifier,
   type KiloApiUserVerifierState,
@@ -24,6 +30,8 @@ import {
   createUtsFixture,
   emptyRevocationList,
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
+import { buildModernKiloTokenPayload } from '@kilocode/worker-utils/kilo-token-policy';
+import jwt from 'jsonwebtoken';
 import { NextRequest } from 'next/server';
 import { GET as getMode } from '../mode/route';
 import { GET as listRouters, POST as createRouter } from './route';
@@ -36,6 +44,7 @@ import {
 let mockHeaders = new Headers();
 const mockVerifierState = jest.fn<KiloApiUserVerifierState, []>();
 const originalMode = process.env.KILO_API_BEARER_ACCEPT;
+const originalGatewayMode = process.env.KILO_GATEWAY_BEARER_ACCEPT;
 
 jest.mock('next/headers', () => ({ headers: async () => mockHeaders }));
 jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
@@ -48,6 +57,8 @@ jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
 afterEach(() => {
   if (originalMode === undefined) delete process.env.KILO_API_BEARER_ACCEPT;
   else process.env.KILO_API_BEARER_ACCEPT = originalMode;
+  if (originalGatewayMode === undefined) delete process.env.KILO_GATEWAY_BEARER_ACCEPT;
+  else process.env.KILO_GATEWAY_BEARER_ACCEPT = originalGatewayMode;
 });
 
 function request(method: string, route: string, token: string, search = '', org?: string) {
@@ -60,7 +71,7 @@ function request(method: string, route: string, token: string, search = '', org?
 }
 
 test('admits the signed org-bound benchmark bearer on the router list, not sibling reads or writes', async () => {
-  process.env.KILO_API_BEARER_ACCEPT = 'legacy-and-uts';
+  process.env.KILO_API_BEARER_ACCEPT = 'legacy-and-uts-additive';
   const fixture = await createUtsFixture([KILO_API_AUTO_ROUTING_READ_SCOPE]);
   const transport = fixture.transport({ available: true, list: emptyRevocationList() });
   mockVerifierState.mockReturnValue({
@@ -103,6 +114,7 @@ test('admits the signed org-bound benchmark bearer on the router list, not sibli
     { org: crypto.randomUUID() },
     { req: 'another-workload' },
     { sub: 'bot-internal-other' },
+    { client_id: 'kilo-cli', req: undefined, bot_user: undefined },
     { aud: KILO_GATEWAY_AUDIENCE, scope: KILO_GATEWAY_INFERENCE_SCOPE },
     { aud: KILO_GATEWAY_AUDIENCE, scope: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE },
   ]) {
@@ -119,4 +131,52 @@ test('admits the signed org-bound benchmark bearer on the router list, not sibli
   expect((await registerEntry(request('POST', entries, token, search), context)).status).toBe(401);
   expect((await removeEntry(request('DELETE', entries, token, search), context)).status).toBe(401);
   expect(await db.select().from(auto_routing_custom_routers)).toEqual([]);
+});
+
+test('keeps the unsplit multi-audience Web bot token working on chat and the router list', async () => {
+  const organizationId = crypto.randomUUID();
+  const user = await insertTestUser({
+    id: 'bot-internal-legacy-fixture',
+    is_bot: true,
+    api_token_pepper: crypto.randomUUID(),
+  });
+  await db.insert(organizations).values({ id: organizationId, name: 'Legacy fixture' });
+  await db.insert(organization_memberships).values({
+    organization_id: organizationId,
+    kilo_user_id: user.id,
+    role: 'member',
+  });
+  const issuedAt = Math.floor(Date.now() / 1000);
+  const token = jwt.sign(
+    buildModernKiloTokenPayload({
+      userId: user.id,
+      pepper: user.api_token_pepper,
+      env: process.env.NODE_ENV,
+      audience: [KILO_API_AUDIENCE, KILO_GATEWAY_AUDIENCE],
+      issuedAt,
+      expiresAt: issuedAt + 3600,
+      tokenPurpose: 'delegated-workload',
+      credentialExchange: false,
+      extra: { tokenSource: 'internal-bot', organizationId, organizationRole: 'member' },
+    }),
+    await readNextAuthSecret(),
+    { algorithm: 'HS256' }
+  );
+  process.env.KILO_API_BEARER_ACCEPT = 'legacy-and-uts-additive';
+  process.env.KILO_GATEWAY_BEARER_ACCEPT = 'legacy-and-uts-additive';
+  const listRequest = request('GET', 'custom-routers', token, '', organizationId);
+  expect((await listRouters(listRequest)).status).toBe(200);
+  const additive = await resolveGatewayBearer(listRequest.headers, 'ci-chat');
+  await expect(getGatewayUserFromAuth(listRequest.headers, additive)).resolves.toMatchObject({
+    user: { id: user.id },
+    organizationId,
+  });
+
+  process.env.KILO_GATEWAY_BEARER_ACCEPT = 'legacy-and-uts';
+  const strict = await resolveGatewayBearer(listRequest.headers, 'ci-chat');
+  expect(strict).toMatchObject({ kind: 'refused', auth: { authFailedResponse: { status: 401 } } });
+  for (const mode of ['legacy-and-uts', 'uts-only', 'disabled']) {
+    process.env.KILO_API_BEARER_ACCEPT = mode;
+    expect((await listRouters(listRequest)).status).toBe(200);
+  }
 });

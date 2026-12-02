@@ -496,7 +496,10 @@ it.each([
     purpose: 'webhook-trigger', audience: 'webhook-agent-ingest',
     kind: 'installation', principal: 'session', root: false, organization: false,
   },
-])('leases exactly one live $purpose workspace', async job => {
+].flatMap(job => [
+  { ...job, stopDuringIssue: false },
+  { ...job, stopDuringIssue: true },
+]))('leases an exact $purpose workspace (Stop during issue: $stopDuringIssue)', async job => {
   const account = await insertAccount(owner);
   const browser = await insertBrowserSession(owner, account);
   const hash = randomHash();
@@ -541,12 +544,19 @@ it.each([
   const id = workspace.slice('workspace_'.length);
   const store = botRuntimeDelegations(db.url('uts_app_a'), context);
   let valid = true;
+  const admissionEntered = Promise.withResolvers<void>();
+  const releaseAdmission = Promise.withResolvers<void>();
   const botRuntime: BotRuntime = {
     config, sign, publish: async () => 'published', store, validateLink: async () => 'invalid',
-    validateAutomation: async (source, sessionId) =>
-      valid && source.grantId === grant && source.target === target &&
-      source.subject === account && source.organizationId === org && sessionId === workspace
-        ? 'valid' : 'invalid',
+    validateAutomation: async (source, sessionId) => {
+      if (job.stopDuringIssue) {
+        admissionEntered.resolve();
+        await releaseAdmission.promise;
+      }
+      return valid && source.grantId === grant && source.target === target &&
+        source.subject === account && source.organizationId === org && sessionId === workspace
+        ? 'valid' : 'invalid';
+    },
   };
   const cutoff = now + 900;
   async function register(sessionId = workspace, sessionDeadline = cutoff) {
@@ -569,6 +579,22 @@ it.each([
     });
   }
   await invalidGrant(await register(`workspace_${randomUUID()}`));
+  if (job.stopDuringIssue) {
+    const pending = register();
+    await Promise.race([
+      admissionEntered.promise,
+      pending.then(() => { throw new Error('registration finished before the admission fence'); }),
+    ]);
+    try {
+      expect((await act(id, { botRuntime, operation: 'revoke' })).status).toBe(204);
+    } finally {
+      releaseAdmission.resolve();
+    }
+    await invalidGrant(await pending);
+    await invalidGrant(await register());
+    await invalidGrant(await act(id, { botRuntime }));
+    return;
+  }
   const live = await register();
   expect(live.status).toBe(200);
   const delivery = TokenExchangeResponseSchema.parse(await live.json());

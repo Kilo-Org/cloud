@@ -580,7 +580,7 @@ describe('durable Web authority hold', () => {
       SELECT held_until > clock_timestamp() AS open
       FROM web_uts_authority.uts_web_authority_sender_fences
     `);
-    expect(rows[0]?.open).toBe(false);
+    expect(rows).toEqual([]);
   });
 
   it('keeps a later renewal window when an earlier renewal clears its own', async () => {
@@ -595,6 +595,6 @@ describe('durable Web authority hold', () => {
     expect(survived[0]?.open).toBe(true);
     await db.transaction(tx => clearWebAuthoritySenderFence(tx, second));
     const { rows: closed } = await db.execute<{ open: boolean }>(windowOpen);
-    expect(closed[0]?.open).toBe(false);
+    expect(closed).toEqual([]);
   });
 });

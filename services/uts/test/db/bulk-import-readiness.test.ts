@@ -72,6 +72,11 @@ function identityStore(connectionString: string): NonNullable<Env['IDENTITY_STOR
 }
 
 it('refuses an expired heartbeat after the readiness reset instead of failing to read it', async () => {
+  const context: ExecutionContext = {
+    waitUntil() {},
+    passThroughOnException() {},
+    props: {},
+  };
   const config: UtsConfig = {
     environment: 'production',
     endpoints: UTS_ENDPOINTS.production,
@@ -92,7 +97,7 @@ it('refuses an expired heartbeat after the readiness reset instead of failing to
       UTS_ACCOUNT_IMPORT_BULK_RECEIVER: 'on',
     }),
     config,
-    { waitUntil() {}, passThroughOnException() {}, props: {} }
+    context
   );
   if (bulk === null) throw new Error('bulk receiver was not admitted');
   // The migration leaves the stored cutoff at -infinity; an already expired
@@ -748,10 +753,10 @@ it('refuses an enrolled import without a live reservation before reading provide
   expect(await bulk.renew(heartbeat())).toBe('accepted');
   const id = randomUUID();
   const email = `enrolled-permit-${id}@example.test`;
-  const request = {
+  const request: AccountImportRequest = {
     app_user_id: id,
     primary_email: email,
-    status: 'active' as const,
+    status: 'active',
     verified_identities: [
       {
         provider: 'openai',

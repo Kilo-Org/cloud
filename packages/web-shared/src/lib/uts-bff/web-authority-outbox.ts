@@ -113,7 +113,9 @@ export async function armWebAuthoritySenderFence(untilMs: number): Promise<strin
         renewal_id = EXCLUDED.renewal_id
     RETURNING renewal_id
   `);
-  return rows[0]!.renewal_id;
+  const renewalId = rows[0]?.renewal_id;
+  if (renewalId === undefined) throw new Error('the sender fence arm returned no renewal');
+  return renewalId;
 }
 
 /** Closes the window inside the renewal transaction, only when this renewal still owns it. */

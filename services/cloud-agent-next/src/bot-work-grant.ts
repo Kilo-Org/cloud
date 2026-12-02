@@ -10,6 +10,7 @@ import {
   UTS_ENDPOINTS,
 } from '@kilocode/uts-contracts';
 import { createVerifier, MAX_AUTHORIZATION_LENGTH, type Verifier } from '@kilocode/verify';
+import { runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { userBearerFamily, utsEnvironmentOf } from '@kilocode/worker-uts-auth';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -49,12 +50,16 @@ export type BotWorkGrant = {
   binding: BotGrantBinding;
   platform: 'slack' | 'github' | 'discord';
   token: string;
+  launch?: { sessionId: z.infer<typeof BOT_SESSION_ID>; deadline: number };
 };
 export const BOT_SESSION_ID = z.templateLiteral(['workspace_', z.uuid()]);
 export const botReservationSchema = z.strictObject({
   binding: grantBindingSchema,
   sessionId: BOT_SESSION_ID,
   deadline: z.number().int().positive(),
+  kiloSessionId: z.string().min(1),
+  initialMessageId: z.string().min(1),
+  intentFingerprint: z.string().regex(/^[0-9a-f]{64}$/),
 });
 export type BotReservation = z.infer<typeof botReservationSchema>;
 export const botLeaseSchema = z.strictObject({
@@ -136,12 +141,23 @@ export async function verifyBotWorkGrant(
     if (result.status === 503) throw botDependencyUnavailable();
     throw botGrantDenied();
   }
+  const launch =
+    operation === 'session.launch'
+      ? z.object({ jti: z.uuid(), iat: z.number().int().positive() }).safeParse(result.claims)
+      : undefined;
+  if (launch && !launch.success) throw botGrantDenied();
   if (result.credential !== 'access_token') throw botGrantDenied();
   const parsed = grantClaims.safeParse(result.claims);
   if (!parsed.success) throw botGrantDenied();
   const { sub, sid, org, target } = parsed.data;
   const { platform, purpose } = platformScopes[platformClaim.data];
   return {
+    ...(launch && {
+      launch: {
+        sessionId: BOT_SESSION_ID.parse(`workspace_${launch.data.jti.toLowerCase()}`),
+        deadline: launch.data.iat + runtimeAuthorizationMaximumLifetimeMs(workerAudience) / 1000,
+      },
+    }),
     binding: { grantId: sid, subject: sub, target, organizationId: org ?? null, purpose },
     platform,
     token,

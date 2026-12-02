@@ -70,10 +70,7 @@ import {
   RuntimeAuthorizationRevokedError,
   sealRuntimeAuthorization,
 } from '@kilocode/worker-utils/runtime-authorization';
-import {
-  resolveRuntimeEnvironment,
-  runtimeAuthorizationMaximumLifetimeMs,
-} from '@kilocode/worker-utils/runtime-authorization-contract';
+import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 
 import { agentSandboxProviderSchema, type Env, type SandboxId } from '../types.js';
 import {
@@ -126,7 +123,6 @@ import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { assertKiloModelAvailable } from '../model-validation.js';
 import { modelValidationAudience } from '../model-validation-audience.js';
 import {
-  BOT_SESSION_ID,
   authorizeBotSession,
   botDependencyUnavailable,
   botGrantDenied,
@@ -1163,14 +1159,16 @@ async function allocateNewSession(
       ctx.executionCtx
     );
   }
-  const initialTurn = input.initialTurn ? acceptInitialTurn(input.initialTurn) : undefined;
-  const cloudAgentSessionId = generateSessionId();
+  let initialTurn = input.initialTurn ? acceptInitialTurn(input.initialTurn) : undefined;
+  const grant = ctx.botWorkGrant;
+  if (grant && !grant.launch) throw botGrantDenied();
+  const cloudAgentSessionId = grant?.launch?.sessionId ?? generateSessionId();
+  let kiloSessionId = input.options?.kiloSessionId ?? generateKiloSessionId();
   let botRuntimeToken: string | undefined;
-  if (ctx.botWorkGrant) {
-    const sessionId = BOT_SESSION_ID.parse(cloudAgentSessionId);
+  if (grant?.launch) {
+    const { sessionId, deadline } = grant.launch;
     const modelId = dispatchedKilocodeModelId(input.agent.model);
     if (initialTurn?.type !== 'prompt' || !modelId) throw botGrantDenied();
-    const grant = ctx.botWorkGrant;
     await authorizeBotSession({
       env: ctx.env,
       ctx: ctx.executionCtx,
@@ -1179,13 +1177,20 @@ async function allocateNewSession(
       phase: 'prepare',
       modelId,
     });
-    const lifetime =
-      runtimeAuthorizationLifetime(ctx.env).lifetimeMs ??
-      runtimeAuthorizationMaximumLifetimeMs('cloud-agent-next');
+    const intentFingerprint = await sha256Hex(
+      canonicalJson([
+        await sessionCreateIntentFingerprint(input),
+        input.options?.callbackTarget ?? null,
+        input.initialTurn?.id ?? null,
+      ])
+    );
     const reservation = {
       binding: grant.binding,
       sessionId,
-      deadline: Math.floor((Date.now() + lifetime) / 1000),
+      deadline,
+      kiloSessionId,
+      initialMessageId: initialTurn.messageId,
+      intentFingerprint,
     };
     const result = await withDORetry(
       () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
@@ -1195,6 +1200,8 @@ async function allocateNewSession(
     if (result.kind === 'denied') throw botGrantDenied();
     if (result.kind === 'unavailable') throw botDependencyUnavailable();
     botRuntimeToken = result.token;
+    kiloSessionId = result.kiloSessionId;
+    initialTurn.messageId = result.initialMessageId;
   }
   const sandboxAllocation = resolveNewSessionSandboxAllocation({
     env: ctx.env,
@@ -1216,7 +1223,6 @@ async function allocateNewSession(
     // row must settle failed so a retry does not wait on its lease.
     rethrowAllocationFailure(ledger, 'sandbox', error);
   }
-  const kiloSessionId = input.options?.kiloSessionId ?? generateKiloSessionId();
   const worktreeId = ledger?.worktreeEnabled
     ? cloudAgentWorktreeIdSchema.parse(`worktree_${cloudAgentSessionId.slice('workspace_'.length)}`)
     : undefined;
@@ -1844,7 +1850,8 @@ export async function registerNewSession(
         ctx.env
       )
     );
-    await allocation.rollbackCliSession();
+    // A bot retry uses the same ownership row as any concurrent prepare.
+    if (!ctx.botWorkGrant) await allocation.rollbackCliSession();
     logger.withFields({ error: registerResult.error }).error('Failed to register session in DO');
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',

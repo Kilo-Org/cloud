@@ -73,10 +73,6 @@ vi.mock('../sandbox-session/session-stub.js', () => ({
     send: session.send,
   }),
 }));
-vi.mock(import('../session-identity.js'), async importOriginal => ({
-  ...(await importOriginal()),
-  generateSessionId: () => sessionId,
-}));
 vi.mock(import('../sandbox-placement.js'), async importOriginal => ({
   ...(await importOriginal()),
   selectControlPlaneSandbox: async () => ({
@@ -96,7 +92,8 @@ const org = '466cbe17-f97e-44c0-9c8a-8dd195986887';
 const installation = 'installation:3ea229bc-d450-4a9b-972e-1616200747f0';
 const grantId = 'e5a9ee5b-d850-44de-98a7-7ce3d320a989';
 const delegationId = 'daefef5e-ee1b-4c3e-8f0c-a8c1e76d6c6d';
-const sessionId = BOT_SESSION_ID.parse('workspace_dbac0cb2-5596-4c3e-bc9b-2e98508aa18d');
+const launchId = 'dbac0cb2-5596-4c3e-bc9b-2e98508aa18d';
+const sessionId = BOT_SESSION_ID.parse(`workspace_${launchId}`);
 const otherSessionId = 'workspace_5c8759cc-97cb-41a4-a899-c7afe30b169b';
 const fixture = await createUtsFixture();
 const env = {
@@ -139,6 +136,7 @@ function launchToken(overrides: Record<string, unknown> = {}) {
     target: installation,
     sid: grantId,
     act: { sub: 'web' },
+    jti: launchId,
     req: 'web',
     client_id: 'kilo-web',
     workflow_grant: true,
@@ -169,7 +167,13 @@ const prepareBody = {
   mode: 'code',
   kilocodeOrganizationId: org,
 };
-const active = { current: true, wrongRuntimeTarget: false, renewals: 0 };
+const active = {
+  current: true,
+  wrongRuntimeTarget: false,
+  renewals: 0,
+  issues: 0,
+  failFirstIssue: false,
+};
 const stored = new Map<string, unknown>();
 const doCtx = {
   id: { name: sessionDoName(subject, sessionId) },
@@ -192,6 +196,8 @@ function resetRuntime() {
   active.current = true;
   active.wrongRuntimeTarget = false;
   active.renewals = 0;
+  active.issues = 0;
+  active.failFirstIssue = false;
   const runtime = createBotSessionRuntime(doCtx, env, sessionId);
   session.reserve.mockImplementation((reservation, token: string) =>
     runtime.reserve(reservation, token, session.metadata !== null)
@@ -227,8 +233,15 @@ beforeAll(() => {
     const issue = url.pathname === '/internal/work-grants/runtime';
     if (issue) {
       expect(authorization).toBe('Bearer fixture-uts:work-grant.runtime');
-      expect(body).toMatchObject({ session_id: sessionId });
-      expect(stored.has('bot_runtime_reservation')).toBe(true);
+      active.issues++;
+      const reservation = z
+        .object({ sessionId: z.string(), deadline: z.number() })
+        .parse(stored.get('bot_runtime_reservation'));
+      expect(body).toMatchObject({
+        session_id: reservation.sessionId,
+        session_deadline: reservation.deadline,
+      });
+      if (active.failFirstIssue && active.issues === 1) return new Response(null, { status: 503 });
     } else {
       expect(url.pathname).toBe('/internal/delegations/renew');
       expect(authorization).toBe('Bearer fixture-uts:delegation-renew');
@@ -292,11 +305,33 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
     expect(active.renewals).toBe(1);
   });
 
+  it('retries the same launch against the reserved workspace, deadline, and session IDs', async () => {
+    const runtime = resetRuntime();
+    active.failFirstIssue = true;
+    const iat = Math.floor(Date.now() / 1000) - 25;
+    const token = await launchToken({ iat });
+
+    expect((await request('prepareSession', token, prepareBody)).status).toBe(503);
+    const reserved = stored.get('bot_runtime_reservation');
+    expect(reserved).toMatchObject({ sessionId, deadline: iat + 86_400 });
+
+    const prepared = await request('prepareSession', token, prepareBody);
+    const retried = await request('prepareSession', token, prepareBody);
+    expect(prepared.status).toBe(200);
+    expect(retried.status).toBe(200);
+    await expect(retried.json()).resolves.toEqual(await prepared.json());
+    expect((await runtime.read())?.reservation).toEqual(reserved);
+    expect(active.issues).toBe(2);
+    const changed = await request('prepareSession', token, { ...prepareBody, prompt: 'Different' });
+    expect(changed.status).toBe(403);
+  });
+
   it.each([
     { target: 'installation:6979e351-6b85-4a15-aaaf-98cb5056b741' },
     { org: 'e5fdca31-ac08-4ab8-902a-c196ee05c18f' },
     { sub: 'other-fixture-user' },
     { sid: FIXTURE_REVOKED_SESSION },
+    { jti: '5c8759cc-97cb-41a4-a899-c7afe30b169b' },
     { scope: 'cloud-agent-next:slack.session.continue' },
   ])('refuses a different or revoked grant on initiate (%o)', async overrides => {
     resetRuntime();

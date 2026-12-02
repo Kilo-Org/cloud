@@ -36,10 +36,14 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
     value: BotReservation,
     launchToken: string,
     alreadyRegistered: boolean
-  ): Promise<{ kind: 'issued'; token: string } | { kind: 'denied' } | { kind: 'unavailable' }> {
+  ): Promise<
+    | { kind: 'issued'; token: string; kiloSessionId: string; initialMessageId: string }
+    | { kind: 'denied' }
+    | { kind: 'unavailable' }
+  > {
     const parsed = botReservationSchema.safeParse(value);
     if (!parsed.success) return { kind: 'denied' };
-    const reservation = parsed.data;
+    let reservation = parsed.data;
     const now = Math.floor(Date.now() / 1000);
     if (
       env.UTS_BOT_WORK_GRANT_ACCEPT !== 'true' ||
@@ -49,30 +53,48 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
     )
       return { kind: 'denied' };
     const saved = await ctx.storage.get<unknown>(RESERVATION);
+    let lease: BotLease | undefined;
     if (saved !== undefined) {
       const current = botReservationSchema.safeParse(saved);
       if (
         !current.success ||
         current.data.deadline !== reservation.deadline ||
-        !sameBotGrant(current.data.binding, reservation.binding)
+        !sameBotGrant(current.data.binding, reservation.binding) ||
+        current.data.intentFingerprint !== reservation.intentFingerprint
       )
         return { kind: 'denied' };
-      const lease = botLeaseSchema.safeParse(await ctx.storage.get(LEASE));
-      if (lease.success)
-        return lease.data.state === 'active' && lease.data.expiresAt > now
-          ? { kind: 'issued', token: lease.data.token }
-          : { kind: 'denied' };
+      const parsedLease = botLeaseSchema.safeParse(await ctx.storage.get(LEASE));
+      if (parsedLease.success) lease = parsedLease.data;
+      reservation = current.data;
     } else {
       if (alreadyRegistered) return { kind: 'denied' };
       await ctx.storage.put(RESERVATION, reservation);
     }
     try {
-      const lease = await requestBotRuntime({ env, ctx, reservation, request: { launchToken } });
-      await ctx.storage.put(LEASE, lease);
-      return { kind: 'issued', token: lease.token };
+      let token: string | null;
+      if (lease === undefined) {
+        const issued = await requestBotRuntime({ env, ctx, reservation, request: { launchToken } });
+        await ctx.storage.put(LEASE, issued);
+        token = issued.token;
+      } else {
+        if (lease.state !== 'active') return { kind: 'denied' };
+        token = lease.expiresAt > now ? lease.token : await getToken();
+      }
+      if (token === null) return { kind: 'denied' };
+      return {
+        kind: 'issued',
+        token,
+        kiloSessionId: reservation.kiloSessionId,
+        initialMessageId: reservation.initialMessageId,
+      };
     } catch (error) {
       return {
-        kind: error instanceof TRPCError && error.code === 'FORBIDDEN' ? 'denied' : 'unavailable',
+        kind:
+          (error instanceof TRPCError && error.code === 'FORBIDDEN') ||
+          error instanceof RuntimeAuthorizationExpiredError ||
+          error instanceof RuntimeAuthorizationRevokedError
+            ? 'denied'
+            : 'unavailable',
       };
     }
   }

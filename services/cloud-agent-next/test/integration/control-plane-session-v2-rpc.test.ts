@@ -1241,6 +1241,63 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     }
   );
 
+  it('replays a prepared bot session without replacing its initial turn', async () => {
+    const sessionId = newSessionId();
+    const stub = sessions.getByName(sessionId);
+    const registered = metadata({
+      sessionId,
+      kiloSessionId: kiloSessionId(),
+      sandboxId: await generateSandboxId(sessionId),
+      kiloToken: 'fixture-runtime-token',
+    });
+    const initialMessageId = messageId();
+    const input = {
+      metadata: {
+        ...registered,
+        auth: { ...registered.auth, botRuntime: true as const },
+        initialMessage: { id: initialMessageId, turn: { type: 'prompt' as const, prompt: 'Original' } },
+      },
+      sandboxSelection: { provider: 'cloudflare-containers' as const },
+    };
+    await runInDurableObject(stub, async (_instance, state) => {
+      const now = Math.floor(Date.now() / 1000);
+      await state.storage.put('bot_runtime_reservation', {
+        binding: {
+          grantId: crypto.randomUUID(),
+          subject: USER_ID,
+          target: `installation:${crypto.randomUUID()}`,
+          organizationId: ORG_ID,
+          purpose: 'slack-bot',
+        },
+        sessionId,
+        deadline: now + 86_400,
+        kiloSessionId: registered.auth.kiloSessionId,
+        initialMessageId,
+        intentFingerprint: 'a'.repeat(64),
+      });
+      await state.storage.put('bot_runtime_lease', {
+        delegationId: crypto.randomUUID(),
+        token: registered.auth.kilocodeToken,
+        expiresAt: now + 300,
+        state: 'active',
+      });
+    });
+    await expect(stub.registerSessionFromMetadata(input)).resolves.toEqual({ success: true });
+    await expect(stub.registerSessionFromMetadata(input)).resolves.toEqual({ success: true });
+    const changed = {
+      ...input,
+      metadata: {
+        ...input.metadata,
+        initialMessage: { ...input.metadata.initialMessage, id: messageId() },
+      },
+    };
+    await expect(stub.registerSessionFromMetadata(changed)).resolves.toMatchObject({
+      success: false,
+      rejectionReason: 'intent_mismatch',
+    });
+    expect((await stub.getMetadata())?.initialMessage).toEqual(input.metadata.initialMessage);
+  });
+
   it.each([undefined, [], ['example.com']].map(egressAllowlist => ({ egressAllowlist })))(
     'retains registration policy after eviction and rejects changed replays %j',
     async ({ egressAllowlist }) => {

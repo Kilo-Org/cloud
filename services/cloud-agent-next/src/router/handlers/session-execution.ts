@@ -95,6 +95,9 @@ export function createSessionExecutionV2Handlers() {
       .mutation(async ({ input, ctx }) => {
         return withLogTags({ source: 'initiateFromKilocodeSessionV2' }, async () => {
           const sessionId = input.cloudAgentSessionId as SessionId;
+          if (ctx.botWorkGrant && ctx.botWorkGrant.launch?.sessionId !== sessionId) {
+            throw botGrantDenied();
+          }
           logger.setTags({ userId: ctx.userId, sessionId, preparedSession: true });
           logger.info('Initiating V2 session from prepared session');
           await requireCurrentSessionAccess({

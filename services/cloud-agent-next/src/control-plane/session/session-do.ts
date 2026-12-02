@@ -1519,7 +1519,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // seal) must not touch the seal again. Match the stored intent and replay
     // success before unsealing; a different intent is rejected.
     if (this.metadata !== null && this.registration !== null) {
-      if (!this.matchesExistingRegistration(metadata, undefined, sandboxSelection)) {
+      const messageId = metadata.auth.botRuntime ? metadata.initialMessage?.id : undefined;
+      if (
+        this.metadata.auth.botRuntime !== metadata.auth.botRuntime ||
+        (metadata.auth.botRuntime && this.metadata.auth.kiloSessionId !== metadata.auth.kiloSessionId) ||
+        !this.matchesExistingRegistration(metadata, messageId, sandboxSelection)
+      ) {
         return {
           ...createFailure(
             'BAD_REQUEST',
@@ -1565,6 +1570,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         metadata.identity.sessionId !== this.sessionId ||
         bot.reservation.binding.subject !== metadata.identity.userId ||
         bot.reservation.binding.organizationId !== (metadata.identity.orgId ?? null) ||
+        bot.reservation.kiloSessionId !== metadata.auth.kiloSessionId ||
+        bot.reservation.initialMessageId !== metadata.initialMessage?.id ||
         bot.lease.state !== 'active' ||
         bot.lease.token !== metadata.auth.kilocodeToken ||
         runtimeAuthorizationSeal !== undefined

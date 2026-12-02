@@ -239,6 +239,11 @@ export type DecideRequest =
       usedMicrodollars?: number | null;
       /** `total_microdollars_acquired` of the paying user, or summed over the organization family. */
       acquiredMicrodollars?: number | null;
+      /**
+       * Whether the paying organization family is an established paying enterprise. Bouncer uses
+       * it to tell a sub-organization from a personal free account; omit it for a personal payer.
+       */
+      trustedEnterprise?: boolean;
     };
 
 const bouncerFlagSchema = z.object({
@@ -991,6 +996,7 @@ export async function decide(
           accountCreatedAt: isoTime(request.accountCreatedAt ?? undefined),
           usedMicrodollars: microdollars(request.usedMicrodollars),
           acquiredMicrodollars: microdollars(request.acquiredMicrodollars),
+          trustedEnterprise: request.trustedEnterprise,
         });
   const response = await post(DECIDE_PATH, body, timeoutMs, signal);
   if (response === null) return null;

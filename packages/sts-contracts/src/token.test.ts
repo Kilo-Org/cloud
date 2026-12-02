@@ -336,6 +336,13 @@ describe('STS scope registry', () => {
         scopes: ['notifications:internal.call', 'notifications:low-balance.dispatch'],
       },
       'kilo-chat': { scopes: ['kilo-chat:messages.post-as-user'] },
+      kiloclaw: {
+        scopes: [
+          'kiloclaw:gmail.push',
+          'kiloclaw:billing.lifecycle',
+          'kiloclaw:inbound-email.deliver',
+        ],
+      },
       'auto-routing': {
         scopes: ['auto-routing:admin.read', 'auto-routing:admin.write', 'auto-routing:decide'],
       },

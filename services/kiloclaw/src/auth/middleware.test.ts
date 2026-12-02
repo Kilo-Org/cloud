@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { Hono } from 'hono';
 import { SignJWT } from 'jose';
 import type { AppEnv } from '../types';
-import { authMiddleware, internalApiMiddleware } from './middleware';
+import { authMiddleware } from './middleware';
 import { KILO_TOKEN_VERSION, KILOCLAW_AUTH_COOKIE } from '../config';
 import { KILOCLAW_AUDIENCE } from '@kilocode/worker-utils';
 import { findPepperByUserId, getWorkerDb } from '../db';
@@ -43,13 +43,6 @@ function createTestApp() {
     downstreamExecutions += 1;
     return c.json({ userId: c.get('userId'), authToken: c.get('authToken') });
   });
-
-  // Internal API route
-  app.use('/internal/*', internalApiMiddleware);
-  app.get('/internal/status', c => {
-    return c.json({ ok: true });
-  });
-
   return app;
 }
 
@@ -433,51 +426,5 @@ describe('C15 deviceSessionId compatibility', () => {
     const body = await jsonBody(res);
     expect(body.userId).toBe('user_123');
     expect(body.authToken).toBe(token);
-  });
-});
-
-describe('internalApiMiddleware', () => {
-  let app: ReturnType<typeof createTestApp>;
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    downstreamExecutions = 0;
-    app = createTestApp();
-  });
-
-  it('rejects when no INTERNAL_API_SECRET configured', async () => {
-    const res = await app.request('/internal/status', {}, {} as never);
-    expect(res.status).toBe(500);
-  });
-
-  it('rejects when no api key header provided', async () => {
-    const res = await app.request('/internal/status', {}, {
-      INTERNAL_API_SECRET: 'secret-123',
-    } as never);
-    expect(res.status).toBe(403);
-  });
-
-  it('rejects wrong api key', async () => {
-    const res = await app.request(
-      '/internal/status',
-      { headers: { 'x-internal-api-key': 'wrong-key' } },
-      {
-        INTERNAL_API_SECRET: 'claw-secret',
-      } as never
-    );
-    expect(res.status).toBe(403);
-  });
-
-  it('allows correct api key', async () => {
-    const res = await app.request(
-      '/internal/status',
-      { headers: { 'x-internal-api-key': 'claw-secret' } },
-      {
-        INTERNAL_API_SECRET: 'claw-secret',
-      } as never
-    );
-    expect(res.status).toBe(200);
-    const body = await jsonBody(res);
-    expect(body.ok).toBe(true);
   });
 });

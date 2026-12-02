@@ -1,6 +1,5 @@
 import type { Context, Next } from 'hono';
 import { getCookie } from 'hono/cookie';
-import { timingSafeEqual } from '@kilocode/encryption';
 import type { AppEnv } from '../types';
 import { KILOCLAW_AUTH_COOKIE } from '../config';
 import { isKiloUserCredentialPepperCurrent } from '@kilocode/worker-utils/kilo-token-pepper';
@@ -75,33 +74,6 @@ export async function authMiddleware(c: Context<AppEnv>, next: Next) {
 
   c.set('userId', result.userId);
   c.set('authToken', result.token);
-
-  return next();
-}
-
-/**
- * Internal API middleware for backend-to-backend routes (platform API).
- *
- * 1. Check x-internal-api-key header against INTERNAL_API_SECRET
- * 2. Applied INSTEAD of authMiddleware (not stacked on top)
- * 3. userId comes from the request body, not from a JWT
- * 4. Users cannot call these routes even with a valid JWT
- */
-export async function internalApiMiddleware(c: Context<AppEnv>, next: Next) {
-  const secret = c.env.INTERNAL_API_SECRET;
-  if (!secret) {
-    console.error('[auth] INTERNAL_API_SECRET not configured');
-    return c.json({ error: 'Server configuration error' }, 500);
-  }
-
-  const apiKey = c.req.header('x-internal-api-key');
-  if (!apiKey) {
-    return c.json({ error: 'Forbidden' }, 403);
-  }
-
-  if (!timingSafeEqual(apiKey, secret)) {
-    return c.json({ error: 'Forbidden' }, 403);
-  }
 
   return next();
 }

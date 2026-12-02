@@ -147,7 +147,7 @@ export function ChatHeader({
       source: preflight.source,
       isPending: preflight.isPending && Boolean(stack && menuOpen),
       isError: preflight.isError,
-      errorMessage: preflight.ipAllowListMessage,
+      ipAllowListMessage: preflight.ipAllowListMessage,
       fallbackCanCreate: stack?.canCreateStackedWorkspace,
       fallbackDisabledReason: stack?.createStackedWorkspaceDisabledReason,
     });

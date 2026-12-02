@@ -259,17 +259,23 @@ export function resolveStackedWorkspaceAvailability({
   source,
   isPending,
   isError,
-  errorMessage,
+  ipAllowListMessage,
   fallbackCanCreate,
   fallbackDisabledReason,
 }: {
   source: { basePushed: boolean; branch: string } | null | undefined;
   isPending: boolean;
   isError: boolean;
-  errorMessage?: string | null;
+  ipAllowListMessage?: string | null;
   fallbackCanCreate: boolean | undefined;
   fallbackDisabledReason: string | null | undefined;
 }): StackedWorkspaceAvailability {
+  if (ipAllowListMessage) {
+    return {
+      canCreateStackedWorkspace: false,
+      createStackedWorkspaceDisabledReason: ipAllowListMessage,
+    };
+  }
   if (source) {
     return source.basePushed
       ? { canCreateStackedWorkspace: true, createStackedWorkspaceDisabledReason: null }
@@ -288,7 +294,7 @@ export function resolveStackedWorkspaceAvailability({
     return {
       canCreateStackedWorkspace: false,
       createStackedWorkspaceDisabledReason:
-        errorMessage ?? 'Could not verify whether the branch is pushed. Try again.',
+        'Could not verify whether the branch is pushed. Try again.',
     };
   }
   return {

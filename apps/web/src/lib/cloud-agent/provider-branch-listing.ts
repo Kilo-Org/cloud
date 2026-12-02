@@ -256,10 +256,12 @@ function isGitHubIpAllowListDenial(error: unknown): boolean {
 }
 
 function githubIpAllowListTrpcError(): TRPCError {
-  logExceptInTest({
-    event: 'cloud_agent.github_branch_head_denied',
-    reason: GITHUB_IP_ALLOW_LIST_ERROR,
-  });
+  logExceptInTest(
+    JSON.stringify({
+      event: 'cloud_agent.github_branch_head_denied',
+      reason: GITHUB_IP_ALLOW_LIST_ERROR,
+    })
+  );
   return new TRPCError({
     code: 'FORBIDDEN',
     message:

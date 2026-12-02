@@ -723,10 +723,9 @@ describe('getProviderBranchHead', () => {
         data: { code: 'FORBIDDEN', upstreamCode: 'github_ip_allow_list' },
       },
     });
-    expect(mockLogExceptInTest).toHaveBeenCalledWith({
-      event: 'cloud_agent.github_branch_head_denied',
-      reason: 'github_ip_allow_list',
-    });
+    expect(mockLogExceptInTest.mock.calls).toEqual([
+      ['{"event":"cloud_agent.github_branch_head_denied","reason":"github_ip_allow_list"}'],
+    ]);
   });
 
   it.each([

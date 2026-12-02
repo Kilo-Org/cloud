@@ -255,6 +255,12 @@ it.each([
     'cloud-agent-next:worktrees.delete-sole-session',
   ],
   ['development', 'http://localhost:8794', 'cloud-agent-next:worktrees.delete-sole-session'],
+  [
+    'production',
+    'https://cloud-agent-next.kilosessions.ai',
+    'cloud-agent-next:environment-build.read',
+  ],
+  ['development', 'http://localhost:8794', 'cloud-agent-next:environment-build.read'],
 ] as const)(
   'mints against the canonical Cloud Agent %s resource %s for %s',
   async (environment, resource, scope) => {
@@ -279,6 +285,7 @@ it.each([
 it.each([
   'cloud-agent-next:sessions.read',
   'cloud-agent-next:worktrees.delete-sole-session',
+  'cloud-agent-next:environment-build.read',
 ] as const)('does not mint %s without a canonical Cloud Agent resource', async scope => {
   const fetchImpl = jest.fn();
   await expect(

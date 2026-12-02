@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { DurableObject } from 'cloudflare:workers';
 import { getWorkerDb } from '@kilocode/db/client';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
@@ -797,7 +798,7 @@ export class UserConnectionDO extends DurableObject<Env> {
           this.handleCliEvent(msg);
           break;
         }
-        return this.queueCliEvent(attachment.kiloUserId, msg, binaryByteCount ?? raw.length * 3);
+        return this.queueCliEvent(attachment.kiloUserId, msg, raw, binaryByteCount);
       case 'response':
         // Extend the DO lifetime for the async durable write (fix: reply
         // must persist before hibernation, but the surrounding handler stays
@@ -1162,7 +1163,8 @@ export class UserConnectionDO extends DurableObject<Env> {
   private queueCliEvent(
     owner: string | undefined,
     frame: CliRelayFrame,
-    wireBytes: number
+    raw: string,
+    binaryByteCount: number | undefined
   ): Promise<void> | undefined {
     const { sessionId, parentSessionId } = frame;
     if (
@@ -1186,6 +1188,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       wireBytes: 0,
       done: Promise.withResolvers<void>(),
     });
+    const wireBytes = binaryByteCount ?? Buffer.byteLength(raw);
     if (
       batch.frames.length >= MAX_RELAY_BATCH_FRAMES ||
       batch.wireBytes + wireBytes > MAX_RELAY_BATCH_BYTES
@@ -1212,9 +1215,11 @@ export class UserConnectionDO extends DurableObject<Env> {
         const generation = relay.generation;
         try {
           const ids = new Set<string>();
+          const prepared: { frame: CliRelayFrame; serialized: string }[] = [];
           for (const frame of batch.frames) {
             ids.add(frame.sessionId);
             if (frame.parentSessionId) ids.add(frame.parentSessionId);
+            prepared.push({ frame, serialized: JSON.stringify(frame) });
           }
           await sendWithSessionRetirementFence(
             getWorkerDb(this.env.HYPERDRIVE.connectionString, { connectionTimeoutMillis: 2_000 }),
@@ -1222,12 +1227,12 @@ export class UserConnectionDO extends DurableObject<Env> {
             Array.from(ids),
             retired => {
               if (relay.generation !== generation) return;
-              for (const frame of batch.frames) {
+              for (const { frame, serialized } of prepared) {
                 if (
                   !retired.has(frame.sessionId) &&
                   (!frame.parentSessionId || !retired.has(frame.parentSessionId))
                 ) {
-                  this.handleCliEvent(frame);
+                  this.handleCliEvent(frame, serialized);
                 }
               }
             }
@@ -1252,13 +1257,19 @@ export class UserConnectionDO extends DurableObject<Env> {
       this.cliRelay.pending?.done.resolve();
       this.cliRelay.pending = undefined;
     }
+    for (const ws of this.ctx.getWebSockets('cli')) {
+      for (const sessionId of this.webSubscriptions.keys()) {
+        this.sendToCli(ws, { type: 'unsubscribe', sessionId });
+      }
+    }
     this.webSubscriptions.clear();
     for (const ws of this.activeWebSockets()) {
       if (ws.readyState === WebSocket.OPEN) ws.close(1012, 'session stream resync required');
     }
   }
 
-  private handleCliEvent({ sessionId, parentSessionId, event, data }: CliRelayFrame): void {
+  private handleCliEvent(frame: CliRelayFrame, serialized?: string): void {
+    const { sessionId, parentSessionId } = frame;
     if (
       this.isSessionDeleted(sessionId) ||
       (parentSessionId && this.isSessionDeleted(parentSessionId))
@@ -1273,15 +1284,12 @@ export class UserConnectionDO extends DurableObject<Env> {
     if (parentSubs) for (const ws of parentSubs) merged.add(ws);
     if (merged.size === 0) return;
 
-    const msg: WebInboundMessage = {
-      type: 'event',
-      sessionId,
-      ...(parentSessionId ? { parentSessionId } : {}),
-      event,
-      data,
-    };
-    for (const ws of merged) {
-      this.sendToWeb(ws, msg);
+    if (serialized !== undefined) {
+      for (const ws of merged) {
+        if (ws.readyState === WebSocket.OPEN) ws.send(serialized);
+      }
+    } else {
+      for (const ws of merged) this.sendToWeb(ws, frame);
     }
   }
 
@@ -1671,7 +1679,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       kiloUserId,
       kiloSessionId: sessionId,
     });
-    if (!accessible || this.isSessionDeleted(sessionId)) {
+    if (!accessible || ws.readyState !== WebSocket.OPEN || this.isSessionDeleted(sessionId)) {
       return;
     }
 

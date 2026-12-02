@@ -4,6 +4,7 @@ import {
   readCommittedSessionRetirement,
   sendWithSessionRetirementFence,
 } from '../../src/services/session-creation-fence';
+import { getSessionAccessCacheDO } from '../../src/dos/SessionAccessCacheDO';
 
 const owner = 'oauth/retirement-fixture';
 
@@ -182,7 +183,9 @@ it('stops forwarding transcript events to an existing subscription while physica
 async function withRelayFixture(
   enabled: boolean,
   run: (fixture: {
-    emit(id: string, label: string, parent?: string): Promise<void>;
+    emit(id: string, label: string, parent?: string, event?: string, body?: string): Promise<void>;
+    viewer: WebSocket;
+    replayApproval(): Promise<string>;
     received: string[];
     done: Promise<void>;
     close: Promise<number>;
@@ -223,19 +226,60 @@ async function withRelayFixture(
     web[0].addEventListener('close', event => {
       close.resolve(event.code);
     });
+    const emit = (
+      sessionId: string,
+      id: string,
+      parentSessionId?: string,
+      event = 'message.updated',
+      body?: string
+    ) =>
+      relay.webSocketMessage(
+        cli[1],
+        JSON.stringify({ type: 'event', sessionId, parentSessionId, event, data: { id, body } })
+      );
+    let subscribed = true;
+    cli[0].addEventListener('message', event => {
+      const payload = JSON.parse(String(event.data));
+      if (payload.sessionId !== 'alpha') return;
+      if (payload.type === 'unsubscribe') subscribed = false;
+      if (payload.type !== 'subscribe' || subscribed) return;
+      subscribed = true;
+      state.waitUntil(emit('alpha', 'approval', undefined, 'permission.asked'));
+    });
     try {
       await run({
-        emit: (sessionId, id, parentSessionId) =>
-          relay.webSocketMessage(
-            cli[1],
-            JSON.stringify({
-              type: 'event',
-              sessionId,
-              parentSessionId,
-              event: 'message.updated',
-              data: { id },
-            })
-          ),
+        emit,
+        viewer: web[1],
+        async replayApproval() {
+          await getSessionAccessCacheDO(env, { kiloUserId }).putValidated({
+            sessionId: 'alpha',
+            organizationId: null,
+            cloudAgentSessionScopeId: null,
+          });
+          const replacement = new WebSocketPair();
+          state.acceptWebSocket(replacement[1], ['web']);
+          replacement[1].serializeAttachment({
+            role: 'web',
+            connectionId: 'replacement',
+            subscribedSessions: [],
+            kiloUserId,
+          });
+          replacement[0].accept();
+          const replay = Promise.withResolvers<string>();
+          replacement[0].addEventListener('message', event => {
+            const payload = JSON.parse(String(event.data));
+            if (payload.event === 'permission.asked') replay.resolve(payload.data.id);
+          });
+          try {
+            await relay.webSocketMessage(
+              replacement[1],
+              JSON.stringify({ type: 'subscribe', sessionId: 'alpha' })
+            );
+            return await replay.promise;
+          } finally {
+            replacement[0].close();
+          }
+        },
         received,
         done: done.promise,
         close: close.promise,
@@ -276,7 +320,7 @@ it('requests viewer resync when the retirement lookup fails', async () => {
   });
 });
 
-it('requests viewer resync on overflow and invalidates an in-flight batch', async () => {
+it('replays a pending approval after overflow forces the viewer to reconnect', async () => {
   const held = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   fence.mockImplementationOnce(async (_db, _owner, _ids, send) => {
@@ -284,8 +328,8 @@ it('requests viewer resync on overflow and invalidates an in-flight batch', asyn
     await release.promise;
     send(new Set());
   });
-  await withRelayFixture(true, async ({ emit, received, close }) => {
-    const first = emit('alpha', 'in-flight');
+  await withRelayFixture(true, async ({ emit, received, close, replayApproval }) => {
+    const first = emit('alpha', 'approval', undefined, 'permission.asked');
     await Promise.race([
       held.promise,
       first.then(() => {
@@ -300,6 +344,41 @@ it('requests viewer resync on overflow and invalidates an in-flight batch', asyn
       release.resolve();
       await first;
     }
+    expect(received).toEqual([]);
+    expect(await replayApproval()).toBe('approval');
+  });
+});
+
+it('requests viewer resync when a socket send fails', async () => {
+  await withRelayFixture(true, async ({ emit, viewer, received, close }) => {
+    const socket = vi.spyOn(viewer, 'send').mockImplementationOnce(() => {
+      throw new Error('send failed');
+    });
+    try {
+      await emit('alpha', 'undelivered');
+      expect(await close).toBe(1012);
+      expect(received).toEqual([]);
+    } finally {
+      socket.mockRestore();
+    }
+  });
+});
+
+it('fits a large ASCII frame and accounts for the actual UTF-8 size of the batch', async () => {
+  await withRelayFixture(true, async ({ emit, received, done }) => {
+    await Promise.all([
+      emit('alpha', 'first', undefined, 'message.updated', 'x'.repeat(750 * 1024)),
+      emit('alpha', 'done', undefined, 'message.updated', 'é'.repeat(512 * 1024)),
+    ]);
+    await done;
+    expect(received).toEqual(['first', 'done']);
+  });
+});
+
+it('requests resync when a multibyte frame exceeds the byte limit', async () => {
+  await withRelayFixture(true, async ({ emit, received, close }) => {
+    await emit('alpha', 'undelivered', undefined, 'message.updated', 'é'.repeat(1024 * 1024));
+    expect(await close).toBe(1012);
     expect(received).toEqual([]);
   });
 });

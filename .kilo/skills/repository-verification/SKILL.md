@@ -13,7 +13,7 @@ Read root and relevant package `package.json` files before selecting commands. P
 |---|---|
 | `pnpm typecheck` | Runs `scripts/typecheck-all.sh`. |
 | `pnpm lint` | Runs `scripts/lint-all.sh`. |
-| `pnpm test` | Runs web, `test:web-env`, and `test:dev-local`; it does not run every package suite. |
+| `pnpm test` | Runs web and `test:dev-local`; it does not run every package suite. |
 | `pnpm validate` | Runs typecheck, lint, test, then the dependency cycle check. `scripts/validate.mjs` owns that order for the root and `apps/web` manifests. |
 | `pnpm format` | Formats supported files with `oxfmt`. |
 | `pnpm format:check` | Lists supported files that differ from `oxfmt`. |

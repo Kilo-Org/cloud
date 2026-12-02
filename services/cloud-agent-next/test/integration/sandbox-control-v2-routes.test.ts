@@ -1192,6 +1192,79 @@ describe('SandboxControlV2 routes and forwarding', () => {
     );
   });
 
+  it.each(['ready', 'failed'] as const)(
+    'notifies all routes including the last preparing route when it becomes %s',
+    async lastState => {
+      const { stub } = await setup(createFakeProvider());
+      await runInDurableObject(stub, async (_instance, state) => {
+        const db = drizzle(state.storage, { logger: false });
+        const peer = new FakeSessionPeer();
+        const ctx = {
+          db,
+          notify: (sessionId, update) => peer.forSession(sessionId).onRoute(update),
+        } satisfies Pick<RouteContext, 'notify'> & { db: typeof db };
+        for (const [sessionId, routeState] of [
+          [SESSION, 'ready'],
+          [SESSION_NEXT, 'preparing'],
+          [SESSION_THIRD, 'preparing'],
+        ] as const) {
+          writeRoute(db, {
+            sessionId,
+            spec: routeSpec(sessionId),
+            grant: null,
+            credentialSource: null,
+            state: routeState,
+            attemptId: sessionId,
+            attemptDeadlineAt: 5_000,
+            reason: null,
+          });
+        }
+        await onRouteReady(ctx as RouteContext, SESSION_NEXT, true);
+        expect(peer.workspacePreparationSettled).toEqual([]);
+        if (lastState === 'ready') {
+          await onRouteReady(ctx as RouteContext, SESSION_THIRD, true);
+        } else {
+          await onRouteFailed(
+            ctx as RouteContext,
+            SESSION_THIRD,
+            'workspace_setup_failed',
+            undefined,
+            true
+          );
+        }
+        expect(peer.workspacePreparationSettled.toSorted()).toEqual([
+          SESSION,
+          SESSION_NEXT,
+          SESSION_THIRD,
+        ]);
+        await onRouteReady(ctx as RouteContext, SESSION_NEXT, true);
+        expect(peer.workspacePreparationSettled).toHaveLength(3);
+      });
+    }
+  );
+
+  it('notifies a surviving ready chat when release removes the last preparing sibling', async () => {
+    const provider = createFakeProvider();
+    const { stub, peer } = await setup(provider);
+    await stub.prepare(prepareInput(SESSION));
+    const { wrapper } = await connectAndHello(provider);
+    await wrapper.next();
+    wrapper.send({ type: 'session.ready', sessionId: SESSION });
+    await waitFor(() => expect(peer.workspacePreparationSettled).toEqual([SESSION]));
+
+    for (const sessionId of [SESSION_NEXT, SESSION_THIRD]) {
+      await stub.prepare(prepareInput(sessionId));
+      await expect(wrapper.next()).resolves.toMatchObject({ type: 'session.prepare' });
+      expect((await readRouteRow(stub, sessionId))?.state).toBe('preparing');
+    }
+
+    await stub.release({ sessionId: SESSION_NEXT });
+    expect(peer.workspacePreparationSettled).toEqual([SESSION]);
+    await stub.release({ sessionId: SESSION_THIRD });
+    await waitFor(() => expect(peer.workspacePreparationSettled).toEqual([SESSION, SESSION]));
+    expect((await readRouteRow(stub, SESSION))?.state).toBe('ready');
+  });
+
   it('fails an expired route immediately when the allocation stops', async () => {
     const provider = createFakeProvider();
     const { stub, peer } = await setup(provider);
@@ -3064,7 +3137,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
     });
   });
 
-  it('delivers route, events, and outcome notifications in order', async () => {
+  it('delivers route, workspace settlement, events, and outcome notifications in order', async () => {
     const provider = createFakeProvider();
     const { stub, peer } = await setup(provider);
     await stub.prepare(prepareInput(SESSION));
@@ -3091,9 +3164,10 @@ describe('SandboxControlV2 routes and forwarding', () => {
       lastMessageId: 'm1',
     });
 
-    await waitFor(() => expect(peer.received).toHaveLength(before + 3));
+    await waitFor(() => expect(peer.received).toHaveLength(before + 4));
     expect(peer.received.slice(before).map(entry => entry.kind)).toEqual([
       'route',
+      'workspace-preparation-settled',
       'events',
       'outcome',
     ]);

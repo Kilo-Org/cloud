@@ -24,7 +24,7 @@ type AdmissionReason = z.infer<typeof AdmissionRejectionSchema>['reason'];
 export type UsageWriterConfig = {
   url?: string;
   protectionBypass?: string;
-  source?: 'queue' | 'queue_vercel';
+  source?: 'queue';
 } & ({ secret?: string; serviceToken?: never } | { secret?: never; serviceToken: string });
 
 type UnavailableWrite = {

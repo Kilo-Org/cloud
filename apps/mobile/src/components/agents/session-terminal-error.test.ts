@@ -666,6 +666,20 @@ describe('buildTerminalErrorCopyText', () => {
 });
 
 describe('sessionStatusErrorMessage', () => {
+  it('shows the workspace Stop retry prompt without replacing the composer', () => {
+    const message = 'Could not stop workspace preparation. Try Stop again.';
+    const indicator = { type: 'error', message };
+    expect(sessionStatusErrorMessage(indicator)).toBe(message);
+    expect(
+      resolveSessionTerminalError({
+        error: null,
+        statusIndicator: indicator,
+        messageCount: 0,
+        hasFailedPreparation: false,
+      })
+    ).toBeNull();
+  });
+
   it.each([
     ['simulated error', 'The response failed.'],
     ['Unauthorized: Unauthorized', 'The response failed.'],

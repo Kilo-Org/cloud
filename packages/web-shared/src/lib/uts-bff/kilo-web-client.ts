@@ -109,6 +109,7 @@ type AccountTokenTarget =
       scope:
         | 'cloud-agent-next:sessions.read'
         | 'cloud-agent-next:pending-interactions.read'
+        | 'cloud-agent-next:worktrees.delete-sole-session'
         | 'session-ingest:sessions.read'
         | 'session-ingest:sessions.share';
       org?: never;
@@ -377,6 +378,7 @@ export function createKiloWebClient(config: {
           break;
         case 'cloud-agent-next:sessions.read':
         case 'cloud-agent-next:pending-interactions.read':
+        case 'cloud-agent-next:worktrees.delete-sole-session':
         case 'cloud-agent-next:allocation-offers.read':
           resource = resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE);
           break;

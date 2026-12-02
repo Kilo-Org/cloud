@@ -218,6 +218,23 @@ afterEach(async () => {
 });
 
 describe('SandboxSessionV2 queued transport recovery', () => {
+  it('publishes sibling preparation settlement without changing the chat route', async () => {
+    const { stub, peer } = await setup();
+    peer.prepareView = peer.view('ready');
+    await stub.send(prompt('m1'));
+    const before = await stub.getSession();
+    await stub.onRoute({ state: 'workspace-preparation-settled' });
+    const streamed = await runInDurableObject(stub, (_instance, state) =>
+      drizzle(state.storage)
+        .select()
+        .from(events)
+        .where(eq(events.stream_event_type, 'cloud.workspace.preparation.settled'))
+    );
+    expect(streamed).toHaveLength(1);
+    expect(await stub.getSession()).toMatchObject({ type: 'found', route: { state: 'ready' } });
+    expect(before).toMatchObject({ type: 'found', route: { state: 'ready' } });
+  });
+
   it('prepares the complete promptless hosted checkout again after an idle stop and eviction', async () => {
     const hosted = {
       integrationId: '123e4567-e89b-42d3-a456-426614174022',
@@ -505,7 +522,7 @@ describe('SandboxSessionV2 queued transport recovery', () => {
   });
 
   it.each(['preparing', 'ready'] as const)(
-    'rejects an unconfirmed workspace Stop from a %s chat and permits retry',
+    'reports that an unconfirmed workspace Stop from a %s chat needs a retry',
     async routeState => {
       const { stub, peer } = await setup();
       peer.prepareView = peer.view(routeState);
@@ -514,9 +531,7 @@ describe('SandboxSessionV2 queued transport recovery', () => {
       peer.cancelWorkspaceError = new Error('sandbox unavailable');
       const before = await rows(stub);
 
-      await expect(bounded(stub.stop())).rejects.toThrow(
-        'Could not stop workspace preparation. Try Stop again.'
-      );
+      await expect(bounded(stub.stop())).resolves.toEqual({ state: 'workspace-stop-retry' });
 
       expect(await rows(stub)).toEqual(before);
       await expect(stub.getSession()).resolves.toMatchObject({
@@ -535,15 +550,13 @@ describe('SandboxSessionV2 queued transport recovery', () => {
     }
   );
 
-  it('rejects a workspace Stop without a sandbox peer instead of reporting cancellation', async () => {
+  it('reports that a workspace Stop without a sandbox peer needs a retry', async () => {
     const { stub } = await setup();
     await stub.send(prompt('m1'));
     const before = await rows(stub);
     await runInDurableObject(stub, async instance => {
       instance.sandboxPeerFor = () => null;
-      await expect(instance.stop()).rejects.toThrow(
-        'Could not stop workspace preparation. Try Stop again.'
-      );
+      await expect(instance.stop()).resolves.toEqual({ state: 'workspace-stop-retry' });
     });
 
     expect(await rows(stub)).toEqual(before);
@@ -560,9 +573,7 @@ describe('SandboxSessionV2 queued transport recovery', () => {
     peer.cancelWorkspace = async () => pending.promise;
     const before = await rows(stub);
     try {
-      await expect(bounded(stub.stop())).rejects.toThrow(
-        'Could not stop workspace preparation. Try Stop again.'
-      );
+      await expect(bounded(stub.stop())).resolves.toEqual({ state: 'workspace-stop-retry' });
       expect(await rows(stub)).toEqual(before);
     } finally {
       pending.resolve({ stopEpoch: 1, stopAt: Date.now() });

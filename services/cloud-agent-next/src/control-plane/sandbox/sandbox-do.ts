@@ -294,6 +294,7 @@ import {
   type ControlPlaneRequestError,
   type ControlPlaneRouteSpec,
   type ControlPlaneRouteUpdate,
+  type ControlPlaneRouteNotification,
   type ControlPlaneRouteView,
   type ControlPlaneSessionCredentialsPayload,
   type ControlPlaneSessionRefPayload,
@@ -356,6 +357,7 @@ import {
   listRoutes,
   notifyPreparingRoutes,
   notifyReadyRoutes,
+  notifyWorkspacePreparationSettled,
   onRouteFailed,
   onRouteProgress,
   onRouteReady,
@@ -740,7 +742,7 @@ function materializationStage(error: unknown): PrepareFrameMaterializationStage 
 export type CloudAgentMcpGrant = { url: string; token: string; expiresAt: number };
 
 export type ControlPlaneSessionPeer = HistoryPageSession & {
-  onRoute(update: ControlPlaneRouteUpdate): Promise<void>;
+  onRoute(update: ControlPlaneRouteNotification): Promise<void>;
   /** The whole workspace stopped during preparation; settle this chat. */
   onWorkspaceStopped(payload: ControlPlaneWorkspaceStoppedPayload): Promise<void>;
   onEvents(notification: ControlPlaneEventsNotification): Promise<void>;
@@ -1698,6 +1700,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // alias retirement and wrapper replacement still rebuild fail-closed.
     const sharedHandleSurvives = sharedCanonicalHandleSurvivesRelease(released.grant, sessionId);
     await deleteRoute(this.db, this.ctx.storage.kv, sessionId);
+    if (released.state === 'preparing') {
+      await notifyWorkspacePreparationSettled(this.routeContext(await this.readAllocation()));
+    }
     if (!sharedHandleSurvives) {
       // Rebuild the policy inside the queue; if it cannot apply, stop the
       // sandbox as a platform failure so the alias is not left injected.
@@ -3624,7 +3629,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
       notify: async (sessionId, update) => {
         this.notifications.enqueue(sessionId, {
           kind: 'route',
-          payload: await this.withContainer(update, state),
+          payload:
+            update.state === 'workspace-preparation-settled'
+              ? update
+              : await this.withContainer(update, state),
         });
       },
       issueGrant: (spec, source, environment, diagnostic) =>

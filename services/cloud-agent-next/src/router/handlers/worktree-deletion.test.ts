@@ -2,11 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DrizzleQueryError } from 'drizzle-orm/errors';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
-import type {
-  CloudAgentWorktreeDeletionState,
-  CloudAgentWorktreeDeletionParams,
-  CloudAgentChildSessionLineage,
-  RecordCloudAgentWorktreeCleanupParams,
+import {
+  WORKTREE_MEMBERSHIP_CHANGED,
+  type CloudAgentWorktreeDeletionState,
+  type CloudAgentWorktreeDeletionParams,
+  type CloudAgentChildSessionLineage,
+  type RecordCloudAgentWorktreeCleanupParams,
 } from '@kilocode/session-ingest-contracts';
 import type { TRPCContext } from '../../types';
 import { router } from '../auth';
@@ -32,7 +33,7 @@ vi.mock('../../sandbox-control/stub', () => ({
 }));
 vi.mock('../../db/pg', () => ({ getPgDb: mocks.getDb }));
 
-const worktreeId = 'worktree_11111111-1111-4111-8111-111111111111';
+const worktreeId = 'worktree_11111111-1111-4111-8111-111111111111' as const;
 const organizationId = '22222222-2222-4222-8222-222222222222';
 const userId = 'oauth/google:worktree-owner';
 const location = { sandboxId: 'usr-original-route', provider: 'cloudflare' as const };
@@ -683,6 +684,46 @@ describe('deleteWorktree authorization and completion', () => {
       worktreeId,
       kiloUserId: userId,
       onlyIfSoleSessionId: kiloId(0),
+    });
+  });
+
+  it('only invokes the journal for a guarded personal request under the scoped owner', async () => {
+    const f = fixture();
+    const caller = router({ deleteWorktree }).createCaller({
+      ...f.ctx,
+      userId: '',
+      authToken: '',
+      utsSoleWorktreeDeleteUserId: userId,
+    });
+    await expect(caller.deleteWorktree({ worktreeId })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(
+      caller.deleteWorktree({
+        worktreeId,
+        onlyIfSoleSessionId: kiloId(0),
+        kilocodeOrganizationId: organizationId,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(f.begin).not.toHaveBeenCalled();
+
+    const guarded = { worktreeId, onlyIfSoleSessionId: kiloId(0) };
+    f.begin.mockRejectedValueOnce(new Error(WORKTREE_MEMBERSHIP_CHANGED));
+    await expect(caller.deleteWorktree(guarded)).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: WORKTREE_MEMBERSHIP_CHANGED,
+    });
+    expect(f.deleteContent).not.toHaveBeenCalled();
+
+    await expect(caller.deleteWorktree(guarded)).resolves.toEqual({
+      success: true,
+      deletedSessionIds: [kiloId(0)],
+      cleanup: 'complete',
+    });
+    expect(f.begin).toHaveBeenLastCalledWith({
+      ...guarded,
+      kiloUserId: userId,
+      requireSoleRootProof: true,
     });
   });
 

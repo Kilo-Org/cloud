@@ -1,3 +1,5 @@
+import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+
 /**
  * The reader's copy the Durable Object writes through its safe failure
  * projection (services/cloud-agent-next/src/session/safe-failure-projection.ts
@@ -82,6 +84,7 @@ const SAFE_FAILURE_MESSAGES = new Set([
 
 export function isSafeFailureMessage(message: string): boolean {
   if (
+    message === WORKSPACE_STOP_RETRY_MESSAGE ||
     message === 'Your provider rejected the request. Check your provider account and settings.' ||
     message ===
       '[BYOK] Your provider rejected the request. Check your provider account and settings.'

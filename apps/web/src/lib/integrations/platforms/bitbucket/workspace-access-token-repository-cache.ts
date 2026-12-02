@@ -21,6 +21,7 @@ import {
   BitbucketRepositorySchema,
   fetchBitbucketWorkspaceAccessTokenRepositoriesFromTokenService,
 } from './token-service-client';
+import type { ForgeBrowserSession } from './forge-token-mint';
 import {
   BitbucketWorkspaceAccessTokenOrganizationAuthorizationError,
   lockBitbucketWorkspaceAccessTokenOrganization,
@@ -78,11 +79,15 @@ type RefreshRepositoriesInput = {
   kiloUserId: string;
   expectedIntegrationId: string;
   authority: BitbucketOrganizationManagerAuthority;
+  /** Present only when the call arrived through a UTS browser session. */
+  mint?: ForgeBrowserSession;
 };
 
 type RefreshRepositoriesForMemberInput = {
   organizationId: string;
   kiloUserId: string;
+  /** Present only when the call arrived through a UTS browser session. */
+  mint?: ForgeBrowserSession;
 };
 
 type WorkspaceIdentity = {
@@ -442,6 +447,7 @@ export async function refreshBitbucketWorkspaceAccessTokenRepositories({
   kiloUserId,
   expectedIntegrationId,
   authority,
+  mint,
 }: RefreshRepositoriesInput): Promise<BitbucketWorkspaceAccessTokenRepositoryListResult> {
   const canonicalOrganizationId = canonicalizeUuid(organizationId);
   const canonicalExpectedIntegrationId = canonicalizeUuid(expectedIntegrationId);
@@ -463,12 +469,14 @@ export async function refreshBitbucketWorkspaceAccessTokenRepositories({
     kiloUserId,
     integration,
     organizationManagerAuthority: authority,
+    mint,
   });
 }
 
 export async function refreshBitbucketWorkspaceAccessTokenRepositoriesForMember({
   organizationId,
   kiloUserId,
+  mint,
 }: RefreshRepositoriesForMemberInput): Promise<BitbucketWorkspaceAccessTokenRepositoryListResult> {
   const canonicalOrganizationId = canonicalizeUuid(organizationId);
   if (!canonicalOrganizationId) {
@@ -486,6 +494,7 @@ export async function refreshBitbucketWorkspaceAccessTokenRepositoriesForMember(
     kiloUserId,
     integration,
     organizationManagerAuthority: null,
+    mint,
   });
 }
 
@@ -494,18 +503,21 @@ async function refreshLoadedBitbucketWorkspaceAccessTokenRepositories({
   kiloUserId,
   integration,
   organizationManagerAuthority,
+  mint,
 }: {
   organizationId: string;
   kiloUserId: string;
   integration: RefreshableParsedIntegration;
   /** Null for the member read path, which needs no manager role. */
   organizationManagerAuthority: BitbucketOrganizationManagerAuthority | null;
+  mint?: ForgeBrowserSession;
 }): Promise<BitbucketWorkspaceAccessTokenRepositoryListResult> {
   const workspaceIdentity = integration.workspaceIdentity;
   const credential = integration.credential;
   const providerResult = await fetchBitbucketWorkspaceAccessTokenRepositoriesFromTokenService(
     kiloUserId,
-    organizationId
+    organizationId,
+    mint
   );
   const stillCurrent = await db.transaction(async tx => {
     await lockBitbucketWorkspaceAccessTokenOrganization(tx, organizationId);

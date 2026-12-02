@@ -9,6 +9,7 @@ import {
   type BitbucketOrganizationRepositoryListResult,
 } from '@/lib/integrations/platforms/bitbucket/oauth-integration';
 import { listBitbucketRepositories } from '@/lib/integrations/platforms/bitbucket/repository-cache';
+import type { ForgeBrowserSession } from '@/lib/integrations/platforms/bitbucket/forge-token-mint';
 import {
   readCachedBitbucketWorkspaceAccessTokenRepositories,
   refreshBitbucketWorkspaceAccessTokenRepositoriesForMember,
@@ -33,7 +34,8 @@ async function findBitbucketIntegrationType(organizationId: string) {
 export async function fetchBitbucketRepositoriesForOrganization(
   organizationId: string,
   kiloUserId: string,
-  forceRefresh = false
+  forceRefresh = false,
+  mint?: ForgeBrowserSession
 ): Promise<BitbucketOrganizationRepositoryListResult> {
   const canonicalOrganizationId = z.uuid().safeParse(organizationId);
   if (!canonicalOrganizationId.success) return { status: 'invalid_request' };
@@ -44,6 +46,7 @@ export async function fetchBitbucketRepositoriesForOrganization(
       return refreshBitbucketWorkspaceAccessTokenRepositoriesForMember({
         organizationId: canonicalOrganizationId.data,
         kiloUserId,
+        mint,
       });
     }
     return readCachedBitbucketWorkspaceAccessTokenRepositories({
@@ -55,6 +58,7 @@ export async function fetchBitbucketRepositoriesForOrganization(
       owner: { type: 'org', id: canonicalOrganizationId.data },
       kiloUserId,
       forceRefresh,
+      mint,
     });
   }
   if (integrationType) return { status: 'reconnect_required' };

@@ -16,11 +16,14 @@
     "@kilocode/encryption": "workspace:*",
     "@kilocode/secrets-client": "workspace:*",
     "@kilocode/session-ingest-contracts": "workspace:*",
+    "@kilocode/uts-contracts": "workspace:*",
+    "@kilocode/worker-uts-auth": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
     "@octokit/auth-app": "catalog:",
     "@octokit/rest": "22.0.1",
     "drizzle-orm": "catalog:",
     "graphql": "16.14.2",
+    "jose": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {

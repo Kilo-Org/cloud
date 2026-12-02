@@ -97,6 +97,10 @@ export type KiloWebOutcome<T> =
 export const USER_DATA_EXPORT_DOWNLOAD_SCOPE =
   `${USER_DATA_EXPORT_AUDIENCE}:exports.download` as const;
 
+/** The one interactive git-token-service read: an organization's Bitbucket repositories. */
+export const BITBUCKET_REPOSITORIES_READ_SCOPE =
+  'git-token-service:bitbucket.repositories.read' as const;
+
 type AccountTokenTarget =
   | { scope: typeof UTS_PATS_MANAGE_SCOPE; org?: never }
   | { scope: typeof UTS_BOT_KEYS_MANAGE_SCOPE; org: string }
@@ -106,7 +110,9 @@ type AccountTokenTarget =
       scope: 'cloud-agent-next:sessions.read' | 'cloud-agent-next:pending-interactions.read';
       org?: never;
     }
-  | { scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE; org?: never };
+  | { scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE; org?: never }
+  /** The exact organization the repository listing acts in; the scope is bound to it. */
+  | { scope: typeof BITBUCKET_REPOSITORIES_READ_SCOPE; org: string };
 
 export type KiloWebClient = {
   signRecoveryRequest(input: {
@@ -407,6 +413,9 @@ export function createKiloWebClient(config: {
             break;
           case USER_DATA_EXPORT_DOWNLOAD_SCOPE:
             resource = resourceOriginOf(config.environment, USER_DATA_EXPORT_AUDIENCE);
+            break;
+          case BITBUCKET_REPOSITORIES_READ_SCOPE:
+            resource = resourceOriginOf(config.environment, 'git-token-service');
             break;
         }
         if (resource === null) {

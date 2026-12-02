@@ -12,6 +12,7 @@ import {
 } from './repository-cache';
 import { BitbucketIntegrationMetadataSchema, type BitbucketWorkspace } from './metadata';
 import { BitbucketRepositorySchema } from './token-service-client';
+import type { ForgeBrowserSession } from './forge-token-mint';
 import { platform_integrations, platform_oauth_credentials } from '@kilocode/db/schema';
 import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 
@@ -249,12 +250,15 @@ export async function refreshBitbucketOAuthRepositories(input: {
   owner: Owner;
   kiloUserId: string;
   expectedIntegrationId: string;
+  /** Present only when the call arrived through a UTS browser session. */
+  mint?: ForgeBrowserSession;
 }) {
   return listBitbucketRepositories({
     owner: input.owner,
     kiloUserId: input.kiloUserId,
     forceRefresh: true,
     expectedIntegrationId: input.expectedIntegrationId,
+    mint: input.mint,
   });
 }
 

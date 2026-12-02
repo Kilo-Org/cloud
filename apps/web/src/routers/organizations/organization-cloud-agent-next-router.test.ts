@@ -3085,7 +3085,8 @@ describe('organizationCloudAgentNextRouter Bitbucket repository listing', () => 
     expect(mockFetchBitbucketRepositoriesForOrganization).toHaveBeenCalledWith(
       ORGANIZATION_ID,
       'member-1',
-      false
+      false,
+      undefined
     );
     expect(mockOrderRepositoriesByUsage).toHaveBeenCalledWith({
       userId: 'member-1',
@@ -3113,7 +3114,8 @@ describe('organizationCloudAgentNextRouter Bitbucket repository listing', () => 
     expect(mockFetchBitbucketRepositoriesForOrganization).toHaveBeenCalledWith(
       ORGANIZATION_ID,
       'member-1',
-      true
+      true,
+      undefined
     );
   });
 

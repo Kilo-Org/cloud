@@ -37,6 +37,15 @@ import {
   GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE,
   GITHUB_USER_ACCESS_TOKEN_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
+import {
+  createUtsUserGate,
+  RESOURCE_METADATA_PATH,
+  userBearerAcceptance,
+  type UserBearerEnv,
+  type UtsFeedBinding,
+} from '@kilocode/worker-uts-auth';
+import { signerOfTokenKid } from '@kilocode/uts-contracts';
+import { decodeProtectedHeader } from 'jose';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { DrizzleQueryError } from 'drizzle-orm';
@@ -394,7 +403,50 @@ const bitbucketCodeReviewAudiences = new Map([
 
 type ServiceHttpEnv = CloudflareEnv & {
   GITHUB_USER_TOKEN_SOURCE_METADATA_ENABLED?: string;
+  /** `USER_BEARER_ACCEPT`; unset or `legacy-only` keeps today's bounded HS256 tokens. */
+  USER_BEARER_ACCEPT?: string;
+  /** This deployment's UTS environment (`WORKER_ENV`, then `ENVIRONMENT`). */
+  WORKER_ENV?: string;
+  ENVIRONMENT?: string;
+  /** The revocation feed binding; absent until this Worker accepts UTS tokens. */
+  UTS_FEED?: UtsFeedBinding;
 };
+
+/**
+ * The one UTS route of this Worker. The organization comes from the token; the handler re-reads
+ * the organization's integration and workspace, so the token never replaces those checks.
+ */
+const bitbucketRepositoriesGate = createUtsUserGate({
+  audience: 'git-token-service',
+  routes: {
+    bitbucketRepositories: {
+      scope: 'git-token-service:bitbucket.repositories.read',
+      requiresSession: true,
+      org: 'required',
+    },
+  },
+});
+
+function utsUserBearerEnv(env: ServiceHttpEnv): UserBearerEnv {
+  return {
+    mode: env.USER_BEARER_ACCEPT,
+    environment: env.WORKER_ENV ?? env.ENVIRONMENT,
+    feed: env.UTS_FEED,
+  };
+}
+
+/**
+ * Whether a bearer names a UTS credential. STS tokens share the EdDSA `at+jwt` header, so the
+ * signing key id decides: only a UTS signer's kid marks a token that must not reach a legacy route.
+ */
+function namesUtsCredential(token: string): boolean {
+  try {
+    const { kid } = decodeProtectedHeader(token);
+    return typeof kid === 'string' && signerOfTokenKid(kid) !== null;
+  } catch {
+    return false;
+  }
+}
 
 async function readBoundedInternalJsonRequest(request: Request): Promise<unknown> {
   const contentType = request.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
@@ -1529,6 +1581,13 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
 export default {
   async fetch(request: Request, env: ServiceHttpEnv, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    // RFC 9728 metadata that every UTS challenge names; 404 while this Worker accepts no UTS token.
+    if (url.pathname === RESOURCE_METADATA_PATH) {
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return new Response(null, { status: 405, headers: { Allow: 'GET, HEAD' } });
+      }
+      return bitbucketRepositoriesGate.metadata(utsUserBearerEnv(env));
+    }
     const isGitLabCredentialBroker = url.pathname === GITLAB_CREDENTIAL_BROKER_PATH;
     // Credential-bearing endpoints must never be cached, including on their
     // shared early-return error paths (405/401/503). The GitHub user-access
@@ -1561,6 +1620,47 @@ export default {
         { error: 'unauthorized' },
         { status: 401, headers: privateNoStoreHeaders }
       );
+    }
+
+    // While this Worker accepts UTS tokens, a UTS bearer reaches exactly its gated route; every
+    // other route refuses it rather than letting it fall through to the HS256 verifier.
+    if (userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts === true) {
+      if (url.pathname !== BITBUCKET_REPOSITORIES_PATH && namesUtsCredential(token)) {
+        return Response.json(
+          { error: 'unauthorized' },
+          { status: 401, headers: { 'Cache-Control': 'no-store' } }
+        );
+      }
+      if (url.pathname === BITBUCKET_REPOSITORIES_PATH) {
+        const decision = await bitbucketRepositoriesGate.decide(
+          token,
+          utsUserBearerEnv(env),
+          'bitbucketRepositories',
+          promise => ctx?.waitUntil(promise)
+        );
+        if (decision.kind === 'refused') return decision.response;
+        if (decision.kind === 'uts') {
+          // The organization comes from the verified token, never from the request. The lookup
+          // still re-reads that organization's own integration and workspace.
+          if (!decision.caller.org) {
+            return Response.json(
+              { error: 'organization_required' },
+              { status: 403, headers: { 'Cache-Control': 'no-store' } }
+            );
+          }
+          try {
+            const result: BitbucketRepositoryListResult = await listBitbucketRepositories(
+              env,
+              { userId: decision.caller.userId, orgId: decision.caller.org },
+              undefined,
+              ctx
+            );
+            return Response.json(result);
+          } catch {
+            return Response.json({ status: 'temporarily_unavailable' });
+          }
+        }
+      }
     }
 
     let secret: string;

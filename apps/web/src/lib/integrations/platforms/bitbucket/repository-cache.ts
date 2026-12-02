@@ -17,6 +17,7 @@ import {
   BitbucketRepositorySchema,
   fetchBitbucketRepositoriesFromTokenService,
 } from './token-service-client';
+import type { ForgeBrowserSession } from './forge-token-mint';
 
 const CachedBitbucketRepositorySchema = z
   .object({
@@ -53,6 +54,8 @@ type ListBitbucketRepositoriesInput = {
   kiloUserId: string;
   forceRefresh?: boolean;
   expectedIntegrationId?: string;
+  /** Present only when the call arrived through a UTS browser session. */
+  mint?: ForgeBrowserSession;
 };
 
 type PrimeBitbucketRepositoryCacheInput = {
@@ -100,6 +103,7 @@ export async function listBitbucketRepositories({
   kiloUserId,
   forceRefresh = false,
   expectedIntegrationId,
+  mint,
 }: ListBitbucketRepositoriesInput): Promise<CachedBitbucketRepositoryListResult> {
   const [row] = await db
     .select({
@@ -157,7 +161,8 @@ export async function listBitbucketRepositories({
 
   const result = await fetchBitbucketRepositoriesFromTokenService(
     kiloUserId,
-    owner.type === 'org' ? owner.id : undefined
+    owner.type === 'org' ? owner.id : undefined,
+    mint
   );
   if (result.status !== 'available') return result;
 
@@ -200,7 +205,7 @@ export async function listBitbucketRepositories({
     )
     .returning({ id: platform_integrations.id });
   if (!updated) {
-    return listBitbucketRepositories({ owner, kiloUserId });
+    return listBitbucketRepositories({ owner, kiloUserId, forceRefresh, mint });
   }
 
   return {

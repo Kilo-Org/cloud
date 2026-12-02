@@ -558,8 +558,8 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
       client.dispatchLowBalancePush({
         recipientUserIds: ['user-1'],
         organizationId: 'org-1',
-        thresholdUsd: 5,
-        dedupeKey: 'org:org-1:threshold:push:2026-01-01T00:00:00.000Z:armed',
+        organizationName: "Acme",
+        minimumBalanceUsd: 5,
       })
     ).resolves.toBeUndefined();
 
@@ -591,8 +591,8 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
       client.dispatchLowBalancePush({
         recipientUserIds: ['user-1'],
         organizationId: 'org-1',
-        thresholdUsd: 5,
-        dedupeKey: 'org:org-1:threshold:push:2026-01-01T00:00:00.000Z:armed',
+        organizationName: "Acme",
+        minimumBalanceUsd: 5,
       })
     ).resolves.toBeUndefined();
 

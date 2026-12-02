@@ -1,5 +1,9 @@
 import 'server-only';
-import { postMessageAsUserResultSchema, type PostMessageAsUserParams, type PostMessageAsUserResult } from '@kilocode/kilo-chat';
+import {
+  postMessageAsUserResultSchema,
+  type PostMessageAsUserParams,
+  type PostMessageAsUserResult,
+} from '@kilocode/kilo-chat';
 import { STS_KILO_CHAT_MESSAGES_POST_AS_USER } from '@kilocode/sts-contracts';
 import { KILO_CHAT_SENDER_AUTH } from '@kilocode/web-shared/lib/config.server';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';

@@ -13,7 +13,10 @@ import {
   type InternalDispatchSpendAlertRequest,
 } from '@kilocode/notifications/schemas';
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
-import { STS_NOTIFICATIONS_INTERNAL_CALL, STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH } from '@kilocode/sts-contracts';
+import {
+  STS_NOTIFICATIONS_INTERNAL_CALL,
+  STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
+} from '@kilocode/sts-contracts';
 import {
   NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH,
   NOTIFICATIONS_SENDER_AUTH,
@@ -96,17 +99,16 @@ const notificationsSender: ServiceSenderAuth =
  * grants only to `ai-gateway`. The web build sends nothing while this switch asks for a token;
  * the gateway's other dispatch kinds stay on `NOTIFICATIONS_SENDER_AUTH`.
  */
-const lowBalanceSender: ServiceSenderAuth =
-  (() => {
-    const resolved = resolveServiceSenderAuth({
-      auth: NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH,
-      url: NOTIFICATIONS_WORKER_URL,
-      runtime: process.env,
-    });
-    return resolved.kind === 'sts' && process.env.KILO_STS_WORKLOAD !== 'ai-gateway'
-      ? ({ kind: 'refused', reason: 'not_ai_gateway_workload' } as const)
-      : resolved;
-  })();
+const lowBalanceSender: ServiceSenderAuth = (() => {
+  const resolved = resolveServiceSenderAuth({
+    auth: NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH,
+    url: NOTIFICATIONS_WORKER_URL,
+    runtime: process.env,
+  });
+  return resolved.kind === 'sts' && process.env.KILO_STS_WORKLOAD !== 'ai-gateway'
+    ? ({ kind: 'refused', reason: 'not_ai_gateway_workload' } as const)
+    : resolved;
+})();
 
 /** One dispatch edge: its switch, the variable that names it in logs, and its scope. */
 type DispatchEdge = {
@@ -469,7 +471,10 @@ export async function dispatchAccountSecurityPush(
  * card.
  */
 export async function refreshGlanceableScope(input: GlanceableScopeRefreshRequest): Promise<void> {
-  const endpoint = await resolveInternalWorkerEndpoint(GLANCEABLE_REFRESH_ENDPOINT, WEB_DISPATCH_EDGE);
+  const endpoint = await resolveInternalWorkerEndpoint(
+    GLANCEABLE_REFRESH_ENDPOINT,
+    WEB_DISPATCH_EDGE
+  );
   if (!endpoint) {
     return;
   }

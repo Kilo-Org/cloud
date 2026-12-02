@@ -52,13 +52,9 @@
     "BENCHMARK_ROUTING_TABLES_SENDER_AUTH": "sts",
     "BENCHMARK_CLIENT_EVAL_SENDER_AUTH": "sts",
     "KILO_AI_GATEWAY_BASE_URL": "https://ai-gateway.kilo.ai",
-    // Where every runtime secret read goes: `secrets-store` (the Secrets Store bindings below) or
-    // `sts` (the bundle over the `STS` binding). Production reads `sts`; an absent value means
-    // `secrets-store`, and any other value refuses every read. The `sts` source never falls back
-    // to the Secrets Store. Rollback is a redeploy with this set back to `secrets-store`.
-    "SECRETS_SOURCE": "sts",
-    // Keep serving from STS without reading the rollback bindings in the background.
-    "SECRETS_COMPARE_ENABLED": "false",
+    // Every runtime secret read goes through the `STS` binding, in production and under
+    // `pnpm dev` (whose local renderer binds a local STS). The Secrets Store bindings below stay
+    // bound but no longer serve a read.
     "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
   },
   "durable_objects": {

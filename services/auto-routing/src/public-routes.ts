@@ -342,7 +342,7 @@ export const publicDecideHandler = publicHandler(async c => {
         : {}),
     },
     // A lazy binding, not an eager read: `getCachedSecret` keeps the resolved value for the
-    // isolate, so one read serves every later request whichever source `SECRETS_SOURCE` selects.
+    // isolate, so one read serves every later request.
     await getCachedSecret(
       {
         get: () => readAutoRoutingSecret(c.env, 'AUTO_ROUTING_DECISION_SECRET', requestContext(c)),

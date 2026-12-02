@@ -13,7 +13,6 @@ import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/interna
 import type { Context, MiddlewareHandler, Next } from 'hono';
 import type { HonoEnv } from './hono-env';
 import { readAutoRoutingSecret, requestContext } from './secrets';
-import { secretsComparison } from './secrets-compare';
 
 /**
  * Which credentials the internal routes (`/admin/*` and `POST /decide`) accept (design 6.5,
@@ -196,19 +195,6 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
     { receiver: RECEIVER, route: c => counterRoute(c.req.path) }
   );
 
-  // Only an admitted request to a registered route family can trigger the comparison. Start it
-  // after the handler produces the response, and don't wait for it. The /health path uses the
-  // unwrapped guard; an unregistered path keeps its admission and response and starts nothing.
-  async function admitted(c: Context<HonoEnv>, next: Next): Promise<void> {
-    await next();
-    if (routeFamily(c.req.method, c.req.path) === null) return;
-    secretsComparison.admitted(c.env, () => requestContext(c));
-  }
-
-  /** The shared-secret check for the switch's routes; only an accepted secret reaches `admitted`. */
-  const legacyAdmitted: MiddlewareHandler<HonoEnv> = (c, next) =>
-    legacy(c, () => admitted(c, next));
-
   /**
    * The shared-secret attempt. `legacy` owns the exact, constant-time comparison; its own 401
    * answer is discarded because the same bearer may still be an STS token. A failing read is
@@ -293,7 +279,7 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
     const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT);
     if (acceptance === null) return misconfigured('accept_mode');
     // The default: exactly the shared-secret path. No verifier, key set or new header read.
-    if (acceptance.legacy && !acceptance.sts) return legacyAdmitted(c, next);
+    if (acceptance.legacy && !acceptance.sts) return legacy(c, next);
     if (!acceptance.legacy && !acceptance.sts) return unauthorized(c);
 
     const authorization = c.req.header('Authorization') ?? null;
@@ -303,7 +289,7 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
     if (acceptance.legacy) {
       const attempt = await attemptSharedSecret(c);
       if (attempt.outcome === 'admitted') {
-        await admitted(c, next);
+        await next();
         return;
       }
       // A failing legacy read keeps the failure for a legacy-shaped bearer; a compact JWS is
@@ -336,7 +322,7 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
     if ('error' in config) return misconfigured(config.error);
     const refused = await stsCheck(c, family, config, authorization);
     if (refused !== null) return refused;
-    await admitted(c, next);
+    await next();
   };
 }
 

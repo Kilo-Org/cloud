@@ -84,9 +84,7 @@ async function operate(
 }
 
 const grantOf = (status: UtsSessionStatus): AccountGrant | null =>
-  status.kind === 'signedIn'
-    ? { grantId: status.grantId, subject: status.subject }
-    : null;
+  status.kind === 'signedIn' ? { grantId: status.grantId, subject: status.subject } : null;
 
 function classifyOwnership({
   grant,
@@ -116,7 +114,10 @@ function classifyOwnership({
 const endedState = (status: UtsSessionStatus): AccountState => {
   switch (status.kind) {
     case 'signedOut': {
-      return { kind: 'signedOut', ...(status.reason === undefined ? {} : { reason: status.reason }) };
+      return {
+        kind: 'signedOut',
+        ...(status.reason === undefined ? {} : { reason: status.reason }),
+      };
     }
     case 'revocationPending': {
       return { kind: 'revocationPending' };
@@ -153,10 +154,7 @@ function ActionButton({ children, onClick }: ActionButtonProps): JSX.Element {
   );
 }
 
-function signedOutDetail(
-  reason: string | undefined,
-  legacyDetected: boolean
-): string | undefined {
+function signedOutDetail(reason: string | undefined, legacyDetected: boolean): string | undefined {
   if (reason !== undefined) {
     return failureText(reason);
   }
@@ -402,8 +400,7 @@ export function UtsApp({
           }
           await claimGrant(storage, grant);
         } else if (ownership === 'unknown' && legacyRef.current) {
-          // Without the legacy credential this account cannot be identified, so the stores move
-          // under a key no signed-in surface reads instead of being deleted.
+          // Without the legacy credential this account cannot be identified; isolate its stores.
           update({ kind: 'cleaning', reason: 'switch', retry: signedInState(status) });
           await Promise.resolve(markCleanup(storage, ''));
           try {

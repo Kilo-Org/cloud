@@ -73,9 +73,8 @@ export const readPendingCleanup = async (storage: MarkerStorageArea): Promise<st
 };
 
 /** Whether a legacy credential still needs removing. */
-export const readLegacyRetirementPending = async (
-  storage: MarkerStorageArea
-): Promise<boolean> => (await storage.getItem(LEGACY_RETIREMENT_KEY)) === true;
+export const readLegacyRetirementPending = async (storage: MarkerStorageArea): Promise<boolean> =>
+  (await storage.getItem(LEGACY_RETIREMENT_KEY)) === true;
 
 export const markLegacyRetirementPending = (storage: MarkerStorageArea): Promise<void> =>
   Promise.resolve(storage.setItem(LEGACY_RETIREMENT_KEY, true));
@@ -115,10 +114,7 @@ export const legacyAccountId = (token: string): string | undefined => {
 
 export type LegacyOwnership = 'different' | 'same' | 'unknown';
 
-export const legacyOwnership = (
-  legacyToken: string,
-  utsSubject: string
-): LegacyOwnership => {
+export const legacyOwnership = (legacyToken: string, utsSubject: string): LegacyOwnership => {
   const accountId = legacyAccountId(legacyToken);
   if (accountId === undefined) {
     return 'unknown';

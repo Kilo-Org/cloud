@@ -156,7 +156,10 @@ describe('UTS panel account lifecycle', () => {
   });
 
   it('keeps a same-account reconnect’s data and establishes ownership without the legacy bearer', async () => {
-    state.loadStoredAuth.mockResolvedValue({ token: jwtWith(SUBJECT), userEmail: 'legacy@example.test' });
+    state.loadStoredAuth.mockResolvedValue({
+      token: jwtWith(SUBJECT),
+      userEmail: 'legacy@example.test',
+    });
     renderApp(true);
 
     expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
@@ -167,7 +170,10 @@ describe('UTS panel account lifecycle', () => {
   });
 
   it('isolates, never deletes, data whose legacy owner cannot be identified', async () => {
-    state.loadStoredAuth.mockResolvedValue({ token: 'not-a-jwt', userEmail: 'legacy@example.test' });
+    state.loadStoredAuth.mockResolvedValue({
+      token: 'not-a-jwt',
+      userEmail: 'legacy@example.test',
+    });
     renderApp(true);
 
     expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
@@ -194,7 +200,11 @@ describe('UTS panel account lifecycle', () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(Date.now());
-      state.nextChecks = [signedIn(GRANT_1), { canSignOut: true, kind: 'unavailable' }, signedIn(GRANT_1)];
+      state.nextChecks = [
+        signedIn(GRANT_1),
+        { canSignOut: true, kind: 'unavailable' },
+        signedIn(GRANT_1),
+      ];
       renderApp();
       await vi.waitFor(() => {
         expect(screen.getByText('signed in as synthetic@example.test')).toBeTruthy();

@@ -1915,7 +1915,11 @@ describe('internal custom router decide', () => {
       clientEntries: [{ provider: 'ollama', model: 'qwen3:32b' }],
     });
     expect(res.status).toBe(200);
-    expect(findCustomRouter).toHaveBeenCalledWith(env, { type: 'user', id: USER_ID }, 'mine');
+    expect(findCustomRouter).toHaveBeenCalledWith(
+      { ...env, ...STS_ENV },
+      { type: 'user', id: USER_ID },
+      'mine'
+    );
     expect(await res.json()).toHaveProperty(
       'decision',
       expect.objectContaining({ model: 'client:ollama/qwen3:32b' })
@@ -2036,7 +2040,7 @@ describe('internal custom router decide', () => {
     const res = await app.request(
       'https://auto-routing.example.com/decide',
       { method: 'POST', body: '{}' },
-      env,
+      { ...env, ...STS_ENV },
       executionCtx
     );
     expect(res.status).toBe(401);

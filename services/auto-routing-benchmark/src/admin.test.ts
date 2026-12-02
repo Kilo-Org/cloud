@@ -1042,7 +1042,9 @@ describe('PUT /admin/config', () => {
     vi.mocked(listPendingCurrentProfiles).mockReturnValue(pendingGate.promise);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const authorization = `Bearer ${await stsBearer('PUT', '/admin/config')}`;
-    vi.useFakeTimers();
+    // The STS guard verifies with WebCrypto, a real async boundary: keep real macrotasks so the
+    // handler reaches its deadline timer, then advance that faked timer.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 
     try {
       const pending = request('/admin/config', {
@@ -1050,8 +1052,12 @@ describe('PUT /admin/config', () => {
         headers: { authorization, 'content-type': 'application/json' },
         body: JSON.stringify(TEST_CONFIG),
       });
-      await vi.advanceTimersByTimeAsync(5_001);
-      const res = await pending;
+      let res: Response | undefined;
+      while (res === undefined) {
+        await new Promise(resolve => setImmediate(resolve));
+        await vi.advanceTimersByTimeAsync(5_001);
+        res = await Promise.race([pending, Promise.resolve(undefined)]);
+      }
 
       expect(res.status).toBe(200);
       const body = (await res.json()) as {

@@ -1097,12 +1097,12 @@ services/cloud-agent-next/src/secrets.ts	d18cfea20f2fe671b8a1a77b7282a2baa20c808
 services/cloud-agent-next/src/server-vercel-egress.test.ts	cafc07d347da1e7cc7aa1fac188cc82199c680b84fdf0b0f7e83fcffaa55a742	none
 services/cloud-agent-next/src/server.test.ts	a8536364065e222b8d897aa9a7d0d67dbf41a55c09902c8589f0d6e53653a92b	none
 services/cloud-agent-next/src/server.ts	b14fcc263e27c5c430563bb7ab4007dda1f17c6a2a8dfec8c8c3838f68e2b873	none
-services/cloud-agent-next/src/session-prepare.test.ts	9701765cc56813c133a66544ce67eb0088a9275a7966ff6de6df2006b57d5d93	none
+services/cloud-agent-next/src/session-prepare.test.ts	18e3460fa15af55b6d6f92b5c09ff20acfde5da87426e6df25c8779172f623c9	none
 services/cloud-agent-next/src/session-sync-authorization.ts	3e7e2722e42c01feac93bc118f63ffd7978761681e34cc454fc886cdda36c6a0	none
 services/cloud-agent-next/src/session/runtime-authorization-diagnostics.ts	4365b792885059ebacfa40ec436bb5f74e3d1774110eb360839d917f50fc6ed7	none
 services/cloud-agent-next/src/session/runtime-authorization-recovery-preflight.test.ts	5f61edb5610cf5c7e4236642d0920424139b6c5a51d2dd685d66a8830f6bcaeb	none
 services/cloud-agent-next/src/session/sandbox-allocation-resolution.ts	5164284e470e02f9b9d11df5aa40dc458cc9e05ae379a38e313e47e81c451610	none
-services/cloud-agent-next/src/session/validate-repository-access.ts	d283b5ed2f61ae0a5e62ac9ad5e4fe3cab63de81271cc37934aa882414b0beff	none
+services/cloud-agent-next/src/session/validate-repository-access.ts	7354aea1788fe61974c6900fa525622094402a62dbc0cd4ad14604f43c591fd9	none
 services/cloud-agent-next/src/shared/control-diagnostics.ts	267438e420a0e2a08e2887480165f9f90065a96d31976b8bfed94b24d3499d9d	none
 services/cloud-agent-next/src/shared/control-plane-protocol.ts	ab278da1e3a9fbb58b3186b4694f4a20c89f7e07b4ec0aeebf389c54f97fca82	none
 services/cloud-agent-next/src/shared/control-plane-timers.test.ts	da8cdf39bf7d485b6195dbf93dfab02ad357573233b50ae077d004ef793c921e	none
@@ -1201,13 +1201,13 @@ services/git-token-service/src/github-task-policy.test.ts	6d6c85a63afdec45695f4c
 services/git-token-service/src/github-task-policy.ts	2b85ee33d9b31c405da4d0e16a72038a25d89e0e8428fbc9a10348faed935622	none
 services/git-token-service/src/github-task-resources.test.ts	34ac0114e75fe11ab4f84b5aa848a4fbff826df9d3701f4686cff84b8f0888a0	none
 services/git-token-service/src/github-task-resources.ts	a1284453420d8ed622a8c1b3ca94dddd8b21d20570902a26de04c100a4ccfdc0	none
-services/git-token-service/src/github-token-service.test.ts	374b0790e3030bb7f1f569afc78d188f783607288e0b14c7e6e91477bc304867	none
+services/git-token-service/src/github-token-service.test.ts	c5e8713caa437b81c9efdc47b2137fe0ddc674dc8eb0739d7aceeb1c15daa989	none
 services/git-token-service/src/github-user-authorization-service.test.ts	08d4eb72416abce37e3249b09c7125605da7af61d5241295f46211dd97b70206	none
 services/git-token-service/src/github-user-authorization-service.ts	2200be240aa0d94f7a22b86864f1d4413339ce32e7e53afd0c5be242381cb29a	none
 services/git-token-service/src/gitlab-oauth-credential-refresher.test.ts	e1bdfc276c8beedf3dffc743f308c12649860c02affb866a8238432e6707668e	none
 services/git-token-service/src/gitlab-oauth-credential-refresher.ts	2e532cbc8d22da38f91e9eb0b9862a04cf446bbd0d7d2be3a0f215b87ccd12a8	none
 services/git-token-service/src/index.test.ts	15b4cc09017a291dfc6831642c00afb9e9060ab958d3d0db697c40f34f9c3b5b	none
-services/git-token-service/src/index.ts	c1fcee6f2240e3984ab702f66c83da1dfd51c095e689769da3663a0c9b8c9659	none
+services/git-token-service/src/index.ts	fdad5fbf283a4ccd67a61b763bab3fc591f6fa6ade6a9ac158728a2a2e1a7920	none
 services/git-token-service/src/secrets.ts	e1f7eace9b8b3ef2e2669ba5f5e3f763886eb17097789395433b7cddf4522f51	none
 services/git-token-service/wrangler.jsonc	5045bac17e4dbe56616d138dd1bfbf35745fcb1f287ab01718f9f086f6746a9a	none
 services/github-relay/README.md	c6df54e1f64b3decc0acba953d854e29151ba2c23d63edd9691dd1ba4ace8446	none
@@ -1634,7 +1634,7 @@ services/uts/test/unit/signer-choice.test.ts	2a1ccb670f76880994b2d14940905fa7719
 services/uts/test/unit/signin-providers.test.ts	426a12c4f0122c43bd96c12d20f94217980dfee5ac64e3251265ffc5dc299c80	none
 services/uts/test/unit/subject-routes.test.ts	9aea51fb3f257f8ae6a10842ea6473e54df1e7e785b2c1dded0076bd21c608b5	none
 services/webhook-agent-ingest/README.md	4e61f352eb4d8e57767e3d9b543bbe56f103b670ee2efd1a17c4403d69a862f7	none
-services/webhook-agent-ingest/src/queue-consumer.test.ts	c14de4a73e0b75086c7524a48f6ba7498feb7d9b9f2f309ff78079f5ee221c47	none
+services/webhook-agent-ingest/src/queue-consumer.test.ts	e7af1cb5e9a848593446de929b483baaee879f3b28d3b3ccea26849950023f13	none
 services/webhook-agent-ingest/src/routes/callbacks.test.ts	706273355fd7ccb93e6bed6cf753fd7b8523e4687e01f89337b70ba1d8cfd0df	none
 services/webhook-agent-ingest/src/secrets.test.ts	0f61f11b4e722562fec2fa057dc4da7d6adbbb8b99f6d724fd892253d2bcf3c5	none
 services/webhook-agent-ingest/src/secrets.ts	eba89fe108d124415336115bd28784ae35a8e6d6378848596f4438a16dda111b	none
@@ -1645,3 +1645,4 @@ tools/i18n/check-catalogs.mjs	f7ad0c354eb750f241c85dd8133a9eeedd0ab3940fba65992e
 tools/oxlint/anti-slop/LICENSE	10ed33bf340d6d63dc0633dfc917a346b369b6aa41fe20734aefc6a3fb75ba17	none
 packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-access.ts	f0c414e6a8868a6bbe548c38cc44cf16a76040656d87b21c98018a107b243501	none
 apps/ai-gateway/src/app/api/v1/audience-auth.integration.test.ts	1f04eb5e34bbaeb9a6d7fdfa92c9236faa2c6b63026e1bf22e9b83049776e1af	none
+services/git-token-service/src/github-user-authorization-entrypoint.test.ts	fbc38583462ba9b316fd306f94e7a72f92133851a27085b2698e1c28ceee0e1b	none

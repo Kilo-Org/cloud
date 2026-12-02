@@ -76,13 +76,13 @@ afterEach(() => {
 });
 
 /** An env whose legacy secret read is counted, plus the switch settings under test. */
-function makeEnv(vars: Record<string, string | undefined> = {}) {
+function makeEnv(vars: Record<string, string | undefined> = {}, secret = LEGACY_SECRET) {
   let secretReads = 0;
   const env = {
     INTERNAL_API_SECRET_PROD: {
       async get() {
         secretReads += 1;
-        return LEGACY_SECRET;
+        return secret;
       },
     },
     ...vars,
@@ -225,7 +225,8 @@ describe('legacy-and-sts', () => {
     const { env, secretReads } = makeEnv(DUAL);
     const response = await call(testApp(), family, env, bearer(await token(family)));
     expect(response.status).toBe(200);
-    expect(secretReads()).toBe(0);
+    // The shared secret is compared first; the token never matches it.
+    expect(secretReads()).toBe(1);
     const [line] = counterLines();
     expect(Object.keys(line ?? {}).sort()).toEqual(
       ['auth', 'caller', 'count', 'event', 'minute', 'receiver', 'route', 'v'].sort()
@@ -253,16 +254,29 @@ describe('legacy-and-sts', () => {
       expect(response.status).toBe(400);
       await expect(response.json()).resolves.toEqual({ error: 'invalid_request' });
     }
-    expect(secretReads()).toBe(0);
+    // One exact secret comparison per request, before the two-credential refusal.
+    expect(secretReads()).toBe(2);
     expect(fetches).toEqual([]);
   });
 
-  it('refuses a malformed STS token and never retries it as the secret', async () => {
+  it('refuses a malformed STS token after the shared-secret comparison', async () => {
     const { env, secretReads } = makeEnv(DUAL);
     const response = await call(testApp(), 'decide', env, bearer('aaaa.bbbb.cccc'));
     expect(response.status).toBe(401);
     expect(response.headers.get('www-authenticate')).toContain('invalid_token');
-    expect(secretReads()).toBe(0);
+    expect(secretReads()).toBe(1);
+  });
+
+  it.each([
+    ['a comma', 'legacy,internal,value'],
+    ['a compact-JWS shape', 'legacy.internal.value'],
+  ])('admits a configured shared secret containing %s, as before', async (_label, secret) => {
+    const { env } = makeEnv(DUAL, secret);
+    for (const family of FAMILIES) {
+      const response = await call(testApp(), family, env, bearer(secret));
+      expect(response.status).toBe(200);
+      expect(fetches).toEqual([]);
+    }
   });
 
   it('refuses a wrong secret that is not a JWS as before', async () => {
@@ -290,6 +304,25 @@ describe('legacy-and-sts', () => {
         'auto-routing:decide',
       ],
     });
+  });
+
+  it('publishes only static metadata and never the shared secret', async () => {
+    const secret = 'shared-secret-that-must-not-be-published';
+    const { env } = makeEnv(DUAL, secret);
+    const response = await workerApp.request(
+      'https://auto-routing.kiloapps.io/.well-known/oauth-protected-resource',
+      {},
+      env
+    );
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(Object.keys(JSON.parse(text) as Record<string, unknown>).sort()).toEqual([
+      'authorization_servers',
+      'bearer_methods_supported',
+      'resource',
+      'scopes_supported',
+    ]);
+    expect(text).not.toContain(secret);
   });
 
   it('answers 500 for an STS token while STS_ENVIRONMENT is unset', async () => {
@@ -349,7 +382,8 @@ describe('STS token checks', () => {
     const { env, secretReads } = makeEnv(DUAL);
     const response = await call(testApp(), 'decide', env, bearer(await make()));
     expect(response.status).toBe(status);
-    expect(secretReads()).toBe(0);
+    // The shared secret is compared first and never matches an STS token.
+    expect(secretReads()).toBe(1);
     expect(counterLines()).toEqual([]);
     // The refusal line alone names the route family and its scope.
     const refusal = logs.find(line => line.includes('"auto_routing_sts_refused"'));

@@ -111,6 +111,9 @@ export const WorkGrantRevokeSchema = z.strictObject({
   grant_id: z.uuid(),
   target: UtsWorkGrantTargetSchema,
 });
+export const WorkGrantRootRevokeSchema = WorkGrantRevokeSchema.extend({
+  target: UtsWorkGrantRootTargetSchema,
+});
 export const WebWorkGrantRevokeSchema = WorkGrantRevokeSchema.extend({
   target: UtsWorkGrantRootTargetSchema.or(UtsInstallationTargetSchema),
 });

@@ -112,7 +112,7 @@ export default function AdminGatewayPage() {
               Provider Order
             </TabsTrigger>
             <TabsTrigger value="custom-pricing" className={tabTriggerClass}>
-              Custom Pricing
+              Free Models
             </TabsTrigger>
             <TabsTrigger value="organization-features" className={tabTriggerClass}>
               Organization Features

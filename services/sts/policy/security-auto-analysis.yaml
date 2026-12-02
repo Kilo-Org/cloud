@@ -16,5 +16,7 @@ secrets:
   - NEXTAUTH_SECRET
 audiences:
   - web
+  - uts
 scopes:
   - web:security-notifications.lifecycle
+  - uts:token-exchange

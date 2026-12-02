@@ -97,7 +97,7 @@ async function getEligibleAutoFreeModels(
   ]);
   const isEligible = async (model: string) => {
     const customLlm = customLlmsById.get(model.toLowerCase());
-    if (!isAutoFreeEligibleModelId(model, customLlm)) return false;
+    if (!(await isAutoFreeEligibleModelId(model, customLlm))) return false;
     if (customLlm) {
       return apiKind === null || getCustomLlmApiKinds(customLlm.definition).includes(apiKind);
     }

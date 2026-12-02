@@ -1,7 +1,7 @@
 import { KILO_CHAT_USE_SCOPE, UTS_PATS_MANAGE_SCOPE } from '@kilocode/uts-contracts';
 import { createKiloWebClient, USER_DATA_EXPORT_DOWNLOAD_SCOPE } from './kilo-web-client';
 
-const mockSignClientAssertion = jest.fn<(...args: unknown[]) => Promise<string>>(
+const mockSignClientAssertion = jest.fn<Promise<string>, unknown[]>(
   async () => 'test-assertion'
 );
 jest.mock('./kilo-web-key', () => ({

@@ -82,7 +82,7 @@ export function sessionReaderResourceMetadata(c: Context<HonoContext>) {
   return response.status === 404 ? c.notFound() : response;
 }
 
-function sessionReaderRefusal(refusal: Response, procedure: string): Response {
+function sessionReaderRefusal(refusal: Response, procedure: string | undefined): Response {
   const { status } = refusal;
   const message =
     status === 503

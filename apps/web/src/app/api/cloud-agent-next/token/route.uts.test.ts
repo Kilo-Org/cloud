@@ -255,9 +255,11 @@ it('refuses a mint whose claims do not bind this request', async () => {
 
 it('keeps the legacy exchange when the issuer switch is off', async () => {
   process.env = { ...originalEnv };
-  jest
-    .mocked(createControlTokenForRequest)
-    .mockResolvedValue({ token: 'legacy-token', expiresAt: '2026-12-02T00:00:00.000Z' });
+  jest.mocked(createControlTokenForRequest).mockResolvedValue({
+    token: 'legacy-token',
+    expiresAt: '2026-12-02T00:00:00.000Z',
+    user,
+  });
 
   const response = await POST(request({}, 'Bearer legacy-source'));
 
